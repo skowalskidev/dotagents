@@ -1015,6 +1015,34 @@ print(json.dumps({'args': sys.argv[1:], 'home': os.environ['CODEX_HOME'],
                                 cwd=self.repo, env=self.env, capture_output=True, text=True, timeout=20)
         return result, output
 
+    def test_a_killed_dispatcher_leaves_no_loop(self):
+        self.env['FIXTURE_SLEEP'] = '1'
+        source = self.root / 'spec.json'
+        source.write_text(json.dumps({'task': 'fixture', 'repo': str(self.repo), 'setup': 'none', 'agent_setup': 'full-claude',
+                                      'orchestrator_model': 'claude-opus-5-5',
+                                      'slices': [{'name': 'alpha', 'owns': ['src/alpha.py'], 'verify': 'none', 'prompt': 'fixture'}]}))
+        process = subprocess.Popen(['bash', str(self.bin / 'superspeed-dispatch.sh'), str(source), str(self.repo / '.context/run')],
+                                   cwd=self.repo, env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   start_new_session=True)
+        samples = self.repo / '.context/run/concurrency.log'
+        try:
+            deadline = time.monotonic() + 15
+            while not self.calls.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(self.calls.exists(), 'no slice started')
+            process.kill()
+            process.wait(timeout=10)
+            time.sleep(2.5)  # a sample under way may still be written
+            size = samples.stat().st_size
+            self.assertGreater(size, 0)
+            time.sleep(2.5)
+            self.assertEqual(samples.stat().st_size, size, 'the sampler outlived its script')
+        finally:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
     def test_full_claude_launches_only_claude(self):
         result, output = self.dispatch('full-claude')
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)

@@ -50,6 +50,8 @@ Checks, all on the exact HEAD that will be pushed:
   - a landing commit carries a `KPI:` line naming its effect on quality and speed (KPIS.md), an `Evidence:`
     block from the local records and a `Practice:` line (references/session-performance.md § Local evidence
     for a config change);
+  - each bin/, hooks/, skill, reference or agent role name the landing ADDS has a row in contracts/glossary.json
+    (references/code-best-practices.md § Use the industry's name);
   - dotfiles/secret-scan.sh --range passes (gitleaks + the identity guard) on the landing commits.
 
 The push goes to <remote> main for that sha only and is verified on the remote. The landing record
@@ -1180,6 +1182,45 @@ def reuse_decisions(bodies):
     return _guard().reuse_decisions(bodies)
 
 
+GLOSSARY = "contracts/glossary.json"
+ROLES = "contracts/agent_roles.json"
+# A part's name is its file's stem (a skill's folder, a role's key). A dot in the stem (x.test.py) or another
+# extension (bin/*.html, *.json: data) is no part.
+PART_NAME = re.compile(r"(?:bin|hooks)/([^/.]+)(?:\.(?:py|sh|js|mjs|ts|zsh))?|references/([^/]+)\.md"
+                       r"|skills/[^/]+/skills/([^/]+)/SKILL\.md")
+TERM_SOURCE = re.compile(r"https?://\S+|none found:\s*\S+", re.I)
+
+
+def part_names(root, rev):
+    """The bin/, hooks/, skill, reference and agent role names rev carries."""
+    paths = git(root, "ls-tree", "-r", "--name-only", rev).splitlines()
+    names = {next(filter(None, m.groups())) for m in map(PART_NAME.fullmatch, paths) if m}
+    if ROLES in paths:
+        names |= {row["role"] for row in json.loads(git(root, "show", f"{rev}:{ROLES}"))["roles"]}
+    return names
+
+
+def glossary_missing(root, base, head):
+    """'' unless base..head adds a part name that no glossary row with a source covers, under `names` or as its
+    term. Only added names are judged, so a landing that adds no part is never refused (no network)."""
+    added = part_names(root, head) - part_names(root, base)
+    if not added:
+        return ""
+    covered = set()
+    try:
+        for row in json.loads(git(root, "show", f"{head}:{GLOSSARY}", check=False))["terms"]:
+            if TERM_SOURCE.match(row.get("source", "")):
+                covered |= {*row.get("names", []), row["term"].replace(" ", "-"), row["term"].replace(" ", "_")}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        covered = set()  # no readable glossary covers nothing
+    missing = sorted(added - covered)
+    if not missing:
+        return ""
+    return (f"no glossary row for the new name(s) {', '.join(missing)}: read {GLOSSARY} first, then list each name "
+            f"under its term, or add a row (term, means, source, names) after looking the term up "
+            f"(references/code-best-practices.md § Use the industry's name)")
+
+
 def mainstream_errors(bodies, root=None, base=None, head=None):
     """Reuse the existing mainstream guard rather than reimplementing adoption policy."""
     owner = _guard()
@@ -1213,6 +1254,9 @@ def receipt_problems(bodies, root, files=(), base=None, head=None):
     if base is not None:
         import config_text
         problems += config_text.range_problems(root, base, head or "HEAD")
+        unnamed = glossary_missing(root, base, head or "HEAD")
+        if unnamed:
+            problems.append(unnamed)
     return problems
 
 
@@ -1324,6 +1368,9 @@ def validate(root, remote, reviewed, base):
         fail(f"no landing commit carries {reuse} (skills/sk/skills/agent-config-update § Search for reuse first)")
     for decision in reuse_decisions(bodies):
         note(f"Simon decision for the hand-back: {decision}")
+    unnamed = glossary_missing(root, base, head)
+    if unnamed:
+        fail(unnamed)
     unproven = saved_cases_problem(root, changed_files(root, base, head))
     if unproven:
         fail("saved cases: " + unproven)

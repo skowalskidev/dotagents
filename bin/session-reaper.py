@@ -141,6 +141,13 @@ LOCAL_ARCHIVE = Path(os.environ.get("AGENT_LOCAL_ARCHIVE") or HOME / ".agents" /
 LOCK_OWNER = re.compile(r"\(pid (\d+) start ([^)]+)\)")
 
 
+def check_failed(e: Exception) -> str:
+    """The reason a check that broke keeps its item, with the place: a bare "FileNotFoundError" hid which read lost its file."""
+    import traceback
+    at = (traceback.extract_tb(e.__traceback__) or [None])[-1]
+    return f"check failed: {type(e).__name__}" + (f" in {at.name} ({Path(at.filename).name}:{at.lineno})" if at else "")
+
+
 def git(cwd, *args, timeout=60):
     r = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=timeout)
     return r.returncode, r.stdout.strip()
@@ -923,7 +930,7 @@ def sweep(root: str, exclude: list, dry: bool, ended: list = ()) -> dict:
             try:
                 why = judge(wt, ctx)
             except Exception as e:  # one bad candidate never stops the sweep
-                why = f"check failed: {type(e).__name__}"
+                why = check_failed(e)
             if not why and not dry:
                 why = "" if remove(wt, ctx) == "removed" else "git worktree remove refused"
             if why:
@@ -1881,7 +1888,7 @@ def _finished_workers(data, root, dry, prs, slug_, now, listed, out) -> None:
         try:
             why = worker_verdict(term, root, prs, listed, slug_, now)
         except Exception as e:  # noqa: BLE001 - one bad terminal never stops the sweep
-            why = f"check failed: {type(e).__name__}"
+            why = check_failed(e)
         if why.startswith(HANDOFF):
             why = why[len(HANDOFF):]
             if not dry and hc("label", addr, "cleanup.handoff=%d" % int(now),

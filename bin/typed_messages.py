@@ -657,6 +657,15 @@ LEADING_REFS_RE = re.compile(r"(?:https?://\S+/pull/\d+\S*|(?:\bprs?\s*)?#\d+|(?
                              re.I)
 
 
+# "i said merge #12 what's stopping you?" (24 Dec 2026) repeats an order; the question after it takes nothing back. Only a
+# clean repeat counts: the PR, then nothing or one of these tags, so "i said merge #12 but that was a mistake" is none.
+RESTATED_ORDER_RE = re.compile(
+    r"(?:\A|[.!?;,\n]\s*|\b(?:but|and|so|ok(?:ay)?)\s+)(?:i(?:'ve| have)?(?: already| just)? (?:said|told you|asked you)"
+    r"|as i(?: already)? said)(?:,|:| to| again)*\s+[\"']?(?=(?:auto[- ]?)?merge\b"
+    r"(?:[\s,&]+(?:https?://\S+/pull/\d+\S*|(?:pr ?)?#?\d+|and|it|this|that|them|both|now|already|in|please|too))*[\"']?"
+    r"(?:[\s,.!]*(?:what(?:'s| is) stopping you|right|why (?:is it not|isn't it) merged)\s*[?.!]*|[\s.!]*)$)", re.I)
+
+
 def explicit_order(text: str, number: str) -> str:
     """The sentence of one typed message that orders #N merged in the imperative, else "". "merge" (or "automerge")
     opens its clause (after lead words such as "ok", "also"), is not negated, not a question and not a noun
@@ -668,7 +677,8 @@ def explicit_order(text: str, number: str) -> str:
     n = number.lstrip("0") or "0"
     only_this = {(a or b).lstrip("0") for a, b in PR_NUMBERS_RE.findall(flat)} == {n}
     for raw, s in zip(SENTENCE_SPLIT_RE.split(text), SENTENCE_SPLIT_RE.split(flat)):
-        if not s.strip() or s.rstrip().endswith("?") or QUESTION_RE.match(s):
+        restated = RESTATED_ORDER_RE.search(s)
+        if not s.strip() or not restated and (s.rstrip().endswith("?") or QUESTION_RE.match(s)):
             continue
         if re.search(rf"\b(?:not|except|excluding|apart from|other than|without|but)\W+(?:pr\s*)?#?0*{n}(?!\d)", s, re.I):
             continue
@@ -677,13 +687,77 @@ def explicit_order(text: str, number: str) -> str:
             before, after = s[:m.start()], s[m.end():]
             if not _verb_orders(s, m) or NOT_AN_ORDER_AFTER_RE.match(after):
                 continue
-            if not (ORDER_LEAD_RE.match(before) or CLAUSE_START_RE.search(before)
+            if not (ORDER_LEAD_RE.match(before) or CLAUSE_START_RE.search(before) or restated and restated.end() == m.start()
                     or (named and ORDER_LEAD_RE.match(LEADING_REFS_RE.sub(" ", before)))):
                 continue  # "#2116 merge when ready", "<url> merge it": the PR named first, then the verb
             if named or (only_this and REFERENT_AFTER_RE.match(after)):
                 return " ".join(raw.split())
     return ""
 
+
+
+# A leaning in his own words: "I think maybe it's worth merging in", "I'm leaning towards merging it". Every word between
+# "I think" and the merge, and after it, comes from a closed list: "I think Sam wants to merge it" is no leaning of his.
+_HEDGED = r"(?: (?:still|do|also|just|kind of|kinda))?"
+_FILLER = (r"(?:[\s,]+(?:that's|that is|that|it's|it is|its|it|this one|this is|this|is|would be|maybe|probably|perhaps|actually"
+           r"|definitely|still|also|just|yeah|um|uh|so|kind of|kinda|sort of|overall|honestly|(?:for\s+)?(?:pr ?)?#?\d{3,6}))*")
+LEAN_RE = re.compile(
+    rf"(?:\bi(?:'m| am|'d| would)?{_HEDGED} (?:think|guess|believe|feel|suppose|say){_FILLER}[\s,]+(?:worth (?:it to )?merg(?:e|ing)"
+    r"|(?:we|you) (?:should|can)(?: (?:probably|maybe|just|still|actually|also|definitely|go ahead and))? merge)"
+    rf"|(?:\bi(?:'m| am|'d| would)?{_HEDGED} lean(?:ing)?|\A\W*leaning)[\s,]+(?:to|towards?) (?:a )?merg(?:e|ing))\b"
+    # What is merged: him naming the PR, never "main", "the two helpers" or "one of them".
+    r"(?:[\s,]+(?:https?://\S+/pull/\d+\S*|(?:pr ?)?#?\d{2,6}|(?:both|all) of (?:them|these|those)|this one|that one|it|this|that|them"
+    r"|both|these|those|all|(?:the |this |that )?(?:pr|pull request)|and|in|now|then|anyway|too|as well|as is|honestly|overall|imo))*"
+    r"(?=[\s.!?;]*$|[\s,]*(?:because|since|cause|cuz)\b"
+    r"|[\s,]*(?:(?:and|but|so) )?(?:what do you (?:think|reckon)|what'?s stopping (?:us|you)|right|yeah)\s*[?.!]*$)", re.I)
+_UNDONE = r"n't\b|\b(?:do|does|did|is|are|was|were|wo|would|should|could|ca|have|has|had|ai)nt\b"  # typed without the apostrophe too
+# Words from the leaning on that turn it around, put it off or tie it to something else.
+NO_LEAN_RE = re.compile(r"\b(?:not|never|no|nor|against|before|after|until|once|when|if|unless|later|yet|tomorrow|wait|hold|first|only"
+                        r"|although|though|except|but(?! what do you))\b|" + _UNDONE, re.I)
+# The same before the leaning in its sentence, and words that make it a question or someone else's.
+NO_LEAN_BEFORE_RE = re.compile(r"\b(?:if|when|whenever|once|after|before|until|unless|whether|later|tomorrow|why|how|used to|not|never"
+                               r"|no way|nobody|no one|doubt|am i|tell|reply|draft)\b|\b(?:do|did|does|would) $|" + _UNDONE +
+                               r"|(?:\b(?:wrote|writes|says|said|saying|reckons|thinks|thought)\b\W*(?:that\W+)?|[:\"'>]\s*)$", re.I)
+# A later sentence that opens like this takes the leaning back.
+TAKEN_BACK_RE = re.compile(r"^\W*(?:(?:um|uh|so|and|oh|ok|okay|yeah|well)\W+)*(?:but|however|actually|although|though|except|only|or"
+                           r"|no|nah|nope|not|wait|hold|don'?t|do not|let'?s (?:not|wait|hold)|leave|scratch|never ?mind|on second"
+                           r"|then again|if|once|when|after|before|unless|first|later|tomorrow|i(?:'m| am) not|i don'?t|let me|let'?s (?:see|check|look)|give me"
+                           r"|hang on|hmm+|maybe|perhaps|ask|check|i(?:'ll| will| need| should| want to)|(?:just )?(?:kidding|joking))\b", re.I)
+
+
+def leaning(text: str, number: str) -> str:
+    """The sentence in which he leans to merging #N ("I think maybe it's worth merging in"), else "". It names #N (a number the
+    dictation split, "28, 11", counts when the message links #N), or it names none and the
+    message is about #N alone. Two named PRs need "them", "both" or the like. A later sentence about #N can take it back."""
+    flat = text.translate(APOSTROPHES)
+    n = number.lstrip("0") or "0"
+    linked = re.search(rf"/pull/0*{n}(?!\d)|#0*{n}(?!\d)", flat)
+    split = re.compile(r"(?<![\w#/])" + r"[\s,.-]{0,2}".join(n) + r"(?!\w)") if linked and len(n) >= 3 else None
+    whole = lambda s: split.sub(" #" + n + " ", s) if split else s
+    numbers = lambda s: {(a or b).lstrip("0") for a, b in PR_NUMBERS_RE.findall(s)}
+    only_this = numbers(whole(flat)) == {n}
+    sentences = [whole(s) for s in SENTENCE_SPLIT_RE.split(flat)]
+    for i, (raw, s) in enumerate(zip(SENTENCE_SPLIT_RE.split(text), sentences)):
+        m = LEAN_RE.search(s)
+        if (not m or QUESTION_RE.match(LEADING_REFS_RE.sub(" ", s).strip()) or NO_LEAN_BEFORE_RE.search(s[:m.start()]) or NO_LEAN_RE.search(s[m.start():])
+                or HOLD_MERGE_RE.search(s)):
+            continue
+        # The number beside the leaning counts before the ones listed earlier in the sentence.
+        named = numbers(m.group(0)) or numbers(s)
+        if not (n in named and (named == {n} or re.search(r"\b(?:them|these|those|both|all)\b", m.group(0), re.I)) or only_this and not named):
+            continue
+        for later in sentences[i + 1:]:
+            if numbers(later) - {n}:
+                break  # "However, for #12": he has moved on to another PR
+            if not (later.rstrip().endswith("?") or QUESTION_RE.match(later)) and TAKEN_BACK_RE.match(later):
+                return ""
+        return " ".join(raw.split())
+    return ""
+
+
+def asks(text: str) -> bool:
+    """The message holds a question of his own."""
+    return any(s.rstrip().endswith("?") or QUESTION_RE.match(s) for s in SENTENCE_SPLIT_RE.split(text.translate(APOSTROPHES)) if s.strip())
 
 
 CONDITIONAL_RE = re.compile(r"\b(?:if|when|whenever|once|after|before|as soon as)\b[^.!?\n]{0,48}?\b(?:ready|green|done"

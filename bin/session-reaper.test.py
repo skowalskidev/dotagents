@@ -38,6 +38,11 @@ def git(cwd, *args):
     return r.stdout.strip()
 
 
+def wait_s(seconds):
+    """A detached sweep's longest wait. It ends the moment the sweep reports; the suite hands down this host's load factor."""
+    return 3 * seconds * max(1.0, float(os.environ.get("AGENT_TEST_TIME_SCALE") or 1))
+
+
 def event_rows(path, event, start=0):
     """Correlate one fixture run; another detached writer cannot become its verdict."""
     try:
@@ -76,7 +81,7 @@ def delayed_log(row):
     else:
         original_log(row)
         if row.get("event") == "SessionStart" and started.exists():
-            deadline = time.monotonic() + 20
+            deadline = time.monotonic() + {wait_s(20)}
             while not done.exists() and time.monotonic() < deadline:
                 time.sleep(.01)
             if not done.exists():
@@ -124,6 +129,7 @@ ENV = {**os.environ, "AGENT_HERDR_UPDATE": "off", "AGENT_SUPERVISOR": "off", "AG
        "CLAUDE_SESSION_ENV_DIR": str(home / ".claude" / "session-env"),
        "PATH": f"{shim}{os.pathsep}{os.environ['PATH']}", "DOCKER_LOG": str(docker_log),
        "AGENT_SIM_DEVICES_DIR": str(tmp / "Devices"), "AGENT_LOCAL_CAPACITY_STATE": str(tmp / "capacity"),
+       "AGENT_SUPERVISOR_TASKS_ROOT": str(tmp / "tasks"),  # never this machine's real sessions: they change under the test
        "AGENT_SESSION_REAPER_PRS": str(tmp / "prs.json"),
        "AGENT_DISK_FREE_FRACTION": "0.5", "AGENT_DISK_FLOOR_PATHS": str(tmp),
        "AGENT_ORCHESTRATOR_LOG": str(tmp / "orchestrator-log.jsonl")}  # the host's real disk never decides
@@ -549,13 +555,13 @@ try:
         {"hook_event_name": "PostToolUse", "cwd": str(repo), "tool_input": {"command": MERGE_CMD}}),
         capture_output=True, text=True, env={**ENV, "AGENT_SESSION_REAPER_DOCKER": "off",
                                              "AGENT_SESSION_REAPER_REMOTES": "box-a", "AGENT_SESSION_REAPER_MERGE_LAG": "0"})
-    deadline = time.time() + 30
+    deadline = time.time() + wait_s(30)
     while time.time() < deadline and not any('"PostToolUse"' in l and '"removed"' in l
                                              for l in rlog.read_text().splitlines()[n0:]):
         time.sleep(0.3)
     check("a PR merge command starts a repo sweep that bypasses the 1 h debounce", trig.returncode == 0 and any(
         '"PostToolUse"' in l and '"removed"' in l for l in rlog.read_text().splitlines()[n0:]))
-    deadline = time.time() + 15
+    deadline = time.time() + wait_s(15)
     sshlog = Path(str(docker_log) + ".ssh")
     while time.time() < deadline and not sshlog.exists():
         time.sleep(0.3)
@@ -646,6 +652,10 @@ exit 0
     check("an idle worker whose PR is still open is parked with a resume note", "t6" in killed
           and "t6 open-worker: PR #" in parked and any(n.startswith("t6-") for n in notes), (parked, notes, wk))
     check("a working worker is kept", "t7" not in killed, wk)
+    said = sh(sys.executable, "-c", "import importlib.util, sys\ns = importlib.util.spec_from_file_location('r', sys.argv[1])\n"
+              "m = importlib.util.module_from_spec(s)\ns.loader.exec_module(m)\ntry: open(sys.argv[1] + '.gone')\n"
+              "except OSError as e: print(m.check_failed(e))", str(REAPER), env=ENV).stdout.strip()
+    check("a check that broke says where", re.fullmatch(r"check failed: FileNotFoundError in \S+ \(\S+:\d+\)", said), said)
     check("an idle worker whose worktree has unmerged work is parked", "t8" in killed
           and "t8 pr-102-ship: its worktree has unmerged work" in parked, (parked, wk))
     check("a worker that finished under 2 h ago is kept", "t9" not in killed, wk)
@@ -661,7 +671,7 @@ exit 0
 
     kk = sh(sys.executable, str(REAPER), "kick", "--repo", str(repo), "--pr", "101",
             env={**tick_env, "AGENT_SESSION_REAPER_REMOTES": ""})
-    deadline = time.time() + 30
+    deadline = time.time() + wait_s(30)
     while time.time() < deadline and not any('"PRDone"' in l for l in rlog.read_text().splitlines()[n0:]):
         time.sleep(0.3)
     check("kick (decision_ledger.py on MERGED or CLOSED, obligations.py event merged) starts a sweep past the "
@@ -800,7 +810,7 @@ exit 0
     nr_start = len(rlog.read_text().splitlines())
     nr = sh(sys.executable, str(REAPER), "hook", cwd=str(tmp), env=ENV)
     check("hook with no payload exits 0", nr.returncode == 0)
-    nr_rows = wait_event(rlog, '', nr_start, time.monotonic() + 20)
+    nr_rows = wait_event(rlog, '', nr_start, time.monotonic() + wait_s(20))
     check("no-payload detached run finishes inside its own non-repo fixture", len(nr_rows) == 1, nr_rows)
     stamp_dir = home / ".agents" / "state" / "session-reaper"
     hook_stamp = stamp_dir / (hashlib.sha1(str(repo.resolve()).encode()).hexdigest()[:16] + '.stamp')
@@ -814,8 +824,8 @@ exit 0
     t0 = time.time()
     h = subprocess.run([sys.executable, str(hook_script), "hook"], input=json.dumps({"cwd": str(repo), "session_id": SID, "hook_event_name": hook_event}),
                        capture_output=True, text=True, env={**ENV, "AGENT_SESSION_REAPER_DOCKER": "off"})
-    check("hook returns at once and prints nothing", h.returncode == 0 and not h.stdout and time.time() - t0 < 5)
-    deadline = time.monotonic() + 20
+    check("hook returns at once and prints nothing", h.returncode == 0 and not h.stdout and time.time() - t0 < wait_s(5))
+    deadline = time.monotonic() + wait_s(20)
     while time.monotonic() < deadline and len(set(stamp_dir.glob("*.stamp")) - before) < 1:
         time.sleep(0.2)
     check("hook's detached run stamps the repo for the 1 h debounce", len(set(stamp_dir.glob("*.stamp")) - before) == 1)
@@ -832,7 +842,7 @@ exit 0
         st_.touch()  # every repo was just swept: the hourly debounce holds
     fenv = {**ENV, "AGENT_SESSION_REAPER_DOCKER": "off", "AGENT_DISK_FREE_FRACTION": "0.16"}
     if '--delayed-hook-regression' in sys.argv:
-        delay_deadline = time.monotonic() + 20
+        delay_deadline = time.monotonic() + wait_s(20)
         while not (tmp / 'hook-log-started').exists() and time.monotonic() < delay_deadline:
             time.sleep(.02)
         check("delayed sweep reaches its log boundary", (tmp / 'hook-log-started').exists())

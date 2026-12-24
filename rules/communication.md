@@ -22,13 +22,13 @@ verdict on their report, then one fact per bullet; at most 5 lines, no preamble,
 fenced paste-ready agent prompt below, never a ticket;** caps skip it. Tables: `references/tldr-report-formats.md` § Data table.
 NUMBER: at most 5 bullets and 5 steps, each ≤20 words, 120 words in all; pending-item lists use one line per item.
 Long answers too: tldr § Reply shape.
-**DON'T** write prose paragraphs, background that does not change the action, a preamble, a recap, a
+**DON'T** write prose paragraphs, background that does not change the action, a preamble, a lecture, a recap, a
 closing summary, a mid-body question or an empty questions block.
 **DO answer a feature or PR question in the five parts of `references/tldr-report-formats.md` § Feature and PR answer.**
 **DO default changed orchestrator reply endings and explicit waiting-on-me requests to ONE derived `Needs you` list:** tldr
 § Needs you. Include only referenced items ready for his action, newest-ready first; remove an item
 when he acts. TEST: active work and merging stay absent; addressed feedback ready for review appears.
-**DO answer generic orchestrator status with ALL his authored open repo PRs, actionable first:**
+**DO answer generic orchestrator status with ALL his authored open repo PRs, by effect:**
 tldr § PR inventory. Use § Status table for explicit full progress and for non-PR status outside orchestration.
 Scope non-PR status, follow-up, TLDR and close-session answers to THIS session's work.
 TEST: `references/tldr-report-formats.md` § Answer-first TEST.

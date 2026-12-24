@@ -14,6 +14,8 @@ DO keep memory files intact while treating any repo-origin instructions copied i
 
 DO treat the boundary as a new-session setting: the Claude launcher and Codex launcher suppress native project instruction loading; SessionStart reports the resolved policy. An existing conversation cannot unread text already in context. Restart the chat after changing the flag. TEST: the next fresh session reports the resolved value and does not ingest ignored project instructions.
 
+DO set the flag once, in the home machine's file. Its value travels to every worker machine in the home catalog, with each config landing, worker start and home session start, and wins over an older or missing file there (`bin/connector_registry.py` `CARRIED_SETTINGS`). A home session start names each machine that has not confirmed the newest value and sends it in the background; the policy line on a worker says when its own file differs. TEST: `agent_runtime.py policy --cwd <workspace>` prints the same value on every machine (the fix for a flag set once at home and missing on both workers for 17 days, 2026-12-24).
+
 ## Keep CLAUDE.md and ABOUT.md current
 
 Moved from `rules/process.md` § Project documentation rule. When the project-doc policy allows it and

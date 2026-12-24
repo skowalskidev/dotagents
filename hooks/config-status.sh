@@ -67,6 +67,7 @@ synclog="${XDG_STATE_HOME:-$HOME/.local/state}/agents"
 # main and repair links (bin/settings_split.py). Its lines name each move and any blocker left.
 blockers="$(python3 "$REPO/bin/settings_split.py" session-start --no-fetch --repo "$REPO" 2>&1)"
 ( python3 "$REPO/bin/settings_split.py" fetch --repo "$REPO" & ) </dev/null >/dev/null 2>&1
+( python3 "$REPO/bin/settings_split.py" send-settings & ) </dev/null >/dev/null 2>&1  # a machine with older project settings
 
 status="$(git -C "$REPO" status --porcelain 2>/dev/null)"
 ahead="$(git -C "$REPO" rev-list --count @{upstream}..HEAD 2>/dev/null || echo 0)"

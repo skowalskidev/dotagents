@@ -23,6 +23,7 @@ pattern).
                                                (bin/config-land-check.py runs it after every landing)
   settings_split.py version [--repo R]         "config <sha> (N behind origin/main)" for this machine
   settings_split.py stop-cleanup MACHINE      no cleanup there any more; run it before its registry row says runs none
+  settings_split.py send-settings              send the private project settings to each machine that lacks the newest
   settings_split.py remotes                    fast-forward ~/.agents on every registered remote machine
                                                (bin/machine_allocator.py registry) over ssh and repair its
                                                links; one line per machine (the lander runs it)
@@ -196,7 +197,8 @@ def remotes(run=subprocess.run):
     except Exception as error:
         return [("registry", f"unreadable: {error}")]
     import connector_registry
-    catalogs = json.dumps(connector_registry.export_catalogs())
+    documents = connector_registry.export_catalogs()
+    catalogs = json.dumps(documents)
     script = ("rm -f ~/.config/agents/ruled-out; cd ~/.agents && b=$(git rev-parse --short HEAD) && git pull --ff-only -q && "
               "bash bin/agents-link.sh repair >/dev/null 2>&1 && "
               "python3 bin/connector_registry.py catalog-import >/dev/null && echo \"$b -> $(git rev-parse --short HEAD)\"")
@@ -210,9 +212,47 @@ def remotes(run=subprocess.run):
                     capture_output=True, text=True, timeout=90, input=catalogs)
             line = r.stdout.strip().splitlines()[-1] if r.returncode == 0 and r.stdout.strip() else \
                 f"not updated: {(r.stderr or r.stdout).strip()[:160]}"
+            if documents and not line.startswith("not updated"):
+                connector_registry.record_delivery(m["name"], documents)
         except Exception as error:
             line = f"not updated: {error}"
         out.append((m["name"], line))
+    return out
+
+
+def machines_behind_on_settings():
+    """[machine] that has not confirmed the current project settings of the private registry; [] anywhere but at home."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import config_home
+        import connector_registry
+        import machine_allocator
+        if not config_home.is_home()[0]:
+            return []
+        documents, seen = connector_registry.export_catalogs(), connector_registry.read_deliveries()
+        now = connector_registry.settings_digest(documents)
+        return [m for m in machine_allocator.read_registry().get("machines", []) if documents and not m.get("local") and m.get("ssh")
+                and not machine_allocator.is_ruled_out(m) and now not in (seen.get(m["name"]), seen.get(m["ssh"]))]
+    except Exception:  # a registry that cannot be read is named by its own checks
+        return []
+
+
+def send_settings(run=subprocess.run):
+    """Send them; [(name, sent)]. Runs in the background of a home session start, so an edit needs no landing to travel."""
+    behind, out = machines_behind_on_settings(), []
+    if behind:
+        import connector_registry
+        import machine_allocator
+        documents = connector_registry.export_catalogs()
+    for m in behind:
+        try:
+            sent = run(machine_allocator.ssh_argv(m, timeout=8) + ["python3 ~/.agents/bin/connector_registry.py catalog-import"],
+                       capture_output=True, text=True, timeout=30, input=json.dumps(documents)).returncode == 0
+        except (OSError, ValueError, subprocess.SubprocessError):
+            sent = False
+        if sent:
+            connector_registry.record_delivery(m["name"], documents)
+        out.append((m["name"], sent))
     return out
 
 
@@ -232,7 +272,7 @@ def stop_cleanup(name, run=subprocess.run):
 
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("action", choices=("session-start", "fetch", "activate", "version", "remotes", "stop-cleanup"))
+    ap.add_argument("action", choices=("session-start", "fetch", "activate", "version", "remotes", "send-settings", "stop-cleanup"))
     ap.add_argument("machine", nargs="?", default="", help="stop-cleanup: the machine to tell")
     ap.add_argument("--repo", default=str(REPO))
     ap.add_argument("--no-fetch", action="store_true", help="session-start without the fetch (the caller runs `fetch` in the background)")
@@ -249,6 +289,11 @@ def main(argv):
         for name, line in rows:
             print(f"{name}: {line}")
         return 1 if any(line.startswith(("not updated", "unreadable")) for _, line in rows) else 0
+    if a.action == "send-settings":
+        rows = send_settings()
+        for name, sent in rows:
+            print(f"{name}: project settings {'sent' if sent else 'not sent, still older there'}")
+        return int(not all(sent for _, sent in rows))
     if a.action == "activate":
         problem = activate(a.repo)
         if problem:
@@ -274,6 +319,9 @@ def main(argv):
             print("BLOCKER (fix first): " + problem)
     after = version(a.repo)
     print(before if after == before else f"{before} -> {after}")
+    behind = [m["name"] for m in machines_behind_on_settings()]
+    if behind:
+        print(f"project settings on {', '.join(behind)} are older than the private files here; they are being sent in the background")
     return 0
 
 

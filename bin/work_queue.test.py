@@ -2136,6 +2136,15 @@ class QueueLock(unittest.TestCase):
         last = [json.loads(x) for x in Path(os.environ['AGENT_ORCHESTRATOR_LOG']).read_text().splitlines()]
         self.assertEqual([(x['rows'], x['reasons']) for x in last if x['t'] == 'queue-held'][-1], (50, {'look first': 50}))
 
+    def test_a_row_that_finds_no_machine_is_written_down_once_per_reason(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(wq, 'workers_path', return_value=Path(tmp) / 'workers.json'):
+            self.assertTrue(wq.refusal_changed('job', {'box': 'load backlog 1.62 per vCPU'}))
+            self.assertFalse(wq.refusal_changed('job', {'box': 'load backlog 2.4 per vCPU'}), 'another number is no other reason')
+            self.assertTrue(wq.refusal_changed('job', {'box': 'agent cap: 4 of 4'}))
+            self.assertTrue(wq.refusal_changed('other', {'box': 'agent cap: 4 of 4'}))
+            (Path(tmp) / 'queue-refusals.json').write_text('[')
+            self.assertTrue(wq.refusal_changed('job', {'box': 'agent cap: 4 of 4'}), 'an unreadable file writes it again')
+
     def test_the_prompt_line_never_offers_a_row_that_waits_for_a_look(self):
         held = [dict(row('held %d' % i), discovery_hold=hold) for i, hold in enumerate(wq.LOOK_HOLDS)]
         self.assertEqual(wq.queue_reminder(held), '')

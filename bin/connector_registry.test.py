@@ -1289,6 +1289,47 @@ class CatalogTests(unittest.TestCase):
             self.assertNotIn('slack/new', reg.read_catalog('work')['routes'])
 
 
+    def project_file(self, name, **entry):
+        file = self.roots['work'] / 'projects' / (name + '.json')
+        file.parent.mkdir(exist_ok=True)
+        file.write_text(json.dumps(entry))
+        return file
+
+    def test_the_home_value_of_a_project_setting_reaches_every_machine(self):
+        self.provider('work', 'slack', [{'id': 'app', 'name': 'slack', 'kind': 'codex-app'}])
+        ours, other = self.project_file('alpha', match=[WORK_REMOTE], ignoreProjectInstructions=True, monitor={'private': 1}), 'WorkOrg/other'
+        self.project_file('second', match=[other], ignoreProjectInstructions=True)
+        doc = reg.connector_catalog(self.cwd, identity=self.identity, remote=WORK_REMOTE)
+        self.assertEqual(doc['projects']['alpha'], {'match': [WORK_REMOTE], 'ignoreProjectInstructions': True})
+        read = lambda remote=WORK_REMOTE: reg.select(self.cwd, remote=remote, identity=self.identity)[1]
+        ours.write_text(json.dumps({'match': [WORK_REMOTE], 'monitoringOnly': 'kept'}))
+        self.assertFalse(read().get('ignoreProjectInstructions'), 'at home its own file decides')
+        doc['sourceHost'] = 'home-fixture'
+        reg.import_catalogs([doc])                                  # from here on this is another machine
+        self.assertTrue(read()['ignoreProjectInstructions'])
+        self.assertTrue(read()['homeOverride'], 'the file here says otherwise, and the policy line names it')
+        self.assertEqual(read()['monitoringOnly'], 'kept', 'only the carried setting comes from home')
+        ours.rename(ours.with_name('older-name.json'))
+        self.assertTrue(read()['ignoreProjectInstructions'], 'the same repository under another file name')
+        (self.roots['work'] / 'projects/second.json').unlink()
+        remote = other if reg.session_boundary(other, self.identity, self.cwd, reg.load_all(self.identity)) == 'work' else None
+        if remote:
+            self.assertTrue(read(remote)['ignoreProjectInstructions'], 'a project with no file here')
+        self.assertIn('second', next(r for r in reg.load_all(self.identity) if r['boundary'] == 'work')['index']['projects'])
+        doc['projects']['alpha'].pop('ignoreProjectInstructions')
+        reg.import_catalogs([doc])
+        (self.roots['work'] / 'projects/older-name.json').write_text(json.dumps({'match': [WORK_REMOTE], 'ignoreProjectInstructions': True}))
+        self.assertFalse(read().get('ignoreProjectInstructions'), 'switched off at home is off here too')
+
+    def test_import_takes_no_other_project_field(self):
+        self.provider('work', 'slack', [{'id': 'app', 'name': 'slack', 'kind': 'codex-app'}])
+        doc = reg.connector_catalog(self.cwd, identity=self.identity, remote=WORK_REMOTE)
+        for extra in ({'monitor': {}}, {'ignoreProjectInstructions': 'yes'}):
+            with self.assertRaises(reg.RegistryError):
+                reg.import_catalogs([dict(doc, projects={'shop': {'match': ['x'], **extra}})])
+        doc.pop('projects')
+        reg.import_catalogs([doc])                                  # a home that does not know the field yet
+
     def test_import_refuses_personal_or_credential_fields(self):
         with self.assertRaises(reg.RegistryError):
             reg.import_catalogs([{'version': 1, 'boundary': 'personal'}])

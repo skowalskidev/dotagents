@@ -542,6 +542,11 @@ asks since his previous message adding up) orders exactly those PRs: "merge both
 you to merge the 2 PRs", and a bare "yes" right after the ask; a PR asked about before his previous
 message is not covered. A general "merge everything", "proceed", or "continue" authorizes the direction,
 never the specific irreversible merge.
+DO read a leaning with his question about a PR as his merge word (24 Dec 2026: "I think maybe it's worth merging in", then
+"I already told you to merge that"): answer first. The answer bears him out: merge at once, both in one message. It goes
+against him, or shows a risk or cost he has not heard: say that and ask. A leaning with no question is the word as it
+stands. A wish with no leaning ("should we merge?"), "maybe later", a condition or another person's view is no word, and
+a hold wins. TEST: `bin/decision_ledger.test.py` logs his leaning and none of the look-alikes.
 **A forward or descriptive order is a decision, logged and carried out (28 Nov):** "merge it when you're done", "the one you're working on now" or "the new rule" orders the PR that work becomes. `bin/decision_ledger.py` (UserPromptSubmit, Stop, PostToolUse Bash) logs it from Simon's typed prompt to `.context/decisions.jsonl` with one Haiku step, binds it to the PR that matches (never one he excluded with "not N"), and surfaces it so the agent merges once the ship gate passes and CI is green, without being told twice; a later hold supersedes it. When a hook says "Logged decision", act on it.
 DO use a pinned `gh pr merge <N> -R github.com/<owner>/<name> --match-head-commit <head sha>`
 with the repository's merge method. Keep Simon's authorization and later holds attached to the PR;

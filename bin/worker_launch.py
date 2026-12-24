@@ -180,14 +180,22 @@ def config_draft(args):
     return bool(actual and expected and same_origin(actual,expected))
 
 
+# "No iPhone simulator." sent a browser job to the Mac at load 66 (24 Dec 2026). "Not only", "do not skip" and a ban that ends
+# ("not before", "until") still ask for it.
+RULED_OUT = re.compile(
+    r"\b(?:no|not|never|without|don['’]?t)\b(?:[ \t]+(?!(?:only|just|skip|forget|miss|omit|drop|leave|stop|but)\b)[\w-]+){0,4}?[ \t]+"
+    r"(?:simulators?|simctl|xcode(?:build)?)\b(?![^.\n]{0,60}\b(?:until|before|unless|yet|without)\b)", re.I)
+
+
 def native_parts(brief):
-    """Primary task and inlined task-file evidence, without the injected filesystem preamble or catalog."""
+    """Primary task and inlined task-file evidence, without the injected filesystem preamble or catalog, and without the
+    simulator or Xcode a brief rules out."""
     task = agent_setup.worker_task_text(task_brief(brief or ''))
     try:
         files = [text for _, text in brief_files(task)]
     except ValueError:
         files = []
-    return [task, *files]
+    return [RULED_OUT.sub(' ', text) for text in (task, *files)]
 
 
 def native_line(text):
@@ -243,13 +251,12 @@ def override_reason(args, target):
 
 
 def place_worker(args, boundary):
-    """Give remotes a bounded placement wait before a cool-orchestrator spill, outside the reservation lock."""
+    """Wait up to --wait-min for a machine with room, reading every machine again each time, outside the reservation lock."""
     started = time.monotonic()
     deadline = started + max(0, getattr(args, 'wait_min', 0.5)) * 60
     while True:
         remaining = deadline - time.monotonic()
-        first = time.monotonic() < min(deadline, started + machine_allocator.REMOTE_FIRST_S)
-        result = place_worker_once(args, boundary, remote_wait=first)
+        result = place_worker_once(args, boundary)
         if result[0] != machine_allocator.BUSY or remaining <= 0:
             return result
         print('waiting for headroom (%ds elapsed): %s' % (max(0, int(time.monotonic() - started)), result[2]),
@@ -257,7 +264,7 @@ def place_worker(args, boundary):
         time.sleep(min(machine_allocator.PLACE_RETRY_S, max(0, deadline - time.monotonic())))
 
 
-def place_worker_once(args, boundary, remote_wait=False):
+def place_worker_once(args, boundary):
     """Use the allocator's policy and reservation lock, never an implicit local fallback."""
     data = machine_allocator.read_registry()
     path = machine_allocator.reservations_path()
@@ -274,7 +281,8 @@ def place_worker_once(args, boundary, remote_wait=False):
         # A native task has only its platform eligible; CPU saturation does not send it to Linux.
         # The allocator retains its memory/thrash, subscription, readiness and boundary guards.
         task = {'boundary': boundary, 'kind': 'general', 'size': getattr(args, 'job', None) or machine_allocator.job_size(args.brief),
-                'stage': 'native' if needs == 'macos' else 'all', 'priority': priority, 'remote_wait': remote_wait,
+                'stage': 'native' if needs == 'macos' else 'all', 'priority': priority,
+                'mac_waits': machine_allocator.mac_waits(machine_allocator.read_parked()),
                 'setup': bool(getattr(args, 'setup', False)), 'worker_name': args.name, 'role': getattr(args, 'role', None)}
         replaced = os.environ.get('WORKER_SUCCEEDS')  # the terminal this one takes over from frees its place
         if replaced:
@@ -855,6 +863,8 @@ def sync_worker_catalog(on, boundary, run):
     try:
         result = run(machine_allocator.ssh_argv(on, timeout=8) + [command], input=json.dumps(docs),
                      capture_output=True, text=True, timeout=30)
+        if result.returncode == 0:
+            connector_fallback.registry.record_delivery(on, docs)
         return result.returncode == 0
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return False
@@ -1301,6 +1311,7 @@ def launch_worker(args, run, sleep, placement, before_start):
                 machine_allocator.log_rows([dict(t='placement', phase='started', at=machine_allocator.now(),
                     epoch=time.time(), machine=pick['name'], os=pick.get('os'),
                     expected_throughput=pick.get('expected_throughput'), free_cores=pick.get('free_cores'),
+                    finish_s=pick.get('finish_s'), soonest_s=pick.get('soonest_s'),
                     boundary=boundary, provider=provider, launch_id=args.launch_id,
                     placement_needs=args.placement_needs, receipt_needs=receipt_needs,
                     platform_receipt_matches=receipt_needs == args.placement_needs,
@@ -1388,7 +1399,7 @@ def main(argv=None):
         args.needs = 'any'
         print('worker_launch: --needs macos names no Mac-only operation or home-only login; use normal fleet placement', file=sys.stderr)
     if bare_linux_preference(args):
-        args.needs = None
+        args.needs = 'any'   # never None: the brief would be read again and could turn a job said to be Linux into Mac-only
         print('worker_launch: --needs linux ignored: the brief names no Linux work, so any machine with room and quota '
               'takes it (add --reason "<the Linux need>" when there is one)', file=sys.stderr)
     # A hand launch of queued work claims that queue row, so the queue never starts a second copy; an owned row

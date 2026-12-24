@@ -17,7 +17,7 @@ import sys
 from ci_checks import latest_checks
 
 FIELDS = """number title url state isDraft createdAt updatedAt mergedAt headRefOid mergeCommit { oid }
-author { login } mergeable mergeStateStatus reviewDecision
+author { login } body mergeable mergeStateStatus reviewDecision
 mergeQueueEntry { id } autoMergeRequest { enabledAt }
 commits(last: 1) { nodes { commit { oid messageHeadline statusCheckRollup { state } } } }
 comments(last: 30) { nodes { author { login } body createdAt } }"""
@@ -31,7 +31,21 @@ SEARCH = """query($search: String!, $endCursor: String) {
 QUERY = SEARCH % FIELDS
 
 
-def search(route, query, *, document=QUERY, timeout=120, expected_repo=None):
+# The PR body holds its one effect number (skill ship-pr § The Effect line). A line without its proof in brackets counts as none.
+EFFECT = re.compile(r'^\W*Effect:\W*?([+\-−–])\s*~?(\d[\d,.]*)\s+buyers? a week\b[^\n(]*\([^)\n]{3,}', re.I | re.M)
+
+
+def effect_of(body):
+    """Buyers a week from the PR's own Effect line: above 0 for a gain, below 0 for buyers lost now; None without one."""
+    found = EFFECT.search(body or '')
+    try:
+        number = float(found[2].rstrip('.,').replace(',', '')) if found else 0
+    except ValueError:
+        return None
+    return (number if found[1] == '+' else -number) if number else None
+
+
+def search(route, query, *, document=QUERY, timeout=120, expected_repo=None, aside=None):
     expected_viewer = route.login
     pages = route.graphql(document, search=query, timeout=timeout, verify_viewer=True)
     rows, expected = {}, None
@@ -48,7 +62,11 @@ def search(route, query, *, document=QUERY, timeout=120, expected_repo=None):
             raise RuntimeError("GitHub total changed during pagination; inventory is incomplete")
         if found.get('pageInfo', {}).get('hasNextPage') is True and index == len(pages) - 1:
             raise RuntimeError("Missing continuation page; inventory is incomplete")
+        if aside is not None:
+            aside.update({k: v for k, v in page['data'].items() if k == 'others' and v})
         for pr in found["nodes"]:
+            if 'body' in pr:
+                pr['effect'] = effect_of(pr.pop('body'))
             rows[pr["number"]] = pr
     if expected is None or len(rows) != expected:
         raise RuntimeError(f"Incomplete PR inventory: fetched {len(rows)} of {expected}; narrow the repo/date query")
@@ -295,15 +313,19 @@ def collect(cli, root, repo, session_prs, now, *, authored_only=False, individua
     options = {}
     if inventory_only:
         owner, name = repo.split('/')
-        identity = 'viewer { login } repository(owner:%s,name:%s){nameWithOwner}' % (json.dumps(owner), json.dumps(name))
+        identity = ('viewer { login } repository(owner:%s,name:%s){nameWithOwner} others: search(query:%s,type:ISSUE,first:100)'
+                    '{issueCount nodes{... on PullRequest{number title url author{login}}}}' % (json.dumps(owner), json.dumps(name),
+                    json.dumps(f'repo:{repo} is:pr is:open -author:{login}')))
         document = (SEARCH % FIELDS.split('comments(')[0]).replace('viewer { login }', identity)
-        options = dict(document=document, timeout=max(.01, deadline-time.monotonic()), expected_repo=repo)
+        aside = {}
+        options = dict(aside=aside, document=document, timeout=max(.01, deadline-time.monotonic()), expected_repo=repo)
     authored = authored_open(search(route, f"repo:{repo} is:pr is:open author:{login}", **options), repo, login)
     if authored_only:
         if not inventory_only:
             observe_base_failures(route,authored,3,repo=repo)
         return dict(repo=repo,viewer=login,at=now.isoformat(),prs=authored,
-                    authored_open=sorted(pr['number'] for pr in authored),review_requested=[],session_prs=[])
+                    authored_open=sorted(pr['number'] for pr in authored),review_requested=[],session_prs=[],
+                    **(dict(others=aside.get('others')) if inventory_only else {}))
     reviewing = search(route, f"repo:{repo} is:pr is:open review-requested:{login}")
     start = datetime.combine((now - timedelta(days=1)).date(), datetime.min.time(), tzinfo=timezone.utc)
     queried = search(route, f"repo:{repo} is:pr is:merged author:{login} merged:>={start.date()}")
@@ -749,7 +771,7 @@ def pr_context(roots, numbers, session='', handbacks=None, *, prs=None, history_
 # This fold reads every Claude transcript of the repository's checkouts once through the incremental
 # transcript index (bin/transcript_index.py) and keeps only turns whose typed prompt names a PR.
 PR_TURNS_FOLD = 'pr-turns'
-PR_TURNS_VERSION = '4'  # answers must fit the question, reply words kept; rebuild old rows once
+PR_TURNS_VERSION = '5'  # his dictated messages, orders and follow-ups count; rebuild old rows once
 PR_MENTION = re.compile(r'(?<![\w/.-])#?\d{3,6}\b|/pull/\d+|\bPR\s+\d+', re.I)
 
 
@@ -770,22 +792,55 @@ WORKER_OPENING = re.compile(r'\A\s*(?:<hc\b|<agent-worker-role|Read and do\b|You
 
 
 def _turn_init():
-    return {'open': [], 'said': [], 'worker': None}
+    return {'open': [], 'said': [], 'worker': None, 'last': None}
 
 
-# A long message he typed or dictated reaches the transcript as a pasted block. It is his when nothing else but pictures
-# stands in the message and the block opens with the PR's link (2026-12-23: a safety question about one PR was dropped).
+# A long message he typed or dictated reaches the transcript as a pasted block. It is SHOWN as his when nothing else but
+# pictures stands in the message, the block names a PR by its link, and it is neither an agent's message nor a formatted
+# text copied from elsewhere (2026-12-23: a safety question about one PR was dropped; 2026-12-24: one that opened with
+# "ok so for these" was dropped too). Showing only: decision_ledger.py reads typed words, so a paste never orders anything.
 PASTED_BLOCK = re.compile(r'<pasted_content\b[^>]*>([\s\S]*?)</pasted_content\b[^>]*>', re.I)
 OPENS_WITH_PR = re.compile(r'\A\s*(?:/[a-z][\w:-]*\s+)*https?://github\.com/[\w.-]+/[\w.-]+/pull/\d+\s+(?=[^\s<])', re.I)
+
+
+NAMES_PR_LINK = re.compile(r'https?://github\.com/[\w.-]+/[\w.-]+/pull/\d+', re.I)
+COPIED_TEXT = re.compile(r'^\s*(?:[-*•]\s|\d+[.)]\s|#{1,6}\s|\||>|```)|\*\*|\]\(https?:', re.M)
+AGENT_OPENING = re.compile(r'\A\s*(?:<(?:hc|agent)\b|\[?(?:from\s+)?(?:[\w-]+/)?t\d[\da-z]{1,3}\b[^:\]\n]{0,60}[:\]]|(?:READY|BLOCKED|DONE)\b)')
 
 
 def _own_words(text):
     import typed_messages
     own = typed_messages.own_text(text)
+    if AGENT_OPENING.match(own):
+        return ''
     if re.sub(r'\[Image #\d+\]', '', own).strip():
         return own
     blocks = (typed_messages.own_text(block) for block in PASTED_BLOCK.findall(text))
-    return next((block for block in blocks if OPENS_WITH_PR.match(block) and len(block) <= BRIEF_MIN_CHARS), own)
+    return next((block for block in blocks if len(block) <= BRIEF_MIN_CHARS and not AGENT_OPENING.match(block) and
+                 (OPENS_WITH_PR.match(block) or NAMES_PR_LINK.search(block) and not COPIED_TEXT.search(block))), own)
+
+
+# "I mean <link>" names the PR of the message before it; "also ..." without a number goes on about the PR just named.
+MEANS = re.compile(r"\A\W*(?:(?:sorry|no|oh|ah)\W+)*(?:(?:i|that'?s|it'?s|this is)\s+)?(?:mean[ts]?|meant|for|about|on)?\W*"
+                   r"(?:https?://\S+/pull/\d+\S*|#?\d{3,6})\W*\Z", re.I)
+CARRIES_ON = re.compile(r"\A\W*(?:(?:ok(?:ay)?|oh)\W+)?(?:also|and|but|plus|or|then|it|that|this)\b", re.I)
+FOLLOWS_S = 300
+
+
+def _follow_up(state, own, at):
+    """`own` with the PR it belongs to, when the message only makes sense beside the one before it."""
+    last, stamp, numbers = state.get('last'), obligations_stamp(at), _numbers(own) if PR_MENTION.search(own) else []
+    near = last and 0 <= stamp - last['at'] <= FOLLOWS_S
+    if near and numbers and not last['numbers'] and MEANS.match(own):
+        own = f"#{numbers[-1]}\n{last['text']}"
+    elif near and numbers == last['numbers'] and MEANS.match(own):
+        return ''  # the same message, recorded twice
+    elif near and not numbers and len(last['numbers']) == 1 and CARRIES_ON.match(own):
+        numbers = last['numbers']
+        own = f'#{numbers[0]}\n{own}'
+    if own.strip():
+        state['last'] = dict(at=stamp, text=own[:1000], numbers=numbers)
+    return own
 
 
 def _numbers(text):
@@ -822,8 +877,9 @@ def _turn_reply(state, text, at):
     for q in state['open']:
         late = obligations_stamp(at) - obligations_stamp(q['at']) > ANSWER_OPEN_S
         for n, lines in ({} if late else q['answers']).items():
-            line = answer_for(text, n, len(q['answers']) == 1 and not q['passed'], q['text'],
-                              first=not q['passed'], earlier=lines[0] if lines else '')
+            line = (order_report(text, n, len(q['answers']) == 1 and not q['passed'], q['text']) if q['order'] else
+                    answer_for(text, n, len(q['answers']) == 1 and not q['passed'], q['text'],
+                               first=not q['passed'], earlier=lines[0] if lines else ''))
             if line and line not in lines and (not lines or not set(_numbers(line)) - {n}):
                 q['answers'][n] = lines[:1] + [line]
                 q.setdefault('answer_at', {})[n] = at
@@ -842,7 +898,7 @@ def _turn_step(state, e, streams):
             if text.strip():
                 _turn_reply(state, text, str(e.get('timestamp') or ''))
                 for n, asked in ({} if state['worker'] else asked_words(text)).items():
-                    streams.append('asks', json.dumps([str(e.get('timestamp') or ''), n, *asked]) + '\n')
+                    streams.append('asks', json.dumps([str(e.get('timestamp') or ''), n, *asked, ask_question(text, n)]) + '\n')
                 state['said'] = [*state['said'], typed_messages._flat(text)][-SAID_KEPT:]
         return state
     text = None
@@ -863,14 +919,17 @@ def _turn_step(state, e, streams):
     if state['worker'] is None:
         state['worker'] = len(text) > BRIEF_MIN_CHARS or bool(BRIEF_MARKERS.search(text) or WORKER_OPENING.match(text))
     own = _own_words(text)
-    if own and not state['worker'] and len(own) <= TYPED_REPLY_CHARS:
-        streams.append('typed', json.dumps([str(e.get('timestamp') or ''), own]) + '\n')
+    typed = typed_messages.own_text(text)
+    if typed and own and not state['worker'] and len(typed) <= TYPED_REPLY_CHARS:
+        streams.append('typed', json.dumps([str(e.get('timestamp') or ''), typed]) + '\n')
+    own = _follow_up(state, own, str(e.get('timestamp') or ''))
     own = typed_messages.strip_echoes(own, state['said']) if PR_MENTION.search(own) else ''
     if PR_MENTION.search(own):
         numbers = _numbers(own)
         _turn_flush(state, streams, numbers)
         state['open'].append({'at': str(e.get('timestamp') or ''), 'cwd': str(e.get('cwd') or ''), 'text': own[:4000],
-                              'answers': {n: [] for n in numbers}, 'passed': False, 'worker': state['worker']})
+                              'answers': {n: [] for n in numbers}, 'passed': False, 'worker': state['worker'],
+                              'order': not his_ask(own[:4000], worker=state['worker'])})
     return state
 
 
@@ -980,16 +1039,20 @@ REMARK = re.compile(r"\b(?:i think|should|broken|wrong|confusing|instead|regress
 WANTS_TO_TEST = re.compile(r'\bi (?:\w+ )?(?:should|want|would like|need)\b.{0,20}\b(?:test|try|see)\b', re.I)
 
 
+def his_words(prompt):
+    """True for words of his own, a bare order included. An agent's message and a brief are not."""
+    import human_record, typed_messages
+    return not (len(prompt) > BRIEF_MIN_CHARS or BRIEF_MARKERS.search(prompt) or not typed_messages.own_text(prompt)
+                or human_record.is_brief(prompt, native=False))
+
+
 def his_ask(prompt, *, worker=False):
     """True for his own question or change request. An agent's message, a brief and a bare order are not one."""
-    import human_record, typed_messages
-    if len(prompt) > BRIEF_MIN_CHARS or BRIEF_MARKERS.search(prompt) or not typed_messages.own_text(prompt):
+    if not his_words(prompt):
         return False
     if worker and (not QUESTION.search(prompt) or re.match(r'\W*(?:orchestrator|reviewer)\b\s*[,:]', prompt, re.I)):
         return False  # in a worker's terminal another agent addresses it by its role
-    if not (QUESTION.search(prompt) or REMARK.search(prompt) and not WANTS_TO_TEST.search(prompt)):
-        return False
-    return not human_record.is_brief(prompt, native=False)
+    return bool(QUESTION.search(prompt) or REMARK.search(prompt) and not WANTS_TO_TEST.search(prompt))
 
 
 def question_for(prompt, n, *, verbatim=False):
@@ -999,7 +1062,12 @@ def question_for(prompt, n, *, verbatim=False):
     parts = [p.strip() for p in re.split(r'(?<=[?.!])\s+|\n+', prompt) if p.strip()]
     named = [p for p in parts if _mentions(p, n)]
     questions = [p for p in parts if '?' in p]
-    if named and re.fullmatch(r'\W*(?:https?://\S+|#?\d+)\W*', named[0]) and len(parts) > 1:
+    alone = [i for i, p in enumerate(parts) if _mentions(p, n) and set(_numbers(p)) == {n} and i]
+    if alone and len(set(_numbers(prompt))) > 1:
+        pick = parts[alone[0]:alone[0]+2]  # a message about several PRs: the sentence about this one alone, and the next
+        if len(pick) > 1 and set(_numbers(pick[1])) - {n}:
+            pick = pick[:1]
+    elif named and re.fullmatch(r'\W*(?:https?://\S+|#?\d+)\W*', named[0]) and len(parts) > 1:
         pick = named[:1] + (questions[:2] or parts[parts.index(named[0])+1:][:1])  # the link stands alone on its line
     elif named and any('?' in p for p in named):
         pick = [p for p in named if '?' in p]
@@ -1023,6 +1091,39 @@ DIRECT_ANSWER = re.compile(r"\A(?:[^\w]*(?:PR )?#\d+(?: \([^)]*\))?[^\w]*)?(?:ye
 # How the work is run, or a question back to him: never an answer about the change itself.
 HOUSEKEEPING = re.compile(r"\bbackground (?:job|task)\b|\bstalled\b|\bgo(?:es)? idle\b|\b(?:worker|agent) was closed\b|"
                           r"^[\W\d]*(?:should|shall|may|can) (?:i|we)\b", re.I)
+
+
+ORDER_STATE = re.compile(r"\b(?:merge[ds]?|merging|merge queue|queued|(?:is|goes|went|now) live|deploy\w*|on hold|held|holding|closed|done|"
+                         r"ordered|changed|removed|added|built|building|dropped|wait(?:s|ing)|blocked|conflicts?|fixed|posted|told|sent|stays?)\b", re.I)
+NOT_DONE = re.compile(r"\b(?:not|isn'?t|hasn'?t|haven'?t|until|once|will|I'?ll|being|queued|queue|in line|wait\w*|building|blocked|conflicts?|"
+                      r"ordered|next|goes|merging|deploying|holding|still|now working|working on|ready to|needs? your)\b", re.I)
+# An order to merge or deploy is reported by a merge state only, and only a finished one makes it done.
+MERGE_ORDER = re.compile(r"(?<!don't )(?<!dont )(?<!not )\b(?:merge|deploy|ship)\b", re.I)
+MERGE_STATE = re.compile(r"\b(?:merge[ds]?|merging|queued?|live|deploy\w*|on hold|held|blocked|conflicts?)\b", re.I)
+MERGE_DONE = re.compile(r"\b(?:merged|deployed|(?:is|are|went|goes|now) live)\b", re.I)
+
+
+def order_report(reply, n, only, order=''):
+    """What a delivered reply says became of his order about PR n: its line naming n with a state word, else (a first reply
+    to a one-PR order) a line naming no PR."""
+    body = re.split(r'(?m)^(?:#{1,4}\s+|\*\*)?(?:Needs you|Questions|Your call|Still open)\b', reply or '', maxsplit=1)[0]
+    state = MERGE_STATE if MERGE_ORDER.search(order.replace('’', "'")) else ORDER_STATE
+    lines = [l for l in body.splitlines() if l.strip() and not ANSWER_SKIP.match(l) and not HOUSEKEEPING.search(l)
+             and not REPLY_TOKEN.search(l) and state.search(l) and len(re.findall(r'[A-Za-z]{2,}', l)) > 2]
+    return plain_line(next((l for l in lines if _mentions(l, n)), '') or
+                      next((l for l in lines if only and not _numbers(l)), ''))
+
+
+def _with_list(lines, line):
+    """A line that ends in a colon answers nothing by itself: the short list under it is the answer."""
+    if not line.rstrip(' *_').endswith(':') or line not in lines:
+        return line
+    under = []
+    for item in lines[lines.index(line)+1:]:
+        if not re.match(r'\s*(?:[-*•]|\d+[.)])\s', item) or len(under) == 3:
+            break
+        under.append(re.sub(r'^\s*(?:[-*•]|\d+[.)])\s+', '', item))
+    return ' '.join([line, *under])
 
 
 def answer_for(reply, n, only, question='', *, first=True, earlier=''):
@@ -1053,10 +1154,11 @@ def answer_for(reply, n, only, question='', *, first=True, earlier=''):
                 for about in (_topic(plain_line(x, len(x)+1)) for x in sentences if not REPLY_TOKEN.search(x)):
                     count = len(about & subject)
                     follow_up = earlier and count and 2 <= len(about & (subject | _topic(earlier))) >= .4 * len(about)
-                    fit, shared = fit or count >= 2 or bool(follow_up), max(shared, count)
+                    corrects = count and re.search(r'\b(?:correction|corrected|i was wrong)\b', l, re.I)
+                    fit, shared = fit or count >= 2 or bool(follow_up or corrects), max(shared, count)
             if fit:
                 fits.append((direct, shared, l))
-        return plain_line(max(fits, key=lambda row: row[:2])[2]) if fits else ''
+        return plain_line(_with_list(lines, max(fits, key=lambda row: row[:2])[2])) if fits else ''
     pick = (prose or (others if only else []) or named or [''])[0]
     return plain_line(pick)
 
@@ -1108,7 +1210,8 @@ def transcript_history(roots, wanted, *, budget=60.0, days=45, max_backlog=None,
             continue
         last_read_at = time.time()
         for stamp, cwd, prompt, answers, *worker in turns:
-            if not his_ask(prompt, worker=any(worker[:1])) or agent_sends.noted(prompt, obligations_stamp(stamp)):
+            asked = his_ask(prompt, worker=any(worker[:1]))
+            if not (asked or not any(worker[:1]) and his_words(prompt)) or agent_sends.noted(prompt, obligations_stamp(stamp)):
                 continue  # the second: an agent's send that lost its label (bin/agent_sends.py)
             try:
                 here = Path(cwd).resolve() if cwd else None
@@ -1125,7 +1228,8 @@ def transcript_history(roots, wanted, *, budget=60.0, days=45, max_backlog=None,
                 found[n].append(dict(q=q, verbatim_q=question_for(prompt, n, verbatim=True),
                                     a=a, later=later, at=obligations_stamp(stamp),
                                     answer_at=obligations_stamp((worker[1:] or [{}])[0].get(n)), corrected=bool(
-                    re.search(r'\b(?:correction|corrected|actually)\b', a, re.I)), verified=bool(a), source='session'))
+                    re.search(r'\b(?:correction|corrected|actually)\b', a, re.I)), verified=bool(a),
+                                    source='session' if asked else 'said'))
         if progress and time.monotonic()-last_published >= 5:
             still(index)
             progress(found, unread+len(paths)-index-1, read_at=last_read_at)
@@ -1179,6 +1283,27 @@ def asked_words(text):
     return found
 
 
+def _says_something(text):
+    """False for what a line keeps once its reply words are taken out, such as "· / ?"."""
+    return len(re.findall(r'[A-Za-z]{2,}', text or '')) > 1
+
+
+def ask_question(text, n):
+    """The words that put the choice about PR n to him: the line's own question, else the line above its reply words."""
+    lines, before = text.splitlines(), ''
+    for line in lines:
+        tokens = [m[1] for m in REPLY_TOKEN.finditer(line)]
+        if tokens and (n in _numbers(' '.join(tokens)) or n in _numbers(line)) and n in asked_words(line):
+            own = plain_line(re.sub(r'\bReply\b.*', '', REPLY_TOKEN.sub('', line)), 400)
+            asked = [x for x in re.split(r'(?<=[.?!])\s+', own) if x.endswith('?')]
+            asked = [x for x in asked if _says_something(x)]
+            return (asked[-1] if asked else before).strip(' :')
+        if line.strip() and not tokens:
+            before = plain_line(line, 200)
+            before = before if re.search(r'[?:]\W*$', line) else ''
+    return ''
+
+
 def standing_asks(repo, reports_dir=None):
     """{pr: dict(words, pick, left, at, since)} from the newest standing list that names this repository's PRs."""
     reports = Path(reports_dir) if reports_dir else Path.home() / '.local' / 'state' / 'agents' / 'worker-reports'
@@ -1189,7 +1314,7 @@ def standing_asks(repo, reports_dir=None):
         since = getattr(path.stat(), 'st_birthtime', at)
     except StopIteration:
         return {}
-    found, left, columns, idle = {}, {}, [], False
+    found, left, columns, idle, questions = {}, {}, [], False, {}
     for line in text.splitlines():
         if line.startswith('#'):
             columns, idle = [], bool(NOTHING_NEEDED.search(line))
@@ -1207,11 +1332,12 @@ def standing_asks(repo, reports_dir=None):
         if idle:
             for n in subject[:1]:
                 found.pop(n, None)
-                left[n] = plain_line(cells[-1], 90)
+                left[n] = plain_line(cells[-1])
             continue
         if columns and columns[0] != 'reply':
             continue
         words = [w.strip(' *`') for w in re.split(r'\s*/\s*|,\s*(?=\*\*)', cells[0]) if w.strip(' *`-:')]
+        asked = next((plain_line(c, 200) for c in cells[1:] if c.rstrip(' *').endswith('?')), '')
         numbers = list(dict.fromkeys(n for w in words for n in _numbers(w))) or subject[:1]
         advice = cells[-1].strip(' *`').casefold()
         for n in numbers:
@@ -1221,21 +1347,23 @@ def standing_asks(repo, reports_dir=None):
             left.pop(n, None)
             found.pop(n, None)
             _add_words(found, [n], own, pick)
+            questions[n] = asked
     return {**{n: dict(words=[], pick='', left=why, at=at, since=since) for n, why in left.items()},
-            **{n: dict(words=words, pick=pick, left='', at=at, since=since) for n, (words, pick) in found.items()}}
+            **{n: dict(words=words, pick=pick, left='', at=at, since=since, question=questions.get(n, ''))
+               for n, (words, pick) in found.items()}}
 
 
 def latest_asks(rows, before=None):
-    """{pr: [stamp, words, pick]}: the newest ask in the replies. A short repeat keeps the fuller words before it."""
+    """{pr: [stamp, words, pick, question]}: the newest ask in the replies. A short repeat keeps the fuller words before it."""
     latest = {n: list(row) for n, row in (before or {}).items()}
-    for at, n, words, pick in sorted(rows, key=lambda row: str(row[0])):
+    for at, n, words, pick, *question in sorted(rows, key=lambda row: str(row[0])):
         old = latest.get(n)
         stamp = at if isinstance(at, (int, float)) else obligations_stamp(at)
         if old and stamp < old[0]:
             continue
         if old and set(words) <= set(old[1]):
-            words, pick = old[1], old[2] or pick
-        latest[n] = [stamp, words, pick]
+            words, pick, question = old[1], old[2] or pick, question if any(question) else old[3:]
+        latest[n] = [stamp, words, pick, *question]
     return latest
 
 
@@ -1264,7 +1392,7 @@ def open_replies(snapshot, facts, reports_dir=None):
         ask = listed.get(n)
         said = facts.get('asked', {}).get(n)
         if said and time.time() - said[0] <= REPLY_WORDS_DAYS * 86400 and (not ask or said[0] > ask['at']):
-            ask = dict(words=said[1], pick=said[2], left='', at=said[0], since=said[0])
+            ask = dict(words=said[1], pick=said[2], left='', at=said[0], since=said[0], question=(said[3:] or [''])[0])
         if not ask:
             continue
         ask = dict(ask, words=[] if _answered(n, ask, typed) else ask['words'])
@@ -1331,6 +1459,8 @@ def merge_history(context, sessions, decisions, comments, *, typed=True):
     questions = {' '.join(q['q'].casefold().split()): dict(q, verified=bool(q.get('a'))) for q in context.get('questions', [])
                  if q.get('a') or not any(abs(q.get('at', 0) - at) <= 5 for at in answered)}  # one message: its answered row covers it
     for q in sessions + comments:
+        if typed and q.get('source') == 'said':
+            continue  # his orders stand in the glance table only: the details show signed decisions
         key = ' '.join(q['q'].casefold().split())
         old = questions.get(key)
         if old is None or (q['at'] >= old.get('at', 0) and q.get('a')) or (not old.get('a') and q.get('a')):
@@ -1580,8 +1710,10 @@ def pr_heading(pr, urls):
 def reply_links(words, urls):
     replies = []
     for word in words:
-        ref = re.fullmatch(r'[^/#\[\]]*?(?<!\w)#(\d+)',word)
+        ref = re.fullmatch(r'[^/#\[\]]*?(?<!\w)#?(\d+)',word)
         label = link_pr_mentions(word,urls)
+        if ref and ref[1] in urls and label == word:
+            label = '['+word+']('+urls[ref[1]]+')'
         if ref and ref[1] in urls:
             token = '#'+ref[1]
             url = urls[ref[1]]
@@ -1591,7 +1723,7 @@ def reply_links(words, urls):
     return ' or '.join(replies)
 
 
-GLANCE_HEADER = '| PR | Your questions and the answers | Your reply now |'
+GLANCE_HEADER = '| PR | Your questions and the answers | Ready to merge | My pick |'
 
 
 def split_glance_table(text):
@@ -1638,46 +1770,130 @@ def merge_gap(pr, history, asked_at=0):
     """What is missing before he can be asked for a merge word, or ''. An ask newer than the answer replaces that answer."""
     if pr.get('mergeable') == 'CONFLICTING' or pr.get('mergeStateStatus') == 'DIRTY':
         return 'merge conflicts'
+    return 'the last answer says not to merge yet' if not_yet(history, asked_at) else ''
+
+
+def not_yet(history, asked_at=0):
+    """Whether the newest answer to a question of his says to wait, and no newer ask replaced it."""
     import typed_messages
-    newest = max((q for q in history.get('typed_questions', history.get('questions', [])) if q.get('a') and q.get('source') != 'PR comment'),
+    newest = max((q for q in history.get('typed_questions', history.get('questions', [])) if q.get('a') and q.get('source') not in ('PR comment', 'said')),
                  key=lambda q: q.get('at', 0), default={})
     text = (newest.get('later') or newest.get('a') or '').translate(typed_messages.APOSTROPHES)
     answered_at = newest.get('answer_at') or newest.get('at', 0) + ANSWER_OPEN_S  # an older row lacks it: the latest it can be
-    return 'the last answer says not to merge yet' if NOT_YET.search(text) and asked_at <= answered_at else ''
+    return bool(NOT_YET.search(text) and asked_at <= answered_at)
 
 
-def glance_question(history, viewer, url):
-    candidates = history.get('typed_questions', history.get('questions', []))
-    rows = [q for q in candidates if q.get('q') and q.get('source') != 'PR comment' and
-            plain_line(q.get('verbatim_q') or q['q'], len(q.get('verbatim_q') or q['q'])+1)]
-    # Rows saved by an older version may still hold an agent's message.
+ASKED_SHOWN, ANSWER_SHOWN = 110, 150  # one line per pair, cut between words
+CORRECTS = re.compile(r"\b(?:correction|corrected|actually|no longer|i was wrong|you'?re right|instead|i'?d (?:close|merge|keep|hold|drop)|"
+                      r"(?:do not|don'?t) (?:merge|close))\b", re.I)
+
+
+def _short(text, limit, n=''):
+    """One line of at most `limit` characters, whole sentences first, without the row's own number in front."""
+    text = plain_line(text, len(text)+1)
+    if n:
+        text = re.sub(r'^(?:\W*#?' + n + r'\b[\s:,.*-]*)+(?=\S)', '', text)
+    text = sentence_excerpt(text, limit)
+    return text if len(text) <= limit+1 else text[:limit].rsplit(' ', 1)[0]+'…'
+
+
+def glance_pairs(history, n=''):
+    """[(epoch, 'Q' or 'You said', his words, what became of them)]: every pair, oldest first."""
     import typed_messages
-    rows = [q for q in rows if (his_ask if q.get('source') == 'session' else typed_messages.own_text)(q.get('verbatim_q') or q['q'])]
-    rows.sort(key=lambda q: q.get('at', 0), reverse=True)
-    open_question = any(not q.get('a') or q.get('pending') for q in rows)
-    parts = []
-    selected = rows[:3]
-    opened = next((q for q in rows if not q.get('a') or q.get('pending')), None)
-    if opened and opened not in selected:
-        selected = selected[:2]+[opened]
-    for q in selected:
-        text = q.get('verbatim_q') or q['q']
-        value = q.get('later') or q.get('a') or ''
-        answer = ('**open** (not answered yet)' if not q.get('a') or q.get('pending') else
-                  sentence_excerpt(plain_line(value, len(value)+1)) or 'answer withheld')
-        parts.append(sentence_excerpt(plain_line(text, len(text)+1))+' '+answer)
-    if len(rows) > 3:
-        parts.append(f"[+{len(rows)-3} more]({url})")
-    if not rows and not was_read(history):
-        parts.append('not read yet')
-    return '<br>'.join(map(cell, parts)) if parts else 'none', open_question
+    pairs, seen = [], set()
+    for q in history.get('typed_questions', history.get('questions', [])):
+        words = q.get('verbatim_q') or q.get('q') or ''
+        # Rows saved by an older version may still hold an agent's message.
+        if q.get('source') == 'PR comment' or not (his_ask if q.get('source') == 'session' else typed_messages.own_text)(words):
+            continue
+        shown = _short(words, ASKED_SHOWN, n)
+        if not shown:
+            continue
+        asked, first, later = q.get('source') != 'said' and bool(QUESTION.search(words)), q.get('a') or '', q.get('later') or ''
+        value = '' if q.get('pending') else later if later and (not asked or CORRECTS.search(later.translate(typed_messages.APOSTROPHES))) else first
+        said = _short(value, ANSWER_SHOWN, n)
+        if asked:
+            result = '**not answered yet**' if not value else 'A: ' + (said or 'answer withheld')
+        else:
+            finished = MERGE_DONE if MERGE_ORDER.search(words.replace('’', "'")) else ORDER_STATE
+            result = 'Doing: no report yet' if not said else ('Doing: ' if NOT_DONE.search(said) or not finished.search(said) else 'Done: ') + said
+        seen.add(typed_messages._flat(words))
+        pairs.append((q.get('at', 0), 'Q' if asked else 'You said', shown, result))
+    for d in history.get('decisions', []):  # an order typed in a chat this read does not cover
+        quote = typed_messages._flat(d.get('quote'))
+        if d.get('status') in ('pending', 'queued', 'waiting') and quote and not any(quote[:60] in known or known in quote for known in seen):
+            pairs.append((d.get('at', 0), 'You said', _short(d['quote'], ASKED_SHOWN, n),
+                          'Doing: ' + ('held' if d.get('action') == 'hold' else f"your {d.get('action')} order is {d['status']}")))
+    return sorted(pairs, key=lambda row: row[0])
+
+
+def glance_cell(history, n, urls, ask=''):
+    """Every pair on its own line; the one open question to him last, in bold, with its reply words."""
+    lines = [link_pr_mentions(cell(f'{label}: {words} → {result}'), urls) for _, label, words, result in glance_pairs(history, n)]
+    if not lines and not was_read(history):
+        lines.append('not read yet')
+    return '<br>'.join(lines + ([ask] if ask else [])) or '-'
+
+
+# A row without its own number stands below the rows with one, in this order. The word that comes first in the list wins.
+EFFECT_STEPS = (r'\bpay(?:s|ing|ment\w*|wall\w*)?\b|check-?out|\bbuy\w*|\bplans?\b|\bpric\w+|\btrial|\bpurchas\w+|\bseats?\b',
+                r'\bsign(?:s|ed)?[- ]?(?:up|in)\b|\blog[- ]?in\b|\bonboard\w*', r'\bfirst[- ](?:result|search|visit|time|run)\w*|\bdeals?\b|\bresults?\b',
+                r'\bupgrad\w+', r'\bnotif\w+|\bemails?\b|\bcards?\b|\bmembers?\b|\bchat\b|\bvoice\b|\bsettings\b')
+
+
+def effect_rank(pr):
+    """Buyers lost now, then the largest expected gain, then no number by the step its title names."""
+    effect = pr.get('effect')
+    if effect:
+        return (0 if effect < 0 else 1, -abs(effect))
+    return (2, next((i for i, words in enumerate(EFFECT_STEPS) if re.search(words, pr['title'], re.I)), len(EFFECT_STEPS)))
 
 
 def glance_heading(pr):
-    title = re.sub(r'^(?:[\w-]+)(?:\([^)]*\))?!?:\s*', '', pr['title'])
+    title = re.sub(r'^(?:[\w-]+)(?:\([^)]*\))?!?:\s*', '', re.sub(r'^(?:\[[^\]]*\]\s*)+', '', pr['title']))
     title = re.sub(r'`[^`]*`|\b[\w./-]+\.(?:py|js|ts|tsx|sh|md|json)\b|\b\w+\([^)]*\)|\b\w*_\w+\b', '', title)
-    title = ' '.join(title.split()).strip(' :-') or 'Update this change'
+    words = title.strip(' :-').split() or 'Update this change'.split()
+    title = ' '.join(words[:8]).rstrip(',:;(') + ('…' if len(words) > 8 else '')
     return f"[PR #{pr['number']} {cell(title)}]({pr['url']})"
+
+
+def glance_ready(pr, facts, history, wait):
+    """'Yes', or 'No: ' and the reason. Being behind main or in conflict with it is routine and never the reason."""
+    n = str(pr['number'])
+    ci, action = ci_state(pr), facts['actions'].get(n)
+    if pr.get('mergeQueueEntry') or pr.get('autoMergeRequest'):
+        return 'Yes, in the merge queue'
+    reason = ('draft' if pr['isDraft'] else 'checks fail' if ci == 'fail' else 'checks still run' if ci == 'pending' else
+              'changes requested' if pr.get('reviewDecision') == 'CHANGES_REQUESTED' else
+              'review required' if pr.get('reviewDecision') == 'REVIEW_REQUIRED' else
+              'open review finding' if pending_findings(history, pr['headRefOid'], action) else
+              'last answer says wait' if wait else
+              'no checks seen' if ci != 'pass' else
+              '' if (ready_at_head(facts.get('proven') or facts.get('ready', {}), n, pr['headRefOid']) or
+                     action and action.get('kind') == 'merge' and action.get('head') == pr['headRefOid']) else
+              'no proof at this head')
+    return 'No: ' + reason if reason else 'Yes'
+
+
+def pick_label(word):
+    """The short pick a reply word stands for."""
+    return ('Merge now' if MERGE_WORD.match(word) else 'Close now' if re.match(r'close\b', word, re.I) else
+            'On hold' if re.match(r'(?:hold|wait|later|not yet)\b', word, re.I) else
+            'Your test' if re.search(r'\b(?:test|try|tested|walk|looks?|reviewed)\b', word, re.I) else 'Your answer')
+
+
+def glance_others(others):
+    """Other people's open PRs, one row per person."""
+    people = {}
+    for pr in (others or {}).get('nodes') or []:
+        if pr.get('number'):
+            people.setdefault((pr.get('author') or {}).get('login') or 'unknown', []).append(pr)
+    rows = []
+    for name, prs in sorted(people.items(), key=lambda row: row[0].casefold()):
+        links = [glance_heading(pr).replace('[PR #', '[#', 1) for pr in sorted(prs, key=lambda pr: -pr['number'])]
+        rows.append(f"| {cell(name)} ({len(prs)}) | {'<br>'.join(links)} | - | Theirs |")
+    left = (others or {}).get('issueCount', 0) - sum(map(len, people.values()))
+    return rows + ([f'| Others | {left} more open, not listed | - | Theirs |'] if left > 0 else [])
 
 
 def facts_path(root):
@@ -1782,6 +1998,11 @@ def cached_projection(snapshot, saved, *, live, changed=()):
     facts['other_actions'] = [dict(row, refreshing=not complete or '' in changed)
                               for row in old.get('other_actions', current.get('other_actions', []))]
     facts['refreshing'], facts['withheld'] = refreshing, withheld
+    # The verdict column reads proof bound to its head. The reply word itself still waits for the refresh.
+    facts['proven'] = {pr: rows | {('report', heads[pr])} if old.get('actions', {}).get(pr, {}).get('kind') == 'merge' and
+                       old['actions'][pr].get('head') == heads.get(pr) else rows
+                       for pr in wanted for rows in [set(ready.get(pr, ())) | set(ready.get('*', ()))]}
+    facts['was'] = {n: pick_label((old.get('actions', {}).get(n) or {}).get('replies', ['merge'])[0]) for n in withheld if old}
     return facts
 
 
@@ -1905,9 +2126,10 @@ def render_orchestrator(snapshot, facts):
                     live_merge_clean(pr) and not pr.get('autoMergeRequest') and
                     not pr.get('mergeQueueEntry') and ready_at_head(facts.get('ready', {}), n, pr['headRefOid']))
         offered = words or (action or {}).get('replies') or ([f'merge #{n}'] if reported else [])
-        note = ''
+        note = gap = ''
+        since = (listed or action or {}).get('since') or (action or {}).get('at') or 0
         if any(MERGE_WORD.match(w) for w in offered):
-            gap = merge_gap(pr, history, (listed or action or {}).get('since') or (action or {}).get('at') or 0)
+            gap = merge_gap(pr, history, since)
             if gap and not all(ONLY_MERGE.fullmatch(w) for w in offered):
                 if MERGE_WORD.match(offered[0]) or not any(re.match(r'close\b', w, re.I) for w in offered):  # the pick stands first
                     note = ', takes effect once ' + ('the conflicts are gone' if gap == 'merge conflicts' else 'it can merge')
@@ -1958,37 +2180,62 @@ def render_orchestrator(snapshot, facts):
             reason = 'Your review is pending' if action['kind']=='feedback' else 'Your decision is pending'
         else:
             reason = detail
+        verdict = glance_ready(pr, facts, history, bool(offered) and not_yet(history, since))
+        if verdict == 'Yes' and not merge_ready:  # the table and the details never disagree
+            merge_ready, reason = True, 'Checks and proof hold at this head' + (', main is merged in at merge time' if refresh else '')
         context = context_lines(history,merge_ready,reason,pr.get('headRefOid'))
         detail += ''.join('<br>• '+line for line in context)
         row = f"| {pr_heading(pr,urls)} | {cell(link_pr_mentions(detail,urls))} | {ci} | {cell(owner or 'Owner unconfirmed')} |"
         groups[group].append((-(action.get('at') or 0 if group == 'Actionable' else 0), pr['number'], row))
-        questions, unanswered = glance_question(history, snapshot['viewer'], pr['url'])
         unverified = (facts['unknown'] and not action and not pr['isDraft'] and ci not in ('fail', 'pending')
                       and group != 'Merging' and (facts.get('workers_missing') or n in facts.get('unverified_prs', [])))
-        # No words anywhere means nothing, once the replies that could hold them were read.
+        # No words anywhere means nothing waits for him, once the replies that could hold them were read.
         read = group == 'Merging' or was_read(history) and not facts.get('asks_unread')
-        reply = 'not verified' if unverified else 'nothing' if read else 'not read yet'
-        if words:
-            reply = reply_links(words, urls)
-            if listed['pick'] in words:
-                reply = reply.replace('’', '’ (my pick)', 1)
-            reply += note
-        elif listed:
-            reply = 'nothing' + (', left: ' + cell(listed['left']) if listed['left'] else '')
-        elif n in facts.get('refreshing', set()):
-            # Only a saved reply that waits for its check, or a first read, says so.
-            reply = ('being refreshed' if n in facts.get('withheld', facts['refreshing']) else 'nothing' if read else 'not read yet')
-        elif group == 'Actionable':
-            reply = reply_links(action.get('replies', [f'merge #{n}']), urls) + note
-        glance.append((not unanswered, group != 'Actionable', pr['number'],
-                       f'| {glance_heading(pr)} | {link_pr_mentions(questions, urls)} | {reply} |'))
-    lines = [GLANCE_HEADER, '|---|---|---|'] + [row for *_, row in sorted(glance)]
+        replies = words or (action.get('replies', [f'merge #{n}']) if group == 'Actionable' and not listed else [])
+        ask, state = '', ''
+        if replies:
+            chosen = listed['pick'] if words and listed['pick'] in words else replies[0]
+            shown = reply_links(replies, urls)
+            if words and listed['pick'] in words:
+                shown = shown.replace('’', '’ (my pick)', 1)
+            question = (listed or {}).get('question') or ''
+            question = question if _says_something(question) else (not words and action.get('kind') in ('decision', 'feedback') and
+                                                          _short(action.get('detail') or '', ANSWER_SHOWN, n)) or (
+                'Merge it now?' if MERGE_WORD.match(chosen) else 'Merge or close it?' if re.match('close', chosen, re.I) else 'Which one?')
+            ask = f"**{link_pr_mentions(cell(question), urls)}** {shown}{note}"
+            pick = pick_label(chosen)
+            if pick == 'Merge now' and not verdict.startswith('Yes'):
+                pick = 'Your answer'  # his word may stand before the proof does; the table never calls that mergeable now
+            if pick in ('Merge now', 'Close now'):
+                pick += ': ' + reply_links([chosen], urls)
+        else:
+            if listed and listed['left']:
+                ask = 'Left: ' + cell(plain_line(listed['left'], ANSWER_SHOWN))
+            held = any(d.get('action') == 'hold' and d.get('status') in ('pending', 'waiting') for d in history.get('decisions', []))
+            held = held or bool(re.search(r'\bon hold\b', (listed or {}).get('left') or '', re.I))
+            pick = ('Merging' if group == 'Merging' else 'On hold' if held else
+                    'Walk running' if re.search(r'\bwalk', str(owner or ''), re.I) else 'Fixing')
+            if group != 'Merging' and not listed and n in facts.get('refreshing', set()):
+                # Only a saved reply that waits for its check, or a first read, says so.
+                if n in facts.get('withheld', facts['refreshing']):
+                    pick, state = facts.get('was', {}).get(n) or pick, 'being refreshed'
+                elif not read:
+                    state = 'not read yet'
+            elif unverified:
+                state = 'not verified'
+            elif not read:
+                state = 'not read yet'
+        glance.append((effect_rank(pr), pr['number'], f"| {glance_heading(pr)} | {glance_cell(history, n, urls, ask)} | "
+                       f"{verdict} | {pick}{', ' + state if state else ''} |"))
+    lines = [GLANCE_HEADER, '|---|---|---|---|'] + [row for *_, row in sorted(glance)] + glance_others(snapshot.get('others'))
     stamp = facts.get('questions_at')
     read_at = datetime.fromtimestamp(stamp).astimezone() if stamp is not None else None
     clock_format = '%H:%M' if read_at and read_at.date() == datetime.now().astimezone().date() else '%d %b %H:%M'
     questions_age = ('Questions as of '+read_at.strftime(clock_format)
                      if stamp is not None else ('Questions not read yet' if facts.get('cached') else 'Questions just read'))
     unread = max([h.get('unread', 0) for h in facts.get('history', {}).values()] or [0])
+    if stamp is not None and (minutes := int((time.time()-stamp)//60)) >= 1:
+        questions_age += f' ({minutes} min ago)' if minutes < 120 else f' ({minutes//60} h ago)'
     lines.extend(['', questions_age+'.'])
     if unread:
         lines.append(f'{unread} chats not read yet.')
@@ -2020,9 +2267,11 @@ def record_qa(snapshot, facts):
         import orchestrator_log
         history = facts.get('history', {})
         with_qa = sum(1 for pr in snapshot['prs'] if (history.get(str(pr['number'])) or {}).get('questions'))
+        pairs = [row for pr in snapshot['prs'] for row in glance_pairs(history.get(str(pr['number'])) or {})]
         unread = max([(h or {}).get('unread', 0) for h in history.values()] or [0])
         row = dict(t='pr-status-qa', at=datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
                    rows=len(snapshot['prs']), with_qa=with_qa, unread=unread, missing=0,
+                   pairs=len(pairs), unanswered=sum('not answered yet' in row[3] for row in pairs),
                    cached=bool(facts.get('cached')))
         orchestrator_log._append([row], orchestrator_log.log_path())
         return row
@@ -2132,7 +2381,7 @@ def full_orchestrator_facts(root, snapshot, history_seconds, *, deadline=None):
         # A chat read that is not finished adds to the saved reply words, and never drops them.
         partial = 'asked' not in facts or any(h.get('chats_unread', h.get('unread')) for h in facts.get('history', {}).values())
         asked = {n: row for n, row in (previous.get('asked', {}) if partial else {}).items() if n in wanted}
-        current = dict(facts, history=history, asked=latest_asks(((at, n, w, pick) for n, (at, w, pick) in
+        current = dict(facts, history=history, asked=latest_asks(((at, n, *rest) for n, (at, *rest) in
                                                                   facts.get('asked', {}).items()), asked),
                        typed=(facts.get('typed') or previous.get('typed', [])) if partial else facts['typed'])
         stamps = [h['questions_at'] for h in facts.get('history', {}).values() if h.get('questions_at') is not None]
