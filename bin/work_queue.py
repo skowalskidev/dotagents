@@ -1370,12 +1370,13 @@ def cmd_resume(_args):
     return 0
 
 
-def quota_hold():
+def quota_hold(asked=False):
     """True while every subscription is past its floor or soft stop: the one standing reason a machine may sit idle
     with work queued (Simon 2026-12-11: "keep working until they've done all what i asked ... except for the quota
     rules"). bin/subscription_balance.py and bin/quota_resume.py own those rules. A pause (above) holds through the same
-    gate, so no path that starts work can miss it."""
-    if paused():
+    gate, so no path that starts work can miss it. asked: the start is a launch an agent asked for by name, which a
+    pause does not hold; every other gate here does."""
+    if not asked and paused():
         return True
     try:
         import quota_resume
@@ -1765,6 +1766,7 @@ def cmd_started(args):
         name = machine_of(args.worker, machines)
         actual = alloc.machine_alias({'machines': list(machines.values())}, name)
         r.update(worker=args.worker, state='running', to=(actual or {}).get('name', name))
+        r.pop('asked_by', None)
         if r.get('decision_id'):
             with alloc.migration_log(history=False) as (_, append):
                 append(dict(t='queue-started', decision_id=r['decision_id'], at=alloc.now(),
@@ -2097,7 +2099,7 @@ def launch_lock(claim):
 def cmd_launch(args):
     """Serialize a given native launch while letting unrelated queue writers proceed during startup."""
     import worker_launch
-    if paused():
+    if paused() and not any(r.get('decision_id') == args.claim and asked_by_name(r) for r in alloc.read_parked()):
         print('not launched: the queue is ' + paused())
         return 75
     with launch_lock(args.claim):
@@ -2156,6 +2158,8 @@ def release_claim(rows, row, reason):
     with alloc.migration_log(history=False) as (_, append):
         append(dict(t='queue-requeued', at=alloc.now(), decision_id=decision_id, label=row['label'], reason=reason))
     clear_claim(row)
+    if asked_by_name(row):
+        row['not_started'] = str(reason)[:300]
     if brief_guard(reason):
         # Its brief fails the same check on every machine: retrying it first would hold every free slot.
         prior = row.get('brief_refused') or {}
@@ -2486,12 +2490,18 @@ def terminal_for_row(row, terms, taken=(), receipts=None):
     return None, None
 
 
+MAYBE_STARTED = 'maybe started'
+
+
 def bind_row(row, address, why, ts=None, machines=None):
     """Bind a row to the live worker already doing it, journalled like a started claim."""
     machines = machines_by_name() if machines is None else machines
     name = machine_of(address, machines)
     actual = alloc.machine_alias({'machines': list(machines.values())}, name)
     row.pop('hand_claim', None)
+    row.pop('asked_by', None)   # it has a worker: nothing is left to tell its caller
+    if str(row.get('discovery_hold')).startswith(MAYBE_STARTED):
+        row.pop('discovery_hold')   # the worker was found
     row.update(state='running', worker=address, to=(actual or {}).get('name', name), bound_at=now_ts() if ts is None else ts,
                bound_by=why)
     with alloc.migration_log(history=False) as (_, append):
@@ -2525,6 +2535,69 @@ def bind_live_owners(rows, terms, ts=None, apply=True, machines=None):
 
 
 
+def asked_by_name(row):
+    """A row a named launch left behind: a pause stops automatic starts, never this one. enqueue_busy_launch has always
+    marked its rows auto_launch, so rows from before this rule carry the mark too."""
+    return bool(row.get('auto_launch'))
+
+
+def _mark(row, job):
+    if row.get('asked_by') != job.get('asked_by'):
+        row.pop('told_late', None)
+        row.pop('asked_at', None)
+    row.setdefault('asked_at', now_ts())
+    row.update(auto_launch=True, asked_by=job.get('asked_by'), not_started=job.get('not_started'))
+
+
+def mark_asked(label, job):
+    """A named launch claimed this waiting row and found no room: the row is now one an agent asked for.
+    Returns the row's state."""
+    with queue_lock():
+        rows = alloc.read_parked()
+        row = next((r for r in rows if r.get('label') == label and r.get('state', 'queued') in ('queued', 'paused')), None)
+        if not row:
+            return 'queued'
+        if row.get('state', 'queued') == 'queued':
+            _mark(row, job)
+            write(rows)
+        return row.get('state', 'queued')
+
+
+LATE_MIN = 30
+LATE_HIGH_MIN = 10
+
+
+def late_minutes(priority):
+    return LATE_HIGH_MIN if priority == 'high' else LATE_MIN
+
+
+def tell_late():
+    """One message, once, to the caller of each named launch that still has no worker after late_minutes."""
+    ts = now_ts()
+    try:
+        with queue_lock(wait=False):   # a clock tick never waits: the next event or tick tells it
+            rows = alloc.read_parked()
+            due = [r for r in rows if asked_by_name(r) and r.get('asked_by') and not r.get('told_late')
+                   and not r.get('worker') and not r.get('hand_claim') and r.get('state', 'queued') in ('queued', 'running')
+                   and ts - r.get('asked_at', ts) >= late_minutes(r.get('priority')) * 60]
+            for row in due:
+                row['told_late'] = ts
+            if due:
+                write(rows)
+    except BlockingIOError:
+        return
+    for row in due:
+        text = ('[from work-queue] NOT STARTED: "%s" has had no worker for %d min. Why: %s. The queue starts it by itself '
+                'once a machine has room, also while the queue is paused.'
+                % (row['label'], (ts - row['asked_at']) // 60, row.get('not_started') or 'no reason recorded'))
+        try:
+            sent = alloc.run_hc(['hc', 'send', row['asked_by'], text], capture_output=True, timeout=15).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            sent = False
+        if not sent:
+            log_line('late named launch not told, its caller %s is unreachable: %s' % (row['asked_by'], row['label']))
+
+
 def enqueue_busy_launch(job):
     """Durably accept a capacity-blocked launch once. The existing fleet dispatcher starts it later.
     An existing queued, human-held or uncertain running row wins; no retry replaces that owner."""
@@ -2537,8 +2610,11 @@ def enqueue_busy_launch(job):
                     and row.get('label') == job['label']
                     and (project_key(row.get('cwd') or '') or str(Path(row.get('cwd') or '').resolve())) == key), None)
         if old:
+            if old.get('state', 'queued') == 'queued':
+                _mark(old, job)
+                write(rows)
             return dict(label=old['label'], state=old.get('state', 'queued'), created=False)
-        row = dict(job, state='queued', at=now_ts(), worker=None, owner=None,
+        row = dict(job, state='queued', at=now_ts(), asked_at=now_ts(), worker=None, owner=None,
                    project_key=key, auto_launch=True)
         rows.append(row)
         write(rows=rows)
@@ -2586,8 +2662,9 @@ def claim_for_hand_launch(name, label, brief, terms, ts=None, cwd=None, succeeds
         return token, r['label']
 
 
-def finish_hand_launch(token, address):
-    """Bind the claimed row to the started worker, or return it to its earlier state when nothing started."""
+def finish_hand_launch(token, address, maybe=None):
+    """Bind the claimed row to the started worker, or return it to its earlier state when nothing started. With
+    maybe, the worker may be running: the row is held, so nothing starts it until someone has looked."""
     with queue_lock():
         rows = alloc.read_parked()
         r = next((r for r in rows if (r.get('hand_claim') or {}).get('token') == token), None)
@@ -2599,6 +2676,9 @@ def finish_hand_launch(token, address):
             held = r.pop('hand_claim')
             r.update(state=held['from'], worker=held.get('worker'))
             r.pop('started_at', None)
+            if maybe:
+                r['discovery_hold'] = str(maybe)[:300]
+                r.pop('asked_by', None)   # its caller has the error; "not started" would be false
         write(rows)
         return r['label']
 
@@ -3128,7 +3208,10 @@ def prepare_reconcile(args):
             return {'duplicate': True}
         completed = {(r.get('source_id'), r.get('source_generation')) for r in history
                      if r.get('t') == 'queue-report' and r.get('status') == 'done'}
-    if quota_hold():
+    stop = paused()
+    asked = bool(stop) and any(asked_by_name(r) and r.get('state', 'queued') in ('queued', 'running')
+                               and not r.get('worker') for r in alloc.read_parked())
+    if quota_hold(asked):
         return {'held': paused() or 'subscription quota'}
     hc_state = worker_liveness.hc_json(['ls'], timeout=3)
     inventory = hc_state.get('terminals')
@@ -3150,7 +3233,7 @@ def prepare_reconcile(args):
     notes += bind_live_owners(rows, terms, now_ts())
     ledger = obligations._ledger_text(root)
     obligation_rows, _ = obligations.collect(root, ledger, args.session)
-    if not shared.get('settled'):
+    if not stop and not shared.get('settled'):
         rows, settled = settle_rows(rows, root, hc_state, prs, {str(o['id']): o for o in obligation_rows}, now_ts())
         shared['settled'] = True
         rows, restarts = restart_from_lost_machines(rows, root, hc_state, prs, terms, now_ts())
@@ -3180,7 +3263,10 @@ def prepare_reconcile(args):
     # a native receipt arrives. A running sibling or an uncertain attempted launch is never copied.
     probes = {r['decision_id']: dict(r, state='queued') for r in pending if not r.get('launch_attempted')}
     view = [probes.get(r.get('decision_id'), r) for r in rows]
-    if unknown:
+    if stop:   # nothing is settled, restarted or discovered; the only candidates are what an agent asked for by name
+        eligible, added = [r for r in view if asked_by_name(r) and r.get('state') == 'queued'
+                           and r.get('boundary') == boundary], []
+    elif unknown:
         # A parked assignment can itself authorize work even when PR ownership is unreadable.
         # Only accept independently identified, unowned work with recorded project and placement constraints.
         eligible, added = [], []
@@ -3220,12 +3306,16 @@ def prepare_reconcile(args):
         eligible = [r for r in eligible if r.get('decision_id') not in probes]
         if not eligible:
             write(rows)
-            return {'added': added, 'held': '; '.join(notes) or 'no eligible project work', 'retryable': bool(unknown) or prs is None}
+            return {'added': added, 'held': '; '.join(notes) or stop or 'no eligible project work', 'retryable': bool(unknown) or prs is None}
         machines = machines_by_name()
         if not machines:
             write(rows)
             return {'added': added, 'held': 'no registered machine'}
-        chosen, reason, rows, workers = take_next(rows, workers, next(iter(machines)), machines=machines, candidates=eligible)
+        chosen, reason, rows, workers = take_next(rows, workers, next(iter(machines)), machines=machines, candidates=eligible,
+                                                  hold=False if stop else None)   # quota_hold passed above
+        if not chosen:
+            for row in filter(asked_by_name, eligible):
+                row['not_started'] = str(reason)[:300]
         if chosen:
             chosen.update(event_headroom=True, event_project=project, event_session=args.session)
         write(rows, workers)
@@ -3294,6 +3384,7 @@ def cmd_reconcile(args):
                     break
         else:
             result = reconcile_event(args)
+        tell_late()   # after this pass's starts: only what still has no worker is told
     except BlockingIOError:
         result = {'held': 'queue busy', 'retryable': True}
     except (OSError, ValueError, subprocess.SubprocessError) as exc:

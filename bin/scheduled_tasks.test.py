@@ -413,5 +413,19 @@ def test_unreadable_git_metadata_does_not_guess_an_explicit_journal():
 
 test_unreadable_git_metadata_does_not_guess_an_explicit_journal()
 
+def test_the_clock_tells_a_late_named_launch_even_when_nothing_is_eligible():
+    import importlib.util
+    from unittest.mock import patch
+    sys.path.insert(0, str(ENGINE.parent))
+    import machine_allocator
+    import work_queue
+    spec=importlib.util.spec_from_file_location('scheduled_late_named',ENGINE)
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    with patch.object(work_queue,'tell_late') as late, patch.object(machine_allocator,'read_quiet',return_value={}):
+        module.dispatch_subscribed_work('/fixture','one',{},300,Path('/fixture/dir'),{})
+    check(late.call_count==1,'a clock tick with nothing eligible did not send the late message')
+
+test_the_clock_tells_a_late_named_launch_even_when_nothing_is_eligible()
+
 print("ok" if not FAILURES else f"{len(FAILURES)} failure(s)")
 sys.exit(1 if FAILURES else 0)

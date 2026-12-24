@@ -3218,7 +3218,11 @@ def observation_readings(root, publish=None):
     except errors:
         capacity_known = False
     try:
-        quota = work_queue.quota_hold() if pending else False
+        # A pause stops automatic starts only: what an agent asked for by name stays eligible.
+        held = bool(pending) and bool(work_queue.paused())
+        if held:
+            pending = [r for r in pending if work_queue.asked_by_name(r)]
+        quota = work_queue.quota_hold(held) if pending else False
     except errors:
         quota = None
     root = Path(root).resolve()
