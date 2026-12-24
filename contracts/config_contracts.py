@@ -103,6 +103,13 @@ CONTRACTS: dict[str, dict] = {
         "criteria": ["Readers of the wiring get these guards through config_events.expand, so the contract test, bin/config_health.py and bin/nightly_landing.py see each one under its own command.",
                      "It is sealed at night like settings.json (bin/nightly_landing.py RULES)."],
     },
+    "contracts/rule_map.json": {
+        "mission": "No rule is lost, doubled or loaded by an agent that never needs it.",
+        "purpose": "One row per rule of the start pages: topic, owner page, what enforces it, which roles need it and at which step.",
+        "criteria": ["Every rule has exactly one row and every page, section, check and role a row names is there (hooks/config-contract.test.py structure-every-rule-has-a-row).",
+                     "Safety, spend, credentials, production writes and the work/personal boundary stay in every role's start text (bin/config-land-check.test.py).",
+                     "enforced_by names a check only when it acts on the rule's behaviour; part: true says it covers some of it; a new rule claims none until somebody reads it."],
+    },
     "hooks/bash-after.sh": {
         "mission": "The checks after a Bash command cost one start, on a busy machine too.",
         "purpose": "The one PostToolUse hook for Bash: hands the call to hooks/bash-guards.sh after, which runs contracts/bash_after.json from one start.",
@@ -333,6 +340,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "Records apply oldest first; unreadable records only hint beside uncovered sentences. records --root DIR --base REV suggests exact JSON strings with a refused REASON placeholder (bin/config-land-check.test.py).",
             "Whole-range removed sentences name exact Reworded reasons; verbatim moves, wrapping and added sentences pass, in KPIS.md too, with no further approval step (bin/config-land-check.test.py).",
+            "map shows every rule by topic, owner, enforcer, reader and step, with the bytes a role loads and never needs; map --check fails on a rule without a row; map --refresh repairs changed words, moved lines, renamed sections and merge conflicts in one command and keeps each rule's class (bin/config-land-check.test.py).",
             "Each new quote lands as text: a privateNames match, an added binary or media file, embedded media, or no affirmative second reader refuses the landing, and a refusal never prints the name (bin/config-land-check.test.py).",
             "A Reworded record writes [private name] for a word of the private list, and dotfiles/secret-scan.sh refuses every listed name in an added line or a commit text (dotfiles/secret-scan.test.sh).",
         ],
