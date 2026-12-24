@@ -162,6 +162,23 @@ os.environ.update(WORKER)
 check(rs.stop_reason(REJECTED, {"transcript_path": "/nonexistent"}) == "", "a worker with no transcript passes")
 os.environ.pop("AGENT_DELEGATED_WORKER")
 
+def test_a_resumed_judge_in_codex_is_nobody_he_typed_to():
+    """25 Dec 2026: a judge's later prompts read as his, so its DO NOT SHIP was held and replaced by "Nothing needed from you."."""
+    def opened(source):
+        return {"type": "session_meta", "payload": {"id": "s", "source": source}}
+    asks = [codex("Read the new head. Read only."), codex("New head, read again.")]
+    refusal = "DO NOT SHIP abc123\n\n" + "\n".join(f"- {WORDS}" for _ in range(8))
+    check(stop(refusal, [opened("exec"), *asks], WORKER) == "", "a resumed headless judge's verdict was held")
+    check(stop(refusal, [opened("cli"), *asks], WORKER) != "", "control: a Codex window he types in keeps the check")
+    check(stop(refusal, [opened("exec"), *asks]) != "", "control: outside a worker the check stays")
+    env = dict(os.environ, AGENT_ROLE="judge", AGENT_DELEGATED_WORKER="0")
+    asked = json.dumps({"hook_event_name": "Stop", "session_id": "judge-1", "cwd": "/", "last_assistant_message": refusal})
+    held = "import json,sys; sys.path.insert(0, %r); import obligations as o; print(repr(o.hook(json.loads(sys.stdin.read()))))" % str(HERE)
+    for role, quiet in (("judge", True), ("", False)):
+        run = __import__("subprocess").run([sys.executable, "-c", held], input=asked, env=dict(env, AGENT_ROLE=role), text=True, capture_output=True)
+        check((run.stdout.strip() == "''") is quiet, f"Stop for role {role or 'none'}: {run.stdout[:200]} {run.stderr[-300:]}")
+
+
 def test_false_stops_of_22_dec_stay_silent():
     """Each cost Simon a visible error and a repeat message; the last group is what must still be caught."""
     steps = ("\n\n1. Tap **Unlock Pro**.\n2. If you see \"Test card, always approves\", tap **Subscribe**. If you don't, press Back.\n"
@@ -408,6 +425,7 @@ def test_words_per_day_by_what_woke_the_turn():
 
 
 test_words_per_day_by_what_woke_the_turn()
+test_a_resumed_judge_in_codex_is_nobody_he_typed_to()
 
 def test_a_time_for_the_first_item_needs_its_sum():
     import datetime
