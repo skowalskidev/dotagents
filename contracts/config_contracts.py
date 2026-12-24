@@ -5135,7 +5135,7 @@ KPI_HOMES = {
     'Quality of results': {
         'DO check features, quality, quantity and speed of the results against how they were before the change.': (
             {'home': '`references/testing-strategy.md` § Regression check: prove the diff left existing paths alone', 'phrase': 'Prove on the refreshed head that people see only the same or better'},
-            {'home': '`references/testing-strategy.md` § Defects first', 'phrase': 'task batch.'},
+            {'home': '`references/testing-strategy.md` § Defects first', 'phrase': 'a matching tolerance before each baseline/head comparison'},
         ),
         "DON'T let a change remove a feature, or make results worse, fewer or slower.": (
             {'home': '`rules/engineering-standards.md` § Acceptance criteria and live verification', 'phrase': "DON'T let a change remove a feature, or make results worse, fewer or slower."},
@@ -5157,7 +5157,7 @@ KPI_HOMES = {
             {'home': '`references/testing-strategy.md` § Double tap', 'phrase': 'DO fix ALL of them in one batch'},
         ),
         "DO work in parallel, on other machines too, whenever the parts don't depend on each other.": (
-            {'home': '`references/parallelization.md` § Place tasks across machines', 'phrase': 'DO read Linux CPU through the shared averaged probe'},
+            {'home': '`references/parallelization.md` § Place tasks across machines', 'phrase': 'decides which machine takes each task'},
             {'home': '`references/parallelization.md` § Parallelize across tasks AND stages', 'phrase': 'Parallelize across BOTH tasks and stages'},
         ),
         "DON'T judge speed by the clock alone, because a busy computer distorts it.": (
@@ -5290,10 +5290,10 @@ KPI_HOMES = {
             {'home': '`references/config-writing-standard.md` § Reference a config part; never re-explain it', 'phrase': 'DO keep the full rule in one place'},
         ),
         "DON'T copy a rule into a second place, or leave a shorter copy that passes for the whole rule.": (
-            {'home': '`references/config-writing-standard.md` § Reference a config part; never re-explain it', 'phrase': 'DO keep the full rule in one place'},
+            {'home': '`references/config-writing-standard.md` § Reference a config part; never re-explain it', 'phrase': "DON'T copy a rule into a second place, or leave a shorter copy"},
         ),
         "TEST: rules written out in full in two places = 0; pointers to a section that doesn't exist = 0; information lost in a move = 0.": (
-            {'home': '`references/config-writing-standard.md` § Reference a config part; never re-explain it', 'phrase': 'DO keep the full rule in one place'},
+            {'home': '`references/config-writing-standard.md` § Reference a config part; never re-explain it', 'phrase': 'TEST: rules written out in full in two places = 0;'},
         ),
         'EXAMPLE: "work in parallel" is one line in KPI 3. How to do it sits in `references/parallelization.md`, and the KPI and the rules both point there.': (
             {'home': 'KPIS.md', 'reason': 'definition'},

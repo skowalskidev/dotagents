@@ -472,7 +472,7 @@ around with an exception.
 - **DO judge every change against `KPIS.md` and write its effect as a `KPI:` line in a commit body**
   (`KPI: speed +, quality =, coverage = (<the SLI it moves>)`), beside the `Evidence:` block and
   `Practice:` line from § Corroborate each learning; `bin/config-land-check.py` refuses a landing
-  without any of the three. Trade-offs between KPIs: ask him, never land it as a repair (`references/planning-and-tracking.md` § KPI default).
+  without any of the three. Trade-offs between KPIs: ask Simon, never land it as a repair (`references/planning-and-tracking.md` § KPI default).
 - **DO write the two receipts the land check also requires in the first commit body:**
   `Capabilities: ["<id>"]` with one `mainstream: {...}` JSON receipt per capability
   (`references/code-best-practices.md` § Reuse table), and `Acceptance: [...]` JSON naming a catalog

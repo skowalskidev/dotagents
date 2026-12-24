@@ -90,7 +90,7 @@ below time findings on any single run, but above them if the same question has g
 ## The bar
 
 **Read KPIs, run scans and resume lessons first**, before other findings: `references/session-performance.md` § End-of-session learning.
-Trade-offs between KPIs: ask him, never land it as a repair (`references/planning-and-tracking.md` § KPI default). TEST: each suggestion names the KPIS.md SLI it moves and its value before.
+Trade-offs between KPIs: ask Simon, never land it as a repair (`references/planning-and-tracking.md` § KPI default). TEST: each suggestion names the KPIS.md SLI it moves and its value before.
 
 The failure mode of this skill is inventing plausible improvements, so:
 

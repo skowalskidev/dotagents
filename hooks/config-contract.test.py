@@ -5150,6 +5150,8 @@ def kpi_home_problems(kpis: str, homes: dict | None = None, texts: dict | None =
                 if target == "KPIS.md":
                     if entry.get("reason") not in {"number", "definition", "quote"}:
                         lost.append(f"{goal}: KPI home needs number, definition or quote reason: {words}")
+                    elif entry["reason"] == "definition" and not words.startswith("EXAMPLE:"):
+                        lost.append(f"{goal}: a DO, DON'T or TEST line needs a home, not the reason 'definition': {words}")
                     continue
                 parsed = kpi_rule_pointers(target)
                 path, names = parsed[0] if len(parsed) == 1 else ("", [])

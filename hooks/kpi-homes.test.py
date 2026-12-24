@@ -85,6 +85,24 @@ class KpiHomeTests(unittest.TestCase):
         problems = suite.kpi_home_problems((ROOT / 'KPIS.md').read_text(), homes)
         self.assertTrue(any('KPI home needs number, definition or quote reason' in p for p in problems), problems)
 
+    def test_only_an_example_may_stay_in_the_kpi_file_as_a_definition(self):
+        self.assertEqual(suite.kpi_home_problems((ROOT / 'KPIS.md').read_text(), KPI_HOMES), [])
+        for kind in ('DO ', "DON'T ", 'TEST:'):
+            homes = copy.deepcopy(KPI_HOMES)
+            goal, words = next((g, w) for g, rows in homes.items() for w in rows if w.startswith(kind))
+            homes[goal][words] = ({'home': 'KPIS.md', 'reason': 'definition'},)
+            problems = suite.kpi_home_problems((ROOT / 'KPIS.md').read_text(), homes)
+            self.assertTrue(any("not the reason 'definition'" in p and words in p for p in problems), problems)
+
+    def test_a_deleted_line_is_red_though_its_neighbour_stays(self):
+        path = 'references/config-writing-standard.md'
+        text = (ROOT / path).read_text()
+        for line in ("DON'T copy a rule into a second place, or leave a shorter copy that passes for the whole rule.\n",
+                     "TEST: rules written out in full in two places = 0;"):
+            self.assertEqual(text.count(line), 1)
+            problems = suite.kpi_home_problems((ROOT / 'KPIS.md').read_text(), texts={path: text.replace(line, '')})
+            self.assertTrue(any('home phrase absent' in p and 'Reference a config part' in p for p in problems), problems)
+
     def test_an_unmapped_example_is_red(self):
         text = (ROOT / 'KPIS.md').read_text().replace('   Added 23 Dec 2026:\n',
             '   Added 23 Dec 2026:\n   - EXAMPLE: a planted example is part of the coverage denominator.\n', 1)
