@@ -2682,7 +2682,7 @@ AFTER_MERGE = re.compile(r'\b(?:verify|watch|smoke|re-?check|deploy|monitor(?:in
 
 
 def needs_triage(item, ts):
-    return bool(item.get('late') or item.get('since') and ts - item['since'] > TRIAGE_S) and not item.get('merge_order')
+    return bool(item.get('late') or item.get('dictated') or item.get('since') and ts - item['since'] > TRIAGE_S) and not item.get('merge_order')
 
 
 def chat_reply(item):

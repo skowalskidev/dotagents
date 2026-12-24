@@ -1408,6 +1408,13 @@ def test_a_report_on_merged_work_holds_nothing_and_unclear_wording_still_holds(d
         check(t.holds(hold, "2704"), "a hold was lost: " + hold)
 
 
+def test_a_word_about_all_he_asked_is_no_merge_order(dl):
+    for quote in ("ensure you deploy all what was asked", "deploy everything i asked for", "ship all that I wanted this week"):
+        assert dl.orders_nothing(quote), quote
+    for quote in ("deploy all", "merge #12 and deploy all what was asked", "merge everything that is green", "deploy it as i asked"):
+        assert not dl.orders_nothing(quote), quote
+
+
 def test_a_typed_hold_always_wins_and_agent_text_orders_nothing(dl):
     """22 Dec 2026: Simon's "don't merge before i tell you" lost its PR and three agent messages became his orders."""
     from unittest.mock import patch
@@ -2596,6 +2603,7 @@ def main() -> int:
     test_a_report_on_merged_work_holds_nothing_and_unclear_wording_still_holds(dl)
     test_an_unreadable_history_grants_nothing(dl)
     hold_binding_cases(dl)
+    test_a_word_about_all_he_asked_is_no_merge_order(dl)
     test_a_typed_hold_always_wins_and_agent_text_orders_nothing(dl)
     test_worker_role_envelopes_never_supply_own_words(dl)
     test_an_unnamed_merge_order_lapses_after_a_day(dl)
