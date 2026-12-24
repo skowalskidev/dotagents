@@ -38,6 +38,7 @@ LIMITS = {"long-replies": ("replies over the length he set", 0.05), "long-answer
 # A miss here is a fault of the load balancer: it opens one item for the config lead by itself (Simon, 24 Dec 2026).
 BALANCER = ("wrong-machine", "calm-beside-work", "misjudged-runs")
 ANSWER_MEDIAN = 60  # words; the target for a direct answer (references/tldr-report-formats.md § Reply shape)
+SHOWN_S = 600  # the first lines of a reply can be on his screen this long before it is saved
 LATER, FEW = 1.25, 8  # an estimate a quarter later is clear; under eight judged runs say nothing
 
 
@@ -48,13 +49,57 @@ def guard():
     return module
 
 
+def epoch(at):
+    import ask_audit
+    try:
+        return ask_audit.epoch(at) or 0
+    except (ValueError, TypeError):
+        return 0
+
+
+def shown_links(since=0):
+    """{chat: [(time, {items})]}: the links added while a reply was shown (hooks/link-display.py). The saved text of a reply
+    never holds them. No file or a broken row counts as nothing shown, so the item stays counted as bare."""
+    import orchestrator_log
+    found = {}
+    try:
+        lines = Path(orchestrator_log.log_path()).with_name("links-shown.jsonl").read_text().splitlines()
+    except OSError:
+        return found
+    for line in lines:
+        try:
+            row = json.loads(line)
+            if row["at"] >= since:
+                found.setdefault(row["chat"], []).append((row["at"], set(row["linked"])))
+        except (ValueError, KeyError, TypeError):
+            continue
+    return found
+
+
+def still_bare(refs, chat, at, shown):
+    """The items of a reply that had no link on his screen either. A reply is saved when its last line is out, so its
+    batches were shown up to SHOWN_S before that."""
+    seen = set().union(*(items for when, items in shown.get(chat, ()) if at - SHOWN_S <= when <= at + 60)) if shown else set()
+    return sorted(set(refs) - seen)
+
+
+def trim_shown(now):
+    """Drop the rows older than the list of replies is kept."""
+    import atomic_file
+    import orchestrator_log
+    path = Path(orchestrator_log.log_path()).with_name("links-shown.jsonl")
+    rows = [dict(at=when, chat=chat, linked=sorted(items)) for chat, all_ in shown_links(now - KEEP_DAYS * DAY).items() for when, items in all_]
+    if path.is_file() and len(rows) < len(path.read_text().splitlines()):
+        atomic_file.write_text(path, "".join(json.dumps(row) + "\n" for row in sorted(rows, key=lambda r: r["at"])), mode=0o600)
+
+
 def replies(days, now, kept=None):
     """(long, with a missing link, without his part first, all): the replies to prompts he typed. `kept` collects which ones, without any words."""
     import reply_shape
     since = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now - days * DAY))
     rows = [row for found in reply_shape.replay(days, since)[2].values() for row in found]
-    refs = guard().bare_references
-    found = [dict(at=at, chat=chat, long=wrong.get("long", ""), part="part" in wrong, unlinked=sorted(set(refs(reply))))
+    refs, shown = guard().bare_references, shown_links(now - days * DAY - SHOWN_S)
+    found = [dict(at=at, chat=chat, long=wrong.get("long", ""), part="part" in wrong, unlinked=still_bare(refs(reply), chat, epoch(at), shown))
              for at, reply, prompt, chat in rows for wrong in [reply_shape.problems(reply, prompt)]]
     if kept is not None:
         kept += sorted((row for row in found if row["long"] or row["unlinked"] or row["part"]), key=lambda row: row["at"])
@@ -68,6 +113,7 @@ def save_list(kept, now):
     path.touch(mode=0o600)
     old = [line for line in path.read_text().splitlines() if json.loads(line)["read"] > now - KEEP_DAYS * DAY]
     path.write_text("\n".join(old + [json.dumps(dict(row, read=now)) for row in kept]) + "\n")
+    trim_shown(now)
 
 
 def list_path():

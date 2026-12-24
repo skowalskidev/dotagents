@@ -3950,6 +3950,7 @@ CONTRACTS: dict[str, dict] = {
             "An existing link is never replaced, whatever it points at, and GitHub is asked for the newest number only apart from the reply (hooks/link-display.test.py).",
             "The hook refuses nothing, adds no turn and changes only what is shown; an unknown repository or tracker, broken input or a failure shows the original text (hooks/link-display.test.py).",
             "A batch without a reference starts no Python, and a delegated worker's reply is skipped (hooks/link-display.test.py).",
+            "Each batch notes time, chat and the items it linked, never the words, mode 600; a note that cannot be kept costs no link (hooks/link-display.test.py).",
         ],
     },
     "hooks/bare-reference-guard.py": {
@@ -4223,6 +4224,7 @@ CONTRACTS: dict[str, dict] = {
             "Answers to him hold only with at most one in ten over 120 words and a median of 60 or less; reports he asked for and replies to agents are not counted (test_answers_to_him_are_held_to_their_length_and_their_median).",
             "A source that cannot be read is said so and is a miss, never a zero (test_a_source_that_cannot_be_read_never_counts_as_good).",
             "breaches names the misses and holding the results within their limit on a day not older than two, so a rule about the replies is proven by a count or not at all (bin/noticed.test.py).",
+            "An item is missing its link only when it had none on his screen: the saved text never holds a link the display hook added (test_a_link_added_on_his_screen_is_no_missing_link).",
             "A PR his typed words order merged with no row for it in any ledger is counted and listed with its time, chat and number, never his words; no model is asked and a message under 10 minutes old waits (bin/noticed.test.py test_an_order_no_hook_saw_is_counted_with_its_time_and_no_words).",
             "A miss of the load balancer opens one item for the config lead by itself and a day that holds closes it; an unreadable count does neither (test_a_miss_of_the_balancer_opens_one_item_and_a_clean_day_closes_it).",
             "Rows in orchestrator-log.jsonl hold counts only, never his words; the nightly run records them and the day's line names only the misses, or that nothing was measured for 2 days.",

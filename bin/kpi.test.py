@@ -659,6 +659,9 @@ def test_ten_numbers_per_long_chat_and_the_line():
                     check(beside["longReplies"] == 1 and beside["answers"] == 15, f"replies over the length: {beside}")
                     check(beside["bareReplies"] == 1 and beside["ownCorrections"] == 1 and beside["prodReads"] == 1, f"bare numbers, corrections, reads: {beside}")
                     check(beside["directWorkerSends"] == 1, "direct sends come from the send counter")
+                    with mock.patch.object(kpi._module("noticed"), "still_bare", side_effect=lambda refs, chat, at, shown: [] if chat.startswith("aaaa1111") and at else list(refs)):
+                        again = kpi.day(day, orchestrator=["aaaa1111"], now=start + 100000, root=root)["rows"][0]
+                    check(again["beside"]["bareReplies"] == 0, "a number linked on his screen is not bare")
                     line = kpi.day_line(now=start + 100000)
                     check(line.startswith("KPIs yesterday: 1 7%!, 2 7%!, 3 1, 4 50%!, 5 75%!, 6 unread") and "works in real use: unread (no row)" in line, line)
                     check(len(line.split()) < 60, f"the line stays under 60 words: {len(line.split())}")

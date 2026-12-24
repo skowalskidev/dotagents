@@ -6,7 +6,8 @@ refusing one stalls it, so the text on screen is completed instead: `#123` becom
 works in, a ticket key one into the tracker named by `ticketUrls` in the untracked identity file, and reply words such as
 `merge 123` get the link behind them; "PR 123", every number of "PRs 123, 124 and 125"
 and a pushed commit of that repository are linked too. Code, quotes and existing links stay as they are. A number the repository has not reached yet belongs to another one and stays bare.
-Any failure shows the original.
+Any failure shows the original. The saved text of a reply never holds these links, so each batch notes what it linked
+(`shown_path`): counting bare numbers in the saved text alone called 17 fine replies of 24 Dec 2026 wrong.
 """
 import importlib.util
 import json
@@ -179,6 +180,21 @@ def outside_code(text, fence, change):
     return "".join(out), fence
 
 
+def shown_path():
+    log = os.environ.get("AGENT_ORCHESTRATOR_LOG") or HERE.parent / "state" / "orchestrator-log.jsonl"  # as bin/orchestrator_log.py
+    return Path(log).with_name("links-shown.jsonl")
+
+
+def note_shown(payload, before, after, guard):
+    """One row: when, which chat, which numbers and tickets got their link. No words. The text is shown by then."""
+    added = sorted(set(guard.bare_references(before)) - set(guard.bare_references(after)))
+    if added and payload.get("session_id"):
+        path = shown_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "a") as fh:
+            fh.write(json.dumps({"at": round(time.time()), "chat": payload["session_id"], "linked": added}) + "\n")
+
+
 def state_file(message):
     folder = Path(tempfile.gettempdir()) / f"agents-link-display-{os.getuid()}"
     folder.mkdir(mode=0o700, exist_ok=True)
@@ -213,7 +229,8 @@ def main():
     else:
         state.unlink(missing_ok=True)
     if new != text:
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "MessageDisplay", "displayContent": new}}))
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "MessageDisplay", "displayContent": new}}), flush=True)
+        note_shown(payload, text, new, guard)
 
 
 if __name__ == "__main__":

@@ -381,15 +381,18 @@ def offset_at(path, stamp):
         return f.tell()
 
 
-def _bare_references():
-    return _module("noticed").guard().bare_references
+def _bare_references(chat, since):
+    """(text, time) -> the items of a reply that had no link on his screen: bare as saved and not completed while shown."""
+    noticed = _module("noticed")
+    refs, shown = noticed.guard().bare_references, noticed.shown_links(since - noticed.SHOWN_S)
+    return lambda text, at: noticed.still_bare(refs(text), chat, at, shown)
 
 
 def chat_day(path, start, end):
     """One chat's counts for one day, from that day's first byte: requests, his messages, replies to him, tool calls."""
     import reply_shape
     path = Path(path)
-    offset, own_text, bare = offset_at(path, start), _typed_reader(), _bare_references()
+    offset, own_text, bare = offset_at(path, start), _typed_reader(), _bare_references(path.stem, start)
     requests = [r for r in session_metrics(path, own_text, offset) or []
                 if r["t"] and start <= r["t"] < end and not r["brief"]]
     said, woke = [], []
@@ -424,7 +427,7 @@ def chat_day(path, start, end):
             if text and message.get("stop_reason") == "end_turn":
                 out["replies"] += 1
                 if "his" in woke:
-                    out["bareReplies"] += bool(bare(text))
+                    out["bareReplies"] += bool(bare(text, at))
                 woke = []
     closings = getattr(reply_shape, "closings", None)
     if closings:  # reply_shape.py owns the count of words (`reply_shape.py kinds`)

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Tests for bin/noticed.py: what reached Simon is counted, never that a script ran."""
+import importlib.util
 import json
 import os
 import sys
@@ -24,6 +25,40 @@ class Noticed(unittest.TestCase):
         env = mock.patch.dict(os.environ, {"AGENT_ORCHESTRATOR_LOG": str(self.log)})
         env.start()
         self.addCleanup(env.stop)
+
+    def test_a_link_added_on_his_screen_is_no_missing_link(self):
+        """The saved text of a reply never holds a link the display hook added (24 Dec 2026: fine replies counted as misses)."""
+        import reply_shape
+        said, at = "Nothing needed from you. #4100 and #4101 are live.", int(NOW) - 900
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))
+        shown = self.log.with_name("links-shown.jsonl")
+        def missing(*rows):
+            shown.write_text("".join(json.dumps(r) + "\n" if isinstance(r, dict) else r for r in rows))
+            kept = []
+            with mock.patch.object(reply_shape, "replay", return_value=("", {}, {"claude": [(stamp, said, "is it live?", "a")]})):
+                noticed.replies(1, NOW, kept)
+            return [r["unlinked"] for r in kept]
+        both = dict(at=at - 5, chat="a", linked=["#4100", "#4101"])
+        self.assertEqual(missing(both), [])
+        self.assertEqual(missing(dict(both, linked=["#4100"])), [["#4101"]], "the one that stayed bare is named")
+        self.assertEqual(missing(dict(both, linked=["#4100"]), dict(both, linked=["#4101"])), [], "two batches of one reply")
+        for other in (dict(both, chat="b"), dict(both, at=at - 700), dict(both, at=at + 90)):
+            self.assertEqual(missing(other), [["#4100", "#4101"]], f"another chat or time proves nothing: {other}")
+        self.assertEqual(missing("broken\n", both), [], "a broken row hides no other")
+        shown.unlink()
+        self.assertEqual(noticed.shown_links(), {}, "no file is nothing shown")
+        with mock.patch.dict(os.environ):  # the hook writes where the count reads, also on this machine's own log
+            del os.environ["AGENT_ORCHESTRATOR_LOG"]
+            import orchestrator_log
+            spec = importlib.util.spec_from_file_location("_display", Path(__file__).resolve().parent.parent / "hooks/link-display.py")
+            display = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(display)
+            with mock.patch.object(orchestrator_log, "LOG", str(Path(__file__).resolve().parent.parent / "state/orchestrator-log.jsonl")):
+                self.assertEqual(display.shown_path().resolve(), Path(orchestrator_log.log_path()).with_name("links-shown.jsonl").resolve())
+        old = dict(both, at=int(NOW) - 15 * 86400)
+        shown.write_text(json.dumps(old) + "\n" + json.dumps(both) + "\n")
+        noticed.save_list([], NOW)
+        self.assertEqual([json.loads(x) for x in shown.read_text().splitlines()], [both])
 
     def test_long_replies_and_missing_links_are_read_from_the_replies(self):
         import reply_shape
