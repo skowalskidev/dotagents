@@ -292,6 +292,18 @@ class OverdueRowsAcrossRoots(Base):
         self.passing(10100+self.ob.ALERT_GAP_S,send=keep)
         self.assertNotIn('no record of who asked',sent[1])  # a project's own row stays with its own Orchestrator
 
+    def test_a_config_row_reaches_the_config_contact_when_no_orchestrator_lives_there(self):
+        import agent_roles
+        self.seed(id='machine-health',owner='orchestrator')
+        for home,live,want in ((True,(),'sub-orchestrator'),(True,('orchestrator',),'orchestrator'),(False,(),None)):
+            found=lambda roles,role,**kw:{'address':'top'} if role in (live or ('sub-orchestrator',)) else None  # noqa: B023,E731
+            with mock.patch.object(agent_roles,'load',return_value={}),mock.patch.object(agent_roles,'profile_here',return_value=('personal',True)), \
+                 mock.patch.object(agent_roles,'find',side_effect=found),mock.patch.object(agent_roles,'send',return_value=(0,'top')) as typed, \
+                 mock.patch.object(sv,'run',return_value=(0,str(self.root))), \
+                 mock.patch.dict(os.environ,{'AGENT_HOME':str(self.root if home else self.root.parent)}):
+                self.assertEqual(sv.overdue_send(self.root,'text'),want is not None)
+            self.assertEqual([c.args[1] for c in typed.call_args_list],[want] if want else [])
+
     def test_a_failed_delivery_is_counted_and_the_rest_of_the_pass_still_runs(self):
         self.seed()
         def gone(root,text): raise SystemExit('agent_roles: hc ls failed: fixture')

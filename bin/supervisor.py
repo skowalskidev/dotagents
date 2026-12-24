@@ -886,6 +886,10 @@ def overdue_send(root, text, target=None):
     rc, native = run(['git','-C',str(root),'rev-parse','--show-toplevel'])
     if rc or Path(native.strip()).resolve() != Path(root).resolve(): return False
     roles = agent_roles.load()
+    config = Path(root).resolve() == Path(os.environ.get('AGENT_HOME', Path.home()/'.agents')).resolve()
+    if config and not target:  # no Orchestrator lives there as a rule: two rows were tried 116 times on the morning of 24 Dec 2026, never told
+        profile, owner = agent_roles.profile_here(str(root))
+        if not agent_roles.find(roles,'orchestrator',profile=profile,owner=owner,cwd=str(root)): target = obligations.CONFIG_CONTACT
     if target == obligations.CONFIG_CONTACT:  # nobody there: config work is every profile's, so any Orchestrator hears it
         if agent_roles.find(roles,target,cwd=str(root),scope='config'):
             code = agent_roles.send(roles,target,str(root),text,scope='config',wake=False)[0]
