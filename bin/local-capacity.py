@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Cooperative, machine-wide admission for local heavy commands, simulators and dev stacks.
 
-At most HEAVY_SLOTS owners hold a heavy lease at once, one lease per owner, and at most
+At most heavy_cap() owners hold a heavy lease at once (one on a machine with up to 4 cores and on the Mac, a second
+there only while memory is free, never over HEAVY_SLOTS), one lease per owner, and at most
 MAX_BOOTED_SIMULATORS simulator is claimed, leased or booted machine-wide. A priority owner named
 by `prioritize` reserves one slot while absent; other owners use spare slots. Proven session workers share
 its priority under their own --owner, and `background-wait` holds background work (config suites) behind it. One supervised priority command may progress through CPU contention within the
 heavy-slot and 1.5 load-per-core limits. CPU idle, swap PAGING and the allocator's memory guard decide admission:
 machine_allocator.thrash_reason refuses new heavy work at macOS critical kernel pressure (warn only beside a measured line), Linux PSI
-memory stall, swap paging or available RAM under its floor; swap in use alone never defers.
+memory stall, swap paging or available RAM under its floor; swap in use alone never defers, and a simulator also
+waits while swap is over SIMULATOR_SWAP_SHARE used beside memory pressure (simulator_memory_reason).
 Explicitly pause-safe foreground runs yield their own group under primary contention.
 Local Docker dev stacks take a
 separate stack lease capped by max_stacks(), derived from measured Docker VM memory. `status` and `watchdog` flag hot processes, unleased
@@ -47,6 +49,11 @@ from pathlib import Path
 BUSY = 75
 TIMEOUT = 124
 HEAVY_SLOTS = 3  # the one ceiling: how many owners may hold a heavy lease at once
+SMALL_CORES = 4  # a machine with up to this many cores runs one heavy step (24 Dec 2026: 126 steps ran, 2 were put off)
+MAC_HEAVY_SLOTS = 2  # the Mac's most, and only while memory is free; else 1
+STEP_SHOWS_S = 60  # a heavy step's memory shows in the reading about this long after its start
+SIMULATOR_SWAP_SHARE = 0.6  # swap in use over this, beside memory pressure, keeps a simulator off
+MEMORY_KEYS = ("memory_pressure_level", "mem_available_gib", "psi_memory_some10", "swap_total_gib", "swap_free_gib")
 LEASE_SLOT = "lease.json"
 SECOND_SLOT = "priority-lease.json"  # file name kept so leases already on disk stay valid
 THIRD_SLOT = "lease-3.json"
@@ -108,7 +115,14 @@ class GateError(Exception):
 
 
 class Busy(GateError):
-    pass
+    """Deferred, exit 75. `kind` names a cap refusal and `first` what runs before it, for the log row."""
+    kind = first = None
+
+
+def cap_busy(kind, message, first=""):
+    busy = Busy(message)
+    busy.kind, busy.first = kind, first
+    return busy
 
 
 class ProbeFailed(Busy):
@@ -735,7 +749,7 @@ def simulator_pressure():
     try:
         if PRESSURE_FIXTURE is not None:
             fixture = json.loads(PRESSURE_FIXTURE.read_text())
-            if not isinstance(fixture, dict) or not {"load", "cores"} <= set(fixture) <= {"load", "cores", "idle", "os", "update"}:
+            if not isinstance(fixture, dict) or not {"load", "cores"} <= set(fixture) <= {"load", "cores", "idle", "os", "update", *MEMORY_KEYS}:
                 raise ValueError("invalid pressure fixture")
             load, cores = fixture["load"], fixture["cores"]
         else:
@@ -868,6 +882,61 @@ def dedicated_heavy_cap():
         cores, ram, machine_allocator.dedicated_reserve_gib(ram), machine_allocator.DEDICATED_HEAVY_JOB_GIB)
 
 
+def memory_now():
+    """This machine's memory reading for one decision; {} when it cannot be read, which never counts as free."""
+    try:
+        if PRESSURE_FIXTURE is not None:
+            return {k: v for k, v in json.loads(PRESSURE_FIXTURE.read_text()).items() if k in MEMORY_KEYS}
+        return host_platform.memory_capacity() or {}
+    except Exception:  # noqa: BLE001 - an unreadable probe is an unread memory
+        return {}
+
+
+def heavy_cap(cores, memory, held):
+    """(heavy leases this machine may hold now, why). Read again at every admission, so a step that eats the memory
+    holds the next one; a running step is never stopped by it. `held` are the leases held now."""
+    if load_counts_io():
+        import machine_allocator
+        level, available = memory.get("memory_pressure_level"), memory.get("mem_available_gib")
+        need = machine_allocator.memory_floor_gib(None, memory) + machine_allocator.DEDICATED_HEAVY_JOB_GIB
+        age = min((time.time() - lease["created"] for lease in held), default=STEP_SHOWS_S)
+        why = ("memory is unread" if level is None or available is None else
+               "memory pressure is raised (level %d)" % level if level >= 2 else
+               "%.1f GiB is available, under %.1f" % (available, need) if available < need else
+               "the last step started %d s ago, so its memory does not show yet" % age if age < STEP_SHOWS_S else None)
+        if why:
+            return 1, "one at a time on the Mac, a second only while memory is free: %s" % why
+        return MAC_HEAVY_SLOTS, "memory is free: pressure normal, %.1f GiB available" % available
+    if cores <= SMALL_CORES:
+        return 1, "one at a time on a machine with up to %d cores" % SMALL_CORES
+    return dedicated_heavy_cap() or (HEAVY_SLOTS, "the ceiling")
+
+
+def simulator_memory_reason(memory):
+    """Why memory keeps a simulator off, or None: swap mostly used AND memory short now. Swap in use alone is no reason
+    (thrash_reason). 24 Dec 2026, 23:53: 8.7 of 9.0 GiB swap used at pressure warn, minutes after the Mac ran out of
+    memory; 16 Dec 2026: 9.6 of 11 GiB used, pressure normal, 6.5 GiB available, which has to start."""
+    import machine_allocator
+    total, left = memory.get("swap_total_gib"), memory.get("swap_free_gib")
+    if not total or left is None or (total - left) / total <= SIMULATOR_SWAP_SHARE:
+        return None
+    available, floor = memory.get("mem_available_gib"), machine_allocator.memory_floor_gib(None, memory)
+    short = ("memory pressure is raised" if (memory.get("memory_pressure_level") or 0) >= 2 else
+             "%.1f GiB is available, under %g" % (available, floor) if available is not None and available < floor else None)
+    return short and "swap is %.0f%% used and %s" % (100 * (total - left) / total, short)
+
+
+def log_refusal(exc, wait_s):
+    """One row per refused step in the orchestrator log, however often it asked again."""
+    try:
+        import machine_allocator
+        machine_allocator.log_rows([{"t": "start-refused", "at": machine_allocator.now(), "kind": exc.kind,
+                                     "path": "local-capacity", "reason": str(exc)[:240], "first": (exc.first or "")[:240],
+                                     "wait_s": round(wait_s)}])
+    except Exception as log_error:  # noqa: BLE001 - a lost row never costs the step its place
+        print("refusal log unavailable (%s)" % type(log_error).__name__, file=sys.stderr)
+
+
 def dedicated_memory_reason(memory):
     """The dedicated box's floor, from the allocator's one definition (PSI memory, available RAM), or None."""
     import machine_allocator
@@ -991,14 +1060,7 @@ def stack_memory_guard():
     import machine_allocator
     if machine_allocator.quiet_active(machine_allocator.read_hold()):
         raise Busy("stack start deferred: machine quiet by verified sleep order")
-    if PRESSURE_FIXTURE is not None:
-        memory = {k: v for k, v in json.loads(PRESSURE_FIXTURE.read_text()).items()
-                  if k in ("memory_pressure_level", "mem_available_gib", "psi_memory_some10")}
-    else:
-        try:
-            memory = host_platform.memory_capacity()
-        except Exception:  # noqa: BLE001 - an unreadable probe leaves the stack cap in charge
-            memory = {}
+    memory = memory_now()  # an unreadable probe leaves the stack cap in charge
     reason = machine_allocator.thrash_reason(memory)
     if reason:
         raise Busy("stack start deferred: %s; retry when memory recovers" % reason)
@@ -2281,7 +2343,9 @@ def acquire(root, owner, pid, simulator, child_pending=False, allow_bridge=False
     except Busy as exc:
         notice = displaced_priority_notice(root, owner)
         if notice:
-            raise type(exc)("%s; %s" % (exc, notice)) from exc
+            longer = type(exc)("%s; %s" % (exc, notice))
+            longer.kind, longer.first = exc.kind, exc.first
+            raise longer from exc
         raise
     notice = displaced_priority_notice(root, owner)
     if notice:
@@ -2343,6 +2407,7 @@ def _acquire(root, owner, pid, simulator, child_pending=False, allow_bridge=Fals
     # before taking any legacy lock, so a refused waiter never holds that lock through the probe.
     sample = sample_host() if sample is None else sample
     _, reason = host_reading(sample=sample)
+    memory = memory_now() if simulator or load_counts_io() else {}
     reap_dead_leases(root)
     with locked(root):
         if not compute_only and (legacy_slot_dir() / "slot.d").exists():
@@ -2372,6 +2437,9 @@ def _acquire(root, owner, pid, simulator, child_pending=False, allow_bridge=Fals
                                 if lease and lease["owner"] == owner), (None, None))
         if mine:
             raise Busy(own_lease_text(mine, orphan_release_hint(root, mine_slot, mine)))
+        why = simulator_memory_reason(memory) if simulator else None
+        if why:
+            raise cap_busy("simulator-memory", "simulator deferred: %s; it starts once memory recovers" % why)
         if not is_priority:
             why = simulator_waits(sample[1], sample[2], [holder_text(lease) for lease in held if not lease["simulator"]]) if simulator else None
             if why:
@@ -2389,17 +2457,17 @@ def _acquire(root, owner, pid, simulator, child_pending=False, allow_bridge=Fals
         reserve_native = compute_only and legacy_lanes == 1
         free = [name for name, lease in zip(SLOTS, states)
                 if not lease and not ((second_slot_only or reserve_native) and name == LEASE_SLOT)]
-        cap = dedicated_heavy_cap()
-        if cap is not None and len(held) >= cap[0]:
-            raise Busy("dedicated box: %d of %d heavy jobs running (%s); keep editing or wait for one to finish"
-                       % (len(held), cap[0], cap[1]))
+        cap, cap_why = heavy_cap(sample[2], memory, held)
+        running = "; ".join(waiting_holder_text(root, name, lease) for name, lease in zip(SLOTS, states) if lease)
+        if len(held) >= cap < HEAVY_SLOTS:
+            raise cap_busy("heavy-cap", "%d of %d heavy steps run on this machine (%s): %s; keep editing or wait for one "
+                           "to finish" % (len(held), cap, cap_why, running), running)
         if not free:
-            raise Busy("%s: %s; keep editing or inspect and release an exact token" %
-                       ("compute slots busy (one native lane reserved)" if reserve_native else
-                        "all %d heavy slots busy" % HEAVY_SLOTS,
-                        "; ".join(waiting_holder_text(root, name, lease) for name, lease in zip(SLOTS, states) if lease)))
+            raise cap_busy("heavy-cap", "%s: %s; keep editing or inspect and release an exact token" %
+                           ("compute slots busy (one native lane reserved)" if reserve_native else
+                            "all %d heavy slots busy" % HEAVY_SLOTS, running), running)
         if (priority and not is_priority and not any(item["owner"] == priority["owner"] for item in held)
-                and len(free) <= 1):
+                and min(len(free), cap - len(held)) <= 1 < cap):  # one place alone is never kept empty
             raise Busy("last heavy slot reserved: priority owner is %s" % priority_text(priority))
         slot = free[0]
         start = pid_start(pid)
@@ -2733,8 +2801,7 @@ def memory_scope(command, ram_gib=None, cap=None):
         info = host_platform._meminfo() if Path("/proc/meminfo").exists() else {}
         ram_gib = host_platform._gib(info.get("MemTotal")) or 0
     if cap is None:
-        dedicated = dedicated_heavy_cap()
-        cap = dedicated[0] if dedicated else HEAVY_SLOTS
+        cap = heavy_cap(os.cpu_count() or 1, {}, [])[0]
     limits = machine_allocator.job_memory_limits(ram_gib, cap)
     props = []
     for key in ("MemoryHigh", "MemoryMax", "MemorySwapMax"):
@@ -3112,6 +3179,9 @@ def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=
                     for line in reclaim_under_pressure(root, memory="swap paging" in str(exc)):
                         print("capacity reclaim: %s" % line, file=sys.stderr)
                 remaining = deadline - time.monotonic()
+                if exc.kind and not metrics.get("logged"):
+                    metrics["logged"] = True
+                    log_refusal(exc, wait_seconds)
                 if "token" in metrics or remaining <= 0:
                     raise
                 print("capacity waiting: %s" % exc, file=sys.stderr)
@@ -3319,6 +3389,7 @@ def main(argv=None):
                 hint = orphan_release_hint(root, SLOTS[number - 1], lease) if lease else ""
                 print("heavy slot %d of %d: %s%s" % (number, HEAVY_SLOTS, holder_text(lease) if lease else free_text,
                                                     "; " + hint if hint else ""))
+            print("heavy steps at once now: %d (%s)" % heavy_cap(os.cpu_count() or 1, memory_now(), [s for s in states if s]))
             if priority:
                 print("priority: " + priority_text(priority))
             with locked(root):
@@ -3357,9 +3428,9 @@ def main(argv=None):
                 raise GateError("--max-min must be a finite number at or above 0")
             background_wait(root, args.what, args.max_min * 60)
         elif args.action == "jobs":
-            cap = dedicated_heavy_cap()
-            print(host_platform.build_jobs(sample_host()[0], dedicated=cap is not None,
-                                           cores=(os.cpu_count() or 1) // cap[0] if cap else None))
+            dedicated, cores = dedicated_heavy_cap() is not None, os.cpu_count() or 1
+            print(host_platform.build_jobs(sample_host()[0], dedicated=dedicated,
+                                           cores=cores // heavy_cap(cores, {}, [])[0] if dedicated else None))
         elif args.action == "watchdog":
             reap_dead_leases(root)
             lines = [line for line in watchdog_lines(root) if line != "watchdog: clear"]

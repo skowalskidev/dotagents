@@ -149,14 +149,21 @@ class Coverage(unittest.TestCase):
     def test_native_queue_rollup_uses_complete_current_head_and_checked_author(self):
         route = Mock(login='owner')
         head = 'a' * 40
-        def collect(oid=head, count=1, author='owner', repo='org/repo'):
+        def collect(oid=head, count=1, author='owner', repo='org/repo', **more):
             check = dict(id='check', name='test', status='COMPLETED', conclusion='SUCCESS')
             commit = dict(oid=oid, statusCheckRollup=dict(state='SUCCESS', contexts=dict(totalCount=count, nodes=[check])))
-            item = dict(pr(1), headRefOid=head, author=dict(login=author), commits=dict(nodes=[dict(commit=commit)]))
+            item = dict(pr(1), headRefOid=head, author=dict(login=author), commits=dict(nodes=[dict(commit=commit)]), **more)
             route.graphql.return_value = [dict(data=dict(viewer=dict(login='owner'), search=dict(issueCount=1, nodes=[item])))]
             return ps.authored_check_rollups(route, repo)[0]
         self.assertEqual(collect()['checkRollupHead'], head)
         self.assertIn('checkSuite{app{id}', route.graphql.call_args.args[0])
+        # What the queue ranks by, and no body kept.
+        for fact, landing in (({}, None), (dict(autoMergeRequest=dict(enabledAt='x')), 'armed'), (dict(mergeQueueEntry=dict(id='x'), autoMergeRequest=dict(enabledAt='x')), 'queued')):
+            got = collect(**fact, body='Text.\nEffect: -40 buyers a week (measured on 3 Dec)')
+            self.assertEqual((got['effect'], got['landing']), (-40, landing))
+            self.assertFalse({'body', 'mergeQueueEntry', 'autoMergeRequest'} & set(got))
+        self.assertIn(' body ', route.graphql.call_args.args[0])
+        self.assertIsNone(collect(body='No line.')['effect'])
         for candidate in (collect(oid='b'*40), collect(count=2)):
             self.assertEqual(candidate['statusCheckRollup'], [])
             self.assertNotIn('checkRollupState', candidate)
