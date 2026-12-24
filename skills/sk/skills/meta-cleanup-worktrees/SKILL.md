@@ -297,6 +297,8 @@ For each confirmed branch, including a branch-only orphan:
 - Remote branch, only within explicit remote-deletion authority AND its tip author is Simon's (Step 4's `%ae %an` check):
   use the shared catalog's live-tip proof and expected-tip deletion condition. Never delete from a
   stale remote-tracking ref or touch a branch someone else authored.
+- **DON'T delete a branch a program keeps its state on**, merged or not: a name ending in `-ledger` or `-state`, such as
+  `sre-wish-ledger`, a bot's only memory. TEST: no such name in the list of removed branches. Source: https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches
 
 The normal worktree removal deletes its `.context` directory, including the plan, canonical dashboard,
 mockups, evidence and runtime receipt. Never preserve a second dashboard archive during cleanup; promote
