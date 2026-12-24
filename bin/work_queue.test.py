@@ -3588,6 +3588,131 @@ class ValueAndCap(unittest.TestCase):
         wq.alloc._write_rows(wq.alloc.reservations_path(), [dict(name='box', expires=self.ts + 60, label=None, task={'worker_name': 'finish-504'})])
         self.assertTrue(self.capped(wanted, crew), 'a start by name under way')
 
+    # --- which folder a worker works in
+    def places(self, _age=0, **rows):
+        """What the machines answered: {address: (folder, branch, minutes since its last command, role)}."""
+        kept = {}
+        for address, (folder, branch, idle, *role) in rows.items():
+            kept[address.replace('_', '/')] = dict(at=self.ts - idle * 60, folder=folder and '/home/me/work/' + folder, repo='app', branch=branch,
+                                                   head='' if branch else 'f00', role=role[0] if role else 'worker')
+        wq.atomic_file.write_text(self.state / 'worker-folders.json', json.dumps(dict(box=dict(at=self.ts - _age, tried=self.ts, rows=kept))))
+
+    def seen(self, terms):
+        return {number: who for (_, number), who in wq.work_now(terms, [], self.ts, APP, wq.known_prs())['prs'].items()}
+
+    def test_the_folder_says_what_a_worker_works_on_not_its_old_name(self):
+        """25 Dec 2026: three were counted, two of them wrong; six were in work."""
+        self.pr(501, headRefName='feat/page')
+        self.pr(502)
+        self.pr(503, headRefOid='f00')
+        old = [self.worker('box/t%d' % n, 'finish-502') for n in range(1, 6)]
+        self.places(box_t1=('any', 'feat/page', 0), box_t2=('checks-503-join', '', 0), box_t3=('new-page', 'new-page', 0),
+                    box_t4=('verify-502', 'x', 0), box_t5=(None, None, 0))
+        self.assertEqual(self.seen(old), {'501': 'box/t1', '503': 'box/t2', 'new-page': 'box/t3', '502': 'box/t5'})
+        self.assertIn('#501 box/t1', wq.work_line(wq.work_now(old, [], self.ts, APP, wq.known_prs())))
+        self.assertIn(' new-page box/t3', wq.work_line(wq.work_now(old, [], self.ts, APP, wq.known_prs())))
+        self.places(601, box_t1=('any', 'feat/page', 0))
+        self.assertEqual(self.seen(old[:1]), {'502': 'box/t1'}, 'an old answer counts for nothing, the name does')
+
+    def test_a_number_in_the_folder_counts_and_a_worker_between_two_turns_is_at_work(self):
+        self.pr(501)
+        idle = [self.worker('box/t1', 'old-task', status='done')]
+        self.places(box_t1=('fix-501', '', 14))
+        self.assertEqual(self.seen(idle), {'501': 'box/t1'})
+        self.places(box_t1=('fix-501', '', 16))
+        self.assertEqual(self.seen(idle), {})
+        self.places(box_t1=('fix-9501', '', 0))
+        self.assertEqual(self.seen(idle), {}, 'another number')
+        self.pr(501, landing='queued')
+        self.places(box_t1=('fix-501', '', 0))
+        self.assertEqual(self.seen(idle), {}, "it only waits in GitHub's merge queue")
+
+    def test_a_live_chat_the_terminal_list_leaves_out_counts_and_a_lead_never_does(self):
+        self.pr(501)
+        self.places(box_t9=('fix-501', '', 1))
+        self.assertEqual(self.seen([]), {'501': 'box/t9'})
+        self.assertEqual(wq.pr_holder(['501'], [self.worker('box/t1', 'x')], APP), ('box/t9', '501'))
+        for seat in wq.SEATS:
+            self.places(box_t9=('fix-501', '', 1, seat))
+            self.assertEqual(self.seen([]), {})
+            self.assertIsNone(wq.pr_holder(['501'], [self.worker('box/t1', 'x')], APP))
+
+    def test_work_on_the_config_never_takes_a_place(self):
+        self.pr(502)
+        self.places(box_t1=('rules', 'config-update/rules', 0))
+        kept = json.loads((self.state / 'worker-folders.json').read_text())
+        kept['box']['rows']['box/t1']['repo'] = '.agents'
+        wq.atomic_file.write_text(self.state / 'worker-folders.json', json.dumps(kept))
+        self.assertEqual(self.seen([self.worker('box/t1', 'finish-502')]), {})
+
+    def test_no_second_worker_on_a_pull_request_or_branch_a_live_one_works_on(self):
+        self.pr(501, headRefName='feat/page')
+        owner = self.worker('box/t1', 'an-older-task', status='done')
+        self.places(box_t1=('a-folder', 'feat/page', 170))
+        self.assertIn('live worker box/t1 holds the branch of PR #501', wq.writer_conflict(['501'], 'finish-501', None, [owner], APP))
+        self.assertIn('live worker box/t1 works in', wq.writer_conflict([], 'new', 'Branch: feat/page', [owner], APP))
+        self.assertIsNone(wq.writer_conflict(['501'], 'verify-501-page', None, [owner], APP))
+        self.assertIsNone(wq.writer_conflict(['502'], 'finish-502', None, [owner], APP))
+        self.assertIsNone(wq.writer_conflict(['501'], 'finish-501', None, [owner], APP, skip=('box/t1',)), 'its own parent')
+        self.places(box_t1=('a-folder', 'feat/page', 181))
+        self.assertIsNone(wq.writer_conflict(['501'], 'finish-501', None, [owner], APP), 'idle for over three hours')
+        self.assertIsNone(wq.writer_conflict([], 'new', 'Branch: feat/page', [owner], APP))
+        self.places(box_t1=('a-folder', 'feat/page', 1))
+        rc, said, asked = self.launch([owner], label='finish-501')
+        self.assertEqual((rc, asked), (1, []))
+        self.assertIn('Branch held', said)
+
+    def test_the_machines_are_asked_at_most_every_five_minutes_and_one_that_is_silent_keeps_its_answer(self):
+        from types import SimpleNamespace
+        asked, answer = [], {'box': json.dumps({'t1': dict(at=self.ts, folder='/w/fix-501', repo='app', branch='', head='')})}
+        def machine(on, command, run):
+            asked.append(on)
+            self.assertIn('work_queue.py working-on', command)
+            return on in answer and SimpleNamespace(returncode=0, stdout=answer[on]) or None
+        terms = [self.worker('box/t1', 'x'), self.worker('t2', 'y')]
+        with patch('worker_launch.on_machine', side_effect=machine), patch.object(wq, 'log_line') as said:
+            wq.read_folders(terms, self.ts, run=object())
+            self.assertEqual(set(asked), {'box', None})
+            self.assertEqual(wq.folders(self.ts)['box/t1']['folder'], '/w/fix-501')
+            self.assertEqual(said.call_count, 1, 'the silent one is named')
+            wq.read_folders(terms, self.ts + 299, run=object())
+            self.assertEqual(len(asked), 2)
+            answer.clear()
+            wq.read_folders(terms, self.ts + 301, run=object())
+            self.assertEqual(len(asked), 4)
+        self.assertIn('box/t1', wq.folders(self.ts + 301), 'its last answer stays')
+        self.assertEqual(wq.folders(self.ts + 601), {}, 'for ten minutes')
+
+    def test_a_chat_s_last_commands_say_its_folder(self):
+        home, stamp = self.state / 'home', lambda s: '2026-12-25T00:%02d:00.000Z' % s
+        main, linked, clone = home / 'dev/app', home / 'work/fix-501', home / 'work/checks'
+        for path in (main / '.git/worktrees/fix-501', linked, clone / '.git/refs', home / '.claude/projects/p', home / 'rules'):
+            path.mkdir(parents=True)
+        origin = '[core]\n\tbare = false\n[remote "origin"]\n\tfetch = +x\n\turl = git@example.com:o/%s.git\n'
+        (main / '.git/config').write_text(origin % 'app')
+        (main / '.git/HEAD').write_text('ref: refs/heads/main\n')
+        (linked / '.git').write_text('gitdir: %s\n' % (main / '.git/worktrees/fix-501'))
+        (main / '.git/worktrees/fix-501/HEAD').write_text('abc123\n')
+        (clone / '.git/config').write_text(origin % 'app')
+        (clone / '.git/HEAD').write_text('ref: refs/heads/feat/page\n')
+        def chat(session, terminal, *calls, pid=os.getpid()):
+            (home / 'rules' / (session + '.json')).write_text(json.dumps(dict(session=session, terminal=terminal, pid=pid, role='worker', files={})))
+            (home / '.claude/projects/p' / (session + '.jsonl')).write_text('{}\n' + ''.join(json.dumps(dict(
+                type='assistant', timestamp=stamp(at), cwd=str(main), message=dict(content=[dict(type='tool_use', input=given)]))) + '\n'
+                for at, given in calls))
+        run = lambda text: dict(command=text)
+        chat('a', 't1', *[(1, run('cd %s && make' % clone))] * 9, (50, run('git -C "%s" log' % linked)), (51, run('ls')),
+             (52, dict(file_path=str(linked / 'src/x.py'))), (53, run('cd %s' % clone)))
+        chat('b', 't2', (5, run('cd %s && ls' % clone)))
+        chat('c', 't3', (5, run('cd %s && ls' % main)))
+        chat('gone', 't4', (5, run('cd %s && ls' % clone)), pid=2 ** 22 + 1)
+        with patch('rules_reread.state', return_value=home / 'rules'):
+            got = wq.working_on(home)
+        self.assertEqual(sorted(got), ['t1', 't2', 't3'])
+        self.assertEqual([got['t1'][k] for k in ('folder', 'repo', 'branch', 'head')], [str(linked), 'app', '', 'abc123'])
+        self.assertEqual([got['t2'][k] for k in ('folder', 'repo', 'branch', 'head')], [str(clone), 'app', 'feat/page', ''])
+        self.assertNotIn('folder', got['t3'], 'the main checkout is nobody\'s own folder')
+
     def test_what_the_cap_never_holds(self):
         crew = self.crew(501, 502, 503, 504)
         self.pr(505, headRefName='feat/new-table')

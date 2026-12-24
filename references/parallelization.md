@@ -890,7 +890,10 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   `--clear` lifts it).
 - **DO finish before you start: at most 4 PRs are in work over all machines** (`prs_in_work`, a WIP limit,
   https://dora.dev/capabilities/wip-limits/; `orchestrator_log.py set-threshold` changes it). In work = an open PR whose live worker is
-  busy; one that waits for him, for CI or only in GitHub's merge queue is not counted, nor is a read-only helper. The cap holds queue
+  busy; one that waits for him, for CI or only in GitHub's merge queue is not counted, nor is a read-only helper.
+  What a worker works on is read from the folder its last commands ran in (`work_queue.py working-on`), not from its name: a worker
+  gets its next task under its old name. Its branch counts before its PR exists, and a stop of under 15 minutes is still work. No second
+  writer starts on a PR or branch a live worker worked on in the last 3 hours. The cap holds queue
   starts and `worker_launch.py` starts by name; a start by name also waits while a row of more value can start now. It is queued with one
   line that says what is in work and what goes first: act on that, never launch again. A second worker or reviewer for a PR in work, a
   restart, config work and a job without PR or project branch always start.

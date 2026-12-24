@@ -434,20 +434,186 @@ def refresh_prs(job, root, ts, timeout):
     return known_prs()
 
 
+# --- What each worker works on now
+# 25 Dec 2026: a worker gets its next task under its old name. The names said 3 pull requests in work, two of them wrong; the
+# folders said six. So the folder a chat's last commands ran in decides, and the name only where no folder can be read.
+FOLDERS_S = 5 * 60      # the machines are asked again after this long
+FOLDER_SPAN_S = 45 * 60 # the last part of a chat's work that says which folder is its own
+ACTIVE_S = 15 * 60      # a worker between two turns is still at work
+OWNED_S = 3 * 3600      # an idle worker keeps the pull request it worked on last this long against a second worker
+RUNS_IN = re.compile(r"""(?:\bcd|\bgit\s+-C)\s+["']?(~?/[^\s"';&|)]+)""")
+MAIN_BRANCH = re.compile(r'(?:main|master|dev|develop)$')
+
+
+def checkout_at(path, seen):
+    """(folder, repository's name, branch or '', head or '') of the checkout a path lies in, or None. Files only, no git. The
+    name is the origin's: a clone of its own may have any folder name."""
+    path = Path(os.path.expanduser(path))
+    for folder in (path, *path.parents):
+        if folder in seen:
+            return seen[folder]
+        try:
+            mark = folder / '.git'
+            if mark.is_file():
+                home = Path(folder, mark.read_text().split('gitdir:', 1)[1].strip())
+                common = home.parent.parent
+            elif mark.is_dir():
+                home = common = mark
+            else:
+                continue
+            origin = re.search(r'\[remote "origin"\][^\[]*?\burl\s*=\s*(\S+)', (common / 'config').read_text())
+            repo = re.sub(r'\.git$', '', re.split(r'[/:]', origin[1].rstrip('/'))[-1]) if origin else common.parent.name
+            head = (home / 'HEAD').read_text().strip()
+        except (OSError, IndexError):
+            return None
+        branch = head[16:] if head.startswith('ref: refs/heads/') else ''
+        seen[folder] = (str(folder), repo, branch, '' if branch else head)
+        return seen[folder]
+    return None
+
+
+def working_on(home=None):
+    """{terminal: where its live chat works} on this machine: the checkout most of its last commands ran in, a main checkout
+    left out, and when it last ran one."""
+    import rules_reread
+    from datetime import datetime
+    home, out, seen = Path(home or Path.home()), {}, {}
+    for kept in rules_reread.state().glob('*.json'):
+        chat = rules_reread.load(kept)
+        if not chat or not chat.get('terminal') or not chat.get('pid') or not rules_reread.alive(chat['pid']):
+            continue
+        for path in home.glob('.claude*/projects/*/%s.jsonl' % chat['session']):
+            calls = []
+            with suppress(OSError), open(path, 'rb') as text:
+                text.seek(max(0, path.stat().st_size - SESSION_TAIL))
+                text.readline()   # the rest of a cut line, or the chat's first entry, which is no command
+                for raw in text:
+                    if b'"tool_use"' not in raw:
+                        continue
+                    with suppress(ValueError, KeyError, TypeError, AttributeError):
+                        entry = json.loads(raw)
+                        at = datetime.fromisoformat(entry['timestamp'].replace('Z', '+00:00')).timestamp()
+                        for block in entry['message']['content']:
+                            if block.get('type') == 'tool_use':
+                                given = block.get('input') or {}
+                                calls.append((at, [str(entry.get('cwd') or ''), str(given.get('file_path') or ''),
+                                                   *RUNS_IN.findall(str(given.get('command') or ''))]))
+            if not calls:
+                continue
+            last, places = calls[-1][0], Counter()
+            for at, paths in calls:
+                if last - at <= FOLDER_SPAN_S:
+                    places.update({place for place in (checkout_at(p, seen) for p in paths if p)
+                                   if place and not MAIN_BRANCH.match(place[2])})
+            row = dict(at=last, role=chat.get('role'))
+            if places:
+                row.update(zip(('folder', 'repo', 'branch', 'head'), places.most_common(1)[0][0]))
+            if last >= out.get(chat['terminal'], row)['at']:
+                out[chat['terminal']] = row
+    return out
+
+
+def cmd_working_on(args):
+    print(json.dumps(working_on()))
+    return 0
+
+
+def folders_path():
+    return workers_path().with_name('worker-folders.json')
+
+
+def folders(ts):
+    """{address: where it works} from the machines' last answers. An answer older than READING_S counts for nothing."""
+    try:
+        kept = json.loads(folders_path().read_text())
+        return {address: row for got in kept.values() if ts - got['at'] <= READING_S for address, row in got['rows'].items()}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def read_folders(terms, ts, run=subprocess.run):
+    """Ask every machine with a live worker where its chats work, at most once per FOLDERS_S and all at the same time. A machine
+    that gives no answer keeps its last one, then its workers count by name."""
+    import worker_launch
+    try:
+        kept = json.loads(folders_path().read_text())
+    except (OSError, ValueError):
+        kept = {}
+    kept, machines = kept if isinstance(kept, dict) else {}, machines_by_name()
+    if os.environ.get('WORK_QUEUE_NOW') and run is subprocess.run:
+        return   # a test's clock: no machine is asked
+    due = {name for name in {machine_of(t.get('address'), machines) for t in terms or () if t.get('address')}
+           if ts - (kept.get(name) or {}).get('tried', 0) > FOLDERS_S}
+    def ask(name):
+        m = alloc.machine_alias({'machines': list(machines.values())}, name) or {'local': name == 'local'}
+        if alloc.is_ruled_out(m):
+            return name, None
+        here = bool(m.get('local'))
+        try:
+            got = worker_launch.on_machine(None if here else m.get('ssh') or name, 'python3 -B ~/.agents/bin/work_queue.py working-on',
+                                           lambda *a, **k: run(*a, **dict(k, timeout=8)))
+            rows = json.loads(got.stdout)
+            return name, {address if here else '%s/%s' % (name, address): row for address, row in rows.items()}
+        except (AttributeError, ValueError, TypeError):
+            return name, None
+    if not due:
+        return
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for name, rows in pool.map(ask, sorted(due)):
+            kept[name] = dict(kept.get(name) or dict(at=0, rows={}), tried=ts) if rows is None else dict(at=ts, tried=ts, rows=rows)
+            if rows is None:
+                log_line('%s did not say where its workers work; they count by name' % name)
+    with suppress(OSError):
+        atomic_file.write_text(folders_path(), json.dumps(kept))
+
+
+def with_unlisted(terms, places):
+    """The workers, and each live chat the terminal list leaves out: after a restart of 25 Dec 2026 two of fourteen had no agent
+    name there, one of them at work on a pull request."""
+    listed = {t.get('address') for t in terms or ()}
+    return [*(terms or ()), *(dict(address=address, name='', status='done', state='live', cwd='/' + str(place.get('repo') or ''),
+                                   labels=dict(role=place.get('role')))
+                              for address, place in places.items() if address not in listed)]
+
+
+def folder_work(place, known):
+    """('pr', number), ('branch', name) or None: what the folder a worker works in is about."""
+    if not place or not place.get('folder') or HELPER_NAME.match(Path(place['folder']).name):
+        return None
+    numbers = (prs_of(place['repo'], known) or {'prs': {}})['prs']
+    branch, head = str(place.get('branch') or ''), place.get('head')
+    for number, pr in numbers.items():
+        if branch and pr.get('headRefName') == branch or head and pr.get('headRefOid') == head:
+            return 'pr', number
+    named = next((n for n in re.findall(r'(?<!\d)\d{3,5}(?!\d)', Path(place['folder']).name) if n in numbers), None)
+    return ('pr', named) if named else ('branch', branch) if branch else None
+
+
 def in_work(terms, rows, ts, root, known, skip=None):
     """({(repository, number): who}, what could not be read) for every open pull request a live worker works on now, on any
-    machine, and every start under way. Left out: one that only waits in GitHub's merge queue, and read-only helpers.
-    `terms` None = the worker list could not be read."""
-    out, own = {}, prs_of(root, known)
+    machine, and every start under way. A branch without a pull request yet counts as one: it will be one. Left out: one that
+    only waits in GitHub's merge queue, and read-only helpers. `terms` None = the worker list could not be read."""
+    out, own, places = {}, prs_of(root, known), folders(ts)
     unread = 'the worker list' if terms is None else '' if fresh(own, ts) else 'the pull request list'
     def add(path, number, who):
         got = prs_of(path, known)
         if fresh(got, ts) and (number not in got['prs'] or got['prs'][number].get('landing') == 'queued'):
             return
         out.setdefault((repo_at(path, known), number), who)
-    for t in terms or ():
+    for t in with_unlisted(terms, places) if terms is not None else ():
         labels = t.get('labels') if isinstance(t.get('labels'), dict) else {}
-        if not t.get('address') or holds_no_branch(t) or labels.get('role') in SEATS or not at_work(t):
+        place = places.get(t.get('address')) or {}
+        if not t.get('address') or holds_no_branch(t) or labels.get('role') in SEATS \
+                or not at_work(t) and ts - place.get('at', 0) > ACTIVE_S:
+            continue
+        if place.get('folder'):
+            if place['repo'] in ('.agents', repo_name(alloc.agents_home())):
+                continue   # the config repository has no pull requests to finish
+            kind, what = folder_work(place, known) or (None, None)
+            if kind == 'pr':
+                add(place['repo'], what, t['address'])
+            elif kind:
+                out.setdefault((repo_at(place['repo'], known), what), t['address'])
             continue
         held = [str(labels['queue.pr'])] if labels.get('queue.pr') else named_prs(t.get('name'))
         if not held:
@@ -492,6 +658,7 @@ def keep_reading(at, prs, let_through_at):
 def work_now(terms, rows, ts, root, known, skip=None):
     """The pull requests in work for one decision. What cannot be read never counts as free: the last reading of at most ten
     minutes stands in for it, then `prs` is None and one start may go through per ten minutes."""
+    read_folders(terms, ts)
     prs, unread = in_work(terms, rows, ts, root, known, skip)
     kept = kept_reading()
     if not unread:
@@ -519,7 +686,7 @@ def work_line(work):
     if work['prs'] is None:
         return 'pull requests in work: %s, so one start goes through per %d min' % (work['why'], READING_S // 60)
     return '%d of %d pull requests are in work%s%s' % (
-        len(work['prs']), work_cap(), ': ' + ', '.join('#%s %s' % (n, who) for (_, n), who in work['prs'].items()) if work['prs'] else '',
+        len(work['prs']), work_cap(), ': ' + ', '.join('%s%s %s' % ('#' * n.isdigit(), n, who) for (_, n), who in work['prs'].items()) if work['prs'] else '',
         ' (%s)' % work['why'] if work['why'] else '')
 
 
@@ -2826,12 +2993,17 @@ def pr_holder(numbers, terms, cwd=None, skip=()):
     Read-only helpers, by native queue.role or by name, and superseded workers hold no branch. WHY: 2026-12-22, seven
     seconds after finish-2630 was relaunched, the generated row "#2630 ..." started pr-2630-...; it edited the live
     worker's worktree and exited with uncommitted edits."""
-    for t in terms or ():
+    ts = now_ts()
+    places, known = folders(ts) if terms else {}, known_prs() if terms else {}
+    for t in with_unlisted(terms, places):
         address, labels, name = t.get('address'), t.get('labels'), t.get('name') or ''
         labels = labels if isinstance(labels, dict) else {}
         if not address or address in skip or holds_no_branch(t) or other_repo(cwd, t.get('cwd')):
             continue
-        held = [str(labels['queue.pr'])] if labels.get('queue.pr') else named_prs(name)
+        held = [str(labels['queue.pr'])] if labels.get('queue.pr') else list(named_prs(name))
+        place = places.get(address) or {}
+        if labels.get('role') not in SEATS and (at_work(t) or ts - place.get('at', 0) <= OWNED_S):   # the name says an older task
+            held += [what for kind, what in filter(None, [folder_work(place, known)]) if kind == 'pr']
         for number in numbers:
             if number in held:
                 return address, number
@@ -2919,12 +3091,16 @@ def checkouts(brief, cwd=None) -> set:
 
 def checkout_holder(brief, terms, cwd=None, skip=()):
     """(address, checkout) of the live writer whose launch brief or directory is a worktree or branch this launch uses."""
-    wanted = checkouts(brief, cwd)
-    for t in terms or () if wanted else ():
+    wanted, ts = checkouts(brief, cwd), now_ts()
+    places = folders(ts) if wanted and terms else {}
+    for t in with_unlisted(terms, places) if wanted else ():
         address = t.get('address')
         if not address or address in skip or holds_no_branch(t) or other_repo(cwd, t.get('cwd')):
             continue
-        both = wanted & checkouts(launch_receipt_brief(address), t.get('cwd'))
+        place, now_in = places.get(address) or {}, set()
+        if place.get('folder') and (at_work(t) or ts - place['at'] <= OWNED_S):
+            now_in = {Path(place['folder']).name.lower(), str(place.get('branch') or '').lower()}
+        both = wanted & (checkouts(launch_receipt_brief(address), t.get('cwd')) | now_in)
         if both:
             return address, min(both)
     return None
@@ -4063,6 +4239,7 @@ def main(argv=None):
     p.add_argument('repo')
     p.add_argument('branch')
     p.set_defaults(fn=cmd_branch_users)
+    sub.add_parser('working-on', help='read-only: the checkout each live chat on this machine works in').set_defaults(fn=cmd_working_on)
     sub.add_parser('hook', help='UserPromptSubmit and Stop hook (stdin payload)')
     args = ap.parse_args(argv)
     if args.cmd == 'reconcile':
