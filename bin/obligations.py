@@ -257,8 +257,11 @@ def registered(path=None):
 # delegated age p90 at <= 8 h, while Speed holds Stop blocks at <= 0.3 per request, so a shorter window would block
 # turns still inside one CI run. Waits on a worker, a message or a queue use DEFAULT_WITHIN_H (4 h) instead.
 OVERDUE_MIN = 30
-ALERT_AGAIN_S = 24 * 3600
-ALERT_GAP_S = 23 * 3600  # one summary a day for each project, until settled reports close themselves
+ALERT_AGAIN_S = 24 * 3600  # bin/ask_audit.py hands an open ask over again
+ALERT_GAP_S = 2 * 3600  # rows fall due one by one all day: at most 12 summaries a day for one project
+ALERT_HIS = ('request', 'simon', 'ask-audit')  # rows that hold an ask Simon typed
+HIS_WORDS_RE = re.compile(r"\bSimon\b[^\n]{0,40}\b(?:verbatim|typed|said|dictated|ordered|asked|wants)\b|\bSimon's (?:words|order)\b", re.I)
+ALERT_NAMED = (20, 5)  # of one summary: his asks, then the rest
 WINDOW_H = 48  # ledger threads untouched longer than this are counted, listed with --all
 SELF = {"t1", "me", "self", "orchestrator", "claude", "this session"}
 SIMON = {"simon", "you"}
@@ -2218,14 +2221,26 @@ def settled(root):
     return ended, reports
 
 
+def pr_ends(root, numbers):
+    """{"1938": ("MERGED"|"CLOSED", when it ended)} of the PRs that ended; a number that could not be read is absent."""
+    return {n: (f[0], end) for n, f in _pr_facts(root, numbers).items() if f[0] in ("MERGED", "CLOSED")
+            and (end := _local(f[1] if len(f) > 1 else ""))}
+
+
 def pr_states(root, numbers=(), complete=False):
     """{"1938": "OPEN"|"MERGED"|"CLOSED"} for the PRs asked about: one GraphQL call for the uncached ones, each
     answer cached 10 min (state/obligation-pr-states.json), never a call per PR. A partial response answers nothing;
     NOT_FOUND is a complete answer (that number is no PR). complete=True returns {} unless every number was answered,
     for a caller that deletes on the result."""
+    out = _pr_facts(root, numbers)
+    return {} if complete and {str(x) for x in numbers if x} - out.keys() else {n: f[0] for n, f in out.items() if f[0]}
+
+
+def _pr_facts(root, numbers):
+    """{number: [state, closedAt]} of every number that was answered; the state of a number that is no PR is ''."""
     stub = os.environ.get("OBLIGATIONS_PR_STATES")
     if stub is not None:
-        return json.loads(stub or "{}")
+        return {n: f if isinstance(f, list) else [f, ""] for n, f in json.loads(stub or "{}").items()}
     cache_path = LOG.parent / "obligation-pr-states.json"
     try:
         cache = json.loads(cache_path.read_text())
@@ -2236,7 +2251,7 @@ def pr_states(root, numbers=(), complete=False):
     for n in asked:
         hit = cache.get(f"{root}#{n}")
         if hit and now - hit[1] < 600:
-            out[n] = hit[0]
+            out[n] = [hit[0], *hit[2:]]
         else:
             missing.append(n)
     if missing:
@@ -2246,15 +2261,16 @@ def pr_states(root, numbers=(), complete=False):
                                  text=True, timeout=3).stdout
             m = re.search(r"github\.com[:/]([^/]+)/([^/\s]+?)(?:\.git)?\s*$", url)
             q = "{repository(owner:%s,name:%s){%s}}" % (json.dumps(m.group(1)), json.dumps(m.group(2)), " ".join(
-                f"p{n}:pullRequest(number:{n}){{state}}" for n in missing[:100]))
+                f"p{n}:pullRequest(number:{n}){{state closedAt}}" for n in missing[:100]))
             p = subprocess.run(["gh", "api", "graphql", "-f", f"query={q}"], capture_output=True, text=True, timeout=6)
             body = json.loads(p.stdout or "{}")
             partial = any(e.get("type") != "NOT_FOUND" for e in body.get("errors") or [])
             repo = {} if partial else (body.get("data") or {}).get("repository") or {}
             for n in missing[:100]:
                 if f"p{n}" in repo:
-                    state = (repo[f"p{n}"] or {}).get("state") or ""
-                    out[n], cache[f"{root}#{n}"] = state, [state, now]
+                    pr = repo[f"p{n}"] or {}
+                    out[n] = [pr.get("state") or "", pr.get("closedAt") or ""]
+                    cache[f"{root}#{n}"] = [out[n][0], now, out[n][1]]
         except Exception:
             pass
         try:
@@ -2262,7 +2278,7 @@ def pr_states(root, numbers=(), complete=False):
             cache_path.write_text(json.dumps({k: v for k, v in cache.items() if now - v[1] < 86400}))
         except OSError:
             pass
-    return {} if complete and asked - out.keys() else {n: state for n, state in out.items() if state}
+    return out
 
 
 def queued_merge(row, fact):
@@ -2337,13 +2353,55 @@ def live_terminals():
     return TerminalInventory(rows) if isinstance(rows, list) else None
 
 
+def settle_reports(root, now=None, terms=None):
+    """Close each worker report that its own pull requests settled, with that proof; returns how many. Settled: every PR
+    it names ended after it was written, or its sender ended and the PR it is about did. A report written after the end can hold a
+    fault found on production, so it stays. Never one of his asks, a promise, or a PR with an open merge order."""
+    now, rows, named = _now(now), [], {}
+    for row in store_state(root)[0].values():
+        if (row['state'] not in ('open', 'blocked') or row.get('source') != 'handoff' or row.get('after')
+                or owner_kind(row.get('owner')) == 'simon'):
+            continue
+        text = str(row.get('report') or '') + ' ' + str(row.get('item') or '')
+        if HIS_WORDS_RE.search(text):
+            continue  # an ask of his that an agent passed on
+        prs = set(PR_REF_RE.findall(text)) | ({str(row['pr'])} if row.get('pr') else set())
+        if prs and len(set().union(*named.values(), prs)) <= 100:  # one read answers 100; the next pass takes the rest
+            rows.append(row)
+            named[row['id']] = prs
+    if not rows:
+        return 0
+    ends, ordered, closed = pr_ends(root, set().union(*named.values())), {str(d['pr']) for d in _decisions(root)}, 0
+    for row in rows:
+        prs, written = named[row['id']], row.get('since') or row.get('ts') or now
+        ended = {n for n in prs if n in ends and ends[n][1] > written}
+        if prs & ordered or not ended:
+            continue
+        if ended != prs:
+            if str(row.get('pr')) not in ended:
+                continue
+            terms = live_terminals() if terms is None else terms
+            if not row.get('from') or owner_alive(row['from'], terms) is not False:
+                continue
+        proof = ', '.join(f'#{n} {ends[n][0].lower()}' for n in sorted(ended, key=int))
+        store_add(root, dict(t='close', ts=now, id=row['id'], evidence='settled by its pull request since it was written: ' + proof
+                             + ('' if ended == prs else f"; its sender {row['from']} ended")), blocking=False)
+        closed += 1
+    return closed
+
+
 def alert_overdue(root, send, now=None):
     """One summary for each Orchestrator a project's rows go back to: the profile of the chat a row came from, else
-    the root's own. Only the rows a summary names are receipted, in the same journal, after confirmed delivery.
+    the root's own. It tells what is new or changed, each row once: his asks first, and one of his is receipted only when
+    a delivered summary named it, in the same journal. `open --all` keeps every row.
     send(root, text[, profile]) answers True (delivered), False (nothing was typed) or anything else (it may have gone out)."""
     now = _now(now)
-    out = dict(due=0,sent=0,waiting=0,unknown=0,messages=0,attempts=0,held=0)
+    out = dict(due=0,sent=0,waiting=0,unknown=0,messages=0,attempts=0,held=0,settled=0)
     selected = []
+    try:
+        out['settled'] = settle_reports(root, now)
+    except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError):  # the alert still goes out
+        out['unknown'] += 1
     rows = list(store_state(root)[0].values())
     for row in rows:
         if (row['state'] not in ('open','blocked') or owner_kind(row.get('owner')) == 'simon'
@@ -2352,11 +2410,10 @@ def alert_overdue(root, send, now=None):
         known = isinstance(check,(int,float)) and 0 < check < float('inf') and row.get('evidence') is not None
         if known and check > now: continue
         version = hashlib.sha256(json.dumps([row['id'],row.get('since'),row.get('owner'),check,row.get('evidence')],sort_keys=True).encode()).hexdigest()
-        prior = row.get('last_overdue_alert') or {}
-        if prior.get('version') == version and 0 <= now-prior.get('at',0) < ALERT_AGAIN_S: continue
+        if (row.get('last_overdue_alert') or {}).get('version') == version: continue
         selected.append((row,version,known))
     if not selected: return out
-    selected.sort(key=lambda item: (bool(item[0].get('last_overdue_alert')),  # never named first, then the oldest
+    selected.sort(key=lambda item: (item[0].get('source') not in ALERT_HIS,bool(item[0].get('last_overdue_alert')),  # never named, then oldest
         ((item[0].get('source_message') or {}).get('at') or item[0].get('ts') or item[0].get('since') or 0),item[0]['id']))
     groups, own, profiles = {}, None, None
     for item in selected:
@@ -2392,15 +2449,18 @@ def _alert(root, send, now, target, items, out):
     lost = {row['id'] for row,_,_ in items if shared and 'reply_to' not in row}
     due, unknown = len(items), sum(not known or row['id'] in lost for row,_,known in items)
     out['due'] += due; out['unknown'] += unknown
-    lines = [f"[from obligation safety net] {due} rows due for alert; {unknown} with unknown fields."]
-    for row,_,known in items[:5]:
+    his = [item for item in items if item[0].get('source') in ALERT_HIS]
+    rest = items[len(his):]
+    shown = his[:ALERT_NAMED[0]] + rest[:ALERT_NAMED[1]]
+    lines = [f"[from obligation safety net] {due} rows new or changed, {len(his)} of them asks he typed; {unknown} with unknown fields."]
+    for row,_,known in shown:
         ask = ' '.join(scrub(str(row.get('item') or 'unknown ask'),limit=100).split()[:12])
         missing = 'unknown evidence or next check' if not known else 'no proof yet; check overdue' if not row.get('evidence') else 'check overdue'
         if row['id'] in lost: missing += '; no record of who asked: find out before you answer'
         lines.append('- '+scrub(str(row['id']),limit=60)+' | owner '+scrub(str(row.get('owner') or 'unknown'),limit=60)+' | '+ask+' | '+missing)
     lines.append('List every open row: python3 ~/.agents/bin/obligations.py open --all --root '+quote(str(root)))
     text = '\n'.join(lines)
-    named = {row['id']:version for row,version,_ in items[:5]}
+    named = {row['id']:version for row,version,_ in his[:ALERT_NAMED[0]] + rest}  # the rest of his asks wait for the next one
     reached = False; out['attempts'] += 1
     try:
         got = None

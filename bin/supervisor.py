@@ -907,7 +907,7 @@ def overdue_pass(t, cwd='', dry=False, send=overdue_send):
         if cwd:
             rc, common = run(['git','-C',cwd,'rev-parse','--path-format=absolute','--git-common-dir'])
             if not rc and common.strip().endswith('/.git'): roots.add(Path(common.strip()).parent)
-        result = dict(status='checked',roots=0,due=0,sent=0,waiting=0,unknown=0,messages=0,attempts=0,held=0)
+        result = dict(status='checked',roots=0,due=0,sent=0,waiting=0,unknown=0,messages=0,attempts=0,held=0,settled=0)
         for root in sorted(roots):
             if not (root/obligations.STORE).is_file(): continue
             result['roots'] += 1
