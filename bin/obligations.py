@@ -2236,11 +2236,17 @@ def pr_states(root, numbers=(), complete=False):
     return {} if complete and {str(x) for x in numbers if x} - out.keys() else {n: f[0] for n, f in out.items() if f[0]}
 
 
-def _pr_facts(root, numbers):
-    """{number: [state, closedAt]} of every number that was answered; the state of a number that is no PR is ''."""
+def pr_authors(root, numbers):
+    """{number: who opened it, '' for this account's own and for a bot} of every PR that was answered."""
+    return {n: f[2] for n, f in _pr_facts(root, numbers, authors=True).items() if len(f) > 2}
+
+
+def _pr_facts(root, numbers, authors=False):
+    """{number: [state, closedAt, author]} of every number that was answered; the state of a number that is no PR is ''.
+    An answer cached before the author was kept is read again only for authors."""
     stub = os.environ.get("OBLIGATIONS_PR_STATES")
     if stub is not None:
-        return {n: f if isinstance(f, list) else [f, ""] for n, f in json.loads(stub or "{}").items()}
+        return {n: [*(f if isinstance(f, list) else [f]), "", ""][:3] for n, f in json.loads(stub or "{}").items()}
     cache_path = LOG.parent / "obligation-pr-states.json"
     try:
         cache = json.loads(cache_path.read_text())
@@ -2250,7 +2256,7 @@ def _pr_facts(root, numbers):
     asked = {str(x) for x in numbers if x}
     for n in asked:
         hit = cache.get(f"{root}#{n}")
-        if hit and now - hit[1] < 600:
+        if hit and now - hit[1] < 600 and (len(hit) > 3 or not authors):
             out[n] = [hit[0], *hit[2:]]
         else:
             missing.append(n)
@@ -2260,17 +2266,20 @@ def _pr_facts(root, numbers):
             url = subprocess.run(["git", "-C", str(root), "remote", "get-url", "origin"], capture_output=True,
                                  text=True, timeout=3).stdout
             m = re.search(r"github\.com[:/]([^/]+)/([^/\s]+?)(?:\.git)?\s*$", url)
-            q = "{repository(owner:%s,name:%s){%s}}" % (json.dumps(m.group(1)), json.dumps(m.group(2)), " ".join(
-                f"p{n}:pullRequest(number:{n}){{state closedAt}}" for n in missing[:100]))
+            q = "{viewer{login} repository(owner:%s,name:%s){%s}}" % (json.dumps(m.group(1)), json.dumps(m.group(2)), " ".join(
+                f"p{n}:pullRequest(number:{n}){{state closedAt author{{__typename login}}}}" for n in missing[:100]))
             p = subprocess.run(["gh", "api", "graphql", "-f", f"query={q}"], capture_output=True, text=True, timeout=6)
             body = json.loads(p.stdout or "{}")
             partial = any(e.get("type") != "NOT_FOUND" for e in body.get("errors") or [])
-            repo = {} if partial else (body.get("data") or {}).get("repository") or {}
+            data = {} if partial else body.get("data") or {}
+            repo, me = data.get("repository") or {}, (data.get("viewer") or {}).get("login")
             for n in missing[:100]:
                 if f"p{n}" in repo:
                     pr = repo[f"p{n}"] or {}
-                    out[n] = [pr.get("state") or "", pr.get("closedAt") or ""]
-                    cache[f"{root}#{n}"] = [out[n][0], now, out[n][1]]
+                    by = pr.get("author") or {}
+                    out[n] = [pr.get("state") or "", pr.get("closedAt") or "",
+                              "" if by.get("__typename") == "Bot" or by.get("login") == me else by.get("login") or ""]
+                    cache[f"{root}#{n}"] = [out[n][0], now, *out[n][1:]]
         except Exception:
             pass
         try:
