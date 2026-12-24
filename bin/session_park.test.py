@@ -236,12 +236,12 @@ class ParkWithItem(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp) / 'orch.jsonl'
             with mock.patch.object(park.orchestrator_log, 'log_path', return_value=str(log)):
-                park.record_pass({'ended': ['t1'], 'parked': ['t2: x'], 'kept': {'t3': 'park failed', 't4': 'walk owner'}})
+                park.record_pass({'ended': ['t1'], 'parked': ['t2: x'], 'kept': {'t3': 'park failed', 't4': 'walk owner'}}, 2.34)
                 row = json.loads(log.read_text().splitlines()[-1])
                 with mock.patch.object(park.orchestrator_log, '_append', side_effect=OSError('disk full')):
                     park.record_pass({})  # must not raise
-            self.assertEqual((row['t'], row['ended'], row['parked'], row['kept'], row['park_failed']),
-                             ('idle-agents', 1, 1, 2, 1))
+            self.assertEqual((row['t'], row['ended'], row['parked'], row['kept'], row['park_failed'], row['cpu_s']),
+                             ('idle-agents', 1, 1, 2, 1, 2.3))
 
     def test_resume_command_quotes_the_folder(self):
         cmd = park.resume_command({'cwd': '/a b/c', 'agent': 'claude-code'}, 'abc')
