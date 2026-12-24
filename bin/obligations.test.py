@@ -2460,7 +2460,8 @@ def merge_line_rows_contract():
         except ValueError:
             pass
         asked=[]
-        ordered={'7':[dict(quote='merge #7')],'8':[dict(quote='merge #8')]}
+        at=lambda days:dt.datetime.fromtimestamp(time.time()-days*86400,dt.timezone.utc).isoformat()
+        ordered={'7':[dict(quote='merge #7',ts=at(1))],'8':[dict(quote='merge #8',ts=at(1))],'9':[dict(quote='merge #9',ts=at(15))]}
         with patch.object(ob,'register'):
             ob.note_product_merges(root,[dict(number=8,headRefOid='a'*40,mergeCommit={'oid':'b'*40},
                                               url='https://github.com/o/r/pull/8',mergedAt='2026-12-23T10:00:00Z')])
@@ -2470,7 +2471,7 @@ def merge_line_rows_contract():
              patch.object(ob,'product_inventories',return_value=[]),patch.object(ob,'merge_orders',return_value=ordered), \
              patch.object(pr_status,'refresh_merged',side_effect=lambda r,start,end,deadline,tracked: asked.append(tracked) or []):
             ob.refresh_product_inventories(time.monotonic()+30)
-        check(asked==[[7]],f'an ordered merge with no row was not asked for, or one with a row was: {asked}')
+        check(asked==[[7]],f'an ordered merge with no row was not asked for, or one with a row or 15 days old was: {asked}')
         try:
             ob.product_smoke(root,99,'pass','the logs show the step twice today')
             check(False,'a smoke was recorded on an unknown PR')

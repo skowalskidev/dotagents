@@ -2024,7 +2024,8 @@ def refresh_product_inventories(deadline,now=None):
             rows_=[r for r in store_state(root)[0].values() if r.get('source')=='product' and str(r.get('pr','')).isdigit()]
             extra=set(tracked.get(root,()))|{int(r['pr']) for r in rows_ if not r.get('landed_at')}
             # A merge he ordered is ours to check, whoever wrote the PR: it gets its row once GitHub shows it merged.
-            extra|={int(n) for n in merge_orders(root) if n.isdigit()}-{int(r['pr']) for r in rows_ if r.get('landed_at')}
+            fresh=lambda d:now-(_local(d.get('ts')) or 0)<=14*86400  # an older one never merged
+            extra|={int(n) for n,orders in merge_orders(root).items() if n.isdigit() and any(map(fresh,orders))}-{int(r['pr']) for r in rows_ if r.get('landed_at')}
             rows=pr_status.refresh_merged(root,start,now,deadline,sorted(extra))
             summary['updated']+=1
             if rows:
