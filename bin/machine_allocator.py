@@ -4526,7 +4526,10 @@ def capture_sleep_reference(payload):
     except (ValueError, TypeError):
         return ''
     root, directory = event_session(cwd, sid)
+    import scheduled_tasks
     import worker_liveness
+    if scheduled_tasks.is_scheduled(root, payload):
+        return ''   # 25 Dec 2026: a timed check that named the machine was taken for his sleep words
     native_sessions = {os.environ.get(k) for k in ('CODEX_THREAD_ID','CLAUDE_CODE_SESSION_ID','CODEX_SESSION_ID')} - {None,''}
     if native_sessions and sid not in native_sessions:
         return ''
