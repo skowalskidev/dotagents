@@ -258,7 +258,7 @@ def registered(path=None):
 # turns still inside one CI run. Waits on a worker, a message or a queue use DEFAULT_WITHIN_H (4 h) instead.
 OVERDUE_MIN = 30
 ALERT_AGAIN_S = 24 * 3600
-ALERT_GAP_S = 2 * 3600  # rows fall due one by one all day: at most 12 summaries a day for one project
+ALERT_GAP_S = 23 * 3600  # one summary a day for each project, until settled reports close themselves
 WINDOW_H = 48  # ledger threads untouched longer than this are counted, listed with --all
 SELF = {"t1", "me", "self", "orchestrator", "claude", "this session"}
 SIMON = {"simon", "you"}
@@ -2374,7 +2374,7 @@ def alert_overdue(root, send, now=None):
     for r in store_rows(root):  # every attempt starts that Orchestrator's gap, confirmed or not
         if r.get('t') == 'overdue-alert': attempted[r.get('to','')] = max(attempted.get(r.get('to',''),0),r.get('ts',0))
     for target, items in sorted(groups.items()):
-        if 0 <= now-attempted.get(target,0) < ALERT_GAP_S:
+        if 0 <= now-attempted.get(target,float('-inf')) < ALERT_GAP_S:
             out['held'] = 1  # the rows stay due and go into the next summary
         else:
             _alert(root,send,now,target,items,out)

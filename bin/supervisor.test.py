@@ -134,7 +134,7 @@ class OverdueRowsAcrossRoots(Base):
         state=self.ob.store_state(self.root)[0]
         self.assertEqual(sorted(i for i,row in state.items() if row.get('last_overdue_alert')),[f'old-{i:03}' for i in range(5)])
         self.assertEqual(self.passing(11001)['overdue_rows']['sent'],0)
-        self.assertEqual(self.passing(11000+7200)['overdue_rows']['due'],395)
+        self.assertEqual(self.passing(11000+self.ob.ALERT_GAP_S)['overdue_rows']['due'],395)
         self.assertEqual([line.split(' |')[0] for line in self.sent[1][1].splitlines() if line.startswith('- ')],
                          [f'- old-{i:03}' for i in range(5,10)])
 
@@ -155,7 +155,7 @@ class OverdueRowsAcrossRoots(Base):
             self.seed(id='ask-next')  # the count in the text changes, so it would queue as a second message
             self.passing(10700,send=sv.overdue_send)
             self.assertEqual(typed.call_count,1)
-            self.passing(10100+7200,send=sv.overdue_send)
+            self.passing(10100+self.ob.ALERT_GAP_S,send=sv.overdue_send)
             self.assertEqual(typed.call_count,2)
         self.assertFalse(any(row.get('last_overdue_alert') for row in self.ob.store_state(self.root)[0].values()))
 
@@ -190,7 +190,7 @@ class OverdueRowsAcrossRoots(Base):
         self.assertEqual((got['sent'],got['unknown']),(1,1))
         self.assertIn('no record of who asked',sent[0])
         self.seed(id='ask-shop')
-        self.passing(10100+7200,send=keep)
+        self.passing(10100+self.ob.ALERT_GAP_S,send=keep)
         self.assertNotIn('no record of who asked',sent[1])  # a project's own row stays with its own Orchestrator
 
     def test_a_failed_delivery_is_counted_and_the_rest_of_the_pass_still_runs(self):
@@ -218,13 +218,13 @@ class OverdueRowsAcrossRoots(Base):
         self.assertEqual(self.passing(10100+86400)['overdue_rows']['sent'],1)
         self.assertEqual(len(self.sent),2)
 
-    def test_rows_that_fall_due_one_by_one_share_a_summary_every_two_hours(self):
+    def test_rows_that_fall_due_one_by_one_share_one_summary_a_day(self):
         self.seed()
         self.passing(10100)
         for i in range(6):
             self.seed(id=f'ask-later-{i}',next_check_at=10200+i*600)
             self.assertEqual(self.passing(10300+i*600)['overdue_rows']['sent'],0)
-        self.assertEqual(self.passing(10100+7200)['overdue_rows']['sent'],5)
+        self.assertEqual(self.passing(10100+self.ob.ALERT_GAP_S)['overdue_rows']['sent'],5)
         self.assertEqual(len(self.sent),2)
 
     def test_refused_send_marks_no_row_and_retries_the_next_pass(self):
