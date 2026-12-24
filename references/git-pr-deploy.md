@@ -1620,6 +1620,8 @@ A migration that seeds a switch row at 0 is allowed only when the same Deploy TL
 as a numbered step of the merge. A switch left at 0%, a dark launch, or "turn it on later" ships only
 on Simon's quoted ask, written on that step as `Keep-off: Simon, <date>: "<his words>"`. A teammate's
 PR keeps the rollout its author wrote.
+One exception: a new video or sound for the iPhone merges with its switch at 0 until it has played on a real one
+(`references/testing-strategy.md` § Pre-merge end-to-end on a local stack, step 2); its Deploy TLDR names that play, then the live share.
 **DO carry the risk with checks, never by shipping dark:** the tests at the change's tier, § Prod check
 after every production deploy, the live request path read (§ Shipping is not done until the deploy is
 verified) and the § Guarded rollout watcher with its scoped auto-rollback (§ Guarded rollback authority).

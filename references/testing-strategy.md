@@ -1671,6 +1671,11 @@ BEFORE/AFTER pair), in four steps:**
    URL before merge: Playwright's WebKit is not Safari and its media support differs per platform
    ([Playwright, browsers](https://playwright.dev/docs/browsers)). TEST: the pass table has that play as a
    row (the fix for a clip that passed WebKit and Chrome and failed for both real iPhone visitors).
+   DO play it on a real iPhone before its switch goes above 0: a simulator play is enough to merge, never to turn it on.
+   Without that play the change may merge, its switch stays 0, and the play is the first line for Simon. This is the one
+   exception to `references/git-pr-deploy.md` § Ship live by default.
+   TEST: the pass table names the phone model and iOS version of that play, or the live switch reads 0.
+   Source: 2026-12-24, a new video failed on 2 of 2 real iPhones.
    DO run every config test that reaches a fleet or terminal command (`hc`, `herdr-app`, ssh) on a recorded fake.
    TEST: it passes with those tools absent from PATH, and a stub of each on PATH records zero calls (the fix for a
    handover case that moved role labels through the live `hc`, 2026-12-22).
