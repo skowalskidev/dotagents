@@ -2307,6 +2307,29 @@ class TableContent(unittest.TestCase):
         ask(full.replace('https://pics.example/bar.png', str(self.reports)))
         self.assertEqual(table_of(self.view(2820)[0], 2820), 'needs', 'a folder of pictures that is there counts')
 
+    def test_a_question_written_with_look_at_and_a_file_link_is_read_whole(self):
+        """25 Dec 2026: four of six complete questions stood in "being worked on", because of a label, a link and one word."""
+        import io
+        picture = self.reports / 'three bars.png'
+        picture.write_bytes(b'x')
+        there, pr = 'file://' + str(picture).replace(' ', '%20'), f'{self.LINK}2820'
+        cases = ((f'Should it compare the two plans again? Look at: [the PR text]({pr}), it changes no page. `yes` (rec): it merges tonight. `no`: it stays unsure.', 'needs'),
+                 (f'Which bar should members see? Look at: [three bars]({there}). `bar 2` (rec): one line high. `bar 1`: with the price.', 'needs'),
+                 (f'Which bar should members see? Look at: [three bars]({there}x). `bar 2` (rec): one line high. `bar 1`: with the price.', 'work'),
+                 (f'Which bar should members see? Look at: [the PR]({pr}). `bar 2` (rec): one line high. `bar 1`: with the price.', 'work'),
+                 (f'How should people pay? See {there} `two buttons` (rec): one each. `close 2820`: stays as it is, because the scan is already live.', 'needs'),
+                 (f'Should we close it? Look at: [the PR]({pr}). `close 2820` (rec): closes it, because the main page has it already. `keep 2820`: it stays open.', 'needs'),
+                 (f'Should we close it? Look at: [the PR]({pr}). `close 2820` (rec): closes it today. `keep 2820`: it stays open.', 'work'))
+        for text, table in cases:
+            self.reports.joinpath('questions-6.md').write_text(f'- [#2820]({pr}) {text}\n')
+            with contextlib.redirect_stderr(io.StringIO()):
+                answer, _ = self.view(2820)
+            self.assertEqual(table_of(answer, 2820), table, text)
+        look, effects = ps.ask_details(cases[1][0], '2820', ['bar 2', 'bar 1'])
+        self.assertEqual((look, effects), (f'[three bars]({there})', {'bar 2': 'one line high', 'bar 1': 'with the price'}))
+        self.assertEqual(ps.asked_words('- #2820 was already recorded? `close 2820` (rec): closes it.'), {}, 'settled before the replies stays settled')
+        self.assertEqual(ps.asked_words('- `merge 2820` is recorded already, your call stands.'), {})
+
     def test_each_pr_stands_in_the_table_its_next_step_belongs_to(self):
         self.reports.joinpath('questions-7.md').write_text(f'- [#2820]({self.LINK}2820) `merge 2820` (rec) / `hold 2820`\n')
         now = time.time()
