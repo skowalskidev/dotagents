@@ -576,6 +576,14 @@ class SleepQuiet(unittest.TestCase):
                 mock.patch.object(alloc.subprocess,'run',side_effect=transport), mock.patch('haiku_judge.judge',side_effect=judge):
             for number,text in enumerate(('read the report of the night run','list what must stand by tonight')):
                 self.assertTrue(alloc.capture_sleep_reference(payload(text,number)))
+            import scheduled_tasks
+            timed='Restart check: ask whether worker-a may sleep tonight, then say so in one line'
+            scheduled_tasks.save(root,[dict(id='f6b0aac8',session=sid,prompt=timed,status='done')])
+            before=refs()
+            self.assertEqual(alloc.capture_sleep_reference(payload(timed+'\n',7)),'','the text of a timer is nobody\'s order')
+            self.assertEqual(refs(),before)
+            scheduled_tasks.save(root,[dict(id='f6b0aac8',session=str(uuid.uuid4()),prompt=words,status='pending')])
+            self.assertFalse(scheduled_tasks.is_scheduled(root,payload(words,3)),'a timer of another chat takes nothing from his words')
             for path in refs():
                 alloc._write_rows(path,dict(alloc.read_quiet(path),submitted=time.time()-20*3600))
             with native.open('a') as stream:
