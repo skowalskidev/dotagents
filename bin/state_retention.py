@@ -39,7 +39,9 @@ WHAT `compact` DOES for one repo root (each step skips a file another writer hol
   exists, even in a session that has no learning record yet (a multi-day orchestrator). His typed asks stay.
 Machine-wide (`compact --machine`, one sweep at a time under a machine flock): expired haiku-judge cache files
 (past their own TTL), logs over LOG_CAP rotated to gzip (4 kept), remote-evidence copies and saved undelivered reports past 30 days,
-the orphan-sweep hook's left-over temp files after a day,
+the orphan-sweep hook's left-over temp files after a day, the journal rows of state/orchestrator-log.jsonl older than
+EVENT_LOG_WINDOW_D (cut_event_log: to the archive, once a day, and the byte positions the observation records hold in the
+log move with the rows),
 Claude Code scratch dirs of sessions idle SCRATCH_IDLE_D days with no process inside, and transcript indexes
 (bin/transcript_index.py): a session idle a day has its typed-message stream copied to
 state/ledger-archive/typed/<project>/<session>.typed.jsonl.gz (Simon's words outlive Claude Code's transcript sweep);
@@ -56,6 +58,7 @@ CLI: measure [--root DIR] | compact [--root DIR] [--machine] [--dry-run]
 """
 from __future__ import annotations
 
+import bisect
 import contextlib
 import datetime as dt
 import fcntl
@@ -908,7 +911,8 @@ def _machine(cwds, dry: bool = False) -> dict:
     out["hook_temps_removed"] = prune_hook_temps(dry)
     out["scratch"] = prune_scratch(cwds, dry)
     out["transcript_indexes"] = compact_transcript_indexes(dry)
-    for name, fn in (("node_cache", lambda: cap_node_cache(dry=dry)), ("temp", lambda: prune_temp(cwds, dry))):
+    for name, fn in (("node_cache", lambda: cap_node_cache(dry=dry)), ("temp", lambda: prune_temp(cwds, dry)),
+                     ("event_log", lambda: cut_event_log(dry))):
         try:
             out[name] = fn()
         except Exception as e:  # noqa: BLE001 - one step never stops the others
@@ -968,6 +972,203 @@ def prune_scratch(cwds, dry: bool = False) -> dict:
                 if not dry:
                     shutil.rmtree(d, ignore_errors=True)
     return out
+
+
+# ------------------------------------------------------------------ the event log (state/orchestrator-log.jsonl)
+EVENT_LOG_CAP = 16 * 1024 * 1024  # below this the file is left alone: a whole read takes a fraction of a second
+EVENT_LOG_WINDOW_D = 8            # its longest dated readers look back 7 days (usage_history.py, kpi.py units)
+# The kinds a five-minute pass journals again and again: 9 tenths of 258 MB on 24 Dec 2026. A queue pick that found no
+# machine (orchestrator_log.EMPTY_PICK) counts as one. Every other kind stays: some readers take all of its history.
+JOURNAL_KINDS = ("queue-check-head", "queue-reconcile-result", "observation-event", "observation-sample")
+
+
+def _symptom_reads(log: Path) -> bool:
+    """An open symptom proves its repair from a byte position in this log. Its row refuses another file, so the cut waits."""
+    try:
+        ledgers = (AGENTS / "state" / "obligation-ledgers.txt").read_text().split("\n")
+    except OSError:
+        return False
+    ob = None
+    for ledger in filter(None, map(str.strip, ledgers)):
+        store = Path(ledger).with_name("obligations.jsonl")
+        try:
+            if str(log) not in store.read_text(encoding="utf-8"):
+                continue
+        except OSError:
+            continue
+        ob = ob or _load("_obligations", "obligations.py")
+        if any(i.get("live_log") == str(log) and i["state"] == "open" for i in ob.store_state(store.parent.parent)[0].values()):
+            return True
+    return False
+
+
+def _log_records(row: dict, log: Path, at: list) -> list:
+    """The parts of an outcome record that hold a byte position in this very file ([inode, device]); one armed before the
+    log existed names no file and starts at 0."""
+    return [p for p in (row, *row.get("criteria", []))
+            if p.get("live_log") == str(log) and [p.get("inode"), p.get("device")] in (at, [None, None])]
+
+
+def _still_read(records: dict, log: Path, at: list) -> list:
+    """[(position, words)]: rows from this position on that hold all these words are still to be read by an open record.
+    A criterion or placement reader names its rows by its filter; a record read by hand names none, so it holds them all."""
+    out = []
+    for row in records.values():
+        for part in _log_records(row, log, at):
+            if "check" in part:  # the words bin/outcome_verification.py scan_criterion looks for before it parses
+                words = [json.dumps(v).encode() for v in part["check"]["where"].values() if isinstance(v, str) and v.isascii()]
+            elif part.get("placement"):
+                words = [b'"placement"']
+            elif part.get("state") == "pending":
+                words = []
+            else:
+                continue  # closed, or waiting for a reset, which starts at the end of the log
+            out.append((part["offset"], words))
+    return out
+
+
+def _move_positions(records: dict, log: Path, cut: dict) -> int:
+    """Give every record that still points into the file before the cut its place in the new one. Once per record: a moved
+    one names the new file. The place an old reading is quoted from moves too, or says that its row is in the archive."""
+    ends, gone = [r[1] for r in cut["runs"]], [0]
+    for start, end in cut["runs"]:
+        gone.append(gone[-1] + end - start)
+
+    def place(offset):
+        return offset - gone[bisect.bisect_right(ends, offset)]
+
+    def quoted(part):
+        for key, value in part.items() if isinstance(part, dict) else enumerate(part):
+            if isinstance(value, (dict, list)):
+                quoted(value)
+            elif key == "evidence" and isinstance(value, str):
+                name, sep, offset = value.rpartition("@")
+                if sep and offset.isdigit() and name in (str(log), log.name):
+                    i = bisect.bisect_right(ends, int(offset))
+                    away = i < len(ends) and cut["runs"][i][0] <= int(offset)
+                    part[key] = f"{value} (archived {cut['month']})" if away else f"{name}@{place(int(offset))}"
+    moved = 0
+    for row in records.values():
+        held = _log_records(row, log, cut["from"])
+        for part in held:
+            part.update(offset=place(part["offset"]), inode=cut["to"][0], device=cut["to"][1])
+            for seen in part.get("window_rows", []):
+                seen["offset"] = place(seen["offset"])
+            quoted(part.get("history", []) + part.get("checks", []))
+        if held and not any(part is row for part in held):
+            quoted(row.get("history", []))
+        moved += len(held)
+    return moved
+
+
+def cut_event_log(dry: bool = False) -> dict:
+    """Move the journal rows older than the window to the archive, once a day. A row an open record has yet to read stays."""
+    import orchestrator_log
+    import outcome_verification
+    log = Path(os.path.realpath(orchestrator_log.log_path()))
+    if not log.is_file() or log != outcome_verification.state_path().parent.resolve() / "orchestrator-log.jsonl":
+        return {}  # no log, or one whose observation records are kept somewhere else
+    note = log.with_name(log.name + ".cut.json")
+    try:
+        last = json.loads(note.read_text())
+    except (OSError, ValueError):
+        last = None
+    st = log.stat()
+    here = [st.st_ino, st.st_dev]
+    # A record armed while the file changed, or a pass that died between the two writes, still names the file before.
+    if last and last["to"] == here != last["from"] and not dry and any(
+            _log_records(r, log, last["from"]) for r in outcome_verification.read().values()):
+        with outcome_verification.transaction(skip_busy=True) as data:
+            if data is None:
+                return {"skipped": "outcome store busy"}
+            _move_positions(data, log, last)
+    if st.st_size <= EVENT_LOG_CAP or note.exists() and _recent(note, DAY):
+        return {"bytes": st.st_size}
+    if _symptom_reads(log):
+        return {"bytes": st.st_size, "skipped": "an open symptom reads this log"}
+    wanted = _still_read(outcome_verification.read(), log, here)  # read after the size: a later record starts behind it
+    names = {k: json.dumps(k).encode() for k in JOURNAL_KINDS}
+    month = dt.datetime.fromtimestamp(now()).strftime("%Y-%m")
+    runs, at, cutoff = [], 0, now() - EVENT_LOG_WINDOW_D * DAY
+    fd, tmp = tempfile.mkstemp(dir=str(log.parent), prefix=log.name + ".", suffix=".tmp")
+    away = tmp + ".gz"
+    try:
+        with open(log, "rb") as src, os.fdopen(fd, "wb") as kept, gzip.open(away, "wb", compresslevel=6) as gone:
+            while at < st.st_size:
+                line = src.readline()
+                if not line.endswith(b"\n"):
+                    break  # still being written: it goes over with the rest, below
+                end = at + len(line)
+                if _is_old_journal(line, names, orchestrator_log.EMPTY_PICK, cutoff, outcome_verification.event_time) and \
+                        not any(at >= start and all(w in line for w in words) for start, words in wanted):
+                    gone.write(line)
+                    if runs and runs[-1][1] == at:
+                        runs[-1][1] = end
+                    else:
+                        runs.append([at, end])
+                else:
+                    kept.write(line)
+                at = end
+            out = {"bytes": st.st_size, "archived": sum(b - a for a, b in runs)}
+            if dry:
+                return out
+            if not runs:
+                atomic_file.write_text(note, json.dumps({"from": here, "to": here, "runs": [], "month": month}), mode=0o600)
+                return out
+            gone.close()
+            with outcome_verification.transaction(skip_busy=True) as data:
+                if data is None:
+                    return {"bytes": st.st_size, "skipped": "outcome store busy"}
+                fcntl.flock(src, fcntl.LOCK_EX)  # orchestrator_log._append writes under a shared one
+                if [os.stat(log).st_ino, os.stat(log).st_dev] != here:
+                    return {"bytes": st.st_size, "skipped": "the log was replaced"}
+                src.seek(at)
+                shutil.copyfileobj(src, kept)
+                kept.flush()
+                os.fsync(kept.fileno())
+                new = os.fstat(kept.fileno())
+                cut = {"from": here, "to": [new.st_ino, new.st_dev], "runs": runs, "month": month}
+                moved = _move_positions(data, log, cut)
+                _check_positions(data, log, cut["to"], tmp)  # raises, and then nothing has changed
+                with open(archive_dir(AGENTS) / f"orchestrator-log-{month}.gz", "ab") as dst, open(away, "rb") as part:
+                    shutil.copyfileobj(part, dst)
+                os.chmod(dst.name, 0o600)
+                atomic_file.write_text(note, json.dumps(cut), mode=0o600)
+                shutil.copymode(log, tmp)
+                os.replace(tmp, log)
+        out.update(left=new.st_size, moved=moved)
+    finally:
+        for f in (tmp, away):
+            Path(f).unlink(missing_ok=True)
+    with contextlib.suppress(Exception):  # the count for the landing's check; the cut stands without it
+        orchestrator_log._append([dict(t="event-log-cut", epoch=now(), left_mb=round(out["left"] / 1e6, 1),
+                                       archived_mb=round(out["archived"] / 1e6, 1), moved=moved)], str(log))
+    return out
+
+
+def _is_old_journal(line: bytes, names: dict, empty_pick, cutoff: float, event_time) -> bool:
+    pick = line.startswith(b'{"t": "rebalance-decision"') and empty_pick.match(line.decode("utf-8", "replace"))
+    if not pick and not any(n in line for n in names.values()):
+        return False
+    try:
+        row = json.loads(line)
+    except ValueError:
+        return False  # never drop what cannot be read
+    if not isinstance(row, dict) or not pick and row.get("t") not in names:
+        return False
+    at = event_time(row)
+    return at is not None and at < cutoff
+
+
+def _check_positions(records: dict, log: Path, at: list, new: str) -> None:
+    """Every moved position starts a row of the new file, as each reader demands. A wrong one stops the cut."""
+    with open(new, "rb") as f:
+        size = f.seek(0, os.SEEK_END)
+        for row in records.values():
+            for part in _log_records(row, log, at):
+                f.seek(max(0, part["offset"] - 1))
+                if part["offset"] > size or part["offset"] and f.read(1) != b"\n":
+                    raise ValueError(f"record {row['id']} would lose its place in the event log")
 
 
 # ------------------------------------------------------------------ obligations.jsonl

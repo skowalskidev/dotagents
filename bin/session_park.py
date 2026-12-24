@@ -472,16 +472,18 @@ def resume_command(row, session):
     return 'cd %s && claude %s' % (cwd, '--resume ' + shlex.quote(session) if session else '--continue')
 
 
-def record_pass(out):
+def record_pass(out, cpu_s=0.0):
     """One `idle-agents` row in state/orchestrator-log.jsonl per reaper worker pass, the native signal the landing's
-    acceptance check reads (park_failed must stay 0). Telemetry: a failed write never stops the pass."""
+    acceptance check reads (park_failed must stay 0), with the processor seconds the pass took. Telemetry: a failed write
+    never stops the pass."""
     try:
         import socket
         kept = (out.get('kept') or {}).values()
         orchestrator_log._append([{
             't': 'idle-agents', 'at': now_iso(), 'host': socket.gethostname(), 'ended': len(out.get('ended') or []),
             'parked': len(out.get('parked') or []), 'kept': len(out.get('kept') or {}),
-            'park_failed': sum(1 for why in kept if str(why).startswith('park failed'))}], orchestrator_log.log_path())
+            'park_failed': sum(1 for why in kept if str(why).startswith('park failed')), 'cpu_s': round(cpu_s, 1)}],
+            orchestrator_log.log_path())
     except Exception:  # noqa: BLE001 - side telemetry
         pass
 

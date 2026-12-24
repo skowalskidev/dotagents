@@ -2,8 +2,10 @@
 """Event-driven safety net that removes what finished sessions leave behind, and nothing else.
 
 Wired on SessionStart, SessionEnd and PostToolUse(Bash) (`hook`): it returns at once and starts ONE detached,
-one-shot `run`: the simulator lifecycle (6 below) every time, and the repo sweep at most once an hour per repo,
-one at a time. Three events skip that debounce, because they are the moment work becomes done:
+one-shot `run`: the simulator lifecycle (6 below) every time, and the repo sweep at most once an hour per repo.
+One pass works on the machine at a time (`machine_turn`): a tick, a merge or close and a task worktree's hand-back
+wait for it; any other event leaves its repo due, and the parking of a pressured machine between sweeps runs at
+most every PRESSURE_AGAIN_S per repo. Three events skip the hourly debounce, because they are the moment work becomes done:
   - a `gh pr merge` / `gh pr close` command (PostToolUse; any other command starts nothing);
   - a merge or close another hook observed (`kick`, event PRDone): bin/decision_ledger.py when a followed PR
     reads MERGED or CLOSED, bin/obligations.py `event merged`;
@@ -85,6 +87,7 @@ background tasks, reports orphans and refreshes the stale-items KPI.
 `sweep --dry-run` prints the verdict for every candidate and changes nothing.
 """
 import argparse
+import contextlib
 import fcntl
 import filecmp
 import hashlib
@@ -109,6 +112,12 @@ SESSION_ENV = Path(os.environ.get("CLAUDE_SESSION_ENV_DIR") or HOME / ".claude" 
 WORKTREE_ROOT = HOME / ".herdr" / "worktrees"  # <repo>/<branch-slug>: references/parallelization.md § Worktrees
 IDLE_HOURS = float(os.environ.get("AGENT_SESSION_REAPER_IDLE_HOURS", "24"))
 DEBOUNCE_S = 3600
+# One cleanup pass works on a machine at a time: six ran side by side for 4 to 7 minutes and held 1.3 of 8 cores (24 Dec
+# 2026). A pass that is owed (a merge or close, a task worktree's hand-back, the tick) waits this long for its turn.
+MACHINE_WAIT_S = 1800
+PRESSURE_AGAIN_S = 300  # a pressured machine parks a repo's idle agents at most this often, not on every session event
+# machine_health.py gives its tick 125 s, so that one asks for its turn briefly and leaves the work to the pass at it.
+TICK_WAIT_S = {"MachineHealth": 60}
 DONE_IDLE_HOURS = float(os.environ.get("AGENT_SESSION_REAPER_DONE_IDLE_HOURS", "2"))
 # A finished worker with no PR (research, review, diagnosis) has no merge to prove it done: idle this long with
 # no open obligation, live task, lease or unmerged worktree is its proof (11 such workers sat 2+ days, 2026-12-13).
@@ -1210,6 +1219,43 @@ def lock(root: str):
     return fh, key
 
 
+_turn = False  # this process holds the machine's turn
+
+
+@contextlib.contextmanager
+def machine_turn(wait_s: float = 0):
+    """True while this process holds the machine's one cleanup turn; False when another still holds it after wait_s."""
+    global _turn
+    if _turn:
+        yield True
+        return
+    STATE.mkdir(parents=True, exist_ok=True)
+    with open(STATE / "machine.lock", "a") as fh:
+        until = time.monotonic() + wait_s
+        while True:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= until:
+                    yield False
+                    return
+                time.sleep(1)
+        _turn = True
+        try:
+            yield True
+        finally:
+            _turn = False
+
+
+def age_s(path: Path) -> float:
+    """Seconds since this file was written; one that is not there was never."""
+    try:
+        return time.time() - path.stat().st_mtime
+    except OSError:
+        return float("inf")
+
+
 # ---------------------------------------------------------------- simulators a session created
 SIM_DEVICES = Path(os.environ.get("AGENT_SIM_DEVICES_DIR") or
                    HOME / "Library" / "Developer" / "CoreSimulator" / "Devices")
@@ -1501,7 +1547,9 @@ def fixture_repo(root: str) -> bool:
 
 def run_once(repo: str, exclude: list, event: str, sid: str, pr: str = "") -> None:
     """The detached body of the hook: simulator lifecycle every time, the repo sweep at most hourly, except
-    right after a PR merge/close command and at the hand-back of a session that worked in a task worktree."""
+    right after a PR merge/close command and at the hand-back of a session that worked in a task worktree. One pass
+    works on this machine at a time: those two wait their turn, any other leaves its repo due for a later event."""
+    asked = time.time()
     if repo and fixture_repo(repo):
         repo = ""  # a test fixture: simulators only, never this machine's terminals
     report = {"event": event, "sims": sim_lifecycle(event, sid) if event not in PR_EVENTS else {}}
@@ -1516,45 +1564,63 @@ def run_once(repo: str, exclude: list, event: str, sid: str, pr: str = "") -> No
         stamp = STATE / f"{key}.stamp"
         low = floor_check()
         floor_stamp = STATE / f"{key}.floor-stamp"
-        try:
-            fresh = time.time() - (floor_stamp if low else stamp).stat().st_mtime < (
-                FLOOR_DEBOUNCE_S if low else DEBOUNCE_S)
-        except OSError:
-            fresh = False
+        merged_stamp = STATE / f"{key}.merge-stamp"  # when the last merge or close pass of this repo started
+        parked_stamp = STATE / f"{key}.pressure-stamp"  # per repo: a pass parks only the workers of its own repo
+        fresh = age_s(floor_stamp if low else stamp) < (FLOOR_DEBOUNCE_S if low else DEBOUNCE_S)
         if event in PR_EVENTS:
             (STATE / f"{key}.prs.json").unlink(missing_ok=True)  # the PR list just changed
-        swept = False
-        if not fresh or event in PR_EVENTS or ended:
-            fh, _ = lock(real)
-            if fh is not None:
-                stamp.touch()
-                if low:
-                    floor_stamp.touch()
-                swept = True
-                report.update(sweep(repo, exclude, False, ended))
-                report["workers"] = finished_workers(real, False, pressure_idle_hours())
-                report["spaces"] = stale_spaces(False)
-                fh.close()
-        else:
-            pressured = pressure_idle_hours()
-            if pressured is not None:  # a pressured machine parks idle agents on every event, swept or not
-                fh, _ = lock(real)
-                if fh is not None:  # another pass holds the repo: it is parking already
-                    report["workers"] = finished_workers(real, False, pressured)
+        owed = event in PR_EVENTS or bool(ended)  # this pass has no later event to do its work
+        swept = turned_away = seen = False
+        if not fresh or owed:
+            with machine_turn(MACHINE_WAIT_S if owed else 0) as mine:
+                turned_away = not mine
+                # a merge pass that started after this command has seen its PR: no second one for the same merge
+                seen = event in PR_EVENTS and age_s(merged_stamp) < time.time() - asked
+                fh = lock(real)[0] if mine and not seen else None
+                if fh is not None:
+                    stamp.touch()
+                    if low:
+                        floor_stamp.touch()
+                    if event in PR_EVENTS:
+                        (STATE / f"{key}.prs.json").unlink(missing_ok=True)  # one written while this one waited
+                        merged_stamp.touch()
+                    swept = True
+                    report.update(sweep(repo, exclude, False, ended))
+                    parked_stamp.touch()
+                    report["workers"] = finished_workers(real, False, pressure_idle_hours())
+                    report["spaces"] = stale_spaces(False)
                     fh.close()
+            if turned_away:
+                report["skipped"] = "another cleanup pass holds this machine"
+                if owed:  # its turn never came: the next event of this repo sweeps it, however recent the last pass
+                    stamp.unlink(missing_ok=True)
+                    floor_stamp.unlink(missing_ok=True)
+        elif age_s(parked_stamp) >= PRESSURE_AGAIN_S:
+            pressured = pressure_idle_hours()
+            if pressured is not None:  # a pressured machine parks idle agents between sweeps too
+                with machine_turn() as mine:
+                    fh = lock(real)[0] if mine else None
+                    if fh is not None:  # another pass holds the repo: it is parking already
+                        parked_stamp.touch()
+                        report["workers"] = finished_workers(real, False, pressured)
+                        fh.close()
         if low and swept:
             report["disk_floor"] = floor_alert(low, [real])
-        elif low and not fresh:  # under the floor, due, and still not swept (the repo lock was held): a real miss
+        # Under the floor, due, and still not swept (the repo lock was held): a real miss. A repo left for a later
+        # event while another pass works is none, unless its turn was owed and never came, and neither is a merge the
+        # pass before it has swept.
+        elif low and not fresh and not seen and (owed or not turned_away):
             import state_retention
             state_retention.record_sweep(False)
         if pr:  # the merging machine: wait once for a merge queue, then reach the machines holding worktrees
             if pr_still_open(real, pr):
                 time.sleep(MERGE_LAG_S)
                 (STATE / f"{key}.prs.json").unlink(missing_ok=True)
-                fh, _ = lock(real)
-                if fh is not None:
-                    report["after_merge_lag"] = sweep(repo, exclude, False, ended)["removed"]
-                    fh.close()
+                with machine_turn(MACHINE_WAIT_S) as mine:
+                    fh = lock(real)[0] if mine else None
+                    if fh is not None:
+                        report["after_merge_lag"] = sweep(repo, exclude, False, ended)["removed"]
+                        fh.close()
             report["remotes"] = trigger_remotes(real)
     log(report)
 
@@ -1587,45 +1653,68 @@ def origin_slug(root: str) -> str:
     return f"{m.group(1)}/{m.group(2)}".lower() if m else ""
 
 
+FACTS_WAIT_S = 600  # a first read of a transcript over 1 GB, or another pass's first read of it
+
+
+def facts_init() -> dict:
+    return {"cwds": [], "branches": [], "links": []}
+
+
+def facts_step(state: dict, e: dict, _out=None) -> dict:
+    """One transcript entry into what the worker touched: every cwd and branch, the PR links of its last reply."""
+    def add(name, value):
+        if value and value not in state[name]:
+            state[name].append(value)
+
+    # Codex stores metadata/turn context and messages under payload. Read all
+    # open rollout files, including helpers, without inspecting process argv.
+    if e.get("type") in ("session_meta", "turn_context"):
+        payload = e.get("payload") or {}
+        add("cwds", str(payload.get("cwd") or ""))
+        add("branches", (payload.get("git") or {}).get("branch"))
+    if e.get("type") == "response_item":
+        payload = e.get("payload") or {}
+        if payload.get("type") == "message" and payload.get("role") == "assistant":
+            said = "\n".join(str(c.get("text") or "") for c in payload.get("content") or [] if isinstance(c, dict))
+            if said:
+                state["links"] = PR_LINK.findall(said)
+    add("cwds", str(e.get("cwd") or ""))
+    add("branches", str(e.get("gitBranch") or ""))
+    if e.get("type") == "assistant":
+        content = (e.get("message") or {}).get("content")
+        texts = [c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text"] \
+            if isinstance(content, list) else [str(content or "")]
+        if any(t.strip() for t in texts):
+            state["links"] = PR_LINK.findall("\n".join(texts))
+    return state
+
+
 def transcript_facts(path: Path) -> dict:
-    """What a worker's transcript says it touched: every cwd, every git branch, the PR links of its last reply."""
-    cwds, branches, last = set(), set(), ""
+    """What a worker's transcript says it touched. Each call parses only what was appended since the last one
+    (bin/transcript_index.py): one worker's transcript passed 1 GB and was parsed whole on every pass. A read that
+    runs out of time raises ValueError, so both callers keep the terminal or process."""
+    import transcript_index
     try:
-        with path.open(encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                try:
-                    e = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(e, dict):
-                    continue
-                # Codex stores metadata/turn context and messages under payload. Read all
-                # open rollout files, including helpers, without inspecting process argv.
-                if e.get("type") in ("session_meta", "turn_context"):
-                    payload = e.get("payload") or {}
-                    if payload.get("cwd"):
-                        cwds.add(os.path.realpath(str(payload["cwd"])))
-                    branch = (payload.get("git") or {}).get("branch")
-                    if branch:
-                        branches.add(branch)
-                if e.get("type") == "response_item":
-                    payload = e.get("payload") or {}
-                    if payload.get("type") == "message" and payload.get("role") == "assistant":
-                        last = "\n".join(str(c.get("text") or "") for c in payload.get("content") or []
-                                         if isinstance(c, dict)) or last
-                if e.get("cwd"):
-                    cwds.add(os.path.realpath(str(e["cwd"])))
-                if e.get("gitBranch"):
-                    branches.add(str(e["gitBranch"]))
-                if e.get("type") == "assistant":
-                    content = (e.get("message") or {}).get("content")
-                    texts = [c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text"] \
-                        if isinstance(content, list) else [str(content or "")]
-                    if any(t.strip() for t in texts):
-                        last = "\n".join(texts)
+        try:
+            state, _ = transcript_index.fold(str(path), "reaper-facts", 1, facts_init, facts_step,
+                                             checkpoint_bytes=4 * transcript_index.CHUNK, budget_s=FACTS_WAIT_S)
+        except OSError:  # no place for the index, or no transcript: read it in memory
+            state = transcript_index.fold_memory(str(path), facts_init, facts_step)[0]
+        # a last line with no newline is not in the index yet; adding it twice changes nothing
+        for line in transcript_index.reverse_lines(str(path)):
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                break
+            if isinstance(entry, dict):
+                facts_step(state, entry)
+            break
     except OSError:
         return {}
-    return {"cwds": cwds, "branches": branches, "links": PR_LINK.findall(last)}
+    except transcript_index.Deferred as exc:
+        raise ValueError("transcript not read to its end yet") from exc
+    return {"cwds": {os.path.realpath(c) for c in state["cwds"]}, "branches": set(state["branches"]),
+            "links": [tuple(link) for link in state["links"]]}
 
 
 def worker_transcripts(info: dict, agent: str) -> list:
@@ -2090,6 +2179,7 @@ def stop_worker_stacks(term: dict) -> list:
 def finished_workers(root: str, dry: bool, idle_hours: float = None) -> dict:
     """End each finished worker terminal of this machine whose work is done (worker_verdict). `hc kill` only ends
     the program: Herdr keeps the terminal in `hc ls --all`, and the transcript stays for the learning."""
+    began = cpu_seconds()
     rc, data = hc("ls", "--json")
     if rc or not isinstance(data, dict):
         return {"skipped": "hc unavailable"}
@@ -2107,7 +2197,7 @@ def finished_workers(root: str, dry: bool, idle_hours: float = None) -> dict:
         DONE_IDLE_HOURS = saved
     if not dry:
         import session_park
-        session_park.record_pass(out)
+        session_park.record_pass(out, cpu_seconds() - began)
     return out
 
 
@@ -2384,10 +2474,13 @@ def sweep_ended() -> dict:
         except OSError:
             return {}
         (STATE / "ended-sessions.stamp").touch()
-        try:
-            return ended_sessions.sweep(sys.modules[__name__])
-        except Exception as e:  # noqa: BLE001 - one failed pass never stops the tick
-            return {"skipped": f"{type(e).__name__}: {e}"[:200]}
+        with machine_turn(MACHINE_WAIT_S) as mine:
+            if not mine:
+                return {"skipped": "another cleanup pass holds this machine"}
+            try:
+                return ended_sessions.sweep(sys.modules[__name__])
+            except Exception as e:  # noqa: BLE001 - one failed pass never stops the tick
+                return {"skipped": f"{type(e).__name__}: {e}"[:200]}
 
 
 def pressed() -> dict:
@@ -2418,6 +2511,25 @@ def tick(event: str = "Timer") -> list:
             log({"event": event, "docker_firewall": fw})
     except Exception as e:  # noqa: BLE001 - the firewall step never stops the sweep
         log({"event": event, "docker_firewall": {"error": type(e).__name__}})
+    reports = []
+    STATE.mkdir(parents=True, exist_ok=True)
+    with open(STATE / "tick.lock", "a") as one:
+        try:
+            fcntl.flock(one, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            log({"event": event, "repo": "", "skipped": "a tick is already at work or waiting for its turn"})
+            return reports
+        with machine_turn(TICK_WAIT_S.get(event, MACHINE_WAIT_S)) as mine:
+            if mine:
+                reports = tick_passes(event)
+            else:
+                log({"event": event, "repo": "", "skipped": "another cleanup pass holds this machine"})
+    supervise(event)
+    return reports
+
+
+def tick_passes(event: str) -> list:
+    """The tick's own passes, run while it holds the machine's turn."""
     reports = []
     started, cpu = time.time(), cpu_seconds()
     low = floor_check()
@@ -2462,7 +2574,6 @@ def tick(event: str = "Timer") -> list:
         log({"event": event, "repo": "", "numbers": numbers})
     except Exception as e:  # noqa: BLE001 - the list and its numbers never fail the tick
         log({"event": event, "repo": "", "numbers": {"error": type(e).__name__}})
-    supervise(event)
     return reports
 
 

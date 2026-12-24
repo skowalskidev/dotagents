@@ -702,10 +702,8 @@ def record_reference_scope(root, runs, selected, early, required, invalid_remote
            "observed": sum(len(run.verdicts) for _, run in runs),
            "scope_difference": sum(run.difference for _, run in runs) + int(invalid_remote) + unresolved}
     try:
-        path = os.path.join(os.path.dirname(common_dir(root)), "state", "orchestrator-log.jsonl")
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "a", encoding="utf-8") as stream:
-            stream.write(json.dumps(row) + "\n")
+        import orchestrator_log
+        orchestrator_log._append([row], os.path.join(os.path.dirname(common_dir(root)), "state", "orchestrator-log.jsonl"))
     except OSError as exc:
         note(f"could not record reference criterion scope: {exc.strerror}")
 

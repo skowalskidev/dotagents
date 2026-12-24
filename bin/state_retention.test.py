@@ -464,6 +464,165 @@ def telemetry_case():
     os.environ.pop("AGENT_DISK_FREE_FRACTION")
 
 
+def event_log_case():
+    """The journal rows past the window leave the log for the archive; every row somebody still reads stays, and the byte
+    positions the observation records hold keep naming the same rows."""
+    import copy
+    import threading
+    import orchestrator_log as ol
+    import outcome_verification as ov
+    home = TMP / "log-home"
+    home.mkdir()
+    log, note = home / "orchestrator-log.jsonl", home / "orchestrator-log.jsonl.cut.json"
+    store = home / "outcomes.json"
+    old, new = ts(9), ts(1)
+    env = {"AGENT_ORCHESTRATOR_LOG": str(log), "AGENT_OUTCOME_STATE": str(store)}
+
+    def pick(at, to=None):
+        return {"t": "rebalance-decision", "at": at, "decision_id": "d", "state": "queued", "event": "queue-pick", "label": "x", "to": to}
+    rows = [pick(old), pick(old, "box"), {"t": "queue-check-head", "at": old, "n": 1}, {"t": "move", "at": old, "space": "s"},
+            {"values": {"t": "cap"}, "t": "observation-sample", "at": old, "part": "waits", "n": 2},
+            {"t": "queue-check-head", "n": 3}, {"t": "observation-sample", "at": old, "part": "waits", "result": "pass", "n": 4},
+            {"t": "observation-event", "at": old, "part": "queue"}, {"t": "cap", "at": old, "note": "queue-check-head"},
+            {"t": "queue-reconcile-result", "at": old}, pick(new), {"t": "queue-check-head", "at": new, "n": 5}]
+    gone = [0, 2, 4, 7, 9]
+
+    def write():
+        ends, data = [0], b""
+        for r in rows:
+            data += (json.dumps(r) + "\n").encode()
+            ends.append(len(data))
+        log.write_bytes(data)
+        st = log.stat()
+        def rec(ident, offset, state="pending", **more):
+            return dict(id=ident, state=state, live_log=str(log), offset=offset, inode=st.st_ino, device=st.st_dev,
+                        history=[dict(result="pass", evidence=f"{log}@{ends[1]}")], **more)
+        crit = dict(id="c", source=log.name, live_log=str(log), offset=ends[5], inode=st.st_ino, device=st.st_dev,
+                    check=dict(where=dict(t="observation-sample", part="waits"), field="result", op="eq", value="pass"),
+                    checks=[dict(evidence=f"{log.name}@{ends[1]}", evidence_id=f"{log.name}@{ends[1]}",
+                                 first_read=dict(evidence=f"{log.name}@{ends[2]}"))])
+        data = dict(waiting=dict(id="waiting", state="pending", waiting=dict(trigger="x"), live_log="", history=[], criteria=[crit]),
+                    closed=rec("closed", ends[8], "observed"), broken=rec("broken", ends[2], "reopened"),
+                    end=rec("end", ends[-1]), foreign=dict(rec("foreign", 7), live_log="/other/log"))
+        store.write_text(json.dumps(data))
+        note.unlink(missing_ok=True)
+        return ends
+
+    def at(offset):
+        with open(log, "rb") as f:
+            f.seek(offset)
+            return json.loads(f.readline() or b"null")
+    with patch.dict(os.environ, env), patch.object(sr, "EVENT_LOG_CAP", 10):
+        ends = write()
+        dry = sr.cut_event_log(dry=True)
+        check(log.stat().st_size == ends[-1] and not note.exists() and dry["archived"] > 0, f"event log: a dry run changes nothing: {dry}")
+        out = sr.cut_event_log()
+        kept = [json.loads(x) for x in log.read_text().splitlines()]
+        check(kept[:-1] == [r for i, r in enumerate(rows) if i not in gone], f"event log: wrong rows left: {kept}")
+        check(kept[-1]["t"] == "event-log-cut" and kept[-1]["moved"] == 4, f"event log: the count row: {kept[-1]}")
+        check([json.loads(x) for x in archived(sr.AGENTS, "orchestrator-log").splitlines()] == [rows[i] for i in gone],
+              "event log: every row that left is in the archive")
+        got = json.loads(store.read_text())
+        crit = got["waiting"]["criteria"][0]
+        check(at(crit["offset"]) == rows[5], f"event log: a parked criterion reads on at its own row: {crit['offset']}")
+        check(at(got["closed"]["offset"]) == rows[8] and at(got["broken"]["offset"]) == rows[3], "event log: closed records move too")
+        check(at(got["end"]["offset"])["t"] == "event-log-cut", "event log: a record at the end reads what comes next")
+        check(crit["checks"][0]["evidence"] == f"{log.name}@0" and at(0) == rows[1], "event log: a quoted place moves with its row")
+        check("archived" in crit["checks"][0]["first_read"]["evidence"], "event log: a quoted row that left says where it is")
+        check(crit["checks"][0]["evidence_id"] == f"{log.name}@{ends[1]}", "event log: the identity of a reading never changes")
+        check(got["foreign"]["offset"] == 7, "event log: a record of another log is not touched")
+        lines, _, more = ov.fresh_records(crit, 1 << 20)
+        check(json.loads(lines[1])["n"] == 4 and not more, "event log: the real reader finds the old row it was waiting for")
+        size = log.stat().st_size
+        check(sr.cut_event_log() == {"bytes": size}, "event log: at most one whole read a day")
+        # a record armed while the file changed still names the one before; the next pass gives it its place
+        cut = json.loads(note.read_text())
+        got["late"] = dict(id="late", state="pending", live_log=str(log), offset=ends[8], inode=cut["from"][0], device=cut["from"][1], history=[])
+        store.write_text(json.dumps(got))
+        sr.cut_event_log()
+        after = json.loads(store.read_text())
+        check(at(after["late"]["offset"]) == rows[8] and after["closed"] == got["closed"], "event log: a late record is moved, once")
+
+        write()
+        held = json.loads(store.read_text())
+        held["hand"] = dict(id="hand", state="pending", live_log=str(log), offset=0, inode=log.stat().st_ino, device=log.stat().st_dev, history=[])
+        store.write_text(json.dumps(held))
+        check(sr.cut_event_log()["archived"] == 0 and len(log.read_text().splitlines()) == len(rows),
+              "event log: a record read by hand keeps every row after its place")
+
+        ends = write()
+        before = store.read_text()
+        with patch.object(sr, "_check_positions", side_effect=ValueError("no row starts there")):
+            try:
+                sr.cut_event_log()
+                check(False, "event log: a wrong position must stop the cut")
+            except ValueError:
+                pass
+        check(log.stat().st_size == ends[-1] and json.loads(store.read_text()) == json.loads(before) and not note.exists()
+              and sorted(f.name for f in home.glob("*.tmp*")) == [], "event log: a stopped cut leaves everything as it was")
+        bad = copy.deepcopy(json.loads(before))
+        bad["end"]["offset"] = ends[-1] - 3
+        store.write_text(json.dumps(bad))
+        try:
+            sr.cut_event_log()
+            check(False, "event log: a position inside a row must stop the cut")
+        except ValueError:
+            check(log.stat().st_size == ends[-1], "event log: it stops before the file changes")
+
+        write()
+        with patch.object(ov, "transaction") as busy:
+            busy.return_value.__enter__.return_value = None
+            busy.return_value.__exit__.return_value = False
+            check("busy" in sr.cut_event_log().get("skipped", "") and len(log.read_text().splitlines()) == len(rows),
+                  "event log: a busy store leaves the log for the next pass")
+        root = project("symptom")
+        (sr.AGENTS / "state").mkdir(parents=True, exist_ok=True)
+        (sr.AGENTS / "state" / "obligation-ledgers.txt").write_text(str(root / ".context" / "intent-ledger.md") + "\n")
+        symptom = [dict(t="open", id="s1", ts=NOW, source="symptom", session="s", item="broken", owner="o", required=3, live_log=str(log))]
+        (root / ".context" / "obligations.jsonl").write_text("".join(json.dumps(r) + "\n" for r in symptom))
+        check("symptom" in sr.cut_event_log().get("skipped", ""), "event log: an open symptom that reads this log holds it")
+        (sr.AGENTS / "state" / "obligation-ledgers.txt").unlink()
+
+        write()
+        slow = open(log, "a")  # a writer that has the file open and is not done yet
+        ol.fcntl.flock(slow, ol.fcntl.LOCK_SH)
+        def finish():
+            slow.write(json.dumps({"t": "live", "at": new, "late": True}) + "\n")
+            slow.close()
+        timer = threading.Timer(1, finish)
+        timer.start()
+        sr.cut_event_log()
+        timer.join()
+        check('"late": true' in log.read_text(), "event log: the cut waits for a writer that has the file open")
+
+        # rows written while the cut runs: many writers, none loses one, also in the moment the file changes
+        write()
+        stop, wrote = threading.Event(), []
+        def writer(k):
+            n = 0
+            while not stop.is_set():
+                ol._append([dict(t="live", at=new, k=k, n=n)], str(log))
+                wrote.append((k, n))
+                n += 1
+        threads = [threading.Thread(target=writer, args=(k,)) for k in range(4)]
+        for t in threads:
+            t.start()
+        for _ in range(12):
+            note.unlink(missing_ok=True)
+            with open(log, "a") as f:
+                ol.fcntl.flock(f, ol.fcntl.LOCK_SH)
+                if os.fstat(f.fileno()).st_ino == log.stat().st_ino:
+                    f.write(json.dumps({"t": "queue-check-head", "at": old}) + "\n")
+            sr.cut_event_log()
+        stop.set()
+        for t in threads:
+            t.join()
+        have = [(r["k"], r["n"]) for r in map(json.loads, log.read_text().splitlines()) if r["t"] == "live"]
+        check(sorted(have) == sorted(wrote) and len(wrote) > 50, f"event log: {len(wrote)} rows written, {len(have)} there")
+    with patch.dict(os.environ, {**env, "AGENT_OUTCOME_STATE": str(TMP / "elsewhere" / "outcomes.json")}), patch.object(sr, "EVENT_LOG_CAP", 10):
+        check(sr.cut_event_log() == {}, "event log: a log whose records are kept elsewhere is never cut")
+
+
 def floor_case():
     os.environ["AGENT_DISK_FLOOR_PATHS"] = str(TMP)
     os.environ["AGENT_DISK_FREE_FRACTION"] = "0.14"
@@ -544,6 +703,7 @@ def main():
     temp_case()
     floor_case()
     telemetry_case()
+    event_log_case()
     import shutil
     shutil.rmtree(TMP, ignore_errors=True)
     print("FAILED" if FAILURES else "OK", f"{len(FAILURES)} failure(s)")

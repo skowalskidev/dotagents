@@ -900,7 +900,8 @@ def cleanup() -> str:
     "I asked you to do it automatically but you haven't"). Linux boxes run the same tick from a systemd timer."""
     try:
         p = subprocess.run([sys.executable, str(CODE / "bin" / "session-reaper.py"), "tick", "--event", "Nightly"],
-                           capture_output=True, text=True, timeout=1800, env={**os.environ, "PATH": PATH})
+                           capture_output=True, text=True, timeout=3600,  # up to 30 min of it waits for another pass
+                           env={**os.environ, "PATH": PATH})
         return "ok" if p.returncode == 0 else f"exit {p.returncode}: {(p.stderr or p.stdout).strip()[-200:]}"
     except (OSError, subprocess.TimeoutExpired) as exc:
         return f"failed: {type(exc).__name__}"

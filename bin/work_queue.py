@@ -1077,18 +1077,20 @@ def check_window(prs):
 
 
 def write_once(heads, day):
-    """The same heads, with a check list already journalled today for that commit cut to its length: every pass repeated it."""
+    """The heads whose reading differs from the one journalled today: every pass wrote every head again, 18,078 rows
+    and 50 MB of which 511 said something new (24 Dec 2026)."""
     import orchestrator_log
     path = Path(orchestrator_log.log_path() + '.heads.json')
     try:
         seen = json.loads(path.read_text())
-        known = seen['lists'] if seen['day'] == day else {}
+        known = seen['heads'] if seen['day'] == day else {}
     except (OSError, ValueError, KeyError, TypeError):
         known = {}
-    lists = {h['head']: hashlib.sha256(json.dumps(h['selected']).encode()).hexdigest() for h in heads}
-    out = [dict(h, selected=len(h['selected'])) if known.get(h['head']) == lists[h['head']] else h for h in heads]
-    with suppress(OSError):  # an unwritten memory means the list is journalled again
-        atomic_file.write_text(path, json.dumps({'day': day, 'lists': {**known, **lists}}))
+    read = {f"{h['pr']}:{h['head']}": hashlib.sha256(json.dumps([h['native'], h['selected'], h['failed']]).encode()).hexdigest()
+            for h in heads}
+    out = [h for h in heads if known.get(f"{h['pr']}:{h['head']}") != read[f"{h['pr']}:{h['head']}"]]
+    with suppress(OSError):  # an unwritten memory means the heads are journalled again
+        atomic_file.write_text(path, json.dumps({'day': day, 'heads': {**known, **read}}))
     return out
 
 

@@ -373,6 +373,42 @@ class Sweep(unittest.TestCase):
         note.write_text("folder 111111111111 and 222222222222")
         self.assertEqual(e.mentions([note]), {"111111111111", "222222222222"})
 
+    def test_a_grown_transcript_is_read_from_where_the_last_pass_stopped(self):
+        chat, read = self.home / "chat.jsonl", []
+        found = e.found
+        def counted(text, start=0):
+            read.append(len(text) - start)
+            return found(text, start)
+        def names():
+            read.clear()
+            with patch.object(e, "found", side_effect=counted):
+                return e.mentions([chat]), sum(read)
+        chat.write_text('{"cwd": "111111111111"}\n' + "x" * 200_000 + "\n/tmp/half-a-")
+        self.assertEqual(names()[1], chat.stat().st_size)
+        with chat.open("a") as f:
+            f.write("name and 222222222222\n")
+        seen, size = names()
+        self.assertLessEqual({"111111111111", "/tmp/half-a-name", "222222222222"}, seen, "one name spans the old end")
+        self.assertLess(size, 2 * e.OVERLAP, "only the new part is read, and the longest name before it")
+        self.assertEqual(names(), (seen, 0))
+        chat.write_text("333333333333")
+        self.assertEqual(names(), ({"333333333333"}, 12), "a shortened file is read from the start")
+        other = self.home / "other.jsonl"
+        other.write_text("444444444444 " + "y" * 5000)
+        os.replace(other, chat)
+        self.assertEqual(names(), ({"444444444444"}, 5013), "and so is another file under the same name")
+        chat.write_text("555555555555 " + "y" * 9000)
+        self.assertEqual(names(), ({"555555555555"}, 9013), "and one that was written anew and is longer")
+        note = self.home / "note.md"
+        note.write_text("a" * 5000 + " 666666666666")
+        e.mentions([note])
+        with note.open("a") as f:
+            f.write(" 777777777777")
+        with patch.object(e, "found", side_effect=counted):
+            read.clear()
+            self.assertEqual(e.mentions([note]), {"666666666666", "777777777777"})
+        self.assertEqual(sum(read), note.stat().st_size, "a note is edited in place, so it is read whole")
+
     def test_scratch_goes_by_session_and_never_a_live_paused_unknown_or_open_one(self):
         def folder(sid, where="s"):
             d = self.scratch / where / (e.scratch_number(sid) if where == "s" else sid)

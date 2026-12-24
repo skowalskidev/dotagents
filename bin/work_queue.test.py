@@ -2770,12 +2770,14 @@ class StalledOwnership(unittest.TestCase):
             return {r['t']: r for r in map(json.loads, log.read_text().splitlines()[before:])}
         full = [dict(id='one', at='2026-12-17T01:00:00Z')]
         self.assertEqual(event()['queue-check-head']['selected'], full)
-        again = event()['queue-check-head']
-        self.assertEqual((again['selected'], again['native'], again['failed']), (1, 'SUCCESS', []))
+        again = event()
+        self.assertNotIn('queue-check-head', again, 'a head that reads as before is not written again')
+        self.assertEqual(again['queue-check-window']['mismatches'], 0, 'and its pass still records the comparison')
         two = [*pr['statusCheckRollup'], dict(id='two', name='b', status='COMPLETED', conclusion='FAILURE',
                                              startedAt='2026-12-17T02:00:00Z')]
-        self.assertEqual(len(event(two)['queue-check-head']['selected']), 2, 'a changed list is written out')
-        self.assertEqual(event(at='2026-12-18T00:00:00Z')['queue-check-head']['selected'], full, 'and each list once a day')
+        changed = event(two)['queue-check-head']
+        self.assertEqual((len(changed['selected']), changed['failed']), (2, ['two']), 'a changed reading is written out')
+        self.assertEqual(event(at='2026-12-18T00:00:00Z')['queue-check-head']['selected'], full, 'and each head once a day')
         Path(str(log) + '.heads.json').write_text('broken')
         self.assertEqual(event()['queue-check-head']['selected'], full, 'an unreadable memory writes it out again')
 
