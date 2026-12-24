@@ -1100,7 +1100,7 @@ def hook(event, payload):
                     if event == 'Stop':
                         stop_diagnostic(payload, 'Stop hook deferred after local handler failure')
                         continue
-                    which = completed.stderr.strip().rpartition('\n')[2][:300] if command.endswith('/bash-guards.py') else ''
+                    which = completed.stderr.strip().rpartition('\n')[2][:300] if command.endswith('/bash-guards.sh') else ''
                     return {'continue': False, 'stopReason': ('Shared hook blocked or failed: ' + command + ' ' + which).strip()}, 2
                 if not completed.stdout.strip():
                     continue

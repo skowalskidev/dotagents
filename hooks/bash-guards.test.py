@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -53,7 +54,7 @@ class Runner(unittest.TestCase):
             answer = self.ask(*handlers, way=way)
             self.assertLess(time.monotonic() - began, 40)
             self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "deny", way)
-            self.assertEqual(answer["hookSpecificOutput"]["permissionDecisionReason"], "not that one")
+            self.assertEqual(answer["hookSpecificOutput"]["permissionDecisionReason"], "not that one\n[hooks/no.py]")
             self.assertIsNone(self.runs[1]["rc"])
             self.assertNotIn(0, [r["rc"] for r in self.runs[:4]])
 
@@ -64,7 +65,7 @@ class Runner(unittest.TestCase):
         self.assertEqual(self.ask(allow, ask)["hookSpecificOutput"]["permissionDecision"], "ask")
         self.assertEqual(self.ask(allow)["hookSpecificOutput"]["permissionDecision"], "allow")
         out = self.ask(allow, ask, self.guard("c.py", DENY % "first"), block)["hookSpecificOutput"]
-        self.assertEqual((out["permissionDecision"], out["permissionDecisionReason"]), ("deny", "first\n\nstop here"))
+        self.assertEqual((out["permissionDecision"], out["permissionDecisionReason"]), ("deny", "first\n[hooks/c.py]\n\nstop here\n[hooks/d.py]"))
 
     def test_notes_are_kept_and_two_repairs_meet_in_one_input(self):
         given = {"command": "pgrep -fl x", "timeout": 5, "description": "d"}
@@ -121,7 +122,7 @@ class Runner(unittest.TestCase):
 
     def test_a_long_answer_arrives_whole(self):
         answer = self.ask(self.guard("long.py", DENY.replace('"%s"', "'y' * 300000")))
-        self.assertEqual(len(answer["hookSpecificOutput"]["permissionDecisionReason"]), 300000)
+        self.assertEqual(len(answer["hookSpecificOutput"]["permissionDecisionReason"].replace("\n[hooks/long.py]", "")), 300000)
 
     def test_a_broken_runner_starts_every_guard_the_old_way(self):
         log = self.dir / "log"
@@ -146,8 +147,8 @@ class Runner(unittest.TestCase):
 
     def test_a_failed_guard_stops_a_codex_command_and_not_a_claude_one(self):
         payload = json.dumps(dict(session_id="s", tool_input={"command": "ls"})).encode()
-        for handlers, strict, want in (([self.guard("crash.py", "raise KeyError('x')"), self.guard("ok.py", "")], "1", 1),
-                                       ([self.guard("hang.py", "time.sleep(9)", limit=0.3)], "1", 1),
+        for handlers, strict, want in (([self.guard("crash.py", "raise KeyError('x')"), self.guard("ok.py", "")], "1", 3),
+                                       ([self.guard("hang.py", "time.sleep(9)", limit=0.3)], "1", 3),
                                        ([self.guard("ok.py", "")], "1", 0),
                                        ([self.guard("crash.py", "raise KeyError('x')")], "", 0)):
             with patch.object(bg, "catalog", return_value=handlers), patch.object(bg.sys, "stdin") as given, \
@@ -171,7 +172,141 @@ class Runner(unittest.TestCase):
         self.assertIn("hooks/crash.py\0PreToolUse", config_events.hook_ok(self.state))
 
 
+GOOD = 17  # the guards beside the faulty one
+
+
+class FaultyGuards(unittest.TestCase):
+    """One planted faulty guard among good ones, each time through the real entry, hooks/bash-guards.sh."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(prefix="faulty guards ")
+        self.addCleanup(folder.cleanup)
+        self.home = Path(folder.name).resolve()
+        self.root = self.home / ".agents"
+        self.log = self.root / "state/config-events/bash-guards.jsonl"
+        for part in ("hooks", "contracts"):
+            (self.root / part).mkdir(parents=True)
+        for name in ("bash-guards.sh", "bash-guards.py"):
+            shutil.copy(HERE / name, self.root / "hooks" / name)
+
+    def ask(self, faulty="", limit=2, last=DENY % "the last one refuses", strict=""):
+        """The faulty guard runs first, the refusing one last, and each good one leaves a mark that it answered."""
+        head = "#!/usr/bin/env python3\nimport builtins, json, os, signal, sys, time\n"
+        mark = f"open({str(self.home)!r} + '/ran-' + os.path.basename(__file__), 'w').write(json.dumps(" \
+               "[os.getcwd(), os.environ.get('LEAK'), hasattr(builtins, 'LEAK'), '/leak' in sys.path, json.loads(sys.stdin.read())['session_id']]))\n"
+        bodies = [("faulty.py", faulty, limit)] + [(f"g{k:02}.py", mark + (last if k == GOOD - 1 else ""), 20) for k in range(GOOD)]
+        for name, body, _ in bodies:
+            (self.root / "hooks" / name).write_text(head + body + "\n")
+            (self.root / "hooks" / name).chmod(0o755)
+        (self.root / "contracts/bash_guards.json").write_text(json.dumps({"handlers": [
+            dict(type="command", command=f"$HOME/.agents/hooks/{name}", timeout=t) for name, _, t in bodies]}, indent=2) + "\n")
+        for old in self.home.glob("ran-*"):
+            old.unlink()
+        began = time.monotonic()
+        self.done = subprocess.run([str(self.root / "hooks/bash-guards.sh")], input=json.dumps(dict(session_id="s", tool_input={"command": "ls"})),
+                                   text=True, capture_output=True, cwd=self.home, timeout=85,
+                                   env={**os.environ, "HOME": str(self.home), "AGENT_BASH_GUARDS_STRICT": strict})
+        self.took = time.monotonic() - began
+        self.saw = [json.loads(p.read_text()) for p in sorted(self.home.glob("ran-*"))]
+        return json.loads(self.done.stdout or "{}").get("hookSpecificOutput", {})
+
+    def rows(self):
+        return [(r["component"], r["outcome"]) for r in map(json.loads, self.log.read_text().splitlines()) if r["kind"] == "hook_error"]
+
+    def still_refused(self, out):
+        self.assertEqual((len(self.saw), out.get("permissionDecision")), (GOOD, "deny"), self.done)
+        self.assertIn("the last one refuses", out["permissionDecisionReason"])
+        self.assertIn("hooks/g16.py", out["permissionDecisionReason"])
+
+    def test_1_a_guard_that_hangs_loses_only_its_own_say(self):
+        for hang in ("time.sleep(60)", "signal.signal(signal.SIGTERM, signal.SIG_IGN)\nwhile True: pass"):
+            self.still_refused(self.ask(hang, limit=1))
+            self.assertLess(self.took, 30)
+            self.assertEqual(self.rows()[-1], ("hooks/faulty.py", "timed_out"))
+
+    def test_1_the_runner_ends_before_the_hook_limit(self):
+        limit = next(h["timeout"] for g in json.loads((HERE.parent / "settings.json").read_text())["hooks"]["PreToolUse"] for h in g["hooks"]
+                     if h["command"].endswith("bash-guards.sh"))
+        self.assertLessEqual(max(h["timeout"] for h in bg.catalog()) + 5, bg.ENDS_AFTER)
+        self.assertLess(bg.ENDS_AFTER + 15, limit)  # 15: what each guard gets when bash-guards.sh asks it itself
+        runner = self.root / "hooks/bash-guards.py"
+        runner.write_text(runner.read_text().replace("ENDS_AFTER = 70", "ENDS_AFTER = 1").replace("    waiting = list(runs)\n", "    time.sleep(60)\n"))
+        late = self.home / "late"
+        self.still_refused(self.ask(f"time.sleep(9); open({str(late)!r}, 'w')", limit=1))
+        self.assertLess(self.took, 40)
+        self.assertEqual(self.rows(), [("hooks/bash-guards.py", "error")])
+        time.sleep(max(0, 10.5 - self.took))
+        self.assertFalse(late.exists(), "a guard ran on after the runner was gone")
+
+    def test_2_a_crash_an_exit_and_no_memory_lose_only_their_own_say(self):
+        for fault in ("raise KeyError('x')", "sys.exit(1)", "sys.exit('text')", "os._exit(9)", "raise MemoryError", "raise KeyboardInterrupt",
+                      "os.kill(os.getpid(), signal.SIGKILL)", "this does not compile"):
+            self.still_refused(self.ask(fault, limit=20))
+            self.assertEqual(self.rows()[-1], ("hooks/faulty.py", "error"), fault)
+
+    def test_3_a_runner_that_is_missing_or_broken_or_killed_checks_the_command_all_the_same(self):
+        runner = self.root / "hooks/bash-guards.py"
+        whole = runner.read_text()
+        for text in (None, "#!/usr/bin/env python3\nnot python", "#!/no/such/python\n", "#!/usr/bin/env python3\nimport os\nos.kill(os.getpid(), 9)",
+                     "#!/usr/bin/env python3\nprint('half an ans')\nraise SystemExit(1)"):
+            runner.unlink(missing_ok=True)
+            if text is not None:
+                runner.write_text(text)
+                runner.chmod(0o755)
+            before = len(self.rows()) if self.log.exists() else 0
+            self.still_refused(self.ask("raise KeyError('x')"))
+            self.assertEqual(self.rows()[before:], [("hooks/bash-guards.py", "error")], text)
+        told = self.ask("", last="")
+        self.assertNotIn("permissionDecision", told)
+        self.assertIn("Repair the runner first", told["additionalContext"])
+        self.assertEqual(self.done.returncode, 0)
+        self.ask("raise KeyError('x')", last="", strict="1")
+        self.assertEqual(self.done.returncode, 1, "Codex stops a command when a guard failed")
+        runner.write_text(whole)
+        self.ask("", last="")
+        self.assertIn('"kind": "hook_ok", "component": "hooks/bash-guards.py"', self.log.read_text())
+
+    def test_3_a_guard_that_hangs_after_the_runner_broke_gets_the_time_that_is_left(self):
+        (self.root / "hooks/bash-guards.py").unlink()
+        entry = self.root / "hooks/bash-guards.sh"
+        text = entry.read_text()
+        self.assertEqual(text.count("-le 15 ] || limit=15"), 1)
+        entry.write_text(text.replace("-le 15 ] || limit=15", "-le 2 ] || limit=2"))
+        self.still_refused(self.ask("time.sleep(40)", limit=40))
+        self.assertLess(self.took, 25)
+
+    def test_2_a_failed_guard_stops_a_codex_command_through_the_whole_hook(self):
+        self.ask("raise KeyError('x')", last="", strict="1")
+        self.assertEqual((self.done.returncode, self.done.stderr.strip().splitlines()[-1]), (1, "failed: hooks/faulty.py"))
+        self.ask("raise KeyError('x')", last="")
+        self.assertEqual((self.done.returncode, self.done.stdout), (0, ""))
+        self.ask(last="", strict="1")
+        self.assertEqual((self.done.returncode, self.done.stdout), (0, ""))
+
+    def test_4_a_guard_changes_nothing_for_the_next_one(self):
+        leak = "os.chdir('/'); os.environ['LEAK'] = '1'; builtins.LEAK = 1; sys.path.append('/leak'); json.loads = None; os.close(0)"
+        self.still_refused(self.ask(leak))
+        self.assertEqual(self.saw, [[str(self.home), None, False, False, "s"]] * GOOD)
+
+    def test_5_the_refusal_names_its_guard_on_every_path(self):
+        for apart in (False, True):
+            if apart:
+                (self.home / ".config/agents").mkdir(parents=True)
+                (self.home / ".config/agents/bash-guards-apart").touch()
+            self.still_refused(self.ask())
+            self.ask(last="print('no', file=sys.stderr); sys.exit(2)")
+            self.assertIn("hooks/g16.py", self.done.stdout + self.done.stderr)
+            self.assertEqual(self.done.returncode, 2 if apart else 0)
+        self.assertFalse(self.log.exists(), "the way back is no fault")
+
+
 class Wiring(unittest.TestCase):
+    def test_the_catalog_reads_the_same_for_the_shell_and_starts_with_the_two_boundary_guards(self):
+        text = (HERE.parent / "contracts/bash_guards.json").read_text()
+        self.assertEqual(text, json.dumps(json.loads(text), indent=2) + "\n")
+        self.assertEqual({tuple(h) for h in bg.catalog()}, {("type", "command", "timeout")})
+        self.assertEqual([bg.part(h["command"]) for h in bg.catalog()[:2]], ["hooks/work-resource-guard.sh", "hooks/secret-echo-guard.py"])
+
     def test_the_whole_hook_refuses_and_passes_from_the_real_catalog(self):
         with tempfile.TemporaryDirectory() as home:
             env = {k: v for k, v in os.environ.items() if k != "AGENT_ALLOW_PATTERN_KILL"}
@@ -180,7 +315,7 @@ class Wiring(unittest.TestCase):
             def said(command):
                 payload = dict(session_id="s", hook_event_name="PreToolUse", tool_name="Bash", tool_input={"command": command},
                                cwd=home, transcript_path="/nonexistent")
-                done = subprocess.run([str(HERE / "bash-guards.py")], input=json.dumps(payload), text=True, env=env, cwd=home,
+                done = subprocess.run([str(HERE / "bash-guards.sh")], input=json.dumps(payload), text=True, env=env, cwd=home,
                                       capture_output=True, timeout=60)
                 self.assertEqual((done.returncode, done.stderr), (0, ""))
                 return json.loads(done.stdout or "{}").get("hookSpecificOutput", {})
@@ -189,7 +324,9 @@ class Wiring(unittest.TestCase):
             both = said("pkill node; gh auth token")["permissionDecisionReason"]
             self.assertIn("pattern kill", both)
             self.assertIn("credential value", both)
-            self.assertFalse((Path(home) / ".agents/state/config-events/bash-guards.jsonl").exists(), "a guard failed")
+            log = Path(home) / ".agents/state/config-events/bash-guards.jsonl"
+            rows = log.read_text().splitlines() if log.exists() else []
+            self.assertEqual([r for r in rows if json.loads(r)["outcome"] == "error"], [], "a guard crashed")
 
     def test_a_reader_of_the_wiring_sees_each_guard(self):
         hooks = json.loads((HERE.parent / "settings.json").read_text())["hooks"]

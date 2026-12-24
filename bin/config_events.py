@@ -77,7 +77,8 @@ from collections import Counter
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-BASH_GUARDS = "hooks/bash-guards.py"
+BASH_GUARDS = "hooks/bash-guards.sh"
+BASH_RUNNER = (BASH_GUARDS, "hooks/bash-guards.py")  # one failure of these is a broken part: all Bash guards depend on it
 CODE_ROOT = HERE.parent  # the hooks whose message text attributes a deny
 sys.path.insert(0, str(HERE))
 from data_broker import REDACT  # noqa: E402  the one Python list of credential and secret-value patterns
@@ -682,7 +683,7 @@ def query(kinds=None, since: float | None = None, state=None) -> list:
 
 
 def expand(hooks: dict, tree: Path) -> dict:
-    """The hooks of a settings.json with the one Bash runner (hooks/bash-guards.py) replaced by the guards it runs, so
+    """The hooks of a settings.json with the one Bash hook (hooks/bash-guards.sh) replaced by the guards it runs, so
     a reader of the wiring sees every guard under its own command line."""
     out = {}
     for event, groups in hooks.items():

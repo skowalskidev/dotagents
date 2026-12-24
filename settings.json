@@ -26,7 +26,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.agents/hooks/bash-guards.py"
+            "command": "$HOME/.agents/hooks/bash-guards.sh",
+            "timeout": 90
           }
         ]
       },

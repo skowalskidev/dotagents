@@ -204,6 +204,11 @@ def static_findings() -> list[dict]:
         except (OSError, ValueError):
             out.append({"part": _short(str(f)), "kind": "settings", "why": "not valid JSON", "owner": _owner(str(f))})
             continue
+        if config_events.BASH_GUARDS in json.dumps(hooks):  # expand() shows the guards in its place
+            for part in config_events.BASH_RUNNER:
+                hit = check_command(str(f.parent / part))
+                if hit:
+                    out.append({"part": part, "kind": "hook (PreToolUse)", "why": hit[1], "owner": "config"})
         try:
             hooks = config_events.expand(hooks, f.parent)
         except (OSError, ValueError, KeyError):
@@ -301,7 +306,7 @@ def transcript_findings(hours: float = HOURS, budget_s: float | None = None) -> 
             parts.pop(key, None)
     out = [{k: v for k, v in p.items() if k != "sessions"} | {"sessions": len(p["sessions"])}
            for p in parts.values()
-           if len(p["sessions"]) >= MIN_SESSIONS or (p["count"] >= MIN_COUNT and not p["part"].startswith("mcp:"))]
+           if len(p["sessions"]) >= MIN_SESSIONS or p["part"] in config_events.BASH_RUNNER or (p["count"] >= MIN_COUNT and not p["part"].startswith("mcp:"))]
     out += [{k: v for k, v in p.items() if k != "sessions"} | {"sessions": len(p["sessions"])}
             for p in slow.values() if p["count"] >= TIMEOUTS_PER_DAY and len(p["sessions"]) >= MIN_SESSIONS]
     if extractor:

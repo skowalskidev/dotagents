@@ -46,7 +46,7 @@ HOME = Path(pwd.getpwuid(os.getuid()).pw_dir)  # the account's own home: $HOME i
 CONFIG = HOME / ".agents"
 APPROVALS = ("nightly_learning", "decision_ledger", "guarded_rollback", "data_broker", "pr-landing-gate")
 LANDING = ("bin/nightly_landing.py", "bin/config_land_queue.py", "bin/config-land-check.py")
-RULES = {"settings.json", "contracts/bash_guards.json", "hooks/bash-guards.py", "hooks/config-contract.test.py",
+RULES = {"settings.json", "contracts/bash_guards.json", "hooks/bash-guards.sh", "hooks/bash-guards.py", "hooks/config-contract.test.py",
          "rules/security.md", "rules/spend-approval.md", "rules/connectors.md", "rules/self-healing-config.md"}
 PARTS = ("bin", "hooks", "contracts", "dotfiles")
 NIGHTLY = re.compile(r"^\S*[Pp]ython\S*(\s+-\S+)*\s+\S*nightly_learning\.py(\s|$)")
