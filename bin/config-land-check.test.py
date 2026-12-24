@@ -2335,10 +2335,14 @@ def test_the_worker_pages_hold_every_rule_once_in_its_own_words():
             at.setdefault(home, set()).add(row['topic'])
     check(set(always) <= at['start'] and not set(always) & set().union(*(t for home, t in at.items() if home != 'start')),
           f'safety, spend, credentials, production and boundary rules are all in the start text: {at}')
-    late = [r['text'] for r in rows if r['topic'] in ('asks', 'shell', 'waits') and {'all', 'worker'} & set(r['needed_by'])
+    late = [r['text'] for r in rows if r['topic'] in ('asks', 'shell', 'waits', 'payments') and {'all', 'worker'} & set(r['needed_by'])
             and ct.always_loaded(r['file']) and ct.worker_page_of(r, always) != 'start']
-    check(not late, f'finishing every ask, safe shell and waits bind from the first minute: {late}')
+    check(not late, f'finishing every ask, safe shell, waits and payments bind from the first minute: {late}')
     check(all('`~/.agents/' + path + '`' in pages[ct.START_PAGE] for path in pages if path != ct.START_PAGE), 'the start page names every other page')
+    long = {step: len(pages[ct.worker_page(step)].encode()) for step in ct.WORKER_STEPS if len(pages[ct.worker_page(step)].encode()) > 8_000}
+    check(not long, f'every page a hook brings fits whole into 8 KB with its first line; give a kind of work its own page (BUILD_PAGES): {long}')
+    kinds = {home: set(topics) & at.get(home, set()) for home in ('code', 'ui', 'copy', 'service')}
+    check(kinds == {'code': {'design', 'hardening'}, 'ui': {'ui'}, 'copy': {'copy', 'outside'}, 'service': {'connectors'}}, f'a page per kind of work: {kinds}')
     start = len(pages[ct.START_PAGE].encode())
     check(start < 28_000, f'the start page stays near 8,000 to 10,000 tokens: {start} bytes')
 

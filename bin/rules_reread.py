@@ -44,6 +44,13 @@ STEP_COMMANDS = (('after-merge', r'\bgh pr merge\b'), ('merge', r'\bgh pr ready\
                           r'|\.test\.(?:py|sh|[cm]?[jt]sx?)\b|\bunittest\b'),
                  # an edit made in the shell: a file written, changed in place or committed
                  ('build', r'(?:^|[^0-9&>=<-])>>?\s*(?!/dev/|&|/(?:private/)?tmp/)["\'$~\w./]|\bsed\s+(?:-\w+\s+)*-i|\btee\s|\bgit commit\b|\bwrite_text\('))
+UI_FILE = re.compile(r'\.(?:[jt]sx|vue|svelte|astro|css|scss|sass|less|html?|hbs|ejs|erb|jinja2?|dart|swift|storyboard|xib|kt)\b')
+TEXT_FILE = re.compile(r'\.(?:mdx?|txt|rst|po|arb|strings|xcstrings)\b|/(?:locales?|i18n|l10n)/')
+SENTENCE = re.compile(r'''["'`>][A-Z][\w'’]*(?: [\w'’$%&,/-]+){3,}''')  # words for a person inside code
+SAYS = re.compile(r'\bgh (?:pr|issue|release) (?:create|edit|comment|review)\b|\bgit commit\b'
+                  r'|^mcp__(?i:.*(?:send|draft|reply|forward|post|comment|create|update|save|publish|batch))')
+SERVICE = re.compile(r'connector_registry\.py|data_broker\.py|\b(?:gh|gcloud|gsutil|bq|firebase|aws|stripe|vercel|supabase|psql|twilio|wrangler|fly|heroku|sentry-cli|eas)\s+[a-z-]'
+                     r'|\bcurl\b(?!.*(?:localhost|127\.0\.0\.1))|^mcp__')
 STYLES = 'output-styles'  # Claude Code puts the chosen one in the system prompt at start
 LEAD = ('CONFIG CHANGED on this machine since this session loaded it (~/.agents). Only the changed lines follow: '
         '"-" was removed, "+" was added. They replace what the session holds, from now on. No restart and no '
@@ -356,7 +363,7 @@ def start(payload, sid, host, path, record):
                 files[rel] = record['files'][rel]
     made = fresh(sid, host, role, files, rels)
     if steps and short():
-        made['steps'] = steps
+        made.update(steps=steps, due=record.get('due', []))
         files.update({rel: record['files'][rel] for rel in steps if rel in record['files']})
     if files != current(rels):
         made['stamps'] = {}  # compare again at the next event: something here is still the old version
@@ -413,15 +420,26 @@ def deliver(payload, sid, host, path, record, limit):
         return text
 
 
+def kinds_of(where, words):
+    """An edit's pages: what it touches, and whether a person will read it."""
+    text, screen = TEXT_FILE.search(where), UI_FILE.search(where)
+    return ['build', *([] if text and not screen else ['code']), *(['ui'] if screen else []), *(['copy'] if text or screen or SENTENCE.search(words) else [])]
+
+
 def steps_of(payload):
-    """The steps a tool call belongs to, for a worker that started without their rules; [] when the call does not say."""
-    tool, given = payload.get('tool_name'), payload.get('tool_input')
+    """The pages a tool call needs, for a worker that started without their rules; [] when the call does not say."""
+    tool, given = str(payload.get('tool_name')), payload.get('tool_input')
     given = given if isinstance(given, dict) else {}
     if tool in EDITS:
-        return ['end' if '/worker-reports/' in str(given.get('file_path')) else 'build']
+        where = str(given.get('file_path'))
+        return ['end'] if '/worker-reports/' in where else kinds_of(where, ' '.join(map(str, given.values())))
     if tool == 'Skill':
         return [step for step, words in STEP_SKILLS if re.search(words, str(given.get('skill') or ''))][:1]
-    return [step for step, words in STEP_COMMANDS if re.search(words, str(given.get('command') or ''))]
+    command = str(given.get('command') or '') if tool == 'Bash' else tool
+    steps = [step for step, words in STEP_COMMANDS if re.search(words, command)]
+    if 'build' in steps:
+        steps = [*dict.fromkeys(['build', 'code', *kinds_of(command, command), *steps])]
+    return [*steps, *(['copy'] if SAYS.search(command) else []), *(['service'] if SERVICE.search(command) else [])]
 
 
 def opened(payload):
@@ -432,28 +450,38 @@ def opened(payload):
     return re.findall(r'worker-pages/([a-z-]+)\.md', ' '.join(shown))
 
 
-def step_pages(payload, path, room):
-    """The pages of the steps this call begins, once per session: the text when it fits, else the one line that names it."""
-    seen = opened(payload)
-    wanted = {STEP_PAGE % step: step in seen for step in dict.fromkeys([*seen, *steps_of(payload)]) if (root() / (STEP_PAGE % step)).is_file()}
-    if not wanted:
+def step_pages(payload, path, record, room):
+    """The pages this call needs, once per session and whole: what does not fit now is named now and comes with the next calls."""
+    seen = [STEP_PAGE % step for step in opened(payload)]
+    wanted = [rel for rel in dict.fromkeys([*seen, *(STEP_PAGE % step for step in steps_of(payload))]) if (root() / rel).is_file()]
+    if not wanted and not record.get('due'):
         return ''
     with path.with_suffix('.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        record = load(path)
-        new = [rel for rel in wanted if record and record.get('short') and rel not in record.get('steps', [])]
+        record = load(path) or {}
+        waiting = record.get('due', [])
+        new = [rel for rel in dict.fromkeys([*waiting, *wanted]) if record.get('short') and rel not in record.get('steps', [])]
         if not new:
             return ''
-        record['steps'] = [*record.get('steps', []), *new]
-        record['files'].update(current(new))
-        record['stamps'].update(stamps(new))
+        parts, due = [], []
+        for rel in (rel for rel in new if rel not in seen):
+            text = 'STEP PAGE (%s/%s). These rules bind you from now on:\n\n%s' % (root(), rel, (root() / rel).read_text())
+            size = len(text.encode()) + 2
+            if size > STEP_LIMIT:
+                parts.append('STEP PAGE (%s/%s), the rules of the step you just began. Read that whole file now, before your next step.' % (root(), rel))
+            elif size <= room:
+                parts.append(text)
+                room -= size
+            else:
+                due.append(rel)
+        given = [rel for rel in new if rel not in due]
+        record.update(steps=[*record.get('steps', []), *given], due=due)
+        record['files'].update(current(given))
+        record['stamps'].update(stamps(given))
         save(path, record)
-    parts = []
-    for rel in sorted((rel for rel in new if not wanted[rel]), key=lambda rel: (root() / rel).stat().st_size, reverse=True):
-        text, lead = (root() / rel).read_text(), 'STEP PAGE (%s/%s), the rules of the step you just began. ' % (root(), rel)
-        whole = lead + 'They bind you from now on:\n\n' + text
-        parts.append(whole if len(whole.encode()) <= room else lead + 'Read that whole file now, before your next step.')
-        room -= len(parts[-1].encode()) + 2
+    late = [str(root() / rel) for rel in due if rel not in waiting]
+    if late:
+        parts.append('MORE STEP PAGES for what you just began come whole with your next calls; read one yourself first when your next step needs it: ' + ', '.join(late))
     return '\n\n'.join(parts)
 
 
@@ -476,7 +504,7 @@ def event(payload, room=LIMIT):
         room = max(0, min(LIMIT, room))
         text = deliver(payload, sid, host, path, record, room)
         if name == 'PostToolUse' and record.get('short'):
-            text = '\n\n'.join(filter(None, [text, step_pages(payload, path, STEP_LIMIT - len(text.encode()))]))
+            text = '\n\n'.join(filter(None, [text, step_pages(payload, path, record, STEP_LIMIT - len(text.encode()))]))
         return text
     except Exception as error:  # a config notice never costs a prompt or a tool call
         log(error)

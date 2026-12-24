@@ -908,7 +908,7 @@ CONTRACTS: dict[str, dict] = {
             "A compaction or resume takes CLAUDE.md and rules as read and keeps an invoked role page at the version it holds, except the worker page the start hook adds again (Compaction, Codex).",
             "Past 6 KB, or the room the host has left, the notice lists the files and one command that prints every changed line (Size). An unchanged session gets nothing and no git or network call.",
             "An in-process subagent, a headless Claude helper and a judge get nothing; any error says nothing to the session and is logged (WhoNeedsNothing). `machine_allocator.py status` counts live agents behind per machine, idle ones apart (WhoIsBehind).",
-            "A worker with the short start hears about its start page and the step pages it holds, not about rule files it never loaded, and gets the page of a step once, after the first tool call of that step, again after a compaction (bin/rules_reread.test.py).",
+            "A worker with the short start hears about its start page and the step pages it holds, not about rule files it never loaded, and gets each page of a step or a kind of work (code, screen, text for a person, service) once and whole, after the first tool call of that kind; a page with no room left is named at once and comes with the next calls, and all come again after a compaction (bin/rules_reread.test.py).",
         ],
     },
     "bin/wait_beacon.py": {

@@ -498,11 +498,15 @@ def refresh_rule_map(root):
 
 WORKER_PAGES = 'worker-pages'
 START_PAGE = WORKER_PAGES + '/start/CLAUDE.md'  # alone in its folder: Claude Code loads the CLAUDE.md of a folder given with --add-dir
-WORKER_STEPS = {'plan': 'you plan or pick an approach', 'build': 'the first edit', 'test': 'the first test, build or walk',
+WORKER_STEPS = {'plan': 'you plan or pick an approach', 'build': 'the first edit', 'code': 'the first edit of code',
+                'ui': 'the first edit of a screen, a style or a template',
+                'copy': 'the first text for a person: a page, words on a screen, an error text, a commit, a pull request, a message',
+                'service': 'the first call to a service: a login, a database, a cloud, an API', 'test': 'the first test, build or walk',
                 'review': 'you open a pull request or hand work to a review', 'merge': 'a merge, a landing or a deploy',
                 'after merge': 'you check a merged change in real use', 'end': 'your last report and the cleanup'}
 OTHER_PAGE = 'other'
-WHOLE_TASK = ('asks', 'shell', 'waits')  # topics that bind at every step: a worker starts with them
+WHOLE_TASK = ('asks', 'shell', 'waits', 'payments')  # topics that bind at every step: a worker starts with them
+BUILD_PAGES = {'design': 'code', 'hardening': 'code', 'ui': 'ui', 'copy': 'copy', 'outside': 'copy', 'connectors': 'service'}  # the build step has a page per kind of work
 LOOSE_POINTER = re.compile(r'\b(?:same|that)\s+(?:file|§|section)', re.I)  # points at the rule above it, which may be on another page
 RULE_CHECK = re.compile(r'\W*TEST\b')  # the line that checks the rule above it
 
@@ -517,7 +521,9 @@ def worker_page_of(row, always):
         return 'start'
     if not {'all', 'worker'} & set(row['needed_by']):
         return OTHER_PAGE
-    return 'start' if row['step'] == 'start' or row['topic'] in WHOLE_TASK else row['step']
+    if row['step'] == 'start' or row['topic'] in WHOLE_TASK:
+        return 'start'
+    return BUILD_PAGES.get(row['topic'], 'build') if row['step'] == 'build' else row['step']
 
 
 def worker_pages(root):
@@ -559,7 +565,7 @@ def worker_pages(root):
     lines = [f"- `~/.agents/{worker_page(step)}`: before {moment} ({len(made[step].encode()) / 1000:.1f} KB: {', '.join(topics.get(step, {}))})"
              for step, moment in WORKER_STEPS.items()]
     start = [f'# Rules a worker starts with\n\n{source}\n', 'Every rule here binds you as it stands. The rules below are the ones for the whole task. '
-             'Those of one step are on that step\'s page.\n', 'DO read the page of a step before you start that step, once per session and again after a compaction:', *lines,
+             'Those of one step are on that step\'s page.\n', 'DO read the page of a step before you start that step, several when the work is of several kinds, once per session and again after a compaction:', *lines,
              f"- `~/.agents/{worker_page(OTHER_PAGE)}`: rules for the other roles, when the task gives you such a duty ({len(made[OTHER_PAGE].encode()) / 1000:.1f} KB)\n",
              'DO open `~/.agents/rules/<page>.md` at the section when a guard, a skill or a reference names it: those pages are complete and are not loaded here. '
              'A path without a folder in front, such as `references/x.md`, is under `~/.agents`.\n']

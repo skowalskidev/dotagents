@@ -2,6 +2,7 @@
 """A landed config change reaches a running session once, as its changed lines (bin/rules_reread.py)."""
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -360,7 +361,7 @@ class ShortStart(Case):
         super().setUp()
         os.environ.update(AGENT_DELEGATED_WORKER='1', AGENT_WORKER_START_TEXT='short')
         self.write(rr.START_PAGE, 'start v1\n')
-        for step in ('plan', 'build', 'test', 'review', 'merge', 'after-merge', 'end'):
+        for step in ('plan', 'build', 'code', 'ui', 'copy', 'service', 'test', 'review', 'merge', 'after-merge', 'end'):
             self.write(rr.STEP_PAGE % step, step + ' rule v1\n')
         self.start()
 
@@ -388,13 +389,56 @@ class ShortStart(Case):
             self.assertEqual(self.call(tool, **given), '')
         self.assertEqual(self.call('Bash', command='ls'), '')
 
+    def pages(self, tool, given, sid):
+        self.start(sid)
+        return re.findall(r'worker-pages/([a-z-]+)\.md\)', self.call(tool, sid, **given))
+
+    def test_each_kind_of_work_brings_its_own_page(self):
+        for n, (tool, given, want) in enumerate((
+                ('Edit', {'file_path': '/x/a.py', 'new_string': 'x = 1'}, ['build', 'code']),
+                ('Edit', {'file_path': '/x/a.py', 'new_string': 'raise Bad("Your card was not charged")'}, ['build', 'code', 'copy']),
+                ('Write', {'file_path': '/x/Page.tsx', 'content': '<b/>'}, ['build', 'code', 'ui', 'copy']),
+                ('Edit', {'file_path': '/x/home.dart', 'new_string': 'x'}, ['build', 'code', 'ui', 'copy']),
+                ('Write', {'file_path': '/x/README.md', 'content': 'x'}, ['build', 'copy']),
+                ('Edit', {'file_path': '/x/locales/en.json', 'new_string': 'x'}, ['build', 'copy']),
+                ('NotebookEdit', {'notebook_path': '/x/a.ipynb', 'new_source': 'x'}, ['build', 'code']),
+                ('Bash', {'command': 'cat > a.css <<E\nE'}, ['build', 'code', 'ui', 'copy']),
+                ('Bash', {'command': "sed -i '' s/a/b/ notes.md"}, ['build', 'code', 'copy']),
+                ('Bash', {'command': 'git commit -F m'}, ['build', 'code', 'copy']),
+                ('Bash', {'command': 'gh pr comment 5 -F m'}, ['copy', 'service']),
+                ('Bash', {'command': 'firebase login:list'}, ['service']),
+                ('Bash', {'command': 'curl -s https://api.example.test/v1'}, ['service']),
+                ('Bash', {'command': 'curl -s http://localhost:3000/'}, []),
+                ('mcp__db__query', {'sql': 'select 1'}, ['service']),
+                ('mcp__chat__send_message', {'text': 'x'}, ['copy', 'service']),
+                ('Write', {'file_path': '/h/worker-reports/a.md', 'content': 'x'}, ['end']),
+                ('Read', {'file_path': '/x/Page.tsx'}, []))):
+            self.assertEqual(self.pages(tool, given, 'k%d' % n), want, (tool, given))
+
+    def test_pages_that_do_not_fit_are_named_at_once_and_come_whole_with_the_next_calls(self):
+        for step in ('build', 'code', 'ui', 'copy'):
+            self.write(rr.STEP_PAGE % step, (step + ' rule\n') * 500)
+        first = self.call('Write', file_path='/x/Page.tsx', content='x')
+        self.assertEqual([first.count(step + ' rule') for step in ('build', 'code', 'ui', 'copy')], [500, 0, 0, 0])
+        for step in ('code', 'ui', 'copy'):
+            self.assertIn(str(self.root / ('worker-pages/%s.md' % step)), first.split('MORE STEP PAGES')[1])
+        self.start(source='resume')
+        later = [self.call('Read', file_path='/x/a')]
+        later.append(self.call('Read', file_path=str(self.root / 'worker-pages/copy.md')))  # the worker opens one itself
+        later += [self.call('Bash', command='ls') for _ in range(2)]
+        whole = ''.join(later)
+        self.assertEqual([whole.count(step + ' rule') for step in ('build', 'code', 'ui', 'copy')], [0, 500, 500, 0])
+        self.assertNotIn('MORE STEP PAGES', whole)
+        self.assertTrue(all(len(text.encode()) < 9500 for text in [first, *later]))
+
     def test_a_command_that_begins_two_steps_brings_both_pages_within_the_room(self):
         self.write(rr.STEP_PAGE % 'build', 'build rule\n' * 500)
         self.write(rr.STEP_PAGE % 'test', 'test rule\n' * 500)
         text = self.call('Bash', command='cat > a.py <<E\nE\npytest a')
         self.assertEqual((text.count('build rule'), text.count('test rule')), (500, 0))
-        self.assertIn('worker-pages/test.md), the rules of the step you just began. Read that whole file now', text)
-        self.assertLess(len(text.encode()), rr.STEP_LIMIT + 300)
+        self.assertIn('worker-pages/test.md', text)
+        self.assertLess(len(text.encode()), rr.STEP_LIMIT + 1000)
+        self.assertEqual(self.call('Bash', command='ls').count('test rule'), 500)
 
     def test_an_edit_made_in_the_shell_is_an_edit(self):
         for n, command in enumerate(("cat > a.py <<'E'\nx\nE", 'echo x >> "$D/a.txt"', "sed -i '' s/a/b/ a.py", 'git commit -qF m', 'x | tee a.py')):
@@ -404,8 +448,10 @@ class ShortStart(Case):
             self.assertEqual(self.call('Bash', command=command), '', command)
 
     def test_a_page_the_agent_opened_itself_is_not_sent_and_its_change_is(self):
-        self.assertEqual(self.call('Read', file_path=str(self.root / 'worker-pages/build.md')), '')
+        self.assertEqual(self.call('Bash', command='cat ~/.agents/worker-pages/build.md ~/.agents/worker-pages/code.md'), '')
         self.assertEqual(self.call('Edit', file_path='/x/a.py'), '')
+        self.assertEqual(self.call('Read', file_path=str(self.root / 'worker-pages/service.md')), '')
+        self.assertEqual(self.call('Read', file_path=str(self.root / 'worker-pages/copy.md')), '')
         self.assertEqual(self.call('Bash', command='ls x && cat ~/.agents/worker-pages/test.md worker-pages/review.md'), '')
         self.assertEqual(self.call('Bash', command='gh pr create'), '')
         self.call('Bash', command='cat worker-pages/merge.md | wc -c')

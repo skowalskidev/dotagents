@@ -365,7 +365,7 @@ TEST: `bin/rules_reread.test.py`; every row links its owner's page or names the 
 
 ### The short start of a worker (trial, off by default)
 
-A worker loads every rule at its start: 30,860 tokens measured on Opus, 25 Dec 2026. With this machine's switch on it starts with
+A worker loads every rule at its start: 30,330 tokens measured on Opus, 25 Dec 2026. With this machine's switch on it starts with
 `worker-pages/start/CLAUDE.md` in place of `CLAUDE.md` and `rules/*.md`, and reads the page of a step at that step. The pages are
 generated from the rules and `contracts/rule_map.json` by `python3 bin/config_text.py map --refresh`; `map --check` fails when they are older.
 - DO switch it on for one machine with `touch ~/.config/agents/worker-start-pages`, off with `rm` of that file. Running sessions keep the start they had.
@@ -375,8 +375,10 @@ generated from the rules and `contracts/rule_map.json` by `python3 bin/config_te
   Hooks, skills, login and permission mode stay; the page folder is denied for edits. `--append-system-prompt-file` was rejected: the worker's subagents lose the text.
 - The launcher asks each new Claude Code build once (`/context`, no model call) whether it loads that page and no other rule file; on any doubt every rule loads.
   Claude Code 2.1.358 loads no memory file below `/private/tmp`.
-- `bin/rules_reread.py` hands over the page of a step after the first tool call of that step (a page over 8 KB by its path). No tool call shows
-  the start of planning, a hand-back with no written report, or a merge before `gh pr merge` runs: the line in the start page covers those.
+- `bin/rules_reread.py` hands over each page after the first tool call that needs it: a first edit brings `build`, and `code`, `ui` or `copy` by
+  the file and its words; a service command or tool brings `service`. Each is under 8 KB and comes whole; what does not fit beside another page
+  is named at once and comes with the next calls. No tool call shows the start of planning, a hand-back with no written report, a merge before
+  `gh pr merge` runs or a first call that failed: the line in the start page covers those.
 DO compare with `python3 bin/kpi.py models` § `startText`: start tokens, first reply, corrections, missed asks and refusals, full against short.
 DON'T keep it when a safety rule is lost, or missed asks, corrections or the median time go up. TEST: `bin/claude-launch.test.py`,
 `bin/rules_reread.test.py` and `bin/config-land-check.test.py` (`worker_pages`).

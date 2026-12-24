@@ -4,9 +4,13 @@ Generated from `CLAUDE.md`, `rules/*.md` and `contracts/rule_map.json` by `pytho
 
 Every rule here binds you as it stands. The rules below are the ones for the whole task. Those of one step are on that step's page.
 
-DO read the page of a step before you start that step, once per session and again after a compaction:
+DO read the page of a step before you start that step, several when the work is of several kinds, once per session and again after a compaction:
 - `~/.agents/worker-pages/plan.md`: before you plan or pick an approach (5.7 KB: index, design, proof, mainstream, research, judges, plan, skills)
-- `~/.agents/worker-pages/build.md`: before the first edit (24.1 KB: index, outside, design, connectors, copy, proof, hardening, payments, merge, plan, research, commits, worktree, machines, cleanup, project, learning, ui)
+- `~/.agents/worker-pages/build.md`: before the first edit (5.1 KB: index, proof, merge, plan, research, commits, worktree, machines, cleanup, project, learning)
+- `~/.agents/worker-pages/code.md`: before the first edit of code (5.7 KB: design, hardening)
+- `~/.agents/worker-pages/ui.md`: before the first edit of a screen, a style or a template (3.1 KB: ui)
+- `~/.agents/worker-pages/copy.md`: before the first text for a person: a page, words on a screen, an error text, a commit, a pull request, a message (5.4 KB: outside, copy)
+- `~/.agents/worker-pages/service.md`: before the first call to a service: a login, a database, a cloud, an API (4.2 KB: connectors)
 - `~/.agents/worker-pages/test.md`: before the first test, build or walk (5.5 KB: index, checks, proof, dispatch, visual)
 - `~/.agents/worker-pages/review.md`: before you open a pull request or hand work to a review (1.1 KB: merge, research)
 - `~/.agents/worker-pages/merge.md`: before a merge, a landing or a deploy (1.4 KB: design, merge, commits)
@@ -77,6 +81,15 @@ confirmed per write, torn down after. No prod data is touched until both happen.
 write still needs its per-message or per-write yes on every route.
 
 ## From `rules/engineering-standards.md`
+
+### Payment paths let people pay and recover
+
+**DO refuse a payment only for a double charge, a wrong price, a wrong payer or selling what they
+already hold;** an offer-picking rule or our own failed read fails open to the regular price and logs.
+**DO retry network, 408, 429 and 5xx failures quietly behind the pay button** (jittered backoff, ~10 s
+per tap, one layer, whole-request idempotency key), through one shared retry owner and one
+refusal-to-message map. TEST: each refusal names its reason; no door has its own retry copy.
+How: `references/code-best-practices.md` § Payment paths.
 
 ### Personal / meta tooling is not a project artifact — keep it out of the shared repo
 
