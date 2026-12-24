@@ -3450,6 +3450,59 @@ class StackTests(unittest.TestCase):
         with self.assertRaises(gate.GateError):
             gate.stack_keep(self.root, "/w/a", gate.STACK_KEEP_MAX_HOURS + 1)
 
+    def test_a_stack_that_started_minutes_ago_is_not_idle(self):
+        """2026-12-24: a test stack with no lease was swept 10 minutes after its start; nobody had edited its checkout."""
+        self.running("/w/held")
+        self.host["activity"] = {"/w/held": time.time() - 5 * 3600}
+        self.host["sessions"] = ["/elsewhere/other-session"]
+        self.host["stacks"][0]["started"] = time.time() - 600
+        self.assertEqual(gate.stack_sweep(True, leases={}), [])
+        self.host["stacks"][0]["started"] = time.time() - (gate.STACK_IDLE_MIN + 1) * 60
+        self.assertIn("stopped idle stack held", gate.stack_sweep(True, leases={})[0])
+
+    def test_the_start_time_is_read_from_the_newest_container(self):
+        rows = [{"ID": "a", "Labels": "com.supabase.cli.project=a,com.supabase.cli.workdir=/w/a", "CreatedAt": when}
+                for when in ("2026-01-31 21:35:10 +0700 +07", "2026-01-31 15:00:00 +0000 UTC", "unknown")]
+        self.host["stacks"] = None  # read docker, not the fixture
+        self.calls.return_value = "\n".join(json.dumps(row) for row in rows)
+        self.assertEqual(gate.observe_stacks()["/w/a"]["started"], 1769871600)
+
+    def test_a_handed_test_step_counts_as_use_of_its_stack(self):
+        checkout = Path(self.tmp.name).resolve() / "checkout"
+        walks = checkout / ".context/scenario-walks"
+        walks.mkdir(parents=True)
+        with mock.patch.object(gate, "host_fixture", return_value=None):
+            self.assertEqual(gate.workspace_activity(str(checkout)), 0)
+            (walks / "one.json").write_text("{}")
+            self.assertGreater(gate.workspace_activity(str(checkout)), time.time() - 60)
+
+    def test_stack_start_keeps_the_stack_before_its_start_command_runs(self):
+        checkout = str(Path(self.tmp.name).resolve())
+        seen = []
+        def start(command, cwd, check):
+            seen.append((command, cwd, gate.read_stack_leases(self.root)[checkout]["keep_until"]))
+            gate.stack_acquire(self.root, "alpha", checkout)  # a project's own script that acquires without a marker
+            return subprocess.CompletedProcess(command, 0)
+        with mock.patch.object(gate.subprocess, "run", side_effect=start), mock.patch("builtins.print"):
+            self.assertEqual(gate.stack_start(self.root, "alpha", checkout, gate.STACK_TEST_KEEP_HOURS, False,
+                                              ["--", "start-it", "now"]), 0)
+        self.assertEqual(seen[0][:2], (["start-it", "now"], checkout))
+        kept = gate.read_stack_leases(self.root)[checkout]["keep_until"]
+        self.assertAlmostEqual(kept, time.time() + gate.STACK_TEST_KEEP_HOURS * 3600, delta=60)
+        gate.stack_acquire(self.root, "beta", checkout)  # another owner takes the stack over: its own marker, or none
+        self.assertNotIn("keep_until", gate.read_stack_leases(self.root)[checkout])
+
+    def test_a_failed_stack_start_gives_only_its_own_new_lease_back(self):
+        checkout = str(Path(self.tmp.name).resolve())
+        with mock.patch("builtins.print"):
+            self.assertEqual(gate.stack_start(self.root, "alpha", checkout, 4, False, [sys.executable, "-c", "raise SystemExit(3)"]), 3)
+            self.assertEqual(gate.read_stack_leases(self.root), {})
+            gate.stack_acquire(self.root, "alpha", checkout, keep_hours=2)
+            self.assertEqual(gate.stack_start(self.root, "alpha", checkout, 4, False, ["/nonexistent/start"]), 127)
+            self.assertIn("keep_until", gate.read_stack_leases(self.root)[checkout])
+            with self.assertRaises(gate.GateError):
+                gate.stack_start(self.root, "alpha", checkout, 4, False, ["--"])
+
     def test_sweep_without_apply_only_reports_and_compose_stacks_are_never_stopped(self):
         old = time.time() - (gate.STACK_IDLE_MIN + 1) * 60
         self.running("/w/idle")

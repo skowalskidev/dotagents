@@ -3708,6 +3708,12 @@ def check_paced_steps_hand_off_on_done() -> None:
     for phrase in ("xcrun devicectl device capture screenshot", "take a needed picture of Simon's iPhone yourself",
                    "Look only: no tap, install, reboot or setting", "delete it after use", "names the capture that failed right before it"):
         check(phrase in pacing, f"human-pacing.md must keep how an agent takes the phone picture itself: {phrase}")
+    for phrase in ("DO open every scenario of a test on Simon's phone yourself", "phone_preview.py open", "Never unlock the phone, buy, sign in to production",
+                   "Only for a test he is doing with you at that moment, and only the page or app under test", "ask in one line"):
+        check(phrase in pacing, f"human-pacing.md must keep how a test is opened on his phone, and its limits: {phrase}")
+    preview = (ROOT / "skills/sk/skills/work-preview-on-phone/SKILL.md").read_text()
+    for name, text in (("test-copilot", skill), ("work-preview-on-phone", preview)):
+        check("open every scenario of a test yourself" in text, name + " must point to the phone rule in human-pacing.md")
     check("iPhone screen: `references/human-pacing.md`" in (ROOT / "rules/communication.md").read_text(),
           "the always-loaded line must name the iPhone screen: a how-to read only in walks did not stop the ask of 24 Dec 2026")
     sample = skill.split("### 4.2", 1)[1].split("### 4.3", 1)[0]

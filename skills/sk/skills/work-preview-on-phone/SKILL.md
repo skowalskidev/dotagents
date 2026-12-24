@@ -172,6 +172,12 @@ while its page stays alive, and switching apps to send a screenshot is enough to
 for a walk that landed back on sign-in mid-way, with the server holding the session and logging no
 refusal). Clearing website data is the last resort: it signs him out everywhere.
 
+## Open it on his phone yourself
+
+**DO open the page on his phone when he is testing with you now, instead of sending him the URL:**
+`phone_preview.py open`, with its limits, per `references/human-pacing.md` (open every scenario of a test yourself).
+Give him the URL alone only when the phone cannot be reached from this machine, and name what you tried.
+
 ## Step 6 · Tear the share down
 
 **DO stop serving when the preview is done** — it survives reboots otherwise.
