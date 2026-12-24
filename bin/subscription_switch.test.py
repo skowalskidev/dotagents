@@ -32,6 +32,7 @@ d['calls'].append(args)
 def save(): json.dump(d, open(state, 'w'))
 cmd = args[0]
 if cmd == 'ls':
+    if os.environ.get('FAKE_LS_FAIL'): sys.exit(1)
     print(json.dumps({'terminals': [t for t in d['terminals'] if not t.get('killed')]}))
 elif cmd == 'get':
     t = next(t for t in d['terminals'] if t['address'] == args[1])
@@ -148,6 +149,18 @@ def test_workers_move_one_at_a_time():
           'the orchestrator, finished agents, Codex agents and the caller are left alone without the flag')
     out2, d2 = run(tmp)
     check(not [c for c in d2['calls'][len(d['calls']):] if c[0] in ('send', 'kill')], 'a re-run repeats nothing')
+
+
+def test_a_failed_fleet_read_keeps_the_pending_switch():
+    tmp = setup()
+    pending = tmp / 'agents' / 'state' / 'quota' / 'switch-pending.json'
+    pending.parent.mkdir(parents=True)
+    pending.write_text('{"to": "openai", "at": 1}')
+    with patch.dict(os.environ, {'FAKE_LS_FAIL': '1'}):
+        out, _ = run(tmp)
+    check(pending.exists() and 'could not be read' in out, 'an unread fleet cleared the switch: %r' % out)
+    run(tmp)
+    check(not pending.exists(), 'a finished switch stays pending')
 
 
 def test_orchestrator_moves_with_flag():
@@ -296,7 +309,8 @@ def test_remote_checkpoint_preserves_existing_checkout_and_owned_retry():
 
 
 if __name__ == '__main__':
-    for fn in (test_sleep_move_excludes_only_its_native_owner, test_workers_move_one_at_a_time, test_orchestrator_moves_with_flag, test_no_pickup_or_no_ack_keeps_old_agent,
+    for fn in (test_sleep_move_excludes_only_its_native_owner, test_workers_move_one_at_a_time,
+               test_a_failed_fleet_read_keeps_the_pending_switch, test_orchestrator_moves_with_flag, test_no_pickup_or_no_ack_keeps_old_agent,
                test_memory_rebalance_uses_shared_migration_and_remote_pickup,test_tonight_rebalance_pressure_and_pins,
                test_pressure_rebalance_without_cost_admission_stays,
                test_remote_checkpoint_preserves_existing_checkout_and_owned_retry):

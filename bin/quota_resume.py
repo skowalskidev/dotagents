@@ -823,6 +823,19 @@ def is_orchestrator(payload: dict) -> bool:
         return False
 
 
+SWITCH_REMIND_S = 30 * 60
+
+
+def switch_due(pending) -> bool:
+    """A pending switch shows at once, then every half hour until `subscription_switch.py migrate` removes it. An
+    unreadable memory of the last time counts as never shown."""
+    shown = read_json(state() / 'switch-shown.json', {})
+    try:
+        return shown['switch'] != pending or not 0 <= now() - shown['at'] < SWITCH_REMIND_S
+    except (KeyError, TypeError):
+        return True
+
+
 def switch_text(provider: str) -> str:
     return ('SUBSCRIPTION SWITCH PENDING to %s (bin/subscription_balance.py flipped every machine\'s worker order). '
             'Run it now in the background: `python3 ~/.agents/bin/subscription_switch.py migrate --to %s '
@@ -927,8 +940,9 @@ def cmd_hook(_args) -> int:
     if event in ('UserPromptSubmit', 'SessionStart'):
         rebalance()
         pending = read_json(state() / 'switch-pending.json')
-        if pending and is_orchestrator(payload):
+        if pending and switch_due(pending) and is_orchestrator(payload):
             print(json.dumps(context(event, switch_text(pending['to']))))
+            write_json(state() / 'switch-shown.json', {'switch': pending, 'at': now()})
             return 0
     runtime = runtime_of()
     if event == 'PreToolUse':

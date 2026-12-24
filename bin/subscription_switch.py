@@ -225,8 +225,12 @@ def migrate_locked(args, lock) -> int:
         if order:
             sleep_moves = {k:v for k,v in sleep_moves.items() if v.get('sleep_order') == order.get('event_id')
                            and alloc.quiet_active(order)}
+    fleet = terminals()
+    if not fleet:  # an agent runs this, so at least its own terminal exists: an empty list is a failed read
+        print('switch: the running agents could not be read; nothing moved and the switch stays pending')
+        return 0
     movers = []
-    for term in terminals():
+    for term in fleet:
         if getattr(args, 'address', None) and term['address'] != args.address:
             continue
         if term.get('agent') not in KIND.values() or (not rebalance and term.get('agent') == KIND[provider]):

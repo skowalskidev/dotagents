@@ -362,11 +362,54 @@ def test_warm_post_avoids_worker_and_drains_once():
                   'missing or due readings and missing shared refresh stamp use the capped producer')
 
 
-if __name__ == '__main__':
+def test_a_pending_switch_is_named_every_half_hour_until_it_is_done():
+    """Dec 2026: one pending switch put the same 80 words on every prompt of the Orchestrator for two days."""
+    import io
+    from contextlib import redirect_stdout
+    from unittest.mock import patch
+    import quota_resume as qr
+    with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'AGENT_HOME': tmp, 'AGENT_QUOTA_NO_SCHEDULER': '1'}), \
+            patch.object(qr, 'is_orchestrator', return_value=True) as orchestrator, patch.object(qr, 'rebalance'), \
+            patch.object(qr, 'soft_stop', return_value=None) as meter:
+        def prompt(minute):
+            payload = json.dumps(dict(hook_event_name='UserPromptSubmit', session_id='s'))
+            with patch.dict(os.environ, {'QUOTA_NOW': str(T0 + minute * 60)}), patch.object(sys, 'stdin', io.StringIO(payload)), \
+                    redirect_stdout(io.StringIO()) as output:
+                check(qr.main(['hook']) == 0, 'the prompt hook exits 0')
+            lines = output.getvalue().splitlines()
+            check(len(lines) < 2, 'one prompt gets at most one answer: %r' % lines)
+            return json.loads(lines[0])['hookSpecificOutput']['additionalContext'] if lines else ''
+        pending = qr.state() / 'switch-pending.json'
+        qr.write_json(pending, {'to': 'openai', 'at': T0})
+        orchestrator.return_value = False
+        check(prompt(0) == '', 'another session is told nothing')
+        orchestrator.return_value = True
+        check('PENDING to openai' in prompt(0), 'a new switch shows at once, whoever asked before')
+        check([prompt(m) for m in (1, 15, 29)] == ['', '', ''], 'and not again on every prompt')
+        check('PENDING to openai' in prompt(30) and prompt(31) == '', 'half an hour later it shows once more')
+        meter.return_value = ('five_hour', 96, RESET)
+        check('QUOTA SOFT STOP' in prompt(32), 'a prompt with no reminder still gets the soft stop')
+        meter.return_value = None
+        qr.write_json(pending, {'to': 'anthropic', 'at': T0 + 33 * 60})
+        check('PENDING to anthropic' in prompt(33), 'a changed switch shows at once')
+        (qr.state() / 'switch-shown.json').write_text('broken')
+        check('PENDING to anthropic' in prompt(34) and pending.exists(), 'an unreadable memory shows it, and never clears it')
+        pending.unlink()
+        check(prompt(90) == '', 'a finished switch is never named again')
+        qr.write_json(pending, {'to': 'anthropic', 'at': T0 + 91 * 60})
+        check('PENDING to anthropic' in prompt(91), 'the next switch is new')
+
+
+def main():
     for fn in (test_soft_stop_then_resume_once, test_hard_limit_mid_turn_and_native_continue,
                test_a_live_chat_gets_its_prompt_and_a_lost_one_is_tried_again,
                test_weekly_still_limited_reschedules, test_reset_message_codex_and_no_paid_env, test_pretool_meter_eligibility,
-               test_a_codex_run_is_judged_on_the_codex_meter, test_post_only_submits_identity, test_warm_post_avoids_worker_and_drains_once):
+               test_a_codex_run_is_judged_on_the_codex_meter, test_post_only_submits_identity, test_warm_post_avoids_worker_and_drains_once,
+               test_a_pending_switch_is_named_every_half_hour_until_it_is_done):
         fn()
     print('quota_resume.test.py: %s' % ('FAIL (%d)' % len(FAILURES) if FAILURES else 'ok'))
-    sys.exit(1 if FAILURES else 0)
+    return 1 if FAILURES else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
