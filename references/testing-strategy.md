@@ -1051,6 +1051,9 @@ the journey touches and fix each miss before he starts:
    trial per device, a nightly wipe) and check it against each step it walks; a step that needs kept
    state (a returning member, a second sign-in) gets a persistent account. (the fix for a test phone
    number that reset on every sign-in and broke a returning-member step mid-walk.)
+**DO require a provider's command line in a walk preflight only when a changed file or a walk step
+touches that provider** (a payment CLI only for a payment); else print one note and go on. TEST: a
+payment walk without it still stops.
 **DON'T blank, fake or strip a key, flag or service to save cost or time.** A degraded stack fails like
 a product bug and he cannot tell which. When cost is the concern, ask once in the front-loaded block
 whether the session runs on billable keys; his yes covers the actions he drives, and each billable call
