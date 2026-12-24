@@ -476,6 +476,11 @@ machine, so no session prunes by hand and nothing runs on a timer.
   entry of each kind, the newest receipt per (skill, branch) and gate per branch, the oldest reconcile
   listing a clause still open, and fallback ledgers (`intent-ledger.<sid>.md`).
 - Caps: intent ledger 1 MiB (a second 1-day pass when over), config logs 4 MB (4 gzip rotations).
+- Event log (`state/orchestrator-log.jsonl`): over 16 MB, once a day, the journal rows a queue or observer pass writes
+  again and again (`JOURNAL_KINDS`, queue picks that found no machine) go to the archive after 8 days; its longest dated
+  readers look back 7. Every other kind stays, because some readers take all of its history. Observation records hold byte
+  positions in this file: DON'T cut, rotate or edit it by hand. The pass moves each position with its row, keeps a row an
+  open record has yet to read, and waits while an open symptom reads the log. Append only through `orchestrator_log._append`.
 - A multi-day session (an orchestrator with no learning record yet): an ask entry with no word Simon typed
   (a worker relay, a notification) is a note once a later reconcile exists and leaves after its window; closed
   obligation rows leave after 14 days when the replay of open and blocked items is unchanged; an idle session's
