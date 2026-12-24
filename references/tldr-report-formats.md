@@ -952,6 +952,7 @@ Routine base refresh waits until merge preparation. Use `--pr <number>` only for
 its `Your reply now` column there and in your own replies. Write a table row (Reply, Question, Pick) or a line with the PR
 number, then each reply word in backticks and `(rec)` behind your pick. Put a PR that needs nothing from him under a heading
 that says "nothing needed yet". TEST: `Actionable (N)` equals the number of table rows with reply words.
+A merge word is not shown while its PR has conflicts or your newest answer says not to merge yet: ask again once it can merge.
 
 **DO answer an explicit all-PR inventory request with every open PR authored by Simon in the current repo, plus PRs
 requesting his review and PRs this session pushed, deduplicated by repo and number.** An explicit

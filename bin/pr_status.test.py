@@ -1479,7 +1479,8 @@ class QuestionsGlance(unittest.TestCase):
                     patch.object(decision_ledger, 'status_decisions', return_value=[]), \
                     patch.object(decision_ledger, 'policy_roots', return_value=[root]), \
                     patch.object(ps, 'ledger_positions', return_value=[]), \
-                    patch.object(ps, 'pr_context', return_value={}), \
+                    patch.object(ps, 'pr_context', return_value={str(p['number']): dict(questions=[], findings=[], unread=0)
+                                                                 for p in data['prs']}), \
                     patch.object(ps, 'readiness_evidence', return_value={'3': {('report', 'abc1234')}}):
                 fresh = ps.orchestrator_facts(root, data)
         self.assertEqual(fresh['actions'], {})
@@ -1649,10 +1650,11 @@ class TableContent(unittest.TestCase):
         (folder/(sid+'.jsonl')).write_text(''.join(json.dumps(dict(e, sessionId=sid, cwd=str(self.root)))+'\n' for e in events))
         return ps.transcript_history([self.root], set(wanted), budget=30)[0]
 
-    def view(self, *numbers, saved=True, live=True, error=None, **facts):
+    def view(self, *numbers, saved=True, live=True, error=None, state=None, **facts):
         """The printed answer of a fast call over these PRs, and its exit code."""
         import argparse, io
-        data = dict(snapshot(), prs=[pr(n) for n in numbers], authored_open=list(numbers), review_requested=[], session_prs=[])
+        data = dict(snapshot(), prs=[dict(pr(n), **(state or {})) for n in numbers], authored_open=list(numbers),
+                    review_requested=[], session_prs=[])
         facts = dict(dict(actions={}, other_actions=[], owners={}, orders=[], unknown=False, ready={}, ledger_positions=[],
                           history={str(n): dict(questions=[], unread=0) for n in numbers}), **facts)
         stored = dict(snapshot=json.loads(json.dumps(data)), facts=facts, phase='complete', questions_at=time.time(),
@@ -1802,6 +1804,117 @@ class TableContent(unittest.TestCase):
         for number in (2468, 1606):
             self.assertIn('**open** (not answered yet)', self.row(answer, number))
         self.assertNotIn('tunnel', ps.split_glance_table(answer)[0])
+
+    def test_an_agents_text_without_its_tag_is_never_his_question(self):
+        import agent_sends, typed_messages
+        relayed = ('Orchestrator, two notes from t9b for #2747. 1) Which delay did you use? 2) Send the times.',
+                   'Orchestrator, relaying from the #2747 owner (t9c): is the walk done?',
+                   'Reviewer (t9d): thanks for #2747. Did the last row pass?', 'FYI from t9: does #2747 still wait?')
+        his = ('orchestrator, what is the news from t9b on #2747. is it done?', 'the note from t9b, does it change #2747?',
+               'Orchestrator, is #2747 smooth now?')
+        self.assertEqual([typed_messages.own_text(t) for t in relayed], ['']*4)
+        self.assertEqual([typed_messages.own_text(t) for t in his], list(his))
+        # A send without any sign in its words is known from the note its machine kept.
+        unsigned = 'did the second walk of #2747 end well, and where are the times?'
+        with patch.dict(os.environ, AGENT_SENDS_STORE=str(self.home/'sends.jsonl')):
+            events = [self.typed(t) for t in (*his, *relayed, unsigned)]
+            agent_sends.note([('t1', unsigned)], now=ps.obligations_stamp(events[-1]['timestamp']))
+            rows = self.history(*events, wanted=['2747'])['2747']
+        self.assertEqual([r['verbatim_q'].split()[0] for r in rows], ['orchestrator,', 'the', 'Orchestrator,'])
+        # A row an older version saved is dropped too, whatever it knew about the sender.
+        old = [dict(q=t, a='', at=i, source='session') for i, t in enumerate(relayed)]
+        answer, _ = self.view(2747, history={'2747': dict(questions=old, typed_questions=old, unread=0)})
+        self.assertIn('| none |', self.row(answer, 2747))
+
+    def refresh(self, *numbers, saved, reader):
+        """What a table call shows while a background read runs, and after it ended."""
+        data = dict(snapshot(), prs=[pr(n) for n in numbers], authored_open=list(numbers), review_requested=[], session_prs=[])
+        saved, shown = dict(saved, snapshot=data), []
+        def show():
+            stored = dict(json.loads((self.home/'view.json').read_text()), last_complete=saved)
+            facts = ps.cached_projection(data, stored, live=True)
+            facts['replies'] = ps.open_replies(data, facts)
+            shown.append(ps.render_orchestrator(data, facts))
+        def read(root, snap, budget, *, progress, history_deadline=None):
+            return reader(lambda facts: (progress(facts, 'chats'), show()))
+        with patch.object(ps, 'facts_path', return_value=self.home/'view.json'), patch.object(ps, 'saved_facts', return_value=saved), \
+                patch.object(ps, 'orchestrator_facts', side_effect=read), contextlib.redirect_stderr(__import__('io').StringIO()):
+            ps.full_orchestrator_facts(self.root, data, 120)
+            show()
+        return shown
+
+    def test_a_finished_read_says_none_and_an_unfinished_or_failed_one_never_does(self):
+        base = dict(actions={}, other_actions=[], owners={}, orders=[], unknown=False, ready={}, ledger_positions=[], asked={}, typed=[])
+        rows = lambda unread, *numbers: {str(n): dict(questions=[], typed_questions=[], unread=unread, questions_at=time.time()) for n in numbers}
+        done = dict(facts=dict(base, history=rows(0, 2820)), phase='complete', questions_at=time.time()-60, refresh_end_at=time.time()-60)
+        def running(show):
+            show(dict(base, history=rows(700, 2820, 2823)))
+            return dict(base, history=rows(0, 2820, 2823))
+        during, after = self.refresh(2820, 2823, saved=done, reader=running)
+        self.assertIn('| none | nothing |', self.row(during, 2820), 'the last finished read covered this PR')
+        self.assertIn('| not read yet | not read yet |', self.row(during, 2823), 'a PR opened since then is not read yet')
+        for number in (2820, 2823):
+            self.assertIn('| none | nothing |', self.row(after, number))
+        def out_of_time(show):
+            return dict(base, history=rows(300, 2820, 2823))
+        def failed(show):
+            raise PermissionError('the ledger')
+        for reader in (out_of_time, failed):
+            answer = self.refresh(2820, 2823, saved=done, reader=reader)[-1]
+            for number in (2820, 2823):
+                self.assertIn('| not read yet | not read yet |', self.row(answer, number), reader.__name__)
+        # A read that was killed never wrote its end.
+        data = dict(snapshot(), prs=[pr(2820)], authored_open=[2820], review_requested=[], session_prs=[])
+        for started, words in ((time.time()-5, 'none'), (time.time()-600, 'not read yet')):
+            stored = dict(done, snapshot=data, phase='chats', refresh_started_at=started, refresh_end_at=None)
+            facts = dict(ps.cached_projection(data, stored, live=True), replies={})
+            self.assertIn(f'| {words} |', self.row(ps.render_orchestrator(data, facts), 2820))
+        with patch.object(Path, 'iterdir', side_effect=PermissionError('the chats')):
+            self.assertGreater(ps.transcript_history([self.root], {'2820'}, budget=5)[1], 0, 'an unreadable folder is unread')
+
+    def test_open_words_from_unread_replies_never_read_as_nothing(self):
+        history = {n: dict(questions=[], typed_questions=[], unread=700) for n in ('2806', '2810')}
+        answer, _ = self.view(2806, 2810, history=history, asked={'2806': [time.time(), ['merge 2806', 'shorter text'], 'merge 2806']})
+        self.assertTrue(self.row(answer, 2806).endswith('| ‘merge 2806’ (my pick) or ‘shorter text’ |'))
+        self.assertTrue(self.row(answer, 2810).endswith('| not read yet |'), 'its words may stand in a reply not read yet')
+        (self.reports/'questions-2.md').write_text(f'- #2810 rules ({self.LINK}2810): `merge 2810` (rec) / `change 2810`.\n')
+        answer, _ = self.view(2806, 2810, history=history)
+        self.assertTrue(self.row(answer, 2810).endswith('| ‘merge 2810’ (my pick) or ‘change 2810’ |'))
+        with patch.object(Path, 'read_text', side_effect=PermissionError('the list')):
+            answer, _ = self.view(2811)
+        self.assertTrue(self.row(answer, 2811).endswith('| not read yet |'), 'an unreadable list is unknown')
+
+    def test_no_merge_pick_during_a_conflict_or_after_an_answer_that_says_not_yet(self):
+        self.standing_list()
+        now = time.time()+60  # the answer below came after the list was written
+        def view(answer='Yes, it is safe.', at=now-60, asked=None, **state):
+            row = dict(q='is #2706 safe?', a=answer, at=at, answer_at=at+30, source='session')
+            text, _ = self.view(2706, state=state, asked=asked or {},
+                                history={'2706': dict(questions=[row], typed_questions=[row], unread=0)})
+            return text, self.row(text, 2706)
+        text, row = view()
+        self.assertIn('‘merge 2706’ (my pick)', row)
+        self.assertIn('## Actionable (1)', text)
+        for state in (dict(mergeable='CONFLICTING', mergeStateStatus='DIRTY'), dict(mergeable='UNKNOWN', mergeStateStatus='DIRTY')):
+            text, row = view(**state)
+            self.assertTrue(row.endswith('| nothing, left: merge conflicts (‘wait for a walk’ is still open) |'), row)
+            self.assertIn('## Actionable (0)', text)
+        for answer in ("Please don't yet: a check still runs.", 'Do not merge #2706 yet.', '#2706 is not ready to merge.'):
+            self.assertIn('| nothing, left: the last answer says not to merge yet (', view(answer)[1], answer)
+        for answer in ("I don't merge without your word.", 'It merges without a problem.'):
+            self.assertIn('‘merge 2706’ (my pick)', view(answer)[1], answer)
+        # A newer ask of the orchestrator replaces that answer.
+        asked = {'2706': [now-10, ['merge 2706', 'hold 2706'], 'merge 2706']}
+        self.assertIn('‘merge 2706’ (my pick)', view('Do not merge yet.', asked=asked)[1])
+        self.assertNotIn('my pick', view('Do not merge yet.', asked={'2706': [now-600, ['merge 2706'], 'merge 2706']})[1])
+        # The same holds for a merge word that a handback or a READY report brings.
+        for facts in (dict(actions={'2820': dict(kind='decision', head='abc1234ef', at=1, replies=['merge #2820', 'smaller'],
+                                                 detail='Pick', link='https://example.test/2820')}),
+                      dict(ready={'2820': [['report', 'abc1234']]})):
+            row = dict(q='is #2820 safe?', a='Do not merge it yet.', at=now-60, answer_at=now-30, source='session')
+            answer, _ = self.view(2820, state=dict(headRefOid='abc1234ef'), **facts,
+                                  history={'2820': dict(questions=[row], typed_questions=[row], unread=0)})
+            self.assertIn('nothing, left: the last answer says not to merge yet', self.row(answer, 2820))
 
     def test_first_call_without_saved_data_lists_every_pr_and_exits_zero(self):
         self.standing_list()

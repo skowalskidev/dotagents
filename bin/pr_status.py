@@ -792,7 +792,7 @@ def _turn_flush(state, streams, numbers=None):
     keep = []
     for q in state['open']:
         if numbers is None or set(q['answers']) & set(numbers) and q['passed']:
-            streams.append('turns', json.dumps([q['at'], q['cwd'], q['text'], q['answers'], q['worker']]) + '\n')
+            streams.append('turns', json.dumps([q['at'], q['cwd'], q['text'], q['answers'], q['worker'], q.get('answer_at', {})]) + '\n')
         else:
             keep.append(q)
     state['open'] = keep
@@ -821,6 +821,7 @@ def _turn_reply(state, text, at):
                               first=not q['passed'], earlier=lines[0] if lines else '')
             if line and line not in lines and (not lines or not set(_numbers(line)) - {n}):
                 q['answers'][n] = lines[:1] + [line]
+                q.setdefault('answer_at', {})[n] = at
         q['passed'] = True
 
 
@@ -881,7 +882,7 @@ def repo_transcripts(roots, days=45):
     found = []
     try:
         dirs = [d for d in base.iterdir() if d.is_dir()]
-    except OSError:
+    except FileNotFoundError:
         return []
     for d in dirs:
         if d.name not in names and not any(name and d.name.startswith(name + '-') for name in names) \
@@ -897,8 +898,9 @@ def repo_transcripts(roots, days=45):
 
 
 def transcript_turns(path, max_backlog=None, *, budget_s=None, replies=None):
-    """[(stamp, cwd, prompt, {pr: [first answer, newest later line]}, from a worker's terminal)] for one transcript, incremental
-    after the first read. `replies` also collects the reply words it asked him for and his short typed messages."""
+    """[(stamp, cwd, prompt, {pr: [first answer, newest later line]}, from a worker's terminal, {pr: time of the newest line})] for
+    one transcript, incremental after the first read. Rows written before 24 Dec 2026 lack the last item. `replies` also collects
+    the reply words it asked him for and his short typed messages."""
     ti = __import__('typed_messages')._transcript_index()
     deadline = None if budget_s is None else time.monotonic()+budget_s
     options = dict(budget_s=budget_s) if budget_s is not None else {}
@@ -917,7 +919,7 @@ def transcript_turns(path, max_backlog=None, *, budget_s=None, replies=None):
     if replies is not None:
         for name in ('asks', 'typed'):
             replies.setdefault(name, []).extend(json.loads(line) for line in streams.lines(name))
-    return rows + [(q['at'], q['cwd'], q['text'], q['answers'], q['worker']) for q in state['open']]
+    return rows + [(q['at'], q['cwd'], q['text'], q['answers'], q['worker'], q.get('answer_at', {})) for q in state['open']]
 
 
 def prompt_prs(text, root, wanted):
@@ -1056,6 +1058,7 @@ def answer_for(reply, n, only, question='', *, first=True, earlier=''):
 
 def transcript_history(roots, wanted, *, budget=60.0, days=45, max_backlog=None, progress=None, replies=None):
     """{pr: [question rows]} from every repository transcript, plus how many transcripts stayed unread."""
+    import agent_sends
     wanted = set(map(str, wanted))
     found = {n: [] for n in wanted}
     if not wanted or not roots:
@@ -1063,7 +1066,10 @@ def transcript_history(roots, wanted, *, budget=60.0, days=45, max_backlog=None,
     root = Path(roots[0])
     accepted = [Path(r).resolve() for r in roots]
     deadline = time.monotonic() + budget
-    paths = repo_transcripts(roots, days)
+    try:
+        paths = repo_transcripts(roots, days)
+    except OSError:
+        return found, 1  # the chats folder could not be read: unknown, never "none"
     if progress:
         # The background reader publishes useful recent answers before an old cold index can hold it.
         def modified(path):
@@ -1089,8 +1095,8 @@ def transcript_history(roots, wanted, *, budget=60.0, days=45, max_backlog=None,
             continue
         last_read_at = time.time()
         for stamp, cwd, prompt, answers, *worker in turns:
-            if not his_ask(prompt, worker=any(worker)):
-                continue
+            if not his_ask(prompt, worker=any(worker[:1])) or agent_sends.noted(prompt, obligations_stamp(stamp)):
+                continue  # the second: an agent's send that lost its label (bin/agent_sends.py)
             try:
                 here = Path(cwd).resolve() if cwd else None
             except OSError:
@@ -1104,7 +1110,8 @@ def transcript_history(roots, wanted, *, budget=60.0, days=45, max_backlog=None,
                     continue
                 a, later = [*answers.get(n, []), '', ''][:2]
                 found[n].append(dict(q=q, verbatim_q=question_for(prompt, n, verbatim=True),
-                                    a=a, later=later, at=obligations_stamp(stamp), corrected=bool(
+                                    a=a, later=later, at=obligations_stamp(stamp),
+                                    answer_at=obligations_stamp((worker[1:] or [{}])[0].get(n)), corrected=bool(
                     re.search(r'\b(?:correction|corrected|actually)\b', a, re.I)), verified=bool(a), source='session'))
         if progress and time.monotonic()-last_published >= 5:
             progress(found, unread+len(paths)-index-1, read_at=last_read_at)
@@ -1165,7 +1172,7 @@ def standing_asks(repo, reports_dir=None):
         at, text, path = next((at, text, f) for at, f in files if time.time() - at <= REPLY_WORDS_DAYS * 86400
                               for text in [f.read_text(errors='replace')] if f'github.com/{repo}/pull/'.casefold() in text.casefold())
         since = getattr(path.stat(), 'st_birthtime', at)
-    except (OSError, StopIteration):
+    except StopIteration:
         return {}
     found, left, columns, idle = {}, {}, [], False
     for line in text.splitlines():
@@ -1231,7 +1238,10 @@ def _answered(n, ask, typed):
 
 def open_replies(snapshot, facts, reports_dir=None):
     """{pr: dict(words, pick, left, at)} for every listed PR with words he can still reply, or a note that nothing is needed."""
-    listed = standing_asks(snapshot['repo'], reports_dir)
+    try:
+        listed = standing_asks(snapshot['repo'], reports_dir)
+    except OSError:
+        listed, facts['asks_unread'] = {}, True
     typed = facts.get('typed', [])
     result = {}
     for pr in snapshot['prs']:
@@ -1246,6 +1256,7 @@ def open_replies(snapshot, facts, reports_dir=None):
         if n in facts.get('orders', ()) or pr.get('autoMergeRequest') or pr.get('mergeQueueEntry'):
             ask['words'] = [] if any(re.match(r'merge\b', w, re.I) for w in ask['words']) else ask['words']
         ask['words'].sort(key=lambda w: w != ask['pick'])
+        ask['since'] = max(ask['since'], said[0] if said else 0)
         result[n] = ask
     return result
 
@@ -1596,6 +1607,27 @@ def sentence_excerpt(text, limit=200):
     return ' '.join(kept)
 
 
+def was_read(history):
+    """A finished read covered this PR. Anything else is unknown, and the table never calls that "none" or "nothing"."""
+    return 'questions' in history and not history.get('unread') and not history.get('read_failed')
+
+
+NOT_YET = re.compile(r"\b(?:do not|don't) merge\b(?! (?:\w+ )?without)|\b(?:do not|don't) yet\b|\bnot (?:yet )?(?:ready|safe) to merge\b", re.I)
+MERGE_WORD = re.compile(r'merge\b', re.I)
+
+
+def merge_gap(pr, history, asked_at=0):
+    """What is missing before he can be asked for a merge word, or ''. An ask newer than the answer replaces that answer."""
+    if pr.get('mergeable') == 'CONFLICTING' or pr.get('mergeStateStatus') == 'DIRTY':
+        return 'merge conflicts'
+    import typed_messages
+    newest = max((q for q in history.get('typed_questions', history.get('questions', [])) if q.get('a') and q.get('source') != 'PR comment'),
+                 key=lambda q: q.get('at', 0), default={})
+    text = (newest.get('later') or newest.get('a') or '').translate(typed_messages.APOSTROPHES)
+    answered_at = newest.get('answer_at') or newest.get('at', 0) + ANSWER_OPEN_S  # an older row lacks it: the latest it can be
+    return 'the last answer says not to merge yet' if NOT_YET.search(text) and asked_at <= answered_at else ''
+
+
 def glance_question(history, viewer, url):
     candidates = history.get('typed_questions', history.get('questions', []))
     rows = [q for q in candidates if q.get('q') and q.get('source') != 'PR comment' and
@@ -1618,7 +1650,7 @@ def glance_question(history, viewer, url):
         parts.append(sentence_excerpt(plain_line(text, len(text)+1))+' '+answer)
     if len(rows) > 3:
         parts.append(f"[+{len(rows)-3} more]({url})")
-    if not rows and (history.get('unread') or 'questions' not in history):
+    if not rows and not was_read(history):
         parts.append('not read yet')
     return '<br>'.join(map(cell, parts)) if parts else 'none', open_question
 
@@ -1698,6 +1730,8 @@ def cached_projection(snapshot, saved, *, live, changed=()):
     heads = {str(p['number']): p['headRefOid'] for p in before.get('prs', [])} if same_viewer else {}
     wanted = {str(pr['number']) for pr in snapshot['prs']}
     facts['history'] = {n: h for n, h in current.get('history', {}).items() if n in wanted}
+    if saved and saved.get('phase') in ('list', 'actions', 'chats') and time.time()-(saved.get('refresh_started_at') or 0) > 2*REFRESH_SECONDS:
+        facts['history'] = {n: dict(h, read_failed=True) for n, h in facts['history'].items()}  # that read was killed before its end
     facts['owners'] = current.get('owners', {})
     facts['asked'], facts['typed'] = current.get('asked', {}), current.get('typed', [])
     refreshing = set(changed) & wanted
@@ -1816,12 +1850,15 @@ def local_changes_since_save(root, saved, snapshot):
     return changed
 
 
+REFRESH_SECONDS = 60
+
+
 def refresh_facts_in_background(root, history_seconds):
     from prompt_hook import deferred_context
     deferred_context('pr-status', dict(cwd=str(root), session_id='pr-status', hook_event_name='UserPromptSubmit'),
                      [sys.executable, str(Path(__file__).resolve()), '--orchestrator', '--refresh-facts',
                       '--root', str(root), '--history-seconds', str(history_seconds),
-                      '--refresh-deadline', str(time.monotonic()+60)], budget=60, coalesce=False)
+                      '--refresh-deadline', str(time.monotonic()+REFRESH_SECONDS)], budget=REFRESH_SECONDS, coalesce=False)
 
 
 def render_orchestrator(snapshot, facts):
@@ -1849,6 +1886,13 @@ def render_orchestrator(snapshot, facts):
         reported = (not unfinished and n not in facts.get('refreshing', set()) and
                     live_merge_clean(pr) and not pr.get('autoMergeRequest') and
                     not pr.get('mergeQueueEntry') and ready_at_head(facts.get('ready', {}), n, pr['headRefOid']))
+        offered = words or (action or {}).get('replies') or ([f'merge #{n}'] if reported else [])
+        if any(MERGE_WORD.match(w) for w in offered):
+            gap = merge_gap(pr, history, (listed or action or {}).get('since') or (action or {}).get('at') or 0)
+            if gap:
+                still = [w for w in offered if not MERGE_WORD.match(w)]
+                gap += f" ({reply_links(still, urls)} is still open)" if still else ''
+                listed, words, action, reported = dict(words=[], pick='', left=gap, at=0), [], None, False
         if words:
             group, owner, action = 'Actionable', 'Simon', dict(kind='decision', at=listed['at'], replies=words)
             detail = 'Your reply is open · Reply ' + reply_links(words, urls)
@@ -1899,7 +1943,9 @@ def render_orchestrator(snapshot, facts):
         questions, unanswered = glance_question(history, snapshot['viewer'], pr['url'])
         unverified = (facts['unknown'] and not action and not pr['isDraft'] and ci not in ('fail', 'pending')
                       and group != 'Merging' and (facts.get('workers_missing') or n in facts.get('unverified_prs', [])))
-        reply = 'not verified' if unverified else 'nothing'
+        # No words anywhere means nothing, once the replies that could hold them were read.
+        read = group == 'Merging' or was_read(history) and not facts.get('asks_unread')
+        reply = 'not verified' if unverified else 'nothing' if read else 'not read yet'
         if words:
             reply = reply_links(words, urls)
             if listed['pick'] in words:
@@ -1907,8 +1953,8 @@ def render_orchestrator(snapshot, facts):
         elif listed:
             reply = 'nothing' + (', left: ' + cell(listed['left']) if listed['left'] else '')
         elif n in facts.get('refreshing', set()):
-            # Only a saved reply that waits for its check, or a first read, says so. No words anywhere means nothing.
-            reply = ('being refreshed' if n in facts.get('withheld', facts['refreshing']) else 'nothing')
+            # Only a saved reply that waits for its check, or a first read, says so.
+            reply = ('being refreshed' if n in facts.get('withheld', facts['refreshing']) else 'nothing' if read else 'not read yet')
         elif group == 'Actionable':
             reply = reply_links(action.get('replies', [f'merge #{n}']), urls)
         glance.append((not unanswered, group != 'Actionable', pr['number'],
@@ -2041,6 +2087,7 @@ def full_orchestrator_facts(root, snapshot, history_seconds, *, deadline=None):
         nonlocal last_questions_at
         wanted = {str(pr['number']) for pr in snapshot['prs']}
         history = {n: h for n, h in previous.get('history', {}).items() if n in wanted}
+        kept = False
         for number, fresh in facts.get('history', {}).items():
             if number not in wanted:
                 continue
@@ -2053,7 +2100,12 @@ def full_orchestrator_facts(root, snapshot, history_seconds, *, deadline=None):
                                                          if q.get('source') != 'PR comment'])
                 typed_questions = merge_history(dict(questions=old_typed), new_typed, [], [], typed=False)['questions']
                 fresh = dict(fresh, questions=questions, typed_questions=typed_questions)
+                if phase == 'chats' and was_read(history[number]):
+                    # This read still runs. Until it ends, what the last finished read covered stays covered, at its time.
+                    fresh['unread'], kept = 0, True
             history[number] = fresh
+        if facts.get('source_unavailable'):
+            history = {n: dict(h, read_failed=True) for n, h in history.items()}
         # A chat read that is not finished adds to the saved reply words, and never drops them.
         partial = 'asked' not in facts or any(h.get('unread') for h in facts.get('history', {}).values())
         asked = {n: row for n, row in (previous.get('asked', {}) if partial else {}).items() if n in wanted}
@@ -2061,7 +2113,7 @@ def full_orchestrator_facts(root, snapshot, history_seconds, *, deadline=None):
                                                                   facts.get('asked', {}).items()), asked),
                        typed=(facts.get('typed') or previous.get('typed', [])) if partial else facts['typed'])
         stamps = [h['questions_at'] for h in facts.get('history', {}).values() if h.get('questions_at') is not None]
-        if stamps:
+        if stamps and not kept:
             last_questions_at = max(stamps)
         store(current, phase, last_questions_at)
         return current
