@@ -1510,6 +1510,15 @@ def after_merge_tell(root, send, now):
     return len(due)
 
 
+def local_install(root,sha):
+    """The deploy of a repo that no workflow deploys: this computer runs it, and its own check passed at a commit that holds
+    the merge (bin/repo_freshness.py `after`)."""
+    import repo_freshness
+    main=repo_freshness.main_root(Path(root))
+    live=repo_freshness.installed(main,sha) if main else {}
+    return dict(state='success',run='local install',sha=live['sha'],at=live['at']) if live else None
+
+
 def merge_deploy(route,repo,sha,merged_at,branch):
     """The deploy of `branch` that carried a merge: its own push, else the first later push that contains it and whose
     deploy runs all succeeded (a merge queue pushes a batch once; a fix-forward replaces a failed deploy).
@@ -1755,6 +1764,8 @@ def observe_delivery(root,item,route,now,read):
         found=delivery.get('deploy') or {}
         if found.get('state')!='success':
             found=merge_deploy(route,repo,item['merge_sha'],item['landed_at'],pull['base']['ref'])
+        if found['state'] in ('none','no-workflow'):
+            found=local_install(root,item['merge_sha']) or found
         author=str((pull.get('user') or {}).get('login') or '').casefold()
         # Another author's steps are theirs, unless he ordered that merge himself.
         ours=bool(merge_orders(root).get(item['pr'])) or bool(author and author==str(getattr(route,'login','') or '').casefold())

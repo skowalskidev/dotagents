@@ -1307,6 +1307,41 @@ with tempfile.TemporaryDirectory() as backlog:
               f'a launch whose plan cannot travel was not queued here: {row}')
 
 
+# A start by name takes its turn (24 Dec 2026: 31 of 60 starts went past the queue): refused, it is queued and not placed.
+state, run = fake_hc(True)
+for by_name, setup, succeeds, waits in ((None, False, '', False), (dict(terms=[], claim=None), True, '', False),
+                                        (dict(terms=[], claim=None), False, 'box/t1', False), (dict(terms=[], claim=None), False, '', True)):
+    request = args(None)
+    request.by_name, request.setup, request.past_queue, request.his_words = by_name, setup, None, ''
+    request.label = request.priority = None
+    with mock.patch.object(work_queue, 'by_name_gate', return_value=('4 of 4 pull requests are in work', {'prs_in_work': 4}, None)) as gate, \
+            mock.patch.dict(os.environ, WORKER_SUCCEEDS=succeeds), \
+            mock.patch.object(worker_launch, 'place_worker', return_value=(alloc.BUSY, None, 'all full')) as place:
+        rc, result = worker_launch.launch(request, run=run, sleep=lambda _: None)
+    check(gate.called == waits and place.called != waits and rc == alloc.BUSY, f'the turn of a start by name went wrong: {by_name} {setup} {succeeds}')
+    check(('4 of 4' in result['error']) == waits and bool(result.get('queue_context')), f'a start that waits its turn is not queued: {result}')
+request = args(None)
+request.by_name, request.past_queue, request.his_words, request.label, request.priority = dict(terms=[], claim=None), 'money-fault', '', None, None
+with mock.patch.object(work_queue, 'by_name_gate', return_value=('', {'past_queue': 'money-fault'}, 'money-fault')), \
+        mock.patch.dict(os.environ, WORKER_SUCCEEDS=''):
+    check(worker_launch.queue_gate(request) == '' and request.priority == 'live', 'a money fault did not get the first level')
+with tempfile.TemporaryDirectory() as backlog, mock.patch.dict(os.environ, AGENT_MACHINE_REGISTRY=str(Path(backlog) / 'machines.json')), \
+        mock.patch.object(work_queue, 'claim_for_hand_launch', return_value=(None, None)), \
+        mock.patch.object(work_queue, 'agent_terminals', return_value=None), \
+        mock.patch.object(work_queue, 'let_through') as noted, contextlib.redirect_stdout(io.StringIO()):
+    def started(request, rc=0):
+        check(request.by_name == dict(terms=None, claim=None) and request.past_queue == 'deadline', 'main lost the reason or the reading')
+        request.value_evidence = {'unread': 'the worker list is unread'}
+        return rc, {'address': 't9'}
+    command = ['--name', 'x', '--cwd', backlog, '--past-queue', 'deadline', 'Fix a script.']
+    with mock.patch.object(worker_launch, 'launch', side_effect=started):
+        worker_launch.main(command)
+    check(noted.call_count == 1, 'a start without a reading was not noted')
+    with mock.patch.object(worker_launch, 'launch', side_effect=lambda request: started(request, 1)):
+        worker_launch.main(command)
+    check(noted.call_count == 1, 'a start that failed used up the one start without a reading')
+
+
 def test_destination_worker_page_fallback_is_classified_only_from_task():
     import agent_runtime
     import agent_setup

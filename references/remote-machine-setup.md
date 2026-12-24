@@ -332,7 +332,7 @@ TEST: 70 s after a logout with no key pressed, `cat /sys/class/drm/card*-eDP-1/d
 - **DO mark a machine nobody works at `dedicated`** (an agent/build box, a home laptop given to agents):
   `machine_allocator.py profile --name <name> --dedicated on` on both registries (or `register
   --dedicated`). It runs flat out the way CI runners and build farms do: heavy slots min(cores, (RAM -
-  reserve) / 2.5 GiB), every core shared across them (`local-capacity.py jobs`), no CPU-idle gate (references/dev-server-hygiene.md
+  reserve) / 2.5 GiB), 1 with up to 4 cores, every core shared across them (`local-capacity.py jobs`), no CPU-idle gate (references/dev-server-hygiene.md
   § Machine-wide capacity). Leave Simon's daily laptop off it. On a laptop on mains power, also set
   `powerprofilesctl set performance` when `power-profiles-daemon` runs; thermald and the firmware keep
   their own thermal limits either way. Simon, 2026-12-11: "this is a laptop in my house that I have
