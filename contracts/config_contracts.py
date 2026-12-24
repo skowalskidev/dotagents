@@ -840,6 +840,7 @@ CONTRACTS: dict[str, dict] = {
             "state/config-health.md is rewritten only when its findings change and removed when none remain; bin/nightly_learning.py reads it as a lessons source and runs a scan before each run.",
             "session-line prints nothing when healthy and reports its own exception as a CONFIG BROKEN line instead of failing silently.",
             "Python 3.9+, standard library only; keep bin/config_health.test.py passing under /usr/bin/python3.",
+            "A landing with a clause nobody marked 24 h after it, or a not-seen-yet date that passed, is one health line, told to the config lead once (bin/config_health.test.py).",
         ],
     },
     "bin/config_events.py": {
@@ -2370,6 +2371,7 @@ CONTRACTS: dict[str, dict] = {
             "A rule about the replies to him is kept only with the daily count that covers it. A text he asked for is answered by the reply that holds it, 'close it' is proven by the closed PR, and the second look replaces a paragraph with the fuller reply (bin/ask_audit.test.py).",
             "With --file, once FILES is on, each open ask goes to the live Orchestrator of its scope in his words, once per 24 hours until it is settled, repeated ones first, 8 per message with a count of the rest. Holds, waiting and settled asks are never sent; with nobody live the row waits and no agent is started (bin/ask_audit.test.py OpenAsksGoToTheirOwner).",
             "It merges, spends and answers nothing and writes to no person. His words stay in state/auditor on this machine, never in the repo.",
+            "A config landing reopens each clause its commits name and picks the two working rows read longest ago; only a marked reading after it closes one, a pass or fail names the event time, not seen yet names a date within 14 days, the session that drafted the landing is refused, and a fail on a worked row names the landings between the two looks (bin/ask_audit.test.py AfterALanding).",
         ],
     },
     "bin/quiet_reports.py": {
@@ -4153,6 +4155,7 @@ CONTRACTS: dict[str, dict] = {
             "Park human or external dependencies with owner, trigger, next observation and evidence; pause their deadline without granting proof or approval. Resume on event evidence with a fresh baseline; real failures reopen during waits (outcome_verification.test.py).",
             "Exclude complete pending parked records from missing-proof Stop debt on the first post-park turn. Keep unobserved KPIs unchanged; incomplete waits, resumed work and reopened failures remain actionable. Replay all 36 parked asks (outcome_verification.test.py).",
             "Count recorded dependencies at Stop from the session transcript: a delivered hc send that says forward and quotes the ask registers it owned by the target and parks it on that report; a live background task started after the ask, or a silent worker launched for it or named in the reply, holds it for that Stop only. Status pings, undelivered sends, ended tasks and reported workers keep it flagged; park and register --park take an ask id in one call (outcome_verification.test.py).",
+            "A live config landing writes its behaviour check on its own outcome row: the clause ids of its Clause: lines, each with the event its Observe: line waits for, and the drafting session; reading it never stops a landing and a failure to write it is a finding (bin/outcome_verification.test.py LandingBehaviourCheck).",
         ],
     },
     "bin/kpi.py": {
