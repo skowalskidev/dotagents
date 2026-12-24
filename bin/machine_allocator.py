@@ -1950,6 +1950,7 @@ def stretch(machine, load):
 THRESHOLDS = {'running_min_remaining_s': 1800, 'running_min_saturated_s': 600, 'split_min_slice_s': 900,
               'busy_swap_mib_s': host_platform.SWAP_THRASH_MIB_S, 'busy_idle_percent': 15,
               'park_idle_min': 30, 'park_batch': 4, 'park_settle_s': 20, 'park_min_gain_gib': 0.1, 'busy_psi_memory': 20,
+              'prs_in_work': 4,  # open pull requests with a worker at work, over all machines (work_queue.py work_cap)
               'worker_full_idle_percent': 5, 'fill_reserve_slots': 1, 'fill_window_min_s': 120,
               'fill_window_max_s': 1800,
               **{k: v for k, v in admission_pacing.DEFAULTS.items() if k != 'backlog_load_per_core'},
@@ -2413,8 +2414,8 @@ def fill_reason(machine, load, machines):
 
 
 def fill_decision(machines, loads, parked, held, window, now_ts):
-    """(picks, notes, window): at most ONE parked task per machine whose free window held, highest priority first,
-    then oldest. A machine is in its window when fill_reason is None on this read and on a read at least
+    """(picks, notes, window): at most ONE parked task per machine whose free window held, by value
+    (work_queue.by_value). A machine is in its window when fill_reason is None on this read and on a read at least
     fill_window_min_s earlier, with no gap over fill_window_max_s between reads; a pick restarts its window, so the
     next start waits for a fresh sustained-free reading that includes the task just resumed (no thrash). Low work
     never resumes on a machine holding high work (it yields, as in place). A queued task with no machine goes to
@@ -2437,7 +2438,8 @@ def fill_decision(machines, loads, parked, held, window, now_ts):
             notes[name] = 'free, window opening: re-check after %ds' % (t['fill_window_min_s'] - waited)
             continue
         ready.append(name)
-    queue = sorted(parked, key=lambda r: (LEVEL_ORDER.get(r.get('priority'), 1), r.get('at', 0)))
+    import work_queue
+    queue = [row for row, _, _ in work_queue.by_value(parked, now_ts)]
     high_on = {r['name'] for r in held if urgent((r.get('task') or {}).get('priority'))}
     import worker_launch
     used = set()

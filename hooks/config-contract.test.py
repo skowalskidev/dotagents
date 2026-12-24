@@ -1649,9 +1649,11 @@ def check_ready_machine_hands_queued_work_out() -> None:
     # SourceSettlesRow: finished rows retire, dead workers' rows return, and a failed or partial read changes nothing.
     # LostMachine: a PR on a machine silent for 5 minutes restarts elsewhere, and never keeps two writers.
     # QueueLock: no command hangs on the lock or offers finished work, and only a queue worker reports ready.
+    # ValueAndCap: one order by value and one cap on pull requests in work, for the queue and for a start by name.
     for test, case in (("work_queue.test.py", "ReadyMachine"), ("work_queue.test.py", "NoDuplicateLaunch"),
                        ("work_queue.test.py", "SourceSettlesRow"), ("work_queue.test.py", "QueueLock"),
-                       ("work_queue.test.py", "LostMachine"), ("machine_allocator.test.py", "Cli")):
+                       ("work_queue.test.py", "LostMachine"), ("work_queue.test.py", "ValueAndCap"),
+                       ("machine_allocator.test.py", "Cli")):
         result = run(["/usr/bin/python3", str(ROOT / "bin" / test), case])
         check(result.returncode == 0, f"{test} {case} failed:\n" + result.stdout + result.stderr)
 

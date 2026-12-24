@@ -82,7 +82,8 @@ CHECK_RUN_FIELDS = "id name status conclusion startedAt completedAt detailsUrl c
 STATUS_FIELDS = "id context state createdAt"
 HEAD_CHECK_FIELDS = """commits(last:1){nodes{commit{oid statusCheckRollup{state contexts(first:100){totalCount nodes{
 ... on CheckRun{%s} ... on StatusContext{%s}}}}}}}""" % (CHECK_RUN_FIELDS, STATUS_FIELDS)
-QUEUE_FIELDS = "number title url state isDraft createdAt headRefName headRefOid mergeStateStatus author{login} " + HEAD_CHECK_FIELDS
+QUEUE_FIELDS = ("number title body url state isDraft createdAt headRefName headRefOid mergeStateStatus author{login} "
+                "mergeQueueEntry{id} autoMergeRequest{enabledAt} " + HEAD_CHECK_FIELDS)
 
 
 def head_check_rollup(pr):
@@ -123,6 +124,9 @@ def authored_check_rollups(route, repo):
     for pr in prs:
         observed = head_check_rollup(pr)
         pr.pop("commits", None)
+        # The queue ranks by the effect number (search kept it from the body) and by who has the merge in hand.
+        entry, armed = pr.pop("mergeQueueEntry", None), pr.pop("autoMergeRequest", None)
+        pr["landing"] = "queued" if entry else "armed" if armed else None
         pr["statusCheckRollup"] = []
         if observed is not None:
             state, checks = observed

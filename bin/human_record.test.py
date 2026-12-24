@@ -23,6 +23,27 @@ class NativeStandingTest(unittest.TestCase):
                 self.assertTrue(hr.is_brief(text),text)
             self.assertFalse(hr.is_brief('Please show the complete result here.',native=False))
 
+    def test_a_quote_counts_only_from_a_message_he_typed_in_the_window(self):
+        import datetime as dt
+        now = dt.datetime(2026, 12, 24, 12, tzinfo=dt.timezone.utc)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'a.jsonl'
+            path.write_text('{"text": "Start the onboarding FIX now, do the older thing first"}\n')
+            said = [('please Start the  onboarding FIX now', '2026-12-24T11:00:00Z'), ('do the older thing first', '2026-12-22T11:00:00Z')]
+            with patch.object(hr, '_now', return_value=now), patch.object(hr, 'recent_transcripts', return_value=[str(path)]), \
+                    patch.object(hr, '_typed_stamped', return_value=said) as read, patch.object(hr, 'is_brief', return_value=False) as brief:
+                self.assertEqual(hr.typed_message('start the onboarding fix'), said[0][0])
+                read.reset_mock()
+                for words in ('', 'fix now', 'start the payment fix', 'do the older thing first'):
+                    self.assertEqual(hr.typed_message(words), '', words)
+                path.write_text('{"text": "older thing"}\n')
+                read.reset_mock()
+                self.assertEqual(hr.typed_message('start the onboarding fix'), '')
+                read.assert_not_called()
+                path.write_text('{"text": "Start the onboarding FIX now"}\n')
+                brief.return_value = True
+                self.assertEqual(hr.typed_message('start the onboarding fix'), '', "an agent's brief that quotes him")
+
     def test_exact_interactive_origin(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp).resolve()

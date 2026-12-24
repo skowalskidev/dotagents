@@ -2812,6 +2812,21 @@ def cut_message_contract():
         check(tm.own_text(text) == want, f"cut message, typed words: {name}: {tm.own_text(text)!r}")
 
 
+def agent_records_archive_contract():
+    """One rule files a record as an agent's and archives it (two live files were refused by a second rule, 25 Dec 2026)."""
+    import intent_intake as rule
+    def kept(text):
+        return rule.peer_spill(rule.ledger_format()[1] + f"\n## 2026-12-14T16:28:28Z · peer · session fast\n\n```\n{text}\n```\n", "fast")
+    packet = '<hc from="worker">status</hc>'
+    forms = {'a report pasted under its agent': '<pasted_content id="d12f">\n[from t9] #7 stands, no result\n</pasted_content id="d12f">',
+             "Herdr's own note": '<hc>t9 build-it is blocked (permission). See: hc read t9</hc>',
+             'two packets in one message': packet + "\n" + '<hc>t9 build-it exited (exit 129). Read: hc read t9</hc>',
+             'a subagent hand-back': '<agent-message from="a1">\n[Subagent hand-back] done\n</agent-message>'}
+    for name, text in forms.items():
+        check(rule.peer_transport_only(text) and kept(text), "what the writer files as an agent's the archive takes: " + name)
+        check(not kept(text + "\nHold this operation"), "words beside it keep the gate closed: " + name)
+
+
 def recorder_line_contract():
     """23 Dec 2026: one entry with no match held 3,210 messages of one session for eight days."""
     import hashlib
@@ -2902,6 +2917,7 @@ def late_ask_contract():
 
 
 recorder_line_contract()
+agent_records_archive_contract()
 cut_message_contract()
 needs_you_contract()
 product_observation_contract()
