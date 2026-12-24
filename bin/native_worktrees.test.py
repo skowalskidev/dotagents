@@ -191,6 +191,15 @@ class NativeWorktreesTests(unittest.TestCase):
         self.remove(path)
         self.assertFalse(marker.exists())
 
+    def test_a_missing_worktree_settings_file_stops_no_helper(self):
+        """24 Dec 2026: with extensions.worktreeConfig on and no config.worktree file, each isolated start failed."""
+        self.git('config', '--local', 'extensions.worktreeConfig', 'true')
+        self.assertFalse((self.repo / '.git/config.worktree').exists())
+        self.assertTrue(self.create().is_dir())
+        (self.repo / '.git/config.worktree').write_text('[broken')  # there and unreadable: still refused
+        with self.assertRaises(ValueError):
+            worktrees.safe_config(self.repo, worktrees.git_environment())
+
     def test_included_and_worktree_local_filters_are_neutralized(self):
         pointer, marker, program = self.filter_fixture()
         config = self.home / 'included-config'

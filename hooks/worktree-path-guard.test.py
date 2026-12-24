@@ -11,10 +11,14 @@ GUARD = Path(__file__).resolve().parent / "worktree-path-guard.py"
 FAILS = []
 
 
-def decide(tool, file_path, cwd, live):
+def decide(tool, file_path, cwd, live, worker=False, **more):
     env = dict(os.environ, AGENT_LIVE_HOME=str(live))
+    env.pop("AGENT_DELEGATED_WORKER", None)
+    if worker:
+        env["AGENT_DELEGATED_WORKER"] = "1"
+    given = file_path if isinstance(file_path, dict) else {"file_path": str(file_path)}
     p = subprocess.run([sys.executable, str(GUARD)], input=json.dumps(
-        {"tool_name": tool, "tool_input": {"file_path": str(file_path)}, "cwd": str(cwd)}),
+        {"tool_name": tool, "tool_input": given, "cwd": str(cwd), **more}),
         capture_output=True, text=True, env=env)
     if p.returncode != 0:
         FAILS.append(f"guard exited {p.returncode}: {p.stderr}")
@@ -55,6 +59,36 @@ with tempfile.TemporaryDirectory() as tmp:
     wt.mkdir(parents=True)
     expect("main checkout from worktree", decide("Edit", repo / "src/a.ts", wt, live), "ask")
     expect("own worktree", decide("Edit", wt / "src/a.ts", wt, live), "allow")
+
+    # Simon is never asked for an edit a helper or a worker makes in the wrong folder: it is refused at once.
+    sibling = repo / ".claude/worktrees/next"
+    sibling.mkdir()
+    for label, who in (("helper", dict(agent_id="a1")), ("worker", dict(worker=True))):
+        expect(f"{label}, sibling worktree", decide("Edit", sibling / "src/a.ts", wt, live, **who), "deny")
+        expect(f"{label}, main checkout", decide("Write", repo / "src/a.ts", wt, live, **who), "deny")
+        expect(f"{label}, own worktree", decide("Edit", wt / "src/a.ts", wt, live, **who), "allow")
+        expect(f"{label}, scratch file", decide("Write", other / "x.py", wt, live, **who), "allow")
+    expect("his own chat still asks", decide("Edit", sibling / "src/a.ts", wt, live), "ask")
+
+    # A helper that edits a worktree is started in it.
+    brief, rules = other / "unit.md", other / "shared.md"
+    brief.write_text(f"Finish the unit in {sibling}.\n")
+    rules.write_text(f"Work only in {repo}/.claude/worktrees/<unit>.\n")
+
+    def start(prompt, cwd, **extra):
+        return decide("Agent", {"prompt": prompt, **extra}, cwd, live)
+    expect("start from a sibling, folder in the prompt", start(f"Repair {sibling}/src/a.ts", wt), "deny")
+    expect("start from a sibling, folder in the brief", start(f"Read and do {brief}", wt), "deny")
+    expect("start from a sibling, its own worktree still to come", start(f"Read and do {rules}", wt), "deny")
+    expect("start from the main checkout, one worktree named", start(f"Read and do {brief}", repo), "deny")
+    expect("started in the worktree it edits", start(f"Read and do {brief}", sibling), "allow")
+    expect("started in its own, a sibling as reading", start(f"Work in {wt}, compare {sibling}", wt), "allow")
+    expect("main checkout named as its folder", start(f"Work in {repo}, look at {sibling}", repo), "allow")
+    expect("two worktrees to compare, from the main checkout", start(f"Compare {sibling} and {wt}", repo), "allow")
+    expect("no worktree named", start("Fix the search", wt), "allow")
+    expect("a read-only helper", start(f"Find it in {sibling}", wt, subagent_type="Explore"), "allow")
+    expect("its own copy", start(f"Fix {sibling}", wt, isolation="worktree"), "allow")
+    expect("a brief that is gone", start(f"Read {other}/gone.md", wt), "allow")
 
     p = subprocess.run([sys.executable, str(GUARD)], input="not json", capture_output=True, text=True)
     expect("malformed payload fails open", p.stdout.strip() or "allow", "allow")

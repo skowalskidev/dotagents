@@ -800,7 +800,7 @@ HOOK_ROUTING += [
     {"event": "StopFailure", "tool": "rate_limit", "expect": ["quota_resume.py"]},
     {"event": "StopFailure", "tool": "server_error", "expect": []},
     {"event": "PreToolUse", "tool": "Agent", "expect": ["quota_resume.py", "connector-first-guard.py",
-                                                       "orchestrator-walk-guard.py"]},
+                                                       "orchestrator-walk-guard.py", "worktree-path-guard.py"]},
 ]
 
 for case in HOOK_ROUTING:
@@ -836,6 +836,8 @@ for case in HOOK_ROUTING:
     if case['event'] == 'PreToolUse' and case['tool'] in ('Agent', 'Task'):
         if 'ready-claim-guard.py' not in case['expect']:
             case['expect'].append('ready-claim-guard.py')
+        if 'worktree-path-guard.py' not in case['expect']:  # a helper is started in the worktree it edits
+            case['expect'].append('worktree-path-guard.py')
 
 # Connector results and failed/denied calls share the same ladder; Stop checks only premature blocked claims.
 for case in HOOK_ROUTING:

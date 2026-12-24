@@ -3781,12 +3781,15 @@ CONTRACTS: dict[str, dict] = {
     # --- Hooks (wired in settings.json) --------------------------------------------
     "hooks/worktree-path-guard.py": {
         "mission": "An edit from inside a worktree never silently lands in the main checkout by using the main repo's absolute path, and parallel sessions never edit the live ~/.agents checkout's shared working tree.",
-        "purpose": "PreToolUse: asks (not a hard deny) before an Edit/Write from a worktree session that targets the main checkout or a sibling worktree; denies an Edit/Write into a tracked file of the live ~/.agents checkout and names the config-update worktree command.",
+        "purpose": "PreToolUse: asks before an Edit/Write from a worktree session that targets the main checkout or a sibling worktree, and denies it for a helper or worker; denies a helper start outside the worktree it is to edit; denies an Edit/Write into a tracked file of the live ~/.agents checkout and names the config-update worktree command.",
         "criteria": [
             "Fires only when the session cwd is under `<main>/.claude/worktrees/<name>/` AND the "
             "resolved target is under the main root but OUTSIDE this worktree (the main tree or a "
-            "sibling worktree); emits permissionDecision 'ask', never 'deny', since a main-checkout "
-            "edit from a worktree is occasionally intentional.",
+            "sibling worktree); emits permissionDecision 'ask', never 'deny', in a chat Simon types in, since a "
+            "main-checkout edit from a worktree is occasionally intentional. The same edit by a helper (`agent_id`) or a "
+            "delegated worker is denied with the folder to use, so no question reaches Simon.",
+            "Denies the start of a helper (Agent, Task) whose prompt or named brief points at a worktree it would not stand "
+            "in, and bin/worker_launch.py refuses the same --cwd; read-only kinds and `isolation: worktree` pass.",
             "Never fires when not in a worktree, for a target under this worktree, for a relative "
             "path (resolved against the worktree cwd), for a target outside the repo (~/.agents, "
             "/tmp), or for a non-edit tool.",
