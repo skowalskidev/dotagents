@@ -443,7 +443,7 @@ regressions replay a worker at five times its core count beside a cool capable w
     buyers a week: with the same spend and price it moves LTV:CAC and revenue per user alike. A reach is shown as a reach, never as
     a gain. Order: a break, his words, a number, a sales step without one, no sales effect.
     Source: his order of 25 Dec 2026, "highest ltv to cac / revenue per user ones".
-  - **DON'T run on our machines what GitHub can run.** `local-capacity.py run` refuses whole test, type and build runs that a
+  - **DON'T run on our machines what GitHub can run.** The heavy-step door refuses whole test, type and build runs that a
     workflow does for the pull request anyway, one run per finished push. DON'T start an extra run: GitHub's machines may be paid. Up to three named test files pass; so does
     `--here "<what you diagnose>"`, which is counted in his daily line. Where the first item's worker lives, no second heavy step starts.
     Source: 25 Dec 2026, its tests waited 87 of its 252 minutes beside a workflow that runs them in 8.
