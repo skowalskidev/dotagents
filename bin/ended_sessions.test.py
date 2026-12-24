@@ -418,6 +418,8 @@ class Sweep(unittest.TestCase):
             self.assertEqual(e.main(["put-back", str(old)]), 0)
         self.assertEqual(((old / "scratchpad" / "note.md").read_text(), os.readlink(old / "scratchpad" / "link")), (ENDED, "note.md"))
         self.assertFalse(other.exists(), "only the named folder comes back")
+        put = [json.loads(line) for line in e.beside(e.PUT_BACKS).read_text().splitlines()]
+        self.assertEqual([row["path"] for row in put], [str(old)], "a folder put back counts as wrongly removed")
         with self.assertRaises(SystemExit):
             e.put_back(old)  # something stands there now
         self.assertEqual((old / "scratchpad" / "note.md").read_text(), ENDED)

@@ -44,6 +44,8 @@ A sweep removes ONLY:
          state/session-learning/ledgers/ first, and the transcripts it would be learned from live outside it;
      then `git worktree remove` WITHOUT --force, and its local branch with `git branch -D` once the tip
      is re-proven (never the default branch);
+  1b. a temporary ref (bin/task_refs.py receipt) whose recorded session is proven ended, while a branch, remote
+     branch or tag still holds its commit;
   2. a branch-only `worktree-agent-*` ref (Agent-tool isolation) whose tip is an ancestor of origin/<default>,
      and any branch-only local ref whose tip is PR-proven done and backs no open PR;
   3. an empty ~/.claude/session-env/<sid> dir older than a day whose session is covered;
@@ -74,6 +76,10 @@ prune_evidence (merged or closed PR: all media; open PR: what its body proves at
 kept and listed. Under 15% free disk (state_retention.FLOOR_FREE) a run or tick sweeps past the debounce,
 through every gate, and prints one `disk floor:` alert line at most every 6 h.
 Never a remote, never `--force`.
+Each `tick` also closes the test-browser tabs of ended owners (bin/test-browser-tabs.py `ended_pass`), and writes
+what code can't decide to ONE list for this machine, STATE/unclear.json (item, owner, why; `unclear` prints it):
+nothing on it is removed by being there. It logs `numbers`: leftovers on the list older than 24 h (target 0),
+folders put back from holding in the last 7 days as `wrongly_removed` (target 0) and the tick's CPU seconds.
 Each `tick` then runs the sessionless supervisor pass (bin/supervisor.py), which proposes nothing: it logs stale
 background tasks, reports orphans and refreshes the stale-items KPI.
 `sweep --dry-run` prints the verdict for every candidate and changes nothing.
@@ -82,6 +88,7 @@ import argparse
 import fcntl
 import filecmp
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -696,6 +703,56 @@ def loose_refs(root: str, dry: bool) -> list:
         return [f"unread: {type(exc).__name__}"]
 
 
+def task_ref_pass(root: str, dry: bool) -> dict:
+    """Retire the temporary refs (bin/task_refs.py receipts) of a session proven ended, each only while a branch,
+    remote branch or tag still holds its commit, so nothing unique goes. Every other one without a live owner is
+    listed."""
+    out = {"removed": [], "unclear": []}
+    try:
+        import ended_sessions
+        import task_refs
+        with task_refs.receipts(root) as (data, _save):
+            rows = dict(data["refs"])
+        if not rows:
+            return out
+        live, paused = ended_sessions.live_sessions(), ended_sessions.paused_sessions()
+        if live is None or paused is None:
+            return out
+        known = ended_sessions.transcripts()
+
+        def held(oid):
+            found = git(root, "for-each-ref", "--count=1", "--contains", oid, "refs/heads", "refs/remotes",
+                        "refs/tags")
+            return "" if found[0] == 0 and found[1] else "holds commits no branch or tag has"
+
+        def unclear(ref, owner, why):
+            out["unclear"].append({"class": "ref", "item": f"{ref} in {root}", "owner": owner, "why": why})
+
+        ended = {}
+        for ref, row in rows.items():
+            sid = str(row.get("session") or row.get("owner") or "")
+            if sid in live | paused:
+                continue
+            if ended_sessions.UUID.fullmatch(sid) and sid in known:
+                ended.setdefault(row.get("owner"), set()).add(ref)
+            else:
+                unclear(ref, str(row.get("owner")), "its receipt names no session that can be proven ended")
+        for owner, refs in ended.items():
+            if any(r.get("owner") == owner and ref not in refs for ref, r in rows.items()):
+                continue  # the same owner also has a ref whose session is not proven ended
+            if dry:
+                out["removed"] += [f"would delete {ref} {rows[ref]['oid']}" for ref in refs if not held(rows[ref]["oid"])]
+                continue
+            for result in task_refs.cleanup(root, owner, hold=held):
+                if result["result"] == "deleted":
+                    out["removed"].append(f"{result['ref']} {result['oid']}")  # `git update-ref <ref> <oid>` restores it
+                elif result["result"] != "absent":
+                    unclear(result["ref"], owner, result["result"])
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        out["skipped"] = type(exc).__name__
+    return out
+
+
 def sweep_session_env(now: float, dry: bool) -> dict:
     kept = removed = 0
     if not SESSION_ENV.is_dir():
@@ -706,7 +763,7 @@ def sweep_session_env(now: float, dry: bool) -> dict:
                 continue
         except OSError:
             continue
-        if not learning.classify(d.name, unrecoverable_ok=True):
+        if not (learning.covered(d.name) if dry else learning.classify(d.name, unrecoverable_ok=True)):
             kept += 1
             continue
         if not dry:
@@ -907,8 +964,8 @@ def docker_sweep(swept: str, dry: bool, now: float) -> dict:
 def sweep(root: str, exclude: list, dry: bool, ended: list = ()) -> dict:
     root = os.path.realpath(root)
     rc, default = git(root, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
-    report = {"repo": root, "removed": [], "retained": {}, "dry": dry}
-    started = time.time()
+    report = {"repo": root, "removed": [], "retained": {}, "dry": dry, "unclear": []}
+    started, cpu = time.time(), cpu_seconds()
     if rc or not default:
         report["skipped"] = "no origin/HEAD"
     else:
@@ -918,6 +975,7 @@ def sweep(root: str, exclude: list, dry: bool, ended: list = ()) -> dict:
                "exclude": [os.path.realpath(x) for x in exclude if x],
                "cwds": cwd_snapshot(), "now": time.time(), "all": all_wt, "prs": pr_index(rows),
                "ended": [os.path.realpath(x) for x in ended if x and os.path.realpath(x) != root], "dry": dry}
+        live = session_ids_alive()
         report["pr_proof"] = "unavailable" if rows is None else len(rows)
         try:
             report["evidence"] = evidence_pass(all_wt, ctx, dry)
@@ -935,6 +993,12 @@ def sweep(root: str, exclude: list, dry: bool, ended: list = ()) -> dict:
                 why = "" if remove(wt, ctx) == "removed" else "git worktree remove refused"
             if why:
                 report["retained"][wt["worktree"]] = why
+                try:
+                    row = unclear_worktree(wt, why, ctx, live)
+                except Exception:  # noqa: BLE001 - a row that can't be built never stops the sweep
+                    row = None
+                if row:
+                    report["unclear"].append(row)
             else:
                 report["removed"].append(wt["worktree"])
         checked = {str(w.get("branch", "")).removeprefix("refs/heads/") for w in worktrees(root)}
@@ -947,9 +1011,11 @@ def sweep(root: str, exclude: list, dry: bool, ended: list = ()) -> dict:
         report["agent_refs"] = [n for n, _ in refs]
         report["done_refs"] = [n for n, _ in done]
         report["refs_without_receipt"] = loose_refs(root, dry)
+        report["task_refs"] = task_ref_pass(root, dry)
     now = time.time()
     report["session_env"] = sweep_session_env(now, dry)
-    report["state_classified"] = learning.classify_state(now)
+    # classifying writes learning records and reads transcripts for up to 60 s: never in a preview
+    report["state_classified"] = "skipped: dry run" if dry else learning.classify_state(now)
     report["state"] = {} if dry else learning.prune_state(now)
     if os.environ.get("AGENT_STATE_RETENTION") != "off":  # bin/state_retention.py owns the windows and caps
         try:
@@ -963,7 +1029,173 @@ def sweep(root: str, exclude: list, dry: bool, ended: list = ()) -> dict:
         import state_retention
         blocked = sum(1 for v in report["retained"].values() if v.startswith(("unclassified ignored", "local file")))
         state_retention.record_sweep(True, report.get("evidence"), blocked)
+    report["cpu_s"] = round(cpu_seconds() - cpu, 2)
     return report
+
+
+# ---------------------------------------------------------------- what code can't decide: one list per machine
+UNCLEAR = "unclear.json"
+PLAIN_OWNER = re.compile(r"^(main checkout|current session checkout|bare|backs an open PR|named after open PR|"
+                         r"active in the last|a process has its cwd inside|sweep budget reached|"
+                         r"process cwd list unavailable)")
+LEFTOVER_S = 86400
+
+
+def cpu_seconds() -> float:
+    """This process and the children it has waited for."""
+    return sum(os.times()[:4])
+
+
+def session_ids_alive() -> set:
+    """Live and paused session ids; empty when unreadable (a row only ever lists, it removes nothing)."""
+    try:
+        import ended_sessions
+        return (ended_sessions.live_sessions() or set()) | (ended_sessions.paused_sessions() or set())
+    except Exception:  # noqa: BLE001
+        return set()
+
+
+def unclear_worktree(wt: dict, why: str, ctx: dict, live: set):
+    """This kept worktree as a row of the list, or None when its owner is plain: an open PR, a write in the last
+    IDLE_HOURS, a process or a live session inside, or a lock whose recorded process lives."""
+    path = wt["worktree"]
+    real = os.path.realpath(path)
+    if PLAIN_OWNER.match(why) or real == ctx["main"] or any(inside(x, real) for x in ctx["exclude"]):
+        return None
+    if why == "locked" and LOCK_OWNER.search(str(wt.get("locked"))):
+        return None
+    if ctx["cwds"] is None or any(inside(c, real) for c in ctx["cwds"]):
+        return None
+    since = None
+    if os.path.isdir(path):
+        since = newest_activity(path, git(path, "rev-parse", "--absolute-git-dir")[1] or path)
+    if since and ctx["now"] - since < IDLE_HOURS * 3600:
+        return None
+    # transcript folder names only: reading the ledger would write learning records, and a preview writes none
+    logs = sorted(project_dir(real).glob("*.jsonl"), key=lambda p: p.stat().st_mtime)
+    if any(p.stem in live for p in logs):
+        return None
+    owner = f"ended session {logs[-1].stem}" if logs else "unknown"
+    return {"class": "worktree", "item": path, "owner": owner, "why": why, "since": since}
+
+
+def unclear_rows(reports: list) -> tuple:
+    """(rows, the sources that reported) from one tick's reports. A source that did not run keeps its old rows."""
+    rows, ran = [], set()
+
+    def add(source, kind, item, owner, why, since=None):
+        rows.append({"source": source, "class": kind, "item": item, "owner": owner, "why": why, "since": since})
+
+    for report in reports:
+        root = report.get("repo")
+        if root and "skipped" not in report:
+            source = "repo:" + root
+            ran.add(source)
+            for r in report.get("unclear", []):
+                add(source, r["class"], r["item"], r["owner"], r["why"], r.get("since"))
+            for name in report.get("refs_without_receipt", []):
+                if not name.startswith("unread:"):
+                    add(source, "ref", f"{name} in {root}", "unknown", "no receipt says who made it")
+            for r in (report.get("task_refs") or {}).get("unclear", []):
+                add(source, r["class"], r["item"], r["owner"], r["why"])
+            for pid, why in (report.get("orphan_workers") or {}).get("kept", {}).items():
+                if why.startswith("no launch receipt"):
+                    add(source, "agent", f"process {pid}", "unknown", why)
+        ended = report.get("ended_sessions") or {}
+        if "after" in ended:
+            import ended_sessions
+            ran.add("ended")
+            plain = (ended_sessions.NAMED, "a program runs", "another folder of this session",
+                     "written to during", "holding or recent-write")
+
+            def age(path):
+                try:
+                    return os.lstat(path).st_mtime
+                except OSError:
+                    return None
+            owners = ended.get("retained_owners", {})
+            waits = {**ended.get("kept", {}), **(ended.get("tool_temp") or {}).get("waits", {})}
+            for path, why in waits.items():
+                if not why.startswith(plain):
+                    add("ended", "folder", path, owners.get(path, {}).get("session", "unknown"), why, age(path))
+            for pid, what in (ended.get("programs") or {}).get("unknown_owner", {}).items():
+                add("ended", "program", f"process {pid}: {what}", "unknown", "nothing says which session started it")
+        browsers = (report.get("test_browser") or {}).get("ports")
+        if browsers is not None and not any("skipped" in b for b in browsers.values()):
+            ran.add("browser")
+            for found in browsers.values():
+                for r in found.get("unclear", []):
+                    add("browser", "tab" if r["item"].startswith("tab ") else "browser", r["item"], r["owner"], r["why"])
+    return rows, ran
+
+
+def write_unclear(rows: list, ran: set, repos: list, now: float) -> list:
+    import atomic_file
+    path = STATE / UNCLEAR
+    try:
+        old = json.loads(path.read_text())["items"]
+    except (OSError, ValueError, KeyError, TypeError):
+        old = []
+    first = {(r["class"], r["item"]): r["first_seen"] for r in old}
+    there = {"repo:" + r for r in repos}
+    kept = [r for r in old if r["source"] not in ran and (not r["source"].startswith("repo:") or r["source"] in there)]
+    items = kept + [{**r, "first_seen": first.get((r["class"], r["item"]), now)} for r in rows]
+    STATE.mkdir(parents=True, exist_ok=True)
+    atomic_file.write_text(path, json.dumps({"at": int(now), "items": items}, indent=1), mode=0o600)
+    return items
+
+
+def put_back_count(now: float) -> int:
+    """Folders returned from holding in the holding window: the removals that turned out wrong."""
+    import ended_sessions
+    try:
+        lines = (STATE / ended_sessions.PUT_BACKS).read_text().splitlines()
+        return sum(now - json.loads(line)["at"] <= ended_sessions.HOLD_D * 86400 for line in lines)
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0
+
+
+def tick_numbers(reports: list, repos: list, now: float) -> dict:
+    """Write this machine's list and count what the cleanup is measured by."""
+    rows, ran = unclear_rows(reports)
+    items = write_unclear(rows, ran, repos, now)
+    over = {}
+    for r in items:
+        if now - (r.get("since") or r["first_seen"]) > LEFTOVER_S:
+            over[r["class"]] = over.get(r["class"], 0) + 1
+    return {"unclear": len(items), "over_24h": sum(over.values()), "over_24h_by_class": over,
+            "wrongly_removed": put_back_count(now)}
+
+
+def unclear_text(now: float) -> str:
+    try:
+        items = json.loads((STATE / UNCLEAR).read_text())["items"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return "no list yet: it is written by the next tick"
+    lines = [f"{len(items)} item(s) code can't decide; none is removed by being listed"]
+    for r in sorted(items, key=lambda r: r.get("since") or r["first_seen"]):
+        hours = int((now - (r.get("since") or r["first_seen"])) // 3600)
+        lines.append(f"{hours} h | {r['class']} | {r['item']} | owner: {r['owner']} | {r['why']}")
+    return "\n".join(lines)
+
+
+def test_browser_pass() -> dict:
+    """Every test browser here: close ended owners' tabs (bin/test-browser-tabs.py ended_pass). A run with its own
+    reaper state (a test) never touches the machine's browser."""
+    given = os.environ.get("AGENT_TEST_BROWSER_SWEEP_PORTS")
+    if given is None and os.environ.get("AGENT_SESSION_REAPER_STATE"):
+        return {}
+    try:
+        spec = importlib.util.spec_from_file_location("_test_browser_tabs",
+                                                      Path(__file__).resolve().with_name("test-browser-tabs.py"))
+        tabs = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tabs)
+        ports = [int(p) for p in given.split(",") if p] if given is not None else tabs.test_browsers()
+        if ports is None:
+            return {"skipped": "listening ports unreadable"}
+        return {"ports": {str(p): tabs.ended_pass(p) for p in sorted(ports)}}
+    except Exception as e:  # noqa: BLE001 - one failed pass never stops the tick
+        return {"skipped": type(e).__name__}
 
 
 def lock(root: str):
@@ -2187,6 +2419,7 @@ def tick(event: str = "Timer") -> list:
     except Exception as e:  # noqa: BLE001 - the firewall step never stops the sweep
         log({"event": event, "docker_firewall": {"error": type(e).__name__}})
     reports = []
+    started, cpu = time.time(), cpu_seconds()
     low = floor_check()
     for root in machine_repos():
         fh, key = lock(root)
@@ -2206,6 +2439,9 @@ def tick(event: str = "Timer") -> list:
     ended = sweep_ended()
     if ended:
         reports.append({"event": event, "repo": "", "ended_sessions": ended})
+    browsers = test_browser_pass()
+    if browsers.get("ports") or browsers.get("skipped"):
+        reports.append({"event": event, "repo": "", "test_browser": browsers})
     spaces = stale_spaces(False)
     parked = pressure_park(event)
     if parked:
@@ -2218,6 +2454,14 @@ def tick(event: str = "Timer") -> list:
     for report in reports or [{"event": event, "repo": ""}]:
         report.setdefault("spaces", spaces)
         log(report)
+    try:
+        # a look that found no browser logs no row, yet its old rows on the list are over
+        gone = [{"test_browser": browsers}] if browsers.get("ports") == {} else []
+        numbers = tick_numbers(reports + gone, machine_repos(), time.time())
+        numbers.update(cpu_s=round(cpu_seconds() - cpu, 1), wall_s=round(time.time() - started, 1))
+        log({"event": event, "repo": "", "numbers": numbers})
+    except Exception as e:  # noqa: BLE001 - the list and its numbers never fail the tick
+        log({"event": event, "repo": "", "numbers": {"error": type(e).__name__}})
     supervise(event)
     return reports
 
@@ -2573,6 +2817,7 @@ def main(argv=None) -> int:
     r.add_argument("--pr", default="")
     e = sub.add_parser("ended")
     e.add_argument("--event", default="Manual")
+    sub.add_parser("unclear")
     t = sub.add_parser("tick")
     t.add_argument("--event", default="Timer")
     f = sub.add_parser("fleet")
@@ -2592,6 +2837,9 @@ def main(argv=None) -> int:
         faulthandler.dump_traceback_later(int(os.environ["AGENT_SESSION_REAPER_TRACE"]), exit=True)
     if a.cmd == "hook":
         return hook()
+    if a.cmd == "unclear":
+        print(unclear_text(time.time()))
+        return 0
     if a.cmd in ("run", "ended", "tick", "sweep") and not getattr(a, "dry_run", False) and ruled_out_here():
         log({"event": getattr(a, "event", "") or a.cmd, "repo": "", "cleanup": "skipped: ruled out"})
         return 0

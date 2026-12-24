@@ -99,6 +99,7 @@ affected on deploy:
   § PR evidence template.
 - **DO put a measured before and after count beside every claim that a readout, report or number changes.**
   TEST: both counts name their query (the fix for a PR that claimed a changed readout and moved 0 rows).
+- **DO write the PR's one expected effect as the last line of `## TLDR` (§ The Effect line).**
 - Follow the repo's PULL_REQUEST_TEMPLATE.md and its committed CLAUDE.md GitHub rules
   (ticket-prefixed title from the Linear ticket, reviewer, labels, assignee).
 - DO write the body's `##` sections in `SECTIONS` order (`~/.agents/bin/pr-landing-gate.py`, the one
@@ -123,6 +124,18 @@ affected on deploy:
 - When adding either TLDR to an EXISTING PR: fetch the current body first, verify it is
   non-empty, prepend programmatically, and write back — preserving every existing
   section exactly.
+
+## The Effect line
+
+DO write one line, once, in the PR body; `bin/pr_status.py` sorts Simon's status table by it and nothing else stores it:
+
+- `Effect: +<n> buyers a week (<reach> a week x <rate today> x 10% lift)` for an expected gain
+- `Effect: +<n> buyers a week (measured, <link>)` for a gain a test showed
+- `Effect: -<n> buyers a week lost until fixed (<proof>)` for a fault that loses sales now
+
+DO take reach and rate from this PR's own production proof. DON'T invent a lift: without a number leave the line out, and the
+table places the PR by the step its title names. TEST: `effect_of` in `bin/pr_status.test.py` reads each form and ignores a
+line without its proof in brackets.
 
 ## Rewrite the body when the PR changes
 

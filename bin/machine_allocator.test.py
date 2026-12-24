@@ -274,6 +274,34 @@ class SleepQuiet(unittest.TestCase):
         self.assertFalse(alloc.quiet_active({'quiet': True, 'until': wake}, wake))
         self.assertEqual(alloc.sleep_intent("I'm awake", wake), dict(quiet=False))
 
+    def test_a_reread_lifts_only_an_order_that_was_none(self):
+        """"noisy" about an agent's talk closed a machine; the same words read again with today's question open it."""
+        import types
+        sent = []
+        row = dict(event_id='sleep-100')
+        def reread(intent, rows=(row,), session_event='sleep-100'):
+            verdict = dict(ok=intent in ('sleep', 'wake'), reason='talk', data=dict(intent=intent)) if intent else dict(ok=None)
+            out = io.StringIO()
+            with mock.patch.object(alloc, 'this_role', return_value='orchestrator'), \
+                    mock.patch('human_record.standing_events', return_value=list(rows)), \
+                    mock.patch('human_record.verify_standing_event', return_value=True), \
+                    mock.patch.object(alloc, 'native_sleep_words', return_value="you are awfully noisy"), \
+                    mock.patch('haiku_judge.judge', return_value=verdict), \
+                    mock.patch.object(alloc, 'push_hold', side_effect=lambda m, r, quiet: sent.append((m['name'], r['quiet'], r['ordered_at'])) or True), \
+                    contextlib.redirect_stdout(out):
+                code = alloc.cmd_sleep_reread(types.SimpleNamespace(session='s', transcript='t', cwd='c'))
+            return code, alloc.quiet_active(alloc.read_quiet(alloc.quiet_order_path())), out.getvalue()
+        self.sleep()
+        self.assertEqual(reread('sleep')[:2], (0, True))   # a real order stands
+        self.assertEqual(reread(None)[:2], (alloc.BUSY, True))   # no answer lifts nothing
+        self.assertEqual(reread('none', rows=())[:2], (alloc.BUSY, True))   # another session's words lift nothing
+        self.assertEqual(sent, [])
+        code, quiet, said = reread('none')
+        self.assertEqual((code, quiet, sent), (0, False, [('laptop', False, 100)]), said)
+        self.assertIn('Lifted on laptop', said)
+        self.assertEqual(reread('none')[:2], (0, False))
+        self.assertEqual(len(sent), 1)
+
     def test_sleep_words_meaning_and_controls(self):
         import datetime
         from zoneinfo import ZoneInfo
@@ -1353,6 +1381,16 @@ class MeasuredCpuPlacement(unittest.TestCase):
             self.assertEqual(measured['assigned_tasks'], 1)
             self.assertEqual(len(measured['eligible_ids']),150)
             self.assertEqual(checkout.call_count, 2)
+            # 24 Dec 2026: behind a queue pause only what an agent asked for by name stays eligible, so the clock
+            # still starts it.
+            whole = parked.read_text()
+            named = dict(ready[1], auto_launch=True)
+            parked.write_text(json.dumps([ready[0], named]))
+            self.assertEqual(sample()['balancer/box']['values']['eligible'], 2)
+            with mock.patch.object(work_queue, 'paused', return_value='paused until later'):
+                self.assertEqual(sample()['balancer/box']['values']['eligible_ids'], [alloc.observed_task_key(named)])
+                self.assertIs(work_queue.quota_hold.call_args[0][0], True)
+            parked.write_text(whole)
             # A requeued row whose worker ended can name no project: held, it counts as queued and hides nothing else.
             unplaced = dict(label='ended worker', boundary='work', state='queued', discovery_hold='no done report')
             parked.write_text(json.dumps(ready + [unplaced]))
@@ -2212,6 +2250,8 @@ class LoadAndCapacity(unittest.TestCase):
         self.assertTrue(plain and plain[0].startswith('IMBALANCED: orchestrator mac is full'), plain)
         full = dict(loads, box=dict(IDLE_LINUX, cpu_idle_percent=2))
         self.assertEqual(alloc.balance_audit([MAC, LINUX], full, procs, queued)[1], [])  # server full: Mac is right
+        waits = dict(loads, box=dict(loads['box'], heavy=dict(wait_s=900.0, run_s=100.0, kinds={})))
+        self.assertEqual(alloc.balance_audit([MAC, LINUX], waits, procs, queued)[1], [], 'steps wait 15 minutes there: the Mac is right')
 
     def test_a_stale_audit_version_reaudits_on_the_next_read(self):
         old = dict(LINUX, audited_at='2026-12-02T00:00:00Z')
@@ -2441,15 +2481,65 @@ class RemoteFirstRefusals(unittest.TestCase):
         ready = alloc.place([MAC, dict(laptop, state='ready'), vps], loads, task())
         self.assertEqual(ready['placements'][0]['name'], 'laptop')
 
-    def test_short_remote_wait_defers_cool_mac_spill_but_not_native_or_explicit_mac(self):
+    def test_a_calm_mac_takes_the_job_at_once_when_every_server_is_full(self):
         box = dict(LINUX, cpu_budget=0.5)
         loads = {'mac': IDLE_MAC, 'box': dict(IDLE_LINUX, load15_per_core=0.6)}
-        waiting = alloc.place([MAC, box], loads, dict(task(), remote_wait=True))
-        self.assertEqual(waiting['placements'], [])
-        self.assertIn('remote-first', waiting['busy']['mac'])
-        self.assertEqual(alloc.place([MAC, box], loads, task())['placements'][0]['name'], 'mac')
-        self.assertEqual(alloc.place([MAC, box], loads, dict(task(), remote_wait=True,
-                         prefer='mac'))['placements'][0]['name'], 'mac')
+        now = alloc.place([MAC, box], loads, task())
+        self.assertEqual((now['placements'][0]['name'], now['spill']), ('mac', True))
+
+
+class SoonestFinish(unittest.TestCase):
+    """Simon, 24 Dec 2026: the load balancer is "optimized towards the KPIs" and "dynamic", on one machine or on many."""
+
+    def heavy(self, wait, run=120.0, **kinds):
+        return dict(wait_s=wait, run_s=run, runs=50, steps=2, kinds=kinds, slow=[0, 0])
+
+    def pick(self, box, mac, **over):
+        web = dict(playwright=True, **{'headless-browser': True})
+        fleet = [dict(m, audit=dict(m['audit'], capabilities=dict(m['audit']['capabilities'], **web))) for m in (MAC, LINUX)]
+        result = alloc.place(fleet, {'mac': dict(IDLE_MAC, **mac), 'box': dict(IDLE_LINUX, **box)}, dict(task(), **over))
+        return result['placements'][0]['name'], result
+
+    def test_the_machine_that_finishes_first_wins_whichever_it_is(self):
+        name, result = self.pick(dict(heavy=self.heavy(300)), dict(heavy=self.heavy(5)))
+        self.assertEqual((name, result['spill']), ('mac', False), 'steps wait 5 minutes on the server')
+        self.assertEqual(self.pick(dict(heavy=self.heavy(5)), dict(heavy=self.heavy(300)))[0], 'box')
+        self.assertEqual(self.pick(dict(heavy=self.heavy(12)), dict(heavy=self.heavy(8)))[0], 'box',
+                         'within a tenth is the same: his Mac stays free')
+        put = result['placements'][0]
+        self.assertEqual(put['finish_s'], put['soonest_s'])
+        self.assertGreater(result['finish']['box']['finish_s'], put['finish_s'])
+
+    def test_a_crowded_machine_counts_as_slower(self):
+        busy = dict(heavy=self.heavy(5), load_per_core=0.95, cpu_idle_percent=20)
+        self.assertEqual(self.pick(busy, dict(heavy=self.heavy(5)))[0], 'mac')
+
+    def test_the_kind_measured_on_a_machine_beats_the_model(self):
+        slow, fast = {'browser-test': [40, 900.0]}, {'browser-test': [40, 200.0]}
+        self.assertEqual(self.pick(dict(heavy=self.heavy(5, **slow)), dict(heavy=self.heavy(5, **fast)), kind='web-e2e')[0], 'mac')
+        self.assertEqual(self.pick(dict(heavy=self.heavy(5, **slow)), dict(heavy=self.heavy(5, **fast)))[0], 'box')
+
+    def test_waiting_mac_only_work_keeps_the_mac_for_itself(self):
+        loads = dict(heavy=self.heavy(300)), dict(heavy=self.heavy(5))
+        self.assertEqual(self.pick(*loads, mac_waits=True)[0], 'box')
+        rows = [dict(label='a', platform='macos'), dict(label='b', platform='any')]
+        self.assertTrue(alloc.mac_waits(rows))
+        self.assertFalse(alloc.mac_waits([dict(rows[0], discovery_hold='waits for his word'), dict(rows[0], state='running'), rows[1]]))
+
+    def test_no_measurement_at_all_still_places(self):
+        self.assertEqual(self.pick({}, {})[0], 'box')
+
+    def test_the_mac_opens_again_two_minutes_after_an_overload_while_it_is_calm(self):
+        import admission_pacing as pace
+        t = dict(pace.DEFAULTS)
+        s = pace.observe({}, .9, 2.0, 1000, t)
+        self.assertTrue(s['backlog'])
+        for at in (1030, 1090, 1149):   # the CPU is idle, so the Mac's load average (disk waits) is not read
+            s = pace.observe(s, .3, None, at, t)
+            self.assertTrue(s['backlog'], at)
+        self.assertFalse(pace.observe(s, .3, None, 1150, t)['backlog'])
+        again = pace.observe(s, .9, 1.4, 1149, t)
+        self.assertTrue(pace.observe(again, .3, None, 1160, t)['backlog'], 'a hot reading starts the wait again')
 
 
 class ProviderCpuBudget(unittest.TestCase):
@@ -3428,37 +3518,6 @@ class Cli(unittest.TestCase):
             self.assertRegex(waiting + err, r'\d+s elapsed')
             self.assertIn('place on mac', out)
 
-    def test_remote_wait_uses_a_setup_worker_when_it_becomes_ready(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            registry = Path(tmp) / 'machines.json'
-            registry.write_text(json.dumps({'machines': [MAC, dict(LINUX, state='setup')]}))
-            fixture = Path(tmp) / 'probe.json'
-            fixture.write_text(json.dumps({'mac': {'load': dict(IDLE_MAC, cores=8, ram_gib=24)},
-                                           'box': {'load': dict(IDLE_LINUX, cores=4, ram_gib=16)}}))
-            env = dict(os.environ, AGENT_MACHINE_REGISTRY=str(registry),
-                       AGENT_ALLOCATOR_PROBE_FIXTURE=str(fixture), AGENT_ALLOCATOR_PLACE_RETRY_S='0.2')
-            waiter = subprocess.Popen([sys.executable, str(SOURCE), 'place', '--boundary', 'work',
-                                       '--wait-min', '1', '--dry-run'], stdout=subprocess.PIPE,
-                                      stderr=subprocess.PIPE, text=True, env=env)
-            try:
-                readable, _, _ = select.select([waiter.stderr], [], [], 30)
-                self.assertTrue(readable, 'placement did not enter its remote wait')
-                waiting = ''
-                for line in waiter.stderr:  # a host's own notes can come first; the wait ends by itself in a minute
-                    waiting += line
-                    if 'remote-first' in line:
-                        break
-                self.assertIsNone(waiter.poll())  # a cool Mac does not bypass the remote's short wait
-                registry.write_text(json.dumps({'machines': [MAC, LINUX]}))
-                out, err = waiter.communicate(timeout=30)
-                self.assertEqual(waiter.returncode, 0, out + err)
-                self.assertIn('place on box', out)
-                self.assertIn('remote-first', waiting + err)
-            finally:
-                if waiter.poll() is None:
-                    waiter.kill()
-                    waiter.communicate()
-
     def test_record_flags_busy_sample(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = dict(os.environ, AGENT_ALLOCATOR_TIMINGS=str(Path(tmp) / 't.jsonl'))
@@ -3499,8 +3558,12 @@ class AgentCap(unittest.TestCase):
 
     def test_launched_and_idle_agents_hold_their_place_on_the_weak_box(self):
         launched = alloc.place([self.weak], self.loads(weak=1, reserved_workers=1), task())
-        idle = alloc.place([self.weak], self.loads(weak=1, idle_workers=1), task())
+        idle = alloc.place([self.weak], self.loads(weak=1, idle_workers=2), task())
         self.assertEqual((self.names(launched), self.names(idle)), ([], []))
+        # 24 Dec 2026: 2 finished agents and none at work kept this box shut in 2,982 of 6,470 readings
+        self.assertEqual(self.names(alloc.place([self.weak], self.loads(weak=0, idle_workers=2), task())), ['asus'])
+        self.assertEqual(self.names(alloc.place([self.weak], self.loads(weak=0, idle_workers=4), task())), [],
+                         'never more than 4 agents in all, idle ones included')
         loads = self.loads(strong=3)
         loads['vps']['idle_workers'] = 5
         self.assertEqual(self.names(alloc.place([self.strong], loads, task())), ['vps'],

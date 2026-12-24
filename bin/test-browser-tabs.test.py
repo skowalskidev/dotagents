@@ -187,6 +187,100 @@ def check_sweep_closes_only_stale_tabs() -> None:
     check(nothing.returncode == 3, f"no browser on the port must exit 3, got {nothing.returncode}")
 
 
+def check_ended_pass() -> None:
+    """The unattended pass: only an owner proven ended loses a tab or its browser; unknown owners are listed."""
+    import importlib.util
+    from unittest.mock import patch
+    spec = importlib.util.spec_from_file_location("walk_tabs_ended", TOOL)
+    tabs = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tabs)
+    tmp = Path(tempfile.mkdtemp())
+    (tmp / "checkpoints").mkdir()
+    (tmp / "checkpoints" / "a.json").write_text(json.dumps({"status": "pending", "cwd": "/w/project/quota"}))
+    (tmp / "checkpoints" / "b.json").write_text(json.dumps({"status": "resumed", "cwd": "/w/project/lusaka"}))
+    walks = tmp / "walks"
+    walks.mkdir()
+    for owner, hours in (("recent", 47), ("lusaka", 49)):
+        (walks / owner).write_text("{}\n")
+        old = time.time() - hours * 3600
+        os.utime(walks / owner, (old, old))
+
+    def page(name, owner, url="http://127.0.0.1:3000/app?token=secret"):
+        return {"id": name, "type": "page", "url": url, "title": label("PR 1", "", "Home", owner)}
+
+    ended = [page("ended", "lusaka"), {"id": "blank", "type": "page", "url": "about:blank", "title": ""}]
+    mixed = ended + [page("live", "tokyo"), page("parked", "parked"), page("quota", "quota"), page("recent", "recent"),
+                     page("norecord", "oslo"),
+                     {"id": "plain", "type": "page", "url": "http://x.test/y?k=1", "title": "Flight Search"}]
+    import session_park
+    env = {"AGENT_TEST_BROWSER_TABS_SESSIONS": "/w/project/tokyo"}
+    closed, stopped = [], []
+    state = {"pages": mixed, "pid": 41, "started": "s1", "probe": None}
+    with patch.dict(os.environ, env), patch.object(tabs, "HEARTBEAT_DIR", walks), \
+         patch.object(tabs, "CHECKPOINTS", tmp / "checkpoints"), \
+         patch.object(session_park, "parked_rows", return_value={"t1": {"cwd": "/w/project/parked"}}), \
+         patch.object(tabs, "is_test_browser", return_value=True), \
+         patch.object(tabs, "pages", side_effect=lambda port: state["pages"]), \
+         patch.object(tabs, "close", side_effect=lambda port, target: closed.append(target) or True), \
+         patch.object(tabs, "test_browsers", side_effect=lambda: {9222: state["pid"]}), \
+         patch.object(tabs, "ps_field", side_effect=lambda pid, field: state["started"]), \
+         patch.object(tabs, "stop_browser", side_effect=lambda port: stopped.append(port) or True):
+        out = tabs.ended_pass(9222)
+        check(closed == ["ended"], f"only the ended owner's tab closes: {closed}")
+        check(out["kept"] == 4 and not stopped, f"live, parked, quota-waiting and recent tabs stay: {out}")
+        items = [row["item"] for row in out["unclear"]]
+        check(len(items) == 2 and "oslo" in items[0] and "Flight Search" in items[1] and "k=1" not in items[1],
+              f"a tab with no walk record and an unlabelled one are listed without their query, never closed: {items}")
+        state["pages"] = ended
+        tabs.receipt_path(9222).unlink(missing_ok=True)
+        closed.clear()
+        out = tabs.ended_pass(9222)
+        check(not stopped and [row["owner"] for row in out["unclear"]] == ["unknown"],
+              f"no launch record: listed, not stopped: {out}")
+
+        def receipt(owner="lusaka", hours=49, pid=41, started="s1"):
+            tabs.receipt_path(9222).write_text(json.dumps(
+                {"owner": owner, "at": time.time() - hours * 3600, "pid": pid, "started": started}))
+            return tabs.ended_pass(9222)
+
+        check(receipt(owner="tokyo")["stopped"] is False and not stopped, "a live launcher keeps its browser")
+        check(receipt(hours=47)["stopped"] is False and not stopped, "a young launch waits")
+        check(receipt(pid=40)["unclear"] and not stopped, "another process on the port is not the recorded one")
+        check(receipt(started="s0")["unclear"] and not stopped, "a reused pid is not the recorded one")
+        tabs.receipt_path(9222).write_text(json.dumps({"owner": "lusaka", "at": 0, "pid": 41, "started": "s1"}))
+        closed.clear()
+        dry = tabs.ended_pass(9222, dry=True)
+        check(dry["stopped"] is True and not stopped and not closed, f"a preview closes and stops nothing: {dry}")
+        check(receipt()["stopped"] is True and stopped == [9222] and not tabs.receipt_path(9222).exists(),
+              "an ended launcher's blank browser stops")
+        state["pages"] = mixed
+        closed.clear()
+        with patch.dict(os.environ, {"AGENT_TEST_BROWSER_TABS_SESSIONS": "!fail"}):
+            out = tabs.ended_pass(9222)
+        check("skipped" in out and not closed, "a failed session probe closes nothing")
+
+
+def check_launcher_records_use() -> None:
+    tmp = Path(tempfile.mkdtemp())
+    shims = tmp / "shim"
+    shims.mkdir()
+    for name, body in (("curl", "exit 0"),
+                       ("lsof", 'case "$*" in *-t*) echo 123 ;; *) printf "p123\\nn127.0.0.1:9222\\n" ;; esac'),
+                       ("ps", 'case "$*" in *lstart*) echo "Thu Dec 24 10:00:00 2026" ;; '
+                              '*) echo "/x/Google Chrome for Testing --headless" ;; esac')):
+        (shims / name).write_text("#!/bin/sh\n" + body + "\n")
+        (shims / name).chmod(0o755)
+    where = tmp / "tokyo"
+    where.mkdir()
+    res = subprocess.run(["bash", str(HERE / "test-browser.sh"), "launch"], capture_output=True, text=True, timeout=60,
+                         cwd=where, env=dict(os.environ, PATH=f"{shims}{os.pathsep}{os.environ['PATH']}",
+                                             AGENT_TEST_BROWSER_WALKS_DIR=str(tmp / "walks")))
+    record = tmp / "walks" / "browser-9222.receipt"
+    got = json.loads(record.read_text()) if record.is_file() else {}
+    check(res.returncode == 0 and got.get("owner") == "tokyo" and got.get("pid") == 123,
+          f"launch or reuse records its session: {res.returncode} {res.stderr} {got}")
+
+
 def check_label_cli() -> None:
     walks = tempfile.mkdtemp()
     res = run(["label", "--task", "  "], env={"AGENT_TEST_BROWSER_WALKS_DIR": walks})
@@ -349,7 +443,8 @@ def check_owned_open_cleanup_and_notice():
 
 
 def main() -> int:
-    for fn in (check_label_cli, check_sweep_closes_only_stale_tabs, check_label_survives_the_page, check_open_gives_one_labelled_window_per_persona, check_owned_open_cleanup_and_notice):
+    for fn in (check_label_cli, check_sweep_closes_only_stale_tabs, check_label_survives_the_page, check_open_gives_one_labelled_window_per_persona, check_owned_open_cleanup_and_notice,
+               check_ended_pass, check_launcher_records_use):
         fn()
     for msg in FAILURES:
         print("FAIL", msg)

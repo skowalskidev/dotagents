@@ -23,6 +23,8 @@ Usage:
   test-browser-tabs.py list  [--port 9222] [--owner NAME] [--task "PR 1272"] [--json]
   test-browser-tabs.py sweep [--port 9222] [--owner NAME] [--task "PR 1272"] [--dry-run]
       Classify every page of the test browser, and (sweep) close each stale one.
+  test-browser-tabs.py used  [--port 9222]      (bin/test-browser.sh: who launched or reused this browser)
+  test-browser-tabs.py ended [--port N] [--dry-run]     the unattended pass, below
 
 Classes (one per page):
   own     labelled with this owner (and this --task, when given)       kept
@@ -32,6 +34,11 @@ Classes (one per page):
   stale   blank (about:blank, new-tab page), unlabelled, labelled by an
           owner with no live session, idle past IDLE_MIN, or an own tab
           of a different --task                                         closed by sweep
+
+`ended` is the unattended pass bin/session-reaper.py's tick runs. No session asked, so only an owner proven ended
+counts (no live, parked or quota-waiting session in that folder, and its last walk over HOLD_H old): its tabs close.
+An unlabelled tab, a label with no walk record and a browser with no launch record are listed and never touched.
+A browser whose launcher ended is stopped once only blank tabs are left in it.
 
 The owner is the session's workspace folder name (git top level of the cwd), e.g. the
 worktree "fix-login". A session is live when a running Claude/Codex process has its cwd in a folder
@@ -56,14 +63,18 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ended_sessions
 import node_playwright
 
 MARK = "▶ "                      # ▶, the label's first characters
 SEP = " · "                      # " · "
 GLOBAL = "__claudeTabLabel"           # the page global the keeper installs; the guard hook keys on it
 IDLE_MIN = 30                         # minutes without a heartbeat before a live owner's tab is stale
+HOLD_H = ended_sessions.PREVIEW_H     # an ended owner's tab may be a preview Simon hasn't answered yet
+LAUNCHER = Path(__file__).resolve().parent / "test-browser.sh"
 BLANK = ("about:blank", "chrome://newtab/", "chrome://new-tab-page/", "")
 HOME = Path(os.environ.get("HOME", str(Path.home())))
+CHECKPOINTS = HOME / ".agents" / "state" / "quota" / "checkpoints"
 HEARTBEAT_DIR = Path(os.environ.get("AGENT_TEST_BROWSER_WALKS_DIR", str(HOME / ".agents" / "test-browser-walks")))
 PORT_REGISTRY = Path(__file__).resolve().parent / "port-registry.sh"
 WINDOW = Path(__file__).resolve().parent / "test-browser-window.mjs"
@@ -159,20 +170,125 @@ def live_owners():
     return names
 
 
+def ps_field(pid: int, field: str) -> str:
+    try:
+        return subprocess.run(["ps", "-p", str(pid), "-o", field + "="], capture_output=True, text=True, timeout=5,
+                              env={**os.environ, "LC_ALL": "C"}).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def test_browsers(only: int = 0) -> dict:
+    """{port: pid} of every Chrome for Testing listening here (ONLY: just that port); None when the listeners can't
+    be read."""
+    listeners = ended_sessions.listening()
+    if listeners is None:
+        return None
+    return {int(port): pid for pid, ports in listeners.items()
+            if (not only or str(only) in ports) and "Google Chrome for Testing" in ps_field(pid, "comm")
+            for port in ports if port.isdigit()}
+
+
 def is_test_browser(port: int) -> bool:
     if os.environ.get("AGENT_TEST_BROWSER_TABS_ANY_BROWSER") == "1":   # test suite only
         return True
+    return port in (test_browsers(port) or {})
+
+
+def receipt_path(port: int) -> Path:
+    return HEARTBEAT_DIR / f"browser-{port}.receipt"
+
+
+def record_use(port: int, owner: str) -> None:
+    """Who launched or last reused this browser: the one proof of ownership a browser with only blank tabs has."""
+    pid = (test_browsers() or {}).get(port)
+    if pid is None:
+        return
     try:
-        pids = subprocess.run(["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"], capture_output=True,
-                              text=True, timeout=5).stdout.split()
-        for pid in pids:
-            comm = subprocess.run(["ps", "-p", pid, "-o", "comm="], capture_output=True, text=True,
-                                  timeout=5).stdout
-            if "Google Chrome for Testing" in comm:
-                return True
+        HEARTBEAT_DIR.mkdir(parents=True, exist_ok=True)
+        receipt_path(port).write_text(json.dumps({"owner": owner, "at": int(time.time()), "pid": pid,
+                                                  "started": ps_field(pid, "lstart")}) + "\n")
+    except OSError:
+        pass
+
+
+def parked_owners():
+    """Folder names of sessions stopped on purpose that will resume (parked, or waiting for a quota reset), or
+    None when a record can't be read."""
+    try:
+        import session_park
+        cwds = [row.get("cwd") for row in session_park.parked_rows().values()]
+        for f in CHECKPOINTS.glob("*.json"):
+            row = json.loads(f.read_text())
+            if row.get("status") == "pending":
+                cwds.append(row.get("cwd"))
+    except (OSError, ValueError, AttributeError, ImportError):
+        return None
+    return {OWNER_RE.sub("-", part) for cwd in cwds if cwd for part in Path(str(cwd)).parts}
+
+
+def stop_browser(port: int) -> bool:
+    try:
+        return subprocess.run(["bash", str(LAUNCHER), "stop", "--port", str(port)], capture_output=True,
+                              timeout=30).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
-    return False
+
+
+def ended_pass(port: int, dry: bool = False) -> dict:
+    """One browser, unattended: {closed, unclear, kept, stopped}, or {skipped} when nothing can be proven."""
+    if not is_test_browser(port):
+        return {"skipped": "not Chrome for Testing"}
+    try:
+        found = pages(port)
+    except (urllib.error.URLError, OSError, ValueError):
+        return {"skipped": "browser could not be read"}
+    live, parked = live_owners(), parked_owners()
+    if live is None or parked is None:
+        return {"skipped": "session probe failed"}
+    live |= parked
+    out, needed = {"closed": [], "unclear": [], "kept": 0, "stopped": False}, False
+
+    def unclear(item, why):
+        out["unclear"].append({"item": item, "owner": "unknown", "why": why})
+
+    for page in found:
+        url, title = page.get("url", ""), page.get("title", "")
+        if url in BLANK:
+            continue
+        shown = f"{title or '(no title)'} {url.split('?')[0].split('#')[0]} (port {port})"
+        label = LABEL_RE.match(title)
+        age = heartbeat_age_min(label.group("owner")) if label else None
+        if not label:
+            needed = True
+            unclear("tab " + shown, "unlabelled, so nothing says whose it is")
+        elif label.group("owner") in live or age is not None and age < HOLD_H * 60:
+            needed = True
+            out["kept"] += 1
+        elif age is None:
+            needed = True
+            unclear("tab " + shown, "no walk record says when its owner last used it")
+        elif dry or close(port, page.get("id", "")):
+            out["closed"].append(shown)
+        else:
+            needed = True
+            unclear("tab " + shown, "its owner ended and the close failed")
+    if needed:
+        return out
+    pid = (test_browsers() or {}).get(port)
+    try:
+        receipt = json.loads(receipt_path(port).read_text())
+    except (OSError, ValueError):
+        receipt = {}
+    if pid is None or receipt.get("pid") != pid or receipt.get("started") != ps_field(pid, "lstart"):
+        unclear(f"test browser on port {port}", "no launch record for this process and no live walk in it")
+    elif receipt.get("owner") not in live and time.time() - float(receipt.get("at") or 0) >= HOLD_H * 3600:
+        out["stopped"] = dry or stop_browser(port)
+        if not out["stopped"]:
+            unclear(f"test browser on port {port}", "its launcher ended and the stop failed")
+        elif not dry:
+            receipt_path(port).unlink(missing_ok=True)
+    return out
 
 
 def pages(port: int):
@@ -363,7 +479,20 @@ def main(argv=None) -> int:
             p.add_argument("--json", action="store_true")
         else:
             p.add_argument("--dry-run", action="store_true")
+    used = sub.add_parser("used")
+    used.add_argument("--port", type=int, default=9222)
+    used.add_argument("--owner", default="")
+    done = sub.add_parser("ended")
+    done.add_argument("--port", type=int, default=0, help="one browser; default every Chrome for Testing")
+    done.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
+    if args.action == "used":
+        record_use(args.port, OWNER_RE.sub("-", args.owner).strip("-") or owner_of(os.getcwd()))
+        return 0
+    if args.action == "ended":
+        ports = [args.port] if args.port else sorted(test_browsers() or {})
+        print(json.dumps({str(p): ended_pass(p, args.dry_run) for p in ports}, ensure_ascii=False, indent=2))
+        return 0
     if args.action == "label":
         if not args.task.strip():
             parser.error("--task must name the PR or ticket")

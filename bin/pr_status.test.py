@@ -15,6 +15,16 @@ from unittest.mock import Mock, patch
 spec = importlib.util.spec_from_file_location("pr_status", Path(__file__).with_name("pr_status.py"))
 ps = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ps)
+def words(row):
+    """A row without its links, as read."""
+    return re.sub(r'\[([^\]]+)\]\([^)\s]*\)', r'\1', row)
+
+
+def columns(row):
+    """(questions and answers, ready to merge, my pick) of a row, as read."""
+    return tuple(words(row).strip('| ').rsplit(' | ', 3)[1:])
+
+
 NOW = datetime(2026, 12, 14, 21, 16, tzinfo=timezone(timedelta(hours=7)))
 
 
@@ -51,7 +61,8 @@ def quick_inventory_fixture(delay=0, *, timeout=False, viewer='owner', repo='org
                 raise ps.subprocess.TimeoutExpired('synthetic short read', options['timeout'])
             data = dict(viewer=dict(login=viewer), repository=dict(nameWithOwner=repo))
             if phase == 'inventory':
-                data['search'] = dict(issueCount=1, nodes=[pr(101)], pageInfo=dict(hasNextPage=False))
+                data['search'] = dict(issueCount=1, nodes=[pr(101, body='Effect: +3 buyers a week (90 a week x 3% x 10% lift)')], pageInfo=dict(hasNextPage=False))
+                data['others'] = dict(issueCount=1, nodes=[dict(number=7, title='Their change', url='https://github.com/org/repo/pull/7', author=dict(login='kim'))])
                 payload = json.dumps([dict(data=data)])
             else:
                 payload = json.dumps(dict(data=data))
@@ -656,7 +667,9 @@ class EverySourceHistory(unittest.TestCase):
             with patch('pathlib.Path.home', return_value=home):
                 found, _ = ps.transcript_history([root], {'2745', '2727'}, budget=30)
         got = {n: [(r['q'], r['a'], r['later']) for r in rows] for n, rows in found.items()}
-        self.assertEqual(got['2745'], [('#2745 Okay. Um, does this make sense? Do other apps do this?', '#2745: Yay, it makes sense.', '')])
+        self.assertEqual(got['2745'], [('#2745 Okay. Um, does this make sense? Do other apps do this?', '#2745: Yay, it makes sense.', ''),
+                                       ('Next: #2745.', '', '')])
+        self.assertEqual([r['source'] for r in found['2745']], ['session', 'said'], 'a bare remark is his words, not a question')
         (q, a, later), = got['2727']
         self.assertIn('does this not interfere', q)
         self.assertEqual((a, later), ('#2727: it does not touch the trial cut-off.', '#2727 is ready, with the trial cut-off protected.'))
@@ -763,7 +776,7 @@ class QuestionsGlance(unittest.TestCase):
     def test_status_starts_with_the_questions_and_answers_table(self):
         data, facts = inventory_48()
         self.assertTrue(ps.render_orchestrator(data, facts).startswith(
-            '| PR | Your questions and the answers | Your reply now |\n'))
+            '| PR | Your questions and the answers | Ready to merge | My pick |\n'))
 
     def data(self):
         data, facts = inventory_48()
@@ -789,17 +802,15 @@ class QuestionsGlance(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'questions table missing'):
             ps.verify_answer(data, detail, require_glance=True)
 
-    def test_unanswered_first_newest_three_and_link_to_remaining_questions(self):
+    def test_every_pair_stands_in_the_row_oldest_first_and_none_is_counted_away(self):
         data, facts = self.data()
-        facts['history']['20']['questions'] = [dict(q=f'Is choice {i} retained?', a='Yes.' if i < 5 else '', at=i)
-                                               for i in range(1, 6)]
-        table = self.table(data, facts)
-        self.assertTrue(table.splitlines()[2].startswith('| [PR #20 '))
-        row = table.splitlines()[2]
-        self.assertIn('**open**', row)
-        self.assertLess(row.index('choice 5'), row.index('choice 4'))
-        self.assertNotIn('choice 2', row)
-        self.assertIn('[+2 more]('+data['prs'][19]['url']+')', row)
+        facts['history']['20']['questions'] = [dict(q=f'Is choice {i} retained?', a='Yes.' if i != 2 else '', at=i)
+                                               for i in range(1, 9)]
+        row = next(l for l in self.table(data, facts).splitlines() if l.startswith('| [PR #20 '))
+        pairs = columns(row)[0].split('<br>')
+        self.assertEqual([pair[:17] for pair in pairs[:8]], [f'Q: Is choice {i} re' for i in range(1, 9)])
+        self.assertEqual((pairs[0], pairs[1]), ('Q: Is choice 1 retained? → A: Yes.', 'Q: Is choice 2 retained? → **not answered yet**'))
+        self.assertNotIn(' more', row)
 
     def test_none_unread_and_other_authors_are_distinct(self):
         data, facts = self.data()
@@ -807,8 +818,9 @@ class QuestionsGlance(unittest.TestCase):
                                                     source='PR comment', author='other')]
         facts['history']['2']['unread'] = 2
         table = self.table(data, facts)
-        self.assertIn('| none |', next(l for l in table.splitlines() if l.startswith('| [PR #1 ')))
-        self.assertIn('| not read yet |', next(l for l in table.splitlines() if l.startswith('| [PR #2 ')))
+        rows = {n: next(l for l in table.splitlines() if l.startswith(f'| [PR #{n} ')) for n in (2, 12)}
+        self.assertTrue(columns(rows[2])[0].startswith('not read yet<br>'))
+        self.assertEqual(columns(rows[12])[0], '-')
         self.assertNotIn('Should this label stay?', table)
         facts['history']['1']['questions'] = ps.comment_history(dict(comments=dict(nodes=[
             dict(author=dict(login='OWNER'), body='Should the saved choice stay?', createdAt=NOW.isoformat()),
@@ -833,7 +845,9 @@ class QuestionsGlance(unittest.TestCase):
         data, facts = self.data()
         row = next(l for l in self.table(data, facts).splitlines() if l.startswith('| [PR #2 '))
         self.assertLess(row.index('keep #2'), row.index('remove #2'))
-        self.assertIn('| nothing |', next(l for l in self.table(data, facts).splitlines() if l.startswith('| [PR #48 ')))
+        self.assertEqual(columns(row), ('**Keep or remove the label · Recommend keep** ‘keep #2’ or ‘remove #2’', 'No: no proof at this head', 'Your answer'))
+        self.assertEqual(columns(next(l for l in self.table(data, facts).splitlines() if l.startswith('| [PR #48 '))),
+                         ('-', 'No: no proof at this head', 'Fixing'))
 
     def test_new_pr_and_changed_head_stay_visible_without_old_action(self):
         data, facts = self.data()
@@ -1079,7 +1093,7 @@ class QuestionsGlance(unittest.TestCase):
         data['prs'][2]['commits']['nodes'][0]['commit']['statusCheckRollup']['state'] = 'FAILURE'
         table = self.table(data, ps.cached_projection(data, saved, live=True))
         self.assertNotIn('merge #3', table)
-        self.assertIn('| nothing |', next(l for l in table.splitlines() if l.startswith('| [PR #3 ')))
+        self.assertEqual(columns(next(l for l in table.splitlines() if l.startswith('| [PR #3 ')))[1:], ('No: checks fail', 'Fixing'))
 
     def test_chat_budget_reserves_ten_seconds_inside_the_existing_refresh_deadline(self):
         import obligations, decision_ledger
@@ -1305,15 +1319,14 @@ class QuestionsGlance(unittest.TestCase):
         self.assertNotIn('The comment answer.', table)
         self.assertIn('The comment answer.', details)
 
-    def test_old_open_question_is_shown_beside_two_newest_answered_questions(self):
+    def test_old_open_question_is_shown_beside_the_answered_questions(self):
         data, facts = self.data()
         facts['history']['20']['questions'] = [dict(q=f'Can choice {n} stay?', a='Yes.' if n > 1 else '', at=n)
                                                 for n in range(1, 6)]
-        row = self.table(data, facts).splitlines()[2]
-        for n in (1, 4, 5):
+        row = next(l for l in self.table(data, facts).splitlines() if l.startswith('| [PR #20 '))
+        for n in range(1, 6):
             self.assertIn(f'choice {n}', row)
-        self.assertIn('**open**', row)
-        self.assertIn('+2 more', row)
+        self.assertIn('choice 1 stay? → **not answered yet**', row)
 
     def test_question_clock_keeps_actual_read_time_and_adds_date_when_not_today(self):
         import tempfile
@@ -1338,6 +1351,9 @@ class QuestionsGlance(unittest.TestCase):
             data = ps.collect('gh', Path('/fixture'), None, [], NOW, authored_only=True, inventory_only=True,
                               deadline=time.monotonic()+3)
         self.assertEqual(data['authored_open'], [101])
+        self.assertEqual((data['prs'][0]['effect'], 'body' in data['prs'][0]), (3, False), 'the one number is kept, the text is not')
+        self.assertEqual([p['number'] for p in data['others']['nodes']], [7], 'other people come in the same call')
+        self.assertIn('is:open -author:owner', ' '.join(map(str, calls.call_args_list[-1].args[0])))
         self.assertEqual([step['phase'] for step in steps], ['named profile', 'verified viewer', 'inventory'])
         self.assertEqual(calls.call_count, 3)
         for changes in (dict(viewer='other'), dict(repo='other/repo')):
@@ -1482,7 +1498,7 @@ class QuestionsGlance(unittest.TestCase):
         saved = dict(snapshot=data, facts=fresh, phase='complete', refresh_end_at=time.time())
         table = self.table(data, ps.cached_projection(data, saved, live=True))
         output = next(line for line in table.splitlines() if line.startswith('| [PR #3 '))
-        self.assertTrue(output.endswith('| not verified |'))
+        self.assertTrue(output.endswith('| Fixing, not verified |'))
         self.assertNotIn('merge #3', output)
         listing.assert_called_once()
 
@@ -1514,22 +1530,23 @@ class QuestionsGlance(unittest.TestCase):
         rows = {n: next(line for line in table.splitlines() if line.startswith('| [PR #'+n+' '))
                 for n in ('1', '3', '4', '6')}
         self.assertIn('merge #3', rows['3'])
-        self.assertTrue(rows['4'].endswith('| not verified |'))
-        self.assertTrue(rows['1'].endswith('| nothing |'))
-        self.assertTrue(rows['6'].endswith('| nothing |'))
+        self.assertEqual(columns(rows['3'])[1:], ('Yes', 'Merge now: ‘merge #3’'))
+        self.assertTrue(rows['4'].endswith('| Fixing, not verified |'))
+        self.assertTrue(rows['1'].endswith('| Fixing |'))
+        self.assertTrue(rows['6'].endswith('| No: checks fail | Fixing |'))
         no_checks = json.loads(json.dumps(data))
         no_checks['prs'][3]['commits']['nodes'][0]['commit']['statusCheckRollup'] = None
         four = next(line for line in self.table(no_checks, ps.cached_projection(no_checks, saved, live=True)).splitlines()
                     if line.startswith('| [PR #4 '))
-        self.assertTrue(four.endswith('| not verified |'), 'a handback on a PR without checks is unknown, not nothing')
-        for mutate in (lambda pr: pr.update(isDraft=True),
-                       lambda pr: pr['commits']['nodes'][0]['commit']['statusCheckRollup'].update(state='FAILURE'),
-                       lambda pr: pr.update(autoMergeRequest={'enabledAt': 'fixture'})):
+        self.assertTrue(four.endswith('| No: no checks seen | Fixing, not verified |'), 'a handback on a PR without checks is unknown, not nothing')
+        for mutate, end in ((lambda pr: pr.update(isDraft=True), 'No: draft | Fixing |'),
+                (lambda pr: pr['commits']['nodes'][0]['commit']['statusCheckRollup'].update(state='FAILURE'), 'No: checks fail | Fixing |'),
+                (lambda pr: pr.update(autoMergeRequest={'enabledAt': 'fixture'}), 'Yes, in the merge queue | Merging |')):
             changed = json.loads(json.dumps(data))
             mutate(changed['prs'][3])
             table = self.table(changed, ps.cached_projection(changed, saved, live=True))
             fourth = next(line for line in table.splitlines() if line.startswith('| [PR #4 '))
-            self.assertTrue(fourth.endswith('| nothing |'))
+            self.assertTrue(fourth.endswith(end), fourth)
 
     def test_gone_worktree_keeps_policy_closed_and_prints_its_recovery_without_pruning(self):
         import tempfile, decision_ledger, obligations
@@ -1566,7 +1583,8 @@ class QuestionsGlance(unittest.TestCase):
                 refresh_end_at=time.time()), False)):
             rows = self.table(data, ps.cached_projection(data, saved, live=live)).splitlines()[2:]
             self.assertEqual(len(rows), len(data['prs']))
-            self.assertTrue(all(row.endswith('| being refreshed |') for row in rows))
+            self.assertTrue(all(row.endswith((', being refreshed |', '| Merging |')) for row in rows))
+            self.assertFalse(any('merge #' in row for row in rows), 'a saved merge word waits for its check')
 
     def test_policy_and_ledger_read_failure_do_not_replace_last_complete_facts(self):
         import tempfile, decision_ledger, obligations
@@ -1730,11 +1748,16 @@ class TableContent(unittest.TestCase):
         self.standing_list()
         for live in (True, False):  # the words are there even when the live list was too slow
             answer, _ = self.view(2706, 2684, 1351, 2048, 2798, 2339, 2816, 2820, live=live)
-            for number, words in {2706: '‘merge 2706’ (my pick) or ‘wait for a walk’', 2684: '‘layout yes’ (my pick) or ‘changes’',
-                                  1351: '‘close 1351’ (my pick) or ‘keep’', 2048: '‘close 2048’ (my pick) or ‘keep’',
-                                  2816: '‘merge 2816’ (my pick) or ‘hold 2816’', 2798: '‘small card’ (my pick) or ‘big card’',
-                                  2339: 'nothing, left: On hold on your word', 2820: 'nothing'}.items():
-                self.assertTrue(self.row(answer, number).endswith(f'| {words} |'), (number, self.row(answer, number)))
+            for number, (ask, pick) in {
+                    2706: ('**Merge it now?** ‘merge 2706’ (my pick) or ‘wait for a walk’', 'Your answer'),
+                    2684: ('**Which one?** ‘layout yes’ (my pick) or ‘changes’', 'Your answer'),
+                    1351: ('**Merge or close it?** ‘close 1351’ (my pick) or ‘keep’', 'Close now: ‘close 1351’'),
+                    2048: ('**Merge or close it?** ‘close 2048’ (my pick) or ‘keep’', 'Close now: ‘close 2048’'),
+                    2816: ('**Merge it now?** ‘merge 2816’ (my pick) or ‘hold 2816’', 'Your answer'),
+                    2798: ('**Which one?** ‘small card’ (my pick) or ‘big card’', 'Your answer'),
+                    2339: ('Left: On hold on your word', 'On hold'), 2820: ('-', 'Fixing')}.items():
+                self.assertEqual(columns(self.row(answer, number))[::2], (ask, pick), number)
+            self.assertIn(f'‘[merge 2706]({self.LINK}2706)’', self.row(answer, 2706), 'the reply words are one link')
             self.assertNotIn('being refreshed', ps.split_glance_table(answer)[0])
 
     def test_reply_words_come_from_the_orchestrators_own_replies_too(self):
@@ -1749,10 +1772,13 @@ class TableContent(unittest.TestCase):
         self.history(*worker, wanted=[])
         ps.transcript_history([self.root], {'2806'}, budget=30, replies=replies)
         asked = {n: row[1:] for n, row in ps.latest_asks(replies['asks']).items()}
-        self.assertEqual(asked, {'2806': [['merge 2806', 'shorter text'], 'merge 2806'],
-                                 '2810': [['merge 2810', 'hold 2810'], 'merge 2810']})
-        answer, _ = self.view(2806, 2810, 2816, asked={'2806': [time.time(), ['merge 2806', 'shorter text'], 'merge 2806']})
-        self.assertTrue(self.row(answer, 2806).endswith('| ‘merge 2806’ (my pick) or ‘shorter text’ |'))
+        self.assertEqual(asked, {'2806': [['merge 2806', 'shorter text'], 'merge 2806', 'Your call: should #2806 go in?'],
+                                 '2810': [['merge 2810', 'hold 2810'], 'merge 2810', '']})
+        answer, _ = self.view(2806, 2810, 2816, asked={'2806': [time.time(), *asked['2806']]})
+        self.assertEqual(columns(self.row(answer, 2806))[0],
+                         '**Your call: should #2806 go in?** ‘merge 2806’ (my pick) or ‘shorter text’')
+        self.assertEqual(ps.ask_question('Your call on the lower bar:\n- `merge 2816`: it goes live.\n- `hold 2816`: it stays off.', '2816'),
+                         'Your call on the lower bar', 'the line above the reply words is the question')
 
     def test_words_he_already_typed_are_no_longer_open(self):
         listed = self.standing_list()
@@ -1762,18 +1788,18 @@ class TableContent(unittest.TestCase):
             answer, _ = self.view(2684, typed=[[since+60, text]])
             self.assertEqual('layout yes' in self.row(answer, 2684), open_still, text)
         answer, _ = self.view(2706, orders=['2706'])
-        self.assertTrue(self.row(answer, 2706).endswith('| nothing |'))
+        self.assertEqual(columns(self.row(answer, 2706))[::2], ('-', 'Merging'))
         listed.write_text(listed.read_text().replace('org/repo', 'org/other'))
         self.assertEqual(ps.standing_asks('org/repo'), {}, 'a list about another repository has other PRs')
 
-    def test_actionable_count_and_order_come_from_the_reply_words(self):
+    def test_actionable_count_comes_from_the_reply_words(self):
         self.standing_list()
         now = time.time()
         asked = {n: [now, [f'merge {n}', f'hold {n}'], f'merge {n}'] for n in ('2811', '2810', '2806')}
         answer, _ = self.view(2339, 2747, 2798, 2806, 2810, 2811, 2816, asked=asked)
         self.assertIn('## Actionable (5)', answer)
         rows = [int(n) for n in re.findall(r'(?m)^\| \[PR #(\d+) ', answer)]
-        self.assertEqual(rows, [2798, 2806, 2810, 2811, 2816, 2339, 2747])
+        self.assertEqual(sorted(rows), [2339, 2747, 2798, 2806, 2810, 2811, 2816])
         actionable = answer.split('## Actionable (5)')[1].split('## Merging')[0]
         self.assertEqual({int(n) for n in re.findall(r'(?m)^\| \[#(\d+) ', actionable)}, {2798, 2806, 2810, 2811, 2816})
 
@@ -1790,7 +1816,7 @@ class TableContent(unittest.TestCase):
         # A row that an older version saved is not shown either.
         old = dict(q='From t17y: is 2339 first?', a='', at=1, source='session')
         answer, _ = self.view(2339, history={'2339': dict(questions=[old], typed_questions=[old], unread=0)})
-        self.assertIn('| none |', self.row(answer, 2339))
+        self.assertEqual(columns(self.row(answer, 2339))[0], '-')
 
     def test_his_remarks_and_his_pasted_dictation_are_his_questions(self):
         rows = self.history(
@@ -1808,7 +1834,9 @@ class TableContent(unittest.TestCase):
         self.assertEqual(rows['2798'][0]['verbatim_q'],
                          '#2798 I think when it is folded, the grey one. It should stay at the lower edge.')
         self.assertIn('is the new door really safe', rows['2706'][0]['q'])
-        self.assertEqual([rows[n] for n in ('2811', '2816', '2810')], [[], [], []], 'an order or a colleague\'s words are no question')
+        self.assertEqual(rows['2811'], [], 'a colleague\'s words are not his')
+        self.assertEqual([[(r['source'], r['q']) for r in rows[n]] for n in ('2816', '2810')],
+                         [[('said', 'merge #2816 when ready')], [('said', 'fine, i want to try #2810 myself, it should be up')]])
 
     def test_an_answer_fits_its_question_or_the_row_says_not_answered_yet(self):
         rows = self.history(
@@ -1826,7 +1854,7 @@ class TableContent(unittest.TestCase):
         history = {n: dict(questions=rows[n], typed_questions=rows[n], unread=0) for n in ('2468', '1606')}
         answer, _ = self.view(2468, 1606, history=history)
         for number in (2468, 1606):
-            self.assertIn('**open** (not answered yet)', self.row(answer, number))
+            self.assertIn('→ **not answered yet**', self.row(answer, number))
         self.assertNotIn('tunnel', ps.split_glance_table(answer)[0])
 
     def test_an_agents_text_without_its_tag_is_never_his_question(self):
@@ -1848,7 +1876,7 @@ class TableContent(unittest.TestCase):
         # A row an older version saved is dropped too, whatever it knew about the sender.
         old = [dict(q=t, a='', at=i, source='session') for i, t in enumerate(relayed)]
         answer, _ = self.view(2747, history={'2747': dict(questions=old, typed_questions=old, unread=0)})
-        self.assertIn('| none |', self.row(answer, 2747))
+        self.assertEqual(columns(self.row(answer, 2747))[0], '-')
 
     def refresh(self, *numbers, saved, reader):
         """What a table call shows while a background read runs, and after it ended."""
@@ -1875,10 +1903,10 @@ class TableContent(unittest.TestCase):
             show(dict(base, history=rows(700, 2820, 2823)))
             return dict(base, history=rows(0, 2820, 2823))
         during, after = self.refresh(2820, 2823, saved=done, reader=running)
-        self.assertIn('| none | nothing |', self.row(during, 2820), 'the last finished read covered this PR')
-        self.assertIn('| not read yet | not read yet |', self.row(during, 2823), 'a PR opened since then is not read yet')
+        self.assertEqual(columns(self.row(during, 2820))[::2], ('-', 'Fixing'), 'the last finished read covered this PR')
+        self.assertEqual(columns(self.row(during, 2823))[::2], ('not read yet', 'Fixing, not read yet'), 'a PR opened since then is not read yet')
         for number in (2820, 2823):
-            self.assertIn('| none | nothing |', self.row(after, number))
+            self.assertEqual(columns(self.row(after, number))[::2], ('-', 'Fixing'))
         def out_of_time(show):
             return dict(base, history=rows(300, 2820, 2823))
         def failed(show):
@@ -1886,27 +1914,27 @@ class TableContent(unittest.TestCase):
         for reader in (out_of_time, failed):
             answer = self.refresh(2820, 2823, saved=done, reader=reader)[-1]
             for number in (2820, 2823):
-                self.assertIn('| not read yet | not read yet |', self.row(answer, number), reader.__name__)
+                self.assertEqual(columns(self.row(answer, number))[::2], ('not read yet', 'Fixing, not read yet'), reader.__name__)
         # A read that was killed never wrote its end.
         data = dict(snapshot(), prs=[pr(2820)], authored_open=[2820], review_requested=[], session_prs=[])
-        for started, words in ((time.time()-5, 'none'), (time.time()-600, 'not read yet')):
+        for started, shown in ((time.time()-5, '-'), (time.time()-600, 'not read yet')):
             stored = dict(done, snapshot=data, phase='chats', refresh_started_at=started, refresh_end_at=None)
             facts = dict(ps.cached_projection(data, stored, live=True), replies={})
-            self.assertIn(f'| {words} |', self.row(ps.render_orchestrator(data, facts), 2820))
+            self.assertEqual(columns(self.row(ps.render_orchestrator(data, facts), 2820))[0], shown)
         with patch.object(Path, 'iterdir', side_effect=PermissionError('the chats')):
             self.assertGreater(ps.transcript_history([self.root], {'2820'}, budget=5)[1], 0, 'an unreadable folder is unread')
 
     def test_open_words_from_unread_replies_never_read_as_nothing(self):
         history = {n: dict(questions=[], typed_questions=[], unread=700) for n in ('2806', '2810')}
         answer, _ = self.view(2806, 2810, history=history, asked={'2806': [time.time(), ['merge 2806', 'shorter text'], 'merge 2806']})
-        self.assertTrue(self.row(answer, 2806).endswith('| ‘merge 2806’ (my pick) or ‘shorter text’ |'))
-        self.assertTrue(self.row(answer, 2810).endswith('| not read yet |'), 'its words may stand in a reply not read yet')
+        self.assertTrue(columns(self.row(answer, 2806))[0].endswith('‘merge 2806’ (my pick) or ‘shorter text’'))
+        self.assertTrue(self.row(answer, 2810).endswith(', not read yet |'), 'its words may stand in a reply not read yet')
         (self.reports/'questions-2.md').write_text(f'- #2810 rules ({self.LINK}2810): `merge 2810` (rec) / `change 2810`.\n')
         answer, _ = self.view(2806, 2810, history=history)
-        self.assertTrue(self.row(answer, 2810).endswith('| ‘merge 2810’ (my pick) or ‘change 2810’ |'))
+        self.assertTrue(columns(self.row(answer, 2810))[0].endswith('‘merge 2810’ (my pick) or ‘change 2810’'))
         with patch.object(Path, 'read_text', side_effect=PermissionError('the list')):
             answer, _ = self.view(2811)
-        self.assertTrue(self.row(answer, 2811).endswith('| not read yet |'), 'an unreadable list is unknown')
+        self.assertTrue(self.row(answer, 2811).endswith(', not read yet |'), 'an unreadable list is unknown')
 
     def test_no_merge_pick_during_a_conflict_or_after_an_answer_that_says_not_yet(self):
         listed = self.standing_list()
@@ -1916,16 +1944,18 @@ class TableContent(unittest.TestCase):
             row = dict(q='is #2706 safe?', a=answer, at=at, answer_at=at+30, source='session')
             text, _ = self.view(2706, state=state, asked=asked or {},
                                 history={'2706': dict(questions=[row], typed_questions=[row], unread=0)})
-            return text, self.row(text, 2706)
+            return text, words(self.row(text, 2706))
         text, row = view()
         self.assertIn('‘merge 2706’ (my pick)', row)
         self.assertIn('## Actionable (1)', text)
         for state in (dict(mergeable='CONFLICTING', mergeStateStatus='DIRTY'), dict(mergeable='UNKNOWN', mergeStateStatus='DIRTY')):
             text, row = view(**state)
-            self.assertTrue(row.endswith('| nothing, left: merge conflicts (‘changes’ is still open) |'), row)
+            self.assertIn('<br>Left: merge conflicts (‘changes’ is still open) |', row)
+            self.assertNotIn('conflict', columns(row)[1], 'a conflict with main is no reason against ready')
             self.assertIn('## Actionable (0)', text)
         for answer in ("Please don't yet: a check still runs.", 'Do not merge #2706 yet.', '#2706 is not ready to merge.'):
-            self.assertIn('| nothing, left: the last answer says not to merge yet (', view(answer)[1], answer)
+            self.assertIn('Left: the last answer says not to merge yet (', view(answer)[1], answer)
+            self.assertEqual(columns(view(answer)[1])[1], 'No: last answer says wait')
         for answer in ("I don't merge without your word.", 'It merges without a problem.'):
             self.assertIn('‘merge 2706’ (my pick)', view(answer)[1], answer)
         # A newer ask of the orchestrator replaces that answer.
@@ -1939,14 +1969,14 @@ class TableContent(unittest.TestCase):
             row = dict(q='is #2820 safe?', a='Do not merge it yet.', at=now-60, answer_at=now-30, source='session')
             answer, _ = self.view(2820, state=dict(headRefOid='abc1234ef'), **facts,
                                   history={'2820': dict(questions=[row], typed_questions=[row], unread=0)})
-            self.assertIn('nothing, left: the last answer says not to merge yet', self.row(answer, 2820))
+            self.assertIn('Left: the last answer says not to merge yet', self.row(answer, 2820))
 
     def conflict_rows(self, table, *numbers, said=None, conflict=True):
         (self.reports/'questions-3.md').write_text('| Reply | Question | Pick |\n|---|---|---|\n'+table)
         rows = [dict(q='is it safe?', a=said, at=time.time()+60, answer_at=time.time()+90, source='session')] if said else []
         answer, _ = self.view(*numbers, state=dict(mergeable='CONFLICTING', mergeStateStatus='DIRTY') if conflict else {},
                               history={str(n): dict(questions=rows, typed_questions=rows, unread=0) for n in numbers})
-        return [self.row(answer, n).rsplit(' | ', 1)[1][:-2] for n in numbers]
+        return [columns(self.row(answer, n))[0].rsplit('<br>', 1)[-1].split('** ')[-1] for n in numbers]
 
     def test_a_choice_with_its_own_meaning_keeps_its_pick_during_a_conflict(self):
         table = (f'| **merge without Kim** / **wait for Kim** | [#1968]({self.LINK}1968), Kim has not answered | merge without Kim |\n'
@@ -1971,14 +2001,155 @@ class TableContent(unittest.TestCase):
                  f'| **merge 2811** / **hold 2811** | [#2811]({self.LINK}2811), a search | merge 2811 |\n'
                  f'| **merge 2810** / **change 2810** | [#2810]({self.LINK}2810), a rule | merge 2810 |\n')
         self.assertEqual(self.conflict_rows(table, 2706, 2811, 2810),
-                         [f'nothing, left: merge conflicts (‘{w}’ is still open)' for w in ('changes', 'hold 2811', 'change 2810')])
+                         [f'Left: merge conflicts (‘{w}’ is still open)' for w in ('changes', 'hold 2811', 'change 2810')])
+
+    def test_words_he_dictated_or_typed_without_a_number_reach_the_right_pr(self):
+        """24 Dec 2026: four PRs he had just written about printed "none"."""
+        rows = self.history(
+            self.typed('<pasted_content id="a">\nok so for these %s2811 %s2816 So are you sure this was a real fault, and should we keep it? '
+                       'However, for 2816. Is that not just a phone fault?\n</pasted_content id="a">' % (self.LINK, self.LINK)),
+            self.said('**[#2811](%s2811) is a real fault.** Keep it.\n\n**[#2816](%s2816) is no phone fault either.**' % (self.LINK, self.LINK)),
+            self.typed(f'merge {self.LINK}1968'), self.typed('also ensure to tell the team when deployed'),
+            self.typed('merge and deploy for 25% and tell the team about this as well'), self.typed(f'I mean {self.LINK}2758'),
+            self.typed('what about the weather?'),
+            self.typed('t17y: hold the walk of #2795, a fix is coming'), self.typed(f't17y: please finish #2795, then tell me'),
+            self.typed(f'<pasted_content id="b">\n**READY** {self.LINK}2795 should we merge it?\n- CI green\n</pasted_content id="b">'),
+            self.typed(f'<pasted_content id="c">\n[from t9] {self.LINK}2795 is this done?\n</pasted_content id="c">'),
+            wanted=['2811', '2816', '1968', '2758', '2795'])
+        self.assertIn('are you sure this was a real fault', rows['2811'][0]['q'])
+        self.assertEqual(rows['2816'][0]['verbatim_q'], 'However, for 2816. Is that not just a phone fault?')
+        self.assertIn('is no phone fault either', rows['2816'][0]['a'])
+        self.assertEqual([r['q'] for r in rows['1968']], ['merge #1968', '#1968 also ensure to tell the team when deployed'])
+        self.assertEqual([r['q'] for r in rows['2758']], ['#2758 merge and deploy for 25% and tell the team about this as well'])
+        self.assertEqual(rows['2795'], [], 'an agent never speaks for him')
+        for text in (f'READY {self.LINK}2795 every check passes, merge it?', f'[box/t9c] {self.LINK}2795 is the walk done?'):
+            for sent in (text, f'<pasted_content id="e">\n{text}\n</pasted_content id="e">'):
+                self.assertEqual(ps._own_words(sent), '', sent)
+        import typed_messages, decision_ledger
+        pasted = f'<pasted_content id="d">\nmerge {self.LINK}2811\n</pasted_content id="d">'
+        self.assertTrue(ps._own_words(pasted))
+        self.assertEqual(decision_ledger.explicit_orders(typed_messages.own_text(pasted)), [], 'shown, never an order')
+
+    def test_a_follow_up_ends_after_five_minutes_and_after_a_message_about_two_prs(self):
+        for gap, first, belongs in ((60, 'merge #2811', True), (600, 'merge #2812', False), (60, 'merge #2813 and #2816', False)):
+            number = first[7:11]
+            events = [self.typed(first)]
+            self.clock += gap
+            rows = self.history(*events, self.typed('also tell the team'), wanted=[number, '2816'])
+            self.assertEqual(any('tell the team' in r['q'] for r in rows[number]), belongs, (gap, first))
+
+    def test_an_order_says_done_or_doing_and_a_later_line_replaces_an_answer_only_to_correct_it(self):
+        rows = self.history(
+            self.typed('merge #2806'), self.said('#2806 is queued, third in line.'),
+            self.typed('drop the grey line in #2789'), self.said('The grey line is removed from #2789.'),
+            self.typed('close #2790'),
+            self.typed('does #2811 keep the old search?'), self.said('Yes, #2811 keeps the old search.'),
+            self.said('The old search in #2811 now runs its checks.'),
+            self.typed('does #2816 keep the old search?'), self.said('Yes, #2816 keeps the old search.'),
+            self.said('Correction: #2816 drops the old search on phones.'),
+            self.typed('#2747 what changes for a member?'), self.said('#2747 changes two things for a member:\n- The grey line goes.\n- The limit goes.'),
+            wanted=['2806', '2789', '2790', '2811', '2816', '2747'])
+        last = {n: ps.glance_pairs(dict(typed_questions=r), n)[-1][1:] for n, r in rows.items()}
+        self.assertEqual((last['2806'][0], last['2806'][2]), ('You said', 'Doing: is queued, third in line.'))
+        self.assertEqual(last['2789'][2], 'Done: The grey line is removed from #2789.')
+        self.assertEqual(last['2790'][2], 'Doing: no report yet')
+        self.assertEqual(last['2811'][2], 'A: Yes, #2811 keeps the old search.')
+        self.assertEqual(last['2816'][2], 'A: Correction: #2816 drops the old search on phones.')
+        self.assertEqual(last['2747'][2], 'A: changes two things for a member: The grey line goes. The limit goes.')
+        rows = self.history(
+            self.typed('merge when ready #2801'), self.said('I removed the first line and changed the old one.'),
+            self.said('#2801 is ready to merge and only needs your yes.'),
+            self.typed('merge #2802'), self.said('#2802 is merged and live.'), self.typed('i want to try #2803'), self.said('Done.'),
+            self.typed('drop the old card too'), self.typed(f'I mean {self.LINK}2804'), self.typed(f'I mean {self.LINK}2804'),
+            self.typed('merge #2805'), self.said('The live walk of #2805 is done.'),
+            self.typed('merge #2807'), self.said('I removed the old line from #2807.'),
+            wanted=['2801', '2802', '2803', '2804', '2805', '2807'])
+        self.assertEqual({n: [pair[3] for pair in ps.glance_pairs(dict(typed_questions=r), n)] for n, r in rows.items()},
+                         {'2801': ['Doing: is ready to merge and only needs your yes.'], '2802': ['Done: is merged and live.'],
+                          '2803': ['Doing: no report yet'], '2804': ['Doing: no report yet'],
+                          '2805': ['Doing: The live walk of #2805 is done.'], '2807': ['Doing: no report yet']})
+        for later, shown in (('The old search is quicker now.', 'A: Yes, it stays.'), ('Correction: it goes.', 'A: Correction: it goes.')):
+            row = dict(q='does the old search stay?', a='Yes, it stays.', later=later, at=1, source='session')
+            self.assertEqual(ps.glance_pairs(dict(typed_questions=[row]), '7')[0][3], shown)
+        # An order typed in a chat this read does not cover still shows, once.
+        signed = [dict(action='hold', status='pending', quote='hold 2820 until Friday', at=5), dict(action='merge', status='done', quote='merge 2820', at=4)]
+        self.assertEqual(ps.glance_pairs(dict(typed_questions=[], decisions=signed), '2820'), [(5, 'You said', 'hold 2820 until Friday', 'Doing: held')])
+
+    def test_a_long_pair_is_cut_between_words_and_stays_one_line(self):
+        long = dict(q='x', verbatim_q='Does the first screen keep '+'every single visible choice '*12+'?', a='Yes, '+'it keeps the visible choice '*12, at=1, source='session')
+        (_, _, asked, answer), = ps.glance_pairs(dict(typed_questions=[long]), '7')
+        for text, limit in ((asked, ps.ASKED_SHOWN), (answer, ps.ANSWER_SHOWN+3)):
+            self.assertLessEqual(len(text), limit+1)
+            self.assertRegex(text, r'(?:every|single|visible|choice|it|keeps|the)…$')
+
+    def test_rows_stand_by_their_effect_and_then_by_the_step_they_touch(self):
+        lines = {'Effect: +12 buyers a week (400 a week x 30% x 10% lift)': 12, '**Effect:** -1,200 buyers a week lost until fixed (link)': -1200,
+                 'Effect: +4 buyers a week': None, 'Some effect: +4 buyers': None, '': None, None: None,
+                 'Text first.\n- Effect: +2.5 buyers a week (measured, link)\nMore.': 2.5}
+        for body, number in lines.items():
+            self.assertEqual(ps.effect_of(body), number, body)
+        titles = {1: 'Agents answer without lectures', 2: 'Voice mode in the chat', 3: 'The upgrade card stays in view', 4: 'The first result has a lower bar',
+                  5: 'A steadier sign-up screen', 6: 'Apple Pay on a computer', 7: 'A quiet fix', 8: 'A small gain', 9: 'A big gain', 10: 'The form loses buyers'}
+        prs = [dict(number=n, title=t, effect={8: 2, 9: 40, 10: -3}.get(n)) for n, t in titles.items()]
+        self.assertEqual([p['number'] for p in sorted(prs, key=lambda p: (ps.effect_rank(p), p['number']))], [10, 9, 8, 6, 5, 4, 3, 2, 1, 7])
+
+    def test_other_peoples_open_prs_stand_grouped_per_person_with_links(self):
+        others = dict(issueCount=5, nodes=[dict(number=n, title=f'[ABC-{n}] fix(app): Their change', url=f'{self.LINK}{n}', author=dict(login=who))
+                                           for n, who in ((31, 'zoe'), (32, 'kim'), (33, 'kim'))])
+        data = dict(snapshot(), prs=[pr(2706)], authored_open=[2706], review_requested=[], session_prs=[], others=others)
+        facts = dict(actions={}, owners={}, orders=[], unknown=False, history={'2706': dict(questions=[], unread=0)})
+        answer = ps.render_orchestrator(data, facts)
+        table = ps.split_glance_table(answer)[0].splitlines()
+        self.assertEqual(table[3:], [f'| kim (2) | [#33 Their change]({self.LINK}33)<br>[#32 Their change]({self.LINK}32) | - | Theirs |',
+                                     f'| zoe (1) | [#31 Their change]({self.LINK}31) | - | Theirs |', '| Others | 2 more open, not listed | - | Theirs |'])
+        ps.verify_answer(data, answer, require_glance=True)
+
+    def test_a_conflict_with_main_never_makes_a_proven_change_not_ready(self):
+        behind = dict(mergeable='CONFLICTING', mergeStateStatus='DIRTY', headRefOid='abc1234ef')
+        for state, verdict, pick in ((behind, 'Yes', 'Fixing'), (dict(behind, mergeable='MERGEABLE', mergeStateStatus='BEHIND'), 'Yes', 'Fixing'),
+                                     (dict(headRefOid='abc1234ef'), 'Yes', 'Merge now: ‘merge #2820’'),
+                                     (dict(behind, isDraft=True), 'No: draft', 'Fixing'), (dict(behind, headRefOid='fff'), 'No: no proof at this head', 'Fixing'),
+                                     (dict(headRefOid='abc1234ef', reviewDecision='CHANGES_REQUESTED'), 'No: changes requested', 'Fixing')):
+            answer, _ = self.view(2820, state=state, ready={'2820': [['report', 'abc1234']]})
+            self.assertEqual(columns(self.row(answer, 2820))[1:], (verdict, pick), state)
+            self.assertLessEqual(len(verdict.removeprefix('No: ').split()), 5)
+
+    def test_a_conflict_beside_an_open_merge_word_is_no_answer_that_says_wait(self):
+        self.reports.joinpath('questions-4.md').write_text(f'- #2820 rules ({self.LINK}2820): `merge 2820` (rec) / `hold 2820`.\n')
+        dirty = dict(mergeable='CONFLICTING', mergeStateStatus='DIRTY', headRefOid='abc1234ef')
+        answer, _ = self.view(2820, state=dirty, ready={'2820': [['report', 'abc1234']]})
+        self.assertEqual(columns(self.row(answer, 2820)), ('Left: merge conflicts (‘hold 2820’ is still open)', 'Yes', 'Fixing'))
+        said = dict(q='is it safe?', a='Do not merge it yet.', at=time.time()+60, answer_at=time.time()+90, source='session')
+        answer, _ = self.view(2820, state=dirty, ready={'2820': [['report', 'abc1234']]},
+                              history={'2820': dict(questions=[said], typed_questions=[said], unread=0)})
+        self.assertEqual(columns(self.row(answer, 2820))[1], 'No: last answer says wait')
+
+    def test_what_reply_words_leave_behind_is_no_question(self):
+        self.reports.joinpath('questions-5.md').write_text(f'- [#2820]({self.LINK}2820) · `share key` (rec) / `separate key`?\n')
+        self.assertTrue(columns(self.row(self.view(2820)[0], 2820))[0].startswith('**Which one?** ‘share key’ (my pick)'))
+        for line in ('- #2816: `merge 2816` / `hold 2816`?', '`merge 2816` · `hold 2816`?'):
+            self.assertEqual(ps.ask_question(line, '2816'), '', line)
+
+    def test_an_old_view_keeps_its_verdict_and_pick_but_offers_no_merge_word(self):
+        data = dict(snapshot(), prs=[dict(pr(3), headRefOid='abc1234ef')], authored_open=[3], review_requested=[], session_prs=[])
+        facts = dict(actions={'3': dict(kind='merge', head='abc1234ef', at=1, replies=['merge #3'])}, owners={}, orders=[], unknown=False,
+                     history={'3': dict(questions=[], unread=0)}, ready={})
+        saved = dict(snapshot=data, facts=facts, phase='complete', questions_at=time.time()-1320, refresh_end_at=time.time()-1320)
+        answer = ps.render_orchestrator(data, ps.cached_projection(data, saved, live=True))
+        self.assertEqual(columns(self.row(answer, 3)), ('-', 'Yes', 'Merge now, being refreshed'))
+        self.assertIn('(22 min ago).', answer)
+
+    def test_titles_are_eight_plain_words_at_most_without_a_ticket_number(self):
+        for title, shown in (('[ABC-1] [ABC-2] The yearly plan covers two: a free seat for the partner', 'The yearly plan covers two: a free seat…'),
+                             ('fix(cache): Keep the choice', 'Keep the choice')):
+            self.assertEqual(ps.glance_heading(dict(number=1, title=title, url='u')), f'[PR #1 {shown}](u)')
 
     def test_first_call_without_saved_data_lists_every_pr_and_exits_zero(self):
         self.standing_list()
         answer, code = self.view(2706, 2820, saved=False, error=6)  # the list needs six seconds on a busy Mac
         self.assertEqual(code, 0)
-        self.assertIn('| not read yet | ‘merge 2706’ (my pick)', self.row(answer, 2706))
-        self.assertTrue(self.row(answer, 2820).endswith('| not read yet | being refreshed |'))
+        self.assertIn('| not read yet<br>**Merge it now?** ‘merge 2706’ (my pick)', words(self.row(answer, 2706)))
+        self.assertTrue(self.row(answer, 2820).endswith('| Fixing, being refreshed |'))
         warm, code = self.view(2706, 2820, error=5)
         self.assertEqual(code, 0)
         self.assertNotIn('Saved PR list', warm, 'a warm call waits long enough for the live list')

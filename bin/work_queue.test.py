@@ -2136,6 +2136,15 @@ class QueueLock(unittest.TestCase):
         last = [json.loads(x) for x in Path(os.environ['AGENT_ORCHESTRATOR_LOG']).read_text().splitlines()]
         self.assertEqual([(x['rows'], x['reasons']) for x in last if x['t'] == 'queue-held'][-1], (50, {'look first': 50}))
 
+    def test_a_row_that_finds_no_machine_is_written_down_once_per_reason(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(wq, 'workers_path', return_value=Path(tmp) / 'workers.json'):
+            self.assertTrue(wq.refusal_changed('job', {'box': 'load backlog 1.62 per vCPU'}))
+            self.assertFalse(wq.refusal_changed('job', {'box': 'load backlog 2.4 per vCPU'}), 'another number is no other reason')
+            self.assertTrue(wq.refusal_changed('job', {'box': 'agent cap: 4 of 4'}))
+            self.assertTrue(wq.refusal_changed('other', {'box': 'agent cap: 4 of 4'}))
+            (Path(tmp) / 'queue-refusals.json').write_text('[')
+            self.assertTrue(wq.refusal_changed('job', {'box': 'agent cap: 4 of 4'}), 'an unreadable file writes it again')
+
     def test_the_prompt_line_never_offers_a_row_that_waits_for_a_look(self):
         held = [dict(row('held %d' % i), discovery_hold=hold) for i, hold in enumerate(wq.LOOK_HOLDS)]
         self.assertEqual(wq.queue_reminder(held), '')
@@ -3238,6 +3247,130 @@ class NoDuplicateLaunch(unittest.TestCase):
                 patch('sys.stdout', io.StringIO()) as out:
             self.assertEqual(worker_launch.main(['--name', 'team-testers-split', '--cwd', str(self.root), 'x']), 2)
         self.assertIn('already running as asus/t64', out.getvalue())
+
+class MaybeStartedClaim(unittest.TestCase):
+    """24 Dec 2026: a launch that ended unverified put its queue row back, ready to start a second worker."""
+    setUp = NoDuplicateLaunch.setUp
+    BRIEF = NoDuplicateLaunch.BRIEF
+
+    def test_a_start_that_may_exist_holds_the_row_until_the_worker_is_found(self):
+        wq.write([dict(self.parked, asked_by='t5', auto_launch=True, asked_at=0)])
+        token, _ = wq.claim_for_hand_launch('team-testers-split', None, self.BRIEF, [])
+        wq.finish_hand_launch(token, None, 'maybe started, do not launch again: look at box first')
+        row = wq.alloc.read_parked()[0]
+        self.assertEqual((row['state'], row.get('discovery_hold', '')[:13], row.get('asked_by')),
+                         ('queued', 'maybe started', None))
+        wq.bind_row(row, 't9', 'found by name')
+        self.assertNotIn('discovery_hold', row)
+
+
+class NamedLaunchBehindAPause(unittest.TestCase):
+    """24 Dec 2026: a named high-priority launch found no room, went into a paused queue and never started; nobody
+    was told."""
+    setUp = ClaimedLaunch.setUp
+
+    def job(self, label='named-fix', **over):
+        root = self.row['cwd']
+        return dict(dict(label=label, cwd=root, project_root=root, boundary='work', brief='Fix the script.', size='small',
+                         agent='codex', platform='any', priority='high', kind='general', asked_by='t5',
+                         not_started='all full'), **over)
+
+    def reconcile(self, event, subscriptions=True, restarting=False):
+        import argparse
+        from contextlib import ExitStack
+        started = []
+        def start(request, *, placement, before_start):
+            before_start()
+            started.append(request.label)
+            return 0, {'address': 'box/t%d' % (80 + len(started))}
+        with ExitStack() as stack:
+            for target, value in [('worker_launch.repo_boundary', 'work'), ('worker_liveness.hc_json', {'terminals': []}),
+                                  ('obligations.collect', ([], 0)), ('obligations._ledger_text', ''),
+                                  ('worker_launch.checkout_origin', 'git@example.test:team/test.git'),
+                                  ('session_rotate.restart_running', restarting)]:
+                stack.enter_context(patch(target, return_value=value))
+            stack.enter_context(patch('worker_launch.targets', side_effect=lambda on, run: (on, on)))
+            stack.enter_context(patch('worker_launch.destination_cwd', side_effect=lambda cwd, on, run, **kw: cwd))
+            stack.enter_context(patch.object(wq, 'open_prs', return_value=[]))
+            stack.enter_context(patch('subscription_balance.load_subs', return_value=[] if subscriptions else ['a']))
+            stack.enter_context(patch('subscription_balance.decide', return_value={'order': []}))
+            stack.enter_context(patch('quota_resume.soft_stop', return_value=False))
+            stack.enter_context(patch('worker_launch.launch', side_effect=start))
+            result = wq.reconcile_event(argparse.Namespace(root=self.row['cwd'], session='s', event_id=event, json=True))
+        return result, started
+
+    def pause(self):
+        self.addCleanup(wq.pause_path().unlink, missing_ok=True)
+        wq.atomic_file.write_text(wq.pause_path(), json.dumps({'reason': 'the clock repair', 'until': wq.now_ts() + 3600,
+                                                                'by': 't1'}))
+
+    def test_a_named_launch_starts_behind_a_pause_and_an_ordinary_row_does_not(self):
+        wq.write([dict(row('ordinary row'), cwd=self.row['cwd'], agent='codex', priority='high')])
+        wq.enqueue_busy_launch(self.job())
+        self.pause()
+        result, started = self.reconcile('e1')
+        self.assertEqual(started, ['named-fix'], result)
+        self.assertEqual({r['label']: r['state'] for r in wq.alloc.read_parked()},
+                         {'ordinary row': 'queued', 'named-fix': 'running'})
+        self.assertNotIn('asked_by', wq.alloc.read_parked()[1])   # started: no late message is owed
+        result, started = self.reconcile('e2')
+        self.assertEqual(started, [], result)
+        self.assertIn('the clock repair', result['held'])
+
+    def test_quota_and_a_restart_still_hold_a_named_launch_behind_a_pause(self):
+        wq.write([])
+        wq.enqueue_busy_launch(self.job())
+        self.pause()
+        for event, held in (('e1', dict(subscriptions=False)), ('e2', dict(restarting=True))):
+            result, started = self.reconcile(event, **held)
+            self.assertEqual(started, [], result)
+        self.assertEqual(wq.alloc.read_parked()[0]['state'], 'queued')
+
+    def test_the_claimed_launch_of_an_ordinary_row_waits_for_the_pause(self):
+        self.pause()
+        with patch.object(wq, 'agent_terminals', return_value=[]), patch.object(wq, 'prepare_launch', return_value=1) as prepare, \
+                patch('sys.stdout', io.StringIO()):
+            self.assertEqual(wq.cmd_launch(self.args), 75)
+            prepare.assert_not_called()
+            wq.write([dict(self.row, auto_launch=True)])
+            wq.cmd_launch(self.args)
+            prepare.assert_called_once()
+
+    def test_the_caller_is_told_once_when_a_named_launch_stays_unstarted(self):
+        wq.write([dict(row('ordinary row'), at=0)])
+        wq.enqueue_busy_launch(self.job())
+        wq.enqueue_busy_launch(self.job('slow-fix', priority='normal'))
+        sent = []
+        def send(argv, **kw):
+            sent.append(argv)
+            return subprocess.CompletedProcess(argv, 0)
+        now = wq.now_ts()
+        with patch.object(wq.alloc, 'run_hc', side_effect=send):
+            for minutes, want in ((9, 0), (11, 1), (29, 1), (31, 2), (90, 2)):
+                with patch.object(wq, 'now_ts', return_value=now + minutes * 60):
+                    wq.tell_late()
+                self.assertEqual(len(sent), want, minutes)
+        self.assertEqual(sent[0][:3], ['hc', 'send', 't5'])
+        for words in ('NOT STARTED', 'named-fix', 'all full', 'queue'):
+            self.assertIn(words, sent[0][3])
+
+    def test_a_reconcile_event_sends_the_late_notice(self):
+        import argparse
+        args = argparse.Namespace(root=self.row['cwd'], session='s', event_id=None, json=True, drain_capacity=False)
+        with patch.object(wq, 'reconcile_event', return_value={'held': 'x'}), patch.object(wq, 'tell_late') as late, \
+                patch('sys.stdout', io.StringIO()):
+            wq.cmd_reconcile(args)
+        late.assert_called_once()
+
+    def test_asking_again_by_name_marks_a_waiting_row_and_no_other(self):
+        wq.write([row('old row'), dict(row('held row', state='waiting-human'), worker='mac/t2')])
+        wq.mark_asked('old row', {'asked_by': 't9', 'not_started': 'all full'})
+        wq.mark_asked('held row', {'asked_by': 't9'})
+        self.assertEqual(wq.mark_asked('gone row', {}), 'queued')
+        rows = {r['label']: r for r in wq.alloc.read_parked()}
+        self.assertEqual((wq.asked_by_name(rows['old row']), rows['old row']['asked_by']), (True, 't9'))
+        self.assertFalse(wq.asked_by_name(rows['held row']))
+
 
 if __name__ == '__main__':
     unittest.main()

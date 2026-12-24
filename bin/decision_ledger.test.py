@@ -1323,6 +1323,71 @@ def deferred_intake_cases(dl):
             dl.drain_intakes(root,[])
 
 
+def test_a_leaning_is_his_word_and_his_question_the_only_condition(dl):
+    """24 Dec 2026: he asked whether a fix was needed and said it was worth merging; he had to give the word again, twice."""
+    two = f"ok so for these {REPO}2811 {REPO}2816 "
+    lean = ("So, are you sure that this was a real problem, and should we keep this fix? Um, but I think we should, because it also "
+            "helps elsewhere. So for 28, 11, I think maybe it's worth merging in. However, for 2816. Um, is that not just a phone fault?")
+    for text, want in (
+            (two + lean, [("2811", True)]),
+            (two + "I think we should merge 2816", [("2816", False)]),
+            (f"{REPO}2811 does it cost more? i'd lean towards merging it", [("2811", True)]),
+            (f"{REPO}2811 i think we should merge this in anyway", [("2811", False)]),
+            (two + "should we merge 2816?", []), (f"{REPO}2816 maybe later", []), (two + "I think it's worth merging in", []),
+            ("For #2811 and #2816 I think we should merge both", [("2811", False), ("2816", False)]),
+            (f"{REPO}2816 is that not just a phone fault?", []), (f"{REPO}2816 do you think we should merge it?", []),
+            (f"{REPO}2816 i don't think we should merge it", []), (f"{REPO}2816 i think we should not merge this", []),
+            (f"{REPO}2816 i think it's worth merging later", []), (f"{REPO}2816 i think we should merge main into it", []),
+            (f"{REPO}2816 i think we should merge it once the walk is done", []),
+            (f"{REPO}2816 i think we could merge it with #2811", []), (f"{REPO}2816 i think it's less worth merging", []),
+            (f"merge {REPO}2811 i think it's worth merging", [])):   # the order itself is logged, once
+        got = [(n, asked) for n, _, asked in dl.leanings(text)]
+        check(got == want, f"leaning {text[-70:]!r} gave {got}, not {want}")
+    # Kinds of thing a person dictates that are no leaning of his. A wrong merge is far worse than a missed one.
+    one = f"{REPO}2816 "
+    for text in ("i think Sam wants to merge it", "i think Sam is leaning towards merging it", "Sam says i think we should merge it",
+                 "the reviewer wrote \"i think we should merge it\"", "if the walk passes i think we should merge it",
+                 "i think we should merge it, but only after Sam looks", "i think it's worth merging if Sam agrees",
+                 "i think we should merge it. actually no", "i think we should merge it. It is small. But check the phone first.",
+                 "i thought it was worth merging", "i think we should have merged it last week",
+                 "i think we should work out how to merge it", "i think it's hardly worth merging", "i'm not leaning towards merging it",
+                 "is it true i think we should merge it", "i think we should merge it in the morning", "hold off, i think we should merge it",
+                 "i think the question is whether we should merge it", "i think Sam should merge it",
+                 "i think we should merge the two helpers in it", "i guess we could merge it", "i think we should merge it, scratch that",
+                 "i think it's worth merging, or not", "i doubt i'd say it's worth merging",
+                 "i think we should merge it. Kidding.", "i think we should merge it. Hmm, let me sleep on it.", "i think it's worth merging. Ask Sam.",
+                 "am i right that i think we should merge it", "tell Sam i think we should merge it", "my boss thinks i think we should merge it",
+                 "i think Sam feels we should merge it", "i think we should merge it because it helps, after the walk",
+                 "i didnt say i think we should merge it", "i think we should merge it since it isnt risky yet"):
+        check(dl.leanings(one + text) == [], f"no leaning of his, yet read as one: {text!r} gave {dl.leanings(one + text)}")
+    check(dl.leanings(two + "i think we should merge one of them, 2811 or 2816") == [], "one of two is neither")
+    for text in ("i think it's worth merging in because it also helps elsewhere", "i'm leaning towards merging it, what do you think?",
+                 "i think for 2816 it's worth merging", "I'd say we should probably merge this one. Is it safe?",
+                 "i think we should merge it. But is it safe?"):
+        check([n for n, _, _ in dl.leanings(one + text)] == ["2816"], f"his leaning was missed: {text!r}")
+    for text in ("so i said merge 2816 and it broke", "i said merge 2816 but that was a mistake", "as i said merge 2816 would break it",
+                 "i said merge 2816?", "i said merge 2816 to Sam?"):
+        got = [n for n, _, _ in dl.explicit_orders(text)]
+        check(got == [], f"{text!r} is no order to repeat: {got}")
+    for text, want in ((f"i said merge {REPO}2823 what's stopping you?", ["2823"]), ("I already told you to merge #2811. right?", ["2811"]),
+                       ("did i say merge #2811?", []), ("i didn't say merge #2811", []), ("i said maybe merge #2811?", []),
+                       ("i said don't merge #2811", []), ("who said merge #2811?", [])):
+        got = [n for n, _, _ in dl.explicit_orders(text)]
+        check(got == want, f"repeated order {text!r} gave {got}, not {want}")
+    pasted = f'<pasted_content id="1">{two}{lean}</pasted_content id="1">'
+    check(dl.leanings(dl.typed_only(pasted)) == [], "a pasted leaning may be anyone's")
+    root = TMP / "lean-project"
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    def said(text):
+        before = len(dl.replay(root))
+        dl.record(root, {"session_id": "s-lean", "prompt": text}, prs=[])
+        return [(d["action"], d["pr"], d["condition"]) for d in list(dl.replay(root).values())[before:]]
+    check(said(two + lean) == [("merge", "2811", dl.ANSWER_FIRST)], "the leaning was not logged once, with its condition")
+    check("Answer it first" in dl.surface_text(dl.ready(root, "s-lean", prs=[{"number": "2811"}])), "the agent is not told the order of steps")
+    got = said("don't merge before i tell you. for #2830 i think it's worth merging in")
+    check([row[0] for row in got] == ["hold"], f"a hold in the same message wins: {got}")
+
+
 def test_a_report_on_merged_work_holds_nothing_and_unclear_wording_still_holds(dl):
     """18 Dec 2026: "you didn't message sam after merging" switched a standing merge order off for every PR."""
     t = dl._typed()
@@ -1341,6 +1406,13 @@ def test_a_report_on_merged_work_holds_nothing_and_unclear_wording_still_holds(d
                  "you didn't message sam after merging, don't merge 2704",
                  "you didn't test it after merging so hold 2704"):
         check(t.holds(hold, "2704"), "a hold was lost: " + hold)
+
+
+def test_a_word_about_all_he_asked_is_no_merge_order(dl):
+    for quote in ("ensure you deploy all what was asked", "deploy everything i asked for", "ship all that I wanted this week"):
+        assert dl.orders_nothing(quote), quote
+    for quote in ("deploy all", "merge #12 and deploy all what was asked", "merge everything that is green", "deploy it as i asked"):
+        assert not dl.orders_nothing(quote), quote
 
 
 def test_a_typed_hold_always_wins_and_agent_text_orders_nothing(dl):
@@ -2527,9 +2599,11 @@ def main() -> int:
                "prompt": "merge #1830"})
     check(any(d["pr"] == "1830" and d.get("kind") == "explicit" for d in dl.replay(PROJECT).values()),
           "his own 'merge #1830' after the paste was not logged")
+    test_a_leaning_is_his_word_and_his_question_the_only_condition(dl)
     test_a_report_on_merged_work_holds_nothing_and_unclear_wording_still_holds(dl)
     test_an_unreadable_history_grants_nothing(dl)
     hold_binding_cases(dl)
+    test_a_word_about_all_he_asked_is_no_merge_order(dl)
     test_a_typed_hold_always_wins_and_agent_text_orders_nothing(dl)
     test_worker_role_envelopes_never_supply_own_words(dl)
     test_an_unnamed_merge_order_lapses_after_a_day(dl)

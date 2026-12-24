@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -665,6 +666,187 @@ class Fleet(unittest.TestCase):
         self.assertEqual(run.call_args.args[0][-1], "auto")
         self.assertIn("0.6 GiB", out["pressure"])
         self.assertTrue(out["auto"][0].startswith("parked t2"))
+
+
+class Unclear(unittest.TestCase):
+    """What the tick can't decide goes on one list with its owner and reason; only a proven ended owner's things go."""
+    ENDED, LIVE = "aaaaaaaa-1111-4111-8111-111111111111", "bbbbbbbb-2222-4222-8222-222222222222"
+
+    def setUp(self):
+        import ended_sessions
+        self.e = ended_sessions
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        self.state = self.root / "state"
+        self.projects = self.root / "projects"
+        logs = {}
+        for sid in (self.ENDED, self.LIVE):
+            logs[sid] = self.root / (sid + ".jsonl")
+            logs[sid].write_text("{}\n")
+        for obj, name, value in [(r, "STATE", self.state), (r, "SESSION_ENV", self.root / "session-env"),
+                                 (r.learning, "PROJECTS", self.projects)]:
+            p = patch.object(obj, name, value)
+            self.addCleanup(p.stop)
+            p.start()
+        for obj, name, value in [(self.e, "live_sessions", {self.LIVE}), (self.e, "paused_sessions", set()),
+                                 (self.e, "transcripts", logs)]:
+            p = patch.object(obj, name, return_value=value)
+            self.addCleanup(p.stop)
+            p.start()
+        env = patch.dict(os.environ, {"HOME": str(self.root), "GIT_AUTHOR_NAME": "t", "GIT_COMMITTER_NAME": "t",
+                                      "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_EMAIL": "t@example.invalid",
+                                      "AGENT_STATE_RETENTION": "off", "AGENT_SESSION_REAPER_DOCKER": "off"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.repo = self.root / "repo"
+        self.git(self.root, "init", "-q", "-b", "main", str(self.repo))
+        self.git(self.repo, "commit", "-q", "--allow-empty", "-m", "one")
+        self.git(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git(self.repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+
+    def git(self, where, *args):
+        return subprocess.run(["git", "-C", str(where), *args], capture_output=True, text=True, check=True).stdout.strip()
+
+    def test_a_temporary_ref_goes_only_when_its_session_ended_and_its_commit_is_held(self):
+        import task_refs
+        lone = self.git(self.repo, "commit-tree", self.git(self.repo, "write-tree"), "-m", "lone")
+        for sid, ref, target in [(self.ENDED, "refs/tmp/held", "HEAD"), (self.ENDED, "refs/tmp/lone", lone),
+                                 (self.LIVE, "refs/tmp/live", "HEAD"), ("", "refs/tmp/nobody", "HEAD")]:
+            with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": sid}):
+                task_refs.create(str(self.repo), "task-" + ref.rsplit("/", 1)[1], ref, target)
+        refs = lambda: self.git(self.repo, "for-each-ref", "--format=%(refname)", "refs/tmp").split()
+        dry = r.task_ref_pass(str(self.repo), True)
+        self.assertEqual(len(refs()), 4, "a preview deletes nothing")
+        self.assertEqual([x.split()[2] for x in dry["removed"]], ["refs/tmp/held"])
+        out = r.task_ref_pass(str(self.repo), False)
+        self.assertEqual(refs(), ["refs/tmp/live", "refs/tmp/lone", "refs/tmp/nobody"])
+        self.assertEqual(out["removed"], ["refs/tmp/held " + self.git(self.repo, "rev-parse", "HEAD")])
+        whys = {row["item"].split()[0]: row["why"] for row in out["unclear"]}
+        self.assertEqual(sorted(whys), ["refs/tmp/lone", "refs/tmp/nobody"], "a live session's ref is not unclear")
+        self.assertIn("no branch or tag", whys["refs/tmp/lone"])
+        with patch.object(self.e, "live_sessions", return_value=None):
+            self.assertEqual(r.task_ref_pass(str(self.repo), False)["removed"], [], "no session list, nothing goes")
+
+    def test_a_kept_worktree_is_listed_only_when_no_owner_is_plain(self):
+        tree = self.root / "kept"
+        tree.mkdir()
+        old = time.time() - 30 * 3600
+        os.utime(tree, (old, old))
+        ctx = {"main": str(self.repo), "exclude": [], "cwds": set(), "now": time.time()}
+        wt = {"worktree": str(tree)}
+        row = lambda why="tip not merged", c=ctx, w=wt: r.unclear_worktree(w, why, c, {self.LIVE})
+        self.assertEqual((row()["owner"], row()["why"], row()["class"]), ("unknown", "tip not merged", "worktree"))
+        folder = r.project_dir(str(tree))
+        folder.mkdir(parents=True)
+        (folder / (self.ENDED + ".jsonl")).write_text("{}")
+        self.assertEqual(row()["owner"], "ended session " + self.ENDED)
+        (folder / (self.LIVE + ".jsonl")).write_text("{}")
+        self.assertIsNone(row(), "a live session owns it")
+        (folder / (self.LIVE + ".jsonl")).unlink()
+        for why in ("backs an open PR (branch x)", "named after open PR #7", "active in the last 24 h", "main checkout"):
+            self.assertIsNone(row(why), why)
+        self.assertIsNone(row(c={**ctx, "cwds": {str(tree / "x")}}), "a process inside")
+        self.assertIsNone(row(c={**ctx, "cwds": None}))
+        self.assertIsNone(row(w={**wt, "locked": "agent (pid 1 start Sat Dec  5 22:00:12 2026)"}, why="locked"))
+        self.assertEqual(row(w={**wt, "locked": "evidence held"}, why="locked")["why"], "locked")
+        os.utime(tree, None)
+        self.assertIsNone(row(), "written today")
+
+    def test_a_preview_lists_the_kept_worktree_and_writes_no_learning_record(self):
+        tree = self.root / "wt"
+        self.git(self.repo, "worktree", "add", "-q", "-b", "side", str(tree))
+        (tree / "f.txt").write_text("unique")
+        self.git(tree, "add", "f.txt")
+        self.git(tree, "commit", "-q", "-m", "unique")
+        (self.root / "session-env" / self.ENDED).mkdir(parents=True)
+        os.utime(self.root / "session-env" / self.ENDED, (0, 0))
+        old = time.time() - 30 * 3600
+        with patch.object(r, "pr_list", return_value=[]), patch.object(r, "cwd_snapshot", return_value=set()), \
+             patch.object(r, "newest_activity", return_value=old), \
+             patch.object(r.learning, "classify") as classify, patch.object(r.learning, "covered", return_value=False), \
+             patch.object(r.learning, "classify_state", return_value=0) as states, \
+             patch.object(r.learning, "pending", return_value=[]), patch.object(r.learning, "prune_state", return_value={}):
+            dry = r.sweep(str(self.repo), [], True)
+            self.assertEqual((classify.call_count, states.call_count), (0, 0), "a preview classifies nothing")
+            r.sweep(str(self.repo), [], False)
+            self.assertEqual(states.call_count, 1)
+        self.assertEqual([(x["item"], x["why"], x["since"]) for x in dry["unclear"]], [(str(tree), "tip not merged", old)])
+        self.assertGreaterEqual(dry["cpu_s"], 0)
+
+    def test_the_list_keeps_what_an_unrun_source_said_and_counts_day_old_leftovers(self):
+        repo, other = str(self.repo), str(self.root / "gone")
+        first = [{"repo": repo, "unclear": [{"class": "worktree", "item": "/w", "owner": "unknown", "why": "tip not merged",
+                                             "since": 1000}], "refs_without_receipt": ["refs/qg/x", "unread: OSError"],
+                  "orphan_workers": {"kept": {"41": "no launch receipt binds this orphan to an ended task", "42": "live"}}},
+                 {"repo": other, "refs_without_receipt": ["refs/qg/y"]},
+                 {"repo": "", "ended_sessions": {"after": {}, "kept": {"/tmp/a": "waits to be read, it holds files of its own: x",
+                                                              "/tmp/b": self.e.NAMED,
+                                                              "/tmp/c": "a program runs or has a file open in it"},
+                                                  "retained_owners": {"/tmp/a": {"session": self.ENDED}},
+                                                  "programs": {"unknown_owner": {"43": "node in /tmp/z"}}}},
+                 {"repo": "", "test_browser": {"ports": {"9222": {"unclear": [{"item": "tab x", "owner": "unknown",
+                                                                              "why": "unlabelled"}]}}}}]
+        numbers = r.tick_numbers(first, [repo], 5000)
+        items = json.loads((self.state / "unclear.json").read_text())["items"]
+        self.assertEqual(sorted(x["item"] for x in items),
+                         sorted(["/w", f"refs/qg/x in {repo}", "process 41", f"refs/qg/y in {other}", "/tmp/a",
+                                 "process 43: node in /tmp/z", "tab x"]))
+        self.assertEqual({x["item"]: x["owner"] for x in items}["/tmp/a"], self.ENDED)
+        self.assertEqual((numbers["unclear"], numbers["over_24h"], numbers["wrongly_removed"]), (7, 0, 0))
+        later = 5000 + 2 * 86400
+        (self.state / self.e.PUT_BACKS).write_text(json.dumps({"at": later - 60, "path": "/tmp/a"}) + "\n"
+                                                   + json.dumps({"at": later - 9 * 86400, "path": "/tmp/old"}) + "\n")
+        # only the ended pass ran this time: the repo's rows stay, the gone repo's rows drop, its own are replaced
+        numbers = r.tick_numbers([{"repo": "", "ended_sessions": {"after": {}, "kept": {}}}], [repo], later)
+        items = json.loads((self.state / "unclear.json").read_text())["items"]
+        self.assertEqual(sorted(x["item"] for x in items), sorted(["/w", f"refs/qg/x in {repo}", "process 41", "tab x"]))
+        self.assertEqual((numbers["over_24h"], numbers["over_24h_by_class"]["worktree"], numbers["wrongly_removed"]), (4, 1, 1))
+        r.tick_numbers(first[:1], [repo], later + 60)
+        self.assertEqual({x["first_seen"] for x in json.loads((self.state / "unclear.json").read_text())["items"]
+                          if x["class"] == "ref"}, {5000}, "a row keeps the day it was first seen")
+        self.assertIn("unlabelled", r.unclear_text(later))
+
+    def test_the_tick_sweeps_the_test_browser_and_logs_the_numbers(self):
+        with patch.dict(os.environ, {"AGENT_SESSION_REAPER_STATE": str(self.state)}):
+            self.assertEqual(r.test_browser_pass(), {}, "a run with its own state leaves the machine's browser alone")
+            with patch.dict(os.environ, {"AGENT_TEST_BROWSER_SWEEP_PORTS": "1", "AGENT_TEST_BROWSER_TABS_ANY_BROWSER": "1"}):
+                self.assertEqual(r.test_browser_pass(), {"ports": {"1": {"skipped": "browser could not be read"}}})
+        with patch.dict(os.environ, {}), patch.object(self.e, "listening", return_value={}):
+            os.environ.pop("AGENT_SESSION_REAPER_STATE", None)
+            self.assertEqual(r.test_browser_pass(), {"ports": {}})
+        found = {"ports": {"9222": {"unclear": [{"item": "test browser on port 9222", "owner": "unknown", "why": "w"}]}}}
+        logged = []
+        with patch.object(r, "machine_repos", return_value=[]), patch.object(r, "sweep_ended", return_value={}), \
+             patch.object(r, "stale_spaces", return_value={}), patch.object(r, "pressure_park", return_value={}), \
+             patch.object(r, "abandoned_stacks", return_value=[]), patch.object(r, "floor_check", return_value=[]), \
+             patch.object(r, "docker_firewall", return_value={}), patch.object(r, "supervise"), \
+             patch.object(r, "test_browser_pass", return_value=found), patch.object(r, "log", side_effect=logged.append):
+            r.tick("Wake")
+        self.assertEqual([x["class"] for x in json.loads((self.state / "unclear.json").read_text())["items"]], ["browser"])
+        numbers = next(x["numbers"] for x in logged if "numbers" in x)
+        self.assertEqual((numbers["unclear"], numbers["over_24h"]), (1, 0))
+        self.assertIn("cpu_s", numbers)
+        with patch.object(r, "machine_repos", return_value=[]), patch.object(r, "sweep_ended", return_value={}), \
+             patch.object(r, "stale_spaces", return_value={}), patch.object(r, "pressure_park", return_value={}), \
+             patch.object(r, "abandoned_stacks", return_value=[]), patch.object(r, "floor_check", return_value=[]), \
+             patch.object(r, "docker_firewall", return_value={}), patch.object(r, "supervise"), \
+             patch.object(r, "test_browser_pass", return_value={"ports": {}}), patch.object(r, "log"):
+            r.tick("Wake")
+        self.assertEqual(json.loads((self.state / "unclear.json").read_text())["items"], [],
+                         "the browser is gone, so its row leaves the list")
+
+    def test_a_broken_list_never_fails_the_tick(self):
+        logged = []
+        with patch.object(r, "machine_repos", return_value=[]), patch.object(r, "sweep_ended", return_value={}), \
+             patch.object(r, "stale_spaces", return_value={}), patch.object(r, "pressure_park", return_value={}), \
+             patch.object(r, "abandoned_stacks", return_value=[]), patch.object(r, "floor_check", return_value=[]), \
+             patch.object(r, "docker_firewall", return_value={}), patch.object(r, "supervise") as supervise, \
+             patch.object(r, "test_browser_pass", return_value={}), patch.object(r, "log", side_effect=logged.append), \
+             patch.object(r, "tick_numbers", side_effect=OSError):
+            r.tick("Wake")
+        self.assertIn({"error": "OSError"}, [x.get("numbers") for x in logged])
+        supervise.assert_called_once()
 
 
 class OrphanServers(unittest.TestCase):

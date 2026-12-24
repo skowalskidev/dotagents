@@ -60,6 +60,7 @@ HOLD_D = 7
 ENDED_H, PRESSED_H, PREVIEW_H, FILES_H = 12, 2, 48, 48
 LINE = 0.80
 LISTING, READ = "ended-sessions-list.json", "ended-sessions-read.json"  # beside MENTIONS
+PUT_BACKS = "put-back.jsonl"  # beside MENTIONS: each folder returned from HOLD, the cleanup's wrong removals
 UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 SCRATCH_PATH = re.compile(rb'"scratchpadDirectory":"[^"]*/s/(\d{12})/scratchpad"')
 NOTES = HOME / ".local" / "state" / "agents"  # briefs/, worker-reports/ and resume-notes/
@@ -482,6 +483,12 @@ def put_back(path) -> str:
         raise SystemExit(f"{path} exists already; its held copy stays at {held_copies[-1]}")
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     shutil.move(str(held_copies[-1]), str(path))
+    try:
+        beside(PUT_BACKS).parent.mkdir(parents=True, exist_ok=True)
+        with open(beside(PUT_BACKS), "a") as f:
+            f.write(json.dumps({"at": int(time.time()), "path": str(path)}) + "\n")
+    except OSError:
+        pass  # the count misses one; the folder is back either way
     return f"back: {path}"
 
 

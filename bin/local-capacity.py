@@ -89,6 +89,7 @@ TOKEN = re.compile(r"[0-9a-f]{64}\Z")
 AGENT_WORKTREE = re.compile(r"agent-([A-Za-z0-9_-]{1,64})\Z")
 SIMCTL_FIXTURE = None
 PRESSURE_FIXTURE = None
+PROC_STAT = Path("/proc/stat")
 DEDICATED_FIXTURE = None  # tests: {"dedicated": bool, "psi_memory_some10": n, "mem_available_gib": n, "ram_gib": n}
 HOST_FIXTURE = None
 DEVICE_PATH = re.compile(r"/CoreSimulator/Devices/([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})/")
@@ -753,7 +754,7 @@ def cpu_idle_percent():
     try:
         if PRESSURE_FIXTURE is not None:
             value = json.loads(PRESSURE_FIXTURE.read_text()).get("idle", 100)
-        elif Path("/proc/stat").exists():
+        elif PROC_STAT.exists():
             value = host_platform._linux_cpu(1.0)[1]  # Linux: /proc/stat delta over 1 s (no iostat there)
             if value is None:
                 raise ValueError("invalid idle percent")
@@ -2171,7 +2172,7 @@ def legacy_holder_text(path):
     """Name the live processes holding a legacy lock (PID and command name only, never arguments)."""
     holders, unnamed = [], "a process lsof cannot see"
     try:
-        result = subprocess.run(["/usr/sbin/lsof", "-t", "--", path], capture_output=True, text=True,
+        result = subprocess.run([shutil.which("lsof") or "/usr/sbin/lsof", "-t", "--", path], capture_output=True, text=True,
                                 timeout=LSOF_SECONDS, check=False)
         for pid in sorted({int(item) for item in result.stdout.split() if item.isdigit()} - {os.getpid()}):
             name = capacity_probe(["/bin/ps", "-o", "comm=", "-p", str(pid)], capture_output=True, text=True,
@@ -3119,7 +3120,7 @@ def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=
                 if HOST_REFUSAL.search(str(exc)):  # waiting behind another run is the queue at work, not the machine saying no
                     metrics["refused"] = metrics.get("refused", 0) + time.monotonic() - asked
         try:
-            telemetry(root, event="result", owner=owner, result=code,
+            telemetry(root, event="result", owner=owner, result=code, **run_estimate(root, command),
                       wait_seconds=round(metrics.get("wait", 0), 3), refused_seconds=round(metrics.get("refused", 0), 3),
                       hold_seconds=round(time.monotonic() - metrics["start"], 3) if "start" in metrics else 0)
         except GateError:
@@ -3133,6 +3134,17 @@ def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=
         except GateError:
             pass
         raise
+
+
+def run_estimate(root, command):
+    """The step's kind and what this machine's past runs of it said it would take; the row itself is the next lesson
+    (bin/finish_time.py). An unreadable past leaves the row without them."""
+    try:
+        import finish_time
+        expected = finish_time.expected_run(command, root / "telemetry.jsonl")
+        return dict({"kind": finish_time.kind_of(command)}, **({"expected_seconds": expected} if expected else {}))
+    except Exception:  # noqa: BLE001 - an estimate never costs the run its row
+        return {}
 
 
 def refusal_reading(sample):
