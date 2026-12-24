@@ -2,8 +2,10 @@
 """contracts/agent_roles.json is the one roles source and routes Simon's messages both ways (2026-12-03)."""
 import importlib.util
 import json
+import os
 import re
 import sys
+from unittest.mock import patch
 from pathlib import Path
 import atexit, os as _state_os, shutil as _state_shutil, tempfile as _state_tempfile  # noqa: E401,E402
 _state = _state_tempfile.mkdtemp()  # a test never writes into the live message count or start lock
@@ -471,6 +473,70 @@ def test_source_profile_route_is_metadata_and_unknown_stays_unknown():
         check(ar.reply_route('/unknown') is None,'an unknown checkout is no known home profile')
 
 
+def test_one_resolver_says_who_is_handed_a_row():
+    """Simon, 2026-12-24: the Orchestrator talks to Sub-orchestrators only; no row may be lost by moving it."""
+    def term(address, parent='t1', name='', state='working', **labels):
+        return dict(address=address, parent=parent, name=name, state='live', agent='claude-code',
+                    status=dict(state=state), labels=labels)
+    def lead(address, area, profile='personal', parent='t1', state='working', scope='project'):
+        return term(address, parent, state=state, role='sub-orchestrator', area=area, profile=profile, scope=scope)
+    fleet = [term('t1', None, role='orchestrator', profile='personal'),
+             lead('t10', 'pr-checks'), lead('t20', 'pay'), lead('t30', 'config', scope='config'),
+             term('t11', 't10'), term('t21', 't20', name='PR #700 pay page'), term('t60'),
+             term('t50', None, role='orchestrator', profile='work'), lead('t51', 'pr-checks', 'work', 't50'),
+             term('t70', None, role='orchestrator', profile='third')]
+    def row(id, owner='orchestrator', source='product', **more):
+        return dict(dict(id=id, owner=owner, source=source, item='live check after the merge', next='run it', status='open'), **more)
+    rows = [row('merged-pay', pr=700), row('merged-none', pr=800), row('gone', 't99', 'handoff'),
+            row('his', 't21', 'ask', status='simon'), row('config', scope='config'), row('asked', source='ask'),
+            row('loose', 't60', 'handoff'), row('far', 'box/t4', 'handoff', pr=900), row('mine', 't11', 'handoff'),
+            row('risk', 't11', 'handoff', report='RISK: the backfill lost rows'),
+            row('two', 't11', 'handoff', **{'from': 't21'}), row('timer', source='scheduled')]
+    def given(me, rows=rows, fleet=fleet):
+        with patch.dict(os.environ, AGENT_SEATS=json.dumps(fleet)):
+            live = ar.seats(me)
+        return {r['id']: r.get('up', '') for r in ar.handed(rows, live)}
+    pay, standing, top = given('t20'), given('t10'), given('t1')
+    check(set(pay) == {'merged-pay', 'his'}, f"a merged PR's live check goes to its area's session: {pay}")
+    check(set(standing) == {'merged-none', 'far', 'mine', 'risk'}, f"a PR no area holds goes to the standing area: {standing}")
+    check(set(given('t30')) == {'config'}, f"the config row goes to config: {given('t30')}")
+    check(top.get('gone') == 'its owner t99 is gone', f"an owner that is gone comes up with the reason: {top}")
+    check(top.get('his') == 'needs Simon' and top.get('risk') == 'a risk', f"his rows and risks come up: {top}")
+    check(top.get('loose') == 'its worker t60 is in no area' and top.get('two') == 'it crosses pay and pr-checks',
+          f"a row no area holds, or two hold, comes up: {top}")
+    check(top.get('asked') == '' and top.get('timer') == '', f"his own asks and the session's timers stay: {top}")
+    check(not {'merged-pay', 'merged-none', 'config', 'mine', 'far'} & set(top), f"an area's row is not handed to the top: {top}")
+    other = [row('w', pr=800)]
+    check(set(given('t51', other)) == {'w'} and not given('t50', other) and set(given('t10', other)) == {'w'},
+          'each profile gets its own rows from its own areas')
+    check(set(given('t70')) == {r['id'] for r in rows} - {'config'}, 'a profile without a Sub-orchestrator keeps its project rows')
+    check(set(given('t60')) == {r['id'] for r in rows}, 'a session that is neither is handed its rows unchanged')
+    silent = given('t1', [row('quiet', pr=800, silent=True)])
+    check(silent == {'quiet': 'its area was told over 30 minutes ago and has not acted'}, f'a silent area comes up: {silent}')
+    ended = [dict(t, state='finished') if t['address'] == 't10' else t for t in fleet]
+    lost = given('t1', [row('later', pr=800)], ended)
+    check(lost == {'later': 'no Sub-orchestrator holds it and pr-checks is not live'}, f'an ended standing area: {lost}')
+    stuck = [dict(t, status=dict(state='blocked')) if t['address'] == 't10' else t for t in fleet]
+    check(given('t1', [row('later', pr=800)], stuck) == {'later': 'area pr-checks waits on a dialog'}, 'a blocked area comes up')
+    with patch.dict(os.environ, AGENT_SEATS='not json'):
+        check(ar.seats('t1') is None and ar.handed(rows, ar.seats('t1')) == rows, 'unreadable terminals move nothing')
+    asked = []
+    def one(cmd, **kwargs):
+        asked.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, json.dumps(dict(address='t21', labels={})), '')
+    with patch.dict(os.environ):
+        for name in ('AGENT_SEATS', 'OBLIGATIONS_LIVE'):
+            os.environ.pop(name, None)
+        check(ar.area_seats('t21', run=one) is None and asked == [['hc', 'get', 't21', '--json']],
+              f"a worker's message costs one look at its own terminal: {asked}")
+    back = json.loads(json.dumps(roles))
+    back['sub-orchestrator']['takes_rows'] = False
+    with patch.object(ar, 'load', return_value=back), patch.dict(os.environ, AGENT_SEATS=json.dumps(fleet)):
+        check(ar.area_seats('t1') is None and ar.area_seats('t10') is None and ar.handed(rows, ar.area_seats('t1')) == rows,
+              'one setting returns every row to the Orchestrator, as before there were areas')
+
+
+test_one_resolver_says_who_is_handed_a_row()
 test_handover_child_lookup_survives_label_move_and_end_without_second_start()
 test_sub_handover_keeps_one_child_and_reports_to_current_profile_top()
 test_source_profile_route_is_metadata_and_unknown_stays_unknown()

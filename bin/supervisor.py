@@ -827,7 +827,8 @@ def queue_result_path(root):
 
 
 def queue_result(root):
-    """Read the queue in a detached child, then notify its live Orchestrator about changed actionable work only."""
+    """Read the queue in a detached child, then notify the session that works it about changed actionable work only: the
+    standing Sub-orchestrator, else the project's Orchestrator."""
     import config_home
     if not config_home.is_home()[0]:
         return {'status':'not here'}
@@ -852,12 +853,16 @@ def queue_result(root):
             generation = previous.get('generation',0) + int(previous.get('status')=='idle')
             row['generation']=generation
             version = hashlib.sha256(json.dumps([generation,QUEUE_AUTO_START,report['actionable_keys']],sort_keys=True).encode()).hexdigest()[:12]
-            mode = ('From your own native Orchestrator terminal, run `'+shlex.join([sys.executable,str(HERE/'work_queue.py'),'check','--apply','--root',root])+'`; retain every existing hold.' if QUEUE_AUTO_START else
+            mode = ('From your own native terminal, run `'+shlex.join([sys.executable,str(HERE/'work_queue.py'),'check','--apply','--root',root])+'`; retain every existing hold.' if QUEUE_AUTO_START else
                     'Automatic starts are off. Check the first ten launches manually before a later reviewed enablement.')
             body = ('[from supervisor queue audit] Review the changed queue audit for '+Path(root).name+'.\n- '+str(actionable[0])[:200]+
                     '\n- '+str(len(actionable))+' actionable finding(s); full report '+str(path)+' (version '+version+').\n- '+mode)
             profile,owner = agent_roles.profile_here(root)
-            target = agent_roles.find(agent_roles.load(),'orchestrator',profile=profile,owner=owner,cwd=root)
+            roles = agent_roles.load()
+            lead = roles.get(agent_roles.SUB) or {}
+            standing = lead.get('standing_area') if lead.get('takes_rows',True) else ''
+            target = (standing and agent_roles.find(roles,agent_roles.SUB,profile=profile,owner=owner,cwd=root,area=standing)
+                      or agent_roles.find(roles,'orchestrator',profile=profile,owner=owner,cwd=root))
             import scheduled_tasks
             if target:
                 target = scheduled_tasks.native_parent(target['address'],target.get('created_ms'))
@@ -880,12 +885,19 @@ def queue_result(root):
 
 
 def overdue_send(root, text, target=None):
-    """Resolve the Orchestrator at send time, of the target profile or else the project's own; start nobody unattended.
+    """Resolve the receiver at send time: a Sub-orchestrator for area:<profile>:<area>, else the Orchestrator of the
+    target profile or the project's own; start nobody unattended.
     True: delivered. False: nothing was typed. 'pending': typed, not yet confirmed."""
     import agent_roles, obligations
     rc, native = run(['git','-C',str(root),'rev-parse','--show-toplevel'])
     if rc or Path(native.strip()).resolve() != Path(root).resolve(): return False
     roles = agent_roles.load()
+    if str(target or '').startswith(obligations.AREA_TARGET):
+        profile, area = target[len(obligations.AREA_TARGET):].split(':', 1)
+        facts = agent_roles.boundaries.profiles().get(profile) or {}
+        if not agent_roles.find(roles,agent_roles.SUB,profile=profile,owner=bool(facts.get('owner')),cwd=str(root),area=area): return False
+        code = agent_roles.send(roles,agent_roles.SUB,str(root),text,area=area,target_profile=profile,wake=False)[0]
+        return 'pending' if code == 2 else code == 0
     config = Path(root).resolve() == Path(os.environ.get('AGENT_HOME', Path.home()/'.agents')).resolve()
     if config and not target:  # no Orchestrator lives there as a rule: two rows were tried 116 times on the morning of 24 Dec 2026, never told
         profile, owner = agent_roles.profile_here(str(root))

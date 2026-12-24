@@ -47,7 +47,9 @@
       "min_workers": 3,
       "max_workers": 5,
       "shared_hours": 24,
-      "max_layers": 1
+      "max_layers": 1,
+      "standing_area": "pr-checks",
+      "takes_rows": true
     },
     {
       "role": "reviewer",

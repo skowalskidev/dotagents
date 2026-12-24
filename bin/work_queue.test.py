@@ -23,6 +23,7 @@ os.environ.update(AGENT_MACHINE_REGISTRY=str(_T / 'machines.json'), AGENT_OBLIGA
 for _name in ('CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SESSION_ID', 'AGENT_MODEL_PROVIDER'):
     os.environ.pop(_name, None)
 os.environ['AGENT_ADMISSION_PACING'] = 'off'
+os.environ['AGENT_SEATS'] = '[]'  # no case reads the live fleet's roles
 sys.path.insert(0, str(HERE))
 spec = importlib.util.spec_from_file_location('work_queue', SOURCE)
 wq = importlib.util.module_from_spec(spec)
@@ -512,6 +513,27 @@ class PriorityResume(unittest.TestCase):
             self.assertNotIn('QUEUE NEXT', wq.hook(payload))
         self.assertEqual(wq.queue_reminder(rows), '')
 
+    def test_queue_rows_and_the_wake_belong_to_the_standing_area_while_it_is_live(self):
+        def term(address, parent, **labels):
+            return dict(address=address, parent=parent, name='', state='live', agent='codex', labels=labels)
+        fleet = json.dumps([term('t1', None, role='orchestrator', profile='fixture'), term(
+            't10', 't1', role='sub-orchestrator', scope='project', profile='fixture', area='pr-checks')])
+        rows = [dict(row('fix export #700', 'high'), owner=None)]
+        payload = dict(hook_event_name='UserPromptSubmit', prompt='SESSION WAKE [priority]: reconcile', cwd=str(_T), session_id='area')
+        def told(terminal):
+            with patch.dict(os.environ, AGENT_SEATS=fleet, HC_TERMINAL_ID=terminal), \
+                    patch.object(wq.alloc, 'read_parked', return_value=rows), \
+                    patch.object(wq, 'read_workers', return_value={}), patch.object(wq, 'write'), \
+                    patch.object(wq, 'uses_queue', return_value=terminal == 't1'), \
+                    patch('obligations.quiet_context', return_value=''):
+                out = wq.hook(payload)
+            return json.loads(out)['hookSpecificOutput']['additionalContext'] if out else ''
+        top, lead = told('t1'), told('t10')
+        self.assertNotIn('#700', top)
+        self.assertNotIn('rebalance', top)
+        self.assertIn('QUEUE NEXT: fix export #700 (high, queued)', lead)
+        self.assertIn('rebalance --event wake', lead)
+
     def test_busy_queue_lock_keeps_wake_resume_action(self):
         import io
         payload = dict(hook_event_name='UserPromptSubmit', prompt='SESSION WAKE [priority]: reconcile',
@@ -536,6 +558,8 @@ class PriorityResume(unittest.TestCase):
             self.assertIn(phrase, triage)
         skill = (root / 'skills/sk/skills/orchestrator-status/SKILL.md').read_text()
         self.assertIn('Priority triage at a reset', skill)
+        area = (root / 'skills/sk/skills/work-sub-orchestrator/SKILL.md').read_text()
+        self.assertIn('Priority triage at a reset', area)
 
 
 class AutomaticBacklog(unittest.TestCase):

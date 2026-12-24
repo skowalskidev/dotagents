@@ -2977,5 +2977,40 @@ def test_same_project_worktree_keeps_the_existing_needs_and_status_journal():
 
 test_same_project_worktree_keeps_the_existing_needs_and_status_journal()
 
+
+def test_a_session_is_handed_its_areas_rows_only():
+    """Simon, 2026-12-24: an area's rows go to its Sub-orchestrator, not to the Orchestrator's every message."""
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    def term(address, parent, **labels):
+        return dict(address=address, parent=parent, name='', state='live', agent='codex', labels=labels)
+    fleet = [term('t1', None, role='orchestrator', profile='fixture'),
+             term('t10', 't1', role='sub-orchestrator', scope='project', profile='fixture', area='pr-checks'), term('t11', 't10')]
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        ob.store_add(root, dict(t='open', id='worker-report', source='handoff', owner='t11', session='other-session', ts=10000,
+                                item='read the export report', next='read it'))
+        rows = [dict(id='area-row', source='handoff', owner='t11', item='read the export report', next='read it', status='open', session='top'),
+                dict(id='his-row', source='ask', owner='orchestrator', item='the demo widget', next='answer', status='open', session='top')]
+        def given(terminal, sid, mine):
+            snapshot = SimpleNamespace(terminal=terminal, sid=sid, rows=mine, root=root, now=11000, prs={})
+            return [r['id'] for r in ob.handed_rows(snapshot)]
+        with patch.dict(os.environ, AGENT_SEATS=json.dumps(fleet)):
+            top, lead = given('t1', 'top', rows), given('t10', 'lead', [])
+        check(top == ['his-row'], f"the Orchestrator is not handed an area's row: {top}")
+        check(lead == ['worker-report'], f"the area's lead is handed its row, whichever session recorded it: {lead}")
+        with patch.dict(os.environ, AGENT_SEATS='[]'):
+            check(given('t1', 'top', rows) == ['area-row', 'his-row'], 'without a Sub-orchestrator every row stays')
+        import agent_roles
+        back = agent_roles.load()
+        back['sub-orchestrator']['takes_rows'] = False
+        with patch.dict(os.environ, AGENT_SEATS=json.dumps(fleet)), patch.object(agent_roles, 'load', return_value=back):
+            check((given('t1', 'top', rows), given('t10', 'lead', [])) == (['area-row', 'his-row'], []),
+                  'the way back hands each session what it held before there were areas')
+
+
+test_a_session_is_handed_its_areas_rows_only()
+
 print("\n".join("FAIL " + f for f in FAILS) or f"obligations: PASS ({CHECKS} checks)")
 sys.exit(1 if FAILS else 0)

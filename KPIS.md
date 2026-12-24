@@ -289,6 +289,8 @@ never trades one unit's SLI for another's.
 | Merge orders | Minutes from his first order for a PR to its merge as the ledger saw it, median and longest | down | the decision ledger; `kpi.py units` → `mergeOrders` |
 | Merge orders | Ordered PRs with no live worker and no queue row past 10 minutes: now, and caught in the window | = 0 | `lost_machine.py` state and its `ordered-unowned` rows in `state/orchestrator-log.jsonl`; same |
 | Merge orders | Orders he typed again for a PR before it merged (over 2 minutes apart, no hold between) | = 0 | the decision ledger; same |
+| Orchestrator | Per day of its own transcript: production reads, messages to or from anyone but Simon, a Sub-orchestrator or the Reviewer, and hook rows of another area | = 0 each | `kpi.py orchestrator-day --record` nightly → `t=orchestrator-day` rows in `state/orchestrator-log.jsonl`; `kpi.py units` → `orchestratorDays`, read by the end-of-session learning |
+| Orchestrator | Lines and tool calls shown between Simon's message and its answer, median per message | down | same rows, `linesToAnswerMedian` |
 | Review belt | Simon's idle wait between belt items (his `finished` to the next `served`), max seconds | ≤ 60 | `orchestrator_log.py belt` rows; `kpi.py units` → `reviewBelt` |
 | Review belt | Priority inversions: an item served while a higher-priority one was ready | = 0 | same rows |
 | Review belt | Lead time, first ready to merged, median hours: priority 1 vs the rest | top < rest, both down | same rows |

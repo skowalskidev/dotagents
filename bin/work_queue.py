@@ -1606,13 +1606,39 @@ def queue_reminder(rows):
                      key=lambda r: (bool(r.get('discovery_hold')), alloc.LEVEL_ORDER.get(r.get('priority'), 1), r.get('at', 0)))
     if not pending:
         return ''
-    labels = '; '.join('%s (%s, %s)' % (r['label'], r.get('priority', 'normal'),
-                                       r.get('state', 'queued')) for r in pending[:5])
+    labels = '; '.join('%s (%s, %s%s)' % (r['label'], r.get('priority', 'normal'), r.get('state', 'queued'),
+                                          ', up: ' + r['up'] if r.get('up') else '') for r in pending[:5])
     extra = f'; +{len(pending) - 5} queued items' if len(pending) > 5 else ''
     return ('QUEUE NEXT: ' + labels + extra + '. Run python3 ~/.agents/bin/work_queue.py check --apply now. '
             'Priority triage reorders authorized work: resume the next eligible paused item without asking '
             'Simon once higher-priority agent work drains. The command retains quota, capacity and named '
             'human-only holds.')
+
+
+def handed_queue(rows):
+    """(the queue rows this session is handed, its seat): bin/agent_roles.py handed decides, as for every other row."""
+    import agent_roles
+    live = agent_roles.area_seats(timeout=1) if os.environ.get('HC_TERMINAL_ID') else None
+    me = (live or {}).get('me') or {}
+    if me.get('role') not in ('orchestrator', agent_roles.SUB):
+        return rows, live
+    shaped = []
+    for i, r in enumerate(rows):
+        bound = r.get('worker') or (r.get('owner') if agent_roles.area_of(r.get('owner'), live) else '')
+        shaped.append(dict(i=i, source='queue', owner=bound or '', pr=(named_prs(r.get('label')) or [''])[0],
+                           item=r.get('label') or '', next=r.get('on') or '',
+                           scope='config' if r.get('discovery_hold') == CONFIG_HOLD else ''))
+    return [dict(rows[x['i']], up=x['up']) if x.get('up') else rows[x['i']]
+            for x in agent_roles.handed(shaped, live)], live
+
+
+def standing_elsewhere(live):
+    """True when this session is the Orchestrator and the standing area is live, so the fleet steps are that area's."""
+    import agent_roles
+    me = (live or {}).get('me') or {}
+    standing = agent_roles.load()[agent_roles.SUB].get('standing_area')
+    return (me.get('role') == 'orchestrator'
+            and any(s['area'] == standing and s['profile'] == me.get('profile') for s in live['subs'].values()))
 
 
 def hook(payload):
@@ -1662,19 +1688,23 @@ def hook(payload):
             out.append('Act on each QUEUE NEXT line in this turn (references/parallelization.md § Keep every machine '
                        'fed from one queue); relay each READY or BLOCKED report to Simon in this reply.')
         # Local queue reminders are guidance. Live refill remains an explicit check --apply action.
-        if uses_queue(payload):
-            if (any(r.get('state', 'queued') in alloc.FILLABLE for r in rows)
+        mine, live = handed_queue(rows)
+        lead = ((live or {}).get('me') or {}).get('role') == 'sub-orchestrator'
+        if uses_queue(payload) or lead and mine:
+            if (any(r.get('state', 'queued') in alloc.FILLABLE for r in mine)
                     and not consumed and not prompt.startswith('SESSION WAKE [')):
-                out.append(queue_reminder(rows))
+                out.append(queue_reminder(mine))
         text = obligations.quiet_context(obligations._root(payload.get('cwd')),
             str(payload.get('session_id') or ''), 'work-queue', out)
         if prompt.startswith('SESSION WAKE ['):
             # A wake is a fresh scheduling event. Never hide the same unfinished queue behind quiet_context.
             wake = ['Run python3 ~/.agents/bin/machine_allocator.py rebalance --event wake now.']
-            if uses_queue(payload):
+            if standing_elsewhere(live):
+                wake = []  # the standing Sub-orchestrator reads the fleet and works the queue
+            elif uses_queue(payload) or lead:
                 # check --apply runs bin/ask_watch.py: every open ask of Simon's gets a live owner or a relaunch,
                 # even with an empty queue (2026-12-21: a merge order sat ownerless for two hours between wakes).
-                wake.append(paused() and 'The queue is ' + paused() + '. Start nothing from it.' or queue_reminder(rows) or 'Run python3 ~/.agents/bin/work_queue.py check --apply now: '
+                wake.append(paused() and 'The queue is ' + paused() + '. Start nothing from it.' or queue_reminder(mine) or 'Run python3 ~/.agents/bin/work_queue.py check --apply now: '
                             'it relaunches every open ask with no live owner (ORDER/ASK NOT MOVING lines).')
             text = '\n'.join(x for x in wake + [text] if x)
         return json.dumps({'hookSpecificOutput': {'hookEventName': ev, 'additionalContext': text}}) if text else ''
@@ -3595,10 +3625,11 @@ def main(argv=None):
         except BlockingIOError:
             prompt = str(payload.get('prompt') or '')
             import obligations
-            commands = (['python3 ~/.agents/bin/machine_allocator.py rebalance --event wake']
-                        if prompt.startswith('SESSION WAKE [') else [])
-            if prompt.startswith('SESSION WAKE [') and uses_queue(payload):
-                reminder = queue_reminder(alloc.read_parked())
+            mine, live = handed_queue(alloc.read_parked())
+            wake = prompt.startswith('SESSION WAKE [') and not standing_elsewhere(live)
+            commands = ['python3 ~/.agents/bin/machine_allocator.py rebalance --event wake'] if wake else []
+            if wake and uses_queue(payload):
+                reminder = queue_reminder(mine)
                 if reminder:
                     commands.append(reminder)
             rows, workers = alloc.read_parked(), read_workers()

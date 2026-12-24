@@ -15,6 +15,8 @@ Commands:
   kpi.py reuse [--days N] [--record]                  Reuse-table coverage of your standard/deep PRs and
                                                       custom-over-upstream findings per PR (gh; default 7)
   kpi.py reuse-finding --pr URL --component C --upstream U --source URL   record one review finding
+  kpi.py orchestrator-day [--day YYYY-MM-DD] [--record | --transcript PATH]   the Orchestrator's four counts for a day
+                                                      (yesterday; nightly_learning.py records them; `units` shows them)
 
 No command text, prompt text or tool input is ever printed or stored: only counts and categories.
 """
@@ -338,6 +340,142 @@ def session_load_balancing(path, state=None, now=None):
     since = time.strftime(fmt, time.gmtime(start)) if start else ""
     until = time.strftime(fmt, time.gmtime(now or time.time()))
     return olog.lb_metrics(olog._rows(str(log), since, kinds=("cap", "live")), since, until)
+
+
+# The Orchestrator's day (KPIS.md § Units): it talks to Simon, the Sub-orchestrators and the Reviewer, nobody else.
+DAY_PRODUCTION = ("supabase", "stripe", "revenuecat", "firebase", "postgres", "aws", "gcloud", "google-observability",
+                  "googleplay", "meta", "posthog", "sentry", "appstoreconnect", "cloudflare", "vercel")
+DAY_REGISTRY_RUN = re.compile(r"connector_registry\.py\s+run(?:\s+--[\w-]+(?:=\S+)?)*\s+([\w-]+)")
+DAY_PROD_CLI = re.compile(r"(?:^|[|;&\n(]\s*)(?:npx\s+)?(?:gcloud|firebase|stripe|aws|psql|supabase|bq|gsutil|sentry-cli)\s+"
+                          r"(?!(?:config|use|login|auth|help|version)\b|-)")
+DAY_SEND = re.compile(r"\bhc\s+(?:send|read|kill)\s+((?:[\w.-]+/)?t\d[a-z0-9]*)(?![\w-])")
+DAY_START = re.compile(r"worker_launch\.py\s+--|\bhc\s+run\s")
+DAY_FROM = re.compile(r'<hc\s+from="([^"]+)"[^>]*>([\s\S]*?)</hc>')
+DAY_ROW = re.compile(r"^\[([\w-]+)\] (.*)\|([^|]*)\| *(overdue|waiting|worker|blocked|simon) *\|(.*)$")
+DAY_QUEUE_ITEM = re.compile(r"\((?:high|normal|low), (?:queued|paused)[^)]*\)")
+DAY_HIS_ROW = re.compile(r"(?:ask|work-ask|task|outcome|proof|rw|sa|o-|r[0-9a-f]{6}$|s[0-9a-f]{12}$)")
+
+
+def role_peer(name):
+    """A terminal the Orchestrator may talk to, by the name in front of its message ("t4 sub-orchestrator-checks")."""
+    return name.lower().startswith(("sub-orchestrator", "reviewer"))
+
+
+def another_areas_row(line):
+    """True when one hook row line hands the Orchestrator work that is an area's: a merged PR's live check, a worker's
+    or a PR's row. A row with a reason ("| up: ...") came up on purpose; his own asks and its own tasks are its own."""
+    m = DAY_ROW.match(line.strip())
+    if not m or "| up: " in line:
+        return False
+    ident, item, owner, status, rest = (x.strip() for x in m.groups())
+    if status == "simon" or owner.lower().startswith(("simon", "you")) or DAY_HIS_ROW.match(ident):
+        return False
+    return (ident.startswith("product-") or bool(re.match(r"(?:[\w.-]+/)?t\d", owner))
+            or bool(re.search(r"#\d{2,6}\b", ident + " " + item + " " + rest)))
+
+
+def orchestrator_day(path, day, roles=()):
+    """Four counts for one local day ("YYYY-MM-DD") of one Orchestrator transcript, read as a stream: production reads,
+    messages to or from anyone but Sub-orchestrators and the Reviewer (`roles`: their addresses), hook rows of another
+    area, and the lines and tool calls shown between a message of Simon's and its answer. Counts only, no text."""
+    from datetime import date, datetime, timedelta
+    wanted = [(date.fromisoformat(day) + timedelta(days=n)).isoformat().encode() for n in (-1, 0, 1)]
+    own = _typed_reader()
+    reads = sends = started = 0
+    received, rows, handed, open_asks, shown, names = set(), set(), 0, [], [], {}
+    queued_rows = 0
+    with open(path, "rb") as stream:
+        for raw in stream:
+            if not any(d in raw for d in wanted):
+                continue
+            try:
+                entry = json.loads(raw)
+                at = datetime.fromisoformat(str(entry.get("timestamp")).replace("Z", "+00:00")).astimezone()
+            except ValueError:
+                continue
+            if at.date().isoformat() != day or entry.get("isSidechain"):
+                continue
+            kind, att = entry.get("type"), entry.get("attachment") or {}
+            if kind == "attachment" and att.get("type") == "hook_additional_context":
+                content = att.get("content")
+                text = "\n".join(map(str, content)) if isinstance(content, list) else str(content or "")
+                for line in text.split("\n"):
+                    if another_areas_row(line):
+                        handed += 1
+                        rows.add(line.split("]", 1)[0])
+                    elif line.startswith("QUEUE NEXT"):
+                        queued_rows += max(0, len(DAY_QUEUE_ITEM.findall(line)) - line.count(", up: "))
+                continue
+            if kind in ("user", "attachment"):
+                body = att.get("prompt") if kind == "attachment" else (entry.get("message") or {}).get("content")
+                body = _text(body or "")
+                for sender, said in DAY_FROM.findall(body):
+                    address, _, name = sender.partition(" ")
+                    names[address] = name
+                    if not (role_peer(name) or address.rsplit("/", 1)[-1] in roles):
+                        received.add((address, hashlib.sha256(said.encode()).hexdigest()))
+                typed = _is_typed(entry, own)
+                if typed and not _sent_by_agent(typed, at.timestamp()):
+                    open_asks.append(0)
+                continue
+            if kind != "assistant":
+                continue
+            message = entry.get("message") or {}
+            blocks = message.get("content") if isinstance(message.get("content"), list) else []
+            if message.get("stop_reason") == "end_turn":
+                shown += open_asks
+                open_asks = []
+                continue
+            seen = 0
+            for block in blocks:
+                if block.get("type") == "text":
+                    seen += sum(1 for x in str(block.get("text", "")).split("\n") if x.strip())
+                if block.get("type") != "tool_use":
+                    continue
+                seen += 1
+                tool, args = str(block.get("name", "")), block.get("input") or {}
+                command = str(args.get("command", ""))
+                if tool == "Bash" and (any(p in DAY_PRODUCTION for p in DAY_REGISTRY_RUN.findall(command))
+                                       or DAY_PROD_CLI.search(command)) or tool.startswith("mcp__") and any(
+                                           f"_{p}__" in tool.lower() for p in DAY_PRODUCTION):
+                    reads += 1
+                if tool == "Bash":
+                    for address in DAY_SEND.findall(command):
+                        if not (role_peer(names.get(address, "")) or address.rsplit("/", 1)[-1] in roles):
+                            sends += 1
+                    started += len(DAY_START.findall(command))
+                if tool == "SendMessage" and not role_peer(str(args.get("to", ""))):
+                    sends += 1
+            open_asks = [n + seen for n in open_asks]
+    return {"day": day, "productionReads": reads, "workerMessages": sends + started + len(received),
+            "sent": sends, "started": started, "received": len(received),
+            "otherAreaRows": handed + queued_rows, "otherAreaRowsDistinct": len(rows),
+            "asksAnswered": len(shown), "linesToAnswerMedian": statistics.median(shown) if shown else None,
+            "linesToAnswerTotal": sum(shown)}
+
+
+def orchestrator_days(day=None, state=None, now=None, record=False):
+    """orchestrator_day for each Orchestrator session of this machine (state/agent-role, written by
+    hooks/foreground-wait-guard.py) that wrote on `day` (yesterday when unnamed). --record appends one
+    t=orchestrator-day row per session to the orchestrator log; `kpi.py units` shows the newest."""
+    day = day or time.strftime("%Y-%m-%d", time.localtime((now or time.time()) - DAY))
+    state = Path(state or os.environ.get("AGENT_ROLE_STATE_DIR") or CONFIG / "state" / "agent-role")
+    since = time.mktime(time.strptime(day, "%Y-%m-%d"))
+    import agent_roles  # noqa: PLC0415
+    roles = agent_roles.role_addresses()
+    out = []
+    for mark in sorted(state.glob("*")) if state.is_dir() else []:
+        if mark.read_text().strip() != "orchestrator":
+            continue
+        for path in PROJECTS.glob(f"*/{mark.name}.jsonl"):
+            if path.stat().st_mtime >= since:
+                got = orchestrator_day(path, day, roles)
+                if got["asksAnswered"] or got["workerMessages"] or got["otherAreaRows"] or got["productionReads"]:
+                    out.append(dict(got, session=mark.name))
+    if record and out:
+        olog = _orchestrator_log()
+        olog._append([dict(t="orchestrator-day", at=olog._now(), **row) for row in out], olog.log_path())
+    return out
 
 
 def slo_report(summary):
@@ -1227,7 +1365,7 @@ def merge_orders(rows, since, now, roots=None):
 
 
 # The log rows `units` counts; the queue's own journal, most of the file, holds none of them.
-UNIT_KINDS = ("snap", "wait", "move", "moved", "belt", "cap", "live", "ordered-unowned", "observation-unavailable",
+UNIT_KINDS = ("snap", "wait", "move", "moved", "belt", "cap", "live", "ordered-unowned", "orchestrator-day", "observation-unavailable",
               "observation-start", "observation-stop", "observation-sample", "observation-alert")
 
 
@@ -1288,6 +1426,7 @@ def units(days=7, with_gh=False, state=STATE, now=None, gh_pr=_gh_pr):
     out["reviewBelt"] = orchestrator_log.belt_metrics(rows)
     out["loadBalancing"] = orchestrator_log.lb_metrics(rows)
     out["mergeOrders"] = merge_orders(rows, now - days * DAY, now)
+    out["orchestratorDays"] = [{k: v for k, v in r.items() if k != "t"} for r in rows if r.get("t") == "orchestrator-day"]
     tele = [r for r in _jsonl(state / "local-capacity" / "telemetry.jsonl")
             if r.get("event") == "deferred" and r.get("time", 0) >= now - days * DAY]
     out["admission"] = {"deferred": len(tele),
@@ -1369,7 +1508,20 @@ def main(argv=None):
     one.add_argument("what", choices=("requests", "routing"))
     one.add_argument("path")
     one.add_argument("start", type=int)
+    od = sub.add_parser("orchestrator-day", help="the Orchestrator's day: production reads, worker messages, rows of "
+                        "another area, lines before an answer")
+    od.add_argument("--day")
+    od.add_argument("--transcript")
+    od.add_argument("--record", action="store_true")
     a = ap.parse_args(argv)
+    if a.cmd == "orchestrator-day":
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        if a.transcript:
+            day = a.day or time.strftime("%Y-%m-%d", time.localtime(time.time() - DAY))
+            print(json.dumps(orchestrator_day(a.transcript, day), indent=1))
+        else:
+            print(json.dumps(orchestrator_days(a.day, record=a.record), indent=1))
+        return 0
     if a.cmd == "read-one":
         print(json.dumps(_one(Path(a.path), a.what, a.start)))
         return 0

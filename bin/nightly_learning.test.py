@@ -33,6 +33,10 @@ from unittest import mock  # noqa: E402
 with mock.patch.object(nl.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "ok    links: 0 of 3\nMISS  long: 1 of 3\n", "")):
     noticed_said = nl.noticed_kpi()
 nl.noticed_kpi = lambda: "stub"  # the real one reads this host's chats
+day_row = json.dumps([dict(productionReads=1, workerMessages=2, otherAreaRows=3, linesToAnswerMedian=4)])
+with mock.patch.object(nl.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, day_row, "")):
+    day_said = nl.orchestrator_kpi()
+nl.orchestrator_kpi = lambda: "stub"
 FAILS = []
 
 
@@ -41,6 +45,8 @@ def check(ok, msg):
         FAILS.append(msg)
 
 
+check(day_said == "1 production reads, 2 worker messages, 3 rows of another area, 4 lines before an answer",
+      f"the night says the Orchestrator's four counts: {day_said}")
 check(noticed_said == "long: 1 of 3", f"the night names only what he would notice: {noticed_said}")
 NOW = nl.now()
 DAY = 86400
@@ -212,6 +218,7 @@ spec = importlib.util.spec_from_file_location("nl2", HERE / "nightly_learning.py
 nl = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(nl)
 nl.noticed_kpi = lambda: "stub"
+nl.orchestrator_kpi = lambda: "stub"
 sl = nl._session_learning()
 sl.STORE = R / ".agents/state/session-learning"
 sl.PROJECTS = R / ".claude/projects"

@@ -19,6 +19,7 @@ from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+os.environ['AGENT_SEATS'] = '[]'  # no case reads the live fleet's roles
 import supervisor as sv  # noqa: E402
 
 SID = "11111111-2222-4333-8444-555555555555"
@@ -280,6 +281,48 @@ class OverdueRowsAcrossRoots(Base):
         state=self.ob.store_state(self.root)[0]
         self.assertEqual(sorted(i for i,row in state.items() if row.get('last_overdue_alert')),['ask-acme','ask-mine','fault-own'])
 
+    def fleet(self, worker='idle'):
+        term=lambda a,parent,state,**labels:dict(address=a,parent=parent,name='',state='live',agent='codex',status=dict(state=state),labels=labels)
+        return json.dumps([term('t1',None,'idle',role='orchestrator',profile='fixture'),
+            term('t10','t1','idle',role='sub-orchestrator',scope='project',profile='fixture',area='pr-checks'),term('t11','t10',worker)])
+
+    def test_a_live_check_goes_to_its_areas_lead_and_comes_up_when_it_is_silent(self):
+        import agent_roles
+        check=dict(id='c1',signal='signups',deadline_seconds=0,cadence_seconds=0)
+        self.seed(id='product-watch-700',source='product',owner='orchestrator',session='',pr='700',repo='o/r',criteria=[check],
+                  landed_at=10000,next_check_at=None)
+        sent=[]
+        send=lambda root,text,target='':sent.append((target,text)) or True
+        with mock.patch.dict(os.environ,{'AGENT_SEATS':self.fleet()}),mock.patch.object(agent_roles,'profile_here',return_value=('fixture',True)):
+            self.passing(10100,send=send)
+            self.passing(10100+agent_roles.SILENT_S-60,send=send)
+            self.assertEqual([t for t,_ in sent],['area:fixture:pr-checks'])
+            self.passing(10100+agent_roles.SILENT_S,send=send)
+            self.passing(10100+agent_roles.SILENT_S+self.ob.ALERT_GAP_S,send=send)
+        self.assertEqual([t for t,_ in sent],['area:fixture:pr-checks',''])
+        self.assertIn('up: its area was told over 30 minutes ago',sent[1][1])
+        self.assertNotIn('up:',sent[0][1])
+
+    def test_a_row_a_working_agent_holds_does_not_come_up(self):
+        import agent_roles
+        self.seed(id='ask-busy',source='handoff',owner='t11')
+        sent=[]
+        send=lambda root,text,target='':sent.append(target) or True
+        with mock.patch.dict(os.environ,{'AGENT_SEATS':self.fleet('working')}),mock.patch.object(agent_roles,'profile_here',return_value=('fixture',True)):
+            self.passing(10100,send=send)
+            self.passing(10100+agent_roles.SILENT_S,send=send)
+        self.assertEqual(sent,['area:fixture:pr-checks'])
+
+    def test_an_area_summary_is_sent_to_that_lead_and_wakes_nobody(self):
+        import agent_roles
+        with mock.patch.object(agent_roles.boundaries,'profiles',return_value={'work':{}}), \
+             mock.patch.object(agent_roles,'find',return_value={'address':'t10'}), \
+             mock.patch.object(agent_roles,'send',return_value=(0,'t10')) as typed,mock.patch.object(sv,'run',return_value=(0,str(self.root))):
+            self.assertTrue(sv.overdue_send(self.root,'text','area:work:pr-checks'))
+        self.assertEqual(typed.call_args.args[1],'sub-orchestrator')
+        self.assertEqual((typed.call_args.kwargs['area'],typed.call_args.kwargs['target_profile'],typed.call_args.kwargs['wake']),
+                         ('pr-checks','work',False))
+
     def test_a_config_row_with_no_recorded_origin_says_so(self):
         self.seed(id='ask-old')
         sent=[]
@@ -482,6 +525,17 @@ class QueueAudit(Base):
             result,send,_=self.invoke()
         self.assertIn('check --apply',send.call_args.args[1])
         self.assertEqual(send.call_args.args[0],'t-project')
+
+    def test_queue_audit_goes_to_the_standing_area(self):
+        import config_home, agent_roles, worker_liveness
+        seats={agent_roles.SUB:dict(address='t-lead',state='live',created_ms=2),'orchestrator':dict(address='t-project',state='live',created_ms=1)}
+        with mock.patch.object(config_home,'is_home',return_value=(True,'home')),mock.patch.object(agent_roles,'profile_here',return_value=('work',False)), \
+                mock.patch.object(agent_roles,'find',side_effect=lambda roles,role,**kw:seats[role] if role!=agent_roles.SUB or kw.get('area')=='pr-checks' else None), \
+                mock.patch('scheduled_tasks.native_parent',side_effect=lambda a,b=None:next(t for t in seats.values() if t['address']==a)), \
+                mock.patch.object(worker_liveness,'dispatch',return_value={'delivered':True}) as send, \
+                mock.patch.object(sv,'run',return_value=(1,self.report())):
+            sv.queue_result(str(self.tmp))
+        self.assertEqual(send.call_args.args[0],'t-lead')
 
     def test_idle_and_unchanged_results_cost_no_orchestrator_turn(self):
         _,send,find=self.invoke(actionable=False)
