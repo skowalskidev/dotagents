@@ -59,6 +59,7 @@ sys.path.insert(0, str(HERE))
 import agent_sends  # noqa: E402
 import auditor  # noqa: E402
 import intent_intake  # noqa: E402
+import noticed  # noqa: E402
 import obligations  # noqa: E402
 import quota_resume  # noqa: E402
 import typed_messages  # noqa: E402
@@ -119,11 +120,12 @@ MORE_RULES = LIST_RULES + """
 Under each message stand the asks already listed for it. Return only asks that are NOT covered there yet, in the same form; when none is missing, give the message id under "nothing"."""
 
 JUDGE_RULES = """You check whether each ask of one person was really met. For every ask you get his exact words and candidate proof found by a search; most candidates will not fit.
-States: "done" (built and live: a merged pull request, a commit on main, a row closed with evidence), "running" (an open pull request or a live worker does it now), "waiting" (a reply or row puts a question about this ask to him and he has not answered), "answered" (a question or a request to report, and a reply answers it; or something that turned out impossible, and a reply told him so with the reason), "dropped" (his own later words cancel or replace it), "kept" (only for a hold: nothing shown breaks it), "missing" (none of these).
+States: "done" (built and live: a merged pull request, a commit on main, a row closed with evidence), "running" (an open pull request or a live worker does it now), "waiting" (a reply or row puts a question about this ask to him and he has not answered), "answered" (a question or a request to report, and a reply to him in the chat answers it, never only a file or an agent's report; or something that turned out impossible, and a reply told him so with the reason), "dropped" (his own later words cancel or replace it), "kept" (only for a hold or a standing rule: nothing shown breaks it), "missing" (none of these).
 When the next step is his answer to a question a reply put to him, use "waiting" even with an open pull request or a live worker, and name the question; when our own work comes first, use "running".
-Start from "missing"; only proof changes it. A proof must be about this ask, not only share words with it. Part of an ask done is "missing" with the open part named.
+Start from "missing"; only proof changes it. A proof must be about this ask, not only share words with it. An ask with several parts takes the state of its least finished part, with the open part named.
 An agent that decided not to do it, for whatever good reason, is "waiting" only if a reply put that choice to him; without that it is "missing". An agent's sentence that something is done, planned or not worth it is never proof.
-A hold is "kept" until something shown breaks it; name what broke it. A standing rule is "done" when a rule in the configuration (a commit) or a row keeps it.
+A hold is "kept" until something shown breaks it; name what broke it. A standing rule is "kept" too, when a rule in the configuration (a commit) or a row keeps it, and never "done".
+A BREACH line is the daily count of what he himself would notice. A rule about that thing which he set before the count is "missing", not "kept", until a clean day; name the BREACH as proof.
 "Wait", "hold", "not yet", "then ... for me to test" or another order of work never drop an ask: it is "waiting" until he answers, and a standing hold stays "kept". An agent that closed a pull request dropped nothing: "dropped" needs his own later words that he no longer wants it.
 A link to the sent message, in a reply or a worker's report, proves that the message he asked for was sent: "done".
 When a reply names the pull request in which his ask was built, that pull request is the proof, whatever its title says and also when it is older than the ask; its listed state decides.
@@ -285,6 +287,11 @@ def commits(until):
 NAMES_PROOF = re.compile(r"#\d+|https?://|\b(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b")  # a pull request, a link or a commit; a bare sentence proves nothing
 
 
+def breaches(until):
+    """What the daily count found broken: a written rule that was broken again is open."""
+    return [{"id": f"BREACH {result}", "kind": "breach", "state": "over his limit", "t": t, "text": what} for result, t, what in noticed.breaches(until)]
+
+
 def rows(root, until):
     """The obligations file: what someone wrote down to do."""
     out = []
@@ -369,6 +376,8 @@ class Proof:
         got = [self.docs[f"PR#{n}"] for n in ask["prs"] if f"PR#{n}" in self.docs]
         for kind, limit in (("pr", 5), ("commit", 4), ("row", 3), ("worker", 2), ("reply", 7), ("his", 3)):
             got += self.search(words, kind, ask["t"] + (1 if kind == "his" else -60), limit)
+        if ask.get("type") in ("rule", "hold"):
+            got += [d for d in self.docs.values() if d["kind"] == "breach"]
         got += [self.nearest(r, ask) for r in self.after(ask)[:2]]  # two replies, not two paragraphs of the first one
         return self.context(got, ask)
 
@@ -584,14 +593,17 @@ def fallback(ask, state, proof, until):
 def holds(ask, state, proof, until):
     """'' when this proof carries this state, else what is wrong with it. The model points, this decides."""
     later = [d for d in proof if d["t"] > ask["t"]]
+    broken = [d["id"] for d in later if d["kind"] == "breach"]
+    if broken and state in ("done", "kept") and ask["type"] in ("rule", "hold"):
+        return "broken since: " + ", ".join(broken)
     if state == "done":
         still = [d["id"] for d in proof if d["kind"] == "pr" and d["state"] == "open" and d.get("number") in ask["prs"]]
         if still:
             return "he named " + ", ".join(still) + ", still open"
-        if any(d["kind"] == "commit" or d["kind"] == "pr" and d["state"] == "merged" or d["kind"] == "row" and d["closed"] and d["evidence"] for d in later):
-            return ""
         if ask["type"] in ("rule", "hold") and any(d["kind"] == "row" for d in later):
             return ""  # a row keeps it; a reply that says so is an agent's sentence
+        if any(d["kind"] == "commit" or d["kind"] == "pr" and d["state"] == "merged" or d["kind"] == "row" and d["closed"] and d["evidence"] for d in later):
+            return ""
         if ask["type"] == "do" and TO_SEND.search(alone(ask["quote"])) and any(d["kind"] in ("reply", "report") and was_sent(d, ask) for d in later):
             return ""
         return "called done, no merged pull request, commit or closed row proves it"
@@ -606,6 +618,8 @@ def holds(ask, state, proof, until):
             return "a reply is no proof that something was done"
         return "" if any(d["kind"] == "reply" for d in later) else "no reply after the ask"
     if state == "kept":
+        if ask["type"] == "rule":
+            return "" if not holds(ask, "done", proof, until) else "no commit and no row keeps this rule"
         broken = [d["id"] for d in later if d["kind"] == "pr" and d["state"] == "merged"]
         return "only a hold can be kept" if ask["type"] != "hold" else f"called kept, but {', '.join(broken)} merged after it" if broken else ""
     if state == "dropped":
@@ -623,7 +637,7 @@ def judge(every, proof, until, model, meter, memory):
     asks, found, left_out = [], {}, {}
     for a in every:
         kept = memory.verdicts.get(a["key"])
-        settled = kept and kept["state"] in SETTLED
+        settled = kept and kept["state"] in SETTLED and (kept["state"] != "done" or a["type"] not in ("rule", "hold"))  # a rule can break again
         if settled and kept["state"] == "dropped":  # kept from a time when a "wait" could pass as one
             settled = not holds(a, "dropped", [proof.docs[i] for i in kept["proof"] if i in proof.docs], until)
         if not settled:
@@ -686,6 +700,8 @@ def judge(every, proof, until, model, meter, memory):
     def decide(a):
         v = verdicts.get(a["id"]) or {}
         named, state = named_proof(a, v), v.get("state") if v.get("state") in STATES else "missing"
+        if state == "done" and a["type"] in ("rule", "hold") and not holds(a, "done", named, until) and not holds(a, "kept", named, until):
+            state = "kept"  # a rule or a hold goes on; only what was built or sent is done
         wrong = holds(a, state, named, until)
         return v, named, state, wrong, fallback(a, state, named, until) if wrong else state
 
@@ -785,7 +801,7 @@ def gather(root, since, until, words="", at=0):
     said, replies = read_chats(root, since, until)
     if words:  # a practice run on one saved message
         said = [{"id": "m1", "t": at, "sid": "practice", "text": words}] + [{**m, "id": f"m{i}"} for i, m in enumerate((m for m in said if m["t"] > at), 2)]
-    return said, unseen(root, pull_requests(root, until)) + commits(until) + rows(root, until) + workers(until) + reply_docs(replies)
+    return said, unseen(root, pull_requests(root, until)) + commits(until) + breaches(until) + rows(root, until) + workers(until) + reply_docs(replies)
 
 
 def table(asks, meter):

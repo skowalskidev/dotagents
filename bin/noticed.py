@@ -153,16 +153,42 @@ def text(row):
     return f"{LIMITS[row['result']][0]}: {row['missed']} of {row['total']}"
 
 
+def last_day(now):
+    """{result: its last recorded row up to now}."""
+    import orchestrator_log
+    last = {}
+    with open(orchestrator_log.log_path(), encoding="utf-8", errors="replace") as lines:
+        for raw in lines:
+            if '"t": "noticed"' in raw:
+                row = json.loads(raw)
+                if row["epoch"] <= now:
+                    last[row["result"]] = row
+    return last
+
+
+def breaches(now=None):
+    """[(result, when, what)] for each result that missed on its last measured day, or that nobody measured for 2 days: a
+    rule he set about it is broken, or unproven (bin/ask_audit.py)."""
+    now = now or time.time()
+    try:
+        last = last_day(now)
+    except (OSError, ValueError):
+        last = {}
+    out = []
+    for result, (name, _) in LIMITS.items():
+        row = last.get(result)
+        if not row or now - row["epoch"] > 2 * DAY:
+            out.append((result, now, f"{name}: not measured in the last 2 days"))
+        elif not row["holds"]:
+            out.append((result, row["epoch"], text(row) + " on the last measured day"))
+    return out
+
+
 def line(now=None):
     """The misses of the last recorded day, for the day's line under the status table."""
-    import orchestrator_log
-    now, last = now or time.time(), {}
+    now = now or time.time()
     try:
-        with open(orchestrator_log.log_path(), encoding="utf-8", errors="replace") as lines:
-            for raw in lines:
-                if '"t": "noticed"' in raw:
-                    row = json.loads(raw)
-                    last[row["result"]] = row
+        last = last_day(now)
     except (OSError, ValueError):
         return ""
     if last and now - max(row["epoch"] for row in last.values()) > 2 * DAY:

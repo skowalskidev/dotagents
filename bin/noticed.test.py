@@ -94,6 +94,18 @@ class Noticed(unittest.TestCase):
         kept = noticed.record(self.measured(), NOW)
         self.assertTrue(all(set(r) <= {"t", "at", "epoch", "result", "missed", "total", "value", "limit", "holds", "unread"} for r in kept))
 
+    def test_a_miss_or_a_missing_count_is_a_breach_until_a_clean_day(self):
+        rows = [dict(result=r, name=n, missed=0, total=9, value=0, limit=limit, holds=True) for r, (n, limit) in noticed.LIMITS.items()]
+        kinds = lambda now: [(r, "not measured" in what) for r, _, what in noticed.breaches(now)]  # noqa: E731
+        self.assertEqual(kinds(NOW), [(r, True) for r in noticed.LIMITS], "nobody measured: no rule is proven")
+        noticed.record([dict(rows[0]), dict(rows[1], missed=3, value=.3, holds=False), *rows[2:]], NOW)
+        self.assertEqual(kinds(NOW + 60), [(list(noticed.LIMITS)[1], False)])
+        self.assertIn("3 of 9", noticed.breaches(NOW + 60)[0][2])
+        self.assertEqual(len(kinds(NOW - 60)), 5, "a later count says nothing about an earlier minute")
+        noticed.record(rows, NOW + 86400)
+        self.assertEqual(kinds(NOW + 86460), [])
+        self.assertEqual(kinds(NOW + 4 * 86400), [(r, True) for r in noticed.LIMITS])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -89,7 +89,22 @@ class OnlyProofChangesAnAsk(unittest.TestCase):
     def test_a_reply_never_proves_that_a_rule_or_hold_is_kept(self):
         for kind in ("rule", "hold"):
             self.assertEqual(verdict("done", [doc("reply", "kept: calendar export button")], kind), "claimed")
-            self.assertEqual(verdict("done", [doc("row")], kind), "done")
+            self.assertEqual(verdict("done", [doc("row")], kind), "kept", "a rule goes on, it is never done")
+            self.assertEqual(verdict("kept", [doc("row")], kind), "kept")
+        self.assertEqual(verdict("kept", [doc("commit")], "rule"), "kept")
+        self.assertEqual(verdict("kept", [doc("reply")], "rule"), "missing")
+        self.assertEqual(verdict("done", [doc("commit")], "do"), "done")
+
+    def test_a_written_rule_that_was_broken_again_is_open(self):
+        """He said that links were still missing; the rule was on main, and 16 replies of the next day had an item without one."""
+        for kind in ("rule", "hold"):
+            for state in ("done", "kept"):
+                self.assertIn(verdict(state, [doc("commit"), doc("breach", "replies with an item that has no link: 16 of 78")], kind), ("claimed", "missing"))
+        old = {**doc("breach", "replies with an item that has no link: 16 of 78"), "t": T - 60}
+        self.assertEqual(verdict("kept", [doc("commit"), old], "rule"), "kept", "a count from before his words says nothing about them")
+        rule = {**ask("always give the link", "rule"), "id": "a1", "t": T, "sid": "chat"}
+        shown = lambda a: [d["kind"] for d in aa.Proof([doc("breach", "replies with an item that has no link: 16 of 78")]).candidates(a)]  # noqa: E731
+        self.assertEqual((shown(rule), shown({**rule, "type": "do"})), (["breach"], []))
 
     def test_every_pull_request_he_named_must_be_merged(self):
         docs = [pr(1, "merged"), pr(2, "open"), pr(3, "merged")]
