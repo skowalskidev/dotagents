@@ -1210,6 +1210,44 @@ def of_project(ledger, home):
         return False
 
 
+def gate_log(text):
+    """The same rows from the landing gate's own log (bin/pr-landing-gate.py record_result), which outlives the worker's folder."""
+    out = []
+    for line in text.splitlines():
+        try:
+            r = json.loads(line)
+            out.append((str(r["at"]), str(r["head"]).lower(), "PASS" if r["result"] == "PASS" else "BLOCKED", f"the landing gate missed {r['missing']}"))
+        except (ValueError, KeyError, TypeError):
+            continue
+    return out
+
+
+def gate_logs(run=subprocess.run):
+    """(rows of every machine's log, [machines that could not be asked]). A machine told to be quiet is not contacted."""
+    import machine_allocator
+    import orchestrator_log
+    try:
+        texts = [Path(orchestrator_log.log_path()).with_name("landing-gates.jsonl").read_text(encoding="utf-8", errors="replace")]
+    except OSError:
+        texts = []
+    unread = []
+    for m in machine_allocator.read_registry().get("machines", []):
+        if m.get("local") or not m.get("ssh") or machine_allocator.is_ruled_out(m):
+            continue
+        name = m.get("herdr") or m["name"]
+        try:
+            if machine_allocator.quiet_active(m.get("_quiet_order")):
+                raise OSError("quiet")
+            got = run(["hc", "exec", "--on", name, "--timeout", "20", "--", "sh", "-c", "f=$HOME/.agents/state/landing-gates.jsonl; [ ! -e $f ] || cat $f; echo end"],
+                      capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+            if got.returncode or not got.stdout.rstrip().endswith("end"):
+                raise OSError("no answer")
+            texts.append(got.stdout)
+        except (OSError, subprocess.SubprocessError):
+            unread.append(name)
+    return [r for t in texts for r in gate_log(t)], unread
+
+
 def loops(root, until, file=False, send=None):
     """How many of our merged pull requests have their loops and judges finished. With `file` the rest are one row and one message."""
     home, start = obligations.product_root(Path(root)), obligations.product_rollout_epoch(**RESULTS)
@@ -1217,8 +1255,11 @@ def loops(root, until, file=False, send=None):
               for w in data["windows"] for p in w["prs"] if max(start, until - 7 * 86400) <= epoch(p["mergedAt"]) <= until}
     places = {home / ".context" / "intent-ledger.md"} | {p for p in map(Path, obligations.registered()) if p.name == "intent-ledger.md" and of_project(p, home)}
     results = [r for p in places if p.is_file() for r in gate_results(p.read_text(encoding="utf-8", errors="replace"))]
-    missing = unchecked(merged.values(), results)
+    logged, unread = gate_logs() if merged else ([], [])
+    missing = unchecked(merged.values(), results + logged)
     out = {"merged": len(merged), "unchecked": len(missing)}
+    if missing and unread:  # its log may hold the pass: counted, and nobody is told until it answers
+        return dict(out, unread=unread)
     if not file:
         return out
     mine = {i: r for i, r in obligations.store_state(home)[0].items() if r.get("kind") == "loops"}
@@ -1335,7 +1376,8 @@ def one_run(a, until):
 
 
 def loops_line(got):
-    return "" if not got else f"loops and judges NOT COUNTED: {got['error']}" if "error" in got else f"{got['unchecked']} of {got['merged']} merged pull requests without a finished check on the merged commit"
+    return "" if not got else f"loops and judges NOT COUNTED: {got['error']}" if "error" in got else f"{got['unchecked']} of {got['merged']} merged pull requests without a finished check on the merged commit" + (
+        f" (not asked: {', '.join(got['unread'])})" if got.get("unread") else "")
 
 
 def main(argv=None):

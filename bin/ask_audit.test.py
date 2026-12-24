@@ -9,6 +9,7 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -1119,9 +1120,9 @@ class LoopsAndJudgesReallyRan(unittest.TestCase):
         self.assertIn("no result", self.why(self.ledger("````", self.ledger(line), "```", line, "````")))
         self.assertIn("no result", self.why(self.ledger(line, kind="note")))
 
-    def run_it(self, folder, prs, now=NOW, start=T, file=True, reached=True):
+    def run_it(self, folder, prs, now=NOW, start=T, file=True, reached=True, logs=([], [])):
         sent, home = [], Path(folder).resolve()
-        with patch.object(aa.obligations, "product_root", return_value=home), patch.object(aa.obligations, "registered", return_value=[]), \
+        with patch.object(aa, "gate_logs", return_value=logs), patch.object(aa.obligations, "product_root", return_value=home), patch.object(aa.obligations, "registered", return_value=[]), \
                 patch.object(aa.obligations, "product_rollout_epoch", return_value=start), \
                 patch.object(aa.obligations, "product_inventories", return_value=[{"root": str(home), "windows": [{"prs": prs}]}, {"root": "/other", "windows": [{"prs": [self.merged(99)]}]}]):
             got = aa.loops(home, now, file, lambda _root, scope, text: sent.append((scope, text)) or reached)
@@ -1143,6 +1144,34 @@ class LoopsAndJudgesReallyRan(unittest.TestCase):
             self.assertEqual((sent, [r["state"] for r in rows]), ([], ["closed"]), "settled with results, never asked again")
             _, sent, rows = self.run_it(folder, [self.merged(9, "ef" * 20), self.merged(10, "12" * 20)])
             self.assertEqual((len(sent), [r["prs"] for r in rows if r["state"] == "open"]), (1, [[10]]))
+
+    def test_a_pass_in_the_gates_own_log_counts_and_a_later_miss_wins(self):
+        row = lambda at, result, head=self.HEAD: json.dumps({"at": at, "repo": "o/shop", "pr": 7, "head": head, "result": result, "missing": 0 if result == "PASS" else 2})
+        passed, missed = row("2027-01-15T10:00:00Z", "PASS"), row("2027-01-15T11:00:00Z", "FAIL")
+        judge = lambda text: aa.unchecked([self.merged()], aa.gate_log(text))
+        self.assertEqual(judge(passed + "\nnot json\n[1]\n{}\nend\n"), [])
+        self.assertIn("missed 2", judge(missed + "\n" + passed)[0][1])
+        self.assertIn("no result", judge(row("2027-01-15T10:00:00Z", "PASS", "cd" * 20))[0][1])
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(self.run_it(folder, [self.merged()], logs=(aa.gate_log(passed), []))[0], {"merged": 1, "unchecked": 0})
+
+    def test_every_machine_is_asked_a_quiet_one_never_and_an_unread_one_raises_no_alarm(self):
+        import machine_allocator
+        asked = []
+
+        def run(argv, **kw):
+            asked.append(argv[3])
+            return subprocess.CompletedProcess(argv, 0 if argv[3] != "gone" else 1, json.dumps({"at": "2027-01-15T10:00:00Z", "head": self.HEAD, "result": "PASS", "missing": 0}) + "\nend\n", "")
+        fleet = [{"name": "home", "local": True}, {"name": "one", "ssh": "x", "herdr": "box"}, {"name": "gone", "ssh": "x"},
+                 {"name": "asleep", "ssh": "x", "_quiet_order": {"quiet": True, "until": None}}]
+        with tempfile.TemporaryDirectory() as folder, patch.object(machine_allocator, "read_registry", return_value={"machines": fleet}), \
+                patch.object(machine_allocator, "is_ruled_out", return_value=False), patch.dict(os.environ, {"AGENT_ORCHESTRATOR_LOG": str(Path(folder) / "log.jsonl")}):
+            rows, unread = aa.gate_logs(run)
+        self.assertEqual((asked, unread, [r[1:3] for r in rows]), (["box", "gone"], ["gone", "asleep"], [(self.HEAD, "PASS")]))
+        with tempfile.TemporaryDirectory() as folder:
+            got, sent, rows = self.run_it(folder, [self.merged()], logs=([], ["asleep"]))
+            self.assertEqual((got, sent, rows), ({"merged": 1, "unchecked": 1, "unread": ["asleep"]}, [], []))
+            self.assertIn("(not asked: asleep)", aa.loops_line(got))
 
     def test_before_results_reach_this_machine_nothing_is_judged(self):
         with tempfile.TemporaryDirectory() as folder:
