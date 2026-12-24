@@ -820,7 +820,7 @@ def test_the_daily_line_shows_the_counts_per_task():
     task = dict(starts=2, false_starts=1, stopped=["x"], rework=0, over_min=None, waited_min=4)
     role = dict(messages=3, slow=1, slowest_min=50)
     with mock.patch.object(work_queue, "task_report", return_value=dict(tasks={"a": task}, roles={"b": role})):
-        check(kpi.task_line(1000) == "2 starts, 1 false, 1 stopped, 0 redone, 1 of 3 answers slow", "a figure no log holds is left out")
+        check(kpi.task_line(1000) == "2 starts, 1 false, 1 stopped, 0 redone, 1 of 3 messages over 30 min without a logged step", "a figure no log holds is left out")
     with mock.patch.object(work_queue, "task_report", return_value=dict(unread="OSError", roles_unread="OSError")):
         check(kpi.task_line(1000) == "tasks: unread", "an unreadable log shows no 0")
     with mock.patch.object(work_queue, "task_report", side_effect=ValueError):

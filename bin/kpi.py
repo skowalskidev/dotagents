@@ -697,7 +697,7 @@ def task_line(now=None):
         return f"tasks: unread ({type(e).__name__})"
     said = "tasks: unread" if "unread" in got else f"{t['starts']} starts, {t['false_starts']} false, {t['stopped']} stopped, {t['rework']} redone"
     said += f", {t['over_min']} min over" if t["over_min"] is not None else ""
-    return said + (f", {t['slow_replies']} of {t['messages']} answers slow" if t["messages"] else "")
+    return said + (f", {t['slow_replies']} of {t['messages']} messages over 30 min without a logged step" if t["messages"] else "")
 
 
 def _leads(payload):
