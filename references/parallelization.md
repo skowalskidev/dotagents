@@ -1150,6 +1150,8 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
   uncited. TEST: `bin/ask_binding.test.py` binds the 21 Dec relayed "reply to <teammate> where i told
   you" to the five heavy-hitter asks, not to the relayer's Pro+ guess (the fix for a wrong summary posted
   top-level from a relayer's guess, then a second relay with a second wrong guess).
+  An ask he typed in another chat on this machine: add `--transcript <that chat's .jsonl>` to `bind` and `cite`. A handoff brief that
+  leaves a send to its reader names that file and the ask id (the fix for a correct reply blocked after a handoff).
 - **DO re-point the old orchestrator's live workers the moment a new orchestrator takes over** (a handover
   to another session, host or provider): `python3 ~/.agents/bin/agent_roles.py repoint --from <old
   terminal> --to <new terminal>` tells each live child of the old terminal, on every machine, to `hc

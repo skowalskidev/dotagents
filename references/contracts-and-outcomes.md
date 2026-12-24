@@ -124,6 +124,9 @@ His words and the rule: `KPIS.md` 4. One row per clause he asked stands in `stat
 - A row is works only on a passing event read by someone other than its builder.
 - A landing, a test run, a registration and a `config_script_run` reading are refused as events.
 - Evidence names a place: a file and line, or a time and a session id.
+- DO write in a pass the promised effect that was seen, for a person outside the team, at a time after the deploy finished.
+  "Installed" or "deployed" is its own state, never a pass. TEST: the note names the effect, who had it and a time later than the
+  deploy (the fix for 4 of 13 stored passes that rested on a tester's tap, another store's sale or a check made before the site was live).
 - A message of his that repeats a row's quoted words after its live time is a failed event.
 - Live time comes from the config land history or the pull request's merge.
 
