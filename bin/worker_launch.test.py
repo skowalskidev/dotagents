@@ -489,6 +489,24 @@ def test_remote_worker_gets_local_brief_file():
     check(rc == 2 and 'over' in result.get('error', '') and not state['runs'], f'oversized brief file: {rc} {result}')
 
 
+def test_a_worker_starts_in_the_worktree_its_brief_names():
+    """24 Dec 2026: a helper stood in a sibling worktree of the one it edited, and each edit asked Simon."""
+    with tempfile.TemporaryDirectory() as tmp:
+        main = Path(tmp).resolve() / 'app'
+        own, other = main / '.claude/worktrees/own', main / '.claude/worktrees/other'
+        own.mkdir(parents=True), other.mkdir()
+        def start(brief, cwd):
+            _, run = fake_hc(True)
+            a = args('here')
+            a.brief, a.cwd = brief, str(cwd)
+            with mock.patch.object(worker_launch, 'place_worker', side_effect=lambda r, b: (1, None, 'placed')):
+                return str(worker_launch.launch(a, run=run, sleep=lambda _: None))
+        refused = start(f'Finish {own}', main)
+        check('names another folder' in refused and str(own) in refused, f'started outside its worktree: {refused[:300]}')
+        for brief, cwd in ((f'Finish {own}', own), (f'Compare with {other}', own), ('Fix the search', main)):
+            check('names another folder' not in start(brief, cwd), f'a right start was refused: {brief}')
+
+
 def test_local_and_mac_name_this_computer():
     """24 Dec 2026: `--on local` was not understood as this computer."""
     for word in ('local', 'mac'):
@@ -604,6 +622,7 @@ with mock.patch.object(worker_launch, 'place_worker', transport_placement):
     test_every_named_file_is_judged_but_plain_evidence()
     test_the_started_workers_identity()
     test_local_and_mac_name_this_computer()
+    test_a_worker_starts_in_the_worktree_its_brief_names()
 
 
 def test_legacy_platform_conflict_retains_linux_owner():

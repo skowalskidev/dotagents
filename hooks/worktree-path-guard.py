@@ -2,7 +2,8 @@
 """
 Guard TWO wrong-checkout edits. ASK before an Edit/Write from inside a git WORKTREE that targets a
 file in the MAIN checkout (or a DIFFERENT worktree) of the same repo. DENY an Edit/Write into a
-tracked file of the live ~/.agents config checkout, from any session (second check, below).
+tracked file of the live ~/.agents config checkout, from any session (second check, below). DENY the start of a helper
+that edits a worktree it would not stand in (third check, below).
 
 WHY THIS EXISTS
 
@@ -41,6 +42,18 @@ A deny, not an ask: the redirect is always available, so the agent re-routes wit
 Ignored paths stay open (auto-memory under projects/, the untracked work/ and sk-work skills,
 .context, plans, settings.local.json), and so does every worktree of the repo.
 
+A HELPER OR WORKER IS TOLD, SIMON IS NOT ASKED
+
+The first check denies instead of asking when a helper (`agent_id` in the payload) or a delegated worker makes the edit: a
+question there stops the work and lands on Simon, who cannot know which folder was meant. On 24 Dec 2026 seventeen edits
+of two helpers asked him; the longest waited 57 minutes. The edit is refused either way; only a chat he types in still asks.
+
+THIRD CHECK: A HELPER IS STARTED IN THE WORKTREE IT EDITS (deny, tool Agent)
+
+A helper keeps the folder its lead stands in at the start. That one had been started while the lead stood in a sibling worktree.
+So a start whose prompt, or a brief file it names, points at a worktree the lead does not stand in is denied with the folder to
+stand in. bin/worker_launch.py asks the same question for a worker's --cwd. Read-only helper kinds and `isolation: worktree` pass.
+
 SEATBELT, NOT A WALL
 
 "ask" surfaces the wrong-checkout edit to you; you allow the rare intentional one and redirect the
@@ -55,6 +68,10 @@ import subprocess
 import sys
 
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
+START_TOOLS = {"Agent", "Task"}
+READS_ONLY = {"Explore", "Plan", "claude-code-guide", "web-fetch", "statusline-setup"}
+NAMED_WORKTREE = re.compile(r"(?P<main>~?(?:/[\w.@+-]+)*)/\.claude/worktrees/(?P<name>[\w.@+-]*)(?P<open>[<$*{]?)")
+BRIEF_FILE = re.compile(r"(?<![\w/~.-])~?(?:/[\w.@+-]+)+\.md\b")
 
 # `<main>/.claude/worktrees/<name>` — capture the main checkout root and this worktree's root.
 WORKTREE_RE = re.compile(r"^(?P<main>.*?)/\.claude/worktrees/(?P<name>[^/]+)")
@@ -103,12 +120,64 @@ def live_config_denial(fp: str):
     )
 
 
+def folder(path) -> str:
+    return os.path.realpath(os.path.expanduser(str(path)))
+
+
+def start_problem(text: str, cwd: str, chosen: bool = False) -> str:
+    """Why an agent with this prompt must not start in cwd, or ''. The prompt's brief files count as its text. `chosen`: the
+    starter named the folder itself (a worker's --cwd), so another worktree named beside it is only reading matter."""
+    for name in dict.fromkeys(BRIEF_FILE.findall(text)[:6]):
+        try:
+            with open(os.path.expanduser(name), encoding="utf-8", errors="replace") as fh:
+                text += "\n" + fh.read(200_000)
+        except OSError:
+            continue
+    stands, here = folder(cwd), WORKTREE_RE.match(folder(cwd))
+    named, unmade = [], False
+    for m in NAMED_WORKTREE.finditer(text):
+        name = m["name"].rstrip(".")  # the full stop of a sentence
+        path = folder(m["main"] + "/.claude/worktrees/" + name)
+        if name and not m["open"] and os.path.isdir(path):
+            named.append(path)
+        else:
+            unmade = True  # one it is to create, or a placeholder in shared rules
+    named = list(dict.fromkeys(named))
+    if here:
+        if chosen or folder(here.group(0)) in named or not (named or unmade):
+            return ""
+        right = named[0] if len(named) == 1 else here.group("main")
+    else:
+        says_here = re.search(re.escape(stands) + r"(?![\w/.-])", os.path.expanduser(text).replace("~", os.path.expanduser("~")))
+        if len(named) != 1 or says_here:
+            return ""
+        right = named[0]
+    return (f"This agent would start in\n  {stands}\nbut its task names another folder. It keeps the folder it starts in, and "
+            f"each edit outside a worktree it stands in is refused. Start it in\n  {right}\n")
+
+
+def start_denial(payload: dict) -> str:
+    ti = payload.get("tool_input")
+    if not isinstance(ti, dict) or ti.get("isolation") or ti.get("subagent_type") in READS_ONLY | {"fork"}:
+        return ""
+    cwd = payload.get("cwd") or os.getcwd()
+    why = start_problem(str(ti.get("prompt") or ""), cwd)
+    return why and (why + "Run `cd` to it as a Bash call of its own, start the helper, then `cd` back before your next edit. Does it "
+                    f"work here after all, or only read there: name {folder(cwd)} in its prompt as the folder it works in.")
+
+
 def main() -> int:
     try:
         payload = json.load(sys.stdin)
     except Exception:
         return 0  # Never break the session on a malformed payload.
 
+    if payload.get("tool_name") in START_TOOLS:
+        reason = start_denial(payload)
+        if reason:
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                     "permissionDecisionReason": reason}}))
+        return 0
     if payload.get("tool_name") not in EDIT_TOOLS:
         return 0
 
@@ -142,6 +211,14 @@ def main() -> int:
         return 0  # Outside the repo (~/.agents, /tmp, …) — not this guard's business.
 
     # Under the main root but not this worktree → the wrong checkout (main tree or a sibling worktree).
+    if payload.get("agent_id") or os.environ.get("AGENT_DELEGATED_WORKER") == "1":
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+            "permissionDecisionReason": (
+                f"You stand in the worktree\n  {worktree_root}\nand this edit is for a file outside it:\n  {fp}\n\n"
+                f"Meant for your worktree: edit {worktree_root}/<same relative path>. Meant for the other folder: make no edit "
+                "there, by no other tool either. A helper hands back which folder it needs, so that its lead starts one there; a "
+                "worker first runs `cd` to that folder as a Bash call of its own when the work there is its task.")}}))
+        return 0
     print(
         json.dumps({
             "hookSpecificOutput": {
