@@ -311,6 +311,7 @@ CONTRACTS: dict[str, dict] = {
             "Records apply oldest first; unreadable records only hint beside uncovered sentences. records --root DIR --base REV suggests exact JSON strings with a refused REASON placeholder (bin/config-land-check.test.py).",
             "Whole-range removed sentences name exact Reworded reasons; verbatim moves, wrapping and added sentences pass, in KPIS.md too, with no further approval step (bin/config-land-check.test.py).",
             "Each new quote lands as text: a privateNames match, an added binary or media file, embedded media, or no affirmative second reader refuses the landing, and a refusal never prints the name (bin/config-land-check.test.py).",
+            "A Reworded record writes [private name] for a word of the private list, and dotfiles/secret-scan.sh refuses every listed name in an added line or a commit text (dotfiles/secret-scan.test.sh).",
         ],
     },
     "bin/herdr.py": {

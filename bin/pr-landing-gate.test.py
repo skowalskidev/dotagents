@@ -822,7 +822,7 @@ for contract in ("site/web/app/app/native/bridge.ts", "db/20261203000000_add_col
     got = gate.check_body(code_read, HTML, 0, (), True, changed=web_only + [contract])
     check(any("code read does not replace" in m for m in got),
           f"A contract change passed on a code read: {contract} {got}")
-check(gate.contract_files(["ios/PointsGPT/Core/HostedBridge.swift", "site/web/bridge.test.ts"]) == [],
+check(gate.contract_files(["ios/Acme/Core/HostedBridge.swift", "site/web/bridge.test.ts"]) == [],
       "A native or test file counted as a contract old builds call")
 vague = code_read.replace(CODE_READ_LINE, "Installed builds: code read, looks fine")
 check(any("installed-version table" in m for m in gate.check_body(vague, HTML, 0, (), True, changed=web_only)),

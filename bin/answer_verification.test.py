@@ -106,18 +106,18 @@ def test_a_repeated_step_passes_and_a_new_one_is_held():
     """Simon typed "fix" on 22 Dec 2026: a step he already had was called new. Both sides."""
     full = said("**Your part:** unlock the Galaxy, cancel the test subscription in the store, then reply `done`.\n\n"
                 "Your call\n1. Merge #21 (tells people where they paid)? Reply yes or no.\n2. Merge #22 (widget)? Reply yes or no.", 3)
-    mine = typed("i'll send the slack message to Phillip myself", 5)
+    mine = typed("i'll send the slack message to Sam myself", 5)
     base = [typed("status?", 1), call("Bash", 2, command="adb shell dumpsys"), full, mine, said("Noted.", 6), WORKER]
     for line in ("**Your part:** same as before: unlock the Galaxy, cancel the test subscription, then reply `done`.",
-                 "**Your part:** two merges still need a yes or no.", "**Your part:** send it to Phillip.",
+                 "**Your part:** two merges still need a yes or no.", "**Your part:** send it to Sam.",
                  'Your part: still Q3 to Q7; "yes to all" works.', "Your part: merge #22?", "Your part: same as before.", "Your part: just Q3.",
                  "Your part: answer the two questions above.",
-                 "**Your part:** send it to Phillip. I won't send anything myself, so they don't get it twice."):
+                 "**Your part:** send it to Sam. I won't send anything myself, so they don't get it twice."):
         check(av.findings(line, base) == [], "a step he already has passes: " + line[:60])
     for line in ("**Your part:** delete the old Android build in the store, then reply `done`.", "**Your part:** merge #23.",
                  "**Your part:** same as before, and pay the hosting invoice yourself.",
                  "**Your part:** still open: rotate the production key.", "Yay: ship the yearly price test.",
-                 "**Your part:** send it to Neema and all investors.", "**Your part:** delete the test subscription in the store.",
+                 "**Your part:** send it to Alex and all investors.", "**Your part:** delete the test subscription in the store.",
                  "Your part: Q3 to Q7, then pay the invoice."):
         check(av.findings(line, base) != [], "a new step or call with no read is held: " + line[:60])
     check(av.findings("Your part: two merges still need a yes or no.", EARLIER + [WORKER]) != [], "pointing back with no earlier ask is held")

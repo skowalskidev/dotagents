@@ -333,7 +333,7 @@ class FinishPullsNext(unittest.TestCase):
 
     def test_ordered_work_that_waits_for_a_place_names_who_can_make_room(self):
         info = {'t1': dict(name='merge-2561', title='merge prep'), 't2': dict(name='polish', title='Tidy  the settings copy'),
-                't4': dict(labels={'role': 'Orchestrator'}), 't5': dict(labels={'where': 'pointsgpt / Reviewer'}),
+                't4': dict(labels={'role': 'Orchestrator'}), 't5': dict(labels={'where': 'acme / Reviewer'}),
                 't6': dict(name='pinned', labels={'herdr.pinned': '1'}), 't7': dict(name='walk-2706-web', title='paywall'),
                 't8': dict(name='shots', title='#2706 paywall walk and video'), 't9': dict(name='mine'), 't10': dict(name='kept'),
                 't11': None, 't12': dict(name='sidewalk-map', title='')}

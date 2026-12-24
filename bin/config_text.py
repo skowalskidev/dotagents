@@ -40,7 +40,29 @@ def snapshot(root, rev):
                 for entry in archive if entry.isfile() and protected(entry.name)}
 
 
-def reworded(bodies, old, new):
+PRIVATE = '[private name]'  # stands in a published record for a word of the private list
+
+
+def private_patterns(root):
+    import boundaries
+    main = Path(git(root, 'rev-parse', '--path-format=absolute', '--git-common-dir').strip()).parent / 'identity.local.json'
+    names = boundaries.identity(os.environ.get('AGENT_IDENTITY_FILE') or main).get('privateNames') or []
+    return [re.compile(r'(?<![A-Za-z0-9])' + re.sub(r'(?:\\?[-_ ])+', '[-_ ]?', re.escape(str(name))) + r'(?![A-Za-z0-9])', re.I)
+            for name in names if str(name).strip()]
+
+
+def named_in(before, text, private):
+    """The words a record means: its placeholder read as the one private name that stands there in the old text."""
+    if PRIVATE not in before or before in text:
+        return before
+    for pattern in private:
+        found = re.search(re.escape(before).replace(re.escape(PRIVATE), '(?:' + pattern.pattern + ')'), text, re.I)
+        if found:
+            return found[0]
+    return before
+
+
+def reworded(bodies, old, new, private=()):
     """Only exact file/text pairs with a named reason cover that source occurrence."""
     adjusted, errors = dict(old), []
     decoder = json.JSONDecoder()
@@ -64,6 +86,7 @@ def reworded(bodies, old, new):
             after, end = decoder.raw_decode(rest[2:].strip())
             if rest[2:].strip()[end:].strip() or not isinstance(before, str) or not isinstance(after, str):
                 raise ValueError()
+            before = named_in(before, adjusted.get(path, ''), private)
             if path not in old or not before or before not in adjusted[path]:
                 raise ValueError()
             # Intermediate wording may itself be changed by a later record.
@@ -173,8 +196,8 @@ def missing_sentences(old, new):
                     yield path, index, sentence
 
 
-def line_problems(old, new, bodies):
-    adjusted, hints = reworded(bodies, old, new)
+def line_problems(old, new, bodies, private=()):
+    adjusted, hints = reworded(bodies, old, new, private)
     errors = []
     for path, _, sentence in missing_sentences(adjusted, new):
         # The original source is the line-number authority, not a receipt.
@@ -318,11 +341,7 @@ def quote_problems(root, start, head, old, new, reader=quote_reader):
         if EMBEDDED.search(text) and not EMBEDDED.search(old.get(path, '')):
             errors.append(path + ': embedded media never enters the config; describe it in words')
         rows += [(path, quote) for quote in quotes(text) if quote not in known]
-    import boundaries
-    main = Path(git(root, 'rev-parse', '--path-format=absolute', '--git-common-dir').strip()).parent / 'identity.local.json'
-    names = boundaries.identity(os.environ.get('AGENT_IDENTITY_FILE') or main).get('privateNames') or []
-    patterns = [re.compile(r'(?<![A-Za-z0-9])' + re.sub(r'(?:\\?[-_ ])+', '[-_ ]?', re.escape(str(name))) + r'(?![A-Za-z0-9])', re.I)
-                for name in names if str(name).strip()]
+    patterns = private_patterns(root)
     for path, quote in rows:
         if any(pattern.search(quote) for pattern in patterns):  # never print the name: the refusal is logged
             errors.append(path + ': a quote holds a known private name; put a generic word in square brackets: "' + quote[:20] + '..."')
@@ -339,7 +358,7 @@ def range_problems(root, base, head='HEAD'):
         start = git(root, 'merge-base', base, head).strip()
         old, new = snapshot(root, start), snapshot(root, head)
         bodies = git(root, 'log', '--reverse', '--format=%B', start + '..' + head)
-        errors = line_problems(old, new, bodies)
+        errors = line_problems(old, new, bodies, private_patterns(root))
         if errors:
             import shlex
             errors.append('Prepare exact records: python3 bin/config_text.py records --root '+shlex.quote(str(root))+' --base '+shlex.quote(str(base))+'; replace REASON: with wrong:, contradicts: or repeated: and explain why')

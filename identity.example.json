@@ -40,6 +40,10 @@
       ]
     }
   ],
+  "privateNames": [
+    "A Teammate",
+    "Your-Product"
+  ],
   "configHomeHost": "your-mac",
   "ticketUrls": {
     "ABC": "https://tracker.example/issue"

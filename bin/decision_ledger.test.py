@@ -1324,10 +1324,10 @@ def deferred_intake_cases(dl):
 
 
 def test_a_report_on_merged_work_holds_nothing_and_unclear_wording_still_holds(dl):
-    """18 Dec 2026: "you didn't message neema after merging" switched a standing merge order off for every PR."""
+    """18 Dec 2026: "you didn't message sam after merging" switched a standing merge order off for every PR."""
     t = dl._typed()
-    for report in ("you didn't message neema after merging like i asked i think the todo list part of the config is broken",
-                   "you didnt message neema after merging", "you did not tell me after deploying"):
+    for report in ("you didn't message sam after merging like i asked i think the todo list part of the config is broken",
+                   "you didnt message sam after merging", "you did not tell me after deploying"):
         check(not t.holds(report, "2704"), "a report on merged work held a PR: " + report)
     for hold in ("don't merge", "do not merge", "never merge without me", "hold merging", "stop merging", "pause merging",
                  "wait", "hold off", "hold #2704", "not yet, wait before merging", "do not touch it after merging",
@@ -1338,7 +1338,7 @@ def test_a_report_on_merged_work_holds_nothing_and_unclear_wording_still_holds(d
                  "you didn't ask after merging", "you didn't ask before merging", "you didn't check when merging",
                  "you didn't test it while merging", "it didn't work after merging", "they didn't agree after merging",
                  # a report and a hold in one message
-                 "you didn't message neema after merging, don't merge 2704",
+                 "you didn't message sam after merging, don't merge 2704",
                  "you didn't test it after merging so hold 2704"):
         check(t.holds(hold, "2704"), "a hold was lost: " + hold)
 
@@ -1386,7 +1386,7 @@ def test_a_typed_hold_always_wins_and_agent_text_orders_nothing(dl):
         check(pending() == [], "a bare hold left this session's order open")
         for text, want in ((f"merge #2661 but don't merge #2706 yet", ["2706"]), ("don't merge David's PRs, #2706 is mine", []),
                            (f"why don't you merge #2706", []), ("don't merge anything except #2706", []),
-                           ("don't merge https://github.com/other/repo/pull/2706", []), ("you didn't message neema after merging #2706", []),
+                           ("don't merge https://github.com/other/repo/pull/2706", []), ("you didn't message sam after merging #2706", []),
                            ("don't merge yet, " + "x" * dl.TYPED_HOLD_CHARS + " #2706", [])):
             check([n for n, _ in dl.typed_holds(root, text)] == want, "wrong typed hold: " + text[:60])
     t = dl._typed()

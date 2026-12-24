@@ -36,7 +36,7 @@ fi
 
 # --- 2) IDENTIFIER guard ------------------------------------------------------------------------
 # Blocks committing YOUR real identifiers (work/personal emails, work org, personal project, work
-# cloud projects) into a tracked file. The values come from the untracked overlay, so this repo can
+# cloud projects) and every `privateNames` entry (teammates, products, customers) into a tracked file. The values come from the untracked overlay, so this repo can
 # be public without the guard itself leaking anything. Absent overlay (fresh clone) -> nothing to
 # protect yet, so it no-ops. Override for a deliberate, reviewed case: SKIP_IDENTITY_GUARD=1.
 # The overlay is untracked, so a worktree has no copy: fall back to the main checkout's, which owns
@@ -46,7 +46,8 @@ if [ -z "${AGENT_IDENTITY_FILE:-}" ] && [ ! -f "$IDENTITY" ]; then
   IDENTITY="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)")/identity.local.json"
 fi
 if [ -f "$IDENTITY" ] && command -v jq >/dev/null 2>&1; then
-  staged="$(changes; texts)"
+  # Only what is being published: a removed line stays public either way, and blocking it would block taking a name out.
+  staged="$(changes | grep '^+'; texts)"
   while IFS= read -r val; do
     [ -n "$val" ] || continue
     # Escape regex specials, then make -_/space separators flexible (so "foo-bar" also matches "FooBar"/"foobar").
@@ -62,7 +63,7 @@ if [ -f "$IDENTITY" ] && command -v jq >/dev/null 2>&1; then
     fi
   # Only distinctive values (length > 4) so short/common tokens can't cause false positives.
   done <<EOF
-$(jq -r '([.workEmail, .personalEmail, .workOrgMatch, .personalCloudProject, .selfSlackDm] + (.workCloudProjects // []) + (.workClaudeLogins // [])) | .[] | select(. != null and (tostring | length > 4))' "$IDENTITY" 2>/dev/null)
+$(jq -r '([.workEmail, .personalEmail, .workOrgMatch, .personalCloudProject, .selfSlackDm] + (.workCloudProjects // []) + (.workClaudeLogins // []) + (.privateNames // [])) | .[] | select(. != null and (tostring | length > 4))' "$IDENTITY" 2>/dev/null)
 EOF
 fi
 exit 0
