@@ -234,6 +234,8 @@ def outcomes(check):
         case("a good run two hours ago is healthy", 60, [(50000, False), (7000, True)], [])
         case("a first offer a minute ago is no finding", 60, [], [])
         case("an offer that left no record is broken", 2400, [], ["ask_audit.py"])
+        case("a good run seven hours ago is healthy", 2400, [(7 * 3600, True)], [])
+        case("no record two hours after it was due is broken", 2400, [(11 * 3600, True)], ["ask_audit.py"])
         case("work that starts again after two free days is no finding", 60, [(172800, True)], [])
         case("only failed runs for half a day are broken", 60, [(60000, True), (50000, False), (900, False)], ["ask_audit.py"])
         case("failures that began an hour ago are no finding yet", 60, [(7000, True), (3600, False)], [])

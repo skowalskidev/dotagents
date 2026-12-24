@@ -519,10 +519,13 @@ class Memory:
             os.replace(new, self.path)
 
     def show(self, ask, docs, until):
-        """Keep what a new verdict rested on, so a wrong one can become a saved case (bin/ask_score.py)."""
+        """Keep what a new verdict rested on, so a wrong one can become a saved case (bin/ask_score.py shown). The same answer
+        again keeps one short line: with its texts the file grew by 456 MB in a day."""
         if self.path:
             Path(self.path).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            line = json.dumps({"at": round(time.time()), "until": until, "ask": ask, "docs": [{**d, "whole": short(d["whole"], 3000, 1000)} if "whole" in d else d for d in docs]}, ensure_ascii=False) + "\n"
+            before = self.verdicts.get(ask["key"])
+            line = json.dumps({"at": round(time.time()), "until": until, "again": ask["key"]} if before and (before["state"], before["proof"]) == (ask["state"], ask["proof"])
+                              else {"at": round(time.time()), "until": until, "ask": ask, "docs": [{**d, "whole": short(d["whole"], 3000, 1000)} if "whole" in d else d for d in docs]}, ensure_ascii=False) + "\n"
             with open(os.open(Path(self.path).with_name("shown.jsonl"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as f:
                 f.write(line)
 
@@ -1285,6 +1288,11 @@ def loops(root, until, file=False, send=None):
 RUNS = auditor.STATE / "ask-runs.jsonl"
 
 
+# 24 Dec 2026: a run every two hours read about 590 asks again for 9 million tokens, 72 million in the day, and 88% of the answers were
+# the ones before. An ask is late after 24 hours without a next step, so three runs a day still find it in time.
+EVERY_H, RETRY_H = 8, 2
+
+
 def runs():
     try:
         return [json.loads(line) for line in RUNS.read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -1317,8 +1325,10 @@ def tick(a, now=None):
         except BlockingIOError:
             print("ask_audit: another run is at work")
             return 0
-        last = max([r["at"] for r in runs() if r["root"] == a.root], default=0)  # a failed run waits its turn too
-        if now - last < a.every * 3600:
+        mine = [r for r in runs() if r["root"] == a.root]
+        last = max([r["at"] for r in mine], default=0)
+        wait = a.every if mine and max(mine, key=lambda r: r["at"])["ok"] else min(RETRY_H, a.every)  # a failed run waits its turn too, a shorter one
+        if now - last < wait * 3600:
             print(f"ask_audit: last run {(now - last) / 60:.0f} min ago")
             return 0
         row = {"at": now, "root": a.root, "ok": False}
@@ -1393,7 +1403,7 @@ def main(argv=None):
     q.add_argument("--file", action="store_true", help="write a row for each open ask")
     k = sub.add_parser("tick")
     k.add_argument("--root", required=True)
-    k.add_argument("--every", type=float, default=2, help="hours between two runs")
+    k.add_argument("--every", type=float, default=EVERY_H, help="hours between two runs")
     k.add_argument("--file", action="store_true")
     n = sub.add_parser("report")
     n.add_argument("--days", type=float, default=7)

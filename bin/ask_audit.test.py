@@ -975,6 +975,26 @@ class ItRunsByItself(unittest.TestCase):
             code = fn(self.a, now)
         return code, out.getvalue()
 
+    def test_three_runs_a_day_and_a_failed_one_is_tried_again_after_two_hours(self):
+        good = aa.audit(said("add the calendar export button"), [], NOW, fake([ask()], {1: ("missing", [])}))
+        self.a.every = aa.EVERY_H
+        self.assertIn("1 missing", self.call(aa.tick, NOW, good)[1])
+        self.assertIn("last run 420 min ago", self.call(aa.tick, NOW + 7 * 3600, good)[1])
+        self.assertEqual(self.call(aa.tick, NOW + 8 * 3600, RuntimeError("gh pr: down"))[0], 3)
+        self.assertIn("last run 60 min ago", self.call(aa.tick, NOW + 9 * 3600, good)[1])
+        self.assertIn("1 missing", self.call(aa.tick, NOW + 10 * 3600, good)[1])
+
+    def test_the_same_answer_again_keeps_a_line_and_not_its_texts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            memory, kept = aa.Memory(Path(tmp) / "asks.json"), lambda: [json.loads(x) for x in Path(tmp, "shown.jsonl").read_text().splitlines()]
+            one = {"key": "k", "state": "missing", "proof": []}
+            memory.show(one, [doc("reply", "a long text")], NOW)
+            memory.verdicts["k"] = {"state": "missing", "proof": []}
+            memory.show(one, [doc("reply", "a long text")], NOW + 60)
+            memory.show({**one, "state": "done", "proof": ["PR#1"]}, [doc("reply", "a long text")], NOW + 120)
+            self.assertEqual([("docs" in r, r.get("again")) for r in kept()], [(True, None), (False, "k"), (True, None)])
+            self.assertEqual(kept()[1]["until"], NOW + 60)
+
     def test_it_runs_once_per_interval_and_a_failed_run_shows(self):
         good = aa.audit(said("add the calendar export button"), [], NOW, fake([ask()], {1: ("missing", [])}))
         self.assertEqual(self.call(aa.report, NOW)[0], 1, "no run at all is a fault")
