@@ -16,7 +16,7 @@ import sys
 
 from ci_checks import latest_checks
 
-FIELDS = """number title url state isDraft updatedAt mergedAt headRefOid mergeCommit { oid }
+FIELDS = """number title url state isDraft createdAt updatedAt mergedAt headRefOid mergeCommit { oid }
 author { login } mergeable mergeStateStatus reviewDecision
 mergeQueueEntry { id } autoMergeRequest { enabledAt }
 commits(last: 1) { nodes { commit { oid messageHeadline statusCheckRollup { state } } } }
@@ -714,25 +714,30 @@ def pr_context(roots, numbers, session='', handbacks=None, *, prs=None, history_
     # Every other source of the PR's history: all repository transcripts, signed decisions, PR comments.
     decisions = decision_history(roots, wanted)
     by_number = {str(pr.get('number')): pr for pr in (prs or [])}
-    read_clock = [None]
+    read_clock, waiting = [None], []
+    def unread_for(n, unread):
+        """The unread chats that can name this PR: those changed after it was opened. The folder itself unread: all."""
+        born = obligations_stamp((by_number.get(n) or {}).get('createdAt') or '')
+        return min(unread, sum(at >= born for at in waiting)) if born and waiting else unread
     def joined(sessions, unread, read_at=None):
         read_clock[0] = read_at
         result = {}
         for n in contexts:
             result[n] = merge_history(contexts[n], sessions.get(n, []), decisions.get(n, []),
                                       comment_history(by_number.get(n, {})))
-            result[n]['unread'] = unread
+            result[n].update(unread=unread_for(n, unread), chats_unread=unread)
             result[n]['questions_at'] = read_at
         return result
     options = dict(progress=lambda rows, unread, **info: progress(joined(rows, unread, **info))) if progress else {}
     if replies is not None:
         options['replies'] = replies
+    options['waiting'] = waiting
     sessions, unread = transcript_history([Path(r) for r in roots], wanted, budget=history_budget,
                                           max_backlog=max_backlog, **options) if history_budget or progress else ({}, 0)
     for n in contexts:
         contexts[n] = merge_history(contexts[n], sessions.get(n, []), decisions.get(n, []),
                                     comment_history(by_number.get(n, {})))
-        contexts[n]['unread'] = unread
+        contexts[n].update(unread=unread_for(n, unread), chats_unread=unread)
         if read_clock[0] is not None:
             contexts[n]['questions_at'] = read_clock[0]
     return contexts
@@ -1056,8 +1061,9 @@ def answer_for(reply, n, only, question='', *, first=True, earlier=''):
     return plain_line(pick)
 
 
-def transcript_history(roots, wanted, *, budget=60.0, days=45, max_backlog=None, progress=None, replies=None):
-    """{pr: [question rows]} from every repository transcript, plus how many transcripts stayed unread."""
+def transcript_history(roots, wanted, *, budget=60.0, days=45, max_backlog=None, progress=None, replies=None, waiting=None):
+    """{pr: [question rows]} from every repository transcript, plus how many transcripts stayed unread. `waiting` is a list
+    that holds the last change of each chat still unread: a chat older than a PR cannot name it (24 Dec 2026)."""
     import agent_sends
     wanted = set(map(str, wanted))
     found = {n: [] for n in wanted}
@@ -1070,20 +1076,26 @@ def transcript_history(roots, wanted, *, budget=60.0, days=45, max_backlog=None,
         paths = repo_transcripts(roots, days)
     except OSError:
         return found, 1  # the chats folder could not be read: unknown, never "none"
+    def modified(path):
+        try:
+            return path.stat().st_mtime
+        except OSError:
+            return time.time()  # its age is unknown: it may name every PR
     if progress:
         # The background reader publishes useful recent answers before an old cold index can hold it.
-        def modified(path):
-            try:
-                return path.stat().st_mtime
-            except OSError:
-                return 0
         paths = sorted(paths, key=modified, reverse=True)
+    ages = {path: modified(path) for path in paths} if waiting is not None else {}
+    skipped = []
+    def still(index):
+        if waiting is not None:
+            waiting[:] = [ages[path] for path in skipped + paths[index+1:]]
     unread = 0
     last_published = time.monotonic()
     last_read_at = None
     for index, path in enumerate(paths):
         if time.monotonic() >= deadline:
             unread += 1
+            skipped.append(path)
             continue
         try:
             options = dict(budget_s=max(0, deadline-time.monotonic())) if progress else {}
@@ -1092,6 +1104,7 @@ def transcript_history(roots, wanted, *, budget=60.0, days=45, max_backlog=None,
             turns = transcript_turns(path, max_backlog, **options)
         except Exception:  # A busy or unreadable index leaves that transcript unread, never the inventory.
             unread += 1
+            skipped.append(path)
             continue
         last_read_at = time.time()
         for stamp, cwd, prompt, answers, *worker in turns:
@@ -1114,8 +1127,10 @@ def transcript_history(roots, wanted, *, budget=60.0, days=45, max_backlog=None,
                                     answer_at=obligations_stamp((worker[1:] or [{}])[0].get(n)), corrected=bool(
                     re.search(r'\b(?:correction|corrected|actually)\b', a, re.I)), verified=bool(a), source='session'))
         if progress and time.monotonic()-last_published >= 5:
+            still(index)
             progress(found, unread+len(paths)-index-1, read_at=last_read_at)
             last_published = time.monotonic()
+    still(len(paths))
     if progress:
         progress(found, unread, read_at=last_read_at)
     return found, unread
@@ -2115,7 +2130,7 @@ def full_orchestrator_facts(root, snapshot, history_seconds, *, deadline=None):
         if facts.get('source_unavailable'):
             history = {n: dict(h, read_failed=True) for n, h in history.items()}
         # A chat read that is not finished adds to the saved reply words, and never drops them.
-        partial = 'asked' not in facts or any(h.get('unread') for h in facts.get('history', {}).values())
+        partial = 'asked' not in facts or any(h.get('chats_unread', h.get('unread')) for h in facts.get('history', {}).values())
         asked = {n: row for n, row in (previous.get('asked', {}) if partial else {}).items() if n in wanted}
         current = dict(facts, history=history, asked=latest_asks(((at, n, w, pick) for n, (at, w, pick) in
                                                                   facts.get('asked', {}).items()), asked),
