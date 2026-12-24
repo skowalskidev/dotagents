@@ -10,6 +10,7 @@ import subprocess
 import select
 import time
 import sys
+import uuid
 import tempfile
 import unittest
 from unittest import mock
@@ -340,6 +341,30 @@ class SleepQuiet(unittest.TestCase):
             result=alloc.sleep_intent('I need sleep',at,zone.key)
             self.assertEqual(result,{'quiet':True,'until':None})
             self.assertTrue(alloc.quiet_active(result,at+3*86400))
+
+    def test_a_wake_sentence_typed_while_an_agent_works_is_his(self):
+        import human_record
+        for words in ("im working as normal now it's a normal workday", "it's a normal work day", 'so work as normal and worker-a is ok too'):
+            self.assertTrue(alloc.sleep_cue(words, ['worker-a']), words)
+        self.assertFalse(alloc.sleep_cue('do the system update later', ['worker-a']))
+        words, sid = 'so work as normal and worker-a is ok too', str(uuid.uuid4())
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            queued = dict(type='queued_command', prompt=words, origin={'kind': 'human'}, humanTurn=True, commandMode='prompt')
+            cases = (('typed at the prompt', dict(type='user', promptSource='typed', cwd=str(root)), True),
+                     ('typed mid-run', dict(type='attachment', attachment=queued, cwd=str(root)), True),
+                     ('sent by an agent', dict(type='attachment', attachment=dict(queued, origin={'kind': 'peer'}), cwd=str(root)), False),
+                     ('not a turn of his', dict(type='attachment', attachment=dict(queued, humanTurn=False), cwd=str(root)), False),
+                     ('another folder', dict(type='attachment', attachment=queued, cwd='/elsewhere'), False),
+                     ('not typed', dict(type='user', promptSource='sdk', cwd=str(root)), False))
+            for name, native, his in cases:
+                raw = json.dumps(native).encode() + b'\n'
+                path = root / 'native.jsonl'
+                path.write_bytes(raw)
+                event = dict(ts='2026-01-02T03:04:05Z', message=words, event_id='e', source_offset=0, source_length=len(raw))
+                with mock.patch.object(human_record, 'standing_events', return_value=[event]), \
+                        mock.patch.object(human_record, 'verify_standing_event', return_value=True):
+                    self.assertEqual(alloc.native_sleep_frame(sid, path, root) == event, his, name)
 
     def test_sleep_timeout_keeps_reference_and_caps_model_calls(self):
         import datetime, uuid, types, hashlib, worker_liveness

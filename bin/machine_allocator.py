@@ -463,7 +463,7 @@ def sentence_sleep_intent(text, at, zone=None):
 
 # Admission cues only; naming the configured quiet source also admits paraphrases.
 SLEEP_CUE = re.compile(r"\b(?:sleep\w*|bed|night|tonight|goodnight|silent|fans?|loud\w*|nois\w*|quiet\w*|awake|woke|wake|morning|"
-                       r"work\s+day|i(?:'m|m| am) up)\b", re.I)
+                       r"work\s*day|i(?:'m|m| am) up)\b", re.I)
 
 
 def sleep_machine_aliases(data=None, source=None):
@@ -725,8 +725,12 @@ def native_sleep_frame(session, path, cwd, reference=None):
     with path.open('rb') as stream:
         stream.seek(row['source_offset'])
         native = json.loads(stream.read(row['source_length']))
-    if (native.get('type') != 'user' or native.get('promptSource') != 'typed'
-            or native.get('cwd') != str(Path(cwd).resolve())):
+    # What he types while an agent works is stored as a queued command with his own origin (24 Dec 2026: "asus is ok too" lifted nothing).
+    queued = native.get('attachment') or {}
+    typed = (native.get('type') == 'user' and native.get('promptSource') == 'typed'
+             or native.get('type') == 'attachment' and queued.get('type') == 'queued_command'
+             and queued.get('origin') == {'kind': 'human'} and queued.get('humanTurn') is True)
+    if not typed or native.get('cwd') != str(Path(cwd).resolve()):
         return None
     return row
 
