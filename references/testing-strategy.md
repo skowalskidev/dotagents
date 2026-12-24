@@ -343,6 +343,9 @@ list`. The gate checks the quote against that signed decision (`decision_ledger.
 session's, or a verified relay), refuses while any other stage of the tier lacks its receipt, and runs
 the landing gate and CI. `bin/pr-landing-gate.py` prints those rows as WAIVED, never FAIL, once the
 order is logged.
+**DO merge an ordered PR whose last reads are all SHIP on the current head, however many review rounds it took:** the
+round-count row prints WAIVED and nobody asks him again. An open, missing or outdated read still holds it (the fix for an
+ordered PR that waited for his second word because a third pass had brought the missing second provider's SHIP, 2026-12-24).
 **DON'T ask him for a separate waiver, and DON'T waive a safety item this way:** tests, CI, review
 findings, prod-data checks, value and deploy safety still need their own result. A scenario already posted as FAIL
 is a finding: fix it, or disclose it to him, before the merge. BLOCKED means not proven and is waived. A FAIL on an AFFECTED or UNCHANGED scenario is a
