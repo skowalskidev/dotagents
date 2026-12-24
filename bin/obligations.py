@@ -2164,6 +2164,8 @@ def store_state(root):
                     if target.startswith("#") else [items[target]] if target in items else [])
             for o in hits:
                 if o.get('source') in ('symptom','product'):
+                    if o['source']=='product' and t=='block' and r.get('owner'):
+                        o['owner']=r['owner']  # who watches it; its state still follows its deploy, smoke and watch
                     continue
                 if t == 'block' and o['state'] == 'superseded':
                     continue  # A waiting-state note cannot revive an older delivery report.
@@ -2592,6 +2594,7 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
                              next='The queue hands out the next watch check at '+time.strftime('%d %b %H:%M UTC',time.gmtime(check)))
                     push(d,'waiting')
                     continue
+                d['smoke_failed']=(delivery.get('smoke') or {}).get('result')=='fail'
                 push(d,'overdue' if late or state in ('success','failure') else 'waiting')
             else:
                 push(d,'overdue' if o.get('landed_at') else 'waiting')
@@ -6257,6 +6260,10 @@ def main(argv):
         if a.cmd == 'close' and any(items.get(i, {}).get('source') == 'product' for i in ids):
             # The journal ignores such a row, so it printed as closed and the check stayed open (2026-12-22).
             raise SystemExit('a PR check closes on its deploy, smoke and watch: product-smoke or product-watch <PR> --result pass|fail --evidence "..."')
+        named = lambda i: [o for o in items.values() if i == '#' + str(o.get('pr', ''))] if i.startswith('#') else [items.get(i, {})]
+        if a.cmd == 'block' and not a.owner and any(
+                (hits := named(i)) and all(o.get('source') == 'product' for o in hits) for i in ids):
+            raise SystemExit('a PR check is held only by who watches it: add --owner <terminal>')
         for i in ids:
             row = {"t": a.cmd, "id": i, "evidence": why, "reason": why, "session": a.session}
             if a.owner:

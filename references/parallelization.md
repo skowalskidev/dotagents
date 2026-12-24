@@ -886,6 +886,8 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   second worker for a row (the fix for one parked change built twice, #2624 by hand and #2625 from the queue).
   A worker that watches a merged PR says so with `hc label <address> queue.pr=<N> queue.role=verifier queue.state=waiting
   queue.on="<event>"`; the queue then starts no second one for that PR.
+  One that watches several gets each check by name: `obligations.py block '#<N>' "<event>" --owner <address>`. The check
+  stays open and returns to the queue when that worker ends. A recorded pass or fail takes its row out of the queue.
 - **DO let each row's source settle it; never clear finished rows by hand.** `reconcile` and `check --apply`
   run `settle_rows` first. A generated or `merge-N` row retires when its PR itself reads MERGED or CLOSED, or
   the obligation journal ended its item. A hand-written row that names a finished PR waits for a look, because

@@ -865,6 +865,7 @@ def stalled_prs(terminal):
 WATCH_ROW = re.compile(r'ob product-(?:missing|watch)-(\d+)-')   # the production check of a merged PR
 WATCH_HOLD = 'a live worker already watches this PR on production'
 WATCH_UNREAD = 'who watches this PR on production is unreadable'
+SMOKE_FAILED = 'its smoke is recorded as failed, so the Orchestrator decides the next step'
 
 
 def pr_watcher(number, terms, cwd=None):
@@ -883,8 +884,19 @@ def pr_watcher(number, terms, cwd=None):
     return None
 
 
-def hold_watched(rows, terms):
+def given_to(item, terms):
+    """Address of the live worker this PR check was handed to (`obligations.py block '#N' "<why>" --owner <terminal>`), or
+    None. An owner that cannot be read counts as live; one that ended hands the check back to the queue."""
+    import obligations
+    owner = str((item or {}).get('owner') or '')
+    if (item or {}).get('source') != 'product' or not owner or owner.lower() in (*obligations.SELF, *obligations.SIMON):
+        return None
+    return None if obligations.owner_alive(owner, terms) is False else owner
+
+
+def hold_watched(rows, terms, items=()):
     """Before a check hands anything out: a merged PR's row waits while a live worker watches it or that is unreadable."""
+    checks = {'ob ' + str(o.get('id')): o for o in items}
     unread = not terms or any(not isinstance(t.get('labels'), dict) for t in terms)
     for r in rows:
         made = WATCH_ROW.match(r.get('label') or '')
@@ -892,9 +904,10 @@ def hold_watched(rows, terms):
             continue
         if str(r.get('discovery_hold')).startswith((WATCH_HOLD, WATCH_UNREAD)):
             r.pop('discovery_hold')
-        watcher = None if unread else pr_watcher(made[1], terms, r.get('project_root') or r.get('cwd'))
+        watcher = given_to(checks.get(r['label']), terms) or (
+            None if unread else pr_watcher(made[1], terms, r.get('project_root') or r.get('cwd')))
         if (unread or watcher) and not r.get('discovery_hold'):
-            r['discovery_hold'] = WATCH_UNREAD if unread else f'{WATCH_HOLD} ({watcher})'
+            r['discovery_hold'] = WATCH_UNREAD if not watcher else f'{WATCH_HOLD} ({watcher})'
 
 
 PLACEMENT_FIELDS = ('kind', 'size', 'stage', 'needs', 'platform', 'machine', 'where', 'priority',
@@ -2448,7 +2461,8 @@ def settle_rows(rows, root, hc_state, prs, items, ts, record=True):
         by_hand = number is not None and number == hand_pr(row) or row.get('state') == 'waiting-human'
         item = items.get(ident) if mine(row) else None
         why = (ended.get(ident) if ident and not item and journalled_here(row) else None) or (
-            'PR #%s %s' % (number, states[number].lower()) if over and not by_hand else None)
+            'PR #%s %s' % (number, states[number].lower()) if over and not by_hand else None) or (
+            SMOKE_FAILED if item and item.get('smoke_failed') else None)
         running = row.get('state') == 'running'
         started = row.get('started_at') or row.get('at') or ts
         gone = (running and ts - started >= HAND_CLAIM_S and not (
@@ -2672,10 +2686,12 @@ def discover_event_work(rows, root, project, boundary, prs, obligations_rows, te
     # A merged PR's due watch check waits only for a terminal still working on it, never for its idle merge worker.
     watched = {n for n, held in sources.items() if any(t.get('status') not in ('idle', 'done') for t in held)}
     for o in obligations_rows:
-        watcher = o.get('source') == 'product' and o.get('pr') and pr_watcher(o['pr'], terms, root)
-        if watcher:
-            waiting[project + '/ob/' + str(o['id'])] = f'{WATCH_HOLD} ({watcher})'
+        watcher = o.get('source') == 'product' and o.get('pr') and (given_to(o, terms) or pr_watcher(o['pr'], terms, root))
+        if watcher or o.get('smoke_failed'):
+            waiting[project + '/ob/' + str(o['id'])] = f'{WATCH_HOLD} ({watcher})' if watcher else SMOKE_FAILED
             continue
+        if o.get('source') == 'product':
+            o = dict(o, owner='orchestrator', kind='self')  # whoever had it ended
         owner = o.get('owner')
         own = o.get('kind') == 'self' or obligations.owner_kind(owner) == 'self'
         actionable = o.get('status') in ('worker', 'overdue') or (
@@ -2987,7 +3003,7 @@ def cmd_check(args):
     terms = agent_terminals(inventory=hc_state.get('terminals') or [],
                             verify_bindings=any(WATCH_ROW.match(r.get('label') or '') and
                                                 r.get('state', 'queued') in alloc.FILLABLE for r in rows))
-    hold_watched(rows, terms)
+    hold_watched(rows, terms, items)
     # A live worker already doing a row owns it before anything is handed out (no second copy).
     bound = bind_live_owners(rows, terms, now_ts(), apply=args.apply)
     # A read-only check previews the settled rows, so it never prints a launch command for finished work.

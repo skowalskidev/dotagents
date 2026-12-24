@@ -1005,6 +1005,22 @@ class ProactiveReconciliation(unittest.TestCase):
                 if not starts and labels:
                     self.assertIn('already watches this PR on production (t17)', kept['discovery_hold'])
 
+    def test_a_pr_check_given_to_a_live_worker_waits_for_it_without_any_label(self):
+        """24 Dec 2026: one worker watched about 20 merged PRs, and one queue.pr label names one."""
+        due = dict(id='product-missing-2723-' + 'a' * 40, source='product', pr='2723', kind='worker', state='open',
+                   status='overdue', since=wq.now_ts(), item='Verify merged PR #2723 on production', next='Run the smoke')
+        agent = dict(address='t17', name=None, state='live', status='idle', agent='claude-code', cwd=self.row['cwd'])
+        for what, owner, starts in (('its owner lives', 't17', 0), ('its owner ended', 't16', 1), ('nobody has it', 'orchestrator', 1)):
+            with self.subTest(what):
+                parked = dict(row('ob ' + due['id']), cwd=self.row['cwd'], project_root=self.row['cwd'], refilled=True)
+                wq.write([parked])
+                wq.alloc._write_rows(wq.alloc.reservations_path(), [])
+                item = dict(due, owner=owner, kind='self' if owner == 'orchestrator' else 'worker')
+                result, started = self.start_by_itself(what, obligation_rows=[item], terms=[dict(agent)], labels={})
+                self.assertEqual(len(started), starts, result)
+                if not starts:
+                    self.assertIn('already watches this PR on production (t17)', wq.alloc.read_parked()[0]['discovery_hold'])
+
     def test_a_priority_job_fills_its_machine_for_every_other_row_until_it_ends_or_is_taken_back(self):
         root = self.row['cwd']
         def command(*argv):
@@ -1527,6 +1543,17 @@ class SourceSettlesRow(unittest.TestCase):
 
     def journal(self):
         return [json.loads(x) for x in Path(os.environ['AGENT_ORCHESTRATOR_LOG']).read_text().splitlines()]
+
+    def test_a_recorded_smoke_takes_its_row_out_of_the_queue(self):
+        """A pass ends the check. A fail leaves it open for the Orchestrator, and nobody is sent to run it again."""
+        ident = 'product-missing-2723-abc'
+        made = dict(row('ob ' + ident, at=self.NOW - 60), cwd=self.row['cwd'], project_root=self.row['cwd'])
+        item = dict(id=ident, source='product', pr='2723', state='open', status='overdue', since=self.NOW - 60)
+        for what, items, ended, stays in (('no result yet', {ident: item}, {}, 1), ('pass', {}, {ident: 'obligation closed'}, 0),
+                                          ('fail', {ident: dict(item, smoke_failed=True)}, {}, 0)):
+            with self.subTest(what):
+                kept, _ = self.settle([dict(made)], items=items, ended=ended)
+                self.assertEqual(len(kept), stays)
 
     def test_snapshot_shapes_retire_finished_rows_and_requeue_open_ones(self):
         rows = self.rows()

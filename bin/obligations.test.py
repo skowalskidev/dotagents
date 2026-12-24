@@ -2349,6 +2349,14 @@ def delivery_contract():
         check(end['values']['observed']==1 and end['values']['missing']==5,f"open merges were not counted: {end['values']}")
         ob.product_smoke(root,1,'fail','edge logs 18:08 UTC show one step missing',merged+38*3600)
         check(states()['1']=='open','a later failing smoke did not reopen the merge')
+        shown={r['pr']:r for r in ob.collect(root,now=merged+39*3600)[0] if r.get('source')=='product'}
+        check(shown['1'].get('smoke_failed') and not shown['4'].get('smoke_failed'),'a recorded fail is not told from a missing result')
+        for given in ([],['--owner','t9']):
+            done=subprocess.run([sys.executable,str(Path(ob.__file__)),'block','#4','waits for a real event',*given,'--root',str(root)],
+                                capture_output=True,text=True)
+            check((done.returncode==0)==bool(given),f'block #4 {given}: {done.stdout}{done.stderr}')
+        held=next(r for r in ob.store_state(root)[0].values() if r.get('pr')=='4')
+        check((held['owner'],held['state'])==('t9','open'),f"a PR check given to a worker: {held['owner']}, {held['state']}")
         quiet=[r for r in ob.store_rows(root) if r['t']=='product-delivery']
         tick(merged+39*3600)
         check([r for r in ob.store_rows(root) if r['t']=='product-delivery']==quiet,'an unchanged reading was written again')
