@@ -313,7 +313,7 @@ def take_next(rows, workers, machine_name, worker=None, ts=None, machines=None, 
     if not any(r.get('state', 'queued') in alloc.FILLABLE for r in rows):
         return None, 'idle: queue is empty', rows, workers
     if (quota_hold() if hold is None else hold):
-        return None, 'held: subscription quota holds queued work', rows, workers
+        return None, 'held: ' + (paused() or 'subscription quota holds queued work'), rows, workers
     if loads is None and reserve:
         path = alloc.reservations_path()
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1147,10 +1147,54 @@ def machine_activity(machines):
     return counts
 
 
+PAUSE_MAX_H = 24
+
+
+def pause_path():
+    return workers_path().with_name('queue-pause.json')
+
+
+def paused():
+    """Why nothing may start right now ('' when it may): `pause` set it, `resume` or its own end lifts it. A pause that
+    cannot be read still holds."""
+    try:
+        kept = json.loads(pause_path().read_text())
+        if now_ts() >= float(kept['until']):
+            return ''
+        until = time.strftime('%d %b %H:%M %z', time.localtime(kept['until']))
+        return 'paused until %s by %s: %s' % (until, kept['by'], kept['reason'])
+    except FileNotFoundError:
+        return ''
+    except (OSError, ValueError, KeyError, TypeError) as why:
+        return 'paused: %s cannot be read (%s); `work_queue.py resume` lifts it' % (pause_path(), type(why).__name__)
+
+
+def cmd_pause(args):
+    if not args.reason.strip() or not 0 < args.hours <= PAUSE_MAX_H:
+        print(f'pause needs a reason and at most {PAUSE_MAX_H} hours')
+        return 2
+    atomic_file.write_text(pause_path(), json.dumps({'reason': ' '.join(args.reason.split())[:200], 'until': now_ts() + args.hours * 3600,
+                                                     'by': os.environ.get('HC_TERMINAL_ID') or 'a session', 'at': now_ts()}))
+    log_line('queue ' + paused())
+    print(paused())
+    return 0
+
+
+def cmd_resume(_args):
+    was = paused()
+    pause_path().unlink(missing_ok=True)
+    log_line('queue resumed; it was ' + (was or 'not paused'))
+    print('the queue may start work again' + (f' (it was {was})' if was else ''))
+    return 0
+
+
 def quota_hold():
     """True while every subscription is past its floor or soft stop: the one standing reason a machine may sit idle
     with work queued (Simon 2026-12-11: "keep working until they've done all what i asked ... except for the quota
-    rules"). bin/subscription_balance.py and bin/quota_resume.py own those rules."""
+    rules"). bin/subscription_balance.py and bin/quota_resume.py own those rules. A pause (above) holds through the same
+    gate, so no path that starts work can miss it."""
+    if paused():
+        return True
     try:
         import quota_resume
         import session_rotate
@@ -1372,6 +1416,8 @@ def uses_queue(payload):
 def queue_reminder(rows):
     """Keep priority-paused work visible without probing or dispatching inside a prompt hook."""
     # A row held for a look is not next: `check` refuses to launch it and names it on its WAITS FOR A LOOK line.
+    if paused():
+        return ''
     pending = sorted((r for r in rows if r.get('state', 'queued') in alloc.FILLABLE and not obsolete_refresh(r)
                       and r.get('discovery_hold') not in LOOK_HOLDS),
                      key=lambda r: (bool(r.get('discovery_hold')), alloc.LEVEL_ORDER.get(r.get('priority'), 1), r.get('at', 0)))
@@ -1445,7 +1491,7 @@ def hook(payload):
             if uses_queue(payload):
                 # check --apply runs bin/ask_watch.py: every open ask of Simon's gets a live owner or a relaunch,
                 # even with an empty queue (2026-12-21: a merge order sat ownerless for two hours between wakes).
-                wake.append(queue_reminder(rows) or 'Run python3 ~/.agents/bin/work_queue.py check --apply now: '
+                wake.append(paused() and 'The queue is ' + paused() + '. Start nothing from it.' or queue_reminder(rows) or 'Run python3 ~/.agents/bin/work_queue.py check --apply now: '
                             'it relaunches every open ask with no live owner (ORDER/ASK NOT MOVING lines).')
             text = '\n'.join(x for x in wake + [text] if x)
         return json.dumps({'hookSpecificOutput': {'hookEventName': ev, 'additionalContext': text}}) if text else ''
@@ -1864,6 +1910,9 @@ def launch_lock(claim):
 def cmd_launch(args):
     """Serialize a given native launch while letting unrelated queue writers proceed during startup."""
     import worker_launch
+    if paused():
+        print('not launched: the queue is ' + paused())
+        return 75
     with launch_lock(args.claim):
         if not hasattr(args, 'terms'):
             args.terms = agent_terminals(timeout=10, every_label=True)   # read before the queue lock: hc ls can take seconds
@@ -2888,7 +2937,7 @@ def prepare_reconcile(args):
         completed = {(r.get('source_id'), r.get('source_generation')) for r in history
                      if r.get('t') == 'queue-report' and r.get('status') == 'done'}
     if quota_hold():
-        return {'held': 'subscription quota'}
+        return {'held': paused() or 'subscription quota'}
     hc_state = worker_liveness.hc_json(['ls'], timeout=3)
     inventory = hc_state.get('terminals')
     if not isinstance(inventory, list) or not all(isinstance(t, dict) for t in inventory):
@@ -3106,6 +3155,10 @@ def actionable_keys(lines,rows,machines,workers):
 
 
 def cmd_check(args):
+    stop = paused()
+    if stop:  # look, change nothing: --apply would add, reopen and start rows behind the pause
+        args.apply = False
+        print('PAUSED: the queue is ' + stop + '. Nothing was changed or started.', file=sys.stderr if args.json else sys.stdout)
     rows, workers = alloc.read_parked(), read_workers()
     work = None
     import obligations
@@ -3218,13 +3271,18 @@ def main(argv=None):
     p.add_argument('--apply', action='store_true', help='place queued work across the fleet using current capacity')
     p.add_argument('--root', help='the repo whose open PRs and obligations refill an empty queue (default: cwd)')
     p.set_defaults(fn=cmd_check)
+    p = sub.add_parser('pause', help='start nothing from the queue on any path, and ask nobody to, until `resume` or the end')
+    p.add_argument('reason')
+    p.add_argument('--hours', type=float, default=4, help=f'at most {PAUSE_MAX_H} (default 4)')
+    p.set_defaults(fn=cmd_pause)
+    sub.add_parser('resume', help='lift a pause').set_defaults(fn=cmd_resume)
     sub.add_parser('hook', help='UserPromptSubmit and Stop hook (stdin payload)')
     args = ap.parse_args(argv)
     if args.cmd == 'reconcile':
         if args.drain_capacity and not args.event_id:
             ap.error('--drain-capacity requires a stable --event-id')
         return args.fn(args)
-    if args.cmd == 'starts':    # reads the log only, so it takes no queue lock
+    if args.cmd in ('starts', 'pause', 'resume'):    # a read of the log, and a stop that must not wait for a running pass
         return args.fn(args)
     if args.cmd in ('launch', 'reclaim'):
         try:

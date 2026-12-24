@@ -31,7 +31,8 @@ project's own monitor sweeps then and shares the provider's rate limit. `run` re
 it (or sleeps it out with --wait), and hooks/work-resource-guard.sh denies the route's MCP tools through
 `guard-facts` and network-capable shell invocations through `quiet-command`: calls naming one of
 `hosts`, invoking one of `clis`, or consuming the route's key variable. Proven offline text commands
-pass; unknown scripts and substitutions retain the check. `projects` limits it to sessions in those
+pass, a local git commit and text it takes from an offline substitution included; unknown scripts and
+every other substitution retain the check. `projects` limits it to sessions in those
 projects; `tools` to those MCP tools.
 No window, no change.
 
@@ -1162,7 +1163,8 @@ def mcp_quiet(tool_name, cwd, remote=None, roots=None, identity=None, at=None):
 
 
 OFFLINE_COMMANDS = {'rg', 'grep', 'cat', 'head', 'tail', 'wc', 'echo', 'printf', 'true', 'false', 'ls', 'pwd'}
-OFFLINE_GIT = {'diff', 'show', 'log', 'status', 'blame', 'grep', 'rev-parse', 'ls-files'}
+OFFLINE_GIT = {'diff', 'show', 'log', 'status', 'blame', 'grep', 'rev-parse', 'ls-files', 'add', 'commit'}
+SUBSTITUTED = 'SUBSTITUTED_TEXT'  # stands for the output of a substitution that reaches nothing
 CLI_WORD = r'(?:^|[\s;&|(`$])(?:\S*/)?%s(?=\s|$)'
 
 
@@ -1264,6 +1266,24 @@ def registry_wait(words):
     return False
 
 
+def offline_substitutions(text):
+    """TEXT with each `$(...)` that is proven offline replaced by a word, else None.
+
+    From the inside out; one that holds a bracket or a backtick is not read."""
+    while True:
+        found = re.search(r'\$\(([^()`]*)\)', text)
+        if not found:
+            return None if '$(' in text else text
+        if quiet_commands(found[1]):
+            return None
+        text = text[:found.start()] + SUBSTITUTED + text[found.end():]
+
+
+def takes_text(words):
+    """True when substituted text is only data to WORDS: a print, or a git commit (its message)."""
+    return Path(words[0]).name in {'echo', 'printf'} or (Path(words[0]).name == 'git' and words[1:2] == ['commit'])
+
+
 def quiet_commands(command):
     """Return executable segments; substitutions or an unparsed shell retain conservative checking."""
     # A quoted delimiter proves the shell does not evaluate the Python text. Match the WHOLE command
@@ -1275,6 +1295,11 @@ def quiet_commands(command):
     # A notes or file write through `cat <<EOF` is data; every fallback below still returns the
     # ORIGINAL command, so a later `bash written.sh` sees the written text.
     text = strip_data_heredocs(command)
+    if '$(' in text:
+        plain = offline_substitutions(text)
+        left = [(command, None)] if plain is None else quiet_commands(plain)
+        # A command that is left and saw the text, or may run a file with it, is judged on the whole command.
+        return [(command, None)] if any(kind is None or SUBSTITUTED in said for said, kind in left) else left
     if any(mark in text for mark in ('$(', '`', '<(', '>(', '/dev/tcp/', '/dev/udp/')):
         return [(command, None)]
     try:
@@ -1310,6 +1335,9 @@ def quiet_commands(command):
             if not words:
                 continue
             executable = Path(words[0]).name
+            if any(SUBSTITUTED in word for word in words) and not takes_text(words):
+                result.append((' '.join(assignments + [pipeline_text]), None))
+                continue
             # Only the guarded invocation delegates its window check. Unknown pipeline consumers
             # keep the producer text, so a pipe cannot move a second service call outside the wait.
             guarded = registry_wait(words)
@@ -1331,7 +1359,7 @@ def quiet_commands(command):
                     executable == 'rg' and any(word.startswith('--pre') for word in words[1:])):
                 continue
             git_hook = any(word in {'--ext-diff', '--textconv'} for word in words[1:]) or any(
-                assignment.startswith(('GIT_EXTERNAL_DIFF=', 'GIT_CONFIG', 'GIT_PAGER=', 'PAGER='))
+                assignment.startswith(('GIT_EXTERNAL_DIFF=', 'GIT_CONFIG', 'GIT_PAGER=', 'PAGER=', 'GIT_EDITOR=', 'EDITOR=', 'VISUAL='))
                 for assignment in assignments)
             if executable == 'git' and len(words) > 1 and words[1] in OFFLINE_GIT and not git_hook:
                 continue
@@ -1391,6 +1419,11 @@ def cli_stays_local(cli, rest):
     return not path or '--local' in words or any(tuple(path[:len(sub)]) == sub for sub in local['subcommands'])
 
 
+def names_host(host, text):
+    """True when TEXT names HOST or a host below it; a longer name that only starts the same (.co, .com) is another host."""
+    return bool(re.search(re.escape(host) + r'(?!\.?[A-Za-z0-9-])', text))
+
+
 def key_consumed(var, candidate, hosts):
     """True when a statement of CANDIDATE hands VAR to a process that is not aimed only at a local stack.
 
@@ -1402,7 +1435,7 @@ def key_consumed(var, candidate, hosts):
     for statement in re.split(r';|&&|\|\||\n', candidate):
         if not used.search(statement):
             continue
-        if LOCAL_TARGET.search(statement) and not any(host in statement for host in hosts):
+        if LOCAL_TARGET.search(statement) and not any(names_host(host, statement) for host in hosts):
             continue
         return True
     return False
@@ -1417,7 +1450,7 @@ def mark_reaches(kind, text, candidate, hosts):
                    for match in re.finditer(CLI_WORD % re.escape(text), candidate))
     if kind == 'key variable':
         return key_consumed(text, candidate, hosts)
-    return text in candidate
+    return names_host(text, candidate)
 
 
 def command_quiet(command, cwd, remote=None, roots=None, identity=None, at=None):

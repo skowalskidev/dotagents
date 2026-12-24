@@ -55,6 +55,63 @@ def row(label, priority='normal', where='any', at=0, state='queued', owner=None,
             'brief': 'Simon: "%s"' % label, 'owner': owner, 'where': where, 'boundary': boundary}
 
 
+class Pause(unittest.TestCase):
+    """24 Dec 2026: every row was held by hand during a repair; a hook then ordered `check --apply`, which added five
+    new rows that could start."""
+
+    def setUp(self):
+        self.addCleanup(wq.pause_path().unlink, missing_ok=True)
+
+    def run_cmd(self, *argv):
+        with io.StringIO() as out, wq.redirect_stdout(out):
+            return wq.main(list(argv)), out.getvalue()
+
+    def test_a_pause_stops_every_path_that_starts_work_and_says_why(self):
+        import argparse
+        rows = [row('ship the export')]
+        chat = _T / 'chat.jsonl'
+        chat.write_text('work_queue.py')
+        wq.write(rows, {})
+        event = argparse.Namespace(root=str(_T), session='s', event_id=None)
+        prompt = lambda text: wq.hook({'hook_event_name': 'UserPromptSubmit', 'prompt': text, 'cwd': str(_T), 'session_id': text, 'transcript_path': str(chat)})
+        with patch('worker_launch.repo_boundary', return_value='work'), patch('worker_launch.launch') as launch, \
+                patch('worker_liveness.hc_json', return_value={}), patch.object(wq, 'open_prs', return_value=[]), \
+                patch.object(wq, 'project_key', return_value='key'), \
+                patch('session_rotate.restart_running', return_value=False), patch('subscription_balance.load_subs', return_value=[]), \
+                patch('quota_resume.soft_stop', return_value=False):
+            self.assertIn('check --apply', prompt('hello'))
+            self.assertEqual(self.run_cmd('pause', 'the clock repair', '--hours', '1')[0], 0)
+            self.assertIn('the clock repair', wq.take_next(copy_rows(rows), {}, 'mac')[1])
+            self.assertIn('the clock repair', wq.reconcile_event(event)['held'])
+            self.assertEqual(self.run_cmd('launch', '--claim', 'x')[0], 75)
+            self.assertNotIn('QUEUE NEXT', prompt('hello again'))
+            wake = prompt('SESSION WAKE [s]: reconcile workers')
+            self.assertIn('the clock repair', wake)
+            self.assertNotIn('check --apply', wake)
+            before = wq.alloc.parked_path().read_text()
+            self.assertIn('PAUSED', self.run_cmd('check', '--apply', '--root', str(_T))[1])
+            self.assertEqual(wq.alloc.parked_path().read_text(), before)
+            launch.assert_not_called()
+            self.assertEqual(self.run_cmd('resume')[0], 0)
+            self.assertIn('check --apply', prompt('hello once more'))
+
+    def test_a_pause_ends_by_itself_and_a_broken_one_still_holds(self):
+        self.assertEqual(self.run_cmd('pause', ' ')[0], 2)
+        self.assertEqual(self.run_cmd('pause', 'for ever', '--hours', '25')[0], 2)
+        self.assertEqual(wq.paused(), '')
+        self.run_cmd('pause', 'a repair', '--hours', '1')
+        self.assertIn('a repair', wq.paused())
+        with patch.object(wq, 'now_ts', return_value=wq.now_ts() + 3601):
+            self.assertEqual(wq.paused(), '')
+        wq.pause_path().write_text('{')
+        self.assertIn('cannot be read', wq.paused())
+        self.assertTrue(wq.quota_hold())
+
+
+def copy_rows(rows):
+    return json.loads(json.dumps(rows))
+
+
 class LostMachine(unittest.TestCase):
     """22 Dec 2026: a server went silent with five PR workers on it, and came back with all of them alive."""
 
