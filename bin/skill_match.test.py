@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -119,6 +120,19 @@ class SkillMatchTests(unittest.TestCase):
                                          use("Bash", "g1", command="gh pr edit 1708 --body-file body.md"),
                                          say("Added a screenshots section.")]))
         self.assertTrue(any("/sk:ship-screenshot-changes" in r for r in rows), rows)
+
+    def test_a_quoted_or_escaped_path_still_counts_and_other_commands_skip_the_word_split(self):
+        """A shell joins "SKI"LL.md into one word, so a plain text test for SKILL.md would miss a real read."""
+        event, md = sm._skill_event(), "~/.agents/skills/sk/skills/ship-pr/"
+        for spelled in ("SKILL.md", '"SKI"LL.md', "SKI''LL.md", "SK\\ILL.md", "'SKILL'.md", '"SKILL.md"'):
+            self.assertEqual(event.invoked("Bash", {"command": "cd x && cat " + md + spelled}), ["sk:ship-pr"], spelled)
+        self.assertEqual(event.invoked("Bash", {"command": "cat " + md + "SKI LL.md"}), [])
+        for word in ("decline", 'dec"line"', "de\\cline", "'decline'"):
+            self.assertEqual(event.declined("Bash", {"command": f"python3 ~/.agents/bin/skill_event.py {word} sk:ship-pr 'no PR'"}),
+                             ["sk:ship-pr"], word)
+        with mock.patch.object(event.shlex, "split", side_effect=AssertionError("split a command that names neither")):
+            self.assertEqual(event.invoked("Bash", {"command": "cat notes.md && sed -n 1,9p 'a b'"}), [])
+            self.assertEqual(event.declined("Bash", {"command": "cat notes.md"}), [])
 
     def test_the_skill_call_a_worker_brief_or_a_decline_honours_the_match(self):
         prompt = user("PR #1708 has no mobile screenshots or recordings, add them")

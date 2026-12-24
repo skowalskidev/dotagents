@@ -1980,6 +1980,17 @@ class HardFilters(unittest.TestCase):
             self.assertEqual(status, 0)
             self.assertGreater(decision['predicted_load_after']['box']['load_per_core'],
                                decision['load_before']['box']['load_per_core'])
+            loads = {'mac': dict(hot), 'box': dict(IDLE_LINUX)}
+            pick = lambda placed, at=loads, **kw: alloc.log_queued_placement(  # noqa: E731
+                dict(label='x'), dict(placements=placed, refused={}, busy={'mac': 'load 6'}), data['machines'], at, **kw)
+            chosen, empty = pick([dict(name='box')]), pick([])
+            self.assertEqual((sorted(chosen['load_before']), sorted(chosen['predicted_load_after'])), (['box', 'mac'], ['box']))
+            self.assertEqual((sorted(empty['load_before']), empty['predicted_load_after'], empty['busy']),
+                             (['box', 'mac'], {}, {'mac': 'load 6'}), 'nothing was placed, so no load changes')
+            again, moved = pick([], first=empty), pick([], dict(loads, mac=dict(hot, load_per_core=7)), first=empty)
+            self.assertEqual((again['load_from'], 'load_before' in again), (empty['decision_id'], False))
+            self.assertEqual((moved['load_before']['mac']['load_per_core'], 'load_from' in moved), (7, False),
+                             'a new reading is always written out')
             self.assertEqual(run(['should-move', *running])[0], 0)
             key = ['--decision-id', decision['decision_id']]
             with self.assertRaisesRegex(SystemExit, 'accepted migration'):

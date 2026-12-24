@@ -22,13 +22,21 @@ SHELLS = {"Bash", "exec_command"}
 SPLIT = re.compile(r"&&|\|\||[;|&\n]")
 
 
+def _may_name(command, word):
+    """False when no shell word of `command` can hold `word`: a shell joins "SKI"LL.md and SK\\ILL.md into one word, so
+    the quotes and backslashes go first. Splitting every command into words took most of `kpi.py trend`."""
+    return word in command.replace('"', "").replace("'", "").replace("\\", "")
+
+
 def _name(plugin, name):
     return plugin + ":" + name
 
 
 def _shell_reads(command):
     out = []
-    for seg in SPLIT.split(command or ""):
+    if not _may_name(command, "SKILL.md"):
+        return out
+    for seg in SPLIT.split(command):
         try:
             words = shlex.split(seg)
         except ValueError:
@@ -132,6 +140,8 @@ def declined(tool_name, tool_input):
     if tool_name not in SHELLS or not isinstance(tool_input, dict):
         return []
     command = str(tool_input.get("command", tool_input.get("cmd", "")))
+    if not _may_name(command, "decline"):
+        return []
     try:
         words = shlex.split(command)
     except ValueError:

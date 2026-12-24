@@ -4002,6 +4002,9 @@ def duration(value):
     return seconds
 
 
+GATE_KINDS = ('rebalance-accept', 'rebalance-finish')  # all migration_gate reads
+
+
 def migration_gate(rows):
     """One accepted move at a time. Compare summed elapsed vs stay over the last five joined completions."""
     accepted = {}
@@ -4021,15 +4024,16 @@ def migration_gate(rows):
 
 
 @contextmanager
-def migration_log(history=True):
+def migration_log(history=True, **want):
     """(rows, append) under the log's lock. An append-only caller passes history=False: parsing the whole log for
-    each held row kept the queue lock for minutes (2026-12-22, 169 MB), and every other queue command hung."""
+    each held row kept the queue lock for minutes (2026-12-22, 169 MB), and every other queue command hung.
+    A reader names the rows it uses (`kinds`, `empty_picks` of orchestrator_log._rows)."""
     import orchestrator_log
     path = Path(orchestrator_log.log_path())
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(str(path) + '.rebalance.lock', 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        yield orchestrator_log._rows(path) if history else [], lambda row: orchestrator_log._append([row], path)
+        yield orchestrator_log._rows(path, **want) if history else [], lambda row: orchestrator_log._append([row], path)
 
 
 def load_snapshot(loads):
@@ -4042,21 +4046,25 @@ def load_snapshot(loads):
 
 
 def predicted_loads(machines, loads, target):
-    snapshot = load_snapshot(loads)
-    if target:
-        reading = dict(loads[target])
-        charge(reading, next(m for m in machines if m['name'] == target)['audit']['hardware'])
-        snapshot[target] = load_snapshot({target: reading})[target]
-    return snapshot
+    """The chosen machine's reading with this task on it. Every other machine stays as `load_before` says."""
+    if not target:
+        return {}
+    reading = dict(loads[target])
+    charge(reading, next(m for m in machines if m['name'] == target)['audit']['hardware'])
+    return load_snapshot({target: reading})
 
 
-def log_queued_placement(row, result, machines, loads, event='queue-pick'):
+def log_queued_placement(row, result, machines, loads, event='queue-pick', first=None):
+    """`first` is an earlier decision of the same pass: while its readings still hold, this row names it in `load_from`."""
+    before = load_snapshot(loads)
+    same = first and first.get('load_before') == before
     target = next((p['name'] for p in result['placements']), None)
     decision = dict(t='rebalance-decision', at=now(), decision_id=uuid.uuid4().hex, state='queued',
                     event=event, label=row['label'], to=target, task={k: row.get(k) for k in
                     ('boundary', 'kind', 'stage', 'agent', 'size', 'priority', 'needs', 'where', 'machine')},
                     reason='highest ranked eligible machine' if target else 'no eligible placement',
-                    refused=result['refused'], busy=result['busy'], load_before=load_snapshot(loads),
+                    refused=result['refused'], busy=result['busy'],
+                    **({'load_from': first['decision_id']} if same else {'load_before': before}),
                     predicted_load_after=predicted_loads(machines, loads, target))
     with migration_log(history=False) as (_, append):
         append(decision)
@@ -4096,7 +4104,7 @@ def cmd_should_move(args):
                    load_before=before, load_with_reservations=load_snapshot(loads))
         if args.event == 'wake':
             row['cleanup_pid'] = kick_cleanup('Wake')
-        with migration_log() as (rows, append):
+        with migration_log(kinds=GATE_KINDS) as (rows, append):
             row['migration_admission'] = migration_gate(rows) or 'available only after costed checkpoint admission'
             append(row)
         print(json.dumps(row, indent=2))
@@ -4108,7 +4116,7 @@ def cmd_should_move(args):
     state = args.state or ('running' if args.cmd == 'should-move' or args.source else 'queued')
     if state == 'running' and not args.source:
         raise SystemExit('running work needs --from')
-    with migration_log() as (rows, append):
+    with migration_log(kinds=GATE_KINDS) as (rows, append):
         import orchestrator_log
         handoff = args.handoff_s
         if handoff is None:
@@ -4137,7 +4145,7 @@ def cmd_should_move(args):
 def cmd_migration_event(args):
     data = read_registry()
     loads, _ = live_loads(data)
-    with migration_log() as (rows, append):
+    with migration_log(kinds=(*GATE_KINDS, 'rebalance-decision'), empty_picks=False) as (rows, append):
         events = [r for r in rows if r.get('decision_id') == args.decision_id]
         decision = next((r for r in events if r['t'] == 'rebalance-decision'), None)
         if not decision or decision['state'] != 'running' or not decision['move']:

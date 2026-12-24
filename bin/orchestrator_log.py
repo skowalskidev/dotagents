@@ -32,6 +32,7 @@ import argparse
 import datetime as dt
 import json
 import os
+import re
 import statistics
 import subprocess
 import sys
@@ -240,16 +241,27 @@ def set_threshold(key: str, value: float, evidence: str, path: str = THRESHOLDS)
     return data["history"][-1]
 
 
-def _rows(path: str, cutoff: str = "") -> list:
+# A queue pick that found no machine, as machine_allocator.log_queued_placement writes it: four tenths of the file. The
+# match is anchored through the top-level keys, so no label or nested value can look like one; any other shape is parsed.
+EMPTY_PICK = re.compile(r'\{"t": "rebalance-decision", "at": "[^"]*", "decision_id": "[^"]*", "state": "queued", '
+                        r'"event": "queue-pick", "label": "(?:[^"\\]|\\.)*", "to": null[,}]')
+
+
+def _rows(path: str, cutoff: str = "", kinds: tuple = (), empty_picks: bool = True) -> list:
+    """The log's rows from `cutoff` on. With `kinds`, only those `t` values: a line that holds none of the names is never
+    parsed (a row's own `t` is always in its line). empty_picks=False leaves out the picks that found no machine."""
+    names = [json.dumps(k) for k in kinds]
     rows = []
     if os.path.exists(path):
         with open(path) as fh:
             for line in fh:
+                if names and not any(n in line for n in names) or not empty_picks and EMPTY_PICK.match(line):
+                    continue
                 try:
                     r = json.loads(line)
                 except ValueError:
                     continue
-                if not isinstance(r, dict):
+                if not isinstance(r, dict) or kinds and r.get("t") not in kinds:
                     continue
                 r["at"] = _iso_at(r.get("at", ""))
                 if r["at"] >= cutoff:
@@ -259,7 +271,7 @@ def _rows(path: str, cutoff: str = "") -> list:
 
 def handoff_median(path: str = LOG, minimum: int = 3):
     """The measured median handoff cost once `minimum` moves exist, else None (the allocator keeps its seed)."""
-    costs = [float(r["handoff_s"]) for r in _rows(path) if r.get("t") == "move"]
+    costs = [float(r["handoff_s"]) for r in _rows(path, kinds=("move",))]
     return statistics.median(costs) if len(costs) >= minimum else None
 
 
@@ -272,32 +284,24 @@ def move_outcomes(rows: list) -> list:
 
 def summary(hours: float, path: str = LOG) -> dict:
     cutoff = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    per = {}
-    if os.path.exists(path):
-        with open(path) as fh:
-            for line in fh:
-                try:
-                    r = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(r, dict) or _iso_at(r.get("at", "")) < cutoff:
-                    continue
-                m = per.setdefault(str(r.get("machine") or "?"), {"working": 0, "idle": 0, "other": 0, "waits": []})
-                if r.get("t") == "snap":
-                    key = r.get("status") if r.get("status") in ("working", "idle") else "other"
-                    m[key] += 1
-                elif r.get("t") == "wait":
-                    m["waits"].append(float(r.get("seconds", 0)))
+    per, rows = {}, _rows(path, cutoff)
+    for r in rows:
+        m = per.setdefault(str(r.get("machine") or "?"), {"working": 0, "idle": 0, "other": 0, "waits": []})
+        if r.get("t") == "snap":
+            key = r.get("status") if r.get("status") in ("working", "idle") else "other"
+            m[key] += 1
+        elif r.get("t") == "wait":
+            m["waits"].append(float(r.get("seconds", 0)))
     out = {}
     for machine, m in sorted(per.items()):
         seen = m["working"] + m["idle"] + m["other"]
         out[machine] = {"samples": seen, "working_share": round(m["working"] / seen, 2) if seen else None,
                         "idle_share": round(m["idle"] / seen, 2) if seen else None, "waits": len(m["waits"]),
                         "median_wait_s": statistics.median(m["waits"]) if m["waits"] else None}
-    outcomes = move_outcomes(_rows(path, cutoff))
+    outcomes = move_outcomes(rows)
     out["moves"] = {"finished": len(outcomes), "won": sum(1 for _, won in outcomes if won)}
-    out["belt"] = belt_metrics(_rows(path, cutoff))
-    out["loadBalancing"] = lb_metrics(_rows(path, cutoff))
+    out["belt"] = belt_metrics(rows)
+    out["loadBalancing"] = lb_metrics(rows)
     return out
 
 

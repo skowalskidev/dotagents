@@ -309,16 +309,15 @@ def _honored(m, later):
         for name, tin, _ in req["uses"]:
             if m['skill'] in _skill_event().declined(name,tin):
                 return True
-            blob = json.dumps(tin)
             # A Skill call or a read of its SKILL.md on either host (bin/skill_event.py) runs it.
             if any(ran.split(":", 1)[-1] == short for ran in _skill_event().invoked(name, tin)):
                 return True
             # Writing it means the ask was to build that skill, not use it.
             if name in ("Write", "Edit") and short + "/SKILL.md" in str(tin.get("file_path", "")):
                 return True
-            if name in ("Agent", "Task") and short in blob:
+            if name in ("Agent", "Task") and short in json.dumps(tin):
                 return True
-            if name == "Bash" and WORKER.search(str(tin.get("command", ""))) and short in blob:
+            if name == "Bash" and WORKER.search(str(tin.get("command", ""))) and short in json.dumps(tin):
                 return True
             # A signal's evidence is a command it ran or a file it read or wrote (a parity inventory).
             if m.get("signal") and name in m["signal"].get("tools", ()):

@@ -819,7 +819,7 @@ rejects the pod ([kube-scheduler](https://kubernetes.io/docs/concepts/scheduling
   unobserved accepted migration blocks further moves; slower measured outcomes disable running
   migration without disabling queued placement. The decision log owns IDs, load before/projected
   after, task, reason, prediction and completion, in `state/orchestrator-log.jsonl`; completion loads
-  are actual observations. TEST: a costly high-priority move stays, a profitable one admits, and a
+  are actual observations. A pick that placed nothing names the row holding its readings in `load_from`. TEST: a costly high-priority move stays, a profitable one admits, and a
   slower observed move disables the next running candidate.
   Practice: [Kubernetes scoring](https://kubernetes.io/docs/reference/scheduling/config/),
   [bounded descheduling](https://github.com/kubernetes-sigs/descheduler), and

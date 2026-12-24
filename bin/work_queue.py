@@ -13,7 +13,7 @@ import hashlib
 import io
 import signal
 import shlex
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager, redirect_stdout, suppress
 import argparse
 import copy
 from collections import Counter
@@ -27,6 +27,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import atomic_file  # noqa: E402
 import machine_allocator as alloc  # noqa: E402
 import ask_watch  # noqa: E402
 import pr_status  # noqa: E402
@@ -225,7 +226,7 @@ def log_held(held):
 
 def select(rows, machines, loads, ts, record=False, require_headroom=False, *, holds=None, provider_check=None):
     import worker_launch
-    reasons, held = [], []
+    reasons, held, first = [], [], None
     pending = sorted((r for r in rows if r.get('state', 'queued') in alloc.FILLABLE),
                      key=lambda r: (alloc.LEVEL_ORDER.get(r.get('priority'), 1), r.get('at', 0)))
     for r in pending:
@@ -296,7 +297,8 @@ def select(rows, machines, loads, ts, record=False, require_headroom=False, *, h
             log_held(held)
             return r, dict(result, agent=agent, platform=task['platform']), ''
         if record:
-            alloc.log_queued_placement(task, result, list(machines.values()), loads)
+            logged = alloc.log_queued_placement(task, result, list(machines.values()), loads, first=first)
+            first = logged if 'load_before' in logged else first
         why = dict(result['refused'], **result['busy'])
         reasons.append(f'{r["label"]}: ' + ', '.join(f'{m} {reason}' for m, reason in why.items()))
     log_held(held)
@@ -634,6 +636,22 @@ def check_window(prs):
     if mismatches or len(heads) == len(prs):
         row['mismatches'] = mismatches
     return row
+
+
+def write_once(heads, day):
+    """The same heads, with a check list already journalled today for that commit cut to its length: every pass repeated it."""
+    import orchestrator_log
+    path = Path(orchestrator_log.log_path() + '.heads.json')
+    try:
+        seen = json.loads(path.read_text())
+        known = seen['lists'] if seen['day'] == day else {}
+    except (OSError, ValueError, KeyError, TypeError):
+        known = {}
+    lists = {h['head']: hashlib.sha256(json.dumps(h['selected']).encode()).hexdigest() for h in heads}
+    out = [dict(h, selected=len(h['selected'])) if known.get(h['head']) == lists[h['head']] else h for h in heads]
+    with suppress(OSError):  # an unwritten memory means the list is journalled again
+        atomic_file.write_text(path, json.dumps({'day': day, 'lists': {**known, **lists}}))
+    return out
 
 
 def pr_repair(pr):
@@ -1353,7 +1371,7 @@ def transfer_owner(move):
             if not hits and claim[0]:
                 # report consumes the row under this same queue lock and journals
                 # the exact claim before writing the queue. An absent row alone proves nothing.
-                with alloc.migration_log() as (history, _):
+                with alloc.migration_log(kinds=('queue-report',)) as (history, _):
                     done = any(event.get('t') == 'queue-report' and event.get('status') == 'done'
                                and event.get('claim') == claim and event.get('worker') == source for event in history)
                 if done:
@@ -2722,7 +2740,8 @@ def prepare_reconcile(args):
         return {'held': str(exc)}
     event_id = getattr(args, 'event_id', None)
     event_key = hashlib.sha256(f'{project}/{args.session}/{event_id}'.encode()).hexdigest() if event_id else None
-    with alloc.migration_log() as (history, append):
+    with alloc.migration_log(kinds=('queue-reconcile', 'queue-started', 'queue-report', 'queue-requeued',
+                                    'rebalance-decision'), empty_picks=False) as (history, append):
         previous = {r.get('decision_id') for r in history if event_key and r.get('event_key') == event_key
                     and r.get('t') == 'queue-reconcile'}
         if previous and any(r.get('decision_id') in previous and r.get('t') in ('queue-started', 'queue-report')
@@ -2910,10 +2929,12 @@ def cmd_reconcile(args):
         result.update(passes=passes, launched_count=sum(bool(r.get('launched')) for r in passes))
     journal = [dict(t='queue-reconcile-result', at=alloc.now(), event_id=args.event_id, session=args.session,
                     elapsed_s=round(time.monotonic() - started_at, 2), **result)]
+    if passes and result.get('held'):  # the last pass repeats the result's own reason, 20 KB on a full queue
+        journal[0]['passes'] = [{k: v for k, v in p.items() if k != 'held' or v != result['held']} for p in passes]
     try:
         observation = check_window(args.check_snapshot)
         if observation:
-            for head in observation.pop('heads'):
+            for head in write_once(observation.pop('heads'), observation['at'][:10]):
                 journal.append(dict(t='queue-check-head', event_id=args.event_id, at=observation['at'], **head))
             journal.append(dict(observation, event_id=args.event_id))
     except (KeyError, TypeError, ValueError, AttributeError):

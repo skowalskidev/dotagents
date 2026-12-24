@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import tempfile
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location(
     "olog", os.path.join(os.path.dirname(os.path.abspath(__file__)), "orchestrator_log.py"))
@@ -74,7 +75,22 @@ with tempfile.TemporaryDirectory() as d:
         olog.move("mac", "box", f"task{i}", cost, 1500, cost + 500, path)
         olog.moved(f"task{i}", actual, path)
     check(olog.handoff_median(path) == 300, f"handoff median {olog.handoff_median(path)}")
-    moves = olog.summary(24, path)["moves"]
+    kinds = lambda **kw: [r.get("t") for r in olog._rows(path, **kw)]
+    empty = {"t": "rebalance-decision", "at": "x", "decision_id": "a1", "state": "queued", "event": "queue-pick",
+             "label": 'he said \\ "to": null, "x', "to": None}
+    olog._append([{"values": {"t": "move"}, "t": "observation-event", "at": "x"}, {"t": "queue-check-head", "at": "x"},
+                  {"t": "queue-report", "at": "x"}, empty, dict(empty, to="box", task={"to": None}),
+                  dict(empty, to="box", label='"to": null')], path)
+    want = ("queue-report", "rebalance-decision")
+    check(len(kinds()) == 12, f"a plain read leaves rows out: {kinds()}")
+    check(kinds(kinds=want) == [k for k in kinds() if k in want], f"a read by kind: {kinds(kinds=want)}")
+    check([r.get("to") for r in olog._rows(path, kinds=want, empty_picks=False)] == [None, "box", "box"],
+          "only a pick that found no machine is left out, whatever its label says")
+    check(olog.handoff_median(path) == 300, "the median read a row that only names a move")
+    reads = []
+    with mock.patch.object(olog, "open", side_effect=lambda *a, **k: reads.append(a) or open(*a, **k), create=True):
+        moves = olog.summary(24, path)["moves"]
+    check(len(reads) == 1, f"one summary read the log {len(reads)} times")
     check(moves == {"finished": 3, "won": 2}, f"moves {moves}")  # 300 + 2000 lost against a 1500 s stay
 
 with tempfile.TemporaryDirectory() as d:

@@ -2372,6 +2372,52 @@ class StalledOwnership(unittest.TestCase):
             self.assertEqual(len(log.call_args.args[0]), 1)
             self.assertTrue(log.call_args.args[0][0]['launched'])
 
+    def test_queue_journal_writes_an_unchanged_list_once(self):
+        """Dec 2026: 16,110 head rows held 178 different check lists a day, 48 MB of a 249 MB log."""
+        import argparse
+        from contextlib import redirect_stdout
+        head = 'a' * 40
+        pr = dict(number=42, headRefOid=head, checkRollupHead=head, checkRollupState='SUCCESS', statusCheckRollup=[
+            dict(id='one', status='COMPLETED', conclusion='SUCCESS', startedAt='2026-12-17T01:00:00Z')])
+        log = wq.alloc.registry_path().parent / 'journal.jsonl'
+        why = 'held: ' + 'no room; ' * 50
+        def event(checks=None, at='2026-12-17T03:00:00Z'):
+            def reconcile(args):
+                args.check_snapshot[:] = [dict(pr, statusCheckRollup=checks or pr['statusCheckRollup'])]
+                return {'held': why}
+            before = len(log.read_text().splitlines()) if log.exists() else 0
+            with patch.dict(os.environ, {'AGENT_ORCHESTRATOR_LOG': str(log)}), patch.object(
+                    wq, 'reconcile_event', side_effect=reconcile), patch.object(wq.alloc, 'now', return_value=at), \
+                    redirect_stdout(io.StringIO()) as output:
+                wq.cmd_reconcile(argparse.Namespace(event_id='e', session='s', json=True, drain_capacity=False))
+            self.assertEqual(json.loads(output.getvalue())['held'], why)
+            return {r['t']: r for r in map(json.loads, log.read_text().splitlines()[before:])}
+        full = [dict(id='one', at='2026-12-17T01:00:00Z')]
+        self.assertEqual(event()['queue-check-head']['selected'], full)
+        again = event()['queue-check-head']
+        self.assertEqual((again['selected'], again['native'], again['failed']), (1, 'SUCCESS', []))
+        two = [*pr['statusCheckRollup'], dict(id='two', name='b', status='COMPLETED', conclusion='FAILURE',
+                                             startedAt='2026-12-17T02:00:00Z')]
+        self.assertEqual(len(event(two)['queue-check-head']['selected']), 2, 'a changed list is written out')
+        self.assertEqual(event(at='2026-12-18T00:00:00Z')['queue-check-head']['selected'], full, 'and each list once a day')
+        Path(str(log) + '.heads.json').write_text('broken')
+        self.assertEqual(event()['queue-check-head']['selected'], full, 'an unreadable memory writes it out again')
+
+    def test_queue_journal_keeps_one_copy_of_a_shared_reason(self):
+        import argparse
+        from contextlib import redirect_stdout
+        why = 'held: ' + 'no room; ' * 50
+        fleet = {'mac': {'state': 'ready', 'audit': {'hardware': {'cores': 4, 'ram_gib': 16}}}}
+        with patch.object(wq, 'machines_by_name', return_value=fleet), patch.object(wq.alloc, 'agent_cap', return_value=2), \
+                patch.object(wq.alloc, 'recover_sleep_references'), patch.object(wq.alloc, 'read_registry', return_value={}), \
+                patch.object(wq.alloc, 'read_quiet', return_value=None), patch.object(
+                wq, 'reconcile_event', side_effect=[{'launched': True, 'held': 'other'}, {'held': why}]), patch.object(
+                wq.alloc, 'log_rows') as log, redirect_stdout(io.StringIO()) as output:
+            wq.cmd_reconcile(argparse.Namespace(event_id='e', session='s', json=True, drain_capacity=True))
+        self.assertEqual([p.get('held') for p in json.loads(output.getvalue())['passes']], ['other', why])
+        written = log.call_args.args[0][0]
+        self.assertEqual((written['held'], [p.get('held') for p in written['passes']]), (why, ['other', None]))
+
     def test_native_list_without_labels_loads_binding_before_escalation(self):
         helper = {'address': 'mac/t7', 'name': 'worker-2128', 'status': 'done', 'agent': 'codex'}
         source = {'address': 'box/t2', 'name': 'no-pr-in-name', 'status': 'idle', 'agent': 'codex'}

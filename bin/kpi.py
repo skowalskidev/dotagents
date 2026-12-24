@@ -314,7 +314,7 @@ def session_load_balancing(path, state=None, now=None):
     fmt = "%Y-%m-%dT%H:%M:%SZ"
     since = time.strftime(fmt, time.gmtime(start)) if start else ""
     until = time.strftime(fmt, time.gmtime(now or time.time()))
-    return olog.lb_metrics(_jsonl(log), since, until)
+    return olog.lb_metrics(olog._rows(str(log), since, kinds=("cap", "live")), since, until)
 
 
 def slo_report(summary):
@@ -1195,6 +1195,11 @@ def merge_orders(rows, since, now, roots=None):
         return {"error": type(why).__name__}
 
 
+# The log rows `units` counts; the queue's own journal, most of the file, holds none of them.
+UNIT_KINDS = ("snap", "wait", "move", "moved", "belt", "cap", "live", "ordered-unowned", "observation-unavailable",
+              "observation-start", "observation-stop", "observation-sample", "observation-alert")
+
+
 def units(days=7, with_gh=False, state=STATE, now=None, gh_pr=_gh_pr):
     """One view over every unit's own record, judged together (KPIS.md § Units): the finish-line verdicts and
     post-deploy follow-ups, placement and rebalancing, heavy-step admission, split or whole. With --with-gh it
@@ -1227,12 +1232,11 @@ def units(days=7, with_gh=False, state=STATE, now=None, gh_pr=_gh_pr):
     rows, observation_events = [], []
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import orchestrator_log
-    for r in _iter_jsonl(state/'orchestrator-log.jsonl'):
-        r['at'] = orchestrator_log._iso_at(r.get('at',''))  # one row with an epoch `at` crashed every run for 5 days
+    for r in orchestrator_log._rows(str(state/'orchestrator-log.jsonl'), kinds=UNIT_KINDS):
         recent = r['at'] >= since
         if recent:
             rows.append(r)
-        if (r.get('t','').startswith('observation-') and
+        if (r['t'].startswith('observation-') and
                 (recent or r['t'] in ('observation-start','observation-stop'))):
             observation_events.append(r)
     per = {}

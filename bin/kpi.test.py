@@ -137,7 +137,13 @@ with tempfile.TemporaryDirectory() as d:
     (st / "orchestrator-log.jsonl").write_text("".join(json.dumps(r) + "\n" for r in log))
     tele = [{"event": "deferred", "time": now - 100, "wait_seconds": 7200}, {"event": "handoff-sim", "time": now - 50}]
     (st / "local-capacity" / "telemetry.jsonl").write_text("".join(json.dumps(r) + "\n" for r in tele))
-    u = kpi.units(7, state=st, now=now)
+    parsed, loads = [], json.loads
+    with open(st / "orchestrator-log.jsonl", "a") as fh:
+        fh.write(json.dumps({"t": "queue-check-head", "at": at, "selected": 9}) + "\n")
+    from unittest import mock
+    with mock.patch.object(json, "loads", side_effect=lambda text, *a, **k: parsed.append(text) or loads(text, *a, **k)):
+        u = kpi.units(7, state=st, now=now)
+    check(not [p for p in parsed if str(p).startswith('{"t": "queue-check-head"')], "units parsed a queue row it never counts")
     check(u["finishLine"] == {"verdicts": 3, "merge": 2, "close": 0, "flag": 1, "followUps": 1}, f"units finish line {u['finishLine']}")
     orders = kpi.merge_orders([{"t": "ordered-unowned", "pr": "1", "minutes": 11}], 0, now, roots=[st])
     check(orders.get("unownedCaught") == 1 and orders.get("unownedMinutesMax") == 11 and orders.get("merged") == 0, f"merge orders {orders}")

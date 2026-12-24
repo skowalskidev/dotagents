@@ -2525,6 +2525,7 @@ CONTRACTS: dict[str, dict] = {
             "moves exist, else None; summary counts finished moves and those that saved time.",
             "lb_metrics owns the load-balancing SLIs and SLOs over a time window: live queued seconds (max, median, count over 120 s) from live rows, idle-capacity minutes while work was parked and overload minutes from consecutive cap rows of one machine (a pair counts at most 4 h), each judged against LB_SLOS (liveQueuedSMax 120, idleWhileParkedMin 10, overloadMin 15), with met null (no data) for the two capacity SLIs when the window holds fewer than 2 cap rows; summary prints it; AGENT_ORCHESTRATOR_LOG overrides the log path (bin/orchestrator_log.test.py).",
             "Every reader (_rows, summary, lb_metrics) normalises a row's at to ISO-Z text first: an epoch number converts and any other non-text value reads as empty, so one bad writer row never crashes a cutoff read (bin/orchestrator_log.test.py test_float_at_rows_never_crash_readers).",
+            "Each queue pass writes a machine's readings and a commit's check list once: a later pick names the row holding them in load_from, projected load covers the chosen machine, and an unchanged check list is its length until the next day. Readers name the kinds they use and get the same rows as a full read; older rows stay readable (bin/orchestrator_log.test.py, bin/work_queue.test.py test_queue_journal_writes_an_unchanged_list_once).",
             "Python 3.9+, standard library only; keep bin/orchestrator_log.test.py passing under /usr/bin/python3.",
         ],
     },
