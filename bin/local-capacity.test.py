@@ -76,6 +76,12 @@ def setUpModule():
     memory = mock.patch.object(gate.host_platform, "memory_capacity", return_value={})
     memory.start()
     unittest.addModuleCleanup(memory.stop)
+    # These fixtures stand in for simctl themselves, so a Linux machine judges the simulator rules too.
+    has = gate.host_platform.has
+    simulator = mock.patch.object(gate.host_platform, "has", side_effect=lambda cap: has(cap) or (
+        cap == "ios-simulator" and "AGENT_HOST_PLATFORM_FIXTURE" not in os.environ))
+    simulator.start()
+    unittest.addModuleCleanup(simulator.stop)
     # Offline: no test reaches the host's Docker, its session park or its real stack leases. A test that needs
     # docker patches docker_json_lines itself (StackTests). Without this, a deferral test's reclaim path ran
     # the real idle sweep and stopped a live session's leased stack (2026-12-02).
@@ -110,6 +116,11 @@ def hold_lock(root, ready, done):
     ready.set()
     done.wait(10)
     os.close(fd)
+
+
+def on_a_mac():
+    """The macOS reader of cpu_idle_percent, on any test machine (its iostat is mocked)."""
+    return mock.patch.object(gate, "PROC_STAT", Path("/nonexistent/proc-stat"))
 
 
 class PlatformProbeTests(unittest.TestCase):
@@ -618,6 +629,7 @@ class GateTests(unittest.TestCase):
             idle, load, cores, swap = gate.sample_host()
         self.assertEqual((idle, swap), (90, 5.0))  # 640 pages x 16 KiB over 2 s
 
+    @on_a_mac()
     def test_cpu_idle_is_read_from_the_second_iostat_sample(self):
         self.idle.stop()
         try:
@@ -654,6 +666,7 @@ class GateTests(unittest.TestCase):
                 cpu.assert_called_once_with()
                 load.assert_called_once_with()
 
+    @on_a_mac()
     def test_cpu_probe_failure_classifies_without_exposing_output(self):
         self.idle.stop()
         try:
@@ -672,6 +685,7 @@ class GateTests(unittest.TestCase):
         finally:
             self.idle.start()
 
+    @on_a_mac()
     def test_cpu_probe_requires_two_valid_rows_and_exact_cpu_header(self):
         self.idle.stop()
         try:

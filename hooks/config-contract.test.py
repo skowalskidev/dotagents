@@ -643,8 +643,6 @@ CRITERIA: list[tuple[str, str]] = [
 # SKIP with the probe's reason instead of failing; every other criterion runs everywhere.
 REQUIRES: dict[str, str] = {
     "design-type-match-names-weight-from-strokes": "macos",            # /System/Library/Fonts candidates
-    "native-slot-serializes-native-work-across-sessions": "lockf",     # BSD lockf holder + simctl probe
-    "session-performance-and-capacity": "macos",                       # xcrun simctl, lsof lock holders
     "node24-shell-runtime": "zsh-login",                               # the zsh runtime snippet
     "design-board-passes-its-own-test": "node-playwright",             # skips its browser half without it
     "visual-check-passes-its-own-test": "node-playwright",
