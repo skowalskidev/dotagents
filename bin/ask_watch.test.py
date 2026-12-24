@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 _T = Path(tempfile.mkdtemp())
@@ -149,6 +150,14 @@ class NonPrAsk(unittest.TestCase):
         lines, launches, _, rows, _ = run([dict(REQUEST, source='request', next=obligations.TYPED_NEXT)], [])
         self.assertIn('no worker is started on it', lines[0])
         self.assertEqual((launches, rows), ([], []))
+
+    def test_the_watch_on_asks_starts_nobody_the_queue_would_hold(self):
+        import work_queue
+        for item, hold in ((dict(REQUEST, source='scheduled'), work_queue.CHECK_HOLD), (dict(REQUEST, source='reply-watch'), work_queue.READER_HOLD)):
+            with patch.object(aw, 'is_ask', return_value=True):
+                lines, launches, _, rows, _ = run([item], [])
+            self.assertIn(hold, lines[0])
+            self.assertEqual((launches, rows), ([], []))
 
     def test_a_row_that_waits_for_his_answer_is_told_and_never_started_again(self):
         row = dict(label='ob ' + REQUEST['id'], state='waiting-human', on='his pick of the price')

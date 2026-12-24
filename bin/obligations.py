@@ -261,6 +261,7 @@ ALERT_AGAIN_S = 24 * 3600  # bin/ask_audit.py hands an open ask over again
 ALERT_GAP_S = 2 * 3600  # rows fall due one by one all day: at most 12 summaries a day for one project
 ALERT_HIS = ('request', 'simon', 'ask-audit')  # rows that hold an ask Simon typed
 HIS_WORDS_RE = re.compile(r"\bSimon\b[^\n]{0,40}\b(?:verbatim|typed|said|dictated|ordered|asked|wants)\b|\bSimon's (?:words|order)\b", re.I)
+LEDGER_NEXT = 'give the ask a verdict and its next actor'  # the same for an ask that only the intent ledger holds
 TYPED_NEXT = 'Complete the requested action and verify its outcome'  # the recorder's standard step: nobody has read it yet
 TYPED_DAILY = True  # on since the Orchestrator has been through the backlog of 24 Dec 2026, so that the first list is short
 TYPED_NAMED = 40  # of the daily list; the rest is counted and stays on the list
@@ -2546,7 +2547,7 @@ def alert_overdue(root, send, now=None):
 def only_typed(row):
     """Words he typed that nobody has given a next step yet. The chat he typed them in has them, or the Orchestrator once that
     chat ended; a new worker sees neither the message before them nor its answer (24 Dec 2026: "2", "ok i'll wait")."""
-    return row.get('source') == 'request' and row.get('next') == TYPED_NEXT and not row.get('merge_order')
+    return (row.get('source'), row.get('next')) in (('request', TYPED_NEXT), ('ask', LEDGER_NEXT)) and not row.get('merge_order')
 
 
 def typed_daily(root, send, now=None):
@@ -2895,7 +2896,7 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
         pr = PR_RE.search(ask["ask"])
         push({"id": ident, "source": "ask", "session": ask["session"], "late": (ask["ts"], ask["session"]) in late,
               "owner": ask.get("owner") or "orchestrator", "item": ask["ask"],
-              "next": "give the ask a verdict and its next actor", "pr": pr[1] if pr else "",
+              "next": LEDGER_NEXT, "pr": pr[1] if pr else "",
               "since": ask["ts"]}, "waiting")
     canonical = {(r.get('session', ''), r['pr']) for r in out if r.get('pr') and r.get('source') != 'handoff'
                  and not LONG_RUNNING.search(r.get('item', '') + ' ' + r.get('next', ''))}

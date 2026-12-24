@@ -757,8 +757,8 @@ def paused_owners(numbers, strict=False):
 
 def row_about(row):
     """The PR a row is about: its own, the one its label names, else the first one in its brief. None when it names none."""
-    brief = re.search(r'(?:#|/pull/)(\d{3,5})\b', row.get('brief') or '')
-    return row_pr(row) or next(iter(named_prs(row.get('label'))), None) or (brief and brief[1])
+    said = re.search(r'(?:#|/pull/|\bPR ?)(\d{3,5})\b', f"{row.get('label') or ''} {row.get('brief') or ''}")
+    return row_pr(row) or next(iter(named_prs(row.get('label'))), None) or (said and said[1])
 
 
 def pr_waits(root, numbers, own=(), strict=False):
@@ -845,6 +845,8 @@ def pr_assignment(pr, holds):
 
 ASKER_HOLD = 'the worker that wrote this is live: its parent answers it, no second worker does'
 ANSWERED_HOLD = 'its worker got an answer after it wrote this'
+CHECK_HOLD = 'a timed check runs in the chat that set it'
+BLOCKED_HOLD = 'somebody has its next step: '
 
 
 TYPED_HOLD = 'his typed words without a next step: the chat he typed them in has them, or the Orchestrator'
@@ -858,6 +860,8 @@ def starts_nobody(o, terms=None):
     import obligations
     if obligations.only_typed(o):
         return TYPED_HOLD
+    if o.get('source') == 'scheduled':
+        return CHECK_HOLD
     if o.get('source') == 'reply-watch':
         return READER_HOLD
     if o.get('source') != 'handoff' or not o.get('from'):
@@ -865,6 +869,19 @@ def starts_nobody(o, terms=None):
     if agent_sends.sent_since(o['from'], float(o.get('ts') or 0)):
         return ANSWERED_HOLD
     return ASKER_HOLD if obligations.owner_alive(o['from'], obligations.live_terminals() if terms is None else terms) else None
+
+
+def item_hold(o, terms, ts):
+    """Why no worker is started on this open ask right now, else None: the one answer for every path that hands out rows. 24 Dec
+    2026: `check --apply` had only the age limit, so rows blocked under a named owner stood there free to start."""
+    import obligations
+    if o.get('state') == 'blocked':
+        return BLOCKED_HOLD + ' '.join(str(o.get('next') or o.get('reason') or 'see the row').split())[:120]
+    if chat_reply(o):
+        return CHAT_HOLD
+    if o.get('worker_request') and o.get('from') and obligations.owner_alive(o['from'], terms) is False:
+        return SENDER_HOLD
+    return starts_nobody(o, terms) or (TRIAGE_HOLD if needs_triage(o, ts) else None)
 
 
 def open_work(root, sid='', prs=None, obligation_rows=None, waits=None):
@@ -2521,6 +2538,7 @@ PR_DONE_HOLD = 'its PR is merged or closed; check what is left, then unpark it, 
 LIMIT_HOLD = '%d workers ended without closing it; a new next step or PR head releases it' % ask_watch.LAUNCH_LIMIT
 SENDER_HOLD = 'its sender is gone; nobody is left to answer'
 CHAT_HOLD = 'a chat message that names no task on its own; answer it in your reply, then close it'
+ITEM_HOLDS = (BLOCKED_HOLD, CHAT_HOLD, SENDER_HOLD, TYPED_HOLD, CHECK_HOLD, READER_HOLD, ANSWERED_HOLD, ASKER_HOLD, TRIAGE_HOLD, UNLISTED_HOLD)  # item_hold()'s, and the row without an ask
 LOOK_HOLDS = (CHAT_HOLD, UNLISTED_HOLD, TRIAGE_HOLD, RESULT_HOLD, PR_DONE_HOLD, LIMIT_HOLD, SENDER_HOLD)
 NAMES_PR = re.compile(r'#\d+|/pull/\d+|\b(?:PR|pull request)\s+\d+|^ob\s', re.I)
 MERGE_ROW = re.compile(r'(?:merge|finish|catch-?up)-(\d{3,5})')   # the whole label: nothing is left once that PR ends
@@ -2634,6 +2652,11 @@ def settle_rows(rows, root, hc_state, prs, items, ts, record=True):
     slug = monitoring_only.origin_slug(root).lower()
 
     mine = project_rows(root)
+    live = []
+
+    def held(item):   # the list of terminals is read once, and only when a row needs it
+        live[:] = live or [obligations.live_terminals()]
+        return item_hold(item, live[0], ts)
 
     def journalled_here(row):   # worktrees of one repository keep separate journals that can hold the same relayed ask
         home = row.get('journal') or row.get('cwd')
@@ -2682,13 +2705,14 @@ def settle_rows(rows, root, hc_state, prs, items, ts, record=True):
             elif over and not running and (row.get('pr_seen_open') or ts - (row.get('at') or ts) > TRIAGE_S):
                 row['discovery_hold'] = PR_DONE_HOLD
         if row.get('state') == 'queued' and mine(row):   # check --apply dispatches with no discovery pass
-            if item and needs_triage(item, ts):
-                row['discovery_hold'] = TRIAGE_HOLD
+            hold = held(item) if item else None
+            if hold:
+                row['discovery_hold'] = hold
             elif ident and not item:
                 row.setdefault('discovery_hold', UNLISTED_HOLD)   # the list covers 48 h, so this is old or not actionable
             elif not ident and prs is None and names_pr(row):
                 row.setdefault('discovery_hold', PR_UNREAD)
-            elif row.get('discovery_hold') in ((TRIAGE_HOLD, UNLISTED_HOLD) if item else (PR_UNREAD,) if prs is not None else ()):
+            elif item and str(row.get('discovery_hold')).startswith(ITEM_HOLDS) or not item and prs is not None and row.get('discovery_hold') == PR_UNREAD:
                 row.pop('discovery_hold', None)
         if not gone:
             row.pop('gone_since', None)
@@ -2708,7 +2732,7 @@ def settle_rows(rows, root, hc_state, prs, items, ts, record=True):
                 row['attempts'] = row.get('attempts', 0) + 1
             hold = ((PR_DONE_HOLD if over and by_hand else RESULT_HOLD if ran or old else None)
                     if not row.get('source_id') and not ident else
-                    TRIAGE_HOLD if old else LIMIT_HOLD if row.get('attempts', 0) >= ask_watch.LAUNCH_LIMIT else None)
+                    LIMIT_HOLD if row.get('attempts', 0) >= ask_watch.LAUNCH_LIMIT and not old else held(item) if item else TRIAGE_HOLD if old else None)
             if hold:
                 row['discovery_hold'] = hold
     if record:
@@ -2907,10 +2931,7 @@ def discover_event_work(rows, root, project, boundary, prs, obligations_rows, te
                 or o.get('state') == 'blocked' or obligations.waits_on_simon(o)
                 or (o.get('pr') and str(o['pr']) in (watched if o.get('watch_due') else set(sources)) | human_prs)):
             continue
-        hold = (PR_UNREAD if unread and o.get('pr') else CHAT_HOLD if chat_reply(o) else
-                SENDER_HOLD if o.get('worker_request') and o.get('from')
-                and obligations.owner_alive(o['from'], terms) is False else
-                starts_nobody(o, terms) or (TRIAGE_HOLD if needs_triage(o, ts) else None))
+        hold = PR_UNREAD if unread and o.get('pr') else item_hold(o, terms, ts)
         if hold:
             waiting[project + '/ob/' + str(o['id'])] = hold
             continue

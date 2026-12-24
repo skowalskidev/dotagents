@@ -287,6 +287,8 @@ def watch(items, rows, prs, ts, alive, state, apply=False, ctx=None, terms=()):
                       % (spent['attempts'], (spent.get('last_claim') or {}).get('worker') or 'never bound'))
         elif waits_for(matched):
             action = 'waits for: %s. Read whether that still holds; the check starts nothing' % waits_for(matched)
+        elif not item.get('merge_order') and work_queue.item_hold(item, terms or None, ts):
+            action = work_queue.item_hold(item, terms or None, ts) + '. The check starts nothing'
         elif apply and repairs < MAX_REPAIRS:
             action, launch, reclaim = repair(item, rows, matched, ts, ctx)
             repairs += 1

@@ -2758,8 +2758,10 @@ def late_ask_contract():
         held = {item for item, r in asks.items() if work_queue.needs_triage(r, now)}
         check(held == {"please recovered ask of this morning, fix the login"}, "only the ask written down late waits for a verdict")
         ready = [dict(r, status="overdue") for r in asks.values()]
-        started = " ".join(brief for _, brief in work_queue.open_work(tmp, prs=[], obligation_rows=ready))
-        check("recovered ask" not in started and "rename the export" in started, "a recovered ask starts no worker, today's ask still does")
+        check(not work_queue.open_work(tmp, prs=[], obligation_rows=ready), "his words without a next step start no worker (24 Dec 2026, 10:10)")
+        planned = [dict(r, next="rename it in the header too") for r in ready if "export" in r["item"] or "recovered ask" in r["item"]]
+        started = " ".join(brief for _, brief in work_queue.open_work(tmp, prs=[], obligation_rows=planned))
+        check("recovered ask" not in started and "rename the export" in started, "one written down late starts none either; today's with a step still does")
 
 
 recorder_line_contract()

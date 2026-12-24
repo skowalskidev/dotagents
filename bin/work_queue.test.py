@@ -1716,6 +1716,31 @@ class SourceSettlesRow(unittest.TestCase):
     def journal(self):
         return [json.loads(x) for x in Path(os.environ['AGENT_ORCHESTRATOR_LOG']).read_text().splitlines()]
 
+    def test_a_check_holds_what_discovery_would_hold_and_lets_go_when_the_reason_ends(self):
+        """24 Dec 2026: 22 rows stood free to start after a pause, nine of them blocked under a named owner."""
+        import obligations
+        base = dict(state='open', owner='t1', kind='self', status='overdue', item='the export page is slow', next='measure it', since=self.NOW - 60, source='request')
+        items = {'blocked': dict(base, state='blocked', next='waits for his pick'), 'typed': dict(base, next=obligations.TYPED_NEXT),
+                 'ledger': dict(base, source='ask', next=obligations.LEDGER_NEXT), 'timed': dict(base, source='scheduled', next='run it'),
+                 'lives': dict(base, source='handoff', ts=self.NOW - 60, **{'from': 'box/t7'}), 'order': dict(base, merge_order=True, next=obligations.TYPED_NEXT),
+                 'planned': base}
+        items = {i: dict(o, id=i) for i, o in items.items()}
+        rows = [dict(row('ob ' + i, at=self.NOW - 60), cwd=self.row['cwd']) for i in items]
+        live = json.dumps([dict(address='box/t7', agent='codex', state='live')])
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'OBLIGATIONS_LIVE': live, 'AGENT_SENDS_STORE': temp + '/sends'}):
+            kept, _ = self.settle(rows, items=items)
+            holds = {r['label'][3:]: r.get('discovery_hold') for r in kept}
+            self.assertEqual(holds, {'blocked': wq.BLOCKED_HOLD + 'waits for his pick', 'typed': wq.TYPED_HOLD, 'ledger': wq.TYPED_HOLD,
+                                     'timed': wq.CHECK_HOLD, 'lives': wq.ASKER_HOLD, 'order': None, 'planned': None})
+            for o in items.values():
+                o.update(state='open', source='request', next='measure it')
+            kept, _ = self.settle(kept, items=items)
+        self.assertFalse([r for r in kept if r.get('discovery_hold')])
+
+    def test_a_row_names_its_pull_request_without_the_sign(self):
+        self.assertEqual([wq.row_about(dict(label=l, brief=b)) for l, b in (('PR 1968 walk', None), ('PR2468 sign-up check', ''), ('nightly', 'see PR 77'))],
+                         ['1968', '2468', None])
+
     def test_a_recorded_smoke_takes_its_row_out_of_the_queue(self):
         """A pass ends the check. A fail leaves it open for the Orchestrator, and nobody is sent to run it again."""
         ident = 'product-missing-2723-abc'
