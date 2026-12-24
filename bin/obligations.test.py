@@ -2044,6 +2044,8 @@ def needs_you_contract():
         check('genericready' not in [r['id'] for r in ob.needs_candidates(root,sid)[0]], 'generic preview READY never invents a merge-word request')
         with patch.object(ob,'status',return_value=[]),patch.object(ob,'needs_view',side_effect=AssertionError('unexpected PR call')),patch.object(ob,'_supervisor_line',return_value=''), contextlib.redirect_stdout(io.StringIO()):
             check(ob.main(['status','--root',str(root),'--session',sid])==0, 'full status retains its existing interface and no readiness probe')
+        with patch.object(ob,'_sibling',side_effect=ValueError('a private path')):
+            check(ob._supervisor_line()=='Supervisor (24 h): not readable (ValueError).','a day line that fails says so and prints no detail')
         path_patch.stop()
 
 

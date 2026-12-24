@@ -1082,8 +1082,9 @@ def summary(t: float = None) -> str:
     dead = sum(1 for e in day if e.get("kind") == "worker" and e.get("action") == "dead")
     ended = closed = 0
     reaper_log = HOME / ".agents" / "state" / "session-reaper" / "log.jsonl"
+    import obligations
     for e in read_log(Path(os.environ.get("AGENT_SUPERVISOR_REAPER_LOG") or reaper_log)):
-        if t - float(e.get("ts", e.get("at", 0)) or 0) < 86400:
+        if t - (obligations._local(e.get("at")) or 0) < 86400:  # session-reaper.py writes ISO times
             ended += len((e.get("workers") or {}).get("ended") or [])
             closed += len((e.get("spaces") or {}).get("closed") or [])
     k = kpi_state()

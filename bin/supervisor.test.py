@@ -768,8 +768,9 @@ class HookAndReadouts(Base):
         sv.append(st / "actions.jsonl", {"ts": t, "kind": "task", "action": "stopped", "target": "b1", "event": "apply"})
         sv.append(st / "actions.jsonl", {"ts": t, "kind": "task", "action": "proposed", "target": "b1"})
         sv.append(st / "actions.jsonl", {"ts": t, "kind": "worker", "action": "requeued", "target": "x"})
-        (self.tmp / "reaper.jsonl").write_text(json.dumps({"ts": t, "workers": {"ended": ["t1"]},
-                                                           "spaces": {"closed": ["s1", "s2"]}}) + "\n")
+        stamp = lambda s: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(s))  # noqa: E731  as session-reaper.py log_line writes it
+        (self.tmp / "reaper.jsonl").write_text("".join(json.dumps({"at": stamp(s), "workers": {"ended": ["t1"]},
+                                                                   "spaces": {"closed": ["s1", "s2"]}}) + "\n" for s in (t - 3 * 86400, t - 60)))
         line = sv.summary(t)
         self.assertIn("1 stop(s) proposed, 1 applied by their owner", line)
         self.assertIn("1 worker(s) re-queued", line)

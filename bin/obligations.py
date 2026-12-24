@@ -4783,11 +4783,11 @@ def render_status(rows, limit=STATUS_MAX):
 
 
 def _supervisor_line():
-    """The supervisor's day line (bin/supervisor.py summary) under the status table; '' when it is missing."""
+    """The supervisor's day line (bin/supervisor.py summary) under the status table; one that fails says so."""
     try:
         return _sibling("_supervisor", "supervisor.py").summary()
-    except Exception:  # noqa: BLE001 - the status table never fails on the supervisor
-        return ""
+    except Exception as error:  # noqa: BLE001 - the status table never fails on the supervisor
+        return f"Supervisor (24 h): not readable ({type(error).__name__})."
 
 
 def status(root, plan=None, session="", limit=STATUS_MAX):
