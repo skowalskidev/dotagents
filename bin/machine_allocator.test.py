@@ -1874,6 +1874,18 @@ class SSHTransport(unittest.TestCase):
             self.assertEqual(alloc.ssh_argv(one)[-1], 'user@one.invalid')
             self.assertEqual(alloc.ssh_argv(two)[-1], 'shared')
 
+    def test_no_reading_is_taken_from_a_machine_he_ordered_quiet(self):
+        box = dict(LINUX, name='bed', herdr='bed', ssh='user@bed.invalid')
+        ran = mock.Mock(return_value=subprocess.CompletedProcess([], 0, '{"cores": 4}', ''))
+        with mock.patch.object(alloc.subprocess, 'run', ran):
+            asleep = dict(box, _quiet_order=dict(quiet=True, until=None))
+            self.assertEqual((alloc.probe_load(asleep), alloc.audit(dict(asleep))), (None, False))
+            ran.assert_not_called()
+            for order in (dict(quiet=False), dict(quiet=True, until=1), None):  # awake, a night that is over, no order
+                self.assertEqual(alloc.probe_load(dict(box, _quiet_order=order))['cores'], 4, order)
+        registry = {'machines': [dict(box, _quiet_order=dict(quiet=True, until=None)), dict(LINUX, name='gone', herdr='away', runs=['none']), dict(LINUX, name='desk')]}
+        self.assertEqual(alloc.left_alone(registry), {'bed': 'quiet on his order', 'gone': 'ruled out in the registry', 'away': 'ruled out in the registry'})
+
     def test_nothing_connects_to_a_machine_simon_ruled_out(self):
         out = dict(LINUX, name='box-1', herdr='box', ssh='user@box.invalid', runs=['none'])
         used = dict(LINUX, name='two', herdr='two', ssh='user@two.invalid')

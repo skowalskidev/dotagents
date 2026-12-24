@@ -5778,7 +5778,7 @@ def index(remote=(), now=None):
     for machine in remote:
         try:
             import machine_allocator
-            if machine in machine_allocator.ruled_out():
+            if machine in machine_allocator.left_alone():
                 continue
             p = subprocess.run(["hc", "exec", "--on", machine, "python3", "~/.agents/bin/obligations.py", "index",
                                 "--json"], capture_output=True, text=True, timeout=30)
