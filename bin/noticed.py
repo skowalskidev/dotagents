@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""noticed.py: what Simon himself would have noticed in the last day, in five numbers he complained about.
+"""noticed.py: what Simon himself would have noticed in the last day, in six numbers he complained about.
 
   noticed.py [--days N] [--record]    print each result with its count, its limit and whether it holds
                                       (--record: also one row per result in orchestrator-log.jsonl, t=noticed,
@@ -27,7 +27,7 @@ DAY = 86400
 KEEP_DAYS = 14
 ORDER_LATE_S = 2 * 3600  # a merge he ordered and still waits for; the slowest of 26 took 3 h 21 min
 # result -> (its name for a reader, the share or count that may miss it)
-LIMITS = {"long-replies": ("replies over the length he set", 0.05), "missing-links": ("replies with an item that has no link", 0.02),
+LIMITS = {"long-replies": ("replies over the length he set", 0.05), "part-missing": ("replies that do not open with what he has to do", 0.02), "missing-links": ("replies with an item that has no link", 0.02),
           "asked-again": ("asks he had to type again", 0.02), "late-merges": ("merges he ordered, repeated or open over 2 h", 0),
           "wrong-machine": ("workers started on his Mac for work any machine can do, or on one that does not fit", 0)}
 
@@ -40,16 +40,16 @@ def guard():
 
 
 def replies(days, now, kept=None):
-    """(long, with a missing link, all): the replies to prompts he typed. `kept` collects which ones, without any words."""
+    """(long, with a missing link, without his part first, all): the replies to prompts he typed. `kept` collects which ones, without any words."""
     import reply_shape
     since = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now - days * DAY))
     rows = [row for found in reply_shape.replay(days, since)[2].values() for row in found]
     refs = guard().bare_references
-    found = [dict(at=at, chat=chat, long=reply_shape.problems(reply, prompt).get("long", ""), unlinked=sorted(set(refs(reply))))
-             for at, reply, prompt, chat in rows]
+    found = [dict(at=at, chat=chat, long=wrong.get("long", ""), part="part" in wrong, unlinked=sorted(set(refs(reply))))
+             for at, reply, prompt, chat in rows for wrong in [reply_shape.problems(reply, prompt)]]
     if kept is not None:
-        kept += sorted((row for row in found if row["long"] or row["unlinked"]), key=lambda row: row["at"])
-    return sum(bool(row["long"]) for row in found), sum(bool(row["unlinked"]) for row in found), len(found)
+        kept += sorted((row for row in found if row["long"] or row["unlinked"] or row["part"]), key=lambda row: row["at"])
+    return sum(bool(row["long"]) for row in found), sum(bool(row["unlinked"]) for row in found), sum(row["part"] for row in found), len(found)
 
 
 def save_list(kept, now):
@@ -129,9 +129,10 @@ def measure(days=1, now=None, kept=None):
     def read_replies(index):
         if not shown:
             shown.append(replies(days, now, kept))
-        return shown[0][index], shown[0][2]
+        return shown[0][index], shown[0][-1]
     add("long-replies", lambda: read_replies(0))
     add("missing-links", lambda: read_replies(1))
+    add("part-missing", lambda: read_replies(2))
     add("asked-again", lambda: asked_again(days, now))
     add("late-merges", lambda: late_merges(days, now))
     add("wrong-machine", lambda: wrong_machine(days, now, orchestrator_log.log_path()))
@@ -182,6 +183,17 @@ def breaches(now=None):
         elif not row["holds"]:
             out.append((result, row["epoch"], text(row) + " on the last measured day"))
     return out
+
+
+def holding(now=None):
+    """[(result, when, what)] for each result that stayed within its limit on its last measured day, at most 2 days ago."""
+    now = now or time.time()
+    try:
+        last = last_day(now)
+    except (OSError, ValueError):
+        return []
+    return [(result, row["epoch"], text(row) + " on the last measured day") for result in LIMITS
+            if (row := last.get(result)) and row["holds"] and now - row["epoch"] <= 2 * DAY]
 
 
 def line(now=None):

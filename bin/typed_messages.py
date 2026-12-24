@@ -138,7 +138,7 @@ def own_text(text: str) -> str:
     """Simon's own words in a typed turn: system blocks and pasted material removed, a typed slash command's
     arguments kept; "" for a relayed note."""
     import agent_setup
-    if agent_setup.worker_role_envelope(text or ''):
+    if agent_setup.worker_role_envelope(text or '') or TEST_HOME_RE.search(text or ''):
         return ''
     order = skill_merge_order(text or "")
     text = COMMAND_ARGS_RE.sub(lambda m: "\n" + m.group(1) + "\n", text or "")
@@ -149,6 +149,10 @@ def own_text(text: str) -> str:
 
 
 ECHO_MIN_CHARS = 20  # a shorter line ("merge #1830") is his own even when a reply once said the same words
+
+
+# A file handed to a chat from a temporary home folder: a test of the picker in a throwaway window typed it, not Simon (22 Dec 2026).
+TEST_HOME_RE = re.compile(r"^(?:/private)?/(?:tmp|var/tmp|var/folders/[^/\s]+/[^/\s]+/T)/\S*/\.local/state/\S*$", re.M)
 
 
 def _flat(text: str) -> str:

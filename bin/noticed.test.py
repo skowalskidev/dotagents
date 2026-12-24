@@ -32,7 +32,10 @@ class Noticed(unittest.TestCase):
                 "codex": [("t3", "Nothing needed from you.\n" + "many words follow here " * 90, "status", "c")]}
         kept = []
         with mock.patch.object(reply_shape, "replay", return_value=("", {}, rows)):
-            self.assertEqual(noticed.replies(1, NOW, kept), (1, 1, 3))
+            self.assertEqual(noticed.replies(1, NOW, kept), (1, 1, 0, 3))
+        buried = "The export button is on the page now. " * 9
+        with mock.patch.object(reply_shape, "replay", return_value=("", {}, {"claude": [("t1", buried, "carry on", "a"), ("t2", good, "carry on", "a")]})):
+            self.assertEqual(noticed.replies(1, NOW), (0, 0, 1, 2), "72 words and not one on his part")
         self.assertEqual([(r["at"], r["chat"], bool(r["long"]), r["unlinked"]) for r in kept], [("t2", "b", False, ["#4100"]), ("t3", "c", True, [])])
         noticed.save_list(kept, NOW)
         noticed.save_list(kept[:1], NOW + 15 * 86400)
@@ -64,7 +67,7 @@ class Noticed(unittest.TestCase):
         self.assertEqual(noticed.wrong_machine(1, NOW, self.log), (2, 4))
 
     def measured(self, **over):
-        reads = dict(replies=(1, 0, 10), asked_again=(0, 50), late_merges=(0, 3), wrong_machine=(0, 9), **over)
+        reads = dict(replies=(1, 0, 0, 10), asked_again=(0, 50), late_merges=(0, 3), wrong_machine=(0, 9), **over)
         patches = [mock.patch.object(noticed, k, side_effect=v if isinstance(v, Exception) else None, return_value=v)
                    for k, v in reads.items()]
         for p in patches:
@@ -74,11 +77,11 @@ class Noticed(unittest.TestCase):
 
     def test_each_result_has_its_own_row_and_the_day_line_names_only_misses(self):
         rows = self.measured()
-        self.assertEqual({r["result"]: r["holds"] for r in rows}, {"long-replies": False, "missing-links": True, "asked-again": True,
+        self.assertEqual({r["result"]: r["holds"] for r in rows}, {"long-replies": False, "missing-links": True, "part-missing": True, "asked-again": True,
                                                                   "late-merges": True, "wrong-machine": True})
         noticed.record(rows, NOW)
         kept = [json.loads(x) for x in self.log.read_text().splitlines()]
-        self.assertEqual([r["t"] for r in kept], ["noticed"] * 5)
+        self.assertEqual([r["t"] for r in kept], ["noticed"] * len(noticed.LIMITS))
         self.assertEqual(noticed.line(NOW + 60), "What he would notice, last day: replies over the length he set: 1 of 10.")
         self.assertIn("not measured", noticed.line(NOW + 3 * 86400))
 
@@ -101,7 +104,9 @@ class Noticed(unittest.TestCase):
         noticed.record([dict(rows[0]), dict(rows[1], missed=3, value=.3, holds=False), *rows[2:]], NOW)
         self.assertEqual(kinds(NOW + 60), [(list(noticed.LIMITS)[1], False)])
         self.assertIn("3 of 9", noticed.breaches(NOW + 60)[0][2])
-        self.assertEqual(len(kinds(NOW - 60)), 5, "a later count says nothing about an earlier minute")
+        self.assertEqual([r for r, *_ in noticed.holding(NOW + 60)], [r for r in noticed.LIMITS if r != list(noticed.LIMITS)[1]])
+        self.assertEqual((noticed.holding(NOW - 60), noticed.holding(NOW + 4 * 86400)), ([], []), "not measured is not held")
+        self.assertEqual(len(kinds(NOW - 60)), len(noticed.LIMITS), "a later count says nothing about an earlier minute")
         noticed.record(rows, NOW + 86400)
         self.assertEqual(kinds(NOW + 86460), [])
         self.assertEqual(kinds(NOW + 4 * 86400), [(r, True) for r in noticed.LIMITS])

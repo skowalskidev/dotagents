@@ -12,6 +12,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 from unittest.mock import patch
 
@@ -64,6 +65,36 @@ class OnlyProofChangesAnAsk(unittest.TestCase):
                            ([pr(1, "open")], "claimed"), ([pr(1, "closed, not merged")], "claimed"), ([doc("reply")], "claimed"),
                            ([doc("worker")], "claimed"), ([doc("row", closed=True)], "claimed"), ([pr(1, "merged", t=T - 30)], "claimed"), ([], "claimed")):
             self.assertEqual(verdict("done", docs), want, docs)
+
+    def test_an_ask_for_a_text_is_answered_by_the_reply_that_holds_it(self):
+        for gives, want in (("text", "answered"), ("work", "claimed"), (None, "claimed")):
+            one = {**ask("audit the calendar export button"), "gives": gives}
+            for state in ("answered", "done"):
+                asks, _ = aa.audit(said("audit the calendar export button"), [doc("reply")], NOW, fake([one], {1: (state, ["REPLY 1"])}))
+                self.assertEqual(asks[0]["state"], want, (gives, state))
+        asks, _ = aa.audit(said("audit the calendar export button"), [], NOW, fake([{**ask("audit the calendar export button"), "gives": "text"}], {1: ("answered", [])}))
+        self.assertEqual(asks[0]["state"], "claimed", "no reply, no answer")
+
+    def test_a_closed_pull_request_proves_only_an_ask_to_close_it(self):
+        shut = pr(1, "closed, not merged")
+        close = lambda docs, prs=(): aa.holds({**ask("ok close if they are on main", prs=prs), "t": T}, "done", docs, NOW)  # noqa: E731
+        self.assertEqual(close([shut]), "")
+        self.assertEqual(close([shut, pr(2, "closed, not merged")], (1, 2)), "")
+        self.assertTrue(close([shut], (1, 2)), "the second one is not shown closed")
+        self.assertTrue(close([shut, pr(2, "open")]))
+        self.assertTrue(aa.holds({**ask(), "t": T}, "done", [shut], NOW), "he asked for a button")
+
+    def test_a_rule_about_the_replies_is_kept_only_when_somebody_counts(self):
+        rule = lambda quote, *docs: aa.holds({**ask(quote, "rule"), "t": T}, "kept", [doc("commit"), *docs], NOW)  # noqa: E731
+        self.assertIn("nobody counts", rule("no action required for me goes first in every reply"))
+        self.assertEqual(rule("no action required for me goes first in every reply", doc("count")), "")
+        self.assertEqual(rule("name every new branch after its ticket"), "")
+        with mock.patch.object(aa.noticed, "holding", return_value=[("part-missing", T, "0 of 9")]):
+            self.assertEqual([(d["id"], d["kind"]) for d in aa.counts(NOW)], [("COUNT part-missing", "count")])
+
+    def test_a_hold_for_one_occasion_is_done_when_that_occasion_is_over(self):
+        self.assertEqual(verdict("done", [doc("his", "the calendar export button is back, go on")], kind="hold"), "done")
+        self.assertNotEqual(verdict("done", [doc("reply")], kind="hold"), "done", "an agent's sentence ends no hold")
 
     def test_merged_is_not_done_while_its_check_on_production_is_open(self):
         waiting = {**pr(1, "merged"), "unseen": "product-1"}
@@ -296,6 +327,22 @@ class SecondLook(unittest.TestCase):
         self.assertEqual(got, [T + 60, T + 300])
 
 
+class TheFullerTextTakesItsPlace(unittest.TestCase):
+    def test_the_second_look_shows_the_rest_of_a_reply_the_first_look_cut(self):
+        whole = "The bug you named is fixed.\n\nYour calendar export question is with the reviewer.\n\n- Yes: its last part went in on Monday."
+        parts = [{"id": f"REPLY r.{k}", "kind": "reply", "state": "a reply", "t": T + 60, "sid": "chat", "text": p, "whole": whole} for k, p in enumerate(whole.split("\n\n"), 1)]
+        shown = []
+
+        def model(system, text, tier):
+            if system is aa.LIST_RULES:
+                return {"asks": [ask("is the calendar export finished?", "question")]}, {"tokens": 1}
+            shown.append(text)
+            state = ("answered", ["REPLY r.2"]) if "went in on Monday" in text else ("missing", [])
+            return {"verdicts": [{"id": "a1", "state": state[0], "proof": state[1], "why": "because"}]}, {"tokens": 1}
+        asks, _ = aa.audit(said("is the calendar export finished?"), parts, NOW, model)
+        self.assertEqual((asks[0]["state"], len(shown)), ("answered", 2))
+
+
 class BriefsAreNotHisWords(unittest.TestCase):
     BRIEF = "Read the plan and build the calendar export button. " * 5
 
@@ -381,6 +428,13 @@ class HisWordsOnly(unittest.TestCase):
             self.assertEqual(aa.his_words(row(text)), "", text)
         for more in ({"isMeta": True}, {"isSidechain": True}, {"isCompactSummary": True}):
             self.assertEqual(aa.his_words(row("add the export button", **more)), "", more)
+
+    def test_a_message_typed_by_a_test_in_a_temporary_home_is_not_his(self):
+        for home in ("/private/tmp/e1_x", "/tmp/e1", "/var/folders/ab/c1/T/e1"):
+            text = f"[Image #1] Reply with the word ok only. Do not open the files. 0\n{home}/.local/state/picker/input/t1/b.mp4"
+            self.assertEqual((aa.his_words(row(text)), aa.typed_messages.own_text(text)), ("", ""), home)
+        for text in ("open this one\n/Users/me/.local/state/picker/input/t1/b.mp4", "why is /tmp/e1/.local/state/a.txt empty?", "look at /private/tmp/shot.png"):
+            self.assertEqual((aa.his_words(row(text)), aa.typed_messages.own_text(text)), (text, text))
 
     def test_a_command_with_a_target_keeps_its_name(self):
         typed = "<command-message>sk:ship-it</command-message>\n<command-name>/sk:ship-it</command-name>\n<command-args>{}</command-args>"

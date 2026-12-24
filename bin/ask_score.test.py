@@ -132,6 +132,16 @@ class Scores(unittest.TestCase):
             self.cases(lambda *a: (None, {"error": "TimeoutExpired"}))
         self.assertTrue(sc.problem(HERE.parent))
 
+    def test_an_ask_counts_as_listed_by_another_line_of_its_bullet_never_by_a_neighbour(self):
+        case = {"text": "fix the export\n\n- 129 plan\n    - people travel for 2\n    - so gift another membership\n\n- hide all limits\n",
+                "must_list": "129 plan"}
+        ask = lambda quote, what: [{"quote": quote, "ask": what}]
+        self.assertTrue(sc.lists(case, ask("129 plan - people travel for 2", "x")))
+        self.assertTrue(sc.lists(case, ask("so gift another membership", "Give buyers of the 129 plan a second membership")))
+        self.assertFalse(sc.lists(case, ask("so gift another membership", "Give every member a gift")), "another ask of the same bullet")
+        self.assertFalse(sc.lists(case, ask("hide all limits", "Hide the limits of the 129 plan")), "another bullet")
+        self.assertFalse(sc.lists(case, []))
+
     def test_cases_can_be_added_but_not_changed_or_removed(self):
         self.judged("missing")
         self.mark("done")

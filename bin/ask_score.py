@@ -17,6 +17,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -28,6 +29,7 @@ import ask_audit  # noqa: E402
 
 STATE = ask_audit.auditor.STATE
 OPEN = ("missing", "claimed", "unread")
+PART = re.compile(r"\n\s*\n|\n(?=[-*•]\s|\d+[.)]\s)")  # a paragraph, or a bullet with what stands under it
 SETTLED = ("done", "answered", "dropped", "kept")
 LOST, NOISE = "open called settled", "settled called open"  # the first loses his ask and must stay 0; the second costs a look
 TRIES = 3   # a case that fails is run twice more; two of three decide, so one odd answer neither passes nor fails a version,
@@ -125,13 +127,25 @@ def late_proof(rows=None):
     return out
 
 
+def lists(case, asks):
+    """Whether one of the asks is the wanted one: quoted from its words, or from another line of the same bullet or paragraph and
+    about the same thing. 24 Dec 2026: "129 plan" was listed by its last line, "so gift another membership", and counted as lost."""
+    flat = ask_audit.flat
+    want = flat(case["must_list"])
+    part = next((flat(p) for p in PART.split(case["text"]) if want in flat(p)), "")
+    for a in asks:
+        quote, about = flat(a["quote"]), set(flat(a["quote"] + " " + a["ask"]).split())
+        if want in quote or quote in want or quote in part and set(want.split()) <= about:
+            return True
+    return False
+
+
 def run_case(case, model):
     """(passed, which kind of error)"""
     if case["kind"] == "list":
         said = [{"id": "m1", "t": 1.0, "sid": "case", "text": case["text"]}]
         asks, _ = ask_audit.list_asks(said, model, dict.fromkeys(("calls", "tokens", "failed", "not his words", "kept"), 0), ask_audit.Memory())
-        want = ask_audit.flat(case["must_list"])
-        return any(want in ask_audit.flat(a["quote"]) or ask_audit.flat(a["quote"]) in want for a in asks), ""
+        return lists(case, asks), ""
     ask, meter = {**case["ask"], "id": "a1"}, dict.fromkeys(("calls", "tokens", "failed", "not his words", "kept"), 0)
     got = ask_audit.judge([ask], ask_audit.Proof(case["docs"]), case["until"], model, meter, ask_audit.Memory())[0]["state"]
     if meter["failed"]:
