@@ -432,6 +432,34 @@ resume ready authorized work on the next task boundary without repeating approva
 force a push, discard user work, or report a capacity-deferred check as passed.
 TEST: every finding is fixed and synced, no change is justified, or one exact blocker is retained.
 
+## Adherence to the ten
+
+His words and the rule: `KPIS.md` 10. The nightly run records one line of ten numbers per long chat for the day
+before, the Orchestrator first (`python3 ~/.agents/bin/kpi.py day --record`, low priority, each chat read from
+that day's first byte). A long chat gave 10 or more replies that day; the Orchestrator's chat always counts.
+A number no log or chat holds reads `unread` with its reason, never 0 and never a guess. `!` marks a missed target.
+
+| Nr | Read as | Target | From |
+|---|---|---|---|
+| 1 | share of his messages saying something was missed | at most 2% | the chat |
+| 2 | share of requests he corrected | at most 5% | the chat |
+| 3 | model turns per request, middle case | 5 or fewer | the chat |
+| 4 | real-use checks due that day and read by then | 100% | `state/outcomes.json` |
+| 5 | standard and deep PRs with a valid reuse table | 100% | the newest `reuse-kpi` row |
+| 6 | points marked match by someone else | 100% | no log holds them yet |
+| 7 | business picks showing LTV:CAC and revenue per user | 100% | the newest `kpi_verdict.py replies` row |
+| 8 | lines removed or reworded without a reason | 0 | the land history (the land check refuses them) |
+| 9 | rules written twice | 0 | no log counts them yet |
+| 10 | landed changes naming all ten | 100% | the land history and the commit bodies |
+
+Beside the ten, per chat: share of replies to him over 120 words (`reply_shape.py`), replies with a bare PR
+number, own corrections, stop holds, production reads by command; for the Orchestrator, direct worker sends
+(`state/agent-door`). `kpi.py day line` prints the line with `works in real use: X of Y`
+(`references/contracts-and-outcomes.md` § Works in real use). It reaches the Orchestrator's chat at the first
+prompt of the day, and DO end each config change's hand-back with it. A number missed two days in a row with no
+landed repair that names it `+` is one item on the health list (`bin/config_health.py`).
+TEST: `bin/kpi.test.py` (the ten numbers on an invented day, the two-day miss).
+
 ## State retention
 
 DO keep every file the config writes bounded the way log and event stores are: the live file holds the

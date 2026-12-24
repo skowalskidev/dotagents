@@ -37,6 +37,7 @@ day_row = json.dumps([dict(productionReads=1, workerMessages=2, otherAreaRows=3,
 with mock.patch.object(nl.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, day_row, "")):
     day_said = nl.orchestrator_kpi()
 nl.orchestrator_kpi = lambda: "stub"
+nl.day_kpi = lambda: "stub"
 FAILS = []
 
 
@@ -219,6 +220,7 @@ nl = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(nl)
 nl.noticed_kpi = lambda: "stub"
 nl.orchestrator_kpi = lambda: "stub"
+nl.day_kpi = lambda: "stub"
 sl = nl._session_learning()
 sl.STORE = R / ".agents/state/session-learning"
 sl.PROJECTS = R / ".claude/projects"

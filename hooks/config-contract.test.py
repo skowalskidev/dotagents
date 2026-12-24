@@ -399,6 +399,9 @@ CRITERIA: list[tuple[str, str]] = [
      "test fixtures isolate caller worker/resume context; explicit worker and resumed cases stay covered."),
 
     # --- Hooks in general -------------------------------------------------------------
+    ("a-config-change-reaches-running-sessions",
+     "A landed change of CLAUDE.md, a rule or a role page reaches each running session once, as its changed lines, "
+     "on both hosts and with no restart; the fleet status counts the agents still behind."),
     ("prompt-dispatch-is-bounded",
      "Both hosts use one prompt intake entry. An isolated catalog replay measures foreground latency, "
      "keeps the original producer inventory and verifies deferred context and lock behavior."),
@@ -1910,6 +1913,11 @@ def check_delegated_worker_leaves_supervisor_record_alone() -> None:
         check(not (repo / ".context").exists(), "The intent ledger wrote a record for a delegated worker.")
 
 
+def check_a_config_change_reaches_running_sessions() -> None:
+    result = run(["python3", str(ROOT / "bin/rules_reread.test.py")], timeout=60)
+    check(result.returncode == 0, "A config change does not reach running sessions:\n" + result.stdout + result.stderr)
+
+
 def check_prompt_dispatch_is_bounded() -> None:
     # The native adapter imports tomllib; use its installed Python, as its owning suite does.
     result = run(["python3", str(ROOT / "bin/prompt_hook.test.py")], timeout=30)
@@ -2210,7 +2218,7 @@ def check_paths_config_lives_in_agent_home() -> None:
 
 _CLAUDE_OWN_VARS = re.compile(r"CLAUDE_(PROJECT_DIR|CODE_[A-Z0-9_]+|CONFIG_DIR|SESSION_ID|ENV_FILE|"
                               r"HAIKU_JUDGE[A-Z0-9_]*|PROJECTS_DIR|SESSION_ENV_DIR|ACCOUNT_FILE|"
-                              r"MODEL_CATALOG_DIR|ONLY_EVENTS|TIER_ALIASES|SETTINGS|JSON|CALLS|FAIL|BIN|HOME)$")
+                              r"MODEL_CATALOG_DIR|ONLY_EVENTS|TIER_ALIASES|SETTINGS|JSON|CALLS|FAIL|BIN|HOME|PID)$")
 
 
 def check_naming_no_pre_dotagents_names() -> None:

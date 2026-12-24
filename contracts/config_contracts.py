@@ -554,6 +554,7 @@ CONTRACTS: dict[str, dict] = {
             "Name one canonical source for rules, skills, hooks and project connector definitions.",
             "Distinguish process restart from a new thread and distinguish registered connectors from authenticated tools.",
             "Keep native trust review explicit and never prescribe a default trust bypass.",
+            "State for Claude Code and Codex what a running session reads fresh and what needs a restart, each row with its owner page or a measurement.",
         ],
     },
     "references/remote-machine-setup.md": {
@@ -856,6 +857,16 @@ CONTRACTS: dict[str, dict] = {
             "Python 3.9+, standard library only; keep bin/config_events.test.py passing under /usr/bin/python3, including its control that fails against a mutant without dedupe.",
         ],
     },
+    "bin/rules_reread.py": {
+        "mission": "No agent keeps working on an old config: a landed change reaches every running session without a restart.",
+        "purpose": "Remembers what always-loaded text each session holds and hands it the changed lines once; counts the agents still behind.",
+        "criteria": [
+            "A change of CLAUDE.md, rules/*.md or a session's role page is delivered once, as only its added and removed lines with their file, at the next prompt or after the next tool call; landings between two events arrive as one and a revert as its own change (bin/rules_reread.test.py Delivery).",
+            "A compaction or resume takes CLAUDE.md and rules as read and keeps an invoked role page at the version it holds, except the worker page the start hook adds again (Compaction, Codex).",
+            "Past 6 KB, or the room the host has left, the notice lists the files and one command that prints every changed line (Size). An unchanged session gets nothing and no git or network call.",
+            "An in-process subagent, a headless Claude helper and a judge get nothing; any error says nothing to the session and is logged (WhoNeedsNothing). `machine_allocator.py status` counts live agents behind per machine, idle ones apart (WhoIsBehind).",
+        ],
+    },
     "bin/wait_beacon.py": {
         "mission": "Simon's task list tells a wait that is queued for a reason apart from a task that is stuck, so he never kills a healthy queued landing or trusts a dead one.",
         "purpose": "Publishes a heartbeat file per waiting process (<pid>.json under $HERDR_WAITS_DIR or ~/.local/state/herdr/waits) that Herdr's Agents list reads to show queued with the reason.",
@@ -1058,6 +1069,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon never gets a ship-gate PASS on a PR whose fetched body lacks a landing-gate row, because the record itself is refused.",
         "purpose": "Fetches a PR body, body_html and review threads through gh and checks every landing-gate row.",
         "criteria": [
+            "Each full run leaves its result for that head in state/landing-gates.jsonl; a row that cannot be written changes no verdict (bin/pr-landing-gate.test.py).",
             "A Standard or Deep PR opened after result-format publication requires canonical reader lines naming a current or carried head and completed SHIP; an already-open PR gets a migration note. Money, access, stored-data and monitoring changes require Claude and OpenAI; missing, stale, empty, skipped, timed-out or open FIX results fail. An explicit provider outage requires two distinct independent readers on the other subscription (bin/pr-landing-gate.test.py).",
             "With Simon's merge order the count of review rounds prints WAIVED once every last read is SHIP on the current head; an open, missing or outdated read still holds the PR.",
             "check_ship_live fails a Deploy TLDR that leaves a new feature switched off without a step quoting Simon's keep-off (bin/ship_on.py).",
@@ -2341,6 +2353,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Nothing Simon asked is lost or called finished by an agent's word: every ask he typed has a state that proof carries, and an open one has an owner.",
         "purpose": "Lists every ask from the messages he typed, searches pull requests, commits, rows, workers and replies for proof, lets a model name the state and lets code decide whether that proof carries it.",
         "criteria": [
+            'works keeps one row per clause in state/auditor/clauses.json, apart from the ask lists: a row is works only on a passing event after its live time; its builder cannot mark it, a script-ran, test or registration reading is no event, evidence names a file and line or a time and session, and his quoted words typed again after live time fail it (bin/ask_audit.test.py Works).',
             "Filed asks retain source_message with session and time only, separate from initially empty evidence and an explicit next check. The read-only background switch remains unchanged until its separately reviewed accuracy proof (EveryOpenAskHasAnOwner).",
             "An ask starts as missing. Done needs a merged pull request, a commit on main or a row closed with evidence; dropped needs his own later words that he no longer wants it, and a wait, a hold or another order of work leaves it waiting; a message he asked to be sent is proven by the link to it, younger than the ask; an agent's sentence proves nothing (bin/ask_audit.test.py OnlyProofChangesAnAsk, AHoldIsNoCancel, AMessageIsProvenByItsLink).",
             "An ask the first look leaves without proof is judged once more with the later replies of its chat (a day at least, up to his next message on the subject), each pull request named there and the reports that carry a link; what is left out is counted for the judge (bin/ask_audit.test.py SecondLook).",
@@ -2459,11 +2472,14 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon sees every PR he owns or must review in one repository status answer.",
         "purpose": "Reads the complete GitHub inventory, joins native readiness evidence and validates exact-once coverage.",
         "criteria": [
+            "PRs stand by their effect on buyers; one to close or folded into another open PR stands last and never reads ready to merge; the newest landing-gate run at a head is proof whoever ran it here (test_closes_stand_last_and_never_read_ready_to_merge, test_a_gate_run_by_anyone_on_this_machine_is_proof_at_its_head).",
             "A chat last changed before a PR was opened cannot name it and never keeps that PR on \"not read yet\"; words he typed about anything still count every unread chat (test_a_chat_older_than_a_pr_cannot_hide_its_questions).",
-            "Open orchestrator status with one questions-and-answers table over every authored open PR. Only the viewer's own words count; unread history says not read yet and every pair keeps its original words, cut between words (bin/pr_status.test.py QuestionsGlance).",
-            "The status table has four columns with one job each: the PR in at most eight words, every question, remark and order of his beside its answer or state, a ready verdict that a conflict with main never turns to No, and one pick. Rows stand by the effect number in the PR body, then by the step the title names; other people's open PRs follow per person (bin/pr_status.test.py TableContent).",
+            "Open orchestrator status with three tables: what waits for him, what is being worked on, what merges by itself, each authored open PR in exactly one. Only the viewer's own words count; unread history says not read yet (bin/pr_status.test.py QuestionsGlance).",
+            "Every message of his about a PR stands in its row whole, oldest first, with the reply that decided it; a table-1 row holds the question, what to look at and what each reply does, and an ask that lacks one waits in table 2 and is named to the agent. Rows stand by the effect number in the PR body, then by the step the title names; other people's open PRs follow, one line per person (bin/pr_status.test.py TableContent).",
+            "A bare reply word closes the newest ask that offered it in that chat, the newest ask wins over an older list row, and his standing merge word moves the PR to the merge table (test_his_words_reach_their_answer_in_every_form_he_used_on_24_december, test_each_pr_stands_in_the_table_its_next_step_belongs_to).",
+            "A reply that leaves out, moves or rewrites a printed row is refused at the Stop check, by row (test_a_reply_with_changed_rows_is_named_by_row).",
             "His newest word on a PR closes an older ask about merging or changes there, and an ask for a merge word he already gave is not shown again; any other choice stays open (test_his_later_word_closes_the_older_ask_and_the_older_answer, test_an_ask_repeated_after_his_merge_word_is_not_shown_again).",
-            "The answer is the questions table, its read time and each ask that belongs to no PR; the grouped rows come with --details (test_the_short_answer_is_the_table_and_every_ask_and_the_rest_comes_on_request).",
+            "The answer is the three tables, their read time and each ask that belongs to no PR; the grouped rows come with --details (test_the_short_answer_is_the_table_and_every_ask_and_the_rest_comes_on_request).",
             "Words he dictated, and words without a number right after he named a PR, are shown at that PR; a paste never orders anything and an agent's message is never shown as his (test_words_he_dictated_or_typed_without_a_number_reach_the_right_pr).",
             "Print saved facts before reading policy or actions, with the chats changed since the saved read folded in beside the live list (at most 7 s); a chat that stayed unread is named and keeps the old time (test_a_chat_that_could_not_be_read_is_named_and_keeps_the_old_time). A cold view bounds its live inventory to three seconds. Publish list, actions and newest-chat progress privately with question age and refresh end time; cached heads never authorize a merge reply (bin/pr_status.test.py QuestionsGlance).",
             "A second ask during a status refresh starts no second reader and queues no extra pass; the existing prompt-hook lock and capacity limits remain in force (bin/prompt_hook.test.py).",
@@ -2485,6 +2501,7 @@ CONTRACTS: dict[str, dict] = {
             "An agent's text is never his ask: the second half of a cut message (words, then a closing tag nothing opened) and a text that opens with a worker's own name, with its terminal or state, are dropped by the ask list and by typed_messages.own_text alike; `pr-2706: merge` and `sign-in: ...` stay his (bin/obligations.test.py cut_message_contract).",
             "A worker message is stored as a request unless it has a known status shape and asks nothing: a status line, a READY report naming its PR and sha, and a subagent hand-back open no request; a PR of another repository is never matched to this one; the READY report keeps its PR so the merge drops it (bin/obligations.test.py).",
             "A worker's report closes on the end of its PRs only when nothing in it outlives the merge: a promise for after it, a ticket to file, a choice of his, unpushed work, a report that was cut and a row with an owner's next step stay open (bin/supervisor.test.py).",
+            "A merge closes its order for the merge only: each further step of his sentence or of the Deploy TLDR is a row with the after-merge role as owner, a due time and its proof; a merged PR closes none, one message goes to that role when due, and a step that is late, or a merge of the last 3 days with a step without a row or proof, shows on the health list (references/git-pr-deploy.md § What is left after a merge; bin/obligations.test.py after_merge_contract).",
             "close --gone looks a hand-made removal up on every machine that runs work; a machine that still holds it, is told to be quiet or cannot be read closes nothing (bin/supervisor.test.py).",
             "The Stop check refuses, once per turn, a reply to Simon that mentions a merge and offers to ship a feature switched off (bin/ship_on.py); delegated workers and quoted text are exempt.",
             "Ordinary foreground intake reads cached guidance without a store fold or live probe. PR-choice settlement uses the deferred snapshot and its original intake-time boundary, independent of later replies or prompts. Native exact-text answers must follow the question, belong to this session and remain unambiguous; prior-question capture uses that same boundary. It refreshes only after an actual answer changes its hold; ordinary deferred reconciliation costs one fold (bin/obligations.test.py ordinary intake).",
@@ -3768,12 +3785,15 @@ CONTRACTS: dict[str, dict] = {
     # --- Hooks (wired in settings.json) --------------------------------------------
     "hooks/worktree-path-guard.py": {
         "mission": "An edit from inside a worktree never silently lands in the main checkout by using the main repo's absolute path, and parallel sessions never edit the live ~/.agents checkout's shared working tree.",
-        "purpose": "PreToolUse: asks (not a hard deny) before an Edit/Write from a worktree session that targets the main checkout or a sibling worktree; denies an Edit/Write into a tracked file of the live ~/.agents checkout and names the config-update worktree command.",
+        "purpose": "PreToolUse: asks before an Edit/Write from a worktree session that targets the main checkout or a sibling worktree, and denies it for a helper or worker; denies a helper start outside the worktree it is to edit; denies an Edit/Write into a tracked file of the live ~/.agents checkout and names the config-update worktree command.",
         "criteria": [
             "Fires only when the session cwd is under `<main>/.claude/worktrees/<name>/` AND the "
             "resolved target is under the main root but OUTSIDE this worktree (the main tree or a "
-            "sibling worktree); emits permissionDecision 'ask', never 'deny', since a main-checkout "
-            "edit from a worktree is occasionally intentional.",
+            "sibling worktree); emits permissionDecision 'ask', never 'deny', in a chat Simon types in, since a "
+            "main-checkout edit from a worktree is occasionally intentional. The same edit by a helper (`agent_id`) or a "
+            "delegated worker is denied with the folder to use, so no question reaches Simon.",
+            "Denies the start of a helper (Agent, Task) whose prompt or named brief points at a worktree it would not stand "
+            "in, and bin/worker_launch.py refuses the same --cwd; read-only kinds and `isolation: worktree` pass.",
             "Never fires when not in a worktree, for a target under this worktree, for a relative "
             "path (resolved against the worktree cwd), for a target outside the repo (~/.agents, "
             "/tmp), or for a non-edit tool.",
@@ -4146,6 +4166,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every session's speed and quality are measured the same way, so the config improves in the KPIs' direction.",
         "purpose": "Computes the KPIS.md SLIs per request from session transcripts, judges them against their SLOs, records a session and compares 14-day windows.",
         "criteria": [
+            "day records one line of the ten KPI numbers per long chat for one day, the Orchestrator first, reading each chat from that day's first byte; a number no log holds is unread with its reason, never 0; the line and `works in real use` reach the Orchestrator's chat once a day; a number missed two days running with no landed repair naming it is one health item (bin/kpi.test.py, bin/config_health.test.py).",
             "A heredoc counts as text only when nothing can run it: a shell, ssh or another reader, a pipe, a substitution in an unquoted body, or a written file the same command starts keep it as code (bin/kpi.test.py).",
             "Join independent native landings to actual criterion observations. Registrations alone never count. Distinguish not-due, missing, unknown and late checks; measure active-part cadence and failure-detection delay.",
             "Count declared capabilities against valid maintained mainstream receipts through the existing guard. Missing inventories remain unknown rather than successful zero-feature denominators.",
@@ -4186,6 +4207,7 @@ CONTRACTS: dict[str, dict] = {
             "The end of a pull request closes only a question about merging, closing, holding, shipping or landing it (test_the_end_of_a_pull_request_settles_only_the_question_about_that_end).",
             "Silence closes nothing, a question put again reopens its row, and a failed read is tried again on the next pass (bin/asked_questions.test.py).",
             "No worker is started on a question (test_no_worker_is_started_on_a_question).",
+            "An act only he can do is a row of the same list until he types its reply words or it is closed as done or withdrawn; a walk step, a question to us and a status table are none (test_an_act_is_a_step_only_he_can_do, test_an_act_stays_on_every_list_until_it_is_done_or_withdrawn).",
         ],
     },
     "bin/noticed.py": {
@@ -5326,6 +5348,18 @@ KPI_HOMES = {
         "EXAMPLE: the first two iPhones reported a paywall video error and it was turned off. The check afterwards showed the phones' own error, not a logging fault.": (
             {'home': 'KPIS.md', 'reason': 'definition'},
         ),
+        "DO count an ask as finished only when a real event after it went live shows the behaviour he asked for, read by someone who didn't build it.": (
+            {'home': '`references/contracts-and-outcomes.md` § Works in real use', 'phrase': 'A row is works only on a passing event read by someone other than its builder.'},
+        ),
+        'DON\'T count a landing, a green test, a registration or "the program ran" as that event.': (
+            {'home': '`references/contracts-and-outcomes.md` § Works in real use', 'phrase': 'A landing, a test run, a registration and a `config_script_run` reading are refused as events.'},
+        ),
+        'EXAMPLE: the queue change 860af196 ("no launch line names finished work") was marked observed on 23 Dec at 01:23 because its script had been called. On 24 Dec at 09:47 the queue put a second worker on a change that was already reviewed.': (
+            {'home': 'KPIS.md', 'reason': 'definition'},
+        ),
+        'TEST: asks live for more than 24 hours with no real event and no named event they wait for = 0; asks whose newest event fails = 0; share that works = 100%.': (
+            {'home': 'KPIS.md', 'reason': 'number'},
+        ),
     },
     'Build on giants': {
         'DO search first for a popular, maintained package, before building and before patching our own again.': (
@@ -5448,6 +5482,18 @@ KPI_HOMES = {
         ),
         'TEST: changes kept that improved one KPI and made another worse = 0. Every trial report shows all KPIs side by side.': (
             {'home': '`references/planning-and-tracking.md` § Runtime asks', 'phrase': 'A change that improves one and makes another worse is not kept.'},
+        ),
+        'DO measure how the agents themselves behave against all ten every day, the Orchestrator first, and repair the worst number the same day.': (
+            {'home': '`references/session-performance.md` § Adherence to the ten', 'phrase': 'The nightly run records one line of ten numbers per long chat for the day before, the Orchestrator first'},
+        ),
+        "DON'T report one KPI alone, and don't call a KPI met without a reading.": (
+            {'home': '`references/session-performance.md` § Adherence to the ten', 'phrase': 'A number no log or chat holds reads `unread` with its reason, never 0 and never a guess.'},
+        ),
+        'EXAMPLE: on 24 December 120 of 325 Orchestrator replies were over 120 words while the 120 word rule stood in every session.': (
+            {'home': 'KPIS.md', 'reason': 'definition'},
+        ),
+        'TEST: ten numbers per long chat per day, unread = 0; a number that misses its target two days in a row without a landed repair = 0.': (
+            {'home': 'KPIS.md', 'reason': 'number'},
         ),
     },
 }

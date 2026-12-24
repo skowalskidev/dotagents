@@ -77,10 +77,10 @@ answering a test or review question holds no test steps and issues the hand-off,
 4. **Answer** with `references/tldr-report-formats.md` § Priority line first while a high-priority item
    is open, even on a side-task step, then § PR inventory for generic status and § Needs you for changed reply endings.
    Apply § Links to every mention in the final prose, including decision bullets and grouped IDs.
-   DO open every status answer with the printed `PR | Your questions and the answers | Ready to merge | My pick` table.
+   DO open every status answer with the three printed tables (Needs you, Being worked on, Merges by itself): `references/tldr-report-formats.md` § PR inventory.
    DO route "bring up the questions and answers", "q&as", "my q and as" and "all the questions and answers to still unmerged prs" here.
-   TEST: every authored open PR appears once in that table, by expected effect on buyers, highest first, with every question he typed on it and its answer; saved views show their age.
-   DO, when a row says "being refreshed", run the same command once more in the background after its refresh and send only the rows that changed.
+   TEST: every authored open PR appears once in one of them, by expected effect on buyers, highest first, with every message he typed on it, whole, and its answer; saved views show their age.
+   DO, when a row says "being checked again" or "being refreshed", run the same command once more in the background after its refresh and send only the rows that changed.
    Run `python3 ~/.agents/bin/pr_status.py --orchestrator --root <checkout>` this turn and render its rows as printed:
    each PR's Conclusion line first, then its Q&A from every session transcript, decision and PR comment,
    findings, changes and Ready to merge verdict. Never hand-write a PR status list: the `obligations.py hook` Stop

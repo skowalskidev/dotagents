@@ -1410,6 +1410,8 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
     `<hc>... is blocked (permission)` note). Read its screen (`hc read <addr>`) in that turn, and tell
     Simon the prompt text and the space and tab it is in. A
     worker in a space with no parent is checked on each fleet read (`herdr-app ls` status `blocked`).
+  - **Prevent:** a helper keeps the folder its lead stands in at the start, so `cd` to its worktree first (a Bash call of
+    its own), start it, then `cd` back; `hooks/worktree-path-guard.py` refuses another start and a cross-folder edit.
   - **Prevent:** launch each worker in its worktree (`--cwd <absolute worktree>`), and pass any other
     directory it needs as `--add-dir <dir>` on the launch. Its brief says:
     - run each command from that cwd, preferring `git -C <abs path>` and absolute paths to `cd <dir> &&`

@@ -1196,6 +1196,14 @@ def worker_role(args, run):
     return (lifted, reason) if reason else (role, None)
 
 
+def worktree_guard():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('worktree_path_guard', Path(__file__).resolve().parents[1] / 'hooks/worktree-path-guard.py')
+    guard = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(guard)
+    return guard
+
+
 def launch_worker(args, run, sleep, placement, before_start):
     args.role, args.deep = worker_role(args, run)
     if bare_macos_preference(args):
@@ -1236,6 +1244,10 @@ def launch_worker(args, run, sleep, placement, before_start):
                 if problem:
                     return 2, {'name':args.name,'error':connector_fallback.fix(problem)}
                 args.cwd = os.path.abspath(cwd)
+                problem = worktree_guard().start_problem(args.brief, args.cwd, chosen=True)
+                if problem:
+                    return 2, {'name': args.name, 'error': problem + 'with --cwd <that folder>; or name '
+                               f'{args.cwd} in the brief as the folder it works in.'}
             initial_ssh = ((registry_machine(args.on) or {}).get('ssh') or args.on) if requested_dest and args.on else None
             if requested_dest and args.on and placement is None:
                 args.cwd = destination_cwd(args.cwd,args.on,run,ssh_on=initial_ssh)

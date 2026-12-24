@@ -17,6 +17,9 @@ Commands:
   kpi.py reuse-finding --pr URL --component C --upstream U --source URL   record one review finding
   kpi.py orchestrator-day [--day YYYY-MM-DD] [--record | --transcript PATH]   the Orchestrator's four counts for a day
                                                       (yesterday; nightly_learning.py records them; `units` shows them)
+  kpi.py day [--date D] [--record] [--orchestrator SID]   ten numbers per long chat for one day, yesterday by
+                                                      default (references/session-performance.md § Adherence to the ten)
+  kpi.py day line                                     the recorded line and `works in real use`; reads no chat
 
 No command text, prompt text or tool input is ever printed or stored: only counts and categories.
 """
@@ -322,6 +325,393 @@ SLOS = {
     "speed.repeatedChecks": 0,
     "speed.subagentsPerSmallRequest": 0.1,
 }
+
+
+# ---- Adherence (KPIS.md 10): one line of ten numbers per long chat per day --------------------------------------
+# The record of one chat at a session's end had one caller, a written step, and a days-long chat has no end: the last
+# one was written on 22 Dec 2026. So the nightly run records every long chat's day itself.
+TEN = ("coverage", "quality", "speed", "observation", "giants", "accuracy", "business", "words", "language", "together")
+# number -> (the worst value that meets it, True when higher is better, shown as a share)
+DAY_TARGETS = {1: (2, False, True), 2: (5, False, True), 3: (5, False, False), 4: (100, True, True), 5: (100, True, True),
+               6: (100, True, True), 7: (100, True, True), 8: (0, False, False), 9: (0, False, False), 10: (100, True, True)}
+LONG_REPLIES, FRESH_ROW_S = 10, 48 * 3600
+RECORDED_BY_H = 9  # from this hour a day with no record is shown as unread, so a night that did not run is seen
+PROD_READ = re.compile(
+    r"(?:^|[;&|(\n])\s*(?:\S*/)?(?:gcloud\s+logging\s+read\b|gcloud\s+[\w-]+(?:\s+[\w-]+)?\s+(?:list|describe)\b|bq\s+query\b|psql\s|"
+    r"stripe\s+[\w_]+\s+(?:list|retrieve)\b|firebase\s+\S+:(?:get|list|log)\b|aws\s+[\w-]+\s+(?:describe|list|get)-|vercel\s+logs\b)"
+    r"|connector_registry\.py\s+run\b")
+KPI_LINE_NAMES = {"observation": "observ(?:ation|ability)", "giants": "(?:giants|reuse)", "words": "words",
+                  "together": "(?:together|all together)"}
+
+
+def kpi_names_missing(line):
+    """The KPIs a `KPI:` line does not name with its effect (+, - or =). All ten are judged together (KPIS.md 10)."""
+    return [name for name in TEN
+            if not re.search(r"(?<![\w-])%s\s*(?:[+=]|-(?!\w)|−)" % KPI_LINE_NAMES.get(name, name), line, re.I)]
+
+
+def day_start(date):
+    return time.mktime(time.strptime(date, "%Y-%m-%d"))
+
+
+def offset_at(path, stamp):
+    """The byte where the lines of `stamp` and later begin, found by halving: a long chat is never read from the start."""
+    low, high = 0, Path(path).stat().st_size
+    with open(path, "rb") as f:
+        while high - low > 256 * 1024:
+            mid = (low + high) // 2
+            f.seek(mid)
+            f.readline()
+            at = None
+            for _ in range(200):
+                line = f.readline()
+                if not line:
+                    break
+                found = re.search(rb'"timestamp"\s*:\s*"([^"]+)"', line)
+                at = _parse_ts(found[1].decode()) if found else None
+                if at:
+                    break
+            if at and at < stamp:
+                low = mid
+            else:
+                high = mid
+        f.seek(max(0, low - 1))
+        if low:
+            f.readline()
+        return f.tell()
+
+
+def _bare_references():
+    return _module("noticed").guard().bare_references
+
+
+def chat_day(path, start, end):
+    """One chat's counts for one day, from that day's first byte: requests, his messages, replies to him, tool calls."""
+    import reply_shape
+    path = Path(path)
+    offset, own_text, bare = offset_at(path, start), _typed_reader(), _bare_references()
+    requests = [r for r in session_metrics(path, own_text, offset) or []
+                if r["t"] and start <= r["t"] < end and not r["brief"]]
+    said, woke = [], []
+    out = {"replies": 0, "bareReplies": 0, "ownCorrections": 0, "prodReads": 0, "longReplies": None, "answers": None}
+    with open(path, "rb") as f:
+        f.seek(offset)
+        for raw in f:
+            try:
+                e = json.loads(raw)
+            except ValueError:
+                continue
+            at = _parse_ts(e.get("timestamp", "")) if e.get("timestamp") else None
+            if at is None or at < start or e.get("isSidechain"):
+                continue
+            if at >= end:
+                break
+            typed = _is_typed(e, own_text)
+            if typed and not _sent_by_agent(typed, at):
+                said.append({"t": at, "sid": path.stem, "text": typed})
+            if e.get("type") != "assistant":
+                got = reply_shape._woke(e)
+                if got:
+                    woke.append(got)
+                continue
+            message = e.get("message") or {}
+            content = message.get("content") if isinstance(message.get("content"), list) else []
+            for item in content:
+                if isinstance(item, dict) and item.get("type") == "tool_use" and item.get("name") == "Bash":
+                    out["prodReads"] += bool(PROD_READ.search(shell_code(str((item.get("input") or {}).get("command", "")))))
+            text = _text(message.get("content")).strip()
+            out["ownCorrections"] += bool(text and SELF_CORRECTION.search(text))
+            if text and message.get("stop_reason") == "end_turn":
+                out["replies"] += 1
+                if "his" in woke:
+                    out["bareReplies"] += bool(bare(text))
+                woke = []
+    closings = getattr(reply_shape, "closings", None)
+    if closings:  # reply_shape.py owns the count of words (`reply_shape.py kinds`)
+        with open(path, "rb") as f:
+            f.seek(offset)
+            found = [(kind, words) for iso, kind, words in closings(line.decode("utf-8", "replace") for line in f)
+                     if start <= (_parse_ts(iso) or 0) < end]
+        out["answers"] = sum(kind == "answer" for kind, _ in found)
+        out["longReplies"] = sum(kind == "answer" and words > reply_shape.BODY_WORDS for kind, words in found)
+    return {"requests": requests, "said": said, **out}
+
+
+def _reading(number, value=None, unread="", none=""):
+    """One of the ten: a value against its target, `none` (nothing to judge) or `unread` with why. Unread is a miss."""
+    worst, higher, share = DAY_TARGETS[number]
+    if unread:
+        return {"value": None, "unread": unread, "miss": True}
+    if value is None:
+        return {"value": None, "none": none, "miss": False}
+    return {"value": value, "miss": value < worst if higher else value > worst}
+
+
+def checks_read(records, start, end):
+    """(read by their deadline, due) over the outcome rows whose first deadline fell on that day."""
+    due = read = 0
+    for row in records.values():
+        deadline = row.get("first_due_at") or row.get("due_at") if isinstance(row, dict) else None
+        if not deadline or not start <= float(deadline) < end or row.get("staged"):
+            continue
+        times = [h.get("at") for h in row.get("history") or []] + [row.get("observed_at")]
+        times += [h.get("checked_at") or h.get("at") for c in row.get("criteria") or [] for h in c.get("checks") or []]
+        due += 1
+        read += any(t and float(t) <= float(deadline) for t in times)
+    return read, due
+
+
+def landed_lines(root, history, start, end):
+    """The KPI lines of the commits the config landings of that time brought, in one git read; None when unreadable."""
+    rows = sorted(history, key=lambda r: r["landed_at"])
+    inside = [i for i, r in enumerate(rows) if start <= r["landed_at"] < end]
+    if not inside:
+        return []
+    first, last = inside[0], inside[-1]
+    span = f"{rows[first - 1]['sha'] if first else rows[first]['sha'] + '~1'}..{rows[last]['sha']}"
+    got = subprocess.run(["git", "-C", str(root), "log", "--no-merges", "--format=%B", span],
+                         capture_output=True, text=True, timeout=30)
+    return None if got.returncode else [x.strip() for x in got.stdout.splitlines() if x.strip().startswith("KPI:")]
+
+
+def shared_readings(start, end, root=CONFIG, state=None):
+    """The numbers no single chat holds: checks, reuse, business picks and the landings of the day."""
+    import ask_audit
+    state = Path(state or root / "state")
+    out = {}
+    try:
+        read, due = checks_read(json.loads((state / "outcomes.json").read_text()), start, end)
+        out[4] = _reading(4, round(100 * read / due) if due else None, none="no check was due")
+    except (OSError, ValueError) as e:
+        out[4] = _reading(4, unread=f"outcome store: {type(e).__name__}")
+
+    def newest(path, keep):
+        rows = [r for r in _jsonl(path) if keep(r) and r.get("at")
+                and -FRESH_ROW_S < end - (_parse_ts(r["at"]) or 0) < FRESH_ROW_S]
+        return max(rows, key=lambda r: _parse_ts(r["at"]), default=None)
+
+    log = Path(os.environ.get("AGENT_ORCHESTRATOR_LOG") or state / "orchestrator-log.jsonl")
+    got = newest(log, lambda r: r.get("t") == "reuse-kpi")
+    out[5] = _reading(5, unread="no reuse-kpi row in 2 days") if not got else _reading(
+        5, round(100 * (got["prs"] - got["gap"]) / got["prs"]) if got["prs"] else None, none="no PR to judge")
+    out[6] = _reading(6, unread="no log holds marks of each point by a second reader")
+    verdicts = Path(os.environ.get("AGENT_VERDICT_STATE") or state / "verdicts.jsonl")
+    got = newest(verdicts, lambda r: r.get("kind") == "replies")
+    out[7] = _reading(7, unread="no `kpi_verdict.py replies` row in 2 days") if not got else _reading(
+        7, round(100 * got["shown"] / got["decisions"]) if got["decisions"] else None, none="no business pick")
+    history = ask_audit.land_history(root)
+    if not history:
+        out[8], out[10] = _reading(8, unread="no land history here"), _reading(10, unread="no land history here")
+    else:
+        landed = sum(start <= r["landed_at"] < end for r in history)
+        out[8] = _reading(8, 0 if landed else None, none="nothing landed")  # the land check refuses any other
+        lines = landed_lines(root, history, start, end)
+        if lines is None:
+            out[10] = _reading(10, unread="a landed commit cannot be read in this checkout")
+        else:
+            out[10] = _reading(10, round(100 * sum(not kpi_names_missing(x) for x in lines) / len(lines)) if lines else None,
+                               none="nothing landed")
+    out[9] = _reading(9, unread="no log counts rules written twice")
+    return out
+
+
+def chat_readings(got, shared):
+    requests = got["requests"]
+    n = len(requests)
+    share = lambda key: round(100 * sum(r[key] for r in requests) / n) if n else None  # noqa: E731
+    turns = statistics.median(r["turns"] for r in requests) if n else None
+    ten = {1: _reading(1, share("reask"), none="no message of his"), 2: _reading(2, share("correction"), none="no message of his"),
+           3: _reading(3, turns, none="no message of his"), **shared}
+    return {str(k): ten[k] for k in range(1, 11)}
+
+
+def long_chats(start, known):
+    """Chats that could have been long that day: written since it began, and no worker's or program's."""
+    briefed = _briefed()
+    for path in PROJECTS.glob("*/*.jsonl"):
+        if path.stat().st_mtime < start:
+            continue
+        if path.stem not in known and (path.stem in briefed or delegated(path.stem) or automated(path)):
+            continue
+        yield path
+
+
+def direct_sends(start, end):
+    """Messages the Orchestrator sent a worker itself (bin/agent_door.py counts each send). Unread, never 0, when the
+    counter did not run yet as that day began."""
+    import agent_door
+    rows = agent_door.rows(36500)
+    if not rows or min(r.get("at", 0) for r in rows) > start:
+        return "unread: the send counter did not cover that day"
+    return sum(start <= r.get("at", 0) < end and r.get("sender") == "orchestrator" and r.get("recipient") == "worker" for r in rows)
+
+
+def orchestrator_chats():
+    """The chats that held the Orchestrator's role, as the day's first prompt wrote them down."""
+    try:
+        return json.loads((CONFIG / "state" / "kpi-orchestrator.json").read_text())
+    except (OSError, ValueError):
+        return []
+
+
+def day(date=None, record=False, orchestrator=(), now=None, root=CONFIG):
+    """The rows of one day, the Orchestrator first; --record writes them into kpi-history.jsonl and marks each ask he
+    typed again in the clause rows."""
+    import ask_audit
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    cpu = time.process_time()
+    date = date or time.strftime("%Y-%m-%d", time.localtime((now or time.time()) - DAY))
+    start = day_start(date)
+    end = day_start(time.strftime("%Y-%m-%d", time.localtime(start + DAY * 3 / 2)))
+    known = list(orchestrator) or orchestrator_chats()
+    shared = shared_readings(start, end, root)
+    rows, said = [], []
+    for path in long_chats(start, known):
+        try:
+            got = chat_day(path, start, end)
+        except OSError:
+            continue
+        said += got["said"]
+        lead = path.stem in known
+        if got["replies"] < LONG_REPLIES and not (lead and got["replies"]):
+            continue
+        sends = direct_sends(start, end) if lead else None
+        stops = sum(r["stops"] for r in got["requests"])
+        rows.append({"t": "day-kpi", "day": date, "chat": path.stem, "orchestrator": lead,
+                     "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now or time.time())),
+                     "requests": len(got["requests"]), "ten": chat_readings(got, shared),
+                     "beside": {"replies": got["replies"], "answers": got["answers"], "longReplies": got["longReplies"],
+                                "bareReplies": got["bareReplies"], "ownCorrections": got["ownCorrections"],
+                                "stopHolds": stops, "prodReads": got["prodReads"],
+                                "directWorkerSends": sends if lead else "counted for the Orchestrator only",
+                                "landed": None}})
+    rows.sort(key=lambda r: (not r["orchestrator"], -r["requests"], -r["beside"]["replies"]))
+    for row in rows:
+        row["slo"] = {f"kpi{k}.{TEN[int(k) - 1]}": {"value": v["value"], "target": DAY_TARGETS[int(k)][0], "met": False}
+                      for k, v in row["ten"].items() if v["miss"]}
+    history = ask_audit.land_history(root)
+    landings = sum(start <= r["landed_at"] < end for r in history) if history else "unread"
+    for row in rows:
+        row["beside"]["landed"] = landings
+    result = {"day": date, "rows": rows}
+    if record:
+        ask_audit.repeats(said)
+        HISTORY.parent.mkdir(parents=True, exist_ok=True)
+        ids = {r["chat"] for r in rows}
+        others = [r for r in _jsonl(HISTORY) if not (r.get("t") == "day-kpi" and r.get("day") == date and r.get("chat") in ids)]
+        part = HISTORY.with_suffix(f".{os.getpid()}")  # the Orchestrator's row last: the newest row is what a reader takes
+        part.write_text("".join(json.dumps(r) + "\n" for r in [*others, *reversed(rows)]), encoding="utf-8")
+        part.replace(HISTORY)
+        log_day(date, rows, now)
+    result["cpuSeconds"] = round(time.process_time() - cpu, 1)
+    return result
+
+
+def log_day(date, rows, now=None):
+    """Counts only, so the two numbers are seen in use (orchestrator-log.jsonl, t=day-kpi-run). A failed write never
+    stops the run."""
+    try:
+        import ask_audit
+        import orchestrator_log
+        got = ask_audit.score_now(now)
+        orchestrator_log._append([{"t": "day-kpi-run", "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now or time.time())),
+                                   "day": date, "chats": len(rows), "works": got["works"], "total": got["total"]}],
+                                 orchestrator_log.log_path())
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def day_rows(history=None):
+    return [r for r in _jsonl(history or HISTORY) if r.get("t") == "day-kpi"]
+
+
+def lead_row(rows, date, chat=""):
+    """That day's Orchestrator row: this chat's, else a marked one; never another chat's in its place."""
+    found = [r for r in rows if r["day"] == date]
+    return next((r for r in found if r["chat"] == chat), None) or next((r for r in found if r["orchestrator"]), None)
+
+
+def ten_text(row):
+    def one(number, v):
+        if v.get("unread"):
+            return f"{number} unread"
+        if v.get("value") is None:
+            return f"{number} none"
+        shown = f"{v['value']:g}{'%' if DAY_TARGETS[number][2] else ''}"
+        return f"{number} {shown}{'!' if v['miss'] else ''}"
+    return ", ".join(one(int(k), v) for k, v in sorted(row["ten"].items(), key=lambda kv: int(kv[0])))
+
+
+def day_line(chat="", now=None):
+    """`KPIs yesterday: ...; works in real use: X of Y`, from what is recorded. No chat is read."""
+    import ask_audit
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    date = time.strftime("%Y-%m-%d", time.localtime((now or time.time()) - DAY))
+    row = lead_row(day_rows(), date, chat)
+    ten = ten_text(row) if row else "unread (no record of that day)"
+    try:
+        works = ask_audit.works_line(ask_audit.score_now(now))
+    except (OSError, ValueError, KeyError) as e:
+        works = f"works in real use: unread ({type(e).__name__})"
+    return f"KPIs yesterday: {ten}; {works}."
+
+
+def _leads(payload):
+    """hooks/foreground-wait-guard.py owns who holds the Orchestrator's role."""
+    spec = importlib.util.spec_from_file_location("_foreground_guard", CODE / "hooks/foreground-wait-guard.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.is_orchestrator(payload)
+
+
+def note_orchestrator(sid):
+    path = CONFIG / "state" / "kpi-orchestrator.json"
+    kept = [x for x in orchestrator_chats() if x != sid] + [sid]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(kept[-5:]))
+
+
+def first_prompt_line(payload, now=None, leads=_leads):
+    """The line for the first prompt he types in the Orchestrator's chat on a day; else ''. A worker gets nothing."""
+    now = now or time.time()
+    stamp, today = CONFIG / "state" / "kpi-day-shown", time.strftime("%Y-%m-%d", time.localtime(now))
+    if stamp.exists() and stamp.read_text().strip() == today or os.environ.get("AGENT_DELEGATED_WORKER") == "1":
+        return ""
+    sid = str(payload.get("session_id") or "")
+    if not sid or not _typed_reader()(str(payload.get("prompt") or "")) or not leads(payload):
+        return ""
+    note_orchestrator(sid)
+    date = time.strftime("%Y-%m-%d", time.localtime(now - DAY))
+    if not lead_row(day_rows(), date, sid) and time.localtime(now).tm_hour < RECORDED_BY_H:
+        return ""  # the night's run has not written yesterday yet; a later prompt shows it
+    line = day_line(sid, now)
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    stamp.write_text(today)
+    return "Give Simon this line in this reply, on its own line and unchanged: " + line
+
+
+def missed_twice(rows, repaired, now=None):
+    """The numbers the Orchestrator's row missed on both of the last two days it has, one day apart, with no repair
+    landed since the first. `repaired(since)` gives the names a landed KPI line marks `+`."""
+    now = now or time.time()
+    lead = {r["day"]: r for r in rows if r.get("orchestrator")}
+    days = sorted(lead)[-2:]
+    if len(days) < 2 or day_start(days[1]) - day_start(days[0]) > DAY * 3 / 2 or now - day_start(days[1]) > 3 * DAY:
+        return []
+    missed = [k for k in range(1, 11) if all(lead[d]["ten"][str(k)]["miss"] for d in days)]
+    if not missed:
+        return []
+    fixed = repaired(day_start(days[0]))
+    return [k for k in missed if TEN[k - 1] not in fixed]
+
+
+def repaired_since(since, root=CONFIG):
+    """The KPI names a config landing marked `+` since `since`."""
+    import ask_audit
+    names = set()
+    for line in landed_lines(root, ask_audit.land_history(root), since, time.time() + 1) or []:
+        names |= {n for n in TEN if re.search(r"(?<![\w-])%s\s*\+" % KPI_LINE_NAMES.get(n, n), line, re.I)}
+    return names
 
 
 def _orchestrator_log():
@@ -1504,6 +1894,11 @@ def main(argv=None):
     m.add_argument("--days", type=int, default=MODEL_WINDOW_DAYS)
     m.add_argument("--record", action="store_true")
     m.add_argument("--apply", metavar="POLICY", help="write each revert or step into this contracts/model_policy.json")
+    d = sub.add_parser("day", help="ten numbers per long chat for one day, the Orchestrator first")
+    d.add_argument("mode", nargs="?", choices=("show", "line"), default="show")
+    d.add_argument("--date", help="local day, YYYY-MM-DD; default yesterday")
+    d.add_argument("--record", action="store_true")
+    d.add_argument("--orchestrator", action="append", default=[], help="a chat id that held that role")
     one = sub.add_parser("read-one")  # trend's own helper: one transcript's part, as JSON
     one.add_argument("what", choices=("requests", "routing"))
     one.add_argument("path")
@@ -1524,6 +1919,20 @@ def main(argv=None):
         return 0
     if a.cmd == "read-one":
         print(json.dumps(_one(Path(a.path), a.what, a.start)))
+        return 0
+    if a.cmd == "day":
+        if a.mode == "line":
+            print(day_line())
+            return 0
+        got = day(a.date, a.record, a.orchestrator)
+        for row in got["rows"]:
+            who = "Orchestrator" if row["orchestrator"] else "chat"
+            print(f"{got['day']} {who} {row['chat'][:8]}: {ten_text(row)}")
+            print("  beside: " + json.dumps(row["beside"]))
+        for number, v in sorted((got["rows"][0]["ten"] if got["rows"] else {}).items(), key=lambda kv: int(kv[0])):
+            if v.get("unread") or v.get("none"):
+                print(f"  {number} {TEN[int(number) - 1]}: {v.get('unread') or v.get('none')}")
+        print(f"{len(got['rows'])} long chat(s); {got['cpuSeconds']} s of processor time")
         return 0
     if a.cmd == "models":
         result = models(days=a.days)

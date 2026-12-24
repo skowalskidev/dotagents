@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import os
+os.environ['PR_STATUS_PRINTS'] = os.devnull  # a printed table of these tests never reaches the live check
 from pathlib import Path
 import shlex
 import shutil
@@ -226,7 +227,7 @@ class PromptBudget(unittest.TestCase):
         original = prompt_hook.deferred_context
         output = io.StringIO()
         def delayed(producer, payload, ignored, **options):
-            self.assertIn(pr_status.GLANCE_HEADER, output.getvalue())
+            self.assertIn(pr_status.GLANCE_TITLES['needs'], output.getvalue())
             return original(producer, payload, argv, budget=4, coalesce=False)
         args = argparse.Namespace(root=self.project, snapshot=None, repo=None, gh='gh', history_seconds=120)
         try:
@@ -282,6 +283,13 @@ class PromptBudget(unittest.TestCase):
             self.assertEqual(text, 'other notice\n\nquota notice\n\n' + CONTEXT)
             again = json.loads(prompt_hook.dispatch(self.payload))['hookSpecificOutput']['additionalContext']
             self.assertEqual(again, CONTEXT)  # every prompt carries the reply shape, and only that when nothing waits
+
+    def test_the_days_first_prompt_carries_the_kpi_line(self):
+        import kpi
+        with patch.object(prompt_hook,'catalog',return_value=[]), patch.object(prompt_hook,'deferred_context',lambda *a,**k: ''), \
+             patch.object(kpi,'first_prompt_line',return_value='KPI LINE'):
+            text = json.loads(prompt_hook.dispatch(self.payload))['hookSpecificOutput']['additionalContext']
+        self.assertEqual(text, 'KPI LINE\n\n' + CONTEXT)
 
     def test_large_context_is_delivered_across_two_prompts(self):
         folder = prompt_hook._directory("fixture", self.payload)

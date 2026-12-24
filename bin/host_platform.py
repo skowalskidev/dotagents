@@ -638,7 +638,9 @@ def main(argv):
         print(json.dumps(result,sort_keys=True))
         return 0
     if argv[:1] in (['--load-json'], ['--load-json-cpu-history']):
-        print(json.dumps(load(cpu_history=argv[0] == '--load-json-cpu-history'), sort_keys=True))
+        import rules_reread  # this machine's agents on an older config travel with its live reading
+        print(json.dumps(dict(load(cpu_history=argv[0] == '--load-json-cpu-history'), rules=rules_reread.behind()),
+                         sort_keys=True))
         return 0
     if argv[:1] == ['has'] and len(argv) == 2:
         try:

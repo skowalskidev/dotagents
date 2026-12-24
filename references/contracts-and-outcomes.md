@@ -115,3 +115,27 @@ unknown until verified; the KPI keeps missing or overdue evidence in its denomin
    source, cadence and deadline. After deploy, join the promoted SHA to its smoke and separate
    real-use evidence; report both. A merged GitHub state or deploy success alone cannot close it.
 
+
+## Works in real use
+
+His words and the rule: `KPIS.md` 4. One row per clause he asked stands in `state/auditor/clauses.json`
+(beside the ask lists, private and never in the repo); `bin/ask_audit.py works` owns it.
+
+- A row is works only on a passing event read by someone other than its builder.
+- A landing, a test run, a registration and a `config_script_run` reading are refused as events.
+- Evidence names a place: a file and line, or a time and a session id.
+- A message of his that repeats a row's quoted words after its live time is a failed event.
+- Live time comes from the config land history or the pull request's merge.
+
+| Do | `python3 ~/.agents/bin/ask_audit.py works …` |
+|---|---|
+| Seed once from an audit table | `seed --table <file> --at <time it was read>` |
+| Add a clause | `add <id> --ask "<text>" --words "<his words>" --builder <session>` |
+| It went live | `live <id> --ref <sha or PR link>` |
+| A reader saw it | `mark <id> pass\|fail --by <reader session> --evidence <place>` |
+| Name the event it waits for | `wait <id> "<event>"` |
+| The number | `score` (add `--json`) |
+
+The seed reads a `|` table: `| Id | Asked | His words | In live config | Practice | Verdict | Next step |`, one
+row per clause, `Verdict` one of WORKS, FAILS, NOT SEEN YET, ON A BRANCH, NOT BUILT, DROPPED.
+TEST: `bin/ask_audit.test.py` class Works.
