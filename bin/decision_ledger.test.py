@@ -1358,7 +1358,7 @@ def test_a_leaning_is_his_word_and_his_question_the_only_condition(dl):
                  "i think we should merge it. Kidding.", "i think we should merge it. Hmm, let me sleep on it.", "i think it's worth merging. Ask Sam.",
                  "am i right that i think we should merge it", "tell Sam i think we should merge it", "my boss thinks i think we should merge it",
                  "i think Sam feels we should merge it", "i think we should merge it because it helps, after the walk",
-                 "i didnt say i think we should merge it", "i think we should merge it since it isnt risky yet"):
+                 "i didnt say i think we should merge it", "i think we should merge it since it isnt risky"):
         check(dl.leanings(one + text) == [], f"no leaning of his, yet read as one: {text!r} gave {dl.leanings(one + text)}")
     check(dl.leanings(two + "i think we should merge one of them, 2811 or 2816") == [], "one of two is neither")
     for text in ("i think it's worth merging in because it also helps elsewhere", "i'm leaning towards merging it, what do you think?",
