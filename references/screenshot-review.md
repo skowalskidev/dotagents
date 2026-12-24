@@ -175,6 +175,9 @@ a `Checked outputs:` clause of 3+ words, or whose reason names "no new screen", 
 "existing screen", "existing step" or "same screen"; a no-surface line on a diff whose server code changes a
 member- or team-visible message fails review (the fix for eight PRs passed with "No eligible frontend
 surface" while two changed the chat's answer and six the bot's Slack posts).
+It also reads the diff: with no picture posted, such a line fails when a template, style, copy, UI text,
+picture or server-sent answer changed. A server string that reaches nobody is named: `Not shown to anyone:
+<file> (<where it goes>)`. A CI bot's footer image is never a picture.
 
 ## Discover the complete matrix
 

@@ -2437,6 +2437,49 @@ def delivery_contract():
 
 delivery_contract()
 
+
+def merge_line_rows_contract():
+    """A merge he ordered gets its ledger row, and a text line his order let pass becomes a row (24 Dec 2026)."""
+    with tempfile.TemporaryDirectory() as raw:
+        root=Path(raw).resolve()
+        for cmd in (['init','-q'],['remote','add','origin','https://github.com/o/r.git']):
+            subprocess.run(['git','-C',str(root),*cmd],check=True,capture_output=True)
+        (root/'.context').mkdir()
+        first=ob.open_missing_line(root,'o/r',42,'Money',now=1900000000)
+        check(ob.open_missing_line(root,'o/r',42,'Money',now=1900000600)==first,'the same missing line made a second row')
+        rows=[r for r in ob.store_state(root)[0].values() if r.get('source')==ob.AFTER_MERGE]
+        check(len(rows)==1 and rows[0]['owner']==ob.AFTER_MERGE_OWNER and rows[0]['pr']=='42' and rows[0]['state']=='open'
+              and '"Money"' in rows[0]['item'] and first in rows[0]['next'],f'the missing line has no owned row: {rows}')
+        check(ob.open_missing_line(root,'o/r',42,'After-deploy check',now=1900000000)!=first,'two lines share a row')
+        ob.store_add(root,dict(t='close',id=first,evidence='the line is in the PR body now'))
+        ob.open_missing_line(root,'o/r',42,'Money',now=1900001200)
+        check(ob.store_state(root)[0][first]['state']!='open','a second gate run opened a closed line again')
+        try:
+            ob.open_missing_line(root,'o/other',42,'Money')
+            check(False,'a row was written for another repository')
+        except ValueError:
+            pass
+        asked=[]
+        ordered={'7':[dict(quote='merge #7')],'8':[dict(quote='merge #8')]}
+        with patch.object(ob,'register'):
+            ob.note_product_merges(root,[dict(number=8,headRefOid='a'*40,mergeCommit={'oid':'b'*40},
+                                              url='https://github.com/o/r/pull/8',mergedAt='2026-12-23T10:00:00Z')])
+        import pr_status
+        import monitoring_only
+        with patch.object(ob,'registered_product_roots',return_value=[root]),patch.object(ob,'registered',return_value=[]), \
+             patch.object(ob,'product_inventories',return_value=[]),patch.object(ob,'merge_orders',return_value=ordered), \
+             patch.object(pr_status,'refresh_merged',side_effect=lambda r,start,end,deadline,tracked: asked.append(tracked) or []):
+            ob.refresh_product_inventories(time.monotonic()+30)
+        check(asked==[[7]],f'an ordered merge with no row was not asked for, or one with a row was: {asked}')
+        try:
+            ob.product_smoke(root,99,'pass','the logs show the step twice today')
+            check(False,'a smoke was recorded on an unknown PR')
+        except ValueError as exc:
+            check('for merges he ordered' in str(exc),f'the refusal does not say whose PRs get a row: {exc}')
+
+
+merge_line_rows_contract()
+
 def deploy_watch_contract():
     """15 Dec 2026: "the post deploy smoke and watch should be able to revert automatically ... so when im sleeping".
     A merged PR starts its own watch: five checks from the deploy, each due once, reported when nobody read it."""

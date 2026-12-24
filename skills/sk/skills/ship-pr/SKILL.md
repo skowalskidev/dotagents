@@ -137,6 +137,18 @@ DO take reach and rate from this PR's own production proof. DON'T invent a lift:
 table places the PR by the step its title names. TEST: `effect_of` in `bin/pr_status.test.py` reads each form and ignores a
 line without its proof in brackets.
 
+## The Money line
+
+DO write one line, once, beside the Effect line, on a PR that changes price, offer, paywall or upgrade (a copy fix on a paywall page
+counts; a test-only, docs-only or CI-only change does not). The landing gate reads the changed files and the diff text:
+
+- `Money: LTV:CAC <number, link>; revenue per user <number, link>`
+- `Money: not yet, because <reason>; read on <date> (<the number it is meant to move>)`; an Effect line can stand for the brackets
+
+DON'T invent a number (KPIS.md 7). DO name what is read after the deploy in the same writing pass, on every PR with a runtime
+effect: a `Smoke: <what is read and what it must show>` step in the Deploy TLDR, or `No smoke: <why nothing can be read>`.
+TEST: `bin/pr-landing-gate.py` fails each missing line; his merge order lets the PR land, and the gate then opens a row to add it.
+
 ## Rewrite the body when the PR changes
 
 **DO rewrite every section in `SECTIONS` from the current diff, and re-shoot every AFTER screenshot,
