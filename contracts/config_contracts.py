@@ -5267,6 +5267,22 @@ KPI_HOMES = {
         "EXAMPLE: the load balancer couldn't see processor load, so machines sat idle or overloaded and nobody knew.": (
             {'home': 'KPIS.md', 'reason': 'definition'},
         ),
+        'DO inspect the final result after it is published, in production or in the config. Then fix it, turn it off or revert it.': (
+            {'home': '`references/planning-and-tracking.md` § Runtime asks', 'phrase': 'DO inspect the published result yourself by its deadline'},
+            {'home': '`references/git-pr-deploy.md` § Prod check after every production deploy', 'phrase': 'DO run these four steps after any merge whose push deploys'},
+        ),
+        'DO turn a harmful change off first. Then check whether the failure was real or a fault in our logging, before naming a cause.': (
+            {'home': '`references/git-pr-deploy.md` § Prod check after every production deploy', 'phrase': 'Real failure or a fault in our logging?'},
+        ),
+        "DON'T keep a config change that makes the KPIs worse. Revert it and remove it.": (
+            {'home': '`references/planning-and-tracking.md` § Runtime asks', 'phrase': 'DO revert a config change that makes a KPI worse, and remove it:'},
+        ),
+        'TEST: published changes without an inspected result by their deadline = 0.': (
+            {'home': '`references/planning-and-tracking.md` § Runtime asks', 'phrase': 'TEST: published changes without an inspected result by their deadline'},
+        ),
+        "EXAMPLE: the first two iPhones reported a paywall video error and it was turned off. The check afterwards showed the phones' own error, not a logging fault.": (
+            {'home': 'KPIS.md', 'reason': 'definition'},
+        ),
     },
     'Build on giants': {
         'DO search first for a popular, maintained package, before building and before patching our own again.': (

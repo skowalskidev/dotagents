@@ -65,6 +65,7 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - "So one thing that the convict should be updated with is always having insight into what's actually going on, monitoring and observing the actual behavior. For instance, In the case of the load balancer, 1st of all, it wasn't dynamic enough, so the checks didn't happen. Secondly, there was no check skills, so it didn't even have insight into the actual, Resource numbers like CPU. Memory, et cetera. It didn't even know, like each of the machines stuff at any given point. So, It didn't know that it was under or over utilizing any single one. And it didn't do so frequently enough. So, machines were stranded idle or overloaded." (16 Dec)
    - "another KPI that you should add is one, observability and monitoring. And frequency of Checking in, to see if everything is working as intended. Such that things are working as they were initially like as their acceptance criteria in the beginning required them to work. And another example of this is the smoke deploy and post-deploy checks. and ensuring that things work. And production." (16 Dec)
    - "then after you actually observed the result and the real world. Performance of the result, then that's where you can verify and validate that something is indeed. All that it was planned to be in the initial plan, acceptance criteria. And that it performs to its best ability and potential." (16 Dec)
+   - "Also, in the KPIs, it should be, um, added that you inspect the final result after it's been published, whatever that means, like push to prod, undeployed, et cetera, so that you double check and verify, and then do any follow-up fixes or turn it off, et cetera. And even with the config, um, You should also, um, you know, do the same so that, like, if you, for instance, introduce or experiment with different topologies and they turn out to be worse performing in terms of the KPIs, then, you know, you revert them, you remove them, et cetera, et cetera." (24 Dec)
 
    Added 23 Dec 2026:
    - DO watch production after every deploy, and every machine: processor, memory, idle or overloaded.
@@ -72,6 +73,13 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - DON'T call it working because tests passed or it was merged. It works once the real result shows it. No reading is not a good reading.
    - EXAMPLE: the load balancer couldn't see processor load, so machines sat idle or overloaded and nobody knew.
    - TEST: 100% of finished changes have their real-use checks read by the deadline.
+
+   Added 24 Dec 2026:
+   - DO inspect the final result after it is published, in production or in the config. Then fix it, turn it off or revert it.
+   - DO turn a harmful change off first. Then check whether the failure was real or a fault in our logging, before naming a cause.
+   - DON'T keep a config change that makes the KPIs worse. Revert it and remove it.
+   - EXAMPLE: the first two iPhones reported a paywall video error and it was turned off. The check afterwards showed the phones' own error, not a logging fault.
+   - TEST: published changes without an inspected result by their deadline = 0.
 
    Full rules: `references/planning-and-tracking.md` § Runtime asks; `references/git-pr-deploy.md` § Prod check after every production deploy; `references/contracts-and-outcomes.md` § Evidence from plan through real use; `references/machine-monitoring.md`; `references/machine-monitoring.md` § Cadence and findings; `rules/engineering-standards.md` § Acceptance criteria and live verification; `rules/process.md` § "Run to completion"; `references/git-pr-deploy.md` § Shipping is not done.
 
