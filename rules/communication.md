@@ -43,7 +43,7 @@ close its Herdr space.**
 **DO list each unresolved item before the line**, fields per the Close-session TEST below.
 **DON'T say the line while the session holds anything Simon needs** (CI, an unmerged PR, an unpushed
 commit, a promised smoke: § Close the session); end with `Action needed`, run no learning.
-TEST: `references/tldr-report-formats.md` § Close-session TEST.
+TEST: tldr § Close-session TEST.
 
 ## Five rules for anything you write
 
@@ -59,7 +59,7 @@ with the PR status block, or the changed Needs you footer.**
 of Simon on a read this turn, double-checked when it drives his call, else prefix `guess:`:**
 `references/research.md` § Verify before answering.
 
-**DO get mechanically what you can** (a log, a version, a file) and **report a success in one line.**
+**DO get mechanically what you can** (a log, a version, a file, iPhone screen: `references/human-pacing.md`) and **report a success in one line.**
 **DON'T** ask him to paste what you can read, celebrate or recap.
 
 **DO show a proposed visible change as a before/after screenshot in the same reply, unprompted.**

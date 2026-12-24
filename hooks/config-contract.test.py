@@ -3679,6 +3679,11 @@ def check_paced_steps_hand_off_on_done() -> None:
                    "DON'T ask what they see",
                    "name in that step the 1 capture"):
         check(phrase in pacing, f"human-pacing.md must keep the done hand-off rule: {phrase}")
+    for phrase in ("xcrun devicectl device capture screenshot", "take a needed picture of Simon's iPhone yourself",
+                   "Look only: no tap, install, reboot or setting", "delete it after use", "names the capture that failed right before it"):
+        check(phrase in pacing, f"human-pacing.md must keep how an agent takes the phone picture itself: {phrase}")
+    check("iPhone screen: `references/human-pacing.md`" in (ROOT / "rules/communication.md").read_text(),
+          "the always-loaded line must name the iPhone screen: a how-to read only in walks did not stop the ask of 24 Dec 2026")
     sample = skill.split("### 4.2", 1)[1].split("### 4.3", 1)[0]
     check('> Reply "done".' in sample,
           "test-copilot's 4.2 sample step must end on the Reply \"done\". hand-off")

@@ -66,7 +66,7 @@ WAITS = (
         r"(?:deno\s+(?:task\s+)?test|npx\s+playwright\s+test|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|e2e)"
         r"|(?:npx\s+)?vitest|pytest|cargo\s+test|flutter\s+test|go\s+test)\b")),
     ("a build", _at_start(
-        r"(?:(?:npm|pnpm|yarn|bun)\s+run\s+build|(?:npx\s+)?next\s+build|xcodebuild|flutter\s+build|cargo\s+build"
+        r"(?:(?:npm|pnpm|yarn|bun)\s+run\s+build|(?:npx\s+)?next\s+build|xcodebuild(?!\s+-(?:version|showsdks|help|usage)\b)|flutter\s+build|cargo\s+build"
         r"|docker\s+(?:compose\s+)?build|gradlew?\s+" + SEG + r"(?:build|assemble))\b")),
     ("a --watch flag", _at_start(r"\S+" + SEG + r"\s--watch\b|watch\s+-n\b")),
     ("a loop that sleeps", _at_start(r"(?:while|until)\b[\s\S]*?\bdo\b[\s\S]*?\bsleep\b")),

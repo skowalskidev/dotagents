@@ -64,6 +64,9 @@ with tempfile.TemporaryDirectory() as state:
         "pnpm test",
         "npx playwright test e2e/a.spec.ts",
         "xcodebuild -scheme App build",
+        "xcodebuild",
+        "xcodebuild -version && xcodebuild -scheme App build",
+        "xcodebuild -versionless build",
         "sleep 30",
         "sleep 2m && gh pr view 1",
         "until gh pr view 1 --json state | grep MERGED; do sleep 5; done",
@@ -87,6 +90,8 @@ with tempfile.TemporaryDirectory() as state:
         'grep -n "gh run watch" skills/x/SKILL.md',
         "git commit -F msg.txt",
         "hc read t3",
+        "xcodebuild -version",
+        "xcodebuild -showsdks | grep iphoneos; xcodebuild -help",
     ]
     for cmd in allowed:
         check(run(bash(cmd, timeout=30000), state) == "allow", f"short orchestrator call must pass: {cmd}")

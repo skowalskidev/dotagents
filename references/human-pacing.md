@@ -76,6 +76,18 @@ TEST: each step on a wired phone names 1 screenshot file Claude took and 1 recor
 step message ends with `Reply "done".` or that line plus 1 named capture on an uncapturable
 surface; zero step messages contain "what you see", "describe" or an unnamed screenshot request.
 
+**DO take a needed picture of Simon's iPhone yourself outside a walk too; ask him only after your own try failed.**
+`xcrun devicectl list devices` shows a phone you can reach as `available (paired)`; the capture command is the one
+above. Limits:
+- Only for a test or check he is doing with you at that moment. Look only: no tap, install, reboot or setting.
+- Say in the same message that you took a picture of his phone.
+- Keep it in the private scratch folder and delete it after use. Never commit it, and never put one that shows
+  private content in a PR. No device id or phone name goes into a repository.
+- Phone locked, away or not connected: ask him for the 1 named picture, and name what you tried.
+(the fix for a check where he was asked for a screenshot that one command then took at once; he had to ask "can you not
+screenshot from iphone youerself?", 2026-12-24)
+TEST: each request to him for a picture of his iPhone names the capture that failed right before it.
+
 **DO run the cleanup of test data as checked steps of the walk.** List every place the data reached (the
 app, the server record, a connected app such as Apple Health), capture it there BEFORE anything is
 deleted, delete it in one place, then capture what happened in each other place. Reopen the app while the

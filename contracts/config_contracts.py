@@ -1629,6 +1629,7 @@ CONTRACTS: dict[str, dict] = {
             "A step the human hands back by name is the only one Claude drives; steps go out in plan order, and any skip or reorder is named with its reason.",
             "Every step ends with Reply \"done\"; Claude captures the surface, logs and state itself and judges the Expect line, never asking what they see; an uncapturable surface names 1 capture.",
             "A phone wired to the Mac is a capturable surface: Claude screenshots it over the cable and reads the changed record or log at every step.",
+            "Outside a walk Claude also takes the picture of Simon's connected iPhone itself, only for a check he is doing with it, look only, told in the same message, kept private and deleted after use; it asks him only after its own try failed.",
             "Cleanup of test data is a checked part of the walk: capture every place the data reached before a delete, and again after it.",
             "Claude walks each step's path first on the human's build and account state; the step names every screen passed by its visible title and control, and ends with an Expect line naming the goal screen.",
             "Owned here; /sk:test-copilot and /sk:work-hyperspeed point to it and do not restate it.",
@@ -3992,7 +3993,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "The orchestrator never holds the turn on a wait, so Simon's next message is answered at once instead of sitting queued.",
         "purpose": "PreToolUse Bash: in an orchestrator session, denies a foreground long wait unless run_in_background is true; UserPromptSubmit and PostToolUse Skill mark the session when it takes the orchestrator role.",
         "criteria": [
-            "A wait named in a note, a brief or a script being written passes; the same text on its way into a shell is refused (hooks/foreground-wait-guard.test.py).",
+            "A version look-up (`xcodebuild -version`) is no build. A wait named in a note, a brief or a script being written passes; the same text on its way into a shell is refused (hooks/foreground-wait-guard.test.py).",
             "Marks a session orchestrator when a prompt line starts with the role's slash command or a Skill call loads the role's skill (the skill name is read from contracts/agent_roles.json), or when AGENT_ROLE=orchestrator is in the starting environment; the mark lives at state/agent-role/<session_id>, pruned after 14 days.",
             "Denies gh run watch, gh pr checks --watch, hc wait, wait_beacon.py run, pr-ci-wait.py without --once, a capacity-queued run, config-land-check.py, a full config suite, a test suite, a build, a --watch flag, a sleep over 10 s, a loop that sleeps and a timeout over 60000 ms, matched only at a command start so a command named in data passes.",
             "The deny reason names the wait and tells the agent to rerun it with run_in_background: true and end the turn, or hand it to a worker; there is no override.",

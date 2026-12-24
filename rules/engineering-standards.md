@@ -5,7 +5,7 @@
 **DO apply `KPIS.md` to this config and every product or PR built with it.** Before implementation,
 write criteria; before merge, prove their tests, isolate telemetry in the background and arm real-use
 checks with an owner, cadence and deadline. After deploy, verify smoke and each criterion in real use.
-TEST: missing tests or signals, or a plan without its proof, fail the ship and landing gates; registration alone
+TEST: missing tests, signals or plan proof fail the ship and landing gates; registration alone
 never proves the outcome. How: `references/contracts-and-outcomes.md` § Evidence from plan through real use.
 
 DON'T let a change remove a feature, or make results worse, fewer or slower.
