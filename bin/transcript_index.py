@@ -24,7 +24,8 @@ there and removes it with the transcript), or $TRANSCRIPT_INDEX_HOME/<session>-<
 The index is a cache of the transcript, except the typed-message stream: bin/state_retention.py copies it to a gzip
 archive once the session idles, so Simon's typed words outlive Claude Code's cleanupPeriodDays sweep.
 
-API: fold(path, name, version, init, step) -> (state, Streams); fold_memory(path, init, step); tail_lines(path, n); reverse_lines(path);
+API: fold(path, name, version, init, step) -> (state, Streams); fold_memory(path, init, step); mark(f, offset) and
+read_before(f, mark) for a caller that keeps its own offset; tail_lines(path, n); reverse_lines(path);
 last_assistant_text(path, joiner); key_dir(path).  CLI: stat <transcript> | rebuild <transcript>.
 """
 from __future__ import annotations
@@ -61,6 +62,24 @@ def _tail(f, offset: int) -> str:
     """The hash of the HEAD_BYTES before offset: the bytes already folded must still be there, unchanged."""
     f.seek(max(0, offset - HEAD_BYTES))
     return hashlib.sha1(f.read(offset - max(0, offset - HEAD_BYTES))).hexdigest()
+
+
+def mark(f, offset: int) -> list:
+    """What read_before() compares later: the file's identity, its first block and the block that ends at offset."""
+    return [os.fstat(f.fileno()).st_ino, _head(f), _tail(f, offset), offset]
+
+
+def read_before(f, saved) -> int:
+    """How far the file was read when `saved` (a mark()) was taken, if that part is still there unchanged: 0 for a new
+    inode, a shorter file, or a changed first or last-read block. The same rule a fold restarts by."""
+    try:
+        ino, head, tail, offset = saved
+        st = os.fstat(f.fileno())
+        if ino == st.st_ino and offset <= st.st_size and head == _head(f) and tail == _tail(f, offset):
+            return offset
+    except (ValueError, TypeError):
+        pass
+    return 0
 
 
 class Deferred(RuntimeError):
