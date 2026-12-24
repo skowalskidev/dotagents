@@ -71,6 +71,7 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 # Criteria that read many files at once, so two landings that touch disjoint files can still break them
@@ -183,6 +184,8 @@ HEARTBEAT_S = 30
 _HELD = 0
 _WAITING = 0
 _LOST = []
+_REMOTE_LOG = None  # what a suite on another machine writes, while it runs
+REMOTE_TICK = re.compile(rb'^\x1ecpu (\d+)$', re.M)
 
 
 def stale_after_s(lock_dir):
@@ -306,9 +309,23 @@ def install_sigterm():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(EXIT_LOCK_TIMEOUT if _LOST else 143))
 
 
+def remote_ticks():
+    """The processor time a suite on another machine last reported, or None. It is invisible here: on 24 and 25 Dec 2026 a
+    working suite looked idle, lost its lock after 25 minutes once and was proposed for a stop once."""
+    if _REMOTE_LOG is None:
+        return None
+    try:
+        with open(_REMOTE_LOG, "rb") as f:
+            f.seek(max(0, os.fstat(f.fileno()).st_size - 65536))
+            seen = REMOTE_TICK.findall(f.read())
+    except OSError:
+        return None
+    return int(seen[-1]) if seen else None
+
+
 def _heartbeat(fd, path, owner_row, stop):
     pid = os.getpid()
-    last_cpu = tree_cpu(pid)
+    last_cpu, last_tick = tree_cpu(pid), None
     while not stop.wait(float(os.environ.get("AGENT_LAND_HEARTBEAT_S", HEARTBEAT_S))):
         try:
             mine = os.stat(path).st_ino == os.fstat(fd).st_ino
@@ -318,7 +335,11 @@ def _heartbeat(fd, path, owner_row, stop):
             _lose_lock(path)
             return
         cpu = tree_cpu(pid)
-        if _WAITING or (cpu is not None and last_cpu is not None and cpu > last_cpu + 0.05):
+        tick = remote_ticks()
+        moved = tick is not None and tick > (-1 if last_tick is None else last_tick)
+        if moved:
+            last_tick, owner_row["remote"] = tick, now_iso()
+        if moved or _WAITING or (cpu is not None and last_cpu is not None and cpu > last_cpu + 0.05):
             owner_row["progress"] = now_iso()
             data = json.dumps(owner_row).encode()
             with contextlib.suppress(OSError):
@@ -552,6 +573,7 @@ def suite_host():
 
 def remote_suite(root, host, extra, timeout):
     """Run the pinned head remotely: reuse its existing object, otherwise transfer a checked bundle."""
+    global _REMOTE_LOG
     try:
         import machine_allocator
         target = git(root, 'rev-parse', 'HEAD')
@@ -595,10 +617,19 @@ def remote_suite(root, host, extra, timeout):
                   'cleanup() { rc=$?; trap - EXIT; [ -z "$w" ] || { git worktree remove --force "$w" 2>/dev/null || rmdir "$w"; }; '
                   '[ -z "$b" ] || rm -f "$b"; rm -rf "${t:?}"; exit "$rc"; }; trap cleanup EXIT; '
                   + transfer + f'w=$(mktemp -d) && git worktree add -q --detach "$w" {target} '
-                  f"&& /usr/bin/python3 \"$w/hooks/config-contract.test.py\" {args}; rc=$?; "
+                  '|| exit "$?"; '
+                  # Its processor time goes back once a minute, so the lock here is kept only while the suite really works.
+                  f"/usr/bin/python3 \"$w/hooks/config-contract.test.py\" {args} & s=$!; "
+                  '( while [ -r "/proc/$s/stat" ]; do awk \'{printf "\\036cpu %d\\n", $14+$15+$16+$17}\' "/proc/$s/stat" >&2; '
+                  'sleep 60 >/dev/null 2>&1; done ) & k=$!; '
+                  'wait "$s"; rc=$?; kill "$k" 2>/dev/null; wait "$k" 2>/dev/null; '
                   'exit "$rc"')
-        r = subprocess.run(machine_allocator.ssh_argv(host, timeout=8) + [script], input=bundle,
-                           capture_output=True, timeout=timeout + give_way_s())
+        with tempfile.NamedTemporaryFile(prefix="config-remote-suite-") as log:
+            _REMOTE_LOG = log.name
+            r = subprocess.run(machine_allocator.ssh_argv(host, timeout=8) + [script], input=bundle,
+                               stdout=subprocess.PIPE, stderr=log, timeout=timeout + give_way_s())
+            log.seek(0)
+            r.stderr = re.sub(rb"^\x1ecpu \d+\n", b"", log.read(), flags=re.M)
         if r.returncode == 255:
             note(f'remote suite on {host}: SSH execution failed')
             return None

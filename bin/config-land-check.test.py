@@ -1644,6 +1644,14 @@ m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 m.install_sigterm()
 # Pin progress, not the OS scheduler's share of a two-second wall-clock window.
 m.tree_cpu = (lambda pid: time.monotonic()) if sys.argv[3] == 'busy' else (lambda pid: 0)
+if sys.argv[3].startswith('remote'):  # nothing is used here; the other machine reports its processor time, or stands still
+    import threading, itertools
+    m._REMOTE_LOG = sys.argv[2] + '.remote'
+    def report():
+        for n in itertools.count(1):
+            open(m._REMOTE_LOG, 'ab').write(b'\\x1ecpu %d\\n' % (n if sys.argv[3] == 'remote-works' else 7))
+            time.sleep(0.2)
+    threading.Thread(target=report, daemon=True).start()
 with m.landing_lock(sys.argv[2], 5, {'root': '/held/root', 'branch': 'config-update/' + sys.argv[3]}):
     print('held', flush=True)
     end = time.monotonic() + 60
@@ -1703,6 +1711,44 @@ def test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it():
                     os.environ.pop(k, None)
                 else:
                     os.environ[k] = v
+
+
+def test_a_suite_on_another_machine_keeps_its_lock_while_it_works():
+    """25 Dec 2026: a suite at work on the Linux server used no processor time here, so its lock was near its end after 35 min."""
+    short = {"AGENT_LAND_STALE_S": "2", "AGENT_LAND_HEARTBEAT_S": "0.3"}
+    for kind, kept in (("remote-works", True), ("remote-stands-still", False)):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, short):
+            lock = Path(tmp) / "agent-config-suite.lock"
+            holder = _lease_holder(lock, kind, dict(os.environ))
+            try:
+                with mod.landing_lock(str(lock), 6, {"root": tmp, "branch": "waiter"}):
+                    took = True
+            except mod.LockTimeout:
+                took = False
+            info = json.loads(lock.read_text() or "{}")  # empty once a waiter took and released it
+            holder.kill()
+            holder.wait()
+            check(took != kept, f"lease: {kind}: a waiter {'took' if took else 'did not take'} the lock")
+            check(not kept or info.get("remote"), f"lease: the record does not say that the other machine works: {info}")
+    # The run itself: the reports reach the log while it goes on, and never the output that is judged.
+    import machine_allocator
+    with tempfile.TemporaryDirectory() as tmp:
+        repo, seen, real = Repo(tmp), [], subprocess.run
+        def run(command, *a, **kw):
+            if command[0] != "fixture-ssh":
+                return real(command, *a, **kw)
+            if hasattr(kw.get("stderr"), "write"):
+                seen.append(command[-1])
+                kw["stderr"].write(b"\x1ecpu 5\nred line\n\x1ecpu 9\nlast line\n")
+                kw["stderr"].flush()
+                seen.append(mod.remote_ticks())
+            return subprocess.CompletedProcess(command, 0, b"PASS  a\n" if "stderr" in kw else git(repo.config, "rev-parse", "HEAD"), b"")
+        with patch.object(machine_allocator, "ssh_argv", return_value=["fixture-ssh"]), patch.object(mod.subprocess, "run", side_effect=run), \
+             patch.object(mod, "note"):
+            got = mod.remote_suite(str(repo.config), "fixture", ["--only", "x"], 5)
+        check(got is not None and (got.stdout, got.stderr) == ("PASS  a\n", "red line\nlast line\n"), f"remote output: {got}")
+        check(seen[1:] == [9] and mod.remote_ticks() is None, f"remote: the last report was not read, or outlived its run: {seen[1:]}")
+        check("/proc/$s/stat" in seen[0] and 'wait "$s"; rc=$?' in seen[0], "remote: the suite no longer reports its processor time")
 
 
 def test_a_yielding_process_holds_no_lock():
@@ -2105,7 +2151,7 @@ def mod_names(line):
 
 def main():
     tests = [test_a_kpi_line_names_all_ten_only_on_work_written_under_the_rule, test_a_change_to_the_open_asks_check_needs_its_saved_cases, test_the_preview_runs_the_added_package_gate_too, test_quotes_land_as_text_without_private_details, test_config_text_preserves_words_over_the_whole_landing_range, test_instruction_sentences_preserve_whole_obligations, test_reworded_records_ignore_unprotected_files, test_record_suggestions_are_exact_complete_and_unapproved,
-             test_diff_preflight_names_missing_receipts, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_mainstream_landing_logging_failure_is_isolated, test_acceptance_requires_named_pass_not_only_suite_exit_zero, test_mainstream_receipt_and_upfront_inventory_are_required, test_landing_requires_bounded_outcome_and_observe_fields, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_that_adds_a_part_needs_a_glossary_row, test_every_kind_of_new_name_is_judged_and_only_new_ones, test_the_shipped_glossary_has_a_term_a_meaning_and_a_source_per_row, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_a_code_landing_without_a_reuse_table_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks,
+             test_diff_preflight_names_missing_receipts, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_mainstream_landing_logging_failure_is_isolated, test_acceptance_requires_named_pass_not_only_suite_exit_zero, test_mainstream_receipt_and_upfront_inventory_are_required, test_landing_requires_bounded_outcome_and_observe_fields, test_a_suite_on_another_machine_keeps_its_lock_while_it_works, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_that_adds_a_part_needs_a_glossary_row, test_every_kind_of_new_name_is_judged_and_only_new_ones, test_the_shipped_glossary_has_a_term_a_meaning_and_a_source_per_row, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_a_code_landing_without_a_reuse_table_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks,
              test_protocol_attempts_require_complete_current_verdicts, test_reference_scope_fallback_and_foreign_outer_verdict,
              test_required_reference_expiry_retries_exact_scope_and_optional_expiry_is_observed,
              test_mixed_reference_timeout_cannot_revert_a_landing,
