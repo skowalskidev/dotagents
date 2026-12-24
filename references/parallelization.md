@@ -877,6 +877,9 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   address>] [--boundary b]`. `--where mac` for iOS/Xcode, phone walks and work needing a login only the Mac
   holds (prod, Stripe test); `any` for code, tests and review. `--owner` names the worker whose own
   follow-up it is. A plan row with work an agent can do and no queue row is a defect.
+- **DO stop the queue with `work_queue.py pause "<why>" --hours <n>` (at most 24) and lift it with `resume`;** DON'T hold rows
+  by hand: a new row starts behind such a hold. While it is paused no path starts work, `check --apply` only looks, and no
+  hook asks for it; workers that already run go on. TEST: 0 starts between a pause and its end.
 - **DO launch queued work once: one live worker per row.** A `worker_launch.py --name <n>` hand launch
   claims the open row whose name, label or brief it matches and binds its address; it refuses with the
   owner (`already running as <addr>`) or `already queued as <row>; use work_queue.py launch --claim <id>`,
