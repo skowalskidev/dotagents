@@ -184,7 +184,8 @@ def lb_metrics(rows: list, start: str = "", end: str = "~") -> dict:
     - liveQueuedSMax / liveQueuedSMedian / liveOverAck: seconds each live item (Simon waiting on it now) sat before an
       agent acknowledged it or it was re-routed to the orchestrator; liveOverAck counts those over 120 s;
     - idleWhileParkedMin: minutes a machine could take one more task (with its reserve slot) while work sat parked,
-      summed over consecutive `cap` reads of the same machine that both say free and parked;
+      summed over consecutive `cap` reads of the same machine that both say free and parked. A row that says how much
+      work only `waiting` for room there is counts that: a row held for another reason starts on no machine;
     - overloadMin: minutes a machine was thrashing or overloaded, over consecutive reads that both say so.
     Each SLI is checked against LB_SLOS in `slo`."""
     rows = [dict(r, at=_iso_at(r.get("at", ""))) for r in rows]
@@ -198,7 +199,7 @@ def lb_metrics(rows: list, start: str = "", end: str = "~") -> dict:
         if not prev:
             continue
         gap = min(LB_GAP_CAP_S, max(0.0, _secs(prev["at"], r["at"])))
-        if prev.get("free") and r.get("free") and prev.get("parked") and r.get("parked"):
+        if prev.get("free") and r.get("free") and prev.get("waiting", prev.get("parked")) and r.get("waiting", r.get("parked")):
             idle += gap
         if prev.get("over") and r.get("over"):
             over += gap

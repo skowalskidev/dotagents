@@ -52,7 +52,10 @@ def used_share(load, limit=1.0):
 
 
 def observe(state, util, load_per_core, now_ts, t):
-    """Fold one reading into the machine's state: EWMA, overload hysteresis and the AIMD step. Returns new state."""
+    """Fold one reading into the machine's state: EWMA, overload hysteresis and the AIMD step. Returns new state.
+    load_per_core None means the caller measured enough idle CPU that the load average says nothing (macOS counts disk
+    waits in it): that reading is under the release line. Read as "unknown" it restarted the wait each time, so a calm
+    Mac stayed closed for hours (24 Dec 2026: 1,071 refusals in 24 h)."""
     s = dict(state or {})
     s['step'] = int(s.get('step', 1))
     s['admits'] = list(s.get('admits', []))
@@ -70,7 +73,7 @@ def observe(state, util, load_per_core, now_ts, t):
             s['step'] = max(1, s['step'] // 2)  # multiplicative decrease, once per overload episode
         s['backlog'], s['backlog_since'] = True, now_ts
         s.pop('release_since', None)
-    elif s.get('backlog') and _num(load_per_core) and load_per_core <= t['backlog_release_load_per_core']:
+    elif s.get('backlog') and (load_per_core is None or _num(load_per_core) and load_per_core <= t['backlog_release_load_per_core']):
         s.setdefault('release_since', now_ts)
         if now_ts - s['release_since'] >= t['pace_window_s']:
             s['backlog'], s['step_at'] = False, now_ts

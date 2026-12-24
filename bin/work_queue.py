@@ -224,8 +224,32 @@ def log_held(held):
         alloc.log_rows([dict(t='queue-held', at=alloc.now(), rows=len(held), reasons=dict(Counter(held)))])
 
 
+def refusal_changed(label, why):
+    """True when a row finds no machine for another reason than at its last recorded try. Every pass tried every row and
+    wrote each one again: 6,381 lines a day that said nothing new (24 Dec 2026). Numbers alone are no other reason."""
+    path = workers_path().with_name('queue-refusals.json')
+    said = {name: re.sub(r'\d+(?:\.\d+)?', '#', str(reason)) for name, reason in why.items()}
+    try:
+        last = json.loads(path.read_text())
+    except (OSError, ValueError):
+        last = None
+    last = last if isinstance(last, dict) else {}
+    if last.get(label) == said:
+        return False
+    last.pop(label, None)
+    try:
+        alloc._write_rows(path, dict(list(last.items())[-REFUSALS_KEPT:], **{label: said}))
+    except OSError:
+        pass   # it is written again next time; the queue goes on
+    return True
+
+
+REFUSALS_KEPT = 400
+
+
 def select(rows, machines, loads, ts, record=False, require_headroom=False, *, holds=None, provider_check=None):
     import worker_launch
+    wants_mac = alloc.mac_waits(rows)
     reasons, held, first = [], [], None
     pending = sorted((r for r in rows if r.get('state', 'queued') in alloc.FILLABLE),
                      key=lambda r: (alloc.LEVEL_ORDER.get(r.get('priority'), 1), r.get('at', 0)))
@@ -282,6 +306,7 @@ def select(rows, machines, loads, ts, record=False, require_headroom=False, *, h
                     if busy:
                         excluded[name] = busy
             task['_unavailable_checkouts'] = excluded
+        task['mac_waits'] = wants_mac
         result = alloc.queued_placement(task, list(machines.values()), loads, alloc._held(ts) if holds is None else holds)
         if not result['placements'] and not r.get('agent') and not named:
             # No room for this provider anywhere: the next one in the worker order may have both room and quota.
@@ -296,10 +321,10 @@ def select(rows, machines, loads, ts, record=False, require_headroom=False, *, h
         if result['placements']:
             log_held(held)
             return r, dict(result, agent=agent, platform=task['platform']), ''
-        if record:
+        why = dict(result['refused'], **result['busy'])
+        if record and refusal_changed(r['label'], why):
             logged = alloc.log_queued_placement(task, result, list(machines.values()), loads, first=first)
             first = logged if 'load_before' in logged else first
-        why = dict(result['refused'], **result['busy'])
         reasons.append(f'{r["label"]}: ' + ', '.join(f'{m} {reason}' for m, reason in why.items()))
     log_held(held)
     return None, None, ('held: ' + '; '.join(reasons)) if pending else 'idle: queue is empty'
