@@ -1181,6 +1181,8 @@ def findings(rows, workers, ts=None, machines=None, apply=False, work=None, load
             taken, line, rows, workers = take_next(rows, workers, None, None, ts, machines, loads, hold, candidates=[r])
             out.append(f'MERGE LANE: "{r["label"]}" ' + (f'handed out, act on it now: {line}' if taken else
                                                          'held: ' + line.removeprefix('held: ')))
+        elif r.get('discovery_hold'):  # normalize_task refuses it, so the command would start nothing
+            out.append(f'HELD IN THE MERGE LANE: "{r["label"]}": {r["discovery_hold"]}')
         else:
             out.append(f'MERGE LANE: "{r["label"]}" waits; fix: work_queue.py check --apply')
     elsewhere = {}
@@ -2960,7 +2962,7 @@ def cmd_reconcile(args):
     return 75 if result.get('retryable') else 0
 
 
-ACTIONABLE_FINDINGS = ('QUEUE EMPTY WITH OPEN WORK:', 'CAPACITY:', 'IDLE:', 'IDLE MACHINE:',
+ACTIONABLE_FINDINGS = ('ORDER NOT MOVING ', 'QUEUE EMPTY WITH OPEN WORK:', 'CAPACITY:', 'IDLE:', 'IDLE MACHINE:',
                        'MERGE LANE:', 'NOT LAUNCHED:', 'UNNAMED WAIT:', 'BRIEF REFUSED:', 'STALLED:', 'MAKE ROOM:')
 
 

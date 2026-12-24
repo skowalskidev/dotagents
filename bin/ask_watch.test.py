@@ -134,6 +134,24 @@ class MergeOrder(unittest.TestCase):
 
 
 class NonPrAsk(unittest.TestCase):
+    def test_the_advice_fits_the_ask(self):
+        advice = lambda item, rows=(), **kw: run([item], [dict(r) for r in rows], **kw)[0][0].split(' -> ')[1]
+        self.assertEqual(advice(REQUEST, apply=False), 'answer it, close it with his words, or hand it out: work_queue.py check --apply')
+        for text in ('by ready i mean the tests are green not only written', 'And by green i meant every one of them passes'):
+            lines, launches, _, rows, _ = run([dict(REQUEST, item=text)], [])
+            self.assertIn('answer it in your next reply', lines[0])
+            self.assertEqual((launches, rows), ([], []), text)
+        for text in ('i mean merge the export page today', 'send the report by noon, i mean the short one'):
+            self.assertFalse(aw.conversational(dict(REQUEST, item=text)), text)
+
+    def test_a_row_that_waits_for_his_answer_is_told_and_never_started_again(self):
+        row = dict(label='ob ' + REQUEST['id'], state='waiting-human', on='his pick of the price')
+        lines, launches, _, rows, _ = run([REQUEST], [dict(row)])
+        self.assertIn('waits for: his pick of the price', lines[0])
+        self.assertEqual((launches, rows), ([], [row]))
+        rows = run([REQUEST], [dict(row, on=None)])[3]    # a wait that names nothing is no reason to stand still
+        self.assertEqual(rows[0]['state'], 'queued')
+
     def test_unanswered_data_request_is_queued_and_surfaced(self):
         lines, _, _, rows, _ = run([REQUEST], [])
         self.assertTrue(lines[0].startswith('ASK NOT MOVING: pull the last 30 days'), lines)

@@ -221,6 +221,14 @@ class FinishPullsNext(unittest.TestCase):
         self.assertEqual(wq.merge_lane([row('#2600 unrelated')], {'2561'}), [])
         self.assertEqual(len(wq.merge_lane([row('merge-2607')], {'2607'})), 1)  # the live queue's label shape
 
+    def test_a_held_row_in_the_merge_lane_is_no_stuck_work(self):
+        held = 'source no longer confirmed actionable in this project'
+        rows = [row('merge-2607'), dict(row('merge-2608'), discovery_hold=held)]
+        found = wq.findings(rows, {}, 0, {}, merge_prs={'2607', '2608'})[0]
+        self.assertIn('HELD IN THE MERGE LANE: "merge-2608": ' + held, found)
+        self.assertEqual(wq.actionable_findings(found), ['MERGE LANE: "merge-2607" waits; fix: work_queue.py check --apply'])
+        self.assertEqual(wq.actionable_findings(['ORDER NOT MOVING #7 (40 min, no live owner) -> x']), ['ORDER NOT MOVING #7 (40 min, no live owner) -> x'])
+
     def test_a_row_leaves_the_merge_lane_with_its_order(self):
         rows = [dict(row('merge-2399', 'low'), cwd='/r'), dict(row('merge-2777', 'low'), cwd='/other'),
                 dict(row('#2399 old', 'high'), cwd='/r', merge_lane=True), dict(row('ob ask-1', 'high'), cwd='/r', merge_lane=True, ask_id='1')]
