@@ -81,7 +81,7 @@ def check_segments(cmd):
         if words[0] == "cd" and len(words) > 1:
             cwd = words[1]
             continue
-        if words[0] in READERS or words[:2] == ["hc", "file"] or not CHECK.search(QUOTED.sub("", seg.split("|")[0])):
+        if words[0] in READERS or " ".join(words[:2]) == "hc file" or not CHECK.search(QUOTED.sub("", seg.split("|")[0])):
             continue
         out.append((cwd, re.sub(r"\s+", " ", seg.split("|")[0].strip())))
     return out
