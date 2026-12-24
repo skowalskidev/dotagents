@@ -82,6 +82,7 @@ print(json.dumps({"hookSpecificOutput":{"hookEventName":"PreToolUse","permission
 # transparent, so `cd x && exec stripe listen` is still an invocation of stripe.
 # Case-sensitive: real CLI names are lowercase.
 is_cmd() {
+  case "$cmd" in *"$1"*) ;; *) return 1 ;; esac  # a name that is nowhere in the text is not run: no grep for it
   printf '%s' "$cmd" | grep -qE "(^|[;&|(]|&&|\|\|)[[:space:]]*(((exec|command|nohup|time|env|sudo)[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*)*$1([[:space:]]|$)"
 }
 
