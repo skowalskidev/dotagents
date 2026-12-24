@@ -18,7 +18,8 @@ import rules_reread as rr  # noqa: E402
 ROLES = {'roles': [{'role': 'orchestrator', 'skill': 'lead-page'}, {'role': 'worker', 'skill': 'work-page'}]}
 # Names of this run's own session that must not leak into a fixture session.
 OWN = ('AGENT_DELEGATED_WORKER', 'AGENT_ROLE', 'AGENT_HOOK_HOST', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_PID',
-       'CLAUDE_CONFIG_DIR', 'HC_TERMINAL_ID', 'CODEX_THREAD_ID', 'AGENT_WORKER_LAUNCH_ID')
+       'CLAUDE_CONFIG_DIR', 'HC_TERMINAL_ID', 'CODEX_THREAD_ID', 'AGENT_WORKER_LAUNCH_ID',
+       'AGENT_WORKER_START_TEXT')
 
 
 class Case(unittest.TestCase):
@@ -351,6 +352,86 @@ class Hooks(Case):
             output, code = agent_runtime.hook('PostToolUse', payload)
         self.assertEqual(code, 0)
         self.assertIn('+ new line', output['hookSpecificOutput']['additionalContext'])
+
+
+class ShortStart(Case):
+    """A worker that started with worker-pages/start hears about its own pages, and gets a step's page at that step."""
+    def setUp(self):
+        super().setUp()
+        os.environ.update(AGENT_DELEGATED_WORKER='1', AGENT_WORKER_START_TEXT='short')
+        self.write(rr.START_PAGE, 'start v1\n')
+        for step in ('plan', 'build', 'test', 'review', 'merge', 'after-merge', 'end'):
+            self.write(rr.STEP_PAGE % step, step + ' rule v1\n')
+        self.start()
+
+    def call(self, tool, sid='one', **given):
+        return self.send('PostToolUse', sid, tool_name=tool, tool_input=given)
+
+    def test_a_full_rule_page_it_never_loaded_is_not_news_and_its_start_page_is(self):
+        self.write('rules/a.md', 'keep\nnew line\n')
+        self.assertEqual(self.prompt(), '')
+        self.write(rr.START_PAGE, 'start v2\n')
+        self.assertIn('- start v1\n+ start v2', self.prompt())
+        self.assertEqual([a['behind'] for a in rr.behind()['agents']], [False])
+        self.write(rr.PAGE % 'work-page', 'work v2\n')
+        self.assertEqual([a['behind'] for a in rr.behind()['agents']], [True])
+
+    def test_each_step_brings_its_page_once(self):
+        for tool, given, step in (
+                ('Edit', {'file_path': '/x/a.py'}, 'build'), ('Bash', {'command': 'cd x && npx jest a'}, 'test'),
+                ('Bash', {'command': 'gh pr create --draft'}, 'review'), ('Skill', {'skill': 'sk:ship-check-merge-readiness'}, 'merge'),
+                ('Bash', {'command': 'gh pr merge 5'}, 'after-merge'), ('Skill', {'skill': 'sk:plan-research'}, 'plan'),
+                ('Write', {'file_path': '/h/worker-reports/a.md'}, 'end')):
+            text = self.call(tool, **given)
+            self.assertIn(step + ' rule v1', text, (tool, given))
+            self.assertIn('worker-pages/%s.md' % step, text)
+            self.assertEqual(self.call(tool, **given), '')
+        self.assertEqual(self.call('Bash', command='ls'), '')
+
+    def test_a_command_that_begins_two_steps_brings_both_pages_within_the_room(self):
+        self.write(rr.STEP_PAGE % 'build', 'build rule\n' * 500)
+        self.write(rr.STEP_PAGE % 'test', 'test rule\n' * 500)
+        text = self.call('Bash', command='cat > a.py <<E\nE\npytest a')
+        self.assertEqual((text.count('build rule'), text.count('test rule')), (500, 0))
+        self.assertIn('worker-pages/test.md), the rules of the step you just began. Read that whole file now', text)
+        self.assertLess(len(text.encode()), rr.STEP_LIMIT + 300)
+
+    def test_an_edit_made_in_the_shell_is_an_edit(self):
+        for n, command in enumerate(("cat > a.py <<'E'\nx\nE", 'echo x >> "$D/a.txt"', "sed -i '' s/a/b/ a.py", 'git commit -qF m', 'x | tee a.py')):
+            self.start(str(n))
+            self.assertIn('build rule', self.call('Bash', str(n), command=command), command)
+        for command in ('ls 2>/dev/null', 'python3 a.py 2>&1 | head', 'grep "a -> b" x', 'cat a > /dev/null', 'git log --format=%h..HEAD', 'x > /tmp/out'):
+            self.assertEqual(self.call('Bash', command=command), '', command)
+
+    def test_a_page_the_agent_opened_itself_is_not_sent_and_its_change_is(self):
+        self.assertEqual(self.call('Read', file_path=str(self.root / 'worker-pages/build.md')), '')
+        self.assertEqual(self.call('Edit', file_path='/x/a.py'), '')
+        self.assertEqual(self.call('Bash', command='ls x && cat ~/.agents/worker-pages/test.md worker-pages/review.md'), '')
+        self.assertEqual(self.call('Bash', command='gh pr create'), '')
+        self.call('Bash', command='cat worker-pages/merge.md | wc -c')
+        self.assertIn('merge rule', self.call('Bash', command='gh pr ready 5'))
+        self.assertEqual(self.call('Bash', command='pytest a'), '')
+        self.write(rr.STEP_PAGE % 'build', 'build rule v2\n')
+        self.assertIn('- build rule v1\n+ build rule v2', self.call('Bash', command='ls'))
+
+    def test_a_long_page_is_named_and_a_compaction_brings_the_pages_again(self):
+        self.write(rr.STEP_PAGE % 'build', 'long rule\n' * 2000)
+        text = self.call('Edit', file_path='/x/a.py')
+        self.assertIn(str(self.root / 'worker-pages/build.md'), text)
+        self.assertIn('Read that whole file now', text)
+        self.assertLess(len(text), 400)
+        self.assertIn('test rule', self.call('Bash', command='pytest a'))
+        self.start(source='resume')
+        self.assertEqual(self.call('Bash', command='pytest a'), '')
+        self.start(source='compact')
+        self.assertIn('test rule', self.call('Bash', command='pytest a'))
+
+    def test_a_worker_with_every_rule_gets_no_step_page(self):
+        os.environ['AGENT_WORKER_START_TEXT'] = 'full'
+        self.start('two')
+        self.assertEqual(self.call('Edit', 'two', file_path='/x/a.py'), '')
+        self.write('rules/a.md', 'keep\nnew line\n')
+        self.assertIn('+ new line', self.prompt('two'))
 
 
 if __name__ == '__main__':

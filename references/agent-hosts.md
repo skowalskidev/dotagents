@@ -363,6 +363,24 @@ an idle agent is counted apart and reads the change at its next prompt.
 DO restart (§ Restart the whole fleet) only for a row marked Restart.
 TEST: `bin/rules_reread.test.py`; every row links its owner's page or names the measurement.
 
+### The short start of a worker (trial, off by default)
+
+A worker loads every rule at its start: 30,860 tokens measured on Opus, 25 Dec 2026. With this machine's switch on it starts with
+`worker-pages/start/CLAUDE.md` in place of `CLAUDE.md` and `rules/*.md`, and reads the page of a step at that step. The pages are
+generated from the rules and `contracts/rule_map.json` by `python3 bin/config_text.py map --refresh`; `map --check` fails when they are older.
+- DO switch it on for one machine with `touch ~/.config/agents/worker-start-pages`, off with `rm` of that file. Running sessions keep the start they had.
+- It applies to a managed Claude worker (`worker_launch.py`) with an implementer, verifier, mechanic, lead or designer job. A reviewer,
+  a judge, a headless helper, a Codex worker and a start with its own `--add-dir` load every rule, as before.
+- How: Claude Code's own [`claudeMdExcludes`, `--add-dir` and `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD`](https://code.claude.com/docs/en/memory).
+  Hooks, skills, login and permission mode stay; the page folder is denied for edits. `--append-system-prompt-file` was rejected: the worker's subagents lose the text.
+- The launcher asks each new Claude Code build once (`/context`, no model call) whether it loads that page and no other rule file; on any doubt every rule loads.
+  Claude Code 2.1.358 loads no memory file below `/private/tmp`.
+- `bin/rules_reread.py` hands over the page of a step after the first tool call of that step (a page over 8 KB by its path). No tool call shows
+  the start of planning, a hand-back with no written report, or a merge before `gh pr merge` runs: the line in the start page covers those.
+DO compare with `python3 bin/kpi.py models` § `startText`: start tokens, first reply, corrections, missed asks and refusals, full against short.
+DON'T keep it when a safety rule is lost, or missed asks, corrections or the median time go up. TEST: `bin/claude-launch.test.py`,
+`bin/rules_reread.test.py` and `bin/config-land-check.test.py` (`worker_pages`).
+
 ## Restart the whole fleet
 
 Simon's words, 2026-12-22: "so let's pause everything so i can restart all sessions because they don't have the new model".

@@ -345,7 +345,8 @@ def publish_first_worker_prompt(payload):
         marker.touch(mode=0o600, exist_ok=False)
         import orchestrator_log
         row = dict(t='claude_worker_first_task', epoch=first[0], launch_id=launch_id,
-                   host_os=sys.platform, brief_matches=first[1] == digest)
+                   host_os=sys.platform, brief_matches=first[1] == digest,
+                   start_text=os.environ.get('AGENT_WORKER_START_TEXT', 'full'))
         destination = Path(orchestrator_log.log_path())
         destination.parent.mkdir(parents=True, exist_ok=True)
         flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NONBLOCK | os.O_NOFOLLOW

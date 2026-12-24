@@ -1103,7 +1103,7 @@ for provider in ('anthropic','openai'):
     command=state['runs'][0] if state['runs'] else []
     check(rc==0 and len(state['runs'])==1 and any(value.startswith('AGENT_WORKER_LAUNCH_ID=') for value in command)
           and any(value.startswith('AGENT_WORKER_BRIEF_SHA256=') for value in command)
-          and 'AGENT_DELEGATED_WORKER=1' in command,
+          and 'AGENT_DELEGATED_WORKER=1' in command and [v for v in command if v.startswith('AGENT_WORKER_ROLE=')]==['AGENT_WORKER_ROLE=implementer'],
           provider+' terminal lost its role marker or launch-brief provenance')
 
 # A caller that runs on a login folder of its own does not hand it to work that runs on the default login.

@@ -1385,7 +1385,7 @@ def launch_worker(args, run, sleep, placement, before_start):
         named = any(pair.startswith(boundaries.LOGIN_ENV['claude'] + '=') for pair in environment)
         unset = [] if ssh_on or named else default_login(provider)
         cmd += ['--label', 'launch_id=' + args.launch_id, '--label', 'profile=' + profile, *scope, '--outlive-parent', 'env', *unset, 'AGENT_DELEGATED_WORKER=1',
-                'AGENT_WORKER_LAUNCH_ID=' + args.launch_id,
+                'AGENT_WORKER_LAUNCH_ID=' + args.launch_id, 'AGENT_WORKER_ROLE=' + args.role,
                 'AGENT_WORKER_BRIEF_SHA256=' + hashlib.sha256(' '.join(args.brief.lower().split()).encode()).hexdigest(),
                 *environment, launcher, *agent_setup.launch_flags(provider, args.role),
                 args.brief]

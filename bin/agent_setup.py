@@ -7,12 +7,15 @@ OpenAI resolves by rank in the live Codex model cache. This is the one resolver 
 """
 import argparse
 from datetime import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 import sys
+import tempfile
 import time
 
 # Complexity mapping (the only place this is decided):
@@ -82,6 +85,77 @@ def worker_context(environment=None, root=None):
     if env.get(MANAGED_WORKER_MARKER) and env.get(WORKER_PAGE_DELIVERY) != 'brief':
         return 'Session role: delegated worker (AGENT_DELEGATED_WORKER=1).\n' + page
     return notice + '\n\n' + safeguard
+
+
+START_SWITCH = '~/.config/agents/worker-start-pages'  # this machine's switch; no file = every worker loads all rules, as before
+START_SWITCH_AT = 'AGENT_WORKER_START_SWITCH'  # another path for it, for tests
+START_TEXT = 'AGENT_WORKER_START_TEXT'  # 'short' in a session that started with worker-pages/start, 'full' when the switch is on and it did not
+START_FOLDER = 'worker-pages/start'
+EXTRA_MEMORY = 'CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD'
+WORKER_JOBS = ('implementer', 'verifier', 'mechanic', 'lead', 'designer')  # a reviewer needs other rules
+
+
+def short_starts_on(environment):
+    return Path(environment.get(START_SWITCH_AT) or START_SWITCH).expanduser().is_file()
+
+
+def short_start(args, cwd, environment, root):
+    """What Claude Code needs to start this worker with worker-pages/start in place of CLAUDE.md and rules/, or None.
+
+    Its own settings do it (https://code.claude.com/docs/en/memory): claudeMdExcludes drops the full pages, --add-dir with
+    EXTRA_MEMORY loads the start page, also in the worker's subagents. The deny keeps that folder as closed as before."""
+    env, root = environment, Path(root).resolve()
+    folder, own = root / START_FOLDER, '--add-dir=' + str(root / START_FOLDER)
+    args = [a for a in args if a != own]  # a restarted session brings its flags along
+    head = args[:args.index('--')] if '--' in args else args
+    if not short_starts_on(env) or not env.get(MANAGED_WORKER_MARKER) or env.get('AGENT_ROLE') == 'judge':
+        return None
+    if (env.get('AGENT_WORKER_ROLE') not in WORKER_JOBS or not (folder / 'CLAUDE.md').is_file()
+            or any(a == '--add-dir' or a.startswith('--add-dir=') for a in head)):  # EXTRA_MEMORY would load that folder's rules too
+        return None
+    homes = {Path.home() / '.claude', Path(env.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude')}
+    homes |= {home.resolve() for home in homes}
+    pages = [str(home / name) for home in sorted(homes) for name in ('CLAUDE.md', 'rules/**')]
+    pages += [str((home / name).resolve()) + tail for home in sorted(homes) for name, tail in (('CLAUDE.md', ''), ('rules', '/**'))]
+    checkout = subprocess.run(['git', '-C', str(cwd), 'rev-parse', '--show-toplevel'], capture_output=True, text=True).stdout.strip()
+    for tree in filter(None, (str(root), checkout)):
+        if (Path(tree) / START_FOLDER).is_dir():  # work on this config: its own CLAUDE.md is the same index once more
+            pages += [str(Path(tree) / name) for name in ('CLAUDE.md', 'AGENTS.md', 'rules/**')]
+    return {'folder': str(folder), 'args': [own, *args], 'excludes': list(dict.fromkeys(pages)), 'deny': 'Edit(/' + str(folder) + '/**)'}
+
+
+def start_page_loads(binary, short, settings, environment):
+    """Whether this Claude Code build really loads the start page and none of the full rules: its own /context list,
+    read once per build and page without a model call. A worker never starts on a page nobody saw load."""
+    page = Path(short['folder']) / 'CLAUDE.md'
+    state = Path(environment.get('AGENT_PROMPT_STATE') or Path.home() / '.agents/state/prompt-hooks') / 'worker-start'
+    config = environment.get('CLAUDE_CONFIG_DIR') or ''
+    key = hashlib.sha256('\0'.join([str(Path(binary).resolve()), config, str(page), page.read_text(), *short['excludes']]).encode()).hexdigest()[:24]
+    record = state / (key + '.json')
+    try:
+        seen = json.loads(record.read_text())
+        if seen['loads'] or time.time() - seen['at'] < 3600:
+            return seen['loads']
+    except (OSError, ValueError, KeyError):
+        pass
+    env = {k: v for k, v in environment.items() if k not in (MANAGED_WORKER_MARKER, 'AGENT_CLAUDE_FIRST_TASK')}
+    env.update({EXTRA_MEMORY: '1', 'AGENT_DELEGATED_WORKER': '1'})
+    probe = json.dumps({'claudeMdExcludes': settings['claudeMdExcludes'], 'disableAllHooks': True})
+    try:
+        with tempfile.TemporaryDirectory(prefix='agent-start-page-') as empty:
+            said = subprocess.run([binary, '--add-dir=' + short['folder'], '--settings', probe, '--strict-mcp-config', '--no-session-persistence',
+                                   '-p', '/context all'], cwd=empty, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError):
+        said = ''
+    pages = re.findall(r'^\| \w+ \| (/\S.*?\.md) \| [\d.]+k? \|$', said, re.M)
+    loads = pages == [str(page)]
+    try:
+        import atomic_file
+        state.mkdir(mode=0o700, parents=True, exist_ok=True)
+        atomic_file.write_text(record, json.dumps({'loads': loads, 'at': time.time(), 'pages': pages}), mode=0o600)
+    except OSError:
+        pass
+    return loads
 
 
 def worker_role_envelope(text):

@@ -104,6 +104,7 @@ class PromptBudget(unittest.TestCase):
                 prompt_hook.publish_first_worker_prompt(self.payload)
             rows = list(map(json.loads, path.read_text().splitlines()))
             self.assertEqual([r['brief_matches'] for r in rows], [True, False])
+            self.assertEqual([r['start_text'] for r in rows], ['full', 'full'])
             self.assertEqual({r['host_os'] for r in rows}, {sys.platform})
             self.assertEqual({r['epoch'] for r in rows}, {1797444900.0})
             self.assertNotIn('second task', path.read_text())

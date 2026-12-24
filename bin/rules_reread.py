@@ -32,6 +32,18 @@ QUIET_S = 600           # an agent with no terminal status counts as idle after 
 EVENTS = ('SessionStart', 'UserPromptSubmit', 'PostToolUse')
 PAGE = 'skills/sk/skills/%s/SKILL.md'
 ENTRY = 'dotfiles/global-AGENTS.md'  # the file Codex loads for itself, once per run
+START_PAGE = 'worker-pages/start/CLAUDE.md'  # all a worker loads of the rules where its start is short (agent_setup.short_start)
+STEP_PAGE = 'worker-pages/%s.md'
+STEP_LIMIT = 8 * 1024   # a step page up to here comes whole; Claude Code shows 10,000 characters of a hook's text
+EDITS = ('Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'apply_patch')
+STEP_SKILLS = (('merge', r'ship-(?:check-merge|merge|finish)|agent-config-sync'), ('end', r'meta-cleanup-worktrees|agent-config-self-optimize'),
+               ('review', r'ship-'), ('test', r'test-'), ('plan', r'plan-|work-does-this-make-sense|work-full-detailed'))
+STEP_COMMANDS = (('after-merge', r'\bgh pr merge\b'), ('merge', r'\bgh pr ready\b|config-land-check\.py|config_land_queue\.py'),
+                 ('review', r'\bgh pr create\b'), ('end', r'session_learning\.py|worker-reports/'),
+                 ('test', r'\b(?:jest|vitest|pytest|xcodebuild|playwright test)\b|\b(?:flutter|cargo|go|npm|pnpm|yarn|bun|deno)(?: run)? (?:test|build)\b'
+                          r'|\.test\.(?:py|sh|[cm]?[jt]sx?)\b|\bunittest\b'),
+                 # an edit made in the shell: a file written, changed in place or committed
+                 ('build', r'(?:^|[^0-9&>=<-])>>?\s*(?!/dev/|&|/(?:private/)?tmp/)["\'$~\w./]|\bsed\s+(?:-\w+\s+)*-i|\btee\s|\bgit commit\b|\bwrite_text\('))
 STYLES = 'output-styles'  # Claude Code puts the chosen one in the system prompt at start
 LEAD = ('CONFIG CHANGED on this machine since this session loaded it (~/.agents). Only the changed lines follow: '
         '"-" was removed, "+" was added. They replace what the session holds, from now on. No restart and no '
@@ -71,9 +83,17 @@ def roles():
     return {row['role']: PAGE % row['skill'] for row in rows if row.get('skill')}
 
 
-def tracked(role, host):
-    """The files a session of this role and host has always loaded."""
+def short():
+    """This session started with the worker start page in place of the full rules (bin/claude-launch.py)."""
+    return os.environ.get('AGENT_WORKER_START_TEXT') == 'short'
+
+
+def tracked(role, host, page_only=False, steps=()):
+    """The files a session of this role and host has always loaded, plus the step pages it was given."""
     base = root()
+    if page_only and host == 'claude':
+        page = roles().get(role) if role else None
+        return ([START_PAGE, *steps] + [STYLES + '/' + p.name for p in sorted((base / STYLES).glob('*.md'))] + ([page] if page else []))
     rels = ['CLAUDE.md'] + sorted('rules/' + name for name in os.listdir(base / 'rules') if name.endswith('.md'))
     if host == 'codex':
         rels.append(ENTRY)
@@ -235,7 +255,7 @@ def held_at(when, rels):
         sha = found.stdout.decode().strip()
         if found.returncode or not sha or b'only goes back' in found.stderr:
             return None  # older than the reflog: git would answer with its oldest entry, which is a guess
-        listed = git('ls-tree', '--name-only', sha, 'rules/').stdout.decode().split()
+        listed = [] if START_PAGE in rels else git('ls-tree', '--name-only', sha, 'rules/').stdout.decode().split()
         rels = rels + [rel for rel in listed if rel.endswith('.md') and rel not in rels]
         asked = ''.join('%s:%s\n' % (sha, rel) for rel in rels).encode()
         out, files, at = git('cat-file', '--batch', given=asked).stdout, {}, 0
@@ -313,7 +333,7 @@ def prune():
 
 
 def fresh(sid, host, role, now_files, rels):
-    return {'session': sid, 'host': host, 'role': role, 'files': now_files, 'stamps': stamps(rels),
+    return {'session': sid, 'host': host, 'role': role, 'files': now_files, 'stamps': stamps(rels), **({'short': True, 'steps': []} if short() else {}),
             'since': time.time(), 'pid': agent_pid(host), 'terminal': os.environ.get('HC_TERMINAL_ID', '')}
 
 
@@ -323,7 +343,8 @@ def start(payload, sid, host, path, record):
     the start hook adds again."""
     source = payload.get('source') or 'startup'
     role = marked_role(sid, record if source in ('compact', 'resume') else None)
-    rels = tracked(role, host)
+    steps = (record or {}).get('steps', []) if source == 'resume' else []  # a compaction drops the step pages: they come again
+    rels = tracked(role, host, short(), steps)
     files = current(rels)
     if record and source in ('compact', 'resume'):
         page = roles().get(role) if role else None
@@ -334,6 +355,9 @@ def start(payload, sid, host, path, record):
             if rel and rel in record['files']:
                 files[rel] = record['files'][rel]
     made = fresh(sid, host, role, files, rels)
+    if steps and short():
+        made['steps'] = steps
+        files.update({rel: record['files'][rel] for rel in steps if rel in record['files']})
     if files != current(rels):
         made['stamps'] = {}  # compare again at the next event: something here is still the old version
         made['since'] = record.get('since', made['since'])
@@ -345,7 +369,7 @@ def first_sight(payload, sid, host, path):
     """A session with no record ran before this code (or its record was pruned): what it holds is what the
     checkout held when it started; unknown, it holds today's text and hears the next change."""
     role = invoked(payload) or marked_role(sid, None) or labelled_role()
-    rels = tracked(role, host)
+    rels = tracked(role, host, short())
     when = started_at(payload.get('transcript_path') or '')
     held = held_at(when, rels) if when else None
     made = fresh(sid, host, role, held[0] if held else current(rels), rels)
@@ -358,7 +382,7 @@ def first_sight(payload, sid, host, path):
 def deliver(payload, sid, host, path, record, limit):
     loading = invoked(payload)
     role = loading or marked_role(sid, record)
-    rels = tracked(role, host)
+    rels = tracked(role, host, record.get('short'), record.get('steps', ()))
     page = roles().get(role) if role else None
     if page and (loading or page not in record['files']):
         # the page is being loaded now, or the role became known now: the session holds today's version
@@ -389,6 +413,50 @@ def deliver(payload, sid, host, path, record, limit):
         return text
 
 
+def steps_of(payload):
+    """The steps a tool call belongs to, for a worker that started without their rules; [] when the call does not say."""
+    tool, given = payload.get('tool_name'), payload.get('tool_input')
+    given = given if isinstance(given, dict) else {}
+    if tool in EDITS:
+        return ['end' if '/worker-reports/' in str(given.get('file_path')) else 'build']
+    if tool == 'Skill':
+        return [step for step, words in STEP_SKILLS if re.search(words, str(given.get('skill') or ''))][:1]
+    return [step for step, words in STEP_COMMANDS if re.search(words, str(given.get('command') or ''))]
+
+
+def opened(payload):
+    """The step pages this call showed the agent by itself: a Read, or a `cat` that is not piped on."""
+    given = payload.get('tool_input') if isinstance(payload.get('tool_input'), dict) else {}
+    shown = [str(given.get('file_path') or '')] if payload.get('tool_name') == 'Read' else re.findall(
+        r'(?:^|[;&\n])\s*cat\s+([^;&|\n]*)(?=$|[;&\n])', str(given.get('command') or ''))
+    return re.findall(r'worker-pages/([a-z-]+)\.md', ' '.join(shown))
+
+
+def step_pages(payload, path, room):
+    """The pages of the steps this call begins, once per session: the text when it fits, else the one line that names it."""
+    seen = opened(payload)
+    wanted = {STEP_PAGE % step: step in seen for step in dict.fromkeys([*seen, *steps_of(payload)]) if (root() / (STEP_PAGE % step)).is_file()}
+    if not wanted:
+        return ''
+    with path.with_suffix('.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        record = load(path)
+        new = [rel for rel in wanted if record and record.get('short') and rel not in record.get('steps', [])]
+        if not new:
+            return ''
+        record['steps'] = [*record.get('steps', []), *new]
+        record['files'].update(current(new))
+        record['stamps'].update(stamps(new))
+        save(path, record)
+    parts = []
+    for rel in sorted((rel for rel in new if not wanted[rel]), key=lambda rel: (root() / rel).stat().st_size, reverse=True):
+        text, lead = (root() / rel).read_text(), 'STEP PAGE (%s/%s), the rules of the step you just began. ' % (root(), rel)
+        whole = lead + 'They bind you from now on:\n\n' + text
+        parts.append(whole if len(whole.encode()) <= room else lead + 'Read that whole file now, before your next step.')
+        room -= len(parts[-1].encode()) + 2
+    return '\n\n'.join(parts)
+
+
 def event(payload, room=LIMIT):
     """The text to add to this hook event, or ''. `room` is what the host still has for context in this event."""
     try:
@@ -405,7 +473,11 @@ def event(payload, room=LIMIT):
             start(payload, sid, host, path, record)
             return ''
         record = record or first_sight(payload, sid, host, path)
-        return deliver(payload, sid, host, path, record, max(0, min(LIMIT, room)))
+        room = max(0, min(LIMIT, room))
+        text = deliver(payload, sid, host, path, record, room)
+        if name == 'PostToolUse' and record.get('short'):
+            text = '\n\n'.join(filter(None, [text, step_pages(payload, path, STEP_LIMIT - len(text.encode()))]))
+        return text
     except Exception as error:  # a config notice never costs a prompt or a tool call
         log(error)
         return ''
@@ -443,7 +515,7 @@ def behind():
             key = pid or path.name
             if key in agents and agents[key]['seen'] >= seen:
                 continue
-            rels = tracked(record.get('role'), record.get('host'))
+            rels = tracked(record.get('role'), record.get('host'), record.get('short'), record.get('steps', ()))
             for rel in rels:
                 if rel not in digests:
                     try:

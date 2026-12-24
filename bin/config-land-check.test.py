@@ -8,9 +8,11 @@ bounded wait ends non-zero; a killed holder releases the lock; a suite pass reco
 is reused and one for another or a stale tree is not; a suite timeout under load, or a suite exit 75,
 gets one retry and a named failure gets one confirming rerun.
 """
+import hashlib
 import importlib.util
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -2312,6 +2314,74 @@ def test_a_log_that_cannot_be_written_never_stops_the_refresh():
         check(result.returncode == 0 and ct.rule_map_problems(root) == [], f'a log that is a folder stopped the command: {result}')
 
 
+def test_the_worker_pages_hold_every_rule_once_in_its_own_words():
+    sys.path.insert(0, str(SCRIPT.parent))
+    import config_text as ct
+    root = SCRIPT.parent.parent
+    topics, always, rows = ct.read_rule_map(root)
+    pages, at = ct.worker_pages(root), {}
+    flat = {path: ct.norm(re.sub(r'(?m)^#+ .*$', '', text)) for path, text in pages.items()}
+    owners = {(r['file'], r['hash']): r for r in rows}
+    for file in {r['file'] for r in rows if ct.always_loaded(r['file'])}:
+        home = None
+        for _, _, said, _ in ct.rule_pieces((root / file).read_text()):
+            row = owners[file, hashlib.sha256(said.encode()).hexdigest()[:12]]
+            before, home = home, ct.worker_page_of(row, always)
+            if ct.RULE_CHECK.match(said) and home != 'start' and before not in (None, 'other'):
+                home = before
+            want = ct.START_PAGE if home == 'start' else ct.worker_page(home)
+            found = [path for path, text in flat.items() if said in text]
+            check(want in found and (len(found) == 1 or len(said) < 60), f'on one page, word for word: {file}: {said[:70]} {found}')
+            at.setdefault(home, set()).add(row['topic'])
+    check(set(always) <= at['start'] and not set(always) & set().union(*(t for home, t in at.items() if home != 'start')),
+          f'safety, spend, credentials, production and boundary rules are all in the start text: {at}')
+    late = [r['text'] for r in rows if r['topic'] in ('asks', 'shell', 'waits') and {'all', 'worker'} & set(r['needed_by'])
+            and ct.always_loaded(r['file']) and ct.worker_page_of(r, always) != 'start']
+    check(not late, f'finishing every ask, safe shell and waits bind from the first minute: {late}')
+    check(all('`~/.agents/' + path + '`' in pages[ct.START_PAGE] for path in pages if path != ct.START_PAGE), 'the start page names every other page')
+    start = len(pages[ct.START_PAGE].encode())
+    check(start < 28_000, f'the start page stays near 8,000 to 10,000 tokens: {start} bytes')
+
+
+def test_the_worker_pages_follow_the_rules():
+    with tempfile.TemporaryDirectory() as tmp:
+        ct, root = rule_map_repo(tmp)
+        order = [sys.executable, str(SCRIPT.parent / 'config_text.py'), 'map', '--root', str(root)]
+        topics, always, rows = ct.read_rule_map(root)
+        next(r for r in rows if r['text'].startswith('TEST: the rope'))['step'] = 'test'
+        ct.write_rule_map(root, topics, always, rows)
+        run = lambda flag: subprocess.run([*order, flag], capture_output=True, text=True, env={**os.environ, 'AGENT_ORCHESTRATOR_LOG': str(Path(tmp) / 'log')})
+        missing = run('--check')
+        check(missing.returncode == 1 and 'worker-pages/start/CLAUDE.md: missing' in missing.stderr, f'missing pages: {missing}')
+        check(run('--refresh').returncode == 0 and run('--check').returncode == 0, 'one command writes them')
+        start, build, other = ((root / name).read_text() for name in (ct.START_PAGE, ct.worker_page('build'), ct.worker_page('other')))
+        check('DO ask before paying for a ticket.' in start and 'north pier' not in start and '### Boats' in build and 'north pier. TEST: the rope\nholds.' in build,
+              f'each rule on the page of its step, its TEST with it: {start} {build}')
+        topics, always, rows = ct.read_rule_map(root)
+        for row in rows:
+            if row['topic'] in ('money', 'boats'):
+                row['needed_by'] = ['orchestrator']
+        ct.write_rule_map(root, topics, always, rows)
+        moved = ct.worker_pages(root)
+        check('north pier' in moved[ct.worker_page('other')] and 'paying for a ticket' in moved[ct.START_PAGE],
+              'a rule no worker needs is kept on the last page; one of an always topic never leaves the start')
+        for row in rows:
+            if row['topic'] == 'money':
+                row['needed_by'] = ['all']
+        ct.write_rule_map(root, topics, always, rows)
+        check(run('--refresh').returncode == 0, 'a map that fits again')
+        page = root / 'rules/a.md'
+        page.write_text(page.read_text().replace('tie the boat to the north pier.', 'tie the boat (same file, § Tie a boat).'))
+        ct.refresh_rule_map(root)
+        stale = run('--check')
+        check(stale.returncode == 1 and 'worker-pages/other.md: older than the rules' in stale.stderr and '--refresh' in stale.stderr, f'pages older than a rule: {stale}')
+        run('--refresh')
+        check('§ Tie a boat). [`references/boats.md § Tie a boat`]' in (root / ct.worker_page('other')).read_text(), f'a pointer to the rule above names its page: {(root / ct.worker_page("other")).read_text()}')
+        (root / 'worker-pages/lunch.md').write_text('by hand')
+        check('worker-pages/lunch.md: no longer generated' in run('--check').stderr and run('--refresh').returncode == 0
+              and not (root / 'worker-pages/lunch.md').exists(), 'a page nobody generates goes')
+
+
 def test_reworded_records_ignore_unprotected_files():
     import config_text as ct
     old = {'rules/a.md': 'Keep the cap at most 4.5 GiB.'}
@@ -2420,6 +2490,7 @@ def main():
              test_timeout_then_one_assertion_has_no_rollback_confirmation, test_post_merge_expiry_retry_uses_original_budget,
              test_the_rule_cutter_covers_every_byte_of_a_page, test_a_rule_without_a_row_is_refused_and_one_command_repairs_the_map,
              test_the_rule_map_shows_owners_and_what_a_role_never_needs, test_a_log_that_cannot_be_written_never_stops_the_refresh,
+             test_the_worker_pages_hold_every_rule_once_in_its_own_words, test_the_worker_pages_follow_the_rules,
              test_native_runner_separates_diagnostics_and_platform_skips_from_full_passes,
              test_post_merge_checks_pass_with_a_marshal_parent,
              test_killed_holder_releases_the_lock, test_main_change_to_the_reviewed_lines_needs_a_new_review,

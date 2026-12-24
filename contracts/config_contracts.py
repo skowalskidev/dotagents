@@ -110,6 +110,12 @@ CONTRACTS: dict[str, dict] = {
                      "Safety, spend, credentials, production writes and the work/personal boundary stay in every role's start text (bin/config-land-check.test.py).",
                      "enforced_by names a check only when it acts on the rule's behaviour; part: true says it covers some of it; a new rule claims none until somebody reads it."],
     },
+    "worker-pages/start/CLAUDE.md": {
+        "mission": "A worker starts with the rules it needs for the whole task and reads the others at their step, so no rule is lost and the start costs fewer tokens.",
+        "purpose": "Generated start page and step pages of a worker, used only on a machine whose switch is on.",
+        "criteria": ["Every rule of CLAUDE.md and rules/ is on exactly one page in its own words; safety, spend, credentials, production and boundary rules are on the start page (bin/config-land-check.test.py).",
+                     "The pages are written by config_text.py map --refresh only; map --check, and with it the contract test, fails when a page is older than a rule."],
+    },
     "hooks/bash-after.sh": {
         "mission": "The checks after a Bash command cost one start, on a busy machine too.",
         "purpose": "The one PostToolUse hook for Bash: hands the call to hooks/bash-guards.sh after, which runs contracts/bash_after.json from one start.",
@@ -341,6 +347,7 @@ CONTRACTS: dict[str, dict] = {
             "Records apply oldest first; unreadable records only hint beside uncovered sentences. records --root DIR --base REV suggests exact JSON strings with a refused REASON placeholder (bin/config-land-check.test.py).",
             "Whole-range removed sentences name exact Reworded reasons; verbatim moves, wrapping and added sentences pass, in KPIS.md too, with no further approval step (bin/config-land-check.test.py).",
             "map shows every rule by topic, owner, enforcer, reader and step, with the bytes a role loads and never needs; map --check fails on a rule without a row; map --refresh repairs changed words, moved lines, renamed sections and merge conflicts in one command and keeps each rule's class (bin/config-land-check.test.py).",
+            "map --refresh also writes worker-pages/ from the rules and the map, and map --check names each page that is missing, older or left over (bin/config-land-check.test.py).",
             "Each new quote lands as text: a privateNames match, an added binary or media file, embedded media, or no affirmative second reader refuses the landing, and a refusal never prints the name (bin/config-land-check.test.py).",
             "A Reworded record writes [private name] for a word of the private list, and dotfiles/secret-scan.sh refuses every listed name in an added line or a commit text (dotfiles/secret-scan.test.sh).",
         ],
@@ -578,6 +585,7 @@ CONTRACTS: dict[str, dict] = {
             "Disable auto-mode-setup only for delegated Claude workers. Preserve the first task, native permission settings and interactive preferences. Apply native validation to a single worker flag layer, retaining usable settings and continuing past a rejected optional layer. Size the serialized file before launch and stop if the combined settings exceed the native limit.",
             "Keep temporary merged settings private and clean them after normal exit; forward signals to the child.",
             "Mark a -p/--print run AGENT_DELEGATED_WORKER=1; never mark an interactive or streaming session or a print run carrying AGENT_SESSION_RESUMED=1 (a by-hand resume continuing a main session).",
+            "Without ~/.config/agents/worker-start-pages every start is what it was. With it a managed worker loads worker-pages/start in place of the full rules, keeps its hooks, skills, login and permission rules plus one deny on that folder, and loads every rule when the build does not load that page alone (bin/claude-launch.test.py).",
             "Run the native install's active Claude Code (the ~/.local/bin/claude symlink), then PATH; a delegated worker launches at agent_runtime.WORKER_NICE, a role agent at its own priority (bin/claude-launch.test.py).",
         ],
     },
@@ -900,6 +908,7 @@ CONTRACTS: dict[str, dict] = {
             "A compaction or resume takes CLAUDE.md and rules as read and keeps an invoked role page at the version it holds, except the worker page the start hook adds again (Compaction, Codex).",
             "Past 6 KB, or the room the host has left, the notice lists the files and one command that prints every changed line (Size). An unchanged session gets nothing and no git or network call.",
             "An in-process subagent, a headless Claude helper and a judge get nothing; any error says nothing to the session and is logged (WhoNeedsNothing). `machine_allocator.py status` counts live agents behind per machine, idle ones apart (WhoIsBehind).",
+            "A worker with the short start hears about its start page and the step pages it holds, not about rule files it never loaded, and gets the page of a step once, after the first tool call of that step, again after a compaction (bin/rules_reread.test.py).",
         ],
     },
     "bin/wait_beacon.py": {
@@ -4244,6 +4253,7 @@ CONTRACTS: dict[str, dict] = {
             "Reports wall minutes; SLO verdicts use counts only.",
             "Measures answer accuracy: quality.correctedAnswerRate counts requests whose answer Simon challenged or the agent corrected, quality.unneededHumanSteps counts steps later found unnecessary, each against its KPIS.md target (bin/kpi.test.py test_answer_accuracy_slis).",
             "bin/kpi.test.py drives it on a synthetic transcript.",
+            "models shows workers with the full and the short start side by side: start tokens, first reply, minutes, corrections, missed asks and refusals; the start text is read from Claude Code's own list of loaded files (bin/kpi.test.py).",
         ],
     },
     "output-styles/tldr.md": {

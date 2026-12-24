@@ -214,6 +214,34 @@ def run_with_settings(binary, args, settings, cwd):
                     child.wait()
 
 
+def start_with_page(binary, args, cwd, excludes):
+    """The worker start text of worker-pages/ when this machine's switch is on (agent_setup.short_start); else, and on
+    any doubt, None: the worker then starts with every rule, as without the switch."""
+    given = os.environ.pop(agent_setup.START_TEXT, None)
+    if given == 'short':  # inherited from the worker that starts this one
+        os.environ.pop(agent_setup.EXTRA_MEMORY, None)
+    if not agent_setup.short_starts_on(os.environ):
+        return None
+    os.environ[agent_setup.START_TEXT] = 'full'
+    try:
+        short = agent_setup.short_start(args, cwd, os.environ, ROOT)
+        if not short:
+            return None
+        settings, args = merged_settings(short['args'], cwd, [*excludes, *short['excludes']], True)
+        permissions = settings.setdefault('permissions', {})
+        deny = permissions.setdefault('deny', []) if isinstance(permissions, dict) else None
+        if not isinstance(deny, list):
+            raise ValueError('permissions.deny must be a list')
+        permissions['deny'] = [*deny, short['deny']]
+        if not agent_setup.start_page_loads(binary, short, settings, os.environ):
+            raise ValueError('this Claude Code build does not load it alone')
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        print('agent config: worker start page skipped, all rules load: ' + str(error), file=sys.stderr)
+        return None
+    os.environ.update({agent_setup.START_TEXT: 'short', agent_setup.EXTRA_MEMORY: '1'})
+    return settings, args
+
+
 def executable():
     own = Path(__file__).resolve()
     explicit = os.environ.get('AGENT_CLAUDE_BIN')
@@ -262,6 +290,10 @@ def launch():
         if delegated:
             agent_setup.worker_context(os.environ, ROOT)
         excludes = exclusion_patterns(cwd) if manifest.get('ignoreProjectInstructions', False) else []
+        paged = start_with_page(binary, args, cwd, excludes) if delegated else None
+        if paged:
+            status = run_with_settings(binary, paged[1], paged[0], cwd)
+            raise SystemExit(128 - status if status < 0 else status)
         if excludes or caller_settings > 1 or (delegated and caller_settings):
             native_single = binary if delegated and caller_settings == 1 and not excludes else None
             settings, args = merged_settings(args, cwd, excludes, delegated, native_single)

@@ -241,6 +241,91 @@ class LauncherTests(unittest.TestCase):
                 self.assertEqual(result.get('additionalContext','').count('DO preserve the fixture safeguard.'), expected,
                                  (event, source))
 
+    def paged_launch(self, argv, listed='PAGE', switch=True, **env):
+        """(argv, settings, environment) Claude Code was started with, from a real launch() on a fake build."""
+        import agent_setup
+        shared, seen = (self.base / 'shared').resolve(), []
+        (shared / 'worker-pages/start').mkdir(parents=True, exist_ok=True)
+        page = shared / 'worker-pages/start/CLAUDE.md'
+        page.write_text('start rules')
+        build, asked = self.base / 'claude', self.base / 'asked'
+        rows = {'PAGE': [page], 'NONE': [], 'BOTH': [page, '/h/rules/a.md']}[listed]
+        table = ''.join(f'| Project | {row} | 7.7k |\n' for row in rows)
+        build.write_text(f'#!/bin/sh\necho "$@" >> {asked}\ncat <<X\n### Memory Files\n\n{table}\nX\n')
+        build.chmod(0o755)
+        on = self.base / 'switch'
+        on.write_text('') if switch else on.unlink(missing_ok=True)
+        os.environ.update({'AGENT_WORKER_LAUNCH_ID': 'one', 'AGENT_WORKER_ROLE': 'implementer', 'AGENT_PROMPT_STATE': str(self.base / 'state'),
+                           agent_setup.START_SWITCH_AT: str(on), **env})
+        ran = lambda binary, args, settings, cwd: seen.append((args, settings, dict(os.environ))) or 0
+        with patch.object(launcher, 'ROOT', shared), patch.object(launcher, 'project', return_value=(None, {}, 'personal')), \
+             patch.object(launcher, 'executable', return_value=str(build)), patch.object(launcher, 'lower_worker_priority'), \
+             patch.object(agent_setup, 'worker_context'), patch.object(launcher.os, 'chdir'), \
+             patch.object(launcher.os, 'execve', side_effect=lambda binary, args, env: seen.append((args[1:], None, env))), \
+             patch.object(launcher, 'run_with_settings', side_effect=ran), patch.object(launcher.sys, 'argv', ['claude-launch.py', *argv]), \
+             contextlib.redirect_stderr(io.StringIO()):
+            try:
+                launcher.launch()
+            except SystemExit as status:
+                self.assertEqual(status.code, 0)
+        self.assertEqual(len(seen), 1)
+        self.probes = asked.read_text().splitlines() if asked.exists() else []
+        return seen[0]
+
+    def test_the_switch_gives_a_worker_the_start_page_and_keeps_everything_else(self):
+        mine = json.dumps({'permissions': {'allow': ['Read'], 'deny': ['Edit(/x)']}, 'claudeMdExcludes': ['/mine'], 'hooks': {'Stop': []}})
+        args, settings, env = self.paged_launch(['--settings', mine, '--model', 'm', 'task text'])
+        folder = str((self.base / 'shared').resolve() / 'worker-pages/start')
+        self.assertEqual(args, ['--add-dir=' + folder, '--model', 'm', 'task text'])
+        self.assertEqual(settings['permissions'], {'allow': ['Read'], 'deny': ['Edit(/x)', 'Edit(/' + folder + '/**)']})
+        self.assertEqual(settings['hooks'], {'Stop': []})
+        for wanted in ('/mine', str(self.home / '.claude/CLAUDE.md'), str(self.home / '.claude/rules/**'),
+                       str((self.base / 'shared').resolve() / 'rules/**')):
+            self.assertIn(wanted, settings['claudeMdExcludes'])
+        self.assertEqual((env['AGENT_WORKER_START_TEXT'], env['CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD']), ('short', '1'))
+        self.assertEqual(len(self.probes), 1)
+        again = self.paged_launch(['--add-dir=' + folder, '--model', 'm', 'again'])  # a restarted session brings the flag along
+        self.assertEqual((again[0], again[2]['AGENT_WORKER_START_TEXT']), (['--add-dir=' + folder, '--model', 'm', 'again'], 'short'))
+        self.assertEqual(len(self.probes), 1, 'one look per build and page')
+
+    def test_the_excluded_folder_follows_another_login_and_a_checkout_of_this_config(self):
+        other = self.base / 'login'
+        other.mkdir()
+        (self.base / 'real-rules').mkdir()
+        (other / 'rules').symlink_to(self.base / 'real-rules')
+        (self.project / 'worker-pages/start').mkdir(parents=True)
+        with contextlib.chdir(self.project) if hasattr(contextlib, 'chdir') else patch.object(launcher, 'launch_cwd', return_value=self.project):
+            _, settings, _ = self.paged_launch(['go'], CLAUDE_CONFIG_DIR=str(other))
+        for wanted in (other / 'CLAUDE.md', other / 'rules/**', (self.base / 'real-rules').resolve() / '**', self.project.resolve() / 'CLAUDE.md'):
+            self.assertIn(str(wanted), settings['claudeMdExcludes'])
+
+    def test_every_other_start_is_the_one_without_the_switch(self):
+        off = self.paged_launch(['--model', 'm', 'go'], switch=False)
+        self.assertNotIn('AGENT_WORKER_START_TEXT', off[2])
+        self.assertEqual(self.probes, [])
+        for name, env, argv in (('reviewer', {'AGENT_WORKER_ROLE': 'reviewer'}, []), ('no job named', {'AGENT_WORKER_ROLE': ''}, []),
+                                ('judge', {'AGENT_ROLE': 'judge'}, []), ('no managed worker', {'AGENT_WORKER_LAUNCH_ID': ''}, []),
+                                ('a folder of its own', {}, ['--add-dir', '/y'])):
+            with self.subTest(name), patch.dict(os.environ, {}):
+                plain, paged = (self.paged_launch(['--model', 'm', 'go', *argv], switch=switch, AGENT_DELEGATED_WORKER='1', **env) for switch in (False, True))
+                self.assertEqual(plain[:2], paged[:2])
+                self.assertEqual(paged[2]['AGENT_WORKER_START_TEXT'], 'full')
+                self.assertNotIn('CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD', paged[2])
+                self.assertEqual(self.probes, [])
+
+    def test_a_build_that_does_not_load_the_page_alone_keeps_every_rule(self):
+        for listed in ('NONE', 'BOTH'):
+            with self.subTest(listed), patch.dict(os.environ, {'AGENT_PROMPT_STATE': ''}):
+                off = self.paged_launch(['go'], switch=False)
+                args, settings, env = self.paged_launch(['go'], listed=listed, AGENT_PROMPT_STATE=str(self.base / listed))
+                self.assertEqual((args, settings), off[:2])
+                self.assertEqual(env['AGENT_WORKER_START_TEXT'], 'full')
+
+    def test_a_helper_of_a_short_worker_does_not_inherit_its_start(self):
+        _, _, env = self.paged_launch(['-p', 'helper'], AGENT_WORKER_START_TEXT='short', CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD='1')
+        self.assertEqual(env['AGENT_WORKER_START_TEXT'], 'full')
+        self.assertNotIn('CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD', env)
+
     def test_missing_worker_page_refuses_claude_before_exec_or_settings_run(self):
         with patch.dict(os.environ, {'AGENT_WORKER_LAUNCH_ID':'fixture-launch'}), \
              patch.object(launcher, 'ROOT', self.base / 'missing-config'), \

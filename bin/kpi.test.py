@@ -504,6 +504,34 @@ def test_model_runs_join_measure_and_apply():
               "apply changes one role and keeps its before, after and evidence")
 
 
+def test_the_two_start_texts_stand_side_by_side():
+    iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))  # noqa: E731
+    with tempfile.TemporaryDirectory() as td:
+        rows, now = [], time.time()
+        for name, page in (("short", "/c/worker-pages/start/CLAUDE.md"), ("full", "/c/rules/spend-approval.md"), ("none", "/repo/.claude/rules/x.md")):
+            log = Path(td) / f"{name}.jsonl"
+            said = lambda text, t, **more: dict(user(text, iso(t)), origin={"kind": "human"}, **more)  # noqa: E731
+            reply = lambda n, t: {"type": "assistant", "timestamp": iso(t), "effort": "high", "message": {  # noqa: E731
+                "id": n, "model": "claude-sonnet-9", "content": [{"type": "text", "text": "ok"}],
+                "usage": {"input_tokens": 10, "cache_creation_input_tokens": 20000 if n == "a" else 70000, "cache_read_input_tokens": 1000 if name == "short" else 9000, "output_tokens": 1}}}
+            refusal = {"type": "user", "timestamp": iso(now + 9), "message": {"role": "user", "content": [
+                {"type": "tool_result", "is_error": True, "content": "PreToolUse:Bash hook error: Blocked: no"},
+                {"type": "tool_result", "is_error": True, "content": "Exit code 1 hook error: x"}]}}
+            entries = [{"type": "attachment", "attachment": {"type": "instructions", "files": [{"path": page}]}}, said("the task", now), reply("a", now + 4), refusal,
+                       said("you missed the second point", now + 10), said('<hc from="x">gate failed</hc>', now + 11), said("thanks", now + 12), reply("b", now + 20)]
+            log.write_text("".join(json.dumps(e, separators=(",", ":")) + "\n" for e in entries))
+            rows.append(dict(kpi.worker_run(log), repaired=False, resumed=False))
+        short, full, none = rows
+        check([r["startText"] for r in rows] == ["short", "full", None], f"the start text is what Claude Code says it loaded: {rows}")
+        check((short["startTokens"], full["startTokens"]) == (21010, 29010), "the first request's tokens, cached ones too, not a later request's")
+        check(short["firstReplyS"] == 4 and short["refusals"] == 1, f"first reply and guard refusals: {short}")
+        check(short["typed"] == 1 and short["defects"] == 1, f"his typed correction and the lead's, each once: {short}")
+        table = kpi.start_texts(rows)
+        check(table["short"]["startTokensMedian"] == 21010 and table["full"]["startTokensMedian"] == 29010 and table["unknown"]["runs"] == 1, f"{table}")
+        check(table["short"]["correctionsPer100"] == 200 and table["short"]["refusalsPer100"] == 100, f"{table}")
+        check(kpi.start_texts([])["short"]["runs"] == 0, "no runs yet is no error")
+
+
 def test_units_survives_a_row_with_an_epoch_at():
     """Two machine_health rows of 17-18 Dec 2026 carried time.time() in `at`; every `kpi.py units` run then crashed."""
     now = 1797900000.0
@@ -721,6 +749,7 @@ test_answer_accuracy_slis()
 test_a_request_is_one_message_he_typed_counted_once_on_its_day()
 test_model_verdicts_protect_quality()
 test_model_runs_join_measure_and_apply()
+test_the_two_start_texts_stand_side_by_side()
 test_units_survives_a_row_with_an_epoch_at()
 test_observation_denominator_and_failed_native_reads()
 test_observation_frequency_and_native_failure_latency()

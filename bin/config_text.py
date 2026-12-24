@@ -294,8 +294,8 @@ STEPS = ('start', 'plan', 'build', 'test', 'review', 'merge', 'after merge', 'en
 ROW_KEYS = ('file', 'text', 'hash', 'topic', 'owner', 'enforced_by', 'needed_by', 'step')
 
 
-def rule_units(text):
-    """(line, kind, words, bytes) of every rule of a page; the bytes of all of them add up to the whole page."""
+def rule_pieces(text):
+    """(line, kind, words, source text) of every rule of a page; the source texts joined are the whole page."""
     front = re.match(r'---\n.*?\n---\n', text, re.S)
     at = begin = front.end() if front else 0
     blocks, fence, blank, filled = [], '', True, False
@@ -340,9 +340,14 @@ def rule_units(text):
             start = re.match(r'(?:\s*(?:#{1,6}\s[^\n]*\n|\n))*\s*', piece).end()  # past the heading, to the rule's own words
             mark = re.match(r'\W*(?:\d+\W+)?(' + MARKED + ')', said)
             kind = 'text' if not mark else 'test' if mark[1] == 'TEST' else 'dont' if mark[1].startswith('DON') else 'do'
-            rows.append((text.count('\n', 0, at + a + start) + 1, kind, said, len(piece.encode())))
+            rows.append((text.count('\n', 0, at + a + start) + 1, kind, said, piece))
         at += len(block)
     return rows
+
+
+def rule_units(text):
+    """(line, kind, words, bytes) of every rule of a page; the bytes of all of them add up to the whole page."""
+    return [(line, kind, said, len(piece.encode())) for line, kind, said, piece in rule_pieces(text)]
 
 
 def role_pages(root):
@@ -491,6 +496,101 @@ def refresh_rule_map(root):
     return said
 
 
+WORKER_PAGES = 'worker-pages'
+START_PAGE = WORKER_PAGES + '/start/CLAUDE.md'  # alone in its folder: Claude Code loads the CLAUDE.md of a folder given with --add-dir
+WORKER_STEPS = {'plan': 'you plan or pick an approach', 'build': 'the first edit', 'test': 'the first test, build or walk',
+                'review': 'you open a pull request or hand work to a review', 'merge': 'a merge, a landing or a deploy',
+                'after merge': 'you check a merged change in real use', 'end': 'your last report and the cleanup'}
+OTHER_PAGE = 'other'
+WHOLE_TASK = ('asks', 'shell', 'waits')  # topics that bind at every step: a worker starts with them
+LOOSE_POINTER = re.compile(r'\b(?:same|that)\s+(?:file|§|section)', re.I)  # points at the rule above it, which may be on another page
+RULE_CHECK = re.compile(r'\W*TEST\b')  # the line that checks the rule above it
+
+
+def worker_page(step):
+    return WORKER_PAGES + '/' + step.replace(' ', '-') + '.md'
+
+
+def worker_page_of(row, always):
+    """'start', a step or 'other': the one page that holds this rule for a worker."""
+    if row['topic'] in always:
+        return 'start'
+    if not {'all', 'worker'} & set(row['needed_by']):
+        return OTHER_PAGE
+    return 'start' if row['step'] == 'start' or row['topic'] in WHOLE_TASK else row['step']
+
+
+def worker_pages(root):
+    """{path: text}: the rules every session loads at its start, sorted by the step a worker needs them at. Same words, each on one page."""
+    root = Path(root)
+    _, always, rows = read_rule_map(root)
+    place, count = {}, Counter()
+    for row in rows:
+        place.setdefault((row['file'], row['hash']), []).append(row)
+    body, topics = {page: [] for page in ('start', *WORKER_STEPS, OTHER_PAGE)}, {}
+    for file in dict.fromkeys(row['file'] for row in rows if always_loaded(row['file'])):
+        heads, last, page = {}, {}, None
+        for number, (_, _, said, piece) in enumerate(rule_pieces((root / file).read_text())):
+            top = re.match(r'(?:\s*#{1,6}\s[^\n]*(?:\n|$)|\s*\n)*', piece).end()
+            for mark, title in re.findall(r'(?m)^\s*(#{1,6})\s+(.*?)\s*$', piece[:top]):
+                heads = {depth: name for depth, name in heads.items() if depth < len(mark)} | {len(mark): title}
+            key = (file, hashlib.sha256(said.encode()).hexdigest()[:12])
+            row, before = place[key][count[key]], page
+            count[key] += 1
+            page, owner = worker_page_of(row, always), row['owner']
+            if RULE_CHECK.match(said) and page != 'start' and before not in (None, OTHER_PAGE):
+                page = before  # a check is unreadable without the rule above it
+            topics.setdefault(page, Counter())[row['topic']] += 1
+            out, seen = body[page], last.get(page)
+            path = [name for depth, name in sorted(heads.items()) if depth > 1]
+            if seen is None:
+                out.append(f'\n\n## From `{file}`\n')
+            if path and (seen is None or seen[1] != path):
+                out.append('\n\n### ' + ' / '.join(path) + '\n\n')
+            elif seen is None or seen[0] != number - 1:
+                out.append('\n\n')
+            words = piece[top:].lstrip('\n')
+            if LOOSE_POINTER.search(words) and owner:
+                words = words.rstrip() + f" [{'; '.join(f'`{o}`' for o in owner)}]" + words[len(words.rstrip()):]
+            out.append(words)
+            last[page] = (number, path)
+    made = {page: re.sub(r'\n{3,}', '\n\n', re.sub(r'[ \t]+(?=\n)', '', ''.join(parts))).strip('\n') + '\n' for page, parts in body.items()}
+    source = 'Generated from `CLAUDE.md`, `rules/*.md` and `contracts/rule_map.json` by `python3 bin/config_text.py map --refresh`; change the rule, not this page.'
+    lines = [f"- `~/.agents/{worker_page(step)}`: before {moment} ({len(made[step].encode()) / 1000:.1f} KB: {', '.join(topics.get(step, {}))})"
+             for step, moment in WORKER_STEPS.items()]
+    start = [f'# Rules a worker starts with\n\n{source}\n', 'Every rule here binds you as it stands. The rules below are the ones for the whole task. '
+             'Those of one step are on that step\'s page.\n', 'DO read the page of a step before you start that step, once per session and again after a compaction:', *lines,
+             f"- `~/.agents/{worker_page(OTHER_PAGE)}`: rules for the other roles, when the task gives you such a duty ({len(made[OTHER_PAGE].encode()) / 1000:.1f} KB)\n",
+             'DO open `~/.agents/rules/<page>.md` at the section when a guard, a skill or a reference names it: those pages are complete and are not loaded here. '
+             'A path without a folder in front, such as `references/x.md`, is under `~/.agents`.\n']
+    pages = {START_PAGE: '\n'.join(start) + '\n' + made['start']}
+    for step in (*WORKER_STEPS, OTHER_PAGE):
+        title = 'Rules for the other roles' if step == OTHER_PAGE else f'Before {WORKER_STEPS[step]}'
+        pages[worker_page(step)] = f'# {title}\n\n{source}\n\n{made[step]}'
+    return pages
+
+
+def worker_page_problems(root):
+    """Every generated page that is missing, older than the rules or left over; [] when they fit."""
+    root, want = Path(root), worker_pages(root)
+    have = {str(p.relative_to(root)): p.read_text() for p in (root / WORKER_PAGES).rglob('*.md')}
+    return [f'{path}: ' + ('missing' if path not in have else 'no longer generated' if path not in want else 'older than the rules')
+            for path in sorted(set(want) | set(have)) if want.get(path) != have.get(path)]
+
+
+def write_worker_pages(root):
+    import atomic_file
+    root, problems = Path(root), worker_page_problems(root)
+    want = worker_pages(root) if problems else {}
+    for path in (problem.split(': ')[0] for problem in problems):
+        if path in want:
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            atomic_file.write_text(root / path, want[path], mode=0o644)
+        else:
+            (root / path).unlink()
+    return ['written: ' + problem.split(': ')[0] for problem in problems]
+
+
 def log_refresh(said, problems, rows):
     """Counts only, for the readings after a landing; a log that cannot be written never stops the command."""
     try:
@@ -570,8 +670,8 @@ def main(argv=None):
             parser.error('--role is one of ' + ', '.join(role_pages(args.root)))
         if args.refresh:
             said = refresh_rule_map(args.root)
-            print('\n'.join(said or ['the map was up to date']))
-        problems = rule_map_problems(args.root)
+            print('\n'.join((said or ['the map was up to date']) + write_worker_pages(args.root)))
+        problems = rule_map_problems(args.root) or worker_page_problems(args.root)
         if args.refresh and said:
             log_refresh(said, problems, read_rule_map(args.root)[2])
         if problems:

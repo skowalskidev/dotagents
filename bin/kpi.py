@@ -1485,18 +1485,40 @@ def _agent_setup():
     return agent_setup
 
 
+START_PAGE = "worker-pages/start/CLAUDE.md"
+REFUSED = re.compile(r"\w+:\S+ hook error: |Permission for this action (?:was|has been) denied")
+
+
+def _refusals(content):
+    """Tool calls of one message that a guard or a permission check stopped."""
+    return sum(bool(REFUSED.match(_text(b.get("content")) or "")) for b in content if isinstance(b, dict)
+               and b.get("type") == "tool_result" and b.get("is_error")) if isinstance(content, list) else 0
+
+
+def _typed_correction(event, text):
+    """1 when the owner typed a correction straight into the worker; a lead's arrives as a message and counts as a defect."""
+    from typed_messages import typed_origin
+    return int(event.get("type") == "user" and bool(typed_origin(event)) and "<hc from=" not in text
+               and bool(DEFECT.search(text) or INCOMPLETE.search(text)))
+
+
 def worker_run(path):
     """One worker transcript as counts: its first message, model and effort by turn, supervisor defects, tokens."""
     setup, turns, seen = _agent_setup(), {}, set()
-    out = {"brief": None, "turns": 0, "outTokens": 0, "units": 0.0, "defects": 0, "misses": 0, "start": None, "end": None}
-    last_text = ""
+    out = {"startText": None, "startTokens": None, "firstReplyS": None, "refusals": 0, "typed": 0, "brief": None, "turns": 0, "outTokens": 0, "units": 0.0, "defects": 0, "misses": 0, "start": None, "end": None}
+    last_text, briefed = "", None
     with open(path, encoding="utf-8", errors="replace") as lines:
         for line in lines:
-            if '"type":"assistant"' not in line and '"type":"user"' not in line and '"queued_command"' not in line:
+            if ('"type":"assistant"' not in line and '"type":"user"' not in line and '"queued_command"' not in line
+                    and '"type":"instructions"' not in line):
                 continue
             try:
                 e = json.loads(line)
             except ValueError:
+                continue
+            if (e.get("attachment") or {}).get("type") == "instructions":  # Claude Code's own list of the rule files it loaded
+                loaded = " ".join(str(f.get("path")) for f in e["attachment"].get("files") or [])
+                out["startText"] = out["startText"] or ("short" if START_PAGE in loaded else "full" if "/rules/spend-approval.md" in loaded else None)
                 continue
             message = e.get("message") or {}
             stamp = _parse_ts(e["timestamp"]) if e.get("timestamp") else None
@@ -1510,6 +1532,9 @@ def worker_run(path):
                 key = (message.get("model"), e.get("effort"))
                 turns[key] = turns.get(key, 0) + 1
                 u = message.get("usage") or {}
+                if out["startTokens"] is None:
+                    out["startTokens"] = sum(u.get(k) or 0 for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+                    out["firstReplyS"] = round(stamp - briefed, 1) if stamp and briefed else None
                 out["outTokens"] += u.get("output_tokens") or 0
                 # Published price ratios inside one model (cache write 1.25x, cache read 0.1x, output 5x input):
                 # a size measure for runs on the same tier, never compared across tiers.
@@ -1519,8 +1544,10 @@ def worker_run(path):
             attachment = e.get("attachment") or {}
             text = _text(attachment.get("prompt") if attachment else message.get("content")) or ""
             if out["brief"] is None:
-                out["brief"] = text.strip() or None
+                out["brief"], briefed = text.strip() or None, stamp
                 continue
+            out["refusals"] += _refusals(message.get("content"))
+            out["typed"] += _typed_correction(e, text)
             for said in HC_MESSAGE.findall(text):
                 out["defects"] += bool(DEFECT.search(said))
                 out["misses"] += bool(INCOMPLETE.search(said))
@@ -1589,7 +1616,8 @@ def model_runs(state=STATE, projects=PROJECTS, now=None, days=MODEL_WINDOW_DAYS)
         if info.st_mtime < since:
             continue
         launch = receipts.get(_digest(_first_message(path)))
-        if not launch or (rows.get(launch["id"]) or {}).get("bytes") == info.st_size:
+        known = rows.get(launch["id"]) or {} if launch else {}
+        if not launch or known.get("bytes") == info.st_size and "startTokens" in known:
             continue
         run = worker_run(path)
         if run:
@@ -1698,6 +1726,22 @@ def model_verdicts(rows, policy, now=None):
     return out
 
 
+def start_texts(rows):
+    """Workers that started with every rule against those that started with the short page, side by side. Medians per start;
+    corrections, missed asks and refusals per 100 runs. A run without a list of loaded files is counted as unknown."""
+    med = lambda group, key: round(statistics.median(v), 1) if (v := [r[key] for r in group if r.get(key) is not None]) else None  # noqa: E731
+    rate = lambda group, total: round(100 * total / len(group), 1) if group else None  # noqa: E731
+    out = {}
+    for name in ("full", "short", "unknown"):
+        group = [r for r in rows if (r.get("startText") or "unknown") == name and "refusals" in r]
+        out[name] = {"runs": len(group), "startTokensMedian": med(group, "startTokens"), "firstReplySMedian": med(group, "firstReplyS"),
+                     "minutesMedian": round(statistics.median(((r["end"] or 0) - (r["start"] or 0)) / 60 for r in group), 1) if group else None,
+                     "correctionsPer100": rate(group, sum(r["defects"] + r["typed"] for r in group)),
+                     "missedAskRunsPer100": rate(group, sum(run_outcome(r)[1] for r in group)),
+                     "refusalsPer100": rate(group, sum(r["refusals"] for r in group))}
+    return out
+
+
 def models(state=STATE, projects=PROJECTS, now=None, days=MODEL_WINDOW_DAYS):
     """Role -> verdict, the settings runs really used, and what the comparison cannot separate."""
     now, policy = now or time.time(), _agent_setup().model_policy()
@@ -1710,6 +1754,7 @@ def models(state=STATE, projects=PROJECTS, now=None, days=MODEL_WINDOW_DAYS):
     return {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)), "windowDays": days, "launches": launches,
             "runsJoined": len(rows), "settingDrift": len(drift), "settingDriftIds": drift[:10],
             "verdicts": model_verdicts(rows, policy, now),
+            "startText": start_texts(rows),
             "bySetting": {role: {k: _stats(v) for k, v in sorted(group.items())} for role, group in sorted(used.items())},
             "limits": f"Runs count once {MATURE_HOURS} h old. Observational: runs are compared inside one role and one stratum (change tier, else brief length). "
                       "Harder work given to one setting, a model release or a config change in the window is not separated."}
