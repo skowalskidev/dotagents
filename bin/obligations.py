@@ -4741,6 +4741,17 @@ def capture_prompt(payload):
         capture_cancellation(root, sid, payload.get("transcript_path"), prompt)
 
 
+def _as_shown(said, payload):
+    """The reply as it stood on his screen. Claude Code's display hook adds the missing links there and never in the saved
+    text, so judging the saved text sent a second message for a link he had (24 Dec 2026). Codex has no such hook."""
+    if "/.claude" not in str(payload.get("transcript_path") or ""):
+        return said
+    try:
+        return _sibling('link_display', '../hooks/link-display.py').shown(said, payload.get("cwd") or os.getcwd())
+    except Exception:  # noqa: BLE001 - what the screen showed is unknown, so the saved text is judged
+        return said
+
+
 def bare_option_reason(said, payload):
     """One Stop block when a final reply points at an ask's options without spelling them out (once per turn)."""
     if payload.get("stop_hook_active") or os.environ.get("AGENT_DELEGATED_WORKER") == "1" or not said:
@@ -4748,7 +4759,7 @@ def bare_option_reason(said, payload):
     from outbound_message import bare_option_problems
     found = bare_option_problems(_strip_quoted(said))
     try:
-        found += _sibling('status_links', '../hooks/bare-reference-guard.py').bare_reply_words(said)
+        found += _sibling('status_links', '../hooks/bare-reference-guard.py').bare_reply_words(_as_shown(said, payload))
     except Exception:  # noqa: BLE001 - a broken link check never holds a reply
         pass
     if not found:
