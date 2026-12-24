@@ -1205,6 +1205,11 @@ def result_rollout(missing, created_at, review_epoch=None, completion_epoch=None
     return kept, notes
 
 
+# A count of review rounds, no finding: his merge order covers it once every reader's last word on this head is SHIP
+# (evidence_waiver; 24 Dec 2026: a third pass that only brought the missing second provider's SHIP held an ordered PR).
+ROUNDS_OVER = 'Review: exceeded one full round plus two follow-up rounds; retain the open verdict'
+
+
 def check_review(text, head=None, carry=None, dual=False):
     """A blocking finding survives until its same reader completes a valid current recheck."""
     canonical = re.compile(r"^(Claude|OpenAI|Codex) reader: ([A-Za-z0-9_.-]+) head ([0-9a-f]{7,40}): "
@@ -1255,11 +1260,12 @@ def check_review(text, head=None, carry=None, dual=False):
     if malformed:
         return list(malformed.values())
     visible = '\n'.join(lines)
+    over = []
     round_lines = [line for line in lines if line.startswith('Review rounds:')]
     if round_lines:
         rounds = re.fullmatch(r"Review rounds: full=(\d+)\s*,?\s*delta=(\d+)", round_lines[-1])
         if not rounds or int(rounds[1]) != 1 or int(rounds[2]) > 2:
-            return ['Review: exceeded one full round plus two follow-up rounds; retain the open verdict']
+            over = [ROUNDS_OVER]
     verdicts = {p:any(ok for (who,_),ok in readers.items() if who==p) for p in ('Claude','OpenAI')}
     missing = [p for p in verdicts if not verdicts[p]] if dual else [] if any(verdicts.values()) else ['reviewer']
     fallback = re.search(r"^one-provider: (Claude|OpenAI|Codex) unavailable \((.+)\)\s*$", visible, re.I|re.M)
@@ -1267,7 +1273,7 @@ def check_review(text, head=None, carry=None, dual=False):
         other = 'OpenAI' if missing[0]=='Claude' else 'Claude'
         if sum(ok for (p,_),ok in readers.items() if p==other)>=2:
             missing=[]
-    return [] if not missing else ["Review: missing completed line for "+', '.join(missing)+
+    return over if not missing else over + ["Review: missing completed line for "+', '.join(missing)+
         "; write '<provider> reader: <id> head <sha>: SHIP; output: <report path>'; timed-out, empty, skipped and stale reviews remain missing"]
 
 
@@ -1754,7 +1760,7 @@ def evidence_waiver(missing, body, ordered):
     """(kept, waived): the missing rows split into those Simon's merge order waives and the rest. Nothing is waived
     unless `ordered` (merge_ordered). A posted scenario that FAILED stays, unless the body records his own walk
     (SIMON_WALK) or states no visible surface in Screenshots with no image posted there. A failed regression check
-    (REGRESSED) always stays."""
+    (REGRESSED) always stays. The count of review rounds (ROUNDS_OVER) is waived too, unless any other Review row is open."""
     if not ordered:
         return list(missing), []
     shots = sections(body)[0].get("Screenshots") or ""
@@ -1763,6 +1769,7 @@ def evidence_waiver(missing, body, ordered):
     standard=isinstance(ordered,dict) and ordered.get('standard_change') is True
     seen = standard or SIMON_WALK.search(prose_mask(body)) or no_surface
     waived = [m for m in missing if m.split(":", 1)[0] in EVIDENCE_ROWS and REGRESSED not in m and (seen or FOUND not in m)]
+    waived += [m for m in missing if m == ROUNDS_OVER and not any(o.startswith("Review:") and o != m for o in missing)]
     return [m for m in missing if m not in waived], waived
 
 

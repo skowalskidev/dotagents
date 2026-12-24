@@ -105,6 +105,8 @@ CRITERIA: list[tuple[str, str]] = [
     ("ready-machine-hands-queued-work-out", "A verified machine-ready transition hands fitting queued work out immediately without weakening setup, quota or capacity checks, each queued row is settled by its PR, obligation and worker, and a silent machine's ordered PRs restart elsewhere."),
     ("learning-candidates-have-root-cause-verdicts",
      "Every learning candidate gets the build-or-not skill before edits, and non-build outcomes remain visible without generating changes."),
+    ("browser-first-simulator-for-phone-parts",
+     "Web pages are tested in the phone-size browser, those the iPhone app shows included; the simulator runs only for the parts bin/native_reach.py names from the changed lines, seeded and once per batch."),
     ("scenario-preconditions-before-every-walk",
      "Every handed walk step and capture reads one scenario table and rejects wrong-tier, stale, split-reset and missing-switch setups."),
     ("copilot-walk-is-visible", "Co-pilot walks remain visible and narrated when Claude drives every step; comments become findings and captures follow each action."),
@@ -1670,7 +1672,8 @@ def check_machine_health_native_and_owner_safe() -> None:
 
 def check_session_cleanup_learns_first() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin" / "session-reaper.test.py")], timeout=max(300, RUN_TIMEOUT_S))
-    check(result.returncode == 0, "bin/session-reaper.test.py failed:\n" + result.stdout[-3000:] + result.stderr[-2000:])
+    failing = "\n".join(re.findall(r"^FAIL  .*(?:\n      .*)?", result.stdout, re.M))  # first: 200 later "ok" lines cut the name off
+    check(result.returncode == 0, "bin/session-reaper.test.py failed:\n" + failing[:2000] + "\n" + result.stdout[-1500:] + result.stderr[-2000:])
     workers = run(["/usr/bin/python3", str(ROOT / "bin/session-reaper-workers.test.py")])
     check(workers.returncode == 0, "bin/session-reaper-workers.test.py failed:\n" + workers.stdout[-2000:] + workers.stderr[-1000:])
     ended = run(["/usr/bin/python3", str(ROOT / "bin/ended_sessions.test.py")])
@@ -3647,6 +3650,19 @@ def check_copilot_walk_is_visible() -> None:
         check(phrase in evidence, f"PR evidence for a reported defect must preserve: {phrase}")
 
 
+def check_browser_first_simulator_for_phone_parts() -> None:
+    rule = " ".join(read("references/testing-strategy.md").split("## Native simulator suites", 1)[1].split("\n## ", 1)[0].split())
+    for need in ("DO test web pages in the phone-size browser by default", "bin/native_reach.py", "`native: not reached, <why>`",
+                 "what could it find that the browser cannot", "Seed, then test only that part", "ONE warmed simulator run per finished batch", "ONE short app smoke per release candidate"):
+        check(need in rule, "§ Native simulator suites lost: " + need)
+    everywhere = "\n".join(read(p) for p in ("references/testing-strategy.md", "references/screenshot-review.md", "references/ios-simulator.md",
+                                             "references/workflow-loops.md", "rules/process.md", "CLAUDE.md"))
+    for old in ("every change\nthe iPhone app reaches", "Simulator included, before PR-ready", "simulator suites that run by default"):
+        check(old not in everywhere, "the old default (a simulator run for every change) is still written: " + old)
+    result = run([sys.executable, str(ROOT / "bin/native_reach.test.py")])
+    check(result.returncode == 0, "bin/native_reach.test.py failed:\n" + result.stdout + result.stderr)
+
+
 def check_scenario_preconditions_before_every_walk() -> None:
     strategy = read('references/testing-strategy.md')
     check('### Scenario preconditions' in strategy and
@@ -5216,7 +5232,7 @@ def check_kpis_file_holds_five_kpis_and_steers_every_change() -> None:
     kpis = read("KPIS.md")
     for need in ("Ask coverage", "Quality of results", "Speed of delivery", "Observability and monitoring", "Build on giants", "| SLI | SLO |", "bin/kpi.py",
                  "sre.google", "never decides", "6. **Accuracy.**", "7. **Business result.**", "8. **Don't water down the config.**",
-                 "9. **Written in the config's language.**", "judged against them too, so against all nine"):
+                 "9. **Written in the config's language.**", "10. **All KPIs together.**", "judged against them too, so against all ten"):
         check(need in kpis, f"KPIS.md lost: {need}")
     homes_result = run(["python3", str(ROOT / "hooks/kpi-homes.test.py")])
     check(homes_result.returncode == 0, f"KPI home fault controls failed:\n{homes_result.stdout[-1500:]}")
@@ -5226,7 +5242,7 @@ def check_kpis_file_holds_five_kpis_and_steers_every_change() -> None:
     check(not lost, "KPIS.md points at full rules that are not there: " + "; ".join(lost))
     check(kpi_pointers_lost(kpis.replace("§§ Mainstream first", "§§ Mainstream furst").replace("`/sk:agent-config-update`", "`/sk:agent-config-updaet`"))
           == ["references/code-best-practices.md § Mainstream furst", "/sk:agent-config-updaet"], "a misspelled section or skill goes unseen")
-    check(kpi_pointers_lost(kpis.replace("   Full rules:", "   Rules:", 1)) == ["8 Full rules lines for 9 KPIs"], "a KPI without its pointer goes unseen")
+    check(kpi_pointers_lost(kpis.replace("   Full rules:", "   Rules:", 1)) == ["9 Full rules lines for 10 KPIs"], "a KPI without its pointer goes unseen")
     for retired in ("blocks the Stop", "Stop gate refuses", "Stop blocks on", "Stop blocks once"):
         check(retired not in kpis, "KPIS.md still describes retired bookkeeping enforcement: " + retired)
     check("bookkeeping never blocks Stop" in read("skills/sk/skills/agent-config-self-optimize-analysis-after-run/SKILL.md"),

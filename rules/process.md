@@ -22,8 +22,8 @@ concrete diagnostic or Simon's ask. Keep hooks/CI: `references/testing-strategy.
 DO double-tap a suite: settle the design and expected outcomes, run it once collecting every failure,
 fix all, rerun once (same file, § Double tap).
 DO default to draft mode while Simon gives feedback: `references/workflow-loops.md` § Draft mode.
-DO size each check to the change's tier, then walk each changed journey e2e on a local stack, iOS
-Simulator included, before PR-ready: `references/testing-strategy.md` §§ Size the checks to the
+DO size each check to the change's tier, then walk each changed journey e2e on a local stack, browser
+first, before PR-ready: `references/testing-strategy.md` §§ Size the checks to the
 change, Defects first, Pre-merge end-to-end on a local stack and Native simulator suites.
 DO skip Mac-only work with `bin/host_platform.py`'s reason: `references/remote-machine-setup.md` § Host platform.
 DO keep a work PR draft until merge prep: `references/git-pr-deploy.md` § CI runs once, at merge prep.

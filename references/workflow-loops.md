@@ -609,7 +609,7 @@ path of its boards' target images, and the fidelity gate below as the acceptance
 DON'T brief a builder to write UI it cannot see, or leave capture to the orchestrator at the end.
 Dispatch, on-disk checks, fix rounds and the per-PR code review follow `references/parallelization.md`
 § One isolated worker per deliverable.
-For native screens, brief the builder to capture on the iOS Simulator, a default under
+For native screens, brief the builder to capture on the iOS Simulator, per
 `references/testing-strategy.md` § Native simulator suites.
 
 DO run the fidelity gate per slice, before its test gate: the builder runs it until it passes, and the
