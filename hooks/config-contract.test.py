@@ -51,6 +51,7 @@ import inspect
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -2026,10 +2027,17 @@ def check_suite_leaves_no_temp_entries() -> None:
     root is gone after the context ends; the machine temp dir gains nothing."""
     machine = Path(MACHINE_TMP)
     before = {p.name for p in machine.iterdir()} if machine.is_dir() else set()
+    real = shutil.which("hc") or "false"
     with isolated_tmpdir() as root:
         child = run([sys.executable, "-c", "import tempfile; print(tempfile.mkdtemp(prefix='leak-probe-'))"])
         made = child.stdout.strip()
         check(made.startswith(root.rstrip("/") + "/"), f"a child's mkdtemp must land in the run's TMPDIR, got {made!r}")
+        for home in (made, os.path.realpath(made)):
+            asked = run(["hc", "ls"], env={**os.environ, "HOME": home})
+            check(asked.returncode == 1 and "herdr_fake" in asked.stderr and not os.path.exists(os.path.join(made, ".local")),
+                  "a test's own home must get no Herdr server: the real hc would start one that nobody stops")
+        shim = Path(shutil.which("hc")).read_text()
+        check(shim.rstrip().endswith("exec %s \"$@\"" % shlex.quote(real)), "outside a test's home the real hc runs")
     check(not os.path.exists(root), "the run's TMPDIR must be removed when the run ends")
     after = {p.name for p in machine.iterdir()} if machine.is_dir() else set()
     check(not {n for n in after - before if n.startswith("leak-probe-")}, "the machine temp dir gained a probe entry")
@@ -6219,6 +6227,21 @@ def run_in_background_priority() -> None:
     os.execv(policy, [policy, "-c", "utility", sys.executable, *sys.argv])
 
 
+def no_herdr_in(root: str) -> str:
+    """A folder for the front of PATH whose `hc` refuses while HOME lies in this run's temp root, and is the real one otherwise.
+    The real `hc` starts a server for a home that has none, and no test stops it: 15 stood on the Mac on 25 Dec 2026, one per
+    full run since the day before, their folders long gone."""
+    folder = os.path.join(root, "no-herdr")
+    os.makedirs(folder)
+    real = shutil.which("hc") or "false"
+    shim = os.path.join(folder, "hc")
+    with open(shim, "w") as f:
+        f.write('#!/bin/sh\ncase "$HOME/" in %s/*|%s/*) echo "hc: this home is a test\'s; use bin/herdr_fake.py" >&2; exit 1 ;; esac\n'
+                'exec %s "$@"\n' % (shlex.quote(root), shlex.quote(os.path.realpath(root)), shlex.quote(real)))
+    os.chmod(shim, 0o755)
+    return folder
+
+
 @contextlib.contextmanager
 def isolated_tmpdir():
     """One temp root per suite run, removed at the end: every child test and in-process criterion inherits it
@@ -6230,6 +6253,8 @@ def isolated_tmpdir():
     saved = os.environ.get("TMPDIR")
     os.environ.setdefault("AGENT_SUITE_MACHINE_TMP", MACHINE_TMP)  # the macOS re-exec and children keep the cache home
     os.environ["TMPDIR"] = root
+    path = os.environ.get("PATH", "")
+    os.environ["PATH"] = no_herdr_in(root) + os.pathsep + path
     tempfile.tempdir = None  # re-read TMPDIR on the next tempfile call
     try:
         yield root
@@ -6238,6 +6263,7 @@ def isolated_tmpdir():
             os.environ.pop("TMPDIR", None)
         else:
             os.environ["TMPDIR"] = saved
+        os.environ["PATH"] = path
         tempfile.tempdir = None
         shutil.rmtree(root, ignore_errors=True)
 
