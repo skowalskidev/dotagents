@@ -1965,6 +1965,26 @@ def class_evidence_order(repo, pr, head, root=None):
         return None
 
 
+# The marks of a pull request a bot built from a member's suggestion: its branch, or a trailer in any commit. Labels, title and
+# body are not read, because anyone can edit those. A person reads and merges it, so no standing class of change covers it.
+WISH_BRANCH = "sre-wish/"
+WISH_MARK = "wish"
+COMMITS_LISTED = 250  # GitHub lists no more commits of one pull request
+COMMITS_JQ = ('.[] | .sha + (if (.commit.message | ascii_downcase | test("(^|\\n)[ \\t]*sre-wish[ \\t]*:")) then " %s" else "" end)'
+              % WISH_MARK)
+
+
+def his_word_failures(repo, pr, head, branch, marked, listed):
+    """Refuse a pull request built from a member's suggestion until his own logged merge word names it."""
+    if not (branch.startswith(WISH_BRANCH) or marked or listed >= COMMITS_LISTED):
+        return []
+    if merge_ordered(repo, pr, head=head, classes=False):
+        return []
+    why = ("it builds a member's suggestion" if branch.startswith(WISH_BRANCH) or marked else
+           "it has more commits than GitHub lists, so one may build a member's suggestion")
+    return [f"His word: {why}; it merges only on Simon's own logged merge word for #{pr}"]
+
+
 def finish_line_failures(repo,pr,head,root=None):
     import finish_line_ledger
     import decision_ledger
@@ -2264,7 +2284,9 @@ def main():
         (body, body_html, unresolved, modified, installed, head, native, changed, title, created_at,
          patches) = fetch(args.repo, args.pr)
         author, comments = fetch_comments(args.repo, args.pr)
-        pr_commits = gh_lines("api", f"repos/{args.repo}/pulls/{args.pr}/commits", "--paginate", "--jq", ".[].sha")
+        listed = [c.split() for c in gh_lines("api", f"repos/{args.repo}/pulls/{args.pr}/commits", "--paginate", "--jq", COMMITS_JQ)]
+        pr_commits = [c[0] for c in listed if c]
+        branch = "".join(gh_lines("api", f"repos/{args.repo}/pulls/{args.pr}", "--jq", ".head.ref"))
         ours = viewer() or author
         brief = "\n".join(Path(f).read_text(encoding="utf-8", errors="replace") for f in args.brief)
     except (RuntimeError, KeyError, TypeError, ValueError, OSError) as err:
@@ -2288,6 +2310,7 @@ def main():
     for note in format_notes:
         print(f'pr-landing-gate: note {args.repo}#{args.pr}: existing PR, migrate result format: {note}')
     missing += finish_line_failures(args.repo,args.pr,head)
+    missing += his_word_failures(args.repo, args.pr, head, branch, any(WISH_MARK in c[1:] for c in listed), len(listed))
     missing += check_evidence_comments(comments, ours, body)
     missing += check_before_base(body, pr_commits)
     ordered = bool(missing) and merge_ordered(args.repo, args.pr, head=head)
