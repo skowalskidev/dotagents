@@ -3278,6 +3278,15 @@ def misplaced(args):
         return None
     try:
         import finish_time
+        import machine_allocator
+        if finish_time.only_shows(args.command, os.getcwd()) and (
+                machine_allocator.item_place(machine_allocator.read_hold(), os.getcwd())[1] or {}).get("ordered"):
+            return "shown", ("Simon ordered this merge, so its film and pictures are waived: go on with the next step to live. Is this the "
+                             "proof of money, access, the way to pay or a small screen? Pass --here \"<which>\"")
+    except Exception:  # noqa: BLE001 - an unreadable order keeps the step
+        pass
+    try:
+        import finish_time
         route = finish_time.on_github(args.command, os.getcwd())
     except Exception:  # noqa: BLE001 - a workflow that cannot be read keeps the step here
         return None
@@ -3360,7 +3369,7 @@ def main(argv=None):
     run_parser.add_argument("--priority", choices=("live", "high", "normal", "low"),
                             help="this step's priority for a capped machine's heavy-step hold (machine_allocator.py "
                             "hold-wait); default: AGENT_TASK_PRIORITY, the worker's row in the hold, else normal")
-    run_parser.add_argument("--here", metavar="WHY", help="why these tests or this build run here though GitHub can run them (what you diagnose)")
+    run_parser.add_argument("--here", metavar="WHY", help="why this step runs here: what you diagnose, or which proof the film of an ordered merge is")
     run_parser.add_argument("--long", metavar="WHY", help="why a step over 60 minutes cannot be cut into parts; it starts only while the first item "
                             "has not used this machine for an hour")
     run_parser.add_argument("command", nargs=argparse.REMAINDER)

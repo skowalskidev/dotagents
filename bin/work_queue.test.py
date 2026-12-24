@@ -3535,6 +3535,8 @@ class ValueAndCap(unittest.TestCase):
         told.assert_called_once()
         self.assertEqual(numbers(), ['503', '502', '501'], 'a merged one stayed in line')
         self.assertEqual(wq.first_items(self.ts)[0], dict(pr='503', branch='page-test', head='a', why='the written order'))
+        with patch.object(wq.alloc, 'merge_order_prs', side_effect=lambda root: {'503'} if root == wq.lead_order(self.ts)['root'] else set()):
+            self.assertEqual([x.get('ordered') for x in wq.first_items(self.ts)], [True, None, None], 'his merge word did not travel with its item')
         with patch.object(wq.alloc, 'read_parked', return_value=[dict(self.job('finish-504'), past_queue=wq.BREAKS[0])]):
             self.assertEqual(numbers(), ['504', '503', '502'])
 
