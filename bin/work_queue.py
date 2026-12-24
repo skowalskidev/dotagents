@@ -2490,6 +2490,9 @@ def terminal_for_row(row, terms, taken=(), receipts=None):
     return None, None
 
 
+MAYBE_STARTED = 'maybe started'
+
+
 def bind_row(row, address, why, ts=None, machines=None):
     """Bind a row to the live worker already doing it, journalled like a started claim."""
     machines = machines_by_name() if machines is None else machines
@@ -2497,6 +2500,8 @@ def bind_row(row, address, why, ts=None, machines=None):
     actual = alloc.machine_alias({'machines': list(machines.values())}, name)
     row.pop('hand_claim', None)
     row.pop('asked_by', None)   # it has a worker: nothing is left to tell its caller
+    if str(row.get('discovery_hold')).startswith(MAYBE_STARTED):
+        row.pop('discovery_hold')   # the worker was found
     row.update(state='running', worker=address, to=(actual or {}).get('name', name), bound_at=now_ts() if ts is None else ts,
                bound_by=why)
     with alloc.migration_log(history=False) as (_, append):
@@ -2569,15 +2574,18 @@ def late_minutes(priority):
 def tell_late():
     """One message, once, to the caller of each named launch that still has no worker after late_minutes."""
     ts = now_ts()
-    with queue_lock():
-        rows = alloc.read_parked()
-        due = [r for r in rows if asked_by_name(r) and r.get('asked_by') and not r.get('told_late')
-               and not r.get('worker') and not r.get('hand_claim') and r.get('state', 'queued') in ('queued', 'running')
-               and ts - r.get('asked_at', ts) >= late_minutes(r.get('priority')) * 60]
-        for row in due:
-            row['told_late'] = ts
-        if due:
-            write(rows)
+    try:
+        with queue_lock(wait=False):   # a clock tick never waits: the next event or tick tells it
+            rows = alloc.read_parked()
+            due = [r for r in rows if asked_by_name(r) and r.get('asked_by') and not r.get('told_late')
+                   and not r.get('worker') and not r.get('hand_claim') and r.get('state', 'queued') in ('queued', 'running')
+                   and ts - r.get('asked_at', ts) >= late_minutes(r.get('priority')) * 60]
+            for row in due:
+                row['told_late'] = ts
+            if due:
+                write(rows)
+    except BlockingIOError:
+        return
     for row in due:
         text = ('[from work-queue] NOT STARTED: "%s" has had no worker for %d min. Why: %s. The queue starts it by itself '
                 'once a machine has room, also while the queue is paused.'
@@ -2654,8 +2662,9 @@ def claim_for_hand_launch(name, label, brief, terms, ts=None, cwd=None, succeeds
         return token, r['label']
 
 
-def finish_hand_launch(token, address):
-    """Bind the claimed row to the started worker, or return it to its earlier state when nothing started."""
+def finish_hand_launch(token, address, maybe=None):
+    """Bind the claimed row to the started worker, or return it to its earlier state when nothing started. With
+    maybe, the worker may be running: the row is held, so nothing starts it until someone has looked."""
     with queue_lock():
         rows = alloc.read_parked()
         r = next((r for r in rows if (r.get('hand_claim') or {}).get('token') == token), None)
@@ -2667,6 +2676,9 @@ def finish_hand_launch(token, address):
             held = r.pop('hand_claim')
             r.update(state=held['from'], worker=held.get('worker'))
             r.pop('started_at', None)
+            if maybe:
+                r['discovery_hold'] = str(maybe)[:300]
+                r.pop('asked_by', None)   # its caller has the error; "not started" would be false
         write(rows)
         return r['label']
 

@@ -1381,6 +1381,16 @@ class MeasuredCpuPlacement(unittest.TestCase):
             self.assertEqual(measured['assigned_tasks'], 1)
             self.assertEqual(len(measured['eligible_ids']),150)
             self.assertEqual(checkout.call_count, 2)
+            # 24 Dec 2026: behind a queue pause only what an agent asked for by name stays eligible, so the clock
+            # still starts it.
+            whole = parked.read_text()
+            named = dict(ready[1], auto_launch=True)
+            parked.write_text(json.dumps([ready[0], named]))
+            self.assertEqual(sample()['balancer/box']['values']['eligible'], 2)
+            with mock.patch.object(work_queue, 'paused', return_value='paused until later'):
+                self.assertEqual(sample()['balancer/box']['values']['eligible_ids'], [alloc.observed_task_key(named)])
+                self.assertIs(work_queue.quota_hold.call_args[0][0], True)
+            parked.write_text(whole)
             # A requeued row whose worker ended can name no project: held, it counts as queued and hides nothing else.
             unplaced = dict(label='ended worker', boundary='work', state='queued', discovery_hold='no done report')
             parked.write_text(json.dumps(ready + [unplaced]))

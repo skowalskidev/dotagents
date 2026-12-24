@@ -2258,9 +2258,12 @@ workers;** it reads each child terminal's screen beside its native status. `BLOC
 open, even under a `done` status record): reroute the task or surface the prompt to Simon, never approve
 it for the worker. `NO_WORK` (first turn ended with no tool call, e.g. a brief path missing on that
 machine): read why, fix the cause, resend or take it over. Heartbeat raises both at the first wake.
-`worker_launch.py` inlines a brief file the brief names when the worker runs on another machine. Only the brief itself
-is judged for size and ship-off words: its text, and a file it hands over as the task (in a `briefs/` folder, named a
-brief, "read and do X", "follow them", or nothing but the path). A plan or log it only names refuses nothing.
+`worker_launch.py` inlines a brief file the brief names when the worker runs on another machine. Every named file is
+judged for size and ship-off words, except plain evidence: its name or the words beside its path call it a log,
+transcript, output, report, history, ledger, evidence or proof, and nothing hands it over. In doubt it is judged. A file
+over 48 KiB refuses when it is handed over, and on another machine when it is in doubt.
+DO read `maybe started, do not launch again` as a worker that may be running: look at the named machine first. The
+launcher has looked for it for 60 s, and it refuses a second launch under a live name.
 DO inspect a Herdr worker with `hc get <machine/tN>` and `hc read <machine/tN>`, plus its checkout
 and report file. `hc read` takes the address directly, never `--on`. Use the launch result's `address`
 as the obligation owner; `on` and the placement line name allocator machines, not terminal addresses.

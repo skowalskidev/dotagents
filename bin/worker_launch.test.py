@@ -455,38 +455,100 @@ def test_local_and_mac_name_this_computer():
     check(seen == ['mac'], f'a registered machine named mac lost its name: {seen}')
 
 
-def test_only_the_brief_itself_is_judged():
+def test_every_named_file_is_judged_but_plain_evidence():
     """24 Dec 2026: a referenced log's "Dark launch" and a large plan each refused a launch."""
     notes = Path(home) / 'notes'
     notes.mkdir(exist_ok=True)
-    log, plan, task = notes / 'run-log.txt', notes / 'big-plan.md', notes / 'task.md'
-    log.write_text('21 Dec: Dark launch of the old export.\n')
-    plan.write_text('x' * (worker_launch.BRIEF_FILE_MAX + 1))
-    task.write_text('Build the arm. It ships switched off.\n')
-    named = f'Fix the export. The old run is in {log}. The plan is at {plan}.'
-    check(worker_launch.ship_off_problem(named) is None, 'a referenced log was judged as the brief')
-    check([w for w, _ in worker_launch.brief_files(named)] == [str(log)], 'a large referenced plan was not left out')
-    once = worker_launch.inline_brief_files(named)
-    check(f'{plan} exists only on the dispatching machine' in once and 'xxxx' not in once
-          and worker_launch.inline_brief_files(once) == once, f'the large plan is not explained once: {once[-300:]}')
-    for on in ('here', 'server'):
-        state, run = fake_hc(True)
-        request = args(on)
-        request.brief = named
-        rc, result = worker_launch.launch(request, run=run, sleep=lambda _: None)
-        check(rc == 0 and state['runs'], f'a path that stands in the text refused the launch on {on}: {rc} {result}')
-    for pointer in (f'Read {task} and do it.', f'Read these first and follow them: {task}', str(task),
-                    f'Provider: codex\nRead {task}', f'Your task is in {task}. Report when done.'):
-        check(worker_launch.ship_off_problem(pointer), f'a file handed over as the brief was not judged: {pointer}')
+    off = 'Build the arm. It ships switched off.\n'
+    for name in ('spec.md', 'run-log.txt', 'chat.md', 'report.md'):
+        (notes / name).write_text(off)
+    spec, log, chat, report = (notes / n for n in ('spec.md', 'run-log.txt', 'chat.md', 'report.md'))
+    for brief in (f'Fix the export, work from {spec}.', f'Fix the export per {spec}.', f'Fix it. See the plan in {spec}.',
+                  str(spec), f'Provider: codex\nRead {spec}', f'Read {spec} and do it, then send the report to t5.',
+                  f'Read {spec}, then send the report to t5.', f'Work from the report in {report}.'):
+        check(worker_launch.ship_off_problem(brief), f'a named file was not judged: {brief}')
+    for brief in (f'Fix the export. The old run is in {log}.', f'Fix it. The transcript is at {chat}.',
+                  f'Fix it. See the earlier log {chat}.', f'Fix it. Proof: {chat}', f'Fix it, {chat} as evidence.',
+                  f'Fix it. {chat} is the history of the old arm.'):
+        check(worker_launch.ship_off_problem(brief) is None, f'plain evidence was judged: {brief}')
     check(worker_launch.ship_off_problem(f'Ship the offer switched off. The old run is in {log}.'),
           "the brief's own words were not judged")
+    plan, big_log = notes / 'big-plan.md', notes / 'big-run-log.txt'
+    for path in (plan, big_log):
+        path.write_text('x' * (worker_launch.BRIEF_FILE_MAX + 1))
+    once = worker_launch.inline_brief_files(f'Fix the export. The old run is in {big_log}.')
+    check(f'{big_log} exists only on the dispatching machine' in once and 'xxxx' not in once
+          and worker_launch.inline_brief_files(once) == once, f'the large log is not explained once: {once[-300:]}')
+    # A plan in doubt cannot travel; on this computer nothing travels, so its size refuses nothing there.
+    for brief, on, starts in ((f'Fix the export. See the plan in {plan}.', 'here', True),
+                              (f'Fix the export. See the plan in {plan}.', 'server', False),
+                              (f'Fix the export. The old run is in {big_log}.', 'server', True),
+                              (f'Fix the export, work from {plan}.', 'here', False),
+                              (f'Fix the export per {plan}.', 'server', False)):
+        state, run = fake_hc(True)
+        request = args(on)
+        request.brief = brief
+        rc, result = worker_launch.launch(request, run=run, sleep=lambda _: None)
+        check((rc == 0 and bool(state['runs'])) == starts and (starts or 'over' in result.get('error', '')),
+              f'size on {on} for "{brief}": {rc} {result}')
+
+
+def test_the_started_workers_identity():
+    """24 Dec 2026: every remote start with --parent ended "parent unverified" while the worker ran: hc lists a parent
+    on this core bare, and the launcher expected `<core>/t19q`."""
+    for right, wrong in ((('t19q', 'core/t19q'), ('other/t19q', 'core/t19q')), (('core/t19q', 'core/t19q'), (None, 'core/t19q')),
+                         ((None, None), ('t1', 'core/t19q'))):
+        check(worker_launch.same_parent(*right) and not worker_launch.same_parent(*wrong), f'parent match: {right} {wrong}')
+
+    def start(recorded, unlisted=0, birth=55, twin=False):
+        state, run = fake_hc(True)
+        looks, sleeps = [], []
+        def native(cmd, **kw):
+            if cmd[:2] == ['hc', 'ls'] and twin and not state['runs']:
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({'terminals': [
+                    {'name': 'w1', 'address': 'other/t3', 'state': 'live'}]}), '')
+            if cmd[:2] == ['hc', 'ls'] and state['runs']:
+                looks.append(cmd)
+                if len(looks) <= unlisted:
+                    return subprocess.CompletedProcess(cmd, 0, '{"terminals": []}', '')
+            if cmd[:2] == ['hc', 'get'] and cmd[2] == 't19q':
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({'created_ms': birth}), '')
+            done = run(cmd, **kw)
+            if cmd[:2] == ['hc', 'get'] and done.stdout:
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(dict(json.loads(done.stdout), parent=recorded)), '')
+            return done
+        request = args('server')
+        request.parent = 't19q'
+        with mock.patch.object(worker_launch, 'remote_parent', return_value=('core/t19q', 55, 't19q')), \
+                mock.patch.object(worker_launch, 'started', return_value=(True, '')):
+            rc, result = worker_launch.launch(request, run=native, sleep=sleeps.append)
+        return rc, result, len(state['runs']), sum(sleeps)
+
+    # hc_json's own 1 s limit reads a busy machine as "no such terminal".
+    import worker_liveness
+    with mock.patch.object(worker_liveness, 'hc_json', return_value={}) as read:
+        worker_launch.bound_terminal('w1', None, 'id', None)
+    check(read.call_args.kwargs.get('timeout', 1) >= 10, f'native read limit too short: {read.call_args}')
+    rc, result, runs, waited = start('t19q')
+    check(rc == 0 and result.get('address') == 'server/t7' and runs == 1 and waited == 0, f'bare parent: {rc} {result} {waited}')
+    rc, result, runs, waited = start('t19q', unlisted=3)
+    check(rc == 0 and result.get('address') == 'server/t7' and runs == 1 and waited == 6, f'late listing: {rc} {result} {waited}')
+    for recorded, birth in (('other/t19q', 55), ('t19q', 54)):
+        rc, result, runs, waited = start(recorded, birth=birth)
+        check(rc == 1 and runs == 1 and waited == 60 and 'address' not in result
+              and result.get('maybe_started') and result['error'].startswith('maybe started, do not launch again: look at server first'),
+              f'unverified {recorded}/{birth}: {rc} {result} {waited}')
+    rc, result, runs, _ = start('t19q', twin=True)
+    check(rc == 2 and runs == 0 and 'other/t3' in result.get('error', '') and 'do not launch again' in result['error'],
+          f'a second worker under a live name: {rc} {result} runs={runs}')
 
 
 test_platform_placement_and_receipt()
 test_started_worker_survives_observation_failure()
 with mock.patch.object(worker_launch, 'place_worker', transport_placement):
     test_remote_worker_gets_local_brief_file()
-    test_only_the_brief_itself_is_judged()
+    test_every_named_file_is_judged_but_plain_evidence()
+    test_the_started_workers_identity()
     test_local_and_mac_name_this_computer()
 
 
@@ -1141,6 +1203,16 @@ with tempfile.TemporaryDirectory() as backlog:
         work_queue.write([dict(label='claimed-row', state='queued')])
         worker_launch.queue_when_full(args(), {'error': 'all full'}, 'x', 'claimed-row')
         check(work_queue.asked_by_name(alloc.read_parked()[0]), 'a claimed row was not marked as asked by name')
+        # A plan too large to travel: the busy launch is queued for this computer, not dropped.
+        work_queue.write([])
+        (Path(backlog) / 'machines.json').write_text(json.dumps({'machines': [{'name': 'home-box', 'local': True}]}))
+        plan = Path(home) / 'notes' / 'big-plan.md'
+        worker_launch.queue_when_full(argparse.Namespace(name='pinned', label=None, priority='high', job='small', brief='x'),
+                                      {'error': 'all full', 'queue_context': dict(context)},
+                                      f'Fix it. See the plan in {plan}.', None)
+        row = (alloc.read_parked() or [{}])[0]
+        check(row.get('machine') == 'home-box' and row.get('brief') == f'Fix it. See the plan in {plan}.',
+              f'a launch whose plan cannot travel was not queued here: {row}')
 
 
 def test_destination_worker_page_fallback_is_classified_only_from_task():

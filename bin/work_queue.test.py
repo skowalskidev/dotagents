@@ -3248,6 +3248,22 @@ class NoDuplicateLaunch(unittest.TestCase):
             self.assertEqual(worker_launch.main(['--name', 'team-testers-split', '--cwd', str(self.root), 'x']), 2)
         self.assertIn('already running as asus/t64', out.getvalue())
 
+class MaybeStartedClaim(unittest.TestCase):
+    """24 Dec 2026: a launch that ended unverified put its queue row back, ready to start a second worker."""
+    setUp = NoDuplicateLaunch.setUp
+    BRIEF = NoDuplicateLaunch.BRIEF
+
+    def test_a_start_that_may_exist_holds_the_row_until_the_worker_is_found(self):
+        wq.write([dict(self.parked, asked_by='t5', auto_launch=True, asked_at=0)])
+        token, _ = wq.claim_for_hand_launch('team-testers-split', None, self.BRIEF, [])
+        wq.finish_hand_launch(token, None, 'maybe started, do not launch again: look at box first')
+        row = wq.alloc.read_parked()[0]
+        self.assertEqual((row['state'], row.get('discovery_hold', '')[:13], row.get('asked_by')),
+                         ('queued', 'maybe started', None))
+        wq.bind_row(row, 't9', 'found by name')
+        self.assertNotIn('discovery_hold', row)
+
+
 class NamedLaunchBehindAPause(unittest.TestCase):
     """24 Dec 2026: a named high-priority launch found no room, went into a paused queue and never started; nobody
     was told."""
