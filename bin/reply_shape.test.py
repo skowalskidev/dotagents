@@ -239,6 +239,16 @@ question = ("Should the paywall show a 24-hour countdown for each new visitor? R
             "'no countdown 12' (static page). I recommend countdown.")
 full = "Your part: one decision on #12.\n\nYour call\n1. #12 needs your decision: " + question
 check(om.decision_question_problems(full) == [], "the full question once, in the end block, passes")
+# "is there like a mock-up or something? ... is there a decision required from me?" (24 Dec 2026, on the bare words "build it").
+look = ("#12 needs your decision.\n\nYour call\n1. Do you like the new look of the bar that shows what your cards earned? [Picture](https://pics.example/bar.png) "
+        "`build it 12`: it goes to the checks. `old bar`: it stays as today. I recommend build it.")
+check(om.decision_question_problems(look) == [], "a look choice with its picture and what each reply does passes")
+check("picture" in str(om.decision_question_problems(look.replace("[Picture](https://pics.example/bar.png) ", ""))), "a look choice without a picture is named")
+check("old bar" in str(om.decision_question_problems(look.replace(": it stays as today", ""))), "a reply word without its effect is named")
+check("step 2 lacks what each reply does (build it, earned)" in om.decision_question_problems(look+"\n2. Which label do you want on that line of the list? `build it` / `earned`"),
+      "a bare choice beside a complete one is named")
+check(om.decision_question_problems("#12 needs your decision.\n\nYour call\n1. The new sign-up card passed every check, should it go live today? `merge 12` or `hold 12`. "
+                                    "I recommend merge.") == [], "merge and hold explain themselves and need no picture")
 short = "Merged the other two. #12 still needs your decision."
 with tempfile.TemporaryDirectory() as tmp:
     for name, rows_, want in (("shown", [ASK, final(full), typed("ok and the others?")], True), ("unshown", [ASK], False),
