@@ -207,16 +207,23 @@ def static_findings() -> list[dict]:
         except (OSError, ValueError):
             out.append({"part": _short(str(f)), "kind": "settings", "why": "not valid JSON", "owner": _owner(str(f))})
             continue
-        if config_events.BASH_GUARDS in json.dumps(hooks):  # expand() shows the guards in its place
-            for part in config_events.BASH_RUNNER:
-                hit = check_command(str(f.parent / part))
-                if hit:
-                    out.append({"part": part, "kind": "hook (PreToolUse)", "why": hit[1], "owner": "config"})
+        wired = [entry for entry in config_events.BASH_LISTS if entry in json.dumps(hooks)]
+        for part in [*wired, "hooks/bash-guards.py"] if wired else []:  # expand() shows the guards in their place
+            hit = check_command(str(f.parent / part))
+            if hit:
+                event = "PostToolUse" if part == config_events.BASH_AFTER else "PreToolUse"
+                out.append({"part": part, "kind": f"hook ({event})", "why": hit[1], "owner": "config"})
         try:
             hooks = config_events.expand(hooks, f.parent)
         except (OSError, ValueError, KeyError):
-            out.append({"part": "contracts/bash_guards.json", "kind": "hook (PreToolUse)", "why": "missing or not valid JSON, "
-                        "so no Bash guard runs", "owner": "config"})
+            for entry in wired:
+                try:
+                    config_events.guard_handlers(f.parent, entry)
+                except (OSError, ValueError, KeyError):
+                    after = entry == config_events.BASH_AFTER
+                    out.append({"part": config_events.BASH_LISTS[entry], "kind": f"hook ({'PostToolUse' if after else 'PreToolUse'})",
+                                "why": "missing or not valid JSON, so no " + ("check runs after a Bash call" if after else "Bash guard runs"),
+                                "owner": "config"})
         for event, groups in hooks.items():
             for g in groups or []:
                 for h in g.get("hooks") or []:

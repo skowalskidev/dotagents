@@ -300,7 +300,148 @@ class FaultyGuards(unittest.TestCase):
         self.assertFalse(self.log.exists(), "the way back is no fault")
 
 
+class AfterChecks(unittest.TestCase):
+    """The checks after a command, each time through the real entry, hooks/bash-after.sh."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(prefix="after checks ")
+        self.addCleanup(folder.cleanup)
+        self.home = Path(folder.name).resolve()
+        self.root = self.home / ".agents"
+        self.log = self.root / "state/config-events/bash-guards.jsonl"
+        for part in ("hooks", "contracts"):
+            (self.root / part).mkdir(parents=True)
+        for name in ("bash-after.sh", "bash-guards.sh", "bash-guards.py"):
+            shutil.copy(HERE / name, self.root / "hooks" / name)
+
+    def ask(self, *bodies, limit=20, limits=None, entry="bash-after.sh", catalog="bash_after", **env):
+        """Every check first leaves a mark with what it was given, then does what its body says."""
+        head = "#!/usr/bin/env python3\nimport json, os, signal, sys, time\ngiven = json.loads(sys.stdin.read())\n" \
+               f"open({str(self.home)!r} + '/ran-' + os.path.basename(__file__), 'w').write(json.dumps(" \
+               "[sys.argv[1:], os.getcwd(), os.environ.get('LEAK'), given['session_id'], given['tool_response']]))\n"
+        handlers = []
+        for k, body in enumerate(bodies):
+            path = self.root / "hooks" / f"c{k:02}.py"
+            path.write_text(head + body + "\n")
+            path.chmod(0o755)
+            handlers.append(dict(type="command", command=f"$HOME/.agents/hooks/{path.name} hook", timeout=(limits or {}).get(k, limit)))
+        (self.root / f"contracts/{catalog}.json").write_text(json.dumps({"handlers": handlers}, indent=2) + "\n")
+        for old in self.home.glob("ran-*"):
+            old.unlink()
+        given = dict(session_id="s", hook_event_name="PostToolUse", tool_name="Bash", tool_input={"command": "ls"}, tool_response={"stdout": "é"})
+        began = time.monotonic()
+        self.done = subprocess.run([str(self.root / "hooks" / entry)], input=json.dumps(given), text=True, capture_output=True, cwd=self.home,
+                                   timeout=85, env={**{k: v for k, v in os.environ.items() if not k.startswith("AGENT_")}, "HOME": str(self.home), **env})
+        self.took = time.monotonic() - began
+        self.ran = [p.name[4:7] for p in sorted(self.home.glob("ran-*"))]
+        return json.loads(self.done.stdout or "{}")
+
+    def apart(self, on):
+        switch = self.home / ".config/agents/bash-after-apart"
+        switch.parent.mkdir(parents=True, exist_ok=True)
+        switch.touch() if on else switch.unlink(missing_ok=True)
+
+    def rows(self):
+        return [(r["component"], r["hook_event"], r["outcome"]) for r in map(json.loads, self.log.read_text().splitlines()) if r["kind"] == "hook_error"]
+
+    def test_every_text_arrives_word_for_word_from_one_start_and_the_way_back(self):
+        note = 'print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": %r}}))'
+        both = 'print(json.dumps({"systemMessage": %r, "hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": %r}}))'
+        bodies = (note % 'one "quoted" \\n line', "", both % ("told", "one"), note % "one", "print('to stderr, é', file=sys.stderr); sys.exit(2)",
+                  'print(json.dumps({"decision": "block", "reason": "look"}))', "print('plain')", both % ("again", ""),
+                  'print(json.dumps({"continue": False, "stopReason": "stop"}))',
+                  'print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": {"stdout": "x"}}}))',
+                  "print(json.dumps(['no', 'object']))", "raise KeyError('x')")
+        want = {"continue": False, "stopReason": "stop", "decision": "block", "reason": "to stderr, é\n\nlook", "systemMessage": "told\nagain",
+                "hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": {"stdout": "x"},
+                                       "additionalContext": 'one "quoted" \\n line\n\none\n\none'}}
+        for apart in (False, True):
+            self.apart(apart)
+            self.assertEqual(self.ask(*bodies), want, apart)
+            self.assertEqual((self.done.returncode, len(self.ran)), (0, len(bodies)))
+            codex = self.ask(*bodies, AGENT_HOOK_HOST="codex")["hookSpecificOutput"]["additionalContext"]
+            self.assertTrue(codex.endswith("one\n\none\n\nplain"), codex)  # the Codex adapter shows plain text to the agent
+            self.assertEqual(self.ask("", ""), {})
+            self.assertEqual((self.done.returncode, self.done.stdout, self.done.stderr), (0, "", ""))
+
+    def test_a_check_that_breaks_never_stops_the_next_one(self):
+        say = 'print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "still here"}}))'
+        for fault, outcome in (("time.sleep(60)", "timed_out"), ("signal.signal(signal.SIGTERM, signal.SIG_IGN)\nwhile True: pass", "timed_out"),
+                               ("raise KeyError('x')", "error"), ("sys.exit(1)", "error"), ("os._exit(9)", "error"),
+                               ("os.kill(os.getpid(), signal.SIGKILL)", "error"), ("os.chdir('/'); os.environ['LEAK'] = '1'; sys.exit(3)", "error")):
+            answer = self.ask(fault, "", say, limits={0: 1})
+            self.assertEqual(answer["hookSpecificOutput"]["additionalContext"], "still here", fault)
+            self.assertEqual((self.done.returncode, self.ran), (0, ["c00", "c01", "c02"]))
+            self.assertLess(self.took, 30)
+            self.assertEqual(self.rows()[-1], ("hooks/c00.py", "PostToolUse", outcome), fault)
+            self.assertEqual(json.loads((self.home / "ran-c02.py").read_text()), [["hook"], str(self.home), None, "s", {"stdout": "é"}])
+        self.ask("", "", say)
+        self.assertIn("hooks/c00.py\0PostToolUse", config_events.hook_ok(self.log.parent))
+
+    def test_a_missing_check_and_a_broken_runner_leave_the_others_running(self):
+        say = 'print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "still here"}}))'
+        runner = self.root / "hooks/bash-guards.py"
+        whole = runner.read_text()
+        for text in (None, "#!/usr/bin/env python3\nnot python", "#!/usr/bin/env python3\nimport os\nos.kill(os.getpid(), 9)",
+                     "#!/usr/bin/env python3\nprint('half an ans')\nraise SystemExit(1)"):
+            runner.unlink(missing_ok=True)
+            if text is not None:
+                runner.write_text(text)
+                runner.chmod(0o755)
+            told = self.ask("raise KeyError('x')", say)["hookSpecificOutput"]["additionalContext"]
+            self.assertTrue(told.startswith("still here\n\n"), told)
+            self.assertIn("Repair the runner first", told)
+            self.assertEqual((self.done.returncode, self.ran, self.rows()[-1]), (0, ["c00", "c01"], ("hooks/bash-guards.py", "PostToolUse", "error")))
+        before = self.rows()
+        self.apart(True)  # the way back never asks the broken runner
+        self.assertEqual(self.ask("", say)["hookSpecificOutput"]["additionalContext"], "still here")
+        self.assertEqual(self.rows(), before)
+        self.apart(False)
+        runner.write_text(whole)
+        self.ask("", entry="bash-guards.sh", catalog="bash_guards")
+        self.assertNotIn("hook_ok", self.log.read_text(), "a clean run before a command does not repair the one after it")
+        self.ask("")
+        self.assertIn("hooks/bash-guards.py\0PostToolUse", config_events.hook_ok(self.log.parent))
+
+    def test_a_failed_check_ends_a_codex_turn_and_not_a_claude_one(self):
+        for apart in (False, True):
+            self.apart(apart)
+            for body in ("raise KeyError('x')", "sys.exit(2)"):
+                self.ask(body, "", AGENT_BASH_GUARDS_STRICT="1", AGENT_HOOK_HOST="codex")
+                self.assertEqual((self.done.returncode, self.ran), (1, ["c00", "c01"]), (apart, body))
+                self.ask(body, "")
+                self.assertEqual(self.done.returncode, 0)
+            self.ask("", "", AGENT_BASH_GUARDS_STRICT="1")
+            self.assertEqual(self.done.returncode, 0)
+
+    def test_the_checks_codex_ran_itself_are_left_out_and_a_guard_never_is(self):
+        for apart in (False, True):
+            self.apart(apart)
+            self.ask("", "", "", AGENT_BASH_AFTER_DONE="bin/c00.py hooks/c01.py")
+            self.assertEqual(self.ran, ["c00", "c02"])
+        for fallback in (False, True):
+            if fallback:
+                (self.home / ".config/agents/bash-guards-apart").touch()
+            self.ask("", "", entry="bash-guards.sh", catalog="bash_guards", AGENT_BASH_AFTER_DONE="hooks/c00.py hooks/c01.py")
+            self.assertEqual(self.ran, ["c00", "c01"])
+
+
 class Wiring(unittest.TestCase):
+    def test_every_tool_keeps_the_checks_it_had_after_a_call(self):
+        groups = json.loads((HERE.parent / "settings.json").read_text())["hooks"]["PostToolUse"]
+        after = [bg.part(h["command"]) for h in bg.catalog(bg.AFTER)]
+        text = bg.AFTER.read_text()
+        self.assertEqual(text, json.dumps(json.loads(text), indent=2) + "\n")  # hooks/bash-guards.sh reads it line by line
+        self.assertEqual(len(after), len(set(after)))
+        self.assertGreaterEqual(len(after), 10)
+        every = {"bin/quota_resume.py", "bin/machine_allocator.py", "bin/obligations.py"}
+        self.assertLessEqual(every, set(after))
+        for tool in ("Bash", "Edit", "Read", "Skill", "mcp__x__Bash", "TaskOutput", "Bashful"):
+            # Claude Code: a name or a|b matches exactly, anything else is an unanchored expression
+            seen = {bg.part(h["command"]) for g in groups for h in g["hooks"]
+                    if (tool in g["matcher"].split("|") if bg.re.fullmatch(r"[\w |,-]*", g["matcher"]) else bg.re.search(g["matcher"], tool))}
+            self.assertEqual(seen, {"hooks/bash-after.sh"}) if tool == "Bash" else self.assertLessEqual(every, seen, tool)
+
     def test_the_catalog_reads_the_same_for_the_shell_and_starts_with_the_two_boundary_guards(self):
         text = (HERE.parent / "contracts/bash_guards.json").read_text()
         self.assertEqual(text, json.dumps(json.loads(text), indent=2) + "\n")
@@ -335,6 +476,8 @@ class Wiring(unittest.TestCase):
         self.assertEqual(seen, [h["command"] for h in bg.catalog()])
         self.assertGreaterEqual(len(seen), 18)
         self.assertIn("$HOME/.agents/hooks/work-resource-guard.sh", seen)
+        after = [h["command"] for g in config_events.expand(hooks, HERE.parent)["PostToolUse"] if g["matcher"] == "Bash" for h in g["hooks"]]
+        self.assertEqual(after, [h["command"] for h in bg.catalog(bg.AFTER)])
 
 
 if __name__ == "__main__":

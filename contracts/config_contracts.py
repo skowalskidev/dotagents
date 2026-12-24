@@ -103,6 +103,23 @@ CONTRACTS: dict[str, dict] = {
         "criteria": ["Readers of the wiring get these guards through config_events.expand, so the contract test, bin/config_health.py and bin/nightly_landing.py see each one under its own command.",
                      "It is sealed at night like settings.json (bin/nightly_landing.py RULES)."],
     },
+    "hooks/bash-after.sh": {
+        "mission": "The checks after a Bash command cost one start, on a busy machine too.",
+        "purpose": "The one PostToolUse hook for Bash: hands the call to hooks/bash-guards.sh after, which runs contracts/bash_after.json from one start.",
+        "criteria": [
+            "It is the only hook settings.json starts after a Bash call; every other tool keeps its own hooks.",
+            "Each check gets the input, arguments, folder and environment it had as its own program; every text it gives reaches the agent word for word, in catalog order (hooks/bash-guards.test.py).",
+            "A check that crashes, hangs or is missing never stops another one and is one row in state/config-events/bash-guards.jsonl with hook_event PostToolUse.",
+            "`touch ~/.config/agents/bash-after-apart`, or a broken runner, runs each check as its own program with the same answer.",
+            "On Codex a failed check still ends the turn, and bin/agent_runtime.py runs the attention and quota checks itself, once per native call.",
+        ],
+    },
+    "contracts/bash_after.json": {
+        "mission": "One list of the checks that see a finished Bash call.",
+        "purpose": "Command and time limit of each check hooks/bash-after.sh runs, in the order their texts are shown.",
+        "criteria": ["Readers of the wiring get these checks through config_events.expand.",
+                     "It is sealed at night like settings.json (bin/nightly_landing.py RULES)."],
+    },
     "bin/claude_login.py": {
         "mission": "Simon signs in once per machine in visible trusted login tabs.",
         "purpose": "Open fleet login spaces and verify native accounts with private ownership receipts.",
