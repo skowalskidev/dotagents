@@ -1031,6 +1031,33 @@ def check_branch(root, remote, base):
     return 0
 
 
+QUICK_S, QUICK_RUN_S = 2.0, 120
+
+
+def quick_first(root, *extra):
+    """The selected criteria that took at most QUICK_S last time run here first, and a real red ends the check. 91 of 135 are that
+    short, 32 s together; 11 of 43 red landings had one of them red and still waited for the long run, 11 minutes at the median
+    (2026-12-25), one of them 30 minutes for a text one byte too long. A slow or unreadable quick run decides nothing."""
+    try:
+        with open(os.path.join(common_dir(root), "agent-config-contract-durations.json"), encoding="utf-8") as kept:
+            quick = sorted(cid for cid, seconds in json.load(kept).items() if 0 <= float(seconds) <= QUICK_S)
+    except (OSError, ValueError, TypeError, AttributeError, SystemExit):  # common_dir ends the program outside a repository
+        return
+    if not quick or not supports_exact_ids(root):
+        return
+    try:
+        first = local_suite(root, *extra, *criterion_args(quick, True), timeout=QUICK_RUN_S)
+        red = [cid for cid in failed_criteria(first, root) if cid in quick] if first.returncode else []
+        again = local_suite(root, *criterion_args(red, True), timeout=QUICK_RUN_S) if red else None
+        red = [cid for cid in failed_criteria(again, root) if cid in red] if again is not None and again.returncode else []
+    except subprocess.TimeoutExpired:
+        note("the quick checks took too long here; the full run decides")
+        return
+    if red:
+        sys.stderr.write(again.stdout[-4000:] + again.stderr[-2000:])
+        fail(f"a quick check is red, so the long run was not started: {', '.join(red)}")
+
+
 def contract_suite(root, tree, affected=None, required=None):
     """Pass the contract suite on tree, with one retry under load. With `affected` (repo-relative paths) only
     the criteria those files can break run: the pre-land run; the full suite then runs after the landing
@@ -1048,6 +1075,8 @@ def contract_suite(root, tree, affected=None, required=None):
             note(f"contract suite already passed on tree {tree[:12]} ({seen.get('by', 'unknown')} at "
                  f"{seen.get('at', 'an unknown time')}); not run again")
             return
+    if affected:
+        quick_first(root, *extra)
     load1, cpus = host_load()
     budget = suite_timeout(load1, cpus)
     try:

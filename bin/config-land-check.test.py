@@ -626,6 +626,37 @@ def test_required_reference_expiry_retries_exact_scope_and_optional_expiry_is_ob
                       f"{mode}: expired reference did not retry its exact scope once at double budget: {calls}")
 
 
+def test_a_quick_red_ends_the_check_before_the_long_run():
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Repo(tmp)
+        root = str(repo.config)
+        (repo.config / "hooks/config-contract.test.py").write_text("\nCONTRACT_SELECTION_PROTOCOL = 1\n")
+        times = Path(mod.common_dir(root)) / "agent-config-contract-durations.json"
+        for case, reds, stops in (("green", [[]], False), ("red", [["quick-one"]] * 2, True), ("flake", [["quick-one"], []], False),
+                                  ("another", [["slow-one"]], False), ("slow", None, False), ("unread", [], False), ("full", [], False)):
+            times.write_text("{" if case == "unread" else json.dumps({"quick-one": .4, "slow-one": 300}))
+            calls, answers = [], iter(reds or [])
+            def local(r, *args, timeout):
+                calls.append(args)
+                if reds is None:
+                    raise subprocess.TimeoutExpired(["x"], timeout)
+                red = next(answers)
+                return subprocess.CompletedProcess([], int(bool(red)), "".join(f"FAIL  {c}\n" for c in red), "")
+            passed = subprocess.CompletedProcess([], 0, "PASS  quick-one\n", "")
+            with patch.object(mod, "local_suite", local), patch.object(mod, "run_suite", return_value=passed) as long, \
+                 patch.object(mod, "suite_timeout", return_value=10), patch.object(mod, "recorded_suite_pass", return_value=None), \
+                 patch.object(mod, "record_suite_pass"):
+                try:
+                    mod.contract_suite(root, "tree", affected=None if case == "full" else ["bin/a.py"])
+                    stopped = False
+                except SystemExit:
+                    stopped = True
+            check(stopped is stops and long.called is not stops, f"{case}: stopped {stopped}, long run {long.called}")
+            if case in ("green", "red"):
+                check(calls[0] == ("--affected", "bin/a.py", "--only-id", "quick-one"), f"{case}: ran {calls[:1]}")
+            check(len(calls) == {"unread": 0, "full": 0, "red": 2, "flake": 2}.get(case, 1), f"{case}: {len(calls)} quick runs")
+
+
 def test_mixed_reference_timeout_cannot_revert_a_landing():
     from contextlib import nullcontext
     first, fresh = "skills-frontmatter-is-portable", "session-performance-and-capacity"
@@ -2086,7 +2117,8 @@ def main():
              test_two_branches_editing_one_file_both_survive_and_a_clash_stops,
              test_a_recorded_pass_on_the_same_tree_is_reused, test_a_pass_on_another_tree_or_a_stale_one_runs_the_suite,
              test_a_landing_records_its_own_pass, test_a_branch_checked_before_queuing_is_not_checked_again, test_a_timeout_under_load_retries_once,
-             test_load_timeout_criteria_are_retried_alone, test_nested_fail_lines_are_not_criteria_and_empty_retry_cannot_pass, test_a_preland_flake_passes_its_rerun_and_a_real_break_does_not]
+             test_load_timeout_criteria_are_retried_alone, test_nested_fail_lines_are_not_criteria_and_empty_retry_cannot_pass, test_a_preland_flake_passes_its_rerun_and_a_real_break_does_not,
+             test_a_quick_red_ends_the_check_before_the_long_run]
     for test in tests:
         try:
             test()
