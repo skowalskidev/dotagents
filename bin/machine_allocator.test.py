@@ -538,6 +538,70 @@ class SleepQuiet(unittest.TestCase):
                 self.assertEqual(reads.call_count,2)
                 self.assertFalse(list(directory.glob('sleep-notice-*.json')))
 
+    def test_his_new_order_never_waits_behind_old_texts_nobody_can_prove(self):
+        """25 Dec 2026: two scheduled texts of the day before stood in front of his order, so it took force 101 s after he typed it."""
+        import datetime, uuid, types, worker_liveness, subscription_switch
+        root=Path(self.tmp.name);sid=str(uuid.uuid4())
+        native=root/'login/sessions/2026/12/25'/('rollout-start-'+sid+'.jsonl')
+        native.parent.mkdir(parents=True)
+        words="take work away from worker-a because i want to sleep and it's load"
+        turn=lambda text,number:[json.dumps(row)+'\n' for row in [dict(type='turn_context',payload=dict(turn_id='turn-%d'%number,cwd=str(root))),
+            dict(type='response_item',timestamp=datetime.datetime.fromtimestamp(time.time(),datetime.timezone.utc).isoformat(),
+                 payload=dict(type='message',role='user',content=[dict(type='input_text',text=text)]))]]
+        native.write_text(json.dumps(dict(type='session_meta',payload=dict(id=sid,cwd=str(root),source='cli',originator='codex_cli_rs')))+'\n')
+        alloc.write_registry({'machines':[dict(self.laptop,local=True),self.server,dict(MAC,name='lead',role='orchestrator',local=False,herdr='lead')]})
+        _,directory=alloc.event_session(root,sid)
+        identity=root/'identity.json'
+        identity.write_text(json.dumps({'sleepPlacement':dict(self.aliases,timeZone='Asia/Bangkok')}))
+        payload=lambda text,number:dict(prompt=text,cwd=str(root),session_id=sid,turn_id='turn-%d'%number,transcript_path=str(native),
+                                        hook_event_name='UserPromptSubmit')
+        refs=lambda:list(directory.glob('sleep-submit*.json'))
+        runs,seen,handover=[],[],[alloc.BUSY]
+        def judge(kind,data,**kwargs):
+            seen.append(data['message'])
+            return dict(ok=True,source='stub',data=dict(intent='sleep',until=''))
+        def transport(argv,**kwargs):
+            out=io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code=alloc.main(argv[argv.index('sleep-order'):])
+            runs.append((code,out.getvalue()))
+            return types.SimpleNamespace(returncode=code,stdout=out.getvalue())
+        with mock.patch.dict(os.environ,{'AGENT_DELEGATED_WORKER':'0','AGENT_PROMPT_BACKGROUND':'0','HC_TERMINAL_ID':'t2',
+                    'CODEX_THREAD_ID':sid,'CLAUDE_CODE_SESSION_ID':'','AGENT_IDENTITY_FILE':str(identity)}), \
+                mock.patch.object(worker_liveness,'hc_json',return_value=dict(address='t2',created_ms=7,state='live',cwd=str(root),argv=['codex'])), \
+                mock.patch.object(alloc,'codex_sleep_homes',return_value={root/'login'}), \
+                mock.patch.object(alloc,'this_role',return_value='orchestrator'), mock.patch.object(alloc,'start_event_drainer'), \
+                mock.patch.object(alloc,'push_hold',return_value=True), \
+                mock.patch.object(subscription_switch,'cmd_sleep_handover',side_effect=lambda args:handover[0]), \
+                mock.patch.object(alloc.subprocess,'run',side_effect=transport), mock.patch('haiku_judge.judge',side_effect=judge):
+            for number,text in enumerate(('read the report of the night run','list what must stand by tonight')):
+                self.assertTrue(alloc.capture_sleep_reference(payload(text,number)))
+            for path in refs():
+                alloc._write_rows(path,dict(alloc.read_quiet(path),submitted=time.time()-20*3600))
+            with native.open('a') as stream:
+                stream.writelines(turn(words,3))
+            self.assertTrue(alloc.capture_sleep_reference(payload(words,3)))
+            self.assertEqual(alloc.next_sleep_reference(directory)['turn_id'],'turn-3','a step by hand took an old text')
+            self.assertEqual(alloc.sleep_submit_status(root,sid,directory),0,runs)
+            self.assertIn('Sleep admission closed on',runs[0][1],'his order was not the first one read')
+            self.assertEqual(runs[0][0],alloc.BUSY,'the handover was still running')
+            self.assertEqual(seen,[words])
+            self.assertTrue(alloc.quiet_active(alloc.read_quiet(alloc.quiet_order_path())))
+            self.assertFalse(refs(),'the old texts were kept and would be read again')
+            self.assertEqual([code for code,_ in runs[1:]],[0,0])
+            log=[json.loads(line)['t'] for line in Path(os.environ['AGENT_ORCHESTRATOR_LOG']).read_text().splitlines()]
+            self.assertEqual(log.count('sleep-reference-dropped'),2)
+            # A young text without proof stays: its line may still be on the way.
+            self.assertTrue(alloc.capture_sleep_reference(payload('good night',4)))
+            self.assertEqual(alloc.sleep_submit_status(root,sid,directory),alloc.BUSY)
+            self.assertEqual(len(refs()),1)
+            refs()[0].unlink()
+            # Asked by hand with nothing waiting, it names the order that stands.
+            said=io.StringIO()
+            with contextlib.redirect_stdout(said):
+                self.assertEqual(alloc.main(['sleep-order','--session',sid,'--transcript',str(native),'--cwd',str(root),'--expect','sleep']),0)
+            self.assertIn('stands on laptop',said.getvalue())
+
     def test_sleep_model_calls_are_spaced_over_five_minutes(self):
         directory=Path(self.tmp.name)
         start=time.time();clock=[start]
@@ -718,6 +782,10 @@ class SleepQuiet(unittest.TestCase):
             later=dict(row,uuid=str(uuid.uuid4()),message=dict(role='user',content='later work'))
             write(row,later)
             self.assertTrue(alloc.sleep_order(sid,str(path),str(repo),claude_ref)['quiet'])
+            with mock.patch.object(human_record,'standing_events',side_effect=AssertionError('read from the start of the chat')):
+                self.assertTrue(alloc.sleep_order(sid,str(path),str(repo),claude_ref)['quiet'])
+            with mock.patch.object(alloc,'PROOF_TAIL',1):  # further back than the end that is read first
+                self.assertTrue(alloc.sleep_order(sid,str(path),str(repo),claude_ref)['quiet'])
             write(dict(row,via='relay'),later)
             self.assertIsNone(alloc.sleep_order(sid,str(path),str(repo),claude_ref))
             blocks = [dict(type='text',text='Goodnight'),dict(type='image',source={})]

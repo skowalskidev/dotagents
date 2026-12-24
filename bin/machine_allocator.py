@@ -635,6 +635,10 @@ def submit_matches(frame, reference):
             and (not reference.get('turn_id') or frame.get('turn_id') == reference['turn_id']))
 
 
+PROOF_TAIL = 64 << 20   # the end of a chat that is read first for a message just typed
+PROOF_S = 600           # his own message is in the chat's file at once; one that is still not there after this long is not his
+
+
 def native_sleep_frame(session, path, cwd, reference=None):
     """Find the submitted native event in its original turn, including after a later unrelated turn."""
     import hashlib
@@ -715,11 +719,16 @@ def native_sleep_frame(session, path, cwd, reference=None):
         if reference is None:
             return event if matches and matches[-1] is event else None
         return matches[0] if len(matches) == 1 else None
-    rows = human_record.standing_events(str(path), session, cwd,native_text=True)
     if reference is not None:
-        rows = [r for r in rows if submit_matches(r, reference)]
+        # A message of the last minutes stands at the end: 25 Dec 2026 each try read a chat of 1.2 GB from its start.
+        rows = [r for r in human_record.standing_page(str(path), session, cwd, limit=PROOF_TAIL, tail=True, native_text=True)[0]
+                if submit_matches(r, reference)]
+        if len(rows) != 1:
+            rows = [r for r in human_record.standing_events(str(path), session, cwd, native_text=True) if submit_matches(r, reference)]
         if len(rows) != 1:
             return None
+    else:
+        rows = human_record.standing_events(str(path), session, cwd, native_text=True)
     if not rows or not human_record.verify_standing_event(rows[-1], cwd, allow_first=True,native_text=True):
         return None
     row = rows[-1]
@@ -739,7 +748,9 @@ def native_sleep_frame(session, path, cwd, reference=None):
 def sleep_order(session, transcript, cwd, reference=None, zone=None, machines=(), acknowledge=False):
     frame = native_sleep_frame(session, transcript, cwd, reference)
     if not frame:
-        return None
+        # A scheduled text that names a night or a morning is captured too and never proven. Two of 24 Dec 2026 stood in front of his
+        # next order for a day and were read again every half minute.
+        return {'unproven': True} if reference and time.time() - reference.get('submitted', time.time()) > PROOF_S else None
     at = datetime.datetime.fromisoformat(frame['ts'].replace('Z','+00:00')).timestamp()
     if reference is not None:
         root, directory = event_session(cwd,session)
@@ -907,6 +918,14 @@ def cmd_sleep_order(args):
         return 0
     if order and order.get('ignored'):
         print('Native input needs no sleep placement change.')
+        return 0
+    if order and order.get('unproven'):
+        log_rows([dict(t='sleep-reference-dropped', at=now(), session=args.session, reason='no message of his with these words')])
+        print('Dropped: no message he typed carries these words.')
+        return 0
+    if not order and not getattr(args, 'reference', None) and args.expect == 'sleep' and quiet_active(prior):
+        print('The sleep order of %s stands on %s.' % (
+            time.strftime('%d %b %H:%M %z', time.localtime(prior.get('ordered_at', 0))), prior.get('machine')))
         return 0
     if not order or order.get('pending') or args.expect and order['quiet'] != (args.expect == 'sleep'):
         print('Awaiting the matching native input on its source machine.')
@@ -4460,13 +4479,15 @@ def sleep_references(directory):
                     raise ValueError('sleep reference generation collision')
                 _write_rows(path,ref)
                 legacy.unlink()
-        return sorted(directory.glob('sleep-submit-*.json'),
-                      key=lambda path:(read_quiet(path)['submitted'],path.name))
+        def place(path):
+            at = read_quiet(path)['submitted']
+            return time.time() - at > PROOF_S, at, path.name   # an old one never makes a new one wait
+        return sorted(directory.glob('sleep-submit-*.json'), key=place)
 
 
 def next_sleep_reference(directory):
-    paths = sleep_references(directory)
-    return read_quiet(paths[0]) if paths else {}
+    """The newest input: whoever asks by hand asks about the message just typed."""
+    return max(map(read_quiet, sleep_references(directory)), key=lambda ref: ref['submitted'], default={})
 
 
 def notice_sleep_unread(directory, ref):
@@ -4550,6 +4571,9 @@ def sleep_submit_status(root, sid, directory):
     return next((code for code in codes if code not in (0,BUSY)),BUSY if BUSY in codes else 0)
 
 
+GATE_CLOSED = re.compile(r'^Sleep admission closed on .* Heavy gate confirmed\.$', re.M)
+
+
 def submit_sleep_reference(root, sid, directory, path):
     """Deliver one exact verified source reference through the existing fleet-lead route."""
     ref = read_quiet(path)
@@ -4576,12 +4600,14 @@ def submit_sleep_reference(root, sid, directory, path):
     result = subprocess.run(cmd + flags, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=125)
     _write_rows(directory / 'sleep-result.json', dict(at=now(), status=result.returncode,
                 outcome=result.stdout[-1200:], source=source['name']))
-    if result.returncode == 0:
+    # Once the gate is closed the order stands; the handover has its own retries (subscription_switch.pending_sleep_handover).
+    if result.returncode == 0 or result.returncode == BUSY and GATE_CLOSED.search(result.stdout or ''):
         if SLEEP_UNREAD_NOTICE in result.stdout.splitlines() and not notice_sleep_unread(directory,ref):
             return BUSY
         with sleep_reference_lock(directory):
             if read_quiet(path) == ref:
                 path.unlink(missing_ok=True)
+        return 0
     return result.returncode
 
 
