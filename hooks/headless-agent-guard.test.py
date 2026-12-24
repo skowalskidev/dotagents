@@ -119,6 +119,27 @@ with tempfile.TemporaryDirectory() as d:
     must_pass.append(('pane title alone is not an agent', '''herdr-app do space.new --name 'claude notes' --argv '["bash"]' '''))
     must_fire.append(('worker parent guard also parses --argv', flags.replace('/login','implement task')))
     must_fire.append(('login exception has no task', flags+' --task "write code"'))
+    spawner = Path(d) / "spawns.py"
+    spawner.write_text("import subprocess\nsubprocess.run(['claude', '-p', 'x'])\n")
+    must_pass += [
+        ("a search in a script that spawns", f"grep -n claude {spawner}"),
+        ("two reads of it", f"sed -n 1,5p {spawner} | head -2; wc -l {spawner}"),
+        ("its removal", f"rm {spawner}"),
+        ("a hook of this config that names the words", f"python3 {GUARD.parent}/outbound-message-guard.py"),
+        ("a role skill named beside an hc run", "python3 x.py decline sk:orchestrator-status 'read'; hc run --on vps --name w1 -- claude 'fix #12'"),
+        ("an hc run named in a note", "cat >> notes.md <<'E'\nhc run --name orchestrator claude\nE"),
+    ]
+    must_fire += [
+        ("the same script run by its path", str(spawner)),
+        ("run after a search in it", f"grep -n claude {spawner} && {spawner}"),
+        ("read into a shell", f"cat {spawner} | sh"),
+        ("read into python", f"cat {spawner} | python3 -"),
+        ("run on the line after a read", f"wc -l {spawner}\n{spawner}"),
+        ("a role skill in the hc run itself", "hc run --name w1 -- claude 'run sk:orchestrator-status'"),
+        ("a role skill in the brief file the hc run reads", "echo orchestrator-status > b.md; hc run --name w1 -- claude \"$(cat b.md)\""),
+        ("a brief written and read in one command", "cat > b.md <<'E'\norchestrator-status\nE\nhc run --name w1 -- claude \"$(cat b.md)\""),
+        ("an hc run a shell reads from a heredoc", "bash <<'E'\nhc run --name orchestrator claude\nE"),
+    ]
     for name, cmd in must_fire:
         check("fires: " + name, decision(cmd, d) == "deny")
     for name, cmd in must_pass:

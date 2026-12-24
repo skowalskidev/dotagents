@@ -416,6 +416,20 @@ class ConnectorFirstTests(unittest.TestCase):
         (self.root / 'index.json').write_text(json.dumps({'boundary': 'personal'}))
         self.assertIsNone(fallback.brief_problem("Do not open RevenueCat dashboard. Resolve connectors first.", str(self.cwd)))
 
+    def test_a_message_that_only_names_a_browser_and_a_provider_passes(self):
+        for brief in ('Walk it on the local stack: RevenueCat test mode, desktop Chrome, after CI.',
+                      'Clean: stack down, browser closed, 14 RevenueCat test subscriptions cancelled.',
+                      'By browser: revenuecat in-app 413, Chrome Android 24.',
+                      '1,479 browser tests pass, RevenueCat and gh work.'):
+            self.assertIsNone(fallback.brief_problem(brief, str(self.cwd)), brief)
+            self.assertEqual(self.hook('Bash', {'command': 'hc send t9 ' + shlex.quote(brief)}), 'allow', brief)
+        for brief in ('Sign in to RevenueCat in the test browser.', 'Read the RevenueCat webhook list in Chrome.',
+                      'The test browser is signed out of RevenueCat.', 'Set up RevenueCat with your browser agent.',
+                      'Check the RevenueCat settings through Playwright.', 'Look at the RevenueCat dashboard.', 'The RevenueCat dashboard shows two products.',
+                      'Inspect https://app.revenuecat.com/projects/x with the browser.'):
+            self.assertIsNotNone(fallback.brief_problem(brief, str(self.cwd)), brief)
+            self.assertEqual(self.hook('Bash', {'command': 'hc send t9 ' + shlex.quote(brief)}), 'deny', brief)
+
     def test_url_only_negative_opener_and_unrelated_preview(self):
         for brief in ('Inspect https://app.revenuecat.com/projects/x',
                       'Do not use an improvised API. Open RevenueCat dashboard in Chrome.'):

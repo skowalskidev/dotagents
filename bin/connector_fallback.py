@@ -24,6 +24,10 @@ import connector_registry as registry
 DASHBOARD_HOSTS = {'revenuecat': ['app.revenuecat.com'], 'stripe': ['dashboard.stripe.com']}
 API_KINDS = {'api', 'env', 'cli', 'mcp', 'mcp-http', 'mcp-stdio', 'codex-app', 'claude-connector'}
 PATH_WORDS = re.compile(r'\b(?:dashboard|browser|chrome|playwright)\b', re.I)
+# A browser word is a way into a provider only beside getting in or looking there: a test in Chrome on a local stack that
+# pays with Stripe's test card, a table of browsers, or a closed browser is none (17 of 24 refused messages, 10 days).
+INTO = re.compile(r'\b(?:sign(?:ed|ing)?|log(?:ged|ging)?)[ -]?(?:in|out)\b|\b(?:re-?connect|re-?auth\w*|consoles?|settings|account|'
+                  r'set ?up|webhooks?|toggles?|(?:open|visit|use|using|via|through|read|check|look|click|go to|navigate)\b(?! (?:test|e2e)))', re.I)
 URL = re.compile(r'https?://[^\s\'"<>`)]+', re.I)
 
 BROWSER_TOOL = re.compile(r'(?:chrome[-_]devtools|claude[-_]in[-_]chrome|playwright|cua_repl)', re.I)
@@ -611,8 +615,8 @@ def brief_problem(text, cwd, remote=None):
             urls = URL.findall(chunk)
             named = re.search(r'(?<![\w-])' + re.escape(provider) + r'(?![\w-])', chunk, re.I)
             vendor_url = any(host_matches(url, hosts) for url in urls)
-            named_path = named and PATH_WORDS.search(chunk) and (
-                not urls or re.search(r'\bdashboard\b', chunk, re.I))
+            dashboard = re.search(r'\bdashboard\b', chunk, re.I)
+            named_path = named and (dashboard or PATH_WORDS.search(chunk) and INTO.search(chunk) and not urls)
             if vendor_url or named_path:
                 problem = failure_problem(provider, cwd, resolver_text=text, remote=remote)
                 if problem:

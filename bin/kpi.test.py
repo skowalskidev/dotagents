@@ -182,6 +182,11 @@ for cmd in ("gh pr view 12 --json state", "hc wait --children any", "gh run watc
 DATA = "python3 - <<'EOF'\ns = 'for n in 1 2; do herdr-app ls; sleep 4; done'\nopen('x.sh', 'w').write(s)\nEOF\necho ok"
 check(not kpi.is_poll(DATA), "a loop in a heredoc python reads is data, not a poll")
 check(kpi.is_poll("bash <<'EOF'\nwhile true; do hc read t4; sleep 20; done\nEOF"), "a heredoc bash runs is a poll")
+for text, stays in (("cat > a.sh <<'E'\nnpm test\nE", False), ("cat > a.sh <<'E'\nnpm test\nE\nhead a.sh", False),
+                    ("cat > a.sh <<'E'\nnpm test\nE\nsh a.sh", True), ("cat > \"$S/a.sh\" <<'E'\nnpm test\nE\ntimeout 9 $S/a.sh", True),
+                    ("cat > a.md <<E\n`npm test`\nE", True), ("cat <<'E' | bash\nnpm test\nE", True), ("ssh box <<'E'\nnpm test\nE", True),
+                    ("X=1 cat > a.md <<'E'\nnpm test\nE", False), ("cat > a.sh <<'E'\nnpm test\nE\ncat a.sh | xargs -I{} sh -c {}", True)):
+    check(("npm test" in kpi.executed(text)) is stays, f"{'may run' if stays else 'is only written'}: {text!r}")
 check(kpi.is_poll(DATA + "\nwhile true; do hc read t4; sleep 20; done"), "a loop after a data heredoc is still a poll")
 
 

@@ -26,7 +26,7 @@ def hook(event, cmd, cwd, state, session, call, **extra):
     return "deny" if '"deny"' in r.stdout else "allow"
 
 
-def run(cmd, cwd, state, session="s1", finish=True, interrupted=False, background=False):
+def run(cmd, cwd, state, session="s1", finish=True, interrupted=False, background=False, output=""):
     """One tool call: PreToolUse, then (when it finishes) PostToolUse. Returns the PreToolUse decision."""
     COUNTER[0] += 1
     call = f"toolu_{COUNTER[0]}"
@@ -34,7 +34,7 @@ def run(cmd, cwd, state, session="s1", finish=True, interrupted=False, backgroun
     decision = hook("PreToolUse", cmd, cwd, state, session, call, tin=tin)
     if decision == "allow" and finish:
         hook("PostToolUse", cmd, cwd, state, session, call, tin=tin,
-             tool_response={"stdout": "", "stderr": "", "interrupted": interrupted})
+             tool_response={"stdout": output, "stderr": "", "interrupted": interrupted})
     return decision
 
 
@@ -82,6 +82,15 @@ with tempfile.TemporaryDirectory() as tmp:
     sub.mkdir()
     check(run("cd pkg && npx vitest run", repo, state) == "allow", "a check behind cd passes once")
     check(run("cd pkg && npx vitest run", repo, state) == "deny", "and is keyed to its cd target")
+
+    for text in ("hc file write --on box /x/bin/a.test.py < bin/a.test.py", "cat > notes.md <<'E'\nnpx vitest run src/a.test.ts\nE"):
+        check(run(text, repo, state) == "allow" and run(text, repo, state) == "allow", f"a check only named is no check: {text!r}")
+    ran = "cat > t.sh <<'E'\nnpx vitest run src/z.test.ts\nE\nbash t.sh"
+    check(run(ran, repo, state) == "allow" and run(ran, repo, state) == "deny", "a check written to a file and run is one")
+    busy = "python3 bin/busy.test.py"
+    check(run(busy, repo, state, output="heavy work deferred: memory pressure; this waits") == "allow"
+          and run(busy, repo, state) == "allow", "a run the machine refused for load never blocks its rerun")
+    check(run(busy, repo, state) == "deny", "the run that did start blocks the next one")
 
     out = "/private/tmp/claude-501/x/tasks/b123abc.output"
     check(run(f"until grep -q done {out}; do sleep 5; done", repo, state) == "deny", "an until-loop on task output is refused")

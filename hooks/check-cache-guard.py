@@ -29,6 +29,8 @@ from pathlib import Path
 STATE = Path(os.environ.get("AGENT_CHECK_CACHE_DIR") or Path.home() / ".agents" / "state" / "check-cache")
 KEEP_S = 2 * 86400
 MAX_HASHED = 1 << 20  # untracked files above 1 MB are keyed by size and mtime
+# The machine had no room, so the check never started (bin/local-capacity.py and bin/native-slot.sh, exit 75).
+NEVER_STARTED = re.compile(r"\bdeferred: ")
 OVERRIDE = re.compile(r"(^|[\s;&|(])AGENT_RERUN_OK=1\b")
 _spec = importlib.util.spec_from_file_location("_kpi", Path(__file__).resolve().parents[1] / "bin" / "kpi.py")
 kpi = importlib.util.module_from_spec(_spec)
@@ -124,7 +126,9 @@ def main():
     if post:
         entry = data["pending"].pop(call, None) if call else None
         response = payload.get("tool_response") or {}
-        if entry and not tin.get("run_in_background") and not (isinstance(response, dict) and response.get("interrupted")):
+        said = " ".join(str(response.get(k) or "") for k in ("stdout", "stderr")) if isinstance(response, dict) else str(response)
+        if (entry and not tin.get("run_in_background") and not NEVER_STARTED.search(said)
+                and not (isinstance(response, dict) and response.get("interrupted"))):
             for key in entry.get("keys", []):
                 data["done"][key] = now
         save(path, data, now)
