@@ -1046,6 +1046,12 @@ go in the same landing; no switched-off copy stays. A trial names its baseline, 
 and its end date before it starts. TEST: published changes without an inspected result by their deadline
 = 0; a trial past its end date is either kept with its numbers or gone.
 
+**DO judge a change, an agent or a trial on the whole KPI list, from his ask to the checked result, and show
+all KPIs side by side in its report** (KPIS.md, KPI 10). A change that improves one and makes another worse
+is not kept. **DON'T give an agent a KPI of its own to push:** every agent answers for the whole list; the
+per-unit tables find faults, they are nobody's target. Adopted from DORA, which names "only one metric
+matters" as a pitfall (https://dora.dev/guides/dora-metrics/).
+
 Config commit bodies carry `Outcome:` and `Observe:` beside `Evidence:`, `Practice:` and `KPI:`.
 The land check rejects missing fields and creates a private record on activation. Bind its real-use
 log through `reset <id> --live-log <path>`, then use the same proof loop. Event hooks and the existing

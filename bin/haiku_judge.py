@@ -165,7 +165,9 @@ KINDS = {
         "means move work away now, even without the word sleep. So does an order to stop work on that machine, to keep it "
         'silent, or to run nothing heavy on it tonight ("nothing heavy on worker-a tonight"). Ordinary noisy '
         "logs, night-mode tests or quoted examples "
-        "are not a noise order.\n"
+        "are not a noise order. A noise order needs words that name the computer, its fan, a name in DATA.machines or the "
+        "room. Words that call an agent, an orchestrator, a chat, replies, messages or their output noisy, loud, chatty or "
+        "streaming (\"you are so noisy\") are about talk, not about a machine: they are NONE, also when said about right now.\n"
         "WAKE: the human says they are awake/up again, it is a normal work day again, allows the "
         "configured source named by DATA.machines to be used again (\"it is ok to use worker-a too\"), or explicitly orders "
         "actual work now on it. Such a source-work order releases the WHOLE machine; there "

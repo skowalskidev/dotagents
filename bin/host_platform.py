@@ -568,6 +568,15 @@ def _account_windows():
         return {}
 
 
+def _heavy_steps():
+    """What this machine's own heavy steps took and waited (bin/finish_time.py); {} never stops a load reading."""
+    try:
+        import finish_time
+        return finish_time.summary()
+    except Exception:  # noqa: BLE001 - a missing estimate only means the model decides
+        return {}
+
+
 def load(cpu_history=False):
     """Live load, read at assignment time. Null means "not measured on this OS", never zero."""
     fixture = os.environ.get('AGENT_HOST_LOAD_FIXTURE')
@@ -595,7 +604,7 @@ def load(cpu_history=False):
             'psi_cpu_some10': _psi_some10('cpu'),
             'swap_used_percent': _swap_used_percent(info),
             'swap_io_mib_s': swap_rate,
-            'agents': _agent_count(), 'cores': cores, 'accounts': _account_windows()}
+            'agents': _agent_count(), 'cores': cores, 'accounts': _account_windows(), 'heavy': _heavy_steps()}
     history = average.pop('cpu_history', None)
     result.update(average)
     result['cpu_instant_percent'] = 100 - raw_idle if raw_idle is not None else None

@@ -534,17 +534,17 @@ with mock.patch.object(alloc, 'read_registry', side_effect=[setting_up, {'machin
         mock.patch.object(alloc, 'apply_reservations'), mock.patch.object(alloc, '_held', return_value=[]), \
         mock.patch.object(alloc, 'reserve') as reserved, mock.patch.object(worker_launch.time, 'sleep') as slept:
     rc, pick, why = worker_launch.place_worker(request, 'personal')
-check(rc == 0 and pick['name'] == 'server' and slept.called and reserved.call_count == 1,
-      f'ordinary direct launch skipped the remote readiness wait: {pick} {why}')
+check(rc == 0 and pick['name'] == 'mac' and not slept.called and reserved.call_count == 1,
+      f'a launch waited for a server in setup beside a calm Mac: {pick} {why}')
 
-# 22 Dec 2026: three launches sat 25 min on --wait-min 85 beside a Mac 66% idle; the servers-first wish ends after 30 s.
+# 22 Dec 2026: three launches sat 25 min on --wait-min 85 beside a Mac 66% idle; no launch waits for a server.
 request = args(None)
 request.wait_min = 85
 clock = [0.0]
 seen = []
-def once(_args, _boundary, remote_wait=False):
-    seen.append((clock[0], remote_wait))
-    return (alloc.BUSY, None, 'busy') if remote_wait else (0, {'name': 'mac'}, 'room')
+def once(_args, _boundary):
+    seen.append(clock[0])
+    return (alloc.BUSY, None, 'busy') if len(seen) == 1 else (0, {'name': 'mac'}, 'room')
 with mock.patch.object(worker_launch, 'place_worker_once', side_effect=once), \
         mock.patch.object(worker_launch.time, 'monotonic', side_effect=lambda: clock[0]), \
         mock.patch.object(worker_launch.time, 'sleep', side_effect=lambda s: clock.__setitem__(0, clock[0] + s)), \
@@ -557,6 +557,14 @@ for brief, reason, setup, ignored in (('Finish PR 12.', None, False, True), ('Re
                                       ('Finish PR 12.', 'needs linux containers', False, False), ('Finish PR 12.', None, True, False)):
     wish = argparse.Namespace(needs='linux', brief=brief, reason=reason, setup=setup, on=None)
     check(worker_launch.bare_linux_preference(wish) is ignored, f'--needs linux judged wrong: {brief} {reason} {setup}')
+# 24 Dec 2026: "No iPhone simulator" in a brief sent a browser job, launched with --needs linux, to a Mac at load 66.
+for brief, mac in (('Merge PR 12 and check it. No iPhone simulator.', False), ('Browser only, at phone size. No simulator.', False),
+                   ('Check the page. Never boot a simulator.', False), ("Don't use the iOS simulator for this.", False), ('Look at it without Xcode.', False),
+                   ('Do not skip the simulator walk.', True), ('Not only the browser: walk the simulator too.', True),
+                   ('Do not boot the simulator until the lease is free.', True), ('No second simulator. Boot the simulator and walk the page.', True),
+                   ('Walk the simulator, not the browser.', True)):
+    check(worker_launch.requires_macos(brief) is mac, f'a brief read wrong on what it rules out: {brief}')
+
 # Each of these can only run on a Mac; a wrong move to a server costs more than one job too many on the Mac.
 for brief in ('Write the XCUITest for the paywall and run it.', 'Run the XCTest target of the widget.', 'Run the Swift tests of the shared package.',
               'Fix the spinner in PlanCard.swift.', 'Polish the SwiftUI settings screen.', 'Check the StoreKit renewal on the offer.',
