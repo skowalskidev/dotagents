@@ -511,6 +511,12 @@ def test_one_resolver_says_who_is_handed_a_row():
           'each profile gets its own rows from its own areas')
     check(set(given('t70')) == {r['id'] for r in rows} - {'config'}, 'a profile without a Sub-orchestrator keeps its project rows')
     check(set(given('t60')) == {r['id'] for r in rows}, 'a session that is neither is handed its rows unchanged')
+    step = [row('step', 'sub-orchestrator:after-merge', 'after-merge', pr=700)]
+    after = [*fleet, lead('t12', 'after-merge')]
+    check(given('t12', step, after) == {'step': ''} and not given('t20', step, after) and not given('t10', step, after)
+          and not given('t1', step, after), "a step after a merge goes to that role alone, not to the PR's area")
+    check(given('t1', step) == {'step': 'no Sub-orchestrator of area after-merge is live'} and not given('t10', step),
+          'with that role absent the step comes up with the reason')
     silent = given('t1', [row('quiet', pr=800, silent=True)])
     check(silent == {'quiet': 'its area was told over 30 minutes ago and has not acted'}, f'a silent area comes up: {silent}')
     ended = [dict(t, state='finished') if t['address'] == 't10' else t for t in fleet]

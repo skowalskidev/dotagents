@@ -2495,7 +2495,7 @@ def deploy_watch_contract():
               f"after the smoke only our own product PRs stay open for the watch: {[(n,r['state']) for n,r in items().items()]}")
         plan=(items()['1'].get('delivery') or {}).get('watch') or {}
         check(plan.get('checks')==[live+60*m for m in (15,60,120,240,480)] and plan.get('deadline',0)>=live+480*60
-              and items()['1'].get('owner')=='orchestrator' and plan.get('session')=='session-a',f'the row lacks its owner, checks or deadline: {plan}')
+              and items()['1'].get('owner')==ob.AFTER_MERGE_OWNER and plan.get('session')=='session-a',f'the row lacks its owner, checks or deadline: {plan}')
         check(sum(r['t']=='open' and r['pr']=='1' for r in ob.store_rows(root))==1,'a repeated merge event opened a second row')
         check([view(n,live+20*60).get('status') for n in (2,3,5)]==[None]*3,"docs-only, CI-only or another person's PR got a watch")
         check(view(1,live+600).get('status')=='waiting','the watch is missing, or due before its first check')
@@ -2930,6 +2930,121 @@ def publication_two_push_contract():
 
 
 publication_two_push_contract()
+
+
+def after_merge_contract():
+    """24 Dec 2026: five orders were called done at the merge while a step was left (a store text, an app version, a reply in a
+    thread, a value in a vault). The merge closes the order; each further step stays, with an owner, a time and a proof."""
+    import guarded_rollback
+    import work_queue
+    from unittest.mock import patch
+    merged=ob.STEP_FROM+2*86400+9*3600
+    live=merged+300
+    due=merged+ob.STEP_DUE_S
+    sha=lambda n: f'{n:040x}'  # noqa: E731
+    iso=lambda v: dt.datetime.fromtimestamp(v,dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')  # noqa: E731
+    for quote,parts in (('merge #7 and tell Dana',['tell Dana']),('merge #7, 25%',['25%']),('merge and deploy for 25% and tell dana',['deploy for 25%','tell dana']),
+                        ('merge https://x.test/o/r/pull/7 and reply',['reply']),('merge #7 and #8',[]),('merge and deploy it',[]),('merge when ready',[]),
+                        ('merge #7 but ensure no page gets slower, then merge when ready',[]),('merge if that is the right call',[]),
+                        ('merge #7 and tell Dana once it is merged',['tell Dana']),('merge #7 and check that it can merge',[])):
+        check(ob.further_steps(quote)==parts,f'the further steps of {quote!r}: {ob.further_steps(quote)}')
+    body=('## Deploy TLDR\n\nNo app build needed.\n\n1. Merge this PR. The site deploys on its own.\n   - Check: the run ends green.\n'
+          '   - Smoke: open the page.\n2. Paste the new list text into the shop listing.\n   - Check: the listing shows the new text.\n'
+          '3. [x] Set the colour.\n4. Ship the next app versions\n   with the next release.\n5. Smoke: look once more.\n6. **Rollback** on two errors:\n   ```sql\n   update shop set share = 0;\n   ```\n\nSafe to merge alone.\n\n## Summary\n\n1. Not a step.\n')
+    read=[(x['text'],x['proof']) for x in ob.tldr_steps(body)]
+    check(read==[('Paste the new list text into the shop listing.','Check: the listing shows the new text.'),('Ship the next app versions with the next release.','')],
+          f'the Deploy TLDR steps: {read}')
+    check(ob.tldr_smokes(body)==['Smoke: open the page.','Smoke: look once more.'],'the Smoke lines moved')
+    check([ob.tldr_steps('1. Set it.'),ob.tldr_steps(None)]==[[],[]],'a body without a Deploy TLDR produced a step')
+    bodies={1:'## Deploy TLDR\n\n1. Merge.\n   - Smoke: open the list.\n',2:body,3:'## Deploy TLDR\n\n1. Merge.\n2. Fill the board.\n',
+            4:'## Deploy TLDR\n\n1. Merge.\n2. Fill the board.\n'}
+    def route(args):
+        path=args[1]
+        if '/files?' in path:
+            return [dict(filename='app/x.ts')]
+        if '/pulls/' in path:
+            number=int(path.rsplit('/',1)[1])
+            return dict(body=bodies.get(number,''),base=dict(ref='main'),user=dict(login='teammate' if number==4 else 'Owner'))
+        if 'head_sha=' in path:
+            number=int(path.split('head_sha=')[1][:40],16)
+            return dict(workflow_runs=[dict(id=number*10,name='deploy',path='.github/workflows/deploy.yml',head_sha=sha(number),
+                        status='completed',conclusion='success',created_at=iso(merged),updated_at=iso(live))])
+        return dict(workflow_runs=[],workflows=[dict(name='deploy',path='.github/workflows/deploy.yml')])
+    route.login='owner'
+    with tempfile.TemporaryDirectory() as raw,patch.object(ob,'register'),patch.object(guarded_rollback,'signed_rows',return_value=[]):
+        root=Path(raw).resolve()
+        for cmd in (['init','-q'],['remote','add','origin','https://github.com/o/r.git']):
+            subprocess.run(['git','-C',str(root),*cmd],check=True,capture_output=True)
+        (root/'.context').mkdir()
+        decision_ledger.append(root,{'t':'decision','id':'abcd0001','session':'s1','action':'merge','target':'1','quote':'merge #1 and tell Dana','condition':'now'})
+        decision_ledger.append(root,{'t':'decision','id':'abcd0002','session':'s1','action':'merge','target':'5','quote':'merge #5','condition':'now'})
+        pr=lambda n,at=merged: dict(number=n,headRefOid=sha(n+100),mergeCommit={'oid':sha(n)},url=f'https://github.com/o/r/pull/{n}',mergedAt=iso(at))  # noqa: E731
+        ob.note_product_merges(root,[pr(n) for n in range(1,6)])
+        def tick(at):
+            with patch.object(guarded_rollback,'github',return_value=route),patch.object(ob.time,'time',return_value=at):
+                return ob.observe_due_products(root,time.monotonic()+30)
+        steps=lambda: {r['item']:r for r in ob.store_state(root)[0].values() if r['source']==ob.AFTER_MERGE}  # noqa: E731
+        whys=lambda at: sorted(i['why'] for i in tick(at)['incidents'] if 'step' in i['why'])  # noqa: E731
+        check(whys(merged+1800)==[],'a step was called late or missed before it was due')
+        check(sorted(steps())==['Step after the merge of #1: tell Dana','Step after the merge of #2: Paste the new list text into the shop listing.',
+                                'Step after the merge of #2: Ship the next app versions with the next release.','Step after the merge of #3: Fill the board.'],
+              f"plain merges, another author's steps and ticked ones must make no row: {sorted(steps())}")
+        told=steps()['Step after the merge of #1: tell Dana']
+        check((told['owner'],told['due'],told['pr'])==(ob.AFTER_MERGE_OWNER,due,'1') and 'link of the sent message' in told['proof'] and told['id'] in told['next'],
+              f'a step lacks its owner, time or proof: {told}')
+        tick(merged+2100)
+        check(sum(r['t']=='open' and r.get('source')==ob.AFTER_MERGE for r in ob.store_rows(root))==4,'a second read opened a step twice')
+        view=lambda at,facts={}: {r['id']:r for r in ob.collect(root,'',now=at,facts=facts)[0] if r['source']==ob.AFTER_MERGE}  # noqa: E731
+        done={'1':dict(state='MERGED',mergedAt=iso(merged))}
+        check(view(merged+600,done)[told['id']]['status']=='waiting' and view(due+60,done)[told['id']]['status']=='overdue',
+              'the merge closed the step, or it is not due at its own time')
+        ob.store_add(root,dict(t='close',id='#1',ts=merged+700,evidence='merged'))
+        check(told['id'] in view(merged+800,done),'a close of the whole PR closed its step')
+        from types import SimpleNamespace
+        report=f'<agent-message from="t9">REPORT TO ORCHESTRATOR: READY, merged | item: {told["id"]}</agent-message>'
+        ob.reconcile_obligations(SimpleNamespace(root=root,sid='s1',now=merged+900,rows=list(view(merged+900,done).values()),tasks=[],
+                                                 terms=[],terminal='',refresh=lambda: None,
+                                                 prs={'1':dict(state='MERGED',url='https://github.com/o/r/pull/1')}),report)
+        check(ob.store_state(root)[0][told['id']]['state']=='open','a report that the PR merged closed its step')
+        check(work_queue.starts_nobody(view(due+60)[told['id']])==work_queue.AFTER_MERGE_HOLD,'the queue would start a worker to send a message')
+        check(work_queue.given_to(dict(source='product',owner=ob.AFTER_MERGE_OWNER),None) is None,'the role on a PR check holds the queue with nobody there')
+        # One message to the owner role when steps fall due; each once; typed by nobody else.
+        sent=[]
+        def send(where,text,target=None,answer=True):
+            sent.append((text,target))
+            return answer
+        check(ob.after_merge_tell(root,send,merged+600)==0 and not sent,'something not due was told')
+        check(ob.after_merge_tell(root,lambda *a: False,due+60)==0 and not [r for r in ob.store_rows(root) if r['t']=='after-merge-told'],
+              'a message nobody typed counted as told')
+        ob.product_smoke(root,1,'pass','the list opened and showed five rows',live+600)
+        first=ob.after_merge_tell(root,send,due+60)
+        check(first==len(sent[0][0].split('\n'))-2 and first>=4 and sent[0][1]==ob.AFTER_MERGE_OWNER and told['id'] in sent[0][0]
+              and '#1 | watch check +15 min' in sent[0][0] and "not to the Orchestrator's own work" in sent[0][0],f'the one message: {first} {sent}')
+        check(ob.after_merge_tell(root,send,due+60+ob.AFTER_MERGE_GAP_S)==0 and len(sent)==1,'a row was told twice')
+        watched=next(r for r in ob.store_state(root)[0].values() if r['source']=='product' and r['pr']=='1')
+        ob.store_add(root,dict(t='product-watch',id=watched['id'],result='pass',kind='',reader='m/t5 s5',source='log',window='a/b',evidence='no new errors',at=live+250*60))
+        out=ob.alert_overdue(root,send,live+480*60+60)
+        check(len(sent)==2 and sent[1][1]==ob.AFTER_MERGE_OWNER and '#1 | watch check +480 min' in sent[1][0] and out['messages']==1,f'a later check reached nobody: {sent[1:]} {out}')
+        # The health list: late 30 minutes after due, and a step closed with no more than the merge is one without a proof.
+        check(whys(due+ob.WATCH_LATE_S-60)==[],'a step was called late within its 30 minutes')
+        check(whys(due+ob.WATCH_LATE_S+60)==[f'#{n} step after its merge is past due' for n in (1,2,3)],f'late steps: {whys(due+ob.WATCH_LATE_S+60)}')
+        ob.store_add(root,dict(t='close',id=told['id'],ts=due,evidence=f'#1 merged {sha(1)[:12]}'))
+        check('#1 has a further step without a row or a proof' in whys(due+60),'a step closed with the merge as its proof was not caught')
+        ob.store_add(root,dict(t='close',id=told['id'],ts=due,evidence='sent to Dana, message link https://chat.example/p1'))
+        check(whys(due+60)==[] and told['id'] not in view(due+60),'the proof of the step did not close it')
+        for row in steps().values():
+            if row['state']=='open':
+                ob.store_add(root,dict(t='close',id=row['id'],ts=due,evidence='the listing read shows the new text'))
+        check(whys(merged+2*86400)==[],'closed steps are still listed')
+        # The catch: a row that was never made shows, whatever failed to make it.
+        decision_ledger.append(root,{'t':'decision','id':'abcd0003','session':'s1','action':'merge','target':'5','quote':'merge #5 and post the note','condition':'now'})
+        with patch.object(ob,'open_after_merge'):
+            check('#5 has a further step without a row or a proof' in whys(merged+3600),'a step without a row was not caught')
+            check('#5 has a further step without a row or a proof' not in whys(merged+ob.CALLED_DONE_S+3600),'the check reaches further back than three days')
+        check(whys(merged+3600)==[] and 'Step after the merge of #5: post the note' in steps(),'an order logged after the merge got no row')
+
+
+after_merge_contract()
 
 
 def test_explicit_root_add_stays_in_its_own_journal():

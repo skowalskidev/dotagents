@@ -475,6 +475,11 @@ def home(row, live, profile, prs=None, config_root=False):
         if config:
             return config, why or silent
         return "", why or "the config Sub-orchestrator is not live"
+    named = re.fullmatch(SUB + r":([\w-]+)", str(row.get("owner") or ""))
+    if named:  # held by an area's role, not by a terminal: a step after a merge
+        if named[1] in areas:
+            return areas[named[1]], why or silent
+        return "", why or "no Sub-orchestrator of area %s is live" % named[1]
     if source == "scheduled":  # a session's own timer
         return "", ""
     holders = {area_of(address, live), area_of(terminal_of(row.get("from")), live)} & set(subs)
