@@ -1,0 +1,13 @@
+{
+  "_doc": "The config's one glossary: each term, what it means here, the page that uses the term, and under `names` the parts that carry it. Read it before naming anything; method: references/code-best-practices.md § Use the industry's name. bin/config-land-check.py refuses a landing that adds a bin/, hooks/, skill, reference or agent role name no row covers: list the name under its term, or add a row with term, means, source (a page you opened, or `none found: <what you searched>`) and names.",
+  "terms": [
+    {"term": "orchestrator", "means": "the lead that breaks work down, hands it to workers and puts their results together", "source": "https://www.anthropic.com/engineering/building-effective-agents", "names": []},
+    {"term": "worker", "means": "an agent that does one delegated part and returns its result", "source": "https://www.anthropic.com/engineering/building-effective-agents", "names": []},
+    {"term": "supervisor", "means": "the part that periodically checks running work and has a failed or timed-out step recovered", "source": "https://learn.microsoft.com/en-us/azure/architecture/patterns/scheduler-agent-supervisor", "names": []},
+    {"term": "work queue", "means": "the waiting items that workers take their next one from", "source": "https://kubernetes.io/docs/concepts/workloads/controllers/job/", "names": []},
+    {"term": "ledger", "means": "a lasting record of entries, added to and kept as evidence", "source": "https://learn.microsoft.com/en-us/sql/relational-databases/security/ledger/ledger-overview", "names": []},
+    {"term": "guard", "means": "a check that must pass before an action goes on (agent SDKs also say guardrail)", "source": "https://en.wikipedia.org/wiki/Guard_(computer_science)", "names": []},
+    {"term": "lease", "means": "a claim on a shared resource, held while its holder keeps renewing it", "source": "https://kubernetes.io/docs/concepts/architecture/leases/", "names": []},
+    {"term": "merge queue", "means": "changes wait in line and each is checked against the latest target branch before it merges", "source": "https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue", "names": []}
+  ]
+}

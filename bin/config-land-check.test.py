@@ -1273,6 +1273,90 @@ def test_a_code_landing_without_a_reuse_table_is_refused():
         check(repo.origin_main() == before, "reuse: a refused landing still pushed")
 
 
+def glossary(*rows):
+    return json.dumps({"terms": [dict(dict(means="m", source="https://example.invalid/term", names=[]), **row) for row in rows]})
+
+
+def test_a_landing_that_adds_a_part_needs_a_glossary_row():
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Repo(tmp)
+        before = repo.origin_main()
+        wt = repo.worktree("unnamed", "references/dust-cart.md")
+        result = repo.run(wt, "--reviewed", repo.digest(wt))
+        check(result.returncode != 0 and "no glossary row for the new name(s) dust-cart" in result.stderr,
+              f"glossary: a new part with no row was not refused: {result.stderr[-600:]!r}")
+        check(repo.origin_main() == before, "glossary: a refused landing still pushed")
+        (wt / "contracts").mkdir(exist_ok=True)
+        (wt / "contracts" / "glossary.json").write_text(glossary(dict(term="garbage collector", names=["dust-cart"])))
+        git(wt, "add", "-A")
+        git(wt, "commit", "-q", "-m", "chore: name it", "-m", FIXTURE_BODY)
+        result = repo.run(wt, "--reviewed", repo.digest(wt))
+        check(result.returncode == 0, f"glossary: a new part with its row did not land: {result.stderr[-600:]!r}")
+        check(repo.origin_main() == git(wt, "rev-parse", "HEAD"), "glossary: the named part did not land")
+        # A change to a part that is already there adds no name: no row is asked for, even with no glossary at all.
+        later = repo.worktree("edit-only", "notes.txt")
+        with (later / "references" / "dust-cart.md").open("a") as page:
+            page.write("\nOne more line.\n")
+        (later / "contracts" / "glossary.json").unlink()
+        git(later, "commit", "-q", "-a", "-m", "chore: drop the list", "-m", FIXTURE_BODY)
+        result = repo.run(later, "--reviewed", repo.digest(later))
+        check(result.returncode == 0, f"glossary: a landing that adds no part was refused: {result.stderr[-600:]!r}")
+
+
+def test_every_kind_of_new_name_is_judged_and_only_new_ones():
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Repo(tmp)
+        root = str(repo.config)
+
+        def commit(files):
+            for name, text in files.items():
+                path = repo.config / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+            git(root, "add", "-A")
+            git(root, "commit", "-q", "-m", "chore: fixture")
+            return git(root, "rev-parse", "HEAD")
+
+        roles = lambda *names: json.dumps({"roles": [{"role": n} for n in names]})
+        base = commit({"bin/old_part.py": "1\n", "contracts/agent_roles.json": roles("worker")})
+        no_part = commit({"bin/old_part.py": "2\n", "bin/old_part.test.py": "", "bin/other_part.test.py": "",
+                          "bin/page.html": "", "bin/data.json": "{}", "hooks/old_part.sh": "",
+                          "references/nested/notes.md": "", "skills/sk/skills/old/references/more.md": ""})
+        check(mod.glossary_missing(root, base, no_part) == "",
+              f"glossary: a change with no new part was judged: {mod.glossary_missing(root, base, no_part)}")
+        added = {"bin/dust-cart.py": "", "bin/port_map": "", "hooks/door-guard.sh": "", "references/street-map.md": "",
+                 "skills/sk/skills/bin-day/SKILL.md": "", "contracts/agent_roles.json": roles("worker", "binman")}
+        bare = commit(added)
+        said = mod.glossary_missing(root, no_part, bare)
+        check("new name(s) bin-day, binman, door-guard, dust-cart, port_map, street-map:" in said,
+              f"glossary: the new names were not all named: {said}")
+        rows = [dict(term="bin day", names=["binman", "port_map", "street-map"]), dict(term="guard", names=["door-guard"]),
+                dict(term="garbage collector", names=["dust-cart"])]
+        full = commit({"contracts/glossary.json": glossary(*rows)})
+        check(mod.glossary_missing(root, no_part, full) == "",
+              f"glossary: listed names and a term's own name were refused: {mod.glossary_missing(root, no_part, full)}")
+        unsourced = commit({"contracts/glossary.json": glossary(*rows[:2], dict(rows[2], source=""))})
+        check("new name(s) dust-cart:" in mod.glossary_missing(root, no_part, unsourced),
+              "glossary: a row with no source covered a name")
+        searched = commit({"contracts/glossary.json": glossary(*rows[:2], dict(rows[2], source="none found: fixture"))})
+        check(mod.glossary_missing(root, no_part, searched) == "", "glossary: a recorded empty search did not count")
+        broken = commit({"contracts/glossary.json": "not json"})
+        check("dust-cart" in mod.glossary_missing(root, no_part, broken), "glossary: an unreadable glossary passed")
+        check(any("no glossary row" in p for p in mod.receipt_problems(FIXTURE_BODY, root, (), no_part, broken)),
+              "glossary: the --diff and --check preview does not name it")
+
+
+def test_the_shipped_glossary_has_a_term_a_meaning_and_a_source_per_row():
+    rows = json.loads((HERE.parent / "contracts" / "glossary.json").read_text())["terms"]
+    terms = [row.get("term") for row in rows]
+    check(rows and len(set(terms)) == len(terms), f"glossary: empty, or a term twice: {terms}")
+    for row in rows:
+        check(bool(row.get("term") and row.get("means")) and bool(mod.TERM_SOURCE.match(row.get("source", "")))
+              and isinstance(row.get("names"), list), f"glossary: incomplete row {row}")
+    names = [name for row in rows for name in row["names"]]
+    check(len(set(names)) == len(names), f"glossary: one name under two terms: {names}")
+
+
 def test_a_non_home_machine_refuses_to_land():
     """Config has one writer: on any machine whose host is not configHomeHost the landing stops before the lock,
     and origin/main does not move; --diff still works there (it only reads)."""
@@ -1957,7 +2041,7 @@ def test_record_suggestions_are_exact_complete_and_unapproved():
 
 def main():
     tests = [test_a_change_to_the_open_asks_check_needs_its_saved_cases, test_the_preview_runs_the_added_package_gate_too, test_quotes_land_as_text_without_private_details, test_config_text_preserves_words_over_the_whole_landing_range, test_instruction_sentences_preserve_whole_obligations, test_reworded_records_ignore_unprotected_files, test_record_suggestions_are_exact_complete_and_unapproved,
-             test_diff_preflight_names_missing_receipts, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_mainstream_landing_logging_failure_is_isolated, test_acceptance_requires_named_pass_not_only_suite_exit_zero, test_mainstream_receipt_and_upfront_inventory_are_required, test_landing_requires_bounded_outcome_and_observe_fields, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_a_code_landing_without_a_reuse_table_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks,
+             test_diff_preflight_names_missing_receipts, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_mainstream_landing_logging_failure_is_isolated, test_acceptance_requires_named_pass_not_only_suite_exit_zero, test_mainstream_receipt_and_upfront_inventory_are_required, test_landing_requires_bounded_outcome_and_observe_fields, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_that_adds_a_part_needs_a_glossary_row, test_every_kind_of_new_name_is_judged_and_only_new_ones, test_the_shipped_glossary_has_a_term_a_meaning_and_a_source_per_row, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_a_code_landing_without_a_reuse_table_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks,
              test_protocol_attempts_require_complete_current_verdicts, test_reference_scope_fallback_and_foreign_outer_verdict,
              test_required_reference_expiry_retries_exact_scope_and_optional_expiry_is_observed,
              test_mixed_reference_timeout_cannot_revert_a_landing,

@@ -48,6 +48,11 @@ Hand-rolled logic where one exists is a HIGH blocker, never a nit: the fix repla
 Record each with `python3 ~/.agents/bin/kpi.py reuse-finding --pr <url> --component <c> --upstream <u>
 --source <owner doc>`. TEST: the report names, per component, the upstream checked and its link.
 
+**DO run a naming lens in every review of product code, at every tier that reviews:** check each new module,
+type, interface, table, column, route, event and screen word against the repository's glossary and
+`references/code-best-practices.md` § Use the industry's name. A coined or unrecorded term, an engineering term
+on a screen, or a name that needs "and" is a finding. TEST: the report counts the new names checked.
+
 ### Subscription reviewers, in either project boundary
 
 Read `references/parallelization.md` and reconcile the saved setup with the current chat's provider. Codex billing follows

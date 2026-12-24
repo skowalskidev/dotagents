@@ -492,6 +492,27 @@ too. TEST: the public title holds no identifier that only appears in the repo's 
 `rules/communication.md` owns telling Simon the standard term; `rules/engineering-standards.md` owns
 naming new artifacts with it. This is the method both point at.
 
+**DO apply this to every named concept:** config parts, agent roles, modules, types and interfaces, database
+tables and columns, API routes, events, and words on screens. Give one name one responsibility: a part whose
+honest name needs "and" is two parts ([Google AIP-190](https://google.aip.dev/190): the same name for the same
+concept, different names for different ones).
+**DO name a local variable or private helper by the language's style guide, with no online search** (for
+TypeScript, [Google's guide](https://google.github.io/styleguide/tsguide.html): clear to a new reader).
+**DO read the glossary first.** A listed concept takes its term with no new search or tally; look an unlisted
+one up once and record term and source there. The config's glossary is `contracts/glossary.json`; a product
+repository keeps its own where it keeps its terms (one shared language per codebase:
+[Ubiquitous Language](https://martinfowler.com/bliki/UbiquitousLanguage.html)). Keep a product's terms out of
+the config's glossary: this repository is public.
+**DO use the term of art in code and config, in its established meaning**
+([Swift API guidelines](https://www.swift.org/documentation/api-design-guidelines/) § Use Terminology Well).
+**DON'T put it on a screen:** screens take the words users know, never the engineering term
+([NN/g](https://www.nngroup.com/articles/match-system-real-world/),
+[Apple HIG Writing](https://developer.apple.com/design/human-interface-guidelines/writing)).
+**DO keep a product repository's existing term unless it misleads,** and rename nothing there in passing.
+**DO check each new name where it appears:** `bin/config-land-check.py` refuses a landing that adds a `bin/`,
+`hooks/`, skill, reference or agent role name no glossary row covers; `/sk:ship-review` checks the new names
+in product code.
+
 **DO research the term online before the first name exists,** never from memory. Read how at least
 4 major vendors in the category name it on their own product or docs pages, plus a vendor-neutral
 reference where one exists (a standards body, a foundation glossary, the field's canonical book).

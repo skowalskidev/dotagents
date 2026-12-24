@@ -36,8 +36,8 @@ Adoption signals, exceptions, examples and the tested decision receipt: `referen
   does <X>` row:** `references/code-best-practices.md` § Reuse table.
 - **The same bar applies to a SOLUTION adopted from research**, not just to a tool:
   `references/research.md` § Source order.
-- **DO research the name before the first new artifact exists,** naming from the majority vendor
-  term with the tally in the plan: `references/code-best-practices.md` § Use the industry's name.
+- **DO research the name of every new concept before it exists** (glossary first), naming from the
+  majority vendor term: `references/code-best-practices.md` § Use the industry's name.
 
 ## Harden fully — never trade protection against a working app
 
