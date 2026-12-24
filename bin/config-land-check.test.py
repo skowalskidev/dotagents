@@ -1371,6 +1371,174 @@ def test_the_shipped_glossary_has_a_term_a_meaning_and_a_source_per_row():
     check(len(set(names)) == len(names), f"glossary: one name under two terms: {names}")
 
 
+def rule_repo(tmp):
+    """A fixture repo whose tree holds this check, with one old rule without words and one with them."""
+    repo = Repo(tmp)
+    root = repo.config
+
+    def commit(body, files=()):
+        for name, text in dict(files).items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        git(root, "add", "-A")
+        git(root, "commit", "-q", "--allow-empty", "-m", "docs: fixture", "-m", body)
+        return git(root, "rev-parse", "HEAD")
+
+    base = commit("seed", {"bin/config-land-check.py": "def rule_words_missing(): pass\n", "rules/a.md": OLD_RULES,
+                           "references/b.md": "# B\n\nDO sweep the yard on Friday morning.\n"})
+    return repo, str(root), base, commit
+
+
+OLD_RULES = """# A
+
+## Bins
+DO empty the bins on Monday before nine.
+
+## Carts
+Simon, 2026-01-02: "please wash the carts every single week"
+DO wash the carts every single week.
+"""
+NEW_RULE = "\n## Lamps\nDO light every lamp at dusk. The lamps are old.\n"
+SAID = 'Simon\'s words, 2026-01-03: "light them all when it gets dark"'
+
+
+def test_a_new_rule_line_needs_his_words_or_a_source():
+    """Each case is one landing on the same base: what it writes, what its commit says, and whether it stands."""
+    def cases():
+        added = {"rules/a.md": OLD_RULES + NEW_RULE}
+        yield "a new rule with no origin", added, "Evidence:\n- 2026-01-03: a defect", False
+        yield "his dated words", added, SAID, True
+        yield "his words under a heading, wrapped", added, "Simon's words, 3 Jan 2026:\n- \"light them all\n  when it gets dark\"", True
+        yield "his words after the occasion", added, ("- the owner said on 2026-01-03, after two people had fallen on the stairs of the depot in the early "
+                                                      'evening: "light them all when it gets dark"'), True
+        yield "a quote in the sentence after his", added, '- 2026-01-03: he asked for light. The log read "lamp seven is out again"', False
+        yield "his words with no date", added, 'Simon\'s words: "light them all when it gets dark"', False
+        yield "a quote of somebody else", added, '- 2026-01-03: the page says "light them all when it gets dark"', False
+        yield "a date and no words", added, "- 2026-01-03: his order: light the lamps", False
+        yield "a source", added, "Source: measured defect: two falls in the dark on 2 January", True
+        yield "his order as the source", added, "Source: his order of 3 January", False
+        yield "his order as the source, with the file", added, "Source: rules/a.md: his order of 3 January", False
+        yield "the unfilled source", added, "Source: <research page>", False
+        yield "a one-word source", added, "Source: research", False
+        yield "a quote inside a Reworded record", added, 'Reworded: rules/a.md | wrong: his order of 2026-01-03 | "light them all at night" -> "light them"', False
+        yield "his dated words, with the file", added, SAID.replace("2026-01-03", "2026-01-03, for rules/a.md"), True
+        yield "his words beside the rule", {"rules/a.md": OLD_RULES + NEW_RULE + 'Simon, 2026-01-03: "light them all when it gets dark"\n'}, "", True
+        yield "his old words beside a new rule", {"rules/a.md": OLD_RULES + "DO light every lamp at dusk.\n"}, "", False
+        yield "a changed rule with no words", {"rules/a.md": OLD_RULES.replace("Monday before nine", "Tuesday before nine")}, "", False
+        yield "a changed rule with a source", {"rules/a.md": OLD_RULES.replace("Monday before nine", "Tuesday before nine")}, "Source: the depot opens on Tuesday", True
+        yield "a changed rule that has his words", {"rules/a.md": OLD_RULES.replace("DO wash the carts every single week.", "DO wash the carts every single week, wheels too.")}, "", True
+        yield "a moved rule", {"rules/a.md": OLD_RULES.replace("DO empty the bins on Monday before nine.\n", ""),
+                               "references/b.md": "# B\n\nDO sweep the yard on Friday morning.\n**DO empty the bins on\nMonday before nine.**\n"}, "", True
+        yield "a text that is no rule", {"rules/a.md": OLD_RULES + "\nA DO line and a DON'T line stand here. Never write DO / DON'T twice.\n"}, "", True
+        yield "a rule after its condition", {"rules/a.md": OLD_RULES + "\nOn a dark day, **DO** light every lamp.\n"}, "", False
+        yield "a DON'T line", {"rules/a.md": OLD_RULES + "\n- **DON'T leave a lamp lit at noon.**\n"}, "", False
+        yield "a rule in a skill", {"skills/sk/skills/lamp/SKILL.md": NEW_RULE}, "", False
+        yield "a rule in the goals", {"KPIS.md": NEW_RULE}, "", False
+        yield "a rule in a file that is no rule page", {"README.md": NEW_RULE, "docs/x.md": NEW_RULE}, "", True
+
+    with tempfile.TemporaryDirectory() as tmp:
+        repo, root, base, commit = rule_repo(tmp)
+        for name, files, body, stands in cases():
+            git(root, "reset", "-q", "--hard", base)
+            head = commit(body, files)
+            said = mod.rule_words_missing(root, base, head, reader=lambda quotes: "")
+            check((said == []) is stands, f"rule words: {name}: {said}")
+        git(root, "reset", "-q", "--hard", base)
+        head = commit("", {"rules/a.md": OLD_RULES + NEW_RULE})
+        said = " ".join(mod.rule_words_missing(root, base, head))
+        check('rules/a.md: the new or changed rule "DO light every lamp at dusk."' in said and "bins" not in said
+              and "Simon's words, <date>, for rules/a.md:" in said and "Source: rules/a.md:" in said,
+              f"rule words: the refusal does not name the rule and the line to add: {said}")
+        with patch("config_text.snapshot", side_effect=ValueError("no archive")):
+            check(mod.rule_words_missing(root, base, head) == ["the rule lines are unreadable: no archive"],
+                  "rule words: an unreadable range passed or crashed")
+        check(any("names no origin" in p for p in mod.receipt_problems(FIXTURE_BODY, root, (), base, head)),
+              "rule words: the --diff and --check preview does not name it")
+
+
+def test_rule_words_are_judged_over_the_whole_landing():
+    with tempfile.TemporaryDirectory() as tmp:
+        repo, root, base, commit = rule_repo(tmp)
+        judge = lambda start=base: mod.rule_words_missing(root, start, "HEAD", reader=lambda quotes: "")
+        lamps = {"rules/a.md": OLD_RULES + NEW_RULE}
+        commit("", lamps)
+        commit("Source: the depot manual, page 4", {"notes.txt": "x"})
+        check(judge() != [], "rule words: a later commit's own source covered another commit's rule")
+        commit("Source: rules/a.md: the depot manual, page 4")
+        check(judge() == [], f"rule words: a later body that names the file did not cover it: {judge()}")
+        git(root, "reset", "-q", "--hard", base)
+        commit(SAID, lamps)
+        commit("", {"rules/a.md": (OLD_RULES + NEW_RULE).replace("at dusk", "at early dusk")})
+        check(judge() == [], f"rule words: a touch-up inside the landing lost his words: {judge()}")
+        landed = commit("", {"rules/a.md": OLD_RULES + NEW_RULE, "references/b.md": "# B\n"})
+        git(root, "commit", "-q", "--allow-empty", "-m", "chore: next")
+        commit("", {"references/b.md": "# B\n\nDO sweep the yard on Friday morning.\n"})
+        check(judge(landed) != [], "rule words: a rule that stood long ago came back with no origin")
+        git(root, "reset", "-q", "--hard", landed)
+        git(root, "revert", "--no-edit", landed)
+        check(judge(landed) == [], f"rule words: a revert was judged as a new rule: {judge(landed)}")
+        git(root, "reset", "-q", "--hard", landed)
+        yard = {"references/b.md": "# B\n\nDO sweep the yard on Friday morning.\n"}
+        commit(f"prior fix {landed}", yard)
+        check(judge(landed) != [], "rule words: naming an old commit is no revert, yet the rule passed")
+        git(root, "reset", "-q", "--hard", base)
+        unlanded = commit("", lamps)
+        (repo.config / "rules" / "a.md").write_text(OLD_RULES + NEW_RULE + "The lamps are tall.\n")
+        git(root, "commit", "-q", "-am", "revert: nothing", "-m", f"This reverts commit {unlanded}.")
+        check(judge() != [], "rule words: a revert of a commit that never landed covered its new rule")
+        # Written before the check existed: the old rule holds, like the KPI line.
+        git(root, "reset", "-q", "--hard", base)
+        git(root, "rm", "-q", "bin/config-land-check.py")
+        commit("", lamps)
+        commit("", {"bin/config-land-check.py": "def rule_words_missing(): pass\n"})
+        check(judge() == [], f"rule words: a commit from before the check was judged: {judge()}")
+        # A side branch merged into the landing keeps its own body as the origin.
+        git(root, "checkout", "-q", "-b", "side", base)
+        commit("Source: the depot manual, page 4", lamps)
+        git(root, "checkout", "-q", "-B", "trunk", base)
+        commit("", {"notes.txt": "y"})
+        git(root, "merge", "-q", "--no-edit", "side")
+        check(judge() == [], f"rule words: a merged unit lost its source: {judge()}")
+
+
+def test_his_words_in_a_commit_body_hold_no_private_name():
+    with tempfile.TemporaryDirectory() as tmp:
+        repo, root, base, commit = rule_repo(tmp)
+        overlay = Path(tmp) / "identity.json"
+        overlay.write_text(json.dumps({"privateNames": ["Moon-Bakery"]}))
+        asked = []
+
+        def said(words, answer=""):
+            git(root, "reset", "-q", "--hard", base)
+            commit(f'Simon\'s words, 2026-01-03: "{words}"', {"rules/a.md": OLD_RULES + NEW_RULE})
+            with patch.dict(os.environ, AGENT_IDENTITY_FILE=str(overlay)):
+                return mod.rule_words_missing(root, base, "HEAD", reader=lambda quotes: asked.append(quotes) or answer)
+
+        found = said("light the lamps of moon bakery at dusk")
+        check(len(found) == 1 and "[private name]" in found[0] and "moon" not in found[0].lower() and not asked,
+              f"rule words: a private name passed, was printed, or went to the reader: {found} {asked}")
+        check(said("light the lamps of [private name] at dusk") == [] and asked == [["light the lamps of [private name] at dusk"]],
+              f"rule words: the generic word was refused or not read: {asked}")
+        check(len(said("light the lamps of the baker", "a customer")) == 1, "rule words: a refusal of the second reader passed")
+
+
+def test_a_landing_with_a_wordless_rule_is_refused():
+    with tempfile.TemporaryDirectory() as tmp:
+        repo, root, base, commit = rule_repo(tmp)
+        git(root, "push", "-q", "origin", "main")
+        wt = repo.worktree("lamps", "notes.txt")
+        (wt / "rules" / "a.md").write_text(OLD_RULES + NEW_RULE)
+        git(wt, "commit", "-q", "-am", "docs: lamps", "-m", FIXTURE_BODY)
+        result = repo.run(wt, "--reviewed", repo.digest(wt))
+        check(result.returncode != 0 and "names no origin" in result.stderr and repo.origin_main() == base,
+              f"rule words: the landing was not refused: {result.stderr[-600:]!r}")
+        git(wt, "commit", "-q", "--allow-empty", "-m", "docs: origin", "-m", "Source: rules/a.md: the depot manual, page 4")
+        result = repo.run(wt, "--reviewed", repo.digest(wt))
+        check(result.returncode == 0 and repo.origin_main() == git(wt, "rev-parse", "HEAD"),
+              f"rule words: the landing with its source did not land: {result.stderr[-600:]!r}")
+
+
 def test_a_non_home_machine_refuses_to_land():
     """Config has one writer: on any machine whose host is not configHomeHost the landing stops before the lock,
     and origin/main does not move; --diff still works there (it only reads)."""
@@ -1724,7 +1892,8 @@ def test_landing_requires_bounded_outcome_and_observe_fields():
         body=FIXTURE_BODY.split('\n\nOutcome:')[0]+fields
         with mock.patch.object(mod,'merged_and_reviewed',return_value=('head','digest')), \
              mock.patch.object(mod,'git',side_effect=lambda *args,**kw: body if 'log' in args else 'base'), \
-             mock.patch.object(mod,'contract_suite') as suite, mock.patch('config_text.range_problems',return_value=[]):
+             mock.patch.object(mod,'contract_suite') as suite, mock.patch('config_text.range_problems',return_value=[]), \
+             mock.patch.object(mod,'rule_words_missing',return_value=[]):
             try:
                 mod.validate('/tmp','origin','digest','base')
                 check(False,'missing or unbounded intended-outcome metadata passed')
@@ -2088,7 +2257,7 @@ def mod_names(line):
 
 def main():
     tests = [test_a_kpi_line_names_all_ten_only_on_work_written_under_the_rule, test_a_change_to_the_open_asks_check_needs_its_saved_cases, test_the_preview_runs_the_added_package_gate_too, test_quotes_land_as_text_without_private_details, test_config_text_preserves_words_over_the_whole_landing_range, test_instruction_sentences_preserve_whole_obligations, test_reworded_records_ignore_unprotected_files, test_record_suggestions_are_exact_complete_and_unapproved,
-             test_diff_preflight_names_missing_receipts, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_mainstream_landing_logging_failure_is_isolated, test_acceptance_requires_named_pass_not_only_suite_exit_zero, test_mainstream_receipt_and_upfront_inventory_are_required, test_landing_requires_bounded_outcome_and_observe_fields, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_that_adds_a_part_needs_a_glossary_row, test_every_kind_of_new_name_is_judged_and_only_new_ones, test_the_shipped_glossary_has_a_term_a_meaning_and_a_source_per_row, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_a_code_landing_without_a_reuse_table_is_refused, test_a_landing_keeps_the_clauses_a_reader_must_see, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks,
+             test_diff_preflight_names_missing_receipts, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_mainstream_landing_logging_failure_is_isolated, test_acceptance_requires_named_pass_not_only_suite_exit_zero, test_mainstream_receipt_and_upfront_inventory_are_required, test_landing_requires_bounded_outcome_and_observe_fields, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_that_adds_a_part_needs_a_glossary_row, test_every_kind_of_new_name_is_judged_and_only_new_ones, test_the_shipped_glossary_has_a_term_a_meaning_and_a_source_per_row, test_a_new_rule_line_needs_his_words_or_a_source, test_rule_words_are_judged_over_the_whole_landing, test_his_words_in_a_commit_body_hold_no_private_name, test_a_landing_with_a_wordless_rule_is_refused, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_a_code_landing_without_a_reuse_table_is_refused, test_a_landing_keeps_the_clauses_a_reader_must_see, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks,
              test_protocol_attempts_require_complete_current_verdicts, test_reference_scope_fallback_and_foreign_outer_verdict,
              test_required_reference_expiry_retries_exact_scope_and_optional_expiry_is_observed,
              test_mixed_reference_timeout_cannot_revert_a_landing,
