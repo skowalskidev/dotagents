@@ -2,8 +2,8 @@
 
 DO produce one private, offline review for the declared scope, using the existing installed capture
 stack. Read `references/browser-debugging.md`, `references/testing-strategy.md`, and
-`references/user-journey-review.md`; apply `references/ios-simulator.md` to every native capture, for
-the parts named in `references/testing-strategy.md` § Native simulator suites. Follow those owners for connectors, auth, source fidelity, ports and device lifecycle.
+`references/user-journey-review.md`; apply `references/ios-simulator.md` to every native capture, a
+default under `references/testing-strategy.md` § Native simulator suites. Follow those owners for connectors, auth, source fidelity, ports and device lifecycle.
 DON'T install a second framework, alter app DOM to add captions, or replace independent tests with images.
 TEST: each capture identifies its source and real UI state, and captions exist only in the report or
 in the § PR evidence template bands.
