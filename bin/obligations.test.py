@@ -3152,6 +3152,34 @@ def after_merge_contract():
 after_merge_contract()
 
 
+def test_a_summary_counts_as_undelivered_only_after_a_whole_gap():
+    """31 tries of one hour read as 31 lost deliveries, and the next try arrived (24 Dec 2026)."""
+    import orchestrator_log
+    at, gap = 1_798_000_000.0, ob.ALERT_GAP_S
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        verdicts, item = [], (dict(id='r1',item='read the count',owner='t9',ts=at,since=at),'v1',True)
+        def tell(answer, now, target=''):
+            def send(*_):
+                if isinstance(answer,Exception): raise answer
+                return answer
+            verdicts.clear()
+            with patch.object(orchestrator_log,'_append',lambda rows,_path: verdicts.extend(r['delivered'] for r in rows)):
+                ob._alert(root,send,now,target,[item],dict(due=0,unknown=0,sent=0,messages=0,attempts=0,waiting=0))
+            return list(verdicts)
+        check([tell(False,at+60*n) for n in range(5)] == [[None]]*5,'a try that typed nothing read as a lost delivery')
+        check(tell(False,at+gap-1) == [None] and tell(False,at+gap) == [False],'a whole gap without a delivery was not counted')
+        check(tell(False,at+gap+60) == [None],'the same gap was counted twice')
+        check(tell(False,at+2*gap+60,'other') == [None],'another receiver inherited the gap')
+        check(tell(True,at+gap+120) == [True] and tell(False,at+3*gap) == [None],'a delivery did not end the gap')
+        check(tell('pending',at+3*gap+60) == [None],'a typed summary got a verdict before its receiver took it')
+        check(tell(True,at+5*gap,'other') == [True],'another receiver got this one\'s miss')
+        check(tell(True,at+5*gap) == [False,True],'a summary that was typed and never taken stayed unseen')
+        check(tell(OSError('gone'),at+7*gap) == [False],'an error that costs the whole gap read as open')
+
+test_a_summary_counts_as_undelivered_only_after_a_whole_gap()
+
+
 def test_explicit_root_add_stays_in_its_own_journal():
     import io
     from contextlib import redirect_stdout

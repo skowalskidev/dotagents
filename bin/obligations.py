@@ -3021,11 +3021,24 @@ def _confirm_alerts(root, send, now, out):
 
 
 def _log_alert(now, delivered, due, unknown):
-    """delivered None: typed, and the receiver has not taken it yet; no verdict for the acceptance reader."""
+    """delivered None: typed, and the receiver has not taken it yet, or not typed and tried again at the next pass; no verdict
+    for the acceptance reader. False: a whole gap went by and it still has nothing."""
     try:
         import orchestrator_log
         orchestrator_log._append([dict(t='obligation-alert',at=now,delivered=delivered,due=due,unknown=unknown)],orchestrator_log.log_path())
     except OSError: pass
+
+
+def _missed_alert(root, now, target):
+    """True once per gap in which a summary for this target could not be typed: a dialog or his own text stood in the box. 31
+    tries in one hour each read as a lost delivery, and the next try arrived (24 Dec 2026)."""
+    first = None
+    for r in store_rows(root):
+        if r.get('to','') == target and r.get('t') in ('overdue-alert','alert-refused'):
+            first = r if r['t'] == 'alert-refused' else None
+    if first and now-first['ts'] < ALERT_GAP_S: return False
+    store_add(root,dict(t='alert-refused',ts=now,**({'to':target} if target else {})))
+    return bool(first)
 
 
 def _alert(root, send, now, target, items, out):
@@ -3053,6 +3066,8 @@ def _alert(root, send, now, target, items, out):
     lines.append('List every open row: python3 ~/.agents/bin/obligations.py open --all --root '+quote(str(root)))
     text = '\n'.join(lines)
     named = {row['id']:version for row,version,_ in his[:ALERT_NAMED[0]] + rest}  # the rest of his asks wait for the next one
+    last = next((r for r in reversed(store_rows(root)) if r.get('t') == 'overdue-alert' and r.get('to','') == target),{})
+    if last.get('unconfirmed'): _log_alert(now,False,len(last['waiting']),0)  # typed a whole gap ago, and never taken
     reached = False; out['attempts'] += 1
     try:
         got = None
@@ -3066,6 +3081,7 @@ def _alert(root, send, now, target, items, out):
         if reached: out['sent'] += len(named); out['messages'] += 1
         else: out['waiting'] += due
     except (OSError,RuntimeError,ValueError,subprocess.SubprocessError): out['waiting'] += due
+    if got is False and not _missed_alert(root,now,target): reached = None
     _log_alert(now,reached,due,unknown)
 
 
