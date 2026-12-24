@@ -477,6 +477,18 @@ def main():
         home = Path(tmp)  # no config at all: never crashes, never claims health it cannot see
         rc, line = run(home, "session-line")
         check("empty home does not crash", rc == 0 and "Traceback" not in line, line)
+    with tempfile.TemporaryDirectory() as tmp:
+        home = make_home(tmp)
+        history = home / ".agents" / "state" / "kpi-history.jsonl"
+        def day(ago):
+            return {"t": "day-kpi", "day": time.strftime("%Y-%m-%d", time.localtime(time.time() - ago * 86400)), "orchestrator": True,
+                    "ten": {str(n): {"miss": n == 3} for n in range(1, 11)}}
+        history.write_text(json.dumps(day(1)) + "\n")
+        rc, out = run(home, "scan", "--hours", "0.001")
+        check("one missed day is no item", "kpi:adherence" not in out, out)
+        history.write_text(json.dumps(day(2)) + "\n" + json.dumps(day(1)) + "\n")
+        rc, out = run(home, "scan", "--hours", "0.001")
+        check("a number missed two days running is one item", "kpi:adherence" in out and "3 speed" in out, out)
     for f in failures:
         print("FAIL", f)
     print(f"{passes} pass, {len(failures)} fail")

@@ -470,8 +470,9 @@ around with an exception.
 - **DO name `Outcome:` and `Observe:` before implementation and include them in the commit body.**
   Real-use repair loop: `references/planning-and-tracking.md` § Runtime asks.
 - **DO judge every change against `KPIS.md` and write its effect as a `KPI:` line in a commit body**
-  (`KPI: speed +, quality =, coverage = (<the SLI it moves>)`), beside the `Evidence:` block and
-  `Practice:` line from § Corroborate each learning; `bin/config-land-check.py` refuses a landing
+  (`KPI: coverage =, quality =, speed +, observation =, giants =, accuracy =, business =, words =,
+  language =, together + (<the SLI it moves>)`, all ten, `=` for no effect; the check prints one to copy),
+  beside the `Evidence:` block and `Practice:` line from § Corroborate each learning; `bin/config-land-check.py` refuses a landing
   without any of the three. Trade-offs between KPIs: ask Simon, never land it as a repair (`references/planning-and-tracking.md` § KPI default).
 - **DO write the two receipts the land check also requires in the first commit body:**
   `Capabilities: ["<id>"]` with one `mainstream: {...}` JSON receipt per capability

@@ -11,6 +11,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -1155,6 +1156,114 @@ class LoopsAndJudgesReallyRan(unittest.TestCase):
                 patch.object(aa.obligations, "product_root", side_effect=ValueError("no primary checkout")):
             _, meter = aa.one_run(a, NOW)
         self.assertIn("NOT COUNTED: ValueError: no primary checkout", aa.loops_line(meter["loops"]))
+
+
+AUDIT = """# An audit
+| Id | Asked | His words | In live config | Practice since | Verdict | Next step |
+|---|---|---|---|---|---|---|
+| A1 | 1 Feb | "keep the blue export button" | bin/x.py abc1234def | a user used it | WORKS | none |
+| A2 | 1 Feb | "stop the second worker from starting" | queue | it started one | FAILS | land it |
+| A3 | 1 Feb | restart by itself | skill | none yet | NOT SEEN YET | the next restart |
+| A4 | 1 Feb | a table of the open work | no | none | ON A BRANCH status | land |
+| A5 | 1 Feb | pictures by themselves | no | none | NOT BUILT | build |
+"""
+
+
+class Works(unittest.TestCase):
+    """KPIS.md 4: an ask is finished only on a real event after it went live, read by someone who did not build it."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        state = Path(self.dir.name)
+        patcher = patch.object(aa.auditor, "STATE", state)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        (state / "audit.md").write_text(AUDIT)
+        self.table = str(state / "audit.md")
+
+    def seed(self):
+        return aa.seed(self.table, T, timed=lambda ref: T - 100)
+
+    def got(self, now=T + 60, records=None):
+        return aa.score(aa.clause_rows(), now, records)
+
+    def test_the_seed_counts_only_what_was_read_as_working(self):
+        self.assertEqual(self.seed(), 5)
+        self.assertEqual(self.seed(), 0)  # a second seed replaces nothing
+        got = self.got()
+        self.assertEqual((got["works"], got["total"], got["failing"], got["late"]), (1, 5, ["A2"], []))
+        row = aa.clause_rows()["A1"]
+        self.assertEqual((row["live_at"], row["ref"], row["events"][0]["evidence"]), (T - 100, "abc1234def", "audit.md:4"))
+        self.assertEqual(aa.works_line(got), "works in real use: 1 of 5")
+
+    def test_the_builder_cannot_say_it_works(self):
+        row = {"builder": "aaaa1111-2222", "live_at": T}
+        place = "app.log:12"
+        self.assertIn("built this", aa.refusal(row, "aaaa1111-2222", place, env={}))
+        self.assertIn("built this", aa.refusal(row, "someone", place, env={"CLAUDE_CODE_SESSION_ID": "aaaa1111-2222"}))
+        self.assertEqual(aa.refusal(row, "bbbb3333-4444", place, env={}), "")
+
+    def test_a_script_that_ran_is_no_event_and_a_place_is_needed(self):
+        for seen in ("events.jsonl@12 config_script_run", "queue.log:3 the script was called", "out.log:4 tests passed",
+                     "land.log:9 registration done", "landed 12:00 in session abcd1234"):
+            self.assertIn("only shows", aa.refusal({}, "reader", seen, env={}), seen)
+        self.assertIn("needs a place", aa.refusal({}, "reader", "he got the file", env={}))
+        self.assertIn("needs a place", aa.refusal({}, "reader", "he got the file at 12:00", env={}))
+        self.assertEqual(aa.refusal({}, "reader", "he got the file at 12:00, session abcd1234", env={}), "")
+
+    def test_the_command_refuses_and_records(self):
+        live = time.time() - 100
+        with contextlib.redirect_stdout(io.StringIO()), patch.object(aa, "live_time", lambda ref: live):
+            aa.main(["works", "add", "Z1", "--ask", "a queue line", "--builder", "builder-one"])
+            with self.assertRaises(SystemExit) as not_live:
+                aa.main(["works", "mark", "Z1", "pass", "--by", "reader-two", "--evidence", "app.log:1"])
+            aa.main(["works", "live", "Z1", "--ref", "#12"])
+            with self.assertRaises(SystemExit) as own:
+                aa.main(["works", "mark", "Z1", "pass", "--by", "builder-one", "--evidence", "app.log:1"])
+            self.assertEqual(self.got(live + 25 * 3600)["late"], ["Z1"])
+            aa.main(["works", "wait", "Z1", "the next queue start"])
+            self.assertEqual(self.got(live + 25 * 3600)["late"], [])
+            aa.main(["works", "mark", "Z1", "pass", "--by", "reader-two", "--evidence", "app.log:1"])
+        self.assertIn("not live yet", str(not_live.exception))
+        self.assertIn("built this", str(own.exception))
+        self.assertEqual(self.got(time.time() + 1)["works"], 1)
+
+    def test_only_a_real_signal_from_the_outcome_store_counts(self):
+        self.seed()
+        check = {"result": "pass", "at": T + 5, "evidence": "events.jsonl@7"}
+        def records(ident, kind):
+            return {"r": {"sha": "abc1234def99", "criteria": [{"id": ident, "check": {"where": {"kind": kind, "t": kind}}, "checks": [check]}]}}
+        rows = {"A": {"ref": "abc1234def", "state": "live", "live_at": T, "events": []}}
+        self.assertEqual(aa.score(rows, T + 9, records("ran", "config_script_run"))["works"], 0)
+        self.assertEqual(aa.score(rows, T + 9, records("main-passes-its-suite", "post-merge-suite"))["works"], 0)
+        self.assertEqual(aa.score(rows, T + 9, records("button-shown", "tap"))["works"], 1)
+
+    def test_the_same_words_again_after_live_fail_the_row(self):
+        self.seed()
+        again = "as I said, stop the second worker from starting please"
+        def message(t):
+            return {"t": t, "sid": "cafe0123-chat", "text": again}
+        self.assertEqual(aa.repeats([message(T - 500)]), 0)  # typed before it went live: the ask itself
+        row = aa.clause_rows()["A2"]
+        row_live = row["live_at"]
+        self.assertEqual(aa.repeats([message(row_live + 10), {"t": row_live + 11, "sid": "x", "text": "stop the worker"}]), 1)
+        self.assertEqual(aa.repeats([message(row_live + 10)]), 0)  # written once
+        self.assertEqual(aa.repeats([{"t": T + 100, "sid": "cafe0123", "text": "keep the blue export button"}]), 1)
+        self.assertIn("A1", self.got(T + 200)["failing"])
+
+    def test_live_time_is_the_first_landing_that_holds_the_commit(self):
+        history = [{"sha": f"{n}" * 40, "landed_at": n * 10.0, "result": "landed"} for n in range(1, 8)]
+        with patch.object(aa, "land_history", lambda root=None: history):
+            holds = lambda root, sha, landed: int(landed[0]) >= 5  # noqa: E731
+            self.assertEqual(aa.live_time("abc1234d", inside=holds), 50.0)
+            self.assertEqual(aa.live_time("abc1234d", inside=lambda *a: False), 0)
+
+    def test_a_run_of_the_ask_lists_leaves_the_rows(self):
+        self.seed()
+        memory = aa.Memory(aa.auditor.STATE / "asks.json")
+        memory.save()
+        self.assertEqual(len(aa.clause_rows()), 5)
 
 
 class TheTable(unittest.TestCase):

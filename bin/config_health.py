@@ -518,6 +518,20 @@ def job_findings() -> list[dict]:
     return out
 
 
+def adherence_findings(now: float | None = None) -> list[dict]:
+    """KPIS.md 10: a number of the Orchestrator's day missed two days running with no landed repair is one item."""
+    try:
+        import kpi
+        rows = kpi.day_rows(REPO / "state" / "kpi-history.jsonl")
+        missed = kpi.missed_twice(rows, lambda since: kpi.repaired_since(since, REPO), now)
+    except Exception as exc:  # noqa: BLE001 - an unreadable record is itself the finding
+        return [{"part": "kpi:adherence", "kind": "KPI target", "why": f"the ten numbers cannot be read: {type(exc).__name__}", "owner": "config"}]
+    if not missed:
+        return []
+    return [{"part": "kpi:adherence", "kind": "KPI target", "owner": "config",
+             "why": "KPI " + ", ".join(f"{k} {kpi.TEN[k - 1]}" for k in missed) + " missed two days running, no landed repair"}]
+
+
 def scan(hours: float = HOURS, budget_s: float | None = None, deep: bool = False) -> dict:
     """Every check; `deep` adds the ones that start a process (seconds, so never at session start). The checks run
     unlocked; the result is merged under the lock, so a claim made or an item found meanwhile is kept."""
@@ -539,7 +553,7 @@ def scan(hours: float = HOURS, budget_s: float | None = None, deep: bool = False
 
 def _quick_findings() -> list[dict]:
     """The checks that read only files and one job list: cheap and definitive, so fresh at every session start."""
-    return [{**f, "quick": True} for f in static_findings() + effort_findings() + outcome_findings() + check_findings() + job_findings()]
+    return [{**f, "quick": True} for f in static_findings() + effort_findings() + outcome_findings() + check_findings() + job_findings() + adherence_findings()]
 
 
 @contextlib.contextmanager

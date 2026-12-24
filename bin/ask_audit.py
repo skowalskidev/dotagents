@@ -32,6 +32,8 @@ so an ask the caller forgot was invisible, and an agent had dropped one of his a
   ask_audit.py run --root DIR [--since ISO] [--until ISO] [--words FILE --at ISO] [--json OUT] [--file]    without --file read-only
   ask_audit.py tick --root DIR [--every HOURS] [--file]    one run at a time, only when the last is older than that; else nothing
   ask_audit.py report [--days N]                           runs, failures, what each found, time and tokens, the last good run
+  ask_audit.py works seed|add|live|mark|wait|score         one row per clause: does it work after deployment (KPIS.md 4;
+                                                           references/contracts-and-outcomes.md § Works in real use)
 
 The asks of one message are listed once and kept, so a second run counts the same asks; a newer version of the instructions may
 add asks to that list, never remove one. A verdict stands until its proof changes, so the model reads only what is new.
@@ -42,8 +44,10 @@ It never merges, spends, answers him, writes to people or starts an agent. Recor
 # mainstream: {"capability":"ask-audit","option":"Python standard library","selected":"Python standard library","adoption":{"kind":"official","value":"Python Software Foundation","source":"https://docs.python.org/3/library/sqlite3.html"},"maintenance":{"at":"2026-12-08","source":"https://www.python.org/downloads/","event":"Python 3.15.3 released 2026-12-08"},"decision":{"kind":"extend"}}
 import argparse
 import concurrent.futures
+import contextlib
 import datetime as dt
 import fcntl
+import functools
 import hashlib
 import json
 import os
@@ -521,6 +525,225 @@ class Memory:
             line = json.dumps({"at": round(time.time()), "until": until, "ask": ask, "docs": [{**d, "whole": short(d["whole"], 3000, 1000)} if "whole" in d else d for d in docs]}, ensure_ascii=False) + "\n"
             with open(os.open(Path(self.path).with_name("shown.jsonl"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as f:
                 f.write(line)
+
+
+# ------------------------------------------------------------------ works in real use (KPIS.md 4): one row per clause
+# His rule, 24 Dec 2026: an ask is finished only when a real event after it went live shows the behaviour, read by
+# someone who did not build it. So a row has no "done": it has events, and the newest one decides.
+LATE_S = 24 * 3600
+# A check that only saw a program run or a test pass is no event (24 Dec 2026: 32 of 37 "observed" rows were that).
+NOT_AN_EVENT = re.compile(r"config_script_run|=\s*called\b|\bscript (?:was )?(?:called|ran)\b|\bprogram ran\b|"
+                          r"main-passes-its-suite|\btests? (?:pass(?:ed|es)?|green)\b|\bregistration\b|^landed\b", re.I)
+PLACE = re.compile(r"[\w./-]+\.\w+[:@]\d+|(?=.*\b\d{1,2}:\d\d\b)(?=.*\b(?:session\s+)?[0-9a-f]{8}\b)", re.S)
+VERDICTS = {"WORKS": ("live", "pass"), "FAILS": ("live", "fail"), "NOT SEEN YET": ("live", ""),
+            "ON A BRANCH": ("branch", ""), "NOT BUILT": ("unbuilt", ""), "DROPPED": ("dropped", "")}
+SHA = re.compile(r"\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{8,40}\b")
+REPEAT_WORDS = 3  # a shorter quote is in half of all messages
+
+
+def clause_path():
+    """Its own file in the ask store's folder: a run of the ask lists rewrites asks.json whole and would drop a key it
+    does not know."""
+    return auditor.STATE / "clauses.json"
+
+
+def clause_rows():
+    """{id: row}; a file that cannot be parsed stops the caller, it is never replaced by an empty one."""
+    path = clause_path()
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+@contextlib.contextmanager
+def clauses():
+    """The rows, read and written back under one lock."""
+    path = clause_path()
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with open(path.with_suffix(".lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        rows = clause_rows()
+        yield rows
+        new = Path(f"{path}.{os.getpid()}")
+        with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+            json.dump(rows, f, ensure_ascii=False, indent=1)
+        os.replace(new, path)
+
+
+def land_history(root=None):
+    path = Path(root or CONFIG) / ".git" / "agent-config-land-history.jsonl"
+    try:
+        rows = [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()]
+    except OSError:
+        return []
+    return [r for r in rows if r.get("result") == "landed" and r.get("sha") and r.get("landed_at")]
+
+
+def contains(root, sha, landed):
+    return subprocess.run(["git", "-C", str(root or CONFIG), "merge-base", "--is-ancestor", sha, landed],
+                          capture_output=True, timeout=60).returncode == 0
+
+
+def live_time(ref, root=None, inside=contains):
+    """When a commit or a pull request went live: the first config landing that holds the commit, else the PR's merge."""
+    if SHA.fullmatch(ref):
+        rows = sorted(land_history(root), key=lambda r: r["landed_at"])
+        for row in rows:
+            if row["sha"].startswith(ref):
+                return row["landed_at"]
+        low, high = 0, len(rows)  # main only grows, so every landing after the first that holds it does too
+        while low < high:
+            mid = (low + high) // 2
+            low, high = (low, mid) if inside(root, ref, rows[mid]["sha"]) else (mid + 1, high)
+        return rows[low]["landed_at"] if low < len(rows) else 0
+    try:
+        return epoch(json.loads(run("gh", "pr", "view", ref, "--json", "mergedAt"))["mergedAt"])
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return 0
+
+
+def table_rows(text):
+    """The `|` rows of an audit table: Id, Asked, His words, In live config, Practice, Verdict, Next step."""
+    for number, line in enumerate(text.splitlines(), 1):
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if not line.lstrip().startswith("|") or len(cells) < 7 or not re.fullmatch(r"[A-Z]\d+", cells[0]):
+            continue
+        verdict = next((v for v in VERDICTS if cells[5].upper().startswith(v)), "")
+        if verdict:
+            yield number, cells, verdict
+
+
+def seed(table, at, root=None, timed=None):
+    """One-time: the rows of an audit someone else read. A second seed adds only ids that are not there yet."""
+    timed, added = functools.cache(timed or (lambda ref: live_time(ref, root))), 0
+    with clauses() as rows:
+        for number, cells, verdict in table_rows(Path(table).read_text(encoding="utf-8")):
+            ident, _, ask, config, practice, _, nxt = cells[:7]
+            if ident in rows:
+                continue
+            state, result = VERDICTS[verdict]
+            ref = (SHA.findall(config) or [""])[-1]
+            row = {"ask": ask, "words": re.findall(r'"([^"]+)"', ask), "builder": "", "ref": ref, "state": state,
+                   "live_at": (timed(ref) if ref else 0) or (at if state == "live" else 0),
+                   "awaits": nxt if state == "live" and not result else "", "events": []}
+            row["live_at"] = min(row["live_at"], at) if row["live_at"] else 0
+            if result:
+                row["events"].append({"result": result, "at": at, "evidence": f"{Path(table).name}:{number}",
+                                      "reader": "audit", "saw": practice})
+            rows[ident] = row
+            added += 1
+    return added
+
+
+def refusal(row, by, evidence, env=None):
+    """Why this mark is not taken, else ''. The builder of a change cannot say that it works."""
+    env = os.environ if env is None else env
+    me = {by.strip(), env.get("CLAUDE_CODE_SESSION_ID", ""), env.get("CLAUDE_SESSION_ID", "")} - {""}
+    builder = row.get("builder") or ""
+    if builder and any(x.startswith(builder) or builder.startswith(x) for x in me if len(x) >= 8 or x == builder):
+        return f"{builder} built this; a reader who did not build it marks it"
+    if NOT_AN_EVENT.search(evidence):
+        return "that only shows a program or a test ran, a landing or a registration; name what he or a user got"
+    if not PLACE.search(evidence):
+        return "evidence needs a place: file and line (name.log:12), or a time and a session id"
+    return ""
+
+
+def outcome_events(row, records):
+    """Events the outcome store holds for this row's commit: a real signal with its place, never a script-ran check."""
+    ref, out = row.get("ref") or "", []
+    for record in records.values():
+        if not ref or not str(record.get("sha") or "").startswith(ref):
+            continue
+        for c in record.get("criteria") or []:
+            where = (c.get("check") or {}).get("where") or {}
+            if NOT_AN_EVENT.search(f"{c.get('id')} {where.get('kind', '')} {where.get('t', '')}") or where.get("t") == "post-merge-suite":
+                continue
+            out += [{"result": h["result"], "at": float(h.get("event_at") or h["at"]), "evidence": h["evidence"], "reader": "outcome-store"}
+                    for h in c.get("checks") or [] if h.get("result") in ("pass", "fail") and h.get("evidence")]
+    return out
+
+
+def said_again(row, said):
+    """His messages after the row went live that repeat its quoted words: the ask did not hold."""
+    quotes = [q for q in (flat(w) for w in row.get("words") or []) if len(q.split()) >= REPEAT_WORDS]
+    if not quotes or not row.get("live_at"):
+        return []
+    return [m for m in said if m["t"] > row["live_at"] and any(f" {q} " in f" {flat(m['text'])} " for q in quotes)]
+
+
+def repeats(said):
+    """Write each repeat once as a failed event. Returns how many were new."""
+    new = 0
+    with clauses() as rows:
+        for row in rows.values():
+            for m in said_again(row, said):
+                evidence = f"typed again {local(m['t'])}, session {str(m['sid'])[:8]}"
+                if not any(e["evidence"] == evidence for e in row["events"]):
+                    row["events"].append({"result": "fail", "at": m["t"], "evidence": evidence, "reader": "his message"})
+                    new += 1
+    return new
+
+
+def score(rows, now, records=None):
+    """KPIS.md 4 over the rows: what works, what is late with nothing to wait for, what fails."""
+    kept = {i: r for i, r in rows.items() if r.get("state") != "dropped"}
+    works, failing, late, waiting = [], [], [], []
+    for ident, row in kept.items():
+        events = [e for e in row.get("events", []) + outcome_events(row, records or {})
+                  if e["at"] >= (row.get("live_at") or 0)]
+        newest = max(events, key=lambda e: e["at"], default=None)
+        if newest:
+            (works if newest["result"] == "pass" else failing).append(ident)
+        elif row.get("state") == "live" and not row.get("awaits") and now - row.get("live_at", now) > LATE_S:
+            late.append(ident)
+        else:
+            waiting.append(ident)
+    return {"total": len(kept), "works": len(works), "failing": failing, "late": late, "waiting": waiting,
+            "share": round(len(works) / len(kept), 3) if kept else None}
+
+
+def score_now(now=None):
+    import outcome_verification
+    return score(clause_rows(), now or time.time(), outcome_verification.read())
+
+
+def works_line(got):
+    return f"works in real use: {got['works']} of {got['total']}" if got["total"] else "works in real use: unread (no row)"
+
+
+def works(a, now=None):
+    now = now or time.time()
+    if a.action == "seed":
+        print(f"ask_audit: {seed(a.table, epoch(a.at) or now)} rows added")
+        return 0
+    if a.action == "score":
+        got = score_now(now)
+        print(json.dumps(got) if a.json else f"{works_line(got)}; {len(got['failing'])} failing, "
+              f"{len(got['late'])} live over 24 h with nothing to wait for, {len(got['waiting'])} waiting")
+        return 0
+    with clauses() as rows:
+        if a.action == "add":
+            if a.id in rows:
+                raise SystemExit(f"ask_audit: {a.id} is there already")
+            rows[a.id] = {"ask": a.ask, "words": a.words, "builder": a.builder, "ref": "", "state": "branch",
+                          "live_at": 0, "awaits": "", "events": []}
+            return 0
+        row = rows.get(a.id)
+        if row is None:
+            raise SystemExit(f"ask_audit: no row {a.id}")
+        if a.action == "live":
+            at = live_time(a.ref)
+            if not at:
+                raise SystemExit(f"ask_audit: {a.ref} is in no landing and no merged pull request, so it is not live")
+            row.update(ref=a.ref, live_at=at, state="live")
+        elif a.action == "wait":
+            row["awaits"] = a.event
+        else:
+            why = refusal(row, a.by, a.evidence) or ("" if row.get("live_at") else "it is not live yet (works live)")
+            if why:
+                raise SystemExit("ask_audit: refused: " + why)
+            row["events"].append({"result": a.result, "at": now, "evidence": a.evidence, "reader": a.by})
+            row["awaits"] = ""
+    return 0
 
 
 def originals(text):
@@ -1132,7 +1355,31 @@ def main(argv=None):
     k.add_argument("--file", action="store_true")
     n = sub.add_parser("report")
     n.add_argument("--days", type=float, default=7)
+    w = sub.add_parser("works").add_subparsers(dest="action", required=True)
+    x = w.add_parser("seed")
+    x.add_argument("--table", required=True)
+    x.add_argument("--at", default="", help="when the audit was read")
+    x = w.add_parser("add")
+    x.add_argument("id")
+    x.add_argument("--ask", required=True)
+    x.add_argument("--words", action="append", default=[])
+    x.add_argument("--builder", required=True)
+    x = w.add_parser("live")
+    x.add_argument("id")
+    x.add_argument("--ref", required=True)
+    x = w.add_parser("mark")
+    x.add_argument("id")
+    x.add_argument("result", choices=("pass", "fail"))
+    x.add_argument("--by", required=True)
+    x.add_argument("--evidence", required=True)
+    x = w.add_parser("wait")
+    x.add_argument("id")
+    x.add_argument("event")
+    x = w.add_parser("score")
+    x.add_argument("--json", action="store_true")
     a = p.parse_args(argv)
+    if a.cmd == "works":
+        return works(a)
     if a.cmd != "run":
         return {"tick": tick, "report": report}[a.cmd](a)
     asks, meter = one_run(a, epoch(a.until) or time.time())

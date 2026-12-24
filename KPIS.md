@@ -17,6 +17,8 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - EXAMPLE: he asks for five things and four are there. The fifth is built before he hears "done".
    - TEST: asks closed without their own verdict = 0; requests where he says something was missed at most 2 in 100.
 
+   Whether a built part works after it is deployed is counted in KPI 4, "works in practice after deployment".
+
    Full rules: `references/planning-and-tracking.md` §§ Asked-for work ends built, The intent ledger, Every named part on every named target; `rules/process.md` § "Run to completion"; `/sk:ship-report-and-ensure-correct-user-system-journey` §§ Phase 2, Phase 3, Phase 5, Phase 6; `rules/process.md` § Prove every point of the ask was built, before handing back; `references/planning-and-tracking.md` § Re-check the plan against the original source material, twice.
 
 2. **Quality of results.** The delivered work is right the first time: verified, no regression, no
@@ -66,6 +68,9 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - "another KPI that you should add is one, observability and monitoring. And frequency of Checking in, to see if everything is working as intended. Such that things are working as they were initially like as their acceptance criteria in the beginning required them to work. And another example of this is the smoke deploy and post-deploy checks. and ensuring that things work. And production." (16 Dec)
    - "then after you actually observed the result and the real world. Performance of the result, then that's where you can verify and validate that something is indeed. All that it was planned to be in the initial plan, acceptance criteria. And that it performs to its best ability and potential." (16 Dec)
    - "Also, in the KPIs, it should be, um, added that you inspect the final result after it's been published, whatever that means, like push to prod, undeployed, et cetera, so that you double check and verify, and then do any follow-up fixes or turn it off, et cetera. And even with the config, um, You should also, um, you know, do the same so that, like, if you, for instance, introduce or experiment with different topologies and they turn out to be worse performing in terms of the KPIs, then, you know, you revert them, you remove them, et cetera, et cetera." (24 Dec)
+   - "also ensure you deploy all what was asked and message for the things i've asked you to message for /sk:ship-report-and-ensure-correct-user-system-journey and fix the config if it still missed or drop some things to do that" (24 Dec)
+   - "also audit the config that everything that was asked of it is in it and addressed and works especially the last 3 days aks ie look through chat history /sk:ship-report-and-ensure-correct-user-system-journey  but most importantly ensure it all works ie all the asks in practice after deployment and make that  a kpi or update the relvant kpi to do that /sk:meta-dotagents-copilot-start-here-for-any-task" (24 Dec)
+   - "oh and loop till the config behaves accoring to kpis and like i told you and that should also be a kpi in itself which it already is so make suere the config follows all kpis including the smoke test then loop till the akss and requiremtnes and acceptacnce criteria is working perfectly post deployemnts in practice for both config and coding tasks /sk:meta-dotagents-copilot-start-here-for-any-task" (24 Dec)
 
    Added 23 Dec 2026:
    - DO watch production after every deploy, and every machine: processor, memory, idle or overloaded.
@@ -80,8 +85,12 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - DON'T keep a config change that makes the KPIs worse. Revert it and remove it.
    - EXAMPLE: the first two iPhones reported a paywall video error and it was turned off. The check afterwards showed the phones' own error, not a logging fault.
    - TEST: published changes without an inspected result by their deadline = 0.
+   - DO count an ask as finished only when a real event after it went live shows the behaviour he asked for, read by someone who didn't build it.
+   - DON'T count a landing, a green test, a registration or "the program ran" as that event.
+   - EXAMPLE: the queue change 860af196 ("no launch line names finished work") was marked observed on 23 Dec at 01:23 because its script had been called. On 24 Dec at 09:47 the queue put a second worker on a change that was already reviewed.
+   - TEST: asks live for more than 24 hours with no real event and no named event they wait for = 0; asks whose newest event fails = 0; share that works = 100%.
 
-   Full rules: `references/planning-and-tracking.md` § Runtime asks; `references/git-pr-deploy.md` § Prod check after every production deploy; `references/contracts-and-outcomes.md` § Evidence from plan through real use; `references/machine-monitoring.md`; `references/machine-monitoring.md` § Cadence and findings; `rules/engineering-standards.md` § Acceptance criteria and live verification; `rules/process.md` § "Run to completion"; `references/git-pr-deploy.md` § Shipping is not done.
+   Full rules: `references/planning-and-tracking.md` § Runtime asks; `references/git-pr-deploy.md` § Prod check after every production deploy; `references/contracts-and-outcomes.md` § Evidence from plan through real use; `references/machine-monitoring.md`; `references/machine-monitoring.md` § Cadence and findings; `rules/engineering-standards.md` § Acceptance criteria and live verification; `rules/process.md` § "Run to completion"; `references/git-pr-deploy.md` § Shipping is not done; `references/contracts-and-outcomes.md` § Works in real use.
 
 5. **Build on giants.** Build each new capability on maintained mainstream packages or existing official
    facilities. Record primary adoption evidence and a named reason for any departure; refuse niche or
@@ -175,14 +184,19 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
 
    Simon's words:
    - "Well, I am wary of, um, things. Only, um, looking into their individual KPIs because then they will over optimize instead of seeing the whole big picture. So maybe that is not a good approach because traditionally when individuals optimize towards their own KPIs, then the overall organization struggles. Because the whole organization is not aligned. So I think the KPIs should be held together and always looked at as a whole. And I think that in itself should be added as a KPI, such that the overall direction, i.e. the whole list of KPIs is always considered and optimized towards instead of any individual one." (24 Dec)
+   - "and i think that you still don't adhere to the kpis in the new config config so maybe audit that too to ensure all is primed for adherence and opitimisation towards kpis as a whole and that in itself should be a kpi or addign ot an existing one /sk:meta-dotagents-copilot-start-here-for-any-task" (24 Dec)
 
    Added 24 Dec 2026:
    - DO judge every change, agent and trial on the whole list, end to end: from his ask to the checked result.
    - DON'T give an agent a KPI of its own to push. Every agent answers for the whole list.
    - EXAMPLE: a cleaner that frees more disk but deletes files the next build needs made the whole slower. It failed.
    - TEST: changes kept that improved one KPI and made another worse = 0. Every trial report shows all KPIs side by side.
+   - DO measure how the agents themselves behave against all ten every day, the Orchestrator first, and repair the worst number the same day.
+   - DON'T report one KPI alone, and don't call a KPI met without a reading.
+   - EXAMPLE: on 24 December 120 of 325 Orchestrator replies were over 120 words while the 120 word rule stood in every session.
+   - TEST: ten numbers per long chat per day, unread = 0; a number that misses its target two days in a row without a landed repair = 0.
 
-   Full rules: `KPIS.md` § Units; `references/planning-and-tracking.md` § Runtime asks.
+   Full rules: `KPIS.md` § Units; `references/planning-and-tracking.md` § Runtime asks; `references/session-performance.md` § Adherence to the ten.
 
 Four KPIs were added on 23 Dec 2026: 6, 7, 8 and 9, and KPI 10 on 24 Dec 2026. Every change is judged against them too, so against all ten.
 
@@ -312,6 +326,7 @@ above keep headroom instead of maximising busy time.
 
 - **Every landing names its KPI effect.** `bin/config-land-check.py` refuses a landing whose commits
   carry no `KPI:` line, e.g. `KPI: speed +, quality =, coverage = (one fewer Stop block per request)`.
+  Since 24 Dec 2026 the line names all ten, `=` for no effect, and the check prints one to copy.
 - **The end-of-session learning measures, then repairs.** `bin/kpi.py session <sid> --record` appends
   the session to `state/kpi-history.jsonl`; `bin/kpi.py trend` shows each SLI against its SLO.
   `/sk:agent-config-self-optimize-analysis-after-run` first repairs missed intended-outcome or recurrence SLOs from `kpi.py units`, then ranks findings by KPI (coverage, then quality,
