@@ -1538,8 +1538,9 @@ def report(root, row, text):
     with open(os.path.join(common_dir(root), POST_LOG), "a", encoding="utf-8") as f:
         f.write(json.dumps({**row, "at": now_iso()}) + "\n")
     if common_dir(root) == os.path.realpath(os.path.expanduser("~/.agents/.git")):  # the real-use reader follows this log
-        import orchestrator_log
-        with contextlib.suppress(OSError, ValueError):
+        with contextlib.suppress(ImportError, OSError, ValueError):  # the log never stops a report or a revert
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            import orchestrator_log
             orchestrator_log._append([dict(t="post-merge-suite", at=now_iso(), epoch=time.time(), sha=row.get("sha"), result=row.get("result"))],
                                      orchestrator_log.log_path())
     print(text)
