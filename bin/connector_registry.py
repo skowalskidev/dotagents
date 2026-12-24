@@ -1519,6 +1519,16 @@ def without_local_psql(command):
     return re.sub(CLI_WORD % 'psql', lambda m: m[0].replace('psql', 'container-sql') if local(m) else m[0], command)
 
 
+# A folder that shares the program's name, as an argument of a program that only takes paths and prints none of them
+# (24 Dec 2026: `git add supabase ...` was refused as a call to the service in three commits of one day).
+PATH_ONLY = re.compile(r'(?:^|[;&|(\n])\s*(?:git(?:\s+-C\s+[\w./~-]+)?\s+(?:add|commit|mv|rm|restore)|cd|mkdir|cp|mv|rm)\s(?:[^;&|\n`$<>()]|\$\w+)*')
+
+
+def without_paths(cli, text):
+    """TEXT with CLI blanked where it can only be a path."""
+    return PATH_ONLY.sub(lambda m: re.sub(r'(?<=\s)%s(?=\s|$)' % re.escape(cli), 'a-folder', m[0]), text)
+
+
 def names_host(host, text):
     """True when TEXT names HOST or a host below it; a longer name that only starts the same (.co, .com) is another host."""
     return bool(re.search(re.escape(host) + r'(?!\.?[A-Za-z0-9-])', text))
@@ -1546,6 +1556,7 @@ def mark_reaches(kind, text, candidate, hosts):
     if not text:
         return False
     if kind == 'cli':
+        candidate = without_paths(text, candidate)
         return any(not cli_stays_local(text, candidate[match.end():])
                    for match in re.finditer(CLI_WORD % re.escape(text), candidate))
     if kind == 'key variable':

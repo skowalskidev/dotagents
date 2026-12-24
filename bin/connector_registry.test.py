@@ -796,6 +796,18 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(run.call_args.args[2],['fixture-cli','--wait'])
         self.assertFalse(run.call_args.kwargs['wait'])
 
+    def test_a_folder_with_the_services_name_is_no_call(self):
+        note="cat > $S/m <<'E'\nfix: a line\nE\n"
+        for command in (note+'git add -A supabase ops docs && git commit -qF $S/m',
+                        'python3 $S/edit.py && \\\ngit add supabase site/web && git commit -qF $S/m1',
+                        'cd supabase && python3 $S/edit.py', 'python3 $S/edit.py; git -C /fixture/tree add docs supabase'):
+            with self.subTest(allowed=command):self.assertEqual(self.quiet_command(command),'')
+        for command in (note+'git add supabase && supabase functions deploy pay --project-ref fixture',
+                        'git add supabase; npx supabase db push --linked', 'cd supabase && supabase link --project-ref fixture',
+                        'echo supabase db push --linked | sh', 'git show supabase | sh', "cat > $S/x.sh <<'E'\nsupabase db push --linked\nE\nbash $S/x.sh",
+                        'git add $(supabase projects list) x', 'cp supabase x; python3 $S/x.py https://api.dbq.example'):
+            with self.subTest(refused=command):self.assertIn('quiet window',self.quiet_command(command))
+
     def test_quiet_command_allows_offline_hostname_and_key_text(self):
         for command in (
             "rg 'https://api.dbq.example|DBQ_ACCESS_TOKEN' src",
