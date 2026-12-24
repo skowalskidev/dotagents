@@ -100,8 +100,12 @@ TO_SEND = re.compile(r"\b(?<!the )(?<!a )(?<!an )(?<!this )(?<!that )(?<!error )
 TO_REPORT = re.compile(r"(?:let me know|tell me)\b", re.I)
 OPENER = re.compile(r"\A\W*(?:(?:so|ok|okay|and|also|then|please|pls|just)\W+)*", re.I)
 CANCELS = re.compile(r"\b(?:no longer|not needed|no need|(?:don't|dont|do not|didn't|did not) (?:need|want|build|bother)|never ?mind|nvm|forget|drop|skip|cancel|"
-                     r"scrap|abandon|ignore|remove|delete|undo|revert|replace|instead|rather than|not worth|(?:leave|take)\b.{0,60}\bout)\b", re.I)
-UNCANCELS = re.compile(r"\b(?:don't|dont|do not|never(?! ?mind)|didn't (?:say|ask|tell|want)|did not (?:say|ask|tell|want))\b[^.!?\n]{0,30}\b(?:forget|drop|skip|cancel|scrap|abandon|ignore|remove|delete|undo|revert|replace)\b", re.I)
+                     r"scrap|abandon|ignore|remove|delete|undo|revert|replace|instead|rather than|not worth|(?:leave|take)\b.{0,60}\bout|"
+                     r"(?:put|bring|change|switch|turn)\b.{0,30}\bback|back to (?:how|what|the way|the old))\b", re.I)
+AS_BEFORE = re.compile(r"\b(?:like|as|how|what|the way)(?: (?:it|they|that|this|things))?(?: (?:was|were|is|looked|had|did))? before\b", re.I)  # a state, no delay
+UNCANCELS = re.compile(r"\b(?:(?:don't|dont|do not)(?! like\b)|never(?! ?mind)|didn't (?:say|ask|tell|want)|did not (?:say|ask|tell|want))\b[^.!?\n]{0,30}\b(?:forget|drop|skip|cancel|scrap|abandon|ignore|remove|delete|undo|revert|replace)\b", re.I)
+CLOSE_ORDER = re.compile(r"\bclosed?\b", re.I)
+UNCLOSED = re.compile(r"\b(?:don't|dont|do not|never|not|why|was|were|got|already)\b[^.!?\n]{0,30}\bclosed?\b", re.I)
 TO_CLOSE = re.compile(r"\bclose\b", re.I)
 ON_REPLIES = re.compile(r"\b(?:repl(?:y|ies)|respon(?:d|ds|se|ses)|tl;?dr|no action (?:is )?(?:required|needed)|first line|lead with|status table)\b", re.I)
 PUTS_OFF = re.compile(r"\b(?:wait|hold|pause|not yet|yet|later|first|before|until|till|for now|after(?:wards)?(?! all)|for me to (?:test|try|check|see|look))\b", re.I)
@@ -436,6 +440,13 @@ class Proof:
         left = len(later) - len(kept)
         return got, f"{left} of the {len(later)} later replies in this chat share too few words with this ask and are not shown." if left else ""
 
+    def taken_back(self, ask, numbers):
+        """His own words that may end the ask, though they share no word with it: "revert" in the same chat within the hour,
+        or an order to close a pull request the ask rests on, in any chat. Whether they mean this ask is for the reader."""
+        his = sorted((d for d in self.docs.values() if d["kind"] == "his" and d["t"] > ask["t"] + 1), key=lambda d: d["t"])
+        near = [d for d in his if d.get("sid") == ask["sid"] and d["t"] <= ask["t"] + 3600 and cancels(d["text"])][:3]
+        return [{**d, "room": 400} for d in near + [d for d in his if closes(d["text"], numbers)][:2]]
+
     def questions(self, pr, after):
         number = re.compile(r"(?:#|/pull/)" + str(pr["number"]) + r"\b")
         return sorted((d for d in self.docs.values() if d["kind"] == "reply" and d["t"] > after
@@ -584,14 +595,24 @@ def was_sent(d, ask):
 
 def cancels(text):
     """His words that he no longer wants a thing. A question, a hold or another order of work cancels nothing; in doubt it stays open."""
-    for part in typed_messages.SENTENCE_SPLIT_RE.split(text.translate(typed_messages.APOSTROPHES)):
+    for part in typed_messages.SENTENCE_SPLIT_RE.split(AS_BEFORE.sub(" ", text.translate(typed_messages.APOSTROPHES))):
         if CANCELS.search(part) and not (UNCANCELS.search(part) or PUTS_OFF.search(part) or part.rstrip().endswith("?") or typed_messages.QUESTION_RE.match(part)):
             return True
     return False
 
 
+def closes(text, numbers):
+    """The pull requests of `numbers` he orders closed in this message: "close 2387", "#1852 can be closed"."""
+    out = set()
+    for part in typed_messages.SENTENCE_SPLIT_RE.split(text.translate(typed_messages.APOSTROPHES)):
+        if not CLOSE_ORDER.search(part) or UNCLOSED.search(part) or PUTS_OFF.search(part) or part.rstrip().endswith("?") or typed_messages.QUESTION_RE.match(part):
+            continue
+        out |= {n for n in numbers if re.search(r"(?:#|/pull/|\b)%s\b" % n, part)}
+    return out
+
+
 def puts_off(proof, after):
-    return any(d["kind"] == "his" and d["t"] > after and PUTS_OFF.search(d["text"]) for d in proof)
+    return any(d["kind"] == "his" and d["t"] > after and PUTS_OFF.search(AS_BEFORE.sub(" ", d["text"])) for d in proof)
 
 
 def fallback(ask, state, proof, until):
@@ -650,7 +671,8 @@ def holds(ask, state, proof, until):
         return "only a hold can be kept" if ask["type"] != "hold" else f"called kept, but {', '.join(broken)} merged after it" if broken else ""
     if state == "dropped":
         his = [d for d in later if d["kind"] == "his"]
-        return "" if any(cancels(d["text"]) for d in his) else "his later words do not say that he no longer wants it" if his else "dropped, but not in his own words"
+        shut = {d["number"] for d in proof if d["kind"] == "pr" and d["state"].startswith("closed")}
+        return "" if any(cancels(d["text"]) or closes(d["text"], shut) for d in his) else "his later words do not say that he no longer wants it" if his else "dropped, but not in his own words"
     return ""
 
 
@@ -740,6 +762,7 @@ def judge(every, proof, until, model, meter, memory):
         if v and state in OPEN_STATES:
             known = {d["id"] for d in found[a["id"]]}
             more, left_out[a["id"]] = proof.second_look(a)
+            more += proof.taken_back(a, {d["number"] for d in [*found[a["id"]], *more] if d["kind"] == "pr"} | set(a["prs"]))
             # The first look showed one paragraph of a reply; the fuller text of the same reply takes its place.
             fuller = {d["id"]: d for d in more if d["id"] in known and len(d["text"]) > len(next(k["text"] for k in found[a["id"]] if k["id"] == d["id"]))}
             more = [d for d in more if d["id"] not in known]

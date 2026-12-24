@@ -194,6 +194,22 @@ class AHoldIsNoCancel(unittest.TestCase):
                 ("the footer looks good", "missing")):
             self.assertEqual(verdict("dropped", [doc("his", text)]), want, text)
 
+    def test_undoing_a_thing_to_how_it_was_before_ends_the_ask(self):
+        for text, want in (
+                ("I don't like the button, just undo it, to what it was before", "dropped"), ("remove it, like before", "dropped"),
+                ("5% is a lot so revert", "dropped"), ("put the old menu back", "dropped"), ("go back to how it looked", "dropped"),
+                ("undo it before the release", "waiting"), ("don't revert it", "missing"), ("should we put it back?", "missing"),
+                ("remove it later, as before", "missing")):
+            self.assertEqual(verdict("dropped", [doc("his", text)]), want, text)
+
+    def test_his_order_to_close_its_pull_request_ends_the_ask(self):
+        shut, still_open = pr(4242, "closed, not merged"), pr(4242, "open")
+        for text, docs, want in (
+                ("close 4242", [shut], "dropped"), ("I think #4242 can be closed", [shut], "dropped"), ("close 4242", [still_open], "missing"),
+                ("close 4141", [shut], "missing"), ("should we close 4242?", [shut], "missing"), ("don't close #4242", [shut], "missing"),
+                ("why was #4242 closed", [shut], "missing"), ("close 4242 after the release", [shut], "waiting")):
+            self.assertEqual(verdict("dropped", [doc("his", text), *docs]), want, text)
+
     def test_an_agent_closing_the_pull_request_drops_nothing(self):
         self.assertEqual(verdict("dropped", [pr(1, "closed, not merged"), doc("reply", "closed, not needed")]), "missing")
 
@@ -258,6 +274,17 @@ class SecondLook(unittest.TestCase):
             return {"verdicts": [{"id": "a1", "state": state if there else first, "proof": list(proof) if there else [], "why": "fixture"}]}, {"tokens": 1}
         asks, meter = aa.audit(said(*texts), docs, NOW, model, memory)
         return asks[0], meter, shown
+
+    def test_his_words_that_may_end_an_ask_are_shown_though_they_share_no_word_with_it(self):
+        def his(text, at, sid="chat"):
+            return {"id": "HIS 9", "kind": "his", "state": "typed by him", "t": T + at, "sid": sid, "text": text}
+        replies = aa.reply_docs([reply("Built on #4242, at the bottom of the card.", 2)])
+        shut = {**pr(4242, "closed, not merged", "Seasonal card refresh"), "made": T - 90000}
+        for one, seen in ((his("that is a lot so revert", 260), True), (his("that is a lot so revert", 260, "another chat"), False),
+                          (his("that is a lot so revert", 3700), False), (his("that is a lot", 260), False),
+                          (his("close 4242", 90000, "another chat"), True), (his("close 4141", 90000, "another chat"), False)):
+            got = self.run_it([shut, *replies, one], "HIS 9 | typed by him", "dropped", ["HIS 9", "PR#4242"])[0]
+            self.assertEqual(got["state"] == "dropped", seen, one)
 
     def test_an_older_pull_request_named_in_a_reply_is_shown_with_its_state(self):
         old = {**pr(4242, "merged", "Seasonal card refresh"), "made": T - 90000}
