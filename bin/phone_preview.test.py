@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Phone preview: one orchestrator call, scoped routes, Next-only restart and recovery. Offline."""
 import argparse
+import contextlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -166,6 +168,213 @@ class PhonePreview(unittest.TestCase):
             with patch.object(pp.time, 'monotonic', return_value=p.deadline+1), patch.object(pp.subprocess, 'run') as run:
                 with self.assertRaisesRegex(RuntimeError, '110-second'): pp.Preview.run(p,['curl','x'])
                 run.assert_not_called()
+
+
+
+FAKE = """#!/usr/bin/env python3
+# Stands in for one phone tool: writes down its call, answers from answers.json, touches no phone.
+import json, os, pathlib, sys
+home = pathlib.Path(os.environ['FAKE_PHONE'])
+name, call = os.path.basename(sys.argv[0]), sys.argv[1:]
+with (home / 'calls').open('a') as log:
+    log.write(json.dumps([name] + call) + '\\n')
+if '--destination' in call:
+    pathlib.Path(call[-1]).write_bytes(b'picture')
+answers = json.loads((home / 'answers.json').read_text())
+line = ' '.join([name] + call)
+for part, (code, out) in answers.items():
+    if part in line:
+        sys.stdout.write(out)
+        sys.exit(code)
+"""
+SERVER = 'https://unit.example.ts.net:10001'
+FRONT = 'mKeyguardShowing=false\n topResumedActivity=ActivityRecord{1 u0 %s/.Main t1}\n'
+HOME_APP = 'priority=0\ncom.example.launcher/.Home\n'
+
+
+class OpenOnThePhone(unittest.TestCase):
+    """The agent opens the scenario on the phone and Simon only looks. No real phone: the tools are fakes."""
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        (self.root / 'bin').mkdir()
+        for tool in ('xcrun', 'adb', 'osascript'):
+            (self.root / 'bin' / tool).write_text(FAKE)
+            (self.root / 'bin' / tool).chmod(0o755)
+        self.answers = {'lockState': (0, json.dumps({'result': {'passcodeRequired': False}})),
+                        'osascript': (0, 'Your plan\nPrice after  the TRIAL\n'), 'resolve-activity': (0, HOME_APP),
+                        'dumpsys': (0, FRONT % 'com.android.chrome')}
+        self.row = {'phone': {'server': SERVER}, 'steps': {'s1': {'route': '/plan?arm=new'}}}
+        old = os.getcwd()
+        os.chdir(self.root)
+        self.addCleanup(os.chdir, old)
+        environment = patch.dict(os.environ, FAKE_PHONE=str(self.root), AGENT_ORCHESTRATOR_LOG=str(self.root / 'log.jsonl'),
+                                 PATH=f"{self.root / 'bin'}:{os.environ['PATH']}")
+        environment.start()
+        self.addCleanup(environment.stop)
+        for target, name, value in ((pp, 'SHOW_SECONDS', 0), (tempfile, 'tempdir', str(self.root))):
+            patched = patch.object(target, name, value)
+            patched.start()
+            self.addCleanup(patched.stop)
+
+    def walk(self):
+        (self.root / 'table.json').write_text(json.dumps({'new-plan': self.row}))
+        pp.scenario_preconditions.begin_walk(self.root, 'session-1', self.root / 'table.json', 'new-plan')
+
+    def open(self, *more, platform='ios', begin=True, session='session-1'):
+        if begin:
+            self.walk()
+        (self.root / 'answers.json').write_text(json.dumps(self.answers))
+        (self.root / 'calls').unlink(missing_ok=True)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = pp.open_main(['--session-id', session, '--platform', platform, '--device', 'PHONE-ID', '--step', 's1',
+                                 '--expect', 'price after the trial', '--look', 'the price under the button', *more])
+        log = self.root / 'calls'
+        self.calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+        self.assertNotIn('PHONE-ID', out.getvalue() + err.getvalue())
+        return code, out.getvalue() + err.getvalue()
+
+    def refused_untouched(self, *more, **how):
+        code, text = self.open(*more, **how)
+        self.assertEqual((code, self.calls), (pp.REFUSED, []), text)
+        return text
+
+    def test_iphone_opens_the_page_checks_the_part_and_says_one_line(self):
+        code, text = self.open()
+        self.assertEqual(code, 0, text)
+        self.assertIn(['xcrun', 'devicectl', 'device', 'process', 'launch', '--device', 'PHONE-ID', '--payload-url',
+                       SERVER + '/plan?arm=new', 'com.apple.mobilesafari'], self.calls)
+        said = [line for line in text.splitlines() if line.startswith('Say:')]
+        self.assertEqual(said, ['Say: On your phone now: the price under the button '
+                                '(I opened it and took a picture of the screen.)'])
+        picture = Path(text.split('SHOWN: ')[1].splitlines()[0])
+        self.assertEqual((picture.stat().st_mode & 0o777, picture.parent.stat().st_mode & 0o777), (0o600, 0o700))
+
+    def test_android_opens_in_the_app_under_test_only_and_quotes_the_address(self):
+        code, text = self.open('--url', SERVER + '/plan?arm=new&v=2', platform='android')
+        self.assertEqual(code, 0, text)
+        self.assertIn(['adb', '-s', 'PHONE-ID', 'shell', "am start -W -a android.intent.action.VIEW -d "
+                       f"'{SERVER}/plan?arm=new&v=2' com.android.chrome"], self.calls)
+
+    def test_a_native_app_opens_at_its_link_or_its_start(self):
+        self.row = {'phone': {'server': SERVER, 'app': 'com.example.app'}, 'steps': {'s1': {'route': 'exampleapp://plan'}}}
+        self.assertEqual(self.open()[0], 0)
+        self.assertEqual(self.calls[1][-3:], ['--payload-url', 'exampleapp://plan', 'com.example.app'])
+        self.row['steps']['s1']['route'] = 'Plan'
+        self.assertEqual(self.open()[0], 0)
+        self.assertEqual(self.calls[1][-3:], ['--device', 'PHONE-ID', 'com.example.app'])
+
+    def test_another_app_than_the_one_under_test_is_refused(self):
+        self.assertIn('another app', self.refused_untouched('--app', 'com.example.other'))
+        for own in ('com.apple.Preferences', 'com.apple.MobileSMS', 'com.android.settings', 'com.android.vending'):
+            self.row['phone']['app'] = own
+            self.assertIn("phone's own apps", self.refused_untouched())
+        self.row['phone']['app'] = 'com.example.app; reboot'
+        self.refused_untouched(platform='android')
+
+    def test_a_production_address_is_refused_wherever_it_stands(self):
+        for server in ('https://example.com', 'https://unit.example.ts.net@example.com', 'https://93.184.216.34', 'ftp://unit.example.ts.net'):
+            self.row['phone']['server'] = server
+            self.assertIn('may be production', self.refused_untouched())
+        self.row['phone']['server'] = SERVER
+        self.assertIn('may be production', self.refused_untouched('--url', SERVER + '/go?next=https%3A%2F%2Fexample.com%2Fpay'))
+        self.assertIn('not on the server under test', self.refused_untouched('--url', 'https://other.example.ts.net/plan'))
+        self.row = {'phone': {'server': SERVER, 'app': 'com.example.app'}, 'steps': {'s1': {'route': 'https://example.com/plan'}}}
+        self.assertIn('may be production', self.refused_untouched())
+        for host in ('100.101.102.103', '192.168.1.4', 'my-machine', 'my-machine.local'):
+            self.assertTrue(pp.test_address(host), host)
+
+    def test_no_running_test_opens_nothing(self):
+        self.assertIn('no test is running', self.refused_untouched(begin=False))
+        self.walk()
+        self.assertIn('no test is running', self.refused_untouched(begin=False, session='session-2'))
+        record = pp.scenario_preconditions.walk_context_path(self.root, 'session-1')
+        old = time.time() - (pp.WALK_LIVE_MIN + 1) * 60
+        os.utime(record, (old, old))
+        self.assertIn('no step of this test', self.refused_untouched(begin=False))
+        pp.scenario_preconditions.end_walk(self.root, 'session-1')
+        self.assertIn('no test is running', self.refused_untouched(begin=False))
+
+    def test_a_copied_record_of_another_session_is_no_running_test(self):
+        self.walk()
+        path = pp.scenario_preconditions.walk_context_path
+        path(self.root, 'session-1').rename(path(self.root, 'session-2'))
+        self.assertIn('no test is running', self.refused_untouched(begin=False, session='session-2'))
+
+    def test_a_tool_failure_never_prints_the_device_id(self):
+        self.answers['launch'] = (1, 'ERROR: PHONE-ID has no such app')
+        code, text = self.open()
+        self.assertEqual(code, pp.UNPROVEN)
+        self.assertIn('<phone> has no such app', text)
+
+    def test_each_try_is_counted_without_its_content_and_a_failed_count_stops_nothing(self):
+        self.assertEqual(self.open()[0], 0)
+        row = json.loads((self.root / 'log.jsonl').read_text().splitlines()[-1])
+        self.assertEqual({k: v for k, v in row.items() if k != 'at'}, {'t': 'phone-open', 'platform': 'ios', 'shown': True, 'code': 0})
+        import orchestrator_log
+        with patch.object(orchestrator_log, '_append', side_effect=OSError('disk full')):
+            self.assertEqual(self.open()[0], 0)
+
+    def only_asks(self, words, **how):
+        code, text = self.open(**how)
+        self.assertEqual(code, pp.ASK, text)
+        self.assertEqual(len(text.splitlines()), 1)
+        self.assertTrue(text.startswith('Ask: ') and words in text, text)
+        self.assertFalse([c for c in self.calls if 'screenshot' in c or 'screencap' in c])
+
+    def test_a_locked_phone_is_asked_for_in_one_line(self):
+        self.answers['lockState'] = (0, json.dumps({'result': {'passcodeRequired': True}}))
+        self.only_asks('locked')
+        self.assertFalse([c for c in self.calls if 'launch' in c])
+        self.answers['lockState'] = (0, 'another format')  # then the launch itself tells
+        self.answers['launch'] = (1, 'The request was denied by service delegate for reason: Locked')
+        self.only_asks('locked')
+        self.answers['dumpsys'] = (0, 'KeyguardShowing=true\n' + FRONT % 'com.android.chrome')
+        self.only_asks('locked', platform='android')
+        self.assertFalse([c for c in self.calls if 'am start' in c[-1]])
+
+    def test_a_phone_in_use_or_unreadable_is_asked_for_in_one_line(self):
+        self.answers['dumpsys'] = (0, FRONT % 'com.example.chat')
+        self.only_asks('another app', platform='android')
+        self.answers['dumpsys'] = (0, 'nothing known')
+        self.only_asks('unlocked and free', platform='android')
+        self.answers = {'adb': (1, 'error: device offline')}
+        self.only_asks('cannot reach', platform='android')
+        self.answers = {'resolve-activity': (0, HOME_APP), 'dumpsys': (0, FRONT % 'com.example.launcher')}
+        self.assertNotEqual(self.open(platform='android')[0], pp.ASK)  # the home screen is free
+
+    def test_what_is_not_on_screen_is_never_handed_over(self):
+        self.answers['osascript'] = (0, 'Something went wrong')
+        code, text = self.open()
+        self.assertEqual(code, pp.UNPROVEN)
+        self.assertNotIn('Say:', text)
+        self.answers['osascript'] = (1, '')  # a machine that cannot read a picture
+        code, text = self.open()
+        self.assertEqual(code, pp.UNPROVEN)
+        self.assertNotIn('Say:', text)
+        self.assertIn('view it', text)
+        self.answers['osascript'] = (0, 'price after the trial')
+        self.answers['am start'] = (0, 'Error: Activity not started')
+        self.assertEqual(self.open(platform='android')[0], pp.UNPROVEN)
+
+    def test_another_app_that_came_in_front_is_not_handed_over_and_its_picture_goes(self):
+        fronts = iter(['com.android.chrome', 'com.example.chat'])
+        with patch.object(pp.Phone, 'android_front', lambda phone: next(fronts)):
+            code, text = self.open(platform='android')
+        self.assertEqual(code, pp.UNPROVEN, text)
+        self.assertEqual(list(self.root.glob('phone-walk-*/screen.png')), [])
+
+    def test_it_never_taps_types_unlocks_buys_or_changes_a_setting(self):
+        for platform in ('ios', 'android'):
+            self.assertEqual(self.open(platform=platform)[0], 0)
+            for call in self.calls:
+                if call[0] == 'osascript':
+                    continue
+                self.assertRegex(' '.join(call), r'info lockState|process launch|capture screenshot|dumpsys activity activities'
+                                                 r'|resolve-activity --brief|am start -W|screencap -p')
+                self.assertNotRegex(' '.join(call), r'\\binput\\b|settings|keyevent|reboot|install|svc ')
 
 
 if __name__ == '__main__': unittest.main()

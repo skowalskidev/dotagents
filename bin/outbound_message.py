@@ -119,6 +119,10 @@ NOT_WAITING = re.compile(r"\b(?:anything|nothing|none|no one|if (?:one|any|it|so
 NAMED_ITEM = re.compile(r"#\d+|\b[A-Z]{2,6}-\d+\b")
 REPLY_WORD = re.compile(r"[‘'\"“`]([^‘’'\"“”`\n]{1,60})[’'\"”`]")
 QUESTION_MIN_WORDS = 8
+# "is there like a mock-up or something?" (Simon, 24 Dec 2026, on a choice about a look that named no picture).
+LOOK_CHOICE = re.compile(r"\b(?:cards?|design\w*|looks?|layout|colou?rs?|buttons?|bars?|pictures?|screens?|text|wording|headlines?|titles?|"
+                         r"sheets?|pop-?ups?|labels?|icons?|banners?|videos?)\b", re.I)
+STANDING_REPLY = re.compile(r"(?:merge|close|hold|wait|later|not yet|changes?|keep|done|tested|yes|no)(?: (?:pr )?#?\d+)?", re.I)
 
 
 def _question_problems(line: str) -> list[str]:
@@ -137,6 +141,14 @@ def _question_problems(line: str) -> list[str]:
         missing.append("the recommended option")
     if len({w.strip().casefold() for w in REPLY_WORD.findall(line)}) < 2:
         missing.append("each option's exact reply words")
+    elif asks:
+        from pr_status import ask_details
+        own = [w.strip() for w in REPLY_WORD.findall(line) if not STANDING_REPLY.fullmatch(w.strip())]
+        unsaid = [w for w in own if w not in ask_details(line, '', own)[1]]
+        if unsaid and len(own) > 1:
+            missing.append("what each reply does (" + ", ".join(unsaid[:4]) + ")")
+        if own and LOOK_CHOICE.search(line) and not re.search(r"\]\(|https?://|(?<!\w)[~/][\w.-]+/", line):
+            missing.append("a link to the picture or preview he should look at")
     return missing
 
 
@@ -163,7 +175,11 @@ def decision_question_problems(text: str) -> list[str]:
         if not steps:
             found.append("the reply waits on Simon's choice but has no Questions or Your call block ending it")
         elif not any(not _question_problems(step) for step in steps):
-            found.append("no end-block step restates the choice with context, options, the recommendation and reply words")
+            found.append("no end-block step restates the choice with context, options, the recommendation and reply words (missing: " +
+                         "; ".join(min(map(_question_problems, steps), key=len)) + ")")
+        else:  # one complete question does not excuse a bare one beside it
+            found += [f"step {i} lacks {gap}" for i, step in enumerate(steps, 1) for gap in _question_problems(step)
+                      if gap.startswith(("what each reply does", "a link to the picture"))]
     return found
 
 

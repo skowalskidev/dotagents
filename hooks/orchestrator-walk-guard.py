@@ -16,6 +16,9 @@ WHAT:
   - PreToolUse Agent|Task (the prompt) and Bash (an `hc run`, worker_launch.py or claude-launch.py brief):
     DENY a spawn whose brief sets up a walk, preview or copilot test for Simon (agent_roles.walk_setup).
     Exempt: a brief stating the Reviewer asked for it ("the Reviewer asked ...").
+  - PreToolUse Bash and the MCP tools of a live system: DENY a message to another lead's worker and a read of the live
+    system, and name the lead to ask (bin/agent_door.py area_refusal). WHY: on 23 Dec 2026 the Orchestrator read
+    production 171 times and wrote 1,687 messages with workers; counting it for two landings changed nothing.
 
 Fails OPEN on anything malformed: a guard that breaks the session gets switched off.
 """
@@ -70,6 +73,15 @@ def main():
         return 0
     tool = payload.get("tool_name")
     tool_input = payload.get("tool_input") or {}
+    if tool == "Bash" or str(tool).startswith("mcp__"):
+        sys.path.insert(0, str(ROOT / "bin"))
+        import agent_door
+        why = agent_door.area_refusal(tool, tool_input, str(payload.get("cwd") or ""))
+        if why:
+            agent_door.refused("production-read" if agent_door.reads_production(tool, tool_input) else "worker-message")
+            emit("PreToolUse", permissionDecision="deny", permissionDecisionReason=(
+                f"{agent_door.HANDED_ON} {why} Nothing was sent or read. (references/parallelization.md § Agent roles)"))
+            return 0
     if tool in ("Agent", "Task"):
         brief = " ".join(str(tool_input.get(k) or "") for k in ("description", "prompt"))
     elif tool == "Bash" and SPAWN.search(str(tool_input.get("command") or "")):

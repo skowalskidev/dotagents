@@ -214,8 +214,8 @@ scenario cannot be served as new-account onboarding.
 Apply `testing-strategy.md` § Human-driven sessions. Walk the whole journey to its last stage on every
 target first, then drive each step yourself before you send it, from the state he is in, as that
 section sets out. Load the start URL in his walk tab yourself (web,
-below), or give him the exact URL (for a phone, the verified share from `/sk:work-preview-on-phone`),
-and say which host the address bar must show.
+below), or open it on his phone yourself (the verified share from `/sk:work-preview-on-phone`, opened per
+`references/human-pacing.md`), and say which host the address bar must show.
 Find his first request in the watched log. Absent after one retry: stop, because he is on another
 server, possibly production. Before any payment step, read the checkout session id from the log and
 continue only on a test-mode id.
@@ -267,6 +267,10 @@ provider state. DON'T ask him what he saw on a surface you can read. (the fix fo
 happened?" after a 400-character capture cut off an on-page error note)
 TEST: no web step message asks Simon to paste a screenshot or say what he saw, and each web step's
 evidence names 1 screenshot file Claude took.
+
+**DO open and set up every step of a real-phone walk yourself, iPhone and Android, so he only looks at the part that
+counts:** `references/human-pacing.md` (open every scenario of a test yourself) owns the command and its limits.
+TEST: no phone step message asks him to open a page or an app the command can open.
 
 **DO run an iPhone simulator walk through `references/ios-simulator.md`, read before the first boot.**
 Claude opens the simulator GUI itself, then navigates and screenshots every step with the driver that

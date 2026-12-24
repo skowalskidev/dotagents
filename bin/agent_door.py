@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Count agent messages by the shared report kinds; never refuse one or save its text.
+"""Count agent messages by the shared report kinds; never refuse one in the count or save its text.
+area_refusal() answers hooks/orchestrator-walk-guard.py: what the Orchestrator hands to an area instead of doing it.
 Orders and merge words come from the native parent; only native human input is Simon's.
 report --json exports aggregate counts only. --counts-only is an explicit safe fleet capability.
 """
@@ -18,6 +19,12 @@ ROLES = HERE.parent/'contracts/agent_roles.json'
 LEADS = tuple(r['role'] for r in json.loads(ROLES.read_text())['roles'] if r['role'] != 'worker')
 SHELLS = {'zsh','bash','sh','fish','dash','',None}
 CLIMB = 6
+# A read of the live system: one home for the count of the Orchestrator's day (bin/kpi.py) and the refusal below.
+PRODUCTION = ("supabase", "stripe", "revenuecat", "firebase", "postgres", "aws", "gcloud", "google-observability",
+                  "googleplay", "meta", "posthog", "sentry", "appstoreconnect", "cloudflare", "vercel")
+REGISTRY_RUN = re.compile(r"connector_registry\.py\s+run(?:\s+--[\w-]+(?:=\S+)?)*\s+([\w-]+)")
+PROD_CLI = re.compile(r"(?:^|[|;&\n(]\s*)(?:npx\s+)?(?:gcloud|firebase|stripe|aws|psql|supabase|bq|gsutil|sentry-cli)\s+"
+                          r"(?!(?:config|use|login|auth|help|version)\b|-)")
 
 
 def state_dir():
@@ -107,6 +114,62 @@ def check(address,text,sender=None,get=_get,now=None,source_at=None):
             out.write(json.dumps(row)+'\n')
     except OSError:pass
     return ''
+
+
+QUOTED = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*\"""")
+
+
+def reads_production(tool, tool_input) -> bool:
+    """A command or MCP tool that reads a live system. A name inside a quoted message or a written file reads nothing."""
+    if tool == 'Bash':
+        from agent_sends import HEREDOC
+        command = QUOTED.sub("''", HEREDOC.sub(' ', str((tool_input or {}).get('command') or '')))
+        return any(p in PRODUCTION for p in REGISTRY_RUN.findall(command)) or bool(PROD_CLI.search(command))
+    return str(tool or '').startswith('mcp__') and 'docs' not in tool and any(f'_{p}__' in tool.lower() for p in PRODUCTION)
+
+
+HANDED_ON = "Orchestrator session: this is an area's work."  # opens each refusal; bin/kpi.py leaves such a try out of the day
+
+
+def leads(live) -> str:
+    """The live area leads, as "t4 (checks), t5 (after-merge)"."""
+    return ', '.join(f"{address} ({lead['area'] or lead['scope']})" for address, lead in sorted(live['subs'].items()))
+
+
+def area_refusal(tool, tool_input, cwd='', live=None) -> str:
+    """Why the Orchestrator hands this on instead of doing it, or ''. It talks to Simon, the area leads and the Reviewer:
+    a message to another lead's worker, or a read of the live system, goes to the area. '' when the terminals cannot be
+    read, for an agent under no lead, and for a read while no lead of project work is live."""
+    command = str((tool_input or {}).get('command') or '')
+    production = reads_production(tool, tool_input)
+    if not production and not (tool == 'Bash' and 'hc send' in command):
+        return ''
+    if live is None:
+        import agent_roles
+        live = agent_roles.seats()
+    if not live or not live['subs']:
+        return ''
+    import agent_roles
+    if 'hc send' in command:
+        import agent_sends
+        for to, _ in agent_sends.sends_in(command, cwd)[0]:
+            lead = agent_roles.area_of(to, live)
+            if lead and to not in live['subs'] and to not in live['tops'] | live['reviewers'] and live['terms'].get(to, {}).get('live'):
+                return (f"{to} works for {lead} ({live['subs'][lead]['area'] or live['subs'][lead]['scope']}). "
+                        f"Tell {lead}: it answers for that work and gives its workers one order.")
+    project = {**live, 'subs': {a: s for a, s in live['subs'].items() if s['scope'] != 'config'}}
+    if production and project['subs']:
+        return f"a read of the live system belongs to the area that owns the change. Ask its lead for the answer: {leads(project)}."
+    return ''
+
+
+def refused(kind) -> None:
+    """One text-free row per refusal, so the day's tries and the wrong refusals can be counted."""
+    try:
+        import orchestrator_log
+        orchestrator_log._append([dict(t='area-refusal', at=time.time(), kind=kind)], orchestrator_log.log_path())
+    except (OSError, ImportError):
+        pass
 
 
 def rows(days,now=None):

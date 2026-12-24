@@ -251,6 +251,8 @@ CONTRACTS: dict[str, dict] = {
             "Cap Docker dev stacks from measured Docker VM memory: running and starting stacks plus as many more as fit in the memory every container leaves free at the largest running stack's size, one stack's worth kept free; with nothing measurable, floor(VM GiB / 3), at most 2; counting labelled running stacks plus leases inside 15 minutes; unknown VM size admits 1.",
             "Stop only idle Supabase stacks (no live session, no change for 60 minutes) on stack-acquire or stack-sweep --apply, never on a timer; prune containers and network by label and keep every data volume.",
             "Never sweep a stack whose lease is held by a live owner or carries a future keep_until marker (stack-acquire --keep-hours or stack-keep, at most 24 hours); only unleased or abandoned stacks are swept.",
+            "stack-start takes the lease with its keep marker (STACK_TEST_KEEP_HOURS) before the start command runs, keeps the marker when the same owner acquires again, and gives only its own new lease back when the start fails (bin/local-capacity.test.py test_stack_start_keeps_the_stack_before_its_start_command_runs, test_a_failed_stack_start_gives_only_its_own_new_lease_back).",
+            "A stack's start and each handed test step count as a change of its workspace, so an unleased stack is idle only 60 minutes after the newest of them (bin/local-capacity.test.py test_a_stack_that_started_minutes_ago_is_not_idle, test_a_handed_test_step_counts_as_use_of_its_stack).",
             "Use port-registry ownership for idle-stack decisions: live Claude/Codex sessions protect their checkout and physically nested linked worktrees of the same repository; sibling and unrelated repositories remain reclaimable. A failed session or ownership probe stops no stack and never fails the asking command.",
             "Watchdog and status flag, read-only, processes at or above 200% ps CPU aged 120 seconds or more, unleased booted simulators, idle claims and extra Chrome for Testing instances, naming each simulator's owner; they stop nothing.",
             "Retain interrupted, orphaned and PID-reused owners for inspection; never expire a lease by age alone.",
@@ -1699,6 +1701,7 @@ CONTRACTS: dict[str, dict] = {
             "Every step ends with Reply \"done\"; Claude captures the surface, logs and state itself and judges the Expect line, never asking what they see; an uncapturable surface names 1 capture.",
             "A phone wired to the Mac is a capturable surface: Claude screenshots it over the cable and reads the changed record or log at every step.",
             "Outside a walk Claude also takes the picture of Simon's connected iPhone itself, only for a check he is doing with it, look only, told in the same message, kept private and deleted after use; it asks him only after its own try failed.",
+            "In a test Simon is doing now, Claude opens every scenario on his iPhone or Android phone itself, set up to the part that counts, through bin/phone_preview.py open; only the page or app under test, never unlocking, buying, signing in to production, typing a password or real code, changing a setting or opening another app; a locked or busy phone gets one line.",
             "Cleanup of test data is a checked part of the walk: capture every place the data reached before a delete, and again after it.",
             "Claude walks each step's path first on the human's build and account state; the step names every screen passed by its visible title and control, and ends with an Expect line naming the goal screen.",
             "Owned here; /sk:test-copilot and /sk:work-hyperspeed point to it and do not restate it.",
@@ -1994,6 +1997,7 @@ CONTRACTS: dict[str, dict] = {
             "Seeds up to the new UI, never through it. Every input the change adds is Simon's to "
             "type, because a field he never filled is a field neither of them has verified.",
             "Claude drives every step except new inputs, on web and native; zero-new-input walks send Simon no step to perform.",
+            "Opens and sets up every step of a real-phone walk itself; references/human-pacing.md owns the command and its limits.",
             "When Simon asks to experience the walk himself, he clicks every step: Claude prepares the stack and 1 labelled window per scenario at its real entry, drives only a step he names, and tears nothing down before his done.",
             "Writes each scenario as one connected journey from its real entry through every downstream surface the change reaches for that persona, shows the outline once, and closes no persona window with a branch unwalked.",
             "Narrates each step before acting and queues comments as findings without pausing, except blockers.",
@@ -2413,12 +2417,13 @@ CONTRACTS: dict[str, dict] = {
     },
     "bin/agent_door.py": {
         "mission": "Work reaches the agent that owns it and orders come from one boss, so nothing about the config or the work crosses over by a side way.",
-        "purpose": "Counts native message roles and report kinds from the one catalog, refusing nothing and exporting only aggregates without message text.",
+        "purpose": "Counts native message roles and report kinds from the one catalog, refusing nothing in the count and exporting only aggregates without message text; area_refusal says what the Orchestrator hands to an area lead.",
         "criteria": [
             "Facts, results and questions pass between every role, including unknown identities; obsolete refuse mode cannot turn them away (bin/agent_door.test.py).",
             "messages.kinds defines each report kind once. The message check reads those labels, keeps unrecognised prose unknown, ignores quoted/code labels and prefers an urgent kind over progress (bin/agent_door.test.py).",
             "The raw hc-send hook and agent_roles.send count through the same owner without a message-table refusal; native sender provenance and permission dialogs remain unchanged (bin/agent_door.test.py).",
             "New logs store metadata and existing message hashes without text. report exports numeric aggregates only, including unknown identity counts (bin/agent_door.test.py).",
+            "area_refusal names the lead for the Orchestrator's message to that lead's worker and for a read of a live system; it answers nothing for a lead, the Reviewer, an agent under no lead, a quoted command, a documentation tool, unreadable terminals or when no lead is live (bin/agent_door.test.py AreaRefusal).",
             "Fleet counts require --counts-only; an old or unavailable peer is counted as unavailable and never retried for raw rows (bin/agent_door.test.py).",
         ],
     },
@@ -2495,6 +2500,8 @@ CONTRACTS: dict[str, dict] = {
             "Pick unused tailnet ports using Serve config and workspace port claims; never replace another route or use Funnel/reset. Verify loopback and workspace ownership before sharing.",
             "Verify the Next dev parent, cwd, UID, process birth and development lock before signalling; exclude the API from its family. Restart only Next with the tailnet public API URL and restore its local URL on verification failure.",
             "Curl-verify web and API, return measured setup time and the actual URL within a 110-second setup budget, record private state/log/PID and a scoped teardown command. Reuse a working share without restart (bin/phone_preview.test.py).",
+            "open puts the running walk's scenario on the phone (Apple devicectl, Android adb), takes a private picture, reads it and prints one Say line only when the expected words are on screen; unread or missing words exit 4 with no Say line (bin/phone_preview.test.py OpenOnThePhone).",
+            "open touches no phone and exits 1 for an app other than the one under test, a phone's own app, a public address anywhere in the link, or no walk of this session with a step in the last 60 minutes; a locked, unreachable or (Android) otherwise used phone gets one Ask line and exit 3. It never taps, types, unlocks, buys or changes a setting.",
         ],
     },
     "bin/pr_status.py": {
@@ -2503,10 +2510,12 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "PRs stand by their effect on buyers; one to close or folded into another open PR stands last and never reads ready to merge; the newest landing-gate run at a head is proof whoever ran it here (test_closes_stand_last_and_never_read_ready_to_merge, test_a_gate_run_by_anyone_on_this_machine_is_proof_at_its_head).",
             "A chat last changed before a PR was opened cannot name it and never keeps that PR on \"not read yet\"; words he typed about anything still count every unread chat (test_a_chat_older_than_a_pr_cannot_hide_its_questions).",
-            "Open orchestrator status with one questions-and-answers table over every authored open PR. Only the viewer's own words count; unread history says not read yet and every pair keeps its original words, cut between words (bin/pr_status.test.py QuestionsGlance).",
-            "The status table has four columns with one job each: the PR in at most eight words, every question, remark and order of his beside its answer or state, a ready verdict that a conflict with main never turns to No, and one pick. Rows stand by the effect number in the PR body, then by the step the title names; other people's open PRs follow per person (bin/pr_status.test.py TableContent).",
+            "Open orchestrator status with three tables: what waits for him, what is being worked on, what merges by itself, each authored open PR in exactly one. Only the viewer's own words count; unread history says not read yet (bin/pr_status.test.py QuestionsGlance).",
+            "Every message of his about a PR stands in its row whole, oldest first, with the reply that decided it; a table-1 row holds the question, what to look at and what each reply does, and an ask that lacks one waits in table 2 and is named to the agent. Rows stand by the effect number in the PR body, then by the step the title names; other people's open PRs follow, one line per person (bin/pr_status.test.py TableContent).",
+            "A bare reply word closes the newest ask that offered it in that chat, the newest ask wins over an older list row, and his standing merge word moves the PR to the merge table (test_his_words_reach_their_answer_in_every_form_he_used_on_24_december, test_each_pr_stands_in_the_table_its_next_step_belongs_to).",
+            "A reply that leaves out, moves or rewrites a printed row is refused at the Stop check, by row (test_a_reply_with_changed_rows_is_named_by_row).",
             "His newest word on a PR closes an older ask about merging or changes there, and an ask for a merge word he already gave is not shown again; any other choice stays open (test_his_later_word_closes_the_older_ask_and_the_older_answer, test_an_ask_repeated_after_his_merge_word_is_not_shown_again).",
-            "The answer is the questions table, its read time and each ask that belongs to no PR; the grouped rows come with --details (test_the_short_answer_is_the_table_and_every_ask_and_the_rest_comes_on_request).",
+            "The answer is the three tables, their read time and each ask that belongs to no PR; the grouped rows come with --details (test_the_short_answer_is_the_table_and_every_ask_and_the_rest_comes_on_request).",
             "Words he dictated, and words without a number right after he named a PR, are shown at that PR; a paste never orders anything and an agent's message is never shown as his (test_words_he_dictated_or_typed_without_a_number_reach_the_right_pr).",
             "Print saved facts before reading policy or actions, with the chats changed since the saved read folded in beside the live list (at most 7 s); a chat that stayed unread is named and keeps the old time (test_a_chat_that_could_not_be_read_is_named_and_keeps_the_old_time). A cold view bounds its live inventory to three seconds. Publish list, actions and newest-chat progress privately with question age and refresh end time; cached heads never authorize a merge reply (bin/pr_status.test.py QuestionsGlance).",
             "A second ask during a status refresh starts no second reader and queues no extra pass; the existing prompt-hook lock and capacity limits remain in force (bin/prompt_hook.test.py).",
@@ -3517,6 +3526,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "An existing running stack takes the orchestrator quick path in the same turn, using bin/phone_preview.py with a target under two minutes, no worker relay and no whole-stack restart. testing-strategy.md Quick path routes this case here.",
             "Beats the phone's page cache with a normal tab and a ?v=<n> query for any multi-load walk; a private tab is for a one-load check, because it loses its storage when the app is switched away.",
+            "Opens the page on his phone itself while he tests, per references/human-pacing.md; the URL alone only when the phone cannot be reached.",
             "Verifies the share and its teardown by fetching every printed hostname on every tailscale "
             "node, never by `tailscale serve status`, which can read empty while the share is live.",
             "Binds the dev server to loopback BEFORE sharing it, and proves the LAN can no longer "
@@ -4093,6 +4103,7 @@ CONTRACTS: dict[str, dict] = {
             "The deny reason says \"send it to the Reviewer: agent_roles.py send reviewer\"; a brief stating the Reviewer asked for the setup passes, and so do build, fix and test-suite briefs and the agent_roles.py send call itself.",
             "The 2026-12-10 prompt \"i wqant to test it quickly to verify the happy path\" gets the Reviewer context; \"run the tests on main\" and \"do you need me to test?\" get none.",
             "Reads only words Simon typed (typed_messages.own_text): an agent's report, a job notice, a wake, a skill's text and a paste get no context.",
+            "PreToolUse Bash and the MCP tools of live systems: denies the Orchestrator's message to another lead's worker and its read of a live system, names the lead to ask (bin/agent_door.py area_refusal), and writes one text-free area-refusal row; a lead, a worker, a subagent and an unmarked session pass.",
             "hooks/orchestrator-walk-guard.test.py and HOOK_ROUTING cases in contracts/routing_scenarios.py pin both directions; fails open on a malformed payload.",
         ],
     },

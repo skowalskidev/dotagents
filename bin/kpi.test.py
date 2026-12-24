@@ -753,6 +753,9 @@ def test_orchestrator_day_counts_what_should_stay_with_an_area():
         user('<hc from="t10 sub-orchestrator-checks">done with proof</hc>', at(6)),
         user('<hc from="t12 sub-orchestrator-pay">an ended lead, known by its name</hc>', at(6)),
         said("a3", 7, text("It waits on the export job."), stop="end_turn"),
+        said("a4", 8, bash("hc send t13 go")), said("a5", 8, bash("gcloud logging read x")),
+        *({"type": "user", "timestamp": at(9), "message": {"content": [{"type": "tool_result", "tool_use_id": command, "is_error": True,
+           "content": kpi.agent_door.HANDED_ON + " Tell t10."}]}} for command in ("hc send t13 go", "gcloud logging read x")),
     ]
     with tempfile.TemporaryDirectory() as temp:
         temp = Path(temp)
@@ -777,5 +780,20 @@ def test_orchestrator_day_counts_what_should_stay_with_an_area():
 
 
 test_orchestrator_day_counts_what_should_stay_with_an_area()
+
+
+def test_a_refused_message_reached_no_worker():
+    import os
+    from unittest import mock
+    with tempfile.TemporaryDirectory() as temp:
+        log = Path(temp) / "log.jsonl"
+        log.write_text("".join(json.dumps(dict(t="area-refusal", at=at, kind=kind)) + "\n" for at, kind in
+                               ((150, "worker-message"), (160, "production-read"), (900, "worker-message"))))
+        sent = [dict(at=at, sender="orchestrator", recipient="worker") for at in (50, 150, 170)]
+        with mock.patch.object(kpi.agent_door, "rows", return_value=sent), mock.patch.dict(os.environ, AGENT_ORCHESTRATOR_LOG=str(log)):
+            check(kpi.direct_sends(100, 200) == 1, "two tries, one refused: one message reached a worker")
+
+
+test_a_refused_message_reached_no_worker()
 print(f"\n{'ALL PASSED' if not FAILS else str(len(FAILS)) + ' FAILED'}")
 sys.exit(1 if FAILS else 0)
