@@ -5599,11 +5599,12 @@ def needs_source_matches(row, ask, root):
             bool(re.search(r'(?<![\w-])' + re.escape(row['id']) + r'(?![\w-])', _strip_quoted(text), re.I)))
 
 
-def user_pr_refs(text, root):
+def user_pr_refs(text, root, repo=None):
+    """`repo` is this checkout's owner/name when the caller read it already: asked per message, Git took most of a long read."""
     text = _strip_quoted(text)
     url_re = r'https?://github\.com/([^/\s]+/[^/\s]+)/pull/(\d+)'
     urls = re.findall(url_re, text, re.I)
-    repo = _repo_url(root).lower().removeprefix('https://github.com/') if urls else ''
+    repo = (_repo_url(root) if repo is None else repo).lower().removeprefix('https://github.com/') if urls else ''
     local = re.sub(r'https?://\S+|[\w.-]+/[\w.-]+#\d+', ' ', text)
     return {n for slug, n in urls if slug.lower() == repo} | {
         a or b for a, b in re.findall(r'(?<!\w)#(\d+)\b|\bPR\s+(\d+)\b', local, re.I)}
