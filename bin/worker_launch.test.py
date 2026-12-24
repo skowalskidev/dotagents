@@ -435,10 +435,59 @@ def test_remote_worker_gets_local_brief_file():
     check(rc == 2 and 'over' in result.get('error', '') and not state['runs'], f'oversized brief file: {rc} {result}')
 
 
+def test_local_and_mac_name_this_computer():
+    """24 Dec 2026: `--on local` was not understood as this computer."""
+    for word in ('local', 'mac'):
+        _, run = fake_hc(True)
+        seen = []
+        def place(request, boundary):
+            seen.append((request.on, request.placement_on))
+            return 0, {'name': 'mac', 'local': True}, 'fixture'
+        with mock.patch.object(worker_launch, 'place_worker', side_effect=place), \
+                mock.patch.object(worker_launch.machine_allocator, 'read_registry', return_value={'machines': [{'name': 'home', 'local': True}]}):
+            worker_launch.launch(args(word), run=run, sleep=lambda _: None)
+        check(seen == [(None, 'here')], f'--on {word} did not mean this computer: {seen}')
+    _, run = fake_hc(True)
+    seen = []
+    with mock.patch.object(worker_launch, 'place_worker', side_effect=lambda r, b: (seen.append(r.on), (1, None, 'stop'))[1]), \
+            mock.patch.object(worker_launch.machine_allocator, 'read_registry', return_value={'machines': [{'name': 'mac', 'ssh': 'x'}]}):
+        worker_launch.launch(args('mac'), run=run, sleep=lambda _: None)
+    check(seen == ['mac'], f'a registered machine named mac lost its name: {seen}')
+
+
+def test_only_the_brief_itself_is_judged():
+    """24 Dec 2026: a referenced log's "Dark launch" and a large plan each refused a launch."""
+    notes = Path(home) / 'notes'
+    notes.mkdir(exist_ok=True)
+    log, plan, task = notes / 'run-log.txt', notes / 'big-plan.md', notes / 'task.md'
+    log.write_text('21 Dec: Dark launch of the old export.\n')
+    plan.write_text('x' * (worker_launch.BRIEF_FILE_MAX + 1))
+    task.write_text('Build the arm. It ships switched off.\n')
+    named = f'Fix the export. The old run is in {log}. The plan is at {plan}.'
+    check(worker_launch.ship_off_problem(named) is None, 'a referenced log was judged as the brief')
+    check([w for w, _ in worker_launch.brief_files(named)] == [str(log)], 'a large referenced plan was not left out')
+    once = worker_launch.inline_brief_files(named)
+    check(f'{plan} exists only on the dispatching machine' in once and 'xxxx' not in once
+          and worker_launch.inline_brief_files(once) == once, f'the large plan is not explained once: {once[-300:]}')
+    for on in ('here', 'server'):
+        state, run = fake_hc(True)
+        request = args(on)
+        request.brief = named
+        rc, result = worker_launch.launch(request, run=run, sleep=lambda _: None)
+        check(rc == 0 and state['runs'], f'a path that stands in the text refused the launch on {on}: {rc} {result}')
+    for pointer in (f'Read {task} and do it.', f'Read these first and follow them: {task}', str(task),
+                    f'Provider: codex\nRead {task}', f'Your task is in {task}. Report when done.'):
+        check(worker_launch.ship_off_problem(pointer), f'a file handed over as the brief was not judged: {pointer}')
+    check(worker_launch.ship_off_problem(f'Ship the offer switched off. The old run is in {log}.'),
+          "the brief's own words were not judged")
+
+
 test_platform_placement_and_receipt()
 test_started_worker_survives_observation_failure()
 with mock.patch.object(worker_launch, 'place_worker', transport_placement):
     test_remote_worker_gets_local_brief_file()
+    test_only_the_brief_itself_is_judged()
+    test_local_and_mac_name_this_computer()
 
 
 def test_legacy_platform_conflict_retains_linux_owner():
@@ -1077,6 +1126,22 @@ with tempfile.TemporaryDirectory() as backlog:
             check(rc == 0, 'a full-fleet job failed instead of being durably accepted')
         queued = alloc.read_parked()
         check(len(queued) == 1 and queued[0]['size'] == 'small', 'the busy CLI duplicated or lost --job')
+        check(work_queue.asked_by_name(queued[0]), 'the queued named launch lost its mark')
+        # 24 Dec 2026: the caller read "queued" as started. The JSON stays the last stdout line, both say NOT STARTED.
+        with mock.patch.dict(os.environ, HC_TERMINAL_ID='t5'), \
+                contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            worker_launch.main(['--name', 'busy-cli', '--cwd', backlog, '--priority', 'high', 'Fix a script.'])
+        told = json.loads(out.getvalue().strip().splitlines()[-1])
+        line = err.getvalue().strip().splitlines()[-1]
+        for words in ('NOT STARTED', 'all full', 'by itself', 'paused', '10 min'):
+            check(words in told.get('next', '') and words in line, f'the queued launch does not say {words!r}: {told} / {line}')
+        check(told.get('started') is False and alloc.read_parked()[0].get('asked_by') == 't5',
+              f'the queued launch lost its caller: {told}')
+        # A hand launch that claimed a waiting row and found no room marks that row too.
+        work_queue.write([dict(label='claimed-row', state='queued')])
+        worker_launch.queue_when_full(args(), {'error': 'all full'}, 'x', 'claimed-row')
+        check(work_queue.asked_by_name(alloc.read_parked()[0]), 'a claimed row was not marked as asked by name')
+
 
 def test_destination_worker_page_fallback_is_classified_only_from_task():
     import agent_runtime
