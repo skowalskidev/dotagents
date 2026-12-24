@@ -3,12 +3,14 @@
 
   ask_score.py mark KEY STATE [--by WHO] [--note TEXT] [--keep]   the true state of an ask the check judged; a wrong verdict becomes a case; --keep also saves a right one
   ask_score.py miss [--known] --words FILE "HIS EXACT WORDS"       an ask the check did not list; --known saves without a missed mark
-  ask_score.py cases                                     run every saved case on this version; exit 1 when it got worse
+  ask_score.py cases                                     run every saved case on this version; exit 1 unless each is right or marked open
+  ask_score.py open CASE --why CAUSE [--days N]          this case stays wrong for now: its cause in words, for at most OPEN_D days
   ask_score.py score [--days N]                          right, wrong, false alarm, missed and called-done-but-open, per day,
                                                          then both kinds of error apart: open called settled (must be 0), settled called open
 
 KEY is the end of the row name ask-KEY. Cases are only ever added: a changed or removed one stops the run. A version passes when no
-open ask is called done and no case the last passing version got right is lost. bin/config-land-check.py refuses a changed
+open ask is called done, no case the last passing version got right is lost, and each case it gets wrong has a written cause that has not
+run out (three runs in a row had passed with the same 7 of 31 wrong, 25 Dec 2026). bin/config-land-check.py refuses a changed
 bin/ask_audit.py without that pass (problem()). Everything stays in state/auditor: his words are private.
 """
 # mainstream: {"capability":"ask-score","option":"Python standard library","selected":"Python standard library","adoption":{"kind":"official","value":"Python Software Foundation","source":"https://docs.python.org/3/library/json.html"},"maintenance":{"at":"2026-12-08","source":"https://www.python.org/downloads/","event":"Python 3.15.3 released 2026-12-08"},"decision":{"kind":"extend"}}
@@ -32,6 +34,7 @@ OPEN = ("missing", "claimed", "unread")
 PART = re.compile(r"\n\s*\n|\n(?=[-*•]\s|\d+[.)]\s)")  # a paragraph, or a bullet with what stands under it
 SETTLED = ("done", "answered", "dropped", "kept")
 LOST, NOISE = "open called settled", "settled called open"  # the first loses his ask and must stay 0; the second costs a look
+OPEN_D = 14  # days a known wrong case may stand on its written cause; then somebody repairs it or writes why it still can't be
 TRIES = 3   # a case that fails is run twice more; two of three decide, so one odd answer neither passes nor fails a version,
             # except an open ask called done, which fails it
 
@@ -85,8 +88,19 @@ def forget(key):
             memory.save()
 
 
+def shown():
+    """Each verdict with what it rested on; one that said the same again stands with its own time (ask_audit.Memory.show)."""
+    last = {}
+    for r in lines("shown.jsonl"):
+        key = r.get("again") or r["ask"]["key"]
+        if "again" in r and key not in last:
+            continue
+        last[key] = {**last[key], "at": r["at"], "until": r["until"]} if "again" in r else r
+        yield last[key]
+
+
 def mark(a):
-    found = [r for r in lines("shown.jsonl") if r["ask"]["key"] == a.key.removeprefix("ask-")]
+    found = [r for r in shown() if r["ask"]["key"] == a.key.removeprefix("ask-")]
     if not found:
         print(f"ask_score: no verdict on record for {a.key}", file=sys.stderr)
         return 2
@@ -118,7 +132,7 @@ def miss(a):
 def late_proof(rows=None):
     """Called open, then settled by a proof that was already there: a false alarm nobody has to report. [(judged at, key)]"""
     out, last = [], {}
-    for r in lines("shown.jsonl") if rows is None else rows:
+    for r in shown() if rows is None else rows:
         ask, before = r["ask"], last.get(r["ask"]["key"])
         named = [d["t"] for d in r["docs"] if d["id"] in ask["proof"]]
         if before and before["ask"]["state"] in OPEN and ask["state"] in ("done", "answered") and named and max(named) < before["until"]:
@@ -168,6 +182,21 @@ def tampered():
     return sorted(known - set(here) | {n for n, now in here.items() if n != now})
 
 
+def stands_open(now=None):
+    """{case: cause} of the wrong cases whose written cause has not run out."""
+    last = {r["case"]: r for r in lines("ask-case-open.jsonl")}
+    return {n: r["why"] for n, r in last.items() if r["until"] > (now or time.time())}
+
+
+def mark_open(a):
+    if a.case not in saved() or len(a.why.split()) < 4 or not 0 < a.days <= OPEN_D:
+        print(f"ask_score: name a saved case, its cause in four words or more, and at most {OPEN_D} days", file=sys.stderr)
+        return 1
+    keep(STATE / "ask-case-open.jsonl", json.dumps({"at": time.time(), "case": a.case, "why": a.why, "until": time.time() + a.days * 86400}, ensure_ascii=False) + "\n")
+    print(f"{a.case} stands open for {a.days:g} days: {a.why}")
+    return 0
+
+
 def cases(a, model=ask_audit.auditor.model):
     if tampered():
         print("ask_score: cases were changed or removed: " + ", ".join(tampered()), file=sys.stderr)
@@ -190,7 +219,9 @@ def cases(a, model=ask_audit.auditor.model):
         print(f"{'ok   ' if ok else 'WRONG'} {name} {case.get('should') or 'must list'}: {(case.get('ask') or {}).get('quote', case.get('must_list', ''))[:90]}")
     before = next((r["right"] for r in reversed(lines("ask-case-runs.jsonl")) if r["passed"]), [])
     lost = sorted(set(before) & set(wrong))
-    passed = bool(right or wrong) and not lost and not worst
+    standing = stands_open()
+    bare = [n for n in wrong if n not in standing]
+    passed = bool(right or wrong) and not lost and not worst and not bare
     keep(STATE / "ask-case-runs.jsonl", json.dumps({"at": time.time(), "version": version(), "right": right, "wrong": wrong, "passed": passed}) + "\n")
     try:
         import orchestrator_log
@@ -198,6 +229,8 @@ def cases(a, model=ask_audit.auditor.model):
     except OSError: pass
     print(f"{len(right)} of {len(right) + len(wrong)} right; {len(lost)} lost since the last passing version; {len(worst)} open asks called done: "
           + ("PASSED" if passed else "NOT PASSED"))
+    for n in wrong:
+        print(f"  {n}: " + (f"open, {standing[n]}" if n in standing else "wrong without a cause: repair it, or ask_score.py open " + n + ' --why "<cause>"'))
     print(both(kinds))
     return 0 if passed else 1
 
@@ -255,10 +288,14 @@ def main(argv=None):
     n.add_argument("--known", action="store_true", help="save a known list answer without a missed mark")
     n.add_argument("quote")
     sub.add_parser("cases")
+    o = sub.add_parser("open")
+    o.add_argument("case")
+    o.add_argument("--why", required=True)
+    o.add_argument("--days", type=float, default=OPEN_D)
     s = sub.add_parser("score")
     s.add_argument("--days", type=float, default=14)
     a = p.parse_args(argv)
-    return {"mark": mark, "miss": miss, "cases": cases, "score": score}[a.cmd](a)
+    return {"mark": mark, "miss": miss, "cases": cases, "open": mark_open, "score": score}[a.cmd](a)
 
 
 if __name__ == "__main__":
