@@ -280,6 +280,17 @@ class OverdueRowsAcrossRoots(Base):
         state=self.ob.store_state(self.root)[0]
         self.assertEqual(sorted(i for i,row in state.items() if row.get('last_overdue_alert')),['ask-acme','ask-mine','fault-own'])
 
+    def test_what_falls_due_after_a_merge_goes_to_that_role_and_with_none_live_the_orchestrator_is_told_to_start_it(self):
+        import agent_roles
+        for live,role,area,start in ((True,'sub-orchestrator','after-merge',False),(False,'orchestrator',None,True)):
+            found=lambda roles,name,**kw: {'address':'top'} if name=='orchestrator' or live else None
+            with mock.patch.object(agent_roles,'load',return_value={}),mock.patch.object(agent_roles,'profile_here',return_value=('fixture',True)), \
+                 mock.patch.object(agent_roles,'find',side_effect=found),mock.patch.object(agent_roles,'send',return_value=(0,'top')) as typed, \
+                 mock.patch.object(sv,'run',return_value=(0,str(self.root))):
+                self.assertTrue(sv.overdue_send(self.root,'two are due',self.ob.AFTER_MERGE_OWNER))
+            self.assertEqual((typed.call_args.args[1],typed.call_args.kwargs.get('area')),(role,area))
+            self.assertEqual('agent_roles.py start sub-orchestrator --area after-merge' in typed.call_args.args[3],start)
+
     def test_a_config_row_with_no_recorded_origin_says_so(self):
         self.seed(id='ask-old')
         sent=[]

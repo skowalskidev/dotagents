@@ -1231,6 +1231,184 @@ def tldr_smokes(body):
     return [line[:300] for line in lines if re.match(r'smoke\b',line,re.I)]
 
 
+# ---- what is left after a merge (references/git-pr-deploy.md § What is left after a merge)
+AFTER_MERGE = 'after-merge'                              # the source of one step row
+AFTER_MERGE_AREA = 'after-merge'                         # the Sub-orchestrator area that owns every step and watch
+AFTER_MERGE_OWNER = 'sub-orchestrator:' + AFTER_MERGE_AREA  # the role: a terminal number ends with its session
+STEP_FROM = 1797872400      # 2026-12-22T00:00+07:00: the oldest merge whose further steps are opened
+STEP_DUE_S = DEFAULT_WITHIN_H*3600
+CALLED_DONE_S = 3*86400     # the daily check looks at merges of the last three days
+AFTER_MERGE_GAP_S = 600     # steps and checks fall due one by one: at most one message in ten minutes
+STEP_ITEM = re.compile(r'(?m)^ {0,2}\d{1,2}[.)][ \t]+')
+STEP_PROOF = re.compile(r'^[\s*+>`\-]*(?:\[[ xX]\][\s*`]*)?(check|smoke|rollback)\b', re.I)
+STEP_TICKED = re.compile(r'^[\s*]*(?:\[[xX]\]|✅|~~)')
+STEP_VERB = re.compile(r'(?i)^(?:tell|reply|respond|answer|send|message|dm|email|notify|announce|post|publish|submit|paste|update|set|'
+                       r'turn|switch|flip|enable|disable|deploy|release|run|backfill|fill|remove|delete|close|watch|check|verify|add|arm|'
+                       r'upload|invite|clean)\b')
+STEP_LEAD = re.compile(r"(?i)^(?:(?:please|pls|can you|could you|ok|okay|after that|after the merge|after deploy|"
+                       r"(?:once|when) (?:it(?:'?s| is) )?(?:done|deployed|live|merged))\b[ ,]*)+")
+AFTER_IT = re.compile(r"(?i)\s*\b(?:once|when|after)\b(?:\s+(?:the|this|that|it|it'?s|is))*\s+(?:merg(?:e|ed|ing)?|land(?:ed|ing)?)\b.*$")
+
+
+def step_words(line):
+    return ' '.join(re.sub(r'[`*]|\[[ xX]\]', '', line).split())
+
+
+def tldr_steps(body):
+    """[{'text','proof'}]: the numbered Deploy TLDR steps that are neither the merge itself nor ticked. Smoke lines are
+    read by tldr_smokes: the merged PR's own row carries them and its watch."""
+    section=_sibling('pr_landing_gate','pr-landing-gate.py').sections(body or '')[0].get('Deploy TLDR','')
+    out=[]
+    for block in STEP_ITEM.split(re.sub(r'```.*?(?:```|\Z)','',section,flags=re.S))[1:]:
+        text,check=[],''
+        if STEP_PROOF.match(block.split('\n',1)[0]):
+            continue  # "Smoke ...", "Rollback ..." as a numbered item of its own
+        for n,line in enumerate(block.splitlines()):
+            if n and line and not line[0].isspace():
+                break  # prose after the list
+            proof=STEP_PROOF.match(line)
+            if proof:
+                if proof[1].lower()=='check' and not check:
+                    check=step_words(line.strip(' -+>'))
+            elif line.strip():
+                text.append(line)
+        if not text or STEP_TICKED.match(text[0]):
+            continue
+        said=step_words(' '.join(x.strip(' -+>') for x in text))
+        if said and not re.match(r'(?i)(?:then )?(?:merge|squash|queue|enqueue)\b',said):
+            out.append(dict(text=said[:200],proof=check[:200]))
+    return out
+
+
+def further_steps(quote):
+    """The parts of his merge sentence that the merge does not do: "merge and tell X", "merge, 25%". A part counts when it
+    starts with an act or names a share; a condition on the merge ("but ensure ...", "if ...") is none."""
+    text=re.sub(r'https?://\S+|/sk:[\w-]+|(?<!\w)#\d+|[`*"“”]',' ',str(quote or ''))
+    out=[]
+    for part in re.split(r'(?i)\band\b|\bthen\b|\balso\b|[,;\n]|[.!?](?:\s|$)',text):
+        part=AFTER_IT.sub('',STEP_LEAD.sub('',' '.join(part.split()).strip(' .:-'))).strip()  # "tell X once merged" is "tell X"
+        if re.search(r'(?i)\b(?:merg\w*|land)\b',part) or re.fullmatch(
+                r'(?i)(?:deploy|release|close|check|verify)(?: (?:it|them|this|that|all|now|too))*',part):
+            continue
+        if STEP_VERB.match(part) or re.search(r'(?<![\w.])\d{1,3} ?%',part):
+            out.append(part[:200])
+    return out
+
+
+def expected_steps(quotes, listed):
+    """[(text, proof)] of one merged PR, each once: what his sentences hold beside the merge, then its Deploy TLDR."""
+    found={}
+    for quote in quotes:
+        for text in further_steps(quote):
+            proof=('the share read back where it is set' if '%' in text else
+                   'the link of the sent message, read back' if re.match(r'(?i)(?:tell|reply|respond|answer|send|message|dm|email|notify|post|announce)',text)
+                   else 'a link or a read that shows this step itself')
+            found.setdefault(' '.join(re.findall(r'\w+',text.lower())),(text,proof))
+    for step in listed or []:
+        found.setdefault(' '.join(re.findall(r'\w+',step['text'].lower())),
+                         (step['text'],step.get('proof') or 'a link or a read that shows this step itself'))
+    return list(found.values())
+
+
+def step_id(number, text):
+    return f"after-merge-{number}-"+hashlib.sha256(' '.join(re.findall(r'\w+',text.lower())).encode()).hexdigest()[:8]
+
+
+def merge_orders(root):
+    """{PR number: his merge orders that name it} from the project's decision ledger. An unreadable ledger is {}."""
+    try:
+        import decision_ledger
+        orders=decision_ledger.replay(Path(root)).values()
+        found={}
+        for d in orders:
+            if d.get('action')=='merge' and d.get('pr') and d.get('status') not in ('cancelled','superseded'):
+                found.setdefault(str(d['pr']),[]).append(d)
+        return found
+    except Exception:  # noqa: BLE001 - the steps of the Deploy TLDR are still opened
+        return {}
+
+
+def merged_items(items, now, since):
+    """One merged-PR row per number, merged since then: the row that carries the delivery read."""
+    return [i for i in items.values() if i.get('source')=='product' and not i.get('criteria') and i.get('landed_at')
+            and i['landed_at']>=max(STEP_FROM,now-since)]
+
+
+def open_after_merge(root, now):
+    """Each further step of a merged PR becomes its own row, once: the merge closes his order, never these."""
+    orders=merge_orders(root)
+    with store_lock(root,blocking=False,attempts=1):
+        items=store_state(root)[0]
+        for item in merged_items(items,now,MAX_AGE_S):
+            quotes=[d.get('quote','') for d in orders.get(item['pr'],[])]
+            for text,proof in expected_steps(quotes,(item.get('delivery') or {}).get('steps')):
+                ident=step_id(item['pr'],text)
+                if ident in items:
+                    continue
+                items[ident]=append_locked(root,dict(
+                    t='open',id=ident,source=AFTER_MERGE,session='',repo=item['repo'],pr=item['pr'],owner=AFTER_MERGE_OWNER,
+                    item=f"Step after the merge of #{item['pr']}: {text}",due=item['landed_at']+STEP_DUE_S,ts=item['landed_at'],
+                    proof=proof,evidence='',next_check_at=item['landed_at']+STEP_DUE_S,
+                    next=(f"Do it or get it from him, then: obligations.py close {ident} --evidence \"...\". Proof: {proof}. "
+                          'The merge is no proof. Nothing goes out in his name without its own yes.')))
+
+
+def merge_only(evidence):
+    """Whether a proof says no more than that the PR was merged or deployed."""
+    words=re.sub(r'https?://github\.com/\S+/pull/\d+\S*|#\d+|\b[0-9a-f]{7,40}\b',' ',str(evidence or '').lower())
+    return not set(re.findall(r'[a-z]{2,}',words))-set(
+        'merged merge landed pr sha commit in on to main master ci green at was is it the done closed deployed deploy live queue'.split())
+
+
+def after_merge_incidents(root, now):
+    """The health list's lines: a merge of the last three days with a further step that has no row and no proof (goal 0),
+    and a step still open 30 minutes after it was due."""
+    orders,items=merge_orders(root),store_state(root)[0]
+    missed,late={},{}
+    for item in merged_items(items,now,CALLED_DONE_S):
+        quotes=[d.get('quote','') for d in orders.get(item['pr'],[])]
+        for text,_ in expected_steps(quotes,(item.get('delivery') or {}).get('steps')):
+            row=items.get(step_id(item['pr'],text))
+            if not row or row['state']=='closed' and merge_only(row.get('evidence')):
+                missed.setdefault(item['pr'],item['landed_at'])
+    for row in items.values():
+        if row.get('source')==AFTER_MERGE and row['state']=='open' and now>row['due']+WATCH_LATE_S:
+            late.setdefault(row['pr'],row['due'])
+    return [dict(id=f"{what}:#{number}",why=f"#{number} {what}",failed_at=at,detected_at=now)
+            for what,some in (('has a further step without a row or a proof',missed),('step after its merge is past due',late))
+            for number,at in sorted(some.items())]
+
+
+def after_merge_tell(root, send, now):
+    """One message to the after-merge Sub-orchestrator for what fell due: each step and each watch check is named once."""
+    told,last={k for r in store_rows(root) if r.get('t')=='after-merge-told' for k in r['keys']},0
+    for r in store_rows(root):
+        if r.get('t')=='after-merge-told':
+            last=r['ts']
+    if now-last<AFTER_MERGE_GAP_S:
+        return 0
+    due=[]
+    for row in store_state(root)[0].values():
+        if row.get('source')==AFTER_MERGE and row['state']=='open' and now>=row['due']:
+            due.append((row['id'],f"- {row['id']} | {row['item'][:160]}"))
+        elif row.get('source')=='product' and row['state']=='open' and (row.get('delivery') or {}).get('watch'):
+            check,_=watch_state(row['delivery'])
+            if check and now>=check:
+                due.append((f"{row['id']}@{check}",f"- #{row['pr']} | watch check {watch_label(row['delivery'],check)} on production"))
+    due=[d for d in due if d[0] not in told]
+    if not due:
+        return 0
+    from shlex import quote
+    text='\n'.join([f'[from obligation safety net] {len(due)} steps or checks after a merge are due. They belong to the after-merge '
+                    "Sub-orchestrator, not to the Orchestrator's own work. Close a step only with proof of the step itself.",
+                    *[line for _,line in due[:20]],*([f'- and {len(due)-20} more'] if len(due)>20 else []),
+                    'Each with its brief: python3 ~/.agents/bin/obligations.py open --all --root '+quote(str(root))])
+    if send(root,text,AFTER_MERGE_OWNER) is False:
+        return 0  # nothing was typed: the next pass tries again
+    store_add(root,dict(t='after-merge-told',ts=now,keys=[k for k,_ in due]))
+    return len(due)
+
+
 def merge_deploy(route,repo,sha,merged_at,branch):
     """The deploy of `branch` that carried a merge: its own push, else the first later push that contains it and whose
     deploy runs all succeeded (a merge queue pushes a batch once; a fix-forward replaces a failed deploy).
@@ -1470,13 +1648,16 @@ def observe_delivery(root,item,route,now,read):
     """(state, incident) of one merged PR without a frozen plan, from its deploy, its recorded smoke and its watch.
     States: observed, waiting, open. Only a successful deploy plus a passing smoke and an ended watch is observed."""
     delivery=item.get('delivery') or {}
-    if read and not delivery_settled(item):
+    if read and (not delivery_settled(item) or unsplit(item)):
         repo=item['repo']
         pull=route(['api',f"repos/{repo}/pulls/{item['pr']}"])
         found=delivery.get('deploy') or {}
         if found.get('state')!='success':
             found=merge_deploy(route,repo,item['merge_sha'],item['landed_at'],pull['base']['ref'])
-        fresh=dict(deploy=found,smokes=tldr_smokes(pull.get('body')))
+        author=str((pull.get('user') or {}).get('login') or '').casefold()
+        # Another author's steps are theirs, unless he ordered that merge himself.
+        ours=bool(merge_orders(root).get(item['pr'])) or bool(author and author==str(getattr(route,'login','') or '').casefold())
+        fresh=dict(deploy=found,smokes=tldr_smokes(pull.get('body')),steps=tldr_steps(pull.get('body')) if ours else [])
         if item.get('watch'):
             fresh['watch']=plan_watch(item,pull,found,route,now)
         if fresh!={k:delivery.get(k) for k in fresh}:
@@ -1514,6 +1695,11 @@ def observe_delivery(root,item,route,now,read):
         what='smoke not recorded' if delivery.get('smokes') else 'has no Smoke line'
         return 'open',incident(what,item['landed_at']+SMOKE_WAIT_S)
     return 'waiting',told
+
+
+def unsplit(item):
+    """A merged PR whose Deploy TLDR steps were not read yet."""
+    return (item.get('landed_at') or 0)>=STEP_FROM and 'steps' not in (item.get('delivery') or {})
 
 
 def delivery_settled(item):
@@ -1657,7 +1843,7 @@ def merge_commit(row):
 def beside_watch(item,landed_at,merge_sha):
     """The watch row of a PR whose own row carries a frozen acceptance plan: that plan keeps its row, smoke and closing."""
     return dict(t='open',id='product-watch-'+item['pr']+'-'+item['head'],source='product',session='',repo=item['repo'],pr=item['pr'],
-                head=item['head'],owner='orchestrator',criteria=[],checks=[],landed_at=landed_at,merge_sha=merge_sha,watch=True,beside=item['id'],
+                head=item['head'],owner=AFTER_MERGE_OWNER,criteria=[],checks=[],landed_at=landed_at,merge_sha=merge_sha,watch=True,beside=item['id'],
                 item='Watch merged PR #'+item['pr']+' on production',next='Its watch checks are handed out one by one after its deploy succeeds.')
 
 
@@ -1694,7 +1880,7 @@ def note_product_merges(root, merged_prs, *, blocking=True):
                         append_locked(common,items[-1])
                 continue
             item = dict(t='open',id='product-missing-'+number+'-'+pr['headRefOid'],source='product',session='',
-                        repo=repo,pr=number,head=pr['headRefOid'],owner='orchestrator',criteria=[],checks=[],landed_at=_local(pr['mergedAt']),merge_sha=merge_sha,watch=True,
+                        repo=repo,pr=number,head=pr['headRefOid'],owner=AFTER_MERGE_OWNER,criteria=[],checks=[],landed_at=_local(pr['mergedAt']),merge_sha=merge_sha,watch=True,
                         item='Verify merged PR #'+number+' on production',next='After its deploy succeeds, run the Smoke lines of its Deploy TLDR, then: '
                              'obligations.py product-smoke '+number+' --result pass|fail --evidence "<what was read and what it showed>"')
             append_locked(common,item)
@@ -1924,7 +2110,7 @@ def observe_due_products(root, deadline):
                 due.append((item.get('scanned_at',{}).get(c['id'],0),item,c))
     # Unread merges first, then the rest in turn by tick, so merges that never get a result cannot hold every read.
     unread=sorted((i for i in deliveries if i.get('merge_sha') and not i.get('delivery')),key=lambda i:i['landed_at'])
-    again=sorted((i for i in deliveries if i.get('merge_sha') and i.get('delivery') and not delivery_settled(i)),key=lambda i:i['landed_at'])
+    again=sorted((i for i in deliveries if i.get('merge_sha') and i.get('delivery') and (not delivery_settled(i) or unsplit(i))),key=lambda i:i['landed_at'])
     start=int(now//300)*DELIVERY_READS%len(again) if again else 0
     turn={i['id'] for i in (unread+again[start:]+again[:start])[:DELIVERY_READS]}
     for item in sorted(deliveries,key=lambda i:(i['id'] not in turn,i['landed_at'])):
@@ -1940,6 +2126,11 @@ def observe_due_products(root, deadline):
         values['missing']+=state=='open'
         if incident:
             incidents.append(incident)
+    try:
+        open_after_merge(root,now)
+        incidents+=after_merge_incidents(root,now)
+    except (OSError,ValueError,KeyError,TypeError):
+        unknown=True
     for _,item,c in sorted(due,key=lambda t:(t[0],t[1]['id'],t[2]['id'])):
         values['due']+=1
         hit=False
@@ -2137,7 +2328,7 @@ def store_state(root):
             if item.get('source')!='product':
                 continue
             if t=='product-delivery':
-                item.setdefault('delivery',{}).update(deploy=r['deploy'],smokes=r['smokes'],ts=r['ts'],**({'watch':r['watch']} if 'watch' in r else {}))
+                item.setdefault('delivery',{}).update(deploy=r['deploy'],smokes=r['smokes'],ts=r['ts'],**{k:r[k] for k in ('watch','steps') if k in r})
             elif t=='product-watch':
                 watched=item.setdefault('delivery',{}).setdefault('watched',[])
                 if not any(same_read(r,old) for old in watched):
@@ -2189,6 +2380,8 @@ def store_state(root):
             hits = ([o for o in items.values() if target == "#" + str(o.get("pr", ""))]
                     if target.startswith("#") else [items[target]] if target in items else [])
             for o in hits:
+                if o.get('source')==AFTER_MERGE and target.startswith('#'):
+                    continue  # a note about the whole PR is no proof of one of its steps
                 if o.get('source') in ('symptom','product'):
                     if o['source']=='product' and t=='block' and r.get('owner'):
                         o['owner']=r['owner']  # who watches it; its state still follows its deploy, smoke and watch
@@ -2518,10 +2711,15 @@ def alert_overdue(root, send, now=None):
         out['typed'] = typed_daily(root, send, now) if TYPED_DAILY else 0
     except (OSError, RuntimeError, ValueError, SystemExit, subprocess.SubprocessError):  # tried again on the next pass
         out['typed'] = 0
+    try:
+        due = after_merge_tell(root, send, now)
+        out['sent'] += due; out['messages'] += bool(due)
+    except (OSError, RuntimeError, ValueError, KeyError, SystemExit, subprocess.SubprocessError):  # tried again on the next pass
+        out['unknown'] += 1
     rows = list(store_state(root)[0].values())
     for row in rows:
         if (row['state'] not in ('open','blocked') or owner_kind(row.get('owner')) == 'simon'
-                or row.get('source') in ('product','symptom','reply-watch')
+                or row.get('source') in ('product','symptom','reply-watch',AFTER_MERGE)
                 or TYPED_DAILY and only_typed(row) and now - (row.get('since') or row.get('ts') or now) >= 86400): continue  # the daily list has it
         check = row.get('next_check_at')
         known = isinstance(check,(int,float)) and 0 < check < float('inf') and row.get('evidence') is not None
@@ -2713,7 +2911,7 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
     def push(d, status):
         """A close or block naming the row's id or its #PR thread, written after the row's last progress, wins: a
         close drops it, a block lists it as blocked until DEFAULT_WITHIN_H later, then it is overdue again."""
-        o = overrides.get(d["id"]) or (overrides.get("#" + d["pr"]) if d.get("pr") else None)
+        o = overrides.get(d["id"]) or (overrides.get("#" + d["pr"]) if d.get("pr") and d.get("source") != AFTER_MERGE else None)
         if d.get("source") not in ("symptom","product") and o and o["t"] != "answer" and o["ts"] >= (d.get("since") or 0):
             if o["t"] == "close":
                 return
@@ -2787,7 +2985,7 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
     for o in items.values():
         if o["state"] not in ("open", "blocked"):
             continue
-        if o.get("source") not in ("symptom","product") and not complete and o.get("pr") and prs.get(o["pr"]) in ("MERGED", "CLOSED"):
+        if o.get("source") not in ("symptom","product",AFTER_MERGE) and not complete and o.get("pr") and prs.get(o["pr"]) in ("MERGED", "CLOSED"):
             continue
         d = {**o, "id": o["id"], "source": o.get("source", "handoff"), "owner": o.get("owner", "t1"), "item": o["item"].replace(merge_commit(o), "") + merge_commit(o),
              "next": o.get("next", ""), "since": o["since"], "pr": o.get("pr", ""), "reason": o.get("reason", "")}
@@ -2857,6 +3055,8 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
             continue
         if kind == "simon":
             push(d, "simon")
+        elif o.get("source") == AFTER_MERGE and o["state"] == "open":
+            push(d, "overdue" if now >= o["due"] else "waiting")
         elif o["state"] == "open":
             push(d, "overdue" if now - o["since"] > OVERDUE_MIN * 60 else ("waiting" if kind == "self" else "worker"))
         else:
@@ -3081,7 +3281,7 @@ def reconcile_obligations(snapshot, prompt=""):
         except (OSError,ValueError,subprocess.SubprocessError):
             pass  # Periodic scoped inventory retries this optional evidence write.
     for r in snapshot.rows:
-        if r.get('source') in ('symptom','product'):
+        if r.get('source') in ('symptom','product',AFTER_MERGE):
             continue
         reports = [(sender, body) for sender, body in handoffs(prompt) if "REPORT TO ORCHESTRATOR:" in body and
                    ((re.search(r"\bitem:\s*" + re.escape(r["id"]) + r"\s*(?:\||$)", body, re.I)) or

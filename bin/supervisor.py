@@ -886,6 +886,15 @@ def overdue_send(root, text, target=None):
     rc, native = run(['git','-C',str(root),'rev-parse','--show-toplevel'])
     if rc or Path(native.strip()).resolve() != Path(root).resolve(): return False
     roles = agent_roles.load()
+    if target == obligations.AFTER_MERGE_OWNER:  # by role; with none live the Orchestrator is told to start one, not to do it
+        profile, owner = agent_roles.profile_here(str(root))
+        area = obligations.AFTER_MERGE_AREA
+        if agent_roles.find(roles,'sub-orchestrator',profile=profile,owner=owner,cwd=str(root),area=area):
+            code = agent_roles.send(roles,'sub-orchestrator',str(root),text,area=area,wake=False)[0]
+            return 'pending' if code == 2 else code == 0
+        text = ('No after-merge Sub-orchestrator is live (role sub-orchestrator, area after-merge). Start it: python3 '
+                '~/.agents/bin/agent_roles.py start sub-orchestrator --area after-merge --cwd <repo> "<brief>"\n' + text)
+        target = None
     config = Path(root).resolve() == Path(os.environ.get('AGENT_HOME', Path.home()/'.agents')).resolve()
     if config and not target:  # no Orchestrator lives there as a rule: two rows were tried 116 times on the morning of 24 Dec 2026, never told
         profile, owner = agent_roles.profile_here(str(root))

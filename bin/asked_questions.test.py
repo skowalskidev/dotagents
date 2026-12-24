@@ -82,6 +82,37 @@ class Chats(unittest.TestCase):
         self.assertEqual((len(got[0]), [r["sid"] for r in got[1]]), (2, ["here"]), "his answer may come from either chat")
 
 
+class Acts(unittest.TestCase):
+    """24 Dec 2026: a sign-in to a shop console and an id he had to send were asked once and fell off every later list."""
+    SIGN_IN = "Done.\n\n**Your part:** open Chrome with the shop console signed in, then reply `chrome open`."
+
+    def texts(self, text, **more):
+        return aq.act_steps(dict(text=text, **more))
+
+    def test_an_act_is_a_step_only_he_can_do(self):
+        for text in (self.SIGN_IN, reply(["Paste me the project id from the billing page."])["text"],
+                     "t4 BLOCKED: needs Simon, the shop's terms must be accepted by the owner",
+                     "**Your call:** can you open the shop console signed in, so I can add the row? Reply `shop open`.",
+                     "**Needs you**\n\n| Item | Reply |\n|---|---|\n| Open the shop console signed in | `shop open` |"):
+            self.assertEqual(len(self.texts(text)), 1, text)
+        for text in ("**Your part:** nothing.", "**Your part:** tap Continue, enter the code and look at the screen.",
+                     "**Your part:** may I add a test account?", reply(['Sign in again: "do it now" or "leave the account".'])["text"],
+                     "```\nBLOCKED: needs Simon to sign in\n```", "End with `BLOCKED: needs Simon …` when stuck.",
+                     "Paste the key in the console yourself.", "**Your call:**\n\n| #41 | An expired session leads to sign in |",
+                     "**Your call:** should I sign in to the console for you?",
+                     "**Your call:** reply `go` if you want me to paste the key into the vault.", "**Your call:** is the shop account still yours?"):
+            self.assertEqual(self.texts(text), [], text)
+        self.assertEqual(self.texts(self.SIGN_IN, kind="report"), [], "an agent's Your part is not a step for him")
+        self.assertEqual(aq.acts([dict(t=T0, sid="w", kind="brief", text="BLOCKED: needs Simon to sign in")]), [])
+
+    def test_one_act_said_in_two_ways_is_one_and_another_act_is_another(self):
+        asked = lambda text, t: dict(t=t, sid="chat", text=f"**Your part:** {text}")  # noqa: E731
+        got = aq.acts([asked("paste me the billing project id from the console.", T0),
+                       asked("send me the billing project id from the console when you can.", T0 + 5),
+                       asked("create the voice key in your account.", T0 + 9)])
+        self.assertEqual([(q["times"], q["first"], q["last"]) for q in got], [(2, T0, T0 + 5), (1, T0 + 9, T0 + 9)])
+
+
 class Keeping(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
@@ -159,6 +190,39 @@ class Keeping(unittest.TestCase):
             self.assertEqual(aq.daily(self.root, T0), [])
         self.replies = [reply(['"big font" or "small font"'], T0)]
         self.assertEqual(len(aq.daily(self.root, T0 + 60)), 1)
+
+    def act(self):
+        return next(r for r in ob.store_state(self.root)[0].values() if r.get("act"))
+
+    def test_an_act_stays_on_every_list_until_it_is_done_or_withdrawn(self):
+        self.replies = [dict(t=T0, sid="chat", text=Acts.SIGN_IN)]
+        self.assertEqual(aq.keep(self.root, now=T0 + 10)[:2], (1, 0))
+        row = self.act()
+        self.assertEqual((row["owner"], row["state"], row["source"], row["reply_words"]), ("simon", "open", aq.SOURCE, ["chrome open"]))
+        for day in (1, 2, 3):  # three later lists that do not name it
+            self.replies = [reply(['"keep the bar" or "drop the bar"'], T0 + day * DAY)]
+            self.list = f"list of day {day}: keep the bar / drop the bar"
+            lines = [l for l in aq.daily(self.root, T0 + day * DAY + 60) if row["id"] in l]
+            self.assertEqual((len(lines), "not done" in lines[0], "shop console" in lines[0]), (1, True, True), f"day {day}: {lines}")
+        self.list = "1. " + row["item"].partition(": ")[2]
+        self.assertFalse([l for l in aq.daily(self.root, T0 + 3 * DAY + 120) if row["id"] in l], "named on the newest list")
+        ob.store_add(self.root, dict(t="close", id=row["id"], ts=T0 + 3 * DAY + 200, evidence="withdrawn: the page was published by API"))
+        self.list, self.replies = "", [dict(t=T0, sid="chat", text=Acts.SIGN_IN)]
+        aq.keep(self.root, now=T0 + 3 * DAY + 300)
+        self.assertEqual(self.act()["state"], "closed", "withdrawn, so it leaves")
+        self.assertFalse([l for l in aq.daily(self.root, T0 + 5 * DAY) if row["id"] in l])
+
+    def test_his_reply_words_end_an_act_and_a_workers_blocked_report_opens_one(self):
+        self.replies = [dict(t=T0, sid="chat", text=Acts.SIGN_IN)]
+        aq.keep(self.root, now=T0 + 10)
+        self.said = [typed("chrome open", T0 + 20)]
+        self.assertEqual(aq.keep(self.root, now=T0 + 30)[1], 1)
+        self.assertEqual(self.act()["state"], "closed")
+        ob.store_add(self.root, dict(t="open", ts=T0 + 40, id="h1", source="handoff", session="chat", owner="t4", item="report",
+                                     report="BLOCKED: needs Simon to accept the new terms in the shop console"))
+        self.replies, self.said = [], []
+        self.assertEqual(aq.keep(self.root, now=T0 + 50)[0], 1)
+        self.assertIn("accept the new terms", " ".join(r["item"] for r in ob.store_state(self.root)[0].values() if r.get("act") and r["state"] == "open"))
 
     def test_no_worker_is_started_on_a_question(self):
         import work_queue

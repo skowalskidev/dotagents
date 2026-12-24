@@ -957,6 +957,7 @@ BLOCKED_HOLD = 'somebody has its next step: '
 
 TYPED_HOLD = 'his typed words without a next step: the chat he typed them in has them, or the Orchestrator'
 READER_HOLD = 'a reply watch needs a reader, not a worker'
+AFTER_MERGE_HOLD = "a step after a merge: the after-merge Sub-orchestrator holds it, and it may need him or a message in his name"
 CONFIG_HOLD = "work on this agent config: it is on the config Sub-orchestrator's list, no product worker starts on it"
 CUT_HOLD = 'its text is cut off: a worker would guess the rest; the Orchestrator reads the whole report'
 NAMELESS_HOLD = 'its text names no pull request, ticket, file or alert: the Orchestrator writes the next step first'
@@ -988,6 +989,8 @@ def starts_nobody(o, terms=None):
     import obligations
     if obligations.only_typed(o):
         return TYPED_HOLD
+    if o.get('source') == obligations.AFTER_MERGE:
+        return AFTER_MERGE_HOLD
     if o.get('source') == 'scheduled':
         return CHECK_HOLD
     if o.get('source') == 'reply-watch':
@@ -1164,7 +1167,7 @@ def given_to(item, terms):
     None. An owner that cannot be read counts as live; one that ended hands the check back to the queue."""
     import obligations
     owner = str((item or {}).get('owner') or '')
-    if (item or {}).get('source') != 'product' or not owner or owner.lower() in (*obligations.SELF, *obligations.SIMON):
+    if (item or {}).get('source') != 'product' or not owner or owner.lower() in (*obligations.SELF, *obligations.SIMON, obligations.AFTER_MERGE_OWNER):
         return None
     return None if obligations.owner_alive(owner, terms) is False else owner
 
