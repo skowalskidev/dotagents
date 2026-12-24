@@ -13,6 +13,7 @@ import hashlib
 import io
 import signal
 import shlex
+import statistics
 from contextlib import contextmanager, redirect_stdout, suppress
 import argparse
 import copy
@@ -935,6 +936,293 @@ def counts_lines(got):
                 got['in_order'], got['ordered'], ', %d%%' % (100 * got['in_order'] / got['ordered']) if got['ordered'] else '', got['starts']),
             'pull requests in work at a start: ' + listed(got['in_work']),
             'refused: %s; let through unread: %d; past the queue: %s' % (listed(got['refused']), got['let_through'], listed(got['past_queue']))]
+
+
+# ---------- counts per task and per role ----------
+# His words of 24 Dec 2026: see false starts, stopped work, what goes over its time, and which roles are overloaded or slow to
+# answer. Read from logs that exist. A figure no log holds is named as not logged and is never a 0.
+TASK_KINDS = ('queue-started', 'queue-requeued', 'queue-report', 'queue-retired', 'queue-dropped', 'queue-removed', 'queue-reconcile-result',
+              'rebalance-decision', 'placement', 'cap')
+FINISHED = re.compile(r'^(?:obligation closed|done)\b|\bmerged\b', re.I)   # a row taken off because its work was done
+BY_ITSELF = 'settled by its pull request since it was written'             # obligations.py closed the message; nobody answered
+SAME_START_S = 15 * 60                                                     # a hand launch and the queue row it was bound to
+
+
+def log_epoch(row):
+    import calendar
+    import orchestrator_log
+    try:
+        return calendar.timegm(time.strptime(orchestrator_log._iso_at(row.get('at'))[:19], '%Y-%m-%dT%H:%M:%S'))
+    except ValueError:
+        return None
+
+
+def task_name(label):
+    """The pull request a queue label names, else the label without its claim."""
+    numbers = set(named_prs(label))
+    return '#' + numbers.pop() if len(numbers) == 1 else CLAIM_SUFFIX.sub('', str(label or '').strip())
+
+
+def launch_names(since):
+    """{launch id: (worker name, address)} of the workers launched from this machine since then."""
+    import worker_launch
+    out = {}
+    for path in worker_launch.receipt_path('x').parent.glob('*.json'):
+        with suppress(OSError, ValueError, AttributeError):
+            if path.stat().st_mtime >= since:
+                kept = json.loads(path.read_text())
+                out[kept.get('launch_id')] = (kept.get('name') or '', kept.get('address'))
+    return out
+
+
+def task_counts(hours=24, ts=None, launched=None, promises=None, landed=None):
+    """{tasks: {name: counts}, machines: {name: [most agents at once, its cap]}, missing: [what no log holds]} of the last hours.
+    Raises OSError when the event log cannot be read. An event counts when it happened inside the window."""
+    ts = now_ts() if ts is None else ts
+    since = ts - hours * 3600
+    tasks, claims, waiting, starts, finishes, launches, machines = {}, {}, {}, [], [], [], {}
+    missing = Counter()
+
+    def task(label):
+        return tasks.setdefault(task_name(label), dict(starts=0, false_starts=0, stopped=[], rework=0, over_min=None, waited_min=None))
+
+    def add(label, field, seconds):
+        row = task(label)
+        row[field] = (row[field] or 0) + max(0, seconds) / 60
+
+    def seen_waiting(label, at):
+        waiting.setdefault(label, [at, at])[1] = at
+
+    for r in logged(tuple('"%s"' % k for k in TASK_KINDS), strict=True, picks_since=since):
+        kind, at, label, claim = r.get('t'), log_epoch(r), str(r.get('label') or ''), r.get('decision_id')
+        if at is None or at > ts or kind not in TASK_KINDS:
+            continue
+        inside = at >= since
+        if kind == 'cap':
+            if inside and r.get('agent_cap') is not None and r.get('agents') is not None:
+                name, now_there = str(r.get('machine')), (r['agents'], r['agent_cap'])
+                machines[name] = max(machines.get(name, now_there), now_there, key=lambda pair: (pair[0] - pair[1], pair[0]))
+        elif kind == 'placement':
+            if inside and r.get('phase') == 'started':
+                launches.append((at, r))
+        elif kind == 'queue-reconcile-result':
+            for name in r.get('added') or ():
+                seen_waiting(str(name), at)
+        elif kind == 'rebalance-decision':
+            if r.get('to') is None and label:
+                seen_waiting(label, at)
+        elif kind == 'queue-started':
+            if (claims.get(claim) or {}).get('started'):
+                continue
+            claims[claim] = dict(label=label, started=at, worker=r.get('worker'))
+            starts.append((at, label))
+            since_when = waiting.pop(label, None)
+            if inside:
+                if since_when:
+                    add(label, 'waited_min', at - max(since_when[0], since))
+                else:
+                    missing['when %d started tasks joined the queue'] += 1
+        else:
+            held = claims.get(claim) if claim else next((c for c in reversed(list(claims.values())) if c['label'] == label and not c.get('ended')), None)
+            if held is None and claim and r.get('worker'):   # it ran, but its start is older than the log
+                held = claims[claim] = dict(label=label, started=None, worker=r['worker'])
+            if kind == 'queue-report':
+                held = held or claims.setdefault(claim, dict(label=label, started=None, worker=r.get('worker')))
+                held.update(report=r.get('status'), reported=at, actual_s=r.get('actual_s'))
+                if r.get('status') in ('done', 'ready'):
+                    finishes.append((at, label))
+            elif held and not held.get('ended'):
+                held.update(ended=at, why=str(r.get('reason') or 'no reason logged'))
+            waiting.pop(label, None)
+            if kind == 'queue-requeued':
+                seen_waiting(label, at)
+
+    for label, (first, last) in waiting.items():
+        if last >= since:   # it still waits: up to the last time the log saw it in the queue
+            add(label, 'waited_min', last - max(first, since))
+
+    names = launch_names(since) if launched is None else launched
+    for at, r in launches:
+        name, address = names.get(r.get('launch_id')) or ('', None)
+        held = next((c for key, c in claims.items() if key and name.endswith('-' + str(key)[:10])
+                     or address and c['worker'] == address and abs((c['started'] or 0) - at) <= SAME_START_S), None)
+        if held:
+            held['expected_s'] = r.get('finish_s')
+        else:   # a launch by hand
+            missing['how %d starts by hand ended'] += 1
+            starts.append((at, name or 'a start by hand without a name'))
+
+    for c in claims.values():
+        label, report, ended = c['label'], c.get('report'), c.get('ended')
+        if report == 'blocked' and c['reported'] >= since:
+            task(label)['stopped'].append('its worker reported it blocked')
+        if report and c['reported'] >= since:
+            if c.get('expected_s') and c.get('actual_s') is not None:
+                add(label, 'over_min', c['actual_s'] - c['expected_s'])
+            else:
+                missing['the expected finish of %d reported tasks'] += 1
+        if ended and ended >= since and not report and not FINISHED.search(c['why']):
+            task(label)['false_starts'] += 1
+            task(label)['stopped'].append(c['why'])
+        if c['started'] and c['started'] >= since and not ended and not report:
+            missing['the end of %d queue starts (they may still run)'] += 1
+
+    for at, label in starts:
+        if at >= since:
+            row, name = task(label), task_name(label)
+            row['starts'] += 1
+            before = max((a for a, other in starts if task_name(other) == name and a < at), default=0)
+            row['rework'] += any(task_name(other) == name and before <= a < at for a, other in finishes)
+
+    if promises is None:
+        import finish_time
+        promises = finish_time.step_rows()
+    first = {}
+    for r in promises:
+        if r.get('step') == 'promise' and r.get('due') and (r.get('time') or 0) <= ts:
+            first.setdefault(str(r.get('key')), r['due'])
+    for number, due in first.items():
+        done = (landed or {}).get(number)
+        if done and since <= done <= ts:
+            add('#' + number, 'over_min', done - due)
+        elif not done and since <= due <= ts:
+            missing['when %d promised pull requests landed'] += 1
+    return dict(hours=hours, tasks=tasks, machines=machines, missing=[text % n for text, n in missing.items()])
+
+
+def role_counts(hours=24, ts=None, ledgers=None):
+    """({role or terminal: counts}, {pull request: when it landed}, [what no log holds]) from the ledgers of messages between agents.
+    A message is a report handed over to its owner; its answer is the first time that row is closed or gets its next step.
+    Stored times and ids only. A role is named as the messages or its own mark name it. Open work leaves out rows nobody touched
+    in the window: the ledger keeps hundreds of old ones. Raises OSError when a ledger cannot be read."""
+    import obligations
+    ts = now_ts() if ts is None else ts
+    since = ts - hours * 3600
+    ledgers = [p for p in obligations.registered() if p.endswith('obligations.jsonl')] if ledgers is None else ledgers
+    roles, names, landed, slow_s = {}, {}, {}, obligations.OVERDUE_MIN * 60
+    marks = Path(os.environ.get('AGENT_ROLE_STATE_DIR') or Path.home() / '.agents/state/agent-role')
+
+    def role(owner):
+        return roles.setdefault(owner, dict(most_open=0, answers=[], unanswered=[]))
+
+    for path in ledgers:
+        owners, counted, asked, load = {}, {}, {}, Counter()
+        with open(path, encoding='utf-8', errors='replace') as lines:
+            for line in lines:
+                try:
+                    r = json.loads(line)
+                    kind, key, at = r.get('t'), r.get('id'), float(r.get('ts'))
+                except (ValueError, TypeError, AttributeError):
+                    continue
+                if not key or at > ts:
+                    continue
+                if r.get('landed_at') and r.get('pr'):
+                    landed.setdefault(str(r['pr']), float(r['landed_at']))
+                address, _, name = str(r.get('from') or '').partition(' ')
+                if name:
+                    names[address] = name
+                changes = r.get('changes') if isinstance(r.get('changes'), dict) else {}
+                owner = str(r.get('owner') or changes.get('owner') or owners.get(key) or '')
+                if kind == 'close':
+                    owners.pop(key, None)
+                    load[counted.pop(key, None)] -= 1
+                elif kind == 'open' or key in owners:
+                    owners[key] = owner
+                    if at >= since:
+                        load[counted.get(key)] -= 1
+                        load[owner] += 1
+                        counted[key] = owner
+                        role(owner)['most_open'] = max(role(owner)['most_open'], load[owner])
+                if kind == 'open' and r.get('source') == 'handoff':
+                    asked.setdefault(key, (at, owner))
+                    if owner not in names and (marks / str(r.get('session') or '-')).is_file():
+                        names[owner] = 'orchestrator'
+                elif kind in ('close', 'block', 'answer') and key in asked:
+                    sent, to = asked.pop(key)
+                    if sent >= since and not str(r.get('evidence') or '').startswith(BY_ITSELF):
+                        role(to)['answers'].append(at - sent)
+        for sent, to in asked.values():
+            if sent >= since:
+                role(to)['unanswered'].append(ts - sent)
+    out = {}
+    for owner, r in roles.items():
+        times = sorted(r['answers'])
+        out[(owner + ' ' + names.get(owner, '')).strip() or 'nobody named'] = dict(
+            most_open=r['most_open'], messages=len(times) + len(r['unanswered']), unanswered=len(r['unanswered']),
+            median_min=round(statistics.median(times) / 60, 1) if times else None, slowest_min=round(times[-1] / 60, 1) if times else None,
+            slow=sum(s > slow_s for s in times + r['unanswered']))
+    return out, landed, [] if ledgers else ['messages between agents: no ledger of them is registered on this machine']
+
+
+def task_report(hours=24, ts=None):
+    """Everything `starts --tasks`, `starts --counts` and the daily line show, from one read of each log."""
+    out = dict(hours=hours)
+    try:
+        out['roles'], landed, missing = role_counts(hours, ts)
+    except OSError as e:
+        landed, missing, out['roles_unread'] = {}, [], type(e).__name__
+    try:
+        out.update(task_counts(hours, ts, landed=landed))
+        out['missing'] += missing
+    except OSError as e:
+        out.update(unread=type(e).__name__, missing=missing)
+    return out
+
+
+def task_totals(got):
+    """The total of each count: a number, or None for what is unread or not logged."""
+    tasks, roles, machines = list((got.get('tasks') or {}).values()), got.get('roles') or {}, got.get('machines') or {}
+
+    def minutes(field):
+        known = [t[field] for t in tasks if t[field] is not None]
+        return round(sum(known)) if known else None
+    out = {k: None for k in ('starts', 'false_starts', 'stopped', 'rework')}
+    if 'unread' not in got:
+        out = dict(starts=sum(t['starts'] for t in tasks), false_starts=sum(t['false_starts'] for t in tasks),
+                   stopped=sum(len(t['stopped']) for t in tasks), rework=sum(t['rework'] for t in tasks))
+    messages = sum(r['messages'] for r in roles.values())
+    slowest = max(((r['slowest_min'], name) for name, r in roles.items() if r['slowest_min'] is not None), default=None)
+    return dict(out, over_min=minutes('over_min'), waited_min=minutes('waited_min'),
+                overloaded=sum(n > cap for n, cap in machines.values()) if machines else None,
+                slow_replies=sum(r['slow'] for r in roles.values()) if messages else None, messages=messages or None, slowest=slowest)
+
+
+def totals_lines(got):
+    import obligations
+    t, why = task_totals(got), 'unread' if 'unread' in got else 'not logged'
+    replies = 'unread' if 'roles_unread' in got else 'not logged'
+
+    def said(value, unit='', none=why):
+        return none if value is None else '%d%s' % (value, unit)
+    return ['tasks, last %g h: %s starts, %s false starts, %s stopped, %s started again after done or ready' % (
+                got['hours'], said(t['starts']), said(t['false_starts']), said(t['stopped']), said(t['rework'])),
+            'over the expected finish: %s; waited before the start: %s' % (said(t['over_min'], ' min'), said(t['waited_min'], ' min')),
+            'machines over their cap of agents: %s; messages that waited over %d min for an answer: %s%s' % (
+                said(t['overloaded']), obligations.OVERDUE_MIN, said(t['slow_replies'], none=replies), ' of %d' % t['messages'] if t['messages'] else '')]
+
+
+def task_lines(got, most=15):
+    """The worst tasks first (stops and second starts, then lost minutes), then roles, totals and what no log holds."""
+    def lost(t):
+        return (t['over_min'] or 0) + (t['waited_min'] or 0)
+    rows = sorted((got.get('tasks') or {}).items(), key=lambda kv: (-kv[1]['false_starts'] - kv[1]['rework'] - len(kv[1]['stopped']), -lost(kv[1]), kv[0]))
+    lines = []
+    for name, t in rows[:most]:
+        parts = ['%d %s' % (t[k], words) for k, words in (
+            ('starts', 'started'), ('false_starts', 'false start'), ('rework', 'started again after done or ready')) if t[k]]
+        parts += ['%d min %s' % (round(t[k]), words) for k, words in (('over_min', 'over its expected finish'), ('waited_min', 'waited')) if t[k] is not None]
+        lines.append('%s: %s' % (name[:70], ', '.join(parts)) + ''.join('; stopped: ' + why[:100] for why in t['stopped'][:3]))
+    if len(rows) > most:
+        lines.append('and %d more tasks' % (len(rows) - most))
+    roles = sorted((got.get('roles') or {}).items(), key=lambda kv: (-kv[1]['slow'], -kv[1]['most_open'], kv[0]))
+    for name, r in roles[:most]:
+        answers = 'no answer yet' if r['median_min'] is None else 'answers after %g min (median), %g at the slowest' % (r['median_min'], r['slowest_min'])
+        lines.append('role %s: at most %d open at once; ' % (name, r['most_open']) + (
+            '%d messages, %s, %d not answered' % (r['messages'], answers, r['unanswered']) if r['messages'] else 'no message to it'))
+    lines += ['workers on %s: at most %d at once, its cap is %d' % (name, n, cap) for name, (n, cap) in sorted((got.get('machines') or {}).items())]
+    lines += totals_lines(got)
+    missing = got['missing'] + (['a cap on the open work of one role'] if got.get('roles') else [])
+    return lines + ['not logged: ' + text for text in missing]
 
 
 def select(rows, machines, loads, ts, record=False, require_headroom=False, *, holds=None, provider_check=None, work=None):
@@ -2672,16 +2960,22 @@ def start_reason(row, target, result):
                      + [f'not {name}: {why}' for name, why in passed.items()])
 
 
-def logged(kinds):
+def logged(kinds, strict=False, picks_since=None):
     """Each event of the log whose line names one of these kinds, oldest first. Reads line by line: the log holds hundreds of
-    megabytes."""
+    megabytes. With `strict` a log that cannot be read raises. `picks_since` leaves older placement picks out unparsed."""
     import orchestrator_log
     try:
         log = open(orchestrator_log.log_path(), encoding='utf-8', errors='replace')
     except OSError:
+        if strict:
+            raise
         return
+    pick = '{"t": "rebalance-decision", "at": "'
+    oldest = time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime(picks_since)) if picks_since else ''
     with log:
         for line in log:
+            if line.startswith(pick) and line[len(pick):len(pick) + 19] < oldest:
+                continue
             if any(kind in line for kind in kinds):
                 try:
                     row = json.loads(line)
@@ -2710,9 +3004,13 @@ def automatic_starts():
 
 
 def cmd_starts(args):
-    if args.counts:
-        got = trial_counts()
-        print(json.dumps(got, indent=2) if args.json else '\n'.join(counts_lines(got)))
+    if args.tasks or args.counts:
+        tasks = task_report(args.hours)
+        trial = {} if args.tasks or 'unread' in tasks else trial_counts()
+        if args.json:
+            print(json.dumps(dict(tasks, totals=task_totals(tasks)) if args.tasks else dict(trial, tasks=task_totals(tasks)), indent=2))
+        else:
+            print('\n'.join(task_lines(tasks) if args.tasks else (counts_lines(trial) if trial else ['the event log is unread']) + totals_lines(tasks)))
         return 0
     rows, seen = automatic_starts(), Counter()
     if args.json:
@@ -4318,7 +4616,10 @@ def main(argv=None):
                        'worker event: a finished worker or another session event, check --apply), row, machine, worker, reason')
     p.add_argument('--json', action='store_true')
     p.add_argument('--counts', action='store_true', help='starts in value order, pull requests in work at each start, refusals, and '
-                   'starts past the queue by reason')
+                   'starts past the queue by reason, then the totals of --tasks')
+    p.add_argument('--tasks', action='store_true', help='per task, the worst first: false starts, stopped work, minutes over and waited, work '
+                   'started again; per role: open work and answer times; then the totals and what no log holds')
+    p.add_argument('--hours', type=float, default=24, help='the window of --tasks (default 24)')
     p.set_defaults(fn=cmd_starts)
     p = sub.add_parser('reclaim', help='requeue an uncertain launch after verifying terminal absence')
     p.add_argument('--claim')

@@ -924,6 +924,10 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   `--his-words "<his typed words>"`, looked up in his own messages. DON'T write it for him.
   TEST: `work_queue.py starts --counts` shows starts in value order, PRs in work at each start, refusals and starts past the queue by
   reason (the fix for 70 of 91 rows at one priority and 31 of 60 starts past the queue, 2026-12-24).
+- **DO read `work_queue.py starts --tasks` (last 24 h, `--hours <n>`) to see which work goes wrong:** the worst tasks first, with false
+  starts, stops and their reason, minutes over and waited, and work started again; then each role's open work and answer times.
+  `starts --counts` ends with the totals. DON'T read `not logged` or `unread` as 0.
+  TEST: `bin/work_queue.test.py` `TaskCounts`. Source: his words of 24 Dec 2026 on false starts, stopped work and overloaded roles.
 - **DO stop the queue with `work_queue.py pause "<why>" --hours <n>` (at most 24) and lift it with `resume`;** DON'T hold rows
   by hand: a new row starts behind such a hold. While it is paused no automatic start happens, `check --apply` only looks,
   and no hook asks for it; workers that already run go on. A pause never stops a launch an agent asked for by name: one that
