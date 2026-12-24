@@ -75,7 +75,9 @@ import json, sys
 with open(sys.argv[1], 'w') as stream:
     json.dump({'lockPaths': [sys.argv[2]]}, stream)
 PY
-lockf -k "$LEGACY_LOCK" python3 - "$TMP/lock-ready" "$TMP/lock-release" <<'PY' &
+# lockf (macOS) and flock (Linux) take the same flock(2) lock.
+HOLD="$(command -v lockf >/dev/null && echo 'lockf -k' || echo flock)"
+$HOLD "$LEGACY_LOCK" python3 - "$TMP/lock-ready" "$TMP/lock-release" <<'PY' &
 import sys, time
 from pathlib import Path
 ready, release = map(Path, sys.argv[1:])
@@ -111,10 +113,7 @@ OUT="$(AGENT_NATIVE_SESSION=alpha "$NS" run --for 'bounded waiting' --wait-min 1
 check 'bounded admission waiting delegates to the engine' 0 "$?"
 if [ -n "$OUT" ]; then printf 'bounded waiting diagnostic: %s\n' "$OUT"; fi
 
-mkdir -p "$TMP/fakebin"
-printf '#!/bin/sh\necho 12\n' > "$TMP/fakebin/sysctl"
-chmod +x "$TMP/fakebin/sysctl"
-JOBS="$(PATH="$TMP/fakebin:$PATH" "$NS" jobs)"
+JOBS="$(cd "$(dirname "$NS")" && python3 -c 'import host_platform; print(host_platform.build_jobs(100, cores=12))')"
 check '12-core host still caps native jobs at four' 4 "$JOBS"
 
 # Regression: with no LOCAL_CAPACITY_ROOT the root array is empty, and macOS /bin/bash 3.2 reports an
