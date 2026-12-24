@@ -45,7 +45,7 @@ SIM2 = "11111111-2222-3333-4444-555555555555"
 
 # Executed child interpreters do not inherit setUpModule mocks. Give both lifecycle fixtures one
 # coherent available host sample, so live CPU history or swap paging cannot defer their temp leases.
-CHILD_HOST_SAMPLE = "h=mock.patch.object(g,'sample_host',return_value=(90,0,8,None)); h.start(); m=mock.patch.object(g.host_platform,'memory_capacity',return_value={}); m.start(); "
+CHILD_HOST_SAMPLE = "h=mock.patch.object(g,'sample_host',return_value=(90,0,8,None)); h.start(); m=mock.patch.object(g.host_platform,'memory_capacity',return_value={}); m.start(); c=mock.patch.object(g,'load_counts_io',return_value=False); c.start(); "
 
 
 REAL_BACKGROUND_CPU_PERCENT = gate.background_cpu_percent  # setUpModule stubs it; its own test uses this
@@ -58,7 +58,8 @@ def setUpModule():
     environment = mock.patch.dict(os.environ, dict({
         key: value for key, value in os.environ.items() if not key.startswith("LOCAL_CAPACITY_")
     }, AGENT_CPU_SAMPLES=os.path.join(samples, "cpu.json"), LOCAL_CAPACITY_OFFLINE="1",
-       HERDR_WAITS_DIR=os.path.join(samples, "waits")), clear=True)
+       HERDR_WAITS_DIR=os.path.join(samples, "waits"),
+       AGENT_ORCHESTRATOR_LOG=os.path.join(samples, "orchestrator-log.jsonl")), clear=True)
     environment.start()
     unittest.addModuleCleanup(environment.stop)
     # Offline: the host's real swap paging never decides a fixture test (a thrashing test host would defer it).
@@ -265,14 +266,26 @@ class GateTests(unittest.TestCase):
                 gate.acquire(self.root, "build", os.getpid(), None)
         self.assertIsNone(gate.read_state(self.root))
 
-    def test_a_dedicated_4_core_7_gib_box_refuses_a_third_heavy_lease(self):
-        # 2026-12-11: three heavy suites on asus OOM-killed npm ci; the cap is fixed before memory grows
+    def test_a_machine_with_up_to_four_cores_runs_one_heavy_step(self):
+        # 24 Dec 2026: two to three at once per machine, 126 ran and 2 were put off; load went to 600 on the Mac
+        calm = {"psi_memory_some10": 0.0, "mem_available_gib": 5.0, "ram_gib": 7.3}
+        for dedicated in (True, False):
+            with self.subTest(dedicated=dedicated), \
+                    mock.patch.object(gate, "dedicated_profile", return_value=(dedicated, calm)), \
+                    mock.patch.object(gate, "simulator_pressure", return_value=(0, 4)):
+                first = gate.acquire(self.root, "alpha", os.getpid(), None)
+                with self.assertRaisesRegex(gate.Busy, "1 of 1 heavy steps .*up to 4 cores.*alpha"):
+                    gate.acquire(self.root, "beta", os.getpid(), None)
+                gate.release(self.root, first)
+                gate.release(self.root, gate.acquire(self.root, "beta", os.getpid(), None))
+
+    def test_a_bigger_dedicated_box_keeps_its_ram_cap(self):
+        # 2026-12-11: three heavy suites on a 7 GiB box OOM-killed npm ci; the cap is fixed before memory grows
         calm = (True, {"psi_memory_some10": 0.0, "mem_available_gib": 5.0, "ram_gib": 7.3})
-        with mock.patch.object(gate, "dedicated_profile", return_value=calm), \
-                mock.patch.object(gate.os, "cpu_count", return_value=4):
+        with mock.patch.object(gate, "dedicated_profile", return_value=calm):
             first = gate.acquire(self.root, "alpha", os.getpid(), None)
             gate.acquire(self.root, "beta", os.getpid(), None)
-            with self.assertRaisesRegex(gate.Busy, "dedicated box: 2 of 2 heavy jobs running"):
+            with self.assertRaisesRegex(gate.Busy, "2 of 2 heavy steps"):
                 gate.acquire(self.root, "gamma", os.getpid(), None)
             gate.release(self.root, first)
             gate.acquire(self.root, "gamma", os.getpid(), None)
@@ -2479,6 +2492,98 @@ class MacLoadTests(unittest.TestCase):
         self.assertIn("memory pressure critical", str(refused.exception))
         self.assertIn("allowance is free", str(refused.exception))
         self.assertNotIn("ended run", str(refused.exception))
+
+
+class MacHeavyCapTests(unittest.TestCase):
+    """One heavy step on the Mac, a second only while memory is free and the first one's memory shows (24 Dec 2026)."""
+    setUp = PriorityTests.setUp
+    under = MacLoadTests.under
+    FREE = {"memory_pressure_level": 1, "mem_available_gib": 9.0}
+    # The Mac's own readings of 24 Dec 2026, 23:53:25 and 23:53:44, and of 16 Dec 2026, which has to start.
+    FULL = [{"memory_pressure_level": 2, "mem_available_gib": available, "swap_total_gib": total / 1024,
+             "swap_free_gib": (total - used) / 1024}
+            for total, used in ((9216, 8913), (10240, 9256)) for available in (9.0, 3.0, None)]
+    OLD_PAGES = {"memory_pressure_level": 1, "mem_available_gib": 6.5, "swap_total_gib": 11.0, "swap_free_gib": 1.4}
+
+    def first(self, age):
+        token = gate.acquire(self.root, "alpha", os.getpid(), None)
+        lease = gate.read_state(self.root)
+        gate.write_state(self.root, dict(lease, created=time.time() - age))
+        return token
+
+    def second(self, memory, age=120, owner="beta"):
+        with self.under(1, 90, self.FREE):
+            token = self.first(age)
+        try:
+            with self.under(1, 90, memory):
+                gate.release(self.root, gate.acquire(self.root, owner, os.getpid(), None))
+        finally:
+            gate.release(self.root, token)
+
+    def test_a_second_step_starts_only_while_memory_is_free(self):
+        self.second(self.FREE)
+        for memory, why in ((dict(self.FREE, memory_pressure_level=2), "pressure"),
+                            (dict(self.FREE, mem_available_gib=6.4), "6.4 GiB"),
+                            ({"mem_available_gib": 9.0}, "unread"), ({"memory_pressure_level": 1}, "unread")):
+            with self.subTest(memory=memory), self.assertRaisesRegex(gate.Busy, "1 of 1 heavy steps .*" + why):
+                self.second(memory)
+
+    def test_a_third_step_never_starts(self):
+        with self.under(1, 90, self.FREE):
+            self.first(300)
+            gate.acquire(self.root, "beta", os.getpid(), None)
+            lease = gate.read_state(self.root, slot=gate.SECOND_SLOT)
+            gate.write_state(self.root, dict(lease, created=time.time() - 300), slot=gate.SECOND_SLOT)
+            with self.assertRaisesRegex(gate.Busy, "2 of 2 heavy steps"):
+                gate.acquire(self.root, "gamma", os.getpid(), None)
+
+    def test_the_memory_is_read_again_after_a_step_started(self):
+        with self.assertRaisesRegex(gate.Busy, "1 of 1 heavy steps .*started 5 s ago"):
+            self.second(self.FREE, age=5)
+        with self.under(1, 90, self.FREE):
+            token = self.first(120)
+        with self.under(1, 90, dict(self.FREE, mem_available_gib=5.0)), mock.patch.object(gate.os, "killpg") as kill:
+            with self.assertRaises(gate.Busy):
+                gate.acquire(self.root, "beta", os.getpid(), None)
+            kill.assert_not_called()   # the running step goes on
+        self.assertEqual(gate.read_state(self.root)["token"], token)
+
+    def test_a_simulator_waits_while_swap_is_full_and_memory_is_short(self):
+        for memory in self.FULL:
+            for owner in ("walk", "primary"):
+                with self.subTest(memory=memory, owner=owner), self.under(1, 90, dict(memory, mem_available_gib=memory["mem_available_gib"] or 9.0)):
+                    self.assertRegex(gate.simulator_memory_reason(memory), "swap")
+                    with mock.patch.object(gate, "host_reading", return_value=("GO", None)), \
+                            mock.patch.object(gate, "priority_scope", return_value=owner == "primary"), \
+                            self.assertRaisesRegex(gate.Busy, "simulator deferred: swap"):
+                        gate.acquire(self.root, owner, os.getpid(), SIM)
+        # pressure normal, but available memory under the floor
+        self.assertRegex(gate.simulator_memory_reason(dict(self.OLD_PAGES, mem_available_gib=3.9)), "3.9 GiB")
+
+    def test_a_simulator_starts_on_old_swap_pages(self):
+        self.assertIsNone(gate.simulator_memory_reason(self.OLD_PAGES))
+        self.assertIsNone(gate.simulator_memory_reason(dict(self.FULL[0], swap_free_gib=4.0)))   # 56% used
+        self.assertIsNone(gate.simulator_memory_reason({}))
+        with self.under(1, 90, self.OLD_PAGES):
+            gate.release(self.root, gate.acquire(self.root, "walk", os.getpid(), SIM))
+
+    def test_a_refused_step_is_one_log_row(self):
+        log = Path(os.environ["AGENT_ORCHESTRATOR_LOG"])
+        log.unlink(missing_ok=True)
+        with self.under(1, 90, self.FREE):
+            self.first(5)
+            with mock.patch.object(gate, "RETRY_SECONDS", 0.01), self.assertRaises(gate.Busy):
+                gate.run_command(self.root, "beta", None, [sys.executable, "-c", "pass"], wait_seconds=0.2)
+        rows = [r for r in map(json.loads, log.read_text().splitlines()) if r["t"] == "start-refused"]
+        self.assertEqual([(r["kind"], r["path"]) for r in rows], [("heavy-cap", "local-capacity")], rows)
+        self.assertIn("started", rows[0]["reason"])
+        self.assertIn("alpha", rows[0]["first"])
+
+    def test_status_names_the_heavy_steps_allowed_now(self):
+        self.assertEqual(gate.heavy_cap(8, self.FREE, [])[0], 3)   # Linux with 8 cores keeps the ceiling
+        with self.under(1, 90, self.FREE):
+            self.assertEqual(gate.heavy_cap(8, self.FREE, [])[0], 2)
+            self.assertEqual(gate.heavy_cap(8, {}, [])[0], 1)
 
 
 class PriorityAllowanceTests(unittest.TestCase):

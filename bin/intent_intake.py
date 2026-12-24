@@ -237,8 +237,7 @@ def peer_transport_only(prompt):
 
 
 def peer_spill(data, sid):
-    """Accept only complete writer-framed, whole peer envelopes for this session."""
-    import obligations
+    """Accept only complete writer-framed records of this session that hold nothing but an agent's words."""
     header = ledger_format()[1]
     if not data.startswith(header) or any(char in data for char in ("\0", "\x1e", "\x1f")):
         return False
@@ -269,14 +268,9 @@ def peer_spill(data, sid):
             body.append(line)
         else:
             return False
-        text = "\n".join(body).strip()
-        envelope = obligations.report_prompt(text)
-        paste = obligations.PASTED.fullmatch(text)
-        if envelope != (paste[1].strip() if paste else text):
-            return False
-        match = obligations.BLOCK_RE.fullmatch(envelope)
-        if (not match or match[1].lower() == "task-notification" or not obligations.FROM_RE.search(match[2]) or
-                re.search(r"</?(?:hc|agent-message|cross-session-message|pasted_content)\b", match[3], re.I)):
+        # The rule that filed the record as an agent's, never a second one: on 24 Dec 2026 a report pasted under an
+        # agent's name and Herdr's own "is blocked" note were filed here and then refused, and closed a merge gate.
+        if not peer_transport_only("\n".join(body)):
             return False
         records += 1
     return False

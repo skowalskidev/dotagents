@@ -33,7 +33,7 @@ virus ones".
 | `bin/repo_freshness.py` | Fast-forwards idle main checkouts | `git fetch` + `git merge --ff-only`; `git maintenance` | git official | **Keep**: a thin wrapper over the git commands, with their docs cited. |
 | `bin/transcript_index.py` | Reads a growing transcript from the last byte offset | Filebeat / Fluent Bit tail registry semantics | Elastic and CNCF projects | **Keep**: a 244-line stdlib port of the registry idea; running a log shipper per hook call would cost more than it saves. |
 | `bin/health-pulse.py` statistics | z-scores and Poisson tests on daily signals | `statistics.NormalDist` (stdlib), SciPy | Python stdlib; SciPy | **Keep**: `math.erfc` is the textbook two-sided p-value and matches `NormalDist`; no SciPy for two formulas. |
-| `bin/machine_allocator.py`, `bin/work_queue.py` | Place and queue agent tasks across a few machines | Nomad, Kubernetes, Celery / RQ | large, official-backed | **Keep**: a cluster scheduler for 2-3 personal boxes is heavier than the job; out of scope for this change (load logic owned elsewhere). |
+| `bin/machine_allocator.py`, `bin/work_queue.py` | Place and queue agent tasks across a few machines | Nomad, Kubernetes, Celery / RQ | large, official-backed | **Keep**: a cluster scheduler for 2-3 personal boxes is heavier than the job; out of scope for this change (load logic owned elsewhere). 2026-12-25: [Pueue](https://github.com/Nukesor/pueue) has group limits and a hand-set order on one machine, [Kueue](https://kueue.sigs.k8s.io/docs/overview/) quota and priority inside a Kubernetes cluster; neither counts open PRs over the machines. |
 
 ## Evidence
 

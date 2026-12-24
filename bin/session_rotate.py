@@ -188,6 +188,12 @@ def shell_hosted(info: dict) -> bool:
     return first_name(info.get('argv') or []) in SHELLS
 
 
+def claude_inside(info: dict) -> bool:
+    """A terminal Herdr does not label as Claude although the Claude launcher runs in it. WHY: 2026-12-25 a worker
+    started through `env` was listed as "env" with no state, so a restart of everything would have left it behind."""
+    return bool(info) and not foreground_is_shell(info) and Path(launch_parts(info, {})[1]).name == LAUNCHER['claude-code']
+
+
 def foreground_is_shell(info: dict) -> bool:
     return bool(info) and first_name((info.get('foreground') or {}).get('argv') or []) in SHELLS
 
@@ -664,6 +670,7 @@ def run_due() -> int:
 # ---------- restart-all: the whole fleet onto the installed Claude, the configured model and effort ----------
 GRACE_S = 180              # a working agent's time to finish its atomic step and write a note
 SHELL_WAIT_S = float(os.environ.get('SESSION_ROTATE_SHELL_WAIT_S') or 25)          # the agent's exit to its shell being back
+ACK_END_S = float(os.environ.get('SESSION_ROTATE_ACK_END_S') or 10)  # the turn that wrote the answer still ends
 SETTLE_S = 1.5             # a revived shell reads its rc files before it takes a line
 RELAUNCH_WAIT_S = 45       # typing the relaunch to the resumed process being the foreground
 VERIFY_S = int(os.environ.get('SESSION_ROTATE_VERIFY_S') or 300)  # resume plus one reply; a 550 MB transcript took 31 s to resume at load 100
@@ -685,8 +692,14 @@ bases = list(dict.fromkeys(os.path.normpath(b) for b in bases if b))
 def records(*parts):
     return [p for b in bases for p in glob.glob(os.path.join(b, *parts))]
 def installed():
-    name = os.path.basename(os.path.realpath(os.path.expanduser('~/.local/bin/claude')))
-    return name if re.fullmatch(r'[0-9]+([.][0-9]+)+', name) else ''
+    # The version names a link on the way: on a Mac versions/2.1.358 itself links into an app bundle since 2.1.356.
+    path = os.path.expanduser('~/.local/bin/claude')
+    for _ in range(8):
+        name = os.path.basename(path)
+        if re.fullmatch(r'[0-9]+([.][0-9]+)+', name) or not os.path.islink(path):
+            break
+        path = os.path.join(os.path.dirname(path), os.readlink(path))
+    return name if os.path.exists(path) and re.fullmatch(r'[0-9]+([.][0-9]+)+', name) else ''
 def table():
     kids = {}
     for line in subprocess.run(['ps', '-Ao', 'pid=,ppid=,comm='], capture_output=True, text=True).stdout.splitlines():
@@ -986,10 +999,15 @@ def restarted(info: dict, session: str) -> bool:
     return any(fg[i:i + 2] == ['--resume', session] for i in range(len(fg) - 1))
 
 
-def quiesce(address: str, info: dict, grace: int, ask: bool, busy=False) -> str:
+def quiesce(address: str, info: dict, grace: int, ask: bool, busy=False):
     """Bring a working agent, or an idle one that owns background work, to rest within grace seconds and return its
-    note path, '' for none. A blocked agent has a dialog open: text would answer it, so it is asked nothing."""
-    if state_of(info) != 'working' and not (busy and ask and state_of(info) in ('idle', 'done')):
+    note path, '' for none. A blocked agent has a dialog open: text would answer it, so it is asked nothing.
+    An agent whose state Herdr does not show may be in the middle of its work: only its own answer proves it stopped,
+    so without one, or a turn seen to end after the ask, it returns None and nothing is stopped."""
+    unseen = not state_of(info)
+    if unseen and not ask:
+        return None
+    if state_of(info) != 'working' and not unseen and not (busy and ask and state_of(info) in ('idle', 'done')):
         return ''
     nonce, got, asked_ms = secrets.token_hex(4), [None], int(time.time() * 1000)
     if ask:
@@ -999,8 +1017,12 @@ def quiesce(address: str, info: dict, grace: int, ask: bool, busy=False) -> str:
     def resting():
         got[0] = parse_ack(ack_text(address), nonce) if ask else None
         return bool(got[0]) or settled_after(address, asked_ms)
-    if wait_until(resting, grace, address):
+    rested = wait_until(resting, grace, address)
+    if rested:
         wait_until(lambda: state_of(detail(address)) != 'working', 20, address)  # the acking turn's last lines
+    if unseen:
+        time.sleep(ACK_END_S if got[0] else 0)
+        return got[0][1] if got[0] else '' if rested else None  # a turn seen to start and end is an answer too
     if state_of(detail(address)) == 'working':
         hc('interrupt', address)
         wait_until(lambda: state_of(detail(address)) != 'working', 20, address)
@@ -1069,12 +1091,16 @@ def restart_one(target: dict, wanted='', grace=GRACE_S, ask=True, report='', wai
         else:
             session = target['session']
             info = readable(address)
-            disturbed = state_of(info) == 'working' or bool(target['busy'] and ask and state_of(info) in ('idle', 'done'))
+            disturbed = bool(info) and state_of(info) in ('working', '') or bool(target['busy'] and ask and state_of(info) in ('idle', 'done'))
             note = quiesce(address, info, grace, ask, target['busy']) if info else ''
             info = readable(address)
             if not info:
                 back_to_work(address, 'hc could not read this terminal', False, disturbed)
                 return dict(row, verdict='FAILED', why='hc could not read it; left running')
+            if note is None:
+                back_to_work(address, 'it did not answer in %d s' % grace, False, disturbed and ask)
+                return dict(row, verdict='FAILED', why='Herdr shows no working or idle state for it and it did not answer, so it '
+                            'may be busy; left running. Once its work is done: restart-all --only %s from another terminal' % address)
             plan = restart_plan(info, last, wanted, target.get('home'))
             command = restart_command(plan, session, restart_brief(info, note, report))
             worker = target['method'] == 'worker'
@@ -1189,11 +1215,14 @@ def fleet(only=None, update=False) -> tuple:
     except (ValueError, KeyError, subprocess.SubprocessError):
         notes.append('hc machine ls failed: a machine with no listed terminal was NOT restarted')
     rows, terms = latest(), []
-    for term in terminals():
+    live = [t for t in terminals() if t.get('state', 'live') == 'live'
+            and (not only or {t['address'], t.get('name')} & set(only))]
+    unlabelled = [t['address'] for t in live if t.get('agent') not in LAUNCHER]
+    with ThreadPoolExecutor(16) as pool:
+        hidden = {a for a, found in zip(unlabelled, pool.map(lambda a: claude_inside(detail(a)), unlabelled)) if found}
+    for term in live:
         last = rows.get(term['address']) or {}
-        if term.get('state', 'live') != 'live' or only and not {term['address'], term.get('name')} & set(only):
-            continue
-        if term.get('agent') in LAUNCHER or last.get('step') in LEFT_AT_SHELL and last.get('command'):
+        if term.get('agent') in LAUNCHER or term['address'] in hidden or last.get('step') in LEFT_AT_SHELL and last.get('command'):
             terms.append((term, last))
             machines.add(machine_of(term['address']))
     with ThreadPoolExecutor(16) as pool:
@@ -1228,7 +1257,7 @@ def fleet(only=None, update=False) -> tuple:
         elif got.get('error'):
             continue
         elif not target['session']:
-            if term.get('agent') in LAUNCHER:
+            if term.get('agent') in LAUNCHER or address in hidden:
                 notes.append('%s (%s): no Claude session found under it, NOT restarted' % (address, target['name']))
             continue
         elif split_flags(launch_parts(info, last)[2])[1]:
@@ -1434,7 +1463,7 @@ def cmd_restart_all(args) -> int:
         for t in targets:
             plan = {} if t['method'] == 'finish' else restart_plan(t['info'], t['last'], args.model)
             print('%s %s: %s, %s, Claude %s -> %s, --model %s --effort %s%s' % (
-                t['address'], t['name'], t['method'], (t['state'] or 'at its shell') + (' with background work' if t['busy'] else ''), t['running'] or '-', t['installed'],
+                t['address'], t['name'], t['method'], (t['state'] or ('at its shell' if t['method'] == 'finish' else 'state not shown by Herdr')) + (' with background work' if t['busy'] else ''), t['running'] or '-', t['installed'],
                 plan.get('model') or t['last'].get('model'), plan.get('effort') or t['last'].get('effort') or '-',
                 ', last' if t['address'] == caller or t['role'] == 'orchestrator' else ''))
         print('\n'.join(['%d Claude terminals would restart' % len(targets), *('- ' + n for n in notes)]))
