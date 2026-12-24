@@ -378,6 +378,8 @@ bar, never over controls. Text tags carry meaning without relying on red/green c
 DO use `bin/pr-evidence.py compare`, the shared composer. It aligns corresponding step boundaries,
 keeps both sides real time, and holds the faster side's outcome while the slower completes. Preserve
 raw app waits and report their lengths; never independently speed up the two sides to fit a target.
+The held side's bar prints its own time and the hold (`7.7 s real, then held 5.0 s`), so a faster side never looks as slow as the other.
+Source: 2026-12-04, a side done in 7.7 s was shown for 12.7 s.
 The JSON step intervals cover each entire take without gaps, including arrival and final outcome.
 DON'T conceal app slowness. Speeding up recorder-only waits can help a long review, but fix unnecessary
 script waits first. Keep the default real-time video; any explicitly requested edited edition must

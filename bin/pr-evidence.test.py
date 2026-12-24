@@ -241,6 +241,17 @@ def test_compare(tmp: Path):
           "comparison tap rings missing from one or both sides")
     check(near(frame.getpixel((20, 400)), CONTENT, 8) and near(frame.getpixel((540, 400)), (208, 234, 208), 8),
           "comparison swapped or obscured base/head content")
+    # "Result" lasts 0.5 s before and 1 s after: the held side prints its real time, the other side nothing.
+    held = frame_at(out, 3.7, tmp / "compare-held.png")
+    check(white_pixels(held, 0, 480, 120, 148) > 50, "the held side does not print its real time")
+    check(white_pixels(held, 520, 1000, 120, 148) == 0 and white_pixels(frame, 0, 1000, 120, 148) == 0,
+          "a side that is not held prints a hold")
+    spec = importlib.util.spec_from_file_location("held_engine", ENGINE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    step = dict(before=[0, 12.7], after=[0, 7.7], duration=12.7)
+    check(module.held_note(step, "after") == "7.7 s real, then held 5.0 s" and module.held_note(step, "before") == "",
+          "the hold line has the wrong times or stands on the slower side")
     chapter_probe = subprocess.run(["ffprobe", "-v", "error", "-show_chapters", "-of", "json", str(out)],
                                    capture_output=True, text=True, check=True)
     chapters = json.loads(chapter_probe.stdout)["chapters"]

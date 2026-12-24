@@ -47,6 +47,7 @@ app-caused wait is reported as a finding, never edited out. Method: references/s
 `compare` is the default visible-PR deliverable: one title card and paired, step-aligned scenarios,
 CHANGED then AFFECTED then UNCHANGED. Both sides stay real time; the faster side freezes at each
 step boundary. It emits MP4 chapters, a timestamp/verdict Markdown table and a provenance receipt.
+The held side's band prints its own real time and the length of the hold.
 Raw `run` and `video` remain capture diagnostics, never extra PR embeds.
 Every encode uses at most 2 decoder/filter/encoder threads, stops after 120 seconds without output
 growth, and has a wall deadline of max(120 seconds, 5 times its output duration); failures kill/reap
@@ -105,6 +106,8 @@ SIDE_GAP = 40          # px between side-by-side portrait frames
 STACK_GAP = 30         # px between stacked landscape pairs
 BAND_SIDE_H = 150      # band height above a portrait frame
 BAND_STACK_H = 130     # band height above a landscape frame
+HELD_Y = 116           # third band line of `compare`, only on the side that is held
+HELD_SHOWN_S = 0.1     # a shorter hold is frame rounding
 TITLE_PX = 44
 SUB_PX = 30
 PAD_X = 28
@@ -888,6 +891,13 @@ def comparison_text(draw, text: str, y: int, width: int, size: int = TITLE_PX) -
     draw.text((PAD_X, y), text, font=f, fill=TEXT_RGB)
 
 
+def held_note(step: dict, side: str) -> str:
+    """The held side's own time, so a faster side never looks as slow as the other one; '' when it is not held."""
+    real = step[side][1] - step[side][0]
+    held = step["duration"] - real
+    return f"{real:.1f} s real, then held {held:.1f} s" if held >= HELD_SHOWN_S else ""
+
+
 def capture_provenance(repo: str, capture: str, target: str, paths: list[str]) -> dict:
     """Keep the actual capture revision; prove reuse with Git, never substitute the review head label."""
     source = _git(repo, "rev-parse", "--verify", "--quiet", str(capture) + "^{commit}")
@@ -980,6 +990,7 @@ def cmd_compare(args) -> int:
                     comparison_text(d, f"{scene['kind']}  {scene['name']}", 16, width)
                     sha = scene[side + "_source"]["capture_sha"][:12]
                     comparison_text(d, f"{side.upper()} {sha} | {step['caption']}", 82, width, SUB_PX)
+                    comparison_text(d, held_note(step, side), HELD_Y, width, SUB_PX)
                     path = tmp / f"band-{i}.png"
                     label.save(path)
                     inputs += ["-loop", "1", "-framerate", str(args.fps), "-i", str(path)]
