@@ -91,9 +91,16 @@ don't, the tests, the examples, et cetera, and the raw words that I have so that
 **DO replace each sensitive part with a generic word in square brackets, even when he said it himself,** and keep every other word: names of people, products, projects, customers and accounts, amounts, links, unreleased plans, anything secret.
 **DO have the security check read every quote before it lands:** the scan refuses known private names and secrets, and a second reader looks for what a scan can't know. In doubt, make it generic.
 **DO keep the quote in the reference file that holds the full rule** when the short rule sits in `rules/`, because those files load in every session and are full.
+**DO name the origin of every new or changed DO / DON'T line in the commit that writes it,** one line per file:
+`Simon's words, <date>, for <file>: "<what he typed>"`, or `Source: <file>: <research page, measured defect, or the existing
+rule it repeats>` when it did not come from him. A dated quote added beside the rule counts too.
+**DON'T write "his order" as a source.** Quote him.
 EXAMPLE: he sends a picture and says a button is in the wrong place. The rule holds his sentence and `[picture: the button sits in the middle of the screen, the other screens have it at the top]`, not the picture.
 TEST: rules that came from him without his words = 0; sensitive details in a quote = 0; pictures, videos or sounds added = 0.
+TEST: DO / DON'T lines landed with neither his dated words nor a source = 0.
 Checked at landing by `bin/config_text.py` (`quote_problems`): `privateNames` in `identity.local.json` holds the known names.
+The origin is checked by `bin/config-land-check.py` (`rule_words_missing`): a moved or reverted line is not new, and a changed
+line keeps the words that already stand in its section.
 
 ## Reference a config part; never re-explain it
 
