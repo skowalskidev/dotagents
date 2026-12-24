@@ -1,6 +1,6 @@
 # iOS simulator playbook
 
-DO use this playbook for every simulator run: the native tests and walks of
+DO use this playbook for every simulator run: the default native tests and journey walks of
 `references/testing-strategy.md` § Native simulator suites, a preview, or simulator recovery. Compose
 that file and `references/dev-server-hygiene.md`; retain their native scope, signing, capacity,
 stage-deadline, worker-limit and cleanup policies. Boot headless by

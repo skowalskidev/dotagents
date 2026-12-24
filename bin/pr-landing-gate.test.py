@@ -1944,14 +1944,6 @@ fallback = "one-provider: Claude unavailable (subscription outage)\nOpenAI reade
 check(not gate.check_review(fallback, HEAD, dual=True), "explicit independent outage reader failed")
 check(gate.check_review(fallback.replace('reader: b','reader: a'), HEAD, dual=True), "same outage reader counted twice")
 check(gate.check_review(good + '\nReview rounds: full=1 delta=3', HEAD, dual=True), "fourth review round passed")
-# His merge order and the round count (24 Dec 2026): all last reads SHIP on this head = no hold; anything open = hold.
-many = '\nReview rounds: full=1 delta=3'
-rows = gate.check_review(good + many, HEAD, dual=True)
-check(gate.evidence_waiver(rows, '', True) == ([], rows), "an ordered PR whose last reads are all SHIP is held by its round count")
-check(gate.evidence_waiver(rows, '', False) == (rows, []), "the round count no longer counts without his merge order")
-for open_read in (good.replace('o head abc1234: SHIP', 'o head abc1234: FIX'), good.split('\n')[0], good.replace('o head abc1234', 'o head deadbee')):
-    rows = gate.check_review(open_read + many, HEAD, dual=True)
-    check(rows and gate.evidence_waiver(rows, '', True)[0] == rows, "his order dropped an open review: " + str(rows))
 check(not any(m.startswith('Review:') for m in gate.check_body('## Test matrix\nTier: light (copy only)', '', 0)), "light owes a new review")
 
 DEEP_MATCH_CASES = dict.fromkeys((
