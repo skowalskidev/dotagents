@@ -4103,6 +4103,15 @@ CONTRACTS: dict[str, dict] = {
             "Its worked example passes bin/reply_shape.py (bin/reply_shape.test.py).",
         ],
     },
+    "bin/noticed.py": {
+        "mission": "The config is judged on what reached Simon, never on a script that ran.",
+        "purpose": "Counts once a day the five results he complained about: replies over the length he set, items without a link, asks he typed again, merges he ordered twice or still waits for, and workers started on his Mac for work any machine can do.",
+        "criteria": [
+            "Each number comes from what reached him through the parser that owns it: reply_shape, bare-reference-guard, kpi, decision_ledger and the placement rows (bin/noticed.test.py).",
+            "A source that cannot be read is said so and is a miss, never a zero (test_a_source_that_cannot_be_read_never_counts_as_good).",
+            "Rows in orchestrator-log.jsonl hold counts only, never his words; the nightly run records them and the day's line names only the misses, or that nothing was measured for 2 days.",
+        ],
+    },
     "bin/reply_shape.py": {
         "mission": "Every reply Simon reads opens with his part and holds only what he needs to act or decide, in every chat, role and host.",
         "purpose": "Measures a reply's shape once for three users: the per-prompt CONTEXT line, the Stop backstop called from bin/obligations.py, and the replay that reports the share over the cap.",

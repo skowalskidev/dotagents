@@ -1101,7 +1101,17 @@ def summary(t: float = None) -> str:
     return (f"Supervisor (24 h): {proposed} stop(s) proposed, {applied} applied by their owner, {due} left for their "
             f"live owner, {orphans} orphan(s) reported, {requeued} worker(s) re-queued, {dead} in the dead set, {ended} "
             f"finished worker(s) ended, {closed} space(s) closed; stale items over 1 h now: {over} (SLO 0)."
-            + (" Queue audit: " + pending if pending else ""))
+            + (" Queue audit: " + pending if pending else "") + noticed_line(t))
+
+
+def noticed_line(t: float) -> str:
+    """Yesterday's misses in what reached Simon (bin/noticed.py); an unreadable record never costs the day's line."""
+    try:
+        import noticed
+        said = noticed.line(t)
+        return " " + said if said else ""
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def kpi_state() -> dict:
