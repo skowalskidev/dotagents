@@ -844,6 +844,41 @@ def stalled_prs(terminal):
     return PR_IN_NAME.findall(terminal.get('name') or '')
 
 
+WATCH_ROW = re.compile(r'ob product-(?:missing|watch)-(\d+)-')   # the production check of a merged PR
+WATCH_HOLD = 'a live worker already watches this PR on production'
+WATCH_UNREAD = 'who watches this PR on production is unreadable'
+
+
+def pr_watcher(number, terms, cwd=None):
+    """Address of the live worker on this PR's production check, or None: one bound to the PR by queue.pr (or its name)
+    that is working, or a queue.role=verifier waiting for the event its queue.on names. An idle merge worker is none."""
+    for t in terms or ():
+        labels = t.get('labels') or {}
+        role, state = labels.get('queue.role'), labels.get('queue.state')
+        numbers = [str(labels['queue.pr'])] if labels.get('queue.pr') else PR_IN_NAME.findall(t.get('name') or '')
+        if (str(number) not in numbers or t.get('state', 'live') not in ('live', None) or state == 'superseded'
+                or role in ('reviewer', 'helper', 'capture') or other_repo(cwd, t.get('cwd'))):
+            continue
+        if t.get('status') not in ('idle', 'done') or (
+                role == 'verifier' and state == 'waiting' and str(labels.get('queue.on') or '').strip()):
+            return t.get('address')
+    return None
+
+
+def hold_watched(rows, terms):
+    """Before a check hands anything out: a merged PR's row waits while a live worker watches it or that is unreadable."""
+    unread = not terms or any(not isinstance(t.get('labels'), dict) for t in terms)
+    for r in rows:
+        made = WATCH_ROW.match(r.get('label') or '')
+        if not made or r.get('state', 'queued') not in alloc.FILLABLE:
+            continue
+        if str(r.get('discovery_hold')).startswith((WATCH_HOLD, WATCH_UNREAD)):
+            r.pop('discovery_hold')
+        watcher = None if unread else pr_watcher(made[1], terms, r.get('project_root') or r.get('cwd'))
+        if (unread or watcher) and not r.get('discovery_hold'):
+            r['discovery_hold'] = WATCH_UNREAD if unread else f'{WATCH_HOLD} ({watcher})'
+
+
 PLACEMENT_FIELDS = ('kind', 'size', 'stage', 'needs', 'platform', 'machine', 'where', 'priority',
                     'boundary', 'cwd', 'agent', 'brief', 'project_root', 'source_cwd', 'source_machine')
 
@@ -1527,6 +1562,59 @@ def finish_line_launch_hold(row):
     return status['reason']
 
 
+def start_reason(row, target, result):
+    """Why this row goes out now and why to this machine, for whoever judges the start."""
+    passed = {**result.get('refused', {}), **result.get('busy', {})}
+    own = passed.pop(target, None)
+    since = time.strftime('%d %b %H:%M UTC', time.gmtime(row['at'])) if row.get('at') else 'an unknown time'
+    return '; '.join(['%s priority, queued since %s' % (row.get('priority') or 'normal', since),
+                      f'{target} is the best ranked machine' + (f' although {own}' if own else ' and has room')]
+                     + [f'not {name}: {why}' for name, why in passed.items()])
+
+
+def automatic_starts():
+    """Each worker the queue started without an agent's own command, oldest first, from the event log. A launch that was
+    given back to the queue before any worker ran is none. Reads line by line: the log holds hundreds of megabytes."""
+    import orchestrator_log
+    kinds = ('"queue-launch-placement"', '"queue-started"', '"queue-requeued"')
+    placed, workers, returned = {}, {}, set()
+    try:
+        log = open(orchestrator_log.log_path(), encoding='utf-8', errors='replace')
+    except OSError:
+        return []
+    with log:
+        for line in log:
+            if not any(kind in line for kind in kinds):
+                continue
+            try:
+                r = json.loads(line)
+                kind, claim = r['t'], r['decision_id']
+            except (ValueError, KeyError, TypeError):
+                continue
+            if kind == 'queue-launch-placement' and r.get('path'):
+                placed[claim] = r
+            elif kind == 'queue-started':
+                workers[claim] = r.get('worker')
+            elif kind == 'queue-requeued':
+                returned.add(claim)
+    return [dict({k: r.get(k) for k in ('at', 'path', 'label', 'reason')}, machine=r.get('to'), worker=workers.get(claim))
+            for claim, r in placed.items() if claim in workers or claim not in returned]
+
+
+def cmd_starts(args):
+    rows, seen = automatic_starts(), Counter()
+    if args.json:
+        print(json.dumps(rows, indent=2))
+        return 0
+    for r in rows:
+        seen[r['path']] += 1
+        print(' | '.join([r['at'], '%s #%d' % (r['path'], seen[r['path']]), r['label'], r['machine'],
+                          r['worker'] or 'worker not confirmed', r['reason'] or 'no reason recorded']))
+    if not rows:
+        print('no automatic start on record')
+    return 0
+
+
 def prepare_launch(args):
     """Revalidate a claimed row and run its single reserved launch through the normal worker entry point."""
     import worker_launch
@@ -1600,7 +1688,8 @@ def prepare_launch(args):
     with alloc.migration_log(history=False) as (_, append):
         append(dict(t='queue-launch-placement', decision_id=args.claim, at=alloc.now(), label=row['label'],
                     to=p['name'], unavailable_checkouts=excluded, load_before=alloc.load_snapshot(loads),
-                    predicted_load_after=alloc.predicted_loads(list(machines.values()), loads, p['name'])))
+                    predicted_load_after=alloc.predicted_loads(list(machines.values()), loads, p['name']),
+                    path=getattr(args, 'path', None), reason=start_reason(row, p['name'], result)))
     write(rows)
     agent = result['agent']
     launch_args = argparse.Namespace(name=name, on='here' if p['local'] else p['name'],
@@ -2565,6 +2654,10 @@ def discover_event_work(rows, root, project, boundary, prs, obligations_rows, te
     # A merged PR's due watch check waits only for a terminal still working on it, never for its idle merge worker.
     watched = {n for n, held in sources.items() if any(t.get('status') not in ('idle', 'done') for t in held)}
     for o in obligations_rows:
+        watcher = o.get('source') == 'product' and o.get('pr') and pr_watcher(o['pr'], terms, root)
+        if watcher:
+            waiting[project + '/ob/' + str(o['id'])] = f'{WATCH_HOLD} ({watcher})'
+            continue
         owner = o.get('owner')
         own = o.get('kind') == 'self' or obligations.owner_kind(owner) == 'self'
         actionable = o.get('status') in ('worker', 'overdue') or (
@@ -2599,7 +2692,7 @@ def discover_event_work(rows, root, project, boundary, prs, obligations_rows, te
             continue
         offer('ob/' + str(o['id']), 'ob ' + str(o['id']),
               ask_watch.ask_brief(o),
-              str(o.get('item', '')) + '/' + str(o.get('next', '')), constraints, owner)
+              str(o.get('item', '')).replace(obligations.merge_commit(o), '') + '/' + str(o.get('next', '')), constraints, owner)
     # Native active and human holds apply equally to matching previously parked PR rows.
     held_numbers = human_prs | set(sources)
     eligible = [r for r in eligible if r.get('source_id') or
@@ -2754,7 +2847,9 @@ def reconcile_event(args):
         return decision
     asked = now_ts()
     with redirect_stdout(io.StringIO()) as output:
-        rc = cmd_launch(argparse.Namespace(claim=claim, wait=5))
+        path = ('clock' if os.environ.get('AGENT_FLEET_CLOCK_EVENT') == '1' else
+                'worker event' if getattr(args, 'drain_capacity', False) else None)
+        rc = cmd_launch(argparse.Namespace(claim=claim, wait=5, path=path))
     actual = next((r for r in alloc.read_parked() if r.get('decision_id') == claim), {})
     bound = bool(actual.get('bound_by')) and actual.get('bound_at', 0) >= asked
     return {**decision, 'launched': rc == 0 and not bound, 'bound': bound, 'retryable': rc != 0 and not actual.get('launch_attempted'), 'result': output.getvalue().strip(),
@@ -2868,7 +2963,10 @@ def cmd_check(args):
         boundary = None
     import worker_liveness
     hc_state = worker_liveness.hc_json(['ls'], timeout=30)
-    terms = agent_terminals(inventory=hc_state.get('terminals') or [])
+    terms = agent_terminals(inventory=hc_state.get('terminals') or [],
+                            verify_bindings=any(WATCH_ROW.match(r.get('label') or '') and
+                                                r.get('state', 'queued') in alloc.FILLABLE for r in rows))
+    hold_watched(rows, terms)
     # A live worker already doing a row owns it before anything is handed out (no second copy).
     bound = bind_live_owners(rows, terms, now_ts(), apply=args.apply)
     # A read-only check previews the settled rows, so it never prints a launch command for finished work.
@@ -2929,7 +3027,12 @@ def main(argv=None):
     p.set_defaults(fn=cmd_report)
     p = sub.add_parser('launch', help='revalidate and launch one claimed queue row, then bind its address')
     p.add_argument('--claim', required=True)
+    p.add_argument('--path', help='set by a caller that launches by itself, never by hand: its name for `starts`')
     p.set_defaults(fn=cmd_launch)
+    p = sub.add_parser('starts', help='read-only: every start the queue made by itself, oldest first: time, path (clock, '
+                       'worker event: a finished worker or another session event, check --apply), row, machine, worker, reason')
+    p.add_argument('--json', action='store_true')
+    p.set_defaults(fn=cmd_starts)
     p = sub.add_parser('reclaim', help='requeue an uncertain launch after verifying terminal absence')
     p.add_argument('--claim')
     p.add_argument('--confirmed-absent', action='store_true')
@@ -2959,6 +3062,8 @@ def main(argv=None):
     if args.cmd == 'reconcile':
         if args.drain_capacity and not args.event_id:
             ap.error('--drain-capacity requires a stable --event-id')
+        return args.fn(args)
+    if args.cmd == 'starts':    # reads the log only, so it takes no queue lock
         return args.fn(args)
     if args.cmd in ('launch', 'reclaim'):
         try:

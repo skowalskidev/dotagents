@@ -338,7 +338,9 @@ regressions replay a worker at five times its core count beside a cool capable w
     the task itself still goes where its priority says.
 
   A high or low placement holds its machine for `PRIORITY_HOLD_MINUTES` (120) in `reservations.json`; run
-  `machine_allocator.py release --label <label>` when the task ends. `place` and `balance-audit` print a
+  `machine_allocator.py release --label <label>` when the task ends. While the Orchestrator's own priority job runs,
+  `machine_allocator.py priority-job --machine <m> --label <what> --hours <h>` makes that machine full for every other queue
+  row; it ends by itself, or earlier with `--clear`. `place` and `balance-audit` print a
   `move:` / `PRIORITY MOVE:` line for each held task that sits wrong: high work on a machine past its busy
   line while another machine is under its own, and low work on the orchestrator while a worker can take it.
   Act on each one: `should-move --priority high|low` for queued work; running work uses the costed
@@ -882,6 +884,8 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   `BOUND: "<row>" to live worker <addr>` for a row a live terminal already works (its name or
   `<name>-<claim>`, `queue.label`, merge PR, brief text or brief file). TEST: the queue never starts a
   second worker for a row (the fix for one parked change built twice, #2624 by hand and #2625 from the queue).
+  A worker that watches a merged PR says so with `hc label <address> queue.pr=<N> queue.role=verifier queue.state=waiting
+  queue.on="<event>"`; the queue then starts no second one for that PR.
 - **DO let each row's source settle it; never clear finished rows by hand.** `reconcile` and `check --apply`
   run `settle_rows` first. A generated or `merge-N` row retires when its PR itself reads MERGED or CLOSED, or
   the obligation journal ended its item. A hand-written row that names a finished PR waits for a look, because
@@ -972,6 +976,7 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   owners, launch receipts, explicit human holds, quota, platform and credential requirements; never infer
   missing constraints. Placement uses current fleet headroom and CPU capability; memory pressure
   refuses new heavy work. Running work retains the costed migration gate and measured stop.
+  `work_queue.py starts` lists every start the queue made by itself, oldest first: time, path, row, machine, worker, reason.
   TEST: a running item plus a held head cannot suppress a ready conflicting PR or eligible obligation
   on a cool capable worker; a repeated event or renamed PR cannot duplicate its launch. Observe no
   capable machine idle over 15 minutes beside eligible work in the next 3 real event windows.

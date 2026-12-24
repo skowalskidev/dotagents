@@ -900,6 +900,139 @@ class ProactiveReconciliation(unittest.TestCase):
             self.assertEqual(wq.reconcile_event(args), {'duplicate': True})
             launch.assert_called_once()
 
+    def start_by_itself(self, event, clock=False, obligation_rows=(), terms=(), labels=None):
+        """One real reconcile event against this queue with a fake native start: (result, addresses started)."""
+        import argparse
+        from contextlib import ExitStack
+        started = []
+        def start(request, *, placement, before_start, parent_scope=None):
+            before_start()
+            started.append('box/t%d' % (90 + len(started)))
+            return 0, {'address': started[-1]}
+        with ExitStack() as stack:
+            for target, value in [('worker_launch.repo_boundary', 'work'), ('worker_liveness.hc_json', {'terminals': list(terms)}),
+                                  ('obligations.collect', (list(obligation_rows), 0)), ('obligations._ledger_text', ''),
+                                  ('worker_launch.checkout_origin', 'git@example.test:team/test.git'),
+                                  ('scheduled_tasks.observer_parent', 't1')]:
+                stack.enter_context(patch(target, return_value=value))
+            stack.enter_context(patch('worker_launch.targets', side_effect=lambda on, run: (on, on)))
+            stack.enter_context(patch('worker_launch.destination_cwd', side_effect=lambda cwd, on, run, **kw: cwd))
+            stack.enter_context(patch.object(wq, 'open_prs', return_value=[]))
+            stack.enter_context(patch.object(wq, 'terminal_labels', side_effect=lambda *a, **kw: labels))
+            stack.enter_context(patch('worker_launch.launch', side_effect=start))
+            stack.enter_context(patch.dict(os.environ, AGENT_FLEET_CLOCK_EVENT='1' if clock else '0'))
+            result = wq.reconcile_event(argparse.Namespace(root=self.row['cwd'], session='s', event_id=event,
+                                                           drain_capacity=True, json=True))
+        return result, started
+
+    def listed(self):
+        """What `work_queue.py starts` prints, one list of fields per line."""
+        out = io.StringIO()
+        with patch('sys.stdout', out), patch('sys.stderr', io.StringIO()):
+            try:
+                rc = wq.main(['starts'])
+            except SystemExit as exc:
+                rc = exc.code
+        self.assertEqual(rc, 0, 'no command lists the starts the queue made by itself')
+        return [line.split(' | ') for line in out.getvalue().splitlines()]
+
+    def test_each_automatic_start_writes_one_line_with_its_path_and_a_start_by_hand_none(self):
+        import argparse
+        import ask_watch
+        root = self.row['cwd']
+        def queue(label):
+            wq.write([dict(row(label), cwd=root, project_root=root, agent='codex', platform='any', kind='general', at=1766534400)])
+        queue('from the clock')
+        self.assertEqual(self.start_by_itself('e1', clock=True)[1], ['box/t90'])
+        queue('from a finished worker')
+        self.assertEqual(self.start_by_itself('e2')[1], ['box/t90'])
+        def native(request, *, placement, before_start):
+            before_start()
+            return 0, {'address': 't7'}
+        for label, launch in (('from the check', None), ('by hand', ['launch', '--claim', 'claim123'])):
+            wq.write([dict(self.row, label=label)])
+            argv = []
+            ask_watch.run_actions(['claim123'], [], start=lambda command, log: argv.extend(command[2:]))
+            with patch('worker_launch.launch', side_effect=native), patch.object(wq, 'agent_terminals', return_value=[]), \
+                    patch('sys.stdout', io.StringIO()):
+                self.assertEqual(wq.main(launch or argv), 0)
+            wq.alloc._write_rows(wq.alloc.reservations_path(), [])
+        lines = self.listed()
+        self.assertEqual([line[1:5] for line in lines], [
+            ['clock #1', 'from the clock', 'box', 'box/t90'],
+            ['worker event #1', 'from a finished worker', 'box', 'box/t90'],
+            ['check --apply #1', 'from the check', 'mac', 't7']], lines)
+        self.assertRegex(lines[0][0], r'^20\d\d-\d\d-\d\dT')
+        self.assertIn('normal priority, queued since 24 Dec 00:00 UTC; box is the best ranked machine', lines[0][5])
+
+    def test_a_start_from_the_check_names_its_path_machine_and_what_was_passed_over(self):
+        def native(request, *, placement, before_start):
+            before_start()
+            return 0, {'address': 't7'}
+        with patch('worker_launch.launch', side_effect=native), patch.object(wq, 'agent_terminals', return_value=[]), \
+                patch('sys.stdout', io.StringIO()):
+            self.assertEqual(wq.cmd_launch(type(self.args)(claim='claim123', path='check --apply')), 0)
+        line, = self.listed()
+        self.assertEqual(line[1:5], ['check --apply #1', 'run pinned suite', 'mac', 't7'])
+        self.assertIn('not box: pinned to mac', line[5])
+
+    def test_a_launch_given_back_before_any_worker_ran_is_no_start(self):
+        with patch('worker_launch.launch', return_value=(1, {'error': 'refused'})), \
+                patch.object(wq, 'agent_terminals', return_value=[]), patch('sys.stdout', io.StringIO()):
+            self.assertEqual(wq.cmd_launch(type(self.args)(claim='claim123', path='clock')), 1)
+        self.assertEqual(self.listed(), [['no automatic start on record']])
+
+    def test_a_merged_pr_with_a_live_watcher_gets_no_second_one(self):
+        """24 Dec 2026, 00:21 UTC: the clock started a second worker for a merged PR whose check already had an owner."""
+        due = dict(id='product-missing-2723-' + 'a' * 40, source='product', pr='2723', owner='orchestrator', kind='self',
+                   state='open', status='overdue', watch_due=True, since=wq.now_ts(), item='Verify merged PR #2723 on production',
+                   next='Watch check')
+        agent = dict(address='t17', name=None, state='live', agent='claude-code', cwd=self.row['cwd'])
+        waits = {'queue.pr': '2723', 'queue.role': 'verifier', 'queue.state': 'waiting', 'queue.on': 'the next real sale'}
+        cases = [('waits for a real event', 'idle', waits, 0), ('works on it', 'working', dict(waits, **{'queue.state': 'active'}), 0),
+                 ('ownership unreadable', 'idle', None, 0), ('its idle merge worker', 'idle', {'queue.pr': '2723'}, 1),
+                 ('replaced', 'idle', dict(waits, **{'queue.state': 'superseded'}), 1),
+                 ('watches another PR', 'idle', dict(waits, **{'queue.pr': '2724'}), 1)]
+        for what, status, labels, starts in cases:
+            with self.subTest(what):
+                parked = dict(row('ob ' + due['id']), cwd=self.row['cwd'], project_root=self.row['cwd'], refilled=True)
+                wq.write([parked])
+                wq.alloc._write_rows(wq.alloc.reservations_path(), [])
+                result, started = self.start_by_itself(what, obligation_rows=[dict(due)], terms=[dict(agent, status=status)], labels=labels)
+                self.assertEqual(len(started), starts, result)
+                kept, = wq.alloc.read_parked()
+                self.assertEqual((kept['label'], kept['state']), (parked['label'], 'running' if starts else 'queued'))
+                if not starts and labels:
+                    self.assertIn('already watches this PR on production (t17)', kept['discovery_hold'])
+
+    def test_a_priority_job_fills_its_machine_for_every_other_row_until_it_ends_or_is_taken_back(self):
+        root = self.row['cwd']
+        def command(*argv):
+            with patch('sys.stdout', io.StringIO()) as out, patch('sys.stderr', io.StringIO()):
+                try:
+                    return wq.alloc.main(['priority-job', '--machine', 'box', '--label', 'big suite', *argv]), out.getvalue()
+                except SystemExit as exc:
+                    return exc.code, out.getvalue()
+        def pick(label='other'):
+            rows = [dict(row(label), agent='codex', cwd=root)]
+            chosen, placed, why = wq.select(rows, MACHINES, {'box': dict(LOAD), 'mac': dict(LOAD, load_per_core=2)}, wq.now_ts())
+            return placed and placed['placements'][0]['name'], why
+        self.assertEqual(pick()[0], 'box')
+        self.assertEqual(command('--hours', '1')[0], 0)
+        machine, why = pick()
+        self.assertIsNone(machine)
+        self.assertIn('box full: priority job "big suite" of the Orchestrator until', why)
+        self.assertEqual(pick('big suite')[0], 'box')      # its own queue row still goes there
+        later = wq.now_ts() + 3601
+        with patch.object(wq, 'now_ts', return_value=later):
+            self.assertEqual(pick()[0], 'box')             # it ends by itself
+        wq.write([dict(row('other'), cwd=root, project_root=root, agent='codex', platform='linux', kind='general')])
+        self.assertEqual(self.start_by_itself('while it runs')[1], [])
+        self.assertEqual(command('--clear')[0], 0)
+        self.assertEqual(command('--clear')[0], 1)
+        self.assertEqual(self.start_by_itself('taken back')[1], ['box/t90'])
+        self.assertNotIn(command('--hours', '25')[0], (0, None))
+
     def test_genuine_ci_failure_fills_cool_host_past_held_and_running_work_once(self):
         import argparse
         from contextlib import ExitStack
@@ -2432,12 +2565,12 @@ class NoDuplicateLaunch(unittest.TestCase):
         return {'address': address, 'name': name, 'state': 'live', 'status': status, 'agent': 'claude-code',
                 'labels': labels}
 
-    def check(self, terms):
+    def check(self, terms, items=()):
         """`work_queue.py check --apply` against this queue and live inventory; (output, launches started)."""
         args = self.argparse.Namespace(root=str(self.root), apply=True, json=False)
         started = []
         out = io.StringIO()
-        with patch('obligations.collect', return_value=([], None)), patch('obligations._ledger_text', return_value=''), \
+        with patch('obligations.collect', return_value=(list(items), None)), patch('obligations._ledger_text', return_value=''), \
                 patch.object(wq, 'open_prs', return_value=[]), patch.object(wq, 'quota_hold', return_value=False), \
                 patch('worker_launch.repo_boundary', return_value='work'), patch('worker_launch.identity', return_value={}), \
                 patch.object(wq, 'agent_terminals', return_value=terms), \
@@ -2448,6 +2581,17 @@ class NoDuplicateLaunch(unittest.TestCase):
                 patch('worker_launch.launch', side_effect=AssertionError('second launch')), patch('sys.stdout', out):
             wq.cmd_check(args)
         return out.getvalue(), started
+
+    def test_the_check_hands_out_no_second_watch_of_a_merged_pr(self):
+        """The same rule at `check --apply`: it reads who is bound and never trusts a binding it could not read."""
+        waits = {'queue.pr': '2723', 'queue.role': 'verifier', 'queue.state': 'waiting', 'queue.on': 'the next real sale'}
+        for labels, state in ((waits, 'queued'), (None, 'queued'), ({'queue.pr': '2723'}, 'running')):
+            wq.write([dict(row('ob product-missing-2723-abc', at=990), cwd=str(self.root))])
+            output, _ = self.check([dict(self.term('t17', None, 'idle', labels))], [dict(
+                id='product-missing-2723-abc', source='product', pr='2723', state='open', status='overdue', owner='orchestrator',
+                kind='self', watch_due=True, since=990, item='Verify merged PR #2723 on production', next='Watch check')])
+            self.assertEqual(wq.alloc.read_parked()[0]['state'], state, output)
+        self.assertNotIn('discovery_hold', wq.alloc.read_parked()[0])
 
     def test_a_failed_pr_read_never_releases_a_held_pr_row_at_a_turn_boundary(self):
         held = dict(row('#2339 t', at=990), cwd=str(self.root), brief='Continue PR #2339', discovery_hold=wq.PR_UNREAD)

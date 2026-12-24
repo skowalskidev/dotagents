@@ -2421,6 +2421,10 @@ def deploy_watch_contract():
         def view(number,at):
             return next((r for r in ob.collect(root,'',now=at,facts={})[0] if r['pr']==str(number)),{})
         check(whys(live+60)==['#4 deploy failed'],'a fresh merge was reported before anything was due')
+        named=view(4,live+60)
+        check(named['item']=='Verify merged PR #4 on production (merge commit '+sha(4)[:12]+')' and named['id']=='product-missing-4-'+sha(104),
+              f"the row names the branch's last commit only: {named['item']}")
+        check(items()['4']['item']=='Verify merged PR #4 on production','the stored row was rewritten')
         for number in (1,2,3,5,6):
             ob.product_smoke(root,number,'pass','the list opened and showed five rows',live+120)
         check({n for n,r in items().items() if r['state']=='open'}=={'1','4','6'},
@@ -2443,6 +2447,11 @@ def deploy_watch_contract():
         idle=dict(address='m/t2',name='merge-1',status='idle',labels={'queue.pr':'1'})
         first=offered(live+20*60,[idle]).get('1',{})
         check('Watch check +15 min' in first.get('brief',''),'an idle merge worker kept the due check from the queue')
+        check('(merge commit '+sha(1)[:12]+')' in first['brief'],'the worker is not told which commit runs on production')
+        with patch.object(ob,'merge_commit',return_value='',create=True):
+            before=offered(live+20*60,[idle])['1']
+        check((first['label'],first['source_generation'])==(before['label'],before['source_generation']),
+              'naming the commit made every known row look like new work')
         check('1' not in offered(live+20*60,[dict(idle,status='working')]),'a check was given out beside a worker still on that PR')
         check(whys(live+20*60)==['#4 deploy failed'],'a check due five minutes ago was already called late')
         check(whys(live+50*60)==['#1 watch check +15 min overdue','#4 deploy failed','#6 watch check +15 min overdue'],

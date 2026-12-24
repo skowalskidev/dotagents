@@ -1623,6 +1623,11 @@ def product_smoke(root,number,result,evidence,now=None):
     return f"#{number} smoke {result} recorded"
 
 
+def merge_commit(row):
+    """What a merged PR's row adds to its text: its id carries the branch's last commit, production runs the merge's."""
+    return f" (merge commit {row['merge_sha'][:12]})" if row.get('source')=='product' and row.get('merge_sha') else ''
+
+
 def beside_watch(item,landed_at,merge_sha):
     """The watch row of a PR whose own row carries a frozen acceptance plan: that plan keeps its row, smoke and closing."""
     return dict(t='open',id='product-watch-'+item['pr']+'-'+item['head'],source='product',session='',repo=item['repo'],pr=item['pr'],
@@ -2531,7 +2536,7 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
             continue
         if o.get("source") not in ("symptom","product") and not complete and o.get("pr") and prs.get(o["pr"]) in ("MERGED", "CLOSED"):
             continue
-        d = {**o, "id": o["id"], "source": o.get("source", "handoff"), "owner": o.get("owner", "t1"), "item": o["item"],
+        d = {**o, "id": o["id"], "source": o.get("source", "handoff"), "owner": o.get("owner", "t1"), "item": o["item"].replace(merge_commit(o), "") + merge_commit(o),
              "next": o.get("next", ""), "since": o["since"], "pr": o.get("pr", ""), "reason": o.get("reason", "")}
         kind = owner_kind(d["owner"])
         if o.get("after") and o["state"] == "open":

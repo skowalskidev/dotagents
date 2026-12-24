@@ -178,7 +178,7 @@ class Actions(unittest.TestCase):
     def test_launch_and_reclaim_commands(self):
         calls = []
         aw.run_actions(['c1'], ['c2'], start=lambda argv, log: calls.append(argv[2:]))
-        self.assertEqual(calls, [['launch', '--claim', 'c1'], ['reclaim', '--claim', 'c2', '--confirmed-absent']])
+        self.assertEqual(calls, [['launch', '--claim', 'c1', '--path', 'check --apply'], ['reclaim', '--claim', 'c2', '--confirmed-absent']])
 
     def test_uncertain_launch_is_reclaimed(self):
         _, launches, reclaims, _, _ = run([ORDER], [dict(CLAIMED, launch_attempted=True)])

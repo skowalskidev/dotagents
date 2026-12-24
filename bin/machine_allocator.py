@@ -30,6 +30,8 @@ Commands (all read-only on the machines; only the registry and the timing log ar
   ab-plan --runs N [--seed S] interleaved A/B order for a timing comparison on a loaded machine (ABBA blocks)
   ab-verdict --a FILE --b FILE [--tolerance 0.02]
                               paired comparison of interleaved runs: median B/A ratio, B-faster share, no-slower
+  priority-job --machine M --label L [--hours 2] [--clear]
+                              a priority job of the Orchestrator runs there: full for every other queue row until then
   park --label L --state paused|queued [--priority P] [--machine M] [--worker ADDR]
                               record a paused or queued heavy task for `fill`
   unpark --label L            drop it (finished, cancelled, resumed by hand)
@@ -189,6 +191,7 @@ RESERVE_MINUTES = 10  # a just-started session shows in the 1-minute load averag
 # How long a high or low placement stays visible to later placements (the load charge still ends at RESERVE_MINUTES):
 # long enough to cover a typical agent task; `release --label` ends it when the task finishes earlier.
 PRIORITY_HOLD_MINUTES = 120
+PRIORITY_JOB_MAX_HOURS = 24  # a written-down priority job always ends by itself
 # ONE priority model for placement, preemption and resume (references/parallelization.md § Place tasks across machines).
 # live: Simon is waiting on it in real time (a live walk, a preview he is looking at, a fix he just reported); it
 # ranks above high, places like high, never queues behind a long step (route_live) and is acknowledged within
@@ -2269,6 +2272,9 @@ def queued_placement(row, machines, loads, held=()):
                 needs=row.get('needs') or [], succeeds_on=row.get('succeeds_on'))
     if isinstance(task['needs'], str):
         task['needs'] = parse_needs(task['needs'])
+    booked = {r['name']: r['full'] for r in held if r.get('full') and r.get('label') != row.get('label')}
+    if booked:  # the Orchestrator's own priority job fills its machine for every other row
+        row = dict(row, _unavailable_checkouts={**(row.get('_unavailable_checkouts') or {}), **booked})
     return place(machines, loads, task, held=held, queue_row=row)
 
 
@@ -3680,6 +3686,33 @@ def cmd_release(args):
     return 0 if len(kept) != len(rows) else 1
 
 
+def cmd_priority_job(args):
+    """Write down, or with --clear take back, a priority job of the Orchestrator on one machine. It is a priority hold in
+    reservations.json that ends by itself; while it is on, queued_placement sends no other queue row there."""
+    machine = machine_alias(read_registry(), args.machine)
+    if not machine:
+        raise SystemExit('no registered machine %s' % args.machine)
+    if not 0 < args.hours <= PRIORITY_JOB_MAX_HOURS:
+        raise SystemExit('--hours takes more than 0 and at most %d; write it down again if it runs longer' % PRIORITY_JOB_MAX_HOURS)
+    now_ts = time.time()
+    path = reservations_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(str(path) + '.lock', 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        rows = _rows(now_ts)
+        kept = [r for r in rows if not (r.get('full') and r['name'] == machine['name'] and r.get('label') == args.label)]
+        until = now_ts + args.hours * 3600
+        said = time.strftime('%d %b %H:%M UTC', time.gmtime(until))
+        _write_rows(path, kept if args.clear else kept + [
+            {'name': machine['name'], 'label': args.label, 'hold': until,
+             'full': 'full: priority job "%s" of the Orchestrator until %s' % (args.label, said)}])
+    if args.clear:
+        print('priority job %s on %s: %s' % (args.label, machine['name'], 'taken back' if len(kept) != len(rows) else 'none on record'))
+        return 0 if len(kept) != len(rows) else 1
+    print('priority job %s on %s until %s: the queue starts nothing else there' % (args.label, machine['name'], said))
+    return 0
+
+
 def cmd_park(args):
     """Record a paused or queued heavy task so `fill` resumes it when capacity frees, never prose memory."""
     import agent_setup
@@ -4700,6 +4733,13 @@ def main(argv=None):
     p = sub.add_parser('release', help='end the priority hold of a finished task placed with --label; exit 1 if none')
     p.add_argument('--label', required=True)
     p.set_defaults(fn=cmd_release)
+    p = sub.add_parser('priority-job', help='a priority job of the Orchestrator runs on this machine: it counts as full for '
+                       'every other queue row until --hours pass or --clear')
+    p.add_argument('--machine', required=True)
+    p.add_argument('--label', required=True, help='what the job is; its own queue row of this label still fits')
+    p.add_argument('--hours', type=float, default=PRIORITY_HOLD_MINUTES / 60)
+    p.add_argument('--clear', action='store_true', help='take it back before its time')
+    p.set_defaults(fn=cmd_priority_job)
     p = sub.add_parser('park', help='record a paused or queued heavy task for `fill` to resume when capacity frees')
     p.add_argument('--label', required=True)
     p.add_argument('--state', required=True, choices=('paused', 'queued'))

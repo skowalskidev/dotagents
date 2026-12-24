@@ -307,7 +307,7 @@ def run_actions(launches, reclaims, start=start_detached):
     log = state_path().with_name('ask-watch.log')
     queue = str(HERE / 'work_queue.py')
     for claim in launches:
-        start([sys.executable, queue, 'launch', '--claim', claim], log)
+        start([sys.executable, queue, 'launch', '--claim', claim, '--path', 'check --apply'], log)
     for claim in reclaims:
         start([sys.executable, queue, 'reclaim', '--claim', claim, '--confirmed-absent'], log)
 
