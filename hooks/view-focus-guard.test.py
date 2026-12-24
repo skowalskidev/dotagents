@@ -176,6 +176,13 @@ def test_a_broken_guard_never_stops_a_command():
         check(p.returncode == 0 and not p.stdout, "passes: malformed payload " + raw[:40])
 
 
+def test_w_is_a_filter_only_when_gh_lists_runs():
+    # gh's own help: `run list -w` filters by workflow; -w opens the browser on every other command that has it.
+    check(not g.view_changes("gh run list -w deploy.yml --limit 5"), "passes: the runs of one workflow, read alone")
+    for command in ("gh run list -w deploy.yml --web", "gh run view 5 -w", "gh pr view 12 -w", "gh workflow view 3 -w"):
+        check(g.view_changes(command), "still denied: " + command)
+
+
 def test_code_that_only_quotes_the_call():
     quoted = "python3 - <<'E'\nfrom pathlib import Path\np = Path('x.py')\np.write_text(p.read_text().replace('a', \"\"\"subprocess.run(['open', url])\"\"\"))\nE"
     reads = "python3 - <<'E'\nrows = [l for l in open('notes.md')]\nprint(rows)\nE"
@@ -191,6 +198,7 @@ def test_code_that_only_quotes_the_call():
         check(g.view_changes(text), "still found: " + name)
 
 
+test_w_is_a_filter_only_when_gh_lists_runs()
 test_code_that_only_quotes_the_call()
 test_no_program_moves_his_view()
 test_a_broken_guard_never_stops_a_command()
