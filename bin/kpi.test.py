@@ -567,6 +567,13 @@ def test_a_request_is_one_message_he_typed_counted_once_on_its_day():
             with open(kpi.PROJECTS / "p" / "launched.jsonl", "a") as more:
                 more.write(json.dumps(user("one more", at(0.1))) + "\n")
             check(kpi.trend(7, now=now)["current"]["requests"] == 12 + kpi.AGAIN, "the brief stays left out when its chat is read on")
+            mark = {"type": "derived-from", "sessions": [{"type": "claude_code_session", "id": "x", "via": "subprocess"}]}
+            chat("desktop", start, dict(user("Build me a calendar with an export button and a dark theme, please.", at(0.3 - second)), entrypoint="claude-desktop"))
+            chat("desktop2", start, dict(user("Now a week view with holidays in a second colour, please.", at(0.3 - second)), entrypoint="claude-desktop"))
+            chat("marked", mark, start, user("Go.", at(0.3 - 10 * second)))
+            got = kpi.trend(7, now=now)
+            check((got["current"]["requests"], got["excludedSessions"].get("agentBriefs")) == (14 + kpi.AGAIN, 3),
+                  f"a message sent from the desktop app is his; a chat another chat started is not: {got['current']['requests']}, {got['excludedSessions']}")
             kept = "".join(f.read_text() for f in kpi.CACHE.iterdir())
             check("footer" not in kept, "none of his words are kept")
         finally:

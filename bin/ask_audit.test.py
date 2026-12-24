@@ -309,6 +309,18 @@ class BriefsAreNotHisWords(unittest.TestCase):
         self.assertEqual([d["kind"] for d in briefs], ["brief"])
         self.assertEqual(aa.audit([], briefs, NOW, fake([], {}))[1]["briefs"], 1)
 
+    def test_the_desktop_app_starts_a_chat_with_his_message(self):
+        at, kind, row = self.typed(1, self.BRIEF)
+        self.assertEqual(len(self.read(self.START, (at, kind, dict(row, entrypoint="claude-desktop")))[0]), 1)
+
+    def test_a_chat_that_another_chat_started_begins_with_an_agents_message(self):
+        mark = (0, "derived-from", {"sessions": [{"type": "claude_code_session", "id": "x", "via": "subprocess"}]})
+        short = self.typed(10, "Go.")
+        self.assertEqual(len(self.read(self.START, short)[0]), 1, "at typing speed it is his")
+        self.assertEqual([len(part) for part in self.read(mark, self.START, short, self.typed(20, "stop"))], [1, 1])
+        self.assertEqual([len(part) for part in self.read((10, *mark[1:]), short)], [0, 1], "no earlier time is needed beside the mark")
+        self.assertEqual(len(self.read(mark, self.START, self.typed(60, "Go."))[0]), 1, "nobody launches a chat and waits a minute")
+
     def test_what_a_person_could_have_typed_stays_his(self):
         for rows, why in (([self.START, self.typed(60, self.BRIEF)], "after a minute"), ([self.START, self.typed(20, "add the export button")], "at typing speed"),
                           ([self.START, self.typed(4, f"<pasted_content id=\"1\">{self.BRIEF}</pasted_content>")], "a pasted block"), ([self.typed(4, self.BRIEF)], "nothing before it")):

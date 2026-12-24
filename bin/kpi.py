@@ -200,7 +200,7 @@ def session_metrics(path, own_text=None, start=0):
     except OSError:
         return None
     own_text, upto = own_text or _typed_reader(), start
-    requests, cur, began = [], None, None
+    requests, cur, began, marked = [], None, None, False
     last_run, last_edit, step, seen_ids = {}, 0, 0, set()
     for line in lines:
         at, upto = upto, upto + len(line)
@@ -210,12 +210,13 @@ def session_metrics(path, own_text=None, start=0):
             continue
         stamp = _parse_ts(e.get("timestamp", "")) if e.get("timestamp") else None
         before, began = began, began or stamp
+        marked = marked or began is None and _module("typed_messages").from_another_chat(line)
         typed = _is_typed(e, own_text)
         if typed and _sent_by_agent(typed, stamp):
             continue
         if typed:
             later = bool(requests or start)
-            cur = {"at": at, "brief": not later and _module("typed_messages").launched_opener(e, typed, before), "key": hashlib.sha256(typed.encode()).hexdigest()[:16], "start": stamp, "end": stamp, "turns": set(), "tools": 0, "repeats": 0, "stops": 0,
+            cur = {"at": at, "brief": not later and _module("typed_messages").launched_opener(e, typed, before, marked), "key": hashlib.sha256(typed.encode()).hexdigest()[:16], "start": stamp, "end": stamp, "turns": set(), "tools": 0, "repeats": 0, "stops": 0,
                    "polls": 0, "agents": 0, "edits": 0, "tokensOut": 0,
                    "correction": bool(later and CORRECTION.search(typed)), "reask": bool(later and REASK.search(typed)),
                    "answerCorrected": bool(later and CHALLENGE.search(typed)), "stepUnneeded": False}

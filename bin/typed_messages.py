@@ -301,14 +301,25 @@ def stamped(line):
 LAUNCH_S, TYPING_CPS = 30, 5
 
 
-def launched_opener(row: dict, text: str, began) -> bool:
+def from_another_chat(line) -> bool:
+    """Claude Code's own mark at the top of a chat that another chat started (raw transcript line)."""
+    return b'"derived-from"' in line and b'"subprocess"' in line
+
+
+def launched_opener(row: dict, text: str, began, marked=False) -> bool:
     """True when the FIRST message of a chat came from a launcher: Claude Code marks an agent's brief as typed by a human.
     `text` is that message as the caller reads it, `began` the time of the chat's first stamped row before it. Over 146 chats of
     7 days (24 Dec 2026) such briefs came 0 to 22 s after that row, faster than anyone types; the one chat he opened himself had
-    its first message after 60 s. With no row before it nothing was measured, and a pasted block is quick by nature: both stay his."""
+    its first message after 60 s. With no row before it nothing was measured, and a pasted block is quick by nature: both stay his.
+    The desktop app starts a chat with the message he sends, so there speed says nothing; it left out his first message in 17 chats.
+    `marked` (from_another_chat) needs no typing speed, only that nobody waited before the first message."""
     at = _epoch(row.get("timestamp") or "")
     raw = _content_text((row.get("attachment") or {}).get("prompt") or (row.get("message") or {}).get("content") or "")
-    if at is None or began is None or "<pasted_content" in raw:
+    if at is None:
+        return False
+    if marked:
+        return began is None or 0 <= at - began <= LAUNCH_S
+    if began is None or row.get("entrypoint") == "claude-desktop" or "<pasted_content" in raw:
         return False
     return 0 <= at - began <= LAUNCH_S and len(text) > TYPING_CPS * (at - began)
 

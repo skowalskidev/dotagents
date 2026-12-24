@@ -213,13 +213,14 @@ def read_chats(root, since, until):
     for path in (p for d in dirs for p in d.glob("*.jsonl")):
         if path.stat().st_mtime < since:
             continue
-        mine, answers, briefs, first, began = [], [], [], True, None
+        mine, answers, briefs, first, began, marked = [], [], [], True, None, False
         origin_root = str(CONFIG if path.parent.name in config else root)
         with open(path, "rb") as f:
             for line in f:
                 before = began
                 if began is None:
                     began = typed_messages.stamped(line)
+                    marked = marked or typed_messages.from_another_chat(line)
                 reply = b'"end_turn"' in line
                 if not reply and b'"type":"user"' not in line and b'"queued_command"' not in line or b'"tool_result"' in line:
                     continue
@@ -239,7 +240,7 @@ def read_chats(root, since, until):
                     if sent:
                         answers.append({"t": t, "sid": path.stem, "text": sent, "kind": "report"})
                     continue
-                brief, first = first and (path.stem in workers or text.startswith(sub_brief()) or typed_messages.launched_opener(row, text, before)), False
+                brief, first = first and (path.stem in workers or text.startswith(sub_brief()) or typed_messages.launched_opener(row, text, before, marked)), False
                 if brief and since <= t <= until:
                     briefs.append({"t": t, "sid": path.stem, "text": text, "kind": "brief"})
                 if not brief and since <= t <= until and (round(t), text) not in seen:  # a resumed chat repeats its history
