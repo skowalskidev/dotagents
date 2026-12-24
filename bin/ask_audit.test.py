@@ -829,6 +829,13 @@ class EveryOpenAskHasAnOwner(unittest.TestCase):
     def one(self, state, about="project", docs=()):
         return aa.audit(said("add the calendar export button"), list(docs), NOW, fake([{**ask(), "about": about}], {1: (state, [d["id"] for d in docs])}))[0]
 
+    def test_a_withdrawn_row_is_closed_and_no_open_work(self):
+        ob = aa.obligations
+        ob.store_add(self.root, dict(t="open", id="w", source="handoff", item="read the export", next="read it", ts=NOW - 9))
+        ob.store_add(self.root, dict(t="close", id="w", ts=NOW - 5, evidence="withdrawn: the page is gone"))
+        row, = aa.rows(self.root, NOW)
+        self.assertEqual((ob.store_state(self.root)[0]["w"]["state"], row["closed"], row["state"].split(",")[0]), ("withdrawn", True, "closed"))
+
     def test_a_missing_ask_becomes_one_row_in_his_words_and_closes_on_proof(self):
         aa.put_down(self.root, self.one("missing"), NOW)
         self.assertEqual(aa.put_down(self.root, self.one("missing"), NOW + 1), ([], []))

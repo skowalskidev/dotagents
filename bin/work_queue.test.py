@@ -2037,7 +2037,8 @@ class SourceSettlesRow(unittest.TestCase):
         import obligations
         base = dict(state='open', owner='orchestrator', kind='self', status='overdue', next=obligations.TYPED_NEXT, since=self.NOW - 60, source='request')
         items = [dict(base, id='words', item='so all of it will be done like i asked for the export page'), dict(base, id='planned', item='the export page is slow', next='measure the export page for APP-7'),
-                 dict(base, id='order', item='merge the export page', merge_order=True), dict(base, id='watch', item='Reply watch on a thread', source='reply-watch', next='read it')]
+                 dict(base, id='order', item='merge the export page', merge_order=True), dict(base, id='watch', item='Reply watch on a thread', source='reply-watch', next='read it'),
+                 dict(base, id='said', item="I'll read src/export.py at 13:00", source='promise', said=True, next='read it')]
         rows = [dict(row('ob words'), cwd=self.row['cwd'])]
         self.assertEqual([r['label'] for r in self.discover(rows, [], items)[0]], ['ob planned', 'ob order'])
         self.assertEqual(rows[0]['discovery_hold'], wq.TYPED_HOLD)

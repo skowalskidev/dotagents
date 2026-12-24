@@ -405,10 +405,12 @@ class OverdueRowsAcrossRoots(Base):
     def test_an_unchanged_row_is_told_once_and_a_changed_one_again(self):
         self.seed()
         self.assertEqual(self.passing(10100)['overdue_rows']['sent'],1)
-        self.assertEqual(self.passing(10100+7*86400)['overdue_rows']['sent'],0)
+        self.assertEqual(self.passing(10100+3*3600)['overdue_rows']['sent'],0)
+        self.assertEqual(self.passing(10100+7*86400)['overdue_rows']['sent'],1)  # past its deadline: named once more
+        self.assertEqual(self.passing(10100+7*86400+3*3600)['overdue_rows']['sent'],0)
         self.seed(next_check_at=10200)
         self.assertEqual(self.passing(10100+8*86400)['overdue_rows']['sent'],1)
-        self.assertEqual(len(self.sent),2)
+        self.assertEqual(len(self.sent),3)
 
     def test_rows_that_fall_due_one_by_one_share_a_summary_every_two_hours(self):
         self.seed()

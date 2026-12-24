@@ -324,6 +324,15 @@ after a "resend"; "re-read at 13:00 UTC" kept only in chat).
   TEST: `bin/ask_watch.test.py` (the 21 Dec #2561 replay: claimed 11:15, never launched, unnoticed 2 h).
 - DO register a promised later check the moment you promise it: CronCreate for a time ("13:00 UTC",
   "tomorrow"), `obligations.py add "<item>" --next "<action>"` for an event ("after deploy"). The next input reports an unregistered promise.
+- **Every open record has an owner, a next check (a time, or the event in `--after`), a deadline and what proves it.** Simon, 2026-12-24:
+  "Ensure that the config will not drop tasks and will carry on." `add` and every hook fill what is left out by kind (`DUE_H` in
+  `bin/obligations.py`); `--due` and `--proof` set it. "I'll check the export once #N is live" in a reply is written down by the Stop hook,
+  which names the row at the next prompt; one whose act cannot be read is asked about. It keeps what a chat can lose: a named pull request,
+  a message to a person, a time six hours away. A later reply "#N is live and works" closes it, another time moves it. Closed only with a commit, a link, a file, a number
+  that was read or a stated fact: "done" and "merged" are refused, and a merge closes the merge, never the message or the check after it.
+  `--evidence "withdrawn: <why>"` ends one nobody will do. The record of an owner that is gone moves to the lead of its area; one past its
+  deadline shows to its owner, half an hour later to that lead. `obligations.py records` counts what lacks a part (goal 0; daily in
+  `bin/noticed.py`). TEST: `promise_records_contract` in `bin/obligations.test.py`.
 - DO register a conditional ask ("tell X once #N is live", "after #N merges, do Y") the moment it is seen, Simon's
   or relayed: `obligations.py add "<item>" --next "<action>" --after merged:#N[,#M]|deployed:#N`. It waits, then
   each check reads the PR states and turns it OVERDUE once every named PR merged (a `deployed` trigger asks you to
