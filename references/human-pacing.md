@@ -88,6 +88,34 @@ above. Limits:
 screenshot from iphone youerself?", 2026-12-24)
 TEST: each request to him for a picture of his iPhone names the capture that failed right before it.
 
+**DO open every scenario of a test on Simon's phone yourself, iPhone and Android, set up to the part that counts; he
+only looks and judges.** His words, 2026-12-24: "by default, control my phone and set up the test scenario so that I
+don't have to, Do it myself and I can just preview the part that counts".
+1. Prepare the state on the server (account, seed, switches) and pick the address that lands on the part itself: a deep
+   link, an anchor, a query. For a clean sign-in state per round, serve the same page on a new `tailscale serve
+   --https=<port>`: each port is its own origin, so no private tab is needed.
+2. Name what is under test in the scenario's row of the precondition table: `"phone": {"server": "<test address>"}`,
+   plus `"app": "<bundle id or package>"` for a native app. Then run `scenario_preconditions.py begin-walk`.
+3. Before each step, once he is done with the one before, run it from the same folder:
+
+```sh
+python3 ~/.agents/bin/phone_preview.py open --session-id <session-id> --platform ios --device <id> --step <step> --expect "<words on the goal screen>" --look "<what he should look at>"
+```
+
+It opens the page or app, takes a picture, checks that the words are on screen and prints the one `Say:` line for him.
+Exit 3 prints the one `Ask:` line to send him instead. Exit 4 means not proven: view the picture, fix it or name the
+one tap that is left. It has no tap: a part no address reaches is that one named tap. View the picture yourself too,
+read his request in the server log, then delete the picture.
+Limits:
+- Only for a test he is doing with you at that moment, and only the page or app under test.
+- Never unlock the phone, buy, sign in to production, type a password or a real code, change a setting, or open his
+  other apps.
+- Phone locked or in use for something else: ask in one line. An iPhone does not tell which app is in front, so open the
+  first scenario only after he said he is at the phone.
+- When he asks to click through the walk himself, open the entry only and leave every click to him.
+TEST: `bin/phone_preview.test.py` refuses another app, a production address and a phone with no running test, and asks
+when the phone is locked; in a phone walk zero step messages ask him to open a page or an app.
+
 **DO run the cleanup of test data as checked steps of the walk.** List every place the data reached (the
 app, the server record, a connected app such as Apple Health), capture it there BEFORE anything is
 deleted, delete it in one place, then capture what happened in each other place. Reopen the app while the

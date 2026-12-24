@@ -26,6 +26,7 @@ import host_platform
 import wait_beacon
 
 import argparse
+import datetime
 import fcntl
 import hashlib
 import json
@@ -69,6 +70,7 @@ STACK_RESERVE = 1  # stacks' worth of Docker VM memory kept free beyond the meas
 STACK_IDLE_MIN = 60  # a stack with no live session and no change for this long is idle
 STACK_HELD_QUIET_MIN = 120  # a stack a live session holds with no change for this long is named by the watchdog
 STACK_KEEP_MAX_HOURS = 24  # longest keep-until marker a stack owner may set
+STACK_TEST_KEEP_HOURS = 4  # keep-until marker `stack-start` sets: one evening of testing
 STACK_START_GRACE_MIN = 15  # a stack lease counts this long before its containers appear
 PRIORITY_DEFAULT_MIN = 60
 PRIORITY_MAX_MIN = 180
@@ -1551,9 +1553,17 @@ def canonical_workspace(workspace):
     return os.path.realpath(workspace) if os.path.isabs(workspace) else workspace
 
 
+def created_at(text):
+    """Epoch seconds of docker's CreatedAt ("2026-01-31 21:35:10 +0700 +07"), or 0 when it cannot be read."""
+    try:
+        return datetime.datetime.strptime(" ".join(str(text).split()[:3]), "%Y-%m-%d %H:%M:%S %z").timestamp()
+    except ValueError:
+        return 0
+
+
 def observe_stacks():
-    """Running local dev stacks keyed by canonical workspace: {workspace: {"project", "supabase", "ids"}},
-    where "ids" holds the stack's short container ids."""
+    """Running local dev stacks keyed by canonical workspace: {workspace: {"project", "supabase", "ids", "started"}},
+    where "ids" holds the stack's short container ids and "started" when its newest container was created."""
     try:
         fixture = host_fixture("stacks", [])
         if fixture is None:
@@ -1568,11 +1578,12 @@ def observe_stacks():
                 workdir = (labels.get("com.supabase.cli.workdir") or
                            labels.get("com.docker.compose.project.working_dir") or project)
                 fixture.append({"project": project, "workdir": workdir, "supabase": SUPABASE_LABEL in labels,
-                                "id": str(row.get("ID", ""))[:12]})
+                                "id": str(row.get("ID", ""))[:12], "started": created_at(row.get("CreatedAt"))})
         stacks = {}
         for item in fixture:
             stack = stacks.setdefault(canonical_workspace(item["workdir"]), {
-                "project": item["project"], "supabase": bool(item["supabase"]), "ids": []})
+                "project": item["project"], "supabase": bool(item["supabase"]), "ids": [], "started": 0})
+            stack["started"] = max(stack["started"], item.get("started", 0))
             if item.get("id"):
                 stack["ids"].append(item["id"])
         return stacks
@@ -1684,7 +1695,8 @@ def live_session_cwds():
 
 
 def workspace_activity(workspace):
-    """Newest of the last commit, the index and every changed file in the workspace (epoch seconds)."""
+    """Newest of the last commit, the index, every changed file and every handed test step in the workspace (epoch
+    seconds). A test walk changes no tracked file, so its own record (scenario_preconditions.py) speaks for it."""
     fixture = host_fixture("activity", {})
     if fixture is not None:
         return fixture.get(workspace, 0)
@@ -1701,7 +1713,8 @@ def workspace_activity(workspace):
             times.append(int(commit))
         index = git("rev-parse", "--path-format=absolute", "--git-path", "index").strip()
         changed = [line[3:].split(" -> ")[-1] for line in git("status", "--porcelain").splitlines()[:200]]
-        for item in ([index] if index else []) + [str(path / name) for name in changed]:
+        for item in ([index] if index else []) + [str(path / name) for name in changed] + list(
+                (path / ".context/scenario-walks").glob("*.json")):
             try:
                 times.append(os.stat(item).st_mtime)
             except OSError:
@@ -1796,7 +1809,9 @@ def idle_stacks(stacks, exclude=None, leases=None, at_cap=False):
                 continue
             if stack_lease_holds(leases.get(workspace), workspace, at_cap=at_cap):
                 continue
-            quiet = (time.time() - workspace_activity(workspace)) / 60
+            # A start is a change: a stack brought up 10 minutes ago in a checkout nobody edited is not idle
+            # (the fix for a test stack stopped 10 minutes after its start, while Simon was about to test on it).
+            quiet = (time.time() - max(workspace_activity(workspace), stack.get("started", 0))) / 60
             kept = (leases.get(workspace) or {}).get("keep_until", 0) > time.time()
             if quiet >= (STACK_HELD_QUIET_MIN if kept else STACK_IDLE_MIN):
                 idle.append((workspace, stack["project"], int(quiet)))
@@ -2034,13 +2049,41 @@ def stack_acquire(root, owner, workspace, keep_hours=None, keep_previous=False):
                 raise Busy("stack start deferred: %d of %d local dev stacks in use: %s; stop one you own, or retry when "
                            "one stops" % (len(others), ceiling, "; ".join("%s (%s)" % item for item in sorted(others.items()))))
         leases = {ws: lease for ws, lease in leases.items() if ws in stacks_in_use(leases, running)}
+        before = leases.get(workspace) or {}
         leases[workspace] = {"owner": owner, "created": time.time()}
+        if before.get("owner") == owner and before.get("keep_until", 0) > time.time():
+            leases[workspace]["keep_until"] = before["keep_until"]  # a project's own start script may acquire again
         if keep_hours is not None:
             if not math.isfinite(keep_hours) or not 0 < keep_hours <= STACK_KEEP_MAX_HOURS:
                 raise GateError("--keep-hours must be above 0 and at most %d" % STACK_KEEP_MAX_HOURS)
             leases[workspace]["keep_until"] = time.time() + keep_hours * 3600
         write_stack_leases(root, leases)
     return swept
+
+
+def stack_start(root, owner, workspace, hours, keep_previous, command):
+    """Take the stack lease with its keep marker, then run the project's start command in the workspace: a test stack
+    is never up without its marker. A start that fails and leaves no stack gives a new lease back. Returns its exit code."""
+    command = command[1:] if command[:1] == ["--"] else command
+    if not command:
+        raise GateError("stack-start needs the start command after --")
+    if not Path(workspace).is_dir():
+        raise GateError("--workspace must be an existing directory")
+    workspace = canonical_workspace(workspace)
+    secure_root(root)
+    held = workspace in read_stack_leases(root)
+    for line in stack_acquire(root, owner, workspace, hours, keep_previous):
+        print(line)
+    print("stack lease held for %s, kept for %g hours" % (workspace, hours), flush=True)
+    try:
+        code = subprocess.run(command, cwd=workspace, check=False).returncode
+    except OSError as exc:
+        print("stack start command did not run: %s" % exc.strerror, file=sys.stderr)
+        code = 127
+    if code and not held and workspace not in observe_stacks():
+        stack_release(root, workspace)
+        print("stack did not start; lease released", file=sys.stderr)
+    return code
 
 
 def stack_keep(root, workspace, hours):
@@ -3226,6 +3269,14 @@ def main(argv=None):
                               help="hand the stack to Simon: the idle sweep skips it for this many hours")
     stack_parser.add_argument("--keep-previous", action="store_true",
                               help="do not stop this owner's other stacks first (a quick back-and-forth)")
+    start_parser = sub.add_parser("stack-start", help="start a stack Simon will test on: lease and keep marker first, "
+                                  "then the start command after --")
+    start_parser.add_argument("--owner", required=True)
+    start_parser.add_argument("--workspace", required=True)
+    start_parser.add_argument("--keep-hours", type=float, default=STACK_TEST_KEEP_HOURS)
+    start_parser.add_argument("--keep-previous", action="store_true",
+                              help="do not stop this owner's other stacks first (a quick back-and-forth)")
+    start_parser.add_argument("command", nargs=argparse.REMAINDER)
     keep_parser = sub.add_parser("stack-keep", help="keep a leased stack from the idle sweep for N hours")
     keep_parser.add_argument("--workspace", required=True)
     keep_parser.add_argument("--hours", required=True, type=float)
@@ -3373,6 +3424,8 @@ def main(argv=None):
             for line in stack_acquire(root, args.owner, args.workspace, args.keep_hours, args.keep_previous):
                 print(line)
             print("stack lease held for %s" % args.workspace)
+        elif args.action == "stack-start":
+            return stack_start(root, args.owner, args.workspace, args.keep_hours, args.keep_previous, args.command)
         elif args.action == "stack-keep":
             stack_keep(root, args.workspace, args.hours)
             print("stack kept from the idle sweep for %g hours" % args.hours)
