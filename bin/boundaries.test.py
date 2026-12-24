@@ -106,6 +106,16 @@ check(b.prepare('client', ident) == [], 'prepare is idempotent')
 rows = {c: ok for c, ok, _ in b.doctor('client', ident, run=login('me@client.test'))}
 check(rows['claude login'] and rows['claude config'], f'doctor passes a signed-in, linked home: {rows}')
 
+# A start on a profile's login and on no other: keys and tokens would replace the folder's login, so they are dropped.
+keys = [a for v in ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK',
+                    'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY') for a in ('-u', v)]
+check(b.start_env('client', 'claude', ident) == keys + ['CLAUDE_CONFIG_DIR=%s' % client_home],
+      f'a declared home is named and no key passes: {b.start_env("client", "claude", ident)}')
+check(b.start_env(b.owner(ident), 'claude', ident) == keys + ['-u', 'CLAUDE_CONFIG_DIR'],
+      'a profile with no home drops an inherited one, so it lands on the default login')
+check(b.own_login_here('client', ident) and not b.own_login_here(b.owner(ident), ident),
+      'only a profile with a folder of its own has a login of its own here')
+
 # add and edit: one owner of profile names and labels; a rename carries to the role spaces in Herdr.
 import json as _json, tempfile as _tf
 with _tf.TemporaryDirectory() as td:

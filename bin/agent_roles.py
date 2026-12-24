@@ -207,14 +207,16 @@ def home_folder(roles, role, cwd, profile=None, ident=None):
 
 def space_for(roles, role, profile=None, ident=None, cwd=None):
     """The space a role agent's tab lives in: the repo's for a role whose home is the repo, else its profile's,
-    named by the profile's label.
+    named by the profile's label. Personal agents with a login of their own (class personal, a declared login home)
+    all stand in their profile's space, their own area (Simon, 2026-12-24).
     In Herdr a space is a place (a project folder on one machine) and agents are tabs in it, so a role agent is a
     tab named for its role, never a space of its own (herdr.dev concepts; Simon, 2026-12-13). None for a worker."""
     if not roles[role]["space"]:
         return None
-    if roles[role].get("home") == "repo" and cwd:  # the Reviewer sits with the work it reviews (Simon, 2026-12-13)
-        return repo_name(cwd)
     p = boundaries.profiles(ident).get(profile) or {} if profile else {}
+    own_area = p.get("class") == "personal" and bool(p.get("logins"))
+    if roles[role].get("home") == "repo" and cwd and not own_area:  # it sits with the work it reviews (Simon, 2026-12-13)
+        return repo_name(cwd)
     return p.get("label") or (profile.title() if profile else roles[role]["space"])
 
 
@@ -547,6 +549,32 @@ def sub_parent(roles, cwd, profile, owner, ident=None, *, automatic=False):
     raise SystemExit("agent_roles: only the native Orchestrator starts a Sub-orchestrator; send config work to its service with --scope config")
 
 
+def own_login(profile, argv, ident=None):
+    """argv on the profile's own login, or a refusal. 24 Dec 2026: a restarted personal role named no login folder, so it
+    would have opened on the work login, which is the default one."""
+    ident = boundaries.identity() if ident is None else ident
+    program = Path(argv[0]).name.split("-")[0].split(".")[0]
+    if program not in boundaries.LOGIN_ENV:
+        return list(argv)
+    import worker_launch
+    provider = {agent: name for name, agent in worker_launch.AGENT_KIND.items()}[program]
+    env = boundaries.start_env(profile, program, ident)
+    dropped = {value for flag, value in zip(env, env[1:]) if flag == "-u"}
+
+    def run(cmd, **kwargs):  # the login is read in the environment the start will have
+        return subprocess.run(cmd, env={k: v for k, v in os.environ.items() if k not in dropped}, **kwargs)
+
+    problem = worker_launch.login_problem(provider, boundaries.profiles(ident)[profile]["class"], None, ident, run, profile)
+    try:  # side work: counting a start never stops it
+        import orchestrator_log
+        orchestrator_log._append([dict(t="role-login", at=time.time(), refused=bool(problem))], orchestrator_log.log_path())
+    except Exception:
+        pass
+    if problem:
+        raise SystemExit(f"agent_roles: nobody is started for {profile}: {problem}")
+    return ["env", *env, *argv]
+
+
 def start_sub(roles,cwd,brief,argv,ident,scope,area,*,automatic=False):
     profile,owner=profile_here(cwd,ident)
     parent=sub_parent(roles,cwd,profile,owner,ident,automatic=automatic and scope == "config")
@@ -559,6 +587,7 @@ def start_sub(roles,cwd,brief,argv,ident,scope,area,*,automatic=False):
         flags=agent_setup.launch_flags(provider,"lead")
         if provider == "openai": flags=["--model",agent_setup.resolve_tier(provider,"top"),"-c",'model_reasoning_effort="high"']
         argv=[str(ROLES_FILE.parent.parent/'bin'/launcher),*flags]
+    argv=own_login(profile,argv,ident)
     command=["hc","run","--bg","--name",f"sub-orchestrator-{area}","--cwd",str(cwd),"--parent",parent,"--outlive-parent",
              "--label","role="+SUB,"--label","scope="+scope,"--label","area="+area,"--label","profile="+profile,
              "env","AGENT_DELEGATED_WORKER=0",*argv,f"/sk:{roles[SUB]['skill']} "+brief]
@@ -599,6 +628,7 @@ def start(roles, role, cwd, brief, argv=None, ident=None, handover=False, termin
         tab = json.loads(ROLES_FILE.read_text())["scopes"]["config"]["prefix"] + " " + tab
     argv = argv or [str(ROLES_FILE.parent.parent / "bin" / "claude-launch.py"),
                     *agent_setup.launch_flags("anthropic", role.lower())]
+    argv = own_login(profile, argv, ident)
     task = (f"/sk:{row['skill']} " if row.get("skill") else "") + brief
     before = {t["address"] for t in _terminals()}
     home = next((s for s in _spaces() if s.get("name") == space and not s.get("machine")), None)

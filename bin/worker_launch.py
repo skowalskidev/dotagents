@@ -531,6 +531,10 @@ def login_problem(provider, boundary, on, ident, run, profile=None):
     machine = registry_machine(on)
     if machine is not None:
         logins = {s.get('boundary') for s in machine.get('subscriptions', []) if s.get('agent') == agent}
+        # 24 Dec 2026: this machine's entry listed the Claude login as work only, so personal work could not start on
+        # the personal one kept beside it. Only Claude: its account is read below; a Codex account is not.
+        if not on and provider == 'anthropic' and profile and boundaries.own_login_here(profile, ident):
+            logins.add(boundaries.profiles(ident)[profile]['class'])
         if boundary not in logins:
             return f'{where} registers no {boundary} {agent} login; {boundary} work never runs on another boundary\'s subscription'
     if provider != 'anthropic':

@@ -201,6 +201,37 @@ check(rc == 1 and not state['runs'], f'boundary: a personal repo ran on a work c
 check('registers no personal codex login' in result['fallback_from'][0]['reason'], f'boundary: codex reason: {result}')
 registry.unlink()
 
+# 24 Dec 2026: this machine's registry entry listed the Claude login as work only, with the personal one beside it.
+registry.write_text(json.dumps({'machines': [{'name': 'mac', 'local': True, 'subscriptions': [
+    {'agent': 'claude', 'boundary': 'work'}, {'agent': 'codex', 'boundary': 'work'}]}]}))
+own = Path(home) / 'claude-own'
+own.mkdir()
+TWO = {'profiles': {'mine': {'class': 'personal', 'owner': True, 'emails': ['me@home.test'],
+                             'logins': {'claude': str(own), 'codex': str(own)}},
+                    'acme': {'class': 'work', 'match': ['AcmeCorp']}}}
+
+
+def read_login(email, asked):
+    return lambda cmd, **kw: asked.append(cmd[-1]) or subprocess.CompletedProcess(
+        cmd, 0, json.dumps({'loggedIn': True, 'email': email}), '')
+
+
+with mock.patch.object(worker_launch.boundaries, 'unwired', return_value=[]):
+    asked = []
+    problem = worker_launch.login_problem('anthropic', 'personal', None, TWO, read_login('me@home.test', asked), 'mine')
+    check(problem == '' and asked and f'CLAUDE_CONFIG_DIR={own}' in asked[0],
+          f'personal work starts on the personal login this machine holds: {problem!r} {asked}')
+    problem = worker_launch.login_problem('anthropic', 'personal', None, TWO, read_login('me@acme.test', []), 'mine')
+    check('is not mine' in problem, f'a work account in that folder is still refused: {problem!r}')
+    problem = worker_launch.login_problem('openai', 'personal', None, TWO, read_login('me@home.test', []), 'mine')
+    check('registers no personal codex login' in problem, f'a Codex account is not read, so the entry decides: {problem!r}')
+    problem = worker_launch.login_problem('anthropic', 'personal', 'mac', TWO, read_login('me@home.test', []), 'mine')
+    check('registers no personal claude login' in problem, f'a named machine keeps to its entry: {problem!r}')
+    own.rmdir()
+    problem = worker_launch.login_problem('anthropic', 'personal', None, TWO, read_login('me@home.test', []), 'mine')
+    check('registers no personal claude login' in problem, f'no folder, no login: {problem!r}')
+registry.unlink()
+
 state, run = fake_hc(codex_starts=True, origin=WORK, email='me@acme.test')
 rc, result = worker_launch.launch(args('server', boundary='personal'), run=run, sleep=lambda s: None)
 check(rc == 2 and not state['runs'], f'boundary: --boundary disagreeing with the repo must refuse: {result}')

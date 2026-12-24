@@ -492,6 +492,8 @@ CONTRACTS: dict[str, dict] = {
             "prepare links CLAUDE.md, rules, settings.json, skills and plugins from ~/.claude into a declared Claude home, moving a real file to <name>.pre-profile; worker_launch.py refuses a local Claude worker on a home missing any of them (bin/boundaries.test.py, bin/worker_launch.test.py).",
             "Is the only profile-match test: connector_registry.session_profile, connector_fallback, agent_runtime.own_root (matching, case-folded as before), hooks/session-identity.sh and hooks/work-resource-guard.sh (`which`) all call it; none re-reads workOrgMatch (bin/boundaries.test.py).",
             "A profile's `cloudProjects` are foreign to every other profile and never to a profile that declares the same id; `foreign-projects --cwd DIR` prints them for the repo's profile, and none with no `profiles` key (bin/boundaries.test.py).",
+            "start_env starts an agent on its profile's login and no other: the declared home, else the default one with an inherited login folder removed, and never with an API key or token from the environment (bin/boundaries.test.py).",
+            "A profile's own Claude login folder on this machine counts as a login here even when the machine's registry entry lists only another boundary; the account read in that folder still decides, a named machine keeps to its entry, and a Codex login is never added this way (bin/worker_launch.test.py).",
         ],
     },
     "bin/worker_launch.py": {
@@ -2394,6 +2396,7 @@ CONTRACTS: dict[str, dict] = {
             "repoint --from <old> --to <new> sends every live agent child of the old orchestrator terminal, remote ones included and shells and finished terminals excluded, the new address to hc send its reports to, and reports each failed send with exit 1 (bin/agent_roles.test.py).",
             "send <role> reaches the live role agent (by its role label first, then its name or tab, a Sub-orchestrator by label only; never a shell or remote row), or starts the Top/Reviewer parentless in their own role tabs and a Sub-orchestrator as a native child with its canonical page; it exits 3 and types nothing into a blocked one, naming its tab. No path moves Simon's view: a hand-off and a blocked role issue no select or focus command (bin/agent_roles.test.py).",
             "forward <role> --quote <his words> [--guess <subject>] sends bin/ask_binding.py forward_text through send: his words verbatim, verified typed in this session, the guess on its own marked line; words he did not type exit 1 (bin/agent_roles.test.py).",
+            "A role agent starts on its profile's own login: start reads that login in the environment the start will have and starts nobody without it; a personal profile with a login of its own keeps every role tab in its profile's space, a Reviewer included (bin/agent_roles.test.py).",
         ],
     },
     "bin/routing_check.py": {
