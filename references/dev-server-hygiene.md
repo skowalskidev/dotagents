@@ -877,6 +877,8 @@ starts the sweep, and only folders in memory with no pictures or notes wait 2 h 
  a machine moves folders to `~/.cache/agents-removed` for 7 days instead of deleting them.
  `ended_sessions.py put-back <path>` returns one. A session's folders stay or go together.
  While `DELETES` is off there, every pass moves and nothing is deleted.
+ Such a pass writes its own list first (`state/session-reaper/ended-sessions-list.json`) and moves only what stands on
+ it. A folder with files of its own waits on that list until someone read it: `ended_sessions.py read <path>` lets it go.
 systemd-tmpfiles (10 days) keeps the rest: it knows neither an ended session nor an unpushed commit, and a
 `systemd-run --scope` per worker would end the previews that are meant to outlive it. On Linux the launchers set
 `TMPDIR=/var/tmp` when `/tmp` is memory (systemd's own guidance for big files). Under 15% free it sweeps at once (`references/session-performance.md` § State retention).

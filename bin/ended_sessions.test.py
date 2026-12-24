@@ -427,25 +427,65 @@ class Sweep(unittest.TestCase):
         old.mkdir(parents=True)
         d = self.scratch / "s" / e.scratch_number(ENDED)
         e.HOLD.chmod(0o755)
-        with patch.object(e, "DELETES", False), patch.object(e, "REVIEWED", time.time() + 500 * HOUR):
+        with patch.object(e, "DELETES", False):
             self.sweep(400)  # the first pass
             d.mkdir()
-            (d / "note.md").write_text("mine")
-            self.assertIn(str(d), self.sweep(400)["removed"])
+            (d / "build.o").write_text("x")
+            out = self.sweep(400)
+            self.assertIn(str(d), out["removed"])
         self.assertFalse(d.exists())
-        self.assertEqual(e.HOLD.stat().st_mode & 0o777, 0o700, "only this account can open the holding folder")
+        self.assertEqual([p.stat().st_mode & 0o777 for p in (e.HOLD, Path(out["held_in"]))], [0o700, 0o700],
+                         "only this account can open the holding folder and each pass's own")
         self.assertTrue(old.exists(), "the holding folder is not emptied")
-        self.assertEqual([p.read_text() for p in e.HOLD.rglob("note.md")], ["mine"], "a later pass moves too")
-        plain = self.scratch / "s" / e.scratch_number(ENDED)
-        plain.mkdir()
-        (plain / "note.md").write_text("newer than the list")
-        with patch.object(e, "DELETES", False), patch.object(e, "REVIEWED", 0):
-            self.assertIn("reviewed list", self.sweep(400)["kept"][str(plain)], "a new folder with files of its own waits")
-            (plain / "note.md").unlink()
-            (plain / "build.o").write_text("x")
-            self.assertIn(str(plain), self.sweep(400)["removed"], "one with nothing of its own does not")
+        self.assertEqual([p.read_text() for p in e.HOLD.rglob("build.o")], ["x"], "a later pass moves too")
         self.sweep(400)
         self.assertFalse(old.exists(), "with deletion on, the old batch goes")
+
+    def test_a_folder_with_files_of_its_own_never_moves_before_it_was_read(self):
+        note, plain, tool = self.scratch / "s" / e.scratch_number(ENDED), self.clone("plain"), self.tmp / "tmpaaaaaaaa"
+        ahead = self.clone("ahead", pushed=False)
+        for d in (note, tool):
+            d.mkdir()
+            (d / "note.md").write_text("mine")
+        old = time.time() - 900 * HOUR  # older than any list anyone made: age alone never lets it go
+        for f in (note / "note.md", note, tool / "note.md", tool, self.projects / "p" / f"{ENDED}.jsonl"):
+            os.utime(f, (old, old))
+        with patch.object(e, "DELETES", False):
+            look = self.sweep(400, dry=True)
+            self.assertNotIn(str(note), look["removed"])
+            self.assertIn("waits to be read", look["kept"][str(note)])
+            listing = self.home / e.LISTING
+            self.assertFalse(listing.exists(), "a dry run writes no list")
+            out = self.sweep(400)
+            self.assertEqual((out["removed"], out["tool_temp"]["with_files"]), ([str(plain)], []))
+            self.assertEqual([d.exists() for d in (note, tool, ahead, plain)], [True, True, True, False])
+            self.assertFalse(e.KEEP.exists(), "unsaved Git work waits too")
+            rows = json.loads(listing.read_text())
+            self.assertEqual([r["path"] for r in rows["goes"]], [str(plain)])
+            self.assertEqual({r["path"] for r in rows["waits"]}, {str(note), str(tool), str(ahead)})
+            self.assertIn("note.md", next(r["holds"] for r in rows["waits"] if r["path"] == str(note)))
+            self.assertEqual(e.main(["read", str(note), str(tool)]), 0)
+            (tool / "later.md").write_text("written after it was read")
+            out = self.sweep(400)
+            self.assertEqual((out["removed"], note.exists(), tool.exists()), ([str(note)], False, True),
+                             "a read folder goes, one that changed since waits again")
+            with self.assertRaises(SystemExit):
+                e.main(["read", str(self.tmp / "nowhere")])
+
+    def test_a_pass_moves_only_what_its_own_list_named_first(self):
+        folder, seen = self.clone("plain"), []
+        real = e.discard
+
+        def looked(path, hold):
+            seen.append([r["path"] for r in json.loads((self.home / e.LISTING).read_text())["goes"]])
+            real(path, hold)
+        with patch.object(e, "DELETES", False):
+            with patch.object(e, "write_list", side_effect=OSError):
+                self.assertIn("nothing moved", self.sweep(400)["skipped"])
+                self.assertTrue(folder.exists(), "no list, no move")
+            with patch.object(e, "discard", looked):
+                self.sweep(400)
+        self.assertEqual((seen, folder.exists()), ([[str(folder)]], False), "the list was there before the first move")
 
     def test_a_full_machine_shortens_the_wait(self):
         d = self.scratch / "s" / e.scratch_number(ENDED)

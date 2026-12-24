@@ -4908,6 +4908,7 @@ CONTRACTS: dict[str, dict] = {
             "Removes an ended session's folder or a clone only when no process has a file or cwd in it and every git checkout in it is committed and on its remote (a pull request head counts); one with unsaved work is copied to ~/.cache/agents-kept, compared, and listed; a failed copy keeps the original.",
             "Leaves every repo of an owner other than the config's and the work org's alone, inside a scratch folder too; a live, parked or quota-paused session's folders stay; an unreadable session, open-file, port or capacity list stops and removes nothing.",
             "Changes nothing on a machine whose registry row says runs none: the home machine reads the registry, a remote needs a pass whose first line is the home machine's yes, dated in the last 24 h and naming that machine's own id. A missing, copied, touched, future or old pass allows a dry run only, whatever RELEASED says (bin/ended_sessions.test.py).",
+            "While DELETES is off, writes its own dated list before the first move and moves only what is on it, app folders and default-named temp folders included; without a written list nothing moves. A folder holding a picture, video, note or data file missing from git, or unsaved Git work, waits on that list until `read` names it, and waits again when something in it changes (bin/ended_sessions.test.py).",
         ],
     },
     "bin/app_leftovers.py": {

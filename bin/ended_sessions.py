@@ -16,6 +16,9 @@ bin/session-reaper.py runs `sweep` on every hourly tick, and at once while the m
              pictures, video, notes or data found nowhere else (OWN_FILE) always waits ENDED_H. The first real pass
              on a machine moves folders to HOLD on the main disk instead of deleting them; a later pass empties
              HOLD after HOLD_D days. While DELETES is off every pass moves and HOLD stays full.
+  list       while DELETES is off a pass writes its own list first (LISTING): what goes with its reason, and what waits.
+             It moves only what stands on it. A folder with files of its own (OWN_FILE, unsaved Git work) waits there
+             until `read` names it, and waits again once something in it changes.
   app        what an app he removed left on the Mac: bin/app_leftovers.py, run at the end of each sweep.
   not mine   everything else is left to systemd-tmpfiles (10 days) and bin/state_retention.py; a program in a temp
              folder with no known owner is only reported.
@@ -27,6 +30,7 @@ gets it, so RELEASED = True that arrives there with the code, by its own git pul
 
   ended_sessions.py sweep [--dry-run]    print what goes, moves and stays, with memory, swap and temp use around it
   ended_sessions.py put-back PATH        return a folder from HOLD to where it was; refuses when something stands there
+  ended_sessions.py read PATH...         these folders were read and may go; one that changes later waits again
   ended_sessions.py over                 the readings over LINE, one per line
 """
 import hashlib
@@ -55,6 +59,7 @@ HOLD = Path(os.environ.get("AGENT_SWEEP_HOLD") or HOME / ".cache" / "agents-remo
 HOLD_D = 7
 ENDED_H, PRESSED_H, PREVIEW_H, FILES_H = 12, 2, 48, 48
 LINE = 0.80
+LISTING, READ = "ended-sessions-list.json", "ended-sessions-read.json"  # beside MENTIONS
 UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 SCRATCH_PATH = re.compile(rb'"scratchpadDirectory":"[^"]*/s/(\d{12})/scratchpad"')
 NOTES = HOME / ".local" / "state" / "agents"  # briefs/, worker-reports/ and resume-notes/
@@ -105,7 +110,6 @@ def usage() -> dict:
 
 RELEASED = True  # the lists of every machine were reviewed on 23 Dec 2026
 HOME_RELEASED = True  # the home machine has a switch of its own
-REVIEWED = 1798018020  # 16:27 +07 that day, when the first of those lists was made
 DELETES = False  # until what the first passes hold is reviewed, every pass moves to HOLD and HOLD is never emptied
 
 
@@ -423,9 +427,35 @@ def in_memory(path) -> bool:
     return any(inside(str(path), str(b)) and agent_runtime.memory_backed(str(b)) for b in temp_roots())
 
 
-def unreviewed(path, last: float, wait_h: int) -> bool:
-    """While DELETES is off: a folder no reviewed list can have named that holds a file found nowhere else."""
-    return not DELETES and last > REVIEWED - wait_h * 3600 and only_here(path)
+def beside(name: str) -> Path:
+    return MENTIONS.with_name(name)
+
+
+def marks() -> dict:
+    """{folder: its newest write when it was read}; an unreadable file marks nothing, so everything waits."""
+    try:
+        return {k: float(v) for k, v in json.loads(beside(READ).read_text()).items()}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {}
+
+
+def unread(path) -> str:
+    """While DELETES is off: what this folder holds that is found nowhere else, '' when nothing or once it was read."""
+    if DELETES or marks().get(str(path), 0) >= newest_write(path):
+        return ""
+    return only_here(path) or next((f"{r} ({why})" for r in checkouts(path) for why in [unsaved(r)] if why), "")
+
+
+def mark_read(paths) -> str:
+    gone = [p for p in paths if not os.path.isdir(p)]
+    if gone:
+        raise SystemExit(f"no such folder: {', '.join(gone)}")
+    import atomic_file
+    beside(READ).parent.mkdir(parents=True, exist_ok=True)
+    now = {os.path.realpath(p): newest_write(os.path.realpath(p)) for p in paths}
+    kept = {p: t for p, t in marks().items() if os.path.isdir(p)}
+    atomic_file.write_text(beside(READ), json.dumps({**kept, **now}, indent=1), mode=0o600)
+    return "\n".join(f"may go: {p}" for p in now)
 
 
 def discard(path, hold) -> None:
@@ -434,7 +464,9 @@ def discard(path, hold) -> None:
         shutil.rmtree(path)
         return
     HOLD.mkdir(mode=0o700, parents=True, exist_ok=True)
-    HOLD.chmod(0o700)
+    Path(hold).mkdir(mode=0o700, exist_ok=True)
+    for private in (HOLD, Path(hold)):
+        private.chmod(0o700)
     dest = Path(hold) / str(path).strip("/")
     dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     shutil.move(str(path), str(dest))
@@ -616,10 +648,11 @@ def clones() -> list:
     return out
 
 
-def leftovers_of_tools(opened: set, now: float, dry: bool, named=frozenset(), hold=None) -> dict:
+def leftovers_of_tools(opened: set, now: float, dry: bool, named=frozenset(), hold=None, listed=None) -> dict:
     """Linux agent boxes only: Python's default temp names. One with no file in it goes after PRESSED_H, one with
-    files after FILES_H; a git repo or anything open stays. Every program's `tempfile` promises to remove its own."""
-    out = {"removed": 0, "bytes": 0, "with_files": []}
+    files after FILES_H; a git repo or anything open stays. Every program's `tempfile` promises to remove its own.
+    LISTED: the folders with files that this pass's own list names; None when nobody asks for a list."""
+    out = {"removed": 0, "bytes": 0, "with_files": [], "waits": {}}
     if sys.platform == "darwin" and "AGENT_TEMP_ROOTS" not in os.environ:
         return out
     busy = {o for o in opened if any(inside(o, str(b)) for b in temp_roots())}
@@ -636,7 +669,10 @@ def leftovers_of_tools(opened: set, now: float, dry: bool, named=frozenset(), ho
                     size += sum(os.lstat(os.path.join(where, n)).st_size for n in names)
                 if repo or now - newest_write(e.path) < (FILES_H if files else PRESSED_H) * 3600:
                     continue
-                if files and unreviewed(e.path, newest_write(e.path), FILES_H):
+                if files and (held_file := unread(e.path)):
+                    out["waits"][e.path] = held_file
+                    continue
+                if files and listed is not None and e.path not in listed:
                     continue
                 if not dry:
                     discard(e.path, hold if files else None)  # one with no file in it loses nothing
@@ -752,6 +788,28 @@ def programs(reaper, homes: dict, known_homes: list, now: float, pressed: bool, 
 
 
 # ---------------------------------------------------------------- the sweep
+def app_pass(reaper, dry: bool, now: float, opened: set, listed=None) -> dict:
+    try:
+        import app_leftovers  # an app he removed: same switch, same holding folder
+        return app_leftovers.sweep(reaper, dry, now, opened, listed)
+    except Exception as e:  # noqa: BLE001 - this part never stops the sweep
+        return {"skipped": type(e).__name__}
+
+
+def write_list(now: float, go: list, waits: dict) -> None:
+    """This pass's own list, written before its first move."""
+    import atomic_file
+
+    def row(path):
+        files = [os.path.join(b, f) for b, _, fs in os.walk(path) for f in fs] if os.path.isdir(path) else [path]
+        return {"path": path, "files": len(files), "bytes": sum(os.lstat(f).st_size for f in files if os.path.lexists(f)),
+                "last_write": int(newest_write(path))}
+    beside(LISTING).parent.mkdir(parents=True, exist_ok=True)
+    atomic_file.write_text(beside(LISTING), json.dumps({
+        "at": int(now), "goes": [{**row(p), "why": "ended, idle, closed, nothing of its own or read"} for p in go],
+        "waits": [{**row(p), "holds": why} for p, why in waits.items()]}, indent=1), mode=0o600)
+
+
 NAMED = "a live session, plan, brief or report names it"
 
 
@@ -794,25 +852,34 @@ def sweep(reaper, dry: bool = False, now: float = None) -> dict:
     young = {path for path, last in folders.items() if now - last < PRESSED_H * 3600 or now - last < ENDED_H * 3600 and (
         not pressed or not in_memory(path) or only_here(path))}
     busy = {path for path in folders if path not in young and in_use(path, opened)}
-    new = {path for path, last in folders.items() if path not in young | busy and unreviewed(path, last, ENDED_H)}
+    new = {path: held_file for path in folders if path not in young | busy for held_file in [unread(path)] if held_file}
     # A session counts as one: while one of its folders stays, all of them stay (asked before any of them moves).
-    refused = {path for path in session if path in folders and path not in young | busy | new and drop(path, True)[0] == "kept"}
+    refused = {path for path in session if path in folders and path not in {*young, *busy, *new} and drop(path, True)[0] == "kept"}
     stays = {session[path] for path in {*out["kept"], *young, *busy, *new, *refused} if path in session}
-    for path, last in folders.items():
+    go = []
+    for path in folders:
         if path in young:
             continue
         if path in new:
-            out["kept"][path] = "newer than the reviewed list and holds files of its own"
-            continue
-        if path not in busy | refused and session.get(path) in stays:
+            out["kept"][path] = f"waits to be read, it holds files of its own: {new[path]}"
+        elif path not in busy | refused and session.get(path) in stays:
             out["kept"][path] = "another folder of this session stays"
-            continue
-        if path in busy:
+        elif path in busy:
             out["kept"][path] = "a program runs or has a file open in it"
-            continue
+        else:
+            go.append(path)
+    tools, apps = leftovers_of_tools(opened, now, True, named), app_pass(reaper, True, now, opened)
+    listed = {p: unread(p) for p in apps.get("moved") or []}
+    waits = {**new, **tools["waits"], **{p: why for p, why in listed.items() if why}}
+    if not dry and not DELETES:
+        try:
+            write_list(now, [*go, *tools["with_files"], *(p for p, why in listed.items() if not why)], waits)
+        except OSError as failed:
+            return {**out, "skipped": f"its list could not be written ({type(failed).__name__}), so nothing moved"}
+    for path in go:
         size = sum(os.lstat(os.path.join(b, f)).st_size for b, _, fs in os.walk(path) for f in fs
                    if os.path.lexists(os.path.join(b, f)))
-        if newest_write(path) > last:
+        if newest_write(path) > folders[path]:
             out["kept"][path] = "written to during the sweep"
             continue
         what, why = drop(path, dry, hold)
@@ -821,12 +888,8 @@ def sweep(reaper, dry: bool = False, now: float = None) -> dict:
         else:
             out[what][path] = why
         out["bytes"] += size if what != "kept" else 0
-    out["tool_temp"] = leftovers_of_tools(opened, now, dry, named, hold)
-    try:
-        import app_leftovers  # an app he removed: same switch, same holding folder
-        out["apps"] = app_leftovers.sweep(reaper, dry, now, opened)
-    except Exception as e:  # noqa: BLE001 - this part never stops the sweep
-        out["apps"] = {"skipped": type(e).__name__}
+    out["tool_temp"] = tools if dry else leftovers_of_tools(opened, now, False, named, hold, set(tools["with_files"]))
+    out["apps"] = apps if dry else app_pass(reaper, False, now, opened, listed)
     if not dry:
         first.parent.mkdir(parents=True, exist_ok=True)
         first.touch()
@@ -850,6 +913,9 @@ def main(argv=None) -> int:
         return 0
     if args[:1] == ["put-back"] and len(args) == 2:
         print(put_back(args[1]))
+        return 0
+    if args[:1] == ["read"] and args[1:]:
+        print(mark_read(args[1:]))
         return 0
     if args[:1] != ["sweep"]:
         print(__doc__.strip())

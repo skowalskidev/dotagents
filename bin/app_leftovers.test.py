@@ -76,6 +76,17 @@ class Apps(unittest.TestCase):
         self.apps(hours=24 * 8)
         self.assertFalse(held.exists(), "the holding folder keeps its own seven days")
 
+    def test_app_folders_stand_on_the_pass_own_list_and_wait_to_be_read_too(self):
+        with patch.object(e, "DELETES", False):
+            out = self.apps()
+            self.assertEqual((out["moved"], self.data.exists()), ([str(self.work)], True))
+            self.assertIn("db.json", out["kept"][str(self.data)])
+            rows = json.loads((self.home / e.LISTING).read_text())
+            self.assertEqual(([r["path"] for r in rows["goes"]], [r["path"] for r in rows["waits"]]),
+                             ([str(self.work)], [str(self.data)]))
+            e.mark_read([str(self.data)])
+            self.assertEqual(self.apps(hours=1)["moved"], [str(self.data)])
+
     def test_an_app_that_is_still_here_loses_nothing(self):
         app = self.home / "Applications/Tools/Renamed.app/Contents"
         app.mkdir(parents=True)

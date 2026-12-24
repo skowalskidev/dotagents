@@ -347,8 +347,9 @@ def hold(app: dict, path: Path, now: float) -> None:
     ended.discard(path, batch)
 
 
-def sweep(reaper, dry: bool, now: float, opened: set) -> dict:
-    """{moved: [paths], kept: {path: why}, not_gone: {app: why}, tell: [lines], proposed: [lines]}; {} off the Mac."""
+def sweep(reaper, dry: bool, now: float, opened: set, listed=None) -> dict:
+    """{moved: [paths], kept: {path: why}, not_gone: {app: why}, tell: [lines], proposed: [lines]}; {} off the Mac.
+    LISTED: {path: why it waits, '' when it goes} from this pass's own list; None when nobody asks for one."""
     if not MAC:
         return {}
     if not dry and ended.held():
@@ -375,7 +376,8 @@ def sweep(reaper, dry: bool, now: float, opened: set) -> dict:
             try:
                 if not os.path.lexists(path):
                     continue  # went with its parent
-                why = stays(path, until, opened, reaper)
+                why = stays(path, until, opened, reaper) or (
+                    "" if listed is None else listed.get(str(path), "not on this pass's list"))
                 if not why and not dry:
                     hold(app, path, now)
             except OSError as failed:  # shutil.Error is one too
