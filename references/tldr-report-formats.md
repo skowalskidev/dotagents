@@ -21,6 +21,9 @@ plan, reflecting its current trajectory), `/sk:work-does-this-make-sense-to-buil
 Simon's words, 2026-12-14 and 2026-12-11: "stop asking me to run things, you should do everything and all by yourself." and
 "i don't know what you're asking me more context".
 
+DO the request in full; when a rule stops one part, finish the rest and name that rule in one line. DON'T add a moral, a disclaimer, softer
+wording or a second ask for what Simon approved (14 Dec 2026). A real risk or cost keeps its line; no security, payment, privacy or legal rule changes.
+
 The rule, number and TEST live in `rules/communication.md` § Answer first. This section holds its
 example and the WHYs moved out of `rules/` to keep the always-on budget.
 
@@ -935,8 +938,15 @@ source establishes it. TEST: a fixture transcript question about a PR yields its
 **DO answer "what are the questions and answers" for a PR with the questions he typed on it, in his words,** each with the
 answer he got and the later correction, as `pr_status.py` prints them. DON'T write generic questions of your own. TEST: every
 question in the reply is a `Q:` line of that run.
+**DO print the status table as `PR | Your questions and the answers | Ready to merge | My pick`, one job per column** (Simon,
+2026-12-24): every message of his about that PR beside what became of it (`Q: … → A: …`, `You said: … → Done: …` or `Doing: …`,
+else "not answered yet"), the open question to him last, in bold, with its reply words; `Yes`, or `No:` and at most five words, never
+for being behind main or in conflict with it; then one pick (Merge now, Close now, Your answer, Your test, Fixing, Walk running,
+Merging, On hold). Rows stand by the effect number in each PR body (skill `ship-pr` § The Effect line), buyers lost now first, then
+the largest gain; without a number, below those, by step: payment and paywall, sign-up, first result, upgrade, keeping members, the
+rest. Other people's open PRs follow, one row per person. DON'T shorten it to "+N more". TEST: `bin/pr_status.test.py` TableContent.
 **DO read Ready to merge from live GitHub state plus a worker READY report or gate PASS at the current head**, beside
-the native merge handback; a draft, red check, conflict or required review keeps it No.
+the native merge handback; a draft, red check or required review keeps it No.
 **DO give each item waiting on Simon's choice a self-contained question in its row and in the end block:** what the
 choice is about in 8+ words, each option with its consequence, the recommendation, the exact reply words.
 `obligations.py handback --kind decision` requires `--question`. TEST: the Stop check refuses a waiting row
@@ -944,12 +954,12 @@ without context or reply words, and a 3+ row PR status with no `pr_status.py` ru
 Show each research or review finding as added, not added with its reason, or unverified. End with **Ready to merge: Yes/No**, why, and what was added. Missing work and active workers keep the verdict No.
 
 **DO run `pr_status.py --orchestrator --root <checkout>` for generic orchestrator status.**
-Show every authored open PR once. Lead with verified actions, then merges under way, work with its owner, and grouped stale or conflicting rows.
+Show every authored open PR once. In the details below the table, lead with verified actions, then merges under way, work with its owner, and grouped stale or conflicting rows.
 Use the native handback for feedback details, decision options, recommendation and reply words. A missing handback leaves the PR visible with its verification outstanding.
 Routine base refresh waits until merge preparation. Use `--pr <number>` only for an explicitly named individual PR.
 
 **DO keep every open ask for Simon in the newest `~/.local/state/agents/worker-reports/questions-*.md`:** `pr_status.py` reads
-its `Your reply now` column there and in your own replies. Write a table row (Reply, Question, Pick) or a line with the PR
+the open question and its `My pick` column there and in your own replies. Write a table row (Reply, Question, Pick) or a line with the PR
 number, then each reply word in backticks and `(rec)` behind your pick. Put a PR that needs nothing from him under a heading
 that says "nothing needed yet". TEST: `Actionable (N)` equals the number of table rows with reply words.
 A bare merge choice (`merge 12` / `hold 12`) is not shown while its PR has conflicts or your newest answer says not to merge yet: ask again once it can merge. Every other choice keeps its pick.

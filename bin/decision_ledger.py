@@ -1670,6 +1670,15 @@ def explicit_orders(prompt: str) -> list:
     return out
 
 
+def leanings(prompt: str) -> list:
+    """[(number, sentence, asked)] for each PR he leans to merging and does not order outright; `asked` when the same message
+    asks something: his question is then the only condition (Simon, 24 Dec 2026: "I already told you to merge that")."""
+    g = _typed()
+    ordered = {n for n, _, _ in explicit_orders(prompt)}
+    numbers = dict.fromkeys((a or b).lstrip("0") for a, b in g.PR_NUMBERS_RE.findall(prompt.translate(g.APOSTROPHES)))
+    return [(n, sentence, g.asks(prompt)) for n in numbers if n and n not in ordered for sentence in [g.leaning(prompt, n)] if sentence]
+
+
 PAIR_S = 900  # the bare link of an order typed in two messages follows within this
 _LINKS_ONLY = re.compile(r"(?:https?://github\.com/[\w.-]+/[\w.-]+/pull/\d+\S*[\s,]*)+", re.I)
 
@@ -2730,6 +2739,14 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False) -
                           "supersedes": [], "open_before": list(heads), "head": heads.get(n, "")})
         _set_prev(root, True)
     held = typed_holds(root, prompt)  # after the orders of the same message: a hold always wins
+    leans = [row for row in leanings(prompt) if row[0] not in {n for n, _ in held} and "" not in {n for n, _ in held}]
+    heads = {p["number"]: p.get("head", "") for p in prs}
+    for n, sentence, asked in leans:
+        append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": payload.get("session_id", ""),
+                      "action": "merge", "kind": "explicit", "target": n, "target_text": "", "exclude": [],
+                      "condition": ANSWER_FIRST if asked else "now", "quote": sentence[:300],
+                      "supersedes": [], "open_before": list(heads), "head": heads.get(n, "")})
+    explicit = explicit + leans
     for n, sentence in held:
         mine = [d["id"] for d in replay(root).values() if d["status"] in ("pending", "queued") and d["action"] == "merge"
                 and d.get("kind") != "standing" and d.get("session") == payload.get("session_id", "")]
@@ -3143,6 +3160,9 @@ def pickup_orders(root, payload):
     return [row for row in orders if not row.get('standard_change') or row['pr'] not in foreign],cursor
 
 
+ANSWER_FIRST = "once his question is answered in favour"
+
+
 def surface_text(decisions: list, root=None, heads=None) -> str:
     if heads is not None:
         decisions = [d for d in decisions if order_at_head(d, heads.get(d["pr"]))]
@@ -3163,6 +3183,9 @@ def surface_text(decisions: list, root=None, heads=None) -> str:
          f"Logged decision {d['id']}: Simon ordered #{d['pr']} merged ({d['condition']}; \"{d['quote'][:80]}\""
          + (f"; carried from #{', #'.join(d['carried_from'])}, which #{d['pr']} replaces" if d.get("carried_from") else "")
          + "). "
+         + ("He asked something in the same message, and that is the only condition. Answer it first: when the answer bears him "
+            "out, merge at once and say both in one message; when it goes against him or shows a risk or cost he has not heard, "
+            "say that and ask. " if d["condition"] == ANSWER_FIRST else "") +
          f"Carry it out without being told again: when the ship gate passes and CI is green on its head, run "
          f"`gh pr merge {d['pr']} --match-head-commit <head sha>`. A later hold supersedes it.") for d in decisions if not d.get('standard_change') and not d.get("consolidation_head")] + [
             f"Standing merge order for #{d['pr']} applies only to {d['consolidation_head']}. After the ship gate and CI pass, "

@@ -850,7 +850,7 @@ rejects the pod ([kube-scheduler](https://kubernetes.io/docs/concepts/scheduling
   brief names a deadline and a review-round cap; no priority worker runs a third review round (the fix
   for a merge-ready priority PR missed while the orchestrator walked Simon through low-priority
   credential setup, and a second priority worker that ran open-ended review rounds).
-- **DO answer “what is waiting on me?” with Needs you and generic status requests with the actionable-first PR inventory.** Use the
+- **DO answer “what is waiting on me?” with Needs you and generic status requests with the PR inventory, by effect.** Use the
   Orchestrator overview for an explicit all-sessions request. Both formats are in `references/tldr-report-formats.md`.
 - **DO record what the placement cost:** `orchestrator_log.py snapshot` on each status answer and each
   dispatch, and `orchestrator_log.py wait --machine <m> --space <s> --seconds <n> --reason "<why>"`
