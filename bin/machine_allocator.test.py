@@ -1441,6 +1441,7 @@ class MeasuredCpuPlacement(unittest.TestCase):
                 IDLE_LINUX, cores=4, cpu_idle_percent=99, ram_sampled_at=time.time())))
             stack.enter_context(mock.patch.object(work_queue, 'provider_hold', return_value=False))
             stack.enter_context(mock.patch.object(work_queue, 'quota_hold', return_value=False))
+            stack.enter_context(mock.patch.object(work_queue, 'paused', return_value=''))  # his live pause is not the fixture's
             stack.enter_context(mock.patch.object(alloc, 'reserve', side_effect=AssertionError('observation dispatched')))
             checkout = stack.enter_context(mock.patch.object(work_queue, 'checkout_origins', wraps=work_queue.checkout_origins))
             queued = dict(label='review', cwd=str(dest), project_root=d, agent='claude', boundary='work', state='queued')
