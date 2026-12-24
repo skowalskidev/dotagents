@@ -1193,7 +1193,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "How Claude talks to Simon, and how it writes prompts for subagents.",
         "criteria": [
             "An ask is written in full once, with every required human step and fact, exact terminals, links and reply words; every later mention is one line naming the thing itself and his reply words until he asks or it changed (bin/obligations.py stated_before), never a bare option letter. The Action needed lint is owned by outbound_message.py and the examples by tldr-report-formats.md.",
-            "Default orchestrator status includes every authored open PR, actionable first. Changed reply endings use Needs you. Full PR inventory remains repository-wide; session scope applies only to non-PR status. bin/pr_status.test.py preserves complete inventories.",
+            "Default orchestrator status includes every authored open PR, by expected effect on buyers. Changed reply endings use Needs you. Full PR inventory remains repository-wide; session scope applies only to non-PR status. bin/pr_status.test.py preserves complete inventories.",
             "Run commands and render pending steps directly. Never ask Simon to paste or type a command or a ! line; the one exception is the complete ready-to-paste block for a command only he can run. Start interactive commands in a named Herdr terminal, observe its human-input prompt, then ask only for that input there; open login URLs in the test browser. Explicit requests for command information may be answered outside action blocks.",
             "Questions consolidate into one block at the END of a turn.",
             "Owns the shape of every human-facing message (chat reply, Slack/DM, PR comment, message sent for Simon): line 1, or line 2 after an answer, is `Your part: <the exact step>` whenever anything waits on Simon (count first when several, Claude/CI-waiting items labelled `nothing needed from you`) else `Nothing needed from you`; `Action needed` and `No action needed` count too; then at most 5 one-line bullets of at most 20 words, one per distinct issue or outcome, then required actions as numbered steps in the end block; no prose paragraph or background that does not change the action. The default cap is 5 bullets and 5 steps per message; pending-item lists render one line per item.",
@@ -1864,7 +1864,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "The shape of the three human-readable blocks: user journey, system journey, "
                    "changes on this branch.",
         "criteria": [
-            "Explicit full PR inventory renders every authored open PR, requested review and session-pushed PR once. Default orchestration shows every authored open PR, actionable first; explicit full progress keeps Status table. Routine base refresh remains an ending FYI.",
+            "Explicit full PR inventory renders every authored open PR, requested review and session-pushed PR once. Default orchestration shows every authored open PR, by expected effect on buyers; explicit full progress keeps Status table. Routine base refresh remains an ending FYI.",
             "Needs you derives referenced ready actions from existing records, newest-ready first, with links and reply words. Exclude active work, pending/red checks, closed/merged and already-authorized merging; scoped human action removes only its generation.",
             "Sole owner of every block SHAPE. planning-and-tracking.md, pr, end-report and "
             "full-detailed-workflow point here and never restate a format.",
@@ -2207,7 +2207,7 @@ CONTRACTS: dict[str, dict] = {
                    "place, dispatch or chase work himself, while the orchestrator stays at the top and never builds.",
         "purpose": "Holds the orchestrator role: reads every Herdr space, places tasks through the machine "
                    "allocator, dispatches them to named spaces or subagents, tracks them in the one plan and "
-                   "defaults to actionable-first authored PR inventory and keeps explicit full-session overviews.",
+                   "defaults to the authored PR inventory by effect and keeps explicit full-session overviews.",
         "criteria": [
             "Remote reports use the verified native reach or qualified parent address without depending on Remote Control. Failed pushes retain a report line and background status wait; permission dialogs never permit force sends.",
             "Never edits product code or runs a build; every change goes to a worker space or subagent.",
@@ -2431,7 +2431,9 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Reads the complete GitHub inventory, joins native readiness evidence and validates exact-once coverage.",
         "criteria": [
             "A chat last changed before a PR was opened cannot name it and never keeps that PR on \"not read yet\"; words he typed about anything still count every unread chat (test_a_chat_older_than_a_pr_cannot_hide_its_questions).",
-            "Open orchestrator status with one questions-and-answers table over every authored open PR, unanswered first. Only the viewer's typed questions count; unread history says not read yet and the newest three retain their original sentence words (bin/pr_status.test.py QuestionsGlance).",
+            "Open orchestrator status with one questions-and-answers table over every authored open PR. Only the viewer's own words count; unread history says not read yet and every pair keeps its original words, cut between words (bin/pr_status.test.py QuestionsGlance).",
+            "The status table has four columns with one job each: the PR in at most eight words, every question, remark and order of his beside its answer or state, a ready verdict that a conflict with main never turns to No, and one pick. Rows stand by the effect number in the PR body, then by the step the title names; other people's open PRs follow per person (bin/pr_status.test.py TableContent).",
+            "Words he dictated, and words without a number right after he named a PR, are shown at that PR; a paste never orders anything and an agent's message is never shown as his (test_words_he_dictated_or_typed_without_a_number_reach_the_right_pr).",
             "Print saved facts before reading policy, actions or chats. A cold view bounds its live inventory to three seconds. Publish list, actions and newest-chat progress privately with question age and refresh end time; cached heads never authorize a merge reply (bin/pr_status.test.py QuestionsGlance).",
             "A second ask during a status refresh starts no second reader and queues no extra pass; the existing prompt-hook lock and capacity limits remain in force (bin/prompt_hook.test.py).",
             "A PR that merged or closed while GitHub's search index still lists it as open leaves the open inventory; a row of another repository or author, or one with no readable state, refuses the whole read (bin/pr_status.test.py test_native_queue_rollup_uses_complete_current_head_and_checked_author).",
@@ -2440,7 +2442,7 @@ CONTRACTS: dict[str, dict] = {
             "Orchestrator status renders verified actions first, then merges, ongoing work with owners, and stale or conflicting PRs. Routine base refresh remains informational until merge preparation. Existing landing checks remain required.",
             "Verify every inventory row occurs exactly once. The 48-PR fixture covers all four groups. The 24-PR fixture rejects a session subset and duplicate rows.",
             "Collect each PR's question history from every repository transcript, the signed decision ledger and PR comments, and lead with its Conclusion line. A fixture transcript question and delivered answer about a PR yields that Q&A row; a worker READY report at the current head with clean live GitHub state reads Ready to merge Yes (bin/pr_status.test.py EverySourceHistory).",
-            "A question he typed on a PR stays open past colleague messages until a delivered reply names that PR; the first answer stands with the newest later line on the same topic, and an order, a remark or a pasted reply is no question (test_a_question_finds_its_answer_past_colleague_messages_and_keeps_the_later_one).",
+            "A question he typed on a PR stays open past colleague messages until a delivered reply names that PR; the first answer stands with the newest later line on the same topic, and a pasted reply is no question; an order or a bare remark is shown as his words, never as a question (test_a_question_finds_its_answer_past_colleague_messages_and_keeps_the_later_one).",
             "The Stop check refuses a reply with 3 or more PR rows and no pr_status.py run since Simon's last message, and a waiting-on-Simon row or end block without a question of 8+ words, a recommendation and two reply words (bin/pr_status.test.py StatusReplyRefusals).",
         ],
     },
