@@ -274,6 +274,34 @@ class SleepQuiet(unittest.TestCase):
         self.assertFalse(alloc.quiet_active({'quiet': True, 'until': wake}, wake))
         self.assertEqual(alloc.sleep_intent("I'm awake", wake), dict(quiet=False))
 
+    def test_a_reread_lifts_only_an_order_that_was_none(self):
+        """"noisy" about an agent's talk closed a machine; the same words read again with today's question open it."""
+        import types
+        sent = []
+        row = dict(event_id='sleep-100')
+        def reread(intent, rows=(row,), session_event='sleep-100'):
+            verdict = dict(ok=intent in ('sleep', 'wake'), reason='talk', data=dict(intent=intent)) if intent else dict(ok=None)
+            out = io.StringIO()
+            with mock.patch.object(alloc, 'this_role', return_value='orchestrator'), \
+                    mock.patch('human_record.standing_events', return_value=list(rows)), \
+                    mock.patch('human_record.verify_standing_event', return_value=True), \
+                    mock.patch.object(alloc, 'native_sleep_words', return_value="you are awfully noisy"), \
+                    mock.patch('haiku_judge.judge', return_value=verdict), \
+                    mock.patch.object(alloc, 'push_hold', side_effect=lambda m, r, quiet: sent.append((m['name'], r['quiet'], r['ordered_at'])) or True), \
+                    contextlib.redirect_stdout(out):
+                code = alloc.cmd_sleep_reread(types.SimpleNamespace(session='s', transcript='t', cwd='c'))
+            return code, alloc.quiet_active(alloc.read_quiet(alloc.quiet_order_path())), out.getvalue()
+        self.sleep()
+        self.assertEqual(reread('sleep')[:2], (0, True))   # a real order stands
+        self.assertEqual(reread(None)[:2], (alloc.BUSY, True))   # no answer lifts nothing
+        self.assertEqual(reread('none', rows=())[:2], (alloc.BUSY, True))   # another session's words lift nothing
+        self.assertEqual(sent, [])
+        code, quiet, said = reread('none')
+        self.assertEqual((code, quiet, sent), (0, False, [('laptop', False, 100)]), said)
+        self.assertIn('Lifted on laptop', said)
+        self.assertEqual(reread('none')[:2], (0, False))
+        self.assertEqual(len(sent), 1)
+
     def test_sleep_words_meaning_and_controls(self):
         import datetime
         from zoneinfo import ZoneInfo

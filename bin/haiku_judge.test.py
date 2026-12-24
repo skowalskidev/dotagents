@@ -128,6 +128,8 @@ def test_helper() -> None:
         for _ in range(2):
             v = hj.judge("sleep-words", {"message": "worker-a is loud", "machines": ["worker-a"]})
             check(v["source"] == "model", "an answer without its needed part was remembered")
+        check("an agent, an orchestrator, a chat" in hj.KINDS["sleep-words"] and "they are NONE" in hj.KINDS["sleep-words"],
+              "the sleep question no longer says that noisy talk is not a noisy machine")
         os.environ["FAKE_SLEEP"] = "3"
         v = hj.judge("secret-output", {"command": "other", "rule": "x"}, timeout=1)
         check(v["ok"] is None and v["source"] == "timeout", f"a slow model gave a verdict: {v}")

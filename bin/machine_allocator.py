@@ -838,6 +838,48 @@ def read_sleep_source(args, data):
     return json.loads(probe.stdout)
 
 
+def cmd_sleep_reread(args):
+    """Read the message behind the standing quiet order once more, with today's question. Words that are no sleep order lift
+    it, under the same event: 2026-12-24 a complaint about a talkative agent ("noisy") had closed a machine."""
+    import human_record
+    if this_role() != 'orchestrator':
+        print('Run sleep-reread on the registered orchestrator.')
+        return REFUSED
+    standing = read_quiet(quiet_order_path())
+    if not quiet_active(standing):
+        print('No quiet order stands.')
+        return 0
+    rows = [r for r in human_record.standing_events(args.transcript, args.session, args.cwd, native_text=True)
+            if r.get('event_id') == standing.get('event_id')]
+    if len(rows) != 1 or not human_record.verify_standing_event(rows[0], args.cwd, allow_first=True, native_text=True):
+        print('The standing order does not come from this session; nothing changed.')
+        return BUSY
+    data = read_registry()
+    words = native_sleep_words(rows[0], args.transcript)
+    verdict = sleep_judge(words, sleep_machine_aliases(data)) if words else {}
+    intent = sleep_verdict_intent(verdict)
+    if intent not in ('none', 'wake'):
+        print('The order stands: ' + ('his words still read as a sleep order.' if intent else 'the reader gave no answer.'))
+        return 0 if intent else BUSY
+    path = quiet_order_path()
+    with open(str(path) + '.lock', 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if read_quiet(path).get('event_id') != standing['event_id']:
+            print('A newer order replaced it meanwhile; nothing changed.')
+            return BUSY
+        record = dict(standing, quiet=False, until=None, reread=str(verdict.get('reason') or '')[:200],
+                      delivery_pending=True, handover_pending=False)
+        source = machine_alias(data, record['machine'])
+        if source and push_hold(source, record, quiet=True):
+            record['delivery_pending'] = False
+        _write_rows(path, record)
+    log_rows([dict(t='sleep-reread', at=now(), order=record['event_id'], quiet=False, delivered=not record['delivery_pending'],
+                   reason=record['reread'])])
+    print('Lifted on %s: read again, those words are no sleep order. %s' % (
+        record['machine'], 'pending delivery; the next fleet pass repeats it' if record['delivery_pending'] else 'Confirmed there.'))
+    return BUSY if record['delivery_pending'] else 0
+
+
 def cmd_sleep_order(args):
     if this_role() != 'orchestrator':
         print('Run sleep-order on the registered orchestrator with the original native source.')
@@ -4627,6 +4669,10 @@ def main(argv=None):
             p.add_argument('--expect', choices=('sleep', 'awake'))
             p.add_argument('--source-machine', help='registered host of the original native input')
         p.set_defaults(fn=action)
+    p = sub.add_parser('sleep-reread', help='read the message behind the standing quiet order again; lift it when it is none')
+    for flag in ('--session', '--transcript', '--cwd'):
+        p.add_argument(flag, required=True)
+    p.set_defaults(fn=cmd_sleep_reread)
     p = sub.add_parser('register')
     p.add_argument('--name', required=True)
     p.add_argument('--local', action='store_true')
