@@ -36,6 +36,9 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import agent_door  # noqa: E402
+
 HOME = Path(os.path.expanduser("~"))
 CONFIG = Path(os.environ.get("AGENT_HOME") or HOME / ".agents")
 CODE = Path(__file__).resolve().parents[1]
@@ -541,12 +544,15 @@ def long_chats(start, known):
 
 def direct_sends(start, end):
     """Messages the Orchestrator sent a worker itself (bin/agent_door.py counts each send). Unread, never 0, when the
-    counter did not run yet as that day began."""
-    import agent_door
+    counter did not run yet as that day began. A try the walk guard refused reached nobody, so it does not count."""
     rows = agent_door.rows(36500)
     if not rows or min(r.get("at", 0) for r in rows) > start:
         return "unread: the send counter did not cover that day"
-    return sum(start <= r.get("at", 0) < end and r.get("sender") == "orchestrator" and r.get("recipient") == "worker" for r in rows)
+    tried = sum(start <= r.get("at", 0) < end and r.get("sender") == "orchestrator" and r.get("recipient") == "worker" for r in rows)
+    olog = _orchestrator_log()
+    refused = sum(r.get("kind") == "worker-message" and r["at"] < olog._iso_at(end)
+                  for r in olog._rows(str(olog.log_path()), olog._iso_at(start), kinds=("area-refusal",)))
+    return max(0, tried - refused)
 
 
 def orchestrator_chats():
@@ -736,11 +742,6 @@ def session_load_balancing(path, state=None, now=None):
 
 
 # The Orchestrator's day (KPIS.md § Units): it talks to Simon, the Sub-orchestrators and the Reviewer, nobody else.
-DAY_PRODUCTION = ("supabase", "stripe", "revenuecat", "firebase", "postgres", "aws", "gcloud", "google-observability",
-                  "googleplay", "meta", "posthog", "sentry", "appstoreconnect", "cloudflare", "vercel")
-DAY_REGISTRY_RUN = re.compile(r"connector_registry\.py\s+run(?:\s+--[\w-]+(?:=\S+)?)*\s+([\w-]+)")
-DAY_PROD_CLI = re.compile(r"(?:^|[|;&\n(]\s*)(?:npx\s+)?(?:gcloud|firebase|stripe|aws|psql|supabase|bq|gsutil|sentry-cli)\s+"
-                          r"(?!(?:config|use|login|auth|help|version)\b|-)")
 DAY_SEND = re.compile(r"\bhc\s+(?:send|read|kill)\s+((?:[\w.-]+/)?t\d[a-z0-9]*)(?![\w-])")
 DAY_START = re.compile(r"worker_launch\.py\s+--|\bhc\s+run\s")
 DAY_FROM = re.compile(r'<hc\s+from="([^"]+)"[^>]*>([\s\S]*?)</hc>')
@@ -776,7 +777,7 @@ def orchestrator_day(path, day, roles=()):
     own = _typed_reader()
     reads = sends = started = 0
     received, rows, handed, open_asks, shown, names = set(), set(), 0, [], [], {}
-    queued_rows = 0
+    queued_rows, tries = 0, {}
     with open(path, "rb") as stream:
         for raw in stream:
             if not any(d in raw for d in wanted):
@@ -801,6 +802,10 @@ def orchestrator_day(path, day, roles=()):
                 continue
             if kind in ("user", "attachment"):
                 body = att.get("prompt") if kind == "attachment" else (entry.get("message") or {}).get("content")
+                for block in body if isinstance(body, list) else []:
+                    if isinstance(block, dict) and block.get("type") == "tool_result" and agent_door.HANDED_ON in str(block.get("content")):
+                        n = tries.pop(block.get("tool_use_id"), (0, 0, 0))  # the guard refused it: nothing was read or sent
+                        reads, sends, started = reads - n[0], sends - n[1], started - n[2]
                 body = _text(body or "")
                 for sender, said in DAY_FROM.findall(body):
                     address, _, name = sender.partition(" ")
@@ -827,11 +832,8 @@ def orchestrator_day(path, day, roles=()):
                     continue
                 seen += 1
                 tool, args = str(block.get("name", "")), block.get("input") or {}
-                command = str(args.get("command", ""))
-                if tool == "Bash" and (any(p in DAY_PRODUCTION for p in DAY_REGISTRY_RUN.findall(command))
-                                       or DAY_PROD_CLI.search(command)) or tool.startswith("mcp__") and any(
-                                           f"_{p}__" in tool.lower() for p in DAY_PRODUCTION):
-                    reads += 1
+                command, before = str(args.get("command", "")), (reads, sends, started)
+                reads += agent_door.reads_production(tool, args)
                 if tool == "Bash":
                     for address in DAY_SEND.findall(command):
                         if not (role_peer(names.get(address, "")) or address.rsplit("/", 1)[-1] in roles):
@@ -839,6 +841,8 @@ def orchestrator_day(path, day, roles=()):
                     started += len(DAY_START.findall(command))
                 if tool == "SendMessage" and not role_peer(str(args.get("to", ""))):
                     sends += 1
+                if (reads, sends, started) != before:
+                    tries[block.get("id")] = (reads - before[0], sends - before[1], started - before[2])
             open_asks = [n + seen for n in open_asks]
     return {"day": day, "productionReads": reads, "workerMessages": sends + started + len(received),
             "sent": sends, "started": started, "received": len(received),

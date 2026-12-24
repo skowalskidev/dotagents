@@ -51,6 +51,16 @@
         ]
       },
       {
+        "matcher": "mcp__.*(supabase|stripe|revenuecat|firebase|postgres|aws|gcloud|posthog|sentry|cloudflare|vercel)__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.agents/hooks/orchestrator-walk-guard.py",
+            "timeout": 5
+          }
+        ]
+      },
+      {
         "matcher": "mcp__chrome-devtools__emulate",
         "hooks": [
           {

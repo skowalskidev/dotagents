@@ -763,6 +763,12 @@ HOOK_ROUTING += [
      'decides': {'orchestrator-walk-guard.py': 'allow'}}
     for tool in ('Agent', 'Task')
 ]
+# A read of a live system through MCP belongs to an area lead; outside an orchestrator session (as here) it passes.
+HOOK_ROUTING += [
+    {'event': 'PreToolUse', 'tool': 'mcp__' + name + '__execute_sql', 'expect': ['work-resource-guard.sh', 'orchestrator-walk-guard.py'],
+     'tool_input': {}, 'decides': {'orchestrator-walk-guard.py': 'allow'}}
+    for name in ('supabase', 'posthog')
+]
 # The mainstream-first guard reads every Bash call and every Edit/Write/MultiEdit: a new config-repo utility
 # under bin/, hooks/ or scripts/ without a structured `mainstream:` receipt is denied;
 # an added dependency, an install command or a session's first uncapped heavy run gets a note only

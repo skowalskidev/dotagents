@@ -91,5 +91,33 @@ with tempfile.TemporaryDirectory() as state:
         check(run(prompt(text), state) == {}, f"no routing context for {text!r}")
     check(run(prompt("i want to test it", session="other"), state) == {}, "no context outside the Orchestrator")
 
+
+def area_contract():
+    """24 Dec 2026: the Orchestrator hands an area's work on; everybody else keeps writing and reading."""
+    fleet = json.dumps([{"address": "top", "labels": {"role": "orchestrator"}},
+                        {"address": "t4", "parent": "top", "labels": {"role": "sub-orchestrator", "area": "pay"}},
+                        {"address": "w1", "parent": "t4", "labels": {}}])
+    with tempfile.TemporaryDirectory() as state:
+        (Path(state) / "orch").write_text("orchestrator\n")
+        log = Path(state) / "log.jsonl"
+        env = {"AGENT_SEATS": fleet, "HC_TERMINAL_ID": "top", "AGENT_ORCHESTRATOR_LOG": str(log)}
+
+        def call(command, session="orch", tool="Bash", **extra):
+            return {"hook_event_name": "PreToolUse", "tool_name": tool, "session_id": session, "tool_input": {"command": command}, **extra}
+        for payload in (call('hc send w1 "go on"'), call("gcloud logging read x"), call("", tool="mcp__supabase__execute_sql")):
+            out = run(payload, state, **env)
+            check(out.get("permissionDecision") == "deny" and "t4" in out["permissionDecisionReason"], f"handed to the lead: {payload} {out}")
+        lines = log.read_text().splitlines()
+        check([json.loads(line)["kind"] for line in lines] == ["worker-message", "production-read", "production-read"],
+              f"each refusal is one row: {lines}")
+        check(not any("go on" in line for line in lines), "a row holds no text")
+        for payload in (call('hc send t4 "go on"'), call("git status"), call('hc send w1 "x"', session="other"),
+                        call('hc send w1 "x"', agent_id="a1")):
+            check(run(payload, state, **env) == {}, f"passes: {payload}")
+        check(run(call('hc send w1 "x"'), state, **env, AGENT_DELEGATED_WORKER="1") == {}, "a lead is a delegated worker and passes")
+
+
+area_contract()
+
 print("\n".join("FAIL " + f for f in FAILS) or "orchestrator-walk-guard: PASS")
 sys.exit(1 if FAILS else 0)

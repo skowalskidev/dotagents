@@ -2398,12 +2398,13 @@ CONTRACTS: dict[str, dict] = {
     },
     "bin/agent_door.py": {
         "mission": "Work reaches the agent that owns it and orders come from one boss, so nothing about the config or the work crosses over by a side way.",
-        "purpose": "Counts native message roles and report kinds from the one catalog, refusing nothing and exporting only aggregates without message text.",
+        "purpose": "Counts native message roles and report kinds from the one catalog, refusing nothing in the count and exporting only aggregates without message text; area_refusal says what the Orchestrator hands to an area lead.",
         "criteria": [
             "Facts, results and questions pass between every role, including unknown identities; obsolete refuse mode cannot turn them away (bin/agent_door.test.py).",
             "messages.kinds defines each report kind once. The message check reads those labels, keeps unrecognised prose unknown, ignores quoted/code labels and prefers an urgent kind over progress (bin/agent_door.test.py).",
             "The raw hc-send hook and agent_roles.send count through the same owner without a message-table refusal; native sender provenance and permission dialogs remain unchanged (bin/agent_door.test.py).",
             "New logs store metadata and existing message hashes without text. report exports numeric aggregates only, including unknown identity counts (bin/agent_door.test.py).",
+            "area_refusal names the lead for the Orchestrator's message to that lead's worker and for a read of a live system; it answers nothing for a lead, the Reviewer, an agent under no lead, a quoted command, a documentation tool, unreadable terminals or when no lead is live (bin/agent_door.test.py AreaRefusal).",
             "Fleet counts require --counts-only; an old or unavailable peer is counted as unavailable and never retried for raw rows (bin/agent_door.test.py).",
         ],
     },
@@ -4083,6 +4084,7 @@ CONTRACTS: dict[str, dict] = {
             "The deny reason says \"send it to the Reviewer: agent_roles.py send reviewer\"; a brief stating the Reviewer asked for the setup passes, and so do build, fix and test-suite briefs and the agent_roles.py send call itself.",
             "The 2026-12-10 prompt \"i wqant to test it quickly to verify the happy path\" gets the Reviewer context; \"run the tests on main\" and \"do you need me to test?\" get none.",
             "Reads only words Simon typed (typed_messages.own_text): an agent's report, a job notice, a wake, a skill's text and a paste get no context.",
+            "PreToolUse Bash and the MCP tools of live systems: denies the Orchestrator's message to another lead's worker and its read of a live system, names the lead to ask (bin/agent_door.py area_refusal), and writes one text-free area-refusal row; a lead, a worker, a subagent and an unmarked session pass.",
             "hooks/orchestrator-walk-guard.test.py and HOOK_ROUTING cases in contracts/routing_scenarios.py pin both directions; fails open on a malformed payload.",
         ],
     },

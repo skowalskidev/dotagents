@@ -33,6 +33,53 @@ def get(address):
     return FLEET.get(address, {})
 
 
+def seats(**subs):
+    """The live terminals as agent_roles.seats() returns them: w1 works for the pay lead t4, w9 for nobody."""
+    subs = subs or {"t4": {"scope": "project", "area": "pay"}, "cfg": {"scope": "config", "area": "config"}}
+    parents = {"top": None, "rev": None, "t4": "top", "cfg": "top", "w1": "t4", "box/w2": "w1", "w9": "top", "c1": "cfg", "gone": "t4"}
+    return {"terms": {a: {"parent": p, "name": a, "live": a != "gone", "working": True} for a, p in parents.items()},
+            "subs": subs, "tops": {"top"}, "reviewers": {"rev"}, "me": {"address": "top", "role": "orchestrator"}}
+
+
+class AreaRefusal(unittest.TestCase):
+    """24 Dec 2026: counting alone left the Orchestrator at 171 live reads and 1,687 worker messages in a day."""
+    def why(self, command='', tool='Bash', live=None):
+        return door.area_refusal(tool, {'command': command}, '', seats() if live is None else live)
+
+    def test_a_message_to_another_leads_worker_names_that_lead(self):
+        for command in ('hc send w1 "[from top] go on"', 'cd /r && hc send box/w2 "stop that"', "hc send t4 'ok' && hc send w1 'and you'"):
+            self.assertIn('Tell t4', self.why(command), command)
+        self.assertIn('Tell cfg', self.why('hc send c1 "change it"'))
+        for command in ('hc send t4 "ask w1 for it"', 'hc send rev "a walk"', 'hc send w9 "go on"', 'hc send gone "hello"',
+                        'hc read w1', 'hc kill w1', "echo 'hc send w1 now'", 'hc send t4 "then run: hc send w1 go"'):
+            self.assertEqual(self.why(command), '', command)
+
+    def test_a_live_read_names_the_leads_of_project_work(self):
+        run = 'python3 ~/.agents/bin/connector_registry.py run supabase -- python3 q.py'
+        for command in (run, 'gcloud logging read x', 'cd /r && gcloud logging read x'):
+            why = self.why(command)
+            self.assertIn('t4 (pay)', why, command)
+            self.assertNotIn('cfg', why, 'the config lead reads no live system')
+        self.assertIn('t4 (pay)', self.why(tool='mcp__supabase__execute_sql'))
+        for command in ('gcloud config get-value project', 'hc send t4 "check it (gcloud logging read x)"',
+                        "git commit -F - <<'X'\ngcloud logging read x\nX", 'python3 ~/.agents/bin/connector_registry.py resolve supabase.read',
+                        'python3 ~/.agents/bin/connector_registry.py run github -- gh pr list'):
+            self.assertEqual(self.why(command), '', command)
+        self.assertEqual(self.why(tool='mcp__supabase__search_docs'), '')
+
+    def test_without_an_area_to_ask_nothing_is_refused(self):
+        only_config = seats(cfg={"scope": "config", "area": "config"})
+        self.assertEqual(self.why('gcloud logging read x', live=only_config), '')
+        for live in ({}, dict(seats(), subs={})):
+            self.assertEqual(self.why('hc send w1 "go"', live=live), '')
+        with patch('agent_roles.seats', return_value=None):
+            self.assertEqual(door.area_refusal('Bash', {'command': 'hc send w1 "go"'}), '', 'unreadable terminals refuse nothing')
+
+    def test_a_plain_command_reads_no_terminals(self):
+        with patch('agent_roles.seats', side_effect=AssertionError('no read')):
+            self.assertEqual(door.area_refusal('Bash', {'command': 'git status'}), '')
+
+
 class Door(unittest.TestCase):
     def setUp(self):
         tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup)
