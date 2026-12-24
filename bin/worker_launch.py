@@ -384,7 +384,8 @@ def place_worker_once(args, boundary):
                 if getattr(args,'launch_id',None):
                     task['launch_id'] = args.launch_id
                     args.owns_reservation = True
-                args.placement_evidence = dict(task={k: task.get(k) for k in ('boundary', 'kind', 'size', 'stage', 'priority', 'needs', 'agent')},
+                args.placement_evidence = dict(
+                    getattr(args, 'value_evidence', {}), task={k: task.get(k) for k in ('boundary', 'kind', 'size', 'stage', 'priority', 'needs', 'agent')},
                                                load_before=machine_allocator.load_snapshot(loads),
                                                refused=result['refused'], busy=result['busy'])
                 machine_allocator.reserve([pick], now_ts, task, getattr(args, 'label', None))
@@ -1258,7 +1259,8 @@ def launch_worker(args, run, sleep, placement, before_start):
     if getattr(args, 'boundary', None) and args.boundary != boundary:
         return 2, {'name': args.name, 'error': f'--boundary {args.boundary} but the repo at {args.cwd} is {boundary}'}
     if placement is None:
-        rc, pick, reason = place_worker(args, boundary)
+        waits = queue_gate(args)
+        rc, pick, reason = (machine_allocator.BUSY, None, waits) if waits else place_worker(args, boundary)
     else:
         # Supplied only by work_queue's locked, freshly scored claim. The CLI cannot inject a pick.
         rc, pick, reason = 0, placement, 'fresh queue placement and reservation'
@@ -1463,12 +1465,27 @@ def launch_worker(args, run, sleep, placement, before_start):
 
 
 
+def queue_gate(args):
+    """Why a start by name waits its turn in the queue, or ''. A restart, a takeover and machine setup are no new work."""
+    if not getattr(args, 'by_name', None) or getattr(args, 'setup', False) or os.environ.get('WORKER_SUCCEEDS'):
+        return ''
+    import work_queue
+    waits, args.value_evidence, accepted = work_queue.by_name_gate(
+        dict(label=args.label or args.name, name=args.name, brief=args.brief, cwd=args.cwd, priority=args.priority),
+        args.by_name['terms'], args.past_queue, args.his_words, args.by_name['claim'])
+    args.past_queue = accepted
+    if accepted in work_queue.BREAKS:
+        args.priority = 'live'
+    return waits
+
+
 def queue_when_full(args, result, brief, claimed=None):
     """Accept BUSY as queued only after the launch verified its source identity. Refusals are never queued."""
     if getattr(args, 'setup', False) or os.environ.get('WORKER_SUCCEEDS'):
         return None
     import work_queue
-    asked = dict(asked_by=os.environ.get('HC_TERMINAL_ID'), not_started=str(result.get('error') or 'capacity busy')[:300])
+    asked = dict(asked_by=os.environ.get('HC_TERMINAL_ID'), not_started=str(result.get('error') or 'capacity busy')[:300],
+                 past_queue=getattr(args, 'past_queue', None))
     if claimed:
         return dict(label=claimed, state=work_queue.mark_asked(claimed, asked), created=False)
     context = result.get('queue_context')
@@ -1530,6 +1547,10 @@ def main(argv=None):
                    help="the placement's login boundary; refused when the repo's own boundary differs")
     p.add_argument('--priority', choices=machine_allocator.PRIORITIES,
                    help="the task's class from place; a capped machine's heavy-step hold lets higher classes go first")
+    p.add_argument('--past-queue', choices=('production-break', 'money-fault', 'his-word', 'deadline'),
+                   help='why this start may go before work of more value and over the cap on pull requests in work; logged and counted. '
+                        'Not needed when it stands first and a place is free')
+    p.add_argument('--his-words', default='', help='with --past-queue his-word: his own typed words, found again in his messages')
     p.add_argument('--label', help='the task label (classified when --priority is absent; merge orders count)')
     p.add_argument('--role', choices=sorted(agent_setup.model_policy()['roles']),
                    help='sets model and effort (contracts/model_policy.json); default inferred from name and brief')
@@ -1549,9 +1570,9 @@ def main(argv=None):
     # A hand launch of queued work claims that queue row, so the queue never starts a second copy; an owned row
     # refuses (2026-12-21: team-testers-split parked, launched by hand, then launched again from the queue).
     import work_queue
+    terms = work_queue.agent_terminals(timeout=10, every_label=True, unread=None)
     try:
-        token, row = work_queue.claim_for_hand_launch(args.name, args.label, args.brief,
-                                                       work_queue.agent_terminals(timeout=10, every_label=True),
+        token, row = work_queue.claim_for_hand_launch(args.name, args.label, args.brief, terms,
                                                        cwd=args.cwd and os.path.abspath(os.path.expanduser(args.cwd)),
                                                        succeeds=os.environ.get('WORKER_SUCCEEDS'),
                                                        parent=os.environ.get('HC_TERMINAL_ID'))
@@ -1562,8 +1583,11 @@ def main(argv=None):
         print(f'worker_launch: claimed queue row "{row}" for {args.name}', file=sys.stderr)
     rc, result = 1, {'name': args.name, 'error': 'launch interrupted'}
     original_brief = args.brief
+    args.by_name = dict(terms=terms, claim=token)
     try:
         rc, result = launch(args)
+        if rc == 0 and (unread := getattr(args, 'value_evidence', {}).get('unread')):
+            work_queue.let_through(args.label or args.name, unread, 'worker_launch')
     finally:
         if token:
             work_queue.finish_hand_launch(token, result.get('address') if rc == 0 else None,
@@ -1583,8 +1607,8 @@ def main(argv=None):
                 rc, said = 0, None
                 if queued['state'] == 'queued':
                     minutes = work_queue.late_minutes(args.priority or machine_allocator.classify_priority(args.label or args.name)[0])
-                    said = ('it is in the work queue, which starts it by itself once a machine has room, also while the queue '
-                            'is paused' + (f'; you get one message if it has not started in {minutes} min'
+                    said = ('it is in the work queue, which starts it by itself once its turn comes and a machine has room, '
+                            'also while the queue is paused' + (f'; you get one message if it has not started in {minutes} min'
                                            if os.environ.get('HC_TERMINAL_ID') else ''))
                 else:
                     result['next'] = 'accepted in the work queue; its row is already ' + queued['state']

@@ -1027,6 +1027,7 @@ class ProactiveReconciliation(unittest.TestCase):
             stack.enter_context(patch('worker_launch.targets', side_effect=lambda on, run: (on, on)))
             stack.enter_context(patch('worker_launch.destination_cwd', side_effect=lambda cwd, on, run, **kw: cwd))
             stack.enter_context(patch.object(wq, 'open_prs', return_value=[dict(p) for p in prs]))
+            stack.enter_context(patch.object(wq, 'known_prs', return_value={'': dict(at=wq.now_ts(), prs={str(p['number']): dict(p) for p in prs})}))
             stack.enter_context(patch('monitoring_only.origin_slug', return_value='o/r'))
             stack.enter_context(patch('obligations.pr_authors', side_effect=lambda root, asked: {n: authors.get(n, '') for n in asked}, create=True))
             stack.enter_context(patch.object(wq, 'terminal_labels', side_effect=lambda *a, **kw: labels))
@@ -3394,6 +3395,384 @@ class NamedLaunchBehindAPause(unittest.TestCase):
         rows = {r['label']: r for r in wq.alloc.read_parked()}
         self.assertEqual((wq.asked_by_name(rows['old row']), rows['old row']['asked_by']), (True, 't9'))
         self.assertFalse(wq.asked_by_name(rows['held row']))
+
+
+APP = '/x/dev/app'
+
+
+class ValueAndCap(unittest.TestCase):
+    """24 Dec 2026: 70 of 91 rows were `normal`, so age decided; nothing counted the pull requests in work, and 31 of 60 starts
+    since 23 Dec went past the queue by name."""
+
+    def setUp(self):
+        self.ts = 1_798_000_000
+        self.state = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.state)
+        self.prs, self.sent = {}, []
+        clean = {k: v for k, v in os.environ.items() if k not in ('WORK_QUEUE_PRS', 'AGENT_DELEGATED_WORKER', 'HC_TERMINAL_ID')}
+        for p in (patch.dict(os.environ, dict(clean, WORK_QUEUE_NOW=str(self.ts), AGENT_MACHINE_REGISTRY=str(self.state / 'machines.json'),
+                                              AGENT_ORCHESTRATOR_LOG=str(self.state / 'log.jsonl')), clear=True),
+                  patch.object(wq, 'open_prs', side_effect=self.reads), patch.object(wq, 'quota_hold', return_value=False),
+                  patch.object(wq, 'provider_hold', return_value=False), patch.object(wq, 'launch_receipt_brief', return_value=None),
+                  patch.object(wq, 'fleet_loads', side_effect=lambda *a: {'mac': dict(LOAD), 'box': dict(LOAD)}),
+                  patch.object(wq, 'machines_by_name', return_value=MACHINES),
+                  patch.object(wq.alloc, 'merge_order_prs', return_value=set())):
+            p.start()
+            self.addCleanup(p.stop)
+        self.reading = True
+
+    def reads(self, root, timeout=20, fresh=False):
+        self.sent.append(root)
+        return []
+
+    def pr(self, number, effect=None, age=0, **more):
+        self.prs[str(number)] = dict(dict(number=number, title='change', effect=effect, isDraft=False, headRefOid='a', headRefName='b%s' % number,
+                                          statusCheckRollup=[], landing=None), **more)
+        self.keep(age)
+
+    def keep(self, age=0):
+        wq.atomic_file.write_text(self.state / 'queue-prs-x.json', json.dumps(dict(
+            at=self.ts - age, read_at=self.ts - age, ok=True, repo='O/App', viewer='me', prs=list(self.prs.values()))))
+
+    def job(self, label, at=None, **more):
+        return dict(dict(row(label), cwd=APP, agent='codex', platform='any', kind='general', at=self.ts if at is None else at), **more)
+
+    def order(self, *rows):
+        return [r['label'] for r, _, _ in wq.by_value(rows, self.ts)]
+
+    def why(self, r):
+        return wq.by_value([r], self.ts)[0][2]
+
+    def worker(self, address, name, status='working', **labels):
+        return dict(address=address, name=name, agent='codex', state='live', status=status, cwd='/home/me/dev/app/.claude/worktrees/' + name, labels=labels)
+
+    def crew(self, *numbers):
+        for n in numbers:
+            self.pr(n)
+        return [self.worker('box/t%d' % n, 'finish-%d' % n) for n in numbers]
+
+    def log(self, kind):
+        try:
+            return [r for r in map(json.loads, (self.state / 'log.jsonl').read_text().splitlines()) if r['t'] == kind]
+        except OSError:
+            return []
+
+    # --- the order
+    def test_the_order_is_buyers_then_urgency_over_the_work_left(self):
+        self.pr(501, effect=-40)
+        self.pr(502, effect=30)
+        self.pr(503, title='Fix the checkout page')
+        self.pr(504, title='Rename a helper')
+        rows = [self.job('finish-%d' % n) for n in (504, 503, 502, 501)]
+        self.assertEqual(self.order(*rows), ['finish-501', 'finish-502', 'finish-503', 'finish-504'])
+        self.assertIn('loses 40 buyers a week', self.why(rows[3]))
+        self.assertIn('expects +30 buyers a week', self.why(rows[2]))
+        for r, step in ((rows[1], 'no number, payment step'), (rows[0], 'no number, open')):
+            self.assertIn(step, self.why(r))
+        self.assertNotIn('buyers', self.why(rows[1]), 'a guess is never shown as measured')
+        self.pr(506, effect=6)
+        self.pr(507, effect=-4)
+        self.assertEqual(self.order(self.job('finish-506'), self.job('finish-507'))[0], 'finish-507', 'buyers lost now are a risk too')
+        # the biggest effect without a number stays under the smallest with one
+        self.pr(505, effect=1)
+        self.assertEqual(self.order(rows[1], self.job('finish-505'))[0], 'finish-505')
+
+    def test_the_work_that_is_nearly_done_goes_first(self):
+        green = [dict(name='unit', status='COMPLETED', conclusion='SUCCESS'), dict(name='lint', status='IN_PROGRESS')]
+        self.pr(501, isDraft=True)
+        self.pr(502)
+        self.pr(503, statusCheckRollup=green)
+        self.pr(504, landing='armed')
+        self.pr(505, statusCheckRollup=green + [dict(name='e2e', status='QUEUED')])
+        self.pr(506, statusCheckRollup=[dict(name='unit', status='COMPLETED', conclusion='FAILURE')])
+        rows = [self.job('finish-%d' % n) for n in (501, 502, 503, 504, 505, 506)]
+        self.assertEqual(self.order(rows[0], rows[1], rows[2]), ['finish-503', 'finish-502', 'finish-501'])
+        self.assertEqual(['nearly merged' in self.why(r) for r in rows], [False, False, True, True, False, False])
+        self.assertIn('draft', self.why(rows[0]))
+        self.assertIn('no open PR', self.why(self.job('new idea')))
+
+    def test_his_word_and_his_test_and_waiting_raise_a_row(self):
+        plain, now = self.job('tidy names'), self.ts
+        for raised in (self.job('land it', merge_lane=True, priority='high'), self.job('walk Simon through the page'),
+                       self.job('urgent thing', priority='high'), self.job('old thing', at=now - 9 * 86400), self.job('due', past_queue='deadline')):
+            self.assertEqual(self.order(plain, raised)[0], raised['label'])
+        self.assertIn('his merge word', self.why(self.job('land it', merge_lane=True)))
+        self.assertIn('a test he waits for', self.why(self.job('walk Simon through the page')))
+        self.assertIn('waits 9 days', self.why(self.job('old thing', at=now - 9 * 86400)))
+        self.assertNotIn('a test he waits for', self.why(self.job('mac walk')), 'the label and a brief that opens with his name are two sentences')
+        low = self.job('upkeep of the pay page', priority='low')
+        self.assertEqual(self.order(low, plain), ['tidy names', low['label']])
+        self.assertEqual(self.order(dict(low, at=now - 9 * 86400), plain)[0], low['label'], 'nothing waits for ever')
+        self.assertEqual(self.order(self.job('b', at=now - 60), self.job('a', at=now - 61)), ['a', 'b'])
+
+    def test_a_break_goes_before_the_lead_s_order_and_that_before_the_score(self):
+        self.pr(501, effect=-900)
+        self.pr(502)
+        self.pr(503)
+        with patch('monitoring_only.origin_slug', return_value='O/App'), patch('sys.stdout', io.StringIO()) as out:
+            self.assertEqual(wq.main(['order', '#503', '502', '--reason', 'his list of today', '--root', APP]), 0)
+            self.assertEqual(wq.main(['order']), 0)
+        self.assertEqual(out.getvalue().count('#503 #502 (his list of today'), 2)
+        rows = [self.job('finish-501'), self.job('finish-502'), self.job('finish-503'), self.job('pay page down', priority='live')]
+        self.assertEqual(self.order(*rows), ['pay page down', 'finish-503', 'finish-502', 'finish-501'])
+        self.assertIn("place 1 in the lead's order", self.why(rows[2]))
+        self.assertIn("the lead's order until", '\n'.join(wq.order_lines(rows, [], APP)))
+        self.assertEqual(self.order(dict(rows[1], cwd='/x/dev/other'), rows[0])[0], 'finish-501', 'numbers of another repository')
+        self.ts += 24 * 3600 + 1
+        self.assertEqual(self.order(*rows)[1], 'finish-501', 'it ends by itself')
+
+    def test_only_the_lead_writes_the_order(self):
+        with patch('monitoring_only.origin_slug', return_value='O/App'), patch('sys.stdout', io.StringIO()):
+            with patch.dict(os.environ, AGENT_DELEGATED_WORKER='1'), patch('agent_roles.area_seats', return_value=None):
+                self.assertEqual(wq.main(['order', '503', '--reason', 'x', '--root', APP]), 2)
+            for bad in (['503'], ['x', '--reason', 'y'], ['503', '--reason', ' ']):
+                self.assertEqual(wq.main(['order', *bad, '--root', APP]), 2)
+            self.assertEqual(wq.lead_order(self.ts), {})
+            self.assertEqual(wq.main(['order', '503', '--reason', 'x', '--root', APP]), 0)
+            self.assertEqual(wq.main(['order', '--clear']), 0)
+        self.assertEqual(wq.lead_order(self.ts), {})
+
+    def test_every_reader_uses_the_one_order(self):
+        self.pr(501, effect=-40)
+        rows = [self.job('tidy', at=1), self.job('finish-501', priority='low', at=self.ts)]
+        rows[1]['priority'] = 'normal'
+        reminder = wq.queue_reminder(rows)
+        self.assertLess(reminder.index('finish-501'), reminder.index('tidy'))
+        self.assertIn('loses 40 buyers a week', reminder)
+        self.assertEqual(wq.select(rows, MACHINES, wq.fleet_loads(), self.ts, holds=[])[0]['label'], 'finish-501')
+        window = {'box': {'free_since': self.ts - 900, 'last': self.ts - 300}}
+        picks = wq.alloc.fill_decision([BOX], {'box': dict(LOAD)}, [dict(r, boundary='work') for r in rows], [], window, self.ts)[0]
+        self.assertEqual([p['label'] for p in picks], ['finish-501'])
+
+    # --- the cap
+    def capped(self, job, terms, rows=()):
+        known = wq.known_prs()
+        return wq.cap_hold(job, wq.work_now(terms, list(rows), self.ts, APP, known), known, self.ts)
+
+    def test_a_fifth_pull_request_waits_and_the_line_names_the_four(self):
+        crew = self.crew(501, 502, 503, 504)
+        self.pr(505)
+        said = self.capped(self.job('finish-505'), crew)
+        self.assertIn('4 of 4 pull requests are in work', said)
+        for n in (501, 502, 503, 504):
+            self.assertIn('#%d box/t%d' % (n, n), said)
+        self.assertEqual(self.capped(self.job('finish-505'), crew[:3]), '')
+        with patch.dict(wq.alloc.THRESHOLDS, prs_in_work=3):
+            self.assertIn('3 of 3', self.capped(self.job('finish-505'), crew[:3]))
+
+    def test_what_counts_as_in_work(self):
+        crew = self.crew(501, 502, 503)
+        self.pr(504)
+        fourth, wanted = self.worker('box/t9', 'finish-504'), self.job('finish-505')
+        self.pr(505)
+        counts = lambda *more: bool(self.capped(wanted, crew + list(more)))
+        self.assertTrue(counts(fourth))
+        self.assertFalse(counts(dict(fourth, status='done')), 'it waits for him or for CI')
+        self.assertTrue(counts(dict(fourth, status='done', records=[dict(state='working')])), 'its background job runs')
+        self.assertFalse(counts(dict(fourth, name='verify-504')), 'a read-only helper')
+        self.assertFalse(counts(dict(fourth, labels={'queue.pr': '504', 'role': 'sub-orchestrator'})))
+        self.assertTrue(counts(dict(fourth, name='table-work', labels={'queue.pr': '504'})))
+        self.assertFalse(counts(dict(fourth, name='finish-9999')), 'that one is merged')
+        self.assertFalse(counts(dict(fourth, name='finish-503')), 'a second worker on one pull request')
+        with patch.object(wq, 'launch_receipt_brief', return_value='Finish PR #504 today.'):
+            self.assertTrue(counts(dict(fourth, name='the-table')))
+        self.assertTrue(counts(dict(fourth, name='finish-777', cwd='/home/me/dev/unknown')), 'a list nobody read takes the name')
+        self.pr(504, landing='queued')
+        self.assertFalse(counts(fourth), "it only waits in GitHub's merge queue")
+        self.pr(504)
+        starting = self.job('finish-504', state='running', started_at=self.ts - 30)
+        self.assertTrue(self.capped(wanted, crew, [starting]))
+        self.assertFalse(self.capped(wanted, crew, [dict(starting, started_at=self.ts - 3600)]))
+        wq.alloc._write_rows(wq.alloc.reservations_path(), [dict(name='box', expires=self.ts + 60, label=None, task={'worker_name': 'finish-504'})])
+        self.assertTrue(self.capped(wanted, crew), 'a start by name under way')
+
+    def test_what_the_cap_never_holds(self):
+        crew = self.crew(501, 502, 503, 504)
+        self.pr(505, headRefName='feat/new-table')
+        held, known = self.job('finish-505'), wq.known_prs()
+        self.assertEqual(wq.job_pr(self.job('new table', brief='Branch: feat/new-table'), known), '505')
+        self.assertEqual(wq.job_pr(dict(held, cwd='/x/dev/unknown'), known), '505', 'without a list its own word counts')
+        for job in (self.job('fix-501'), self.job('review-501'), self.job('pay page down', priority='live', brief='Branch: feat/new-table'),
+                    dict(held, past_queue='deadline'), dict(held, lost={'pr': '505'}), dict(held, state='paused', worker='box/t1'),
+                    self.job('clean old logs'), dict(held, cwd='/home/me/.agents/.claude/worktrees/x')):
+            self.assertEqual(self.capped(job, crew), '', job['label'])
+        for job in (held, dict(held, priority='live', auto_launch=True), self.job('review-505'), self.job('new table', brief='Branch: feat/new-table'),
+                    self.job('new page', brief='Work in /x/dev/app/.claude/worktrees/new-page')):
+            self.assertTrue(self.capped(job, crew), job['label'])
+
+    def test_what_cannot_be_read_never_counts_as_free_and_never_blocks_for_good(self):
+        crew = self.crew(501, 502, 503, 504)
+        self.pr(505)
+        job = self.job('finish-505')
+        self.assertEqual(self.capped(job, None), '', 'nothing was ever read: one start goes on')
+        self.capped(job, crew)
+        self.ts += 9 * 60
+        self.keep()
+        self.assertRegex(self.capped(job, None), '4 of 4 .*the worker list is unread, counted 9 min ago')
+        self.ts += 2 * 60
+        self.keep()
+        self.assertEqual(self.capped(job, None), '')
+        with patch.object(wq, 'now_ts', return_value=self.ts):
+            wq.let_through('finish-505', 'the worker list is unread', 'launch')
+        self.assertEqual([(r['label'], r['reason']) for r in self.log('start-let-through')], [('finish-505', 'the worker list is unread')])
+        self.ts += 60
+        self.keep()
+        self.assertRegex(self.capped(job, None), 'unread, and one start went through 1 min ago')
+        self.ts += 10 * 60
+        self.keep()
+        self.assertEqual(self.capped(job, None), '')
+        self.keep(age=700)
+        self.assertEqual(wq.work_now(crew, [], self.ts, APP, wq.known_prs())['why'], 'the pull request list is unread')
+        self.assertEqual(self.capped(self.job('clean old logs'), None), '')
+
+    def test_the_queue_passes_over_a_row_the_cap_holds_and_logs_it_once(self):
+        crew = self.crew(501, 502, 503, 504)
+        self.pr(505, effect=-90)
+        rows = [self.job('finish-505'), self.job('clean old logs')]
+        cap = lambda rows, skip=None: wq.work_now(crew, rows, self.ts, APP, wq.known_prs())
+        for _ in range(2):
+            taken = wq.take_next(copy_rows(rows), {}, 'box', ts=self.ts, machines=MACHINES, hold=False, cap=cap)[0]
+            self.assertEqual(taken['label'], 'clean old logs')
+        refused = self.log('start-refused')
+        self.assertEqual([(r['kind'], r['path'], r['label'], r['prs_in_work']) for r in refused], [('cap', 'queue', 'finish-505', 4)])
+        self.assertIn('finish-505', refused[0]['first'])
+        crew.pop()
+        self.assertEqual(wq.take_next(copy_rows(rows), {}, 'box', ts=self.ts, machines=MACHINES, hold=False, cap=cap)[0]['label'], 'finish-505')
+
+    def launch(self, terms, label='finish-505', more=(), **over):
+        """One claimed row through cmd_launch: (exit code, what it printed, the arguments the worker got)."""
+        import argparse
+        claimed = self.job(label, state='running', decision_id='c1', started_at=self.ts, project_root=APP, **over)
+        wq.write([claimed, *more], {})
+        asked = []
+        def start(request, *, placement, before_start):
+            before_start()
+            asked.append(request)
+            return 0, {'address': 'box/t90'}
+        with patch('worker_launch.launch', side_effect=start), patch('boundaries.origin', return_value='o'), \
+                patch.object(wq, 'checkout_candidate', return_value=(APP, False)), patch('sys.stdout', io.StringIO()) as out:
+            rc = wq.cmd_launch(argparse.Namespace(claim='c1', terms=terms))
+        return rc, out.getvalue(), asked
+
+    def test_a_claim_is_checked_again_at_the_start(self):
+        crew = self.crew(501, 502, 503, 504)
+        self.pr(505, effect=5)
+        rc, out, asked = self.launch(crew)
+        self.assertEqual((rc, asked), (1, []))
+        self.assertIn('4 of 4', out)
+        self.assertEqual(wq.alloc.read_parked()[0]['state'], 'queued', 'queued again, not lost')
+        self.assertNotIn('brief_refused', wq.alloc.read_parked()[0])
+        self.assertEqual([r['kind'] for r in self.log('start-refused')], ['cap'])
+        rc, out, asked = self.launch(crew[:3], more=[self.job('tidy')])
+        self.assertEqual(rc, 0, out)
+        got = asked[0].placement_evidence
+        self.assertEqual((got['prs_in_work'], got['in_value_order'], got['past_queue']), (3, True, None))
+        self.assertIn('expects +5 buyers a week', got['value'])
+        self.pr(506, effect=-90)
+        got = self.launch(crew[:3], more=[self.job('finish-506')])[2][0].placement_evidence
+        self.assertIs(got['in_value_order'], False, 'the log says that more value could have started')
+
+    def test_a_start_without_a_reading_is_noted_when_it_happens(self):
+        self.pr(505)
+        self.assertEqual(self.launch(None)[0], 0)
+        self.assertEqual(len(self.log('start-let-through')), 1)
+        rc, out, _ = self.launch(None)
+        self.assertEqual(rc, 1)
+        self.assertIn('one start went through 0 min ago', out)
+
+    # --- a start by name
+    def gate(self, label, terms, rows=(), reason=None, words='', **job):
+        wq.write(list(rows), {})
+        return wq.by_name_gate(dict(dict(label=label, name=label, brief='Finish it.', cwd=APP, priority=None), **job), terms, reason, words)
+
+    def test_a_start_by_name_goes_on_when_it_stands_first_and_a_place_is_free(self):
+        crew = self.crew(501, 502, 503)
+        self.pr(505, effect=-40)
+        self.pr(506, effect=3)
+        refused, evidence, reason = self.gate('finish-505', crew, [self.job('finish-506')])
+        self.assertEqual((refused, reason, evidence['in_value_order'], evidence['prs_in_work']), ('', None, True, 3))
+        self.assertEqual(self.log('start-refused'), [])
+
+    def test_a_start_by_name_waits_over_the_cap_and_behind_more_value(self):
+        crew = self.crew(501, 502, 503, 504)
+        self.pr(505, effect=-40)
+        self.pr(506, effect=3)
+        refused = self.gate('finish-506', crew, [self.job('finish-505')])[0]
+        self.assertRegex(refused, '4 of 4 pull requests are in work: .*first in line: "finish-505" .loses 40')
+        refused = self.gate('finish-506', crew[:3], [self.job('finish-505')])[0]
+        self.assertRegex(refused, '"finish-505" .loses 40 buyers a week.*goes first; this one: expects .3 buyers')
+        self.assertEqual([(r['kind'], r['label'], r['path']) for r in self.log('start-refused')],
+                         [('cap', 'finish-506', 'worker_launch'), ('order', 'finish-506', 'worker_launch')])
+        self.assertIn('finish-505', self.log('start-refused')[1]['first'])
+
+    def test_more_value_that_cannot_start_now_holds_nobody(self):
+        crew = self.crew(501, 502, 503)
+        self.pr(505, effect=-40)
+        self.pr(506, effect=3)
+        better = self.job('finish-505')
+        for held in (dict(better, discovery_hold='waits for his answer'), dict(better, state='waiting-human'), dict(better, state='paused', worker='box/t1'),
+                     dict(better, boundary=None), dict(self.job('hot', priority='live'), cwd='/x/dev/other'), dict(better, owner='box/t3'), dict(better, machine='gone')):
+            self.assertEqual(self.gate('finish-506', crew, [held])[0], '', held)
+        self.assertEqual(self.gate('new-page', crew, [self.job('old page', at=self.ts - 9 * 86400)], brief='Branch: feat/new-page')[0], '',
+                         'worth the same, only older')
+        with patch.object(wq, 'quota_hold', return_value=True):
+            self.assertEqual(self.gate('finish-506', crew, [better])[0], '', 'a paused queue starts nothing by itself')
+        self.assertTrue(self.gate('finish-506', crew, [better])[0])
+
+    def test_a_reason_from_the_list_goes_past_the_queue(self):
+        crew = self.crew(501, 502, 503, 504)
+        self.pr(505, effect=-40)
+        self.pr(506)
+        for reason in ('production-break', 'money-fault', 'deadline'):
+            refused, evidence, accepted = self.gate('finish-506', crew, [self.job('finish-505')], reason)
+            self.assertEqual((refused, accepted, evidence['past_queue']), ('', reason, reason))
+        self.assertTrue(self.gate('finish-506', crew, priority='live')[0], 'a level alone is no reason')
+
+    def test_his_word_counts_only_when_he_typed_it(self):
+        crew = self.crew(501, 502, 503, 504)
+        self.pr(506)
+        with patch('human_record.typed_message', side_effect=lambda words, hours: 'start pr 506 right now please' if words == 'start pr 506 right now' else ''):
+            self.assertEqual(self.gate('finish-506', crew, (), 'his-word', 'start pr 506 right now')[0], '')
+            for words in ('', 'he said it is fine'):
+                refused, _, accepted = self.gate('finish-506', crew, (), 'his-word', words)
+                self.assertRegex(refused, 'his-word was not accepted')
+                self.assertIsNone(accepted)
+        with patch('human_record.typed_message', return_value='start the other one now'):
+            self.assertRegex(self.gate('finish-506', crew, (), 'his-word', 'the other one now')[0], 'names #506')
+        with patch.object(wq.alloc, 'merge_order_prs', return_value={'506'}):
+            self.assertEqual(self.gate('finish-506', crew, (), 'his-word')[2], 'his-word', 'his verified merge order')
+
+    def test_a_refused_start_keeps_its_reason_and_its_place(self):
+        with patch.object(wq, 'project_key', return_value='key'):
+            job = dict(self.job('finish-506'), cwd=str(self.state), asked_by='t5', not_started='x')
+            wq.write([], {})
+            wq.enqueue_busy_launch(dict(job, past_queue=None))
+            self.assertFalse(wq.alloc.read_parked()[0].get('past_queue'))
+            wq.enqueue_busy_launch(dict(job, past_queue='money-fault'))
+        kept = wq.alloc.read_parked()
+        self.assertEqual([(r['past_queue'], r['priority'], r['state']) for r in kept], [('money-fault', 'live', 'queued')])
+
+    def test_the_three_measures_come_from_the_log(self):
+        wq.alloc.log_rows([dict(t='placement', phase='started', prs_in_work=n, in_value_order=o, past_queue=r)
+                           for n, o, r in ((2, True, None), (3, False, 'deadline'), (3, None, None), (4, True, None))]
+                          + [dict(t='placement', phase='started'), dict(t='start-refused', kind='cap'), dict(t='start-refused', kind='heavy-cap'),
+                             dict(t='start-let-through')])
+        with patch('sys.stdout', io.StringIO()) as out:
+            self.assertEqual(wq.main(['starts', '--counts']), 0)
+        text = out.getvalue()
+        for words in ('in value order: 2 of 3, 66% (4 starts', 'at a start: 2: 1, 3: 2, 4: 1', 'refused: cap: 1, heavy-cap: 1; let through unread: 1; past the queue: deadline: 1'):
+            self.assertIn(words, text)
+
+    def test_an_unread_fleet_is_not_an_empty_one(self):
+        with patch.object(wq.subprocess, 'run', return_value=subprocess.CompletedProcess([], 1, '')):
+            self.assertIsNone(wq.agent_terminals(unread=None))
+            self.assertEqual(wq.agent_terminals(), [])
+        with patch.object(wq.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '{"terminals": []}')):
+            self.assertEqual(wq.agent_terminals(unread=None), [])
+        term = dict(address='t1', name='x')
+        with patch.object(wq.alloc, 'run_hc', return_value=subprocess.CompletedProcess([], 0, json.dumps(dict(term, labels={}, records=[{'state': 'working'}])))):
+            wq.terminal_labels(term)
+        self.assertTrue(wq.at_work(dict(term, status='done')))
 
 
 if __name__ == '__main__':

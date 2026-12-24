@@ -464,6 +464,27 @@ def typed_in(entry: dict) -> bool:
         return False
 
 
+def typed_message(quote: str, hours: float = 24) -> str:
+    """The message he typed or dictated within `hours`, in any session on this machine, that holds these words, else "". A brief
+    that quotes him is another agent's text. Under 12 characters proves nothing."""
+    words = _flat(quote)
+    if len(words) < 12:
+        return ""
+    probe = max(re.findall(r"[a-z0-9]+", words) or [""], key=len)
+    floor = (_now() - dt.timedelta(hours=hours)).isoformat(timespec="seconds")
+    for path in sorted(recent_transcripts(hours), key=lambda p: -Path(p).stat().st_mtime):
+        try:
+            with open(path, "rb") as raw:   # most sessions never held the longest word: read line by line, parse only a hit
+                if probe and not any(probe.encode() in line.lower() for line in raw):
+                    continue
+            for text, stamp in _typed_stamped(path):
+                if words in _flat(text) and _iso(stamp) >= floor and not is_brief(text):
+                    return text
+        except Exception:  # noqa: BLE001 - an unreadable session proves nothing
+            continue
+    return ""
+
+
 def _unrelayed(e: dict) -> dict:
     return {k: v for k, v in e.items() if k != "via"}
 

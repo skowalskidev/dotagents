@@ -234,7 +234,7 @@ Map the confusing symptom back to its environmental cause; it saves enormous tim
 
 DO admit each heavy build, full test suite, browser batch and simulator lifecycle through
 `bin/local-capacity.py`. It admits at most three leases (`HEAVY_SLOTS`) across local projects and
-worktrees, one per owner, so three sessions run heavy work at once; model calls, small reads, edits and
+worktrees, one per owner, fewer on the Mac and on a small machine (below); model calls, small reads, edits and
 scoped lightweight checks continue while all are held. This is cooperative admission, not an OS CPU
 ceiling. DON'T create a per-repository gate or nest another lease inside one already held: `run` and
 `acquire` inside a leased run on the same root exit 1 (not 75) and name `stage`, the way in. A
@@ -242,7 +242,7 @@ same-owner 75 names its own holder; act on it (move a server to `stack-acquire`,
 `stage`, or wait) instead of retrying blind. DO lease only the build of a command that builds then serves
 (e.g. a `web --worker` script): start the server outside the lease, because a `run` that never exits holds
 the lease and the legacy native lock for as long as the server lives, and the same owner's next `run` then
-gets the own-lease message, not a load wait. TEST: a fourth owner gets exit 75 naming all three holders,
+gets the own-lease message, not a load wait. TEST: an owner over the cap gets exit 75 naming every holder,
 the same owner asking twice gets exit 75 naming `stage` (also when it meets its own lease through the held
 legacy native lock), and a nested `run` exits 1.
 
@@ -251,13 +251,20 @@ python3 ~/.agents/bin/local-capacity.py status
 python3 ~/.agents/bin/local-capacity.py run --owner <session-id> -- <foreground-command>
 ```
 
+DO expect one heavy step at a time on a machine with up to 4 cores and on the Mac. The Mac admits a second only while memory is free:
+pressure normal, the RAM floor plus 2.5 GiB available, and the last step at least 60 s old, so its memory shows. Memory is read again at
+every start, so a step that eats it holds the next one; a running step is never stopped. A simulator also waits while swap is over 60%
+used AND pressure is warn or worse or available RAM is under its floor; swap in use alone never holds it. Each refusal is one
+`start-refused` row in the orchestrator log. TEST: `local-capacity.test.py MacHeavyCapTests` (the fix for 126 heavy steps, 2 put off and
+two out-of-memory stops on the Mac, 2026-12-24).
+
 DO run a dedicated machine flat out (`dedicated: true` in its own registry entry, `machine_allocator.py
 profile --name <n> --dedicated on`): admission there skips the CPU idle and load lines and defers only on
 memory, the way CI runners and build farms size work (Gradle workers and Bazel jobs default to the core
 count, [Gradle](https://docs.gradle.org/current/userguide/build_environment.html),
 [Bazel](https://bazel.build/reference/command-line-reference) caps concurrent actions by the CPU AND RAM each
 needs). It holds at most min(cores, floor((RAM - reserve) / 2.5 GiB)) heavy leases, never over `HEAVY_SLOTS`,
-and `jobs` splits the cores across them: a 4-core 7 GiB box runs 2 heavy jobs of 2 threads (2026-12-11: three
+and 1 with up to 4 cores; `jobs` splits the cores across them: a 4-core box runs 1 heavy job on all its cores (2026-12-11: three
 suites at once OOM-killed npm ci there; per-job memory measured 1.1-2.5 GiB, a deno matrix 4.4).
 The floor is memory: swap paging, PSI memory "some" avg10 at 20% ([kernel PSI](https://docs.kernel.org/accounting/psi.html);
 systemd-oomd kills at 60% for 30 s, [oomd.conf](https://www.freedesktop.org/software/systemd/man/latest/oomd.conf.html))
@@ -272,7 +279,7 @@ MemoryHigh= as the main control mechanism and use MemoryMax= as the last line of
 [systemd-run](https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html)). macOS, or a Linux with
 no user manager, runs the job unchanged. A box-wide killer of last resort is systemd-oomd (sudo to enable).
 TEST: `local-capacity.py cpu` on a dedicated box at 0% idle with PSI memory 0 prints `GO dedicated`; at
-PSI memory 25 it exits 75 naming the memory stall; a third heavy lease on a 4-core 7 GiB box exits 75.
+PSI memory 25 it exits 75 naming the memory stall; a second heavy lease on a 4-core box exits 75.
 
 DO fill spare capacity beside the primary, waiting and resuming automatically and yielding at safe command
 boundaries (moved from `rules/process.md`; exit 75 and `prioritize` below).
@@ -293,7 +300,7 @@ resources or other sessions (the fix for a rebuilt PR whose ship stages were ski
 capacity).
 
 DO read `status` first: it prints `heavy slot 1 of 3` through `heavy slot 3 of 3`, each free or its holder,
-then `simulators in use`, the `watchdog:` lines and `dev stacks`.
+then `heavy steps at once now`, `simulators in use`, the `watchdog:` lines and `dev stacks`.
 DO put EVERY heavy step under a lease, a priority session's included: wrap the command itself, e.g.
 `run --owner <session-id> --simulator <udid> -- xcodebuild test-without-building ...` or
 `run --owner <session-id> -- next build`. `run` takes any single foreground command, so no heavy step

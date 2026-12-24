@@ -290,7 +290,7 @@ regressions replay a worker at five times its core count beside a cool capable w
   paused --machine <m> --worker <hc address> --priority high|normal|low` goes with every "pause heavy"
   sent; `park --state queued --priority <p> --label <task> [--boundary b --kind k]` with every exit 75;
   `unpark --label <task>` when one ends another way. `fill` reads live load once and names at most ONE
-  parked task per machine, highest priority then oldest: `resume: ... hc send <worker> "resume heavy"` or
+  parked task per machine, by value (§ Keep every machine fed from one queue): `resume: ... hc send <worker> "resume heavy"` or
   `place: ... place --prefer <m> ...`. A machine qualifies only when, after charging the resumed task and retaining
   `fill_reserve_slots` (1) more CPU slot, it is still under every busy, thrash, overload and budget line (and the
   orchestrator under its core cap). RAM headroom uses fresh kernel availability, real pending reservations,
@@ -882,6 +882,22 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   address>] [--boundary b]`. `--where mac` for iOS/Xcode, phone walks and work needing a login only the Mac
   holds (prod, Stripe test); `any` for code, tests and review. `--owner` names the worker whose own
   follow-up it is. A plan row with work an agent can do and no queue row is a defect.
+- **DO let the queue decide what goes first, by value:** effect on buyers, time pressure and risk, over the work left (WSJF,
+  https://framework.scaledagile.com/wsjf/). A production break or money fault (level `live`) stands first, then the lead agent's written
+  order, then the score; waiting raises a row, so none starves. The effect is the `Effect:` number of the PR (status table's order);
+  without one the row reads "no number" and stays small. `work_queue.py check` prints `IN WORK`, `ORDER` and `NEXT BY VALUE` with the
+  reason per row. DO write an order for named PRs with `work_queue.py order <pr> <pr> --reason "<why>"` (lead agent only, ends after 24 h,
+  `--clear` lifts it).
+- **DO finish before you start: at most 4 PRs are in work over all machines** (`prs_in_work`, a WIP limit,
+  https://dora.dev/capabilities/wip-limits/; `orchestrator_log.py set-threshold` changes it). In work = an open PR whose live worker is
+  busy; one that waits for him, for CI or only in GitHub's merge queue is not counted, nor is a read-only helper. The cap holds queue
+  starts and `worker_launch.py` starts by name; a start by name also waits while a row of more value can start now. It is queued with one
+  line that says what is in work and what goes first: act on that, never launch again. A second worker or reviewer for a PR in work, a
+  restart, config work and a job without PR or project branch always start.
+  DO go past the queue only with `--past-queue production-break|money-fault|his-word|deadline`; `his-word` needs
+  `--his-words "<his typed words>"`, looked up in his own messages. DON'T write it for him.
+  TEST: `work_queue.py starts --counts` shows starts in value order, PRs in work at each start, refusals and starts past the queue by
+  reason (the fix for 70 of 91 rows at one priority and 31 of 60 starts past the queue, 2026-12-24).
 - **DO stop the queue with `work_queue.py pause "<why>" --hours <n>` (at most 24) and lift it with `resume`;** DON'T hold rows
   by hand: a new row starts behind such a hold. While it is paused no automatic start happens, `check --apply` only looks,
   and no hook asks for it; workers that already run go on. A pause never stops a launch an agent asked for by name: one that
@@ -945,7 +961,7 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   returns its row to queued; an uncertain native start retains its claim until native inventory
   proves whether it launched. Act on each
   in the same turn. By hand: `work_queue.py report --worker <addr> --status done|ready|blocked [--on
-  "<step>"]` or `work_queue.py next --machine <m> --worker <addr>`. Pick priority, then oldest; owner
+  "<step>"]` or `work_queue.py next --machine <m> --worker <addr>`. Pick by value (above); owner
   metadata never overrides fleet load or pins a queued fix. Reuse the owner only when its machine wins.
   Paused work remains pinned. A Mac-only item never goes to Linux; unreadable or pressured machines
   receive no new work. No capacity window applies; the live allocator still checks capacity.
