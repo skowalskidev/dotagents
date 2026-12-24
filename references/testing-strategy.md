@@ -1005,12 +1005,12 @@ accurate; an active Reviewer item also triggers the gate if it forgot to registe
 the checker command above with `--handoff-message <draft.md> --session-id <native-session-id>` from
 the native session's working directory. Use absolute table/observation paths when the served stack
 is in another worktree. This writes a per-session packet under `.context/scenario-handoffs/`.
-The Stop hook `hooks/scenario-handoff-guard.py` re-runs the same checker against unchanged inputs and
-the exact draft in an active walk; missing, changed, stale or wrong-session proof blocks turn completion, including a
-Stop continuation. Correct setup and recheck, or withdraw the step. Native Stop cannot retract text
+At the next prompt `hooks/scenario-handoff-guard.py` re-runs the same checker against unchanged inputs and
+the exact draft in an active walk; missing, changed, stale or wrong-session proof
+adds a note there and stops nothing. Correct setup and recheck, or withdraw the step. Native Stop cannot retract text
 already rendered; use the checked draft unchanged rather than composing the step in chat first.
 Ordinary connector/editor setup outside a walk does not require account-scenario proof.
-TEST: the real hook rejects an unchecked step and an old or changed packet; the scenario replay
+TEST: the real hook names an unchecked step and an old or changed packet; the scenario replay
 rejects a new account in onboarding presented as an existing signed-in free member at its link.
 
 ### Stack and provider identity

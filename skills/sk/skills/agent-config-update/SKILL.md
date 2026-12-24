@@ -249,6 +249,8 @@ drafts nothing.
 every time,** or record `n/a: <why>` for a local preference.
 Both land as the commit body's `Evidence:` block and `Practice:` line; `bin/config-land-check.py`
 refuses a landing without them. TEST: the hand-back shows one evidence table per learning.
+**DO open the source of a tool or bot before writing a rule about it, and name in `Evidence:` what it reads.** TEST: that file is named.
+Source: 2026-12-24, a rule told agents to open their own watch while the bot already read the project's list.
 
 ### Search for reuse first (any change to bin/ or hooks/ code)
 
@@ -379,6 +381,9 @@ change reaches sync in the same run instead of waiting for a generic approval qu
 - Keep the file coherent — additions read as if they were always there, same formatting and altitude.
 - **DO keep existing lines word for word and add to them** (`references/config-writing-standard.md` § Keep the existing words
   and add to them); a changed or removed line needs its `Reworded:` line in the commit body.
+- **DO search every page that names a guard in the change that loosens it, and correct each line there:** `git grep -n <hook name>` and
+  its old effect ("rejects", "blocks"). TEST: 0 pages name a refusal the hook no longer makes. Source: 2026-12-25, three pages still
+  said a hook refuses a step it had only noted since it was loosened.
 - **Do not bloat.** If an addition only repeats an existing line, drop the addition rather than
   stacking both. A skill that doubles in size per correction stops being usable.
 - **DO make room under the `rules/` byte budget by MOVING deep how-to into its `references/` owner and
