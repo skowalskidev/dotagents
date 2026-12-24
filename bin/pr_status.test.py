@@ -1885,7 +1885,8 @@ class TableContent(unittest.TestCase):
         self.assertTrue(self.row(answer, 2811).endswith('| not read yet |'), 'an unreadable list is unknown')
 
     def test_no_merge_pick_during_a_conflict_or_after_an_answer_that_says_not_yet(self):
-        self.standing_list()
+        listed = self.standing_list()
+        listed.write_text(listed.read_text().replace('wait for a walk', 'changes'))
         now = time.time()+60  # the answer below came after the list was written
         def view(answer='Yes, it is safe.', at=now-60, asked=None, **state):
             row = dict(q='is #2706 safe?', a=answer, at=at, answer_at=at+30, source='session')
@@ -1897,7 +1898,7 @@ class TableContent(unittest.TestCase):
         self.assertIn('## Actionable (1)', text)
         for state in (dict(mergeable='CONFLICTING', mergeStateStatus='DIRTY'), dict(mergeable='UNKNOWN', mergeStateStatus='DIRTY')):
             text, row = view(**state)
-            self.assertTrue(row.endswith('| nothing, left: merge conflicts (‘wait for a walk’ is still open) |'), row)
+            self.assertTrue(row.endswith('| nothing, left: merge conflicts (‘changes’ is still open) |'), row)
             self.assertIn('## Actionable (0)', text)
         for answer in ("Please don't yet: a check still runs.", 'Do not merge #2706 yet.', '#2706 is not ready to merge.'):
             self.assertIn('| nothing, left: the last answer says not to merge yet (', view(answer)[1], answer)
@@ -1908,13 +1909,45 @@ class TableContent(unittest.TestCase):
         self.assertIn('‘merge 2706’ (my pick)', view('Do not merge yet.', asked=asked)[1])
         self.assertNotIn('my pick', view('Do not merge yet.', asked={'2706': [now-600, ['merge 2706'], 'merge 2706']})[1])
         # The same holds for a merge word that a handback or a READY report brings.
-        for facts in (dict(actions={'2820': dict(kind='decision', head='abc1234ef', at=1, replies=['merge #2820', 'smaller'],
+        for facts in (dict(actions={'2820': dict(kind='decision', head='abc1234ef', at=1, replies=['merge #2820', 'hold #2820'],
                                                  detail='Pick', link='https://example.test/2820')}),
                       dict(ready={'2820': [['report', 'abc1234']]})):
             row = dict(q='is #2820 safe?', a='Do not merge it yet.', at=now-60, answer_at=now-30, source='session')
             answer, _ = self.view(2820, state=dict(headRefOid='abc1234ef'), **facts,
                                   history={'2820': dict(questions=[row], typed_questions=[row], unread=0)})
             self.assertIn('nothing, left: the last answer says not to merge yet', self.row(answer, 2820))
+
+    def conflict_rows(self, table, *numbers, said=None, conflict=True):
+        (self.reports/'questions-3.md').write_text('| Reply | Question | Pick |\n|---|---|---|\n'+table)
+        rows = [dict(q='is it safe?', a=said, at=time.time()+60, answer_at=time.time()+90, source='session')] if said else []
+        answer, _ = self.view(*numbers, state=dict(mergeable='CONFLICTING', mergeStateStatus='DIRTY') if conflict else {},
+                              history={str(n): dict(questions=rows, typed_questions=rows, unread=0) for n in numbers})
+        return [self.row(answer, n).rsplit(' | ', 1)[1][:-2] for n in numbers]
+
+    def test_a_choice_with_its_own_meaning_keeps_its_pick_during_a_conflict(self):
+        table = (f'| **merge without Kim** / **wait for Kim** | [#1968]({self.LINK}1968), Kim has not answered | merge without Kim |\n'
+                 f'| **merge 2806** / **short text only** | [#2806]({self.LINK}2806), the longer text | merge 2806 |\n')
+        words = ['‘merge without Kim’ (my pick) or ‘wait for Kim’', '‘merge 2806’ (my pick) or ‘short text only’']
+        self.assertEqual(self.conflict_rows(table, 1968, 2806), [w+', takes effect once the conflicts are gone' for w in words])
+        self.assertEqual(self.conflict_rows(table, 1968, 2806, conflict=False), words)
+        self.assertEqual(self.conflict_rows(table, 1968, 2806, conflict=False, said='Do not merge yet.'),
+                         [w+', takes effect once it can merge' for w in words])
+
+    def test_a_conflict_never_changes_a_choice_to_close_or_keep(self):
+        table = (f'| **close 1351**, **close 2048** / keep | [#1351]({self.LINK}1351) a button; [#2048]({self.LINK}2048) a scan | close both |\n'
+                 f'| **close 2793** / **keep 2793** | [#2793]({self.LINK}2793), a guard | close 2793 |\n'
+                 f'| **close 2795** / **merge 2795** | [#2795]({self.LINK}2795), a message | close 2795 |\n')
+        words = ['‘close 1351’ (my pick) or ‘keep’', '‘close 2048’ (my pick) or ‘keep’', '‘close 2793’ (my pick) or ‘keep 2793’',
+                 '‘close 2795’ (my pick) or ‘merge 2795’']
+        for options in ({}, dict(conflict=False), dict(said='Do not merge yet.')):
+            self.assertEqual(self.conflict_rows(table, 1351, 2048, 2793, 2795, **options), words)
+
+    def test_a_bare_merge_pick_stays_hidden_during_a_conflict(self):
+        table = (f'| **merge 2706** / **changes** | [#2706]({self.LINK}2706), a banner | merge 2706 |\n'
+                 f'| **merge 2811** / **hold 2811** | [#2811]({self.LINK}2811), a search | merge 2811 |\n'
+                 f'| **merge 2810** / **change 2810** | [#2810]({self.LINK}2810), a rule | merge 2810 |\n')
+        self.assertEqual(self.conflict_rows(table, 2706, 2811, 2810),
+                         [f'nothing, left: merge conflicts (‘{w}’ is still open)' for w in ('changes', 'hold 2811', 'change 2810')])
 
     def test_first_call_without_saved_data_lists_every_pr_and_exits_zero(self):
         self.standing_list()

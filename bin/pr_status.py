@@ -1614,6 +1614,9 @@ def was_read(history):
 
 NOT_YET = re.compile(r"\b(?:do not|don't) merge\b(?! (?:\w+ )?without)|\b(?:do not|don't) yet\b|\bnot (?:yet )?(?:ready|safe) to merge\b", re.I)
 MERGE_WORD = re.compile(r'merge\b', re.I)
+# "merge 12" against "changes" or "hold 12" asks only whether to merge. Any other word ("merge without a review", "close 12",
+# "short text only") decides something of its own, and hiding his decision is the worse mistake.
+ONLY_MERGE = re.compile(r'(?:merge|changes?|hold|wait|later|not yet|no)(?: #?\d+)?', re.I)
 
 
 def merge_gap(pr, history, asked_at=0):
@@ -1887,9 +1890,13 @@ def render_orchestrator(snapshot, facts):
                     live_merge_clean(pr) and not pr.get('autoMergeRequest') and
                     not pr.get('mergeQueueEntry') and ready_at_head(facts.get('ready', {}), n, pr['headRefOid']))
         offered = words or (action or {}).get('replies') or ([f'merge #{n}'] if reported else [])
+        note = ''
         if any(MERGE_WORD.match(w) for w in offered):
             gap = merge_gap(pr, history, (listed or action or {}).get('since') or (action or {}).get('at') or 0)
-            if gap:
+            if gap and not all(ONLY_MERGE.fullmatch(w) for w in offered):
+                if MERGE_WORD.match(offered[0]) or not any(re.match(r'close\b', w, re.I) for w in offered):  # the pick stands first
+                    note = ', takes effect once ' + ('the conflicts are gone' if gap == 'merge conflicts' else 'it can merge')
+            elif gap:
                 still = [w for w in offered if not MERGE_WORD.match(w)]
                 gap += f" ({reply_links(still, urls)} is still open)" if still else ''
                 listed, words, action, reported = dict(words=[], pick='', left=gap, at=0), [], None, False
@@ -1950,13 +1957,14 @@ def render_orchestrator(snapshot, facts):
             reply = reply_links(words, urls)
             if listed['pick'] in words:
                 reply = reply.replace('’', '’ (my pick)', 1)
+            reply += note
         elif listed:
             reply = 'nothing' + (', left: ' + cell(listed['left']) if listed['left'] else '')
         elif n in facts.get('refreshing', set()):
             # Only a saved reply that waits for its check, or a first read, says so.
             reply = ('being refreshed' if n in facts.get('withheld', facts['refreshing']) else 'nothing' if read else 'not read yet')
         elif group == 'Actionable':
-            reply = reply_links(action.get('replies', [f'merge #{n}']), urls)
+            reply = reply_links(action.get('replies', [f'merge #{n}']), urls) + note
         glance.append((not unanswered, group != 'Actionable', pr['number'],
                        f'| {glance_heading(pr)} | {link_pr_mentions(questions, urls)} | {reply} |'))
     lines = [GLANCE_HEADER, '|---|---|---|'] + [row for *_, row in sorted(glance)]
