@@ -343,9 +343,6 @@ list`. The gate checks the quote against that signed decision (`decision_ledger.
 session's, or a verified relay), refuses while any other stage of the tier lacks its receipt, and runs
 the landing gate and CI. `bin/pr-landing-gate.py` prints those rows as WAIVED, never FAIL, once the
 order is logged.
-**DO merge an ordered PR whose last reads are all SHIP on the current head, however many review rounds it took:** the
-round-count row prints WAIVED and nobody asks him again. An open, missing or outdated read still holds it (the fix for an
-ordered PR that waited for his second word because a third pass had brought the missing second provider's SHIP, 2026-12-24).
 **DON'T ask him for a separate waiver, and DON'T waive a safety item this way:** tests, CI, review
 findings, prod-data checks, value and deploy safety still need their own result. A scenario already posted as FAIL
 is a finding: fix it, or disclose it to him, before the merge. BLOCKED means not proven and is waived. A FAIL on an AFFECTED or UNCHANGED scenario is a
@@ -1643,8 +1640,8 @@ BEFORE/AFTER pair), in four steps:**
    touched package, locally at the final batch gate; § Defects first owns timing and evidence reuse.
 2. **Journey walk.** Walk each changed user journey start to finish, plus every walkable row of its
    § Edge-case hunt before every walkthrough table, on its real client: the browser
-   through the project's e2e runner (e.g. Playwright) for web, pages the iPhone app shows included, and the
-   iOS Simulator through an XCUITest walk for the parts § Native simulator suites names. Point the client at a hermetic local
+   through the project's e2e runner (e.g. Playwright) for web, the iOS Simulator through an XCUITest
+   walk under § Native simulator suites for the iPhone app. Point the client at a hermetic local
    stack: the local database or emulators, the payment provider's sandbox or test mode, and a stub for
    every paid or third-party provider. The walk touches zero production rows and makes zero billable
    calls; sandbox-flagged purchase rows (§ App-store sandbox purchases) are test traffic, not production rows.
@@ -1792,45 +1789,17 @@ means this section's runs are not available on this host: run every other check 
 iOS run as a remaining step for a Mac host with its exact command. DON'T mark an iOS row passed, skipped
 or N/A on such a host (`references/remote-machine-setup.md` § Host platform).
 
-**DO test web pages in the phone-size browser by default, those the iPhone app shows included,** and
-the simulator only for what a browser cannot show (Simon, 2026-12-24). `python3 ~/.agents/bin/native_reach.py`
-in the project reads that from the changed files; its line is the answer, no opinion added:
-1. **`native: not reached, <why>`:** walk and capture in Playwright's WebKit and Chromium at iPhone sizes,
-   with the marks the app sets on `<html>` and a fake of its native bridge. Put that line in the pass
-   table; no simulator run.
-2. **`native: reached, <part>: <file>`:** the browser walk first, then the simulator for the named part
-   only. Parts: the app's own code or settings; the bridge between page and app; keyboard, safe area,
-   scroll and back gesture; Apple's purchase and pay sheet; push, widget, deep link, camera, share; video
-   and sound (Playwright's WebKit is not Safari, https://playwright.dev/docs/browsers).
-   **DO write one line before any simulator walk: what could it find that the browser cannot, how bad would
-   that be, how fast is it undone.** No good answer = no walk: ship, and watch real use after the deploy
-   (`references/git-pr-deploy.md` § Guarded rollout). Money, access and data keep their own checks. Simon,
-   2026-12-24, after a walk was ordered for a web-only PR with green CI and three clean reads: "you are
-   supposed to gauge the weight of a task, with the weight of effort, et cetera, and resources poured in."
-3. **Seed, then test only that part:** put the state in the local backend, open the app at the screen by
-   link, check it. DON'T walk sign-up again to reach it.
-4. **ONE warmed simulator run per finished batch, all its PRs together,** never per PR or per fix, and no
-   first boot of a new simulated phone while someone works on that Mac. `local-capacity.py` gives the run
-   the machine to itself: it waits for other heavy work, for a load under the cores' limit and for a macOS
-   update being prepared, and other heavy work goes elsewhere meanwhile.
-5. **ONE short app smoke per release candidate, or per day with web merges:** open the app, sign in, open
-   each main page once, so a page that breaks only inside the app is still found.
-WHY: 54 h to 2026-12-24 on one Mac: a simulator beside suites or a stack kept load over 5 per core in 68%
-of the minutes, suites alone 24%, neither 0%; 18 of the last 150 merges of a project with an iPhone app
-touched a part only the phone shows. The platform owners say the same: many small checks, few on the
-device (https://developer.apple.com/documentation/xcode/testing,
-https://developer.android.com/training/testing/fundamentals/strategies).
-TEST: each simulator run names the part and file from `native_reach.py` and holds its find / how bad / how
-fast undone line, or is the batch's smoke; zero simulator runs for a `not reached` change.
-
-**For a part the simulator covers:** run the touched native unit and UI test classes, the XCUITest walk of
-that part and the captures the screenshot stage needs, all against the local backend
+**DO run iPhone/iOS simulator runtime tests, UI tests and screen captures by default for every change
+the iPhone app reaches:** native source, or a backend, API or shared web change a native screen calls or
+renders. Run the touched native unit and UI test classes, the XCUITest journey walk of § Pre-merge
+end-to-end on a local stack and the captures the screenshot stage needs, all against the local backend
 (`references/ios-simulator.md` § Local backend safety). Keep the native compile and backend payment,
 auth and data tests in the final gate. Capture every native screen a supplied design source covers,
-with its frame-assertion classes. Skip it when `native_reach.py` says `not reached` or Simon says to skip
-it. A backend change a shipped build calls also runs § Old app builds against the new backend.
-**DON'T infer a runtime pass from a compile, or skip a reached part because nobody asked for it.**
-TEST: a diff that reaches a native part shows per-class executed, passed, failed and skipped counts and the
+with its frame-assertion classes. Skip native runtime work only when the diff reaches no native screen
+(record `native: not reached, <why>`) or Simon says to skip it. A backend change a shipped build calls
+also runs § Old app builds against the new backend.
+**DON'T infer a runtime pass from a compile, or skip the simulator because nobody asked for it.**
+TEST: a diff the iPhone app reaches shows per-class executed, passed, failed and skipped counts and the
 walk's pass-table rows, or a recorded not-reached or Simon-skip reason; no native run reaches
 production or makes a paid call.
 

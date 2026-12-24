@@ -341,39 +341,10 @@ class GateTests(unittest.TestCase):
         with mock.patch.object(gate, "observe_booted", return_value=[SIM]):
             with self.assertRaises(gate.Busy):
                 gate.acquire(self.root, "beta", os.getpid(), SIM)
-            with self.assertRaisesRegex(gate.Busy, "a simulator run has this machine to itself .*alpha"):
-                gate.acquire(self.root, "beta", os.getpid(), None)
+            gate.acquire(self.root, "beta", os.getpid(), None)  # non-simulator heavy work runs beside it
         with mock.patch.object(gate, "observe_booted", return_value=[SIM, "99999999-2222-3333-4444-555555555555"]):
             with self.assertRaises(gate.Busy):
                 gate.acquire(self.root, "gamma", os.getpid(), None)
-
-    def test_a_simulator_waits_for_other_work_the_load_and_a_macos_update(self):
-        token = gate.acquire(self.root, "suite", os.getpid(), None)
-        with self.assertRaisesRegex(gate.Busy, "other heavy work runs here .*suite.*native_reach.py"):
-            gate.acquire(self.root, "walk", os.getpid(), SIM)
-        gate.release(self.root, token)
-        with mock.patch.object(gate, "load_counts_io", return_value=True), \
-                self.assertRaisesRegex(gate.Busy, "1-minute load 13.0 exceeds 1.5 x 8"):
-            gate.acquire(self.root, "walk", os.getpid(), SIM, sample=(90, 13, 8, None))
-        with mock.patch.object(gate, "update_prepares", return_value=True), \
-                self.assertRaisesRegex(gate.Busy, "macOS prepares an update"):
-            gate.acquire(self.root, "walk", os.getpid(), SIM)
-        gate.acquire(self.root, "walk", os.getpid(), SIM)  # the control: a calm machine takes it
-
-    def test_his_named_priority_starts_beside_other_work(self):
-        self.assertIsNone(gate.simulator_waits(1, 8, []))
-        gate.acquire(self.root, "suite", os.getpid(), None)
-        with mock.patch.object(gate, "priority_scope", return_value=True), \
-                mock.patch.object(gate, "read_priority", return_value={"owner": "walk", "workspaces": []}), \
-                mock.patch.object(gate, "priority_binding", return_value=None):
-            gate.acquire(self.root, "walk", os.getpid(), SIM)
-
-    def test_only_a_working_update_helper_counts(self):
-        rows = {" 97.2 /System/x/UpdateBrainService": True, "  0.0 /System/x/UpdateBrainService": False, " 99.0 /usr/bin/other": False}
-        for row, busy in rows.items():
-            with mock.patch.object(gate.sys, "platform", "darwin"), \
-                    mock.patch.object(gate.subprocess, "run", return_value=mock.Mock(stdout=row + "\n")):
-                self.assertEqual(gate.update_prepares(), busy, row)
 
     def test_simulator_cap_is_one_named_constant(self):
         self.assertEqual(gate.MAX_BOOTED_SIMULATORS, 1)

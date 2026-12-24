@@ -1,7 +1,7 @@
 # KPIs: what this config optimizes
 
-Ten KPIs govern this config and every product or PR its agents build. The first three retain their
-priority order; observability and reuse strengthen them. Every change is judged against all ten, and none is ever
+Five KPIs govern this config and every product or PR its agents build. The first three retain their
+priority order; observability and reuse strengthen them. Every change is judged against all five, and none is ever
 dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails when this file loses one.
 
 1. **Ask coverage.** Every clause Simon asked for is checked against the result and built, without
@@ -171,28 +171,15 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
 
    Full rules: `references/config-writing-standard.md`; `references/config-writing-standard.md` §§ The shape, The three things, Reference a config part, Keep the existing words.
 
-10. **All KPIs together.** (new, 24 Dec 2026)
+Four KPIs were added on 23 Dec 2026: 6, 7, 8 and 9. Every change is judged against them too, so against all nine.
 
-   Simon's words:
-   - "Well, I am wary of, um, things. Only, um, looking into their individual KPIs because then they will over optimize instead of seeing the whole big picture. So maybe that is not a good approach because traditionally when individuals optimize towards their own KPIs, then the overall organization struggles. Because the whole organization is not aligned. So I think the KPIs should be held together and always looked at as a whole. And I think that in itself should be added as a KPI, such that the overall direction, i.e. the whole list of KPIs is always considered and optimized towards instead of any individual one." (24 Dec)
-
-   Added 24 Dec 2026:
-   - DO judge every change, agent and trial on the whole list, end to end: from his ask to the checked result.
-   - DON'T give an agent a KPI of its own to push. Every agent answers for the whole list.
-   - EXAMPLE: a cleaner that frees more disk but deletes files the next build needs made the whole slower. It failed.
-   - TEST: changes kept that improved one KPI and made another worse = 0. Every trial report shows all KPIs side by side.
-
-   Full rules: `KPIS.md` § Units; `references/planning-and-tracking.md` § Runtime asks.
-
-Four KPIs were added on 23 Dec 2026: 6, 7, 8 and 9, and KPI 10 on 24 Dec 2026. Every change is judged against them too, so against all ten.
-
-Simon's words, for all ten:
+Simon's words, for all nine:
 - "ensure in the future That these KPIs aren't lost, so the Config always knows what it's optimizing towards, which is quality of results and speed of delivering those results." (27 Nov)
 - "So ensure that maybe there is some very clear explicit file with the KPIs and these KPIs are not removed. And any change always checks against those KPIs and is judged whether it meets the KPIs" (27 Nov)
 - "the conflict should self-improve towards these KPIs after runs in the self-improvement. And it should get better and better at all the KPIs." (27 Nov)
 - "Anything that the convict builds should also Satisfy the KPIs, such that anything it builds also has logs and tests, et cetera." (16 Dec)
 
-- DO judge every config change against all ten, and hold every PR and product the config builds to the same ten.
+- DO judge every config change against all nine, and hold every PR and product the config builds to the same nine.
 
 DEFAULT: improve speed only while ask coverage and quality hold. A change that buys speed by lowering
 either is a TRADE-OFF: it lands only with Simon's yes. A change that improves none is not a repair.

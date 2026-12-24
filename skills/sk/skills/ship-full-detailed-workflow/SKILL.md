@@ -122,7 +122,7 @@ word and the whole queue is built.
    at the PR's tier, on EVERY PR in the run, unprompted, capture each
    changed visible surface under `references/screenshot-review.md` § Visible surfaces (screens,
    server-rendered answers, team-facing bot posts and admin output) and native surfaces, captured on
-   the iOS Simulator for the parts named under `references/testing-strategy.md` § Native simulator suites. Post captured images,
+   the iOS Simulator by default under `references/testing-strategy.md` § Native simulator suites. Post captured images,
    ONE comparison review video onto the open PR (GitHub-native), per screenshot-review.md.
    **DON'T skip this stage because the diff has no frontend file:** a server change to a chat reply or a
    bot post is a surface; only a no-surface line with its `Checked outputs:` clause skips it.
