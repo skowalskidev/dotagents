@@ -1088,6 +1088,12 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
   colleague's order binds nobody. Simon may write to anyone.
   WHY: 4,647 messages of two weeks replayed on 23 Dec 2026; two leads had given one worker different orders.
   TEST: `bin/agent_door.test.py`.
+- **DON'T give each part of the config its own agent; the config keeps one owner, its Sub-orchestrator.** Measured on 24 Dec 2026: every agent
+  loaded about 21,000 tokens of rules whatever its job, and 84 of 793 agent chats of a week opened a deep page. So the texts are shortened
+  and split by step first, and code keeps the clear work (cleanup, placement, gates). An agent per topic would make more messages: 668
+  a day already reached the Orchestrator beside 139 from Simon, and agents that must work in turn do worse in a team
+  (https://arxiv.org/abs/2512.08296). Asked again when a week of short start texts is measured: a new owner agent is a trial with one KPI,
+  an end date and a way back. TEST: `contracts/agent_roles.json` names no role for a single config topic.
 - **The counter becomes a rule only on what it counted.** Simon's words (23 Dec 2026): "ensure that the kpis are
   maxed" and "do the best things or leave as is if that's the best".
   DO read `report --json` 2 days after the landing, with an independent reader who judges at least 100 of those messages

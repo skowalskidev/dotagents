@@ -6,6 +6,9 @@ hand-maintained list to go stale.
 
 Made by Simon. Fork it and make it yours.
 
+**Works well with [Dark Night](https://github.com/skowalskidev/dark-night-herdr), the Herdr look made beside it. Use both together:** this
+config starts and steers the agents, Dark Night shows them (who leads, which agents work, what waits on you). Each works without the other.
+
 ## Make it yours (quickstart)
 
 1. Clone it to `~/.agents`: `git clone https://github.com/skowalskidev/dotagents.git ~/.agents` (the hooks call `$HOME/.agents/...`, so it has to sit there).
