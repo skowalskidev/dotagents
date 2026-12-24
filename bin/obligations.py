@@ -264,6 +264,7 @@ HIS_WORDS_RE = re.compile(r"\bSimon\b[^\n]{0,40}\b(?:verbatim|typed|said|dictate
 TYPED_NEXT = 'Complete the requested action and verify its outcome'  # the recorder's standard step: nobody has read it yet
 TYPED_DAILY = False  # on once the Orchestrator has been through the backlog of 24 Dec 2026, so that the first list is short
 TYPED_NAMED = 40  # of the daily list; the rest is counted and stays on the list
+ALERT_OLD_S = 86400  # told for the first time after a day: backlog, not news
 ALERT_NAMED = (20, 5)  # of one summary: his asks, then the rest
 WINDOW_H = 48  # ledger threads untouched longer than this are counted, listed with --all
 SELF = {"t1", "me", "self", "orchestrator", "claude", "this session"}
@@ -2332,37 +2333,39 @@ AGENT_APPS = ("claude-code", "codex")
 
 class TerminalInventory(list):
     """A cached positive can locate an owner; only a fresh inventory can prove its absence."""
-    def __init__(self, rows, fresh=True):
+    def __init__(self, rows, fresh=True, away=()):
         super().__init__(rows)
         self.fresh = fresh
+        self.away = frozenset(away)  # machines hc cannot reach now: their terminals are missing, not gone
 
 
-def live_terminals():
-    """[{address, agent, state, where}] from one `hc ls --json` (cached 60 s), or None when hc cannot answer (then no
-    owner is judged dead). OBLIGATIONS_LIVE stubs it in tests."""
+def live_terminals(fresh=False):
+    """[{address, agent, state, where}] from one `hc ls --json`, or None when hc cannot answer (then no owner is judged dead). The list is
+    cached for 60 s, and a cached one never proves an owner gone: pass fresh for that. OBLIGATIONS_LIVE stubs it in tests."""
     stub = os.environ.get("OBLIGATIONS_LIVE")
     if stub is not None:
         return json.loads(stub) if stub else None
     cache = LOG.parent / "obligation-hc-ls.json"
     try:
         got = json.loads(cache.read_text())
-        if time.time() - got["t"] < 60:
+        if not fresh and time.time() - got["t"] < 60:
             return TerminalInventory(got["terminals"], fresh=False)
     except (OSError, ValueError, KeyError):
         pass
     import subprocess
     try:
         p = subprocess.run(["hc", "ls", "--json"], capture_output=True, text=True, timeout=5)
-        rows = json.loads(p.stdout).get("terminals") if p.returncode == 0 else None
+        got = json.loads(p.stdout) if p.returncode == 0 else {}
+        rows, away = got.get("terminals"), [m.get("name") for m in got.get("machines") or [] if m.get("state") != "connected"]
     except Exception:
-        rows = None
+        rows, away = None, ()
     if rows is not None:
         try:
             cache.parent.mkdir(parents=True, exist_ok=True)
             cache.write_text(json.dumps({"t": time.time(), "terminals": rows}))
         except OSError:
             pass
-    return TerminalInventory(rows) if isinstance(rows, list) else None
+    return TerminalInventory(rows, away=away) if isinstance(rows, list) else None
 
 
 KEPT_RE = re.compile(r'done, preserved:\s*(none\b|[0-9a-f]{7,40}\b)(?=[\s\S]*?\blearned:\s*\S)', re.I)
@@ -2398,7 +2401,7 @@ def settle_reports(root, now=None, terms=None):
         if HIS_WORDS_RE.search(text):
             continue  # an ask of his that an agent passed on
         if row.get('from') and (left := nothing_left(root, text)):
-            terms = live_terminals() if terms is None else terms
+            terms = live_terminals(fresh=True) if terms is None else terms
             if owner_alive(row['from'], terms) is False:
                 store_add(root, dict(t='close', ts=now, id=row['id'], evidence=f"its worker {row['from']} ended and {left}"), blocking=False)
                 closed += 1
@@ -2418,7 +2421,7 @@ def settle_reports(root, now=None, terms=None):
         if ended != prs:
             if str(row.get('pr')) not in ended:
                 continue
-            terms = live_terminals() if terms is None else terms
+            terms = live_terminals(fresh=True) if terms is None else terms
             if not row.get('from') or owner_alive(row['from'], terms) is not False:
                 continue
         proof = ', '.join(f'#{n} {ends[n][0].lower()}' for n in sorted(ended, key=int))
@@ -2450,7 +2453,8 @@ def alert_overdue(root, send, now=None):
     rows = list(store_state(root)[0].values())
     for row in rows:
         if (row['state'] not in ('open','blocked') or owner_kind(row.get('owner')) == 'simon'
-                or row.get('source') in ('product','symptom','reply-watch')): continue
+                or row.get('source') in ('product','symptom','reply-watch')
+                or TYPED_DAILY and only_typed(row) and now - (row.get('since') or row.get('ts') or now) >= 86400): continue  # the daily list has it
         check = row.get('next_check_at')
         known = isinstance(check,(int,float)) and 0 < check < float('inf') and row.get('evidence') is not None
         if known and check > now: continue
@@ -2565,7 +2569,10 @@ def _alert(root, send, now, target, items, out):
     his = [item for item in items if item[0].get('source') in ALERT_HIS]
     rest = items[len(his):]
     shown = his[:ALERT_NAMED[0]] + rest[:ALERT_NAMED[1]]
-    lines = [f"[from obligation safety net] {due} rows new or changed, {len(his)} of them asks he typed; {unknown} with unknown fields."]
+    # The first receipt an Orchestrator ever gives covers its whole backlog: 369 rows were called new at once on 24 Dec 2026.
+    old = sum(not row.get('last_overdue_alert') and now-(row.get('since') or row.get('ts') or now) > ALERT_OLD_S for row,_,_ in items)
+    lines = [f"[from obligation safety net] {due-old} rows new or changed" + (f", and {old} older ones never confirmed as told before" if old else '')
+             + f"; {len(his)} of the {due} are asks he typed; {unknown} with unknown fields."]
     for row,_,known in shown:
         ask = ' '.join(scrub(str(row.get('item') or 'unknown ask'),limit=100).split()[:12])
         missing = 'unknown evidence or next check' if not known else 'no proof yet; check overdue' if not row.get('evidence') else 'check overdue'
@@ -2593,7 +2600,8 @@ def _alert(root, send, now, target, items, out):
 def owner_alive(owner, terminals):
     """True when an agent still runs in the owner's terminal (address, its tail after the machine, or its space name),
     False when the terminal is gone or only a shell is left (the agent exited), None when unknown."""
-    if terminals is None:
+    owner = re.sub(r'^((?:[\w.-]+/)?t\d\w*)\s.*', r'\1', str(owner or '').strip(), flags=re.S)  # "t4 export-page": how a worker signs
+    if terminals is None or owner.split('/')[0] in getattr(terminals, 'away', ()):
         return None
     import worker_liveness
     matches = worker_liveness.matching_terminals(owner, terminals)

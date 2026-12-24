@@ -127,7 +127,7 @@ class OverdueRowsAcrossRoots(Base):
         result=self.passing(11000)['overdue_rows']
         self.assertEqual((len(self.sent),result['due'],result['unknown']),(1,330,330))
         text=self.sent[0][1]
-        self.assertIn('330 rows new or changed, 30 of them asks he typed; 330 with unknown fields',text)
+        self.assertIn('330 rows new or changed; 30 of the 330 are asks he typed; 330 with unknown fields',text)
         self.assertEqual(named(text),[f'request-{i:03}' for i in range(20)]+[f'handoff-{i:03}' for i in range(5)])
         self.assertIn('obligations.py open --all --root',text)
         self.assertEqual(self.passing(11001)['overdue_rows']['sent'],0)
@@ -160,6 +160,20 @@ class OverdueRowsAcrossRoots(Base):
         self.assertEqual({i for i,r in state.items() if r['state']=='closed'},{'both-ended','link-only','sender-gone','ordered'})
         self.assertIn('#2001 merged, #2002 closed',state['both-ended']['evidence'])
         self.assertIn('box/t9 ended',state['sender-gone']['evidence'])
+
+    def test_a_worker_on_a_machine_out_of_reach_has_not_ended(self):
+        listed=lambda **more:self.ob.TerminalInventory([dict(address='t1',agent='claude-code',state='idle')],**more)
+        self.assertEqual([self.ob.owner_alive('box/t4',t) for t in (listed(),listed(away=['box']))],[False,None])
+        self.assertEqual([self.ob.owner_alive(o,listed()) for o in ('t1 export-page','t2 export-page')],[True,False],'signed with its name')
+
+    def test_an_old_backlog_told_for_the_first_time_is_not_called_new(self):
+        day,typed=86400,dict(source='request',next=self.ob.TYPED_NEXT,evidence=None,next_check_at=None)
+        self.seed(id='old-report',source='handoff'); self.seed(id='old-words',**typed); self.seed(id='today',ts=10000+2*day)
+        with mock.patch.object(self.ob,'TYPED_DAILY',True), mock.patch.object(self.ob,'typed_daily',return_value=0):
+            self.passing(11000+2*day)
+        text=self.sent[0][1]
+        self.assertIn('1 rows new or changed, and 1 older ones never confirmed as told before; 1 of the 2 are asks he typed',text)
+        self.assertNotIn('old-words',text,'the daily list has it')
 
     def test_his_words_without_a_next_step_are_named_every_day_until_they_get_one(self):
         day,ob=86400,self.ob
