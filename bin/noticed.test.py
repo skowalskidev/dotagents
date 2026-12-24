@@ -44,6 +44,19 @@ class Noticed(unittest.TestCase):
         self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
         self.assertNotIn("many words", saved.read_text())
 
+    def test_answers_to_him_are_held_to_their_length_and_their_median(self):
+        import reply_shape
+        closing = lambda *words: (1, [("t", "answer", n) for n in words] + [("t", "agent or job", 900), ("t", "asked in full", 900)])  # noqa: E731
+        with mock.patch.object(reply_shape, "recent_closings", return_value=closing(30, 40, 50, 60, 130)):
+            self.assertEqual(noticed.long_answers(1, NOW), (1, 5, {"median": 50}), "only answers count; a long one he asked for does not")
+        for words, holds in (((40,) * 9 + (130,), True), ((40,) * 8 + (130,) * 2, False), ((80,) * 10, False)):
+            with mock.patch.object(reply_shape, "recent_closings", return_value=closing(*words)), \
+                    mock.patch.object(noticed, "replies", return_value=(0, 0, 0, 1)), mock.patch.object(noticed, "asked_again", return_value=(0, 1)), \
+                    mock.patch.object(noticed, "late_merges", return_value=(0, 1)), mock.patch.object(noticed, "wrong_machine", return_value=(0, 1)):
+                row = {r["result"]: r for r in noticed.measure(1, NOW)}["long-answers"]
+            self.assertEqual(row["holds"], holds, words)
+        self.assertEqual(noticed.text(row), "answers to him over 120 words: 0 of 10, median 80 words")
+
     def test_orders_typed_twice_or_still_waiting_are_late(self):
         import decision_ledger
         import obligations
@@ -95,7 +108,7 @@ class Noticed(unittest.TestCase):
         self.assertEqual(state(), {"balancer-calm-beside-work": "closed"})
 
     def measured(self, **over):
-        reads = dict(replies=(1, 0, 0, 10), asked_again=(0, 50), late_merges=(0, 3), wrong_machine=(0, 9), calm_beside_work=(3, 1440), misjudged_runs=(1, 40), **over)
+        reads = dict(replies=(1, 0, 0, 10), long_answers=(0, 20, {"median": 40}), asked_again=(0, 50), late_merges=(0, 3), wrong_machine=(0, 9), calm_beside_work=(3, 1440), misjudged_runs=(1, 40), **over)
         patches = [mock.patch.object(noticed, k, side_effect=v if isinstance(v, Exception) else None, return_value=v)
                    for k, v in reads.items()]
         for p in patches:
@@ -105,7 +118,7 @@ class Noticed(unittest.TestCase):
 
     def test_each_result_has_its_own_row_and_the_day_line_names_only_misses(self):
         rows = self.measured()
-        self.assertEqual({r["result"]: r["holds"] for r in rows}, {"long-replies": False, "missing-links": True, "part-missing": True, "asked-again": True,
+        self.assertEqual({r["result"]: r["holds"] for r in rows}, {"long-replies": False, "long-answers": True, "missing-links": True, "part-missing": True, "asked-again": True,
                                                                   "late-merges": True, "wrong-machine": True, "calm-beside-work": True, "misjudged-runs": True})
         noticed.record(rows, NOW)
         kept = [json.loads(x) for x in self.log.read_text().splitlines()]
@@ -116,14 +129,14 @@ class Noticed(unittest.TestCase):
     def test_a_source_that_cannot_be_read_never_counts_as_good(self):
         with mock.patch.object(noticed, "replies", side_effect=OSError("gone")), \
                 mock.patch.object(noticed, "asked_again", return_value=(0, 0)), mock.patch.object(noticed, "late_merges", return_value=(0, 0)), \
-                mock.patch.object(noticed, "wrong_machine", return_value=(0, 0)):
+                mock.patch.object(noticed, "wrong_machine", return_value=(0, 0)), mock.patch.object(noticed, "long_answers", side_effect=OSError("gone")):
             rows = {r["result"]: r for r in noticed.measure(1, NOW)}
         self.assertEqual((rows["long-replies"]["holds"], rows["long-replies"]["unread"]), (False, "OSError"))
         self.assertIn("not readable", noticed.text(rows["missing-links"]))
 
     def test_no_words_of_his_are_stored(self):
         kept = noticed.record(self.measured(), NOW)
-        self.assertTrue(all(set(r) <= {"t", "at", "epoch", "result", "missed", "total", "value", "limit", "holds", "unread"} for r in kept))
+        self.assertTrue(all(set(r) <= {"t", "at", "epoch", "result", "missed", "total", "value", "limit", "holds", "unread", "median"} for r in kept))
 
     def test_a_miss_or_a_missing_count_is_a_breach_until_a_clean_day(self):
         rows = [dict(result=r, name=n, missed=0, total=9, value=0, limit=limit, holds=True) for r, (n, limit) in noticed.LIMITS.items()]

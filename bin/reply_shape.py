@@ -14,6 +14,8 @@ first prompt is its supervisor's brief, and an <hc> relay is another agent's wor
 
 CLI: `reply_shape.py check <file|->` judges a draft; `reply_shape.py replay [--days N] [--since ISO]` prints the
 share of replies to his typed prompts over the cap and without his part first, per host.
+`reply_shape.py kinds [--days N] [--chat ID]` prints median words and the share over the cap per day, by what woke
+the turn (Claude chats).
 """
 import json
 import os
@@ -33,12 +35,18 @@ SLACK = 1.25      # the block starts here, as outbound_message's 25-for-20 line 
 SHORT = 60        # a reply this short needs no part line: he reads all of it
 MAX_BYTES = 32 * 1024 * 1024
 
-CONTEXT = ("REPLY SHAPE (any reply Simon reads): line 1 answers him or states his part (`Your part: <exact step>` or "
-           "`Nothing needed from you.`); if line 1 is the answer, line 2 is his part. Then only what he needs to act or "
-           "decide: at most 5 bullets, 5 steps, 120 words. Keep every failure, risk, cost and decision, one line each. An "
-           "ask already written in full is one short line now. A long answer opens with this short version; detail goes in a file. "
-           "Before a new pick or step for him, read its source this turn; before a sign-in or dashboard step, resolve its route. "
-           "A pick on tests, prices, offers, ads: LTV:CAC and revenue per user, or why not yet (KPIS.md 7).")
+# One line per turn, the one thing to do first. output-styles/tldr.md, sent with every request, owns the rest of the shape.
+PICK = ("Before a new pick or step for him, read its source this turn; before a sign-in or dashboard step, resolve its "
+        "route. A pick on tests, prices, offers, ads: LTV:CAC and revenue per user, or why not yet (KPIS.md 7).")
+CONTEXT = ("REPLY SHAPE (any reply Simon reads): aim for 60 words, 120 words at most. Line 1 answers him, naming each "
+           "order if he gave several; then his part. Keep every failure, risk, cost and decision, one line each. " + PICK)
+# The turn an agent's or a job's message woke. On 24 Dec these were 86 of 183 closing messages, median 80 words.
+AGENT_CONTEXT = ("REPLY SHAPE (any reply Simon reads): an agent or job sent this, not Simon. Nothing of his unanswered and no "
+                 "new result, failure, risk, cost or decision: end in one short line. Else one line each, then his part, 60 "
+                 "words at most; an ask of his that this finishes gets its answer. " + PICK)
+AGENT_OPENER = re.compile(r"\A\s*(?:<(?:hc|task-notification|agent-message|cross-session-message)\b|\[from [^\]\n]{1,40}\]|"
+                          r"another claude session sent a message\b|this came from another claude session\b)", re.I)
+PASTE_OPEN = re.compile(r"\A\s*<pasted_content\b[^>]*>\s*", re.I)
 
 PART = re.compile(
     r"\baction needed\b|\bno action\b|\byour (?:part|move|turn|call|next step|only step|step)\b|"
@@ -145,6 +153,130 @@ def is_launch_brief(text):
     """Reuse recorded launch provenance without fleet subprocesses during transcript replay."""
     import human_record
     return bool(BRIEF.match(text)) or human_record.is_brief(text, native=False)
+
+
+def from_agent(prompt):
+    """Another agent's or a job's message with none of his words around it. Doubt is his, so his line is the default.
+    A dictation arrives as pasted text like a relay does: only the sender's own opener tells them apart."""
+    import typed_messages as tm
+    text = (prompt or "").strip()
+    inner = PASTE_OPEN.sub("", text)
+    if not (AGENT_OPENER.match(inner) or tm.AGENT_NAME_RE.match(inner)):
+        return False
+    # A wrapped message with words after its closing tag carries something he wrote.
+    return not text.startswith("<") or not tm.SYSTEM_BLOCK_RE.sub("", tm.RELAYED_RE.sub("", text)).strip()
+
+
+def context_for(prompt):
+    """The line this turn gets. A delegated worker reports to its supervisor, so nothing shortens that report here."""
+    if os.environ.get("AGENT_DELEGATED_WORKER") != "1" and from_agent(prompt):
+        return AGENT_CONTEXT
+    return CONTEXT
+
+
+def _woke(entry):
+    """'his', 'agent', or None for a transcript entry that starts or joins a turn."""
+    import typed_messages as tm
+    from transcript_index import content_text
+    if entry.get("isSidechain"):
+        return None
+    if entry.get("type") == "attachment":  # a message delivered while the turn was running
+        queued = entry.get("attachment") or {}
+        if queued.get("type") != "queued_command":
+            return None
+        if queued.get("commandMode") == "task-notification":
+            return "agent"
+        origin, content = queued, queued.get("prompt")
+    elif entry.get("type") == "user":
+        origin, content = entry, (entry.get("message") or {}).get("content")
+        if isinstance(content, list) and any(isinstance(c, dict) and c.get("type") == "tool_result" for c in content):
+            return None
+    else:
+        return None
+    text = content_text(content).strip()
+    kind = (origin.get("origin") or {}).get("kind") if isinstance(origin.get("origin"), dict) else None
+    if not text:
+        return None
+    if str(entry.get("entrypoint") or "").startswith("sdk"):
+        return "agent"
+    if kind in ("task-notification", "peer") or from_agent(text) or is_launch_brief(text):
+        return "agent"
+    if entry.get("isMeta") or entry.get("isCompactSummary") or text.startswith(("Stop hook", "<local-command", "[Request interrupted")):
+        return None
+    return "his" if tm.typed_origin(origin) else "agent"
+
+
+def closings(stream):
+    """[(iso, kind, words)] for every closing message in one Claude transcript, kind by what woke its turn:
+    'answer' (to him), 'asked in full' (he asked for the long text), 'agent or job', 'other' (a check or a restart)."""
+    from transcript_index import content_text
+    out, woke, ids, launched = [], [], [], False
+    for raw in stream:
+        if not ('"user' in raw or '"end_turn"' in raw or '"queued_command"' in raw or '"derived-from"' in raw):
+            continue
+        try:
+            e = json.loads(raw)
+        except ValueError:
+            continue
+        if e.get("type") == "derived-from":  # another chat started this one, so it wrote the first prompt
+            launched = any(s.get("via") == "subprocess" for s in e.get("sessions") or [])
+            continue
+        message = e.get("message") or {}
+        if e.get("type") == "assistant":
+            text = content_text(message.get("content")).strip()
+            if e.get("isSidechain") or message.get("stop_reason") != "end_turn" or not text:
+                continue
+            if ids and ids[-1][0] == message.get("id") and not woke:  # one message written as two entries
+                ids[-1] = (ids[-1][0], ids[-1][1] + "\n" + text)
+                out[-1] = out[-1][:2] + (_read_words(ids[-1][1]),)
+                continue
+            his = [prompt for kind, prompt in woke if kind == "his"]
+            kind = (("asked in full" if any(FULL_ASK.search(p) for p in his) else "answer") if his else
+                    "agent or job" if woke else "other")
+            ids.append((message.get("id"), text))
+            out.append((str(e.get("timestamp", "")), kind, _read_words(text)))
+            woke = []
+            continue
+        got = _woke(e)
+        if got and launched and not out and not woke:
+            got = "agent"
+        if got:
+            prompt = (e.get("attachment") or {}).get("prompt") or message.get("content")
+            woke.append((got, content_text(prompt)))
+    return out
+
+
+def _read_words(text):
+    m = measure(text)
+    return m["words"] + m["ask_words"]
+
+
+def per_day(rows):
+    """{(local day, kind): (messages, median words, how many over the cap)}."""
+    from datetime import datetime
+    groups = {}
+    for iso, kind, words in rows:
+        try:
+            day = datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone().date().isoformat()
+        except ValueError:
+            continue
+        groups.setdefault((day, kind), []).append(words)
+    return {key: (len(w), sorted(w)[len(w) // 2], sum(n > BODY_WORDS for n in w)) for key, w in sorted(groups.items())}
+
+
+def recent_closings(days, now=None, chat="*"):
+    """(chats read, their closing messages of the last `days`), Claude chats on this machine."""
+    cut = (now or time.time()) - days * 86400
+    since = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(cut))
+    files = [p for p in (Path.home() / ".claude/projects").glob("*/" + chat + "*.jsonl") if p.stat().st_mtime >= cut]
+    rows = []
+    for path in files:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as stream:
+                rows += [row for row in closings(stream) if row[0] >= since]
+        except OSError:
+            continue
+    return len(files), rows
 
 
 def _entry_prompt(entry):
@@ -292,6 +424,13 @@ def main(argv):
         found = problems(text)
         print("\n".join(f"{k}: {v}" for k, v in found.items()) or "ok")
         return 1 if found else 0
+    if argv and argv[0] == "kinds":  # words per day by what woke the turn; a delegated worker's chats count too
+        opts = dict(zip(argv[1::2], argv[2::2]))
+        chats, rows = recent_closings(float(opts.get("--days", 2)), chat=opts.get("--chat", "*"))
+        for (day, kind), (n, median, over) in per_day(rows).items():
+            print(f"{day} {kind}: {n} messages, median {median} words, {over} over {BODY_WORDS} ({100 * over / n:.0f}%)")
+        print(f"{chats} chats. Target for answers: median at most 60 words, at most 10% over {BODY_WORDS}.")
+        return 0
     if argv and argv[0] == "replay":
         opts = dict(zip(argv[1::2], argv[2::2]))
         since, out, _ = replay(float(opts.get("--days", 7)), opts.get("--since", ""))

@@ -27,13 +27,14 @@ DAY = 86400
 KEEP_DAYS = 14
 ORDER_LATE_S = 2 * 3600  # a merge he ordered and still waits for; the slowest of 26 took 3 h 21 min
 # result -> (its name for a reader, the share or count that may miss it)
-LIMITS = {"long-replies": ("replies over the length he set", 0.05), "part-missing": ("replies that do not open with what he has to do", 0.02), "missing-links": ("replies with an item that has no link", 0.02),
+LIMITS = {"long-replies": ("replies over the length he set", 0.05), "long-answers": ("answers to him over 120 words", 0.10), "part-missing": ("replies that do not open with what he has to do", 0.02), "missing-links": ("replies with an item that has no link", 0.02),
           "asked-again": ("asks he had to type again", 0.02), "late-merges": ("merges he ordered, repeated or open over 2 h", 0),
           "wrong-machine": ("workers started where the work ends clearly later than on another machine with room, or on one that does not fit", 0),
           "calm-beside-work": ("minutes a calm machine stood beside work that only waited for room", 0.007),
           "misjudged-runs": ("heavy steps that took over twice what the load balancer expected", 0.25)}
 # A miss here is a fault of the load balancer: it opens one item for the config lead by itself (Simon, 24 Dec 2026).
 BALANCER = ("wrong-machine", "calm-beside-work", "misjudged-runs")
+ANSWER_MEDIAN = 60  # words; the target for a direct answer (references/tldr-report-formats.md § Reply shape)
 LATER, FEW = 1.25, 8  # an estimate a quarter later is clear; under eight judged runs say nothing
 
 
@@ -135,6 +136,13 @@ def misjudged_runs(days, now):
     return (missed, total) if total >= FEW else (0, total)
 
 
+def long_answers(days, now):
+    """(over the cap, all, their median) of the closing messages that answered him, dictated prompts included."""
+    import reply_shape
+    words = sorted(w for _, kind, w in reply_shape.recent_closings(days, now)[1] if kind == "answer")
+    return sum(w > reply_shape.BODY_WORDS for w in words), len(words), {"median": words[len(words) // 2] if words else 0}
+
+
 def measure(days=1, now=None, kept=None):
     """[row per result]; a source that cannot be read is said so and never counts as good."""
     import orchestrator_log
@@ -143,12 +151,15 @@ def measure(days=1, now=None, kept=None):
     def add(result, read):
         name, limit = LIMITS[result]
         try:
-            missed, total = read()
+            missed, total, *more = read()
         except Exception as why:  # noqa: BLE001 - one unreadable source never hides the other results
             out.append(dict(result=result, name=name, limit=limit, unread=type(why).__name__, holds=False))
             return
         value = missed if not limit else round(missed / total, 3) if total else 0
-        out.append(dict(result=result, name=name, missed=missed, total=total, value=value, limit=limit, holds=value <= limit))
+        row = dict(result=result, name=name, missed=missed, total=total, value=value, limit=limit, holds=value <= limit)
+        for extra in more:
+            row.update(extra, holds=row["holds"] and extra["median"] <= ANSWER_MEDIAN)
+        out.append(row)
     shown = []
 
     def read_replies(index):
@@ -156,6 +167,7 @@ def measure(days=1, now=None, kept=None):
             shown.append(replies(days, now, kept))
         return shown[0][index], shown[0][-1]
     add("long-replies", lambda: read_replies(0))
+    add("long-answers", lambda: long_answers(days, now))
     add("missing-links", lambda: read_replies(1))
     add("part-missing", lambda: read_replies(2))
     add("asked-again", lambda: asked_again(days, now))
@@ -205,7 +217,8 @@ def record(rows, now=None):
 def text(row):
     if row.get("unread"):
         return f"{LIMITS[row['result']][0]}: not readable ({row['unread']})"
-    return f"{LIMITS[row['result']][0]}: {row['missed']} of {row['total']}"
+    median = f", median {row['median']} words" if "median" in row else ""
+    return f"{LIMITS[row['result']][0]}: {row['missed']} of {row['total']}{median}"
 
 
 def last_day(now):

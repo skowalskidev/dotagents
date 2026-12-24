@@ -305,7 +305,99 @@ name = re.search(r"^name: (.+)$", style, re.M).group(1)
 check(json.loads((HERE.parent / "settings.json").read_text()).get("outputStyle") == name, "settings.json selects the style")
 check(f"{rs.BODY_WORDS} words" in style and f"{rs.BODY_WORDS} words" in rs.CONTEXT, "style and prompt line state the cap")
 check("LTV:CAC and revenue per user" in rs.CONTEXT, "a business pick carries both numbers before he reads it (KPIS.md 7)")
-check(len(rs.CONTEXT) < 700, "the per-prompt line stays small")
+check(len(rs.CONTEXT) < 450 and len(rs.AGENT_CONTEXT) < 550, "the line names one thing and stays short")
+check("aim for 60 words" in rs.CONTEXT and "naming each order" in rs.CONTEXT, "a short answer whose first line names each order")
+
+
+def test_the_line_fits_what_woke_the_turn():
+    """24 Dec: an agent's report got the same line as his question, and 86 of 183 closing messages answered one."""
+    agents = ('<hc from="box/t3">report: the change is in</hc>', '<hc>box/t3 done</hc>',
+              '<pasted_content id="ab12">\n[from t9z] the walk passed\n</pasted_content id="ab12">',
+              '<pasted_content id="ab12">\n<hc from="box/t3">ready</hc>\n</pasted_content id="ab12">',
+              "<task-notification>\n<task-id>x1</task-id>\n</task-notification>", "[from the plan check] 3 rows changed",
+              'Another Claude session sent a message:\n<agent-message from="a1">done</agent-message>', "t99q: the suite passed")
+    his = ("merge #12", "why is the list empty?", "", None, '<pasted_content id="ab12">\nmerge it and tell me why it failed\n</pasted_content>',
+           '<hc from="box/t3">ready</hc>\nmerge that one', '<pasted_content id="ab12">\n[from t9z] passed\n</pasted_content>\nwhat does this mean?',
+           "from yesterday's session, is the fix live?", "Status: what is left?", "Orchestrator, is t1 done?")
+    for text in agents:
+        check(rs.context_for(text) == rs.AGENT_CONTEXT, "an agent's or job's message: " + text[:40].replace("\n", " "))
+    for text in his:
+        check(rs.context_for(text) == rs.CONTEXT, "his, or in doubt his: " + str(text)[:60].replace("\n", " "))
+    os.environ["AGENT_DELEGATED_WORKER"] = "1"
+    try:
+        check(rs.context_for(agents[0]) == rs.CONTEXT, "a worker's report to its supervisor is never cut to a line")
+    finally:
+        os.environ.pop("AGENT_DELEGATED_WORKER")
+    for line in (rs.CONTEXT, rs.AGENT_CONTEXT):
+        check("LTV:CAC and revenue per user" in line and "read its source this turn" in line, "both keep the checks before a pick")
+    check("failure, risk, cost or decision" in rs.AGENT_CONTEXT and "ask of his" in rs.AGENT_CONTEXT, "nothing he needs is cut")
+
+
+test_the_line_fits_what_woke_the_turn()
+
+
+def test_the_prompt_hook_sends_the_line_for_this_turn():
+    import prompt_hook
+    from unittest import mock
+    for text, line in (('<hc from="box/t3">ready</hc>', rs.AGENT_CONTEXT), ("merge #12", rs.CONTEXT)):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, AGENT_PROMPT_STATE=tmp, AGENT_QUIET_CONTEXT_STATE=tmp), \
+                mock.patch.object(prompt_hook, "catalog", return_value=[]), mock.patch.object(prompt_hook, "deferred_context", return_value=""):
+            said = prompt_hook.dispatch(dict(hook_event_name="UserPromptSubmit", session_id="fixture", cwd=tmp, prompt=text))
+        check(json.loads(said)["hookSpecificOutput"]["additionalContext"].split("\n\n")[-1] == line, "the hook adds it last: " + text)
+
+
+test_the_prompt_hook_sends_the_line_for_this_turn()
+
+
+def test_words_per_day_by_what_woke_the_turn():
+    at = "2026-03-0%dT12:00:00.000Z"
+
+    def said(n, words, day=1, mid=None, **extra):
+        return {"type": "assistant", "timestamp": at % day, **extra,
+                "message": {"id": mid or f"m{n}", "stop_reason": "end_turn", "content": [{"type": "text", "text": "word " * words}]}}
+
+    def got(text, kind="human", **extra):
+        return {"type": "user", "origin": {"kind": kind}, "message": {"content": text}, **extra}
+
+    def queued(text, mode="prompt", kind="human"):
+        return {"type": "attachment", "attachment": {"type": "queued_command", "prompt": text, "commandMode": mode,
+                                                     "origin": {"kind": kind}}}
+
+    rows = [got("merge #12"), said(1, 130),
+            got('<hc from="box/t3">ready</hc>'), said(2, 80),
+            got('<pasted_content id="ab12">\nwhy did it fail?\n</pasted_content>'), said(3, 100),
+            got('<hc from="box/t3">ready</hc>'), queued("and is it live?"), said(4, 20),  # his mid-run question makes it an answer
+            queued("<task-notification>x</task-notification>", "task-notification", "task-notification"), said(5, 30),
+            got("Stop hook feedback:\nMissing", isMeta=True), said(6, 10),
+            got("show the full detail in chat"), said(7, 400),
+            {"type": "user", "message": {"content": [{"type": "tool_result", "content": "x"}]}},
+            said(8, 500, isSidechain=True),
+            got("<command-message>sk:run</command-message> <command-args>the walk</command-args>"), said(9, 50, day=2, mid="split"), said(10, 90, day=2, mid="split"),
+            got("Another Claude session sent a message:\n<agent-message>done</agent-message>", "peer", isMeta=True), said(11, 15, day=2)]
+    found = rs.closings(json.dumps(r) + "\n" for r in rows)
+    check([(k, w) for _, k, w in found] == [("answer", 130), ("agent or job", 80), ("answer", 100), ("answer", 20), ("agent or job", 30),
+          ("other", 10), ("asked in full", 400), ("answer", 140), ("agent or job", 15)], "each closing by what woke it: " + repr(found))
+    table = rs.per_day(found)
+    check(table[("2026-03-01", "answer")] == (3, 100, 1), "messages, median and how many over 120: " + repr(table))
+    check(table[("2026-03-02", "answer")] == (1, 140, 1) and table[("2026-03-02", "agent or job")] == (1, 15, 0), "by day")
+    brief = [{"type": "derived-from", "sessions": [{"via": "subprocess"}]}, got("do the walk"), said(1, 200),
+             got("now tell me why"), said(2, 30), got("judge this", entrypoint="sdk-cli"), said(3, 500)]
+    check([k for _, k, _ in rs.closings(json.dumps(r) + "\n" for r in brief)] == ["agent or job", "answer", "agent or job"],
+          "a launched chat's brief and a headless run are not him")
+    check(rs._read_words("Merged and live.\n\nQuestions\n1. Ship the other one too?\n\n| a table | is not read |") == 10,
+          "the closing block is read, a table is not")
+    with tempfile.TemporaryDirectory() as tmp:
+        chat = Path(tmp) / ".claude/projects/p/abc123.jsonl"
+        chat.parent.mkdir(parents=True)
+        now = __import__("time").strftime("%Y-%m-%dT%H:%M:%S.000Z", __import__("time").gmtime())
+        chat.write_text("".join(json.dumps(dict(r, timestamp=now) if "timestamp" in r else r) + "\n" for r in rows[:2]))
+        run = __import__("subprocess").run([sys.executable, str(HERE / "reply_shape.py"), "kinds", "--chat", "abc"],
+                                           env=dict(os.environ, HOME=tmp), capture_output=True, text=True)
+        check(run.returncode == 0 and "answer: 1 messages, median 130 words, 1 over 120 (100%)" in run.stdout
+              and "1 chats." in run.stdout, "the command prints it: " + run.stdout + run.stderr)
+
+
+test_words_per_day_by_what_woke_the_turn()
 
 print(f"\n{len(FAILS)} failures")
 sys.exit(1 if FAILS else 0)
