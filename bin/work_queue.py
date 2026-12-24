@@ -776,8 +776,12 @@ def pr_waits(root, numbers, own=(), strict=False):
     return out
 
 
+JUDGE_HEAD = 'Judge this current head through the finish-line flow and record its verdict'
+
+
 def hold_waiting(rows, root, prs, waits=None):
-    """The waits of this pass. Every row of such a PR says what it waits for; the hold goes when its reason does."""
+    """The waits of this pass. Every row of such a PR says what it waits for; the hold goes when its reason does. An open
+    question leaves a real repair, never a judgement: 24 Dec 2026, a second worker was sent to a reviewed PR for that."""
     mine = project_rows(root)
     rows = [r for r in rows if r.get('state', 'queued') in alloc.FILLABLE and mine(r)]
     own = [p['number'] for p in prs]
@@ -786,7 +790,8 @@ def hold_waiting(rows, root, prs, waits=None):
         if str(r.get('discovery_hold')).startswith(START_WAITS):
             r.pop('discovery_hold')
         kind, why = waits.get(str(row_about(r)), (None, None))
-        if kind and not r.get('discovery_hold') and not (kind == 'repair' and r['label'].startswith('Repair prerequisites')):
+        repairs = r['label'].startswith('Repair prerequisites') and JUDGE_HEAD not in (r.get('brief') or '')
+        if kind and not r.get('discovery_hold') and not (kind == 'repair' and repairs):
             r['discovery_hold'] = why
     return waits
 
@@ -813,6 +818,7 @@ def finish_line_holds(root,prs,items,waits=None):
     for pr in prs:
         status=finish_line_ledger.merge_status(root,repo,str(pr['number']),pr.get('headRefOid') or '')
         pr['finishLineSafety']=status
+        pr['waitsForHim']=str(pr['number']) in (waits or {})
         if status['state']=='hold':
             holds[str(pr['number'])]='hold'
         elif status['state']=='review' and holds.get(str(pr['number']))!='hold':
@@ -826,7 +832,7 @@ def pr_assignment(pr, holds):
     if action == 'hold' or pr.get('state', 'OPEN') != 'OPEN':
         return None
     safety=pr.get('finishLineSafety') or {}
-    why = ('Judge this current head through the finish-line flow and record its verdict; '+safety['reason'] if safety.get('state')=='review' else
+    why = (JUDGE_HEAD + '; ' + safety['reason'] if safety.get('state')=='review' and not pr.get('waitsForHim') else
            (merge_wait_repair(pr) or pr_repair(pr)) if action == 'repair' else pr_work(pr))
     if not why:
         return None

@@ -1046,6 +1046,21 @@ class ProactiveReconciliation(unittest.TestCase):
             wq.hold_waiting(rows, root, [dict(number=4100), dict(number=4200)])
             self.assertEqual([r.get('discovery_hold') for r in rows], [None] * 3)
 
+    def test_a_pull_request_that_waits_for_him_gets_a_worker_for_a_repair_only(self):
+        import finish_line_ledger
+        wait = {'4200': ('repair', 'waits for his answer: merge 4200 / hold 4200')}
+        with patch('monitoring_only.origin_slug', return_value='o/r'), \
+                patch.object(finish_line_ledger, 'merge_status', return_value=dict(state='review', reason='no verdict for this head')):
+            for waits, more, want in ((wait, {}, None), (wait, dict(statusCheckRollup=[dict(name='unit', conclusion='FAILURE')]), 'failing check unit'),
+                                      ({}, {}, 'Judge this current head')):
+                pr = dict(number=4200, state='OPEN', headRefOid='a' * 40, isDraft=False, title='change', mergeStateStatus='CLEAN', **more)
+                got = wq.pr_assignment(pr, wq.finish_line_holds(Path('/fixture'), [pr], [], waits))
+                self.assertEqual(got and got[2][:len(want or got[2])], want)
+            root = self.row['cwd']
+            rows = [dict(row('Repair prerequisites for #4200'), cwd=root, brief=brief) for brief in ('Repair PR #4200: Judge this current head through the finish-line flow and record its verdict; x', 'Repair PR #4200: failing check unit')]
+            wq.hold_waiting(rows, root, [dict(number=4200)], wait)
+            self.assertEqual([r.get('discovery_hold') for r in rows], [wait['4200'][1], None])
+
     def test_a_paused_session_still_owns_its_branch(self):
         self.assertEqual(self.draft_start(paused={'cleanup.ended': 'parked'}, event='p1')[0], [])
         self.assertEqual(self.draft_start(paused={}, event='p2')[0], ['box/t90'], 'one that was closed owns nothing')
