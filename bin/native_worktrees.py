@@ -58,6 +58,11 @@ def safe_config(cwd, env):
                 raise ValueError('cannot inspect worktree configuration scope safely')
             if enabled.stdout.strip() != 'true':
                 continue
+            # The setting is on and this checkout has no settings file of its own: Git exits 128 for that, and there is
+            # nothing to inspect. Every helper start with `isolation: worktree` failed here (24 Dec 2026).
+            place = raw_git(cwd, ['rev-parse', '--path-format=absolute', '--git-path', 'config.worktree'], env)
+            if place.returncode == 0 and place.stdout.strip() and not os.path.exists(place.stdout.rstrip('\n')):
+                continue
         raw = raw_git(cwd, ['config', scope, '--no-includes', '--null', '--name-only', '--list'], env)
         if raw.returncode:
             raise ValueError('cannot inspect repository Git config safely')
