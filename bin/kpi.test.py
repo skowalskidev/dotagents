@@ -595,5 +595,55 @@ test_observation_frequency_and_native_failure_latency()
 test_readers_side_by_side_never_see_a_part_half_loaded()
 test_reuse_table_coverage_and_findings_per_pr()
 test_partial_product_merge_inventory_and_owned_repair()
+
+
+def test_orchestrator_day_counts_what_should_stay_with_an_area():
+    """Simon, 2026-12-24: the Orchestrator reads no production and talks to no worker."""
+    import os
+    from datetime import datetime
+    from unittest import mock
+    at = lambda minute, day=10: datetime(2026, 1, day, 12, minute).astimezone().isoformat()
+    def said(mid, minute, *blocks, stop="tool_use"):
+        return {"type": "assistant", "timestamp": at(minute), "message": {"id": mid, "stop_reason": stop, "content": list(blocks)}}
+    bash = lambda command: {"type": "tool_use", "id": command, "name": "Bash", "input": {"command": command}}
+    text = lambda words: {"type": "text", "text": words}
+    hook = ("[product-watch-700-a] Watch merged PR #700 on production | orchestrator | overdue | run it\n"
+            "[ask-abc] why is #700 slow | orchestrator | overdue | answer\n"
+            "[h1] READY #701 | t11 | overdue | read it | up: a risk\n"
+            "QUEUE NEXT: fix a (high, queued); fix b (low, paused, up: a risk). Run it")
+    rows = [
+        said("old", 0, bash("hc send t11 yesterday"), stop="end_turn") | {"timestamp": at(0, 9)},
+        dict(user("why is the export slow?", at(1)), origin={"kind": "human"}),
+        said("a1", 2, text("Looking.\nReading the export."), bash("python3 ~/.agents/bin/connector_registry.py run supabase -- q")),
+        said("a2", 3, bash("hc send t11 status; hc send t10 status; gcloud config get-value project")),
+        {"type": "attachment", "timestamp": at(4), "attachment": {"type": "hook_additional_context", "content": [hook]}},
+        user('<hc from="t11 export-page">done</hc>', at(5)),
+        user('<hc from="t10 sub-orchestrator-checks">done with proof</hc>', at(6)),
+        user('<hc from="t12 sub-orchestrator-pay">an ended lead, known by its name</hc>', at(6)),
+        said("a3", 7, text("It waits on the export job."), stop="end_turn"),
+    ]
+    with tempfile.TemporaryDirectory() as temp:
+        temp = Path(temp)
+        (temp / "projects" / "p").mkdir(parents=True)
+        (temp / "role").mkdir()
+        (temp / "role" / "sid-top").write_text("orchestrator")
+        (temp / "role" / "sid-other").write_text("reviewer")
+        chat = temp / "projects" / "p" / "sid-top.jsonl"
+        chat.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        got = kpi.orchestrator_day(chat, "2026-01-10", roles={"t10"})
+        check((got["productionReads"], got["sent"], got["started"], got["received"]) == (1, 1, 0, 1),
+              f"one production read, one message to a worker and one from it: {got}")
+        check((got["otherAreaRows"], got["otherAreaRowsDistinct"]) == (2, 1), f"an area's row and queue item: {got}")
+        check((got["asksAnswered"], got["linesToAnswerTotal"]) == (1, 4), f"lines and calls before the answer: {got}")
+        log = temp / "orchestrator-log.jsonl"
+        with mock.patch.object(kpi, "PROJECTS", temp / "projects"), \
+             mock.patch.dict(os.environ, AGENT_SEATS="[]", AGENT_ORCHESTRATOR_LOG=str(log)):
+            out = kpi.orchestrator_days("2026-01-10", state=temp / "role", record=True)
+            shown = kpi.units(state=temp)["orchestratorDays"]
+        check([r["session"] for r in out] == ["sid-top"], f"only the Orchestrator's sessions are counted: {out}")
+        check([(r["day"], r["productionReads"]) for r in shown] == [("2026-01-10", 1)], f"units shows the recorded day: {shown}")
+
+
+test_orchestrator_day_counts_what_should_stay_with_an_area()
 print(f"\n{'ALL PASSED' if not FAILS else str(len(FAILS)) + ' FAILED'}")
 sys.exit(1 if FAILS else 0)

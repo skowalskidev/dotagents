@@ -2174,7 +2174,7 @@ def store_state(root):
                 item['state']='open'  # Seal only after checking the source prefix and outstanding evidence.
         elif t == 'overdue-alert':
             for ident,version in r.get('versions',{}).items():
-                if ident in items: items[ident]['last_overdue_alert'] = dict(version=version,at=r['ts'])
+                if ident in items: items[ident]['last_overdue_alert'] = dict(version=version,at=r['ts'],to=r.get('to',''))
         elif t == 'answer':
             prefix = 'answer:' + r['session'] + ':'
             overrides[prefix + r['id']] = r
@@ -2502,9 +2502,21 @@ def gone_everywhere(paths, run=None):
 CONFIG_CONTACT = 'sub-orchestrator'
 
 
+AREA_TARGET = 'area:'  # a summary for a Sub-orchestrator: area:<profile>:<area>
+
+
+def alert_version(row):
+    """What must stay the same for a row to count as already told. A live check's readings count too."""
+    seen = [row['id'],row.get('since'),row.get('owner'),row.get('next_check_at'),row.get('evidence')]
+    if row.get('source') == 'product':
+        seen += [row.get('delivery'),len(row.get('checks') or [])]
+    return hashlib.sha256(json.dumps(seen,sort_keys=True).encode()).hexdigest()
+
+
 def alert_overdue(root, send, now=None):
-    """One summary for each Orchestrator a project's rows go back to: the profile of the chat a row came from, else
-    the root's own. It tells what is new or changed, each row once: his asks first, and one of his is receipted only when
+    """One summary for each session a project's rows go to: the Sub-orchestrator whose area holds a row, else the
+    Orchestrator of the profile of the chat it came from, else the root's own (bin/agent_roles.py home). A row an area
+    was told and left unchanged for agent_roles.SILENT_S goes to the Orchestrator. It tells what is new or changed: his asks first, and one of his is receipted only when
     a delivered summary named it, in the same journal. `open --all` keeps every row.
     send(root, text[, profile]) answers True (delivered), False (nothing was typed) or anything else (it may have gone out)."""
     now = _now(now)
@@ -2519,20 +2531,33 @@ def alert_overdue(root, send, now=None):
     except (OSError, RuntimeError, ValueError, SystemExit, subprocess.SubprocessError):  # tried again on the next pass
         out['typed'] = 0
     rows = list(store_state(root)[0].values())
+    import agent_roles
+    live = agent_roles.area_seats(me='')  # for every area, whichever session's pass this is
+    late = None  # the live checks that are overdue: an area is reminded of them, the Orchestrator sees them in its rows
     for row in rows:
         if (row['state'] not in ('open','blocked') or owner_kind(row.get('owner')) == 'simon'
-                or row.get('source') in ('product','symptom','reply-watch')
+                or row.get('source') in ('symptom','reply-watch') or row.get('source') == 'product' and not (live and live['subs'])
                 or TYPED_DAILY and only_typed(row) and now - (row.get('since') or row.get('ts') or now) >= 86400): continue  # the daily list has it
         check = row.get('next_check_at')
         known = isinstance(check,(int,float)) and 0 < check < float('inf') and row.get('evidence') is not None
         if known and check > now: continue
-        version = hashlib.sha256(json.dumps([row['id'],row.get('since'),row.get('owner'),check,row.get('evidence')],sort_keys=True).encode()).hexdigest()
-        if (row.get('last_overdue_alert') or {}).get('version') == version: continue
+        if row.get('source') == 'product':
+            if late is None:
+                late = {r['id'] for r in collect(root, '', '', now, include_old=True, complete=True, facts={})[0]
+                        if r.get('source') == 'product' and r['status'] == 'overdue'}
+            if row['id'] not in late: continue
+        version = alert_version(row)
+        last = row.get('last_overdue_alert') or {}
+        if last.get('version') == version:
+            if not (str(last.get('to','')).startswith(AREA_TARGET) and now - last.get('at',now) >= agent_roles.SILENT_S
+                    and not (live and agent_roles.on_it(live, row))): continue
+            row['silent'] = True
         selected.append((row,version,known))
     if not selected: return out
     selected.sort(key=lambda item: (item[0].get('source') not in ALERT_HIS,bool(item[0].get('last_overdue_alert')),  # never named, then oldest
         ((item[0].get('source_message') or {}).get('at') or item[0].get('ts') or item[0].get('since') or 0),item[0]['id']))
     groups, own, profiles = {}, None, None
+    prs = agent_roles.pr_areas(rows, live) if live else {}
     for item in selected:
         target = ''  # no origin, the service's own faults included: the root's own Orchestrator
         if item[0].get('owner') == CONFIG_CONTACT and item[0].get('scope') == 'config':
@@ -2547,6 +2572,19 @@ def alert_overdue(root, send, now=None):
                 out['due'] += 1; out['unknown'] += 1  # never sent to a guessed profile
                 continue
             target = '' if profile == own else profile
+        if live and live['subs']:
+            if own is None:
+                own = agent_roles.profile_here(str(root))[0]
+            profile = own if target in ('',CONFIG_CONTACT) else target
+            area, why = agent_roles.home(item[0], live, profile, prs, config_repo(root))
+            if why:
+                item[0]['up'] = why
+                target = '' if target == CONFIG_CONTACT else target
+            elif area:
+                seat = live['subs'][area]
+                target = CONFIG_CONTACT if seat['scope'] == 'config' else f"{AREA_TARGET}{profile}:{seat['area']}"
+            elif item[0].get('source') == 'product':
+                continue
         groups.setdefault(target,[]).append(item)
     attempted = {}
     for r in store_rows(root):  # every attempt starts that Orchestrator's gap, confirmed or not
@@ -2649,6 +2687,7 @@ def _alert(root, send, now, target, items, out):
         ask = ' '.join(scrub(str(row.get('item') or 'unknown ask'),limit=100).split()[:12])
         missing = 'unknown evidence or next check' if not known else 'no proof yet; check overdue' if not row.get('evidence') else 'check overdue'
         if row['id'] in lost: missing += '; no record of who asked: find out before you answer'
+        if row.get('up'): missing += ' | up: ' + row['up']
         lines.append('- '+scrub(str(row['id']),limit=60)+' | owner '+scrub(str(row.get('owner') or 'unknown'),limit=60)+' | '+ask+' | '+missing)
     lines.append('List every open row: python3 ~/.agents/bin/obligations.py open --all --root '+quote(str(root)))
     text = '\n'.join(lines)
@@ -4819,6 +4858,26 @@ def capture_subagent_asks(root, sid, transcript, now=None):
     return out
 
 
+def config_repo(root):
+    return Path(root).resolve() == Path(os.environ.get('AGENT_HOME', Path.home()/'.agents')).resolve()
+
+
+def handed_rows(snapshot):
+    """The rows this session is handed (bin/agent_roles.py handed, the one owner of that decision). An area session is
+    also handed its rows that other sessions recorded."""
+    import agent_roles
+    live = agent_roles.area_seats(me=snapshot.terminal) if snapshot.terminal else None
+    if not live or live['me']['role'] not in ('orchestrator', agent_roles.SUB):
+        return snapshot.rows
+    if live['me']['role'] == 'orchestrator':
+        return agent_roles.handed(snapshot.rows, live, config_repo(snapshot.root))
+    own = [r for r in snapshot.rows if session_item(r, snapshot.sid) and r.get('source') != 'product']
+    with store_lock(snapshot.root, blocking=False):
+        every, _ = collect(snapshot.root, '', '', snapshot.now, include_old=True, complete=True, facts=snapshot.prs)
+    theirs = agent_roles.handed(every, live, config_repo(snapshot.root))
+    return own + [r for r in theirs if r['id'] not in {o['id'] for o in own}]
+
+
 def prompt_context(payload):
     """Refresh durable work projections outside the foreground host hook."""
     ev = payload.get("hook_event_name")
@@ -4861,7 +4920,8 @@ def prompt_context(payload):
             for row in snapshot.rows:
                 if _named(row, said):
                     worker_eta(snapshot, row, said)
-    findings = [(r["id"], f"[{r['id']}] {r['item']} | {r['owner']} | {r['status']} | {r['next']}") for r in snapshot.rows]
+    findings = [(r["id"], f"[{r['id']}] {r['item']} | {r['owner']} | {r['status']} | {r['next']}"
+                 + (f" | up: {r['up']}" if r.get('up') else '')) for r in handed_rows(snapshot)]
     inbox_note = ('WORKER INBOX: incomplete native history reads for ' + ', '.join(snapshot.inbox_missed)
                   + '; read their full available history and serve unanswered asks.') if getattr(snapshot, 'inbox_missed', None) else ''
     findings.extend(outcome_verification.pending_context(sid,os.environ.get("HC_TERMINAL_ID","")))

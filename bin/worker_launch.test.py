@@ -15,6 +15,8 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import worker_launch  # noqa: E402
 
+os.environ['AGENT_SEATS'] = '[]'  # no case reads the live fleet's roles
+
 # Transport handshakes are covered with real file locks in herdr_update.test.py. These tests fake hc/ssh.
 worker_launch.sync_worker_catalog = lambda *a: True
 worker_launch.machine_allocator.schedule_outcome_scan = mock.Mock()
@@ -124,6 +126,27 @@ for on in ('here', 'server'):
     if on != 'here':
         check(state['runs'][0][-2] == '/home/w/.agents/bin/codex-launch.py', f'remote: launcher path not absolute: {state["runs"][0][-2]}')
 check(not log.exists(), 'a clean codex start must not log a fallback')
+
+# Simon, 2026-12-24: an area's lead starts its own workers, so its brief names the lead's terminal.
+def seat(address, parent, **labels):
+    return {'address': address, 'parent': parent, 'name': '', 'state': 'live', 'agent': 'codex', 'labels': labels}
+
+
+seat_fleet = json.dumps([seat('t1', None, role='orchestrator', profile='personal'), seat(
+    't10', 't1', role='sub-orchestrator', scope='project', profile='personal', area='pr-checks')])
+for me, want in (('t10', 'your parent, the lead of area pr-checks, with `hc send t10`'),
+                 ('t1', 'your parent, the Orchestrator, with `hc send t1`'), ('t99', '')):
+    state, run = fake_hc(codex_starts=True)
+    request = args('here', boundary='personal')
+    with mock.patch.dict(os.environ, HC_TERMINAL_ID=me, AGENT_SEATS=seat_fleet):
+        rc, result = worker_launch.launch(request, run=run, sleep=lambda s: None)
+    sent = '\n'.join(map(str, state['runs'][0])) if state['runs'] else ''
+    line = sent.partition(worker_launch.REPORT_STEP)[2]
+    check(rc == 0 and (line.startswith(want) if want else not line), f'report line of a worker {me} starts: {line!r} {result}')
+    if me == 't10':
+        check('t1`' not in line and 'Never report to the Orchestrator' in line, f'a lead\'s brief names no Orchestrator: {line}')
+    elif me == 't1':
+        check('exception' in line, f'a worker the Orchestrator starts for an area is the exception: {line}')
 
 state, run = fake_hc(codex_starts=True)
 attempt = mock.Mock()

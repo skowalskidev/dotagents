@@ -716,6 +716,10 @@ Research behind the design (checked 2026-12-01):
 
 ## Orchestrate from the top: dispatch, track, place
 
+**Since 24 Dec 2026, where a rule below has the orchestrator read, dispatch, place or wake a worker, or work the
+queue, the session that works that task does it: its area's Sub-orchestrator; the Orchestrator only while its
+profile has none (§ Sub-orchestrator).**
+
 One session can hold the orchestrator role (`/sk:orchestrator-status`): it sees
 every Herdr space, local and remote, dispatches tasks to them and tracks each to done. Workers below it
 build. This is the orchestrator-workers shape ([Anthropic, Building effective agents](https://www.anthropic.com/engineering/building-effective-agents);
@@ -1039,7 +1043,7 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
 
 | Agent role | Space name | Skill | Does |
 |---|---|---|---|
-| Orchestrator | `Orchestrator` | `/sk:orchestrator-status` | owns load balancing, machines, PR work, Herdr and every task no other role owns; dispatches, tracks, places; never implements; routes review-belt topics down to the Reviewer |
+| Orchestrator | `Orchestrator` | `/sk:orchestrator-status` | owns load balancing, machines, PR work, Herdr and every task no other role owns; talks to Simon, the Sub-orchestrators and the Reviewer only, hands tasks to areas and tracks their proof; never implements; routes review-belt topics down to the Reviewer |
 | Reviewer | `Reviewer` | `/sk:meta-reviewer-conveyor-belt-review-priority-queue` | owns only the review belt; forwards everything else up to the Orchestrator; its prep and fix workers report to it |
 | Sub-orchestrator | none (a child terminal) | `/sk:work-sub-orchestrator` | coordinates one named area, checks worker proof and reports to its Orchestrator; project or config scope |
 | Worker | none (a child terminal) | `work-worker` | owns its one task; reports up to its parent with `hc send`; never addresses Simon |
@@ -1203,7 +1207,11 @@ line.
 
 ### Sub-orchestrator
 
-DO use the one `sub-orchestrator` row and `/sk:work-sub-orchestrator` for both scopes. A project area opens when at least three workers share files or decisions for more than 24 hours, holds three to five workers, and merges or closes below three. Single PRs stay under the Orchestrator. The Orchestrator names the area and routes by its label.
+DO use the one `sub-orchestrator` row and `/sk:work-sub-orchestrator` for both scopes. A project area opens when at least three workers share files or decisions for more than 24 hours, holds three to five workers, and merges or closes below three. That opening rule stands for named areas. Single PRs belong to the standing area (`standing_area`, today `pr-checks`), which is exempt from it: no minimum, never closed for a small count. The Orchestrator names the area and routes by its label.
+
+DO hand every row to one session, decided only by `bin/agent_roles.py` `home`/`handed`, which the obligation hooks, the queue hook, the overdue alerts and the supervisor's queue audit read; the rows stay in their one store. An area session gets the rows its own people hold or whose PR they are named for, the config one config rows, the standing one every other PR and queue row, each with the reminder, the live check after a merge and the `QUEUE NEXT` line. The Orchestrator gets a row only when it needs Simon (a merge word of his included), is a risk, crosses two areas, or its area is gone, silent (told, and unchanged 30 minutes later, with no working agent on it) or absent, marked `up:` with that reason; its own asks that no area holds stay with it. When the terminals cannot be read, every row comes to it; so does every project row of a profile with no live Sub-orchestrator. Way back: `takes_rows: false` on the `sub-orchestrator` row of `contracts/agent_roles.json` returns all rows to the Orchestrator. DON'T set it by itself; set it by hand when an ask was lost, or an item Simon must know came over 30 minutes late.
+
+DO check it every night: `kpi.py orchestrator-day --record` (run by `bin/nightly_learning.py`) counts yesterday of each Orchestrator transcript: production reads, messages to or from anyone else, rows of another area (targets 0, 0, 0), and the lines shown before an answer. `kpi.py units` → `orchestratorDays` is read by the end-of-session learning, which repairs a count above 0. WHY: on 23 Dec 2026 one day held 171 production reads, 1687 worker messages, 901 handed rows of another area and a median 10.5 lines before an answer. TEST: `bin/agent_roles.test.py`, `bin/obligations.test.py AreaRows`, `bin/kpi.test.py` orchestrator day.
 
 DO start project areas through `agent_roles.py start sub-orchestrator --area <slug> --cwd <repo> "<brief>"` from their native Orchestrator. Workers and Sub-orchestrators cannot start a layer. The service uses `hc run --parent` and role/scope/area labels, with `--outlive-parent`; the child survives a Top handover and ends by its own idle rule. Prove the native Top parent at startup; later lookup uses role/scope/area/profile labels and the immutable nonempty birth parent, even after that parent ends or loses its role label. Its lowercase name is `sub-orchestrator-<area>`, including `sub-orchestrator-config`. A Sub-orchestrator is found by its labels only; an Orchestrator or Reviewer by its label first, then its name or space. The native app cannot attach that child to an exact named tab yet; no custom attachment layer is added.
 

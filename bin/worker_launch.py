@@ -870,6 +870,27 @@ def sync_worker_catalog(on, boundary, run):
         return False
 
 
+REPORT_STEP = '\n\nWhere you report: '
+
+
+def report_step(parent, run):
+    """Where a worker of an area lead or of the Orchestrator reports, as the last line of its brief: its parent's own
+    terminal. An area's lead starts its own workers, so its brief never names the Orchestrator."""
+    import agent_roles
+    live = agent_roles.seats(run=run) if os.environ.get('HC_TERMINAL_ID') else None
+    me = (live or {}).get('me') or {}
+    if me.get('role') not in ('orchestrator', agent_roles.SUB):
+        return ''
+    boss = parent or me['address']
+    if me['role'] == agent_roles.SUB:
+        return (REPORT_STEP + f'your parent, the lead of area {me["area"]}, with `hc send {boss}` (from a server, the '
+                'full `parent` address that `hc get` shows). Never report to the Orchestrator or to Simon.')
+    if not any(s['profile'] == me.get('profile') for s in live['subs'].values()):
+        return ''
+    return (REPORT_STEP + f'your parent, the Orchestrator, with `hc send {boss}`. It started you itself, an exception '
+            'to each area starting its own workers: say so in your first report.')
+
+
 def connector_brief(args, boundary, profile):
     """The final destination's verified profile selects one metadata-only catalog."""
     roots = connector_fallback.registry.configured_roots(identity())
@@ -1205,6 +1226,8 @@ def launch_worker(args, run, sleep, placement, before_start):
         args.brief += MAC_STEP
     if ssh_on and config_draft(args) and CONFIG_STEP not in args.brief:
         args.brief += CONFIG_STEP
+    if REPORT_STEP not in args.brief:
+        args.brief += report_step(args.parent, run)
     args.brief = connector_brief(args, boundary, profile)
     tried = []
     for provider in ([args.required_provider] if getattr(args,'required_provider',None) else order(args.brief)):

@@ -317,6 +317,212 @@ def move_labels(old, new, label=None, labelled=None):
     return tags
 
 
+# Who is handed a row: decided here and nowhere else (Simon, 2026-12-24: "are you sure you're the top orchestrator as
+# planned and you're just talking to sub orchestrators"). Rows stay in the one store; only who is handed them changes.
+# An area session gets its rows; the Orchestrator gets one that needs Simon, is a risk, crosses two areas, or whose
+# area is gone, silent or absent, always with that reason. When the terminals cannot be read, nothing moves.
+SILENT_S = 30 * 60
+HIS_WORDS = frozenset(("request", "simon", "ask", "ask-audit", "relayed", "subagent-typed", "symptom", "decision",
+                       "pr-question", "reply-watch"))
+ADDRESS = re.compile(r"^((?:[\w.-]+/)?t\d[a-z0-9]*)(?![\w-])")
+NEEDS_SIMON = re.compile(r"(?i)\b(?:waits?|waiting|blocked|needs?) (?:on |for )?simon\b")
+
+
+def terminal_of(owner):
+    """The terminal address a row's owner names ("t4 export-page" -> "t4"), or ""."""
+    found = ADDRESS.match(str(owner or "").strip())
+    return found[1] if found else ""
+
+
+def seats(me=None, run=None, timeout=2):
+    """{"terms": {address: {parent, name, live}}, "subs": {address: {scope, profile, area, blocked}}, "tops",
+    "reviewers", "me": {address, role, scope, profile, area}} from one `hc ls` and the role labels; None when the
+    terminals cannot be read. AGENT_SEATS (or the obligation tests' OBLIGATIONS_LIVE) replaces the read."""
+    me = os.environ.get("HC_TERMINAL_ID", "") if me is None else me
+
+    def read(*args):
+        p = (run or _hc_quick)(["hc", *args], capture_output=True, text=True, timeout=timeout)
+        if p.returncode:
+            raise ValueError("hc " + args[0] + " failed")
+        return json.loads(p.stdout)
+
+    try:
+        stub = os.environ.get("AGENT_SEATS", os.environ.get("OBLIGATIONS_LIVE"))
+        if stub is not None:
+            data = json.loads(stub or "[]")
+            terminals = data.get("terminals") if isinstance(data, dict) else data
+            labels = {t["address"]: t.get("labels") or {} for t in terminals}
+        else:
+            terminals = read("ls", "--json")["terminals"]
+            labels = {}
+            for role in (SUB, "orchestrator", "reviewer"):
+                for t in read("ls", "--json", "--label", "role=" + role)["terminals"]:
+                    labels[t["address"]] = {"role": role}
+            for address in [a for a, v in labels.items() if v["role"] == SUB] + ([me] if me else []):
+                labels[address] = read("get", address, "--json").get("labels") or {}
+        out = {"terms": {}, "subs": {}, "tops": set(), "reviewers": set(), "me": {"address": me, "role": ""}}
+        for t in terminals:
+            address, found = t["address"], labels.get(t["address"]) or {}
+            live = t.get("state", "live") == "live" and ("agent" not in t or t["agent"] not in SHELLS)
+            out["terms"][address] = {"parent": t.get("parent"), "name": t.get("name") or "", "live": live,
+                                     "working": live and _state(t) == "working"}
+            role, scope = found.get("role", ""), found.get("scope") or "project"
+            if address == me:
+                out["me"] = {"address": me, "role": role, "scope": scope, "profile": found.get("profile"),
+                             "area": found.get("area", "")}
+            if not live:
+                continue
+            if role == SUB:
+                out["subs"][address] = {"scope": scope, "profile": found.get("profile"), "area": found.get("area", ""),
+                                        "blocked": _state(t) == "blocked"}
+            elif role == "orchestrator":
+                out["tops"].add(address)
+            elif role == "reviewer":
+                out["reviewers"].add(address)
+        return out
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+        return None
+
+
+def area_seats(me=None, run=None, timeout=2):
+    """seats() for whoever hands out rows: None once `takes_rows` is false, the one way back, so every reader of rows
+    then does what it did before there were areas. None too for a session that is no Orchestrator or area lead: its
+    hooks cost one `hc get` on every message, not the whole fleet's read."""
+    me = os.environ.get("HC_TERMINAL_ID", "") if me is None else me
+    if not load().get(SUB, {}).get("takes_rows", True):
+        return None
+    if me and os.environ.get("AGENT_SEATS", os.environ.get("OBLIGATIONS_LIVE")) is None:
+        try:
+            p = (run or _hc_quick)(["hc", "get", me, "--json"], capture_output=True, text=True, timeout=timeout)
+            if (json.loads(p.stdout).get("labels") or {}).get("role") not in ("orchestrator", SUB):
+                return None
+        except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+            return None
+    return seats(me, run=run, timeout=timeout)
+
+
+def _hc_quick(cmd, **kwargs):
+    import machine_allocator
+    return machine_allocator.run_hc(cmd, **kwargs)
+
+
+def role_addresses():
+    """Terminals the Orchestrator may talk to now: the live Sub-orchestrators and Reviewers."""
+    live = seats(me="")
+    return set(live["subs"]) | live["reviewers"] if live else set()
+
+
+def area_of(address, live):
+    """The Sub-orchestrator `address` is, or descends from, else ""."""
+    seen = set()
+    while address and address not in seen and len(seen) < 32:
+        if address in live["subs"]:
+            return address
+        seen.add(address)
+        address = (live["terms"].get(address) or {}).get("parent")
+    return ""
+
+
+def on_it(live, row):
+    """True when a working agent below an area lead owns the row: someone is on it, so its area is not silent."""
+    address = terminal_of(row.get("owner"))
+    lead = address in live["subs"] or address in live["tops"]
+    return not lead and bool((live["terms"].get(address) or {}).get("working"))
+
+
+def pr_areas(rows, live):
+    """{PR number: Sub-orchestrators holding it}: an area holds the PRs its own rows name and its people are named for."""
+    import work_queue
+    out = {}
+    held = [(r.get("pr"), terminal_of(r.get("owner"))) for r in rows]
+    held += [(n, address) for address, t in live["terms"].items() if t["live"] for n in work_queue.named_prs(t["name"])]
+    for number, address in held:
+        holder = area_of(address, live) if number else ""
+        if holder:
+            out.setdefault(str(number), set()).add(holder)
+    return out
+
+
+def _came_up(row, words):
+    """Why a row is the Orchestrator's whoever works it, or ""."""
+    kinds = json.loads(ROLES_FILE.read_text())["messages"]["kinds"]
+    said = lambda kind: re.search(r"\b(?:%s)\b" % "|".join(kinds[kind]["labels"]), words)  # noqa: E731
+    if (row.get("status") == "simon" or str(row.get("owner") or "").lower().startswith(("simon", "you"))
+            or NEEDS_SIMON.search(words) or said("question")):
+        return "needs Simon"
+    if row.get("merge_order"):
+        return "his merge word"
+    if row.get("smoke_failed") or "This watch FAILED" in words or said("risk"):
+        return "a risk"
+    if said("conflict"):
+        return "a conflict between areas"
+    return ""
+
+
+def home(row, live, profile, prs=None, config_root=False):
+    """(the Sub-orchestrator that is handed this row, why the Orchestrator is handed it). Both set: the area works it
+    and the Orchestrator hears of it. Both empty: it stays with the session that holds it."""
+    settings = load()[SUB]
+    standing = settings.get("standing_area", "")
+    subs = {a: s for a, s in live["subs"].items() if s["scope"] == "config" or s["profile"] == profile}
+    areas = {s["area"]: a for a, s in subs.items() if s["scope"] == "project"}
+    config = next((a for a, s in subs.items() if s["scope"] == "config"), "")
+    source, address = row.get("source"), terminal_of(row.get("owner"))
+    words = " ".join(str(row.get(k) or "") for k in ("item", "next", "report"))
+    why = _came_up(row, words)
+    silent = "its area was told over %d minutes ago and has not acted" % (SILENT_S // 60) if row.get("silent") else ""
+    if config_root or row.get("scope") == "config" or row.get("owner") == SUB:
+        if config:
+            return config, why or silent
+        return "", why or "the config Sub-orchestrator is not live"
+    if source == "scheduled":  # a session's own timer
+        return "", ""
+    holders = {area_of(address, live), area_of(terminal_of(row.get("from")), live)} & set(subs)
+    if not holders and row.get("pr"):
+        holders = (prs or {}).get(str(row["pr"]), set()) & set(subs)
+    if len(holders) > 1:
+        return "", why or "it crosses " + " and ".join(sorted(subs[a]["area"] for a in holders))
+    if holders:
+        area = holders.pop()
+        blocked = "area %s waits on a dialog" % subs[area]["area"] if subs[area]["blocked"] else ""
+        return area, why or blocked or silent
+    default = not address or address in live["tops"]
+    if not default and not (live["terms"].get(address) or {}).get("live"):
+        if "/" not in address or address in live["terms"]:  # a far terminal that is not listed here proves nothing
+            return "", why or "its owner %s is gone" % address
+    if default and source in HIS_WORDS:
+        return "", why
+    if not default and not row.get("pr") and source != "queue":
+        return "", why or "its worker %s is in no area" % address
+    if row.get("pr") or source in ("product", "queue"):
+        if standing in areas:
+            blocked = "area %s waits on a dialog" % standing if subs[areas[standing]]["blocked"] else ""
+            return areas[standing], why or blocked or silent
+        return "", why or "no Sub-orchestrator holds it and %s is not live" % standing
+    return "", why or ("" if source in HIS_WORDS else "no area holds it")
+
+
+def handed(rows, live, config_root=False):
+    """The rows this session is handed: an area session its own, the Orchestrator those no area takes plus those that
+    came up, each with `up`, the reason. Any other session, and a failed terminal read, gets them unchanged."""
+    me = (live or {}).get("me") or {}
+    if me.get("role") not in ("orchestrator", SUB):
+        return rows
+    if me["role"] == "orchestrator" and me.get("scope", "project") != "project":
+        return rows
+    prs, out = pr_areas(rows, live), []
+    for row in rows:
+        area, why = home(row, live, me.get("profile"), prs, config_root)
+        if me["role"] == SUB:
+            if area == me["address"]:
+                out.append(row)
+        elif why:
+            out.append(dict(row, up=why))
+        elif not area:
+            out.append(row)
+    return out
+
+
 def _one_at_a_time():
     """Two agents that find no live one at the same moment must not both start it."""
     import fcntl
@@ -424,7 +630,7 @@ def send(roles, role, cwd, message, argv=None, scope="project", area="", target_
     profile, owner = profile_here(cwd)
     if target_profile is not None:
         profiles=boundaries.profiles()
-        if role != "orchestrator" or scope != "project" or target_profile not in profiles:
+        if role not in ("orchestrator", SUB) or scope != "project" or target_profile not in profiles:
             return 2,"WAITING: unknown profile Orchestrator route; the row stays open"
         profile,owner=target_profile,bool(profiles[target_profile].get("owner"))
     t = find(roles, role, profile=profile, owner=owner, cwd=cwd, scope=scope, area=area)

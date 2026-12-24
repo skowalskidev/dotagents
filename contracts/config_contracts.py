@@ -425,7 +425,12 @@ CONTRACTS: dict[str, dict] = {
         "mission": "One area of related work reaches Simon's Orchestrator as proven results, and no ask of his is lost or bent on the way up.",
         "purpose": "The role page of the area lead between the Orchestrator and its workers, in project and config scope; contracts/agent_roles.json and references/parallelization.md § Sub-orchestrator own the rules it points at.",
         "criteria": [
-            "A Sub-orchestrator starts no other Sub-orchestrator, never addresses Simon and holds one named area; a project area opens for at least three workers over more than 24 hours and keeps three to five.",
+            "A Sub-orchestrator starts no other Sub-orchestrator, never addresses Simon and holds one named area; a named project area opens for at least three workers over more than 24 hours and keeps three to five. The standing area takes single PRs and has no minimum.",
+            "Its area starts its own workers and is handed its rows, live checks and QUEUE NEXT lines.",
+            "Places each new task with machine_allocator.py place --json and leaves heavy-step leases to the worker.",
+            "Every turn boundary runs machine_allocator.py fill and acts on each resume: or place: line; every pause heavy "
+            "and every exit 75 is parked with machine_allocator.py park in the same turn.",
+            "Keep pending tasks in the one queue; act on QUEUE NEXT and run check --apply at turn boundaries. Surface actionable ready items through Needs you; absorb agent-doable blocks.",
             "Every incoming ask is filed with its native source message and its reply_to profile before config work is checked for being finished; a missing route or proof stays unknown or open (bin/agent_roles.test.py, bin/ask_audit.test.py).",
             "Reports go to the Orchestrator of the originating profile, resolved by role at send time, and never close a row; the service ends only when config-idle reports can_close true.",
             "Orders and merge words come only from the parent; the page grants no approval, merge, spend or production right.",
@@ -2230,22 +2235,19 @@ CONTRACTS: dict[str, dict] = {
     "skills/sk/skills/orchestrator-status/SKILL.md": {
         "mission": "Simon sees every task across his local and remote sessions in one overview and never has to "
                    "place, dispatch or chase work himself, while the orchestrator stays at the top and never builds.",
-        "purpose": "Holds the orchestrator role: reads every Herdr space, places tasks through the machine "
-                   "allocator, dispatches them to named spaces or subagents, tracks them in the one plan and "
+        "purpose": "Holds the orchestrator role: talks to Simon, the Sub-orchestrators and the Reviewer only, "
+                   "hands each task to the area that holds it, tracks them in the one plan and "
                    "defaults to the authored PR inventory by effect and keeps explicit full-session overviews.",
         "criteria": [
             "Remote reports use the verified native reach or qualified parent address without depending on Remote Control. Failed pushes retain a report line and background status wait; permission dialogs never permit force sends.",
-            "Never edits product code or runs a build; every change goes to a worker space or subagent.",
-            "Places each new task with machine_allocator.py place --json and leaves heavy-step leases to the worker.",
+            "Never edits product code or runs a build; every change goes to the Sub-orchestrator whose area holds it.",
+            "Starts, places and reads no worker and reads no production; a row reaches it only when it needs Simon, is a risk, crosses two areas or its area is gone, silent or absent (bin/agent_roles.py handed; bin/agent_roles.test.py).",
             "Default status uses the authored PR inventory. Changed reply endings follow tldr-report-formats.md Needs you. Explicit all-session requests retain Orchestrator overview; source refresh stays outside Stop.",
             "Points to references/parallelization.md § Orchestrate from the top for the method; does not restate it.",
-            "Every turn reads the high-priority workers first, a ready one leads the very next reply, the answer opens with § Priority line even on a side-task step, and a high-priority brief carries its deadline and review-round cap.",
+            "A ready high-priority item leads the very next reply and the answer opens with § Priority line even on a side-task step.",
             "Compose priority/reset triage prompts from usage-limits.md Priority triage at a reset; after higher-priority agent work drains, resume the next eligible paused task without another human word, retaining explicit holds and quota/capacity gates (work_queue.test.py PriorityResume).",
-            "Every turn boundary runs machine_allocator.py fill and acts on each resume: or place: line; every pause heavy "
-            "and every exit 75 is parked with machine_allocator.py park in the same turn.",
-            "Keep pending tasks in the one queue; act on QUEUE NEXT and run check --apply at turn boundaries. Surface actionable ready items through Needs you; absorb agent-doable blocks.",
-            "Records snapshots and waits with bin/orchestrator_log.py; the end-of-session learning repairs the "
-            "placement defect its summary shows.",
+            "The end-of-session learning repairs the placement defect bin/orchestrator_log.py summary shows and any "
+            "count above 0 in kpi.py units orchestratorDays.",
             "contracts/agent_roles.json lists every agent role with its Herdr space name and skill; "
             "references/parallelization.md § Agent roles and the dark-night-spaces and dark-night-agents mods read "
             "roles through agent_roles in settings.json; no role space name is hardcoded. Team grouping and role marks "
@@ -2382,6 +2384,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon can steer everything from the Orchestrator: every agent knows its own role and passes the rest up or down, so no message lands with the wrong agent.",
         "purpose": "Reads contracts/agent_roles.json, the one roles source (space, skill, owns, routes_down, escalates_to, talks_to_simon), and routes a topic typed in a role's space.",
         "criteria": [
+            "home/handed alone decide which session is handed a row: its area's, else the standing area for a PR or queue row, config for config; the Orchestrator gets one that needs Simon, is a risk, crosses areas, or whose area is gone, silent or absent, with that reason; unreadable terminals and takes_rows false move nothing (bin/agent_roles.test.py, bin/obligations.test.py, bin/supervisor.test.py, bin/work_queue.test.py).",
             "route reviewer <non-belt topic> answers up orchestrator; route orchestrator <review-belt topic> answers down reviewer; a worker escalates to its parent and never talks to Simon.",
             "route orchestrator sends a first-person test, verify, walk or try ask down to the Reviewer by intent (routes_down_intent: a self cue and an act stem, typos snapped per word), keeps a config ask that names no PR, and keeps agent-directed asks (\"run the tests\", \"do you need me to test?\") (bin/agent_roles.test.py, incl. the 2026-12-10 sentence).",
             "parallelization.md Agent roles table and each role skill match the JSON (bin/agent_roles.test.py).",
