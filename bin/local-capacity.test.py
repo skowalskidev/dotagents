@@ -2,6 +2,7 @@
 """Offline tests for the cooperative capacity lease."""
 
 import contextlib
+import datetime
 import importlib.util
 import io
 import fcntl
@@ -3357,6 +3358,41 @@ class StackTests(unittest.TestCase):
         self.host["activity"] = {"/w/held": time.time() - (gate.STACK_IDLE_MIN + 1) * 60}
         self.host["sessions"] = ["/elsewhere/other-session"]
         return gate.stack_sweep(True, leases={"/w/held": lease} if lease else {})
+
+    def test_a_stack_a_chat_works_on_from_another_folder_is_not_idle(self):
+        """24 and 25 Dec 2026: "no live session, quiet 1298 min" stopped two stacks while a chat in the main checkout tested on them."""
+        self.host["commands"] = {"/w/held": time.time() - 16 * 60}
+        self.assertEqual(self.idle_with_lease(None), [])
+        self.host["commands"] = {"/w/held": time.time() - (gate.STACK_IDLE_MIN + 1) * 60, "/w/other": time.time()}
+        log = Path(self.tmp.name, "events.jsonl")
+        with mock.patch.dict(os.environ, {"AGENT_ORCHESTRATOR_LOG": str(log)}):
+            with mock.patch.dict(os.environ, {"LOCAL_CAPACITY_OFFLINE": "1"}):
+                self.assertIn("stopped idle stack held", self.idle_with_lease(None)[0])
+            self.assertFalse(log.exists(), "a test run writes no row")
+            with mock.patch.dict(os.environ, {"LOCAL_CAPACITY_OFFLINE": ""}):
+                self.idle_with_lease(None)
+        self.assertEqual([(r["t"], r["project"], r["quiet_min"]) for r in map(json.loads, log.read_text().splitlines())],
+                         [("stack-stopped", "held", gate.STACK_IDLE_MIN + 1)])
+
+    def test_the_last_command_that_names_the_folder_is_read_from_every_kind_of_chat(self):
+        now = time.time()
+        stamp = lambda minutes: datetime.datetime.fromtimestamp(now - minutes * 60, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+        claude = lambda minutes, command: json.dumps({"timestamp": stamp(minutes), "message": {"content": [{"type": "tool_use", "input": {"command": command}}]}})
+        said = json.dumps({"timestamp": stamp(1), "message": {"content": [{"type": "text", "text": "tool_use in work/shop-12"}]}})
+        codex = json.dumps({"timestamp": stamp(20), "payload": {"type": "function_call", "arguments": '{"cmd": "cd /w/work/shop-13 && npm test"}'}})
+        chats = {".claude/projects/a/one.jsonl": [claude(90, "cd ~/work/shop-12"), claude(30, "W=/w/work/shop-12; ls $W/out"), said, claude(5, "cd /w/work/shop-12-b"), "torn {"],
+                 ".claude-two/projects/a/one/subagents/x.jsonl": [claude(10, "git -C /w/work/shop-14 log")], ".codex/sessions/2027/01/02/r.jsonl": [codex]}
+        self.host["commands"] = None  # the real reader
+        with tempfile.TemporaryDirectory() as home:
+            for name, rows in chats.items():
+                path = Path(home, name)
+                path.parent.mkdir(parents=True)
+                path.write_text("\n".join(rows) + "\n")
+            ago = lambda folder: round((now - gate.last_command_in(folder, now, home)) / 60)
+            self.assertEqual([ago("/w/work/shop-12"), ago("/w/work/shop-13"), ago("/w/work/shop-14")], [30, 20, 10])
+            self.assertEqual(gate.last_command_in("/w/work/shop", now, home), 0)
+            os.utime(Path(home, ".codex/sessions/2027/01/02/r.jsonl"), (now - 3 * 3600,) * 2)
+            self.assertEqual(gate.last_command_in("/w/work/shop-13", now, home), 0, "a chat that wrote nothing for hours is not read")
 
     def test_at_the_cap_a_kept_preview_of_an_ended_owner_gives_its_slot_back(self):
         """2026-12-09: 2 of 2 stacks, one a preview kept for hours by an owner that had ended; a new preview was

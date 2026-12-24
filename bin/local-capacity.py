@@ -1850,6 +1850,62 @@ def stack_lease_holds(lease, workspace, now=None, at_cap=False):
     return owner_session_live(lease["owner"], workspace)
 
 
+CHATS = (".claude*/projects/*/*.jsonl", ".claude*/projects/*/*/subagents/*.jsonl", ".codex*/sessions/*/*/*/*.jsonl")
+CHAT_TAIL = 4_000_000  # bytes of a chat's end, enough for its last two hours
+
+
+def last_command_in(workspace, now=None, home=None):
+    """When a chat on this machine last ran a command naming the folder (its last two parts), 0 when none did in the last
+    STACK_HELD_QUIET_MIN. A test changes no file and its chat may stand in another folder, so neither says a stack is in use.
+    (the fix for two stacks stopped under a running test: "no live session, quiet 1298 min", 24 and 25 Dec 2026)"""
+    fixture = host_fixture("commands", {})
+    if fixture is not None:
+        return fixture.get(workspace, 0)
+    now = time.time() if now is None else now
+    since = now - STACK_HELD_QUIET_MIN * 60
+    name = re.compile(r"(?<![\w.-])%s(?![\w.-])" % re.escape("/".join(Path(workspace).parts[-2:])))
+    last = 0
+    for pattern in CHATS:
+        for path in Path(home or Path.home()).glob(pattern):
+            try:
+                info = path.stat()
+                if info.st_mtime < since:
+                    continue
+                with open(path, "rb") as chat:
+                    chat.seek(max(0, info.st_size - CHAT_TAIL))
+                    lines = chat.read().splitlines()
+            except OSError:
+                continue
+            for line in reversed(lines):
+                if b'"tool_use"' not in line and b'_call"' not in line:
+                    continue
+                try:
+                    row = json.loads(line)
+                    at = datetime.datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")).timestamp()
+                    if at <= max(since, last):
+                        break
+                    given = ([b.get("input") for b in row["message"]["content"]] if "message" in row
+                             else [row["payload"].get("arguments") or row["payload"].get("input")])
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    continue
+                if at <= now and name.search(json.dumps(given)):
+                    last = at
+                    break
+    return last
+
+
+def log_stop(workspace, project, quiet):
+    """One row per stopped stack in the machine's event log; a test writes none."""
+    if HOST_FIXTURE is not None or os.environ.get("LOCAL_CAPACITY_OFFLINE"):
+        return
+    try:
+        import orchestrator_log
+        orchestrator_log._append([dict(t="stack-stopped", at=orchestrator_log._now(), workspace=str(workspace), project=project, quiet_min=quiet)],
+                                 orchestrator_log.log_path())
+    except Exception:  # noqa: BLE001 - the stop stands without its row
+        pass
+
+
 def idle_stacks(stacks, exclude=None, leases=None, at_cap=False):
     """(Supabase stacks with no live session in their workspace and no change for STACK_IDLE_MIN, unknown).
 
@@ -1875,7 +1931,8 @@ def idle_stacks(stacks, exclude=None, leases=None, at_cap=False):
             # (the fix for a test stack stopped 10 minutes after its start, while Simon was about to test on it).
             quiet = (time.time() - max(workspace_activity(workspace), stack.get("started", 0))) / 60
             kept = (leases.get(workspace) or {}).get("keep_until", 0) > time.time()
-            if quiet >= (STACK_HELD_QUIET_MIN if kept else STACK_IDLE_MIN):
+            limit = STACK_HELD_QUIET_MIN if kept else STACK_IDLE_MIN
+            if quiet >= limit and (time.time() - last_command_in(workspace)) / 60 >= limit:
                 idle.append((workspace, stack["project"], int(quiet)))
     except GateError as exc:
         return [], str(exc)
@@ -1978,6 +2035,7 @@ def stack_sweep(apply, exclude=None, leases=None, at_cap=False, leased_only=Fals
         if apply:
             try:
                 stop_stack(project)
+                log_stop(workspace, project, quiet)
                 lines.append("stopped idle stack %s (%s): no live session, quiet %d min; data volumes kept" % (project, workspace, quiet))
             except (GateError, OSError, subprocess.TimeoutExpired, ValueError) as exc:
                 lines.append("idle stack %s (%s) did not stop: %s" % (project, workspace, exc))
