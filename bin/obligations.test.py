@@ -432,6 +432,10 @@ made = ob.record_handoffs(root, '<hc from="server/t4b">#1940 PASS standard at 0f
 check(len(made) == 1 and made[0]["next"].startswith("hand #1940 at 0fddb7db0"), f"a READY hand-back becomes an item: {made}")
 check(any(e["kind"] == "ready" for e in ob.events()), "it also writes the ready event that fires when: ready: clauses")
 check(ob.record_handoffs(root, '<hc from="t5">screenshots running, 3 of 9</hc>') == [], "a progress note is not a hand-back")
+own_note = '<task-notification><task-id>b1</task-id><status>{}</status><summary>{} "File the refund tickets, please check they are ready" completed</summary></task-notification>'
+check(not any(ob.record_handoffs(root, own_note.format(state, 'Background command'), 's1') for state in ('completed', 'failed')),
+      "the note that a chat's own background command ended asks for nothing")
+check(bool(ob.handoffs(own_note.format('completed', 'Agent'))), "a subagent's hand-back still counts")
 rows, _ = ob.collect(root, "", "s1", now=T + 10 * 60)
 check(status(rows, "#1940") == ["waiting"], f"10 min after the hand-back it waits: {rows}")
 rows, _ = ob.collect(root, "", "s1", now=T + 31 * 60)

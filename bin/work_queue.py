@@ -1129,7 +1129,7 @@ def stalled(terms, prs, ts, apply=False, hold=False, deadline=None, rows=None, b
                     out.append(head + '; nudge deferred (hook budget)')
                     continue
                 if rows is None:
-                    out.append(head + '; run python3 ~/.agents/bin/work_queue.py check --apply')
+                    out.append(head + '; next: ' + next_command())
                     continue
                 existing = next((r for r in rows if r['label'] == label), None)
                 if existing and not (existing.get('constraints_pending') and existing.get('owner') == t['address']
@@ -1197,6 +1197,12 @@ def paused():
         return ''
     except (OSError, ValueError, KeyError, TypeError) as why:
         return 'paused: %s cannot be read (%s); `work_queue.py resume` lifts it' % (pause_path(), type(why).__name__)
+
+
+def next_command():
+    """What a line asks for when work waits: the command, or nothing while the queue is paused."""
+    why = paused()
+    return 'start nothing, the queue is ' + why if why else 'work_queue.py check --apply'
 
 
 def cmd_pause(args):
@@ -1310,7 +1316,7 @@ def findings(rows, workers, ts=None, machines=None, apply=False, work=None, load
         if fresh:
             out.append('QUEUE EMPTY WITH OPEN WORK: every worker is done while %d item(s) need no human: %s; '
                        'the queue %s' % (len(fresh), ', '.join(w[0] for w in fresh[:6]),
-                                         'is refilled with them' if apply else 'needs them: work_queue.py check --apply'))
+                                         'is refilled with them' if apply else 'needs them: ' + next_command()))
             if apply:
                 rows, added = refill(rows, fresh, ts, boundary)
                 for r in rows:
@@ -1357,7 +1363,7 @@ def findings(rows, workers, ts=None, machines=None, apply=False, work=None, load
         elif r.get('discovery_hold'):  # normalize_task refuses it, so the command would start nothing
             out.append(f'HELD IN THE MERGE LANE: "{r["label"]}": {r["discovery_hold"]}')
         else:
-            out.append(f'MERGE LANE: "{r["label"]}" waits; fix: work_queue.py check --apply')
+            out.append(f'MERGE LANE: "{r["label"]}" waits; fix: ' + next_command())
     elsewhere = {}
     for r in rows:
         if r.get('state') == 'running' and not r.get('worker') and (ts - r.get('started_at', ts)) / 60 >= IDLE_MIN:
@@ -2362,8 +2368,8 @@ def bind_live_owners(rows, terms, ts=None, apply=True, machines=None):
             bind_row(r, address, why, ts, machines)
             out.append('BOUND: "%s" to live worker %s (%s); no second launch' % (r['label'], address, why))
         else:
-            out.append('OWNED: "%s" is worked by live worker %s (%s); bind it: work_queue.py check --apply'
-                       % (r['label'], address, why))
+            out.append('OWNED: "%s" is worked by live worker %s (%s); bind it: %s'
+                       % (r['label'], address, why, next_command()))
     return out
 
 
@@ -3217,7 +3223,7 @@ def cmd_check(args):
     rows, settled = settle_rows(rows if args.apply else copy.deepcopy(rows), root, {} if hold else hc_state,
                                 None if prs_unread(root) else prs, {str(o['id']): o for o in items}, now_ts(),
                                 record=args.apply)
-    bound += settled if args.apply else ['check --apply will do this: ' + line for line in settled]
+    bound += settled if args.apply else [('after the pause: ' if paused() else 'check --apply will do this: ') + line for line in settled]
     if args.apply:
         rows, restarts = restart_from_lost_machines(rows, root, hc_state, None if prs_unread(root) else prs, terms, now_ts())
         bound += restarts

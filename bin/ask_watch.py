@@ -253,6 +253,7 @@ def watch(items, rows, prs, ts, alive, state, apply=False, ctx=None, terms=()):
     """(lines, launches, reclaims, rows, state). The lines lead the check output; launches and reclaims run after
     the queue is written so they never race its write."""
     import obligations
+    import work_queue
     ctx = ctx or {}
     asks = sorted((i for i in items if is_ask(i)), key=lambda i: -(i.get('since') or 0))
     seen, lines, launches, reclaims, older, repairs = set(), [], [], [], 0, 0
@@ -295,8 +296,8 @@ def watch(items, rows, prs, ts, alive, state, apply=False, ctx=None, terms=()):
             state[key] = {'fp': fingerprint(item, ask_rows(item, rows), pr), 'moved_at': ts}
         else:
             action = ('next check repairs it (%d per check)' % MAX_REPAIRS if apply
-                      else 'fix: work_queue.py check --apply' if item.get('merge_order')
-                      else 'answer it, close it with his words, or hand it out: work_queue.py check --apply')
+                      else 'fix: ' + work_queue.next_command() if item.get('merge_order')
+                      else 'answer it, close it with his words, or hand it out: ' + work_queue.next_command())
         if item.get('merge_order') and item.get('pr'):
             lines.append('ORDER NOT MOVING #%s (%d min, no live owner) -> %s' % (item['pr'], age // 60, action))
         else:

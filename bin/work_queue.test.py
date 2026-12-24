@@ -95,6 +95,25 @@ class Pause(unittest.TestCase):
             self.assertEqual(self.run_cmd('resume')[0], 0)
             self.assertIn('check --apply', prompt('hello once more'))
 
+    def test_no_line_asks_for_a_start_while_the_queue_is_paused(self):
+        import ask_watch
+        rows = [row('ship the export')]
+        order = dict(id='m1', source='decision', merge_order=True, pr='41', item='merge #41', owner='', since=1, status='pending')
+        def lines():
+            found, *_ = wq.findings([], {}, machines=MACHINES, work=[('ship the export', 'b', 'w')], active={}, hold=wq.quota_hold())
+            owned = wq.bind_live_owners(copy_rows(rows), [{'address': 'box/t4'}], wq.now_ts(), apply=False)
+            asks = ask_watch.watch([order], [], {}, 10**6, lambda *_: False, {})[0]
+            return found, owned, asks
+        with patch.object(wq, 'terminal_for_row', return_value=('box/t4', 'same name')), patch.object(ask_watch, 'pr_facts', return_value=('open', {})), \
+                patch('quota_resume.soft_stop', return_value=False):
+            before = lines()
+            self.run_cmd('pause', 'the clock repair', '--hours', '1')
+            after = lines()
+        for was, now in zip(before, after):
+            self.assertIn('check --apply', ' '.join(was))
+            self.assertNotIn('check --apply', ' '.join(now))
+            self.assertIn('the clock repair', ' '.join(now))
+
     def test_a_pause_ends_by_itself_and_a_broken_one_still_holds(self):
         self.assertEqual(self.run_cmd('pause', ' ')[0], 2)
         self.assertEqual(self.run_cmd('pause', 'for ever', '--hours', '25')[0], 2)

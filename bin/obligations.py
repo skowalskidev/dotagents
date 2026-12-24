@@ -3770,6 +3770,10 @@ def report_prompt(prompt):
     return _strip_quoted(prompt)
 
 
+# The note that a chat's own background command ended: nobody asks for anything, and its label can hold any word.
+OWN_COMMAND = re.compile(r"<summary>\s*(?:Background command|Monitor)\b")
+
+
 def handoffs(prompt):
     """[(sender, text)] for each worker or peer report in a prompt that asks the parent for a next step."""
     out = []
@@ -3777,6 +3781,8 @@ def handoffs(prompt):
         return out
     for m in BLOCK_RE.finditer(report_prompt(prompt)):
         body = m.group(3).strip()
+        if OWN_COMMAND.search(body) and m.group(1).lower() == 'task-notification':
+            continue
         if READY_RE.search(body) or WORKER_REQUEST.search(body):
             sender = FROM_RE.search(m.group(2) or "")
             out.append((sender.group(1) if sender else m.group(1).lower(), body))
