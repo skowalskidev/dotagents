@@ -2399,6 +2399,9 @@ def settle_reports(root, now=None, terms=None):
     return closed
 
 
+CONFIG_CONTACT = 'sub-orchestrator'
+
+
 def alert_overdue(root, send, now=None):
     """One summary for each Orchestrator a project's rows go back to: the profile of the chat a row came from, else
     the root's own. It tells what is new or changed, each row once: his asks first, and one of his is receipted only when
@@ -2427,7 +2430,9 @@ def alert_overdue(root, send, now=None):
     groups, own, profiles = {}, None, None
     for item in selected:
         target = ''  # no origin, the service's own faults included: the root's own Orchestrator
-        if 'reply_to' in item[0]:
+        if item[0].get('owner') == CONFIG_CONTACT and item[0].get('scope') == 'config':
+            target = CONFIG_CONTACT  # its owner, whoever asked: 37 such rows went to a profile whose Orchestrator never ran
+        elif 'reply_to' in item[0]:
             if profiles is None:
                 import agent_roles
                 own, profiles = agent_roles.profile_here(str(root))[0], agent_roles.boundaries.profiles()
@@ -2441,12 +2446,43 @@ def alert_overdue(root, send, now=None):
     attempted = {}
     for r in store_rows(root):  # every attempt starts that Orchestrator's gap, confirmed or not
         if r.get('t') == 'overdue-alert': attempted[r.get('to','')] = max(attempted.get(r.get('to',''),0),r.get('ts',0))
+    told = _confirm_alerts(root,send,now,out)
+    groups = {target:kept for target,items in groups.items() if (kept := [i for i in items if told.get(i[0]['id']) != i[1]])}
     for target, items in sorted(groups.items()):
         if 0 <= now-attempted.get(target,float('-inf')) < ALERT_GAP_S:
             out['held'] = 1  # the rows stay due and go into the next summary
         else:
             _alert(root,send,now,target,items,out)
     return out
+
+
+def _confirm_alerts(root, send, now, out):
+    """{row: version} of the typed but unconfirmed summaries the receiver turned out to have. The same text sent again only
+    looks at its native receipt, so nothing is typed twice; one still unconfirmed after the gap counts as not delivered and
+    its rows go into the next summary."""
+    waits, told = {}, {}
+    for r in store_rows(root):
+        if r.get('t') == 'overdue-alert':
+            waits.pop(r.get('to',''),None)
+            if r.get('unconfirmed'): waits[r.get('to','')] = r
+    for target,r in waits.items():
+        if now-r['ts'] >= ALERT_GAP_S: continue
+        try: got = send(root,r['unconfirmed'],*([target] if target else []))
+        except (OSError,RuntimeError,ValueError,SystemExit,subprocess.SubprocessError): got = False
+        if got == 'pending': continue
+        store_add(root,dict(t='overdue-alert',ts=r['ts'],versions=r['waiting'] if got is True else {},**({'to':target} if target else {})))
+        if got is not True: continue  # its receipt is gone: a second look would type it again
+        _log_alert(now,True,len(r['waiting']),0)
+        told.update(r['waiting']); out['sent'] += len(r['waiting']); out['messages'] += 1
+    return told
+
+
+def _log_alert(now, delivered, due, unknown):
+    """delivered None: typed, and the receiver has not taken it yet; no verdict for the acceptance reader."""
+    try:
+        import orchestrator_log
+        orchestrator_log._append([dict(t='obligation-alert',at=now,delivered=delivered,due=due,unknown=unknown)],orchestrator_log.log_path())
+    except OSError: pass
 
 
 def _alert(root, send, now, target, items, out):
@@ -2477,15 +2513,13 @@ def _alert(root, send, now, target, items, out):
             got = send(root,text,*([target] if target else []))
         finally:  # an unconfirmed or failed attempt also starts the gap, so a queued summary is not typed twice
             if got is not False:
-                store_add(root,dict(t='overdue-alert',ts=now,versions=named if got is True else {},**({'to':target} if target else {})))
-        reached = got is True
+                store_add(root,dict(t='overdue-alert',ts=now,versions=named if got is True else {},**({'to':target} if target else {}),
+                                    **(dict(unconfirmed=text,waiting=named) if got == 'pending' else {})))
+        reached = True if got is True else False if got is False else None
         if reached: out['sent'] += len(named); out['messages'] += 1
         else: out['waiting'] += due
     except (OSError,RuntimeError,ValueError,subprocess.SubprocessError): out['waiting'] += due
-    try:
-        import orchestrator_log
-        orchestrator_log._append([dict(t='obligation-alert',at=now,delivered=reached,due=due,unknown=unknown)],orchestrator_log.log_path())
-    except OSError: pass
+    _log_alert(now,reached,due,unknown)
 
 
 def owner_alive(owner, terminals):

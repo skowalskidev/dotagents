@@ -170,10 +170,24 @@ class OverdueRowsAcrossRoots(Base):
             self.passing(10100,send=sv.overdue_send)
             self.seed(id='ask-next')  # the count in the text changes, so it would queue as a second message
             self.passing(10700,send=sv.overdue_send)
-            self.assertEqual(typed.call_count,1)
+            texts=lambda:len({c.args[3] for c in typed.call_args_list})  # the same text again only reads its receipt
+            self.assertEqual(texts(),1)
             self.passing(10100+self.ob.ALERT_GAP_S,send=sv.overdue_send)
-            self.assertEqual(typed.call_count,2)
+            self.assertEqual(texts(),2)
         self.assertFalse(any(row.get('last_overdue_alert') for row in self.ob.store_state(self.root)[0].values()))
+
+    def test_a_pending_summary_counts_as_sent_only_once_the_receiver_has_it(self):
+        self.seed()
+        answers,typed=['pending','pending',True],[]
+        send=lambda root,text:typed.append(text) or answers.pop(0)
+        self.assertEqual([self.passing(at,send=send)['overdue_rows']['sent'] for at in (10100,10400,10700,11000)],[0,0,1,0])
+        self.assertEqual(len(set(typed)),1,'the same text only reads its receipt')
+        self.assertTrue(self.ob.store_state(self.root)[0]['ask-demo']['last_overdue_alert'])
+        self.seed(id='ask-next',next_check_at=11001)
+        answers[:]=['pending','pending',True]
+        self.passing(10100+self.ob.ALERT_GAP_S,send=send)
+        got=self.passing(10100+2*self.ob.ALERT_GAP_S,send=send)['overdue_rows']
+        self.assertEqual((got['sent'],got['waiting']),(0,1),'never confirmed: it goes into the next summary')
 
     def test_each_row_is_alerted_to_the_orchestrator_of_the_chat_it_came_from(self):
         import agent_roles
@@ -249,6 +263,19 @@ class OverdueRowsAcrossRoots(Base):
         self.assertEqual(self.passing(10100,send=lambda root,text:False)['overdue_rows']['sent'],0)
         self.assertFalse(self.ob.store_state(self.root)[0]['ask-demo'].get('last_overdue_alert'))
         self.assertEqual(self.passing(10101)['overdue_rows']['sent'],1)
+
+    def test_a_row_of_the_config_contact_reaches_it_or_any_live_orchestrator(self):
+        import agent_roles
+        self.seed(id='outcome-1',owner='sub-orchestrator',scope='config',source='real-use',reply_to={'role':'orchestrator','profile':'home'})
+        for n,(live,want) in enumerate(((('sub-orchestrator','acme'),('sub-orchestrator',{'scope':'config','wake':False})),
+                                        (('acme',),('orchestrator',{'target_profile':'acme'})),((),None))):
+            def find(roles,role,profile=None,**kw): return {'address':'t1'} if (role if role=='sub-orchestrator' else profile) in live else None
+            with mock.patch.object(agent_roles,'load',return_value={}),mock.patch.object(agent_roles,'find',side_effect=find), \
+                 mock.patch.object(agent_roles.boundaries,'profiles',return_value={'home':{'owner':True},'acme':{}}), \
+                 mock.patch.object(agent_roles,'send',return_value=(2,'PENDING')) as typed,mock.patch.object(sv,'run',return_value=(0,str(self.root))):
+                self.passing(10100+n*self.ob.ALERT_GAP_S,send=sv.overdue_send)
+            got=[(c.args[1],c.kwargs) for c in typed.call_args_list]
+            self.assertEqual(got,[want] if want else [],live)
 
     def test_slow_sender_holds_neither_main_pass_lock_nor_row_journal(self):
         self.seed()

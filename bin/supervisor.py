@@ -882,10 +882,17 @@ def queue_result(root):
 def overdue_send(root, text, target=None):
     """Resolve the Orchestrator at send time, of the target profile or else the project's own; start nobody unattended.
     True: delivered. False: nothing was typed. 'pending': typed, not yet confirmed."""
-    import agent_roles
+    import agent_roles, obligations
     rc, native = run(['git','-C',str(root),'rev-parse','--show-toplevel'])
     if rc or Path(native.strip()).resolve() != Path(root).resolve(): return False
     roles = agent_roles.load()
+    if target == obligations.CONFIG_CONTACT:  # nobody there: config work is every profile's, so any Orchestrator hears it
+        if agent_roles.find(roles,target,cwd=str(root),scope='config'):
+            code = agent_roles.send(roles,target,str(root),text,scope='config',wake=False)[0]
+            return 'pending' if code == 2 else code == 0
+        target = next((name for name,facts in agent_roles.boundaries.profiles().items()
+                       if agent_roles.find(roles,'orchestrator',profile=name,owner=bool(facts.get('owner')),cwd=str(root))),None)
+        if not target: return False
     if target:
         profile, owner = target, bool(agent_roles.boundaries.profiles()[target].get('owner'))
     else:
