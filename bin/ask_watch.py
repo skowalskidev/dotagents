@@ -252,6 +252,7 @@ def repair(item, rows, matched, ts, ctx):
 def watch(items, rows, prs, ts, alive, state, apply=False, ctx=None, terms=()):
     """(lines, launches, reclaims, rows, state). The lines lead the check output; launches and reclaims run after
     the queue is written so they never race its write."""
+    import obligations
     ctx = ctx or {}
     asks = sorted((i for i in items if is_ask(i)), key=lambda i: -(i.get('since') or 0))
     seen, lines, launches, reclaims, older, repairs = set(), [], [], [], 0, 0
@@ -278,6 +279,8 @@ def watch(items, rows, prs, ts, alive, state, apply=False, ctx=None, terms=()):
             continue
         if conversational(item):
             action = 'answer it in your next reply, then close it with its evidence'
+        elif obligations.only_typed(item):
+            action = 'answer it, name its owner and next step, or close it with its proof; no worker is started on it'
         elif spent:
             action = ('%d workers ended without closing it; read the last one (%s), then answer it or give it a new next step'
                       % (spent['attempts'], (spent.get('last_claim') or {}).get('worker') or 'never bound'))

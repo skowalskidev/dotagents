@@ -161,6 +161,38 @@ class OverdueRowsAcrossRoots(Base):
         self.assertIn('#2001 merged, #2002 closed',state['both-ended']['evidence'])
         self.assertIn('box/t9 ended',state['sender-gone']['evidence'])
 
+    def test_his_words_without_a_next_step_are_named_every_day_until_they_get_one(self):
+        day,ob=86400,self.ob
+        ask=lambda i,at,**more:{**dict(t='open',id=i,source='request',owner='orchestrator',ts=at,item='ok and '+i,next=ob.TYPED_NEXT,evidence='x',next_check_at=10**9),**more}
+        for row in (ask('first',10000),ask('second',11000),ask('young',2*day),ask('planned',10000,next='ask the vendor'),ask('done',10000)): ob.store_add(self.root,row)
+        ob.store_add(self.root,dict(t='close',id='done',ts=10001,evidence='#1'))
+        lists=lambda:[[l.split(' |')[0][2:] for l in text.splitlines() if l.startswith('- ')] for _,text in self.sent if 'Daily list' in text]
+        self.passing(11000+day); self.assertEqual((ob.TYPED_DAILY,lists()),(False,[]),'off until the backlog is read')
+        self.sent.clear(); ob.TYPED_DAILY=True; self.addCleanup(setattr,ob,'TYPED_DAILY',False)
+        answers,typed=['pending','pending',True],[]
+        for at in (11000+day,11300+day,11600+day):
+            self.passing(at,send=lambda root,text:typed.append(text) or answers.pop(0))
+        self.assertEqual(len(set(typed)),1,'an unconfirmed list is only looked up again')
+        self.passing(12000+day); self.assertEqual(lists(),[],'once a day')
+        ob.store_add(self.root,dict(t='block',id='first',ts=12001+day,evidence='waits for the vendor',reason='waits for the vendor',owner='t4'))
+        self.passing(12000+2*day); self.passing(12000+3*day+1000)
+        self.assertEqual(lists(),[['second'],['young','second']])
+
+    def test_a_closing_report_that_leaves_nothing_ends_with_its_worker(self):
+        git=lambda *a:subprocess.run(['git','-C',str(self.root),'-c','user.name=t','-c','user.email=t@t',*a],check=True,capture_output=True,text=True).stdout.strip()
+        git('init','-q'); git('commit','-q','--allow-empty','-m','one'); pushed=git('rev-parse','HEAD')
+        git('update-ref','refs/remotes/origin/main',pushed); git('commit','-q','--allow-empty','-m','two'); only_here=git('rev-parse','HEAD')
+        last=lambda kept,more='':f'REPORT: done\nStopped. {more}\ndone, preserved: {kept}, learned: 235d'
+        report=lambda i,text,sender='box/t9':{**dict(t='open',id=i,source='handoff',owner='t1',ts=10000,item=text,report=text,next='read it'),'from':sender}
+        rows=[report('kept-nothing',last('none')),report('pushed',last(pushed)),report('only-here',last(only_here)),report('lives',last('none'),'box/t1'),
+              report('asks',last('none','Please choose A or B.')),report('no-learning','done, preserved: none'),report('plain','the page is ready')]
+        (self.root/self.ob.STORE).write_text(''.join(json.dumps(r)+'\n' for r in rows))
+        with mock.patch.dict(os.environ,{'OBLIGATIONS_LIVE':json.dumps([{'address':'box/t1','agent':'codex','state':'live'}])}):
+            self.assertEqual(self.ob.settle_reports(self.root,11000),2)
+        state=self.ob.store_state(self.root)[0]
+        self.assertEqual({i:r['evidence'] for i,r in state.items() if r['state']=='closed'},
+                         {'kept-nothing':'its worker box/t9 ended and it kept nothing','pushed':f'its worker box/t9 ended and {pushed} is on the remote'})
+
     def test_a_pending_summary_waits_out_the_gap_before_it_is_typed_again(self):
         import agent_roles
         self.seed()

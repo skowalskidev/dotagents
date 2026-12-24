@@ -122,6 +122,12 @@ def _notes() -> dict:
         return {}
 
 
+def sent_since(to, at) -> bool:
+    """This machine sent that terminal something after `at`."""
+    whom = _id(to)
+    return bool(whom) and any(sent > at and who == whom for sends in _notes().values() for sent, who in sends)
+
+
 def seen(wanted, at=None, to='') -> bool:
     """One of these texts left this machine for this session in the WINDOW_S before `at` (now when None). The window
     matters: an agent passes on "merge #2714", and Simon typing the same words an hour later is still Simon."""

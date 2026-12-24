@@ -880,6 +880,10 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
 - **DO stop the queue with `work_queue.py pause "<why>" --hours <n>` (at most 24) and lift it with `resume`;** DON'T hold rows
   by hand: a new row starts behind such a hold. While it is paused no path starts work, `check --apply` only looks, and no
   hook asks for it; workers that already run go on. TEST: 0 starts between a pause and its end.
+- **DO start a worker only on a job that nobody has.** No automatic path starts one on his typed words without a written next step
+  (the chat he typed them in answers, or the Orchestrator once it ended), on a report whose worker is live or was already answered,
+  on a production check with a named owner (`obligations.py block <row id> "<event it waits for>" --owner <terminal>`) or on a
+  reply watch. TEST: 0 such starts in `work_queue.py starts`.
 - **DO launch queued work once: one live worker per row.** A `worker_launch.py --name <n>` hand launch
   claims the open row whose name, label or brief it matches and binds its address; it refuses with the
   owner (`already running as <addr>`) or `already queued as <row>; use work_queue.py launch --claim <id>`,

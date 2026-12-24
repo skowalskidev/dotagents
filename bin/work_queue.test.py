@@ -1904,6 +1904,32 @@ class SourceSettlesRow(unittest.TestCase):
         items[3]['next'] = 'a new step'
         self.assertIn('ob tried', [r['label'] for r in self.discover(rows, [], items, self.UP['terminals'])[0]])
 
+    def test_his_bare_words_and_a_reply_watch_start_nobody(self):
+        import obligations
+        base = dict(state='open', owner='orchestrator', kind='self', status='overdue', next=obligations.TYPED_NEXT, since=self.NOW - 60, source='request')
+        items = [dict(base, id='words', item='so all of it will be done like i asked for the export page'), dict(base, id='planned', item='the export page is slow', next='measure the export page'),
+                 dict(base, id='order', item='merge the export page', merge_order=True), dict(base, id='watch', item='Reply watch on a thread', source='reply-watch', next='read it')]
+        rows = [dict(row('ob words'), cwd=self.row['cwd'])]
+        self.assertEqual([r['label'] for r in self.discover(rows, [], items)[0]], ['ob planned', 'ob order'])
+        self.assertEqual(rows[0]['discovery_hold'], wq.TYPED_HOLD)
+        with patch.object(wq, 'finish_line_holds', return_value={}), patch.object(wq, 'now_ts', return_value=self.NOW):
+            self.assertEqual([label for label, _ in wq.open_work(self.row['cwd'], prs=[], obligation_rows=items)], ['ob planned', 'ob order'])
+
+    def test_a_live_or_answered_workers_report_starts_no_second_worker(self):
+        import agent_sends
+        base = dict(state='open', owner='t1', kind='self', status='overdue', item='which plan?', next='answer it', since=self.NOW - 60, ts=self.NOW - 60, source='handoff')
+        items = [dict(base, id='live', **{'from': 'box/t7'}), dict(base, id='answered', **{'from': 'box/t8'}), dict(base, id='gone', **{'from': 'box/t9'}),
+                 dict(base, id='earlier', **{'from': 'box/t6'}), dict(base, id='own')]
+        terms = self.UP['terminals'] + [dict(address='box/t7', agent='codex', state='live')]
+        with tempfile.TemporaryDirectory() as temp, patch.object(agent_sends, 'store', return_value=Path(temp) / 'sends.jsonl'):
+            agent_sends.note([('box/t8', 'plan two')], self.NOW - 30)
+            agent_sends.note([('box/t6', 'start with plan one')], self.NOW - 90)
+            rows = []
+            self.assertEqual([r['label'] for r in self.discover(rows, [], items, terms)[0]], ['ob gone', 'ob earlier', 'ob own'])
+            rows += [dict(row('ob live'), cwd=self.row['cwd']), dict(row('ob answered'), cwd=self.row['cwd'])]
+            self.discover(rows, [], items, terms)
+            self.assertEqual([r['discovery_hold'] for r in rows[-2:]], [wq.ASKER_HOLD, wq.ANSWERED_HOLD])
+
     def test_a_chat_reply_that_names_no_task_never_goes_to_a_worker(self):
         base = dict(state='open', owner='t1', kind='self', status='overdue', next='y', since=self.NOW - 60, source='request')
         rows = []

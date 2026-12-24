@@ -261,6 +261,9 @@ ALERT_AGAIN_S = 24 * 3600  # bin/ask_audit.py hands an open ask over again
 ALERT_GAP_S = 2 * 3600  # rows fall due one by one all day: at most 12 summaries a day for one project
 ALERT_HIS = ('request', 'simon', 'ask-audit')  # rows that hold an ask Simon typed
 HIS_WORDS_RE = re.compile(r"\bSimon\b[^\n]{0,40}\b(?:verbatim|typed|said|dictated|ordered|asked|wants)\b|\bSimon's (?:words|order)\b", re.I)
+TYPED_NEXT = 'Complete the requested action and verify its outcome'  # the recorder's standard step: nobody has read it yet
+TYPED_DAILY = False  # on once the Orchestrator has been through the backlog of 24 Dec 2026, so that the first list is short
+TYPED_NAMED = 40  # of the daily list; the rest is counted and stays on the list
 ALERT_NAMED = (20, 5)  # of one summary: his asks, then the rest
 WINDOW_H = 48  # ledger threads untouched longer than this are counted, listed with --all
 SELF = {"t1", "me", "self", "orchestrator", "claude", "this session"}
@@ -2362,11 +2365,31 @@ def live_terminals():
     return TerminalInventory(rows) if isinstance(rows, list) else None
 
 
+KEPT_RE = re.compile(r'done, preserved:\s*(none\b|[0-9a-f]{7,40}\b)(?=[\s\S]*?\blearned:\s*\S)', re.I)
+
+
+def nothing_left(root, text):
+    """What proves that a closing report leaves nothing to do ('' when something may be left): it kept nothing, or its commit
+    is on the remote; it learned; and it asks nothing."""
+    kept = KEPT_RE.search(text)
+    if not kept or is_request(text) or WAITS.search(URL_RE.sub(' ', text)):
+        return ''
+    if kept[1].lower() == 'none':
+        return 'it kept nothing'
+    import subprocess
+    try:
+        got = subprocess.run(['git', '-C', str(root), 'branch', '-r', '--contains', kept[1]], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return ''
+    return f'{kept[1]} is on the remote' if got.returncode == 0 and got.stdout.strip() else ''
+
+
 def settle_reports(root, now=None, terms=None):
     """Close each worker report that its own pull requests settled, with that proof; returns how many. Settled: every PR
     it names ended after it was written, or its sender ended and the PR it is about did. A report written after the end can hold a
-    fault found on production, so it stays. Never one of his asks, a promise, or a PR with an open merge order."""
-    now, rows, named = _now(now), [], {}
+    fault found on production, so it stays. Never one of his asks, a promise, or a PR with an open merge order. A closing
+    report ends with its worker when nothing_left() proves it."""
+    now, rows, named, closed = _now(now), [], {}, 0
     for row in store_state(root)[0].values():
         if (row['state'] not in ('open', 'blocked') or row.get('source') != 'handoff' or row.get('after')
                 or owner_kind(row.get('owner')) == 'simon'):
@@ -2374,13 +2397,19 @@ def settle_reports(root, now=None, terms=None):
         text = str(row.get('report') or '') + ' ' + str(row.get('item') or '')
         if HIS_WORDS_RE.search(text):
             continue  # an ask of his that an agent passed on
+        if row.get('from') and (left := nothing_left(root, text)):
+            terms = live_terminals() if terms is None else terms
+            if owner_alive(row['from'], terms) is False:
+                store_add(root, dict(t='close', ts=now, id=row['id'], evidence=f"its worker {row['from']} ended and {left}"), blocking=False)
+                closed += 1
+                continue
         prs = set(PR_REF_RE.findall(text)) | ({str(row['pr'])} if row.get('pr') else set())
         if prs and len(set().union(*named.values(), prs)) <= 100:  # one read answers 100; the next pass takes the rest
             rows.append(row)
             named[row['id']] = prs
     if not rows:
-        return 0
-    ends, ordered, closed = pr_ends(root, set().union(*named.values())), {str(d['pr']) for d in _decisions(root)}, 0
+        return closed
+    ends, ordered = pr_ends(root, set().union(*named.values())), {str(d['pr']) for d in _decisions(root)}
     for row in rows:
         prs, written = named[row['id']], row.get('since') or row.get('ts') or now
         ended = {n for n in prs if n in ends and ends[n][1] > written}
@@ -2408,12 +2437,16 @@ def alert_overdue(root, send, now=None):
     a delivered summary named it, in the same journal. `open --all` keeps every row.
     send(root, text[, profile]) answers True (delivered), False (nothing was typed) or anything else (it may have gone out)."""
     now = _now(now)
-    out = dict(due=0,sent=0,waiting=0,unknown=0,messages=0,attempts=0,held=0,settled=0)
+    out = dict(due=0,sent=0,waiting=0,unknown=0,messages=0,attempts=0,held=0,settled=0,typed=0)
     selected = []
     try:
         out['settled'] = settle_reports(root, now)
     except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError):  # the alert still goes out
         out['unknown'] += 1
+    try:
+        out['typed'] = typed_daily(root, send, now) if TYPED_DAILY else 0
+    except (OSError, RuntimeError, ValueError, SystemExit, subprocess.SubprocessError):  # tried again on the next pass
+        out['typed'] = 0
     rows = list(store_state(root)[0].values())
     for row in rows:
         if (row['state'] not in ('open','blocked') or owner_kind(row.get('owner')) == 'simon'
@@ -2454,6 +2487,41 @@ def alert_overdue(root, send, now=None):
         else:
             _alert(root,send,now,target,items,out)
     return out
+
+
+def only_typed(row):
+    """Words he typed that nobody has given a next step yet. The chat he typed them in has them, or the Orchestrator once that
+    chat ended; a new worker sees neither the message before them nor its answer (24 Dec 2026: "2", "ok i'll wait")."""
+    return row.get('source') == 'request' and row.get('next') == TYPED_NEXT and not row.get('merge_order')
+
+
+def typed_daily(root, send, now=None):
+    """Once a day, by name, every ask that is still only_typed() after 24 hours, until it gets a next step or closes on a
+    proof. A list the receiver has not confirmed is looked up by the same text, never typed twice."""
+    now, last = _now(now), None
+    for r in store_rows(root):
+        if r.get('t') == 'typed-list': last = r
+    if last and now - last['ts'] < 86400:
+        if not last.get('unconfirmed'): return 0
+        text, count, at = last['unconfirmed'], last['count'], last['ts']
+    else:
+        from config_events import scrub
+        from shlex import quote
+        since = lambda r: r.get('since') or r.get('ts') or now  # noqa: E731
+        rows = sorted((r for r in store_state(root)[0].values() if r['state'] == 'open' and only_typed(r) and now - since(r) >= 86400),
+                      key=since, reverse=True)
+        if not rows: return 0
+        at, count = now, len(rows)
+        text = '\n'.join([f'[from obligation safety net] Daily list: {count} asks he typed are open for over 24 hours and nobody wrote a next step. '
+                          f'No worker is started on them. Close each with its proof, or name its owner and next step: '
+                          f"python3 ~/.agents/bin/obligations.py close <id> --evidence ... | block <id> \"<next step>\" --owner <terminal>, both with --root {quote(str(root))}"]
+                         + [f"- {r['id']} | {time.strftime('%d %b %H:%M', time.localtime(since(r)))} | {scrub(' '.join(str(r.get('item') or '').split()), limit=100)}"
+                            for r in rows[:TYPED_NAMED]]
+                         + ([f'- and {count - TYPED_NAMED} older ones, named once these are done'] if count > TYPED_NAMED else []))
+    got = send(root, text)
+    if got is not False:
+        store_add(root, dict(t='typed-list', ts=at, count=count, **({'unconfirmed': text} if got != True else {})))  # noqa: E712
+    return count if got is True else 0
 
 
 def _confirm_alerts(root, send, now, out):
@@ -5205,7 +5273,7 @@ def reconcile_replies(root, ledger, payload):
                             if action_id not in items:
                                 pr = PR_RE.search(ask)
                                 action = dict(t='open', ts=_now(), id=action_id, source='request', session=sid,
-                                              owner='orchestrator', item=ask, next='Complete the requested action and verify its outcome',
+                                              owner='orchestrator', item=ask, next=TYPED_NEXT,
                                               pr=pr[1] if pr else '')
                                 stream.write(json.dumps(action) + '\n')
                         row = dict(t='answer', ts=_now(), id=ident, session=sid, evidence=proof)

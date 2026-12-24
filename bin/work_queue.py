@@ -843,6 +843,30 @@ def pr_assignment(pr, holds):
             f'Continue PR {pr.get("url") or "#" + number} ({pr.get("title", "")}) in its isolated checkout. {why}.', why)
 
 
+ASKER_HOLD = 'the worker that wrote this is live: its parent answers it, no second worker does'
+ANSWERED_HOLD = 'its worker got an answer after it wrote this'
+
+
+TYPED_HOLD = 'his typed words without a next step: the chat he typed them in has them, or the Orchestrator'
+READER_HOLD = 'a reply watch needs a reader, not a worker'
+
+
+def starts_nobody(o, terms=None):
+    """Why nobody starts on his bare words, a reply watch, or a worker's own report or question; None when a worker may. 24 Dec 2026, 10:03: a second worker was started on a
+    question whose worker was live on the same ticket and had been answered minutes before."""
+    import agent_sends
+    import obligations
+    if obligations.only_typed(o):
+        return TYPED_HOLD
+    if o.get('source') == 'reply-watch':
+        return READER_HOLD
+    if o.get('source') != 'handoff' or not o.get('from'):
+        return None
+    if agent_sends.sent_since(o['from'], float(o.get('ts') or 0)):
+        return ANSWERED_HOLD
+    return ASKER_HOLD if obligations.owner_alive(o['from'], obligations.live_terminals() if terms is None else terms) else None
+
+
 def open_work(root, sid='', prs=None, obligation_rows=None, waits=None):
     """[(label, brief)] an agent can do now, rebuilt from open work when the queue ran empty: open PRs with work
     left (pr_work) and open obligations whose owner is not Simon (bin/obligations.py collect)."""
@@ -862,7 +886,7 @@ def open_work(root, sid='', prs=None, obligation_rows=None, waits=None):
     for r in obligation_rows:
         if (r.get('kind') != 'simon' and str(r.get('pr')) not in holds
                 and r.get('status') in ('overdue', 'worker') and not needs_triage(r, now_ts())):
-            if not chat_reply(r):
+            if not chat_reply(r) and not starts_nobody(r):
                 out.append(('ob %s' % r['id'], ask_watch.ask_brief(r)))
     return out
 
@@ -2880,7 +2904,7 @@ def discover_event_work(rows, root, project, boundary, prs, obligations_rows, te
         hold = (PR_UNREAD if unread and o.get('pr') else CHAT_HOLD if chat_reply(o) else
                 SENDER_HOLD if o.get('worker_request') and o.get('from')
                 and obligations.owner_alive(o['from'], terms) is False else
-                TRIAGE_HOLD if needs_triage(o, ts) else None)
+                starts_nobody(o, terms) or (TRIAGE_HOLD if needs_triage(o, ts) else None))
         if hold:
             waiting[project + '/ob/' + str(o['id'])] = hold
             continue

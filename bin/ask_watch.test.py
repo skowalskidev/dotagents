@@ -144,6 +144,12 @@ class NonPrAsk(unittest.TestCase):
         for text in ('i mean merge the export page today', 'send the report by noon, i mean the short one'):
             self.assertFalse(aw.conversational(dict(REQUEST, item=text)), text)
 
+    def test_words_without_a_next_step_are_told_and_nobody_is_started(self):
+        import obligations
+        lines, launches, _, rows, _ = run([dict(REQUEST, source='request', next=obligations.TYPED_NEXT)], [])
+        self.assertIn('no worker is started on it', lines[0])
+        self.assertEqual((launches, rows), ([], []))
+
     def test_a_row_that_waits_for_his_answer_is_told_and_never_started_again(self):
         row = dict(label='ob ' + REQUEST['id'], state='waiting-human', on='his pick of the price')
         lines, launches, _, rows, _ = run([REQUEST], [dict(row)])
