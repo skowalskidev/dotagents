@@ -302,6 +302,8 @@ after a "resend"; "re-read at 13:00 UTC" kept only in chat).
   `obligations.py close <id|#N>... --evidence <sha|#PR|link>` or `obligations.py block <id|#N>... "<reason>"
   [--owner simon]`. A block resurfaces after 4 h; a merged or closed PR drops its rows; a new ledger line on the
   thread counts as progress. The next-input digest uses the per-item evidence below.
+- DO write into closing evidence only what you read this turn, "nothing ran after it" included. TEST: each `--evidence` names its read.
+  Source: 2026-12-24, a closing said that no test ran there afterwards, unchecked.
 - DO close the ask for a removal he made by hand with `obligations.py close <id> --gone <path>` (repeat `--gone` per path): it
   looks on every machine that runs work, and "absent on all N machines" is the proof; a machine nobody can read closes nothing.
 - DO put each question to him alone: one numbered step or table row, one choice, its own reply words. It stays a row of source

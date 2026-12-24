@@ -1001,6 +1001,10 @@ job ends.
 **DON'T detach with `&`, `nohup`, `disown`, `setsid` or `( ... &)`:** nothing tracks the child, so no
 notification comes and a promise to report it is never kept. `cmd1 & cmd2 & wait` inside one call stays
 allowed (the call waits). `hooks/detached-job-guard.py` denies the rest.
+**DO start a long job on another machine with `hc run --bg --on <machine>`,** and check first that its own log exists there.
+DON'T start it inside `hc exec`: that ends every program it started when the call ends, `setsid` included.
+TEST: the log's path and first line are read before anyone waits.
+Source: 2026-12-24, such a job never ran and its waiter looked healthy for 25 minutes.
 **DO name the tracked task in every "I'll tell you when X":** its task id or Monitor. A promise with no
 tracked task behind it is not made.
 TEST: every background launch in a turn is a `run_in_background` call or a detached launch with its
