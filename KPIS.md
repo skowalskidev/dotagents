@@ -49,6 +49,15 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - "if you run timers, I think that may not be the best way because usually the CPU is under 100% load. So these times are influenced by the CPU load, which varies drastically." (27 Nov)
    - "eg i think you can parallelise using other machines" (23 Dec)
    - "and if so then fix the config to do automatically anytime it can for any task" (23 Dec)
+   - "also ensure config is fixed so that highest priority tasks are done first according to kpis ie highest ltv to cac / revenue per user ones and no redundant day long tasks are causing things to be pushed back till the cows come home i think this can be added to the kpis but kpis already have some of that so it wasn't being followed" (25 Dec)
+   - "i told you to prio [private name] and it shouldn't take that long you're not following kpis" (25 Dec)
+
+   Added 25 Dec 2026:
+   - DO let the first item go before everything else on every machine: lower heavy steps and config checks wait while it uses one.
+   - DO work out a promised time from measured steps, side by side where they can be. A time past twice the sum names the step that holds it.
+   - DO make a proof a condition only when a named risk of this change needs it. Money, access, the pay path and small screens keep theirs.
+   - EXAMPLE: tests take 8 minutes and a deploy 3 to 7, so "ready around 13:00" at 04:00 was wrong.
+   - TEST: minutes the first item waited for a machine = 0; promised times over twice their sum without a named step = 0.
 
    Added 23 Dec 2026:
    - DO fit the effort to the task: a small change or follow-up is made, checked once and committed. The full process is for hard work and whole projects.
@@ -131,6 +140,12 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
 
    Simon's words:
    - "And maybe this one should be added. However, we don't know, we cannot measure the LTV tech before something has been built, but maybe in the decision making, where it is possible to look at the LTV tech and revenue per user. For instance, turning off AB test arms that, in the decision making, that, The decision making always comes with the LTV tac. And revenue per user. That the decision making always happens based on that and recommends answers based on that. And that, um, the agent, Their decision making is based on that." (23 Dec)
+   - "highest priority tasks are done first according to kpis ie highest ltv to cac / revenue per user ones" (25 Dec)
+
+   Added 25 Dec 2026:
+   - DO work in this order: production broken or money wrong; what he named first; the largest expected gain in LTV:CAC and revenue per user for the work left; the rest.
+   - DON'T let an item without a number go first by itself. It ranks last and is called that.
+   - TEST: the first three items' share of machine time goes up; it stands in the line he sees each day.
 
    Added 23 Dec 2026:
    - DO give LTV:CAC and revenue per user with every business decision, and recommend what they say.
@@ -271,6 +286,9 @@ estimate. That unit's measured stop protects completion time; it does not rank w
 | Speed | Stale items older than 1 h: background tasks with no output and no live wait beacon, stalled queue workers | = 0 | `bin/supervisor.py` (one reconcile pass per turn, reaper tick and Linux timer) proposes each stop or re-queue to its owning session, which applies it with a visible command; its `kpi.json` feeds the SessionStart line `hooks/config-status.sh` prints when missed |
 | Speed | Repeated identical checks (same command, same inputs) | = 0 | `hooks/check-cache-guard.py` (input-hash cache, as [Turborepo](https://turborepo.dev/docs/core-concepts/caching) and Nx do) |
 | Speed | Config landing lag: a `config-update/*` branch's last commit to landed on origin/main, p90 minutes over 7 days | ≤ 30 | the one marshal (`bin/config_land_queue.py`) lands enqueued branches serially and records each lag; `config_land_queue.py lag` reports it; `hooks/config-status.sh` warns at SessionStart when a finished branch waits over 1 h |
+| Speed | Minutes the first item waited for a machine, last day | = 0 | `bin/finish_time.py` summary per machine → `kpi.py day line`; the hold is `machine_allocator.first_here` |
+| Speed | Promised times past twice their measured sum, without a named step | = 0 | `finish_time.py timetable --at` refuses them; `bin/reply_shape.py` holds a time for the first item that was never added up |
+| Business | Share of heavy-step time used by the first three items | up | `bin/finish_time.py` summary → `kpi.py day line` |
 | Speed | Subagents per small request (≤ 5 edits) | ≤ 0.1 | quick-path routing in `hooks/task-intake.sh` |
 
 Baseline (7 days to 2026-11-27, 947 requests): turns median 5 and p90 33, Stop blocks 0.98 per request, 79

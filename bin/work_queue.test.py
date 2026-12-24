@@ -3523,6 +3523,26 @@ class ValueAndCap(unittest.TestCase):
         self.ts += 24 * 3600 + 1
         self.assertEqual(self.order(*rows)[1], 'finish-501', 'it ends by itself')
 
+    def test_the_first_items_are_the_break_the_order_and_the_known_effect(self):
+        self.pr(501, effect=-900, headRefName='pay-fix', headRefOid='a' * 40)
+        self.pr(502)
+        self.pr(503, headRefName='page-test')
+        self.pr(504, title='Fix the checkout page')
+        numbers = lambda: [x['pr'] for x in wq.first_items(self.ts)]
+        self.assertEqual(numbers(), ['501'], 'one without a number came first by itself')
+        with patch('monitoring_only.origin_slug', return_value='O/App'), patch('sys.stdout', io.StringIO()), patch.object(wq, 'tell_machines') as told:
+            wq.main(['order', '503', '999', '502', '--reason', 'his words', '--root', APP])
+        told.assert_called_once()
+        self.assertEqual(numbers(), ['503', '502', '501'], 'a merged one stayed in line')
+        self.assertEqual(wq.first_items(self.ts)[0], dict(pr='503', branch='page-test', head='a', why='the written order'))
+        with patch.object(wq.alloc, 'read_parked', return_value=[dict(self.job('finish-504'), past_queue=wq.BREAKS[0])]):
+            self.assertEqual(numbers(), ['504', '503', '502'])
+
+    def test_a_test_never_tells_the_real_machines(self):
+        with patch.object(wq.subprocess, 'Popen') as started:
+            wq.tell_machines()
+        started.assert_not_called()
+
     def test_only_the_lead_writes_the_order(self):
         with patch('monitoring_only.origin_slug', return_value='O/App'), patch('sys.stdout', io.StringIO()):
             with patch.dict(os.environ, AGENT_DELEGATED_WORKER='1'), patch('agent_roles.area_seats', return_value=None):

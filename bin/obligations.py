@@ -1654,6 +1654,8 @@ def observe_delivery(root,item,route,now,read):
         found=delivery.get('deploy') or {}
         if found.get('state')!='success':
             found=merge_deploy(route,repo,item['merge_sha'],item['landed_at'],pull['base']['ref'])
+            if found['state']=='success' and found.get('at'):  # merge to live, for the times we promise
+                _sibling('finish_time','finish_time.py').note_step('deploy',item['merge_sha'],found['at']-item['landed_at'],now)
         author=str((pull.get('user') or {}).get('login') or '').casefold()
         # Another author's steps are theirs, unless he ordered that merge himself.
         ours=bool(merge_orders(root).get(item['pr'])) or bool(author and author==str(getattr(route,'login','') or '').casefold())

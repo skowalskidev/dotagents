@@ -979,6 +979,8 @@ CONTRACTS: dict[str, dict] = {
             "The run time is the machine's own median for that kind of step, else the fleet's median corrected for CPU speed; load over the core count, stolen CPU and a big job stretch it (Estimate).",
             "A run over twice its estimate and at least 60 seconds late counts as misjudged; a file that cannot be read says nothing and never stops a run or a placement (test_a_missing_or_broken_file_says_nothing).",
             "Only the kind of a command is stored, never its arguments (test_only_the_kind_of_a_command_is_named).",
+            "A promised time is the sum of measured steps, side by side counted once; past twice the sum it is refused until the step that holds it is named, and the second slip in a row is called out (Timetable).",
+            "CI and deploy times are kept once per commit; a priority order he types brings the measured times into the chat, any other prompt nothing.",
         ],
     },
     "bin/admission_pacing.py": {
@@ -4233,6 +4235,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every reply Simon reads opens with his part and holds only what he needs to act or decide, in every chat, role and host.",
         "purpose": "Measures a reply's shape once for four users: the per-prompt line, the Stop backstop called from bin/obligations.py, the replay that reports the share over the cap, and the words per day by what woke the turn.",
         "criteria": [
+            "In the Orchestrator's chat a time for the first item is held until finish_time.py timetable added it up from its steps; every other reply passes unread (test_a_time_for_the_first_item_needs_its_sum).",
             "The 22 Dec verify-before-publishing reply (335 words, 10 steps, no part) is held for his missing part and noted as too long, and the 64-word reply Simon accepted passes (bin/reply_shape.test.py).",
             "Notes to the agent, never to Simon, a reply above 150 words, above 125 in the ask block (50 per decision when that is more, so no option is cut to fit), or past 5 bullets or steps in a reply over 120 words; fenced blocks, quotes, tables, link URLs and one-line PR rows are not counted.",
             "A reply over 60 words whose first two lines hold no part statement is held for that one line, never for a second copy. It passes when a yes or no answers his message, a step for him starts in the first four lines, his part stands under its own label, or a reply inside the cap speaks to him at all near its top; the false stops of 22 Dec, an independent reader's 140 probes and the real catches are tests.",
@@ -4684,6 +4687,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every task lands on a machine that can run it, on the right work/personal boundary and billing, with room for it, without Simon picking.",
         "purpose": "Machine registry (local data), capability audit, live load over ssh, filter-then-score placement and the whole-vs-split timing log.",
         "criteria": [
+            "The first item (work_queue.py first_items: a break, the written order, the largest known effect) goes before all other work on every awake machine: lower heavy steps wait while its step waits or runs there and 10 minutes after, and a machine it does not use stays open (bin/machine_allocator.test.py PriorityHeavyHolds).",
             "Native work/capacity events for registered orchestrator sessions start bounded coalesced background reconciliation; the foreground performs no network probe or launch. Delegated, unrelated and malformed events cannot schedule work; session end removes its subscription.",
             "Read fleet load at every wake and dispatch through rebalance; record task, reason, source/target, load before and projected after. Queue placement retains capability, boundary and subscription filters (allocator regression tests).",
             "A merged PR's check given to a live worker with obligations.py block --owner starts nobody whatever labels that worker has, and returns to the queue when it ends; a recorded pass or fail takes its row out, and a fail stays open for the Orchestrator (bin/work_queue.test.py test_a_pr_check_given_to_a_live_worker_waits_for_it_without_any_label and test_a_recorded_smoke_takes_its_row_out_of_the_queue).",

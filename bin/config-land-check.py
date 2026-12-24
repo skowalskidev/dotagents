@@ -508,6 +508,16 @@ SKIP_LINE = re.compile(r"^SKIP\s+([a-z0-9-]+):", re.M)
 FAIL_LINE = re.compile(r"^FAIL  ([a-z0-9-]+)$", re.M)
 
 
+def give_way_s():
+    """Extra time for a suite that may wait for the first item between two criteria (hooks/config-contract.test.py give_way)."""
+    try:
+        import machine_allocator
+        hold = machine_allocator.read_hold() or {}
+        return 1800 if (hold.get("first_until") or 0) > time.time() else 0
+    except Exception:  # noqa: BLE001 - no hold to read: the usual limit
+        return 0
+
+
 def suite_host():
     """The machine config suites run on: AGENT_LAND_SUITE_HOST names one ("local" runs here); otherwise the first
     registered remote Linux machine with ssh (bin/machine_allocator.py registry), so suites leave the Mac's CPU and
@@ -588,7 +598,7 @@ def remote_suite(root, host, extra, timeout):
                   f"&& /usr/bin/python3 \"$w/hooks/config-contract.test.py\" {args}; rc=$?; "
                   'exit "$rc"')
         r = subprocess.run(machine_allocator.ssh_argv(host, timeout=8) + [script], input=bundle,
-                           capture_output=True, timeout=timeout)
+                           capture_output=True, timeout=timeout + give_way_s())
         if r.returncode == 255:
             note(f'remote suite on {host}: SSH execution failed')
             return None
@@ -886,7 +896,7 @@ def local_suite(root, *extra, timeout):
     child = subprocess.Popen(cmd, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True, start_new_session=True)
     try:
-        out, err = child.communicate(timeout=timeout)
+        out, err = child.communicate(timeout=timeout + give_way_s())
     except BaseException:  # a timeout, or the lander itself stopped (SIGTERM/SIGINT): never orphan the suite
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(child.pid, signal.SIGKILL)

@@ -330,6 +330,39 @@ def order_line(order):
         order['reason'], order['by']) if order else ''
 
 
+def first_items(ts=None, known=None):
+    """The up to three open pull requests that go before all other work, best first: [{pr, branch, head, why}]. A production break
+    or money fault, then the lead's written order (what he named first stands there), then the largest known effect on buyers.
+    One without a number is never first by itself."""
+    ts = now_ts() if ts is None else ts
+    known, order, found = known_prs() if known is None else known, lead_order(ts), []
+    def add(number, pr, why):
+        if number and all(x['pr'] != number for x in found):
+            found.append(dict(pr=number, branch=str(pr.get('headRefName') or ''), head=str(pr.get('headRefOid') or ''), why=why))
+    for row in alloc.read_parked():
+        if row.get('past_queue') in BREAKS:
+            number = job_pr(row, known)
+            pr = (prs_of(row.get('cwd') or row.get('project_root'), known) or {'prs': {}})['prs'].get(number)
+            if pr:
+                add(number, pr, str(row['past_queue']))
+    got = known.get('') or known.get(order.get('repo')) or {'at': 0, 'prs': {}}
+    for number in order.get('prs', ()):
+        if number in got['prs'] or not fresh(got, ts):  # a fresh list without it: merged or closed, so the next one is first
+            add(number, got['prs'].get(number) or {}, 'the written order')
+    ranked = sorted((pr_status.effect_rank(dict(p, title=p.get('title') or '')), number, p)
+                    for r in known.values() for number, p in r['prs'].items() if p.get('effect'))
+    for rank, number, pr in ranked:
+        add(number, pr, '%s%g buyers a week' % ('loses ' if rank[0] == 0 else 'expects +', -rank[1]))
+    return found[:3]
+
+
+def tell_machines():
+    """The new order reaches every machine now, not at the next turn. Only for this machine's own registry, never a test's."""
+    if alloc.registry_path() == Path.home() / '.config/agents/machines.json' and not os.environ.get('AGENT_ALLOCATOR_PROBE_FIXTURE'):
+        subprocess.Popen([sys.executable, str(Path(__file__).with_name('machine_allocator.py')), 'hold-sync'], start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def cmd_order(args):
     import monitoring_only
     if not args.prs and not args.clear:
@@ -343,6 +376,7 @@ def cmd_order(args):
     if args.clear:
         order_path().unlink(missing_ok=True)
         log_line('queue order cleared')
+        tell_machines()
         print('order cleared; the computed value decides')
         return 0
     root = args.root or os.getcwd()
@@ -354,6 +388,7 @@ def cmd_order(args):
         prs=list(dict.fromkeys(prs)), repo=repo, folder=repo_name(Path(root).resolve()).lower(),
         reason=' '.join(args.reason.split())[:200], at=now_ts(), until=now_ts() + ORDER_H * 3600, by=os.environ.get('HC_TERMINAL_ID') or 'a session')))
     log_line(order_line(lead_order()))
+    tell_machines()
     print(order_line(lead_order()))
     return 0
 

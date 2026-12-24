@@ -427,6 +427,17 @@ regressions replay a worker at five times its core count beside a cool capable w
     over a 0.5 budget holds normal and low steps, lets the high step through and offloads its stage to the
     free Mac; the hold lifts at 0.4 per core (the fix for ~17 workers on the 3-slot box while Simon's priority
     PRs waited and the orchestrator messaged each worker by hand, 2026-12-10).
+  - **DO write what he names first down at once: `work_queue.py order <PR> ... --reason "<his words>"`.** `hold-sync` puts it on
+    every awake machine. While the first item's heavy step waits or runs there, and for 10 minutes after, lower heavy steps
+    wait and a config check waits between two criteria (at most 30 minutes per run). A machine it doesn't use stays open to
+    the rest. Without an order the open PR with the largest known effect on buyers is first; one without a number never is.
+    Source: his order of 25 Dec 2026, "highest priority tasks are done first according to kpis" (`KPIS.md` 3 and 7). This is
+    cost of delay over the work left, [WSJF](https://framework.scaledagile.com/wsjf).
+  - **DO work out a time before you promise it: `finish_time.py timetable ci+review=20 deploy --pr <PR> --at HH:MM`.** Steps
+    joined by + run at the same time. Past twice the sum it refuses until `--held-by "<step>: <why>"` names the step. At
+    `SLIPPED TWICE` look at the item yourself, now. Source: his words of 25 Dec 2026, "it shouldn't take that long".
+    TEST (`Timetable`, `PriorityHeavyHolds`): a lower step waits while the first item's step runs and goes on 10 minutes
+    after it; "about 13:00" for 13 minutes of work is refused.
 - **DO omit `--on` on ordinary `bin/worker_launch.py` launches:** every launch calls
   `machine_allocator.place` with the boundary, capacity and live load, reserves the slot and launches
   on the chosen machine through its `--on` path. Pass `--needs macos|linux|any` only for a real platform need, never to spare a machine:

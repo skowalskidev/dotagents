@@ -3212,7 +3212,10 @@ def run_estimate(root, command):
     try:
         import finish_time
         expected = finish_time.expected_run(command, root / "telemetry.jsonl")
-        return dict({"kind": finish_time.kind_of(command)}, **({"expected_seconds": expected} if expected else {}))
+        import machine_allocator
+        place = machine_allocator.item_place(machine_allocator.read_hold(), os.getcwd())[0]
+        return dict({"kind": finish_time.kind_of(command)}, **({"expected_seconds": expected} if expected else {}),
+                    **({"place": place} if place is not None else {}))
     except Exception:  # noqa: BLE001 - an estimate never costs the run its row
         return {}
 
@@ -3252,6 +3255,15 @@ def print_stacks(leases):
             print(line)
     except GateError as exc:
         print("dev stacks: %s" % exc)
+
+
+def first_step():
+    """Marks this machine as used by the first item while its step waits or runs (machine_allocator.first_step)."""
+    try:
+        import machine_allocator
+        return machine_allocator.first_step(os.getcwd())
+    except Exception:  # noqa: BLE001 - the mark is a hint, never a gate
+        return nullcontext()
 
 
 def heavy_hold_wait(priority, command):
@@ -3469,8 +3481,9 @@ def main(argv=None):
             held = heavy_hold_wait(args.priority, args.command)
             if held:
                 return held
-            return run_command(root, args.owner, args.simulator, args.command, args.max_min * 60,
-                               args.wait_min * 60, args.pause_safe, args.resource)
+            with first_step():
+                return run_command(root, args.owner, args.simulator, args.command, args.max_min * 60,
+                                   args.wait_min * 60, args.pause_safe, args.resource)
         elif args.action == "stage":
             if not math.isfinite(args.timeout_seconds):
                 raise GateError("--timeout-seconds must be finite")

@@ -74,7 +74,8 @@ def run_case(name, scenario, args, want_rc, want_text, want_run_sha=None):
         sc = Path(d) / "scenario.json"
         sc.write_text(json.dumps(scenario))
         env = {**os.environ, "PATH": f"{d}:{os.environ['PATH']}", "STUB_SCENARIO": str(sc),
-               "PR_CI_WAIT_RETRY_SEC": "0"}
+               "PR_CI_WAIT_RETRY_SEC": "0",
+               "AGENT_STEP_TIMES": os.environ.get("AGENT_STEP_TIMES") or f"{d}/steps.jsonl"}
         p = subprocess.run([sys.executable, str(SCRIPT), "--repo", "owner/name", "--pr", "7",
                             "--poll-sec", "0", *args], capture_output=True, text=True, env=env, timeout=60)
         out = p.stdout + p.stderr
@@ -96,6 +97,20 @@ def main() -> int:
              {"pr": [pr([], mergeable="UNKNOWN", state="DIRTY")]}, [], 3, "CONFLICTING")
     run_case("no run for the sha within the start window exits 4 with the merge state",
              {"pr": [pr([])], "runs": [{"out": []}]}, ["--start-min", "0"], 4, "mergeStateStatus=CLEAN")
+    with tempfile.TemporaryDirectory() as d:  # the time from the first start to the last end is kept for later promises
+        log = Path(d) / "steps.jsonl"
+        os.environ["AGENT_STEP_TIMES"] = str(log)
+        timed = [dict(check("unit"), startedAt="2026-11-12T10:00:00Z", completedAt="2026-11-12T10:03:00Z"),
+                 dict(check("e2e"), startedAt="2026-11-12T10:01:00Z", completedAt="2026-11-12T10:08:00Z"),
+                 dict(check("skipped", conclusion="SKIPPED"), startedAt="0001-01-01T00:00:00Z", completedAt="0001-01-01T00:00:00Z")]
+        for args in ([], ["--once"]):
+            run_case("green CI leaves its time", {"pr": [pr(timed)], "runs": [runs("completed")]}, args, 0, "3 checks")
+        rows = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+        if [(r["step"], r["seconds"]) for r in rows] != [("ci", 480)]:
+            FAILS.append(f"CI's time was not kept once: {rows}")
+        os.environ["AGENT_STEP_TIMES"] = "/dev/null/none"
+        run_case("an unwritable log changes no verdict", {"pr": [pr(timed)], "runs": [runs("completed")]}, [], 0, "3 checks")
+        del os.environ["AGENT_STEP_TIMES"]
     run_case("all green exits 0 with counts",
              {"pr": [pr(green)], "runs": [runs("completed")]}, [], 0, "2 checks (2 success)")
     run_case("one failure exits 1 and names it",

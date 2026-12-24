@@ -3452,7 +3452,7 @@ def check_allocator_sleep_quiet() -> None:
 
 def check_allocator_rebalance_measures_migration_cost() -> None:
     for test, args in (("machine_allocator.test.py", ["HardFilters", "PriorityPlacement", "LoadAndCapacity", "AgentCap",
-                                                      "RemoteFirstRefusals", "SoonestFinish"]),
+                                                      "RemoteFirstRefusals", "SoonestFinish", "PriorityHeavyHolds"]),
                        ("finish_time.test.py", []), ("work_queue.test.py", []), ("scheduled_tasks.test.py", []),
                        ("subscription_switch.test.py", [])):
         result = run(["/usr/bin/python3", str(ROOT / "bin" / test)] + args)
@@ -4471,6 +4471,28 @@ def verdicts(jobs):
     return sorted((c, bool(msgs), load) for c, msgs, load, _ in m.run_criteria(ids, checks, jobs, {"d-slow": 9}))
 print(json.dumps([verdicts(1), verdicts(2)]))
 """
+    way = r"""
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("suite", sys.argv[1])
+m = importlib.util.module_from_spec(spec); sys.modules["suite"] = m; spec.loader.exec_module(m)
+sys.path.insert(0, str(m.ROOT / "bin"))
+import machine_allocator as a
+a.read_hold = lambda: {}
+said = ["the first item is here"] * 3
+a.first_here = lambda hold, now: said.pop() if said else None
+out = [m.give_way(sleep=lambda s: None), m.give_way(sleep=lambda s: None)]
+a.first_here = lambda hold, now: "it never leaves"
+m._GAVE_WAY = m.shared_seconds()
+out += [m.give_way(2, sleep=lambda s: None), m.give_way(2, sleep=lambda s: None)]
+def broken(): raise OSError
+a.read_hold, m._GAVE_WAY = broken, None
+print(json.dumps(out + [m.give_way(sleep=lambda s: None)]))
+"""
+    gave = run([sys.executable, "-c", way, str(ROOT / "hooks/config-contract.test.py")])
+    check(gave.stdout.strip().endswith("[45.0, 0.0, 3600.0, 0.0, 0.0]"),
+          "a config check must wait between two criteria for the first item, at most GIVE_WAY_S per run: " + gave.stdout[-300:] + gave.stderr[-600:])
+    check("give_way()" in inspect.getsource(run_criteria) and "give_way(_POOL_JOBS)" in inspect.getsource(_pool_worker), "a runner lost its safe point")
+    check(f"return {GIVE_WAY_S} if" in read("bin/config-land-check.py"), "the lander's extra time and GIVE_WAY_S differ")
     result = run([sys.executable, "-c", probe, str(ROOT / "hooks/config-contract.test.py")])
     try:
         one, two = json.loads(result.stdout.strip().splitlines()[-1])
@@ -5522,6 +5544,40 @@ def suite_jobs(count: int) -> int:
     return max(1, min(jobs, count))
 
 
+GIVE_WAY_S = 1800  # one run waits at most this long in all for the first item; bin/config-land-check.py adds it to its time limit
+_GAVE_WAY = None
+
+
+def shared_seconds():
+    """One number the forked workers share. No lock: two workers adding at once only makes the wait a little longer."""
+    import mmap
+    return memoryview(mmap.mmap(-1, 8)).cast("d")
+
+
+def give_way(jobs: int = 1, sleep=time.sleep, step: float = 15.0) -> float:
+    """Between two criteria is the safe point of a config check: wait there while the first item uses this machine
+    (bin/machine_allocator.py first_here). Returns the seconds waited; an unreadable hold never holds the run."""
+    global _GAVE_WAY
+    waited = 0.0
+    if _GAVE_WAY is None:
+        _GAVE_WAY = shared_seconds()
+    try:
+        sys.path.insert(0, str(ROOT / "bin"))
+        import machine_allocator
+        while _GAVE_WAY[0] < GIVE_WAY_S:
+            why = machine_allocator.first_here(machine_allocator.read_hold(), time.time())
+            if not why:
+                break
+            if not waited:
+                print(f"config check waits between two criteria: {why}", file=sys.stderr, flush=True)
+            sleep(step)
+            waited += step
+            _GAVE_WAY[0] += step / jobs  # the workers wait side by side
+    except Exception:  # noqa: BLE001
+        pass
+    return waited
+
+
 def run_criterion(cid: str, fn) -> tuple:
     """(cid, failure messages, timed out under load, seconds) for one criterion."""
     del FAILURES[:]
@@ -5538,9 +5594,11 @@ def run_criterion(cid: str, fn) -> tuple:
 
 
 _POOL_CHECKS: dict = {}
+_POOL_JOBS = 1
 
 
 def _pool_worker(cid: str) -> tuple:
+    give_way(_POOL_JOBS)
     return run_criterion(cid, _POOL_CHECKS[cid.replace("-", "_")])
 
 
@@ -5553,8 +5611,11 @@ SERIAL_CRITERIA = ("config-landing-serializes-concurrent-landers",)
 def run_criteria(runnable: list, checks: dict, jobs: int, durations: dict):
     """Yield run_criterion results: in order with one job, else from a fork pool, slowest recorded first
     (longest-processing-time scheduling) so the run ends near max(longest, total / jobs)."""
+    global _GAVE_WAY, _POOL_JOBS
+    _GAVE_WAY, _POOL_JOBS = shared_seconds(), max(1, jobs)
     if jobs <= 1:
         for cid in runnable:
+            give_way()
             yield run_criterion(cid, checks[cid.replace("-", "_")])
         return
     import multiprocessing
