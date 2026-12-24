@@ -917,6 +917,10 @@ def cmd_hook(_args) -> int:
     except ValueError:
         return 0
     event = payload.get('hook_event_name')
+    changed = ''
+    if event in ('SessionStart', 'PostToolUse') and getattr(_args, 'cmd', None) != 'post-notice':
+        import rules_reread  # a landed config change reaches a running session here, once
+        changed = rules_reread.event(payload)
     if event == 'StopFailure':
         on_stop_failure(payload)
         return 0
@@ -931,7 +935,7 @@ def cmd_hook(_args) -> int:
             print(json.dumps(context(event, text)))
         return 0
     if event == 'PostToolUse' and getattr(_args, 'cmd', None) != 'post-notice':
-        notice = post_notice(payload)
+        notice = '\n\n'.join(filter(None, [changed, post_notice(payload)]))
         if notice:
             print(json.dumps(context(event, notice)))
         return 0

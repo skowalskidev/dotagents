@@ -1031,6 +1031,12 @@ def hook(event, payload):
     adapted_events = adapted_payloads(payload)
     if payload.get('hook_event_name', event) != event and payload.get('tool_name') in ('Bash', 'exec_command'):
         adapted_events = [adapted for adapted in adapted_events if adapted.get('tool_name') != 'Skill']
+    if event == 'PostToolUse':  # a landed config change reaches a Codex session mid-turn too, once
+        import rules_reread
+        seen = next((a for a in adapted_events if a.get('tool_name') == 'Skill'), payload)
+        changed = rules_reread.event(dict(seen, hook_event_name=event, agent_host='codex'))
+        if changed:
+            contexts.append(changed)
     quota_checked = False
     attention_checked = False
     for adapted in adapted_events:
@@ -1088,7 +1094,7 @@ def hook(event, payload):
                 try:
                     completed = subprocess.run(command, shell=True, executable='/bin/bash',
                         input=json.dumps(adapted), text=True, capture_output=True, cwd=cwd,
-                        env={**os.environ, 'AGENT_BASH_GUARDS_STRICT': '1'},
+                        env={**os.environ, 'AGENT_BASH_GUARDS_STRICT': '1', 'AGENT_HOOK_HOST': 'codex'},
                         timeout=min(handler.get('timeout', 30), 1) if event in ('SessionEnd', 'Interrupt')
                         else handler.get('timeout', 30))
                 except (OSError, subprocess.TimeoutExpired) as exc:

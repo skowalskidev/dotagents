@@ -333,6 +333,32 @@ trims its message list at compaction (anthropics/claude-code#111647); Anthropic'
 OpenAI's Codex guidance (openai/codex#11984), GitHub Copilot CLI, Cline and Amp all start a fresh context from a
 progress note.
 
+## What a running session reads fresh
+
+Simon's words, 2026-12-24: "so do we need a restart or just reading the confgi on all agents and sub agents to update aall? also fix the config so this doesnt't happen again on updates ie out of sync".
+
+| Changed part | Running Claude Code session | Running Codex session |
+|---|---|---|
+| Hook scripts, `bin/` | Fresh at the next event: each hook is a new process | Same |
+| Hook wiring and permissions in `settings.json` | [Reloaded on edit](https://code.claude.com/docs/en/settings#when-edits-take-effect), most keys | **Restart**: the launcher passes hooks and config at start |
+| `CLAUDE.md`, `rules/*.md` | [Read at start and after a compaction](https://code.claude.com/docs/en/memory), not between: delivered below | [`AGENTS.md` once per run](https://learn.chatgpt.com/docs/agent-configuration/agents-md); our start hook adds the rules at start and compaction: delivered below |
+| The output style | [Read when Claude Code starts](https://code.claude.com/docs/en/output-styles): delivered below | Not used |
+| A skill page | [Read at its next invocation](https://code.claude.com/docs/en/skills); a loaded one [stays as loaded](https://code.claude.com/docs/en/context-window#what-survives-compaction): role pages delivered below | [Detected](https://learn.chatgpt.com/docs/build-skills); a loaded role page delivered below |
+| MCP server config | **Restart** (no page names a live reload of an edit) | **Restart** |
+| Plugins | [`/reload-plugins` or restart](https://code.claude.com/docs/en/discover-plugins#keep-plugins-updated) | **Restart** |
+| Model, effort, a new CLI version | **Restart**, or `/model` and `/effort` | **Restart** |
+
+Measured 24 Dec 2026, headless Claude Code 2.1.358: after an edit the next turn still quoted the old `CLAUDE.md` and rules
+words; after `/compact` and after `--resume` it quoted the new ones.
+
+DO let a landing reach running sessions by itself: `bin/rules_reread.py` hands each one, once, the added and removed lines of
+`CLAUDE.md`, `rules/*.md`, the output style and its role page, at its next prompt or after its next tool call (6 KB; past that the file list and
+one command that prints them). DON'T restart or message a session for a change of those files.
+DO read `old-rules=` per machine in `machine_allocator.py status` after a landing. NUMBER: 0 running agents 10 minutes after it;
+an idle agent is counted apart and reads the change at its next prompt.
+DO restart (§ Restart the whole fleet) only for a row marked Restart.
+TEST: `bin/rules_reread.test.py`; every row links its owner's page or names the measurement.
+
 ## Restart the whole fleet
 
 Simon's words, 2026-12-22: "so let's pause everything so i can restart all sessions because they don't have the new model".

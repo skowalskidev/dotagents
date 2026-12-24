@@ -547,6 +547,7 @@ CONTRACTS: dict[str, dict] = {
             "Name one canonical source for rules, skills, hooks and project connector definitions.",
             "Distinguish process restart from a new thread and distinguish registered connectors from authenticated tools.",
             "Keep native trust review explicit and never prescribe a default trust bypass.",
+            "State for Claude Code and Codex what a running session reads fresh and what needs a restart, each row with its owner page or a measurement.",
         ],
     },
     "references/remote-machine-setup.md": {
@@ -847,6 +848,16 @@ CONTRACTS: dict[str, dict] = {
             "freshness prints one line when the newest transcript activity is more than 6 h newer than the last complete extract, or an update has held its lock for more than 6 h; it prints nothing otherwise.",
             "A no-change update finishes in under 0.5 s on a 10 GB, 3,000-transcript store; update refuses a state dir recorded for another projects root.",
             "Python 3.9+, standard library only; keep bin/config_events.test.py passing under /usr/bin/python3, including its control that fails against a mutant without dedupe.",
+        ],
+    },
+    "bin/rules_reread.py": {
+        "mission": "No agent keeps working on an old config: a landed change reaches every running session without a restart.",
+        "purpose": "Remembers what always-loaded text each session holds and hands it the changed lines once; counts the agents still behind.",
+        "criteria": [
+            "A change of CLAUDE.md, rules/*.md or a session's role page is delivered once, as only its added and removed lines with their file, at the next prompt or after the next tool call; landings between two events arrive as one and a revert as its own change (bin/rules_reread.test.py Delivery).",
+            "A compaction or resume takes CLAUDE.md and rules as read and keeps an invoked role page at the version it holds, except the worker page the start hook adds again (Compaction, Codex).",
+            "Past 6 KB, or the room the host has left, the notice lists the files and one command that prints every changed line (Size). An unchanged session gets nothing and no git or network call.",
+            "An in-process subagent, a headless Claude helper and a judge get nothing; any error says nothing to the session and is logged (WhoNeedsNothing). `machine_allocator.py status` counts live agents behind per machine, idle ones apart (WhoIsBehind).",
         ],
     },
     "bin/wait_beacon.py": {

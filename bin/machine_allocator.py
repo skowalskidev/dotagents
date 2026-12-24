@@ -951,23 +951,27 @@ def machine_alias(data, target):
     return hits[0] if hits else None
 
 
+def list_terminals():
+    """Every terminal `hc ls` knows, this machine's and the others', or None when it cannot be read."""
+    fixture = os.environ.get('AGENT_ALLOCATOR_WORKERS_FIXTURE')
+    if fixture:
+        return json.loads(Path(fixture).read_text()).get('terminals', [])
+    if os.environ.get('AGENT_ALLOCATOR_HERDR_FIXTURE') or os.environ.get('AGENT_ALLOCATOR_PROBE_FIXTURE'):
+        return None
+    try:
+        r = subprocess.run(['hc', 'ls'], capture_output=True, text=True, timeout=5)
+        return None if r.returncode else json.loads(r.stdout).get('terminals', [])
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
 def worker_census(data, terminals=None):
     """(working, idle) agent names per machine from `hc ls`, or None when it cannot be read. Idle means started
     (a completed turn) and now waiting; an agent still at its first prompt is in neither list, so its booking stays."""
     if terminals is None:
-        fixture = os.environ.get('AGENT_ALLOCATOR_WORKERS_FIXTURE')
-        if fixture:
-            terminals = json.loads(Path(fixture).read_text()).get('terminals', [])
-        elif os.environ.get('AGENT_ALLOCATOR_HERDR_FIXTURE') or os.environ.get('AGENT_ALLOCATOR_PROBE_FIXTURE'):
+        terminals = list_terminals()
+        if terminals is None:
             return None
-        else:
-            try:
-                r = subprocess.run(['hc', 'ls'], capture_output=True, text=True, timeout=5)
-                if r.returncode:
-                    return None
-                terminals = json.loads(r.stdout).get('terminals', [])
-            except (OSError, ValueError, subprocess.TimeoutExpired):
-                return None
     rows, idle = ({m['name']: [] for m in data.get('machines', [])} for _ in range(2))
     local = next((m for m in data.get('machines', []) if m.get('local')), None)
     for terminal in terminals:
@@ -3449,6 +3453,64 @@ def capacity_line(machines, loads):
     return 'Tasks / capacity: ' + '; '.join(parts)
 
 
+def old_rules(data, loads):
+    """{machine: who still holds an older config}: live agents whose loaded CLAUDE.md, rules or role page differ from
+    that machine's files (bin/rules_reread.py), or all of them when the machine's checkout differs from this one. An
+    idle agent is counted apart: it reads the change at its next prompt. None when the machine could not say."""
+    import time
+    import rules_reread
+    found = {}
+    for machine in data['machines']:
+        reading = loads.get(machine['name']) or {}
+        found[machine['name']] = reading.get('rules') or (rules_reread.behind() if machine.get('local') else None)
+    try:
+        mine = rules_reread.version()
+    except (OSError, ValueError, KeyError):
+        mine = None
+    census, seen_census = {}, False
+    result = {}
+    for machine in data['machines']:
+        state = found[machine['name']]
+        if not state:
+            result[machine['name']] = None
+            continue
+        lagging = bool(mine) and state['version'] != mine
+        stale = [agent for agent in state['agents'] if agent['behind'] or lagging]
+        if stale and not seen_census:
+            seen_census = True
+            local = next((m['name'] for m in data['machines'] if m.get('local')), None)
+            for terminal in list_terminals() or []:
+                address = terminal.get('address') or ''
+                owner = machine_alias(data, address.split('/')[0]) if '/' in address else None
+                census[(owner['name'] if owner else local, address.split('/')[-1])] = terminal
+        running, idle = [], 0
+        for agent in stale:
+            terminal = census.get((machine['name'], agent['terminal'])) or {}
+            status = terminal.get('status')
+            status = status.get('state') if isinstance(status, dict) else status
+            if terminal and terminal.get('state') != 'live':
+                continue
+            if status in ('working', 'blocked') or (not status and time.time() - agent['seen'] < rules_reread.QUIET_S):
+                name = terminal.get('name') or agent['terminal'] or 'no terminal'
+                running.append((agent['since'], '%s (%s)' % (name, agent['role']) if agent['role'] else name))
+            else:
+                idle += 1
+        result[machine['name']] = {'running': len(running), 'idle': idle, 'oldest': min(running)[1] if running else '',
+                                   'checkout_differs': lagging}
+    return result
+
+
+def old_rules_text(row):
+    if row is None:
+        return 'old-rules=unknown'
+    text = 'old-rules=%d' % row['running']
+    if row['oldest']:
+        text += ' (oldest %s)' % row['oldest']
+    if row['idle']:
+        text += ' +%d idle' % row['idle']
+    return text + (' [its config checkout differs]' if row['checkout_differs'] else '')
+
+
 def cmd_status(args):
     data = read_registry()
     for line in sync_herdr_names(data):
@@ -3464,17 +3526,23 @@ def cmd_status(args):
                      'busy': (busy_reason(machine, load) if load and machine.get('audit') else 'unreachable'),
                      'reaudited': machine['name'] in changed})
     log_rows(capacity_rows(data['machines'], loads, read_parked()))
+    stale = old_rules(data, loads)
+    for row in rows:
+        row['old_rules'] = stale.get(row['name'])
+        if row['load']:
+            row['load'] = {key: value for key, value in row['load'].items() if key != 'rules'}
     if args.json:
         print(json.dumps(rows, indent=2))
     else:
         print(capacity_line(data['machines'], loads))
         for row in rows:
             load = row['load'] or {}
-            print('%-16s %-8s slots=%s speed=%s idle=%s%% available-RAM=%sGiB swap-io=%sMiB/s load/core=%s steal=%s agents=%s %s' % (
+            print('%-16s %-8s slots=%s speed=%s idle=%s%% available-RAM=%sGiB swap-io=%sMiB/s load/core=%s steal=%s agents=%s %s %s' % (
                 row['name'], row['boundary'], row['slots'],
                 ('%.2fx single / %.2f capacity (%s)' % (row['cpu_speed']['single'], row['cpu_speed']['capacity'], row['cpu_speed']['method'])
                  if row['cpu_speed'] else 'unknown (audit or cpu-score)'), load.get('cpu_idle_percent'), load.get('mem_available_gib'), load.get('swap_io_mib_s'),
-                load.get('load_per_core'), load.get('steal_percent'), load.get('agents'), row['busy'] or 'free'))
+                load.get('load_per_core'), load.get('steal_percent'), load.get('agents'),
+                old_rules_text(row['old_rules']), row['busy'] or 'free'))
     return 0
 
 
