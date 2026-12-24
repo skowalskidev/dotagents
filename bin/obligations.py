@@ -2576,7 +2576,8 @@ def alert_overdue(root, send, now=None):
             if own is None:
                 own = agent_roles.profile_here(str(root))[0]
             profile = own if target in ('',CONFIG_CONTACT) else target
-            area, why = agent_roles.home(item[0], live, profile, prs, config_repo(root))
+            # a row from another profile's chat is config work only when it says so itself
+            area, why = agent_roles.home(item[0], live, profile, prs, config_repo(root) and profile == own)
             if why:
                 item[0]['up'] = why
                 target = '' if target == CONFIG_CONTACT else target

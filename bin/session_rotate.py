@@ -324,17 +324,17 @@ def shell_join(argv: list) -> str:
     return ' '.join('~/' + shlex.quote(a[2:]) if a.startswith('~/') else shlex.quote(a) for a in argv)
 
 
-def relaunch_argv(info: dict, agent: str, session: str) -> list:
+def relaunch_argv(info: dict, agent: str, session: str, home=None) -> list:
     if agent == 'claude-code':
-        return restart_argv(restart_plan(info, latest().get(info.get('address')) or {}), session)
+        return restart_argv(restart_plan(info, latest().get(info.get('address')) or {}, home=home), session)
     fg = (info.get('foreground') or {}).get('argv') or []
     at = next((i for i, a in enumerate(fg) if a.endswith('-launch.py')), None)
     launcher = fg[at] if at is not None else '~/.agents/bin/' + LAUNCHER[agent]
     return [launcher, *(split_flags(fg[at + 1:], agent)[0] if at is not None else []), 'resume', session]
 
 
-def relaunch_command(info: dict, agent: str, session: str) -> str:
-    return 'clear && ' + shell_join(relaunch_argv(info, agent, session))
+def relaunch_command(info: dict, agent: str, session: str, home=None) -> str:
+    return 'clear && ' + shell_join(relaunch_argv(info, agent, session, home))
 
 
 def resumed(info: dict, agent: str, session: str) -> bool:
@@ -381,9 +381,39 @@ def parse_ack(text: str, nonce: str):
     return ('deferred', deferred.group(1).strip()[:200]) if deferred else None
 
 
+def login_homes() -> list:
+    """Every profile's own Claude login folder (bin/boundaries.py), beside the default one."""
+    import boundaries
+    return boundaries.claude_homes()
+
+
 def transcript(session: str):
-    root = Path(os.environ.get('SESSION_ROTATE_TRANSCRIPTS') or Path.home() / '.claude' / 'projects')
-    return next(iter(sorted(root.glob('*/%s.jsonl' % session))), None)
+    """The session's record in whichever login folder holds it: the default one or a profile's own."""
+    named = os.environ.get('SESSION_ROTATE_TRANSCRIPTS')
+    roots = [Path(named)] if named else [Path(h).expanduser() / 'projects' for h in ['~/.claude', *login_homes()]]
+    return next((path for root in roots for path in sorted(root.glob('*/%s.jsonl' % session))), None)
+
+
+def home_of(session: str):
+    """The login folder this machine's session runs from: '' the default one, None when no record says."""
+    path = transcript(session)
+    if not path:
+        return None
+    folder = path.parent.parent.parent
+    own = folder != Path.home() / '.claude' and any(folder == Path(h).expanduser() for h in login_homes())
+    return str(folder) if own else ''
+
+
+def on_home(env: list, home) -> list:
+    """env naming the login folder the session runs from: --resume finds the conversation only there, on that login."""
+    if home is None:  # not read: what the terminal was started with stands
+        return env
+    kept = [a for i, a in enumerate(env) if not a.startswith('CLAUDE_CONFIG_DIR=')
+            and a != 'CLAUDE_CONFIG_DIR' and not (a == '-u' and env[i + 1:i + 2] == ['CLAUDE_CONFIG_DIR'])]
+    if home:
+        return [*kept, 'CLAUDE_CONFIG_DIR=' + home]
+    # A shell that runs another login would hand it to the resume.
+    return ['-u', 'CLAUDE_CONFIG_DIR', *kept] if login_homes() else kept
 
 
 def simon_typed_recently(session: str, now=None) -> bool:
@@ -527,7 +557,7 @@ def _rotate(address, dry, compact, ack_wait, step_wait, pickup_wait) -> int:
         if size_mb and size_mb >= TRANSCRIPT_WARN_MB:
             print('rotate %s: transcript %d MB; the resume reads all of it (about 1 min per GB)' % (address, size_mb))
         row = record(address=address, step='ready', note=note, session=session, transcript_mb=size_mb, **base)
-    command, watched = relaunch_command(info, agent, session), ''
+    command, watched = relaunch_command(info, agent, session, None if machine else home_of(session)), ''
     facts = dict(note=note, session=session, **base)
     if row['step'] == 'ready':
         if not wait_until(lambda: idle(address), step_wait, address):
@@ -648,7 +678,12 @@ PROBE = """
 import glob, json, os, re, signal, subprocess, sys, time
 from datetime import datetime
 q = json.loads(sys.argv[1])
-base = os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude')
+default = os.path.expanduser('~/.claude')
+# Each login keeps its own sessions and records: the default folder, the caller's, and every profile's own.
+bases = [default, os.environ.get('CLAUDE_CONFIG_DIR') or ''] + [os.path.expanduser(h) for h in q.get('homes', [])]
+bases = list(dict.fromkeys(os.path.normpath(b) for b in bases if b))
+def records(*parts):
+    return [p for b in bases for p in glob.glob(os.path.join(b, *parts))]
 def installed():
     name = os.path.basename(os.path.realpath(os.path.expanduser('~/.local/bin/claude')))
     return name if re.fullmatch(r'[0-9]+([.][0-9]+)+', name) else ''
@@ -682,20 +717,29 @@ def tree(kids, root):
 def session(pid):
     # A killed Claude leaves its file behind and the system reuses the pid (2026-12-22: 894), so a process that
     # started after the file was last written is another program: never listed, never signalled.
-    path = os.path.join(base, 'sessions', '%d.json' % pid)
+    found = []
+    for base in bases:
+        path = os.path.join(base, 'sessions', '%d.json' % pid)
+        try:
+            with open(path) as fh:
+                row = json.load(fh)
+            found.append((os.path.getmtime(path), dict(row, home='' if base == default else base)))
+        except (OSError, ValueError):
+            continue
+    if not found:
+        return None
+    written, row = max(found, key=lambda f: f[0])
+    age = subprocess.run(['ps', '-o', 'etime=', '-p', str(pid)], capture_output=True, text=True).stdout.strip()
     try:
-        with open(path) as fh:
-            row = json.load(fh)
-        age = subprocess.run(['ps', '-o', 'etime=', '-p', str(pid)], capture_output=True, text=True).stdout.strip()
         days, _, clock = age.rpartition('-')
         seconds = int(days or 0) * 86400
         for i, part in enumerate(reversed(clock.split(':'))):
             seconds += int(part) * 60 ** i
-        return row if time.time() - seconds <= os.path.getmtime(path) + 5 else None
-    except (OSError, ValueError):
+    except ValueError:
         return None
+    return row if time.time() - seconds <= written + 5 else None
 def transcript(sid):
-    hits = glob.glob(os.path.join(base, 'projects', '*', sid + '.jsonl'))
+    hits = records('projects', '*', sid + '.jsonl')
     return max(hits, key=os.path.getmtime) if hits else ''
 def under(kids, root):
     return next(((p, row) for p, row in ((p, session(p)) for p in tree(kids, root)) if row), (None, None))
@@ -715,9 +759,9 @@ if q['mode'] == 'facts':
         if row:
             seen.add(pid)
             out['sessions'][str(root)] = {'pid': pid, 'session': row.get('sessionId'), 'version': row.get('version'),
-                                          'busy': busy(kids, pid, row.get('sessionId') or '')}
+                                          'home': row['home'], 'busy': busy(kids, pid, row.get('sessionId') or '')}
     others = []
-    for path in glob.glob(os.path.join(base, 'sessions', '*.json')):
+    for path in records('sessions', '*.json'):
         name = os.path.basename(path)[:-5]
         row = session(int(name)) if name.isdigit() and int(name) not in seen else None
         if row and row.get('kind') == 'interactive':
@@ -736,7 +780,7 @@ elif q['mode'] == 'stop':
         if row and row.get('sessionId') != q['session']:
             row = None
         pid = old if row else None
-        live = [os.path.basename(p)[:-5] for p in glob.glob(os.path.join(base, 'sessions', '*.json'))]
+        live = [os.path.basename(p)[:-5] for p in records('sessions', '*.json')]
         elsewhere = [n for n in live if n.isdigit() and int(n) != pid and (session(int(n)) or {}).get('sessionId') == q['session']]
         if elsewhere:
             out.update(refused=True, error='session %s already runs as pid %s' % (q['session'], elsewhere[0]))
@@ -789,6 +833,7 @@ print(json.dumps(out))
 def probe(machine, timeout=90, **query) -> dict:
     """PROBE's answer on one machine ({'error': why} when it could not be read)."""
     fixture = os.environ.get('SESSION_ROTATE_PROBE')
+    query = dict(query, homes=login_homes())
     try:
         if fixture:
             out = subprocess.run([sys.executable, fixture, machine or '', json.dumps(query)], capture_output=True,
@@ -849,7 +894,9 @@ def launch_parts(info: dict, last: dict) -> tuple:
     a shell in Herdr's record, so its environment comes from its last restart row."""
     argv, fg = info.get('argv') or [], (info.get('foreground') or {}).get('argv') or []
     at = next((i for i, a in enumerate(argv) if a.endswith('-launch.py')), None)
-    env = [a for a in argv[:at or 0] if re.match(r'[A-Za-z_]\w*=', a) and not a.startswith('AGENT_CLAUDE_FIRST_TASK=')]
+    before = argv[:at or 0]
+    env = [x for i, a in enumerate(before) if a == '-u' and i + 1 < len(before) for x in ('-u', before[i + 1])]
+    env += [a for a in before if re.match(r'[A-Za-z_]\w*=', a) and not a.startswith('AGENT_CLAUDE_FIRST_TASK=')]
     if at is None and last.get('birth') == info.get('created_ms'):
         env = last.get('env') or []
     start = next((i for i, a in enumerate(fg) if a.endswith('-launch.py') or '/claude/versions/' in a
@@ -879,7 +926,7 @@ def without(flags: list, *names) -> list:
     return out
 
 
-def restart_plan(info: dict, last: dict, wanted='') -> dict:
+def restart_plan(info: dict, last: dict, wanted='', home=None) -> dict:
     """Environment, launcher, flags, model and effort of one terminal's relaunch. A worker keeps the tier it was
     dispatched on; every other agent takes --model, else the configured model."""
     env, launcher, args = launch_parts(info, last)
@@ -888,7 +935,7 @@ def restart_plan(info: dict, last: dict, wanted='') -> dict:
     own = alias(flag_value(flags, '--model')) if worker else ''
     model = own or alias(wanted) or alias(configured_model()) or agent_setup.CLAUDE_TIER_ALIASES['top']
     effort = (flag_value(flags, '--effort') if worker else '') or agent_setup.effort_for(model) or ''
-    return dict(env=env, launcher=launcher or '~/.agents/bin/' + LAUNCHER['claude-code'], model=model,
+    return dict(env=on_home(env, home), launcher=launcher or '~/.agents/bin/' + LAUNCHER['claude-code'], model=model,
                 effort=effort, flags=without(flags, '--model', '--effort'))
 
 
@@ -1028,7 +1075,7 @@ def restart_one(target: dict, wanted='', grace=GRACE_S, ask=True, report='', wai
             if not info:
                 back_to_work(address, 'hc could not read this terminal', False, disturbed)
                 return dict(row, verdict='FAILED', why='hc could not read it; left running')
-            plan = restart_plan(info, last, wanted)
+            plan = restart_plan(info, last, wanted, target.get('home'))
             command = restart_command(plan, session, restart_brief(info, note, report))
             worker = target['method'] == 'worker'
             facts = dict(agent='claude-code', birth=info.get('created_ms'), session=session, note=note, command=command,
@@ -1171,7 +1218,8 @@ def fleet(only=None, update=False) -> tuple:
         target = dict(address=address, name=term.get('name') or (info.get('labels') or {}).get('role') or '-', last=last,
                       machine=machine_of(address), installed=got.get('installed') or '',
                       keep=bool(info.get('keep')), role=(info.get('labels') or {}).get('role'), info=info,
-                      session=found.get('session'), busy=bool(found.get('busy')), pid=found.get('pid'), running=found.get('version'), state=state_of(info))
+                      session=found.get('session'), busy=bool(found.get('busy')), pid=found.get('pid'), running=found.get('version'), state=state_of(info),
+                      home=found.get('home'))
         if stranded(last, info):
             target['method'] = 'finish'
         elif term.get('agent') == 'codex':

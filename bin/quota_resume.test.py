@@ -43,7 +43,8 @@ class Env:
         subprocess.run(['git', '-C', str(self.repo), 'commit', '-qm', 'a'], check=True)
 
     def run(self, *args, stdin=None, now=T0, extra=None):
-        env = {k: v for k, v in os.environ.items() if k not in ('AGENT_CODEX_BOUNDARY', 'HC_TERMINAL_ID')}
+        env = {k: v for k, v in os.environ.items()
+               if k not in ('AGENT_CODEX_BOUNDARY', 'HC_TERMINAL_ID', 'CLAUDE_CONFIG_DIR')}
         env.update(AGENT_HOME=str(self.home), QUOTA_NOW=str(now), AGENT_QUOTA_NO_SCHEDULER='1',
                    AGENT_PROMPT_STATE=str(self.tmp / 'prompt-state'),
                    QUOTA_CODEX_SESSIONS=str(self.tmp / 'codex'), QUOTA_CLAUDE_PROJECTS=str(self.tmp / 'projects'),
@@ -400,12 +401,77 @@ def test_a_pending_switch_is_named_every_half_hour_until_it_is_done():
         check('PENDING to anthropic' in prompt(91), 'the next switch is new')
 
 
+def test_a_meter_log_that_cannot_be_written_never_stops_the_reading():
+    e = Env()
+    own = str(e.tmp / 'own-login')
+    r = e.run('statusline', stdin=json.dumps({'rate_limits': {'five_hour': {'used_percentage': 30.0, 'resets_at': RESET}}}),
+              extra={'CLAUDE_CONFIG_DIR': own, 'AGENT_ORCHESTRATOR_LOG': str(e.tmp)})  # a folder: no row can be added
+    check(r.returncode == 0 and r.stdout.startswith('5h 30%'), 'the status line still prints: ' + r.stdout + r.stderr[-300:])
+    check(len(list((e.home / 'state' / 'quota').glob('reading-*.json'))) == 1, 'and the reading is still written')
+
+
+def test_each_login_keeps_its_own_meter():
+    from unittest.mock import patch
+    import quota_resume as qr
+    import prompt_hook
+    e = Env()
+    own = str(e.tmp / 'own-login')
+    log = e.tmp / 'events.jsonl'
+    mine = {'CLAUDE_CONFIG_DIR': own, 'AGENT_ORCHESTRATOR_LOG': str(log)}
+    heavy = json.dumps({'hook_event_name': 'PreToolUse', 'tool_name': 'Agent', 'session_id': 'sess-orchestrator',
+                        'cwd': str(e.repo)})
+
+    def meter(pct5, extra, pct7=10.0):
+        e.run('statusline', extra=extra, stdin=json.dumps({'session_id': 'sess-orchestrator', 'rate_limits': {
+            'five_hour': {'used_percentage': pct5, 'resets_at': RESET},
+            'seven_day': {'used_percentage': pct7, 'resets_at': T0 + 5 * 86400}}}))
+
+    def launch(extra):
+        r = e.run('hook', stdin=heavy, extra=extra)
+        return decision(json.loads(r.stdout) if r.stdout.strip() else {})
+
+    meter(20.0, {})
+    meter(96.0, mine)
+    check(launch({}) == 'allow' and launch(mine) == 'deny', 'use on one login never stops work on the other')
+    meter(97.0, mine)
+    rows = [json.loads(line) for line in log.read_text().splitlines()]
+    check([(r['t'], r['apart']) for r in rows if r['t'] == 'login-meter'] == [('login-meter', True)],
+          "a profile login's first meter is counted once: %s" % rows)
+    e.run('checkpoint', '--next', 'x', extra=mine)
+    row = e.checkpoints()[0]
+    check(row.get('login') == own, 'the checkpoint keeps the login it was made on: %s' % row)
+    command = qr.resume_command(row)
+    check('CLAUDE_CONFIG_DIR=' + own in command and command[:3] == ['env', '-u', 'ANTHROPIC_API_KEY'],
+          'the resume starts on that login with no key: %s' % command)
+    plain = qr.resume_command({k: v for k, v in row.items() if k != 'login'})
+    check('-u' not in plain and not any(a.startswith('CLAUDE_CONFIG_DIR=') for a in plain),
+          'a default-login checkpoint resumes as before: %s' % plain)
+    check(row['resets_at'] == RESET, 'only its five hour window is full when it stops: %s' % row)
+    meter(97.0, mine, pct7=98.0)
+    e.run('resume', now=RESET + 200)
+    check(e.checkpoints()[0]['resets_at'] == T0 + 5 * 86400, 'its own weekly meter decides when it resumes')
+    meter(96.0, {})
+    meter(20.0, mine)
+    check(launch({}) == 'deny' and launch(mine) == 'allow', 'and the other way round')
+
+    with patch.dict(os.environ, {'AGENT_HOME': str(e.home), 'AGENT_PROMPT_STATE': str(e.tmp / 'prompt-state'),
+                                 'QUOTA_NOW': str(T0), 'CLAUDE_CONFIG_DIR': own}), \
+            patch.object(qr, 'runtime_of', return_value='claude'), patch.object(qr, 'threshold', return_value=95), \
+            patch.object(prompt_hook, 'deferred_context', return_value='') as worker:
+        stamp = qr.state() / qr.folder_name('meters-read-at', own)
+        stamp.touch()
+        qr.write_json(qr.reading_file(own), dict(read_at=T0, windows={'five_hour': dict(pct=20, resets_at=RESET)}))
+        qr.post_notice(dict(cwd=str(e.repo), session_id='sess-orchestrator', hook_event_name='PostToolUse'))
+        check(worker.call_count == 0, 'a fresh meter of this login starts no reader')
+
+
 def main():
     for fn in (test_soft_stop_then_resume_once, test_hard_limit_mid_turn_and_native_continue,
                test_a_live_chat_gets_its_prompt_and_a_lost_one_is_tried_again,
                test_weekly_still_limited_reschedules, test_reset_message_codex_and_no_paid_env, test_pretool_meter_eligibility,
                test_a_codex_run_is_judged_on_the_codex_meter, test_post_only_submits_identity, test_warm_post_avoids_worker_and_drains_once,
-               test_a_pending_switch_is_named_every_half_hour_until_it_is_done):
+               test_a_pending_switch_is_named_every_half_hour_until_it_is_done, test_each_login_keeps_its_own_meter,
+               test_a_meter_log_that_cannot_be_written_never_stops_the_reading):
         fn()
     print('quota_resume.test.py: %s' % ('FAIL (%d)' % len(FAILURES) if FAILURES else 'ok'))
     return 1 if FAILURES else 0

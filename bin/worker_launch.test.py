@@ -1087,6 +1087,25 @@ for provider in ('anthropic','openai'):
           and 'AGENT_DELEGATED_WORKER=1' in command,
           provider+' terminal lost its role marker or launch-brief provenance')
 
+# A caller that runs on a login folder of its own does not hand it to work that runs on the default login.
+for folder in ('/home/me/.claude-personal', None):
+    state, base = fake_hc(True)
+    request = args(None)
+    request.required_provider = 'anthropic'
+    with mock.patch.object(worker_launch, 'place_worker', return_value=(0, dict(name='here', local=True), 'fixture')), \
+            mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': folder} if folder else {}):
+        if not folder:
+            os.environ.pop('CLAUDE_CONFIG_DIR', None)
+        rc, result = worker_launch.launch(request, run=base)
+    command = state['runs'][0] if state['runs'] else []
+    after = command[command.index('--outlive-parent') + 1:] if command else []
+    asked = [c[-1] for c in state['probes'] if 'auth status' in c[-1]]
+    unset = ['-u', 'CLAUDE_CONFIG_DIR'] if folder else []
+    check(rc == 0 and after[:len(unset) + 2] == ['env', *unset, 'AGENT_DELEGATED_WORKER=1'],
+          f'the worker starts on the default login, caller on {folder}: rc={rc} {after[:4]}')
+    check(asked and asked[0].startswith('env -u CLAUDE_CONFIG_DIR ') == bool(folder),
+          f'the login read is the one the worker starts on, caller on {folder}: {asked}')
+
 # A destination with a broken role page is refused before any native worker starts, with its reason.
 state,base=fake_hc(True)
 def missing_worker_page(cmd,**kw):

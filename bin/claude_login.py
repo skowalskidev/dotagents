@@ -343,6 +343,8 @@ def worker_context(d, proof, ident):
             or not fg.get('argv')):
         return None
     argv = list(d.get('argv') or [])
+    if argv[1:3] == ['-u','CLAUDE_CONFIG_DIR']:  # a launcher that runs another login drops its folder: the default one
+        del argv[1:3]
     if len(argv) < 4 or argv[:2] != ['env','AGENT_DELEGATED_WORKER=1']:
         return None
     args = argv[2:]
@@ -458,12 +460,50 @@ def sweep(target, verified, ident, attempts=None, save=lambda: None, ended=None)
     return moved,pending
 
 
+def sign_in(name, ident=None, run=subprocess.run):
+    """Sign one profile in, in this terminal: in its own login folder, with no key or token that would stand in for the
+    login. The work login and every other folder stay as they are."""
+    ident=boundaries.identity() if ident is None else ident
+    profile=boundaries.profiles(ident).get(name)
+    if profile is None:
+        print('Name the profile to sign in: '+', '.join(boundaries.profiles(ident)))
+        return 2
+    args=boundaries.start_env(name,'claude',ident)
+    dropped={value for flag,value in zip(args,args[1:]) if flag=='-u'}
+    env={k:v for k,v in os.environ.items() if k not in dropped}
+    env.update(pair.split('=',1) for pair in boundaries.login_env(name,'claude',ident))
+
+    def account():
+        p=run(['claude','auth','status'],capture_output=True,text=True,timeout=20,env=env)
+        try:
+            d=json.loads(p.stdout)
+            return str(d.get('email') or '').casefold() if d.get('loggedIn') else ''
+        except (ValueError,AttributeError):
+            return ''
+
+    def right(email):
+        return bool(email) and (not profile['emails'] or email in profile['emails'])
+
+    if not right(account()):
+        if run(['claude','auth','login'],env=env).returncode:
+            print('Sign-in did not finish; run this command again.')
+            return 1
+        if not right(account()):
+            print('Signed in to an account that is not '+name+"'s. Switch accounts in the browser and run this again.")
+            return 1
+    print(name+' is signed in.')
+    return 0
+
+
 def main(argv=None):
     ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('action',choices=['open','verify'])
+    ap.add_argument('action',choices=['open','verify','profile'])
+    ap.add_argument('name',nargs='?',help='with `profile`: the profile to sign in, in this terminal')
     ap.add_argument('--show',action='store_true',help='show the first login space; only when Simon asked to log in')
     ap.add_argument('--account')
     a=ap.parse_args(argv)
+    if a.action=='profile':
+        return sign_in(a.name)
     subscriptions=[r for r in subscription_balance.load_subs() if r.get('provider')=='anthropic']
     records={r['account'].casefold() for r in subscriptions if re.fullmatch(EMAIL,r.get('account') or '')}
     if subscriptions and not records:

@@ -66,9 +66,23 @@ def load_subs() -> list:
     return [s for s in data.get('subscriptions', []) if s.get('provider') in RUNTIME]
 
 
-def stop_pct(provider: str) -> float | None:
-    for sub in load_subs():
-        if sub['provider'] == provider and isinstance(sub.get('floor_pct_left'), (int, float)):
+def sub_folder(sub: dict) -> str:
+    """The login folder the sub's meter is read in: its `profile`'s own Claude folder, '' for the default login."""
+    if sub.get('provider') != 'anthropic' or not sub.get('profile'):
+        return ''
+    import boundaries  # noqa: PLC0415
+    return boundaries.login_home(sub['profile'], 'claude')
+
+
+def subs_of(provider: str, folder: str = '') -> list:
+    """The subs that share one login folder. Another login's use never counts here."""
+    real = lambda path: os.path.realpath(path) if path else ''  # noqa: E731
+    return [s for s in load_subs() if s['provider'] == provider and real(sub_folder(s)) == real(folder)]
+
+
+def stop_pct(provider: str, folder: str = '') -> float | None:
+    for sub in subs_of(provider, folder):
+        if isinstance(sub.get('floor_pct_left'), (int, float)):
             return 100.0 - float(sub['floor_pct_left'])
     return None
 
@@ -95,12 +109,12 @@ def reading(sub: dict) -> dict:
     runtime = RUNTIME[sub['provider']]
     if runtime == 'codex':
         windows = quota_resume.codex_windows()
-    elif sum(1 for s in load_subs() if s['provider'] == sub['provider']) > 1:
+    elif len(subs_of(sub['provider'], sub_folder(sub))) > 1:
         # Several Claude accounts share one status-line file: read only the account whose weekly reset matches.
         weekly = next_weekly(sub.get('weekly_reset') or {}) or sub.get('resets_at')
-        windows = quota_resume.claude_account_windows(weekly) if weekly else {}
+        windows = quota_resume.claude_account_windows(weekly, folder=sub_folder(sub)) if weekly else {}
     else:
-        windows = quota_resume.claude_windows()
+        windows = quota_resume.claude_windows(sub_folder(sub))
     live = [w for w in windows.values() if w.get('resets_at', 0) > quota_resume.now()]
     if live:
         fullest = max(live, key=lambda w: w['pct'])
@@ -124,7 +138,7 @@ def machine_stop(provider: str, windows: dict, role: str | None = None) -> str |
     or no matching account answers None."""
     live = [w for w in (windows or {}).values() if isinstance(w, dict) and isinstance(w.get('pct'), (int, float))
             and (w.get('resets_at') or 0) > quota_resume.now()]
-    subs = [s for s in load_subs() if s['provider'] == provider]
+    subs = subs_of(provider)  # the windows a machine reports are its default login's
     if not live or not subs:
         return None
     sub = subs[0]
@@ -156,8 +170,10 @@ def decide() -> dict:
                  else False)
         rows.append({'provider': sub['provider'], 'plan': sub.get('plan'), 'used': r['used'], 'source': r['source'],
                      'floor_pct_left': floor, 'resets_at': r['resets_at'], 'headroom': headroom, 'urgency': urgency,
-                     'reserve_role': sub.get('reserve_role'), 'needs': sub.get('needs'), 'reset_drift': drift})
-    usable = [r for r in rows if r['headroom'] and not r['needs']]
+                     'reserve_role': sub.get('reserve_role'), 'needs': sub.get('needs'), 'reset_drift': drift,
+                     'own_login': bool(sub_folder(sub))})
+    # The worker order is the fleet's, on default logins: a profile's own login is shown and never decides it.
+    usable = [r for r in rows if r['headroom'] and not r['needs'] and not r['own_login']]
     order = list(dict.fromkeys(r['provider'] for r in sorted(usable, key=lambda r: -r['urgency'])))
     asks = ['%s: %s' % (r['provider'], r['needs']) for r in rows if r['needs'] and r['headroom']]
     if not order and rows:

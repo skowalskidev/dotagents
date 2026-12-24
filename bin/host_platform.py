@@ -563,7 +563,7 @@ def _account_windows():
     its sessions reported last, no login and no request. Each machine may be signed in to a different account."""
     try:
         import quota_resume
-        return {'claude': quota_resume.claude_windows(), 'codex': quota_resume.codex_windows()}
+        return {'claude': quota_resume.claude_windows(''), 'codex': quota_resume.codex_windows()}  # the default login's
     except Exception:  # noqa: BLE001 - an unreadable meter never costs the load reading
         return {}
 

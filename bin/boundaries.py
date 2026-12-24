@@ -157,6 +157,19 @@ def login_env(name, agent, ident=None):
     return ['%s=%s' % (LOGIN_ENV[agent], home)] if home else []
 
 
+def own_login_classes(ident=None):
+    """The work|personal classes with a profile's own Claude login folder on this machine."""
+    return sorted({p['class'] for name, p in profiles(ident).items() if own_login_here(name, ident)})
+
+
+def claude_homes(ident=None):
+    """Every profile's own Claude login folder, written from '~' when under this home, so another machine expands its
+    own. A session's records live only in the folder of the login it runs on."""
+    homes = [login_home(name, 'claude', ident) for name in profiles(ident)]
+    base = str(Path.home()) + os.sep
+    return list(dict.fromkeys('~/' + h[len(base):] if h.startswith(base) else h for h in homes if h))
+
+
 def start_env(name, agent, ident=None):
     """The `env` arguments that start `agent` on profile `name`'s login and on no other: its own home, else the default
     home with any inherited one removed, and no key or token that would replace either."""

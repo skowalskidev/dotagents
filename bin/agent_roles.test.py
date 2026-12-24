@@ -598,6 +598,17 @@ def test_one_resolver_says_who_is_handed_a_row():
           f"a row no area holds, or two hold, comes up: {top}")
     check(top.get('asked') == '' and top.get('timer') == '', f"his own asks and the session's timers stay: {top}")
     check(not {'merged-pay', 'merged-none', 'config', 'mine', 'far'} & set(top), f"an area's row is not handed to the top: {top}")
+    def here(me, rows):  # the same rows in the config repository's own ledger
+        with patch.dict(os.environ, AGENT_SEATS=json.dumps(fleet)):
+            live = ar.seats(me)
+        return {r['id']: r.get('up', '') for r in ar.handed(rows, live, True)}
+    own = [row('held-pr', pr=700), row('held', 't11', 'handoff'), row('loose', 't60', 'handoff'),
+           row('gone', 't99', 'handoff'), row('nobody'), row('marked', scope='config'),
+           row('project', source='ask', scope='project')]
+    check(set(here('t30', own)) == {'gone', 'nobody', 'marked'}, f"only a row nothing else owns is config: {here('t30', own)}")
+    check(set(here('t20', own)) == {'held-pr'} and set(here('t10', own)) == {'held'},
+          f"an area keeps its rows in the config repository: {here('t20', own)} {here('t10', own)}")
+    check({'loose', 'project'} <= set(here('t1', own)), f"its Orchestrator hears the rest: {here('t1', own)}")
     other = [row('w', pr=800)]
     check(set(given('t51', other)) == {'w'} and not given('t50', other) and set(given('t10', other)) == {'w'},
           'each profile gets its own rows from its own areas')

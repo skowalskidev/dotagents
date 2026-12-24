@@ -473,15 +473,19 @@ def home(row, live, profile, prs=None, config_root=False):
     words = " ".join(str(row.get(k) or "") for k in ("item", "next", "report"))
     why = _came_up(row, words)
     silent = "its area was told over %d minutes ago and has not acted" % (SILENT_S // 60) if row.get("silent") else ""
-    if config_root or row.get("scope") == "config" or row.get("owner") == SUB:
+    holders = {area_of(address, live), area_of(terminal_of(row.get("from")), live)} & set(subs)
+    of_pr = (prs or {}).get(str(row["pr"]), set()) & set(subs) if row.get("pr") else set()
+    # A row in the config repository is config work when nothing names another owner: not marked for a project, held
+    # by no area and by no live session. 24 Dec 2026: every row there went to the config lead, whosever it was.
+    unowned = (row.get("scope") != "project" and not (holders or of_pr)
+               and not (live["terms"].get(address) or {}).get("live"))
+    if row.get("scope") == "config" or row.get("owner") == SUB or config_root and unowned:
         if config:
             return config, why or silent
         return "", why or "the config Sub-orchestrator is not live"
     if source == "scheduled":  # a session's own timer
         return "", ""
-    holders = {area_of(address, live), area_of(terminal_of(row.get("from")), live)} & set(subs)
-    if not holders and row.get("pr"):
-        holders = (prs or {}).get(str(row["pr"]), set()) & set(subs)
+    holders = holders or of_pr
     if len(holders) > 1:
         return "", why or "it crosses " + " and ".join(sorted(subs[a]["area"] for a in holders))
     if holders:

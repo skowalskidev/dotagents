@@ -115,6 +115,15 @@ check(b.start_env(b.owner(ident), 'claude', ident) == keys + ['-u', 'CLAUDE_CONF
       'a profile with no home drops an inherited one, so it lands on the default login')
 check(b.own_login_here('client', ident) and not b.own_login_here(b.owner(ident), ident),
       'only a profile with a folder of its own has a login of its own here')
+check(b.own_login_classes(ident) == [b.profiles(ident)['client']['class']],
+      f'the classes with a login of their own here: {b.own_login_classes(ident)}')
+check(b.claude_homes(ident) == ['~/' + client_home.name], f'every declared Claude home: {b.claude_homes(ident)}')
+_far = {'profiles': {'far': {'logins': {'claude': '/elsewhere/claude'}}}}
+check(b.claude_homes(_far) == ['/elsewhere/claude'], f'a home outside this user keeps its path: {b.claude_homes(_far)}')
+_under = {'profiles': {'side': {'logins': {'claude': '~/.claude-side'}}, 'same': {'logins': {'claude': '~/.claude-side'}},
+                       'plain': {}}}
+check(b.claude_homes(_under) == ['~/.claude-side'],
+      f'a home under this user is written from ~ once, for another machine to expand: {b.claude_homes(_under)}')
 
 # add and edit: one owner of profile names and labels; a rename carries to the role spaces in Herdr.
 import json as _json, tempfile as _tf

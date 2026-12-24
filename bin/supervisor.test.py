@@ -281,6 +281,21 @@ class OverdueRowsAcrossRoots(Base):
         state=self.ob.store_state(self.root)[0]
         self.assertEqual(sorted(i for i,row in state.items() if row.get('last_overdue_alert')),['ask-acme','ask-mine','fault-own'])
 
+    def test_a_row_from_another_profiles_chat_is_not_config_work_for_being_in_this_repository(self):
+        import agent_roles
+        term=lambda a,parent,**labels:dict(address=a,parent=parent,name='',state='live',agent='codex',status=dict(state='idle'),labels=labels)
+        fleet=json.dumps([term('t1',None,role='orchestrator',profile='personal'),
+            term('t30','t1',role='sub-orchestrator',scope='config',profile='personal',area='config')])
+        self.seed(id='ask-acme',reply_to={'role':'orchestrator','profile':'acme'})
+        self.seed(id='loose')
+        sent=[]
+        send=lambda root,text,target='':sent.append((target,[l.split(' |')[0][2:] for l in text.splitlines() if l.startswith('- ')])) or True
+        with mock.patch.dict(os.environ,{'AGENT_SEATS':fleet,'AGENT_HOME':str(self.root)}), \
+             mock.patch.object(agent_roles.boundaries,'profiles',return_value={'personal':{'owner':True},'acme':{}}), \
+             mock.patch.object(agent_roles,'profile_here',return_value=('personal',True)):
+            self.passing(10100,send=send)
+        self.assertEqual(dict(sent),{'acme':['ask-acme'],self.ob.CONFIG_CONTACT:['loose']})
+
     def fleet(self, worker='idle'):
         term=lambda a,parent,state,**labels:dict(address=a,parent=parent,name='',state='live',agent='codex',status=dict(state=state),labels=labels)
         return json.dumps([term('t1',None,'idle',role='orchestrator',profile='fixture'),

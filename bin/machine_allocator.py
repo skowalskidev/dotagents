@@ -1375,12 +1375,16 @@ def crowd_reason(machine, load, task=None):
     return 'agent cap: %d of %d agents here; the job waits for one to finish' % (held, cap) if held >= cap else None
 
 
-def account_reason(load, task):
+def account_reason(load, task, machine=None):
     """Why the login this machine would use has no quota for the task, or None (also when nothing is known)."""
     provider = {'claude': 'anthropic', 'codex': 'openai'}.get(task.get('agent'))
     windows = (load.get('accounts') or {}).get(task.get('agent'))
     if not provider or not windows:
         return None
+    if task.get('agent') == 'claude' and (machine or {}).get('local'):  # the load carries the default login's meter
+        import boundaries
+        if task.get('boundary') in boundaries.own_login_classes():
+            return None
     try:
         import subscription_balance
         return subscription_balance.machine_stop(provider, windows, task.get('role'))
@@ -1554,6 +1558,9 @@ def hard_filter(machine, task):
     if task['boundary'] not in allowed_boundaries(machine):
         return '%s machine does not run %s tasks' % (machine['boundary'], task['boundary'])
     logins = [s for s in machine.get('subscriptions', []) if s['agent'] == task['agent']]
+    if machine.get('local') and task['agent'] == 'claude':  # a profile's own login folder here, beside the entry's
+        import boundaries
+        logins += [{'agent': 'claude', 'boundary': c} for c in boundaries.own_login_classes()]
     if not any(s['boundary'] == task['boundary'] for s in logins):
         return 'no %s %s login here; %s logins never bill %s work' % (
             task['boundary'], task['agent'],
@@ -2149,7 +2156,7 @@ def place(machines, loads, task, count=1, held=(), queue_row=None):
             if thrash_reason(load, machine) or budget_reason(machine, load) or cpu_contention_reason(machine, load) or cpu_backlog_reason(machine, load):
                 busy[machine['name']] = busy_reason(machine, load) or thrash_reason(load, machine)
                 continue
-            spent = account_reason(load, task)
+            spent = account_reason(load, task, machine)
             if spent:  # free CPU without a free account starts a worker that must stop again
                 busy[machine['name']] = spent
                 continue

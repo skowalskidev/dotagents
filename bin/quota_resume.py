@@ -54,6 +54,7 @@ import argparse
 import datetime as dt
 import fcntl
 import glob
+import hashlib
 import json
 import os
 import platform
@@ -97,13 +98,29 @@ def now() -> float:
     return float(os.environ.get('QUOTA_NOW') or time.time())
 
 
-def threshold(runtime: str = 'claude') -> float:
+def login_folder() -> str:
+    """This session's own Claude login folder, '' for the default one. Each login has its own meter."""
+    folder = os.environ.get('CLAUDE_CONFIG_DIR') or ''
+    return '' if not folder or os.path.realpath(folder) == os.path.realpath(str(Path.home() / '.claude')) else folder
+
+
+def folder_name(stem: str, folder: str) -> str:
+    """One state file per login folder: the default login keeps the plain name."""
+    return '%s-%s' % (stem, hashlib.sha256(os.path.realpath(folder).encode()).hexdigest()[:8]) if folder else stem
+
+
+def reading_file(folder: str) -> Path:
+    return state() / (folder_name('reading', folder) + '.json')
+
+
+def threshold(runtime: str = 'claude', folder: str | None = None) -> float:
     """AGENT_QUOTA_SOFT_STOP_PCT, else 100 minus the sub's floor in subscriptions.local.json, else 95."""
     try:
         if os.environ.get('AGENT_QUOTA_SOFT_STOP_PCT'):
             return float(os.environ['AGENT_QUOTA_SOFT_STOP_PCT'])
         import subscription_balance  # noqa: PLC0415 - imports this module back
-        pct = subscription_balance.stop_pct('openai' if runtime == 'codex' else 'anthropic')
+        pct = subscription_balance.stop_pct('openai' if runtime == 'codex' else 'anthropic',
+                                            '' if runtime == 'codex' else login_folder() if folder is None else folder)
         return float(pct) if pct else 95.0
     except Exception:  # noqa: BLE001
         return 95.0
@@ -145,8 +162,9 @@ def write_json(path: Path, data) -> None:
 
 # ------------------------------------------------------------------ readings
 
-def claude_windows() -> dict:
-    reading = read_json(state() / 'reading.json', {}) or {}
+def claude_windows(folder: str | None = None) -> dict:
+    """The meter of one login: this session's unless named ('' the default login)."""
+    reading = read_json(reading_file(login_folder() if folder is None else folder), {}) or {}
     return {k: v for k, v in (reading.get('windows') or {}).items() if isinstance(v, dict)}
 
 
@@ -162,10 +180,10 @@ def account_readings(old: dict, windows: dict) -> dict:
     return kept
 
 
-def claude_account_windows(weekly_reset_at: float, tolerance: float = 3 * 3600) -> dict:
+def claude_account_windows(weekly_reset_at: float, tolerance: float = 3 * 3600, folder: str = '') -> dict:
     """The windows of the Claude account whose weekly reset is weekly_reset_at, or {} when no session on that
     account has reported one yet."""
-    accounts = (read_json(state() / 'reading.json', {}) or {}).get('accounts') or {}
+    accounts = (read_json(reading_file(folder), {}) or {}).get('accounts') or {}
     best = min(((abs(int(k) - weekly_reset_at), v) for k, v in accounts.items() if isinstance(v, dict)),
                key=lambda kv: kv[0], default=None)
     if best is None or best[0] > tolerance:
@@ -253,18 +271,23 @@ def parse_usage_text(text: str) -> dict:
     return windows
 
 
-def read_claude_meter() -> dict:
+def read_claude_meter(folder: str | None = None) -> dict:
     """Run Claude Code's local /usage command in print mode: no model turn (num_turns 0, total_cost_usd 0)."""
+    folder = login_folder() if folder is None else folder
+    env = dict(child_env(), AGENT_DELEGATED_WORKER='1')
+    env.pop('CLAUDE_CONFIG_DIR', None)
+    if folder:
+        env['CLAUDE_CONFIG_DIR'] = folder
     out = subprocess.run(['claude', '-p', '/usage', '--output-format', 'json'], capture_output=True, text=True,
-                         timeout=90, env=dict(child_env(), AGENT_DELEGATED_WORKER='1'), cwd=str(state()))
+                         timeout=90, env=env, cwd=str(state()))
     data = json.loads(out.stdout)
     if data.get('num_turns') or data.get('total_cost_usd'):
         raise RuntimeError('/usage ran a model turn; not used as a meter')
     windows = parse_usage_text(data.get('result', ''))
     if windows:
-        old = read_json(state() / 'reading.json', {}) or {}
-        write_json(state() / 'reading.json', {'windows': {**(old.get('windows') or {}), **windows},
-                                              'read_at': int(now()), 'session': 'usage-command'})
+        old = read_json(reading_file(folder), {}) or {}
+        write_json(reading_file(folder), {'windows': {**(old.get('windows') or {}), **windows},
+                                          'read_at': int(now()), 'session': 'usage-command'})
     return windows
 
 
@@ -311,7 +334,7 @@ METER_MAX_AGE = 30 * 60   # a prompt or session start refreshes meters older tha
 def refresh_meters_in_background() -> None:
     if no_scheduler():
         return
-    stamp = state() / 'meters-read-at'
+    stamp = state() / folder_name('meters-read-at', login_folder())
     try:
         if now() - stamp.stat().st_mtime < METER_MAX_AGE:
             return
@@ -350,12 +373,13 @@ def runtime_of(explicit: str | None = None) -> str:
     return 'codex' if os.environ.get('AGENT_CODEX_BOUNDARY') is not None else 'claude'
 
 
-def soft_stop(runtime: str, windows=None):
-    """(window, pct, resets_at) of the fullest window at or over the threshold that has not reset, else None."""
+def soft_stop(runtime: str, windows=None, folder: str | None = None):
+    """(window, pct, resets_at) of the fullest window at or over the threshold that has not reset, else None. A Claude
+    window is the named login's, this session's when none is named."""
     if windows is None:
-        windows = codex_windows() if runtime == 'codex' else claude_windows()
+        windows = codex_windows() if runtime == 'codex' else claude_windows(folder)
     hits = [(name, w['pct'], w['resets_at']) for name, w in windows.items()
-            if w.get('pct', 0) >= threshold(runtime) and w.get('resets_at', 0) > now()]
+            if w.get('pct', 0) >= threshold(runtime, folder) and w.get('resets_at', 0) > now()]
     return max(hits, key=lambda h: h[2]) if hits else None
 
 
@@ -384,10 +408,17 @@ def cmd_statusline(_args) -> int:
         if isinstance(win.get('used_percentage'), (int, float)) and win.get('resets_at'):
             windows[key] = {'pct': float(win['used_percentage']), 'resets_at': int(win['resets_at'])}
     if windows:
-        old = read_json(state() / 'reading.json', {}) or {}
+        target = reading_file(login_folder())
+        if login_folder() and not target.exists():
+            try:  # side work: the first meter of a profile's own login is counted, and never stops the status line
+                import orchestrator_log  # noqa: PLC0415
+                orchestrator_log._append([dict(t='login-meter', at=now(), apart=True)], orchestrator_log.log_path())
+            except Exception:  # noqa: BLE001
+                pass
+        old = read_json(target, {}) or {}
         accounts = account_readings(old, windows)
         if old.get('windows') != windows or old.get('accounts') != accounts:
-            write_json(state() / 'reading.json', {'windows': windows, 'read_at': int(now()), 'accounts': accounts,
+            write_json(target, {'windows': windows, 'read_at': int(now()), 'accounts': accounts,
                                                   'session': payload.get('session_id')})
             rebalance()
     parts = ['%s %d%%' % (WINDOW_NAMES[k], round(v['pct'])) for k, v in windows.items()]
@@ -434,10 +465,10 @@ def git_facts(cwd: str) -> dict:
             'plan': plans[0] if plans else None}
 
 
-def transcript_for(session: str | None):
+def transcript_for(session: str | None, folder: str = ''):
     if not session:
         return None
-    root = Path(os.environ.get('QUOTA_CLAUDE_PROJECTS') or Path.home() / '.claude' / 'projects')
+    root = Path(os.environ.get('QUOTA_CLAUDE_PROJECTS') or Path(folder or Path.home() / '.claude') / 'projects')
     found = glob.glob(str(root / '*' / (session + '.jsonl')))
     return found[0] if found else None
 
@@ -447,7 +478,9 @@ def make_checkpoint(*, session, runtime, cwd, resets_at, window, reason, next_st
     row = {'id': session or 'cwd-' + re.sub(r'[^A-Za-z0-9]', '-', cwd)[-60:], 'session': session, 'runtime': runtime,
             'cwd': cwd, 'machine': machine(), 'terminal': terminal, 'reason': reason, 'window': window,
             'resets_at': int(resets_at), 'created_at': int(now()), 'next': next_step, 'status': 'pending',
-            'transcript': transcript_for(session) if runtime == 'claude' else None, **{'git': facts}}
+            'transcript': transcript_for(session, login_folder()) if runtime == 'claude' else None, **{'git': facts}}
+    if runtime == 'claude' and login_folder():
+        row['login'] = login_folder()  # its meter, its records and its resume are all on this login
     if os.environ.get('AGENT_DELEGATED_WORKER') == '1':
         row['worker_environment'] = {key: os.environ[key] for key in (
             'AGENT_DELEGATED_WORKER', 'AGENT_WORKER_LAUNCH_ID') if os.environ.get(key)}
@@ -679,11 +712,14 @@ def resume_command(row: dict) -> list:
     prefix = []
     worker = row.get('worker_environment') or {}
     if worker.get('AGENT_DELEGATED_WORKER') == '1':
-        import hashlib
         prefix = ['env', 'AGENT_DELEGATED_WORKER=1']
         if isinstance(worker.get('AGENT_WORKER_LAUNCH_ID'), str) and worker['AGENT_WORKER_LAUNCH_ID']:
             prefix += ['AGENT_WORKER_LAUNCH_ID=' + worker['AGENT_WORKER_LAUNCH_ID'],
                        'AGENT_WORKER_BRIEF_SHA256=' + hashlib.sha256(' '.join(prompt.lower().split()).encode()).hexdigest()]
+    if row.get('login') and row.get('runtime') != 'codex':
+        import boundaries  # noqa: PLC0415
+        drop = [arg for name in boundaries.KEY_ENV['claude'] for arg in ('-u', name)]
+        prefix = ['env', *drop, 'CLAUDE_CONFIG_DIR=' + row['login'], *prefix[1:]]
     if row.get('runtime') == 'codex':
         return [*prefix, str(launcher), 'resume', *( [row['session']] if row.get('session') else ['--last']), prompt]
     return [*prefix, str(launcher), *(['--resume', row['session']] if row.get('session') else ['--continue']), prompt]
@@ -748,9 +784,10 @@ def cmd_resume(args) -> int:
     lock = open(state() / 'resume.lock', 'w')
     fcntl.flock(lock, fcntl.LOCK_EX)
     if not no_scheduler():                 # decide on fresh meters, not the reading from before the reset
-        for reader in (read_claude_meter, read_codex_meter):
+        logins = {r['login'] for r in checkpoints() if r.get('status') == 'pending' and r.get('login')}
+        for reader, login in [(read_claude_meter, f) for f in ['', *sorted(logins)]] + [(read_codex_meter, None)]:
             try:
-                reader()
+                reader(*([] if login is None else [login]))
             except Exception:  # noqa: BLE001
                 pass
     timer = read_json(state() / 'timer.json', {}) or {}
@@ -764,7 +801,7 @@ def cmd_resume(args) -> int:
         if max(row['resets_at'] + GRACE, row.get('retry_at') or 0) > now():
             waiting.append(row)
             continue
-        still = soft_stop(row.get('runtime') or 'claude')
+        still = soft_stop(row.get('runtime') or 'claude', folder=row.get('login') or '')
         if still and still[2] > row['resets_at']:       # e.g. the 5h window reset but the weekly one did not
             row['resets_at'], row['window'] = still[2], still[0]
             if not args.dry_run:
@@ -893,10 +930,12 @@ def post_notice(payload):
     identity = {key: payload.get(key) for key in ('session_id', 'cwd', 'hook_event_name')}
     runtime = runtime_of()
     folder = state()
-    reading = read_json(folder / ('codex-reading.json' if runtime == 'codex' else 'reading.json'), {}) or {}
+    login = login_folder()
+    reading = read_json(folder / 'codex-reading.json' if runtime == 'codex' else reading_file(login), {}) or {}
     cutoff = now() - METER_MAX_AGE
     try:
-        fresh = (folder / 'meters-read-at').stat().st_mtime > cutoff and reading.get('read_at', 0) > cutoff
+        stamp = folder / folder_name('meters-read-at', login)
+        fresh = stamp.stat().st_mtime > cutoff and reading.get('read_at', 0) > cutoff
     except FileNotFoundError:
         fresh = False
     windows = reading.get('windows') or {}
