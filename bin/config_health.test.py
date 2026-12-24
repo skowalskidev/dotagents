@@ -187,6 +187,12 @@ def bash_runner(check):
             fh.write(json.dumps(dict(row, component="hooks/bash-guards.py", kind="hook_ok", ts=iso(now - 40), session_id="s2")) + "\n")
         check("and gone after its next clean run", "hooks/bash-guards.py" not in {f["part"] for f in h.transcript_findings()})
         check("a missing guard catalog is a broken part", "contracts/bash_guards.json" in {f["part"] for f in h.static_findings()})
+        (Path(tmp) / ".agents" / "settings.json").write_text(json.dumps({"hooks": {"PostToolUse": [{"matcher": "Bash", "hooks": [
+            {"type": "command", "command": "$HOME/.agents/hooks/bash-after.sh"}]}]}}))
+        broken = {f["part"] for f in h.static_findings()}
+        check("the hook after a command, its runner and its list are seen the same way",
+              {"hooks/bash-after.sh", "hooks/bash-guards.py", "contracts/bash_after.json"} <= broken and "contracts/bash_guards.json" not in broken,
+              sorted(broken))
 
 
 def replay(check):

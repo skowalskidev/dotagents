@@ -78,7 +78,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 BASH_GUARDS = "hooks/bash-guards.sh"
-BASH_RUNNER = (BASH_GUARDS, "hooks/bash-guards.py")  # one failure of these is a broken part: all Bash guards depend on it
+BASH_AFTER = "hooks/bash-after.sh"
+BASH_LISTS = {BASH_GUARDS: "contracts/bash_guards.json", BASH_AFTER: "contracts/bash_after.json"}  # what each one runs
+BASH_RUNNER = (BASH_GUARDS, "hooks/bash-guards.py", BASH_AFTER)  # one failure of these is a broken part: all Bash guards depend on it
 CODE_ROOT = HERE.parent  # the hooks whose message text attributes a deny
 sys.path.insert(0, str(HERE))
 from data_broker import REDACT  # noqa: E402  the one Python list of credential and secret-value patterns
@@ -683,24 +685,25 @@ def query(kinds=None, since: float | None = None, state=None) -> list:
 
 
 def expand(hooks: dict, tree: Path) -> dict:
-    """The hooks of a settings.json with the one Bash hook (hooks/bash-guards.sh) replaced by the guards it runs, so
-    a reader of the wiring sees every guard under its own command line."""
+    """The hooks of a settings.json with the one Bash hook before (hooks/bash-guards.sh) and after (hooks/bash-after.sh) a
+    command replaced by the guards it runs, so a reader of the wiring sees every guard under its own command line."""
     out = {}
     for event, groups in hooks.items():
         out[event] = []
         for group in groups or []:
             found = []
             for handler in group.get("hooks") or []:
-                if str(handler.get("command") or "").split()[:1] == ["$HOME/.agents/" + BASH_GUARDS]:
-                    found += guard_handlers(tree)
+                entry = str(handler.get("command") or "").split(" ")[0].removeprefix("$HOME/.agents/")
+                if entry in BASH_LISTS:
+                    found += guard_handlers(tree, entry)
                 else:
                     found.append(handler)
             out[event].append({**group, "hooks": found})
     return out
 
 
-def guard_handlers(tree: Path) -> list:
-    return json.loads((Path(tree) / "contracts/bash_guards.json").read_text())["handlers"]
+def guard_handlers(tree: Path, entry: str = BASH_GUARDS) -> list:
+    return json.loads((Path(tree) / BASH_LISTS[entry]).read_text())["handlers"]
 
 
 def guard_events(kind: str, since: float, state=None) -> list:
@@ -755,9 +758,9 @@ def hook_runs(since: float | None = None, state=None) -> dict:
                 row = out.setdefault(part, [0, ""])
                 row[0] += n
                 row[1] = max(row[1], day)
-    if BASH_GUARDS in out:  # each of its runs is a run of every guard
-        n, day = out[BASH_GUARDS]
-        for part in {m.group(1) for h in guard_handlers(CODE_ROOT) for m in PART_IN_CMD.finditer(h["command"])}:
+    for entry in [e for e in BASH_LISTS if e in out]:  # each of its runs is a run of every guard
+        n, day = out[entry]
+        for part in {m.group(1) for h in guard_handlers(CODE_ROOT, entry) for m in PART_IN_CMD.finditer(h["command"])}:
             row = out.setdefault(part, [0, ""])
             row[0] += n
             row[1] = max(row[1], day)
