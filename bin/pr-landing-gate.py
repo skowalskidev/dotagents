@@ -320,6 +320,16 @@ class Seen(str):
     says which it is, and record_result keeps that beside the row: no agent and no order leaves a seen failure open."""
 
 
+class Unproven(Seen):
+    """A Seen row for one of two things that were not done: an old build nobody walked, a test too weak to fail. No agent leaves it open
+    either, but his own merge order goes past it: record_result keeps every other Seen row apart, as `red`. A BLOCKED anywhere else may
+    stand beside a failure, so it is none of these (25 Dec 2026: three versions that weighed the words beside it each let a real failure through)."""
+
+
+NOT_WALKED = re.compile(r"\W*(?:(?:(?:because )?(?:it was|it is|this build was|the walk (?:on (?:a|the|this) (?:mac|phone|iphone|device|simulator) )?(?:is|was|has)) )?(?:queued(?: and has)? )?"
+                        r"(?:not(?: yet)? (?:walked|run|started|finished)|never walked|no (?:phone|device|simulator|mac)(?: here| free| attached)?))?\W*", re.I)
+
+
 FAIL_WORD = re.compile(r"\bFAIL(?:ED|S|URE)?\b")
 REGRESSION_BAD = re.compile(r"\b(?:FAIL|REGRESSED)\b")
 # A section's own verdict that something failed or was not proven. The last verdict of a row or line counts, not every word in it.
@@ -434,6 +444,14 @@ def closed_later(lines, name, alone, head=None, carry=None):
     return False
 
 
+def without_unwalked(text):
+    """The text without the lines that say one old build was not walked, and nothing else."""
+    def unwalked(line):
+        said = OLD_BUILD.fullmatch(line.strip().lstrip("-*+ ").strip("*_` "))
+        return said and said[1].upper() == "BLOCKED" and NOT_WALKED.fullmatch(said[2])
+    return "\n".join(ln for ln in text.splitlines() if not unwalked(ln))
+
+
 def check_own_verdicts(found, body, missing, head=None, carry=None):
     """A Seen row for each section that records its own failure, unless one of its rows says so already."""
     price = PRICE_HEADING.search(body or "")
@@ -445,7 +463,10 @@ def check_own_verdicts(found, body, missing, head=None, carry=None):
     out = []
     for row, text in texts.items():
         names = own_failures(text, head, carry, row in ("Value safety", "Security"))
-        if names and not any(isinstance(m, Seen) and m.startswith(row + ":") for m in missing):
+        if names and not any(isinstance(m, Seen) and not isinstance(m, Unproven) and m.startswith(row + ":") for m in missing):
+            if (any(isinstance(m, Unproven) and m.startswith(row + ":") for m in missing)
+                    and not own_failures(without_unwalked(text or ""), head, carry, row in ("Value safety", "Security"))):
+                continue  # the build nobody walked has its own row; the rest reads as it would without that line
             out.append(Seen(f"{row}: it records FAIL, BLOCKED or not verified itself ({'; '.join(n[:50] for n in names[:3])}); repair it, read it "
                             "again and write the PASS with this head behind it"))
     return out
@@ -841,9 +862,9 @@ def check_installed_builds(safety, light=False, contracts=()):
     if not lines and not NOT_REACHED.search(text):
         missing.append("Deploy safety: no 'Old build <version> against the new backend: PASS' line and no "
                        "'Installed builds: not reached, <why>' line")
-    for verdict, rest in lines:
+    for ln, verdict, rest in [(ln, *said) for ln in text.splitlines() for said in OLD_BUILD.findall(ln)]:
         if verdict.upper() == "BLOCKED":
-            missing.append(Seen("Deploy safety: an installed build was not walked (BLOCKED" + rest.rstrip()[:120]
+            missing.append((Seen if without_unwalked(ln) else Unproven)("Deploy safety: an installed build was not walked (BLOCKED" + rest.rstrip()[:120]
                                 + "); record the gate BLOCKED, never PASS"))
     if not WAITS.search(text):
         missing.append("Deploy safety: no 'Waits for the new build:' line (the behaviours gated on the new "
@@ -1382,7 +1403,7 @@ def check_fails_without(matrix):
             out.append(f"Test matrix: {len(empty)} COVERED row(s) with an empty 'Fails without the change' cell; "
                        "write 'base fails', 'mutant <break>: FAILED' or 'n/a: <why>'")
         if any(len(cells(r)) > column and SURVIVED.search(cells(r)[column]) for r in body):
-            out.append(Seen("Test matrix: a mutant survived (its test passed with the code broken); strengthen the "
+            out.append(Unproven("Test matrix: a mutant survived (its test passed with the code broken); strengthen the "
                             "test until the mutant fails and mark the row GAP until then"))
     return out
 
@@ -2456,7 +2477,8 @@ def record_result(repo, pr, head, missing, branch="", body="", waived=(), ordere
         merge_record.add({"repo": repo, "pr": pr, "branch": branch, "head": head, "source": "gate", "result": "FAIL" if missing else "PASS",
                           "missing": len(missing), "rows": merge_record.short(missing),
                           # judged on the whole text, before the cut
-                          "seen": merge_record.short(m for m in missing if isinstance(m, Seen)), "no_agent": merge_record.short(no_agent_rows(missing)),
+                          "seen": merge_record.short(m for m in missing if isinstance(m, Seen)),
+                          "red": merge_record.short(m for m in missing if isinstance(m, Seen) and not isinstance(m, Unproven)), "no_agent": merge_record.short(no_agent_rows(missing)),
                           "readers": reader_verdicts(body),
                           **({"waiver": {"by": "owner", "order": order if isinstance(order, str) else "", "rows": merge_record.short(waived)}} if waived else {})})
     except Exception as exc:  # the verdict stands without its row

@@ -4918,7 +4918,7 @@ CONTRACTS: dict[str, dict] = {
             "With his signed order for that pull request, a missing, unreadable or open record, a lower tier or a failure on files outside money, "
             "access and data lets the merge through with one line, one merge-note row and one open row of the pr-checks area; without that order nothing changes.",
             "The changed files decide first: only where they touch money, access or data (value_files in bin/pr-landing-gate.py) does a seen "
-            "failure, an open finding or a missing result hold his order; the name of a row alone never does and goes out as an alert. Files "
+            "failure or an open finding hold his order; evidence that is missing (no video, no walk of the old app, no result at all), a stage record that says nothing failed and the name of a row never do; no result at all goes out as an alert. Files "
             "nobody can read hold it with one command. HIS_ORDER_HOLDS in bin/merge_record.py set to False makes each of these holds a note, "
             "an alert in it and a row due at once.",
             "His order waits only for what a record says: the condition the intake wrote on its row (the checks, met by the PASS on the commit, "

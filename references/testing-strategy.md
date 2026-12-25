@@ -351,8 +351,9 @@ ordered PR that waited for his second word because a third pass had brought the 
 **DO run the merge at once on his order for that pull request, whatever the record lacks:** `hooks/merge-record-guard.py` lets it
 through with one line and one `merge-note` row when no check ran, it ran on another commit, rows are open, the tier is too low or
 a check outside money, access and data failed. The line names a failure first, and the open rows become a row of the area that
-runs the checks. Only this still holds it: changed files that touch money, access or data, with no result, a seen failure or an open
-finding. The name of a row alone never holds; it goes out as an alert. Run the command it names at once.
+runs the checks. Only this still holds it: changed files that touch money, access or data, with a seen failure or an open
+finding. Missing evidence (a video, a walk of the old app, pictures, no result at all) and the name of a row never hold. Run the command it names at once.
+**DO begin the reason of a BLOCKED stage record with what it means:** "Failed: <what>", or "Nothing failed." and then only the "Not run:" list. With neither it counts as a failure on money, access or data.
 An order for a class of changes, or none, changes nothing. His newest order for the pull request decides. It waits only for what a
 record says: the condition the intake wrote down, met by the PASS on this commit whatever he names, or every other pull request he
 puts before this one by number, met by its merge; numbers in an order nobody can read wait for the PASS, with an alert. A closed list of

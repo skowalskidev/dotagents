@@ -120,6 +120,35 @@ check([gate.failing_rows(f"| File | Evidence | Verdict |\n|---|---|---|\n| a.py 
       == [[], [], [" a.py "], [" a.py "]], "a row of the Regression check is not read by its verdict")
 check(own_rows(f"## Prod data\n\nVerdict: FAIL before the fix, PASS on {OWN_OLD[:9]}\n", carry=lambda named: True) == [], "a carried head did not close a failure")
 check([r for r in gate.check_installed_builds("Old build 1.4.1 against the new backend: BLOCKED, no phone", False, ()) if isinstance(r, gate.Seen)], "a blocked old build is no seen failure")
+# Seen to fail, or only not proven: his own merge order goes past the second (bin/merge_record.py trouble), an agent past neither.
+check([type(r).__name__ for r in gate.check_installed_builds("Old build 1.4.1 against the new backend: BLOCKED, no phone", False, ()) if isinstance(r, gate.Seen)] == ["Unproven"],
+      "an old build nobody walked reads as one that failed")
+for own_said in ("BLOCKED", "NOT VERIFIED", "FAIL", "BLOCKED: the refund test failed", "3 members charged twice | BLOCKED", "FAIL |\n| refund | 1 | PASS on ab12cd3 | BLOCKED"):
+    own_got = [type(r).__name__ for r in gate.check_own_verdicts({"Prod data": f"| Cohort | Count | Result |\n|---|---|---|\n| members | 12 | {own_said} |\n"}, "", [], OWN_HEAD)]
+    check(own_got == ["Seen"], f"Prod data {own_said!r} is {own_got}")
+for own_said, own_kind in ((", not walked.", "Unproven"), (", the walk on a Mac is queued and has not run.", "Unproven"), (", the walk on the Mac is not finished", "Unproven"), ("", "Unproven"),
+                           (", the old app crashes at checkout", "Seen"), (", not walked: it crashed at checkout", "Seen"), (", no phone, and the refund fails", "Seen")):
+    own_got = [type(r).__name__ for r in gate.check_installed_builds(f"Old build 1.4.1 against the new backend: BLOCKED{own_said}", False, ()) if isinstance(r, gate.Seen)]
+    check(own_got == [own_kind], f"an old build BLOCKED{own_said!r} is {own_got}, not {own_kind}")
+own_deploy = "Old build 1.4.1 against the new backend: BLOCKED, no phone\n"
+own_blocked = [gate.Unproven("Deploy safety: an installed build was not walked (BLOCKED, no phone)")]
+check(gate.check_own_verdicts({"Deploy safety": own_deploy}, "", own_blocked, OWN_HEAD) == [], "one old build nobody walked opens two rows")
+check([type(r).__name__ for r in gate.check_own_verdicts({"Deploy safety": own_deploy + "\n| Step | Result |\n|---|---|\n| rollback of the migration | FAIL |\n"}, "", own_blocked, OWN_HEAD)] == ["Seen"],
+      "an old build nobody walked hides the FAIL beside it")
+# What stands beside it reads as it would without the line of the old build: the same rows, whatever its words.
+for own_beside in ("Rollback: revert the commit if errors rise.\n", "Waits for the new build: none\n", "Refund: PASS\n"):
+    check(gate.check_own_verdicts({"Deploy safety": own_deploy + own_beside}, "", own_blocked, OWN_HEAD) == [], f"{own_beside!r} holds beside a build nobody walked")
+for own_beside in ("Old build 1.5.0 against the new backend: PASS, renewal FAILED\n", "Refund: BLOCKED, wrong total\n", "Migration on a copy: BLOCKED\n",
+                   "Migration on a copy: BLOCKED, 3 rows vanished\n", "\n| Flow | Result |\n|---|---|\n| sign-in | BLOCKED, old members cannot sign in |\n\n",
+                   "Renewal: NOT VERIFIED, total 12 instead of 10\n", "Rollback: PARTIAL, 40 of 90 orders restored\n"):
+    check(gate.check_own_verdicts({"Deploy safety": own_beside}, "", [], OWN_HEAD) != [], f"{own_beside!r} alone opens no row")
+    for own_text in (own_beside + own_deploy, own_deploy + own_beside):
+        own_got = [type(r).__name__ for r in gate.check_own_verdicts({"Deploy safety": own_text}, "", own_blocked, OWN_HEAD)]
+        check(own_got == ["Seen"], f"an old build nobody walked hides {own_beside!r}: {own_got}")
+for own_line in ("Rollback FAILED. Old build 1.4.1 against the new backend: BLOCKED, no phone", "| Old build 1.4.1 against the new backend: BLOCKED, no phone | refund FAILED |"):
+    check([type(r).__name__ for r in gate.check_installed_builds(own_line, False, ()) if isinstance(r, gate.Seen)] == ["Seen"], f"{own_line!r} reads as a walk nobody did")
+check([type(r).__name__ for r in gate.check_installed_builds("Old build 1.4.1 against the new backend: BLOCKED, the walk on refund charged twice was not finished", False, ()) if isinstance(r, gate.Seen)] == ["Seen"],
+      "a failure inside the reason reads as a walk nobody did")
 
 OWN_PRICE = "### Price match\n\n| Cohort | Displayed | Submitted | Provider line item | Verdict |\n|---|---|---|---|---|\n| new | 10 | 10 | 10 | {} |\n"
 # At these four places one word opens the row, as it always did. The reading of the sentence only says whether it is a seen failure.
