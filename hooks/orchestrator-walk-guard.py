@@ -55,7 +55,8 @@ def emit(event, **fields):
 
 def report_refusal(payload):
     """The label rule of bin/quiet_reports.py for a lead's SendMessage that names its Orchestrator's terminal."""
-    if not os.environ.get("HC_TERMINAL_ID"):
+    me = os.environ.get("HC_TERMINAL_ID")
+    if not me or roles_mod.role_of(me) != roles_mod.SUB:  # one read for every chat; only a lead pays for what follows
         return ""
     sys.path.insert(0, str(ROOT / "bin"))
     import agent_door
@@ -65,10 +66,11 @@ def report_refusal(payload):
     live = roles_mod.seats() if named else None
     to = next((a for a in sorted((live or {}).get("tops") or ()) if named in (a, live["terms"][a].get("name"))), "")
     text = str(tool_input.get("message") or "")
-    why = to and quiet_reports.refusal(to, text, str(payload.get("transcript_path") or ""))
+    why = to and quiet_reports.refusal(to, text)
     if to and not why:  # no hook runs after this tool, so it counts as sent here
         agent_door.check(to, text)
-        quiet_reports.settle(to, text, proved=False)  # it has not been sent yet, so a kept text stays kept
+        # It has not been sent yet, so a kept text stays kept.
+        quiet_reports.settle(to, text, proved=False, transcript=str(payload.get("transcript_path") or ""))
     return why
 
 

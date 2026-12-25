@@ -564,15 +564,12 @@ def health_pass():
 
 
 def kept_reports(root, sid):
-    """Kept reports that no SUMMARY took in go out by themselves (bin/quiet_reports.py flush); an undeliverable one is one alert."""
+    """Kept reports that no SUMMARY took in go out by themselves (bin/quiet_reports.py flush). An alert that holds comes back at each
+    look in the same words; the staged context hands it out once, and tries again when it could not be staged."""
     import obligations
     import quiet_reports
-    late = quiet_reports.flush()
-    if late:
-        record_fleet(dict(t='observation-alert',part='kept-reports',message=f'{len(late)} kept-report alerts',epoch=time.time(),
-                          at=dt.datetime.now(dt.timezone.utc).isoformat()))
-        for text in late:  # a producer each: a later alert must not replace one that nobody has read yet
-            obligations.queue_context(root,sid,'kept-reports '+text,[text])
+    for text in quiet_reports.flush():  # a producer each: a later alert must not replace one that nobody has read yet
+        obligations.queue_context(root,sid,'kept-reports '+text,[text])
     return ()
 
 

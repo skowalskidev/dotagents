@@ -74,6 +74,10 @@ def name(agent) -> str:
     return ("config " if agent["scope"] == "config" else "") + agent["role"]
 
 
+# A list mark, a heading, bold signs or an emoji before a label.
+DECORATION = re.compile(r'^(?:[-*+#_\s]|\d+[.)]\s|[^\w\s`>"\'\[(<$/~])+')
+
+
 def message_kind(text, definitions=None, opening=False):
     """Count explicit report labels; quotes/code do not create a kind, unknown never implies routine. The first line needs only
     the word ("READY #12", "done, preserved: ..."), a later one its colon. `opening` reads the first line alone."""
@@ -86,11 +90,12 @@ def message_kind(text, definitions=None, opening=False):
                 fence=None if fence == line[:3] else line[:3];continue
             if fence or line.startswith('>'):continue
             if line.startswith('[from ') and (tag:=NAMED.match(line)):line=line[tag.end():].strip()
+            line=DECORATION.sub('',line)
             if not line:continue
             for kind,data in kinds.items():
                 if data.get('opening') and not first:continue
                 labels='|'.join(re.escape(v) for v in [kind,*data['labels']])
-                if re.match(r'(?i)^(?:REPORT:\s*)?(?:'+labels+(r')\b' if first else r')(?:\s*:|\s*\||$)'),line):found.add(kind)
+                if re.match(r'(?i)^(?:REPORT:\s*)?(?:'+labels+(r')\b' if first else r')[*_]*(?:\s*:|\s*\||$)'),line):found.add(kind)
             first=False
             if opening:break
         return max(found,key=lambda kind:kinds[kind]['priority']) if found else 'unknown'
@@ -210,7 +215,7 @@ def counts(days,now=None):
     if data is None:return [dict(kind='unobserved-source',count=1,worker_to_top=0,sub_to_top=0,unknown_identity=1)]
     by={};known=set(table().get('kinds',{}))
     for row in data:
-        if row.get('verdict')=='refused':continue  # never sent; bin/quiet_reports.py report counts it
+        if row.get('verdict') in ('refused','note'):continue  # never sent, or a remark on a counted send; bin/quiet_reports.py report counts it
         kind=row.get('kind') or 'unknown'
         if kind not in known:kind='unknown'
         got=by.setdefault(kind,dict(kind=kind,count=0,worker_to_top=0,sub_to_top=0,unknown_identity=0))

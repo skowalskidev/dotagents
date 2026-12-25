@@ -336,6 +336,15 @@ def terminal_of(owner):
     return found[1] if found else ""
 
 
+def role_of(address, run=None, timeout=2):
+    """The role label of one terminal, '' when there is none or it cannot be read: one read, where seats() takes several."""
+    try:
+        p = (run or _hc_quick)(["hc", "get", address, "--json"], capture_output=True, text=True, timeout=timeout)
+        return str((json.loads(p.stdout or "{}").get("labels") or {}).get("role") or "") if p.returncode == 0 else ""
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        return ""
+
+
 def seats(me=None, run=None, timeout=2):
     """{"terms": {address: {parent, name, live}}, "subs": {address: {scope, profile, area, blocked}}, "tops",
     "reviewers", "me": {address, role, scope, profile, area}} from one `hc ls` and the role labels; None when the
@@ -394,11 +403,7 @@ def area_seats(me=None, run=None, timeout=2):
     if not load().get(SUB, {}).get("takes_rows", True):
         return None
     if me and os.environ.get("AGENT_SEATS", os.environ.get("OBLIGATIONS_LIVE")) is None:
-        try:
-            p = (run or _hc_quick)(["hc", "get", me, "--json"], capture_output=True, text=True, timeout=timeout)
-            if (json.loads(p.stdout).get("labels") or {}).get("role") not in ("orchestrator", SUB):
-                return None
-        except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        if role_of(me, run, timeout) not in ("orchestrator", SUB):
             return None
     return seats(me, run=run, timeout=timeout)
 

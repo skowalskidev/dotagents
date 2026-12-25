@@ -143,6 +143,7 @@ class Door(unittest.TestCase):
         self.assertEqual((row.get('kind'),row.get('verdict')),('progress','counted'))
         self.assertTrue(row.get('hashes'))
         self.assertEqual((door.state_dir()/'messages.jsonl').stat().st_mode & 0o777,0o600)
+        for verdict in ('refused','note'):door.append(dict(row,verdict=verdict))  # never sent, or a remark on a counted send
         data=door.report(1)
         self.assertIsInstance(data,list,'the report exports aggregates, not raw rows or text')
         self.assertEqual(data,[dict(kind='progress',count=1,worker_to_top=1,sub_to_top=0,unknown_identity=0)])

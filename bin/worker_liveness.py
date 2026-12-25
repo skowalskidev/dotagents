@@ -710,12 +710,13 @@ def send_hook(payload):
         return lost_report(payload) if 'hc send' in command else ''
     if payload.get('hook_event_name') == 'PreToolUse' and 'hc send' in command:
         import agent_sends
-        sent, others = agent_sends.sends_in(command, payload.get('cwd') or '')
+        read, others = agent_sends.sends_read(command, payload.get('cwd') or '')
+        sent = [(to, text) for to, text, _ in read]
         unnamed = next((flag for to, text in sent for flag in untagged_sender(text, to=to)), '')
         if unnamed:
             return unnamed
         import quiet_reports
-        waits = [why for to, text in sent for why in [quiet_reports.refusal(to, text, str(payload.get('transcript_path') or ''))] if why]
+        waits = [why for to, text, computed in read for why in [quiet_reports.refusal(to, text, computed=computed)] if why]
         if waits:  # before the note: a text that never left is no agent's message
             return '\n'.join(waits) + ' Nothing of this command ran.'
         agent_sends.note(sent + [('', text) for text in others])  # first: it tells an agent's text from Simon's words
@@ -726,7 +727,8 @@ def send_hook(payload):
         import quiet_reports
         sent = agent_sends.sends_in(command, payload.get('cwd') or '')[0]
         for to, text in sent:  # one receipt per send, or the kept texts stay kept: a background or silenced send proves nothing
-            quiet_reports.settle(to, text, proved=len(re.findall(r'"turn"\s*:\s*\d', said)) >= len(sent))
+            quiet_reports.settle(to, text, proved=len(re.findall(r'"turn"\s*:\s*\d', said)) >= len(sent),
+                                 transcript=str(payload.get('transcript_path') or ''))
     try:
         tokens = shlex.split(command)
     except ValueError:

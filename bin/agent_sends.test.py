@@ -99,6 +99,18 @@ class WhoWroteIt(Case):
         apostrophe = "cat > /x/m.txt <<'E'\nit's done, and it's all green on both machines now\nE\nhc send t1 \"$(cat /x/m.txt)\""
         self.assertEqual(sends.sends_in(apostrophe)[0], [('t1', "it's done, and it's all green on both machines now")])
 
+    def test_a_heredoc_in_the_text_is_read_and_what_the_shell_computes_is_named(self):
+        words = 'the walk of #7 is done, it costs $5 and `x` stays'
+        inline = "hc send t1 \"READY: $(cat <<'EOF'\n%s\nEOF\n)\"" % words
+        self.assertEqual(sends.sends_read(inline), ([('t1', 'READY: ' + words, False)], [words]))
+        self.assertEqual(sends.sends_in(inline)[0], [('t1', 'READY: ' + words)])
+        for command, computed in (("hc send t1 'costs $5'", False), ('hc send t1 "costs \\$5"', False), ('hc send t1 "a $ b"', False), ('hc send t1 "costs $5"', True),
+                                  ('hc send t1 "at $(date)"', True), ('N=$(x); hc send t1 "$N rows"', True), ('N=3; hc send t1 "$N rows"', False),
+                                  ('N=3; N+=4; hc send t1 "$N rows"', True), ('echo hi # don\'t\nhc send t1 "$N rows"', True),
+                                  ("cat > /q/m <<'E'\na $1\nE\nhc send t1 \"$(cat /q/m)\"", False), ("cat > /q/m <<'E'\na\nE\ndate >> /q/m; hc send t1 \"$(cat /q/m)\"", True)):
+            (row,), _ = sends.sends_read(command)
+            self.assertIs(row[2], computed, command)
+
     def test_a_send_noted_on_another_machine_is_found_there(self):
         machines = {'machines': [{'name': 'here', 'local': True}, {'name': 'a', 'herdr': 'box'},
                                  {'name': 'b', 'herdr': 'closed', 'runs': ['none']}]}

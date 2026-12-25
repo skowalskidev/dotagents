@@ -521,8 +521,18 @@ def test_the_watch_sends_the_kept_reports_that_are_due():
                 wake_engine.fleet_command(cmd,'/repo','sid')
             return sent.call_count, told.call_args_list, logged.call_args_list, [json.loads(line)['part'] for line in out.getvalue().splitlines()]
         check(sample('fleet-sample',return_value=[])==(1,[],[],['hooks','deploys','config-outcomes']),'each look sends what is due and says nothing')
-        count,told,logged,_ = sample('fleet-sample',return_value=['late one','late two'])
-        check([c.args[3] for c in told]==[['late one'],['late two']] and len({c.args[2] for c in told})==2 and len(logged)==1 and 'late one' not in str(logged),f'each late report is one alert: {told}')
+        count,told,_,_ = sample('fleet-sample',return_value=['late one','late two'])
+        check([c.args[3] for c in told]==[['late one'],['late two']] and len({c.args[2] for c in told})==2,f'each late report is one alert: {told}')
+        with mock.patch.dict(os.environ,AGENT_QUIET_CONTEXT_STATE=d), mock.patch.object(quiet_reports,'flush',return_value=['late one']):  # the real staging: the same words at every look
+            wake_engine.kept_reports(Path(d),'sid')
+            first=obligations.pending_context(Path(d),'sid')
+            wake_engine.kept_reports(Path(d),'sid')
+            check('late one' in str(first) and not obligations.pending_context(Path(d),'sid'),'an alert is handed out once')
+            with mock.patch.object(quiet_reports,'flush',return_value=['late two']):
+                with mock.patch.object(obligations,'context_update',side_effect=BlockingIOError):
+                    wake_engine.kept_reports(Path(d),'sid')
+                wake_engine.kept_reports(Path(d),'sid')
+            check('late two' in str(obligations.pending_context(Path(d),'sid')),'one that could not be staged comes at the next look')
         check(sample('fleet-event-sample',return_value=[])[0]==0,'an event look sends none')
         check(sample('fleet-sample',side_effect=OSError)[3]==['kept-reports','hooks','deploys','config-outcomes'],'a fault costs no other reading')
 

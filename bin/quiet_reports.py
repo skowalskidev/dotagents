@@ -6,15 +6,17 @@ Three length rules changed nothing, and a count alone changed nothing: nobody wr
 
   refusal()   before the send. The message opens with a label of contracts/agent_roles.json `messages.kinds`, or it stays here:
               its text goes into a private file of its sender, with an id and the time, and the refusal names that file.
-  settle()    after a proven send. An answer uses up the question, a summary its window and the kept texts whose ids it names.
+              An ANSWER always goes; the log says whether an open question was found.
+  settle()    after a proven send. A summary uses up its window and takes in the kept texts whose ids it names.
   remind()    bin/supervisor.py: the lead hears that its window is open.
   flush()     bin/scheduled_tasks.py, every five minutes: what is still kept FLUSH_S into a window goes out as one message per lead.
-              Not delivered, it stays kept for the next look, and LATE_S after the text was written one alert names the file.
+              Not proven, it stays kept and goes again, TRIES times a window; then, or LATE_S after the text was written, an alert.
   report      counts per day, sender role, kind and refusal, no text.   kept   this sender's waiting texts.
   off, on     the way back on this machine, at once and for running sessions; `off` lets everything kept go at the next look.
 
 Only the leads of `messages.quiet_reports.areas` writing to the Orchestrator of their own profile are judged. Programs send
-without this check, and so do his own forwarded words. A role, zone or chat that cannot be read lets the message through.
+without this check, and so do his own forwarded words. A role, zone or chat that cannot be read lets the message through, and
+so does a lead without a proven way out: flush() has not looked here for WATCH_S, or the Orchestrator is on another machine.
 """
 import argparse
 import contextlib
@@ -34,18 +36,19 @@ import atomic_file  # noqa: E402
 from agent_sends import _id  # noqa: E402
 
 REFUSED = 'NOT SENT: '   # bin/worker_liveness.py turns this opening into a denied call
-TOLD_S = 7 * 86400       # a week of summarised texts, for the check whether one came too late
+DAY_S = 86400
+TOLD_S = 7 * DAY_S       # a week of summarised texts, for the check whether one came too late
 FLUSH_S = 900            # into a window: the lead had its time, now the program sends what is left
 LATE_S = 5 * 3600        # one window missed: a kept text this old that was due is an alert
+WATCH_S = 900            # three looks of the five-minute watch: without one, nothing is held
+TRIES = 3                # sends without a receipt per window; each may have arrived
 SEND_S, LOOK_S = 15, 20  # one send may wait for a busy receiver; a look starts no further send after LOOK_S
-LAG_S = 1
+SHOWN = 300              # characters of each kept text in the program's message
+URGENT = ('blocked', 'question', 'risk', 'conflict')
 COMPUTED = re.compile(r'\s*(?:\[from [^\]]*\]\s*)?(?:REPORT:\s*)?[$`]')
 OPENER = re.compile(r'\s*(?:\[from [^\]]*\]\s*)?(?:REPORT:\s*)?', re.I)
 HC = re.compile(r'<hc from="([^"\s]+)[^"]*"[^>]*>(.*?)</hc>', re.S)
 TAGGED = re.compile(r'\s*\[from ([^\]\s]+)[^\]]*\](.*)', re.S)
-# An order without a request is settled by READY, or by DONE in the summary.
-REQUEST = re.compile(r"\?|\b(?:please|reply|answer|confirm|report|tell me|send me|give me|show me|write me|let me know|to me|"
-                     r"i need|one line|yes or no|name|which|status)\b", re.I)
 
 
 def off_file():
@@ -93,14 +96,14 @@ def short(*parts):
 
 @contextlib.contextmanager
 def box(sender):
-    """{sender, profile, kept: [{id, sender, at, to, text}], told: [...], answered, summary, reminded, tried}, changed under a lock,
+    """{sender, profile, kept: [{id, sender, at, to, text}], told: [...], answers, summary, reminded, tried}, changed under a lock,
     readable by its owner only, and replaced whole, so a killed write loses no text."""
     path = box_path(sender)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with open(os.open(path.with_suffix('.lock'), os.O_RDWR | os.O_CREAT, 0o600), 'r+', encoding='utf-8') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         data = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
-        data = {'sender': sender, 'profile': '', 'kept': [], 'told': [], 'answered': 0, 'summary': 0, 'reminded': 0, 'tried': '', **data}
+        data = {'sender': sender, 'profile': '', 'kept': [], 'told': [], 'answers': [], 'summary': 0, 'reminded': 0, 'tried': {}, **data}
         yield data
         atomic_file.write_text(path, json.dumps(data, indent=1, ensure_ascii=False), mode=0o600, encoding='utf-8')
 
@@ -109,40 +112,34 @@ def body(text, rules):
     """The words without sender tag, label and spacing: the same news under a label is the same news."""
     text = OPENER.sub('', str(text), count=1)
     labels = '|'.join(re.escape(v) for kind, data in rules['kinds'].items() for v in [*data['labels'], kind])
-    return ' '.join(re.sub(r'(?i)^(?:(?:' + labels + r')\b[\s:|,.]*)+', '', text, count=1).split())
+    return ' '.join(re.sub(r'(?i)^(?:(?:' + labels + r')\b[\s:|,.*_]*)+', '', agent_door.DECORATION.sub('', text), count=1).split())
 
 
-def asked(transcript, top, since):
-    """The Orchestrator asked this chat something after `since`. None when the chat cannot be read."""
+def open_question(transcript, top, answers, since):
+    """The Orchestrator wrote to this chat more often since `since` than this lead has answered. None when the chat cannot be read."""
     import ask_binding
-    read = False
+    read, came = False, 0
     for at, raw in ask_binding._entries(ask_binding.transcript_for(transcript)):
         read = True
-        if at <= since:
-            continue
-        came = HC.findall(raw) or [m.groups() for m in [TAGGED.match(raw)] if m]
-        if any(_id(who) == _id(top) and REQUEST.search(re.sub(r'https?://\S+', ' ', words)) for who, words in came):
-            return True
-    return False if read else None
+        if at > since:
+            came += sum(_id(who) == _id(top) for who, _ in HC.findall(raw) or [m.groups() for m in [TAGGED.match(raw)] if m])
+    return came > len(answers) if read else None
 
 
-def asked_now(transcript, top, since):
-    """asked(), read once more after a moment: the chat's file may lag behind the message that began this turn
-    (https://code.claude.com/docs/en/hooks, transcript_path)."""
-    found = asked(transcript, top, since)
-    if found is False:
-        time.sleep(LAG_S)
-        found = asked(transcript, top, since)
-    return found
+def urgent(text, rules):
+    """A label that cannot wait stands anywhere in the text, outside quotes and code."""
+    names = '|'.join(re.escape(v) for kind in URGENT for v in rules['kinds'][kind]['labels'])
+    plain = re.sub(r'(?ms)^\s*(```|~~~).*?^\s*\1', '', text)
+    return bool(re.search(r"(?m)^(?!\s*>).*?(?<![\w`\"'])(?:" + names + r')\b[*_]*\s*:', plain))
 
 
-def judge(text, at, state, rules, tz, asks):
-    """'' when the message goes now, else why not. `asks` answers whether the Orchestrator asked since the last answer."""
+def judge(text, at, state, rules, tz, computed=False):
+    """'' when the message goes now, else why not."""
     opening, kind = agent_door.message_kind(text, rules, opening=True), agent_door.message_kind(text, rules)
+    if urgent(text, rules):
+        return ''
     if opening == 'unknown':
-        return 'computed' if COMPUTED.match(text) else 'no-label'
-    if kind == 'answer':
-        return 'not-asked' if asks() is False else ''
+        return 'computed' if computed and COMPUTED.match(text) else 'no-label'
     if kind == 'summary':
         if tz:
             now, _next = windows(at, rules, tz)
@@ -158,10 +155,13 @@ WHY = {
     'no-label': 'it opens with no label.',
     'routine': 'it asks nothing of the Orchestrator now.',
     'computed': 'its label is computed by the shell, so nobody can read it before the send. Write the label itself: "READY: $(cat <file>)".',
-    'not-asked': 'the Orchestrator asked you nothing since your last ANSWER (if it did a moment ago, send this again).',
     'closed': 'a SUMMARY goes only in its window.',
     'used': 'your SUMMARY of this window is out.',
+    'kept-left-out': 'a SUMMARY names the id of each kept text.',
 }
+NOTES = ('unasked', 'no-watch', 'other-machine')
+NOT_KEPT = ('Your text is NOT kept: the shell still has to compute a part of it, so its words cannot be read before the send. Write them to a '
+            'file in a command of its own, then send "$(cat <file>)".')
 
 
 def log(**row):
@@ -170,77 +170,117 @@ def log(**row):
     orchestrator_log._append([dict(row, at=time.time())], orchestrator_log.log_path())
 
 
-def explain(why, state, path, at, rules, tz):
+def explain(why, state, path, at, rules, tz, computed=False):
     if why == 'kept-left-out':
         lines = [f"{k['id']} {' '.join(k['text'].split())[:160]}" for k in state['kept']]
         return (f"{REFUSED}{len(lines)} kept texts wait for this SUMMARY. Take each in, or leave it out on purpose, and write this line in it: "
                 f"`kept: {', '.join(k['id'] for k in state['kept'])}`. In full: {path}\n" + '\n'.join(lines))
     if why == 'computed':
-        return REFUSED + WHY[why]
+        return f'{REFUSED}{WHY[why]} {NOT_KEPT}'
     labels = ', '.join('/'.join(data['labels']) for kind, data in rules['kinds'].items() if not data.get('routine') and kind != 'summary')
     when = f", {said(windows(at, rules, tz)[1])}" if tz else ''
     return (f"{REFUSED}{WHY[why]} Open with one of {labels}. READY is a result it must act on now: merge, put to Simon, or release something "
             "or someone that waits. ANSWER carries the fact, verdict or choice it asked for, or a question back; a \"seen\", \"started\" or "
             "\"still running\" waits. A step you need from it is BLOCKED; a correction of something it or Simon acts on, or a warning inside a "
             f"good result, is RISK. A mixed text takes its most urgent label. Everything else, DONE included, belongs in your next SUMMARY{when}. "
-            f"Your text is kept in {path} and goes out by itself if no SUMMARY takes it in.")
+            + (NOT_KEPT if computed else f"Your text is kept in {path} and goes out by itself if no SUMMARY takes it in."))
 
 
 def labels(terminal):
     return terminal.get('labels') or {}
 
 
+def lead(sender, rules, get):
+    """The labels of a lead of the named areas, else {}: the first question about any message, one read for everybody else."""
+    me = labels(get(sender)) if sender else {}
+    return me if me.get('role') == 'sub-orchestrator' and me.get('area') in rules['quiet_reports']['areas'] else {}
+
+
 def upward(to, sender, rules, get):
     """'sub-orchestrator' or its config form when a lead of the named areas writes to the Orchestrator of its own profile, else ''."""
-    top, me = labels(get(to)) if sender else {}, labels(get(sender)) if sender else {}
-    if (top.get('role') != 'orchestrator' or me.get('role') != 'sub-orchestrator' or _id(to) == _id(sender)
-            or me.get('area') not in rules['quiet_reports']['areas'] or me.get('profile') != top.get('profile')):
+    me = lead(sender, rules, get)
+    top = labels(get(to)) if me and _id(to) != _id(sender) else {}
+    if top.get('role') != 'orchestrator' or me.get('profile') != top.get('profile'):
         return ''
     return ('config ' if me.get('scope') == 'config' else '') + me['role']
 
 
-def refusal(to, text, transcript='', sender=None, get=agent_door._get, now=None):
-    """Why this send waits, or ''. A fault in here lets it through: a lost warning costs more than a wrong one."""
+def looked_file():
+    return agent_door.state_dir() / 'kept' / 'looked'
+
+
+def no_way_out(to, get, at):
+    """Why a held text might never leave, or '': flush() must have looked on this machine within WATCH_S, and reach the Orchestrator here."""
+    if '/' in str(get(to).get('address') or to):
+        return 'other-machine'
     try:
-        rules = agent_door.table()
+        return '' if abs(at - looked_file().stat().st_mtime) < WATCH_S else 'no-watch'
+    except OSError:
+        return 'no-watch'
+
+
+def once(get):
+    """One read per terminal and message."""
+    import functools
+    return functools.lru_cache(None)(get)
+
+
+def refusal(to, text, sender=None, get=agent_door._get, now=None, computed=False):
+    """Why this send waits, or ''. A fault in here lets it through: a lost warning costs more than a wrong one.
+    `computed`: the shell still has to work out a part of `text`, so the words are refused and never kept."""
+    try:
+        rules, get = agent_door.table(), once(get)
         sender = os.environ.get('HC_TERMINAL_ID', '') if sender is None else sender
         role = upward(to, sender, rules, get) if enabled(rules) else ''
         if not role:
             return ''
         at, tz = time.time() if now is None else now, zone()
+        row = dict(at=at, sender=role, recipient='orchestrator', kind=agent_door.message_kind(text, rules), identity_known=True)
         with box(sender) as state:
-            why = judge(text, at, state, rules, tz, lambda: asked_now(transcript, to, state['answered']))
+            why = judge(text, at, state, rules, tz, computed)
             if not why:
                 return ''
-            if why not in ('computed', 'kept-left-out') and body(text, rules) not in [body(k['text'], rules) for k in state['kept']]:
+            unheld = no_way_out(to, get, at)
+            if not unheld and not computed and why not in ('computed', 'kept-left-out') and body(text, rules) not in [body(k['text'], rules) for k in state['kept']]:
                 state['profile'] = labels(get(sender)).get('profile', '')
                 state['kept'].append({'id': short(sender, at, text), 'sender': sender, 'at': at, 'to': to, 'text': text})
-            answer = explain(why, state, box_path(sender), at, rules, tz)
-        agent_door.append(dict(at=at, sender=role, recipient='orchestrator', kind=agent_door.message_kind(text, rules),
-                               verdict='refused', why=why, identity_known=True))
+            answer = '' if unheld else explain(why, state, box_path(sender), at, rules, tz, computed)
+        agent_door.append(dict(row, verdict='note' if unheld else 'refused', why=unheld or why))
         with contextlib.suppress(Exception):
-            log(t='quiet-refusal', why=why)
+            log(t='quiet-unheld' if unheld else 'quiet-refusal', why=unheld or why)
         return answer
     except Exception:  # noqa: BLE001
         return ''
 
 
-def settle(to, text, sender=None, get=agent_door._get, now=None, proved=True):
+def settle(to, text, sender=None, get=agent_door._get, now=None, proved=True, transcript=''):
     """What a message uses up once it is out. Never raises. Not `proved`: the send may still fail, so every kept text stays."""
     try:
         sender = os.environ.get('HC_TERMINAL_ID', '') if sender is None else sender
-        rules, at = agent_door.table(), time.time() if now is None else now
-        kind = agent_door.message_kind(text, rules)
-        if not box_path(sender).exists() and kind not in ('answer', 'summary') or not upward(to, sender, rules, get):
+        rules, at, get = agent_door.table(), time.time() if now is None else now, once(get)
+        opening, kind = agent_door.message_kind(text, rules, opening=True), agent_door.message_kind(text, rules)
+        summary, answer = 'summary' in (opening, kind), 'answer' in (opening, kind)
+        if not box_path(sender).exists() and not summary and not answer:
+            return
+        role = upward(to, sender, rules, get)
+        if not role:
             return
         with box(sender) as state:
             words = body(text, rules)
-            out = [k for k in state['kept'] if proved and (k['id'] in text if kind == 'summary' else body(k['text'], rules) == words)]
-            told(state, out, at, kind, message=short(text))
-            if kind in ('answer', 'summary'):
-                state['answered' if kind == 'answer' else 'summary'] = at
-        if kind == 'summary':
+            out = [k for k in state['kept'] if proved and (k['id'] in text if summary else body(k['text'], rules) == words)]
+            told(state, out, at, 'summary' if summary else kind, message=short(text))
+            if summary:
+                state['summary'] = at
+            if answer:
+                before = [t for t in state['answers'] if at - t < DAY_S]
+                state['answers'] = [*before, at]
+        if summary:
             log(t='quiet-summary', kept=len(out))
+        if answer:  # after the box is free: this reads the chat
+            asked = open_question(transcript, to, before, at - DAY_S)
+            log(t='quiet-answer', asked=asked)
+            if asked is False:
+                agent_door.append(dict(at=at, sender=role, recipient='orchestrator', kind='answer', identity_known=True, verdict='note', why='unasked'))
     except Exception:  # noqa: BLE001
         pass
 
@@ -309,64 +349,110 @@ def native_send(address, text):
     return bool(worker_liveness.send_receipt(worker_liveness.hc_json(['send', address, text], timeout=SEND_S)))
 
 
-def on_screen(address, mark):
+def chat_of(address):
+    """The chat file of the Claude session in this terminal, or None."""
+    import session_rotate
+    import subprocess
     import worker_liveness
-    return mark in str(worker_liveness.hc_json(['read', address], timeout=3).get('text') or '')
+    pid = (worker_liveness.hc_json(['get', address], timeout=3).get('foreground') or {}).get('pid')
+    if not pid:
+        return None
+    children = subprocess.run(['pgrep', '-P', str(int(pid))], capture_output=True, text=True, timeout=3).stdout.split()
+    for one in [pid, *children]:
+        for home in ['~/.claude', *session_rotate.login_homes()]:
+            with contextlib.suppress(OSError, ValueError, KeyError):
+                path = session_rotate.transcript(json.loads((Path(home).expanduser() / 'sessions' / f'{one}.json').read_text())['sessionId'])
+                if path:
+                    return path
+    return None
 
 
-def flush(send=native_send, get=agent_door._get, seen=on_screen, now=None):
-    """One message per lead with every kept text that is due, each by its first line. Returns the alerts: a due text older than
-    LATE_S, or a file nobody can read, once each. A text leaves the file only after a receipt, so it may come twice, never not at all."""
+def arrived(address, mark):
+    """The receiver's chat holds the mark of a message. Its screen is asked only when no chat file is found: a screen forgets, and
+    shows words that were never submitted."""
+    import ask_binding
+    import worker_liveness
+    path = chat_of(address)
+    if not path:
+        return mark in str(worker_liveness.hc_json(['read', address], timeout=3).get('text') or '')
+    with open(path, 'rb') as chat:
+        chat.seek(max(0, os.fstat(chat.fileno()).st_size - ask_binding.TAIL_BYTES))
+        return mark.encode() in chat.read()
+
+
+def flush(send=native_send, get=agent_door._get, seen=arrived, now=None):
+    """One message per lead with every kept text that is due. Returns the alerts that hold now, each in the same words at every look:
+    who hands them out (bin/scheduled_tasks.py) remembers which one was given. A text leaves the file only on a receipt or when the
+    receiver's chat shows it, so it may come twice, never not at all."""
     rules, at, alerts, began = agent_door.table(), time.time() if now is None else now, [], time.monotonic()
+    folder = looked_file().parent
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     for path in boxes():
         try:
-            state = json.loads(path.read_text(encoding='utf-8'))
-            due = [k for k in state['kept'] if k['at'] <= due_before(at, rules)]
-            sender, profile = state['sender'], state['profile']
-        except (ValueError, KeyError, TypeError):
-            aside = path.with_suffix(f'.unreadable-{int(at)}')
-            path.rename(aside)
-            alerts.append(f'kept reports cannot be read any more; the file is {aside}')
-            continue
-        except OSError:
-            continue
-        if not due:
-            continue
-        mark, done = f"quiet {short(*(k['id'] for k in due))}", False
-        try:
-            top = orchestrator(due[-1]['to'], profile, get) if time.monotonic() - began < LOOK_S else ''
-            if top and not (done := state['tried'] == mark and seen(top, mark)):
-                again = ' It may be here already: the last send got no receipt.' if state['tried'] == mark else ''
-                with box(sender) as state:
-                    state['tried'] = mark
-                done = bool(send(top, flushed(sender, due, mark, path, again)))
-        except Exception:  # noqa: BLE001  not delivered: the next look tries again
-            done = False
-        late = [k for k in due if at - k['at'] > LATE_S and not k.get('alerted')] if not done else []
+            alerts.append(hand_over(path, at, rules, send, get, seen, lambda: time.monotonic() - began < LOOK_S))
+        except Exception as error:  # noqa: BLE001  one lead's file never costs another lead its turn
+            alerts.append(f'the kept reports in {path} cannot be handled ({type(error).__name__}); none of them goes out until that is repaired')
+    alerts += [f'kept reports could not be read; they were set aside in {p}' for p in sorted(folder.glob('*.unreadable-*')) if at - p.stat().st_mtime < TOLD_S]
+    looked_file().touch(mode=0o600)
+    os.utime(looked_file(), (at, at))
+    return [a for a in alerts if a]
+
+
+def hand_over(path, at, rules, send, get, seen, time_left):
+    """Send one lead's due texts; the alert that holds now, or ''."""
+    try:
+        state = json.loads(path.read_text(encoding='utf-8'))
+        window = due_before(at, rules)
+        due, tried, sender, profile = [k for k in state['kept'] if k['at'] <= window], state['tried'], state['sender'], state['profile']
+    except (ValueError, KeyError, TypeError):
+        path.rename(path.with_suffix(f'.unreadable-{int(at)}'))
+        return ''
+    window = window if enabled(rules) else 0
+    if not due or not time_left():
+        return ''
+    top, done = orchestrator(due[-1]['to'], profile, get), []
+    if top and tried and seen(top, tried['mark']):  # it came without a receipt
+        done = [k for k in due if k['id'] in tried['ids']]
         with box(sender) as state:
-            if done:
-                told(state, [k for k in state['kept'] if k['id'] in {x['id'] for x in due}], at, 'program', mark)
-                state['tried'] = ''
-            for k in state['kept']:
-                k.update({'alerted': at} if k['id'] in {x['id'] for x in late} else {})
-        if late:
-            alerts.append(f"{len(late)} kept reports of {sender}, the first of {dt.datetime.fromtimestamp(late[0]['at'], zone()):%d %b %H:%M}, are over "
-                          f"{LATE_S // 3600} hours old and the Orchestrator cannot be reached; they are in {path}")
+            program_told(state, done, at, tried['mark'])
+        due = [k for k in due if k not in done]
+    mark = f"quiet {short(*(k['id'] for k in due))}"
+    count = tried['count'] if tried and (tried['mark'], tried['window']) == (mark, window) else 0
+    given_up = count >= TRIES
+    if due and top and not given_up:
+        with box(sender) as state:  # first: a try that cannot be written down is not made
+            state['tried'] = dict(mark=mark, ids=[k['id'] for k in due], window=window, count=count + 1)
         with contextlib.suppress(Exception):
-            log(t='quiet-flush', kept=len(due), delivered=done, late=len(late))
-    return alerts
+            if send(top, flushed(sender, due, mark, path, bool(tried))):
+                with box(sender) as state:
+                    program_told(state, due, at, mark)
+                done, due = done + due, []
+    waits = [k for k in due if given_up or at - k['at'] > LATE_S]
+    with contextlib.suppress(Exception):
+        log(t='quiet-flush', kept=len(done) + len(due), delivered=not due, late=len(waits))
+    return (f"{len(waits)} kept reports of {sender}, the first of {dt.datetime.fromtimestamp(waits[0]['at'], zone()):%d %b %H:%M}, have not provably "
+            f"reached the Orchestrator; they stay in {path}") if waits else ''
 
 
-def flushed(sender, due, mark, path, again=''):
-    tz = zone()
-    first = lambda text: next((x for x in (OPENER.sub('', line, count=1).strip() for line in text.splitlines()) if x), '')  # noqa: E731
-    lines = [f"{k['id']} {dt.datetime.fromtimestamp(k['at'], tz):%d %b %H:%M} {first(k['text'])[:160]}" for k in due]
-    return (f"[from quiet-reports] {len(due)} kept reports of {sender}, sent by the program because no SUMMARY took them in ({mark}).{again} "
-            f"First lines only; in full: {path}\n" + '\n'.join(lines))
+def program_told(state, out, at, mark):
+    ids = {k['id'] for k in out}
+    told(state, [k for k in state['kept'] if k['id'] in ids], at, 'program', mark)
+    state['tried'] = {}
+
+
+def flushed(sender, due, mark, path, again):
+    def shown(text):
+        words = ' '.join(OPENER.sub('', text, count=1).split())
+        return words[:SHOWN] + ('…' if len(words) > SHOWN else '')
+    lines = [f"{k['id']} {dt.datetime.fromtimestamp(k['at'], zone()):%d %b %H:%M} {shown(k['text'])}" for k in due]
+    return (f"[from quiet-reports] {len(due)} kept reports of {sender}, sent by the program because no SUMMARY took them in ({mark})."
+            + (' It may be here already: an earlier send got no receipt.' if again else '')
+            + f" Up to {SHOWN} characters of each; in full: {path}\n" + '\n'.join(lines))
 
 
 def report(days, now=None):
-    """[{day, sender, kind, passed, refused: {why: n}}] of the messages to an Orchestrator, and one row for unread roles."""
+    """[{day, sender, kind, passed, refused: {why: n}, noted: {why: n}}] of the messages to an Orchestrator, and one row for unread
+    roles. Noted: an ANSWER with no open question, and what passed because nothing could be held."""
     rows, by, tz, known = agent_door.rows(days, now), {}, zone(), set(agent_door.table()['kinds'])
     if rows is None:
         raise ValueError('unobserved counter source')
@@ -376,10 +462,11 @@ def report(days, now=None):
         kind = row.get('kind') if row.get('kind') in known else 'unknown'
         sender = row['sender'] if row.get('sender') in agent_door.NAMES else 'unread'
         day = f"{dt.datetime.fromtimestamp(row['at'], tz):%Y-%m-%d}"
-        out = by.setdefault((day, sender, kind), dict(day=day, sender=sender, kind=kind, passed=0, refused={}))
-        if row.get('verdict') == 'refused':
-            why = row.get('why') if row.get('why') in (*WHY, 'kept-left-out') else 'other'
-            out['refused'][why] = out['refused'].get(why, 0) + 1
+        out = by.setdefault((day, sender, kind), dict(day=day, sender=sender, kind=kind, passed=0, refused={}, noted={}))
+        if row.get('verdict') in ('refused', 'note'):
+            why = row.get('why') if row.get('why') in (*WHY, *NOTES) else 'other'
+            counts = out['refused' if row['verdict'] == 'refused' else 'noted']
+            counts[why] = counts.get(why, 0) + 1
         else:
             out['passed'] += 1
     return [by[key] for key in sorted(by)]
