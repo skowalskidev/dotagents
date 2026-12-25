@@ -449,10 +449,10 @@ A number no log or chat holds reads `unread` with its reason, never 0 and never 
 | 3 | model turns per request, middle case | 5 or fewer | the chat |
 | 4 | real-use checks due that day and read by then | 100% | `state/outcomes.json` |
 | 5 | standard and deep PRs with a valid reuse table | 100% | the newest `reuse-kpi` row |
-| 6 | points marked match by someone else | 100% | no log holds them yet |
+| 6 | points marked match by someone else | 100% | the marks of `ask_audit.py works`, which refuses the builder's own; an unmarked point is no match |
 | 7 | business picks showing LTV:CAC and revenue per user | 100% | the newest `kpi_verdict.py replies` row |
 | 8 | lines removed or reworded without a reason | 0 | the land history (the land check refuses them) |
-| 9 | rules written twice | 0 | no log counts them yet |
+| 9 | rules written twice | 0 | rows of `contracts/rule_map.json` with two owners (`config_text.py map --list two-owners`) |
 | 10 | landed changes naming all ten | 100% | the land history and the commit bodies |
 
 Beside the ten, per chat: share of replies to him over 120 words (`reply_shape.py`), replies with a bare PR
