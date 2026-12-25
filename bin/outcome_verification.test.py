@@ -740,6 +740,9 @@ class PastTheirDate(unittest.TestCase):
         import kpi
         self.old(ident,history=[dict(result='parked',at=150)]+row['history'])
         self.assertEqual(kpi.checks_read(outcome.read(),0,10**6),(0,1),'neither the wait nor the closing is a reading')
+        waits=dict(state='pending',due_at=500,history=[dict(result='parked',at=150)])
+        self.assertEqual(kpi.checks_read(dict(a=waits),0,1000),(0,1),'a check put off is due and not read')
+        self.assertEqual(kpi.checks_read(dict(a=dict(waits,history=waits['history']+[dict(result='pass',at=400)])),0,1000),(1,1))
         named=outcome.register('chat','a','the export opens','read the export page',now=100000)
         self.assertEqual((named['state'],named['first_due_at'],named['history'][-1]['was']),('pending',100+86400,self.GENERIC))
 

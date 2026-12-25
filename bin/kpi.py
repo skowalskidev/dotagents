@@ -453,8 +453,9 @@ def _reading(number, value=None, unread="", none=""):
     return {"value": value, "miss": value < worst if higher else value > worst}
 
 
-# Entries bin/outcome_verification.py writes about a row itself: a new owner, a new name, a row that named no result.
-NO_READING = frozenset(("owner", "named", "no result was named"))
+# Entries bin/outcome_verification.py writes about a row itself: a new owner, a new name, a row that named no result, a check
+# put off. A check put off counted as read until 25 Dec 2026: 34 of 36 for the day before, 15 of 36 without them.
+NO_READING = frozenset(("owner", "named", "no result was named", "parked"))
 
 
 def checks_read(records, start, end):
