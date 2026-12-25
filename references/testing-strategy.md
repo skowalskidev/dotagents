@@ -354,8 +354,9 @@ a check outside money, access and data failed. The line names a failure first, a
 runs the checks. Only this still holds it: changed files that touch money, access or data, with no result, a seen failure or an open
 finding. The name of a row alone never holds; it goes out as an alert. Run the command it names at once.
 An order for a class of changes, or none, changes nothing. An order waits only for what a record says: the condition the intake wrote
-down, met by the PASS on this commit, or another pull request he names by number, met by its merge. Words that only look like a
-condition ("as soon as possible", "after the review") hold nothing and go out as an alert with the merge. An order
+down, met by the PASS on this commit whatever he names, or another pull request he names by number, met by its merge. A closed list of
+phrases is no condition ("as soon as possible", "when you can", "if possible", "once and for all", "and after deploy <next step>":
+`IDIOM` in `bin/decision_ledger.py`) unless something else beside it reads like one. An order
 counts only for the repository its link names, else the project he typed it in, from whichever folder the merge runs. Each hold on his
 order leaves a `merge-order-held` row and tells the config lead at once. `HIS_ORDER_HOLDS` in `bin/merge_record.py` turned to
 False makes every such hold a note plus an alert.

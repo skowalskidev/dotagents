@@ -677,18 +677,37 @@ def only_awaited(number, quote):
     return number in AFTER_PR.findall(quote) and len(re.findall(rf"(?:#|/pull/|\bprs?\s*){number}\b", quote, re.I)) == 1
 
 
-def by_words_alone(order):
-    """Does this order count at once by its row? `now` does. `when_ready` does too where the intake wrote it for any if, when or after
-    in his sentence and not for the checks: "as soon as possible" and "after Anna approved" look the same to it."""
-    condition = str(order.get("condition") or "now")
-    return condition == "now" or condition == "when_ready" and not _typed().CONDITIONAL_RE.search(order_words(order))
+# The closed list of phrases that read like a condition and are none. The ones that go on ("when you can confirm it") count only at the
+# end of their clause; "after that ..." only as a next step behind the merge of this pull request, never before it.
+IDIOM = re.compile(r"\b(?:as soon as possible|asap|once and for all|(?:when(?:ever)? you (?:can|get a chance)|if possible|if you (?:have not|haven't) already)"
+                   r"(?=\s*(?:$|[,.;:!)]|https?:|#\d|/|please\b|thanks\b)))", re.I)
+NEXT_STEP = re.compile(r"(?:,|\band\b|\bthen\b)\s*(?:and\s+|then\s+)?(?:after (?:the )?deploy|after that|afterwards)\b,?(?=\s+[a-z]+)"
+                       r"(?!\s+(?:is|are|was|were|has|have|had|goes|went|comes|works?|succeed\w*|finish\w*|pass\w*|complete\w*|land\w*|merg\w*)\b)", re.I)
+BESIDE = re.compile(r"\b(?:until|till|only|first)\b", re.I)
+
+
+def without_idioms(order, quote):
+    """(his sentence without the phrases of the closed list, was one there?)."""
+    named = re.search(rf"(?:#|/pull/|\b){re.escape(str(order.get('target') or order.get('pr') or ''))}\b", quote)
+    verb = re.search(r"\bmerg", quote, re.I)
+    behind = max(verb.start() if verb else len(quote), named.start() if named else 0)
+    rest = IDIOM.sub(lambda m: " " * len(m[0]), quote)
+    rest = NEXT_STEP.sub(lambda m: " " * len(m[0]) if m.start() > behind else m[0], rest)
+    return rest, rest != quote
+
+
+def only_idioms(order):
+    """Does `when_ready` stand on this row for a phrase of the closed list alone? Anything else that reads like a condition beside it waits."""
+    t = _typed()
+    rest, found = without_idioms(order, str(order.get("quote") or "").translate(t.APOSTROPHES))
+    return found and not (t.order_conditions(rest) or t.CONDITIONAL_RE.search(rest) or BESIDE.search(rest))
 
 
 def order_waits(order, state, passed=False, merged=()):
     """What his merge order still waits for, or "" when it counts now. Only a record makes it wait: another pull request he names by
     number, until it is merged (`merged`, or in this ledger), and the `condition` the intake wrote on the row. The checks are met by
-    their PASS on this commit (`passed`); a condition in free words only he can say is met. What a pattern alone finds in his
-    sentence holds nothing (order_doubt)."""
+    their PASS on this commit (`passed`); a condition in free words only he can say is met. `when_ready` waits whatever his sentence
+    names, but for the closed list (only_idioms). What a pattern finds behind a `now` holds nothing (order_doubt)."""
     t, condition = _typed(), str(order.get("condition") or "now")
     quote, number = order_words(order), str(order.get("target") or order.get("pr") or "")
     if only_awaited(number, quote):
@@ -696,7 +715,7 @@ def order_waits(order, state, passed=False, merged=()):
     for other in AFTER_PR.findall(quote):
         if other != number and other not in merged and not any(d.get("pr") == other and d.get("action") == "merge" and d.get("status") == "executed" for d in state.values()):
             return f"#{other} is merged"
-    if by_words_alone(order):
+    if condition == "now" or condition == "when_ready" and only_idioms(order):
         return ""
     if condition not in ("when_ready", "when_done", FINISH_LINE):  # the model step's own words for it
         named = t.order_conditions(condition) or ([] if t.CONDITIONAL_RE.search(condition) else [condition])
@@ -706,10 +725,10 @@ def order_waits(order, state, passed=False, merged=()):
 
 
 def order_doubt(order):
-    """The words of an order that counts at once, but may name a condition no record can show; "" for none."""
-    if not by_words_alone(order):
+    """The words of an order whose row says `now`, but that may name a condition; "" for none."""
+    if str(order.get("condition") or "now") != "now":
         return ""
-    t, quote = _typed(), order_words(order)
+    t, quote = _typed(), without_idioms(order, order_words(order))[0]
     found = t.order_conditions(quote) or [m[0] for m in [t.CONDITIONAL_RE.search(quote)] if m]
     return found[0][:100] if found else ""
 

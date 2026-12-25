@@ -4921,7 +4921,8 @@ CONTRACTS: dict[str, dict] = {
             "nobody can read hold it with one command. HIS_ORDER_HOLDS in bin/merge_record.py set to False makes each of these holds a note, "
             "an alert in it and a row due at once.",
             "His order waits only for what a record says: the condition the intake wrote on its row (the checks, met by the PASS on the commit, "
-            "or free words) and another pull request named by number, met by its merge. A condition only a pattern finds in his sentence is an alert.",
+            "or free words) and another pull request named by number, met by its merge. A phrase of the closed list in bin/decision_ledger.py "
+            "(as soon as possible, when you can, a next step after the deploy) is none; behind a row that says now, a condition only a pattern finds is an alert.",
             "An order counts for the repository its link names, else a followed one he calls by name, else the project of the message, and from "
             "whichever folder the merge runs: the ledgers of all followed projects are read.",
             "Each hold on his order leaves one merge-order-held row (number, commit, order, reason, files, seconds) and, once per commit and reason, a row "

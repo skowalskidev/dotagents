@@ -467,23 +467,48 @@ class WhatHisWordsSay(Ordered):
             self.assertIn(f"o8{n} counts once a record shows: {waits}", self.merge(order)[0])
             decision_ledger.append(self.shop, {"t": "cancel", "id": f"o8{n}", "reason": "x"})
 
-    def test_words_alone_never_hold_his_order(self):
+    def test_whatever_else_reads_like_a_condition_waits_for_the_pass(self):
         order = MERGE.replace("merge 7", "merge 8")
-        plain = ("merge #8", "merge #8 asap", "merge #8 for the design project", "merge #8, the last one of the onboarding project", "merge #8 and tell me when it's done",
-                 "merge #8 and tell me once #6 is merged", "merge #8 /pack:run-when-green")
-        named = ("merge #8 as soon as possible", "merge #8 when you can", "merge #8 if possible", "merge #8 if you have not already", "merge #8 once and for all",
-                 "merge #8 and after deploy smoke it", "merge #8 even if the checks fail", "merge #8 once Alex approves", "merge #8 but ensure nothing regresses")
-        for words in plain + named + ("merge #8, after that start #9",):
+        for words in ("merge it #8 after Anna approved", "merge #8 as soon as possible after Anna approved", "merge #8 once Alex approves", "merge #8 but ensure nothing regresses",
+                      "merge #8 when readt", "merge #8 if that's the correct call", "merge #8 even if the checks fail", "merge #8 when you can confirm that Anna agreed",
+                      "merge #8 if possible regressions are ruled out", "merge #8 if you have not already heard from Anna", "merge #8 when you get a chance to test it",
+                      "merge #8 when you can, once Anna approved", "merge #8 as soon as possible but not until Anna agrees", "after that merge #8", "merge #8 after deploy",
+                      "merge #8, after that is done", "merge #8 and after deploy finishes", "merge #8 after that start of the sale", "merge #7, after that start #8",
+                      "merge #8 and after deploy smoke it if it is green", "merge #8 asap when all checks pass"):
             for d in self.typed(words):
                 if d["pr"] == "8":
-                    why, note = self.merge(order)
-                    self.assertEqual((why, "ALERT: his words may name a condition" in note), ("", words not in plain), words)
+                    self.assertEqual(d["condition"], "when_ready", words)
+                    self.assertIn("counts once a record shows: its checks pass on this commit", self.merge(order)[0], words)
                 decision_ledger.append(self.shop, {"t": "cancel", "id": d["id"], "reason": "x"})
+        self.typed("merge #8 after Anna approved")
+        self.gate("Reuse: no table", pr=8)
+        with patch.object(mr, "judge", return_value=(True, [])), patch.object(guard, "feature_gap", return_value="Feature criteria: one was added"):
+            self.assertIn("merges on his order", self.merge(order)[1], "the PASS is what it waited for")
+
+    def test_the_closed_list_holds_no_order(self):
+        order = MERGE.replace("merge 7", "merge 8")
+        plain = ("merge #8", "merge #8 for the design project", "merge #8, the last one of the onboarding project")
+        idioms = ("merge #8 as soon as possible", "merge #8 ASAP", "merge #8 when you can", "merge #8 whenever you can, thanks", "merge #8 when you get a chance", "merge #8 if possible",
+                  "merge #8 if you have not already", "merge #8 if you haven\u2019t already.", "merge #8 once and for all", "merge #8 and after deploy smoke it",
+                  "merge #8, after that start #9", "merge #8 and afterwards tell Alex", "as soon as possible merge #8 and after the deploy open the page")
+        for words in plain + idioms:
+            for d in self.typed(words):
+                if d["pr"] == "8":
+                    self.assertEqual(self.merge(order)[0], "", words)
+                    self.assertNotIn("ALERT", self.merge(order)[1], words)
+                decision_ledger.append(self.shop, {"t": "cancel", "id": d["id"], "reason": "x"})
+        for n, (words, counts) in enumerate((("merge #8 asap", True), ("merge #8 and afterwards tell Alex", True), ("merge #8", False))):
+            self.order(pr="8", ident=f"w{n}", quote=words, condition="when_ready")
+            self.assertEqual(self.merge(order)[0] == "", counts, "the row says when_ready: " + words)
+            decision_ledger.append(self.shop, {"t": "cancel", "id": f"w{n}", "reason": "x"})
+        (self.dir / "landing-gates.jsonl").unlink()
+        for row in self.alerted():
+            obligations.store_add(self.dir / "home", {"t": "close", "id": row["id"], "ts": time.time(), "evidence": "x"})
         self.order(pr="8", ident="n8", quote="merge #8", condition="when_done")
         self.order(pr="8", ident="o8", quote="merge #8 when all checks pass")
         self.assertIn('his words may name a condition: "when all checks pass"', self.merge(order)[1], "the row says now")
         self.assertEqual((mr.events("merge-order-held"), self.alerted()), ([], []))
-        self.order(pr="8", ident="p8", quote="merge #8")
+        self.order(pr="8", ident="p8", quote="merge #8 once and for all")
         self.assertNotIn("ALERT", self.merge(order)[1], "his plain order for it leaves no doubt")
         self.files.return_value = ["src/checkout/pay.ts"]
         self.assertIn("his order p8 stands, but it touches money", self.merge(order)[0])
@@ -604,14 +629,14 @@ class WhatThePullRequestTouches(Ordered):
         for name in ("src/checkout/pay.ts", "db/migrations/1.sql", "app/login.tsx", "ios/App/Paywall.swift", "server/permissions.ts", "jobs/backfill-users.ts",
                      "firestore.rules", "storage.rules", "src/roles.ts", "src/rls.ts", "src/admin/users.ts", "src/middleware.ts", "src/coupon.ts", "src/discount.ts",
                      "src/cart/items.ts", "src/total.ts", "src/tax.ts", "src/fees.ts", "src/balance.ts", "src/paymentintent.ts", "src/stripeclient.ts", "src/orders/list.ts",
-                     "functions/transfer.ts", "src/auth/session.ts", "src/authsession.ts", "src/account/delete.ts", "src/access-control.ts", "src/rowLevelSecurity.ts",
+                     "functions/bank-transfer.ts", "src/bank/transfer.ts", "src/transferBank.ts", "src/payment-transfer.ts", "src/payouttransfers.ts", "src/stripe/transfer.ts", "src/auth/session.ts", "src/authsession.ts", "src/account/delete.ts", "src/access-control.ts", "src/rowLevelSecurity.ts",
                      "src/userpermissions.ts", "src/adminpanel.ts", "src/crypto/keys.ts", "src/guards/owner.ts", "src/i18n/checkout.ts", "src/locales/priceFormat.ts",
                      "src/role.ts", "app/roles.tsx", "app/credit-refund.tsx", "src/iap/Store.swift", "src/signIn.ts", "src/webHook.ts", "server/HTTPAuth.swift", "db/seed.ts", "src/schema.ts", ".env.production", "src/bulk-import.ts"):
             self.assertEqual(gate.value_files([name]), [name])
         for name in ("ios/App/Button.swift", "src/author.ts", "tests/checkout_test.ts", "docs/billing.md", "src/button.css", "assets/checkout/intro.mp4", "public/pricing/hero.png",
                      "locales/en/billing.txt", "locales/en/billing.json", "newsletter/subscribe.css", "src/authors.ts", "src/payloads.ts", "src/session-replay.ts", "lib/dependency-injection.ts",
                      "src/capricorn.ts", "admin-site/pages/home.tsx", "app/privacy-policy/page.tsx", "data/schemas/x.json", ".env.example",
-                     "src/aria-role.ts", "app/policy-page.tsx", "app/charge-battery-icon.tsx", "app/credit.tsx", "locales/en/checkout.po", "blog/transfer-tips.mdx",
+                     "src/aria-role.ts", "app/policy-page.tsx", "app/charge-battery-icon.tsx", "app/credit.tsx", "locales/en/checkout.po", "blog/pricing-tips.mdx", "functions/transfer.ts", "lib/transfer-ratios.ts",
                      "src/stripes.ts", "src/session.ts", "src/reorders.ts", "src/guards.md"):
             self.assertEqual(gate.value_files([name]), [])
 
