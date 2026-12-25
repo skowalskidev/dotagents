@@ -248,6 +248,8 @@ CRITERIA: list[tuple[str, str]] = [
      "An empty Postgres built from supabase/migrations gives exactly supabase/SCHEMA.md and keeps its claim, once-only and row rules (bin/config_schema.test.py); other machines print SKIP and the home machine runs it."),
     ("config-schema-survives-faults",
      "25 workers finish every task once through a server crash and an outage, no login touches another's rows, and a dump restores into a fresh server (bin/config_schema_faults.test.py); other machines print SKIP and the home machine runs it."),
+    ("config-db-keeps-profiles-apart-and-loses-no-write",
+     "bin/config_db.py reaches only the database of the folder's profile, passes text through unchanged and keeps writes while the server is away (bin/config_db.test.py); other machines print SKIP and the home machine runs it."),
     ("design-board-passes-its-own-test",
      "The design board builds, round-trips and is judged in a real browser; a machine without one prints SKIP and the home machine runs it."),
     ("visual-check-passes-its-own-test",
@@ -662,6 +664,7 @@ REQUIRES: dict[str, str] = {
     "node24-shell-runtime": "zsh-login",                               # the zsh runtime snippet
     "config-schema-rebuilds-clean": "macos",                           # the home machine holds the Postgres image
     "config-schema-survives-faults": "macos",
+    "config-db-keeps-profiles-apart-and-loses-no-write": "macos",
     "design-board-passes-its-own-test": "node-playwright",             # skips its browser half without it
     "visual-check-passes-its-own-test": "node-playwright",
     "mockup-shell-passes-its-own-test": "uv",                          # Python Playwright through uv
@@ -4313,6 +4316,11 @@ def check_config_schema_survives_faults() -> None:
     with concurrent.futures.ThreadPoolExecutor() as pool:
         for result in pool.map(group, ("Rights", "Workers", "Restore")):
             check(result.returncode == 0, "bin/config_schema_faults.test.py failed:\n" + result.stderr[-3000:])
+
+
+def check_config_db_keeps_profiles_apart_and_loses_no_write() -> None:
+    result = run(["/usr/bin/python3", str(ROOT / "bin/config_db.test.py")], env={**os.environ, "CONFIG_DB_REQUIRED": "1"})
+    check(result.returncode == 0, "bin/config_db.test.py failed:\n" + result.stderr[-3000:])
 
 
 def check_mockup_shell_passes_its_own_test() -> None:

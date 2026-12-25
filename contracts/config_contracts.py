@@ -342,6 +342,19 @@ CONTRACTS: dict[str, dict] = {
             "The rebuild container ends itself after 10 minutes when a killed run could not remove it.",
         ],
     },
+    "bin/config_db.py": {
+        "mission": "Every agent reads and writes the shared records of its own profile, and an outage loses no write.",
+        "purpose": "One command with read, do and add over the config database, through psql and Postgres' own connection "
+                   "files; the folder picks the profile and the profile picks the database.",
+        "criteria": [
+            "The profile comes from bin/boundaries.py for the current folder; no option or login value reaches another profile's database (bin/config_db.test.py).",
+            "Table, column and function names pass one pattern and values go in as quoted text over stdin, never in the process list; text with quotes, backslashes, psql variables and line breaks arrives unchanged.",
+            "While the database is away, writes that stand on their own wait in a mode-700 folder and go out oldest first, each once; reads, claims, trials and merge decisions exit 75 instead.",
+            "A waiting write the database refuses is kept under refused/ and named on stderr by the call that sent it.",
+            "It never reads the password file, never prints a password and drops every PG setting of the calling project.",
+            "Python 3.9+, standard library plus psql; a missing psql is named with its install command and writes wait.",
+        ],
+    },
     "bin/atomic_file.py": {
         "mission": "No session or hook crashes, or loses a state file, because another session wrote the same file at the same moment.",
         "purpose": "The one atomic-replace writer for shared state files: a mkstemp temp beside the target, fsync, chmod, os.replace, and the temp removed on any error.",
