@@ -184,6 +184,8 @@ class SleepQuiet(unittest.TestCase):
         self.assertEqual((after['machines'][0]['audit']['os'], after['machines'][0]['audited_at']), ('fresh', 'now'))
         self.assertEqual(after['machines'][0].get('role'), before['machines'][0].get('role'))
         self.assertEqual((after['machines'][1:], after['cpu_models']), (before['machines'][1:], {'m': 1}))
+        row = json.loads(Path(os.environ['AGENT_ORCHESTRATOR_LOG']).read_text().splitlines()[-1])
+        self.assertEqual((row['t'], row['lost'], row['kept']), ('registry-saved', 0, len(before['machines'])))
 
     def test_nothing_reaches_a_sleeping_machine_through_either_door(self):
         self.laptop['ssh'], self.server['ssh'] = 'user@laptop.invalid', 'user@server.invalid'

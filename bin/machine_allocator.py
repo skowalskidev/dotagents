@@ -3280,6 +3280,9 @@ def save_audits(data, names):
                     machine[key] = row[key]
     if any(m['name'] in fresh for m in kept['machines']):
         write_registry(kept)
+        import orchestrator_log
+        left = {m['name'] for m in read_registry()['machines']}
+        orchestrator_log.signal('registry-saved', lost=len({m['name'] for m in kept['machines']} - left), kept=len(left))
 
 
 def live_loads(data):
