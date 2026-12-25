@@ -66,23 +66,29 @@ def phone_checks(root):
     pages = {"good": PHONE_PAGE,
              "covered": PHONE_PAGE.replace('<h1 style="', '<h1 style="position:absolute;top:0;left:0;right:0;height:70px;'),
              "text": PHONE_PAGE.replace('<p style="margin:16px">', '<div style="margin:16px;height:20px;width:90px;overflow:hidden;white-space:nowrap">Everything in one long line</div>'
-                                        '<h2 style="margin:0 16px">Second headline</h2><p style="margin:-30px 16px 0">').replace("<span class=tag style=\"", "<span class=tag style=\"width:50px;"),
+                                        '<h2 style="margin:0 16px">Second headline</h2><p style="margin:-30px 16px 0">').replace("<span class=tag style=\"", "<span class=tag style=\"width:50px;")
+             # below the fold, centred by a transform, under a panel: it scrolls in, so it is owed a tap
+             + "<div style='position:relative;height:120px'><button style='position:absolute;left:50%;top:20px;transform:translateX(-50%)'>Later</button><div style='position:absolute;inset:0;background:#c33'></div></div><div style='height:60px'></div>",
              "locked": PHONE_HEAD + "<style>html,body{height:100%;overflow:hidden}</style>" + INK + "<button>Top</button><div style='height:900px'></div><p>Terms far below</p><button>No thanks</button>",
              "wide": PHONE_PAGE.replace('<p style="margin:16px">', '<div style="width:520px;height:10px"></div><p style="margin:16px">'),
              "shifted": PHONE_PAGE.replace('<h1 style="', '<h1 style="padding-top:84px;').replace("<button>Menu</button>", ""),
              # Healthy too: a tall card partly under a fixed bar, a page behind an open dialog, words an opaque panel hides.
+             # twenty buttons under a fixed bar on a page that scrolls smoothly: some are freed only once the scroll has arrived
+             "smooth": PHONE_HEAD + "<style>html{scroll-behavior:smooth}</style>" + "".join(f"<button style='display:block;margin:0 16px 16px'>Item {i}</button>" for i in range(20))
+             + "<div style='height:80px'></div><nav style='position:fixed;left:0;right:0;bottom:0;height:56px;background:#eee'><button>Menu</button></nav>",
              "bar": PHONE_PAGE.replace('<div style="height:900px"></div>', '<div style="height:900px"></div><a href="#b" style="display:block;height:560px">A tall card</a>')
                               .replace("bottom:0;height:50px", "bottom:0;height:200px").replace('<div style="height:60px"></div>', '<div style="height:240px"></div>'),
              "dialog": PHONE_PAGE + '<div role=dialog aria-modal=true style="position:fixed;inset:0;background:#fff;z-index:9"><button style="margin:80px">Yes</button></div>',
              "panel": PHONE_PAGE.replace('<p style="margin:16px">', '<div style="position:relative;height:0;z-index:3"><div style="position:absolute;left:0;right:0;top:-50px;height:44px;background:#fff">'
                                          'Panel words over it</div></div><p style="margin:16px">'),
              # Healthy as people build them: parked skip links, a closed drawer and fold, a box drawn over its field, words for screen readers, big and small in one price.
-             "usual": PHONE_PAGE.replace("<h1 ", "<a href='#m' style='position:absolute;left:-9999px'>Skip</a><a href='#m' style='position:absolute;top:0;left:8px;transform:translateY(-120%)'>Skip</a><h1 ", 1)
+             "usual": PHONE_PAGE.replace("bottom:0;height:50px", "bottom:0;z-index:1;height:50px").replace("<h1 ", "<a href='#m' style='position:absolute;left:-9999px'>Skip</a><a href='#m' style='position:absolute;top:0;left:8px;transform:translateY(-120%)'>Skip</a><h1 ", 1)
              + "<nav style='position:fixed;top:0;bottom:0;right:0;width:240px;transform:translateX(100%);background:#fff'><a href='#1'>Home</a></nav>"
                "<nav style='position:fixed;top:0;bottom:0;left:0;width:240px;transform:translateX(-100%);background:#fff'><a href='#2'>Help</a></nav>"
                "<div style='max-height:0;overflow:hidden'><p>Because. <a href='#x'>Read more</a></p></div><div role=dialog aria-modal=true style='position:fixed;inset:0;visibility:hidden'><button>Yes</button></div>"
                "<label style='display:flex;margin:16px;position:relative'><input type=checkbox style='position:absolute;opacity:0;width:20px;height:20px;margin:0'><span style='position:relative;width:20px;height:20px;background:#ddd'></span> I agree</label>"
                "<div style='margin:16px;padding:8px 12px;border:1px solid #999;border-radius:12px;width:140px'><span style='font-size:36px'>$9</span><span style='font-size:12px'>/month</span></div>"
+               "<div style='position:relative;margin:16px'><button>Save</button><ul style='position:absolute;inset:0;margin:0;opacity:0;pointer-events:none;background:#fff'><li>Rename</li></ul></div>"
                f"<button style='margin:16px'>i<span style='{SR_ONLY}'><span>Close dialog now</span></span></button><div style='height:60px'></div>",
              "behind": PHONE_PAGE.replace('<p style="margin:16px">', '<div style="width:90px;overflow:hidden;white-space:nowrap">Everything in one long line</div><p style="margin:16px">')
              + '<div role=dialog aria-modal=true style="position:fixed;inset:0;background:#fff;z-index:9"><button style="margin:80px">Yes</button></div>',
@@ -92,7 +98,11 @@ def phone_checks(root):
              f"<input type=radio style='{SR_ONLY}'> Yearly</label></div>" + INK + "<button style='font:16px sans-serif;margin:16px;width:140px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis'>Start for $99.99 a year</button><p style='width:520px;white-space:nowrap'>This price is nineteen dollars each month and renews every month until you cancel it</p>"
              "<div style='height:900px'></div><div role=dialog aria-modal=true style='position:fixed;left:0;right:0;bottom:0;background:#eee'><button>Accept</button></div>",
              "held": PHONE_HEAD + INK + "<button style='position:absolute;bottom:20px;left:16px;width:200px'>Restore purchase</button><div style='position:fixed;left:0;right:0;bottom:0;height:40px;background:#000'></div>",
+             # a sheet with its own scroll, scrolled halfway: its X is above and its pay button, centred by a transform, below; both scroll in and both are covered
+             "sheet": PHONE_HEAD + "<div style='position:fixed;inset:0;overflow:auto' id=s><div style='position:relative;height:60px'><button aria-label=Close>x</button><div style='position:absolute;inset:0;background:#c33'></div></div>" + INK
+             + "<div style='height:1500px'></div><div style='position:relative;height:90px'><button style='position:absolute;left:50%;transform:translateX(-50%)'>Pay</button><div style='position:absolute;inset:0;background:#c33'></div></div></div><script>s.scrollTop=300</script>",
              "empty": PHONE_HEAD + INK + "<p>Nothing to tap</p>"}
+    pages["text twice"] = pages["text"].replace("<h2 ", '<div style="margin:16px;height:20px;width:90px;overflow:hidden;white-space:nowrap">Everything in one long line</div><h2 ', 1)
     for name, html in pages.items():
         assert name == "good" or html != PHONE_PAGE, name
         (root / (name + ".html")).write_text(html)
@@ -100,9 +110,9 @@ def phone_checks(root):
     jobs = {name: [page(name)] for name in pages}
     jobs.update({"unnamed": [page("shifted"), "--against", page("good")], "all named": [page("shifted"), "--against", page("good"), "--moved", "*=taller headline", "--moved", "Menu=the bar has no menu"],
                  "star only": [page("shifted"), "--against", page("good"), "--moved", "*=taller headline"], "repair": [page("good"), "--against", page("covered")],
-                 "old words": [page("text"), "--against", page("text")], "no page before": [page("good"), "--against", str(root / "nowhere.html")],
+                 "old words": [page("text twice"), "--against", page("text twice"), "--tap-skip", "button=not of this case"], "one more": [page("text twice"), "--against", page("text"), "--moved", "*=longer", "--tap-skip", "button=not of this case"], "no page before": [page("good"), "--against", str(root / "nowhere.html")],
                  "skipped": [page("locked"), "--tap-skip", "button=swiped"]})
-    del jobs["shifted"]
+    del jobs["shifted"], jobs["text twice"]
     with ThreadPoolExecutor(3) as pool:
         got = dict(zip(jobs, pool.map(lambda kv: run(*kv[1], "--out", str(root / ("o-" + kv[0].replace(" ", "-"))), "--phones", cwd=str(root)), jobs.items())))
     if any("webkit did not launch" in r.stderr for r in got.values()):
@@ -132,16 +142,19 @@ await Promise.all(["good", "covered"].map(async (name) => { const rows = [];
         "a run in one engine is no check": of_spec["half"].returncode == 2 and "lacks webkit 320x568" in of_spec["half"].stderr,
         "a healthy phone page passes in both engines at six sizes": got["good"].returncode == 0 and len(rows("good")) == 12 and all(line.endswith("| PASS |") for line in rows("good")),
         "its last line is the one the PR carries": last("good").startswith("Phones checked: 320x568, 360x640, 375x667, 390x844, 402x874, 430x932 in WebKit and Chromium; 1 states; 60 taps; 0 of 12 rows failing; moved: not compared"),
-        "a bar, a dialog and a panel over other things are no fault": [got[n].returncode for n in ("bar", "dialog", "panel")] == [0, 0, 0],
+        "a bar, a smooth scroll, a dialog and a panel over other things are no fault": [got[n].returncode for n in ("bar", "smooth", "dialog", "panel")] == [0] * 4,
         "parked, folded and drawn-over controls and one price in two sizes are no fault": got["usual"].returncode == 0,
+        "what is closed or parked is named": "Not tapped, closed or parked off the screen: Help, Home, Read more, Skip" in got["usual"].stdout,
+        "a covered X and pay button of a sheet that scrolls by itself are found": every("sheet", '"Close" cannot be tapped: covered', '"Pay" cannot be tapped: covered'),
         "words behind an open dialog are not read": got["behind"].returncode == 0,
         "a fault that lets taps through, hides its field or shortens a button is found": every("sly", '"Close" cannot be tapped: covered', '"Yearly" cannot be tapped: covered', 'text cut on its button: "Start for', 'text runs off the screen: "This price'),
         "a bar over part of a button on a page that does not scroll is found": every("held", '"Restore purchase" cannot be tapped: covered at 2 of 5 points'),
-        "words cut before too are listed, not failed": got["old words"].returncode == 0 and 'text faults from before: text cut: "Everything in one long line"' in last("old words"),
+        "words cut before too are listed, not failed": got["old words"].returncode == 0 and 'text faults from before: text cut: "Everything in one long line" (2 places)' in last("old words"),
+        "the same words cut in one more place fail": every("one more", 'text cut: "Everything in one long line" (2 places)'),
         "a page before that does not open is no comparison": got["no page before"].returncode != 0,
         "each check leaves one row, no more": sorted((r["taps"], r["failing"]) for r in logged if r["t"] == "phones-check" and r["own_test"]) == [(60, 0), (60, 12)],
         "a close button under a headline is found": every("covered", '"Close" cannot be tapped: covered by <h1'),
-        "cut text, a tag on two lines and text on text are found": every("text", 'text cut: "Everything in one long line"', 'inside its tag or button: "Best value"', "text on top of text"),
+        "cut text, a tag on two lines and text on text are found": every("text", 'text cut: "Everything in one long line"', 'inside its tag or button: "Best value"', "text on top of text", '"Later" cannot be tapped: covered by <div'),
         "what a page without scrolling hides is found": every("locked", '"No thanks" cannot be tapped: out of reach: body', 'does not scroll: "Terms far below"'),
         "a page that scrolls sideways is found": every("wide", "sideways"),
         "a page with nothing to tap is no pass": every("empty", "no control found to tap"),

@@ -51,6 +51,7 @@ exits 2 and lists every place it looked.
 """
 import argparse
 import json
+import re
 import mimetypes
 import subprocess
 import sys
@@ -91,13 +92,30 @@ const controlInfo = (field0, skips) => {
   for (const s of skips) if (e.closest(s)) return { skipped: s };
   const r = at.getBoundingClientRect(), cs = getComputedStyle(at), field = /^(INPUT|SELECT|TEXTAREA)$/.test(e.tagName);
   if (r.width < 2 || r.height < 2 || cs.visibility !== "visible" || e.closest("[inert],[aria-hidden=true]")) return null;
-  // Closed: a skip link parked off the top or left, a drawer or sheet moved out by a transform, a fold of no height.
-  if (r.right + scrollX <= 1 || r.bottom + scrollY <= 1) return null;
-  const off = r.left >= innerWidth || r.top >= innerHeight;
+  const named = () => (e.getAttribute("aria-label") || at.innerText || at.textContent || e.value || e.name || e.tagName).replace(/\s+/g, " ").trim().slice(0, 40);
+  // Can scrolling its own boxes and then the page bring it onto the screen?
+  const reach = () => {
+    let box = r;
+    for (let a = at; a && a !== document.documentElement; a = a.parentElement) {
+      const s = getComputedStyle(a);
+      if (a !== at && /auto|scroll/.test(s.overflowX + s.overflowY) && (a.scrollHeight > a.clientHeight + 1 || a.scrollWidth > a.clientWidth + 1)) {
+        const b = a.getBoundingClientRect(), x = box.left - b.left + a.scrollLeft, y = box.top - b.top + a.scrollTop;
+        if (x + box.width <= 1 || y + box.height <= 1 || x >= a.scrollWidth || y >= a.scrollHeight) return false;
+        box = b;
+      }
+      if (s.position === "fixed") return box.right > 1 && box.bottom > 1 && box.left < innerWidth && box.top < innerHeight;
+    }
+    return box.right + scrollX > 1 && box.bottom + scrollY > 1 && box.left + scrollX < innerWidth && box.top + scrollY < document.scrollingElement.scrollHeight;
+  };
+  // Closed: a skip link parked off the top or left, a drawer or sheet moved out by a transform, a fold of no height. Each is named in the output.
+  if (!reach()) {
+    let shut = r.right + scrollX <= 1 || r.bottom + scrollY <= 1;
+    for (let a = at; a && a !== document.body && !shut; a = a.parentElement) { const s = getComputedStyle(a); shut = (s.transform !== "none" || (s.translate && s.translate !== "none")) && /fixed|absolute/.test(s.position); }
+    if (shut) return { left: named() };
+  }
   for (let a = at; a && a !== document.body; a = a.parentElement) {
     const s = getComputedStyle(a), b = a.getBoundingClientRect();
-    if (off && (s.transform !== "none" || (s.translate && s.translate !== "none")) && /fixed|absolute/.test(s.position) && (b.left >= innerWidth - 1 || b.top >= innerHeight - 1)) return null;
-    if ((b.height < 2 && /hidden|clip/.test(s.overflowY)) || (b.width < 2 && /hidden|clip/.test(s.overflowX))) return null;
+    if ((b.height < 2 && /hidden|clip/.test(s.overflowY)) || (b.width < 2 && /hidden|clip/.test(s.overflowX))) return { left: named() };
   }
   if (e.matches(":disabled,[aria-disabled=true]")) return null;
   for (let a = at; a; a = a.parentElement) if (Number(getComputedStyle(a).opacity) === 0 && !(a === e && field)) return null;
@@ -122,14 +140,15 @@ const afterTap = (e) => {
   const dots = [[.5, .5], [.2, .25], [.8, .25], [.2, .75], [.8, .75]], root = e.getRootNode();
   const spot = () => [...e.getClientRects()].sort((a, b) => b.width * b.height - a.width * a.height)[0];
   const alien = (hit) => hit && !e.contains(hit) && !hit.contains(e) && ![...(e.labels || [])].some((l) => l.contains(hit));
+  const unseen = (n) => { for (; n; n = n.parentElement) if (Number(getComputedStyle(n).opacity) === 0) return true; return false; };
   // A bar that floats over a control covers it only when no scrolling frees it; one too tall for that has had its middle tapped.
   const freed = () => {
     if (e.getBoundingClientRect().height > innerHeight / 2) return true;
     const boxes = [document.scrollingElement]; for (let a = e.parentElement; a && a !== document.body; a = a.parentElement) if (/auto|scroll/.test(getComputedStyle(a).overflowY)) boxes.push(a);
     for (const box of boxes) for (const by of [-.35, .35]) {
-      const was = box.scrollTop; box.scrollTop = was + by * innerHeight;
+      const was = box.scrollTop, to = (top) => box.scrollTo({ top, behavior: "instant" }); to(was + by * innerHeight);
       const r = spot(), ok = r && dots.every(([fx, fy]) => { const h = root.elementFromPoint(r.left + r.width * fx, r.top + r.height * fy); return h && !alien(h); });
-      box.scrollTop = was;
+      to(was);
       if (ok) return true;
     }
     return false;
@@ -151,7 +170,7 @@ const afterTap = (e) => {
       const all = document.createElement("style"); all.textContent = "*{pointer-events:auto!important}"; document.head.append(all);
       for (const [fx, fy] of dots) {
         const x = r.left + r.width * fx, y = r.top + r.height * fy, hit = root.elementFromPoint(x, y);
-        if (!alien(hit) || (floats(hit) && !floats(e))) continue;
+        if (!alien(hit) || (floats(hit) && !floats(e)) || unseen(hit)) continue;
         const s = getComputedStyle(hit), m = s.backgroundColor.match(/^rgba?\(([^)]+)\)/), v = m ? m[1].split(",").map(Number) : [0, 0, 0, 0];
         const words = [...hit.childNodes].some((n) => { if (n.nodeType !== 3 || !n.data.trim()) return false; const g = document.createRange(); g.selectNodeContents(n);
           return [...g.getClientRects()].some((b) => b.left <= x && b.right >= x && b.top <= y && b.bottom >= y); });
@@ -239,7 +258,7 @@ const textProblems = (skips) => {
       return s.backgroundImage !== "none" || (v.length < 4 ? 1 : v[3]) > .5 || /^(IMG|VIDEO|CANVAS)$/.test(e.tagName); });
     if (!solid) out.push(`text on top of text: ${short(A.n.data)} and ${short(B.n.data)}`);
   }
-  return [...new Set(out)];
+  return [...new Set(out)].map((x) => { const n = out.filter((y) => y === x).length; return n > 1 ? `${x} (${n} places)` : x; });
 };
 async function phoneCheck(page, row) {
   const skips = job.tapSkip.map((s) => s.css), found = [], used = new Set();
@@ -249,7 +268,7 @@ async function phoneCheck(page, row) {
     let els = []; try { els = await frame.locator(CONTROLS).elementHandles(); } catch { continue; }
     for (const el of els) {
       const info = await el.evaluate(controlInfo, skips).catch(() => null);
-      if (info && info.skipped) used.add(info.skipped); else if (info) found.push({ el, info, main: frame === page.mainFrame() });
+      if (info && info.skipped) used.add(info.skipped); else if (info && info.left !== undefined) (row.left ||= []).push(info.left); else if (info) found.push({ el, info, main: frame === page.mainFrame() });
     }
   }
   const seen = {};
@@ -609,6 +628,12 @@ def named(pairs: list, flag: str) -> dict:
     return out
 
 
+def places(problem: str) -> tuple:
+    """A text fault and in how many places the page has it."""
+    said = re.fullmatch(r"(.*) \((\d+) places\)", problem)
+    return (said[1], int(said[2])) if said else (problem, 1)
+
+
 def compare(rows: list, moved_ok: dict) -> list:
     """The rows of the page itself, each with the controls that left the place they had before. Only a size that was fine before counts:
     where a control could not be tapped, moving it is the repair."""
@@ -622,7 +647,8 @@ def compare(rows: list, moved_ok: dict) -> list:
                 row["notes"].append("new: the page before has no such state")
             continue
         # Words that were cut, wrapped or on top of others before are listed, not failed: the author did not break them. A control always fails.
-        was = [x for x in row["problems"] if x.startswith("text ") and x in old["problems"]]
+        had = dict(map(places, old["problems"]))
+        was = [x for x in row["problems"] if x.startswith("text ") and places(x)[1] <= had.get(places(x)[0], 0)]
         row["problems"] = [x for x in row["problems"] if x not in was]
         row["old_text"] = was
         row["notes"] += ["there before too: " + x for x in was]
@@ -791,7 +817,8 @@ def report(rows: list, a, out: Path, moved_ok: dict) -> int:
                 row["problems"].append("no control found to tap")
     text = table(rows, out)
     if a.phones:
-        text += "\n\n" + phone_line(rows, a.against)
+        left = sorted({x for r in rows for x in r.get("left", [])})
+        text += ("\n\nNot tapped, closed or parked off the screen: " + ", ".join(left) if left else "") + "\n\n" + phone_line(rows, a.against)
         try:   # side work: how often the check runs and what it finds, for the later look at real use
             import orchestrator_log
             orchestrator_log._append([dict(t="phones-check", at=int(time.time()), states=len({r["state"] for r in rows}), taps=sum(r["regions"] for r in rows),
