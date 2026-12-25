@@ -19,6 +19,11 @@ Checks are judged by the newest entry per check identity (latest_checks in
 bin/ci_checks.py, imported, not copied), so a cancelled run superseded by a rerun never
 fails the wait. Standard library only; needs gh.
 
+--any run:<id> merge:<pr> ... waits for the first of many workflow runs and merges with ONE GraphQL question for
+all of them (cost 1 point, from GitHub's GraphQL limit). `gh run watch` asks for every job again on each round: 171
+requests a round on one deploy run, every 3 seconds by default, from the 5,000 an hour that all agents of one
+account share (25 Dec 2026: nine watchers emptied it twice).
+
 GitHub permits skipped/neutral checks for branch rules. This waiter also proves execution:
 known PR-description checks alone never pass, and --require checks must finish SUCCESS.
 The default recognizes only explicit metadata names; use qualified required job names for
@@ -189,6 +194,84 @@ def summary(sha: str, checks: list) -> str:
     return line
 
 
+ITEM_RE = re.compile(r"(run|merge):([1-9][0-9]*)")
+FAILED_JOBS = ("checkRuns(first:15,filterBy:{checkType:LATEST,conclusions:"
+               "[FAILURE,TIMED_OUT,CANCELLED,STARTUP_FAILURE,ACTION_REQUIRED]}){totalCount nodes{name}}")
+LIMIT_RE = re.compile(r"rate limit", re.I)
+
+
+def any_question(repo: str, suites: dict, items: list) -> str:
+    """One GraphQL document for every item: a run by its check suite, a merge by its pull request."""
+    owner, name = repo.split("/", 1)
+    runs = [f'i{n}:node(id:{json.dumps(suites[item])}){{... on CheckSuite{{status conclusion {FAILED_JOBS}}}}}'
+            for n, item in enumerate(items) if item in suites]
+    merges = [f"i{n}:pullRequest(number:{item.split(':')[1]}){{state mergedAt isInMergeQueue mergeCommit{{oid}}}}"
+              for n, item in enumerate(items) if item not in suites]
+    asked = f"repository(owner:{json.dumps(owner)},name:{json.dumps(name)}){{{' '.join(merges)}}}" if merges else ""
+    return "{rateLimit{cost remaining resetAt} " + " ".join(runs) + " " + asked + "}"
+
+
+def any_verdict(item: str, found: dict):
+    """(exit code, line) once this item is over, None while it is not."""
+    if item.startswith("run:"):
+        if str(found.get("status") or "").upper() != "COMPLETED":
+            return None
+        result, jobs = str(found.get("conclusion") or "UNKNOWN").upper(), found.get("checkRuns") or {}
+        names = [n.get("name") or "a job" for n in jobs.get("nodes") or []]
+        more = int(jobs.get("totalCount") or 0) - len(names)
+        said = f"; failing: {', '.join(names)}{f' and {more} more' if more > 0 else ''}" if names else ""
+        return (EXIT_OK if result in PASSED_CONCLUSIONS else EXIT_FAILED), f"{item} {result}{said}"
+    state = str(found.get("state") or "").upper()
+    if state == "MERGED":
+        return EXIT_OK, f"{item} MERGED as {str((found.get('mergeCommit') or {}).get('oid') or '?')[:12]}"
+    if state == "CLOSED":
+        return EXIT_FAILED, f"{item} CLOSED without a merge"
+    return None if found.get("isInMergeQueue") else (EXIT_FAILED, f"{item} OPEN and not in the merge queue")
+
+
+def wait_any(args: argparse.Namespace) -> int:
+    """Until the first item is over: its line, then what is left to wait for. A read that fails says nothing about an item."""
+    items = list(dict.fromkeys(args.any))
+    deadline = time.monotonic() + args.timeout_min * 60
+    suites = {}
+    for item in items:
+        if item.startswith("run:"):  # one read per run at the start: its suite answers every later question
+            run = gh_json(["api", f"repos/{args.repo}/actions/runs/{item.split(':')[1]}"]) or {}
+            if not run.get("check_suite_node_id"):
+                raise GhError(f"{item}: GitHub names no check suite for it")
+            suites[item] = run["check_suite_node_id"]
+    question, unread, limit = any_question(args.repo, suites, items), "", {}
+    while True:
+        try:
+            reply = gh_json(["api", "graphql", "-f", "query=" + question]) or {}
+            data = reply.get("data") or {}
+            limit, unread = data.get("rateLimit") or limit, ""
+            over = []
+            for n, item in enumerate(items):
+                found = (data if item in suites else data.get("repository") or {}).get(f"i{n}")
+                if not found:
+                    raise GhError(f"{item}: no answer from GitHub ({str(reply.get('errors') or 'nothing found')[:200]})")
+                verdict = any_verdict(item, found)
+                if verdict:
+                    over.append((item, *verdict))
+        except GhError as e:
+            if not LIMIT_RE.search(str(e)):
+                raise
+            unread, over = str(e)[:200], []  # the limit is empty until its next hour: keep waiting, never read it as an end
+        if over:
+            for _, _, line in over:
+                print(line)
+            done = {item for item, _, _ in over}
+            print("left: " + (" ".join(i for i in items if i not in done) or "nothing"))
+            print(f"GraphQL limit: {limit.get('remaining', '?')} points left, this question costs {limit.get('cost', '?')}")
+            return max(code for _, code, _ in over)
+        if args.once or time.monotonic() >= deadline:
+            print(("PENDING: " if args.once else f"TIMEOUT after {args.timeout_min:g} min, still open: ") + " ".join(items)
+                  + (f"; last read failed: {unread}" if unread else ""))
+            return EXIT_TIMEOUT
+        time.sleep(args.poll_sec)
+
+
 def parse_args(argv: list) -> argparse.Namespace:
     ap = argparse.ArgumentParser(
         prog="pr-ci-wait.py",
@@ -200,7 +283,10 @@ def parse_args(argv: list) -> argparse.Namespace:
                     "(with --once: a check still pending); 7 the head defines no workflow and reports no "
                     "check, so there is no CI (the local gate list stands in).")
     ap.add_argument("--repo", required=True, help="owner/name")
-    ap.add_argument("--pr", required=True, type=int, help="pull request number")
+    ap.add_argument("--pr", type=int, help="pull request number")
+    ap.add_argument("--any", nargs="+", metavar="ITEM", default=[],
+                    help="run:<workflow run id> or merge:<pull request in the merge queue>, as many as you wait for: ends when "
+                         "the first is over (0 passed or merged, 1 failed, closed or out of the queue) and names what is left")
     ap.add_argument("--sha", help="head commit to wait on, full or abbreviated (7-40 hex characters); "
                                   "default: the PR's current head")
     ap.add_argument("--require", action="append", default=[], metavar="CHECK",
@@ -210,13 +296,22 @@ def parse_args(argv: list) -> argparse.Namespace:
                     help="overall wait, default 50 (keep it 5+ minutes under the background tool's cap)")
     ap.add_argument("--start-min", type=float, default=10.0,
                     help="how long to wait for the first workflow run for the sha, default 10")
-    ap.add_argument("--poll-sec", type=float, default=30.0, help="seconds between polls, default 30")
+    ap.add_argument("--poll-sec", type=float, help="seconds between polls, default 30, with --any 90")
     ap.add_argument("--once", action="store_true",
                     help="read the PR and its checks once and exit, without waiting; a failed check exits 1 "
                          "even while others still run, and a pass needs no second poll")
     args = ap.parse_args(argv)
     if "/" not in args.repo:
         ap.error("--repo must be owner/name")
+    if bool(args.any) == bool(args.pr):
+        ap.error("name either --pr <n> or --any <item> ...")
+    if args.any and (args.sha or args.require):
+        ap.error("--sha and --require belong to --pr")
+    for item in args.any:
+        if not ITEM_RE.fullmatch(item):
+            ap.error(f"--any takes run:<id> or merge:<pr>, got {item!r}")
+    if args.poll_sec is None:
+        args.poll_sec = 90.0 if args.any else 30.0
     if args.sha is not None:
         args.sha = args.sha.strip().lower()
         if not SHA_RE.fullmatch(args.sha):
@@ -345,7 +440,7 @@ def wait(args: argparse.Namespace) -> int:
 def main(argv: list) -> int:
     args = parse_args(argv)
     try:
-        return wait(args)
+        return wait_any(args) if args.any else wait(args)
     except GhError as e:
         print(str(e), file=sys.stderr)
         return EXIT_USAGE

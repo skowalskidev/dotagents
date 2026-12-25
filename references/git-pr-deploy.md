@@ -370,6 +370,13 @@ exit 0 and one `PASSED <sha>: N checks (...)` line. Name for `--require` a requi
 **DON'T write an ad-hoc `gh pr checks` or `gh run list` loop, and DON'T `gh run rerun`, `gh run cancel`
 or push an empty commit at a conflicting PR:** "no checks reported" ends such a loop at once, and
 GitHub starts no `pull_request` run on a conflicting PR, so none of them starts CI.
+**DO wait on a deploy, a queue run or several runs and merges at once with one call:** `~/.agents/bin/pr-ci-wait.py --repo
+<owner/name> --any run:<run id> merge:<pr> ...`, in the background. It asks one question for all of them every 90 seconds (1 point of
+GitHub's GraphQL limit), ends when the first is over and prints what is left; start it again with those.
+**DON'T run `gh run watch`, nor `gh pr checks --watch` faster than every 60 seconds:** `hooks/foreground-wait-guard.py` refuses both.
+One round of `gh run watch` made 171 requests on a deploy, 141 of them for single jobs again, every 3 seconds by default, and all agents
+of the account share 5,000 an hour. TEST: 0 sessions stopped by GitHub's request limit in a week. Source: measured 25 Dec 2026, when nine watchers
+emptied that limit twice; the default interval is in the [gh manual](https://cli.github.com/manual/gh_run_watch).
 **DO confirm within 1 minute of marking a PR ready that a run for the head sha is `in_progress`**, and
 `gh run cancel <id>` an older run it is queued behind.
 TEST: every CI wait after a push is a `bin/pr-ci-wait.py` call with its exit code recorded, and no
@@ -799,7 +806,7 @@ the work queue under the same human holds and merge authority; a later reentry r
 Never retry a manual dequeue against a human hold. Follow the matching `merge_group` Actions run,
 not only the PR-head check or a merged-PR listener. Use
 `gh run list --event merge_group --json databaseId,headBranch,headSha,status,conclusion,createdAt`
-to identify the current `gh-readonly-queue/<base>/pr-<number>-...` run, then `gh run watch <databaseId>`
+to identify the current `gh-readonly-queue/<base>/pr-<number>-...` run, then `bin/pr-ci-wait.py --repo <owner/name> --any run:<databaseId>`
 in the background under the existing bounded-wait protocol. Reread queue/removal state afterwards;
 use this read path when an event listener is unavailable too. A failed current group run creates
 repair work; a newer in-progress attempt replaces an older failed run. Ordinary draft/base drift

@@ -179,7 +179,7 @@ CRITERIA: list[tuple[str, str]] = [
     ("capacity-timeout-guard-covers-background-queues-both-ways",
      "A capacity-gated task whose timeout ends before its summed queue and run budget, or a foreground call past 600 s, is rewritten to a background run with the needed timeout, a 2-hour budget is denied and sent detached, and foreground calls, adequate timeouts and named-only text pass."),
     ("orchestrator-never-waits-in-the-foreground",
-     "In an orchestrator session a foreground long wait (gh run watch, gh pr checks --watch, hc wait, a build, a test suite, a sleep over 10 s, a timeout over 60000 ms) is denied, the same call with run_in_background passes, and a delegated worker, a subagent and an unmarked session are unaffected."),
+     "In an orchestrator session a foreground long wait (hc wait, a build, a test suite, a sleep over 10 s, a timeout over 60000 ms) is denied, the same call with run_in_background passes, and a delegated worker, a subagent and an unmarked session are unaffected; gh run watch, and gh pr checks --watch faster than every 60 s, are denied in every session and in the background too."),
     ("ready-claim-guard-holds-worker-ready-to-the-gate-record",
      "A worker's hc send merge hand-back is denied unless its ledger holds a gate PASS at that exact head and the branch's tier, and the orchestrator's verify command gives the same verdict on a worker's ledger."),
     ("long-running-routes-state-their-platform-limit",
@@ -1155,7 +1155,7 @@ def check_runtime_asks_met_only_in_production() -> None:
     check("a merge" in process.split("### Prove every point", 1)[-1].split("###", 1)[0],
           "rules/process.md § Prove every point no longer rejects a merge as proof.")
     body = ref.split("## " + section, 1)[-1].split("\n## ", 1)[0] if ("## " + section) in ref else ""
-    for need in ("started AFTER the change", "live acceptance list", "runtime: open", "gh run watch",
+    for need in ("started AFTER the change", "live acceptance list", "runtime: open", "--any run:<id>",
                  "DON'T poll in a tight loop, install a cron", "2 consecutive failed production observations", "keep fixing authorized work", "TEST:"):
         check(need in body, f"planning-and-tracking.md § {section} lost: {need}")
     check("runtime clause still `open`" in ref.split("## Close the session", 1)[-1].split("\n## ", 1)[0],

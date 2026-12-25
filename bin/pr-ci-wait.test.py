@@ -16,6 +16,7 @@ SHA = "a" * 40
 STUB = r'''#!/usr/bin/env python3
 import json, os, sys
 kind = ("pr" if sys.argv[1:3] == ["api", "graphql"] else
+        "suite" if any("/actions/runs/" in a for a in sys.argv) else
         "workflows" if any("contents/.github/workflows" in a for a in sys.argv) else
         "status" if sys.argv[1:2] == ["api"] else {("pr", "view"): "pr", ("run", "list"): "runs", ("run", "view"): "runview"}.get(tuple(sys.argv[1:3]), "other"))
 scenario = json.load(open(os.environ["STUB_SCENARIO"]))
@@ -36,7 +37,7 @@ seq = scenario.get(kind) or ([{"out": {"statuses": []}}] if kind == "status" els
 r = seq[min(n, len(seq) - 1)]
 if "out" in r:
     out = r["out"]
-    if sys.argv[1:3] == ["api", "graphql"]:
+    if sys.argv[1:3] == ["api", "graphql"] and "rateLimit" not in " ".join(sys.argv):
         out = {"data": {"repository": {"pullRequest": out}}}
     print(json.dumps(out))
 sys.stderr.write(r.get("err", ""))
@@ -89,7 +90,52 @@ def run_case(name, scenario, args, want_rc, want_text, want_run_sha=None):
                 FAILS.append(f"{name}: gh run list --commit got {shas}, want only {want_run_sha}")
 
 
+def any_case(name, answers, items, want_rc, want, calls=None, args=(), suite=None):
+    """--any against the stub: the wanted exit code and lines, and how many requests of each kind it made."""
+    global CASES
+    CASES += 1
+    with tempfile.TemporaryDirectory() as d:
+        stub, sc = Path(d) / "gh", Path(d) / "scenario.json"
+        stub.write_text(STUB)
+        stub.chmod(0o755)
+        sc.write_text(json.dumps({"suite": suite or [{"out": {"check_suite_node_id": "CS_1"}}], "pr": answers}))
+        p = subprocess.run([sys.executable, str(SCRIPT), "--repo", "owner/name", "--poll-sec", "0", *args, "--any", *items], text=True, timeout=60,
+                           capture_output=True, env={**os.environ, "PATH": f"{d}:{os.environ['PATH']}", "STUB_SCENARIO": str(sc), "PR_CI_WAIT_RETRY_SEC": "0"})
+        out, count = p.stdout + p.stderr, Path(str(sc) + ".count")
+        made = json.loads(count.read_text()) if count.exists() else {}
+        if p.returncode != want_rc or any(w not in out for w in want) or calls and made != calls:
+            FAILS.append(f"{name}: rc={p.returncode} (want {want_rc}), requests {made} (want {calls}), want {want} in:\n{out}")
+
+
+def answer(*items, **merges):
+    """One GraphQL reply: items by their place, merges by theirs under the repository."""
+    return {"out": {"data": {"rateLimit": {"cost": 1, "remaining": 4000}, **{f"i{n}": i for n, i in enumerate(items) if i}, "repository": merges}}}
+
+
+def many() -> None:
+    going, green = {"status": "IN_PROGRESS", "conclusion": None}, {"status": "COMPLETED", "conclusion": "SUCCESS", "checkRuns": {"totalCount": 0, "nodes": []}}
+    red = {"status": "COMPLETED", "conclusion": "FAILURE", "checkRuns": {"totalCount": 3, "nodes": [{"name": "unit"}, {"name": "e2e"}]}}
+    queued, merged = {"state": "OPEN", "isInMergeQueue": True}, {"state": "MERGED", "isInMergeQueue": False, "mergeCommit": {"oid": "b" * 40}}
+    any_case("one question a round for three items, until the first is over", [answer(going, going, i2=queued), answer(going, green, i2=queued)],
+             ["run:1", "run:2", "merge:7"], 0, ["run:2 SUCCESS", "left: run:1 merge:7", "4000 points left"], {"suite": 2, "pr": 2})
+    any_case("a failed run names its jobs", [answer(red)], ["run:1"], 1, ["run:1 FAILURE; failing: unit, e2e and 1 more", "left: nothing"])
+    any_case("two that end together are both said, the failure decides", [answer(green, red)], ["run:1", "run:2"], 1, ["run:1 SUCCESS", "run:2 FAILURE"])
+    any_case("a cancelled run is no pass", [answer(dict(green, conclusion="CANCELLED"))], ["run:1"], 1, ["CANCELLED"])
+    any_case("a merge says its commit", [answer(i0=merged)], ["merge:7"], 0, ["merge:7 MERGED as bbbbbbbbbbbb"], {"pr": 1})
+    any_case("a closed one failed", [answer(i0={"state": "CLOSED"})], ["merge:7"], 1, ["CLOSED without a merge"])
+    any_case("one the queue dropped ends the wait", [answer(i0=queued), answer(i0={"state": "OPEN", "isInMergeQueue": False})], ["merge:7"], 1, ["not in the merge queue"])
+    empty = {"rc": 1, "err": "GraphQL: API rate limit already exceeded for user"}
+    any_case("an empty limit is waited out, never read as an end", [empty, answer(green)], ["run:1"], 0, ["run:1 SUCCESS"])
+    any_case("and named when the time is over", [empty], ["run:1"], 6, ["still open: run:1", "rate limit"], args=["--timeout-min", "0"])
+    any_case("an item GitHub does not answer for is an error", [answer()], ["run:1"], 2, ["no answer from GitHub"])
+    any_case("a run without a suite is an error", [answer(green)], ["run:1"], 2, ["no check suite"], suite=[{"out": {}}])
+    any_case("--once reads once", [answer(going)], ["run:1"], 6, ["PENDING: run:1"], {"suite": 1, "pr": 1}, ["--once"])
+    for items, args in ((["run:x"], []), (["7"], []), (["run:1"], ["--pr", "7"]), (["run:1"], ["--sha", SHA])):
+        any_case("wrong words are refused before any request", [answer(green)], items, 2, ["error:"], args=args)
+
+
 def main() -> int:
+    many()
     green = [check("preflight"), check("test")]
     run_case("conflicting PR exits 3 with the instruction",
              {"pr": [pr([], mergeable="CONFLICTING", state="DIRTY")]}, [], 3, "Needs main merge at merge time")
