@@ -18,6 +18,8 @@ from pathlib import Path
 
 ENGINE = Path(__file__).resolve().parent / 'quota_resume.py'
 FAILURES: list = []
+for name in ('CLAUDE_CONFIG_DIR', 'HC_TERMINAL_ID'):
+    os.environ.pop(name, None)   # the cases name their own login: the suite passes whoever runs it
 T0 = 1797000000            # a fixed "now"
 RESET = T0 + 3600          # the 5h window resets an hour later
 
@@ -632,7 +634,60 @@ def test_a_switch_of_login_takes_the_meter_the_stop_and_the_timers_along():
         check(not warned or 'switch shop to ' + new in text and '30% used' in text and 'me@home' not in text, 'it names the login with room: %s' % text)
 
 
+def every_limit_of_an_account():
+    """26 Dec 2026: one login reports two limits, another a week per model, a spend limit or more Codex limits. The rest was dropped."""
+    e, bins = Env(), None
+    bins = e.tmp / 'bins'
+    bins.mkdir()
+    week = (T0 + 5 * 86400) // 3600 * 3600   # resets fall on a full hour, and /usage names no minutes
+
+    def meters(fable, session=20, extra=''):
+        stamp = dt.datetime.fromtimestamp(week, dt.timezone.utc).strftime('%b %d at %I%p (UTC)').replace(' 0', ' ').replace('AM', 'am').replace('PM', 'pm')
+        text = ('Current session: %d%% used · 1h of 5h · resets 11:59pm (UTC)\nCurrent week (all models): 46%% used · day 2 of 7 · resets %s\n'
+                'Current week (%s): %d%% used · resets %s\n%s' % (session, stamp, 'Fable', fable, stamp, extra))
+        (bins / 'claude').write_text('#!/bin/sh\ncat <<\'X\'\n%s\nX\n' % json.dumps({'num_turns': 0, 'total_cost_usd': 0, 'result': text}))
+        win = lambda pct: {'usedPercent': pct, 'windowDurationMins': 10080, 'resetsAt': week}  # noqa: E731
+        reply = {'id': 2, 'result': {'rateLimits': {'limitId': 'codex', 'primary': win(30), 'secondary': None, 'planType': 'pro',
+                 'individualLimit': {'limit': '10', 'used': '4', 'remainingPercent': 60, 'resetsAt': week}},
+                 'rateLimitsByLimitId': {'codex': {'primary': win(30)}, 'x': {'limitName': 'x', 'normalModelSlug': 'gpt-mini', 'primary': win(99)}}}}
+        (bins / 'codex').write_text("#!/bin/sh\nread a; read b; read c\necho '%s'\n" % json.dumps(reply))
+        for name in ('claude', 'codex'):
+            (bins / name).chmod(0o755)
+        return e.run('read', extra={'AGENT_DELEGATED_WORKER': '1', 'PATH': '%s:%s' % (bins, os.environ['PATH'])}).stdout
+
+    def line(model, pct5=20.0, **more):
+        return e.run('statusline', stdin=json.dumps({'session_id': 'sess-orchestrator', 'model': {'id': model}, 'rate_limits': {
+            'five_hour': {'used_percentage': pct5, 'resets_at': RESET}, 'seven_day': {'used_percentage': 46.0, 'resets_at': week}, **more}})).stdout
+
+    def start(**tool_input):
+        return decision(e.hook({'hook_event_name': 'PreToolUse', 'tool_name': 'Agent' if 'command' not in tool_input else 'Bash', 'tool_input': tool_input}))
+    out = meters(97)
+    for said in ('5h 20%', '7d 46%', '7d Fable 97%', 'codex 30%', 'codex spend limit 40%', 'gpt-mini 99%'):
+        check(said in out, 'read names every limit, missing %s: %s' % (said, out))
+    out = line('claude-opus-5-6')
+    check('7d Fable 97%' in out and 'soft stop' not in out, 'the status line keeps what only /usage names, and Opus goes on: ' + out)
+    check(start() == 'allow' and start(model='fable') == 'deny' and start(model='opus') == 'allow', 'a launch is judged on the model it names')
+    check(start(command='claude -p --model claude-fable-5-2 "x"') == 'deny' and start(command='claude -p --model opus "x"') == 'allow', 'also in a command')
+    check(start(command='codex exec "x"') == 'allow' or start(command='codex exec -m gpt-5 "x"') == 'allow', 'a full limit of one Codex model leaves the others')
+    warned = e.hook({'hook_event_name': 'UserPromptSubmit', 'prompt': 'hi'})
+    check('SOFT STOP' not in json.dumps(warned), 'an Opus session is not stopped by a full Fable week')
+    check('soft stop' in line('claude-fable-5-2') and start() == 'deny' and start(model='opus') == 'allow', 'a Fable session stops, and may still start Opus')
+    text = json.dumps(e.hook({'hook_event_name': 'UserPromptSubmit', 'prompt': 'hi'}))
+    check('7d Fable at 97%' in text, 'the stop names the limit: ' + text)
+    e.run('checkpoint', '--next', 'go on')
+    check(e.checkpoints() and e.checkpoints()[0]['window'] == 'week:Fable' and abs(e.checkpoints()[0]['resets_at'] - week) < 3600, 'its checkpoint waits for that limit')
+    check('soft stop' in line('claude-opus-5-6', spend_limit={'used_percentage': 96.0, 'resets_at': week}) and start(model='opus') == 'deny', 'a spend limit holds for every model')
+    e = Env()
+    out = meters(10, extra='Current month: 12% used, renews soon\n')
+    check('nobody here can read: Current month: 12% used' in out, 'a limit in new words is named: ' + out)
+    meters(99)
+    meters(5)
+    check('7d Fable 5%' in line('claude-fable-5-2'), 'a sure read replaces the number of one model')
+    check('soft stop' in line('claude-opus-5-6', pct5=96.0), 'the 5-hour limit stops as before')
+
+
 def main():
+    every_limit_of_an_account()
     for fn in (test_soft_stop_then_resume_once, test_hard_limit_mid_turn_and_native_continue,
                test_a_live_chat_gets_its_prompt_and_a_lost_one_is_tried_again,
                test_weekly_still_limited_reschedules, test_reset_message_codex_and_no_paid_env, test_pretool_meter_eligibility,

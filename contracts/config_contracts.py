@@ -5124,6 +5124,7 @@ CONTRACTS: dict[str, dict] = {
             "read takes both meters with zero model calls (claude -p /usage, Codex app-server account/rateLimits/read), sends no other app-server method, and never uses a reset credit or buys credits; prompts refresh meters older than 30 minutes in a detached child.",
             "A pending subscription switch shows to the Orchestrator at once, then every 30 minutes until the migration removes it; a changed one shows at once, a prompt with no reminder still gets the soft stop, and a failed fleet read keeps the switch pending (bin/quota_resume.test.py test_a_pending_switch_is_named_every_half_hour_until_it_is_done, bin/subscription_switch.test.py test_a_failed_fleet_read_keeps_the_pending_switch).",
             "SessionStart shows the last resume report once, one line per machine, and tells a resumed session to re-read its checkpoint, plan and obligations and re-check PRs and CI. bin/quota_resume.test.py covers each of these with no scheduler or hc call.",
+            "Every limit an account reports is kept, shown, warned about and stopped at: the shared ones for all work, a limit of one model for that model only, in the session, in a launch that names its model and at the resume; a full week of one model never marks the account full (bin/quota_resume.test.py, bin/subscription_balance.test.py).",
             "Each login folder has its own meter, soft stop, checkpoint record and resume: use on one never stops or resumes work on another.",
         ],
     },
