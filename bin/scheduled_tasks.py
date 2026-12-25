@@ -563,6 +563,19 @@ def health_pass():
     return ()
 
 
+def kept_reports(root, sid):
+    """Kept reports that no SUMMARY took in go out by themselves (bin/quiet_reports.py flush); an undeliverable one is one alert."""
+    import obligations
+    import quiet_reports
+    late = quiet_reports.flush()
+    if late:
+        record_fleet(dict(t='observation-alert',part='kept-reports',message=f'{len(late)} kept-report alerts',epoch=time.time(),
+                          at=dt.datetime.now(dt.timezone.utc).isoformat()))
+        for text in late:  # a producer each: a later alert must not replace one that nobody has read yet
+            obligations.queue_context(root,sid,'kept-reports '+text,[text])
+    return ()
+
+
 def fleet_command(cmd, root, sid):
     import machine_allocator as alloc
     import prompt_hook
@@ -593,6 +606,8 @@ def fleet_command(cmd, root, sid):
             return ()
         collectors = [('fleet',sample_fleet)]
         if cmd=='fleet-sample':
+            # First: with nothing due it reads a few small files, and a slow fleet reading must not cost a kept report its turn.
+            collectors.insert(0,('kept-reports',lambda:kept_reports(root,sid)))
             collectors.extend([('hooks',lambda:[hook_reading(time.time())]),('deploys',lambda:[deployed_reading()]),
                                ('config-outcomes',lambda:[outcome_verification.scan_acceptance()]),('health',health_pass)])
         for part, read in collectors:

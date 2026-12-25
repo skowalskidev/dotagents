@@ -519,7 +519,7 @@ def dispatch(address, text, typed=False, **kwargs):
         except Exception:
             pass  # Counter failure cannot lose a send or its pending receipt.
     if typed and not pending and (result.get('delivered') or result.get('pending')):
-        quiet_reports.settle(address, text)
+        quiet_reports.settle(address, text, proved=bool(result.get('delivered') or result.get('receipt')))
     if result.get('pending'):
         at = pending.get('at', time.time())
         # Send age says nothing about progress. The shared observer owns WEDGED deadlines.
@@ -720,11 +720,13 @@ def send_hook(payload):
             return '\n'.join(waits) + ' Nothing of this command ran.'
         agent_sends.note(sent + [('', text) for text in others])  # first: it tells an agent's text from Simon's words
         count_sends(sent)
-    if payload.get('hook_event_name') == 'PostToolUse' and 'hc send' in command and not NOT_DELIVERED.search(str(payload.get('tool_response') or '')):
+    said = str(payload.get('tool_response') or '')
+    if payload.get('hook_event_name') == 'PostToolUse' and 'hc send' in command and not NOT_DELIVERED.search(said):
         import agent_sends
         import quiet_reports
-        for to, text in agent_sends.sends_in(command, payload.get('cwd') or '')[0]:
-            quiet_reports.settle(to, text)
+        sent = agent_sends.sends_in(command, payload.get('cwd') or '')[0]
+        for to, text in sent:  # one receipt per send, or the kept texts stay kept: a background or silenced send proves nothing
+            quiet_reports.settle(to, text, proved=len(re.findall(r'"turn"\s*:\s*\d', said)) >= len(sent))
     try:
         tokens = shlex.split(command)
     except ValueError:

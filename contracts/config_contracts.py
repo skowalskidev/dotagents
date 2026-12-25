@@ -2418,14 +2418,15 @@ CONTRACTS: dict[str, dict] = {
     },
     "bin/quiet_reports.py": {
         "mission": "The Orchestrator is woken only for what it or Simon must act on, and nothing its leads wrote is lost.",
-        "purpose": "Keeps an area lead's or worker's message to an Orchestrator back when it opens with no report label, and brings the kept texts into the next summary.",
+        "purpose": "Keeps a message from a lead of the named areas to its own Orchestrator back when it opens with no report label that needs it now, and gets every kept text to the Orchestrator at the next window: in the lead's SUMMARY, or by itself.",
         "criteria": [
-            "A message without a label of messages.kinds is refused before the send, for hc send, the report commands typed by an agent and SendMessage; the refusal names the labels and the private file (mode 600) that keeps the text (bin/quiet_reports.test.py).",
-            "ANSWER passes once per question the Orchestrator put to this chat since the last ANSWER; SUMMARY passes once per window, and only when it says how many kept texts it covers; progress is refused (bin/quiet_reports.test.py).",
+            "Such a message is refused before the send, for hc send, the report commands typed by an agent and SendMessage; the refusal names the labels and the private file (mode 600) that keeps the text with its id, sender and time (bin/quiet_reports.test.py).",
+            "ANSWER passes once per question the Orchestrator put to this chat since the last ANSWER; SUMMARY passes once per window, and only when it names the id of every kept text; those ids alone are marked as taken in by it, and only on a receipt (bin/quiet_reports.test.py).",
             "READY, a result the Orchestrator must act on now, passes; DONE waits for the summary, and the refusal says which is which and that an acknowledgement is no ANSWER (bin/quiet_reports.test.py).",
-            "Never refused: a program's own message, Simon's forwarded words, a receiver that is no labelled Orchestrator, and a role, chat or timezone this machine cannot read (bin/quiet_reports.test.py).",
-            "In a window a sender with kept texts is reminded once, and the Orchestrator gets the file of a sender that ended (bin/quiet_reports.test.py).",
-            "`off` stops the refusals on this machine at once and `on` brings them back; `report` counts per day by sender role, kind and refusal reason, without text (bin/quiet_reports.test.py).",
+            "Never refused: a worker's message, one between leads or to a Reviewer, a lead of another area or profile, a program's own message, Simon's forwarded words, and a role, chat or timezone this machine cannot read (bin/quiet_reports.test.py).",
+            "What is still kept 15 minutes into a window goes out from the five-minute watch as one message per lead, first lines and path; without a receipt it stays kept and goes again at the next look, and past 5 hours it is one alert (bin/quiet_reports.test.py, bin/scheduled_tasks.test.py).",
+            "A lead with kept texts hears once that its window is open. An unreadable file is set aside and named (bin/quiet_reports.test.py).",
+            "`off` stops the refusals on this machine at once and lets every kept text go; `on` brings them back; `report` counts per day by sender role, kind and refusal reason, without text (bin/quiet_reports.test.py).",
         ],
     },
     "bin/agent_door.py": {
@@ -4125,7 +4126,7 @@ CONTRACTS: dict[str, dict] = {
             "The 2026-12-10 prompt \"i wqant to test it quickly to verify the happy path\" gets the Reviewer context; \"run the tests on main\" and \"do you need me to test?\" get none.",
             "Reads only words Simon typed (typed_messages.own_text): an agent's report, a job notice, a wake, a skill's text and a paste get no context.",
             "PreToolUse Bash and the MCP tools of live systems: denies the Orchestrator's message to another lead's worker and its read of a live system, names the lead to ask (bin/agent_door.py area_refusal), and writes one text-free area-refusal row; a lead, a worker, a subagent and an unmarked session pass.",
-            "PreToolUse SendMessage: a lead's or worker's message to an Orchestrator without a report label is denied by bin/quiet_reports.py; one with a label is counted and sent (bin/quiet_reports.test.py).",
+            "PreToolUse SendMessage: a lead's message to its Orchestrator without a report label that needs it now is denied by bin/quiet_reports.py; one with such a label is counted and sent, and takes no kept text out, because no receipt is seen (bin/quiet_reports.test.py).",
             "hooks/orchestrator-walk-guard.test.py and HOOK_ROUTING cases in contracts/routing_scenarios.py pin both directions; fails open on a malformed payload.",
         ],
     },
@@ -5059,6 +5060,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "An explicit CLI --root wins for another Git common directory or a non-Git folder. A worktree of the chat repository keeps the chat project journal; ordinary cwd lookup retains the native project fallback. Scheduled-task completion and obligation journal writes stay in the selected project and never change the chat project (scheduled_tasks.test.py test_explicit_root_cli_does_not_mutate_another_project; obligations.test.py test_explicit_root_add_stays_in_its_own_journal).",
             "Observe active fleet and system parts on owner-bound five-minute ticks, including quiet intervals. Preserve unknown hosts and expired coverage; avoid persistent OS registrations and detached unbounded watchers.",
+            "Each five-minute look first sends the kept reports that are due (bin/quiet_reports.py flush); a fault there costs no other reading (scheduled_tasks.test.py).",
             "An observer whose watch ended or was replaced stops at its next look, so a new one can start; a reader that returns nothing for over 15 minutes raises one alert with the time the readings stopped (scheduled_tasks.test.py).",
             "Include allocator rebalance --event wake in the durable session wake prompt before dispatch; retain its stable infrastructure marker and delegated-worker exemption (scheduled_tasks.test.py).",
             "PostToolUse CronCreate records cron, prompt, recurring, job id and creating session; re-creating the same cron and prompt in that session re-links its record. A different session cannot rearm, fire, cancel, unarm or list-proof its tasks.",

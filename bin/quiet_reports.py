@@ -1,23 +1,26 @@
 #!/usr/bin/env python3
-"""What an area lead or a worker may send to the Orchestrator now, and what waits for its next summary.
+"""What an area lead may send to its Orchestrator now, and what waits for the lead's next summary.
 
 WHY (25 Dec 2026): 142 of 165 replies of the Orchestrator in one morning answered its leads, 66 of them "nothing needed".
 Three length rules changed nothing, and a count alone changed nothing: nobody wrote the labels it counted.
 
   refusal()   before the send. The message opens with a label of contracts/agent_roles.json `messages.kinds`, or it stays here:
-              its text goes into a private file of its sender and the refusal names that file.
-  settle()    after the send. An answer uses up the question, a summary its window and the kept texts it covers.
-  remind()    bin/supervisor.py: the sender hears that its window is open, and the Orchestrator hears of a sender that ended.
+              its text goes into a private file of its sender, with an id and the time, and the refusal names that file.
+  settle()    after a proven send. An answer uses up the question, a summary its window and the kept texts whose ids it names.
+  remind()    bin/supervisor.py: the lead hears that its window is open.
+  flush()     bin/scheduled_tasks.py, every five minutes: what is still kept FLUSH_S into a window goes out as one message per lead.
+              Not delivered, it stays kept for the next look, and LATE_S after the text was written one alert names the file.
   report      counts per day, sender role, kind and refusal, no text.   kept   this sender's waiting texts.
-  off, on     the way back on this machine, at once and for running sessions.
+  off, on     the way back on this machine, at once and for running sessions; `off` lets everything kept go at the next look.
 
-Only a lead or worker writing to a terminal labelled Orchestrator is judged. Programs send without this check, and so do
-his own forwarded words. A role, zone or chat that cannot be read lets the message through.
+Only the leads of `messages.quiet_reports.areas` writing to the Orchestrator of their own profile are judged. Programs send
+without this check, and so do his own forwarded words. A role, zone or chat that cannot be read lets the message through.
 """
 import argparse
 import contextlib
 import datetime as dt
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -27,13 +30,15 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent_door  # noqa: E402
+import atomic_file  # noqa: E402
 from agent_sends import _id  # noqa: E402
 
 REFUSED = 'NOT SENT: '   # bin/worker_liveness.py turns this opening into a denied call
 TOLD_S = 7 * 86400       # a week of summarised texts, for the check whether one came too late
-ORPHAN_S = 86400         # a sender nobody can find for a day has ended
+FLUSH_S = 900            # into a window: the lead had its time, now the program sends what is left
+LATE_S = 5 * 3600        # one window missed: a kept text this old that was due is an alert
+SEND_S, LOOK_S = 15, 20  # one send may wait for a busy receiver; a look starts no further send after LOOK_S
 LAG_S = 1
-KEPT = re.compile(r'\bkept:?\s*(\d+)', re.I)
 COMPUTED = re.compile(r'\s*(?:\[from [^\]]*\]\s*)?(?:REPORT:\s*)?[$`]')
 OPENER = re.compile(r'\s*(?:\[from [^\]]*\]\s*)?(?:REPORT:\s*)?', re.I)
 HC = re.compile(r'<hc from="([^"\s]+)[^"]*"[^>]*>(.*?)</hc>', re.S)
@@ -82,20 +87,22 @@ def box_path(sender):
     return agent_door.state_dir() / 'kept' / (re.sub(r'[^\w-]', '_', sender) + '.json')
 
 
+def short(*parts):
+    return hashlib.sha256('\0'.join(map(str, parts)).encode()).hexdigest()[:8]
+
+
 @contextlib.contextmanager
 def box(sender):
-    """{sender, kept: [{at, to, text}], told: [...], answered, summary, reminded}, changed under a lock, readable by its owner only."""
+    """{sender, profile, kept: [{id, sender, at, to, text}], told: [...], answered, summary, reminded, tried}, changed under a lock,
+    readable by its owner only, and replaced whole, so a killed write loses no text."""
     path = box_path(sender)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with open(os.open(path, os.O_RDWR | os.O_CREAT, 0o600), 'r+', encoding='utf-8') as stream:
-        fcntl.flock(stream, fcntl.LOCK_EX)
-        raw = stream.read()
-        data = json.loads(raw) if raw.strip() else {}
-        data = {'sender': sender, 'kept': [], 'told': [], 'answered': 0, 'summary': 0, 'reminded': 0, **data}
+    with open(os.open(path.with_suffix('.lock'), os.O_RDWR | os.O_CREAT, 0o600), 'r+', encoding='utf-8') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        data = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+        data = {'sender': sender, 'profile': '', 'kept': [], 'told': [], 'answered': 0, 'summary': 0, 'reminded': 0, 'tried': '', **data}
         yield data
-        stream.seek(0)
-        stream.truncate()
-        stream.write(json.dumps(data, indent=1, ensure_ascii=False))
+        atomic_file.write_text(path, json.dumps(data, indent=1, ensure_ascii=False), mode=0o600, encoding='utf-8')
 
 
 def body(text, rules):
@@ -143,8 +150,7 @@ def judge(text, at, state, rules, tz, asks):
                 return 'closed'
             if state['summary'] >= now[0].timestamp():
                 return 'used'
-        count = KEPT.search(text)
-        return 'kept-left-out' if state['kept'] and (not count or int(count[1]) != len(state['kept'])) else ''
+        return 'kept-left-out' if any(k['id'] not in text for k in state['kept']) else ''
     return 'routine' if rules['kinds'][kind].get('routine') else ''
 
 
@@ -166,9 +172,9 @@ def log(**row):
 
 def explain(why, state, path, at, rules, tz):
     if why == 'kept-left-out':
-        lines = [f"{n}. {' '.join(k['text'].split())[:160]}" for n, k in enumerate(state['kept'], 1)]
-        return (f"{REFUSED}{len(lines)} kept texts wait for this SUMMARY. Take each in, or leave it out on purpose, and write "
-                f"`kept: {len(lines)}` in it. In full: {path}\n" + '\n'.join(lines))
+        lines = [f"{k['id']} {' '.join(k['text'].split())[:160]}" for k in state['kept']]
+        return (f"{REFUSED}{len(lines)} kept texts wait for this SUMMARY. Take each in, or leave it out on purpose, and write this line in it: "
+                f"`kept: {', '.join(k['id'] for k in state['kept'])}`. In full: {path}\n" + '\n'.join(lines))
     if why == 'computed':
         return REFUSED + WHY[why]
     labels = ', '.join('/'.join(data['labels']) for kind, data in rules['kinds'].items() if not data.get('routine') and kind != 'summary')
@@ -177,19 +183,20 @@ def explain(why, state, path, at, rules, tz):
             "or someone that waits. ANSWER carries the fact, verdict or choice it asked for, or a question back; a \"seen\", \"started\" or "
             "\"still running\" waits. A step you need from it is BLOCKED; a correction of something it or Simon acts on, or a warning inside a "
             f"good result, is RISK. A mixed text takes its most urgent label. Everything else, DONE included, belongs in your next SUMMARY{when}. "
-            f"Your text is kept in {path} .")
+            f"Your text is kept in {path} and goes out by itself if no SUMMARY takes it in.")
 
 
-def upward(to, sender, get):
-    """'sub-orchestrator', 'worker' or their config form when such a sender writes to an Orchestrator, else ''."""
-    labels = lambda t: t.get('labels') or {}  # noqa: E731
-    if not sender or labels(get(to)).get('role') != 'orchestrator':
+def labels(terminal):
+    return terminal.get('labels') or {}
+
+
+def upward(to, sender, rules, get):
+    """'sub-orchestrator' or its config form when a lead of the named areas writes to the Orchestrator of its own profile, else ''."""
+    top, me = labels(get(to)) if sender else {}, labels(get(sender)) if sender else {}
+    if (top.get('role') != 'orchestrator' or me.get('role') != 'sub-orchestrator' or _id(to) == _id(sender)
+            or me.get('area') not in rules['quiet_reports']['areas'] or me.get('profile') != top.get('profile')):
         return ''
-    me = get(sender)
-    role = labels(me).get('role') or ('worker' if me.get('parent') else '')
-    if role not in ('worker', 'sub-orchestrator') or _id(to) == _id(sender):
-        return ''
-    return ('config ' if labels(me).get('scope') == 'config' else '') + role
+    return ('config ' if me.get('scope') == 'config' else '') + me['role']
 
 
 def refusal(to, text, transcript='', sender=None, get=agent_door._get, now=None):
@@ -197,7 +204,7 @@ def refusal(to, text, transcript='', sender=None, get=agent_door._get, now=None)
     try:
         rules = agent_door.table()
         sender = os.environ.get('HC_TERMINAL_ID', '') if sender is None else sender
-        role = upward(to, sender, get) if enabled(rules) else ''
+        role = upward(to, sender, rules, get) if enabled(rules) else ''
         if not role:
             return ''
         at, tz = time.time() if now is None else now, zone()
@@ -206,7 +213,8 @@ def refusal(to, text, transcript='', sender=None, get=agent_door._get, now=None)
             if not why:
                 return ''
             if why not in ('computed', 'kept-left-out') and body(text, rules) not in [body(k['text'], rules) for k in state['kept']]:
-                state['kept'].append({'at': at, 'to': to, 'text': text})
+                state['profile'] = labels(get(sender)).get('profile', '')
+                state['kept'].append({'id': short(sender, at, text), 'sender': sender, 'at': at, 'to': to, 'text': text})
             answer = explain(why, state, box_path(sender), at, rules, tz)
         agent_door.append(dict(at=at, sender=role, recipient='orchestrator', kind=agent_door.message_kind(text, rules),
                                verdict='refused', why=why, identity_known=True))
@@ -217,19 +225,18 @@ def refusal(to, text, transcript='', sender=None, get=agent_door._get, now=None)
         return ''
 
 
-def settle(to, text, sender=None, get=agent_door._get, now=None):
-    """What a delivered message uses up. Never raises: the message is out."""
+def settle(to, text, sender=None, get=agent_door._get, now=None, proved=True):
+    """What a message uses up once it is out. Never raises. Not `proved`: the send may still fail, so every kept text stays."""
     try:
         sender = os.environ.get('HC_TERMINAL_ID', '') if sender is None else sender
         rules, at = agent_door.table(), time.time() if now is None else now
         kind = agent_door.message_kind(text, rules)
-        if not box_path(sender).exists() and kind not in ('answer', 'summary') or not upward(to, sender, get):
+        if not box_path(sender).exists() and kind not in ('answer', 'summary') or not upward(to, sender, rules, get):
             return
         with box(sender) as state:
             words = body(text, rules)
-            out = state['kept'] if kind == 'summary' else [k for k in state['kept'] if body(k['text'], rules) == words]
-            state['told'] = [k for k in state['told'] if at - k['told'] < TOLD_S] + [dict(k, told=at, by=kind) for k in out]
-            state['kept'] = [k for k in state['kept'] if k not in out]
+            out = [k for k in state['kept'] if proved and (k['id'] in text if kind == 'summary' else body(k['text'], rules) == words)]
+            told(state, out, at, kind, message=short(text))
             if kind in ('answer', 'summary'):
                 state['answered' if kind == 'answer' else 'summary'] = at
         if kind == 'summary':
@@ -238,35 +245,124 @@ def settle(to, text, sender=None, get=agent_door._get, now=None):
         pass
 
 
+def told(state, out, at, by, message):
+    """Move kept texts to `told`, each with what took it in: `by` a label or 'program', `message` the id of that message."""
+    ids = {k['id'] for k in out}
+    state['told'] = [k for k in state['told'] if at - k['told'] < TOLD_S] + [dict(k, told=at, by=by, message=message) for k in out]
+    state['kept'] = [k for k in state['kept'] if k['id'] not in ids]
+
+
+def boxes():
+    return sorted((agent_door.state_dir() / 'kept').glob('*.json'))
+
+
 def remind(send, get=agent_door._get, now=None):
-    """Once per window: a sender with kept texts hears that the window is open; the Orchestrator hears where the texts of an
-    ended sender are. `send(address, text)` is true on delivery. Returns how many were told."""
-    rules, tz, at, told = agent_door.table(), zone(), time.time() if now is None else now, 0
+    """Once per window a live lead with kept texts hears that it is open. `send(address, text)` is true on delivery."""
+    rules, tz, at, count = agent_door.table(), zone(), time.time() if now is None else now, 0
     span = windows(at, rules, tz)[0] if tz and enabled(rules) else None
-    for path in sorted((agent_door.state_dir() / 'kept').glob('*.json')) if span else []:
+    for path in boxes() if span else []:
         try:
-            state = json.loads(path.read_text())
-            if not state['kept'] or max(state['summary'], state['reminded']) >= span[0].timestamp():
+            state = json.loads(path.read_text(encoding='utf-8'))
+            native = get(state['sender'])
+            if (not state['kept'] or max(state['summary'], state['reminded']) >= span[0].timestamp() or at >= span[0].timestamp() + FLUSH_S
+                    or not native or native.get('finished_ms')):
                 continue
-            who, count = state['sender'], len(state['kept'])
-            native = get(who)
-            ended = bool(native.get('finished_ms')) or not native and at - state['kept'][-1]['at'] > ORPHAN_S
-            if not native and not ended:
-                continue
-            if ended:
-                done = send(state['kept'][-1]['to'], f"[from quiet-reports] {who} ended with {count} kept texts it never summarised. Read them: {path}")
-            else:
-                done = send(who, f"[from quiet-reports] Your SUMMARY window is open until {span[1]:%H:%M (%Z)}. {count} kept texts wait in "
-                                 f"{path} . Send the Orchestrator one SUMMARY that says `kept: {count}`.")
-            if done:
-                told += 1
-                with box(who) as state:
+            if send(state['sender'], f"[from quiet-reports] Your SUMMARY window is open until {span[1]:%H:%M (%Z)}. {len(state['kept'])} kept texts "
+                                     f"wait in {path} . Send the Orchestrator one SUMMARY with this line in it: "
+                                     f"`kept: {', '.join(k['id'] for k in state['kept'])}`. What is left {FLUSH_S // 60} minutes into the window "
+                                     "goes out by itself."):
+                count += 1
+                with box(state['sender']) as state:
                     state['reminded'] = at
-                    if ended:
-                        state['told'], state['kept'] = state['told'] + [dict(k, told=at, by='ended') for k in state['kept']], []
         except (OSError, ValueError, KeyError, TypeError):
             continue
-    return told
+    return count
+
+
+def due_before(at, rules):
+    """Texts kept up to this moment are due: FLUSH_S into the newest window that far open. Switched off, all of them are."""
+    if not enabled(rules):
+        return at
+    tz = zone() or dt.datetime.fromtimestamp(at).astimezone().tzinfo  # without the setting the machine's own zone: late beats lost
+    today = dt.datetime.fromtimestamp(at, tz).date()
+    opened = [dt.datetime.combine(today - dt.timedelta(days=back), dt.time(*map(int, span.split('-')[0].split(':'))), tz).timestamp() + FLUSH_S
+              for back in (0, 1) for span in rules['quiet_reports']['windows']]
+    return max(t for t in opened if t <= at)
+
+
+def orchestrator(kept_to, profile, get):
+    """The live Orchestrator of this profile: the one the text was written to, or the one that took over from it."""
+    import agent_roles
+    def candidates():
+        yield kept_to
+        yield from (t['address'] for t in agent_roles._terminals('role=orchestrator'))  # asked only when the first one is gone
+    for address in candidates():
+        native = get(address)
+        if labels(native).get('role') == 'orchestrator' and labels(native).get('profile', '') == profile and not native.get('finished_ms'):
+            return address
+    return ''
+
+
+def native_send(address, text):
+    """True only on Herdr's own receipt. Anything else may or may not have arrived."""
+    import worker_liveness
+    return bool(worker_liveness.send_receipt(worker_liveness.hc_json(['send', address, text], timeout=SEND_S)))
+
+
+def on_screen(address, mark):
+    import worker_liveness
+    return mark in str(worker_liveness.hc_json(['read', address], timeout=3).get('text') or '')
+
+
+def flush(send=native_send, get=agent_door._get, seen=on_screen, now=None):
+    """One message per lead with every kept text that is due, each by its first line. Returns the alerts: a due text older than
+    LATE_S, or a file nobody can read, once each. A text leaves the file only after a receipt, so it may come twice, never not at all."""
+    rules, at, alerts, began = agent_door.table(), time.time() if now is None else now, [], time.monotonic()
+    for path in boxes():
+        try:
+            state = json.loads(path.read_text(encoding='utf-8'))
+            due = [k for k in state['kept'] if k['at'] <= due_before(at, rules)]
+            sender, profile = state['sender'], state['profile']
+        except (ValueError, KeyError, TypeError):
+            aside = path.with_suffix(f'.unreadable-{int(at)}')
+            path.rename(aside)
+            alerts.append(f'kept reports cannot be read any more; the file is {aside}')
+            continue
+        except OSError:
+            continue
+        if not due:
+            continue
+        mark, done = f"quiet {short(*(k['id'] for k in due))}", False
+        try:
+            top = orchestrator(due[-1]['to'], profile, get) if time.monotonic() - began < LOOK_S else ''
+            if top and not (done := state['tried'] == mark and seen(top, mark)):
+                again = ' It may be here already: the last send got no receipt.' if state['tried'] == mark else ''
+                with box(sender) as state:
+                    state['tried'] = mark
+                done = bool(send(top, flushed(sender, due, mark, path, again)))
+        except Exception:  # noqa: BLE001  not delivered: the next look tries again
+            done = False
+        late = [k for k in due if at - k['at'] > LATE_S and not k.get('alerted')] if not done else []
+        with box(sender) as state:
+            if done:
+                told(state, [k for k in state['kept'] if k['id'] in {x['id'] for x in due}], at, 'program', mark)
+                state['tried'] = ''
+            for k in state['kept']:
+                k.update({'alerted': at} if k['id'] in {x['id'] for x in late} else {})
+        if late:
+            alerts.append(f"{len(late)} kept reports of {sender}, the first of {dt.datetime.fromtimestamp(late[0]['at'], zone()):%d %b %H:%M}, are over "
+                          f"{LATE_S // 3600} hours old and the Orchestrator cannot be reached; they are in {path}")
+        with contextlib.suppress(Exception):
+            log(t='quiet-flush', kept=len(due), delivered=done, late=len(late))
+    return alerts
+
+
+def flushed(sender, due, mark, path, again=''):
+    tz = zone()
+    first = lambda text: next((x for x in (OPENER.sub('', line, count=1).strip() for line in text.splitlines()) if x), '')  # noqa: E731
+    lines = [f"{k['id']} {dt.datetime.fromtimestamp(k['at'], tz):%d %b %H:%M} {first(k['text'])[:160]}" for k in due]
+    return (f"[from quiet-reports] {len(due)} kept reports of {sender}, sent by the program because no SUMMARY took them in ({mark}).{again} "
+            f"First lines only; in full: {path}\n" + '\n'.join(lines))
 
 
 def report(days, now=None):

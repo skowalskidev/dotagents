@@ -54,7 +54,7 @@ def emit(event, **fields):
 
 
 def report_refusal(payload):
-    """The label rule of bin/quiet_reports.py for a lead's or worker's SendMessage that names an Orchestrator's terminal."""
+    """The label rule of bin/quiet_reports.py for a lead's SendMessage that names its Orchestrator's terminal."""
     if not os.environ.get("HC_TERMINAL_ID"):
         return ""
     sys.path.insert(0, str(ROOT / "bin"))
@@ -68,7 +68,7 @@ def report_refusal(payload):
     why = to and quiet_reports.refusal(to, text, str(payload.get("transcript_path") or ""))
     if to and not why:  # no hook runs after this tool, so it counts as sent here
         agent_door.check(to, text)
-        quiet_reports.settle(to, text)
+        quiet_reports.settle(to, text, proved=False)  # it has not been sent yet, so a kept text stays kept
     return why
 
 

@@ -32,9 +32,11 @@ def terminal(address, parent=None, **labels):
     return address, {'address': address, 'parent': parent, 'labels': labels}
 
 
-FLEET = dict([terminal('t1', role='orchestrator', profile='p'), terminal('t2', 't1', role='sub-orchestrator', profile='p'),
-              terminal('t3', 't1', role='sub-orchestrator', scope='config', profile='p'), terminal('t4', 't2'), terminal('t5', role='reviewer'),
-              terminal('t6'), terminal('t7', 't6')])
+LEAD = dict(role='sub-orchestrator', profile='p')
+FLEET = dict([terminal('t1', role='orchestrator', profile='p'), terminal('t2', 't1', area='pr-checks', **LEAD),
+              terminal('t3', 't1', area='config', scope='config', **LEAD), terminal('t4', 't2'), terminal('t5', role='reviewer', profile='p'),
+              terminal('t6'), terminal('t7', 't6'), terminal('t8', 't1', area='after-merge', **LEAD), terminal('t9', 't1'),
+              terminal('t10', 't1', area='design', **LEAD), terminal('t12', 't1', role='worker', area='pr-checks', profile='p'), terminal('t11', role='orchestrator', profile='q')])
 
 
 class Quiet(unittest.TestCase):
@@ -69,6 +71,9 @@ class Quiet(unittest.TestCase):
         path = qr.box_path(sender)
         return [k['text'] for k in json.loads(path.read_text())[part]] if path.exists() else []
 
+    def ids(self, sender='t2'):
+        return 'kept: ' + ', '.join(k['id'] for k in json.loads(qr.box_path(sender).read_text())['kept'])
+
     def chat(self, *messages):
         path = self.root / 'chat.jsonl'
         path.write_text(''.join(json.dumps(dict(type='user', timestamp=dt.datetime.fromtimestamp(at, dt.timezone.utc).isoformat(),
@@ -76,13 +81,15 @@ class Quiet(unittest.TestCase):
         return str(path)
 
     def test_a_message_without_a_label_is_refused_and_kept_privately(self):
-        for sender in ('t2', 't3', 't4'):
+        for sender in ('t2', 't3', 't8'):
             why = self.try_('The table is built, all rows read.', sender=sender)
             self.assertTrue(why.startswith(qr.REFUSED), sender)
             for part in ('one of READY, BLOCKED/BLOCKER, QUESTION FOR SIMON/NEEDS SIMON, RISK, CONFLICT, ANSWER.', '11:45 to 12:30 (JST)', str(qr.box_path(sender))):
                 self.assertIn(part, why)
             self.assertNotIn('PROGRESS', why)
             self.assertEqual(self.kept(sender), ['The table is built, all rows read.'])
+            row, = json.loads(qr.box_path(sender).read_text())['kept']
+            self.assertEqual((row['sender'], row['at'], row['to'], len(row['id'])), (sender, clock('10:00'), 't1', 8))
             self.assertEqual(qr.box_path(sender).stat().st_mode & 0o777, 0o600)
             self.assertEqual(qr.box_path(sender).parent.stat().st_mode & 0o777, 0o700)
         self.try_('[from lead]  The table is built,\nall rows read.')
@@ -115,8 +122,17 @@ class Quiet(unittest.TestCase):
         self.assertEqual(self.try_('READY: $(cat /nowhere/x.md)'), '')
 
     def test_who_is_never_held_back(self):
-        for to, sender in (('t5', 't2'), ('t2', 't4'), ('t4', 't2'), ('t1', 't5'), ('t1', 't6'), ('t6', 't7'), ('gone', 't2'), ('t1', 'gone'), ('t1', '')):
-            self.assertEqual(self.try_('plain words', to=to, sender=sender), '', (to, sender))
+        self.assertIn('NOT SENT', self.try_('plain words'), 'the control: the same words of a lead to its Orchestrator')
+        for case, to, sender in (("a worker to its lead", 't2', 't4'), ("a lead's worker to the Orchestrator", 't1', 't4'),
+                                 ("the Orchestrator's own worker", 't1', 't9'), ("a worker with an area's label", 't1', 't12'), ("a lead to another lead", 't3', 't2'), ("a lead to its worker", 't4', 't2'),
+                                 ("a lead to the Reviewer", 't5', 't2'), ("the Reviewer to the Orchestrator", 't1', 't5'),
+                                 ("a lead of another area", 't1', 't10'), ("a lead to another profile's Orchestrator", 't11', 't2'),
+                                 ("no role", 't1', 't6'), ("no Orchestrator", 't6', 't7'), ("unread receiver", 'gone', 't2'), ("unread sender", 't1', 'gone'),
+                                 ("no sender", 't1', '')):
+            self.assertEqual(self.try_('plain words', to=to, sender=sender), '', case)
+        self.assertEqual([p.stem for p in qr.boxes()], ['t2'])
+
+    def test_a_fault_lets_the_message_through(self):
         with patch.object(qr, 'upward', side_effect=RuntimeError('fixture')):
             self.assertEqual(self.try_('plain words'), '')
         self.assertEqual(self.kept(), [])
@@ -131,7 +147,7 @@ class Quiet(unittest.TestCase):
         self.assertEqual(self.try_('ANSWER: the link', '10:12', transcript=again), '', 'a risk in between uses up no question')
         for words in ('<hc from="t1">#12 is in the queue since 10:00.</hc>', '<hc from="t9">Which head is final?</hc>', 'Which head is final?',
                       '<hc from="t1">See https://x.example/?a=1</hc>'):
-            self.assertIn('NOT SENT', self.try_('ANSWER: x', sender='t4', transcript=self.chat((clock('09:00'), words))), words)
+            self.assertIn('NOT SENT', self.try_('ANSWER: x', sender='t8', transcript=self.chat((clock('09:00'), words))), words)
         self.assertEqual(self.try_('ANSWER: x', transcript=str(self.root / 'none.jsonl')), '', 'an unreadable chat lets it through')
 
     def test_a_question_the_chat_file_shows_a_moment_later_still_counts(self):
@@ -142,29 +158,37 @@ class Quiet(unittest.TestCase):
 
     def test_summary_once_per_window_in_the_orchestrators_timezone(self):
         for at in ('11:45', '12:30', '15:45', '16:30', '19:45', '20:30'):
-            self.assertEqual(self.try_('SUMMARY: nothing new', at, sender='t4'), '', at)
+            self.assertEqual(self.try_('SUMMARY: nothing new', at, sender='t8'), '', at)
         for at, following in (('11:44', '11:45 to 12:30'), ('12:31', '15:45 to 16:30'), ('18:00', '19:45 to 20:30'), ('23:00', '11:45 to 12:30')):
-            why = self.try_('SUMMARY: nothing new', at, sender='t4')
+            why = self.try_('SUMMARY: nothing new', at, sender='t8')
             self.assertIn('only in its window', why, at)
             self.assertIn(following, why, at)
         self.assertEqual(self.send('SUMMARY: one', '11:50'), '')
         self.assertIn('of this window is out', self.try_('SUMMARY: two', '12:10'))
         self.assertIn('15:45 to 16:30', self.try_('SUMMARY: two', '12:10'))
-        self.assertEqual(self.send('SUMMARY: two, kept: 1', '15:50'), '')
+        self.assertEqual(self.send('SUMMARY: two, ' + self.ids(), '15:50'), '')
 
     def test_a_summary_cannot_forget_what_was_kept(self):
         self.try_('first news')
         self.try_('PROGRESS: second news')
         why = self.try_('SUMMARY: all calm', '12:00')
-        for part in ('2 kept texts', '`kept: 2`', '1. first news', '2. PROGRESS: second news', str(qr.box_path('t2'))):
+        first, second = self.ids()[6:].split(', ')
+        for part in ('2 kept texts', f'`kept: {first}, {second}`', f'{first} first news', f'{second} PROGRESS: second news', str(qr.box_path('t2'))):
             self.assertIn(part, why)
         self.assertEqual(len(self.kept()), 2, 'the refused summary itself is sent again at once, so it is not kept')
-        self.assertIn('kept: 2', self.try_('SUMMARY: all calm, kept: 1', '12:00'))
-        self.assertEqual(self.send('SUMMARY: first and second news. kept: 2', '12:00'), '')
-        self.assertEqual((self.kept(), self.kept(part='told')), ([], ['first news', 'PROGRESS: second news']))
+        self.assertIn(second, self.try_(f'SUMMARY: all calm, kept: {first}', '12:00'), 'one id is missing')
+        text = f'SUMMARY: first and second news. kept: {first}, {second}'
+        self.assertEqual(self.try_(text, '12:00'), '')
+        with qr.box('t2') as state:
+            state['kept'].append(dict(id='0badcafe', sender='t2', at=clock('12:00'), to='t1', text='kept while the summary was on its way'))
+        qr.settle('t1', text, 't2', self.get, clock('12:00'), proved=False)
+        self.assertEqual(len(self.kept()), 3, 'an unproven send takes nothing in')
+        qr.settle('t1', text, 't2', self.get, clock('12:00'))
+        self.assertEqual((self.kept(), self.kept(part='told')), (['kept while the summary was on its way'], ['first news', 'PROGRESS: second news']))
+        self.assertEqual({k['message'] for k in json.loads(qr.box_path('t2').read_text())['told']}, {qr.short(text)})
         logged = [json.loads(x) for x in (self.root / 'log.jsonl').read_text().splitlines()]
         self.assertEqual([(r['t'], r.get('why', r.get('kept'))) for r in logged], [('quiet-refusal', w) for w in (
-            'no-label', 'routine', 'kept-left-out', 'kept-left-out')] + [('quiet-summary', 2)])
+            'no-label', 'routine', 'kept-left-out', 'kept-left-out')] + [('quiet-summary', 0), ('quiet-summary', 2)])
         self.assertNotIn('news', json.dumps(logged))
         self.assertEqual({k['by'] for k in json.loads(qr.box_path('t2').read_text())['told']}, {'summary'})
 
@@ -179,12 +203,12 @@ class Quiet(unittest.TestCase):
     def test_without_a_timezone_a_summary_passes_and_still_names_the_kept(self):
         (self.root / 'identity.json').write_text('{}')
         self.assertIn('next SUMMARY.', self.try_('news'))
-        self.assertIn('kept: 1', self.try_('SUMMARY: x', '03:00'))
-        self.assertEqual(self.try_('SUMMARY: x kept: 1', '03:00'), '')
+        self.assertIn(self.ids(), self.try_('SUMMARY: x', '03:00'))
+        self.assertEqual(self.try_('SUMMARY: x ' + self.ids(), '03:00'), '')
 
     def hook(self, command, event='PreToolUse', **extra):
         with patch.object(wl, 'hc_json', side_effect=lambda args, *a, **k: self.get(args[1])), patch.object(door, '_get', self.get), \
-                patch.object(qr.refusal, '__defaults__', ('', None, self.get, None)), patch.object(qr.settle, '__defaults__', (None, self.get, None)), \
+                patch.object(qr.refusal, '__defaults__', ('', None, self.get, None)), patch.object(qr.settle, '__defaults__', (None, self.get, None, True)), \
                 patch.object(wl, 'count_sends') as counted, patch('builtins.print') as out, \
                 patch.object(sys, 'stdin', io.StringIO(json.dumps(dict(hook_event_name=event, session_id='s', tool_input=dict(command=command), **extra)))):
             wl.main(['delivery-hook'])
@@ -200,14 +224,18 @@ class Quiet(unittest.TestCase):
         self.assertEqual(self.kept(), ['some news'], 'before the send nothing is settled')
         self.hook("cd /r && hc send t1 'RISK: some news'", 'PostToolUse', tool_response='{"error": {"kind": "x", "message": "y"}}')
         self.assertEqual(self.kept(), ['some news'], 'an undelivered send settles nothing')
-        self.hook("cd /r && hc send t1 'RISK: some news'", 'PostToolUse', tool_response='{"turn": 3}')
+        self.hook("cd /r && hc send t1 'RISK: some news'", 'PostToolUse', tool_response={'stdout': '', 'backgroundTaskId': 'b1'})
+        self.assertEqual(self.kept(), ['some news'], 'a send in the background gave no receipt')
+        self.hook("cd /r && hc send t1 'RISK: some news' && hc send t1 'RISK: more'", 'PostToolUse', tool_response={'stdout': '{"turn": 3}'})
+        self.assertEqual(self.kept(), ['some news'], 'one receipt for two sends')
+        self.hook("cd /r && hc send t1 'RISK: some news'", 'PostToolUse', tool_response={'stdout': '{"turn": 3}'})
         self.assertEqual(self.kept(), [])
 
     def dispatch(self, text, **kwargs):
         with patch.object(wl, 'untagged_sender', return_value=[]), patch.object(wl, 'confirm_send', return_value=dict(delivered=True)) as sent, \
                 patch('machine_allocator.machine_alias', return_value=None), patch('machine_allocator.read_registry', return_value={}), \
                 patch('machine_allocator.start_order_guard', side_effect=lambda *a, **k: contextlib.nullcontext(True)), patch.object(door, 'check'), \
-                patch.object(qr.refusal, '__defaults__', ('', None, self.get, None)), patch.object(qr.settle, '__defaults__', (None, self.get, None)):
+                patch.object(qr.refusal, '__defaults__', ('', None, self.get, None)), patch.object(qr.settle, '__defaults__', (None, self.get, None, True)):
             return wl.dispatch('t1', text, **kwargs), sent.called
 
     def test_a_typed_report_command_is_judged_and_a_programs_message_is_not(self):
@@ -244,39 +272,136 @@ class Quiet(unittest.TestCase):
         def call(to, message):
             payload = dict(hook_event_name='PreToolUse', tool_name='SendMessage', session_id='none', tool_input=dict(to=to, message=message))
             with patch.object(guard.roles_mod, 'seats', return_value=live), patch.object(door, 'check') as counted, \
-                    patch.object(qr.refusal, '__defaults__', ('', None, self.get, None)), patch.object(qr.settle, '__defaults__', (None, self.get, None)), \
+                    patch.object(qr.refusal, '__defaults__', ('', None, self.get, None)), patch.object(qr.settle, '__defaults__', (None, self.get, None, True)), \
                     patch.object(guard.fwg, 'is_orchestrator', return_value=False), contextlib.redirect_stdout(io.StringIO()) as out, \
                     patch.object(sys, 'stdin', io.StringIO(json.dumps(payload))):
                 guard.main()
             return 'deny' in out.getvalue(), counted.called
         self.assertEqual(call('top-lead [ab12]', 'some news'), (True, False))
         self.assertEqual(call('t1', 'RISK: some news'), (False, True))
-        self.assertEqual(self.kept(), [])
+        self.assertEqual(self.kept(), ['some news'], 'nobody sees whether this tool delivered, so the text stays')
         self.assertEqual(call('my-helper', 'go on'), (False, False))
 
-    def test_the_window_reminds_a_sender_once_and_names_an_ended_ones_file(self):
+    def test_an_open_window_reminds_a_live_lead_once(self):
         self.try_('news one')
-        self.try_('news two', sender='t4')
-        ended = dict(FLEET, t4=dict(FLEET['t4'], finished_ms=5))
+        self.try_('news two', sender='t8')
+        ended = dict(FLEET, t8=dict(FLEET['t8'], finished_ms=5))
         out = []
         go = lambda at, day=5: qr.remind(lambda to, text: out.append((to, text)) or True, lambda a: ended.get(a, {}), clock(at, day))  # noqa: E731
         self.assertEqual((go('11:00'), out), (0, []))
-        self.assertEqual(go('11:50'), 2)
-        self.assertEqual([to for to, _ in out], ['t2', 't1'])
-        self.assertIn('kept: 1', out[0][1])
-        self.assertIn(str(qr.box_path('t4')), out[1][1])
-        self.assertEqual((self.kept('t4'), self.kept('t4', 'told')), ([], ['news two']))
-        self.assertEqual(go('12:20'), 0, 'once per window')
-        self.assertEqual(go('15:50'), 1, 'the live sender hears it again in the next one')
-        self.assertEqual(self.send('SUMMARY: kept: 1', '15:55'), '')
-        self.try_('news three', '15:56')
-        self.assertEqual(go('16:20'), 0, 'its summary of this window is out')
-        self.assertEqual(self.send('SUMMARY: kept: 1', '19:46'), '')
-        self.try_('news four', '19:47')
-        self.assertEqual(go('19:50'), 0, 'a summary in this window is reminder enough')
+        self.assertEqual((go('11:50'), [to for to, _ in out]), (1, ['t2']), 'nobody writes to an ended lead')
+        self.assertIn(self.ids(), out[0][1])
+        self.assertEqual(go('11:55'), 0, 'once per window')
+        self.assertEqual(go('16:05'), 0, 'by then the program has sent them')
+        self.assertEqual(go('15:50'), 1, 'it hears it again in the next one')
         with patch.object(qr, 'remind', return_value=3) as asked, patch.object(supervisor, 'pass_lock', side_effect=lambda *a: contextlib.nullcontext(True)):
             self.assertEqual((supervisor.kept_pass(dry=True), asked.called), (0, False))
             self.assertEqual(supervisor.kept_pass(), 3)
+
+    def look(self, at, day=5, answer=True, fleet=FLEET, seen=False, others=()):
+        out = []
+        def send(to, text):
+            out.append((to, text))
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        with patch.object(agent_roles, '_terminals', side_effect=lambda *a: [dict(address=x) for x in others]):
+            alerts = qr.flush(send, lambda a: fleet.get(a, {}), lambda to, mark: seen, clock(at, day))
+        return out, alerts
+
+    def test_what_no_summary_took_in_goes_out_by_itself(self):
+        self.try_('[from lead] first line\nsecond line')
+        self.try_('PROGRESS: half', '10:20')
+        self.try_('other lead', sender='t8')
+        for at in ('10:30', '11:45', '11:59'):
+            self.assertEqual(self.look(at), ([], []), at)
+        out, alerts = self.look('12:00')
+        self.assertEqual(([to for to, _ in out], alerts), (['t1', 't1'], []), 'one message per lead')
+        ids = [k['id'] for k in json.loads(qr.box_path('t2').read_text())['told']]
+        for part in ('2 kept reports of t2', str(qr.box_path('t2')), f'\n{ids[0]} 05 Jan 10:00 first line\n', f'\n{ids[1]} 05 Jan 10:20 PROGRESS: half'):
+            self.assertIn(part, out[0][1])
+        self.assertNotIn('second line', out[0][1])
+        self.assertEqual((self.kept(), self.kept(part='told')), ([], ['[from lead] first line\nsecond line', 'PROGRESS: half']), 'the full texts stay in the file')
+        self.assertEqual({k['by'] for k in json.loads(qr.box_path('t2').read_text())['told']}, {'program'})
+        self.assertEqual(self.look('12:05'), ([], []))
+        self.try_('after the look', '12:10')
+        self.assertEqual(self.look('15:55'), ([], []), 'a later text waits for the next window')
+        self.assertEqual(len(self.look('16:20')[0]), 1)
+        self.try_('in the evening', '21:00')
+        self.assertEqual(self.look('09:00', 6), ([], []), 'the night is no alert: its window has not come yet')
+        self.assertEqual(len(self.look('13:30', 6)[0]), 1, 'a watch that slept past the window sends at its first look')
+
+    def test_a_summary_leaves_nothing_for_the_program(self):
+        self.try_('news')
+        self.assertEqual(self.send('SUMMARY: news ' + self.ids(), '11:50'), '')
+        self.assertEqual(self.look('12:00'), ([], []))
+
+    def test_an_undelivered_text_stays_kept_goes_again_and_is_one_alert(self):
+        self.try_('news')
+        for at, answer in (('12:00', False), ('12:05', OSError('down'))):
+            out, alerts = self.look(at, answer=answer)
+            self.assertEqual((len(out), alerts, self.kept()), (1, [], ['news']), at)
+        self.assertIn('It may be here already', out[0][1])
+        self.assertEqual(self.look('12:10', fleet={})[0], [], 'no Orchestrator, no send')
+        self.assertEqual(self.look('15:00', fleet={})[1], [], 'five hours are not over')
+        alerts = self.look('15:05', fleet={})[1]
+        self.assertEqual(len(alerts), 1)
+        for part in ('1 kept reports of t2', '05 Jan 10:00', 'over 5 hours old', str(qr.box_path('t2'))):
+            self.assertIn(part, alerts[0])
+        self.assertNotIn('news', alerts[0])
+        self.assertEqual(self.look('15:10', fleet={})[1], [], 'one alert')
+        self.assertEqual(self.kept(), ['news'])
+        self.assertEqual(len(self.look('15:15')[0]), 1)
+        self.assertEqual(self.kept(), [])
+
+    def test_a_text_that_arrived_without_a_receipt_is_not_sent_again(self):
+        self.try_('news')
+        self.look('12:00', answer=False)
+        self.assertEqual(self.look('12:05', seen=True), ([], []))
+        self.assertEqual(self.kept(), [])
+        self.try_('other news', '12:06')
+        self.assertEqual(len(self.look('16:00', seen=True)[0]), 1, 'a message that was never tried is sent')
+
+    def test_an_ended_lead_and_a_new_orchestrator_lose_nothing(self):
+        self.try_('news')
+        fleet = {'t11': FLEET['t11'], 't12': dict(FLEET['t1'], address='t12'), 't1': dict(FLEET['t1'], finished_ms=5)}
+        out, _ = self.look('12:00', fleet=fleet, others=('t11', 't1', 't12'))
+        self.assertEqual([to for to, _ in out], ['t12'], 'the live one of the same profile')
+        self.assertEqual(self.kept(), [])
+
+    def test_an_unreadable_file_is_set_aside_and_named_and_costs_no_other_lead(self):
+        self.try_('news', sender='t8')
+        qr.box_path('t2').write_text('{"kept": [')
+        out, alerts = self.look('12:00')
+        self.assertEqual((len(out), len(alerts)), (1, 1))
+        aside, = qr.box_path('t2').parent.glob('*.unreadable-*')
+        self.assertIn(str(aside), alerts[0])
+        self.assertEqual(aside.read_text(), '{"kept": [')
+        self.assertEqual(self.look('12:05'), ([], []))
+
+    def test_without_a_timezone_the_machines_own_clock_sends(self):
+        self.try_('news')
+        (self.root / 'identity.json').write_text('{}')
+        self.assertEqual(len(self.look('10:01', 7)[0]), 1)
+
+    def test_off_lets_every_kept_text_go(self):
+        self.try_('news')
+        self.assertEqual(self.look('10:05'), ([], []))
+        with contextlib.redirect_stdout(io.StringIO()):
+            qr.main(['off'])
+        self.assertEqual(len(self.look('10:10')[0]), 1)
+
+    def test_only_a_native_receipt_counts_as_sent(self):
+        for value, want in (({'turn': 4}, True), ({}, False), ({'error': {'kind': 'x'}}, False)):
+            with patch.object(wl, 'hc_json', return_value=value) as asked:
+                self.assertEqual(qr.native_send('t1', 'x'), want, value)
+        self.assertEqual((asked.call_args.args, asked.call_args.kwargs), ((['send', 't1', 'x'],), dict(timeout=qr.SEND_S)))
+
+    def test_a_killed_write_loses_no_text(self):
+        self.try_('news')
+        with patch.object(qr.atomic_file.os, 'replace', side_effect=OSError('killed')):
+            self.assertEqual(self.try_('more news'), '', 'what cannot be kept is sent')
+        self.assertEqual(self.kept(), ['news'])
 
     def test_the_background_pass_asks_for_the_reminder(self):
         self.assertIn('result["kept_reports"] = kept_pass(dry)', Path(supervisor.__file__).read_text())
