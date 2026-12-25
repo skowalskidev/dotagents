@@ -21,6 +21,14 @@ DO read the CLI's own signal first: Claude Code hands every status-line command
 `statusLine` runs `quota_resume.py statusline`, which stores the newest reading per machine in
 `state/quota/reading.json` and shows `5h 23% · 7d 41%`. Codex workers read their own
 `rate_limits.primary` / `secondary` from the Codex session log.
+DO watch every limit the account reports, not a fixed pair. Simon's words, 2026-12-26: "you need to look at the [short] limit because
+that may or may not run out" and "update the config to watch all available limits because it varies by account". One login has a
+5-hour and a weekly limit, another adds a week for one model, a spend limit, or separate Codex limits. The status line names the
+shared ones, `/usage` names the others, and both are kept until they reset.
+DO apply a limit of one model to work on that model only: a full week of Fable stops Fable, other models go on, and the account
+still counts as having room. DO name each limit with its percent when you report plan use. DON'T report the week alone.
+EXAMPLE: `5h 17% · 7d 46% · 7d Fable 96%`: a Fable session stops, an Opus session works on.
+TEST: `bin/quota_resume.test.py` every_limit_of_an_account; a line `/usage` words in a new way is printed, never dropped in silence.
 DO read both meters on demand with `python3 ~/.agents/bin/quota_resume.py read` (zero model calls):
 Claude through `claude -p /usage` (a local command: `num_turns` 0, cost 0), Codex through the Codex
 app-server `account/rateLimits/read` (schema: `codex app-server generate-json-schema`), which returns
@@ -40,7 +48,7 @@ DON'T switch a session or worker to API billing or another paid route to keep go
 
 Simon's words, 2026-12-11: "so maybe it monitors and stops before it ends so that workers etc can keep checking".
 
-NUMBER: 95 percent of either window (`AGENT_QUOTA_SOFT_STOP_PCT`; guidance: 90 to 95 percent),
+NUMBER: 95 percent of any limit that holds for the session's model (`AGENT_QUOTA_SOFT_STOP_PCT`; guidance: 90 to 95 percent),
 until that window's reset. The weekly window and a "Heads up" pace warning count the same.
 The hooks enforce it, so no session polls the meter:
 - A fresh meter below the threshold takes no background work. When a check is due after a tool result, a bounded worker prepares one notice per session and reset window. The next tool result or prompt delivers it: finish the current atomic step,
