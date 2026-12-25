@@ -3398,7 +3398,9 @@ def promise_records_contract():
     root = fresh()
     import prompt_hook
     heard = []
-    stop = dict(hook_event_name='Stop', session_id='s1', cwd=str(root), stop_hook_active=False, last_assistant_message=said)
+    # The hook reads the real clock: the hour named is always nine hours ahead, else this is red whenever it is under six (11:00 to 17:00 UTC).
+    ahead = __import__('datetime').datetime.fromtimestamp(ob.time.time() + 9 * H, __import__('datetime').timezone.utc).strftime('%H:%M UTC')
+    stop = dict(hook_event_name='Stop', session_id='s1', cwd=str(root), stop_hook_active=False, last_assistant_message=said.replace('17:00 UTC', ahead))
     with patch.object(ob, '_root', lambda _=None, **_k: root), patch.object(prompt_hook, 'quiet_note', lambda notes, _payload: heard.extend(filter(None, notes))):
         ob.hook(stop)
         check(len(stored(root)) == 1 and any(n.startswith('Promises of this chat: written down as open: ') for n in heard), f'Stop writes the record and tells the agent: {heard}')

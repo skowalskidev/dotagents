@@ -1392,6 +1392,81 @@ sys.exit(result.returncode)
                 runner.wait()
 
 
+class StartingThreadTests(unittest.TestCase):
+    """Codex on Linux asks for a stop when the THREAD that started a command ends (github.com/openai/codex/issues/46702)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve() / "capacity"
+        self.log = Path(self.tmp.name) / "log.jsonl"
+        for name, value in (("observe_booted", []), ("simulator_pressure", (0, 8)), ("cpu_idle_percent", 90)):
+            patch = mock.patch.object(gate, name, return_value=value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def runner(self, seconds):
+        """The real run, started the way Codex starts a command."""
+        code = ("import importlib.util,sys; from pathlib import Path; from unittest import mock; "
+                "sys.path.insert(0,str(Path(sys.argv[1]).parent)); s=importlib.util.spec_from_file_location('g',sys.argv[1]); "
+                "g=importlib.util.module_from_spec(s); s.loader.exec_module(g); "
+                "p=mock.patch.object(g,'observe_booted',return_value=[]); p.start(); " + CHILD_HOST_SAMPLE +
+                "sys.exit(g.run_command(Path(sys.argv[2]),'runner',None,[sys.executable,'-c','import time; time.sleep(%s)']))" % seconds)
+        import ctypes
+        libc = ctypes.CDLL(None)
+        return subprocess.Popen([sys.executable, "-c", code, str(SCRIPT), str(self.root)], stdout=subprocess.DEVNULL,
+                                stderr=subprocess.PIPE, text=True, env=dict(os.environ, AGENT_ORCHESTRATOR_LOG=str(self.log)),
+                                preexec_fn=lambda: libc.prctl(gate.PR_SET_PDEATHSIG, signal.SIGTERM, 0, 0, 0))
+
+    def recorded(self):
+        deadline = time.monotonic() + wait_s(8)
+        while time.monotonic() < deadline:
+            try:
+                lease = gate.read_state(self.root) if self.root.exists() else None
+            except gate.GateError:
+                lease = None
+            if lease and lease["child"] and "pgid" in lease["child"]:
+                return lease["child"]["pgid"]
+            time.sleep(0.03)
+        self.fail("runner did not record child")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the kernel request exists on Linux only")
+    def test_a_retired_thread_never_stops_a_job(self):
+        started = []
+
+        def start():
+            started.append(self.runner(3))
+            self.recorded()
+        thread = threading.Thread(target=start)
+        thread.start()
+        thread.join()
+        _, said = started[0].communicate(timeout=wait_s(20))
+        self.assertEqual(started[0].returncode, 0, said)
+        self.assertEqual([row["stopped"] for row in map(json.loads, self.log.read_text().splitlines())
+                          if row["t"] == "thread-safe-run"], [0])
+
+    def test_a_dead_starter_ends_the_job_and_the_wait(self):
+        job = [sys.executable, "-c", "import time; time.sleep(30)"]
+        with mock.patch.object(gate, "outlive_starting_thread", return_value=-1), mock.patch.object(gate, "_run_command") as ran:
+            self.assertEqual(gate.run_command(self.root, "mine", None, job), 143)
+            ran.assert_not_called()
+        # Gone only once the job runs: its lease names the child.
+        def gone(_starter):
+            lease = gate.read_state(self.root) if (self.root / "lease.json").exists() else None
+            return bool(lease and lease["child"] and "pgid" in lease["child"])
+        with mock.patch.object(gate, "outlive_starting_thread", return_value=os.getppid()), mock.patch.object(gate, "starter_gone", side_effect=gone):
+            began = time.monotonic()
+            self.assertEqual(gate.run_command(self.root, "mine", None, job), 143)
+            self.assertLess(time.monotonic() - began, wait_s(15))
+        self.assertIsNone(gate.read_state(self.root))
+
+    def test_nobody_else_is_watched(self):
+        self.assertIsNone(gate.outlive_starting_thread())
+        self.assertFalse(gate.starter_gone(None))
+        self.assertFalse(gate.starter_gone(os.getppid()))
+        self.assertTrue(gate.starter_gone(-1))
+
+
 class AutoReleaseTests(unittest.TestCase):
     """A provably dead lease frees its slot on admission; anything live, simulator-bound or unknown stays."""
 

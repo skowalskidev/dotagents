@@ -165,6 +165,28 @@ class SleepQuiet(unittest.TestCase):
         sends.start()
         self.addCleanup(sends.stop)
 
+    def test_a_fresh_audit_of_one_machine_leaves_the_others_in_the_registry(self):
+        """26 Dec 2026: live_loads with one machine in hand wrote that one back as the whole registry; both servers were gone."""
+        alloc.write_registry(dict(self.fleet, cpu_models={'m': 1}))
+        before = alloc.read_registry()
+        one = copy.deepcopy(before['machines'][0])
+
+        def audit(machine):
+            machine.update(audit=dict(machine.get('audit') or {}, os='fresh'), audited_at='now', role='not mine to write')
+            return True
+        with mock.patch.object(alloc, 'probe_load', return_value={'cores': 999, 'ram_gib': 1}), \
+                mock.patch.object(alloc, 'worker_census', return_value=None), mock.patch.object(alloc, 'audit', audit):
+            _, changed = alloc.live_loads({'machines': [one]})
+        after = alloc.read_registry()
+        self.assertEqual(changed, [one['name']])
+        self.assertEqual([m['name'] for m in after['machines']], [m['name'] for m in before['machines']])
+        self.assertGreater(len(after['machines']), 1)
+        self.assertEqual((after['machines'][0]['audit']['os'], after['machines'][0]['audited_at']), ('fresh', 'now'))
+        self.assertEqual(after['machines'][0].get('role'), before['machines'][0].get('role'))
+        self.assertEqual((after['machines'][1:], after['cpu_models']), (before['machines'][1:], {'m': 1}))
+        row = json.loads(Path(os.environ['AGENT_ORCHESTRATOR_LOG']).read_text().splitlines()[-1])
+        self.assertEqual((row['t'], row['lost'], row['kept']), ('registry-saved', 0, len(before['machines'])))
+
     def test_nothing_reaches_a_sleeping_machine_through_either_door(self):
         self.laptop['ssh'], self.server['ssh'] = 'user@laptop.invalid', 'user@server.invalid'
         alloc.write_registry(self.fleet)

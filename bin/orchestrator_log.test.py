@@ -188,6 +188,25 @@ def test_an_append_never_runs_into_a_half_written_line():
         check(got == '{"t": "a"}\n{"t": "b"}\n{"t": "to\n{"t": "c"}\n{"t": "d"}\n', f"torn line closed before the next row {got!r}")
 
 
+def test_a_signal_that_cannot_be_written_never_reaches_its_caller():
+    old = os.environ.get("AGENT_ORCHESTRATOR_LOG")
+    with tempfile.TemporaryDirectory() as d:
+        try:
+            os.environ["AGENT_ORCHESTRATOR_LOG"] = os.path.join(d, "log.jsonl")
+            olog.signal("probe", lost=0)
+            with open(os.environ["AGENT_ORCHESTRATOR_LOG"]) as fh:
+                row = json.loads(fh.read())
+            check((row["t"], row["lost"]) == ("probe", 0) and row["epoch"] > 0, f"the row a check reads {row!r}")
+            os.environ["AGENT_ORCHESTRATOR_LOG"] = os.path.join(d, "log.jsonl", "below-a-file")
+            check(olog.signal("probe", lost=0) is None, "an unwritable log is swallowed")
+            check(olog.signal("probe", lost={1}) is None, "a value JSON cannot hold is swallowed")
+        finally:
+            os.environ.pop("AGENT_ORCHESTRATOR_LOG")
+            if old is not None:
+                os.environ["AGENT_ORCHESTRATOR_LOG"] = old
+
+
+test_a_signal_that_cannot_be_written_never_reaches_its_caller()
 test_an_append_never_runs_into_a_half_written_line()
 test_float_at_rows_never_crash_readers()
 test_a_row_without_a_machine_never_crashes_the_report()

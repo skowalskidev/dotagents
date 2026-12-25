@@ -144,6 +144,11 @@ with tempfile.TemporaryDirectory() as d:
             ("a PR to open", [typed("open a pr in shopfront")], go, True),
             ("work on it", [typed("focus on the reviewer fix, and see if shopfront is green")], go, True),
             ("a login he asked for", [typed("log me in on every machine")], "python3 ~/.agents/bin/claude_login.py open --show", False),
+            ("a switch of subscription", [typed("switch the shop profile to the other sub")], "python3 ~/.agents/bin/claude_login.py open --show", False),
+            ("a switch to an address", [typed("ok switch shop to two@shop.test")], "python3 ~/.agents/bin/claude_login.py open --show", False),
+            ("a hand-over to an agent", [typed("switch this work to a sub-orchestrator")], "python3 ~/.agents/bin/claude_login.py open --show", True),
+            ("a button of that name", [typed("fix the switch account button")], "python3 ~/.agents/bin/claude_login.py open --show", True),
+            ("a switch of something else", [typed("switch the button to blue")], "python3 ~/.agents/bin/claude_login.py open --show", True),
             ("another one than he asked for", [typed("show me the orchestrator")], go, True),
             ("his complaint itself", [typed("Fix the herder layout such that it doesn't switch automatically between agents, "
                                             "so midway through me typing you switch me to a different view of the reviewer")], go, True),

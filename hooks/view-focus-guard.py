@@ -59,7 +59,8 @@ REFUSED = re.compile(r"\b(?:don'?t|do not|doesn'?t|didn'?t|not|never|stop|no|wit
                      r"^(?!.*\b(?:can|could|would|will|want|need|like|if|please)\b).*\byou\s+(?:\w+\s+)?$", re.I)
 FILES = {"screenshot", "screenshots", "image", "images", "picture", "pictures", "video", "videos", "pdf", "report", "file",
          "files", "folder", "finder", "mockup", "mockups", "simulator", "browser", "chrome"}  # what he calls an opened file or app
-LOGIN = re.compile(r"\b(?:log|sign)(?:ging|ing|ged|ed)?[\s-]*(?:me[\s-]+)?(?:back[\s-]+)?in(?:to)?\b|\blogin\b", re.I)
+LOGIN = re.compile(r"\b(?:log|sign)(?:ging|ing|ged|ed)?[\s-]*(?:me[\s-]+)?(?:back[\s-]+)?in(?:to)?\b|\blogin\b"
+                   r"|\bswitch(?:ing|ed)?\b[^.?!\n]{0,60}(?:\b(?:subs?(?!-)|subscriptions?|accounts?)\b(?!\s+(?:button|link|screen|page|menu|flow|row)s?\b)|\S@)", re.I)
 THIS = re.compile(r"\s+(?:me\s+|up\s+)*(?:to\s+)?(?:it|that|this|them)\b(?:\s+(?:tab|space|terminal|agent|window|one|"
                   r"file|page|screen|now|please|pls|up|again))*\s*(?:[.,!?;]|$)", re.I)
 COMMON = {"the", "new", "and", "for", "tab", "space", "agent", "main", "app", "home", "user", "users", "simon", "dev", "tmp",

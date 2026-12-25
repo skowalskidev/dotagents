@@ -184,7 +184,8 @@ evidence directory in Finder (macOS: `open "<abs path>"`) so Simon can flip thro
 Before Step 5: every visible surface has phone-width screenshots and a phone-width recording, each naming
 its viewport (alt `..., phone`, heading `### <scenario>, phone`), or the PR states `No mobile surface: <why>`
 (`references/screenshot-review.md` § Phone evidence on every PR with a visible surface). The landing gate
-fails a body with neither.
+fails a body with neither. DO run that section's small-phone check (`visual-check.py --phones --against`) over every
+changed screen and state first, repair what it finds, and post its `Phones checked:` line.
 
 ## Step 5 — Post them to the PR (ALWAYS when a PR is open; GitHub-only)
 
