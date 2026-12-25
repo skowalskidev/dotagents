@@ -274,6 +274,7 @@ OVERDUE_MIN = 30
 ALERT_AGAIN_S = 24 * 3600  # bin/ask_audit.py hands an open ask over again
 ALERT_GAP_S = 2 * 3600  # rows fall due one by one all day: at most 12 summaries a day for one project
 ALERT_HIS = ('request', 'simon', 'ask-audit')  # rows that hold an ask Simon typed
+HIS_ASKS = (*ALERT_HIS, 'ask', 'relayed', 'subagent-typed')  # and the other ways his words get a row
 HIS_WORDS_RE = re.compile(r"\bSimon\b[^\n]{0,40}\b(?:verbatim|typed|said|dictated|ordered|asked|wants)\b|\bSimon's (?:words|order)\b", re.I)
 LEDGER_NEXT = 'give the ask a verdict and its next actor'  # the same for an ask that only the intent ledger holds
 TYPED_NEXT = 'Complete the requested action and verify its outcome'  # the recorder's standard step: nobody has read it yet
@@ -392,6 +393,36 @@ def _iso(text):
     if text and not _local(text):
         raise SystemExit(f"--due is an ISO time, not {text!r}")
     return _local(text) if text else None
+
+
+def until_time(text, now):
+    """`block --until` as an epoch: a date with its own zone, ahead, and no further than any other wait may be put off."""
+    import datetime as dt
+    import outcome_verification
+    try:
+        at = dt.datetime.fromisoformat(text.strip().replace('Z', '+00:00'))
+    except ValueError:
+        at = None
+    if at is None or not at.tzinfo:
+        raise SystemExit(f'block: --until is an ISO time with its zone, like 2026-12-26T09:00+07:00, not {text!r}')
+    try:
+        return outcome_verification.look_again(at.timestamp(), now, '--until')
+    except ValueError as wrong:
+        raise SystemExit(f'block: {wrong}') from None
+
+
+def wait_dates(row, r):
+    """Keep on `row` each date it was put off to, and set `quiet_until`, when it is overdue again. The outcome list's own rule decides:
+    that date, or earlier once it was put off three times or 14 days are over since its first deadline (list_date). A close starts anew."""
+    row.pop('quiet_until', None)
+    if r['t'] == 'close':
+        row['held'] = [*row.get('held', []), dict(at=r['ts'], result='holds')]
+    elif r.get('until'):
+        import outcome_verification
+        first = row.get('first_due') or row.get('due') or r['ts'] + DEFAULT_WITHIN_H * 3600
+        row['held'] = [*row.get('held', []), dict(at=r['ts'], result='parked')]
+        row['first_due'], row['quiet_until'] = first, outcome_verification.list_date(
+            dict(state='pending', due_at=first, first_due_at=first, waiting=dict(until=r['until']), history=row['held']), float('inf'))
 
 
 def _local(text):
@@ -2539,8 +2570,11 @@ def store_state(root):
             target = str(r.get("id", ""))
             old=overrides.get(target)
             if t=='block' and old and old['t']=='block' and all(
-                    (old.get(k) or '')==(r.get(k) or '') for k in ('owner','next','reason','session','question')):
+                    (old.get(k) or '')==(r.get(k) or '') for k in ('owner','next','reason','session','question','until')):
                 continue  # Repeating the same waiting note is no progress or state transition.
+            if t != 'update':
+                r = {**{k: old[k] for k in ('held', 'first_due') if old and k in old}, **r}
+                wait_dates(r, r)  # a ledger thread, an order or a scheduled task has no item of its own
             hits = ([o for o in items.values() if target == "#" + str(o.get("pr", ""))]
                     if target.startswith("#") else [items[target]] if target in items else [])
             for o in hits:
@@ -2561,8 +2595,10 @@ def store_state(root):
                 still = r.get('handed') or 'part' in o and t == 'block' and (o.get('noted') or not r.get('moves'))
                 o['moved'] = o.get('moved', o['since']) if still else r['ts']
                 o['noted'] = t == 'block' or bool(r.get('handed') and o.get('noted'))  # a second block in a row moves nothing
+                o.setdefault('first_due', o.get('due'))  # no later block or new time moves it
                 if t == "update":
                     o.update(r.get("changes", {}))
+                    if 'due' in r.get('changes', {}): o.pop('quiet_until', None)  # a new time was named
                     o["since"] = r["ts"]
                     if o.get('next_check_at') is not None and 'next_check_at' not in r.get('changes', {}):
                         o['next_check_at'] = r['ts'] + OVERDUE_MIN * 60
@@ -2573,10 +2609,13 @@ def store_state(root):
                 o["since"], o["reason"] = r["ts"], r.get("evidence") or r.get("reason", "")
                 if t == 'close': o['evidence'], o['shows'] = r.get('evidence') or '', r.get('shows') or ''
                 elif o.get('next_check_at') is not None: o['next_check_at'] = r['ts'] + DEFAULT_WITHIN_H * 3600
+                wait_dates(o, r)
                 if t=='block':
                     o['next']=o['reason']
                     o['question']=r.get('question') or ''
                     o['due']=r.get('due') or o.get('due')
+                    if o.get('quiet_until'):  # its own deadline waits as long
+                        o['next_check_at'], o['due'] = o['quiet_until'], max(o['due'] or 0, o['quiet_until'])
                 if r.get("owner"):
                     o["owner"] = r["owner"]
             if t == "update" and target in overrides and overrides[target]["t"] == "update":
@@ -2960,7 +2999,8 @@ def alert_overdue(root, send, now=None):
         fired = row.get('after') and row['state'] == 'open' and after_fired(row['after'], merged, evts)[0]
         # Its owner hears of the deadline first, from its own hook; whoever leads it hears once, half an hour later.
         past = bool(row.get('due')) and now >= row['due'] + agent_roles.SILENT_S
-        if not past and not fired and (known and check > now or row.get('after')): continue
+        quiet = row.get('quiet_until')
+        if not past and not fired and (quiet > now if quiet else known and check > now or row.get('after')): continue
         if row.get('source') == 'product':
             if late is None:
                 late = {r['id'] for r in collect(root, '', '', now, include_old=True, complete=True, facts={})[0]
@@ -3050,14 +3090,21 @@ def typed_daily(root, send, now=None):
         rows = sorted((r for r in store_state(root)[0].values() if r['state'] == 'open' and only_typed(r) and 'part' not in r and now - since(r) >= 86400),
                       key=since, reverse=True)
         asked = asked_questions.daily(root, now)
-        if not rows and not asked and not dropped: return 0
-        at, count = now, len(rows) + len(asked) + len(dropped)
+        named = {r['id'] for r in dropped}
+        waits = sorted((r for r in store_state(root)[0].values() if r['state'] == 'blocked' and (r.get('quiet_until') or 0) > now and r.get('source') in HIS_ASKS
+                        and r['id'] not in named and owner_kind(r.get('owner')) != 'simon' and now - r['ts'] >= 86400), key=lambda r: r['quiet_until'])
+        if not rows and not asked and not dropped and not waits: return 0
+        at, count = now, len(rows) + len(asked) + len(dropped) + len(waits)
         text = '\n'.join([f'[from obligation safety net] Daily list: {len(rows)} asks he typed are open for over 24 hours and nobody wrote a next step. '
                           f'No worker is started on them. Close each with its proof, or name its owner and next step: '
                           f"python3 ~/.agents/bin/obligations.py close <id> --evidence ... | block <id> \"<next step>\" --owner <terminal>, both with --root {quote(str(root))}"]
                          + [f"- {r['id']} | {time.strftime('%d %b %H:%M', time.localtime(since(r)))} | {scrub(' '.join(str(r.get('item') or '').split()), limit=100)}"
                             for r in rows[:TYPED_NAMED]]
                          + ([f'- and {len(rows) - TYPED_NAMED} older ones, named once these are done'] if len(rows) > TYPED_NAMED else [])
+                         + ([f'Put off to a date: {len(waits)} asks he typed, each with its cause.'] if waits else [])
+                         + [f"- {r['id']} | {time.strftime('%d %b %H:%M', time.localtime(r['quiet_until']))} | {scrub(' '.join(str(r.get('item') or '').split()), limit=100)} | {scrub(' '.join(str(r.get('next') or '').split()), limit=100)}"
+                            for r in waits[:TYPED_NAMED]]
+                         + ([f'- and {len(waits) - TYPED_NAMED} with a later date'] if len(waits) > TYPED_NAMED else [])
                          + dropped_text(root, now, TYPED_NAMED, last and last['ts'])
                          + ([f'Questions put to him: {len(asked)} to put again, each alone with its reply words, or to close with --evidence "withdrawn: <why>":', *asked] if asked else []))
     got = send(root, text)
@@ -3195,7 +3242,7 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
 
     def push(d, status):
         """A close or block naming the row's id or its #PR thread, written after the row's last progress, wins: a
-        close drops it, a block lists it as blocked until DEFAULT_WITHIN_H later, then it is overdue again."""
+        close drops it, a block lists it as blocked until DEFAULT_WITHIN_H later or its --until, then it is overdue again."""
         o = overrides.get(d["id"]) or (overrides.get("#" + d["pr"]) if d.get("pr") and d.get("source") != AFTER_MERGE else None)
         if d.get("source") not in ("symptom","product") and o and o["t"] != "answer" and o["ts"] >= (d.get("since") or 0):
             if o["t"] == "close":
@@ -3212,7 +3259,7 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
                 if o['t']=='block':
                     d['next']=o.get('evidence') or o.get('reason') or d.get('next','')
                 status = "simon" if owner_kind(d["owner"]) == "simon" else (
-                    "overdue" if now - o["ts"] > DEFAULT_WITHIN_H * 3600 else "blocked")
+                    "overdue" if now > (d.get('quiet_until') or o.get('quiet_until') or o["ts"] + DEFAULT_WITHIN_H * 3600) else "blocked")
         d["age_min"] = int((now - d["since"]) / 60) if d.get("since") else 0
         d.setdefault('evidence', None)
         d.setdefault('next_check_at', None)
@@ -7495,11 +7542,14 @@ def main(argv):
     wk.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID", ""))
     wk.add_argument("--root")
     for name in ("close", "block"):
-        c = sub.add_parser(name)
+        c = sub.add_parser(name, description=None if name == "close" else "Say what a row waits for and its next step. It is overdue again after "
+                           f"{DEFAULT_WITHIN_H} hours, or with --until at that time.")
         c.add_argument("ids", nargs="+", help="ids or #N threads; for block, the last word is the reason")
         c.add_argument("--evidence", default="")
         if name == "block":
             c.add_argument("--due", default="", help="ISO time of the new deadline")
+            c.add_argument("--until", default="", help="ISO time with its zone, at most 14 days ahead: quiet until then, overdue one minute later. "
+                           "Put off three times, or 14 days after its first deadline, it stays overdue. An ask he typed stays on his daily list")
             c.add_argument("--question", default="", help="the open question to Simon (its row id) that a part of his message waits for")
         if name == "close":
             c.add_argument("--shows", action="append", help="for a part of his message: what the receipt shows for it; one per id, in order")
@@ -7804,6 +7854,9 @@ def main(argv):
         if a.cmd == 'block' and not a.owner and any(
                 (hits := named(i)) and all(o.get('source') == 'product' for o in hits) for i in ids):
             raise SystemExit('a PR check is held only by who watches it: add --owner <terminal>')
+        until = until_time(a.until, _now()) if a.cmd == 'block' and a.until else None
+        if until and any((hits := named(i)) and all(o.get('source') == 'product' for o in hits) for i in ids):
+            raise SystemExit('block: a PR check follows its own deploy, smoke and watch, so --until holds nothing there')
         for i in ids + [p for p in shows if p not in ids]:  # "#N" closes its other rows, and each part of his by its own id
             row = {"t": a.cmd, "id": i, "evidence": why, "reason": why, "session": a.session}
             if a.owner or a.cmd == "block" and a.question:
@@ -7819,7 +7872,15 @@ def main(argv):
                 row["moves"] = True  # only a named owner that lives and a new next step move a part of his message
             if a.cmd == "block" and a.due:
                 row["due"] = _iso(a.due)
+            if until:
+                row["until"] = until
             print(json.dumps(store_add(root, row)))
+        if until:
+            items, notes = store_state(root)
+            for row in [o for i in ids for o in ([x for x in items.values() if i in (x['id'], '#' + str(x.get('pr') or '-'))] or [{**notes.get(i, {}), 'id': i}])]:
+                if row.get('quiet_until') and row['quiet_until'] < until:
+                    print(f"{row['id']} is overdue from {time.strftime('%d %b %H:%M', time.localtime(row['quiet_until']))}, not from that date: it was put off three times, "
+                          'or its first deadline is 14 days past. Do it, or close it on a proof.', file=sys.stderr)
         return 0
     if a.cmd == "stats":
         paths = [Path(p) for p in (a.ledgers or registered()) if Path(p).exists()]

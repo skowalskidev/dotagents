@@ -3860,8 +3860,106 @@ def forward_list_contract():
               f'the daily list has the number and the names: {sent}')
 
 
+def put_off_contract():
+    """25 Dec 2026: two rows blocked with a cause and "read again tomorrow 09:00" came back as overdue after four hours, to their owner and to a second lead."""
+    import contextlib
+    import io
+    from unittest.mock import patch
+    at, hour, day = ob._stamp('2026-12-24T10:00:00Z'), 3600, 86400
+    iso = lambda t: time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(t))  # noqa: E731
+    said = io.StringIO()
+    def cli(now, *args):
+        with patch.dict(os.environ, OBLIGATIONS_NOW=iso(now)), patch.object(ob, '_root', lambda _=None, **_k: root), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(said):
+            said.seek(0); said.truncate()
+            try:
+                return ob.main(list(args)) or ''
+            except SystemExit as why:
+                return str(why)
+    def fresh(**more):
+        made = Path(tempfile.mkdtemp(dir=_T))
+        (made / '.context').mkdir()
+        ob.store_add(made, dict(dict(t='open', id='w1', source='promise', session='s1', owner='t11', item='read the export numbers', next='read them', pr='', ts=at), **more))
+        return made
+    row = lambda: ob.store_state(root)[0]['w1']  # noqa: E731
+    status = lambda now, name='w1', text='': next(r['status'] for r in ob.collect(root, text, '', now, facts={})[0] if r['id'] == name)  # noqa: E731
+    def alerted(now):
+        sent = []
+        with patch.object(ob, 'live_terminals', return_value=None), patch.object(ob, 'TYPED_DAILY', False):
+            ob.alert_overdue(root, lambda _root, text, target=None: sent.append(text) or True, now)
+        return any('w1' in text for text in sent)
+
+    # 1. quiet until the date for its owner and for whoever leads it, past its own deadline too, and overdue one minute later
+    for more in ({}, dict(due=at + 6 * hour), dict(evidence=None), dict(after=dict(kind='merged', prs=['7']))):
+        root, until = fresh(**more), at + 3 * day
+        cli(at + hour, 'block', 'w1', 'the numbers of Saturday are not in yet, read them then', '--until', iso(until))
+        check([status(t) for t in (at + 6 * hour, until - 60, until + 60)] == ['blocked', 'blocked', 'overdue'], f'its owner hears of it at the date: {more}')
+        check(not alerted(at + 6 * hour) and not alerted(until - 60) and alerted(until + 60), f'and so does its lead: {more}')
+        check(ob.record_counts(root, 1, until - 60)['past deadline'] == 0, f'nor is it counted as late before: {more}')
+
+    # 2. without --until nothing changes, also on a row that had one
+    for first in ((), ('--until', iso(at + 3 * day))):
+        root = fresh()
+        cli(at + hour, 'block', 'w1', 'waits for the vendor', *first)
+        cli(at + 2 * hour, 'block', 'w1', 'waits for the vendor' if first else 'waits for the second vendor')
+        check([status(t) for t in (at + 6 * hour, at + 6 * hour + 60)] == ['blocked', 'overdue'] and not alerted(at + 6 * hour - 60) and alerted(at + 6 * hour),
+              f'four hours, as before: {first}')
+
+    # 3. what is refused leaves the row as it was
+    root = fresh()
+    for given, why in ((iso(at), 'must lie ahead'), (iso(at + 14 * day + hour + 60), 'at most 14 days ahead'), ('2026-12-26T09:00', 'with its zone'), ('2026-12-26', 'with its zone'), ('tomorrow', 'with its zone')):
+        answer = cli(at + hour, 'block', 'w1', 'later', '--until', given)
+        check(why in answer and '--by' not in answer and row()['state'] == 'open', f'{given} is refused: {answer}')
+    for _ in range(3):
+        answer = cli(at + hour, 'block', 'w1', 'later', '--until', '2026-12-26T09:00+07:00')
+    check(answer == '' and len(row()['held']) == 1, 'the same note again counts once')
+    check(answer == '' and row()['quiet_until'] == ob._stamp('2026-12-26T02:00:00Z'), 'the zone counts')
+    ob.store_add(root, dict(t='open', id='product-1', source='product', owner='t11', item='PR #9', next='check it', pr='9', ts=at))
+    check('follows its own deploy' in cli(at + hour, 'block', 'product-1', 'later', '--owner', 't11', '--until', iso(at + day)), 'a PR check has its own clock')
+
+    # 4. the third date, or 14 days after the first deadline, holds nothing; a new deadline or a new owner does not start that anew, a close does
+    root = fresh()
+    for n in (1, 2, 3):
+        cli(at + n * hour, 'block', 'w1', 'the numbers are not in yet', '--until', iso(at + (n + 1) * day))
+        check((status(at + n * hour + 60), 'put off three times' in said.getvalue()) == (('overdue', True) if n == 3 else ('blocked', False)), f'date {n}: {said.getvalue()}')
+        ob.store_add(root, dict(t='update', id='w1', ts=at + n * hour + 120, evidence='handed on', handed=True, changes=dict(owner='t12')))
+    cli(at + 4 * hour, 'close', 'w1', '--evidence', '412 exports, 0 failed')
+    cli(at + 5 * hour, 'block', 'w1', 'the numbers of Sunday are missing', '--until', iso(at + 4 * day))
+    check(status(at + 6 * hour) == 'blocked', 'opened again after a proof, it may wait again')
+    root = fresh()
+    cli(at + hour, 'block', 'w1', 'waits for the vendor', '--due', iso(at + 10 * day))
+    cli(at + 9 * day, 'block', 'w1', 'the vendor is away', '--until', iso(at + 20 * day))
+    check(row()['quiet_until'] == at + 15 * day + ob.OVERDUE_MIN * 60 and [status(at + n * day) for n in (14, 16)] == ['blocked', 'overdue'] and '14 days past' in said.getvalue(),
+          f'14 days after its first deadline of one day, whatever was named since: {row()}')
+
+    # 5. a line of the intent ledger has no row of its own and gets the same date and the same limit
+    root = fresh()
+    for n in (1, 2, 3):
+        cli(at + n * hour, 'block', '#4', f'waits for the vendor, look {n}', '--until', iso(at + (n + 1) * day))
+        check(ob.store_state(root)[1]['#4']['quiet_until'] == (at + 3 * hour if n == 3 else at + (n + 1) * day), f'a thread, date {n}')
+
+    # 6. the owner that ended hands it on, quiet as it was
+    root = fresh()
+    cli(at + hour, 'block', 'w1', 'the numbers are not in yet', '--until', iso(at + 3 * day))
+    with patch.object(ob, 'live_terminals', return_value=[]), patch.object(ob, 'owner_alive', return_value=False):
+        ob.rehome(root, [row()], dict(subs={}, terms={}, tops={}), at + 2 * hour)
+    check(row()['owner'] == 'orchestrator' and status(at + 7 * hour) == 'blocked' and not alerted(at + 7 * hour) and alerted(at + 3 * day + 60), f'its next owner hears of it at the date: {row()}')
+
+    ob.store_add(root, dict(t='update', id='w1', ts=at + 8 * hour, evidence='said again', changes=dict(next_check_at=at + 9 * hour, due=at + 10 * hour)))
+    check(status(at + 10 * hour + 60) == 'overdue' and alerted(at + 9 * hour + 60), 'an earlier time that was named since counts instead')
+
+    # 7. an ask he typed stays on his daily list while it waits, a note of an agent does not
+    for source, listed in (('request', True), ('relayed', True), ('promise', False)):
+        root, sent = fresh(source=source), []
+        cli(at + hour, 'block', 'w1', 'the vendor answers on Saturday', '--owner', 't11', '--until', iso(at + 5 * day))
+        for n in (2, 3):
+            ob.typed_daily(root, lambda _, text: sent.append(text) or True, at + n * day)
+        check(len(sent) == (2 if listed else 0) and all('Put off to a date: 1 asks' in text and 'the vendor answers on Saturday' in text for text in sent), f'{source}: {sent}')
+
+
 real = ob.dropped_parts
 forward_list_contract()
+put_off_contract()
 
 print("\n".join("FAIL " + f for f in FAILS) or f"obligations: PASS ({CHECKS} checks)")
 sys.exit(1 if FAILS else 0)

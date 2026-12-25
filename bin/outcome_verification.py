@@ -230,7 +230,7 @@ def resolve_ident(data, ident, session=''):
 PARK_DAYS = 14  # a wait until 2099 was accepted (25 Dec 2026)
 
 
-def look_again(by, now):
+def look_again(by, now, flag='--by'):
     """The time a wait is looked at again. A wait without one stood silent for nine days (48 rows, 25 Dec 2026)."""
     if type(by) in (int, float) and math.isfinite(by):
         at = by
@@ -240,9 +240,9 @@ def look_again(by, now):
         except ValueError:
             raise ValueError('a wait needs the date to look again: --by 2026-12-31 or --by 2026-12-31T18:00') from None
     if at <= now:
-        raise ValueError('the date to look again (--by) must lie ahead')
+        raise ValueError(f'the date to look again ({flag}) must lie ahead')
     if at > now + PARK_DAYS*DAY_S:
-        raise ValueError(f'the date to look again (--by) lies at most {PARK_DAYS} days ahead')
+        raise ValueError(f'the date to look again ({flag}) lies at most {PARK_DAYS} days ahead')
     return at
 
 
