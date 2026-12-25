@@ -7,13 +7,10 @@ import importlib.util
 import json
 import html
 import os
-import signal
-import socket
 import subprocess
 import sys
 import threading
 import unittest.mock
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import shutil
 import tempfile
@@ -61,67 +58,6 @@ def passed():
     section['judge'] = {'agentId': 'critic', 'builderId': 'builder', 'verdict': 'pass',
                         'artifactRevision': 1, 'reference': 'Approved target', 'evidence': 'judge.json'}
     return s
-
-
-def free_port():
-    with socket.socket() as s:
-        s.bind(('127.0.0.1', 0))
-        return s.getsockname()[1]
-
-
-class FakeGauntletApp(BaseHTTPRequestHandler):
-    """Stands in for the Next.js app's /api/health and /api/projects contract."""
-
-    def do_GET(self):
-        if self.path == '/api/health':
-            self._json(200, {'ok': True, 'pid': self.server.app_pid,
-                              'port': self.server.server_port, 'app': 'gauntlet'})
-        elif self.path == '/api/projects':
-            self._json(200, list(self.server.plans))
-        else:
-            self.send_error(404)
-
-    def do_POST(self):
-        plan = self._body().get('plan')
-        if plan and not any(row['plan'] == plan for row in self.server.plans):
-            self.server.plans.append({'plan': plan, 'title': 't', 'phase': 'running',
-                                      'revision': 1, 'updatedAt': d.now(), 'root': '/'})
-        self._json(200, {'plans': self.server.plans})
-
-    def do_DELETE(self):
-        plan = self._body().get('plan')
-        self.server.plans = [row for row in self.server.plans if row['plan'] != plan]
-        self._json(200, {'plans': self.server.plans})
-
-    def _body(self):
-        length = int(self.headers.get('Content-Length', 0))
-        return json.loads(self.rfile.read(length)) if length else {}
-
-    def _json(self, code, payload):
-        body = json.dumps(payload).encode()
-        self.send_response(code)
-        self.send_header('Content-Type', 'application/json')
-        self.send_header('Content-Length', str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def log_message(self, *_):
-        pass
-
-
-def start_fake_app(pid):
-    server = ThreadingHTTPServer(('127.0.0.1', 0), FakeGauntletApp)
-    server.plans = []
-    server.app_pid = pid
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    return server, thread
-
-
-def stop_fake_app(server, thread):
-    server.shutdown()
-    server.server_close()
-    thread.join()
 
 
 class DashboardTests(unittest.TestCase):
@@ -410,20 +346,6 @@ class DashboardTests(unittest.TestCase):
                       'assetTabUrl(sectionId,key,route=', 'writeRoute(sectionId,key,\'mock\',false,cleanMockupRoute(readRoute()))',
                       'Session record', 'renderRecord', "r.modal==='record'"):
             self.assertIn(token, source)
-
-    def test_app_reinstalls_locked_deps_only_when_the_lockfile_changed(self):
-        with workspace_fixture() as tmp:
-            app = Path(tmp)
-            calls = []
-            run = lambda cmd, **kw: calls.append(cmd)
-            self.assertFalse(d.ensure_deps({}, app, run), 'no lockfile, nothing to install')
-            (app / 'package-lock.json').write_text('{"v": 1}')
-            self.assertTrue(d.ensure_deps({}, app, run), 'a fresh checkout installs')
-            self.assertEqual(calls[-1][:2], ['npm', 'ci'])
-            self.assertFalse(d.ensure_deps({}, app, run), 'an unchanged lockfile does not reinstall')
-            (app / 'package-lock.json').write_text('{"v": 2}')
-            self.assertTrue(d.ensure_deps({}, app, run), 'a merged dependency bump reinstalls')
-            self.assertEqual(len(calls), 2)
 
     def test_run_waits_for_options_and_names_need_platforms(self):
         s = fixture(); s['optionsConfirmedAt'] = None
@@ -827,203 +749,6 @@ class DashboardTests(unittest.TestCase):
             self.assertIn('Machine-owned: keep this section and its block', plan.read_text())
             self.assertEqual(d.discover_plan(root), plan)
 
-    def test_serve_attaches_when_healthy_registers_and_writes_receipt(self):
-        with workspace_fixture() as tmp:
-            base = Path(tmp)
-            plan = base / 'task-plan.md'
-            state = fixture()
-            state.update(gauntlet=False, optionsConfirmedAt=None)
-            plan.write_text('```dashboard-state\n' + json.dumps(state) + '\n```\n')
-
-            server, thread = start_fake_app(pid=4242)
-            try:
-                port = server.server_port
-                called = []
-
-                def fake_start_app(p):
-                    called.append(p)
-                    raise AssertionError('start_app should not run when already healthy')
-
-                original_start_app = d.start_app
-                d.start_app = fake_start_app
-                try:
-                    d.serve(plan, d.canonical_dashboard_path(plan), port)
-                finally:
-                    d.start_app = original_start_app
-                self.assertEqual(called, [])
-
-                plan_r = str(plan.resolve())
-                self.assertIn(plan_r, [row['plan'] for row in server.plans])
-
-                receipt = json.loads(d.runtime_receipt_path(plan).read_text())
-                self.assertEqual(receipt['pid'], 4242)
-                self.assertEqual(receipt['port'], port)
-                self.assertEqual(receipt['plan'], plan_r)
-                self.assertEqual(receipt['app'], 'gauntlet')
-                self.assertEqual(receipt['url'], 'http://127.0.0.1:%d/p?plan=%s' % (port, d.quote(plan_r, safe='')))
-                self.assertTrue(d.canonical_dashboard_path(plan).is_file())
-            finally:
-                stop_fake_app(server, thread)
-
-    def test_serve_starts_app_when_not_healthy(self):
-        with workspace_fixture() as tmp:
-            base = Path(tmp)
-            plan = base / 'task-plan.md'
-            state = fixture()
-            state.update(gauntlet=False, optionsConfirmedAt=None)
-            plan.write_text('```dashboard-state\n' + json.dumps(state) + '\n```\n')
-
-            port = free_port()
-            spawned = {}
-
-            def fake_start_app(p):
-                self.assertEqual(p, port)
-                server = ThreadingHTTPServer(('127.0.0.1', port), FakeGauntletApp)
-                server.plans = []
-                server.app_pid = 777
-                thread = threading.Thread(target=server.serve_forever, daemon=True)
-                thread.start()
-                spawned['server'], spawned['thread'] = server, thread
-                return d.app_health(port)
-
-            original_start_app = d.start_app
-            d.start_app = fake_start_app
-            try:
-                d.serve(plan, d.canonical_dashboard_path(plan), port)
-            finally:
-                d.start_app = original_start_app
-                if 'server' in spawned:
-                    stop_fake_app(spawned['server'], spawned['thread'])
-
-            receipt = json.loads(d.runtime_receipt_path(plan).read_text())
-            self.assertEqual(receipt['pid'], 777)
-            self.assertEqual(receipt['port'], port)
-
-    def test_link_prints_dashboard_url_only_when_healthy_and_registered(self):
-        with workspace_fixture() as tmp:
-            root = Path(tmp)
-            context = root / '.context'
-            context.mkdir()
-            plan = context / 'demo-plan.md'
-            state = fixture()
-            state.update(gauntlet=False, optionsConfirmedAt=None)
-            plan.write_text('```dashboard-state\n' + json.dumps(state) + '\n```\n')
-
-            cli = lambda: subprocess.run(
-                [sys.executable, str(DASHBOARD_SCRIPT), 'link', '--root', str(root)],
-                capture_output=True, text=True,
-            )
-
-            # No receipt at all: only the file path line.
-            no_receipt = cli()
-            self.assertEqual(no_receipt.returncode, 0, no_receipt.stderr)
-            self.assertNotIn('DASHBOARD_URL=', no_receipt.stdout)
-
-            server, thread = start_fake_app(pid=999)
-            try:
-                port = server.server_port
-                plan_r = str(plan.resolve())
-                url = 'http://127.0.0.1:%d/p?plan=%s' % (port, d.quote(plan_r, safe=''))
-                d.atomic_write(d.runtime_receipt_path(plan), json.dumps({
-                    'pid': 999, 'port': port, 'url': url, 'plan': plan_r,
-                    'app': 'gauntlet', 'startedAt': d.now(),
-                }))
-
-                # Receipt exists but plan is not registered yet: still no URL.
-                unregistered = cli()
-                self.assertEqual(unregistered.returncode, 0, unregistered.stderr)
-                self.assertNotIn('DASHBOARD_URL=', unregistered.stdout)
-
-                server.plans.append({'plan': plan_r, 'title': 't', 'phase': 'running',
-                                      'revision': 1, 'updatedAt': d.now(), 'root': str(root)})
-                registered = cli()
-                self.assertEqual(registered.returncode, 0, registered.stderr)
-                self.assertIn('DASHBOARD_URL=' + url, registered.stdout)
-            finally:
-                stop_fake_app(server, thread)
-
-    def test_stop_unregisters_without_killing_when_other_plans_remain(self):
-        with workspace_fixture() as tmp:
-            base = Path(tmp)
-            plan = base / 'task-plan.md'
-            state = fixture()
-            state.update(gauntlet=False, optionsConfirmedAt=None)
-            plan.write_text('```dashboard-state\n' + json.dumps(state) + '\n```\n')
-
-            server, thread = start_fake_app(pid=4242)
-            original_app_receipt = d.APP_RECEIPT
-            d.APP_RECEIPT = base / 'gauntlet-server.json'
-            try:
-                port = server.server_port
-                plan_r = str(plan.resolve())
-                other_r = str((base / 'other-plan.md').resolve())
-                server.plans.extend([
-                    {'plan': plan_r, 'title': 't', 'phase': 'running', 'revision': 1,
-                     'updatedAt': d.now(), 'root': str(base)},
-                    {'plan': other_r, 'title': 'o', 'phase': 'running', 'revision': 1,
-                     'updatedAt': d.now(), 'root': str(base)},
-                ])
-                d.atomic_write(d.runtime_receipt_path(plan), json.dumps({
-                    'pid': 4242, 'port': port, 'url': 'http://x', 'plan': plan_r,
-                    'app': 'gauntlet', 'startedAt': d.now(),
-                }))
-                d.atomic_write(d.APP_RECEIPT, json.dumps({'pid': 4242, 'port': port, 'startedAt': d.now()}))
-
-                killed = []
-                with unittest.mock.patch('os.kill', lambda pid, sig: killed.append((pid, sig))):
-                    result = d.stop_runtime(plan, 4242)
-
-                self.assertEqual(killed, [])
-                self.assertEqual(result['pid'], 4242)
-                self.assertFalse(d.runtime_receipt_path(plan).is_file())
-                self.assertTrue(d.APP_RECEIPT.is_file())
-                self.assertNotIn(plan_r, [row['plan'] for row in server.plans])
-                self.assertIn(other_r, [row['plan'] for row in server.plans])
-            finally:
-                d.APP_RECEIPT = original_app_receipt
-                stop_fake_app(server, thread)
-
-    def test_stop_kills_app_when_no_plans_remain_and_pid_command_matches(self):
-        with workspace_fixture() as tmp:
-            base = Path(tmp)
-            plan = base / 'task-plan.md'
-            state = fixture()
-            state.update(gauntlet=False, optionsConfirmedAt=None)
-            plan.write_text('```dashboard-state\n' + json.dumps(state) + '\n```\n')
-
-            server, thread = start_fake_app(pid=4242)
-            original_app_receipt = d.APP_RECEIPT
-            d.APP_RECEIPT = base / 'gauntlet-server.json'
-            try:
-                port = server.server_port
-                plan_r = str(plan.resolve())
-                server.plans.append({'plan': plan_r, 'title': 't', 'phase': 'running',
-                                      'revision': 1, 'updatedAt': d.now(), 'root': str(base)})
-                d.atomic_write(d.runtime_receipt_path(plan), json.dumps({
-                    'pid': 4242, 'port': port, 'url': 'http://x', 'plan': plan_r,
-                    'app': 'gauntlet', 'startedAt': d.now(),
-                }))
-                d.atomic_write(d.APP_RECEIPT, json.dumps({'pid': 4242, 'port': port, 'startedAt': d.now()}))
-
-                killed = []
-                original_pid_command_and_cwd = d.pid_command_and_cwd
-                original_pid_exited = d.pid_exited
-                d.pid_command_and_cwd = lambda pid: ('npm run dev -- -p 4747 (gauntlet)', base)
-                d.pid_exited = lambda pid: True
-                try:
-                    with unittest.mock.patch('os.kill', lambda pid, sig: killed.append((pid, sig))):
-                        d.stop_runtime(plan, 4242)
-                finally:
-                    d.pid_command_and_cwd = original_pid_command_and_cwd
-                    d.pid_exited = original_pid_exited
-
-                self.assertEqual(killed, [(4242, signal.SIGTERM)])
-                self.assertFalse(d.APP_RECEIPT.is_file())
-                self.assertEqual(server.plans, [])
-            finally:
-                d.APP_RECEIPT = original_app_receipt
-                stop_fake_app(server, thread)
-
     def test_handoff_stamps_manifest_and_resolves_back_same_machine(self):
         with workspace_fixture() as tmp:
             root = Path(tmp)
@@ -1063,8 +788,18 @@ class DashboardTests(unittest.TestCase):
                     self.assertIn('HANDOFF_HOP=2', resolved.stdout)
             missing = cli('resolve', '--target', str(context / 'nope-plan.md'))
             self.assertNotEqual(missing.returncode, 0)
+            served = cli('resolve', '--target', 'http://127.0.0.1:4747/p?plan=' + str(plan))
+            self.assertIn('no web address', served.stderr)
             plain = cli('resolve', '--target', str(context / 'notes.txt'))
             self.assertNotEqual(plain.returncode, 0)
+
+    def test_nothing_serves_a_page_any_more(self):
+        """Simon, 25 Dec 2026: "remove all of the gooey and all of the apps"."""
+        self.assertFalse((DASHBOARD_SCRIPT.parent.parent / 'apps').is_dir() and
+                         list((DASHBOARD_SCRIPT.parent.parent / 'apps').glob('*/package.json')))
+        for word in ('serve', 'stop'):
+            refused = subprocess.run([sys.executable, str(DASHBOARD_SCRIPT), word, 'x-plan.md'], capture_output=True, text=True)
+            self.assertIn('invalid choice', refused.stderr)
 
     def test_invalid_update_does_not_advance_plan(self):
         with workspace_fixture() as tmp:
