@@ -2900,15 +2900,18 @@ def alert_overdue(root, send, now=None):
     live = agent_roles.area_seats(me='')  # for every area, whichever session's pass this is
     if live and rehome(root, rows, live, now):
         rows = list(store_state(root)[0].values())
-    listed, on_list = set(), set()  # results past their date: one list a day for each lead, never a message per row
+    # Results past their date: one list a day for each lead, never a message per row. A row whose lead got no list is told by itself.
+    listed, on_list = set(), set()
     if config_repo(root):
         import outcome_verification
         try:
-            lists, listed = outcome_verification.daily_list(root, send, now, live)
+            lists, listed, on_list = outcome_verification.daily_list(root, send, now, live)
             out['sent'] += lists; out['messages'] += lists
         except (OSError, RuntimeError, ValueError, KeyError, SystemExit, subprocess.SubprocessError):  # tried again on the next pass
             out['unknown'] += 1
-        on_list = {'outcome-' + r['id'] for r in outcome_verification.read().values() if outcome_verification.past_date(r, now)}
+            on_list = outcome_verification.told_rows(now)
+            outcome_verification.log_lists(now, 0)
+        on_list = {'outcome-' + ident for ident in on_list}
     waits = [r for r in rows if r.get('after') and r['state'] == 'open']
     evts, merged = events(now=now), pr_states(root, {n for r in waits for n in r['after'].get('prs') or []}) if waits else {}
     late = None  # the live checks that are overdue: an area is reminded of them, the Orchestrator sees them in its rows

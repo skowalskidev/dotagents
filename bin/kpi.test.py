@@ -624,8 +624,8 @@ def test_ten_numbers_per_long_chat_and_the_line():
         door.mkdir()
         sends = [dict(at=start - 5, sender="worker", recipient="orchestrator"), dict(at=start + 9, sender="orchestrator", recipient="worker")]
         (door / "messages.jsonl").write_text("".join(json.dumps(r) + "\n" for r in sends))
-        (state / "outcomes.json").write_text(json.dumps({"a": {"first_due_at": start + 50, "history": [{"at": start + 10}]},
-                                                          "b": {"first_due_at": start + 60, "history": []}}))
+        (state / "outcomes.json").write_text(json.dumps({"a": {"first_due_at": start + 50, "history": [{"at": start + 10, "result": "pass"}]},
+                                                          "b": {"first_due_at": start + 60, "history": [{"at": start + 30, "result": "holds"}]}}))
         def git(*args):
             return subprocess.run(["git", "-C", str(root), "-c", "user.email=f@example.com", "-c", "user.name=F", *args],
                                   capture_output=True, text=True, check=True).stdout.strip()
@@ -652,7 +652,7 @@ def test_ten_numbers_per_long_chat_and_the_line():
                     ten, beside = row["ten"], row["beside"]
                     check(sorted(ten, key=int) == [str(n) for n in range(1, 11)], "ten numbers")
                     check(ten["1"] == {"value": 7, "miss": True} and ten["3"]["value"] == 1 and not ten["3"]["miss"], f"his missed asks and turns: {ten['1']} {ten['3']}")
-                    check(ten["4"] == {"value": 50, "miss": True} and ten["5"] == {"value": 75, "miss": True}, f"checks and reuse: {ten['4']} {ten['5']}")
+                    check(ten["4"] == {"value": 50, "miss": True, "judged": 1} and ten["5"] == {"value": 75, "miss": True}, f"checks and reuse: {ten['4']} {ten['5']}")
                     check(all(ten[n]["value"] is None and ten[n].get("unread") and ten[n]["miss"] for n in ("6", "7", "9")),
                           "a number no log holds is unread with its reason, never 0")
                     check(ten["8"] == {"value": 0, "miss": False} and ten["10"] == {"value": 50, "miss": True} and beside["landed"] == 2,
@@ -665,7 +665,7 @@ def test_ten_numbers_per_long_chat_and_the_line():
                         again = kpi.day(day, orchestrator=["aaaa1111"], now=start + 100000, root=root)["rows"][0]
                     check(again["beside"]["bareReplies"] == 0, "a number linked on his screen is not bare")
                     line = kpi.day_line(now=start + 100000)
-                    check(line.startswith("KPIs yesterday: 1 7%!, 2 7%!, 3 1, 4 50%!, 5 75%!, 6 unread") and "works in real use: unread (no row)" in line, line)
+                    check(line.startswith("KPIs yesterday: 1 7%!, 2 7%!, 3 1, 4 50%! (+1 judged), 5 75%!, 6 unread") and "works in real use: unread (no row)" in line, line)
                     check(len(line.split()) < 60, f"the line stays under 60 words: {len(line.split())}")
                     kpi.day(day, record=True, orchestrator=["aaaa1111"], now=start + 100000, root=root)
                     check(len(kpi.day_rows()) == 1, "a second run of a day replaces its row")

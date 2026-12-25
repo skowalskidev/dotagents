@@ -224,6 +224,9 @@ def resolve_ident(data, ident, session=''):
     raise ValueError(f'{ident} has records in several sessions; add --session <sid>')
 
 
+PARK_DAYS = 14  # a wait until 2099 was accepted (25 Dec 2026)
+
+
 def look_again(by, now):
     """The time a wait is looked at again. A wait without one stood silent for nine days (48 rows, 25 Dec 2026)."""
     if type(by) in (int, float) and math.isfinite(by):
@@ -235,6 +238,8 @@ def look_again(by, now):
             raise ValueError('a wait needs the date to look again: --by 2026-12-31 or --by 2026-12-31T18:00') from None
     if at <= now:
         raise ValueError('the date to look again (--by) must lie ahead')
+    if at > now + PARK_DAYS*DAY_S:
+        raise ValueError(f'the date to look again (--by) lies at most {PARK_DAYS} days ahead')
     return at
 
 
@@ -428,6 +433,23 @@ def past_date(row, now):
     return due if now >= due else None
 
 
+STANDS_FROM = 3  # put off that often, a row stays on the daily list whatever its next date is
+
+
+def put_off(row):
+    """(how often this row was put off, since when)"""
+    times = [h['at'] for h in row['history'] if h.get('result') == 'parked']
+    return len(times), min(times, default=None)
+
+
+def list_date(row, now):
+    """The date a row stands on the daily list with, None when it does not: past its date, or put off for the third time and
+    neither closed nor repaired since. scan() closes by past_date alone, so a row that stands here early is never closed early."""
+    if row['state'] == 'pending' and row.get('waiting') and not row.get('staged') and put_off(row)[0] >= STANDS_FROM:
+        return past_date(row, now) or max(h['at'] for h in row['history'] if h.get('result') == 'parked')
+    return past_date(row, now)
+
+
 CASE = dict(few='only %d of %d real cases came by its date',
             none='no real case came by its date; the last one in %s was %s',
             field='its check is wrong: %s has the event, never with a usable field %s',
@@ -553,14 +575,16 @@ def lead_of(row, live, profile, config):
 def daily_list(home, send, now, live=None, profile_here=None):
     """Once a day, one list for each lead: its rows past their date, to be closed or dated there. Receipts stand in the config's
     own journal; a list that is typed but not confirmed is looked up by the same text, never typed twice.
-    send(root, text[, target]) as in bin/obligations.py alert_overdue. (lists delivered, targets written to)."""
+    send(root, text[, target]) as in bin/obligations.py alert_overdue. (lists delivered, targets written to, the rows whose
+    lead has a delivered list of the last day: only they need no alert of their own)."""
     import agent_roles
     import obligations
     from config_events import scrub
     if state_path().resolve().parent != Path(home).resolve()/'state' and 'AGENT_OUTCOME_STATE' not in os.environ:
-        return 0, set()  # a throwaway config never tells anybody about the machine's rows
+        return 0, set(), set()  # a throwaway config never tells anybody about the machine's rows
     if live is None and agent_roles.load().get(agent_roles.SUB, {}).get('takes_rows', True):
-        return 0, set()  # the terminals could not be read: the next pass
+        log_lists(now, 0)
+        return 0, set(), told_rows(now)  # the terminals could not be read: the next pass
     rows, profiles, changes, groups = read(), {}, {}, {}
     for row in rows.values():
         if row['state'] in CLOSED or row.get('staged'):
@@ -571,7 +595,7 @@ def daily_list(home, send, now, live=None, profile_here=None):
         change, target = lead_of(row, live, profiles[repo], repo == Path(home).resolve())
         if change:
             changes[row['id']] = change
-        if past_date(row, now):
+        if list_date(row, now):
             key = target if target else profiles[repo]
             root, _, items = groups.setdefault(key, (repo, target, []))
             groups[key] = (root or repo, target, items+[dict(row, **change)])
@@ -583,7 +607,7 @@ def daily_list(home, send, now, live=None, profile_here=None):
                     if 'owner' in change:
                         row['history'].append(dict(result='owner', at=now, was=row['owner'], owner=change['owner']))
                     row.update(change)
-    receipts, told, told_to = {}, 0, set()
+    receipts, told, told_to, covered, missed = {}, 0, set(), told_rows(now), 0
     for r in obligations.store_rows(home):
         if r.get('t') == 'outcome-list':
             receipts[r['to']] = r
@@ -591,36 +615,53 @@ def daily_list(home, send, now, live=None, profile_here=None):
         last = receipts.get(key)
         if last and now-last['ts'] < DAY_S:
             if not last.get('unconfirmed'):
+                covered |= {r['id'] for r in items}  # what came past its date since stands on tomorrow's
                 continue
             text, ids, at = last['unconfirmed'], last['ids'], last['ts']
         else:
-            items.sort(key=lambda r: past_date(r, now))
+            items.sort(key=lambda r: list_date(r, now))
             text, ids, at = list_text(items, now, scrub), [r['id'] for r in items], now
         try:
             got = send(root or home, text, *([target] if target else []))
         except (OSError, RuntimeError, ValueError, SystemExit, subprocess.SubprocessError):
             got = False
+        missed += got is not True
         if got is False:
             continue  # nothing was typed: the next pass
         told_to.add(target)
         obligations.store_add(home, dict(t='outcome-list', ts=at, to=key, ids=ids, **({} if got is True else {'unconfirmed': text})))
         if got is True:
             told += 1
+            covered |= {r['id'] for r in items}
             with transaction() as data:
                 for row in (data[i] for i in ids if i in data and data[i]['state'] not in CLOSED):
                     row['listed'] = dict(at=at, to=key)
-    if told:
-        with contextlib.suppress(Exception):  # the count is side work: the lists stand without it
-            import orchestrator_log
-            past = [r for r in read().values() if past_date(r, now)]
-            orchestrator_log._append([dict(t='outcome-list', epoch=now, lists=told, past=len(past),
-                                           on_no_list=sum('listed' not in r and past_date(r, now) < now-DAY_S for r in past))],
+    if told or missed:
+        log_lists(now, told, missed)
+    return told, told_to, covered
+
+
+def told_rows(now):
+    """The rows a list delivered within the last day names."""
+    return {r['id'] for r in read().values() if now-(r.get('listed') or {}).get('at', now-DAY_S) < DAY_S}
+
+
+def log_lists(now, told, missed=None):
+    """One line for each pass with a list to bring, delivered or not; `missed` None: the terminals were unread.
+    A list of two days ago is none."""
+    with contextlib.suppress(Exception):  # the count is side work: the lists stand without it
+        import orchestrator_log
+        past = [r for r in read().values() if list_date(r, now)]
+        if past:
+            orchestrator_log._append([dict(t='outcome-list', epoch=now, lists=told, undelivered='unread' if missed is None else missed, past=len(past),
+                                           on_no_list=sum((r.get('listed') or {}).get('at', 0) < now-2*DAY_S and list_date(r, now) < now-DAY_S for r in past))],
                                      str(source_path('orchestrator-log.jsonl')))
-    return told, told_to
 
 
 def list_text(items, now, scrub=lambda text, limit: text[:limit]):
-    line = lambda r: f"- {r['id'][:12]} | {local_time(past_date(r, now))} | " + scrub(' '.join(r['outcome'].split()), limit=90) + ' | ' + scrub(  # noqa: E731
+    often = {r['id']: put_off(r) for r in items}
+    delay = lambda r: '; put off %d time%s since %s' % (often[r['id']][0], 's'*(often[r['id']][0] > 1), local_time(often[r['id']][1])) if often[r['id']][0] else ''  # noqa: E731
+    line = lambda r: f"- {r['id'][:12]} | {local_time(list_date(r, now))}{delay(r)} | " + scrub(' '.join(r['outcome'].split()), limit=90) + ' | ' + scrub(  # noqa: E731
         ' '.join(str(next((h['why'] for h in reversed(r['history']) if h.get('why')), '') if r.get('criteria') and not r.get('waiting')
                      else (r.get('waiting') or {}).get('next') or r['observe']).split()), limit=110)
     own = [r for r in items if r.get('criteria') and not r.get('waiting')]
@@ -628,10 +669,11 @@ def list_text(items, now, scrub=lambda text, limit: text[:limit]):
     return '\n'.join([
         f'[from obligation safety net] Daily list: {len(items)} results of your area are past the day somebody should have seen them in real use. '
         'Look at each one in production or in the config, and close or date it today. This list comes once a day.',
-        f'Seen, or replaced by a later one: {tool}judge <id> holds|superseded --evidence "<file, link or commit>"',
-        f'It failed, or no real case yet: start the repair or name the case, then {tool}park <id> --by <date> --owner <role or area> '
+        f'Seen, or replaced by a later one: {tool}judge <id> holds|superseded --evidence "<file:line, commit on main, or log.jsonl and row id>"',
+        f'It failed, or no real case yet: start the repair or name the case, then {tool}park <id> --by <date, {PARK_DAYS} days ahead at most> --owner <role or area> '
         '--trigger "<event>" --next-observation "<what to read>" --reason "<why not yet>"',
         *([f'A landing with a check of its own (marked *): correct the check in a new landing, or {tool}reset <id> for a new date'] if own else []),
+        *([f'Put off {STANDS_FROM} times or more: it stands here every day until it is closed or repaired.'] if any(n >= STANDS_FROM for n, _ in often.values()) else []),
         'id | date that passed | the result | what to read',
         *[line(r).replace('- ', '- * ', 1) if r in own else line(r) for r in items]])
 
@@ -1004,9 +1046,72 @@ MAIN_PASSES = dict(id='main-passes-its-suite', source='orchestrator-log.jsonl', 
                    required_observations=1, check=dict(where=dict(t='post-merge-suite'), field='result', op='eq', value='pass'))
 
 
+FILE_LINE = re.compile(r'(?<![\w./~-])([~/\w.-][\w./~-]*\.\w+):(\d+)\b')
+LOG_ROW = re.compile(r'(?<![\w./~-])([~/\w.-][\w./~-]*\.jsonl)[ :#,]+(?:(?:row|id) )?([A-Za-z0-9][\w.:-]{5,})')
+MAIN_REFS = ('main', 'master', 'origin/main', 'origin/master')
+
+
+def evidence_found(evidence, row, rows=()):
+    """What this evidence names that exists: a file with that line, a commit on main or a row of a log by its id. '' for none:
+    `notes.md` closed a row as seen though no such file was there (25 Dec 2026)."""
+    roots = [Path(os.environ.get('AGENT_HOME') or Path.home()/'.agents'), *filter(None, [repo_of(row, rows)])]
+    reports = Path.home()/'.local/state/agents'
+    def lines(name):
+        path = Path(name).expanduser()
+        for at in [path] if path.is_absolute() else [r/d/path for r in roots for d in ('', 'state', '.context')]+[reports/path, reports/'worker-reports'/path]:
+            if at.is_file() and at.resolve() != state_path().resolve():
+                with contextlib.suppress(OSError), at.open(errors='replace') as stream:
+                    yield str(at), stream
+    for name, number in FILE_LINE.findall(evidence):
+        if any(n == int(number) and text.strip() for _, stream in lines(name) for n, text in enumerate(stream, 1)):
+            return f'{name}:{number}'
+    for name, ident in LOG_ROW.findall(evidence):
+        for _, stream in lines(name) if row['id'][:12] not in ident else ():
+            for text in stream:
+                if ident in text:
+                    with contextlib.suppress(ValueError, AttributeError):
+                        known = str(json.loads(text).get('id') or '')
+                        if known == ident or len(ident) >= 8 and known.startswith(ident):
+                            return f'{name} {known}'
+    for sha in re.findall(r'\b[0-9a-f]{8,40}\b', evidence):
+        if (row.get('sha') or '').startswith(sha):
+            continue  # that it landed never shows that it works
+        for root in roots:
+            for ref in MAIN_REFS:
+                with contextlib.suppress(OSError, subprocess.SubprocessError):
+                    if not subprocess.run(['git', '-C', str(root), 'merge-base', '--is-ancestor', sha, ref], capture_output=True, timeout=5).returncode:
+                        return f'{sha} on {ref}'
+    return ''
+
+
+def builder_of(row):
+    """The session that drafted a landing, '' when it is not known: its behaviour plan, else the branch the landing history names."""
+    if row.get('session') != 'config':
+        return ''
+    known = (row.get('real_use_plan') or {}).get('builder')
+    if not known and row.get('sha'):
+        with contextlib.suppress(OSError, ValueError, KeyError, subprocess.SubprocessError):
+            import config_branches
+            import config_land_queue
+            root = repo_of(row)
+            branch = next((h['branch'] for h in config_land_queue.history(root) if h.get('sha') == row['sha'] and h.get('branch')), '')
+            known = config_branches.load(root, branch).get('session') if branch else ''
+    return known or ''
+
+
 def judge(ident, result, evidence, now=None):
-    """Close a row no program can read, on written evidence of its real use. A row with a reader is decided by its reader."""
+    """Close a row no program can read, on evidence of its real use that exists. A row with a reader is decided by its reader, a
+    landing never by the session that built it. The entry says it was judged and by whom; bin/kpi.py counts it apart."""
     now = time.time() if now is None else now
+    session = os.environ.get('CLAUDE_CODE_SESSION_ID') or os.environ.get('CODEX_THREAD_ID') or ''
+    by = os.environ.get('HC_TERMINAL_ID') or session
+    if not by:
+        raise ValueError('no terminal or session is known here: judge from the agent session that read the evidence')
+    records = read()
+    row = records[resolve_ident(records, ident)]
+    builder, found = builder_of(row), evidence_found(evidence, row, records.values())
+    if builder and builder in (session, by):
+        raise ValueError('this session built the landing; a reader that did not build it judges it')
     with transaction() as data:
         row = data[resolve_ident(data, ident)]
         if row.get('criteria') or row.get('live_log') or row.get('placement'):
@@ -1017,9 +1122,11 @@ def judge(ident, result, evidence, now=None):
                      and not r.get('staged') for c in r.get('criteria', [])}
             if result != 'superseded' or not {c['id'] for c in row.get('criteria') or [{'id': ''}]} - passed <= newer:
                 raise ValueError('this row has a reader; it decides, unless a later landing reads the same criteria again')
-        if result not in ('holds','superseded') or not re.search(r'[\w-]\.\w+(?::\d+)?|\b[0-9a-f]{8,40}\b', evidence):
-            raise ValueError('needs holds or superseded, and evidence that names a file or a commit')
-        row['history'].append(dict(result=result, at=now, evidence=evidence))
+        if result not in ('holds','superseded') or not found:
+            raise ValueError('needs holds or superseded, and evidence that exists: a file with its line (report.md:12), a commit on main '
+                             'other than the landing itself, or a log and the id of its row (name.jsonl <id>)')
+        row['history'].append(dict(result=result, at=now, evidence=evidence, found=found, judged=True, by=by, session=session,
+                                   **({} if builder or row['session'] != 'config' else {'builder': 'not known'})))
         row.update(state='observed', observed_at=now, next='')
         return dict(row)
 
@@ -1585,9 +1692,9 @@ def main():
     elif a.cmd=='resume':result=resume(a.id,a.evidence,live_log=a.live_log)
     elif a.cmd=='scan':result=scan()
     elif a.cmd=='due':
-        rows=[r for r in read().values() if past_date(r,time.time())]
+        rows=[r for r in read().values() if list_date(r,time.time())]
         result=dict(past=len(rows),onNoList=sum('listed' not in r for r in rows),noResultNamed=sum(r['state']=='unnamed' for r in read().values()),
-                    rows=[dict(id=r['id'],owner=r['owner'],date=local_time(past_date(r,time.time())),outcome=r['outcome'],listed=r.get('listed')) for r in rows])
+                    rows=[dict(id=r['id'],owner=r['owner'],date=local_time(list_date(r,time.time())),putOff=put_off(r)[0],outcome=r['outcome'],listed=r.get('listed')) for r in rows])
     else:result=list(read().values())
     print(json.dumps(result,indent=1))
 
