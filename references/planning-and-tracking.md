@@ -390,7 +390,8 @@ unread until Simon notices (18-19 Dec: seven DMs, the last 'reply "merge receipt
   a merge never drops it.
 - DO let the poll read the thread with no Slack login: while a watch is due (20 min after the last check; the
   30-min session wake keeps the cadence), each Orchestrator prompt spawns one bounded background
-  `reply_watch.py poll`, which reads every due thread in one read-only slack/codex-app run and ingests it. On
+  `reply_watch.py poll`, which reads every due thread in one read-only slack/codex-app run and ingests it. When ChatGPT refuses (a full
+  limit, a signed-out app), a second reader on the session's own Claude login reads them in the same poll, with two read tools and nothing else. On
   `REPLY WATCH READ FAILED` take the next `slack.read` route. With the Slack MCP loaded, the OVERDUE line's
   `slack_read_thread` / `slack_read_channel` calls work too (20 Dec: the Orchestrator's connector needed /login and
   two thread replies waited for Simon to paste them). A repeat `sent` prints `watch already open: <id>`. The

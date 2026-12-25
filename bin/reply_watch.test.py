@@ -279,6 +279,35 @@ def test_poll_reads_thread_replies():
     check(lines and "REPLY WATCH READ FAILED (REFUSED: slack app not connected)" in lines[0] and "slack.read" in lines[0],
           f"a refused read names the next route: {lines}")
 
+    # the limit of the first reader is full: the second one reads the same threads in the same poll, and only when it is needed
+    qroot, note = repo("thread-second-reader"), Path(T) / "second-ran"
+    good = Path(T) / "second_reader.py"
+    good.write_text("import json, pathlib, sys\npathlib.Path(%r).write_text(pathlib.Path(sys.argv[1]).read_text())\nprint('REPLY_WATCH_BEGIN\\n' + json.dumps(%r) + '\\nREPLY_WATCH_END')\n"
+                    % (str(note), {f"{CH} {THREAD}": [{**m, "name": m["name"] or "x"} for m in thread]}))
+    os.environ["REPLY_WATCH_READER_2"] = f"{sys.executable} {good}"
+    os.environ["REPLY_WATCH_NOW"] = str(float(ASK) + 5)
+    rw.add_watch(qroot, SID, {"channel": CH, "ts": ASK, "thread_ts": THREAD, "text": "So any reversions?"})
+    reader_says(None, raw="You've hit your usage limit. Try again later.\n")
+    lines = rw.poll(qroot, SID, str(qroot), force=True)
+    check(any("Ana Test replied" in x for x in lines) and THREAD in note.read_text(), f"a full first limit loses no reply: {lines}")
+    note.unlink()
+    eroot = repo("thread-first-is-enough")
+    rw.add_watch(eroot, SID, {"channel": CH, "ts": ASK, "thread_ts": THREAD, "text": "So any reversions?"})
+    reader_says({f"{CH} {THREAD}": thread})
+    check(rw.poll(eroot, SID, str(eroot), force=True), "the first reader's answer counts")
+    check(not note.exists(), "a first reader that answers starts no second one")
+    good.write_text("print('REFUSED: no Slack on this login')\n")
+    reader_says(None, raw="You've hit your usage limit.\n")
+    broot = repo("thread-both-fail")
+    rw.add_watch(broot, SID, {"channel": CH, "ts": ASK, "thread_ts": THREAD, "text": "So any reversions?"})
+    lines = rw.poll(broot, SID, str(broot), force=True)
+    check(lines and "READ FAILED" in lines[0] and "no Slack on this login" in lines[0] and "reader exit" in lines[0], f"both reasons are named: {lines}")
+    del os.environ["REPLY_WATCH_READER_2"]
+    given = rw.CLAUDE_READ
+    allowed = given[given.index("--allowedTools") + 1].split(",")
+    check([a.rsplit("slack_", 1)[1] for a in allowed] == ["read_thread", "read_channel"] and "dontAsk" in given and given[given.index("--tools") + 1] == ""
+          and "slack_send_message" in given[given.index("--disallowedTools") + 1], "the second reader can read two things and write nothing")
+
     # 9. the Orchestrator's prompt spawns the poll in the background once, bounded by a lock
     sroot = repo("spawn")
     os.environ["REPLY_WATCH_NOW"] = str(float(ASK) + 5)
