@@ -45,6 +45,64 @@ check('Markdown tables' in {r.split(':')[0] for r in gate.check_body(TABLE_BODY,
       'missing rendered PR table was accepted')
 check(not gate.rendered_table_problems(TABLE_BODY, '<p>Intro</p><table><tr><td>1</td><td>2</td></tr></table><p>Counts: fine</p>'),
       'a GitHub-rendered table was rejected for adjacent prose')
+# A section that records its own failure never passes, and no agent leaves it open; what prose tells of a failure is no verdict.
+OWN_HEAD, OWN_OLD = "ab12cd3" + "0" * 33, "9f8e7d6" + "1" * 33
+
+
+def own_rows(body, **more):
+    rows = gate.check_body(body, '<table></table>' * markdown_table_count(body), 0, head=OWN_HEAD, **more)
+    return [r.split(":")[0] for r in rows if isinstance(r, gate.Seen)]
+
+
+OWN_SECTIONS = {
+    "Prod data": "## Prod data\n\n| Cohort | Count | Result |\n|---|---|---|\n| members | 12 | {} |\n\nVerdict: PASS\n",
+    "Value safety": "## Value safety\n\nHappy path: PASS, walked\nWrong recipient: {}\n",
+    "Deploy safety": "## Deploy safety\n\nMerge-train: {}\nRollback: revert the commit\n",
+    "Regression check": "## Regression check\n\n| File | Base-vs-head evidence | Verdict |\n|---|---|---|\n| a.py | same tests | {} |\n",
+    "Parity": "## Parity\n\n| State | Source | Port | Test | Verdict |\n|---|---|---|---|---|\n| empty | a:1 | b:1 | {} | MATCH |\n",
+    "Price match": "## Test matrix\n\n### Price match\n\n| Cohort | Displayed | Submitted | Provider line item | Verdict |\n|---|---|---|---|---|\n| new | 10 | 10 | 10 | {} |\n",
+    "Security": "## Review\n\nSecurity: {}\n",
+}
+for own_row, own_text in OWN_SECTIONS.items():
+    for own_bad in ("FAIL", "**BLOCKED**, no access to the box", "not verified"):
+        check(own_rows(own_text.format(own_bad)).count(own_row) == 1, f"{own_row} passed with its own verdict {own_bad}")
+    check(own_row not in own_rows(own_text.format("PASS")), f"{own_row} refused a PASS")
+    check(own_row not in own_rows(own_text.format("FAIL before the fix, PASS after")), f"{own_row} refused a repaired failure")
+check(own_rows("## Prod data\n\nThe read of 12 rows ended in a FAIL for two of them.\n") == ["Prod data"], "a FAIL as the only verdict of Prod data passed")
+check(own_rows("## Prod data\n\nRead-only: 9 of 12 PASS. Verdict: FAIL, 3 members lose access\n") == ["Prod data"], "a verdict behind another sentence was not read")
+check(own_rows("## Prod data\n\n| Check | Result |\n|---|---|\n| rows | 3 FAILED, the other 9 PASS |\n") == ["Prod data"], "a PASS of the others closed a failure")
+OWN_CLEAN = {
+    "a count of none": "Verdict: PASS, 0 failures and 0 FAILED in 40 rows",
+    "prose on failures": "Errors: a failed read keeps the last plan\nVerdict: PASS. A failed ask goes straight on.",
+    "a cell that tells of a failure": "| Cohort | Result |\n|---|---|\n| provider errors | Failed reads keep the last plan |\n\nVerdict: PASS",
+    "a log in a code block": "Verdict: PASS\n\n```\nVerdict: FAIL\nFAIL src/a.test.ts\n```",
+    "a quoted log": "Verdict: PASS\n\n> Verdict: FAIL",
+    "a Pass/Fail heading": "| Check | Pass/Fail |\n|---|---|\n| rows | PASS |",
+    "a status counted as data": "| Status | Count |\n|---|---|\n| FAILED | 12 |\n| DONE | 900 |\n\nVerdict: PASS",
+    "columns that count": "| Check | PASS | FAIL |\n|---|---|---|\n| rows | 9 | 0 |",
+    "red on base": "| Case | Base | Head |\n|---|---|---|\n| lost reply | FAIL | PASS |",
+    "a mutant": "| Case | Result | Fails without the change |\n|---|---|---|\n| lost reply | PASS | FAILED on base |",
+    "a list of what was not covered": "Verdict: PASS\nNot covered: BLOCKED cards, none in the data",
+    "a label that names blocked steps": "Blocked steps: PASS, no step is added",
+    "an arrow": "Verdict: FAIL -> PASS",
+    "a later row on this head": f"| Read | Result |\n|---|---|\n| members | FAIL |\n\nThe members read, repaired: PASS on head {OWN_HEAD[:9]}",
+    "a later verdict on this head": "Verdict: FAIL, two rows\n\nVerdict: PASS on this head, read again after the fix",
+}
+for own_name, own_text in OWN_CLEAN.items():
+    for own_heading in ("Prod data", "Regression check"):
+        check(own_heading not in own_rows(f"## {own_heading}\n\n{own_text}\n"), f"{own_heading} refused {own_name}")
+for own_name, own_text in {"a later PASS on another commit": f"Verdict: FAIL\n\nVerdict: PASS on {OWN_OLD[:9]}, read again", "a later PASS that names no commit": "Verdict: FAIL\n\nVerdict: PASS",
+                           "a repair on another commit": f"Verdict: FAIL before the fix, PASS on {OWN_OLD[:9]}", "a PASS before the failure": "Verdict: PASS on this head\n\nVerdict: FAIL",
+                           "a failure after the repair": "Verdict: FAIL before the fix, PASS after, FAIL on the last read",
+                           "a PASS for somebody else": "Verdict: FAIL for guests, PASS for members", "a PASS still to come": "Verdict: FAIL, fixed later, would PASS", "one repair for two failures": "Members: FAIL\nGuests: FAIL\nRepaired and read again: PASS on this head"}.items():
+    check("Prod data" in own_rows(f"## Prod data\n\n{own_text}\n"), f"{own_name} closed a failure")
+check(own_rows(f"## Prod data\n\nVerdict: FAIL before the fix, PASS on {OWN_OLD[:9]}\n", carry=lambda named: True) == [], "a carried head did not close a failure")
+check([r for r in gate.check_installed_builds("Old build 1.4.1 against the new backend: BLOCKED, no phone", False, ()) if isinstance(r, gate.Seen)], "a blocked old build is no seen failure")
+
+OWN_PRICE = "### Price match\n\n| Cohort | Displayed | Submitted | Provider line item | Verdict |\n|---|---|---|---|---|\n| new | 10 | 10 | 10 | {} |\n"
+check(gate.check_price_match(OWN_PRICE.format("FAIL before the fix, PASS after")) == [], "a repaired price row was refused")
+check([type(r).__name__ for r in gate.check_price_match(OWN_PRICE.format("PASS on the page, FAIL on the bill"))] == ["Seen"], "a price row with a FAIL passed")
+
 # Existing fixtures below model HTML only for media/image rows. Supply their successfully rendered
 # table tags; the negative renderer controls above intentionally use the original gate unchanged.
 check_body_with_real_html = gate.check_body
