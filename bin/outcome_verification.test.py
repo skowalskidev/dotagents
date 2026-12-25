@@ -21,6 +21,8 @@ SEATS=[dict(address='t1',agent='claude-code',state='live',labels=dict(role='orch
        dict(address='t8',agent='zsh',state='live',parent='t5')]
 os.environ['AGENT_SEATS']=json.dumps(SEATS)  # no test reads the machine's terminals
 os.environ.update(HC_TERMINAL_ID='t1',CLAUDE_CODE_SESSION_ID='reader-session')  # who judges here
+REAL=(outcome.running_session,outcome.written_at)
+outcome.running_session,outcome.written_at=lambda:'reader-session',lambda path:0  # the fixtures' files are old
 
 def on_main(root):
     """A commit on main of a repository made in this folder."""
@@ -834,14 +836,14 @@ class PastTheirDate(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'at most 14 days'):outcome.park(ident,'orchestrator',now=200,by='2099-01-01',**self.WAIT)
         with self.assertRaisesRegex(ValueError,'at most 14 days'):outcome.park(ident,'orchestrator',now=200,by=201+14*day,**self.WAIT)
         for n in range(3):
-            row=outcome.park(ident,'orchestrator',now=200+n*day,by=200+(n+14)*day,**self.WAIT)
+            row=outcome.park(ident,'orchestrator',now=200+n*day,by=200+(n+10)*day,**self.WAIT)
             self.assertEqual(outcome.list_date(row,201+n*day),None if n<2 else 200+2*day,n)
             if n==1:
-                self.assertEqual(outcome.list_date(row,200+15*day),200+15*day)
-                self.assertIn('; put off 2 times since '+outcome.local_time(200)+' |',outcome.list_text([row],200+15*day))
-                self.assertNotIn('every day until',outcome.list_text([row],200+15*day))
+                self.assertEqual(outcome.list_date(row,200+11*day),200+11*day)
+                self.assertIn('; first due '+outcome.local_time(100+day)+', put off 2 times |',outcome.list_text([row],200+11*day))
+                self.assertNotIn('every day until',outcome.list_text([row],200+11*day))
         for n in (3,4,5):self.assertEqual(self.lists(300+n*day)[0],1,'each day until it is closed')
-        self.assertIn('; put off 3 times since',self.sent[-1][2]);self.assertIn('every day until it is closed or repaired',self.sent[-1][2])
+        self.assertIn(', put off 3 times |',self.sent[-1][2]);self.assertIn('every day until it is read or closed',self.sent[-1][2])
         self.old(ident,outcome=self.GENERIC);outcome.scan(300+6*day)
         self.assertEqual(outcome.read()[ident]['state'],'pending','standing on the list never closes a row before its date')
         (self.home/'report.md').write_text('the export opened\n');outcome.judge(ident,'holds','report.md:1')
@@ -869,14 +871,79 @@ class PastTheirDate(unittest.TestCase):
              mock.patch.object(config_branches,'load',return_value=dict(session='reader-session')):
             for ident in (planned,older):
                 with self.assertRaisesRegex(ValueError,'did not build it'):outcome.judge(ident,'holds','report.md:1')
-            with mock.patch.dict(os.environ,CLAUDE_CODE_SESSION_ID='another'):
+            with mock.patch.object(outcome,'running_session',return_value='another'):
                 entry=outcome.judge(older,'holds','report.md:1',now=300)['history'][-1]
         self.assertEqual((entry['judged'],entry['by'],entry['session'],entry['found'],'builder' in entry),(True,'t1','another','report.md:1',False))
         with mock.patch.dict(os.environ,HC_TERMINAL_ID='',CLAUDE_CODE_SESSION_ID='',CODEX_THREAD_ID=''):
-            with self.assertRaisesRegex(ValueError,'no terminal or session'):outcome.judge(free,'holds','report.md:1')
+            with mock.patch.object(outcome,'running_session',return_value=''),self.assertRaisesRegex(ValueError,'no terminal or session'):
+                outcome.judge(free,'holds','report.md:1')
         self.assertEqual(outcome.judge(free,'holds','report.md:1',now=300)['history'][-1]['builder'],'not known')
         records=outcome.read()
         self.assertEqual((kpi.checks_read(records,0,10**6),kpi.checks_judged(records,0,10**6)),((0,3),2),'judged in time is still no reading')
+
+    def test_no_verb_moves_the_first_date_and_only_a_reading_takes_a_row_off_the_list(self):
+        day=86400
+        for verbs in (['reset']*3,['park','resume','reset'],['park','park','park','resume'],['later']*3):
+            ident=self.add('-'.join(verbs),within_h=48);first=outcome.read()[ident]['first_due_at']
+            for n,verb in enumerate(verbs):
+                at=200+n*day/2
+                if verb=='reset':outcome.reset(ident,now=at)
+                elif verb=='resume':outcome.resume(ident,'the export ran',now=at)
+                elif verb=='park':outcome.park(ident,'orchestrator',now=at,by=at+(n+2)*day,**self.WAIT)
+                else:  # a verb nobody has written yet
+                    with outcome.transaction() as data:
+                        data[ident].update(state='pending',due_at=at+5*day,first_due_at=at+5*day);data[ident]['history'].append(dict(result=verb,at=at))
+                row=outcome.read()[ident]
+                self.assertEqual(row['first_due_at'],first,verbs)
+                self.assertEqual(outcome.list_date(row,at+1),200+day if n>=2 else None,(verbs,n))
+        silent=self.add('silent')
+        with outcome.transaction() as data:data[silent].update(due_at=10**9)
+        self.assertEqual([outcome.list_date(outcome.read()[silent],100+n*day) for n in (14,15,16)],[None,100+15*day,100+15*day],'a verb without an entry falls under the 14 days')
+        self.old(silent,history=[dict(result='reset',at=300)]*3+[dict(result='pass',at=400)])
+        self.assertIsNone(outcome.list_date(outcome.read()[silent],500),'a reading takes it off')
+        self.old(silent,history=[dict(result='reset',at=300)]*3+[dict(result='fail',at=400,reason='observation deadline missed')])
+        self.assertEqual(outcome.list_date(outcome.read()[silent],500),300,'a missed date is no reading')
+        old=outcome.read()[silent];old.pop('first_due_at')
+        self.assertEqual(outcome.first_due(dict(old,history=[dict(result='reset',at=50*day)])),51*day,'an old row has it from its first entry')
+
+    def test_a_closing_needs_a_running_session_and_evidence_the_closer_did_not_just_write(self):
+        import session_park
+        note=self.home/'notes.md';note.write_text('it works\n');home=self.home.parent/'user';now=note.stat().st_mtime
+        landed=self.add('landed',session='config');asked=self.add('asked')
+        (home/'.claude-x/sessions').mkdir(parents=True);chats=home/'.claude/projects/p';(chats/'me/subagents').mkdir(parents=True)
+        (home/'.claude-x/sessions/77.json').write_text(json.dumps(dict(sessionId='me')))
+        with mock.patch.object(outcome,'user_home',return_value=home),mock.patch.object(outcome,'running_session',REAL[0]),mock.patch.object(outcome,'written_at',REAL[1]):
+            for invented in ('','other'):
+                with mock.patch.dict(os.environ,CLAUDE_CODE_SESSION_ID=invented),mock.patch.object(session_park,'ancestors',return_value=[5,6]):
+                    with self.assertRaisesRegex(ValueError,'no running session is on record'):outcome.judge(landed,'holds','notes.md:1')
+            with mock.patch.dict(os.environ,CLAUDE_CODE_SESSION_ID='other'),mock.patch.object(session_park,'ancestors',return_value=[5,77]):
+                self.assertEqual(outcome.running_session(),'me')
+                self.old(landed,real_use_plan=dict(builder='me'))
+                with self.assertRaisesRegex(ValueError,'did not build it'):outcome.judge(landed,'holds','notes.md:1')
+                with self.assertRaisesRegex(ValueError,'did not just write'):outcome.judge(asked,'holds','notes.md:1')
+            stamp=lambda at:datetime.datetime.fromtimestamp(at,datetime.timezone.utc).isoformat()
+            wrote=lambda name,at:json.dumps(dict(type='assistant',timestamp=stamp(at),message=dict(content=[dict(type='tool_use',input=dict(command='echo works > '+name))])))+'\n'
+            for chat in (chats/'me.jsonl',chats/'me/subagents/agent-1.jsonl'):
+                chat.write_text(wrote('notes.md',now-7200)+wrote('notes.md',now-5)+wrote('else.md',now-1))
+                self.assertFalse(outcome.of_another(note,'me',now+600),'the closer wrote it')
+                self.assertTrue(outcome.of_another(note,'me',now+3700),'it stood for an hour')
+                chat.write_text(wrote('notes.md',now-7200)+wrote('else.md',now-1))
+                self.assertTrue(outcome.of_another(note,'me',now+600),'another session wrote it')
+                self.assertFalse(outcome.of_another(note,'me',now+30),'written a moment ago')
+                chat.unlink()
+            self.assertFalse(outcome.of_another(note,'',now+600),'an unknown session proves nothing')
+            sid='0a1b2c3d-0000-4000-8000-000000000001'
+            (chats/(sid+'.jsonl')).write_text(json.dumps(dict(type='user',message=dict(content='it works on my phone')))+'\n'+json.dumps(dict(type='assistant',message=dict(content='it works')))+'\n')
+            row=outcome.read()[asked]
+            self.assertEqual([bool(outcome.evidence_found(f'{sid}.jsonl:{n}',row,session=s)) for s in ('me',sid) for n in (1,2)],[True,True,True,False])
+
+    def test_a_reverted_landing_closes_on_its_revert(self):
+        landed=on_main(self.home);ident=self.add('landed',session='config',sha=landed);self.old(ident,criteria=[dict(id='x',checks=[])])
+        git=lambda *a:subprocess.run(['git','-C',str(self.home),'-c','user.email=f@example.com','-c','user.name=F',*a],capture_output=True,text=True,check=True).stdout.strip()
+        git('commit','-q','--allow-empty','-m','docs: names '+landed[:12]);other=git('rev-parse','HEAD')
+        git('commit','-q','--allow-empty','-m','revert(config): auto-revert '+landed[:12]);back=git('rev-parse','HEAD')
+        with self.assertRaisesRegex(ValueError,'has a reader'):outcome.judge(ident,'superseded',other)
+        self.assertEqual(outcome.judge(ident,'superseded',back)['state'],'observed')
 
     def test_without_a_delivered_list_each_row_is_told_by_itself(self):
         for n in range(3):self.old(self.add('landed'+str(n),session='config'),sha=str(n)*40)

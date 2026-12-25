@@ -591,16 +591,18 @@ def main(argv=None):
 
 MEDIA = re.compile(r'\.(?:png|jpe?g|gif|webp|heic|bmp|tiff?|mp4|mov|m4v|webm|mp3|m4a|wav|aac|ogg|flac|pdf)$', re.I)
 EMBEDDED = re.compile(r'data:(?:image|video|audio)/[\w.+-]+;base64,[A-Za-z0-9+/=]{200,}')
-QUOTE = re.compile(r'"([^"]{12,}?)"|“([^”]{12,}?)”', re.S)
+PAIRED = re.compile(r'"([^"]*)"|“([^”]*)”')  # a short quote uses up its two marks; else what stands between two quotes reads as one
 QUOTES_PER_READ = 25
 
 
-def quotes(text):
-    """Quoted words of each paragraph or list item, with wrapping joined; code blocks are no speech."""
+def quotes(text, wide=False):
+    """Quoted words of each paragraph or list item, with wrapping joined; code blocks are no speech. Where a mark has no partner, and with
+    `wide` everywhere, whatever stands between any two marks counts too."""
     text = re.sub(r'^```.*?^```', '', text, flags=re.M | re.S)
     found = []
     for part in re.split(r'\n\s*\n|\n(?=\s*(?:[-*]|\d+\.)\s)', text):
-        found += [norm(a or b) for a, b in QUOTE.findall(part) if len((a or b).split()) > 3]
+        pairs = PAIRED.findall(part) + ([(w, '') for w in part.split('"')[1:-1]] if wide or part.count('"') % 2 else [])
+        found += [norm(a or b) for a, b in dict.fromkeys(pairs) if len(a or b) >= 12 and len((a or b).split()) > 3]
     return found
 
 
@@ -623,16 +625,17 @@ def quote_problems(root, start, head, old, new, reader=quote_reader):
         added, _, path = (row.split('\t', 2) + ['', ''])[:3]
         if path and (added == '-' or MEDIA.search(path)):
             errors.append(path + ': a picture, video, sound or other binary file never enters the config; describe it in words')
-    known = {quote for text in old.values() for quote in quotes(text)}
-    rows = []
+    known = {quote for text in old.values() for quote in quotes(text, wide=True)}
+    rows, between = [], []
     for path, text in new.items():
         if text == old.get(path):
             continue
         if EMBEDDED.search(text) and not EMBEDDED.search(old.get(path, '')):
             errors.append(path + ': embedded media never enters the config; describe it in words')
         rows += [(path, quote) for quote in quotes(text) if quote not in known]
+        between += [(path, quote) for quote in dict.fromkeys(quotes(text, wide=True)) if quote not in known]
     patterns = private_patterns(root)
-    for path, quote in rows:
+    for path, quote in between:
         if any(pattern.search(quote) for pattern in patterns):  # never print the name: the refusal is logged
             errors.append(path + ': a quote holds a known private name; put a generic word in square brackets: "' + quote[:20] + '..."')
     if rows and not errors:

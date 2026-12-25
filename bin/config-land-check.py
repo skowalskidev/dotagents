@@ -1423,7 +1423,7 @@ def rule_words_missing(root, base, head, judged=None, reader=None):
         if backing or not judged(sha):
             settled |= fresh
         if fresh & set(added) or any(path in item for item in backing for path, _ in added.values()):
-            quoted += [w for item in backing for w in his_words(item)]
+            quoted += [(w, bool(SOURCE_LINE.match(item))) for item in backing for w in his_words(item)]
         for rule in fresh - settled:  # a changed line keeps the words of the line it was
             likely = [(SequenceMatcher(None, rule, p).ratio(), p) for p in set(gone) - now
                       if SequenceMatcher(None, rule, p).quick_ratio() > 0.6]
@@ -1438,11 +1438,15 @@ def rule_words_missing(root, base, head, judged=None, reader=None):
                         f"`Simon's words, <date>, for {path}: \"<what he typed>\"`, else `Source: {path}: <research page, measured "
                         f"defect, or the existing rule it repeats>`; a private name in the quote is cut or written {config_text.PRIVATE}")
     patterns = config_text.private_patterns(root)
-    if any(pattern.search(w) for w in quoted for pattern in patterns):  # never print the name
+    if any(pattern.search(w) for w, _ in quoted for pattern in patterns):  # never print the name
         problems.append(f"his words in a commit body hold a known private name: cut it or write {config_text.PRIVATE}")
     elif quoted and not problems:
         in_text = {q for text in new.values() for q in config_text.quotes(text)}
-        unread = [w for w in dict.fromkeys(map(config_text.norm, quoted)) if w not in in_text]
+        # A `Source:` line may quote the rule itself: public in this landing, and no speech of his.
+        rules = [plain_rule(config_text.norm(text)) for path, after in new.items() if RULE_FILE.fullmatch(path) and after != old.get(path)
+                 for text in (after, old.get(path, ""))]
+        his = {config_text.norm(w) for w, sourced in quoted if not sourced or not any(plain_rule(config_text.norm(w)) in text for text in rules)}
+        unread = [w for w in dict.fromkeys(config_text.norm(w) for w, _ in quoted) if w in his and w not in in_text]
         said = (reader or config_text.quote_reader)(unread) if unread else ""
         if said:
             problems.append("his words in a commit body may hold a private detail, or the second reader gave no verdict: " + said[:300])

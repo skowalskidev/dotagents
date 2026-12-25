@@ -77,6 +77,7 @@ records each workflow step in an event history so a workflow runs to completion
 (https://docs.temporal.io/temporal). Here the ledger is that history and this sweep re-reads it on every prompt.
 """
 import argparse
+import contextlib
 import functools
 import hashlib
 import importlib.util
@@ -2455,7 +2456,9 @@ def store_state(root):
             items[r["id"]] = {**r, "state": "open", "since": r["ts"]}
         elif t == 'parts':  # his message has a row for each of its parts now
             if r['id'] in items:
-                items[r['id']].update({'listed': True, 'unlisted': not r['parts']} if r.get('stays') else {'state': 'superseded'})
+                items[r['id']].update({'state': 'superseded'} if not r.get('stays') else {'listed': True, 'unlisted': not r['parts'], 'unread': ''}
+                                      if r['parts'] or r.get('read') else
+                                      {'unlisted': True, 'unread': r.get('unread') or NO_ANSWER, 'tried_at': r.get('ts') or 0, 'again': r.get('again', 0)})
         elif t == 'perhaps':  # a reply that perhaps answers this part: no progress, it stays open
             if r['id'] in items:
                 items[r['id']]['perhaps'] = r['reply']
@@ -2920,6 +2923,8 @@ def alert_overdue(root, send, now=None):
         out['typed'] = typed_daily(root, send, now) if TYPED_DAILY else 0
     except (OSError, RuntimeError, ValueError, SystemExit, subprocess.SubprocessError):  # tried again on the next pass
         out['typed'] = 0
+    with contextlib.suppress(OSError, ValueError, KeyError, subprocess.SubprocessError):  # side work: the next pass tries it
+        read_again_in_background(root, now)
     try:
         steps = after_merge_tell(root, send, now)
         out['sent'] += steps; out['messages'] += bool(steps)
@@ -6291,9 +6296,61 @@ def take_in(root, attempts=None):
     return count
 
 
-def write_parts(root, ident, parts, stays=False):
+NO_ANSWER, NEVER_ASKED, READ_AGAIN = 'the model gave no answer', 'the model was never asked', 3
+
+
+def unread(row):
+    """Why nobody read this whole message for its asks, '' when the model answered for it. Such a message is no "not listed by the model"."""
+    return '' if row.get('part') != 0 or row.get('listed') else row.get('unread') or NEVER_ASKED
+
+
+def to_read_again(root, now=None):
+    """The messages to put to the model again: a day after the last try, at most three times. One that is too long never gets shorter."""
+    now = _now(now)
+    return [r for r in store_state(root)[0].values() if r['state'] == 'open' and unread(r) and not str(r.get('unread')).startswith('longer') and r.get('again', 0) < READ_AGAIN
+            and now - max(r.get('tried_at', 0), r['source_message']['at']) >= DROPPED_S]
+
+
+def read_again(root, now=None, model=None):
+    """Ask the smallest model once more for the parts of each such message. Returns how many it answered for."""
+    import ask_audit
+    import quota_resume
+    if quota_resume.soft_stop('claude'):
+        return 0
+    count = 0
+    for row in to_read_again(root, now):
+        heard = []
+
+        def asked(*args):
+            heard.append((model or ask_audit.auditor.model)(*args))
+            return heard[-1]
+        try:
+            parts, stays = ask_audit.list_parts(row['item'], asked, row['source_message']['at'])
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            parts, stays = [], True
+        got = heard[-1][0] if heard else None
+        nothing = isinstance(got, dict) and got.get('asks') == []
+        write_parts(root, row['id'], parts, stays, read=nothing, again=row.get('again', 0) + 1, now=now)
+        count += bool(parts) or nothing
+    return count
+
+
+def read_again_in_background(root, now=None):
+    """Start read_again() when a message is due for it; nobody waits for the model. Only the installed config does it, never for a temporary
+    folder: a test starts no model."""
+    import tempfile
+    if not config_repo(Path(__file__).resolve().parent.parent) or Path(root).resolve().is_relative_to(Path(tempfile.gettempdir()).resolve()) or not to_read_again(root, now):
+        return False
+    subprocess.Popen(['nice', '-n', '10', sys.executable, str(Path(__file__).resolve()), 'reread', '--root', str(root)], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    return True
+
+
+def write_parts(root, ident, parts, stays=False, read=False, again=0, now=None):
     """The parts of a message take the place of its one row, in one step, or stand beside it (`stays`). `pr` stands only on a bare merge
-    order: anywhere else the merge of the pull request he names is not what he asked for."""
+    order: anywhere else the merge of the pull request he names is not what he asked for. No parts: the message is unread, unless the
+    model answered that it asks for nothing (`read`)."""
+    from ask_audit import BATCH_CHARS
     from config_events import scrub
     with store_lock(root, blocking=False, attempts=40):  # nobody waits for it
         whole, stays = store_state(root)[0].get(ident) or {}, stays or not parts
@@ -6306,7 +6363,9 @@ def write_parts(root, ident, parts, stays=False):
             append_locked(root, dict(kept, t='open', ts=whole['ts'], id=f'{ident}-{n}', part=n, item=scrub(said, limit=len(said)), kind_of=p['type'],
                                      tells=p['type'] == 'question' or bool(p.get('tells')), pr=str(p['prs'][0]) if bare else '',
                                      **({'unlisted': True} if p.get('unlisted') else {})))
-        append_locked(root, dict(t='parts', id=ident, parts=len(parts), **({'stays': True} if stays else {})))
+        why = {'read': True} if read else {'unread': 'longer than the model reads at once' if len(whole['item']) > BATCH_CHARS else NO_ANSWER}
+        append_locked(root, dict(t='parts', id=ident, parts=len(parts), ts=_now(now), **({'stays': True} if stays else {}), **({} if parts else why),
+                                 **({'again': again} if again else {})))
     return len(parts)
 
 
@@ -6319,7 +6378,7 @@ def split_part(root, ident, sentence):
         part = items.get(ident) or {}
         lines = str(part.get('item') or '').split('\n')
         at = next((n for n, line in enumerate(lines) if flat(line) == flat(sentence)), None)
-        if not part.get('unlisted') or part['state'] not in ('open', 'blocked') or len(lines) < 2 or at is None:
+        if not part.get('unlisted') or not part.get('part') or part['state'] not in ('open', 'blocked') or len(lines) < 2 or at is None:
             raise SystemExit(f'split: give one whole sentence of an open part of several that the model did not list: {ident}')
         whole = ident.rpartition('-')[0]
         number = 1 + max(r['part'] for i, r in items.items() if 'part' in r and i.startswith(whole + '-'))
@@ -6436,10 +6495,13 @@ def dropped_text(root, now=None, limit=None, since=0):
     from shlex import quote
     dropped, perhaps, waits, shut, older = dropped_parts(root, now), dropped_parts(root, now, 'perhaps'), dropped_parts(root, now, 'waits'), closed_parts(root, now, since), older_asks(root)
     items = store_state(root)[0] if waits else {}
-    unlisted = sum(bool(r.get('unlisted')) for r in dropped)
+    blind = [r for r in dropped if unread(r)]
+    unlisted = sum(bool(r.get('unlisted')) for r in dropped) - sum(bool(r.get('unlisted')) for r in blind)
     return ([f'Dropped: {len(dropped)} parts of his messages are over 24 hours old with no living owner or no movement (goal 0).'
              + (f' {unlisted} of them the model did not list: one that asks for nothing closes with --evidence "{NO_ASK}"; an ask between others comes out with split <id> "<sentence>".' if unlisted else '')
-             + (f' Close each with a receipt: {RECEIPT}. Or name its living owner and a new next step: block <id> "<next>" --owner <terminal>.' if dropped else '')] + dropped_lines(dropped[:limit])
+             + (f' Close each with a receipt: {RECEIPT}. Or name its living owner and a new next step: block <id> "<next>" --owner <terminal>.' if dropped else '')] + dropped_lines([r for r in dropped if r not in blind][:limit])
+            + ([f'Not read for his asks: {len(blind)} of them. The model is asked again once a day, {READ_AGAIN} times at most; after that read it yourself. "{NO_ASK}" closes none of them.'] if blind else [])
+            + [f"{line} | {unread(r)}, asked again {r.get('again', 0)} of {READ_AGAIN} times" for r, line in zip(blind[:limit], dropped_lines(blind[:limit]))]
             + ([f'Perhaps answered, still open: {len(perhaps)}. Read the reply; close it with that link, or answer him.'] if perhaps else [])
             + [f"{line} | {r['perhaps']}" for r, line in zip(perhaps[:limit], dropped_lines(perhaps[:limit]))]
             + ([f'Waits for him: {len(waits)}, each with the open question to him it names.'] if waits else [])
@@ -6515,6 +6577,9 @@ def no_receipt(root, evidence, row, closer=('', '')):
 def shown_by(root, evidence, parts, shows, closer=('', '')):
     """{id: what the receipt shows for this part}; stops when one part has no receipt or no sentence of its own."""
     if evidence.strip().lower() == NO_ASK:
+        blind = next((p for p in parts if unread(p)), None)
+        if blind:
+            raise SystemExit(f'close: "{NO_ASK}" closes no message that was never read for its asks, and {blind["id"]} was not ({unread(blind)}): {RECEIPT}')
         listed = [p['id'] for p in parts if not p.get('unlisted')]
         if listed:
             raise SystemExit(f'close: "{NO_ASK}" closes only what the model did not list, not {listed[0]}: {RECEIPT}')
@@ -7497,6 +7562,8 @@ def main(argv):
     sp.add_argument("id")
     sp.add_argument("sentence")
     sp.add_argument("--root")
+    rr = sub.add_parser("reread", help="put the messages the model never answered for to it again: once a day, three times at most")
+    rr.add_argument("--root")
     ss = sub.add_parser("status", help="the explicit full inventory check: one markdown row per pending task by priority")
     ss.add_argument("--root")
     ss.add_argument("--plan", help="default: the workspace's active dashboard plan")
@@ -7638,6 +7705,16 @@ def main(argv):
         return 1 if a.open and rows else 0
     if a.cmd == "split":
         print(json.dumps(split_part(_root(a.root, explicit=True), a.id, a.sentence)))
+        return 0
+    if a.cmd == "reread":
+        import fcntl
+        root = _root(a.root, explicit=True)
+        with (Path(root) / '.context/obligations.reread.lock').open('a') as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return 0  # one is running
+            print(read_again(root))
         return 0
     if a.cmd == "dropped":
         print("\n".join(dropped_text(_root(a.root, explicit=True))))

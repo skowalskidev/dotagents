@@ -3707,10 +3707,45 @@ def forward_list_contract():
     root = fresh()
     ident = ob.write_message(root, 's1', at, 'change the label to Voice')
     ob.write_parts(root, ident, [])
-    check((stored(root)[ident]['state'], stored(root)[ident]['unlisted']) == ('open', True), 'the first row stays')
+    check((stored(root)[ident]['state'], ob.unread(stored(root)[ident])) == ('open', ob.NO_ANSWER), 'the first row stays, unread')
     ident = ob.write_message(root, 's1', at + 1, 'a long paste')
     ob.write_parts(root, ident, [part('add the menu')], stays=True)
     check([stored(root)[i]['state'] for i in (ident, ident + '-1')] == ['open', 'open'] and not stored(root)[ident]['unlisted'], 'the first row stays beside the parts')
+
+    # 3c. a message the model never answered for is unread: no "no ask" closes it, and it is put to the model again once a day, three times at most
+    import ask_audit
+    import quota_resume
+    base, root = root, fresh()
+    old, day = time.time() - 9 * 86400, 86400
+    silent = ob.write_message(root, 's1', old, 'fix the refund page on the phone')
+    ob.write_parts(root, silent, [], now=old)
+    huge = ob.write_message(root, 's1', old, 'fix the menu. ' * (ask_audit.BATCH_CHARS // 10))
+    ob.write_parts(root, huge, [], now=old)
+    never = ob.write_message(root, 's1', old + 1, 'thank you for the tea')
+    given = []
+    say = lambda answer: lambda system, text, tier: (given.append(text) or answer, {})  # noqa: E731
+    with patch.object(quota_resume, 'soft_stop', return_value=False):
+        for ident in (silent, huge, never):
+            check('never read for its asks' in cli(root, 'close', ident, '--evidence', 'no ask') and stored(root)[ident]['state'] == 'open', 'no ask closes no unread message')
+        tries = [(ob.read_again(root, old + h * 3600, say(None)), len(given)) for h in (1, 23, 25, 26, 48, 50, 75, 200)]
+        check(tries == [(0, n) for n in (0, 0, 2, 2, 2, 4, 6, 6)], f'once a day, three times, two messages: {tries}')
+        shown = ob.dropped_text(root, old + 9 * day, 40)
+        check(any(x.startswith('Not read for his asks: 3 of them') for x in shown) and not any('the model did not list' in x for x in shown), f'unread stands apart from not listed: {shown}')
+        check([sum(ident in x for x in shown) for ident in (silent, huge, never)] == [1, 1, 1] and any(silent in x and x.endswith(f'{ob.NO_ANSWER}, asked again 3 of 3 times') for x in shown)
+              and any(huge in x and 'longer than the model reads at once' in x for x in shown), f'one line each, with why: {shown}')
+        check('never read for its asks' in cli(root, 'close', silent, '--evidence', 'no ask'), 'after the third time neither')
+        late = ob.write_message(root, 's1', old + 2, 'add the menu')
+        thanks = ob.write_message(root, 's1', old + 3, 'what a lovely week')
+        answer = lambda system, text, tier: ({'asks': [{'from': 'm1', 'quote': 'add the menu', 'type': 'do'}] if 'menu' in text else []}, {})  # noqa: E731
+        check(ob.read_again(root, old + 2 * day, answer) == 2, 'both were answered for')
+        check(stored(root)[late]['state'] == 'superseded' and stored(root)[late + '-1']['item'] == 'add the menu', 'its parts take its place')
+        cli(root, 'close', thanks, '--evidence', 'no ask')
+        check(stored(root)[thanks]['state'] == 'closed', 'the model read it and it asks for nothing')
+        ob.write_message(root, 's1', old + 4, 'paint the page')
+        with patch.object(quota_resume, 'soft_stop', return_value=True):
+            check(ob.read_again(root, old + 3 * day, say(None)) == 0 and len(given) == 6, 'nothing is asked at the limit of the plan')
+        check(ob.to_read_again(root) and not ob.read_again_in_background(root), 'a test starts no model')
+    root = base
     waiting = lambda: sorted(p.name for p in (root / '.context').glob('obligations.waiting-*'))  # noqa: E731
     code = ("import sys, time; sys.path.insert(0, sys.argv[1]); import obligations as ob\n"
             "for n in range(12): ob.write_message(sys.argv[2], sys.argv[3], float(sys.argv[4]) + n, f'add button {n}')")

@@ -453,18 +453,10 @@ def _reading(number, value=None, unread="", none=""):
     return {"value": value, "miss": value < worst if higher else value > worst}
 
 
-# The entries of bin/outcome_verification.py that ARE a reading of real use. Any other entry (put off, resumed, a new owner,
-# whatever comes next) counts for nothing by itself; a check put off counted as read until 25 Dec 2026.
-READINGS = frozenset(("pass", "fail", "observed"))
-JUDGED = frozenset(("holds", "superseded"))  # closed by somebody's judgement on written evidence: counted apart
-
-
-def is_reading(entry):
-    return entry.get("result") in READINGS and "deadline missed" not in str(entry.get("reason") or "")  # a missed date is no reading
-
-
 def due_checks(records, start, end):
-    """(row, deadline, whether real use was read by then) for each outcome row whose first deadline fell on that day."""
+    """(row, deadline, whether real use was read by then) for each outcome row whose first deadline fell on that day. Only what
+    outcome_verification.is_reading names counts; a check put off counted as read until 25 Dec 2026."""
+    from outcome_verification import is_reading
     for row in records.values():
         deadline = row.get("first_due_at") or row.get("due_at") if isinstance(row, dict) else None
         if not deadline or not start <= float(deadline) < end or row.get("staged"):
@@ -482,6 +474,7 @@ def checks_read(records, start, end):
 
 def checks_judged(records, start, end):
     """How many of that day's checks nobody read in time and somebody closed by judgement, at any time."""
+    from outcome_verification import JUDGED
     return sum(not read and any(h.get("result") in JUDGED for h in row.get("history") or []) for row, _, read in due_checks(records, start, end))
 
 
