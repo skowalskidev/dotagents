@@ -9,8 +9,9 @@ records the result or the decision. The record is first completed with what the
 other machines hold for the commit (at most 5 s, never one he put to rest), beside a PASS here too; the newest result of all of
 them counts, and one that gave no answer is named.
 His own signed order for the pull request carries the merge past a missing or open record: one row `merge-note`, one line, and
-an open row for the area that runs the checks. Only changed files of money, access or data still hold it, with a seen failure, an
-open finding or no result; the name of a row alone never does, it is an alert, and so is a FAIL a walk or a regression table records. An order counts for the repository it names,
+an open row for the area that runs the checks. Only changed files of money, access or data still hold it, with a seen failure or an
+open finding; missing evidence and the name of a row never do. An alert says so when there is no result at all, and when a walk or a
+regression table records a FAIL. An order counts for the repository it names,
 from whichever project he typed it in, and waits only for what a record says (decision_ledger.order_waits). Each hold on his
 order leaves a row `merge-order-held` and a row due now for the config lead, which closes once the merge is seen. merge_record.HIS_ORDER_HOLDS set to False makes
 each of these holds a note and an alert. Only repositories whose pull requests are followed or checked here are judged
@@ -27,8 +28,8 @@ on a wait for another pull request to merge first; it never denies.
 `$` is refused: write it out. NOT seen: a merge inside a script file, an alias, a program (`python3 -c`), a heredoc fed to a
 shell, a push straight to main, an address that is one variable, a GraphQL file that cannot be read here in a command that never says merge, the web page.
 A command that is no merge costs one text search. All reads together end after 10 s, and after 12 s whatever hangs is cut off: the
-answer is a decision then too, with a row `merge-record-late`. A record that cannot be read holds the merge, with his order only on
-money, access or data; malformed hook input passes. A crash in here, a part that exits included, lets the merge through and leaves one row `merge-record-crash`, which the daily count (bin/ask_audit.py) names.
+answer is a decision then too, with a row `merge-record-late`. A record that cannot be read holds the merge, but never
+one he ordered; malformed hook input passes. A crash in here, a part that exits included, lets the merge through and leaves one row `merge-record-crash`, which the daily count (bin/ask_audit.py) names.
 """
 
 import importlib.util

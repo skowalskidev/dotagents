@@ -55,7 +55,7 @@ RECORDS_FAIL = re.compile(r"\brecords (?:a )?FAIL\b")  # the words bin/pr-landin
 
 def sound(row):
     texts = all(row.get(k) is None or isinstance(row[k], str) for k in ("at", "repo", "branch", "tier", "source"))
-    lists = all(row.get(k) is None or isinstance(row[k], list) and all(isinstance(t, str) for t in row[k]) for k in ("rows", "seen", "no_agent"))
+    lists = all(row.get(k) is None or isinstance(row[k], list) and all(isinstance(t, str) for t in row[k]) for k in ("rows", "seen", "red", "no_agent"))
     return (texts and lists and isinstance(row.get("result"), str) and row["result"] in KNOWN
             and isinstance(row.get("pr") or "", (int, str)) and isinstance(row.get("waiver") or {}, dict))
 
@@ -273,6 +273,18 @@ def only_not_run(row):
     return bool(row.get("rows")) and all(NOT_RUN.fullmatch(t) and len(t) < STAGE_CUT for t in row["rows"])
 
 
+# A stage record is free words. Of 45 real ones (25 Dec 2026) one named a red test, and no list of words tells it from the others:
+# whoever writes it says so. Without one of the two sentences it may be a failure.
+NOTHING_FAILED = re.compile(r"(?<=^Stages: )Nothing failed\.\s*", re.I)
+SAY_WHICH = 'write "Nothing failed." and behind it only the "Not run: <stage>, <stage>" list, or "Failed: <what>"'
+
+
+def only_progress(text):
+    """Does a stage record say that nothing failed: the list of what has not run, the sentence, or both, and not one word more?"""
+    rest, said = NOTHING_FAILED.subn("", text, count=1)
+    return len(text) < STAGE_CUT and (bool(said) and rest.strip() == "Stages:" or only_not_run({"rows": [rest]}))
+
+
 def no_agent(mine, texts):
     """The open rows no agent leaves open: what was seen to fail; money, access, data and a reader's open finding, as
     bin/pr-landing-gate.py marks them; a stage result that says more than what did not run; and a check that never looked (no
@@ -406,18 +418,22 @@ def changed_files(gate, repo, pr, head, folders, until):
 
 def trouble(gate, mine, texts):
     """The open rows that say something is wrong, whatever they are called: seen to fail, a reader's open finding, a failed scenario,
-    a stage that reports more than what did not run, a failure in an old row without marks."""
+    a stage that does not say nothing failed, a failure in an old row without marks. What a check recorded as only not proven
+    (its `red` leaves the row out: blocked, not verified, not walked) is none of them."""
     seen, _, bare = marks(mine)
+    apart = [r for r in mine if r.get("red") is not None]
+    texts = [t for t in texts if t not in {t for r in apart for t in r.get("rows") or []} - {t for r in apart for t in r["red"]}
+             or "open blocking result" in t or gate.FOUND in t or gate.REGRESSED in t]
     return [t for t in texts if t in seen or "open blocking result" in t or gate.FOUND in t or gate.REGRESSED in t or t in bare and re.search(r"FAIL|fail", t)
-            or t.startswith("Stages:") and not only_not_run({"rows": [t]})]
+            or t.startswith("Stages:") and not only_progress(t)]
 
 
 def with_his_order(found, repo, pr, head, open_, folders, passed=False, until=None):
     """What his order does for this merge: `order` its id or "", `waits` what a conditional one waits for, `why` what holds the merge
     all the same or "", `note` what stays open, failures first, `alert` what somebody must look at now, `files` those that hold it.
 
-    The changed files come first. Only on files of money, access or data does something hold: a failure somebody saw, an open
-    finding, or no result that can be read. The name of a row alone never does."""
+    Only on files of money, access or data does something hold: a failure somebody saw or a reader's open finding. Missing evidence
+    never does, nor a commit without a result that can be read: that goes out as an alert at once. Nor does the name of a row."""
     order = his_order(repo, pr, head, folders, passed)
     said = SimpleNamespace(order=order.id, waits=order.waits, why="", note=[], alert="", files=[])
     if not order.id or order.waits:
@@ -430,7 +446,7 @@ def with_his_order(found, repo, pr, head, open_, folders, passed=False, until=No
         blank = blank or open_ or ["no check ran on this commit"]
     named = set(gate.value_rows(open_)) | {t for t in open_ if t in marked and not t.startswith("His word:")}
     said.note = sorted(open_ or blank, key=lambda t: t not in wrong and " FAIL" not in t)
-    serious = [t for t in said.note if t in wrong or t in named]
+    serious = [t for t in said.note if t in wrong or t in named or t in marks(mine)[0] or t.startswith("Stages:")]
     said.alert = "; ".join(([f"his words may name a condition: \"{order.doubt}\""] if order.doubt else []) + [t[:110] for t in serious[:4]])
     failed = [t for t in said.note if t not in serious and RECORDS_FAIL.search(t)]  # a walk or a table that no check marked as seen
     if not wrong and not blank and not failed:
@@ -438,9 +454,13 @@ def with_his_order(found, repo, pr, head, open_, folders, passed=False, until=No
     files = changed_files(gate, repo, pr, head, folders, until)
     if failed and (files is None or gate.value_files(files)):  # it holds nothing, and on money, access or data it is looked at now
         said.alert = "; ".join(filter(None, [said.alert, *(t[:110] for t in failed[:4])]))
-    if not wrong and not blank:
+    if blank and (files is None or gate.value_files(files)):
+        said.alert = "; ".join(filter(None, [said.alert, "nobody can read what was checked on money, access or data: " + "; ".join(t[:110] for t in blank[:3])]))
+    if not wrong:
         return said
-    what = "; ".join(t[:110] for t in said.note if t in wrong or t in blank)[:500]
+    what = "; ".join(t[:110] for t in said.note if t in wrong)[:500]
+    if all(t.startswith("Stages:") and not t.startswith("Stages: Failed:") for t in wrong):
+        what += f". If nothing failed, write the stage record again (`intent-ledger.sh gate`): {SAY_WHICH}; then merge"
     if files is None:
         said.why = (f"its changed files cannot be read{'' if until.left(1) else ' in time'}, so nobody can say whether it touches money, access or data ({what}). "
                     f"One command settles it: `python3 ~/.agents/bin/pr-landing-gate.py --repo {repo} --pr {pr}`")
@@ -609,6 +629,8 @@ def stages(a):
     add({"repo": monitoring_only.origin_slug(a.root), "branch": a.branch, "head": a.head, "source": "stages", "tier": a.tier,
          "result": "FAIL" if a.status == "BLOCKED" else a.status, "rows": [] if a.status == "PASS" else short(["Stages: " + a.reason], STAGE_CUT),
          **({"waiver": {"by": "owner", "order": said[2] or "", "root": ledger_root(a.root) if said[2] else "", "why": " ".join(said[1].split())[:300]}} if said else {})})
+    if a.status == "BLOCKED" and not re.match(r"Failed: \S", a.reason) and not only_progress("Stages: " + a.reason):
+        print(f"merge_record: {SAY_WHICH}. Without either, his merge order for money, access or data waits", file=sys.stderr)
     if said and not said[2]:
         print("merge_record: a merge reads no waiver without his signed order: end the reason with [order <id>]", file=sys.stderr)
     return 0
