@@ -1196,7 +1196,8 @@ def herdr_name(machine, listing, run=None, identities=None):
     # must observe fresh identity, including registered --via transports with opaque labels.
     cache = {} if identities is None else identities
     deadline = time.monotonic()+7
-    missing = [n for n in names if n not in cache]
+    asleep = set(left_alone()) - {machine.get('herdr'), machine.get('name')}   # placing work elsewhere asks it nothing
+    missing = [n for n in names if n not in cache and n not in asleep]
     with ThreadPoolExecutor(max_workers=min(8,1+len(missing))) as pool:
         read = lambda native: route_identity(machine,native,run or subprocess.run,deadline)
         ssh = pool.submit(read,None)
@@ -1204,7 +1205,7 @@ def herdr_name(machine, listing, run=None, identities=None):
         expected = ssh.result()
     if expected is None:
         return None,failure
-    hits = [n for n in names if cache[n]==expected]
+    hits = [n for n in names if cache.get(n)==expected]
     if len(hits)!=1:
         return None,failure
     return hits[0],None if hits[0]==want else 'native server and user verified as '+hits[0]
@@ -1217,6 +1218,8 @@ def sync_herdr_names(data, listing=None):
     lines, changed = [], False
     identities = {}
     for machine in data.get('machines', []):
+        if quiet_active(machine.get('_quiet_order')):
+            continue   # its name is checked with the first pass after he is awake
         name, problem = herdr_name(machine, listing, identities=identities)
         if not problem:
             continue

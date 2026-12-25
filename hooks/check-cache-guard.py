@@ -140,8 +140,8 @@ def main():
         return deny("Polling is refused (KPIS.md: polls = 0): a loop that re-reads a background task's output "
                     "or sleeps around a status read (gh pr view/checks, gh run view, hc read, hc ls, herdr-app ls, "
                     "git fetch). Wait on the event instead: the harness notification for a background task, "
-                    "`hc wait --children any|all` or `hc wait <t>` for a worker (status; --output is for programs), `gh run watch` "
-                    "or `gh pr checks --watch` for CI, `gh pr merge --auto` for a merge, "
+                    "`hc wait --children any|all` or `hc wait <t>` for a worker (status; --output is for programs), "
+                    "`pr-ci-wait.py --any run:<id> merge:<pr>` or `--pr <n>` for CI, `gh pr merge --auto` for a merge, "
                     "`config_land_queue.py wait --branch B` for a config landing.")
     session = re.sub(r"[^A-Za-z0-9._-]", "", str(payload.get("session_id", "")))
     call = str(payload.get("tool_use_id", ""))

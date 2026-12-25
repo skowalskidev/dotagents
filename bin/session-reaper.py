@@ -2410,12 +2410,19 @@ def stale_spaces(dry: bool) -> dict:
         spaces = None
     if spaces is None:
         return {"skipped": "herdr-app unavailable"}
+    try:
+        import machine_allocator
+        asleep = machine_allocator.left_alone()
+    except (Exception, SystemExit):  # noqa: BLE001 - who may be asked is unknown: only this machine's own spaces are looked at
+        asleep = {str(sp.get("machine")) for sp in spaces}
     out = {"closed": [], "kept": {}}
     for sp in spaces:
         folder, machine = str(sp.get("folder") or ""), sp.get("machine")
         if not folder or os.path.realpath(folder) in (os.path.realpath(str(HOME)), "/"):
             continue
         if machine:
+            if str(machine) in asleep:
+                continue
             rc, _ = hc("exec", "--on", str(machine), "test", "-d", folder)
             gone = rc == 1
         else:

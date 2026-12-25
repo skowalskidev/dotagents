@@ -1061,6 +1061,21 @@ class ProactiveReconciliation(unittest.TestCase):
         self.assertEqual(self.draft_start(other, event='q9')[0], ['box/t90'], 'only named beside another question')
         listed = '## Our open PRs with no question for you yet\n| [#4100](https://github.com/o/r/pull/4100) new table | Checks. Owner t7 |\n'
         self.assertEqual(self.draft_start(listed, event='q10')[0], [], 'its owner has it')
+        broken = dict(isDraft=False, statusCheckRollup=[dict(name='unit', conclusion='FAILURE')])
+        self.assertEqual(self.draft_start(event='q11', **broken)[0], ['box/t90'], 'a repair nobody waits for goes on')
+        self.assertEqual(self.draft_start(asks, event='q12', **broken)[0], [], 'a repair is a start too')
+        real, looks = wq.pr_waits, []
+        def later(*args, strict=False, **kw):   # the question came after the pass had chosen it: only the look at the start sees it
+            looks.append(strict)
+            return real(*args, strict=strict, **kw) if strict else {}
+        with patch.object(wq, 'human_pr_actions', side_effect=lambda items: {'4100': 'repair'}):   # this one gives a row its repair label
+            self.assertEqual(self.draft_start(event='q14', **broken)[0], ['box/t90'], 'a repair nobody waits for goes on')
+            self.assertTrue(any(r['label'].startswith('Repair prerequisites') for r in wq.alloc.read_parked()))
+            with patch.object(wq, 'pr_waits', side_effect=later):
+                self.assertEqual(self.draft_start(asks, event='q15', **broken)[0], [], 'a repair is asked about again at the start')
+                self.assertIn(True, looks, 'the pass itself chose it')
+        with patch.object(wq, 'pr_waits', side_effect=later):
+            self.assertEqual(self.draft_start(asks, event='q13', **broken)[0], [], 'and so is any other row')
 
     def test_a_live_agent_keeps_its_own_pull_request(self):
         # 24 Dec 2026, #2838: one minute after its own agent opened it, the queue sent a second worker to it.
@@ -1145,25 +1160,30 @@ class ProactiveReconciliation(unittest.TestCase):
                 patch('worker_liveness.hc_json', return_value={'terminals': []}):
             asks.write_text('o/r\n- #4100: `design yes` / `changes`\n')
             wq.hold_waiting(rows, root, [dict(number=4100), dict(number=4200)])
-            self.assertEqual([r.get('discovery_hold') for r in rows], ['waits for his answer: design yes / changes', None, None])
+            self.assertEqual([r.get('discovery_hold') for r in rows], ['waits for his answer: design yes / changes'] * 2 + [None])
             asks.write_text('o/r\n')
             wq.hold_waiting(rows, root, [dict(number=4100), dict(number=4200)])
             self.assertEqual([r.get('discovery_hold') for r in rows], [None] * 3)
 
-    def test_a_pull_request_that_waits_for_him_gets_a_worker_for_a_repair_only(self):
+    def test_a_pull_request_that_waits_for_him_gets_no_worker_not_even_for_a_repair(self):
+        # 25 Dec 2026: a dry run would have sent a worker to repair one that waits for his yes or no to the whole feature.
         import finish_line_ledger
-        wait = {'4200': ('repair', 'waits for his answer: merge 4200 / hold 4200')}
+        wait = {'4200': 'waits for his answer: merge 4200 / hold 4200'}
+        broken = dict(statusCheckRollup=[dict(name='unit', conclusion='FAILURE')])
         with patch('monitoring_only.origin_slug', return_value='o/r'), \
-                patch.object(finish_line_ledger, 'merge_status', return_value=dict(state='review', reason='no verdict for this head')):
-            for waits, more, want in ((wait, {}, None), (wait, dict(statusCheckRollup=[dict(name='unit', conclusion='FAILURE')]), 'failing check unit'),
-                                      ({}, {}, 'Judge this current head')):
+                patch.object(finish_line_ledger, 'merge_status', return_value=dict(state='review', reason='no verdict for this head')) as status:
+            for waits, more, state, want in ((wait, {}, 'review', None), (wait, broken, 'review', None), (wait, broken, 'clear', None),
+                                             ({}, {}, 'review', 'Judge this current head'), ({}, broken, 'clear', 'failing check unit')):
+                status.return_value = dict(state=state, reason='no verdict for this head')
                 pr = dict(number=4200, state='OPEN', headRefOid='a' * 40, isDraft=False, title='change', mergeStateStatus='CLEAN', **more)
                 got = wq.pr_assignment(pr, wq.finish_line_holds(Path('/fixture'), [pr], [], waits))
                 self.assertEqual(got and got[2][:len(want or got[2])], want)
             root = self.row['cwd']
-            rows = [dict(row('Repair prerequisites for #4200'), cwd=root, brief=brief) for brief in ('Repair PR #4200: Judge this current head through the finish-line flow and record its verdict; x', 'Repair PR #4200: failing check unit')]
+            rows = [dict(row(label), cwd=root, brief='Repair PR #4200: failing check unit') for label in ('Repair prerequisites for #4200', '#4200 change')]
             wq.hold_waiting(rows, root, [dict(number=4200)], wait)
-            self.assertEqual([r.get('discovery_hold') for r in rows], [wait['4200'][1], None])
+            self.assertEqual([r.get('discovery_hold') for r in rows], [wait['4200']] * 2)
+            wq.hold_waiting(rows, root, [dict(number=4200)], {})
+            self.assertEqual([r.get('discovery_hold') for r in rows], [None] * 2, 'his answer frees it')
 
     def test_a_paused_session_still_owns_its_branch(self):
         self.assertEqual(self.draft_start(paused={'cleanup.ended': 'parked'}, event='p1')[0], [])
@@ -3748,6 +3768,73 @@ class ValueAndCap(unittest.TestCase):
         self.assertIn('box/t1', wq.folders(self.ts + 301), 'its last answer stays')
         self.assertEqual(wq.folders(self.ts + 601), {}, 'for ten minutes')
 
+    def test_a_pull_request_a_lead_sent_a_live_worker_is_never_the_queue_s_pick(self):
+        # 25 Dec 2026: a dry run would have sent a second worker to a pull request whose worker sat between two turns, and a
+        # worker held three at once while its folder names one.
+        prs = [dict(number=n, headRefName='feat/%d' % n, headRefOid='a%d' % n, title='page %d' % n, isDraft=True, createdAt='2026-01-01T00:00:00Z') for n in (501, 502, 503, 504)]
+        for pr in prs:
+            self.pr(pr['number'], headRefName=pr['headRefName'])
+        root = APP
+        def places(age=1, **rows):
+            kept = {a.replace('_', '/'): dict(at=self.ts - idle, folder=folder and '/w/' + folder, repo=Path(root).name, branch=branch, head='', role=role, **({'told': told} if told else {}))
+                    for a, (role, folder, branch, idle, told) in rows.items()}
+            wq.atomic_file.write_text(self.state / 'worker-folders.json', json.dumps(dict(box=dict(at=self.ts - age, tried=self.ts, rows=kept))))
+        lead = lambda told: ('sub-orchestrator', None, '', 0, told)
+        known = wq.known_prs()
+        known = {k: dict(v, folder=Path(root).name) for k, v in known.items()}
+        who = lambda: wq.holders(self.ts, known, root)
+        places(box_t1=('worker', 'x', 'feat/501', 170 * 60, None), box_t2=('worker', None, '', 0, None),
+               box_t9=lead({'box/t2': {'502': 3, '503': 1, '501': 9}, 't1': {'502': 1, '504': 1}, 'box/gone': {'504': 5}, 'box/t9': {'504': 2}}))
+        self.assertEqual(who(), {'501': 'box/t1', '502': 'box/t2', '503': 'box/t2', '504': 'box/t1'}, 'a folder beats messages, more messages beat fewer, an ended or leading chat holds none')
+        # Silence frees nothing: one that waits for his word can be quiet for days.
+        quiet = dict(box_t1=('worker', None, '', 5 * 86400, None), box_t2=('worker', None, '', 5 * 86400, None), box_t9=lead(None))
+        places(**quiet)
+        self.assertEqual(who(), {'501': 'box/t1', '502': 'box/t2', '503': 'box/t2', '504': 'box/t1'}, 'silent for days')
+        places(age=601, box_t9=lead(None))
+        self.assertEqual(who(), {'501': 'box/t1', '502': 'box/t2', '503': 'box/t2', '504': 'box/t1'}, 'a machine that gives no answer frees nothing')
+        places(**dict(quiet, box_t9=lead({'box/t1': {'502': 1}})))
+        self.assertEqual(who(), {'501': 'box/t1', '502': 'box/t1', '503': 'box/t2', '504': 'box/t1'}, 'its lead gave it to another')
+        known[next(iter(known))]['prs'].pop('503')
+        self.assertEqual(who(), {'501': 'box/t1', '502': 'box/t1', '504': 'box/t1'}, 'merged or closed')
+        places(box_t2=quiet['box_t2'], box_t9=lead(None))
+        self.assertEqual(who(), {}, 'its worker ended')
+        places(box_t1=('worker', 'x', 'feat/501', 190 * 60, None))
+        self.assertEqual(who(), {}, 'a folder left over three hours ago starts no hold')
+        with patch.object(wq, 'holders', return_value={'501': 'box/t1', '502': 'box/t2'}), patch.object(wq, 'pr_waits', return_value={}):
+            rows = [dict(row('#502 page'), cwd=root, source_id='p/pr/502'), dict(row('finish #502'), cwd=root)]
+            wq.hold_waiting(rows, root, prs)
+            self.assertEqual([r.get('discovery_hold') for r in rows], [wq.HELD_PULL + 'box/t2', None], "a lead's own row is its word")
+            with patch.object(wq, 'finish_line_holds', return_value={}):
+                fresh = []
+                eligible, added = wq.discover_event_work(fresh, root, 'p', 'work', prs, [], [], self.ts, (), [], {})
+                self.assertEqual(sorted(a[:4] for a in added), ['#503', '#504'])
+                old = [dict(row('#501 page 501'), cwd=root, project_root=root, project_key='p', source_id='p/pr/501', refilled=True)]
+                wq.discover_event_work(old, root, 'p', 'work', prs, [], [], self.ts, (), [], {})
+                self.assertEqual(old[0]['discovery_hold'], wq.HELD_PULL + 'box/t1')
+        with patch.object(wq, 'pr_waits', return_value={}), patch.object(wq, 'holders', return_value={}):
+            rows = rows[:1]
+            wq.hold_waiting(rows, root, prs)
+            self.assertIsNone(rows[0].get('discovery_hold'), 'it goes when the worker does')
+
+    def test_a_lead_s_messages_name_the_pull_requests_of_a_worker(self):
+        from datetime import datetime, timezone
+        chat, now = self.state / 'lead.jsonl', 1798160000
+        def line(text, ago=60, tool='command'):
+            return json.dumps(dict(timestamp=datetime.fromtimestamp(now - ago, timezone.utc).isoformat().replace('+00:00', 'Z'), cwd='/w',
+                                   message=dict(content=[dict(type='tool_use', input={tool: text})])))
+        chat.write_text('\n'.join([
+            line('hc send box/t1 "#501 is yours, #502 too; test 12345678 and #42"'), line("hc send box/t1 'go on with #501'"),
+            line('hc send box/t2 "#503"', ago=86500), line('grep "hc send box/t3 #504" log'), '{torn "tool_use" hc send', line('hc send box/t4 #505', tool='description'),
+            line('hc send t5 "$(cat <<\'E\'\nplease take #506\nE\n)"')]) + '\n')
+        self.assertEqual({k: v for k, v in wq.told_in(chat, now).items() if v}, {'box/t1': {'501': 2, '502': 1}, 't5': {'506': 1}})
+
+    def test_a_check_after_a_merge_is_the_lead_s_while_one_lives(self):
+        check = dict(id='c', source='product', pr='41', state='open', item='production check of #41', next='read it')
+        for lead, hold in (([dict(address='t9', name='after-merge')], wq.AFTER_MERGE_HOLD), ([dict(address='t9', name='x', labels=dict(area='after-merge'))], wq.AFTER_MERGE_HOLD),
+                           ([dict(address='t9', name='after-merge', state='ended')], None), ([dict(address='t9', name='pr-checks', labels=dict(area='pr-checks'))], None), ([], None)):
+            self.assertEqual(wq.starts_nobody(check, lead), hold, lead)
+        self.assertIsNone(wq.starts_nobody(dict(check, source='request'), [dict(address='t9', name='after-merge')]))
+
     def test_a_chat_s_last_commands_say_its_folder(self):
         home, stamp = self.state / 'home', lambda s: '2026-12-25T00:%02d:00.000Z' % s
         main, linked, clone = home / 'dev/app', home / 'work/fix-501', home / 'work/checks'
@@ -3771,8 +3858,15 @@ class ValueAndCap(unittest.TestCase):
         chat('b', 't2', (5, run('cd %s && ls' % clone)))
         chat('c', 't3', (5, run('cd %s && ls' % main)))
         chat('gone', 't4', (5, run('cd %s && ls' % clone)), pid=2 ** 22 + 1)
-        with patch('rules_reread.state', return_value=home / 'rules'):
-            got = wq.working_on(home)
+        (home / 'rules/lead.json').write_text(json.dumps(dict(session='b', terminal='t8', pid=os.getpid(), role='worker', files={})))
+        with patch('rules_reread.state', return_value=home / 'rules'), patch.object(wq, 'told_in', return_value={'t1': {'501': 2}}) as told:
+            got = wq.working_on(home, {'t8': 'sub-orchestrator'})
+        self.assertEqual((got['t8']['role'], got['t1']['role']), ('sub-orchestrator', 'worker'), 'a label given later beats the chat s own record')
+        with patch('agent_roles._terminals', side_effect=lambda label: [dict(address=a) for a in {'role=reviewer': ['t3', 'box/t4']}.get(label, [])]):
+            self.assertEqual(wq.seats_here(), {'t3': 'reviewer'})
+        with patch('agent_roles._terminals', side_effect=SystemExit('no answer')):
+            self.assertEqual(wq.seats_here(), {})
+        self.assertEqual((got.pop('t8')['told'], told.call_count, 'told' in got['t1']), ({'t1': {'501': 2}}, 1, False), "only a lead's chat is read for it")
         self.assertEqual(sorted(got), ['t1', 't2', 't3'])
         self.assertEqual([got['t1'][k] for k in ('folder', 'repo', 'branch', 'head')], [str(linked), 'app', '', 'abc123'])
         self.assertEqual([got['t2'][k] for k in ('folder', 'repo', 'branch', 'head')], [str(clone), 'app', 'feat/page', ''])

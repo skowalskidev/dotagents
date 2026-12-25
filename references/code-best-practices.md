@@ -47,7 +47,7 @@ security risk, not a recommendation.
 **DEFAULT: before writing a new utility, adding a dependency or adopting a pattern, look in this order
 and take the first that fits Simon’s requested outcome:** (1) an OS or runtime facility (`flock`, cgroups through `systemd-run -p
 MemoryMax=`, launchd/systemd timers, `timeout`, git's own commands); (2) the service's official CLI
-(`gh pr checks --watch`, `gh run watch`); (3) the most-adopted package that covers the job in whole or
+(`gh pr merge --auto`); (3) the most-adopted package that covers the job in whole or
 in part, built on, with our code only for the missing part; (4) our own code.
 Record one line: option, adoption signal from its own repo or registry (stars, weekly downloads,
 official or OS backing, a release this year), primary link, verdict.
@@ -290,8 +290,9 @@ TEST: no loop body uses a lookup result that was not checked non-empty first.
 suite, a sleep-poll) as a background task and keep answering Simon while it runs;** react to its
 completion notification instead of sleeping. A foreground wait blocks his messages until it ends.
 Primary sources: Claude Code background tasks notify on completion
-(https://code.claude.com/docs/en/sub-agents); the GitHub CLI's `run watch --exit-status` is the
-vendor's own completion wait (https://cli.github.com/manual/gh_run_watch).
+(https://code.claude.com/docs/en/sub-agents); GitHub asks for few
+requests instead of polling (https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api), so a
+wait on runs is one question for all of them (`references/git-pr-deploy.md` § After a push).
 TEST: no foreground tool call waits over 60 seconds while Simon has written in the last 30 minutes
 (the fix for a 9-minute foreground CI wait that left Simon unable to talk to the session).
 

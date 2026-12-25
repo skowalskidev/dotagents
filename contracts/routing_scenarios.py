@@ -708,8 +708,11 @@ HOOK_ROUTING.append({"event": "PreToolUse", "tool": "Bash",
                                 "secret-echo-guard.py", "process-kill-guard.py", "capacity-timeout-guard.py",
                                 "formatter-scope-guard.py", "check-cache-guard.py", "headless-agent-guard.py",
                                 "detached-job-guard.py", "ready-claim-guard.py"],
-                     "tool_input": {"command": "gh run watch 1 --exit-status"},
+                     "tool_input": {"command": "gh run view 1 --exit-status"},
                      "decides": {"foreground-wait-guard.py": "allow"}})
+# `gh run watch` asks GitHub about 170 times a round, so it is refused in every session.
+HOOK_ROUTING.append({**HOOK_ROUTING[-1], "expect": list(HOOK_ROUTING[-1]["expect"]), "tool_input": {"command": "gh run watch 1 --exit-status"},
+                     "decides": {"foreground-wait-guard.py": "deny"}})
 # The view guard: nothing an agent runs moves what Simon is looking at; with no transcript here there is no ask of
 # his, so every view change is denied (hooks/view-focus-guard.test.py drives his "show me X").
 for case in HOOK_ROUTING:
@@ -763,6 +766,9 @@ HOOK_ROUTING += [
      'decides': {'orchestrator-walk-guard.py': 'allow'}}
     for tool in ('Agent', 'Task')
 ]
+# A message to another lead's worker through the session tool is that lead's; outside an orchestrator session (as here) it passes.
+HOOK_ROUTING += [{'event': 'PreToolUse', 'tool': 'SendMessage', 'expect': ['orchestrator-walk-guard.py'],
+                  'tool_input': {'to': 'some-worker', 'message': 'go on'}, 'decides': {'orchestrator-walk-guard.py': 'allow'}}]
 # A read of a live system through MCP belongs to an area lead; outside an orchestrator session (as here) it passes.
 HOOK_ROUTING += [
     {'event': 'PreToolUse', 'tool': 'mcp__' + name + '__execute_sql', 'expect': ['work-resource-guard.sh', 'orchestrator-walk-guard.py'],
