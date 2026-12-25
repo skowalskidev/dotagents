@@ -323,16 +323,20 @@ def check(names=()):
     unknown = [n for n in names if n not in known]
     if unknown:
         raise Stop(f"no profile {', '.join(unknown)} (bin/boundaries.py list)")
-    failed = line("SQL files and their page agree", part_files) + line("psql is installed", db.psql_path)
+    failed, bases = line("SQL files and their page agree", part_files) + line("psql is installed", db.psql_path), 0
     for profile in names or known:
         if profile not in services():
             print(f"SKIP  {profile}: no database set up here; the rest of the config works without one")
             continue
+        bases += 1
         parts = [("connection files are private and encrypted", part_private), ("each login connects", part_logins),
                  ("the database is what the SQL files make", part_same), ("agents cannot change rows directly", part_rights),
                  ("public roles reach nothing", part_public), ("no write is waiting or refused", part_waiting),
                  ("backup is under 26 h old", part_backup), ("the backup loads into an empty database", part_restore)]
         failed += sum(line(f"{profile}: {part}", test, profile) for part, test in parts)
+    if bases:
+        import orchestrator_log
+        orchestrator_log.signal("config-db-check", databases=bases, failed=failed)
     print(f"config-db: {'OK' if not failed else f'{failed} to fix'}")
     return 1 if failed else 0
 

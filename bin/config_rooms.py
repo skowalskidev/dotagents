@@ -131,6 +131,8 @@ def main(argv=None):
             one.add_argument("--lease", default="30 minutes")
     a = p.parse_args(argv)
     code, answer = (0, [machine_room(), login_room(a.agent)]) if a.word == "show" else take(a.agent, a.area, a.lease)
+    import orchestrator_log
+    orchestrator_log.signal("rooms-read", took=a.word == "take", machine=bool(answer[0]["name"]) if a.word == "show" else bool(answer.get("task") or answer.get("why")))
     print(json.dumps(answer, ensure_ascii=False))
     return code
 

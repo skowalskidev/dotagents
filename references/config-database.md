@@ -8,7 +8,7 @@ The config works without one: every other part runs, and the check prints SKIP f
 
 Repeat for each profile (`bin/boundaries.py list`). Each gets a project of its own, under its own Supabase account.
 
-1. Install the two programs. Mac: `brew install libpq supabase/tap/supabase`. Debian or Ubuntu:
+1. Install the two programs. Mac: `brew install libpq supabase`. Debian or Ubuntu:
    `sudo apt install postgresql-client`, and the `.deb` from the
    [Supabase CLI page](https://supabase.com/docs/guides/cli/getting-started). `psql` must be as new as the server or newer
    (`psql --version`), or the backup refuses.

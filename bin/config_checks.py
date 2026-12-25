@@ -339,6 +339,10 @@ def main(argv=None):
     if not result:
         print("another run is on" if a.word == "run" else "no run yet: config_checks.py run", file=sys.stderr)
         return 75
+    if a.word == "run":
+        import orchestrator_log
+        states = [c["state"] for c in result["checks"].values()]
+        orchestrator_log.signal("config-checks", unknown=states.count("unknown"), read=len(states))
     print(json.dumps(result, ensure_ascii=False)) if a.json else show(result)
     return 0
 
