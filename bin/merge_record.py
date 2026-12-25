@@ -169,8 +169,8 @@ def landing_gate():
 
 
 def no_agent(texts):
-    """The open rows no agent leaves open: money, access and data as bin/pr-landing-gate.py lists them, and a check that never
-    looked at them (no names kept, not checked, a lower tier)."""
+    """The open rows no agent leaves open: money, access and data and a reader's open finding, as
+    bin/pr-landing-gate.py lists them, and a check that never looked at them (no names kept, not checked, a lower tier)."""
     gate = landing_gate()
     return [t for t in texts if t.split(":", 1)[0] in gate.NO_AGENT_ROWS + ("Not checked", "Tier") or "names not kept" in t
             or any(part in t for part in gate.NO_AGENT_PARTS)]
@@ -216,7 +216,7 @@ def waive(a):
                   "decides with --why; it is then recorded as its own", file=sys.stderr)
             return 2
     elif no_agent(chosen):
-        print(f"merge_record: no agent leaves a row of money, access or data open: {', '.join(names(no_agent(chosen)))}. Finish it and run "
+        print(f"merge_record: no agent leaves open a row of money, access or data, or a reader's open finding: {', '.join(names(no_agent(chosen)))}. Finish it and run "
               "the check again, or he decides; name the others with --rows", file=sys.stderr)
         return 2
     elif len(a.why.split()) < 3:

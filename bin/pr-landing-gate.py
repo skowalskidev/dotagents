@@ -2025,7 +2025,8 @@ EVIDENCE_ROWS = ("Verification runs", "Screenshots")
 TEXT_LINE_ROWS = ("Money", "After-deploy check")
 # Money, access and data: no agent leaves one of these open, by row name and by the part a mixed row names (bin/merge_record.py waive).
 NO_AGENT_ROWS = ("Money", "Price match", "Value safety", "Prod data", "Deploy safety", "His word")
-NO_AGENT_PARTS = ("Paid paths", "payment or entitlement path", "ship-verify-with-prod-data", "security-review")
+# An open blocking result is a reader's "fix this": only that reader closes it, after reading again.
+NO_AGENT_PARTS = ("Paid paths", "payment or entitlement path", "ship-verify-with-prod-data", "security-review", "open blocking result")
 FOUND, REGRESSED = "a posted scenario FAILED", "a posted regression check FAILED"
 SIMON_WALK = re.compile(r"^[ \t>*_-]*(?:walked by simon|simon(?:'|\u2019)s walk)\W{0,3}:\**\s*\S+(?:\s+\S+){2,}",
                         re.I | re.M)

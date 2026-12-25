@@ -295,9 +295,18 @@ class WhoLeavesARowOpen(Case):
                                  "Test matrix: names no browser walk for a deep PR touching a payment or entitlement path",
                                  "Stages: Not run: sk:ship-verify-with-prod-data", "Stages: Not run: security-review")):
             self.gate(f"Review: finding {n}", row, at=f"2026-12-25T02:{n:02d}:00Z")
-            self.refused("no agent leaves a row of money, access or data open: " + row.split(":")[0])
+            self.refused("no agent leaves open a row of money, access or data, or a reader's open finding: " + row.split(":")[0])
             self.assertEqual(self.waive("--why", "the second is on its way", "--rows", "review")[0], 0)
             self.assertIn(row[:60], self.held())
+
+    def test_a_reader_who_said_fix_reads_again_and_no_agent_waives_it(self):
+        gate = mr.landing_gate()
+        fix, missing = (gate.check_review(line, head=H)[0] for line in (f"Claude reader: r1 head {H}: FIX; output: r1.md", "no reader yet"))
+        self.gate(fix)
+        self.refused("a reader's open finding: Review")
+        self.assertIn("open blocking result", self.held())
+        self.gate(missing, at="2026-12-26T00:00:00Z")
+        self.assertEqual(self.waive("--why", "the second is on its way")[0], 0, "a reader still to come is the Orchestrator's to decide")
 
     def test_a_check_that_never_looked_at_them_is_not_waived_either(self):
         mr.add({"repo": REPO, "pr": 7, "head": H, "result": "FAIL", "missing": 2})
@@ -311,7 +320,7 @@ class WhoLeavesARowOpen(Case):
     def test_a_long_list_of_stages_keeps_the_one_about_data(self):
         why = "Not run: " + ", ".join(f"sk:stage-number-{n}" for n in range(20)) + ", sk:ship-verify-with-prod-data"
         mr.stages(argparse.Namespace(branch="feat", head=H, status="BLOCKED", tier="deep", reason=why, root=str(self.dir)))
-        self.refused("money, access or data open: Stages")
+        self.refused("a reader's open finding: Stages")
 
     def test_a_waiver_needs_a_reason_an_open_row_and_a_result(self):
         self.assertIn("no check ran", self.waive("--why", "it is a small one")[1])
