@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Wait beacons: a long wait says why it waits, so a task list can show "queued" instead of "stale".
 
+The format has one description, in the layout that reads it:
+https://github.com/skowalskidev/dark-night-herdr/blob/main/docs/wait-beacon.md (bin/wait_beacon.test.py holds its sample).
+
 A waiting process writes one single-line JSON file, <dir>/<pid>.json, and rewrites it every `every` seconds:
 
   {"v": 1, "pid": 123, "what": "config suite", "state": "queued", "reason": "heavy slot 1 held by ab12",

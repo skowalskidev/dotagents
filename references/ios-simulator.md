@@ -26,6 +26,10 @@ attempt. WHY: churned boots and rebuilds under load left devices launched, idle 
 screen. TEST: a simulator task report names the recipe it used, or the spike that created it, and shows
 at most one boot per device per task.
 
+DO search the repo and Apple's own test tools (`xcrun simctl help`, XCUITest, StoreKit testing) before saying a simulator cannot do
+something. TEST: each such claim names the search and the page read.
+Source: 2026-12-23, a purchase state was called impossible there while the repo already held Apple's test session for it.
+
 The recipe, on Apple's own stack (simctl and XCUITest; install nothing):
 
 | Step | Command |

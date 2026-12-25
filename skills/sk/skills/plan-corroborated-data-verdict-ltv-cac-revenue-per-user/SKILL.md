@@ -91,6 +91,8 @@ or `rev_p` from a per-user test in the query; the verdict's direction follows th
 When arms carry their own CAC, pass `ltv_cac_p` from a per-user test of LTV:CAC. Conversion alone
 never decides a price, offer or cost change, and `judge` holds the verdict without the right test.
 DO take each test's horizon and inconclusive default from its registry entry, never from judgement.
+DO give the case `"sources": {"<capability>": "read" or why not}` for every connector that could know the numbers, at least two
+read, and each arm that dealt `"seen": "<its phone-width screenshot>"`; `judge` holds a verdict without them.
 DO write the case to a JSON file and run `python3 ~/.agents/bin/kpi_verdict.py judge <case.json>`:
 it prints Fisher p, the Newcombe 95% CI, the sample each arm still needs, and the rule-table verdict
 per platform. Several arms against one control set `comparisons` (Bonferroni).

@@ -41,7 +41,8 @@ Machine-wide (`compact --machine`, one sweep at a time under a machine flock): e
 (past their own TTL), logs over LOG_CAP rotated to gzip (4 kept), remote-evidence copies packed after 8 days, they and saved undelivered reports gone after 30,
 the orphan-sweep hook's left-over temp files after a day, the journal rows of state/orchestrator-log.jsonl older than
 EVENT_LOG_WINDOW_D (cut_event_log: to the archive, once a day, and the byte positions the observation records hold in the
-log move with the rows),
+log move with the rows), and the proof texts state/auditor/shown.jsonl keeps of each verdict on an open ask (cut_shown:
+only the newest verdict on an ask keeps them),
 Claude Code scratch dirs of sessions idle SCRATCH_IDLE_D days with no process inside, and transcript indexes
 (bin/transcript_index.py): a session idle a day has its typed-message stream copied to
 state/ledger-archive/typed/<project>/<session>.typed.jsonl.gz (Simon's words outlive Claude Code's transcript sweep);
@@ -817,7 +818,8 @@ def record_sweep(swept: bool, evidence: dict = None, blocked: int = 0) -> None:
             "t": "disk-retention", "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
             "host": socket.gethostname(), "free_fraction": round(frac, 4), "below_floor": bool(low),
             "swept": bool(swept), "unswept_below_floor": int(bool(low) and not swept),
-            "evidence_bytes": int((evidence or {}).get("bytes", 0) or 0), "classification_blocked": int(blocked)}],
+            "evidence_bytes": int((evidence or {}).get("bytes", 0) or 0), "classification_blocked": int(blocked),
+            "apps_left": sum(1 for _ in (Path(__file__).resolve().parents[1] / "apps").glob("*"))}],  # the config has no app of its own
             orchestrator_log.log_path())
     except Exception:  # noqa: BLE001 - side telemetry never fails the sweep
         pass
@@ -914,7 +916,7 @@ def _machine(cwds, dry: bool = False) -> dict:
     out["scratch"] = prune_scratch(cwds, dry)
     out["transcript_indexes"] = compact_transcript_indexes(dry)
     for name, fn in (("node_cache", lambda: cap_node_cache(dry=dry)), ("temp", lambda: prune_temp(cwds, dry)),
-                     ("event_log", lambda: cut_event_log(dry))):
+                     ("event_log", lambda: cut_event_log(dry)), ("shown_proof", lambda: cut_shown(dry))):
         try:
             out[name] = fn()
         except Exception as e:  # noqa: BLE001 - one step never stops the others
@@ -1179,6 +1181,79 @@ def cut_event_log(dry: bool = False) -> dict:
         orchestrator_log._append([dict(t="event-log-cut", epoch=now(), left_mb=round(out["left"] / 1e6, 1),
                                        archived_mb=round(out["archived"] / 1e6, 1), moved=moved)], str(log))
     return out
+
+
+SHOWN_CAP = 16 * 1024 * 1024  # below this the file is left alone
+SHOWN_TEXT_D = 7              # bin/ask_audit.py reads asks of the last 7 days, so an older verdict is not given again
+SHOWN_WINDOW_D = 14           # bin/ask_score.py score looks back 14 days
+
+
+def cut_shown(dry: bool = False) -> dict:
+    """What each verdict on an open ask rested on, at most once a day. bin/ask_score.py mark saves a wrong verdict as a case
+    from the newest row of its ask, so that row keeps every text for 7 days. From older rows it reads the verdict, its times and
+    the time of each named proof, so those stay; the copied texts go, their sources are the chats, pull requests and commits.
+    Rows older than 14 days move to the archive."""
+    path = AGENTS / "state" / "auditor" / "shown.jsonl"
+    note = path.with_name(path.name + ".cut")
+    if not path.is_file():
+        return {}
+    size = path.stat().st_size
+    if size <= SHOWN_CAP or note.exists() and _recent(note, DAY):
+        return {"bytes": size}
+    with open(path.with_name("ask-runs.lock"), "w") as lock, open(path, "rb") as src:  # a run of the check holds this lock
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return {"bytes": size, "skipped": "the check on open asks is at work"}
+        rows, newest, at = [], {}, 0  # rows: [time, where it starts and ends, its short form or None when it cannot be read]
+        for line in src:
+            if not line.endswith(b"\n"):
+                break  # still being written: it goes over with the rest, below
+            end = at + len(line)
+            try:
+                row = json.loads(line)
+                if "again" in row:  # the same verdict once more: the row it repeats is as fresh as this one
+                    rows.append([row["at"], at, end, line])
+                    if row["again"] in newest:
+                        rows[newest[row["again"]]][0] = row["at"]
+                else:
+                    ask, named = row["ask"], set(row["ask"]["proof"])
+                    short = {"at": row["at"], "until": row["until"], "ask": {k: ask[k] for k in ("key", "state", "proof")},
+                             "docs": [{"id": d["id"], "t": d["t"]} for d in row["docs"] if d["id"] in named]}
+                    newest[ask["key"]] = len(rows)
+                    rows.append([row["at"], at, end, json.dumps(short, ensure_ascii=False).encode() + b"\n"])
+            except (ValueError, KeyError, TypeError):
+                rows.append([now(), at, end, None])  # never drop what cannot be read
+            at = end
+        whole, t = set(newest.values()), now()
+        fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
+        old = []
+        try:
+            with os.fdopen(fd, "wb") as kept:
+                for i, (made, start, end, short) in enumerate(rows):
+                    if short is not None and t - made > SHOWN_WINDOW_D * DAY:
+                        old.append(short)
+                    elif short is None or i in whole and t - made <= SHOWN_TEXT_D * DAY:
+                        src.seek(start)
+                        kept.write(src.read(end - start))
+                    else:
+                        kept.write(short)
+                src.seek(at)
+                shutil.copyfileobj(src, kept)  # a run started by hand takes no lock and may have added a row
+                left = kept.tell()
+            if not dry:
+                if old:
+                    archive_append(AGENTS, "shown", b"".join(old).decode())
+                os.replace(tmp, path)
+                note.touch()
+        finally:
+            Path(tmp).unlink(missing_ok=True)
+    if not dry:
+        with contextlib.suppress(Exception):  # the count for the landing's check; the cut stands without it
+            import orchestrator_log
+            orchestrator_log._append([dict(t="shown-proof-cut", at=t, left_mb=round(left / 1e6, 1), was_mb=round(size / 1e6, 1))],
+                                     orchestrator_log.log_path())
+    return {"bytes": size, "left": left, "archived_rows": len(old)}
 
 
 def _is_old_journal(line: bytes, names: dict, empty_pick, cutoff: float, event_time) -> bool:

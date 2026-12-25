@@ -47,6 +47,9 @@ app-caused wait is reported as a finding, never edited out. Method: references/s
 `compare` is the default visible-PR deliverable: one title card and paired, step-aligned scenarios,
 CHANGED then AFFECTED then UNCHANGED. Both sides stay real time; the faster side freezes at each
 step boundary. It emits MP4 chapters, a timestamp/verdict Markdown table and a provenance receipt.
+The held side's band prints its own real time and the length of the hold.
+A take in which nothing moves for more than 2 s is refused, unless its step has an `app_wait` reason (at the end of a
+take only on the BEFORE side): the script paused there, and the video would show it as slowness of the app.
 Raw `run` and `video` remain capture diagnostics, never extra PR embeds.
 Every encode uses at most 2 decoder/filter/encoder threads, stops after 120 seconds without output
 growth, and has a wall deadline of max(120 seconds, 5 times its output duration); failures kill/reap
@@ -105,6 +108,8 @@ SIDE_GAP = 40          # px between side-by-side portrait frames
 STACK_GAP = 30         # px between stacked landscape pairs
 BAND_SIDE_H = 150      # band height above a portrait frame
 BAND_STACK_H = 130     # band height above a landscape frame
+HELD_Y = 116           # third band line of `compare`, only on the side that is held
+HELD_SHOWN_S = 0.1     # a shorter hold is frame rounding
 TITLE_PX = 44
 SUB_PX = 30
 PAD_X = 28
@@ -118,6 +123,8 @@ INK_DELTA = 8
 BLANK_FPS = 10         # clip samples per second for the blank gate
 BLANK_W = 240          # sample width in px; the ink share is scale-independent
 MAX_BLANK_S = 0.5      # a blank stretch this long or longer fails (shorter is a screen transition)
+MAX_STILL_S = 2.0      # `compare`: a script pauses 1 s at most; a longer still is refused unless the app was waiting
+SMALL_CHANGE = 64      # 0-255: sharpest pixel change that ends a still; codec noise measured at 41 at most, small real changes above 200
 FONT_CANDIDATES = (
     ("/System/Library/Fonts/Supplemental/Arial Bold.ttf", 0),
     ("/Library/Fonts/Arial Bold.ttf", 0),
@@ -867,6 +874,8 @@ def comparison_plan(manifest: Path, ffprobe: str, fps: int) -> list[dict]:
         for step in scene["steps"]:
             if not isinstance(step["caption"], str) or not step["caption"].strip() or "\n" in step["caption"]:
                 die("each comparison step needs a one-line caption")
+            if step.get("app_wait") and len(str(step["app_wait"]).split()) < 3:
+                die("app_wait needs three words or more: what the app was doing")
             for i, side in enumerate(("before", "after")):
                 start, end = step[side]
                 if not all(math.isfinite(v) for v in (start, end)) or abs(start - ends[i]) > .001 or end <= start:
@@ -886,6 +895,48 @@ def comparison_text(draw, text: str, y: int, width: int, size: int = TITLE_PX) -
     if draw.textlength(text, font=f) > width - 2 * PAD_X:
         die("comparison label is too long to remain readable; shorten it")
     draw.text((PAD_X, y), text, font=f, fill=TEXT_RGB)
+
+
+def script_stills(ffmpeg: str, path: str, duration: float) -> list[tuple[float, float]]:
+    """Stills over MAX_STILL_S in which nothing moves at all. freezedetect averages the whole frame, so it calls a small
+    spinner or a small outcome still; the sharpest pixel change of each fifth of a second splits its stretches there."""
+    waits = stills(ffmpeg, path, MAX_STILL_S, duration)
+    if not waits:
+        return []
+    r = subprocess.run([ffmpeg, "-v", "error", "-threads", "2", "-i", path, "-vf", "fps=5,tblend=all_mode=difference,"
+                        "signalstats,metadata=print:key=lavfi.signalstats.YMAX:file=-", "-an", "-f", "null", "-"],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        die(f"reading small changes failed on {path}: {r.stderr.strip()[-300:]}")
+    moves = [float(t) for t, peak in re.findall(r"pts_time:([\d.]+)\s+lavfi\.signalstats\.YMAX=([\d.]+)", r.stdout)
+             if float(peak) > SMALL_CHANGE]
+    found = []
+    for start, length in waits:
+        cuts = [start, *(t for t in moves if start < t < start + length), start + length]
+        found += [(a, b - a) for a, b in zip(cuts, cuts[1:]) if b - a > MAX_STILL_S]
+    return found
+
+
+def still_gate(scene: dict, side: str, waits: list[tuple[float, float]], duration: float) -> None:
+    """Refuse a pause the script made. The step's app_wait names a wait of the app; at the end only BEFORE may have one."""
+    for start, length in waits:
+        end = start + length
+        step = max(scene["steps"], key=lambda s: min(end, s[side][1]) - max(start, s[side][0]))
+        at_end = end >= duration - 0.15
+        if step.get("app_wait") and not (at_end and side == "after"):
+            continue
+        if at_end:
+            die(f"{scene['name']}: {side} ends on a still of {length:.1f} s, more than {MAX_STILL_S:g}: stop the recording 1 s "
+                "after the outcome and take it again")
+        die(f"{scene['name']}: {side} stands still for {length:.1f} s in step '{step['caption']}': take it again without the "
+            "script's pause, or give that step an app_wait reason when the app itself is waiting")
+
+
+def held_note(step: dict, side: str) -> str:
+    """The held side's own time, so a faster side never looks as slow as the other one; '' when it is not held."""
+    real = step[side][1] - step[side][0]
+    held = step["duration"] - real
+    return f"{real:.1f} s real, then held {held:.1f} s" if held >= HELD_SHOWN_S else ""
 
 
 def capture_provenance(repo: str, capture: str, target: str, paths: list[str]) -> dict:
@@ -927,6 +978,8 @@ def cmd_compare(args) -> int:
             if side == "before" and not _ancestor(args.repo, proof["capture_sha"], record["base"]):
                 die("BEFORE capture must come from the base branch, never a PR commit")
             scene[side + "_source"] = proof
+            length = scene["sizes"][side == "after"][2]
+            still_gate(scene, side, script_stills(ffmpeg, scene[side], length), length)
     total = args.title_seconds + sum(s["duration"] for s in scenes)
     if total > args.max_seconds:
         die(f"comparison is {total:.1f}s, exceeds --max-seconds {args.max_seconds}; keep coverage and declare a larger budget")
@@ -980,6 +1033,7 @@ def cmd_compare(args) -> int:
                     comparison_text(d, f"{scene['kind']}  {scene['name']}", 16, width)
                     sha = scene[side + "_source"]["capture_sha"][:12]
                     comparison_text(d, f"{side.upper()} {sha} | {step['caption']}", 82, width, SUB_PX)
+                    comparison_text(d, held_note(step, side), HELD_Y, width, SUB_PX)
                     path = tmp / f"band-{i}.png"
                     label.save(path)
                     inputs += ["-loop", "1", "-framerate", str(args.fps), "-i", str(path)]

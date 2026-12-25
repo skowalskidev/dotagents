@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -182,7 +183,16 @@ class Scores(unittest.TestCase):
         self.assertEqual(self.quiet(sc.miss, argparse.Namespace(words=str(words), quote="buy more ads"))[0], 2)
         self.assertEqual(self.quiet(sc.miss, argparse.Namespace(words=str(words), quote="add dark mode"))[0], 0)
         listed = lambda quote: lambda system, text, tier: ({"asks": [{"from": "m1", "quote": quote, "ask": quote}] if quote else [], "nothing": [] if quote else ["m1"]}, {})  # noqa: E731
-        self.assertEqual(self.cases(listed(""))[0], 0, "never right before, so nothing is lost; it stays WRONG in the list")
+        code, out = self.cases(listed(""))
+        self.assertEqual((code, "wrong without a cause" in out), (1, True), "three runs passed with the same 7 wrong: " + out)
+        name = next(iter(sc.saved()))
+        for bad in (["nope", "--why", "the list skips a thanked line"], [name, "--why", "hard"], [name, "--why", "a b c d", "--days", "15"]):
+            self.assertEqual(self.quiet(sc.main, ["open", *bad])[0], 1, bad)
+        self.assertEqual(self.cases(listed(""))[0], 1, "a refused mark opened the case")
+        self.assertEqual(self.quiet(sc.main, ["open", name, "--why", "the list skips a line that opens with thanks"])[0], 0)
+        code, out = self.cases(listed(""))
+        self.assertEqual((code, "open, the list skips" in out, "0 of 1 right" in out), (0, True, True), out)
+        self.assertEqual(sc.stands_open(time.time() + (sc.OPEN_D + 1) * 86400), {}, "a cause must run out")
         self.assertIn("0 of 1 right", self.cases(listed(""))[1])
         self.assertIn("1 of 1 right", self.cases(listed("add dark mode to the export page"))[1])
 
@@ -249,6 +259,15 @@ class Scores(unittest.TestCase):
         self.mark("done")
         self.assertIn("0 open called settled (must be 0), 1 settled called open", self.cases(judge("missing", ()))[1])
         self.assertIn("0 open called settled (must be 0), 0 settled called open", self.cases(judge("done"))[1])
+
+    def test_a_repeated_open_verdict_counts_with_its_own_time(self):
+        """The proof (T + 600) came after the first open verdict and before the one that repeated it: that repeat was the false alarm."""
+        self.judged("missing", docs=(), at=T + 60, until=T + 60, proof=())
+        sc.keep(self.state / "shown.jsonl", json.dumps({"at": T + 1200, "until": T + 1200, "again": "k1"}) + "\n")
+        sc.keep(self.state / "shown.jsonl", json.dumps({"at": T + 1300, "until": T + 1300, "again": "unknown"}) + "\n")
+        self.judged("done", at=T + 2400, until=T + 2400)
+        self.assertEqual(sc.late_proof(), [(T + 1200, "k1")])
+        self.assertEqual(self.mark("done")[0], 0)
 
     def test_work_finished_later_is_no_false_alarm(self):
         self.judged("missing", proof=())

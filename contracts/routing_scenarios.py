@@ -247,6 +247,7 @@ SCENARIOS: list[dict] = [
     {"phrase": "restart every terminal including this one", "expect": "meta-restart-all-sessions"},
     {"phrase": "switch all sessions to the new opus model", "expect": "meta-restart-all-sessions"},
     {"phrase": "restart the claude terminals too to update", "expect": "meta-restart-all-sessions"},
+    {"phrase": "restart so all have the new config", "expect": "meta-restart-all-sessions"},
     #
     # ship-finish-line-merge-or-close — Simon hands over PRs he is almost sure of; the skill verifies and
     # decides merge, close or flag. Discriminator: the DECISION (merge or cancel), not batching ready PRs.

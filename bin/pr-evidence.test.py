@@ -241,6 +241,17 @@ def test_compare(tmp: Path):
           "comparison tap rings missing from one or both sides")
     check(near(frame.getpixel((20, 400)), CONTENT, 8) and near(frame.getpixel((540, 400)), (208, 234, 208), 8),
           "comparison swapped or obscured base/head content")
+    # "Result" lasts 0.5 s before and 1 s after: the held side prints its real time, the other side nothing.
+    held = frame_at(out, 3.7, tmp / "compare-held.png")
+    check(white_pixels(held, 0, 480, 120, 148) > 50, "the held side does not print its real time")
+    check(white_pixels(held, 520, 1000, 120, 148) == 0 and white_pixels(frame, 0, 1000, 120, 148) == 0,
+          "a side that is not held prints a hold")
+    spec = importlib.util.spec_from_file_location("held_engine", ENGINE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    step = dict(before=[0, 12.7], after=[0, 7.7], duration=12.7)
+    check(module.held_note(step, "after") == "7.7 s real, then held 5.0 s" and module.held_note(step, "before") == "",
+          "the hold line has the wrong times or stands on the slower side")
     chapter_probe = subprocess.run(["ffprobe", "-v", "error", "-show_chapters", "-of", "json", str(out)],
                                    capture_output=True, text=True, check=True)
     chapters = json.loads(chapter_probe.stdout)["chapters"]
@@ -255,6 +266,45 @@ def test_compare(tmp: Path):
     manifest.write_text(json.dumps(dict(scenarios=scenes)))
     check("max-seconds" in raw_engine(*args, "--max-seconds", "4").stderr, "comparison duration budget did not fail")
     check("--max-mb" in raw_engine(*args, "--max-mb", ".0001").stderr, "comparison upload budget did not fail")
+
+
+def test_compare_refuses_script_stills(tmp: Path):
+    """A pause the script made fails the take; a wait of the app passes only when its step names it."""
+    good, long_end, wait = tmp / "still-good.mp4", tmp / "still-end.mp4", tmp / "still-wait.mp4"
+    outcome_clip(good, 1.5, .5)
+    outcome_clip(long_end, 3.5, .5)       # 3 s hold after the outcome
+    outcome_clip(wait, 4, .5, 3)          # 2.5 s still inside the take, then the outcome and 1 s
+    quick = tmp / "still-quick.mp4"
+    outcome_clip(quick, 3, 1.5)           # one small change halfway, which freezedetect calls one 3 s still
+    ends = {good: 1.5, long_end: 3.5, wait: 4, quick: 3}
+
+    def run(before, after, **last_step):
+        scene = dict(name="Pay", kind="CHANGED", before=before.name, after=after.name, expected="Paid", observed="Paid",
+                     verdict="PASS", no_taps="static fixture", before_sha=FIXTURE["base"], after_sha=FIXTURE["pr_commit"],
+                     steps=[dict(caption="Open", before=[0, .4], after=[0, .4]),
+                            dict(caption="Pay", before=[.4, ends[before]], after=[.4, ends[after]], **last_step)])
+        manifest, out = tmp / "still.json", tmp / "still-review.mp4"
+        out.unlink(missing_ok=True)
+        manifest.write_text(json.dumps(dict(scenarios=[scene])))
+        r = raw_engine("compare", "--manifest", str(manifest), "--before-sha", FIXTURE["base"], "--repo", FIXTURE["repo"],
+                       "--width", "480", "--fps", "10", "--preset", "ultrafast", "--out", str(out))
+        check(out.exists() == (r.returncode == 0), "a refused take still wrote a comparison")
+        return r
+
+    r = run(good, long_end)
+    check(r.returncode and "after ends on a still" in r.stderr, f"a 3 s hold after the outcome passed: {r.stderr[-300:]}")
+    r = run(good, long_end, app_wait="the payment page loads")
+    check(r.returncode and "after ends on a still" in r.stderr, "app_wait excused the end of the AFTER take")
+    r = run(good, wait)
+    check(r.returncode and "Pay" in r.stderr and "app_wait" in r.stderr, f"an unnamed 2.5 s still passed: {r.stderr[-300:]}")
+    r = run(good, wait, app_wait="loading")
+    check(r.returncode and "three" in r.stderr, "a one-word app_wait was accepted")
+    r = run(good, wait, app_wait="the payment page loads")
+    check(r.returncode == 0, f"a named app wait was refused: {r.stderr[-300:]}")
+    r = run(good, quick)
+    check(r.returncode == 0, f"a small change halfway was read as one long pause: {r.stderr[-300:]}")
+    r = run(long_end, good, app_wait="the old page never answers")
+    check(r.returncode == 0, f"a BEFORE take that hangs at its end was refused: {r.stderr[-300:]}")
 
 
 def test_capture_reuse(tmp: Path):
@@ -374,6 +424,18 @@ def blanking_clip(path: Path, size: str, seconds: float, colour: str, blank_from
     r = subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"color=c={colour}:s={size}:d={seconds}:r=10",
                         "-vf", f"drawbox=x=0:y=0:w=iw:h=30:color=0x2850c8:t=fill:{off},"
                                f"drawbox=x=40:y=200:w=120:h=120:color=0x806040:t=fill:{off}",
+                        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(path)],
+                       capture_output=True, text=True)
+    check(r.returncode == 0, f"could not synthesize {path.name}: {r.stderr}")
+
+
+def outcome_clip(path: Path, seconds: float, *changes: float):
+    """A still screen on which a small box appears at each time in `changes`: what a wait and its outcome look like."""
+    boxes = "".join(f",drawbox=x={180 + 20 * n}:y=330:w=16:h=16:color=0x806040:t=fill:enable='gte(t,{at})'"
+                    for n, at in enumerate(changes))
+    r = subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"color=c=0xd0ead0:s=240x360:d={seconds}:r=10",
+                        "-vf", "drawbox=x=0:y=0:w=iw:h=30:color=0x2850c8:t=fill,"
+                               "drawbox=x=40:y=200:w=120:h=120:color=0x806040:t=fill" + boxes,
                         "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(path)],
                        capture_output=True, text=True)
     check(r.returncode == 0, f"could not synthesize {path.name}: {r.stderr}")
@@ -796,6 +858,7 @@ def main() -> int:
         test_shots(tmp)
         test_video(tmp)
         test_compare(tmp)
+        test_compare_refuses_script_stills(tmp)
         test_run(tmp)
         test_blank_gate(tmp)
         test_capture_reuse(tmp)
