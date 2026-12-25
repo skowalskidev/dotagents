@@ -122,8 +122,32 @@ check(own_rows(f"## Prod data\n\nVerdict: FAIL before the fix, PASS on {OWN_OLD[
 check([r for r in gate.check_installed_builds("Old build 1.4.1 against the new backend: BLOCKED, no phone", False, ()) if isinstance(r, gate.Seen)], "a blocked old build is no seen failure")
 
 OWN_PRICE = "### Price match\n\n| Cohort | Displayed | Submitted | Provider line item | Verdict |\n|---|---|---|---|---|\n| new | 10 | 10 | 10 | {} |\n"
-check(gate.check_price_match(OWN_PRICE.format("FAIL before the fix, PASS after")) == [], "a repaired price row was refused")
-check([type(r).__name__ for r in gate.check_price_match(OWN_PRICE.format("PASS on the page, FAIL on the bill"))] == ["Seen"], "a price row with a FAIL passed")
+# At these four places one word opens the row, as it always did. The reading of the sentence only says whether it is a seen failure.
+FAIL_TEXTS = {
+    "str": ("FAIL: 403 for the owner", "FAIL 403 for the owner", "FAILED with a declined card, PASS with a good card", "FAIL with a real card. Typecheck PASS",
+            "FAIL, rerun PASS on a simulator", "FAIL on base and head", "would FAIL for guests", "should FAIL when the card is declined, PASS", "FAILED without the flag",
+            "FAIL as expected, PASS", "FAIL on the old build, PASS on the new", "FAIL without a coupon", "cannot FAIL", "no FAIL, one timeout", "0 FAIL",
+            "FAIL: 0 of 40 accounts", "FAILED-over once, PASS", "FAIL then PASS after the fix", "FAIL -> PASS", "FAIL on main too", "PASS, never FAILED"),
+    "Seen": ("FAIL", "PASS on iOS, FAIL on Android", "FAIL for guests, PASS for members",
+             "2 of 5 FAIL, 3 PASS on iOS", "FAILED for 3 of 9 accounts, PASS for the rest", "PASS, but the refund FAILS"),
+    None: ("PASS", "a failed read keeps the last plan, PASS", "PASS 3/3"),
+}
+FAIL_PLACES = {
+    "Regression check: a row records FAIL": (re.compile(r"\b(?:FAIL|REGRESSED)\b"), lambda said: gate.check_regression(
+        f"| File | Base-vs-head evidence | Verdict |\n|---|---|---|\n| a.py | same | {said} |\n", ["a.py"], False, OWN_HEAD)),
+    "Value safety: a line records a FAIL": (re.compile(r"\bFAIL(?:ED|S)?\b"), lambda said: gate.check_value_safety(f"Happy path: PASS\nWrong recipient: {said}\n", True, OWN_HEAD)),
+    "Price match: a row records a FAIL": (re.compile(r"\bFAIL"), lambda said: gate.check_price_match(OWN_PRICE.format(said), OWN_HEAD)),
+    "Test matrix: the Real-environment walk records a FAIL": (re.compile(r"\bFAIL"), lambda said: gate.check_body(
+        f"## Test matrix\n\nTier: Standard\n\nReal-environment walk: {said}\n", "", 0, head=OWN_HEAD)),
+}
+for fail_place, (fail_word, fail_read) in FAIL_PLACES.items():
+    for fail_kind, fail_texts in FAIL_TEXTS.items():
+        for fail_text in fail_texts:
+            fail_got = [type(r).__name__ for r in fail_read(fail_text) if r == fail_place]
+            check(bool(fail_got) >= bool(fail_word.search(fail_text)), f"{fail_place}: passed {fail_text!r}")
+            check(fail_got in ([], [fail_kind]), f"{fail_place}: {fail_text!r} is {fail_got}, not {fail_kind}")
+check([type(r).__name__ for r in gate.check_regression("| File | Base | Verdict |\n|---|---|---|\n| a.py | FAIL | PASS |\n", ["a.py"], False) if "records FAIL" in r] == ["str"],
+      "a FAIL in a base column is no open row")
 
 # Existing fixtures below model HTML only for media/image rows. Supply their successfully rendered
 # table tags; the negative renderer controls above intentionally use the original gate unchanged.

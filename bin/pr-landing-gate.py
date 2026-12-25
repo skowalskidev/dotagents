@@ -536,6 +536,12 @@ def reasoned_na(text):
     return False
 
 
+def recorded(text, word, failed):
+    """The open row for a section whose text holds `word`: a seen failure when its last verdict failed. A failure the text explains
+    or shows repaired stays an open row; nothing it says takes the row away."""
+    return [(Seen if failed else str)(text)] if word or failed else []
+
+
 def failing_rows(text, head=None, carry=None):
     """The table rows that end on a FAIL or REGRESSED, outside a base or before column and not repaired since."""
     lines, header, out = prose_mask(text, False).splitlines(), None, []
@@ -565,8 +571,7 @@ def check_regression(text, modified, light=False, head=None, carry=None):
         return [no_heading("Regression check")]
     rows = [ln for ln in text.splitlines() if re.match(r"^\s*\|.*\|\s*$", ln)]
     out = []
-    if failing_rows(text, head, carry):
-        out.append(Seen("Regression check: a row records FAIL"))
+    out += recorded("Regression check: a row records FAIL", any(REGRESSION_BAD.search(r) for r in rows), failing_rows(text, head, carry))
     if not modified:
         if not has_table(text) and not reasoned_na(text) \
                 and not re.search(r"no pre-?existing file", text, re.I):
@@ -676,8 +681,9 @@ def check_value_safety(text, deep, head=None, carry=None):
     absent = [label for label in VALUE_LABELS if label not in lines]
     if absent:
         out.append("Value safety: no " + ", ".join(label + ":" for label in absent) + " line")
-    if any(last_verdict(line, head, carry, word=FAIL_WORD) == "FAIL" for label, line in lines.items() if label != "Residual risk"):
-        out.append(Seen("Value safety: a line records a FAIL"))
+    said = [line for label, line in lines.items() if label != "Residual risk"]
+    out += recorded("Value safety: a line records a FAIL", any(re.search(r"\bFAIL(?:ED|S)?\b", line) for line in said),
+                    any(last_verdict(line, head, carry, word=FAIL_WORD) == "FAIL" for line in said))
     replay = lines.get("Incident replay")
     if replay and not re.search(r"\b\d+\s*/\s*\d+\b", replay) and not reasoned_na(replay):
         out.append("Value safety: the Incident replay line has no N/N count and no doesn't-apply reason")
@@ -1125,8 +1131,8 @@ def check_price_match(body, head=None, carry=None):
         return ["Price match: the table has no " + ", ".join(absent) + " column"]
     out = []
     body_rows = rows[2:]
-    if any(last_verdict(c, head, carry, word=FAIL_WORD) == "FAIL" for r in body_rows for c in r.split("|")):
-        out.append(Seen("Price match: a row records a FAIL"))
+    out += recorded("Price match: a row records a FAIL", any(re.search(r"\bFAIL", r) for r in body_rows),
+                    any(last_verdict(c, head, carry, word=FAIL_WORD) == "FAIL" for r in body_rows for c in r.split("|")))
     if any(not re.search(r"\bPASS\b", r) for r in body_rows):
         out.append("Price match: a row has no PASS verdict")
     if any(len(re.findall(r"\d", r)) < 3 for r in body_rows):
@@ -1833,8 +1839,9 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
         if not walk:
             if not light and not (hotfix and not trigger):
                 missing.append("Test matrix: no Real-environment walk line")
-        elif any(last_verdict(w, head, carry, word=FAIL_WORD) == "FAIL" for w in walk):
-            missing.append(Seen("Test matrix: the Real-environment walk records a FAIL"))
+        elif any(re.search(r"\bFAIL", w) for w in walk):
+            missing += recorded("Test matrix: the Real-environment walk records a FAIL", True,
+                                any(last_verdict(w, head, carry, word=FAIL_WORD) == "FAIL" for w in walk))
         elif not any(re.search(r"\bPASS\b", w) or reasoned_na(w) or TIER_SKIP.search(w) for w in walk):
             missing.append("Test matrix: the Real-environment walk has no PASS, doesn't-apply reason or skip line")
         elif (DEEP_TIER.search(matrix) or hotfix) and trigger:

@@ -12,7 +12,7 @@ His own signed order for the pull request carries the merge past a missing or op
 an open row for the area that runs the checks. Only changed files of money, access or data still hold it, with a seen failure, an
 open finding or no result; the name of a row alone never does, it is an alert. An order counts for the repository it names,
 from whichever project he typed it in, and waits only for what a record says (decision_ledger.order_waits). Each hold on his
-order leaves a row `merge-order-held` and a row due now for the config lead. merge_record.HIS_ORDER_HOLDS set to False makes
+order leaves a row `merge-order-held` and a row due now for the config lead, which closes once the merge is seen. merge_record.HIS_ORDER_HOLDS set to False makes
 each of these holds a note and an alert. Only repositories whose pull requests are followed or checked here are judged
 (obligations.product_inventories, or a row in the record). GitHub is asked one thing at most, the changed files of a pull request
 he ordered merged, before money, access or data may hold it.
