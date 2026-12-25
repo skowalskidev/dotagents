@@ -324,10 +324,133 @@ def lead_order(ts=None):
         return {}
 
 
+def values_path():
+    return workers_path().with_name('item-values.json')
+
+
+def written_values():
+    """{repository: {'steps': {step name: {'n', 'why'}}, 'items': {number or label: {'n', 'why'}}}}: the estimates a lead wrote down."""
+    try:
+        kept = json.loads(values_path().read_text())
+        return kept if isinstance(kept, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def sales_effect(job, pr, number, repo, values):
+    """(kind, number, words) of one open item. measured: its own Effect line, with proof. estimate: a lead wrote it with a source.
+    step: it touches a step people buy through; the number is who passes that step in a week, never a lift. none: no sales effect.
+    With the same spend and price, buyers a week move LTV:CAC and revenue per user alike, so one number ranks for both."""
+    if pr.get('effect'):
+        n = pr['effect']
+        return 'measured', n, '%s%g buyers a week' % ('loses ' if n < 0 else 'expects +', abs(n))
+    mine = values.get(repo) or {}
+    said = (mine.get('items') or {}).get(number) or (mine.get('items') or {}).get(job.get('label') or '')
+    if said:
+        n = said['n']
+        return ('estimate', n, 'estimate: %s%g buyers a week' % ('loses ' if n < 0 else 'expects +', abs(n))) if n else ('none', 0, 'no sales effect')
+    ours = CONFIG_WORK.search('%s %s' % (job.get('label') or '', job.get('cwd') or '')) or repo_name(job.get('cwd') or '') in ('.agents', 'dotagents')
+    place = len(STEP_NAMES) if ours else pr_status.effect_rank({'title': pr.get('title') or job.get('label') or ''})[1]
+    if place == len(STEP_NAMES):
+        return 'none', 0, 'no sales effect'
+    step = STEP_NAMES[place]
+    seen = (mine.get('steps') or {}).get(step)
+    return 'step', seen['n'] if seen else 0, 'estimate: %s step%s' % (step, ', %g people pass it a week' % seen['n'] if seen else ', no number')
+
+
+def cmd_value(args):
+    """Write one estimate down, or show every open item with its number."""
+    import monitoring_only
+    root = args.root or os.getcwd()
+    if not args.what:
+        known, ts, values = known_prs(), now_ts(), written_values()
+        jobs = [r for r in alloc.read_parked() if r.get('state', 'queued') in alloc.FILLABLE]
+        named = {job_pr(r, known) for r in jobs}
+        jobs += [dict(label='#%s %s' % (n, p.get('title') or ''), pr=n, cwd=got.get('folder') or repo, at=ts)
+                 for repo, got in known.items() for n, p in got['prs'].items() if n not in named]
+        kinds = []
+        for job, _, why in by_value(jobs, ts, known):
+            number = job_pr(job, known)
+            repo = repo_at(job.get('cwd') or job.get('project_root'), known)
+            pr = (prs_of(job.get('cwd') or job.get('project_root'), known) or {'prs': {}})['prs'].get(number) or {}
+            kinds.append(sales_effect(job, pr, number, repo, values)[0])
+            print('%s: %s' % ((job.get('label') or '')[:60], why))
+        print('%d open: %d measured, %d estimated, %d on a sales step without a number, %d no sales effect' % (
+            len(kinds), *(kinds.count(k) for k in ('measured', 'estimate', 'step', 'none'))))
+        return 0
+    if os.environ.get('AGENT_DELEGATED_WORKER') == '1':
+        import agent_roles
+        if ((agent_roles.area_seats() or {}).get('me') or {}).get('role') not in ('orchestrator', agent_roles.SUB):
+            print('only a lead writes a value; ask your parent')
+            return 2
+    repo = monitoring_only.origin_slug(root).lower()
+    try:
+        n = 0.0 if args.number == 'none' else float(args.number)
+    except (TypeError, ValueError):
+        n = None
+    if n is None or n != n or abs(n) == float('inf') or not (args.why or '').strip() or not repo or (args.step and (args.what not in STEP_NAMES or n <= 0)):
+        print('value needs an item and its buyers a week (+6, -4 or none), or --step with one of %s and who passes it a week; '
+              'and --why "<where the number comes from>"' % ', '.join(STEP_NAMES))
+        return 2
+    values = written_values()
+    group = values.setdefault(repo, {}).setdefault('steps' if args.step else 'items', {})
+    group[args.what.lstrip('#') if not args.step else args.what] = dict(n=n, why=' '.join(args.why.split())[:300], at=now_ts(),
+                                                                       by=os.environ.get('HC_TERMINAL_ID') or 'a session')
+    atomic_file.write_text(values_path(), json.dumps(values, indent=1))
+    log_line('value %s %s: %s' % (args.what, args.number, args.why))
+    print('%s: %s' % (args.what, args.number))
+    return 0
+
+
 def order_line(order):
     return "the lead's order until %s: %s (%s, by %s)" % (
         time.strftime('%d %b %H:%M %z', time.localtime(order['until'])), ' '.join('#' + n for n in order['prs']),
         order['reason'], order['by']) if order else ''
+
+
+def first_items(ts=None, known=None):
+    """The up to three open pull requests that go before all other work, best first: [{pr, branch, head, why}], with ordered when his
+    merge word for it is logged. A production break
+    or money fault, then the lead's written order (what he named first stands there), then the largest known effect on buyers.
+    One without a number is never first by itself."""
+    ts = now_ts() if ts is None else ts
+    known, order, found = known_prs() if known is None else known, lead_order(ts), []
+    said, roots, parked = {}, {}, alloc.read_parked()
+    def add(number, pr, why, root):
+        if number and len(found) < 3 and all(x['pr'] != number for x in found):
+            if root and root not in said:
+                said[root] = alloc.merge_order_prs(root)
+            found.append(dict(pr=number, branch=str(pr.get('headRefName') or ''), head=str(pr.get('headRefOid') or ''), why=why,
+                              **({'ordered': True} if number in said.get(root, ()) else {})))
+    for root in [order.get('root'), *(r.get('project_root') for r in parked)]:
+        if root:
+            roots.setdefault(repo_at(root, known), root)
+    for row in parked:
+        if row.get('past_queue') in BREAKS:
+            number = job_pr(row, known)
+            pr = (prs_of(row.get('cwd') or row.get('project_root'), known) or {'prs': {}})['prs'].get(number)
+            if pr:
+                add(number, pr, str(row['past_queue']), row.get('project_root'))
+    got = known.get('') or known.get(order.get('repo')) or {'at': 0, 'prs': {}}
+    for number in order.get('prs', ()):
+        if number in got['prs'] or not fresh(got, ts):  # a fresh list without it: merged or closed, so the next one is first
+            add(number, got['prs'].get(number) or {}, 'the written order', order.get('root'))
+    values, ranked = written_values(), []
+    for repo, r in known.items():
+        for number, p in r['prs'].items():
+            kind, n, words = sales_effect({}, p, number, repo, values)
+            if kind in ('measured', 'estimate'):
+                ranked.append((n >= 0, -abs(n), number, p, words, roots.get(repo)))
+    for _, _, number, pr, words, root in sorted(ranked, key=lambda x: x[:3]):
+        add(number, pr, words, root)
+    return found
+
+
+def tell_machines():
+    """The new order reaches every machine now, not at the next turn. Only for this machine's own registry, never a test's."""
+    if alloc.registry_path() == Path.home() / '.config/agents/machines.json' and not os.environ.get('AGENT_ALLOCATOR_PROBE_FIXTURE'):
+        subprocess.Popen([sys.executable, str(Path(__file__).with_name('machine_allocator.py')), 'hold-sync'], start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def cmd_order(args):
@@ -343,6 +466,7 @@ def cmd_order(args):
     if args.clear:
         order_path().unlink(missing_ok=True)
         log_line('queue order cleared')
+        tell_machines()
         print('order cleared; the computed value decides')
         return 0
     root = args.root or os.getcwd()
@@ -351,9 +475,10 @@ def cmd_order(args):
         print('order needs pull request numbers, --reason "<why>" and a checkout of their repository (--root)')
         return 2
     atomic_file.write_text(order_path(), json.dumps(dict(
-        prs=list(dict.fromkeys(prs)), repo=repo, folder=repo_name(Path(root).resolve()).lower(),
+        prs=list(dict.fromkeys(prs)), repo=repo, root=str(Path(root).resolve()), folder=repo_name(Path(root).resolve()).lower(),
         reason=' '.join(args.reason.split())[:200], at=now_ts(), until=now_ts() + ORDER_H * 3600, by=os.environ.get('HC_TERMINAL_ID') or 'a session')))
     log_line(order_line(lead_order()))
+    tell_machines()
     print(order_line(lead_order()))
     return 0
 
@@ -367,23 +492,25 @@ def nearly_merged(pr):
     return bool(checks) and not pr.get('isDraft') and not pr_status.failed_checks(pr) and len(waiting) <= 1
 
 
-def value_of(job, known, order, ts, aged=True):
-    """(sort key, why in a few words). Key: a production break or money fault, then the lead's written order, then
-    (effect on buyers + time pressure + risk + waiting) / work left, then age. The effect is the status table's own
-    (pr_status.effect_rank); without a number it stays small and is called that. aged False leaves the waiting out."""
+def value_of(job, known, order, ts, aged=True, values=None):
+    """(sort key, why in a few words). Key: a production break or money fault; the lead's written order, then his other words (a
+    merge word, a test he waits for, a date); a known effect on buyers; a sales step without one; no sales effect. Within each:
+    (effect on buyers + time pressure + risk + waiting) / work left, then age. aged False leaves the waiting out."""
     import agent_roles
     number = job_pr(job, known)
     got = prs_of(job.get('cwd') or job.get('project_root'), known) or {'prs': {}}
     pr = got['prs'].get(number) or {}
-    group, place = pr_status.effect_rank({'effect': pr.get('effect'), 'title': pr.get('title') or job.get('label') or ''})
-    if group < 2:
-        points, why = 4 + min(16, -place / 2), ['%s%g buyers a week' % ('loses ' if group == 0 else 'expects +', -place)]
+    values = written_values() if values is None else values
+    kind, n, words = sales_effect(job, pr, number, repo_at(job.get('cwd') or job.get('project_root'), known), values)
+    why, losing = [words], kind in ('measured', 'estimate') and n < 0
+    if kind in ('measured', 'estimate'):
+        points = 4 + min(16, abs(n) / 2)
     else:
-        points = (len(STEP_NAMES) + 1 - place) / 2
-        why = ['no number' + (', %s step' % STEP_NAMES[place] if place < len(STEP_NAMES) else '')]
+        place = pr_status.effect_rank({'title': pr.get('title') or job.get('label') or ''})[1] if kind == 'step' else len(STEP_NAMES)
+        points = (len(STEP_NAMES) + 1 - place) / 2 + min(3, n / 1000)
     level, text = job.get('priority'), '%s. %s' % (job.get('label') or '', (job.get('brief') or '')[:400])
     waited = max(0, ts - (job.get('at') or 0)) / 3600
-    for more, holds, words in ((5, group == 0, ''), (8, job.get('merge_lane'), 'his merge word'),
+    for more, holds, words in ((5, losing, ''), (8, job.get('merge_lane'), 'his merge word'),
                                (8, agent_roles.walk_setup(text), 'a test he waits for'),
                                (8, job.get('past_queue') in ('his-word', 'deadline'), str(job.get('past_queue'))),
                                (5, level == 'high' and not job.get('merge_lane'), 'high priority')):
@@ -397,7 +524,8 @@ def value_of(job, known, order, ts, aged=True):
     if waited >= 24 and job.get('at'):
         why.append('waits %d days' % (waited / 24))
     score = round((points + (min(10, waited / 12) if aged else 0)) / left, 2)
-    lane, spot = 2, 0
+    his = job.get('merge_lane') or job.get('past_queue') in ('his-word', 'deadline') or agent_roles.walk_setup(text)
+    lane, spot = (4 if level == 'low' else 1 if his else 2 if kind in ('measured', 'estimate') else 3 if kind == 'step' else 4), 99 if his else 0
     if level == 'live':
         lane, why = 0, [str(job.get('past_queue') or 'live')] + why
     elif number in order.get('prs', ()) and repo_at(
@@ -409,8 +537,8 @@ def value_of(job, known, order, ts, aged=True):
 
 def by_value(rows, ts, known=None):
     """[(row, key, why)], what goes first on top: the one order every start, reminder and status line uses."""
-    known, order = known_prs() if known is None else known, lead_order(ts)
-    return sorted(((r, *value_of(r, known, order, ts)) for r in rows), key=lambda item: item[1])
+    known, order, values = known_prs() if known is None else known, lead_order(ts), written_values()
+    return sorted(((r, *value_of(r, known, order, ts, values=values)) for r in rows), key=lambda item: item[1])
 
 
 def work_cap():
@@ -434,20 +562,186 @@ def refresh_prs(job, root, ts, timeout):
     return known_prs()
 
 
+# --- What each worker works on now
+# 25 Dec 2026: a worker gets its next task under its old name. The names said 3 pull requests in work, two of them wrong; the
+# folders said six. So the folder a chat's last commands ran in decides, and the name only where no folder can be read.
+FOLDERS_S = 5 * 60      # the machines are asked again after this long
+FOLDER_SPAN_S = 45 * 60 # the last part of a chat's work that says which folder is its own
+ACTIVE_S = 15 * 60      # a worker between two turns is still at work
+OWNED_S = 3 * 3600      # an idle worker keeps the pull request it worked on last this long against a second worker
+RUNS_IN = re.compile(r"""(?:\bcd|\bgit\s+-C)\s+["']?(~?/[^\s"';&|)]+)""")
+MAIN_BRANCH = re.compile(r'(?:main|master|dev|develop)$')
+
+
+def checkout_at(path, seen):
+    """(folder, repository's name, branch or '', head or '') of the checkout a path lies in, or None. Files only, no git. The
+    name is the origin's: a clone of its own may have any folder name."""
+    path = Path(os.path.expanduser(path))
+    for folder in (path, *path.parents):
+        if folder in seen:
+            return seen[folder]
+        try:
+            mark = folder / '.git'
+            if mark.is_file():
+                home = Path(folder, mark.read_text().split('gitdir:', 1)[1].strip())
+                common = home.parent.parent
+            elif mark.is_dir():
+                home = common = mark
+            else:
+                continue
+            origin = re.search(r'\[remote "origin"\][^\[]*?\burl\s*=\s*(\S+)', (common / 'config').read_text())
+            repo = re.sub(r'\.git$', '', re.split(r'[/:]', origin[1].rstrip('/'))[-1]) if origin else common.parent.name
+            head = (home / 'HEAD').read_text().strip()
+        except (OSError, IndexError):
+            return None
+        branch = head[16:] if head.startswith('ref: refs/heads/') else ''
+        seen[folder] = (str(folder), repo, branch, '' if branch else head)
+        return seen[folder]
+    return None
+
+
+def working_on(home=None):
+    """{terminal: where its live chat works} on this machine: the checkout most of its last commands ran in, a main checkout
+    left out, and when it last ran one."""
+    import rules_reread
+    from datetime import datetime
+    home, out, seen = Path(home or Path.home()), {}, {}
+    for kept in rules_reread.state().glob('*.json'):
+        chat = rules_reread.load(kept)
+        if not chat or not chat.get('terminal') or not chat.get('pid') or not rules_reread.alive(chat['pid']):
+            continue
+        for path in home.glob('.claude*/projects/*/%s.jsonl' % chat['session']):
+            calls = []
+            with suppress(OSError), open(path, 'rb') as text:
+                text.seek(max(0, path.stat().st_size - SESSION_TAIL))
+                text.readline()   # the rest of a cut line, or the chat's first entry, which is no command
+                for raw in text:
+                    if b'"tool_use"' not in raw:
+                        continue
+                    with suppress(ValueError, KeyError, TypeError, AttributeError):
+                        entry = json.loads(raw)
+                        at = datetime.fromisoformat(entry['timestamp'].replace('Z', '+00:00')).timestamp()
+                        for block in entry['message']['content']:
+                            if block.get('type') == 'tool_use':
+                                given = block.get('input') or {}
+                                calls.append((at, [str(entry.get('cwd') or ''), str(given.get('file_path') or ''),
+                                                   *RUNS_IN.findall(str(given.get('command') or ''))]))
+            if not calls:
+                continue
+            last, places = calls[-1][0], Counter()
+            for at, paths in calls:
+                if last - at <= FOLDER_SPAN_S:
+                    places.update({place for place in (checkout_at(p, seen) for p in paths if p)
+                                   if place and not MAIN_BRANCH.match(place[2])})
+            row = dict(at=last, role=chat.get('role'))
+            if places:
+                row.update(zip(('folder', 'repo', 'branch', 'head'), places.most_common(1)[0][0]))
+            if last >= out.get(chat['terminal'], row)['at']:
+                out[chat['terminal']] = row
+    return out
+
+
+def cmd_working_on(args):
+    print(json.dumps(working_on()))
+    return 0
+
+
+def folders_path():
+    return workers_path().with_name('worker-folders.json')
+
+
+def folders(ts):
+    """{address: where it works} from the machines' last answers. An answer older than READING_S counts for nothing."""
+    try:
+        kept = json.loads(folders_path().read_text())
+        return {address: row for got in kept.values() if ts - got['at'] <= READING_S for address, row in got['rows'].items()}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def read_folders(terms, ts, run=subprocess.run):
+    """Ask every machine with a live worker where its chats work, at most once per FOLDERS_S and all at the same time. A machine
+    that gives no answer keeps its last one, then its workers count by name."""
+    import worker_launch
+    try:
+        kept = json.loads(folders_path().read_text())
+    except (OSError, ValueError):
+        kept = {}
+    kept, machines = kept if isinstance(kept, dict) else {}, machines_by_name()
+    if os.environ.get('WORK_QUEUE_NOW') and run is subprocess.run:
+        return   # a test's clock: no machine is asked
+    due = {name for name in {machine_of(t.get('address'), machines) for t in terms or () if t.get('address')}
+           if ts - (kept.get(name) or {}).get('tried', 0) > FOLDERS_S}
+    def ask(name):
+        m = alloc.machine_alias({'machines': list(machines.values())}, name) or {'local': name == 'local'}
+        if alloc.is_ruled_out(m):
+            return name, None
+        here = bool(m.get('local'))
+        try:
+            got = worker_launch.on_machine(None if here else m.get('ssh') or name, 'python3 -B ~/.agents/bin/work_queue.py working-on',
+                                           lambda *a, **k: run(*a, **dict(k, timeout=8)))
+            rows = json.loads(got.stdout)
+            return name, {address if here else '%s/%s' % (name, address): row for address, row in rows.items()}
+        except (AttributeError, ValueError, TypeError):
+            return name, None
+    if not due:
+        return
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for name, rows in pool.map(ask, sorted(due)):
+            kept[name] = dict(kept.get(name) or dict(at=0, rows={}), tried=ts) if rows is None else dict(at=ts, tried=ts, rows=rows)
+            if rows is None:
+                log_line('%s did not say where its workers work; they count by name' % name)
+    with suppress(OSError):
+        atomic_file.write_text(folders_path(), json.dumps(kept))
+
+
+def with_unlisted(terms, places):
+    """The workers, and each live chat the terminal list leaves out: after a restart of 25 Dec 2026 two of fourteen had no agent
+    name there, one of them at work on a pull request."""
+    listed = {t.get('address') for t in terms or ()}
+    return [*(terms or ()), *(dict(address=address, name='', status='done', state='live', cwd='/' + str(place.get('repo') or ''),
+                                   labels=dict(role=place.get('role')))
+                              for address, place in places.items() if address not in listed)]
+
+
+def folder_work(place, known):
+    """('pr', number), ('branch', name) or None: what the folder a worker works in is about."""
+    if not place or not place.get('folder') or HELPER_NAME.match(Path(place['folder']).name):
+        return None
+    numbers = (prs_of(place['repo'], known) or {'prs': {}})['prs']
+    branch, head = str(place.get('branch') or ''), place.get('head')
+    for number, pr in numbers.items():
+        if branch and pr.get('headRefName') == branch or head and pr.get('headRefOid') == head:
+            return 'pr', number
+    named = next((n for n in re.findall(r'(?<!\d)\d{3,5}(?!\d)', Path(place['folder']).name) if n in numbers), None)
+    return ('pr', named) if named else ('branch', branch) if branch else None
+
+
 def in_work(terms, rows, ts, root, known, skip=None):
     """({(repository, number): who}, what could not be read) for every open pull request a live worker works on now, on any
-    machine, and every start under way. Left out: one that only waits in GitHub's merge queue, and read-only helpers.
-    `terms` None = the worker list could not be read."""
-    out, own = {}, prs_of(root, known)
+    machine, and every start under way. A branch without a pull request yet counts as one: it will be one. Left out: one that
+    only waits in GitHub's merge queue, and read-only helpers. `terms` None = the worker list could not be read."""
+    out, own, places = {}, prs_of(root, known), folders(ts)
     unread = 'the worker list' if terms is None else '' if fresh(own, ts) else 'the pull request list'
     def add(path, number, who):
         got = prs_of(path, known)
         if fresh(got, ts) and (number not in got['prs'] or got['prs'][number].get('landing') == 'queued'):
             return
         out.setdefault((repo_at(path, known), number), who)
-    for t in terms or ():
+    for t in with_unlisted(terms, places) if terms is not None else ():
         labels = t.get('labels') if isinstance(t.get('labels'), dict) else {}
-        if not t.get('address') or holds_no_branch(t) or labels.get('role') in SEATS or not at_work(t):
+        place = places.get(t.get('address')) or {}
+        if not t.get('address') or holds_no_branch(t) or labels.get('role') in SEATS \
+                or not at_work(t) and ts - place.get('at', 0) > ACTIVE_S:
+            continue
+        if place.get('folder'):
+            if place['repo'] in ('.agents', repo_name(alloc.agents_home())):
+                continue   # the config repository has no pull requests to finish
+            kind, what = folder_work(place, known) or (None, None)
+            if kind == 'pr':
+                add(place['repo'], what, t['address'])
+            elif kind:
+                out.setdefault((repo_at(place['repo'], known), what), t['address'])
             continue
         held = [str(labels['queue.pr'])] if labels.get('queue.pr') else named_prs(t.get('name'))
         if not held:
@@ -492,6 +786,7 @@ def keep_reading(at, prs, let_through_at):
 def work_now(terms, rows, ts, root, known, skip=None):
     """The pull requests in work for one decision. What cannot be read never counts as free: the last reading of at most ten
     minutes stands in for it, then `prs` is None and one start may go through per ten minutes."""
+    read_folders(terms, ts)
     prs, unread = in_work(terms, rows, ts, root, known, skip)
     kept = kept_reading()
     if not unread:
@@ -519,7 +814,7 @@ def work_line(work):
     if work['prs'] is None:
         return 'pull requests in work: %s, so one start goes through per %d min' % (work['why'], READING_S // 60)
     return '%d of %d pull requests are in work%s%s' % (
-        len(work['prs']), work_cap(), ': ' + ', '.join('#%s %s' % (n, who) for (_, n), who in work['prs'].items()) if work['prs'] else '',
+        len(work['prs']), work_cap(), ': ' + ', '.join('%s%s %s' % ('#' * n.isdigit(), n, who) for (_, n), who in work['prs'].items()) if work['prs'] else '',
         ' (%s)' % work['why'] if work['why'] else '')
 
 
@@ -2826,12 +3121,17 @@ def pr_holder(numbers, terms, cwd=None, skip=()):
     Read-only helpers, by native queue.role or by name, and superseded workers hold no branch. WHY: 2026-12-22, seven
     seconds after finish-2630 was relaunched, the generated row "#2630 ..." started pr-2630-...; it edited the live
     worker's worktree and exited with uncommitted edits."""
-    for t in terms or ():
+    ts = now_ts()
+    places, known = folders(ts) if terms else {}, known_prs() if terms else {}
+    for t in with_unlisted(terms, places):
         address, labels, name = t.get('address'), t.get('labels'), t.get('name') or ''
         labels = labels if isinstance(labels, dict) else {}
         if not address or address in skip or holds_no_branch(t) or other_repo(cwd, t.get('cwd')):
             continue
-        held = [str(labels['queue.pr'])] if labels.get('queue.pr') else named_prs(name)
+        held = [str(labels['queue.pr'])] if labels.get('queue.pr') else list(named_prs(name))
+        place = places.get(address) or {}
+        if labels.get('role') not in SEATS and (at_work(t) or ts - place.get('at', 0) <= OWNED_S):   # the name says an older task
+            held += [what for kind, what in filter(None, [folder_work(place, known)]) if kind == 'pr']
         for number in numbers:
             if number in held:
                 return address, number
@@ -2919,12 +3219,16 @@ def checkouts(brief, cwd=None) -> set:
 
 def checkout_holder(brief, terms, cwd=None, skip=()):
     """(address, checkout) of the live writer whose launch brief or directory is a worktree or branch this launch uses."""
-    wanted = checkouts(brief, cwd)
-    for t in terms or () if wanted else ():
+    wanted, ts = checkouts(brief, cwd), now_ts()
+    places = folders(ts) if wanted and terms else {}
+    for t in with_unlisted(terms, places) if wanted else ():
         address = t.get('address')
         if not address or address in skip or holds_no_branch(t) or other_repo(cwd, t.get('cwd')):
             continue
-        both = wanted & checkouts(launch_receipt_brief(address), t.get('cwd'))
+        place, now_in = places.get(address) or {}, set()
+        if place.get('folder') and (at_work(t) or ts - place['at'] <= OWNED_S):
+            now_in = {Path(place['folder']).name.lower(), str(place.get('branch') or '').lower()}
+        both = wanted & (checkouts(launch_receipt_brief(address), t.get('cwd')) | now_in)
         if both:
             return address, min(both)
     return None
@@ -4059,17 +4363,25 @@ def main(argv=None):
     p.add_argument('--root', help='a checkout of their repository (default: cwd)')
     p.add_argument('--clear', action='store_true')
     p.set_defaults(fn=cmd_order)
+    p = sub.add_parser('value', help='every open item with its number; or write one estimate: value <PR or label> +6 --why "<source>"')
+    p.add_argument('what', nargs='?')
+    p.add_argument('number', nargs='?')
+    p.add_argument('--step', action='store_true', help='the number is who passes this sales step in a week')
+    p.add_argument('--why')
+    p.add_argument('--root')
+    p.set_defaults(fn=cmd_value)
     p = sub.add_parser('branch-users', help='read-only: the live chats on this machine that work on a branch')
     p.add_argument('repo')
     p.add_argument('branch')
     p.set_defaults(fn=cmd_branch_users)
+    sub.add_parser('working-on', help='read-only: the checkout each live chat on this machine works in').set_defaults(fn=cmd_working_on)
     sub.add_parser('hook', help='UserPromptSubmit and Stop hook (stdin payload)')
     args = ap.parse_args(argv)
     if args.cmd == 'reconcile':
         if args.drain_capacity and not args.event_id:
             ap.error('--drain-capacity requires a stable --event-id')
         return args.fn(args)
-    if args.cmd in ('starts', 'pause', 'resume', 'order'):    # a read of the log, and a stop that must not wait for a running pass
+    if args.cmd in ('starts', 'pause', 'resume', 'order', 'value'):    # a read of the log, and a stop that must not wait for a running pass
         return args.fn(args)
     if args.cmd in ('launch', 'reclaim'):
         try:

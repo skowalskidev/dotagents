@@ -635,6 +635,10 @@ def submit_matches(frame, reference):
             and (not reference.get('turn_id') or frame.get('turn_id') == reference['turn_id']))
 
 
+PROOF_TAIL = 64 << 20   # the end of a chat that is read first for a message just typed
+PROOF_S = 600           # his own message is in the chat's file at once; one that is still not there after this long is not his
+
+
 def native_sleep_frame(session, path, cwd, reference=None):
     """Find the submitted native event in its original turn, including after a later unrelated turn."""
     import hashlib
@@ -715,11 +719,16 @@ def native_sleep_frame(session, path, cwd, reference=None):
         if reference is None:
             return event if matches and matches[-1] is event else None
         return matches[0] if len(matches) == 1 else None
-    rows = human_record.standing_events(str(path), session, cwd,native_text=True)
     if reference is not None:
-        rows = [r for r in rows if submit_matches(r, reference)]
+        # A message of the last minutes stands at the end: 25 Dec 2026 each try read a chat of 1.2 GB from its start.
+        rows = [r for r in human_record.standing_page(str(path), session, cwd, limit=PROOF_TAIL, tail=True, native_text=True)[0]
+                if submit_matches(r, reference)]
+        if len(rows) != 1:
+            rows = [r for r in human_record.standing_events(str(path), session, cwd, native_text=True) if submit_matches(r, reference)]
         if len(rows) != 1:
             return None
+    else:
+        rows = human_record.standing_events(str(path), session, cwd, native_text=True)
     if not rows or not human_record.verify_standing_event(rows[-1], cwd, allow_first=True,native_text=True):
         return None
     row = rows[-1]
@@ -739,7 +748,9 @@ def native_sleep_frame(session, path, cwd, reference=None):
 def sleep_order(session, transcript, cwd, reference=None, zone=None, machines=(), acknowledge=False):
     frame = native_sleep_frame(session, transcript, cwd, reference)
     if not frame:
-        return None
+        # A scheduled text that names a night or a morning is captured too and never proven. Two of 24 Dec 2026 stood in front of his
+        # next order for a day and were read again every half minute.
+        return {'unproven': True} if reference and time.time() - reference.get('submitted', time.time()) > PROOF_S else None
     at = datetime.datetime.fromisoformat(frame['ts'].replace('Z','+00:00')).timestamp()
     if reference is not None:
         root, directory = event_session(cwd,session)
@@ -907,6 +918,14 @@ def cmd_sleep_order(args):
         return 0
     if order and order.get('ignored'):
         print('Native input needs no sleep placement change.')
+        return 0
+    if order and order.get('unproven'):
+        log_rows([dict(t='sleep-reference-dropped', at=now(), session=args.session, reason='no message of his with these words')])
+        print('Dropped: no message he typed carries these words.')
+        return 0
+    if not order and not getattr(args, 'reference', None) and args.expect == 'sleep' and quiet_active(prior):
+        print('The sleep order of %s stands on %s.' % (
+            time.strftime('%d %b %H:%M %z', time.localtime(prior.get('ordered_at', 0))), prior.get('machine')))
         return 0
     if not order or order.get('pending') or args.expect and order['quiet'] != (args.expect == 'sleep'):
         print('Awaiting the matching native input on its source machine.')
@@ -1102,6 +1121,8 @@ def ssh_argv(machine, timeout=6):
 
 
 def _remote(machine, flag):
+    if quiet_active(machine.get('_quiet_order')):
+        return None  # he sleeps beside it: no reading, as for a machine he ruled out (it was read 353 times in an hour, 25 Dec 2026)
     try:
         out = subprocess.run(ssh_argv(machine) + ['python3 ~/.agents/bin/host_platform.py ' + flag],
                              capture_output=True, text=True, timeout=45 if flag == '--audit-suspect-json' else 20, check=False)
@@ -1456,6 +1477,15 @@ def ruled_out(registry=None):
     is placed there, no agent command or background job reaches it, and it gets no cleanup pass."""
     rows = (read_registry() if registry is None else registry).get('machines', [])
     return {str(n) for m in rows if is_ruled_out(m) for n in (m.get('herdr'), m.get('name')) if n}
+
+
+def left_alone(registry=None):
+    """{name: why} of the machines no background pass may contact now: ruled out, or under his sleep order. 25 Dec 2026: the health
+    pass read a machine half an hour after "nothing may run there until I'm awake", because it asked only for the first."""
+    rows = (read_registry() if registry is None else registry).get('machines', [])
+    return {str(n): why for m in rows for why in ['ruled out in the registry' if is_ruled_out(m) else
+                                                  'quiet on his order' if quiet_active(m.get('_quiet_order')) else ''] if why
+            for n in (m.get('herdr'), m.get('name')) if n}
 
 
 # Commands about no single terminal: they read what hc's core on this machine already holds.
@@ -2610,9 +2640,107 @@ def _terminal_short(address):
     return (address or '').rsplit(':', 1)[-1].rsplit('/', 1)[-1]
 
 
+# --- The first item: what goes before everything else
+# 24 and 25 Dec 2026: his first pull request waited behind config checks of 45 minutes and other work's tests. The hold below
+# was there and nobody fed it. Now the order the lead agent wrote names the first item on every machine by itself.
+FIRST_GAP_S = 600        # the first item's next step mostly starts this soon after its last one; lower steps stay out so long
+FIRST_KEEP_S = 4 * 3600  # an order nobody renewed ends by itself on the machines
+
+
+def first_step_file():
+    return heavy_hold_file().with_name('first-step.json')
+
+
+def item_place(hold, cwd, now_ts=None):
+    """(place, item) of the listed item this checkout belongs to, by its branch, its head or the number in its folder's name;
+    (None, None) for any other work."""
+    items = (hold or {}).get('first') or ()
+    if not items or not cwd or (hold.get('first_until') or 0) <= (now_ts or time.time()):
+        return None, None
+    try:
+        got = subprocess.run(['git', '-C', cwd, 'rev-parse', 'HEAD', '--abbrev-ref', 'HEAD'], capture_output=True, text=True, timeout=5)
+        words = got.stdout.split() if got.returncode == 0 else []
+    except (OSError, subprocess.TimeoutExpired):
+        words = []
+    head, branch = words if len(words) == 2 else ('', '')  # a detached checkout names its branch HEAD
+    for place, item in enumerate(items):
+        if (branch and branch == item.get('branch') or head and head == item.get('head')
+                or re.search(r'(?<!\d)%s(?!\d)' % re.escape(str(item['pr'])), str(cwd))):
+            return place, item
+    return None, None
+
+
+@contextmanager
+def first_step(cwd, hold=None):
+    """While the first item's heavy step waits or runs here, lower steps on this machine stay out, and for a short while after."""
+    hold = read_hold() if hold is None else hold
+    place, item = item_place(hold, cwd)
+    if place != 0:
+        yield place
+        return
+    path, mark = first_step_file(), dict(pr=item['pr'], pid=os.getpid(), at=time.time())
+    try:
+        _write_rows(path, mark)
+    except OSError:
+        pass  # a mark is a hint: the step itself goes on
+    try:
+        yield place
+    finally:
+        try:
+            _write_rows(path, dict(mark, ended=time.time()))
+        except OSError:
+            pass
+
+
+def first_here(hold, now_ts, gap=None):
+    """Why lower work waits for the first item on this machine, or None: its step waits or runs here, or ended just now. A
+    machine the first item doesn't use stays open to the rest."""
+    items = (hold or {}).get('first') or ()
+    if not items or (hold.get('first_until') or 0) <= now_ts:
+        return None
+    if hold.get('home'):  # its worker lives here: no second heavy step beside it
+        return '#%s goes first (%s) and its worker lives on this machine' % (items[0]['pr'], items[0].get('why') or 'the written order')
+    try:
+        mark = json.loads(first_step_file().read_text())
+        if str(mark['pr']) != str(items[0]['pr']):
+            return None
+        if mark.get('ended') is None:
+            os.kill(int(mark['pid']), 0)
+        elif now_ts - mark['ended'] >= (gap or FIRST_GAP_S):
+            return None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return '#%s goes first (%s) and uses this machine' % (items[0]['pr'], items[0].get('why') or 'the written order')
+
+
+def lives_on(item, workers):
+    """The machines where a worker of this item is at work: its number in the folder or label, or its branch as the folder."""
+    number = re.compile(r'(?<!\d)%s(?!\d)' % re.escape(str(item['pr'])))
+    return {w.get('machine') for w in workers if number.search('%s %s' % (os.path.basename(str(w.get('cwd') or '').rstrip('/')), w.get('label') or ''))
+            or item.get('branch') and str(w.get('cwd') or '').rstrip('/').endswith('/' + item['branch'].rsplit('/', 1)[-1])}
+
+
+def with_first(machines, plans, items, now_ts, workers=()):
+    """The plans with the first items added on every machine that may be contacted now."""
+    if not items:
+        return plans
+    out, homes = dict(plans), lives_on(items[0], workers)
+    for m in machines:
+        if is_ruled_out(m) or quiet_active(m.get('_quiet_order')):
+            continue
+        out[m['name']] = dict(plans.get(m['name']) or {'v': 1, 'machine': m['name'], 'floor': None, 'reason': '', 'since': int(now_ts),
+                                                       'until': int(now_ts), 'release': {}, 'workers': []},
+                              first=items, first_until=int(now_ts + FIRST_KEEP_S), home=m['name'] in homes)
+    return out
+
+
 def step_priority(explicit, hold, cwd, terminal, env):
     """(level, source) of the heavy step about to run: --priority, then AGENT_TASK_PRIORITY, then this worker's
-    row in the hold file (by Herdr terminal or checkout path), then AGENT_TASK_LABEL's words, else normal."""
+    row in the hold file (by Herdr terminal or checkout path), then AGENT_TASK_LABEL's words, else normal. The first item
+    is live whatever its worker says."""
+    place, item = item_place(hold, cwd)
+    if place == 0:
+        return 'live', 'first item #%s' % item['pr']
     if explicit in PRIORITIES:
         return explicit, '--priority'
     if env.get('AGENT_TASK_PRIORITY') in PRIORITIES:
@@ -2627,11 +2755,14 @@ def step_priority(explicit, hold, cwd, terminal, env):
     return 'normal', 'default'
 
 
-def hold_reason(hold, level, now_ts, loadavg, cores):
+def hold_reason(hold, level, now_ts, loadavg, cores, gap=None):
     """Why a heavy step of `level` waits now, or None. No hold, a lapsed hold, a step at or above the floor, or a
     machine whose own load fell under the hold's release line all mean go."""
     if quiet_active(hold, now_ts):
         return 'machine quiet by verified sleep order'
+    first = first_here(hold, now_ts, gap) if level != 'live' else None
+    if first:
+        return '%s heavy step held: %s' % (level, first)
     if not hold or hold.get('quiet') is not None or hold.get('until', 0) <= now_ts or hold.get('floor') not in LEVEL_ORDER:
         return None
     if LEVEL_ORDER.get(level, 1) <= LEVEL_ORDER[hold['floor']]:
@@ -2664,8 +2795,25 @@ def _beacon(what, until):
     return wait_beacon.Beacon(what, every=HOLD_RECHECK_S, until=until)
 
 
+def held_step_file():
+    return heavy_hold_file().with_name('held-step.json')
+
+
+def held_here(now_ts):
+    """Why a config check stands back although no first item works here, or None: a step of other work is held on this machine right
+    now. 25 Dec 2026: a pull request's film waited for the load that the config check beside it made. A mark not renewed is over."""
+    try:
+        mark = json.loads(held_step_file().read_text())
+        if not 0 <= now_ts - mark['at'] <= 3 * HOLD_RECHECK_S:
+            return None
+        os.kill(int(mark['pid']), 0)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return 'a step of other work waits on this machine (%s)' % (mark.get('why') or 'held')
+
+
 def hold_wait(level, what, max_wait_s=HOLD_MAX_WAIT_S, recheck_s=HOLD_RECHECK_S, read=read_hold, clock=None,
-              sleep=None, loadavg=os.getloadavg, cores=None, beacon=_beacon, log=None):
+              sleep=None, loadavg=os.getloadavg, cores=None, beacon=_beacon, log=None, gap=None):
     """Wait while a hold applies to a heavy step of `level`; (0, None) to go, (BUSY, reason) after max_wait_s.
     A cooperative wait at the step boundary: nothing running is signalled or stopped."""
     import time
@@ -2673,7 +2821,7 @@ def hold_wait(level, what, max_wait_s=HOLD_MAX_WAIT_S, recheck_s=HOLD_RECHECK_S,
     cores = cores or os.cpu_count() or 1
     log = log or (lambda line: print(line, file=sys.stderr))
     start = clock()
-    reason = hold_reason(read(), level, start, loadavg(), cores)
+    reason = hold_reason(read(), level, start, loadavg(), cores, gap)
     if not reason:
         return 0, None
     b = beacon(what or 'heavy step', start + max_wait_s)
@@ -2683,11 +2831,16 @@ def hold_wait(level, what, max_wait_s=HOLD_MAX_WAIT_S, recheck_s=HOLD_RECHECK_S,
         while reason:
             if b is not None:
                 b.beat(reason)
+            if read is read_hold:  # the hold of this machine, never a test's own
+                try:
+                    _write_rows(held_step_file(), dict(pid=os.getpid(), at=clock(), why=str(reason)[:200]))
+                except OSError:
+                    pass  # a mark is a hint: the step waits all the same
             if clock() - start >= max_wait_s:
                 return BUSY, '%s for %d min; park this task and report the hold' % (reason, max_wait_s // 60)
             log('heavy-hold: %s; re-checking in %ds' % (reason, recheck_s))
             sleep(recheck_s)
-            reason = hold_reason(read(), level, clock(), loadavg(), cores)
+            reason = hold_reason(read(), level, clock(), loadavg(), cores, gap)
         log('heavy-release: %s step goes ahead after %ds' % (level, int(clock() - start)))
         return 0, None
     finally:
@@ -2826,7 +2979,9 @@ def sync_holds(machines, plans, pushed, now_ts, push=push_hold):
         if plan is None and last is None:
             continue
         same = (plan and last and last.get('floor') == plan['floor'] and last.get('workers') == plan['workers']
-                and last.get('until', 0) - now_ts > HOLD_REFRESH_S)
+                and (plan['floor'] is None or last.get('until', 0) - now_ts > HOLD_REFRESH_S)
+                and last.get('first') == plan.get('first') and bool(last.get('home')) == bool(plan.get('home'))
+                and (not plan.get('first') or last.get('first_until', 0) - now_ts > FIRST_KEEP_S / 2))
         if same:
             continue
         if not push(by_name[name], plan):
@@ -2837,7 +2992,12 @@ def sync_holds(machines, plans, pushed, now_ts, push=push_hold):
             pushed.pop(name, None)
             lines.append('heavy-release %s: under its line again; held heavy steps go ahead' % name)
         else:
-            pushed[name] = {k: plan[k] for k in ('floor', 'workers', 'until')}
+            pushed[name] = {k: plan[k] for k in ('floor', 'workers', 'until', 'first', 'first_until', 'home') if k in plan}
+            if plan.get('first') and (last or {}).get('first') != plan['first']:
+                lines.append('first item on %s: #%s (%s); lower heavy steps wait while it uses the machine' % (
+                    name, plan['first'][0]['pr'], plan['first'][0].get('why')))
+            if plan['floor'] is None:
+                continue
             lines.append('heavy-hold %s: %s; heavy steps below %s wait (%d held worker(s) named)' % (
                 name, plan['reason'], plan['floor'],
                 sum(1 for w in plan['workers'] if LEVEL_ORDER.get(w['priority'], 1) > LEVEL_ORDER[plan['floor']])))
@@ -2856,12 +3016,18 @@ def run_hold_sync(data, loads, now_ts, dry_run=False, push=push_hold):
     workers = read_worker_priorities(now_ts)
     plans, offloads = hold_plan(data['machines'], loads, workers, _held(now_ts), read_parked(), now_ts)
     try:
+        import work_queue
+        plans = with_first(data['machines'], plans, work_queue.first_items(now_ts), now_ts, workers)
+    except Exception as why:  # noqa: BLE001 - an unreadable order never stops the holds by load
+        print('first item not read: %s' % type(why).__name__, file=sys.stderr)
+    try:
         pushed = json.loads(hold_pushed_path().read_text())
     except (OSError, ValueError):
         pushed = {}
     if dry_run:
         lines = ['heavy-hold %s (dry run): %s; below %s waits' % (n, p['reason'], p['floor'])
-                 for n, p in sorted(plans.items()) if p]
+                 for n, p in sorted(plans.items()) if p and p['floor']]
+        lines += ['first item on %s (dry run): #%s' % (n, p['first'][0]['pr']) for n, p in sorted(plans.items()) if p and p.get('first')]
     else:
         lines, pushed = sync_holds(data['machines'], plans, pushed, now_ts, push)
         lines.extend(retry_quiet_delivery(data))
@@ -2955,7 +3121,9 @@ def capacity_rows(machines, loads, parked, now_iso=None):
                      'agents': agents_held(m, load), 'agent_cap': agent_cap(m),
                      'parked': len([r for r in parked if r.get('machine') in (None, m['name'])]),
                      'waiting': len([r for r in parked if startable(r) and r.get('machine') in (None, m['name'])]),
-                     'slow': (load.get('heavy') or {}).get('slow'),
+                     'slow': (load.get('heavy') or {}).get('slow'), 'first': (load.get('heavy') or {}).get('first'),
+                     'kept_here': (load.get('heavy') or {}).get('day'),
+                     'first_wait_s': ((load.get('heavy') or {}).get('first') or [None])[0],
                      'load_per_core': load.get('load_per_core'), 'cpu_idle_percent': load.get('cpu_idle_percent'),
                      'util': load.get('pace_util'), 'zone': load.get('pace_zone'),
                      'paced': bool(load.get('pace_reason'))})
@@ -3178,7 +3346,8 @@ def observation_readings(root, publish=None):
 
     required = ('cores','cpu_percent','load_per_vcpu','free_ram_gib','active_tasks','eligible')
     def reading(name, values):
-        missing = [k for k in required if not finite(values.get(k))]
+        unread = values.get('admission') == 'quiet' and not any(finite(values.get(k)) for k in required[1:4])  # on his word; cores are on record
+        missing = [] if unread else [k for k in required if not finite(values.get(k))]
         overloaded = finite(values['load_per_vcpu']) and values['load_per_vcpu'] > 1.5
         row = dict(part='balancer/'+name, source='native host load, hc ls, allocator queue',
                    result='fail' if overloaded else 'unknown' if missing else 'pass', values=values)
@@ -4460,13 +4629,15 @@ def sleep_references(directory):
                     raise ValueError('sleep reference generation collision')
                 _write_rows(path,ref)
                 legacy.unlink()
-        return sorted(directory.glob('sleep-submit-*.json'),
-                      key=lambda path:(read_quiet(path)['submitted'],path.name))
+        def place(path):
+            at = read_quiet(path)['submitted']
+            return time.time() - at > PROOF_S, at, path.name   # an old one never makes a new one wait
+        return sorted(directory.glob('sleep-submit-*.json'), key=place)
 
 
 def next_sleep_reference(directory):
-    paths = sleep_references(directory)
-    return read_quiet(paths[0]) if paths else {}
+    """The newest input: whoever asks by hand asks about the message just typed."""
+    return max(map(read_quiet, sleep_references(directory)), key=lambda ref: ref['submitted'], default={})
 
 
 def notice_sleep_unread(directory, ref):
@@ -4505,7 +4676,10 @@ def capture_sleep_reference(payload):
     except (ValueError, TypeError):
         return ''
     root, directory = event_session(cwd, sid)
+    import scheduled_tasks
     import worker_liveness
+    if scheduled_tasks.is_scheduled(root, payload):
+        return ''   # 25 Dec 2026: a timed check that named the machine was taken for his sleep words
     native_sessions = {os.environ.get(k) for k in ('CODEX_THREAD_ID','CLAUDE_CODE_SESSION_ID','CODEX_SESSION_ID')} - {None,''}
     if native_sessions and sid not in native_sessions:
         return ''
@@ -4550,6 +4724,9 @@ def sleep_submit_status(root, sid, directory):
     return next((code for code in codes if code not in (0,BUSY)),BUSY if BUSY in codes else 0)
 
 
+GATE_CLOSED = re.compile(r'^Sleep admission closed on .* Heavy gate confirmed\.$', re.M)
+
+
 def submit_sleep_reference(root, sid, directory, path):
     """Deliver one exact verified source reference through the existing fleet-lead route."""
     ref = read_quiet(path)
@@ -4576,12 +4753,14 @@ def submit_sleep_reference(root, sid, directory, path):
     result = subprocess.run(cmd + flags, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=125)
     _write_rows(directory / 'sleep-result.json', dict(at=now(), status=result.returncode,
                 outcome=result.stdout[-1200:], source=source['name']))
-    if result.returncode == 0:
+    # Once the gate is closed the order stands; the handover has its own retries (subscription_switch.pending_sleep_handover).
+    if result.returncode == 0 or result.returncode == BUSY and GATE_CLOSED.search(result.stdout or ''):
         if SLEEP_UNREAD_NOTICE in result.stdout.splitlines() and not notice_sleep_unread(directory,ref):
             return BUSY
         with sleep_reference_lock(directory):
             if read_quiet(path) == ref:
                 path.unlink(missing_ok=True)
+        return 0
     return result.returncode
 
 

@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -2558,6 +2559,27 @@ def test_main_cannot_pass_an_unjudged_or_flagged_head():
         check([(r['repo'],r['pr'],r['head'],r['result']) for r in left]==[('fixture/project',42,'a'*40,'FAIL' if want else 'PASS')],f'the run left {left}')
 
 
+def test_a_member_suggestion_waits_for_his_word():
+    asked = []
+    def ordered(repo, pr, root=None, head=None, classes=True):
+        asked.append(classes)
+        return word
+    for branch, marked, listed, word, want in [
+            ("sre-wish/12-map", False, 1, False, 1), ("fix/map", True, 3, False, 1),  # the trailer under another branch name
+            ("sre-wish/12-map", True, 1, True, 0), ("fix/map", False, 3, False, 0), ("fix/sre-wish/x", False, 3, False, 0),
+            ("fix/map", False, 250, False, 1)]:
+        with patch.object(gate, "merge_ordered", ordered):
+            got = gate.his_word_failures("fixture/project", 42, "a" * 40, branch, marked, listed)
+        check(len(got) == want, f"{branch} marked={marked} commits={listed} word={word}: {got}")
+        check(not gate.evidence_waiver(got, PASSING, True)[1], "a merge order for evidence waived the need for his own word")
+    check(asked and not any(asked), "a standing class of change was asked for a member's suggestion")
+    if shutil.which("jq"):
+        rows = [dict(sha=str(n), commit=dict(message=m)) for n, m in enumerate((
+            "feat: map\n\nSRE-Wish: 12", "feat: map\n\n  sre-wish : 12", "docs: about the SRE-Wish: line", "fix: map"))]
+        out = subprocess.run(["jq", "-r", gate.COMMITS_JQ], input=json.dumps(rows), text=True, capture_output=True)
+        check(out.stdout.split("\n")[:4] == ["0 wish", "1 wish", "2", "3"], f"the commit marks read {out.stdout!r} {out.stderr}")
+
+
 def check_money_and_gate_lines():
     """The Money line, the armed after-deploy check, the checked no-surface line and the bot footer (24 Dec 2026)."""
     def patch_of(*added, removed=()):
@@ -2693,6 +2715,8 @@ def check_money_and_gate_lines():
 
 
 check_money_and_gate_lines()
+
+test_a_member_suggestion_waits_for_his_word()
 
 test_main_cannot_pass_an_unjudged_or_flagged_head()
 

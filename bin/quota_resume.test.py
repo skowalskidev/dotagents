@@ -316,6 +316,7 @@ def test_post_only_submits_identity():
     from unittest.mock import patch
     import quota_resume as qr
     import prompt_hook
+    import rules_reread
 
     payload = dict(hook_event_name='PostToolUse',session_id='only-id',cwd='/tmp',
                    tool_input={'command':'private command'},tool_response={'text':'private result'})
@@ -323,6 +324,7 @@ def test_post_only_submits_identity():
     with patch.object(qr,'now',return_value=qr.now()+600):
         check(qr.current_notice(ready)=='','expired deferred instructions do not appear after reset')
     with patch.object(prompt_hook,'deferred_context',return_value=ready) as worker, \
+            patch.object(rules_reread,'event',return_value=''), \
             patch.object(qr,'soft_stop',side_effect=AssertionError('slow meter on foreground')), \
             patch.object(qr,'refresh_meters_in_background',side_effect=AssertionError('foreground refresh')), \
             patch.object(sys,'stdin',io.StringIO(json.dumps(payload))), redirect_stdout(io.StringIO()) as output:

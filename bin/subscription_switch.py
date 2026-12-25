@@ -1090,6 +1090,8 @@ def cmd_sleep_handover(args):
     data = alloc.read_registry()
     order = alloc.read_quiet(alloc.quiet_order_path())
     if not alloc.quiet_active(order) and not pending_retirements() and not pending_cancellations(order):
+        print('No sleep order stands, so there is nothing to hand over. His words become an order with '
+              'machine_allocator.py sleep-order.')
         return 0
     if alloc.this_role(data) != 'orchestrator':
         return alloc.REFUSED

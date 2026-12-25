@@ -929,6 +929,12 @@ def on_prompt(root: Path, payload: dict) -> str:
     return capture_prompt(root, payload) + report(root, load(root), now(), payload.get("session_id"), restarted=False)
 
 
+def is_scheduled(root: Path, payload: dict) -> bool:
+    """Is this prompt the text of a scheduled task of this session? Nobody typed it, however it reads."""
+    prompt = norm(payload.get("prompt") or "")
+    return bool(prompt) and any(t.get("session") == payload.get("session_id") and norm(str(t.get("prompt") or "")) == prompt for t in load(root))
+
+
 def capture_prompt(root: Path, payload: dict) -> str:
     """Persist this exact firing before advisory passes can coalesce inputs."""
     tasks = load(root)

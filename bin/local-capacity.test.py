@@ -2358,11 +2358,24 @@ class CooperativeTests(unittest.TestCase):
             with self.assertRaisesRegex(gate.GateError, "separate stage groups"):
                 gate.stage_command(self.root, 5, ["unused"])
 
+    @staticmethod
+    def limit_runs_from(ready):
+        """The command's clock stands still until ready(). Its limit then times the stop of a paused command, not how long a busy
+        machine takes to start one (25 Dec 2026: at a load of 18 the start alone used up the 0.8 seconds, on main too)."""
+        real, begin, since = time.monotonic, time.monotonic(), []
+
+        def clock():
+            if not since and ready():
+                since.append(real())
+            return begin + (real() - since[0] if since else 0)
+        return mock.patch.object(gate.time, "monotonic", side_effect=clock)
+
     def test_real_paused_command_timeout_cleans_owned_group_and_lease(self):
         gate.prioritize(self.root, "primary", 30, False)
-        with mock.patch.object(gate, "RETRY_SECONDS", 0.01), \
+        with mock.patch.object(gate, "RETRY_SECONDS", 0), \
              mock.patch.object(gate, "host_reading", side_effect=[("GO", None)] + [("DEFER", "CPU busy")] * 10), \
-             mock.patch.object(gate.os, "killpg", wraps=os.killpg) as signals:
+             mock.patch.object(gate.os, "killpg", wraps=os.killpg) as signals, \
+             self.limit_runs_from(lambda: signals.called):
             result = gate.run_command(self.root, "secondary", None, [sys.executable, "-c", "import time; time.sleep(30)"],
                                       max_seconds=0.6, pause_safe=True)
         self.assertEqual(result, gate.TIMEOUT)
@@ -2387,9 +2400,10 @@ class CooperativeTests(unittest.TestCase):
         def pressure_after_ready(**_kwargs):
             return ("DEFER", "CPU busy") if ready.exists() else ("GO", None)
 
-        with mock.patch.object(gate, "RETRY_SECONDS", 0.01), \
+        with mock.patch.object(gate, "RETRY_SECONDS", 0), \
              mock.patch.object(gate, "host_reading", side_effect=pressure_after_ready), \
-             mock.patch.object(gate.os, "killpg", wraps=os.killpg) as signals:
+             mock.patch.object(gate.os, "killpg", wraps=os.killpg) as signals, \
+             self.limit_runs_from(lambda: signals.called):
             result = gate.run_command(self.root, "secondary", None, [sys.executable, "-c", code],
                                       max_seconds=0.8, pause_safe=True)
         self.assertEqual(result, gate.TIMEOUT)
@@ -4174,6 +4188,46 @@ esac
         self.assertIn("is tracked; refusing to overwrite", result.stderr)
         self.assertEqual(state.read_text(), '{"tracked": true}\n')
         self.assertFalse(self.claims.exists())
+
+
+class MisplacedTests(unittest.TestCase):
+    """KPIS.md 3, 25 Dec 2026: tests GitHub can run and steps over an hour kept the first item waiting."""
+
+    def test_a_step_that_belongs_elsewhere_is_refused_before_it_waits(self):
+        import finish_time
+        with tempfile.TemporaryDirectory(dir=os.path.realpath(tempfile.gettempdir())) as tmp, mock.patch.object(finish_time, "on_github", lambda c, cwd: "gh workflow run x.yml" if "npm" in c else ""):
+            def ran(*argv):
+                err = io.StringIO()
+                with mock.patch.object(gate, "run_command", lambda *a, **k: calls.append(a[-1]) or 0), mock.patch.object(gate, "heavy_hold_wait", lambda *a, **k: holds.append(k) or 0), \
+                        contextlib.redirect_stderr(err):
+                    return gate.main(["--root", tmp, "run", "--owner", "t", *argv]), err.getvalue()
+            calls, holds = [], []
+            for argv, words in ((("--", "npm", "test"), "gh workflow run x.yml"), (("--max-min", "90", "--", "true"), "--long"),
+                                (("--max-min", "90", "--here", "x", "--", "true"), "--long"), (("--here", " ", "--", "npm", "test"), "GitHub runs")):
+                code, said = ran(*argv)
+                self.assertNotEqual(code, 0, argv)
+                self.assertIn(words, said)
+            self.assertEqual((calls, holds), ([], []), "a refused step ran or waited")
+            for argv in (("--", "true"), ("--here", "the red case", "--", "npm", "test"), ("--max-min", "90", "--long", "one film", "--", "true"),
+                         ("--simulator", "u", "--max-min", "960", "--", "npm", "hold")):
+                self.assertEqual(ran(*argv)[0], 0, argv)
+            self.assertEqual(calls, [{}, {"here": "the red case"}, {"long": "one film"}, {}])
+            self.assertEqual(holds, [{}, {}, {"gap": 3600}, {}])
+            with mock.patch.object(finish_time, "on_github", side_effect=OSError):
+                self.assertEqual(ran("--", "npm", "test")[0], 0, "an unreadable workflow stopped a step")
+            import machine_allocator
+            film = ("--", "python3", "x/pr-evidence.py", "compare", "--out", "a.mp4")
+            with mock.patch.object(machine_allocator, "read_hold", lambda: {}), mock.patch.object(machine_allocator, "item_place", lambda hold, cwd: (1, item)):
+                item = {"pr": "7", "ordered": True}
+                self.assertIn("are waived", ran(*film)[1])
+                for argv in (("--here", "small screen", *film), ("--", "npx", "playwright", "test", "record.ts"), ("--", "node", "walk.mjs")):
+                    self.assertEqual(ran(*argv)[0], 0, argv)
+                item = {"pr": "7"}
+                self.assertEqual(ran(*film)[0], 0, "a film was refused without his merge word")
+            with mock.patch.object(finish_time, "only_shows", side_effect=OSError):
+                self.assertEqual(ran(*film)[0], 0, "an unreadable order stopped a step")
+            rows = [json.loads(line) for line in (Path(tmp) / "telemetry.jsonl").read_text().splitlines()]
+            self.assertEqual([r["reason"] for r in rows], ["github", "long", "long", "github", "shown"])
 
 
 class HeavyHoldTests(unittest.TestCase):

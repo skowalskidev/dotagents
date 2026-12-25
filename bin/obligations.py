@@ -1682,6 +1682,8 @@ def observe_delivery(root,item,route,now,read):
         found=delivery.get('deploy') or {}
         if found.get('state')!='success':
             found=merge_deploy(route,repo,item['merge_sha'],item['landed_at'],pull['base']['ref'])
+            if found['state']=='success' and found.get('at'):  # merge to live, for the times we promise
+                _sibling('finish_time','finish_time.py').note_step('deploy',item['merge_sha'],found['at']-item['landed_at'],now)
         if found['state'] in ('none','no-workflow'):
             found=local_install(root,item['merge_sha']) or found
         author=str((pull.get('user') or {}).get('login') or '').casefold()
@@ -4939,6 +4941,8 @@ def hook(payload):
         payload = dict(payload, question_input_at=_now())
     if ev == "PostToolUse":
         return needs_post_tool(payload)
+    if ev == "Stop" and os.environ.get("AGENT_ROLE") == "judge":
+        return ""  # a judge's last message IS its verdict: a held stop replaced a DO NOT SHIP with "Nothing needed from you."
     if ev == "Stop":
         import outcome_verification
         said = payload.get('last_assistant_message') or ''
@@ -5404,9 +5408,9 @@ STOP = set("the and for that this with you your are was but not have has had its
 
 def own_words(text):
     """The part of a prompt Simon typed: harness blocks, relays and pasted blocks removed; '' when nothing is his."""
-    from typed_messages import AGENT_NAME_RE, CUT_RELAY_RE
+    from typed_messages import AGENT_NAME_RE, CUT_RELAY_RE, WORKER_REPORT_RE
     s = re.sub(r"(?m)^\s*>[^\n]*$", "", CUT_RELAY_RE.sub("", NOT_SIMON.sub("", text or ""))).strip()
-    if not s or s.startswith("SESSION WAKE [") or PEER_OPENER.search(s) or AGENT_NAME_RE.match(s) or ACK.match(s):
+    if not s or s.startswith("SESSION WAKE [") or PEER_OPENER.search(s) or AGENT_NAME_RE.match(s) or WORKER_REPORT_RE.match(s) or ACK.match(s):
         return ""
     import agent_sends  # an agent's send that lost its label is never his ask
     return "" if agent_sends.noted(s) else s
@@ -5787,7 +5791,7 @@ def index(remote=(), now=None):
     for machine in remote:
         try:
             import machine_allocator
-            if machine in machine_allocator.ruled_out():
+            if machine in machine_allocator.left_alone():
                 continue
             p = subprocess.run(["hc", "exec", "--on", machine, "python3", "~/.agents/bin/obligations.py", "index",
                                 "--json"], capture_output=True, text=True, timeout=30)

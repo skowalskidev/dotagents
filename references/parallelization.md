@@ -427,6 +427,31 @@ regressions replay a worker at five times its core count beside a cool capable w
     over a 0.5 budget holds normal and low steps, lets the high step through and offloads its stage to the
     free Mac; the hold lifts at 0.4 per core (the fix for ~17 workers on the 3-slot box while Simon's priority
     PRs waited and the orchestrator messaged each worker by hand, 2026-12-10).
+  - **DO write what he names first down at once: `work_queue.py order <PR> ... --reason "<his words>"`.** `hold-sync` puts it on
+    every awake machine. While the first item's heavy step waits or runs there, and for 10 minutes after, lower heavy steps
+    wait and a config check waits between two criteria (at most 30 minutes per run). A machine it doesn't use stays open to
+    the rest. Without an order the open PR with the largest known effect on buyers is first; one without a number never is.
+    Source: his order of 25 Dec 2026, "highest priority tasks are done first according to kpis" (`KPIS.md` 3 and 7). This is
+    cost of delay over the work left, [WSJF](https://framework.scaledagile.com/wsjf).
+  - **DO let a config check stand back for every held step:** it waits between two criteria while any other work's step is held on its
+    machine, inside the same 30 minutes (the fix for a pull request's film held by the load of the check beside it, 25 Dec 2026).
+  - **DO work out a time before you promise it: `finish_time.py timetable ci+review=20 deploy --pr <PR> --at HH:MM`.** Steps
+    joined by + run at the same time. Past twice the sum it refuses until `--held-by "<step>: <why>"` names the step. At
+    `SLIPPED TWICE` look at the item yourself, now. Source: his words of 25 Dec 2026, "it shouldn't take that long".
+    TEST (`Timetable`, `PriorityHeavyHolds`): a lower step waits while the first item's step runs and goes on 10 minutes
+    after it; "about 13:00" for 13 minutes of work is refused.
+  - **DO give every open item its number: `work_queue.py value` lists them all, `value <PR> <+n or -n> --why "<source>"` writes an estimate,**
+    `none` says no sales effect, and `value <step> <n> --step --why "<source>"` writes how many people pass a step in a week. The unit is
+    buyers a week: with the same spend and price it moves LTV:CAC and revenue per user alike. A reach is shown as a reach, never as
+    a gain. Order: a break, his words, a number, a sales step without one, no sales effect.
+    Source: his order of 25 Dec 2026, "highest ltv to cac / revenue per user ones".
+  - **DON'T run on our machines what GitHub can run.** The heavy-step door refuses whole test, type and build runs that a
+    workflow does for the pull request anyway, one run per finished push. DON'T start an extra run: GitHub's machines may be paid. Up to three named test files pass; so does
+    `--here "<what you diagnose>"`, which is counted in his daily line. Where the first item's worker lives, no second heavy step starts.
+    Source: 25 Dec 2026, its tests waited 87 of its 252 minutes beside a workflow that runs them in 8.
+  - **DO cut a step over 60 minutes into parts.** `--max-min` over 60 needs `--long "<why it cannot be cut>"`. It starts an hour
+    after the first item's last step there. A simulator session he sits at is exempt.
+    Source: his words of 25 Dec 2026, "no redundant day long tasks".
 - **DO omit `--on` on ordinary `bin/worker_launch.py` launches:** every launch calls
   `machine_allocator.place` with the boundary, capacity and live load, reserves the slot and launches
   on the chosen machine through its `--on` path. Pass `--needs macos|linux|any` only for a real platform need, never to spare a machine:
@@ -890,7 +915,10 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   `--clear` lifts it).
 - **DO finish before you start: at most 4 PRs are in work over all machines** (`prs_in_work`, a WIP limit,
   https://dora.dev/capabilities/wip-limits/; `orchestrator_log.py set-threshold` changes it). In work = an open PR whose live worker is
-  busy; one that waits for him, for CI or only in GitHub's merge queue is not counted, nor is a read-only helper. The cap holds queue
+  busy; one that waits for him, for CI or only in GitHub's merge queue is not counted, nor is a read-only helper.
+  What a worker works on is read from the folder its last commands ran in (`work_queue.py working-on`), not from its name: a worker
+  gets its next task under its old name. Its branch counts before its PR exists, and a stop of under 15 minutes is still work. No second
+  writer starts on a PR or branch a live worker worked on in the last 3 hours. The cap holds queue
   starts and `worker_launch.py` starts by name; a start by name also waits while a row of more value can start now. It is queued with one
   line that says what is in work and what goes first: act on that, never launch again. A second worker or reviewer for a PR in work, a
   restart, config work and a job without PR or project branch always start.
@@ -1153,6 +1181,8 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
   uncited. TEST: `bin/ask_binding.test.py` binds the 21 Dec relayed "reply to <teammate> where i told
   you" to the five heavy-hitter asks, not to the relayer's Pro+ guess (the fix for a wrong summary posted
   top-level from a relayer's guess, then a second relay with a second wrong guess).
+  An ask he typed in another chat on this machine: add `--transcript <that chat's .jsonl>` to `bind` and `cite`. A handoff brief that
+  leaves a send to its reader names that file and the ask id (the fix for a correct reply blocked after a handoff).
 - **DO re-point the old orchestrator's live workers the moment a new orchestrator takes over** (a handover
   to another session, host or provider): `python3 ~/.agents/bin/agent_roles.py repoint --from <old
   terminal> --to <new terminal>` tells each live child of the old terminal, on every machine, to `hc

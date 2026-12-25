@@ -490,7 +490,7 @@ def dispatch(address, text, **kwargs):
         pending = {}
     if pending:
         kwargs.update(before=pending.get('before'), already_sent=True, observe_only=True, receipt=pending.get('receipt'))
-    unnamed = [] if pending or kwargs.get('already_sent') else untagged_sender(text)
+    unnamed = [] if pending or kwargs.get('already_sent') else untagged_sender(text, to=address)
     if unnamed:
         return {'delivered': False, 'address': address, 'next': unnamed[0]}
     import machine_allocator as alloc
@@ -557,15 +557,17 @@ UNTAGGED = 'UNTAGGED_SENDER'
 NAMED = re.compile(r'\s*(?:\[from [\w.:/ -]+\]|/[a-z-]+(?:\s*$|\s+(?!.*(?:#\d|/pull/))))', re.S)
 
 
-def untagged_sender(text, get=None):
+def untagged_sender(text, get=None, to=''):
     """hc tags a send with its sender only when the sending program has reported itself to hc. Without that, the
     receiver reads the message as typed by Simon (22 Dec 2026: a worker's "#2706 accepted ..." became his merge order;
-    it had a terminal id, but hc showed `reported: false` for it)."""
+    it had a terminal id, but hc showed `reported: false` for it). The same holds for the receiver `to`: 25 Dec 2026 one
+    restarted chat never reported itself, and 14 of 16 messages of known agents arrived there without a tag."""
     if NAMED.match(text):
         return []
     terminal = os.environ.get('HC_TERMINAL_ID')
     why = 'this session has no Herdr terminal id' if not terminal else \
-        'hc does not recognise this session' if (get or hc_json)(['get', terminal]).get('reported') is False else ''
+        'hc does not recognise this session' if (get or hc_json)(['get', terminal]).get('reported') is False else \
+        f'hc does not recognise the session in {to}' if to and (get or hc_json)(['get', to]).get('reported') is False else ''
     return why and [UNTAGGED + ': ' + why + ', so the receiver would read this as typed by Simon. Start the text '
                     'with "[from <your session name>] " and send it again.'] or []
 
@@ -701,7 +703,7 @@ def send_hook(payload):
     if payload.get('hook_event_name') == 'PreToolUse' and 'hc send' in command:
         import agent_sends
         sent, others = agent_sends.sends_in(command, payload.get('cwd') or '')
-        unnamed = next((flag for _, text in sent for flag in untagged_sender(text)), '')
+        unnamed = next((flag for to, text in sent for flag in untagged_sender(text, to=to)), '')
         if unnamed:
             return unnamed
         agent_sends.note(sent + [('', text) for text in others])  # first: it tells an agent's text from Simon's words

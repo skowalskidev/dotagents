@@ -3469,7 +3469,7 @@ class ValueAndCap(unittest.TestCase):
         self.assertEqual(self.order(*rows), ['finish-501', 'finish-502', 'finish-503', 'finish-504'])
         self.assertIn('loses 40 buyers a week', self.why(rows[3]))
         self.assertIn('expects +30 buyers a week', self.why(rows[2]))
-        for r, step in ((rows[1], 'no number, payment step'), (rows[0], 'no number, open')):
+        for r, step in ((rows[1], 'estimate: payment step, no number'), (rows[0], 'no sales effect, open')):
             self.assertIn(step, self.why(r))
         self.assertNotIn('buyers', self.why(rows[1]), 'a guess is never shown as measured')
         self.pr(506, effect=6)
@@ -3522,6 +3522,71 @@ class ValueAndCap(unittest.TestCase):
         self.assertEqual(self.order(dict(rows[1], cwd='/x/dev/other'), rows[0])[0], 'finish-501', 'numbers of another repository')
         self.ts += 24 * 3600 + 1
         self.assertEqual(self.order(*rows)[1], 'finish-501', 'it ends by itself')
+
+    def test_the_first_items_are_the_break_the_order_and_the_known_effect(self):
+        self.pr(501, effect=-900, headRefName='pay-fix', headRefOid='a' * 40)
+        self.pr(502)
+        self.pr(503, headRefName='page-test')
+        self.pr(504, title='Fix the checkout page')
+        numbers = lambda: [x['pr'] for x in wq.first_items(self.ts)]
+        self.assertEqual(numbers(), ['501'], 'one without a number came first by itself')
+        with patch('monitoring_only.origin_slug', return_value='O/App'), patch('sys.stdout', io.StringIO()), patch.object(wq, 'tell_machines') as told:
+            wq.main(['order', '503', '999', '502', '--reason', 'his words', '--root', APP])
+        told.assert_called_once()
+        self.assertEqual(numbers(), ['503', '502', '501'], 'a merged one stayed in line')
+        self.assertEqual(wq.first_items(self.ts)[0], dict(pr='503', branch='page-test', head='a', why='the written order'))
+        with patch.object(wq.alloc, 'merge_order_prs', side_effect=lambda root: {'503'} if root == wq.lead_order(self.ts)['root'] else set()):
+            self.assertEqual([x.get('ordered') for x in wq.first_items(self.ts)], [True, None, None], 'his merge word did not travel with its item')
+        with patch.object(wq.alloc, 'read_parked', return_value=[dict(self.job('finish-504'), past_queue=wq.BREAKS[0])]):
+            self.assertEqual(numbers(), ['504', '503', '502'])
+
+    def test_a_folder_is_tied_to_its_pull_request_by_branch_commit_or_number(self):
+        known = {'': {'prs': {'501': dict(headRefName='feat/page', headRefOid='c' * 40), '502': dict(headRefName='other', headRefOid='')}}}
+        about = lambda **place: wq.folder_work(dict(dict(repo='app', folder='/x/dev/walk'), **place), known)
+        self.assertEqual(about(branch='feat/page'), ('pr', '501'))
+        self.assertEqual(about(branch='', head='c' * 40), ('pr', '501'), 'a folder that stands on its commit without a branch')
+        self.assertEqual(about(branch='walk', head='c' * 40), ('pr', '501'), 'a branch of another name on its commit')
+        self.assertEqual(about(branch='walk', head='d' * 40), ('branch', 'walk'))
+        self.assertIsNone(about(branch='', head=''), 'nothing known matched the one without a commit')
+        self.assertEqual(about(branch='', folder='/x/dev/page-502'), ('pr', '502'))
+        self.assertIsNone(about(branch='', folder='/x/dev/walk-502'), 'a helper that only reads counts for nothing')
+
+    def test_every_item_carries_its_number_or_says_it_has_none(self):
+        self.pr(501, effect=3)
+        self.pr(502, title='Fix the checkout page')
+        self.pr(503, title='Fix the welcome email')
+        self.pr(504, title='Rename a helper')
+        names = lambda: self.order(*[self.job('finish-%d' % n, at=self.ts - 9 * 86400 if n == 504 else self.ts) for n in (504, 503, 502, 501)])
+        self.assertEqual(names(), ['finish-501', 'finish-502', 'finish-503', 'finish-504'], 'waiting lifted one without an effect over a number')
+        self.pr(505, effect=900)
+        old = self.job('finish-502', at=self.ts - 30 * 86400, priority='high')
+        self.assertEqual(self.order(old, self.job('finish-501')), ['finish-501', 'finish-502'], 'a sales step without a number passed one with')
+        self.assertEqual(self.order(self.job('finish-505'), self.job('finish-504', merge_lane=True))[0], 'finish-504', 'a number passed his merge word')
+        del self.prs['505']
+        self.keep()
+        said = lambda *argv: (wq.main(['value', *argv, '--root', APP]))
+        with patch('monitoring_only.origin_slug', return_value='O/App'), patch('sys.stdout', io.StringIO()) as out:
+            for bad in (['503'], ['503', '+6'], ['503', 'x', '--why', 'y'], ['503', 'nan', '--why', 'y'], ['payment', '-4', '--step', '--why', 'y'], ['shoes', '9', '--step', '--why', 'y']):
+                self.assertEqual(said(*bad), 2, bad)
+            with patch.dict(os.environ, AGENT_DELEGATED_WORKER='1'), patch('agent_roles.area_seats', return_value=None):
+                self.assertEqual(said('503', '+6', '--why', 'y'), 2)
+            self.assertEqual(wq.written_values(), {})
+            self.assertEqual((said('#503', '+6', '--why', 'the funnel of last week'), said('payment', '120', '--step', '--why', 'the same')), (0, 0))
+            self.assertEqual(names(), ['finish-503', 'finish-501', 'finish-502', 'finish-504'])
+            self.assertIn('estimate: expects +6 buyers a week', self.why(self.job('finish-503')))
+            self.assertIn('estimate: payment step, 120 people pass it a week', self.why(self.job('finish-502')), 'a reach was shown as a gain')
+            self.assertEqual([x['pr'] for x in wq.first_items(self.ts)], ['503', '501'])
+            self.assertEqual(said('502', 'none', '--why', 'only its colour'), 0)
+            self.assertIn('no sales effect', self.why(self.job('finish-502')))
+            with patch.object(wq.alloc, 'read_parked', return_value=[self.job('finish-501')]):
+                self.assertEqual(wq.main(['value']), 0)
+        self.assertIn('4 open: 1 measured, 1 estimated, 0 on a sales step without a number, 2 no sales effect', out.getvalue())
+        self.assertIn('no sales effect', self.why(self.job('config-update/pay-words', cwd='/x/.agents')), 'config work took a word for a sales step')
+
+    def test_a_test_never_tells_the_real_machines(self):
+        with patch.object(wq.subprocess, 'Popen') as started:
+            wq.tell_machines()
+        started.assert_not_called()
 
     def test_only_the_lead_writes_the_order(self):
         with patch('monitoring_only.origin_slug', return_value='O/App'), patch('sys.stdout', io.StringIO()):
@@ -3587,6 +3652,131 @@ class ValueAndCap(unittest.TestCase):
         self.assertFalse(self.capped(wanted, crew, [dict(starting, started_at=self.ts - 3600)]))
         wq.alloc._write_rows(wq.alloc.reservations_path(), [dict(name='box', expires=self.ts + 60, label=None, task={'worker_name': 'finish-504'})])
         self.assertTrue(self.capped(wanted, crew), 'a start by name under way')
+
+    # --- which folder a worker works in
+    def places(self, _age=0, **rows):
+        """What the machines answered: {address: (folder, branch, minutes since its last command, role)}."""
+        kept = {}
+        for address, (folder, branch, idle, *role) in rows.items():
+            kept[address.replace('_', '/')] = dict(at=self.ts - idle * 60, folder=folder and '/home/me/work/' + folder, repo='app', branch=branch,
+                                                   head='' if branch else 'f00', role=role[0] if role else 'worker')
+        wq.atomic_file.write_text(self.state / 'worker-folders.json', json.dumps(dict(box=dict(at=self.ts - _age, tried=self.ts, rows=kept))))
+
+    def seen(self, terms):
+        return {number: who for (_, number), who in wq.work_now(terms, [], self.ts, APP, wq.known_prs())['prs'].items()}
+
+    def test_the_folder_says_what_a_worker_works_on_not_its_old_name(self):
+        """25 Dec 2026: three were counted, two of them wrong; six were in work."""
+        self.pr(501, headRefName='feat/page')
+        self.pr(502)
+        self.pr(503, headRefOid='f00')
+        old = [self.worker('box/t%d' % n, 'finish-502') for n in range(1, 6)]
+        self.places(box_t1=('any', 'feat/page', 0), box_t2=('checks-503-join', '', 0), box_t3=('new-page', 'new-page', 0),
+                    box_t4=('verify-502', 'x', 0), box_t5=(None, None, 0))
+        self.assertEqual(self.seen(old), {'501': 'box/t1', '503': 'box/t2', 'new-page': 'box/t3', '502': 'box/t5'})
+        self.assertIn('#501 box/t1', wq.work_line(wq.work_now(old, [], self.ts, APP, wq.known_prs())))
+        self.assertIn(' new-page box/t3', wq.work_line(wq.work_now(old, [], self.ts, APP, wq.known_prs())))
+        self.places(601, box_t1=('any', 'feat/page', 0))
+        self.assertEqual(self.seen(old[:1]), {'502': 'box/t1'}, 'an old answer counts for nothing, the name does')
+
+    def test_a_number_in_the_folder_counts_and_a_worker_between_two_turns_is_at_work(self):
+        self.pr(501)
+        idle = [self.worker('box/t1', 'old-task', status='done')]
+        self.places(box_t1=('fix-501', '', 14))
+        self.assertEqual(self.seen(idle), {'501': 'box/t1'})
+        self.places(box_t1=('fix-501', '', 16))
+        self.assertEqual(self.seen(idle), {})
+        self.places(box_t1=('fix-9501', '', 0))
+        self.assertEqual(self.seen(idle), {}, 'another number')
+        self.pr(501, landing='queued')
+        self.places(box_t1=('fix-501', '', 0))
+        self.assertEqual(self.seen(idle), {}, "it only waits in GitHub's merge queue")
+
+    def test_a_live_chat_the_terminal_list_leaves_out_counts_and_a_lead_never_does(self):
+        self.pr(501)
+        self.places(box_t9=('fix-501', '', 1))
+        self.assertEqual(self.seen([]), {'501': 'box/t9'})
+        self.assertEqual(wq.pr_holder(['501'], [self.worker('box/t1', 'x')], APP), ('box/t9', '501'))
+        for seat in wq.SEATS:
+            self.places(box_t9=('fix-501', '', 1, seat))
+            self.assertEqual(self.seen([]), {})
+            self.assertIsNone(wq.pr_holder(['501'], [self.worker('box/t1', 'x')], APP))
+
+    def test_work_on_the_config_never_takes_a_place(self):
+        self.pr(502)
+        self.places(box_t1=('rules', 'config-update/rules', 0))
+        kept = json.loads((self.state / 'worker-folders.json').read_text())
+        kept['box']['rows']['box/t1']['repo'] = '.agents'
+        wq.atomic_file.write_text(self.state / 'worker-folders.json', json.dumps(kept))
+        self.assertEqual(self.seen([self.worker('box/t1', 'finish-502')]), {})
+
+    def test_no_second_worker_on_a_pull_request_or_branch_a_live_one_works_on(self):
+        self.pr(501, headRefName='feat/page')
+        owner = self.worker('box/t1', 'an-older-task', status='done')
+        self.places(box_t1=('a-folder', 'feat/page', 170))
+        self.assertIn('live worker box/t1 holds the branch of PR #501', wq.writer_conflict(['501'], 'finish-501', None, [owner], APP))
+        self.assertIn('live worker box/t1 works in', wq.writer_conflict([], 'new', 'Branch: feat/page', [owner], APP))
+        self.assertIsNone(wq.writer_conflict(['501'], 'verify-501-page', None, [owner], APP))
+        self.assertIsNone(wq.writer_conflict(['502'], 'finish-502', None, [owner], APP))
+        self.assertIsNone(wq.writer_conflict(['501'], 'finish-501', None, [owner], APP, skip=('box/t1',)), 'its own parent')
+        self.places(box_t1=('a-folder', 'feat/page', 181))
+        self.assertIsNone(wq.writer_conflict(['501'], 'finish-501', None, [owner], APP), 'idle for over three hours')
+        self.assertIsNone(wq.writer_conflict([], 'new', 'Branch: feat/page', [owner], APP))
+        self.places(box_t1=('a-folder', 'feat/page', 1))
+        rc, said, asked = self.launch([owner], label='finish-501')
+        self.assertEqual((rc, asked), (1, []))
+        self.assertIn('Branch held', said)
+
+    def test_the_machines_are_asked_at_most_every_five_minutes_and_one_that_is_silent_keeps_its_answer(self):
+        from types import SimpleNamespace
+        asked, answer = [], {'box': json.dumps({'t1': dict(at=self.ts, folder='/w/fix-501', repo='app', branch='', head='')})}
+        def machine(on, command, run):
+            asked.append(on)
+            self.assertIn('work_queue.py working-on', command)
+            return on in answer and SimpleNamespace(returncode=0, stdout=answer[on]) or None
+        terms = [self.worker('box/t1', 'x'), self.worker('t2', 'y')]
+        with patch('worker_launch.on_machine', side_effect=machine), patch.object(wq, 'log_line') as said:
+            wq.read_folders(terms, self.ts, run=object())
+            self.assertEqual(set(asked), {'box', None})
+            self.assertEqual(wq.folders(self.ts)['box/t1']['folder'], '/w/fix-501')
+            self.assertEqual(said.call_count, 1, 'the silent one is named')
+            wq.read_folders(terms, self.ts + 299, run=object())
+            self.assertEqual(len(asked), 2)
+            answer.clear()
+            wq.read_folders(terms, self.ts + 301, run=object())
+            self.assertEqual(len(asked), 4)
+        self.assertIn('box/t1', wq.folders(self.ts + 301), 'its last answer stays')
+        self.assertEqual(wq.folders(self.ts + 601), {}, 'for ten minutes')
+
+    def test_a_chat_s_last_commands_say_its_folder(self):
+        home, stamp = self.state / 'home', lambda s: '2026-12-25T00:%02d:00.000Z' % s
+        main, linked, clone = home / 'dev/app', home / 'work/fix-501', home / 'work/checks'
+        for path in (main / '.git/worktrees/fix-501', linked, clone / '.git/refs', home / '.claude/projects/p', home / 'rules'):
+            path.mkdir(parents=True)
+        origin = '[core]\n\tbare = false\n[remote "origin"]\n\tfetch = +x\n\turl = git@example.com:o/%s.git\n'
+        (main / '.git/config').write_text(origin % 'app')
+        (main / '.git/HEAD').write_text('ref: refs/heads/main\n')
+        (linked / '.git').write_text('gitdir: %s\n' % (main / '.git/worktrees/fix-501'))
+        (main / '.git/worktrees/fix-501/HEAD').write_text('abc123\n')
+        (clone / '.git/config').write_text(origin % 'app')
+        (clone / '.git/HEAD').write_text('ref: refs/heads/feat/page\n')
+        def chat(session, terminal, *calls, pid=os.getpid()):
+            (home / 'rules' / (session + '.json')).write_text(json.dumps(dict(session=session, terminal=terminal, pid=pid, role='worker', files={})))
+            (home / '.claude/projects/p' / (session + '.jsonl')).write_text('{}\n' + ''.join(json.dumps(dict(
+                type='assistant', timestamp=stamp(at), cwd=str(main), message=dict(content=[dict(type='tool_use', input=given)]))) + '\n'
+                for at, given in calls))
+        run = lambda text: dict(command=text)
+        chat('a', 't1', *[(1, run('cd %s && make' % clone))] * 9, (50, run('git -C "%s" log' % linked)), (51, run('ls')),
+             (52, dict(file_path=str(linked / 'src/x.py'))), (53, run('cd %s' % clone)))
+        chat('b', 't2', (5, run('cd %s && ls' % clone)))
+        chat('c', 't3', (5, run('cd %s && ls' % main)))
+        chat('gone', 't4', (5, run('cd %s && ls' % clone)), pid=2 ** 22 + 1)
+        with patch('rules_reread.state', return_value=home / 'rules'):
+            got = wq.working_on(home)
+        self.assertEqual(sorted(got), ['t1', 't2', 't3'])
+        self.assertEqual([got['t1'][k] for k in ('folder', 'repo', 'branch', 'head')], [str(linked), 'app', '', 'abc123'])
+        self.assertEqual([got['t2'][k] for k in ('folder', 'repo', 'branch', 'head')], [str(clone), 'app', 'feat/page', ''])
+        self.assertNotIn('folder', got['t3'], 'the main checkout is nobody\'s own folder')
 
     def test_what_the_cap_never_holds(self):
         crew = self.crew(501, 502, 503, 504)

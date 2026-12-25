@@ -50,7 +50,32 @@ with tempfile.TemporaryDirectory() as tmp:
 
     check(run(t, repo, state) == "allow", "first run of a check passes")
     check(run(t, repo, state) == "deny", "the same check on identical inputs, after it finished, is refused")
-    check(run(t, repo, state, session="s2") == "allow", "another session keeps its own cache")
+    check(run(t, repo, state, session="s2") == "deny", "a pass in another chat on the same content counts")
+    twin = Path(tmp) / "twin"
+    g("worktree", "add", "-q", str(twin), "-b", "twin")
+    g("-C", str(twin), "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "same content, new sha")
+    check(run(t, twin, state, session="s3") == "deny", "so does one in another folder at another commit with the same files")
+    check(run(f"AGENT_RERUN_OK=1 {t}", twin, state, session="s3") == "allow", "the flake override still runs it")
+    check(run(f"MODE=b {t}", twin, state, session="s3") == "allow", "another setting in front of it is a new check")
+    (twin / ".env.local").write_text("A=1\n")
+    (repo / ".git/info/exclude").write_text(".env.local\n")
+    check(run(t, twin, state, session="s3") == "allow", "so is a changed settings file git does not list")
+    v1 = "npx vitest run src/v1.test.ts"
+    check(run(v1, repo, state, session="b1") == "allow" and run(v1, repo, state, session="b2") == "deny", "a pass is known ...")
+    g("update-ref", "refs/remotes/origin/HEAD", "HEAD")
+    check(run(v1, repo, state, session="b3") == "allow", "... until the base moves")
+    pay = "npx vitest run src/checkout.test.ts"
+    check(run(pay, repo, state, session="m1") == "allow" and run(pay, repo, state, session="m2") == "allow", "a money or access check may always repeat")
+    (twin / "a.py").write_text("x = 9\n")
+    check(run(t, twin, state, session="s3") == "allow", "other content is a new check there")
+    for i, hidden in enumerate((f"{t} | tail -3", f"{t}; echo done", f"{t} || true")):
+        q = hidden.replace("a.test", f"h{i}.test")
+        check(run(q, repo, state, session="s4") == "allow" and run(q.split(" |")[0].split(";")[0], repo, state, session="s5") == "allow",
+              "an end that proves no pass is not shared: " + hidden)
+    f = "npx vitest run src/f.test.ts"
+    hook("PreToolUse", f, repo, state, "s6", "x1")
+    hook("PostToolUse", f, repo, state, "s6", "x1", tool_response={"stdout": "", "exit_code": 1})
+    check(run(f, repo, state, session="s7") == "allow", "a failed run is not shared")
     (repo / "a.py").write_text("x = 2\n")
     check(run(t, repo, state) == "allow", "an edited tracked file makes it a new run")
     (repo / "new.py").write_text("y = 1\n")

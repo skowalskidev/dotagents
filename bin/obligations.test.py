@@ -18,6 +18,7 @@ os.environ["AGENT_OUTCOME_STATE"] = str(Path(_T) / "outcomes.json")
 os.environ["AGENT_SENDS_STORE"] = str(Path(_T) / "sends.jsonl")
 os.environ["WORKER_LIVENESS_STATE"] = str(Path(_T) / "worker-liveness")
 os.environ["AGENT_PROMPT_STATE"] = str(Path(_T) / "prompt-state")
+os.environ["AGENT_STEP_TIMES"] = str(Path(_T) / "step-times.jsonl")  # its invented deploys filled the live log on 25 Dec 2026
 os.environ["AGENT_ORCHESTRATOR_LOG"] = str(Path(_T) / "observations.jsonl")
 os.environ.update(AGENT_OBLIGATION_EVENTS=str(Path(_T) / "state" / "events.jsonl"), DECISION_LEDGER_HOME=str(Path(_T) / "state"),
                   OBLIGATIONS_PR_STATES="{}", OBLIGATIONS_LIVE="")
@@ -2805,6 +2806,12 @@ def cut_message_contract():
             ("a worker's name and terminal", "simcheck-2661 (t18z): prep done on dc3747b28, nothing booted.", ""),
             ("a worker's name", "simcheck-2661: stopped. Repeat and older build cancelled.", ""),
             ("a worker's name and state", "dropped-tests-learnings done: no dropped test has a winner missing.", ""),
+            ("a report from a machine that keeps no note here", "REPORT: status #12 page is built, NOT pushed. Red first, then green.", ""),
+            ("a report from another machine's worker", "REPORT: done. From t1d5: AB-12 checks = 07df82abb. Unrun. It needs a run.", ""),
+            ("a report on a push", "REPORT: done. #12 pushed: 4f9e25817 (one test: red before, 3 green). Next: point 3.", ""),
+            ("a report that goes on", "REPORT: progress. Both pushed, start CI on both. Not run in a browser here.", ""),
+            ("a report's other heads", "BLOCKED: the build waits for a key.", ""),
+            ("his order that starts like one", "report the numbers again please", "report the numbers again please"),
             ("his shorthand for a PR", "pr-2706: merge", "pr-2706: merge"),
             ("his remark on a part", "sign-in: make the button bigger", "sign-in: make the button bigger"),
             ("his words with no tag at all", "make the arrow bigger please", "make the arrow bigger please")):
