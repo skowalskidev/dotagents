@@ -148,7 +148,7 @@ def _remotes() -> list:
     try:
         import machine_allocator as alloc
         registry = alloc.read_registry()
-        out = alloc.ruled_out(registry)
+        out = alloc.left_alone(registry)
         return [m['herdr'] for m in registry.get('machines', []) if m.get('herdr') and not m.get('local')
                 and m['herdr'] not in out and m.get('name') not in out]
     except Exception:  # noqa: BLE001 - no registry here: the result rule still applies

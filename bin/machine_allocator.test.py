@@ -1895,6 +1895,86 @@ class SSHTransport(unittest.TestCase):
         registry = {'machines': [dict(box, _quiet_order=dict(quiet=True, until=None)), dict(LINUX, name='gone', herdr='away', runs=['none']), dict(LINUX, name='desk')]}
         self.assertEqual(alloc.left_alone(registry), {'bed': 'quiet on his order', 'gone': 'ruled out in the registry', 'away': 'ruled out in the registry'})
 
+    def test_no_background_reader_asks_a_machine_he_ordered_quiet(self):
+        # 25 Dec 2026: a new reader of where the chats work asked only for the registry's switch and reached a sleeping machine at 09:34.
+        import agent_sends, connector_registry, decision_ledger, machine_allocator as alloc, work_queue as wq, worker_launch
+        from types import SimpleNamespace
+        desk = dict(LINUX, name='desk', local=True)
+        bed, two = (dict(LINUX, name=n, herdr=n, ssh='user@%s.invalid' % n, boundary='work') for n in ('bed', 'two'))
+        machines = lambda quiet: {'machines': [desk, dict(bed, _quiet_order=dict(quiet=quiet, until=None)), two]}
+        asked = []
+        def on_machine(on, command, run):
+            asked.append(on)
+            return SimpleNamespace(returncode=0, stdout=json.dumps({'t1': dict(folder='/w/a', repo='app', branch='feat/a', at=5)})
+                                   if 'working-on' in command else '')
+        def hc(*argv, **_):
+            asked.append(argv[2])
+            return 0, ''
+        def identity(machine, native, run, deadline):
+            asked.append(native or machine['name'])
+            return (native or machine['name'], 1)
+        terms = [dict(address=n + '/t1', state='live', cwd='/home/me/app') for n in ('bed', 'two')]
+        spaces = SimpleNamespace(returncode=0, stdout=json.dumps(dict(spaces=[dict(id=n, folder='/w/' + n, machine=n) for n in ('bed', 'two')])))
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / '.config/agents').mkdir(parents=True)
+            (Path(tmp) / '.config/agents/machines.json').write_text(json.dumps(dict(machines=[bed, two])))
+            load = importlib.util.spec_from_file_location('reaper_asleep', SOURCE.with_name('session-reaper.py'))
+            reaper = importlib.util.module_from_spec(load)
+            load.loader.exec_module(reaper)
+            def readers(quiet, ts):
+                reg = machines(quiet)
+                users = lambda branch: wq.branch_in_use('/w/app', branch, terms, {m['name']: m for m in reg['machines']})
+                def ran(read):
+                    del asked[:]
+                    got = read()
+                    return got, 'bed' in str(asked), 'two' in str(asked)
+                with mock.patch.object(alloc, 'read_registry', return_value=reg), mock.patch.object(worker_launch, 'on_machine', on_machine), \
+                        mock.patch.object(wq, 'folders_path', return_value=Path(tmp) / 'folders.json'), mock.patch.object(wq, 'log_line'), \
+                        mock.patch('monitoring_only.origin_slug', return_value='o/app'), mock.patch.object(wq, 'other_repo', return_value=False), \
+                        mock.patch.object(connector_registry, 'session_boundary', return_value='work'), \
+                        mock.patch.object(decision_ledger.Path, 'home', return_value=Path(tmp)), mock.patch.object(alloc, 'route_identity', identity), \
+                        mock.patch.object(reaper, 'hc', hc), mock.patch.object(reaper.subprocess, 'run', return_value=spaces):
+                    return dict(folders=ran(lambda: wq.read_folders(terms, ts, run=object())), branch=ran(lambda: users('feat/a')),
+                                other=ran(lambda: users('feat/b')), spaces=ran(lambda: reaper.stale_spaces(True)),
+                                names=ran(lambda: alloc.herdr_name(two, [dict(name='bed'), dict(name='two')])),
+                                sync=ran(lambda: alloc.sync_herdr_names(reg, [dict(name='two')])),
+                                sends=agent_sends._remotes(), orders=decision_ledger.relay_machines(Path(tmp)))
+            awake, asleep = readers(False, 1000.0), readers(True, 9000.0)
+        for name in ('folders', 'branch', 'other', 'spaces', 'names', 'sync'):
+            self.assertEqual((awake[name][1:], asleep[name][1:]), ((True, True), (False, True)), name)
+        self.assertEqual((awake['sends'], awake['orders'], asleep['sends'], asleep['orders']), (['bed', 'two'], ['bed', 'two'], ['two'], ['two']))
+        self.assertIn('bed is quiet, bed/t1 worked on it last', asleep['branch'][0])
+        self.assertIsNone(asleep['other'][0], 'the branch of nobody there is free')
+
+    def test_every_call_to_another_machine_knows_the_sleep_order(self):
+        # A new reader that asks other machines has to ask `left_alone` too, or say here why it may not matter.
+        import ast
+        said = ('left_alone', 'quiet_active', '_quiet_order')
+        given = {  # its machine comes from a caller that has asked, or from one order about that machine
+            'agent_door.py': {'_elsewhere'}, 'agent_sends.py': {'_asked'}, 'claude_login.py': {'probe', 'sweep'}, 'config_land_queue.py': {'adopt'},
+            'decision_ledger.py': {'_deliver'}, 'guarded_rollback.py': {'owner_elsewhere'},
+            'machine_allocator.py': {'read_sleep_source', 'submit_sleep_reference', 'route_identity'},
+            'session_rotate.py': {'ack_text', 'clear_ack', 'process_table', 'file_exists', 'probe'},
+            'subscription_switch.py': {'target_receipt', 'retry_absent_start', 'write_target_stamp', 'ack_file', 'cmd_overlays', 'owner_receipt',
+                                       'file_exists', 'cancel_released_orders'},
+            'work_queue.py': {'target_inventory'},
+            'worker_launch.py': {'checkout_origin', 'login_problem', 'capture_cleanup_receipt', 'registered_checkout', 'provider_available'}}
+        silent = {}
+        for path in sorted(SOURCE.parent.glob('*.py')):
+            if path.name.endswith('.test.py'):
+                continue
+            text = path.read_text()
+            tree = ast.parse(text)
+            for top in (n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.ClassDef))):
+                for n in ast.walk(top):
+                    listed = isinstance(n, ast.List) and [getattr(e, 'value', None) for e in n.elts[:2]] == ['hc', 'exec']
+                    name = isinstance(n, ast.Call) and getattr(n.func, 'attr', getattr(n.func, 'id', ''))
+                    if listed or name == 'on_machine' or name == 'hc' and n.args and getattr(n.args[0], 'value', None) == 'exec':
+                        if not any(w in ast.get_source_segment(text, top) for w in said):
+                            silent.setdefault(path.name, set()).add(top.name)
+                        break
+        self.assertEqual(silent, given)
+
     def test_nothing_connects_to_a_machine_simon_ruled_out(self):
         out = dict(LINUX, name='box-1', herdr='box', ssh='user@box.invalid', runs=['none'])
         used = dict(LINUX, name='two', herdr='two', ssh='user@two.invalid')

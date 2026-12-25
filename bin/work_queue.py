@@ -659,6 +659,14 @@ def folders(ts):
         return {}
 
 
+def last_folders(name):
+    """What a machine's workers said last about where they work, however old: for a machine nobody may ask now."""
+    try:
+        return json.loads(folders_path().read_text())[name]['rows']
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
 def read_folders(terms, ts, run=subprocess.run):
     """Ask every machine with a live worker where its chats work, at most once per FOLDERS_S and all at the same time. A machine
     that gives no answer keeps its last one, then its workers count by name."""
@@ -674,8 +682,8 @@ def read_folders(terms, ts, run=subprocess.run):
            if ts - (kept.get(name) or {}).get('tried', 0) > FOLDERS_S}
     def ask(name):
         m = alloc.machine_alias({'machines': list(machines.values())}, name) or {'local': name == 'local'}
-        if alloc.is_ruled_out(m):
-            return name, None
+        if alloc.left_alone({'machines': [m]}):
+            return name, None   # its last answer stands: this very read reached a machine he had ordered quiet (25 Dec 2026)
         here = bool(m.get('local'))
         try:
             got = worker_launch.on_machine(None if here else m.get('ssh') or name, 'python3 -B ~/.agents/bin/work_queue.py working-on',
@@ -1580,6 +1588,10 @@ def branch_in_use(root, branch, terms, machines, run=subprocess.run):
         m = alloc.machine_alias({'machines': list(machines.values())}, name) or {'local': name == 'local'}
         if alloc.is_ruled_out(m):
             return None
+        if alloc.left_alone({'machines': [m]}):   # quiet on his order: what its chats said last, never a new question
+            used = [address for address, place in last_folders(name).items()
+                    if place.get('branch') == branch and str(place.get('repo') or '').lower() == slug.rsplit('/', 1)[-1].lower()]
+            return f'{LIVE_BRANCH}: {name} is quiet, {used[0]} worked on it last' if used else None
         reply = worker_launch.on_machine(None if m.get('local') else m.get('ssh') or name, command, run)
         if reply is None:
             return f'{LIVE_BRANCH}: {name} cannot say who works on it'
