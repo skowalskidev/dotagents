@@ -47,6 +47,9 @@ counted from the first reconcile that listed it. A delegated clause closes only 
                                 itself.
                                 --after landed waits for the next config landing; --due <ISO time> and --proof "<what>" set
                                 the deadline and the proof, else both follow from the kind (shaped)
+  obligations.py dropped [--root DIR]
+                                each part of a message Simon typed that is over a day old with no living owner or no movement;
+                                goal 0. Its parts are written down when he types it (bin/ask_audit.py typed); only a receipt closes one
   obligations.py records [--root DIR] [--days N] [--fill [--dry-run]]
                                 per store: open without an owner, without a deadline, past it, closed without proof.
                                 --fill gives old open rows their missing parts, once; --dry-run only counts
@@ -2425,6 +2428,12 @@ def store_state(root):
                     previous["state"] = "superseded"
                 report_threads[key] = r["id"]
             items[r["id"]] = {**r, "state": "open", "since": r["ts"]}
+        elif t == 'parts':  # his message has a row for each of its parts now
+            if r['id'] in items:
+                items[r['id']]['state'] = 'superseded'
+        elif t == 'perhaps':  # a reply that perhaps answers this part: no progress, it stays open
+            if r['id'] in items:
+                items[r['id']]['perhaps'] = r['reply']
         elif t == 'shape':  # parts written down later: no progress, so its age and its alerts stay
             if r['id'] in items:
                 items[r['id']].update(r['parts'])
@@ -2519,6 +2528,7 @@ def store_state(root):
                     continue  # A waiting-state note cannot revive an older delivery report.
                 if r.get("session"):
                     o["touched_session"] = r["session"]
+                o['moved'] = o.get('moved', o['since']) if r.get('handed') else r['ts']
                 if t == "update":
                     o.update(r.get("changes", {}))
                     o["since"] = r["ts"]
@@ -2857,7 +2867,7 @@ def rehome(root, rows, live, now):
         mine = mine or agent_roles.profile_here(str(root))[0]
         lead = live['subs'].get(agent_roles.home(row, live, mine, config_root=config_repo(root))[0])
         owner = 'orchestrator' if not lead else CONFIG_CONTACT if lead['scope'] == 'config' else f"{CONFIG_CONTACT}:{lead['area']}"
-        store_add(root, dict(t='update', ts=now, id=row['id'], evidence=f"its owner {row['owner']} is gone",
+        store_add(root, dict(t='update', ts=now, id=row['id'], evidence=f"its owner {row['owner']} is gone", handed=True,
                              changes=dict(owner=owner, next_check_at=now)), blocking=False)
         wrote = True
     return wrote
@@ -2996,17 +3006,20 @@ def typed_daily(root, send, now=None):
         from config_events import scrub
         from shlex import quote
         since = lambda r: r.get('since') or r.get('ts') or now  # noqa: E731
-        rows = sorted((r for r in store_state(root)[0].values() if r['state'] == 'open' and only_typed(r) and now - since(r) >= 86400),
+        settle_parts(root, now=now)
+        dropped = dropped_parts(root, now) + dropped_parts(root, now, perhaps=True)
+        rows = sorted((r for r in store_state(root)[0].values() if r['state'] == 'open' and only_typed(r) and 'part' not in r and now - since(r) >= 86400),
                       key=since, reverse=True)
         asked = asked_questions.daily(root, now)
-        if not rows and not asked: return 0
-        at, count = now, len(rows) + len(asked)
+        if not rows and not asked and not dropped: return 0
+        at, count = now, len(rows) + len(asked) + len(dropped)
         text = '\n'.join([f'[from obligation safety net] Daily list: {len(rows)} asks he typed are open for over 24 hours and nobody wrote a next step. '
                           f'No worker is started on them. Close each with its proof, or name its owner and next step: '
                           f"python3 ~/.agents/bin/obligations.py close <id> --evidence ... | block <id> \"<next step>\" --owner <terminal>, both with --root {quote(str(root))}"]
                          + [f"- {r['id']} | {time.strftime('%d %b %H:%M', time.localtime(since(r)))} | {scrub(' '.join(str(r.get('item') or '').split()), limit=100)}"
                             for r in rows[:TYPED_NAMED]]
                          + ([f'- and {len(rows) - TYPED_NAMED} older ones, named once these are done'] if len(rows) > TYPED_NAMED else [])
+                         + dropped_text(root, now, TYPED_NAMED)
                          + ([f'Questions put to him: {len(asked)} to put again, each alone with its reply words, or to close with --evidence "withdrawn: <why>":', *asked] if asked else []))
     got = send(root, text)
     if got is not False:
@@ -5124,6 +5137,7 @@ def capture_prompt(payload):
         reply_watch.capture_prompt(payload)
     except Exception:  # noqa: BLE001 - advisory capture never blocks prompt intake
         pass
+    list_in_background(payload)
     reports = handoffs(prompt)
     cancel = sid and CANCEL_SYMPTOM.fullmatch(prompt.strip())
     symptom = reported_symptom(prompt) if sid and not cancel else ""
@@ -5531,6 +5545,10 @@ def prompt_context(payload):
     capture_prior_pr_question(root, payload)
     reconcile_replies(root, _ledger_text(root), payload)
     try:
+        settle_parts(root, sid, max_bytes=4 * 1024 * 1024)
+    except (OSError, StoreContention):
+        pass  # the daily list reads it again
+    try:
         capture_subagent_asks(root, sid, str(payload.get("transcript_path") or ""))
     except (OSError, ValueError, StoreContention):
         pass  # the next prompt retries; the capture is idempotent
@@ -5564,6 +5582,7 @@ def prompt_context(payload):
                  + (f" | {r['late']}" if r.get('late') else '') + (f" | up: {r['up']}" if r.get('up') else '')) for r in handed_rows(snapshot)]
     inbox_note = ('WORKER INBOX: incomplete native history reads for ' + ', '.join(snapshot.inbox_missed)
                   + '; read their full available history and serve unanswered asks.') if getattr(snapshot, 'inbox_missed', None) else ''
+    findings.extend(perhaps_note(root, sid))
     findings.extend(outcome_verification.pending_context(sid,os.environ.get("HC_TERMINAL_ID","")))
     if prior:
         missed = promise_note(root, sid, said, at)  # by a busy store at Stop; a second read of the same reply writes nothing
@@ -5637,15 +5656,16 @@ def store_roots():
 
 
 def record_counts(root, days=1, now=None):
-    """The four goals of 0 for one store: open without an owner, without a deadline, past it (one that waits on Simon is on his
-    own lists), and closed in the window by a claim instead of a proof."""
+    """The goals of 0 for one store: open without an owner, without a deadline, past it (one that waits on Simon is on his
+    own lists), dropped (dropped_parts), and closed in the window by a claim instead of a proof."""
     now = _now(now)
     items = store_state(root)[0]
     rows = [r for r in items.values() if r['state'] in ('open', 'blocked')]
     shut = [r for r in store_rows(root) if r.get('t') == 'close' and r['ts'] >= now - days * 86400]
+    dropped = {r['id'] for r in dropped_parts(root, now)}  # counted once, not as late too
     return {'no owner': sum(not str(r.get('owner') or '').strip() for r in rows), 'no deadline': sum(not r.get('due') for r in rows),
-            'past deadline': sum(bool(r.get('due')) and now > r['due'] and owner_kind(r.get('owner')) != 'simon' for r in rows),
-            'closed without proof': sum(bool(unproven(r.get('evidence'), items.get(r.get('id')))) for r in shut), 'records': len(rows) + len(shut)}
+            'past deadline': sum(bool(r.get('due')) and now > r['due'] and owner_kind(r.get('owner')) != 'simon' and r['id'] not in dropped for r in rows),
+            'dropped': len(dropped), 'closed without proof': sum(bool(unproven(r.get('evidence'), items.get(r.get('id')))) for r in shut), 'records': len(rows) + len(shut)}
 
 
 def fill_records(root, now=None, dry=False):
@@ -6109,6 +6129,7 @@ def reconcile_replies(root, ledger, payload):
             repo_url = _repo_url(root) if any('/pull/' in q for q in actions) else ''
             decision_work = [dict(id='o-' + d['id'], item=d['quote'], pr=d['pr']) for d in decisions]
             scheduled_work = [dict(id='task-' + str(t['id']), item=t.get('prompt', '')) for t in tasks]
+            typed_at = {ident: t for t, _, _, ident in asks}
             with store_lock(root, blocking=False):
                 items, overrides = store_state(root)
                 ledger_work = ledger_items(ledger, session=sid, include_old=True)[0]
@@ -6121,7 +6142,7 @@ def reconcile_replies(root, ledger, payload):
                         ask = questions[ident]
                         named_ask = (re.sub(re.escape(repo_url) + r'/pull/(\d+)\b', r'#\1', ask, flags=re.I)
                                      if repo_url else ask)
-                        if not question_only(ask) and not any(
+                        if not question_only(ask) and not listed_when_typed(items, sid, typed_at[ident], ask) and not any(
                                 row.get('item') == ask or _named(row, named_ask) for row in work):
                             # A conversational answer is never a completion receipt for an untracked action.
                             action_id = 'work-' + ident
@@ -6135,6 +6156,205 @@ def reconcile_replies(root, ledger, payload):
                         stream.write(json.dumps(row) + '\n')
                         overrides[prefix + ident] = row
     return eligible and all(prefix + x[3] in overrides for x in pending)
+
+
+# ------------------------------------------------------------------ his message, part by part, when he types it (2026-12-25)
+# The record starts when the request comes in, as above. Looking back days later was wrong on 28 of 40 marks (bin/ask_audit.py).
+DROPPED_S = 86400
+RECEIPT = ('a merged pull request (#N), a commit on main, the link of the sent message, "reply <session> <HH:MM>" for the reply that '
+           'answered it, or \'his word: "<what he typed later>"\'')
+PARAGRAPH = re.compile(r"\n\s*\n|\n(?=\s*(?:[-*|]|\d+[.)])\s)")
+REPLY_AT = re.compile(r"\breply\W+([0-9a-f]{8}[0-9a-f-]*)\W+(\d{1,2}:\d{2})\b", re.I)
+HIS_WORD = re.compile(r"\bhis word\W+[\"“](.+?)[\"”]", re.I | re.S)
+
+
+def list_in_background(payload):
+    """Start the listing of a message he typed (bin/ask_audit.py typed) and return at once. Only the installed config does it, for a chat
+    that exists: a test or a worktree starts no model."""
+    try:
+        prompt, path = payload.get('prompt') or '', str(payload.get('transcript_path') or '')
+        if not (payload.get('session_id') and Path(path).is_file() and config_repo(Path(__file__).resolve().parent.parent)
+                and (own_words(prompt) or dictated(prompt))):
+            return False
+        import tempfile
+        with tempfile.TemporaryFile() as given:  # never a pipe: a long message would wait for its reader
+            given.write(json.dumps(dict({k: payload.get(k) for k in ('session_id', 'transcript_path', 'cwd', 'prompt')}, at=_now())).encode())
+            given.seek(0)
+            subprocess.Popen(['nice', '-n', '10', sys.executable, str(Path(__file__).resolve().parent / 'ask_audit.py'), 'typed'], stdin=given,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        return True
+    except Exception:  # noqa: BLE001 - his prompt goes on; the next read of his chats brings the message
+        return False
+
+
+def message_key(sid, text):
+    return hashlib.sha256((sid + '\0' + ' '.join(text.split())).encode()).hexdigest()
+
+
+def listed_messages(root):
+    """{message key: [when typed]} of every message of his that has a row."""
+    out = {}
+    for r in store_rows(root):
+        if r.get('t') == 'open' and r.get('part') == 0:
+            out.setdefault(r['source_message']['key'], []).append(r['source_message']['at'])
+    return out
+
+
+def listed_when_typed(items, sid, at, ask):
+    ask = ' '.join(ask.split())
+    return any(r.get('part') == 0 and r.get('session') == sid and abs(r['source_message']['at'] - at) <= LATE_S
+               and ask in ' '.join(r['item'].split()) for r in items.values())
+
+
+def write_message(root, sid, at, text, owner='', transcript=''):
+    """One row for his whole message, before anybody knows its parts: when they cannot be listed, this row stays."""
+    from config_events import scrub
+    key = message_key(sid, text)
+    ident = 'work-ask-' + hashlib.sha256(f'{key} {at}'.encode()).hexdigest()[:12]
+    store_add(root, dict(t='open', ts=at, id=ident, source='request', session=sid, owner=owner, item=scrub(text, limit=len(text)), next=TYPED_NEXT, pr='', part=0,
+                         source_message=dict(session=sid, at=at, key=key, transcript=transcript),
+                         next_check_at=at + DROPPED_S, due=at + DROPPED_S, proof=RECEIPT), blocking=False)
+    return ident
+
+
+def write_parts(root, ident, parts):
+    """The parts of a message take the place of its one row, in one step. `pr` stands only on a bare merge order: anywhere else the merge of
+    the pull request he names is not what he asked for."""
+    from config_events import scrub
+    with store_lock(root, blocking=False):
+        whole = store_state(root)[0].get(ident) or {}
+        if whole.get('state') != 'open':
+            return 0
+        kept = {k: whole[k] for k in ('source', 'session', 'owner', 'next', 'source_message', 'next_check_at', 'due', 'proof')}
+        for n, p in enumerate(parts, 1):
+            bare = p['type'] == 'do' and len(p['prs']) == 1 and MERGES.match(p['quote'].strip()) and not further_steps(p['quote'])
+            append_locked(root, dict(kept, t='open', ts=whole['ts'], id=f'{ident}-{n}', part=n, item=scrub(p['quote'], limit=len(p['quote'])), kind_of=p['type'],
+                                     tells=p['type'] == 'question' or bool(p.get('tells')), pr=str(p['prs'][0]) if bare else ''))
+        append_locked(root, dict(t='parts', id=ident, parts=len(parts)))
+    return len(parts)
+
+
+def final_replies(path, since, max_bytes=None):
+    """[(when, id, text)] of the replies that ended a turn in this chat after `since`, oldest first."""
+    out, index = [], _transcript_index()
+    for raw in index.reverse_lines(path, max_bytes=max_bytes):
+        try:
+            e = json.loads(raw)
+        except ValueError:
+            continue
+        at = _local(e.get('timestamp', '')) if isinstance(e, dict) else None
+        if at and at <= since:
+            break
+        if at and e.get('type') == 'assistant' and not e.get('isSidechain') and (e.get('message') or {}).get('stop_reason') == 'end_turn':
+            out.append((at, e.get('uuid') or '', index.content_text(e['message'].get('content'))))
+    return out[::-1]
+
+
+def answers(text, part):
+    """Whether one paragraph of this reply holds at least half of the words of what he wanted to know. It points at a reply and closes
+    nothing: on 25 Dec 2026 it would have closed 4 of 8 questions that nobody had answered."""
+    stems = lambda t: {w[:6] for w in _tokens(t)}  # noqa: E731
+    want = stems(part['item'])
+    return bool(want) and any(len(want & stems(p)) >= max(min(2, len(want)), (len(want) + 1) // 2) for p in PARAGRAPH.split(text))
+
+
+def settle_parts(root, sid='', now=None, max_bytes=None):
+    """Close a bare merge order by its merge, and mark a question whose words stand in a later reply as perhaps answered: it stays open,
+    and its owner is shown that reply. Returns how many it closed."""
+    if sid and not any(r.get('tells') and r['session'] == sid for r in store_rows(root)):
+        return 0  # most prompts: no second fold of the store
+    parts = [r for r in store_state(root)[0].values() if 'part' in r and r['state'] in ('open', 'blocked') and (not sid or r['session'] == sid)]
+    states, chats, done, rows = pr_states(root, {r['pr'] for r in parts if r['pr']}) if not sid else {}, {}, 0, []
+    for r in parts:
+        if states.get(r['pr']) == 'MERGED':
+            rows.append(dict(t='close', id=r['id'], ts=_now(now), evidence=f"#{r['pr']} merged"))
+            done += 1
+        elif r.get('tells') and not r.get('perhaps') and r['source_message'].get('transcript'):
+            chats.setdefault(r['source_message']['transcript'], []).append(r)
+    for path, asked in chats.items():
+        replies = final_replies(path, min(r['source_message']['at'] for r in asked), max_bytes)
+        for r in asked:
+            hit = next(((at, i) for at, i, text in replies if at > r['source_message']['at'] and answers(text, r)), None)
+            if hit:
+                rows.append(dict(t='perhaps', id=r['id'], ts=_now(now), reply=reply_link(r['session'], *hit)))
+    for row in rows:
+        store_add(root, row, blocking=False)
+    return done
+
+
+def reply_link(sid, at, uuid):
+    return f"reply {sid[:8]} {time.strftime('%H:%M', time.localtime(at))} ({uuid})"
+
+
+def perhaps_note(root, sid):
+    """[(key, line)] for the chat he asked: the questions a reply of its own perhaps answered, with the one command that closes them."""
+    if not any(r.get('t') == 'perhaps' for r in store_rows(root)):
+        return []  # most prompts: no second fold of the store
+    rows = [r for r in store_state(root)[0].values() if r.get('perhaps') and r['state'] in ('open', 'blocked') and r['session'] == sid]
+    return [('perhaps:' + r['id'], f"[{r['id']}] perhaps answered, still open: \"{' '.join(r['item'].split())[:100]}\" | {r['perhaps']}. Read that reply. Did it answer? "
+             f"obligations.py close {r['id']} [more ids] --evidence \"{r['perhaps']}\". If not, answer him now") for r in rows[:5]]
+
+
+def dropped_parts(root, now=None, perhaps=False):
+    """The parts of his messages older than a day with no owner that lives, or that nobody moved for a day. Goal 0. What waits for him or
+    for a named event stands on its own list; what a reply perhaps answered is counted apart (`perhaps`)."""
+    now = _now(now)
+    rows = [r for r in store_state(root)[0].values() if 'part' in r and r['state'] in ('open', 'blocked') and not r.get('after')
+            and owner_kind(r['owner']) != 'simon' and now - r['source_message']['at'] >= DROPPED_S and bool(r.get('perhaps')) == perhaps]
+    terms = live_terminals() if any(owner_kind(r['owner']) == 'worker' for r in rows) else None
+    return sorted((r for r in rows if now - r.get('moved', r['since']) >= DROPPED_S
+                   or owner_kind(r['owner']) == 'worker' and owner_alive(r['owner'], terms) is False), key=lambda r: r['source_message']['at'])
+
+
+def older_asks(root):
+    """How many asks he typed before the first message that was written down part by part are still open: the dropped number starts with
+    that message, and these are read by hand."""
+    rows = store_state(root)[0].values()
+    start = min((r['source_message']['at'] for r in rows if 'part' in r), default=0)
+    return sum(r['state'] in ('open', 'blocked') and 'part' not in r and only_typed(r) and r['ts'] < start for r in rows)
+
+
+def dropped_text(root, now=None, limit=None):
+    """The number, then what is counted apart from it, each by name."""
+    from shlex import quote
+    dropped, perhaps, older = dropped_parts(root, now), dropped_parts(root, now, perhaps=True), older_asks(root)
+    return ([f'Dropped: {len(dropped)} parts of his messages are over 24 hours old with no living owner or no movement (goal 0).'
+             + (f' Close each with a receipt: {RECEIPT}. Or give it an owner and next step with block.' if dropped else '')] + dropped_lines(dropped[:limit])
+            + ([f'Perhaps answered, still open: {len(perhaps)}. Read the reply; close it with that link, or answer him.'] if perhaps else [])
+            + [f"{line} | {r['perhaps']}" for r, line in zip(perhaps[:limit], dropped_lines(perhaps[:limit]))]
+            + ([f'Older, being read by hand: {older}'] if older else [])
+            + ([f'Every one: python3 ~/.agents/bin/obligations.py dropped --root {quote(str(root))}'] if limit and max(len(dropped), len(perhaps)) > limit else []))
+
+
+def dropped_lines(rows):
+    return [f"- {r['id']} | {time.strftime('%d %b %H:%M', time.localtime(r['source_message']['at']))} | {r['owner']} | {' '.join(r['item'].split())[:100]}" for r in rows]
+
+
+def on_main(root, sha):
+    """Whether this commit is on the main branch of the project or of the config."""
+    for repo in (root, Path(os.environ.get('AGENT_HOME', Path.home() / '.agents'))):
+        for branch in ('origin/HEAD', 'origin/main', 'origin/master'):
+            if subprocess.run(['git', '-C', str(repo), 'merge-base', '--is-ancestor', sha, branch], capture_output=True, timeout=30).returncode == 0:
+                return True
+    return False
+
+
+def no_receipt(root, evidence, row):
+    """Why this closes no part of his message, or ''. Everything but the link of a sent message is looked up; a sentence that says it is
+    done closes nothing."""
+    import ask_audit
+    asked = row['source_message']['at']
+    if any('github.com/' not in u or ON_THE_PR.search(u) for u in URL_RE.findall(evidence)):
+        return ''
+    if 'MERGED' in pr_states(root, PR_REF_RE.findall(evidence)).values() or any(on_main(root, s) for s in SHA_RE.findall(evidence)):
+        return ''
+    named, word = REPLY_AT.search(evidence), HIS_WORD.search(evidence)
+    if named and any(time.strftime('%H:%M', time.localtime(at)) == named[2].zfill(5) for path in ask_audit.PROJECTS.glob(f'*/{named[1]}*.jsonl')
+                     for at, _, _ in final_replies(path, asked)):
+        return ''
+    if word and any(m['t'] > asked and ask_audit.flat(word[1]) in ask_audit.flat(m['text']) for m in ask_audit.read_chats(root, asked, _now())[0]):
+        return ''
+    return 'only a receipt closes a part of his message: ' + RECEIPT
 
 
 def ask_verdicts(asks, ledger_text, now=None, overrides=None):
@@ -6285,7 +6505,8 @@ def needs_source_matches(row, ask, root):
     work_id = 'work-' + ask_id_
     native_work = (row.get('id') == work_id and row.get('source') == 'request' and
                    row.get('session') == session and row.get('item') == text)
-    return (native_work or ask_id_ == row['id'] or
+    listed = 'part' in row and row.get('session') == session and ' '.join(row['item'].split()) in ' '.join(text.split())
+    return (native_work or listed or ask_id_ == row['id'] or
             bool(re.search(r'(?<![\w-])' + re.escape(row['id']) + r'(?![\w-])', _strip_quoted(text), re.I)))
 
 
@@ -7095,6 +7316,8 @@ def main(argv):
     rc.add_argument("--days", type=float, default=1, help="how far back closes are read")
     rc.add_argument("--fill", action="store_true", help="once: write the missing parts of old open rows, deadlines from today on")
     rc.add_argument("--dry-run", action="store_true", help="with --fill: only count")
+    dp = sub.add_parser("dropped", help="each part of his messages over a day old with no living owner or no movement")
+    dp.add_argument("--root")
     ss = sub.add_parser("status", help="the explicit full inventory check: one markdown row per pending task by priority")
     ss.add_argument("--root")
     ss.add_argument("--plan", help="default: the workspace's active dashboard plan")
@@ -7234,6 +7457,9 @@ def main(argv):
                 print(f"- {dt.datetime.fromtimestamp(r['ts']).strftime('%d %b %H:%M')} [{r['verdict']}] {r['ask']}")
             print(f"{len(rows)} ask(s)" + (" with no closing verdict" if a.open else ""))
         return 1 if a.open and rows else 0
+    if a.cmd == "dropped":
+        print("\n".join(dropped_text(_root(a.root, explicit=True))))
+        return 0
     if a.cmd == "records":
         for root in [_root(a.root, explicit=True)] if a.root else store_roots():
             if a.fill:
@@ -7306,6 +7532,10 @@ def main(argv):
         weak = next((w for i in ids if a.cmd == 'close' and (w := unproven(why, items.get(i)))), '')
         if weak:
             raise SystemExit(f'close: {weak}. Give what shows it: {PROOF}')
+        for part in [o for i in ids for o in items.values() if a.cmd == 'close' and 'part' in o and i in (o['id'], '#' + (o['pr'] or '-'))]:
+            missing = no_receipt(root, why, part)
+            if missing:
+                raise SystemExit('close: ' + missing)
         if any(items.get(i, {}).get('source') == 'symptom' for i in ids):
             raise SystemExit('symptom closure requires consecutive live observations via observe')
         if a.cmd == 'close' and any(items.get(i, {}).get('source') == 'product' for i in ids):

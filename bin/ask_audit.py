@@ -96,6 +96,7 @@ COMMAND = re.compile(r"<command-(?:message|name)>[\s\S]*?</command-(?:message|na
 TYPED_COMMAND = re.compile(r"<command-name>\s*(/[\w:.-]+)\s*</command-name>(?=[\s\S]*?<command-args>\s*[^\s<])", re.I)
 PASTE_TAG = re.compile(r"</?pasted_content\b[^<>]*>")
 WORD = re.compile(r"[A-Za-z][A-Za-z0-9'-]{2,}|\d{3,}")
+FAULT = re.compile(r"\b(?:(?:do|does|did|is|are|was|has|have|wo)n|can)['’]?t\b|\b(?:cannot|not work\w*|broken|bugs?|errors?|wrong|missing|stuck|fail(?:s|ed)?|crash\w*)\b", re.I)
 IMPOSSIBLE = re.compile(r"\b(?:not possible|impossible|can(?:no|')t be done|won't (?:help|work)|does(?:n't| not) (?:exist|offer|allow|support|share)|only (?:enrolls?|signs|works for))\b", re.I)
 LINK = re.compile(r"https?://(?!(?:www\.)?github\.com)")  # GitHub's own state is read there, not in a report
 MESSAGE_LINK = re.compile(r"https://[\w-]+\.slack\.com/archives/\w+/p(\d{10})\d{5,6}\b")  # the link holds the second it was sent
@@ -184,8 +185,11 @@ def his_words(row):
     else:
         return ""
     raw = getattr(typed_messages, "CUT_RELAY_RE", NOISE).sub("", COMMAND.sub(" ", TYPED_COMMAND.sub(r" \1 ", NOISE.sub("", raw)))).strip()
+    paste = obligations.ONE_PASTE.fullmatch(raw)  # a long send arrives as one paste; words of his beside a paste make the message his
+    opens = paste[1].strip() if paste else raw
     if (not raw or raw.startswith("SESSION WAKE [") or intent_intake.peer_transport_only(raw)
-            or typed_messages.TEST_HOME_RE.search(raw) or obligations.PEER_OPENER.search(raw) or typed_messages.AGENT_NAME_RE.match(raw) or agent_sends.noted(raw, epoch(row.get("timestamp")))):
+            or typed_messages.TEST_HOME_RE.search(raw) or obligations.PEER_OPENER.search(opens) or typed_messages.AGENT_NAME_RE.match(opens)
+            or typed_messages.WORKER_REPORT_RE.match(opens) or agent_sends.noted(raw, epoch(row.get("timestamp")))):
         return ""
     return PASTE_TAG.sub("", raw).strip()
 
@@ -262,7 +266,7 @@ def read_chats(root, since, until):
                     briefs.append({"t": t, "sid": path.stem, "text": text, "kind": "brief"})
                 if not brief and since <= t <= until and (round(t), text) not in seen:  # a resumed chat repeats its history
                     seen.add((round(t), text))
-                    mine.append({"t": t, "sid": path.stem, "text": text, "origin_root": origin_root})
+                    mine.append({"t": t, "sid": path.stem, "text": text, "origin_root": origin_root, "transcript": str(path)})
         said += mine
         replies += briefs + (answers if mine else [{**r, "kind": "report"} for r in answers if LINK.search(r["text"])])
     said.sort(key=lambda m: m["t"])
@@ -941,6 +945,75 @@ def list_asks(said, model, meter, memory):
     return [{"id": f"a{n}", **a} for n, a in enumerate(asks, 1)], [m["id"] for m in said if m["id"] not in listed]
 
 
+def list_parts(text, model, now):
+    """The parts of one message from one call of the smallest model, or None when its one row must stay: no answer, a quote that is not
+    his words, a message too long to read whole, or "nothing" for a message that reads like an ask. What it left out becomes one more part."""
+    if len(text) > BATCH_CHARS:
+        return None
+    meter = {"not his words": 0}
+    got, _ = model(LIST_RULES, f"=== m1 | {local(now)} ===\n{text}", "mechanic")
+    found = [a for _, a in read_asks(got, {"m1": {"id": "m1", "text": text}}, meter)]
+    return None if got is None or meter["not his words"] else whole_list(text, found)
+
+
+def reads_like_an_ask(text):
+    return "?" in text or bool(obligations.ASKS.search(text) or FAULT.search(text))
+
+
+def whole_list(text, parts):
+    """These parts and, as one more, the lines that read like an ask or a fault and stand in no part; None when no part is there but the
+    message reads like an ask. In Dec 2026 a fault he named between the lines of another subject was listed by nobody."""
+    if not parts:
+        return None if reads_like_an_ask(text) else []
+    quotes, left = [flat(a["quote"]) for a in parts], []
+    for line in text.splitlines():
+        words = set(flat(line).split())
+        if (len(words) >= 4 and reads_like_an_ask(line) and not any(q in flat(line) or flat(line) in q for q in quotes)
+                and all(len(words & set(q.split())) * 2 < len(words) for q in quotes)):
+            left.append(line.strip())
+    return [*parts, {"quote": " / ".join(left)[:400], "type": "do", "tells": False, "prs": []}] if left else parts
+
+
+def typed(payload, model=auditor.model):
+    """His message, written down while his prompt goes on (bin/obligations.py list_in_background): one row for all of it first, then a
+    row for each part in its place. Returns the id of the message, '' when it is not his or asks nothing by its form."""
+    at, sid = payload["at"], payload["session_id"]
+    stamp = dt.datetime.fromtimestamp(at, dt.timezone.utc).isoformat()
+    text = his_words({"type": "user", "timestamp": stamp, "message": {"content": payload["prompt"]}})
+    if not obligations.own_words(text) or text.startswith(sub_brief()) or sid in worker_chats():
+        return ""
+    root = obligations._root(payload.get("cwd"))
+    ident = obligations.write_message(root, sid, at, text, os.environ.get("HC_TERMINAL_ID", ""), payload["transcript_path"])
+    parts = None if quota_resume.soft_stop("claude") else list_parts(text, model, at)
+    if parts is not None:
+        obligations.write_parts(root, ident, parts)
+    return ident
+
+
+def missed_when_typed(said, asks, now):
+    """The messages the prompt hook did not bring (20 of 517 on 23 to 25 Dec 2026) get their rows from the list this run made. Nothing
+    from before the first message that was written down when he typed it. Returns how many."""
+    kept, count = {}, 0
+    for m in said:
+        root = m.get("origin_root")
+        if not root or now - m["t"] < obligations.LATE_S or not obligations.own_words(m["text"]):
+            continue
+        have = kept.setdefault(root, obligations.listed_messages(root))
+        if not have or m["t"] < min(t for times in have.values() for t in times):
+            continue
+        times = have.setdefault(obligations.message_key(m["sid"], m["text"]), [])
+        if any(abs(t - m["t"]) <= obligations.LATE_S for t in times):
+            continue
+        ident = obligations.write_message(root, m["sid"], m["t"], m["text"], transcript=m.get("transcript", ""))
+        times.append(m["t"])
+        mine = [a for a in asks if a["from"] == m["id"]]
+        parts = None if any(a["state"] == "unread" for a in mine) else whole_list(m["text"], mine)
+        if parts is not None:
+            obligations.write_parts(root, ident, parts)
+        count += 1
+    return count
+
+
 def alone(quote):
     """The ask without its opening filler; '' when it holds a second one, which a message or a reply would not prove."""
     rest = OPENER.sub("", quote)
@@ -991,6 +1064,19 @@ def over(ask, proof):
     return any(d["t"] > ask["t"] and (d["kind"] == "his" or d["kind"] == "pr" and d["state"] == "closed, not merged") for d in proof)
 
 
+def ordered(ask, pr, docs):
+    """His own orders to merge this pull request, typed with the hold or after it and before the merge: that merge ended the hold."""
+    return [d for d in docs if d["kind"] == "his" and ask["t"] <= d["t"] <= pr["t"] and typed_messages.explicit_order(d["text"], str(pr["number"]))]
+
+
+def with_orders(ask, named, proof):
+    """The proof named for a hold, with his merge orders beside each merged pull request in it: the model seldom names them."""
+    if ask["type"] != "hold":
+        return named
+    orders = [o for d in named if d["kind"] == "pr" and d["state"] == "merged" for o in ordered(ask, d, proof.docs.values())]
+    return list({d["id"]: d for d in [*named, *orders]}.values())
+
+
 def holds(ask, state, proof, until):
     """'' when this proof carries this state, else what is wrong with it. The model points, this decides."""
     later = [d for d in proof if d["t"] > ask["t"]]
@@ -1029,7 +1115,7 @@ def holds(ask, state, proof, until):
                 return "no commit and no row keeps this rule"
             counted = any(d["kind"] == "count" for d in later) or not ON_REPLIES.search(" ".join([ask["quote"], ask["ask"], *ask["words"]]))
             return "" if counted else "the rule is written, nobody counts whether the replies follow it"
-        broken = [d["id"] for d in later if d["kind"] == "pr" and d["state"] == "merged"]
+        broken = [d["id"] for d in later if d["kind"] == "pr" and d["state"] == "merged" and not ordered(ask, d, proof)]
         return "only a hold can be kept" if ask["type"] != "hold" else f"called kept, but {', '.join(broken)} merged after it" if broken else ""
     if state == "dropped":
         his = [d for d in later if d["kind"] == "his"]
@@ -1047,6 +1133,9 @@ def judge(every, proof, until, model, meter, memory):
     asks, found, left_out = [], {}, {}
     for a in every:
         kept = memory.verdicts.get(a["key"])
+        if kept and a["type"] == "hold" and kept["said"] == "kept" and kept["state"] == "missing" and not holds(
+                a, "kept", with_orders(a, [proof.docs[i] for i in kept["proof"] if i in proof.docs], proof), until):
+            kept.update(state="kept", why=kept["why"].partition(" (called kept")[0])  # only the code had called it broken
         settled = kept and kept["state"] in SETTLED and (kept["state"] != "done" or a["type"] not in ("rule", "hold"))  # a rule can break again
         if settled and kept["state"] == "dropped":  # kept from a time when a "wait" could pass as one
             settled = not holds(a, "dropped", [proof.docs[i] for i in kept["proof"] if i in proof.docs], until)
@@ -1087,7 +1176,7 @@ def judge(every, proof, until, model, meter, memory):
         named = [shown[p] for p in dict.fromkeys(ids + [f"PR#{n}" for n in a["prs"]]) if p in shown]
         about = [f"PR#{n}" for d in named if d["kind"] in ("row", "worker") for n in re.findall(r"(?:#|/pull/)(\d{3,})", d["text"])]
         named += [proof.docs[p] for p in dict.fromkeys(about) if p in proof.docs and p not in {d["id"] for d in named}]
-        return named
+        return with_orders(a, named, proof)
 
     # One additional round, only when title-only proof hid an open PR's question.
     follow = []
@@ -1145,7 +1234,7 @@ def judge(every, proof, until, model, meter, memory):
             near = {d["id"]: d for d in [*found[a["id"]], *named]}
             memory.show({k: x for k, x in a.items() if k != "id"}, [{**d, "whole": d["text"]} if "room" in d and "whole" in d else d for d in near.values()], until)
             looked = a in short_of
-            memory.verdicts[a["key"]] = {"seen": seen(list(near.values()), until), "context": [d["id"] for d in near.values() if d["kind"] == "pr" and "room" not in d],
+            memory.verdicts[a["key"]] = {"seen": seen(list(near.values()), until), "context": [d["id"] for d in near.values() if "room" not in d and (d["kind"] == "pr" or d["kind"] == "his" and a["type"] == "hold")],
                                           **({"again": [d["id"] for d in near.values() if "room" in d], "day": len(proof.after(a, DAY))} if looked else {}),
                                           **{k: a[k] for k in ("state", "proof", "why", "said", "step")}}
     return every
@@ -1491,6 +1580,10 @@ def one_run(a, until):
         meter.update(opened=len(opened), closed=len(closed), handed=told, nobody_there=nobody)
     if not words:
         try:
+            meter["written late"] = missed_when_typed(said, asks, time.time())
+        except OSError as error:  # a busy store: the next run brings them
+            meter["written late"] = type(error).__name__
+        try:
             meter["loops"] = loops(a.root, until, file)
         except (Exception, SystemExit) as error:  # the asks still count; the run says that this part did not
             meter["loops"] = {"error": f"{type(error).__name__}: {error}"[:200]}
@@ -1516,6 +1609,7 @@ def main(argv=None):
     k.add_argument("--root", required=True)
     k.add_argument("--every", type=float, default=2, help="hours between two runs")
     k.add_argument("--file", action="store_true")
+    sub.add_parser("typed", help="write down one message he just typed, part by part (the prompt hook's JSON on stdin)")
     n = sub.add_parser("report")
     n.add_argument("--days", type=float, default=7)
     w = sub.add_parser("works").add_subparsers(dest="action", required=True)
@@ -1547,6 +1641,9 @@ def main(argv=None):
     a = p.parse_args(argv)
     if a.cmd == "works":
         return works(a)
+    if a.cmd == "typed":
+        typed(json.load(sys.stdin))
+        return 0
     if a.cmd != "run":
         return {"tick": tick, "report": report}[a.cmd](a)
     asks, meter = one_run(a, epoch(a.until) or time.time())
