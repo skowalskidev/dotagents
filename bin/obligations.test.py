@@ -4082,6 +4082,18 @@ def quiet_lists_contract():
     product = dict(source='product', item='Verify merged PR #9 on production', next='run its Smoke lines on production')
     check(not ob.live_risk(product) and ob.live_risk(dict(product, item='Verify the refund of PR #9')) and ob.live_risk(dict(item='the site is down', next='read prod')),
           "a PR check's own words are no live risk")
+    for text in ('a customer sees the orders of another customer', 'the API key is in the public repo', 'the database lost 40 orders', 'the site is down for all users', 'users locked out of their accounts'):
+        check(ob.live_risk(dict(item=text)), f'{text!r} waits for a window')
+    for text in ('the download button is grey', 'write down the numbers', 'scroll down on the account page', 'another try of the export'):
+        check(not ob.live_risk(dict(item=text)), f'{text!r} reads as a live risk')
+    for text, waits in (("wait for Simon's word", True), ('wait for his answer', True), ('merge after Simon says yes', True), ('blocked by Simon', True), ('Simon: yes or no to #12', True),
+                        ('no need for Simon', False), ('do not wait for Simon', False), ('Simon: said yes, run the refund', False), ('Simon has approved it, merge now', False), ('read the report', False)):
+        check(ob.waits_for_his_answer(dict(owner='orchestrator', next=text)) == waits, f'{text!r}: waits is not {waits}')
+    root = fresh()
+    order.write_text(json.dumps({'quiet': True, 'until': None}))
+    add(root, 'plain')
+    with patch.object(ob, 'live_risk', side_effect=ValueError('unreadable')):
+        check(told(root, clock('09:00:00')) == [['plain']], 'a fault of the filter stops the list')
 
 
 real = ob.dropped_parts

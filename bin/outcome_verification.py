@@ -66,7 +66,7 @@ NO_RESULT = re.compile(r"(?:(?:the|his|asks?|ask's|asked|intended|expected|reque
                        r"(?:holds?|works?|(?:is|are|was) (?:met|done|delivered|right))(?: as (?:asked|intended|expected))?(?: in (?:real|actual) use)?"
                        r"|delivered(?: as asked)?", re.I)
 # Waiting to see whether he says it again reads his patience, not the result: 21 rows waited for only that (25 Dec 2026).
-WATCHES_HIM = re.compile(r"(?:read |see |watch )?(?:whether|if) (?:he|she|they|the user|the owner|[A-Z]\w+) (?:repeats?|corrects?|complains?|asks?|objects?|says?)\b"
+WATCHES_HIM = re.compile(r"(?:read |see |watch )?(?:whether|if) (?:he|she|they|the user|the owner|Simon) (?:repeats?|corrects?|complains?|asks?|objects?|says?)\b"
                          r"(?:(?:,| or| and|,? nor) (?:repeats?|corrects?|complains?|asks?|objects?|says?))*(?: (?:about|for|to|the|it|that|this|again|question|ask|same|thing|answer|anything|once|more)\b)*", re.I)
 MISSED = 'observation deadline missed'
 CLOSED = ('observed', 'unnamed')  # `unnamed`: closed because no result was named; never a pass
@@ -1191,15 +1191,17 @@ def builder_of(row):
 
 
 def silent_reader(row, now):
-    """Is a log this row's only reader, and will nothing write to it any more? Its file is gone, or nobody wrote to it for a day and the
-    row's date passed. One reading, good or bad, and the reader decides; so does a log that is still written to."""
-    if row.get('criteria') or row.get('placement') or not row.get('live_log') or any(is_reading(h) for h in row['history']):
+    """Is a log this row's only reader, and will nothing write to it any more? The row's date has passed, and the file is gone or got no
+    line for a day with every line in it read. One reading, good or bad, and the reader decides; so do a line nobody read yet, a log
+    that is still written to and one that does not exist yet."""
+    if (row.get('criteria') or row.get('placement') or not row.get('live_log') or now < first_due(row)
+            or any(is_reading(h) for h in row['history'])):
         return False
     try:
-        written = os.stat(row['live_log']).st_mtime
+        log = os.stat(row['live_log'])
     except FileNotFoundError:
         return True
-    return now-written > 86400 and now >= first_due(row)
+    return now-log.st_mtime > 86400 and log.st_size <= row.get('offset', 0)
 
 
 def judge(ident, result, evidence, now=None):
@@ -1220,7 +1222,10 @@ def judge(ident, result, evidence, now=None):
         raise ValueError('this session built the landing; a reader that did not build it judges it')
     with transaction() as data:
         row = data[resolve_ident(data, ident)]
-        if (row.get('criteria') or row.get('live_log') or row.get('placement')) and not silent_reader(row, now):
+        ended = silent_reader(row, now)
+        if ended and row['session'] == 'config' and not builder:
+            raise ValueError('its log ended and nobody knows which session built this landing, so nobody can prove that another one judges it: reset it with a new reader')
+        if (row.get('criteria') or row.get('live_log') or row.get('placement')) and not ended:
             passed = {c['id'] for c in row.get('criteria') or []
                       if sum(h['result']=='pass' for h in c.get('checks',[])) >= c.get('required_observations',row['required'])
                       and not any(h['result']=='fail' for h in c.get('checks',[]))}

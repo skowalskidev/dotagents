@@ -445,11 +445,13 @@ def closed_later(lines, name, alone, head=None, carry=None):
 
 
 def without_unwalked(text):
-    """The text without the lines that say one old build was not walked, and nothing else."""
+    """The text without the lines that say one old build was not walked, and nothing else: once with an empty line in their place, which
+    keeps two tables apart, and once with none, which keeps one table whole. A failure in either reading counts."""
     def unwalked(line):
         said = OLD_BUILD.fullmatch(line.strip().lstrip("-*+ ").strip("*_` "))
         return said and said[1].upper() == "BLOCKED" and NOT_WALKED.fullmatch(said[2])
-    return "\n".join("" if unwalked(ln) else ln for ln in text.splitlines()).strip()  # an empty line keeps two tables apart
+    lines = [None if unwalked(ln) else ln for ln in text.splitlines()]
+    return ["\n".join(ln or "" for ln in lines).strip(), "\n".join(ln for ln in lines if ln is not None).strip()]
 
 
 def check_own_verdicts(found, body, missing, head=None, carry=None):
@@ -465,7 +467,7 @@ def check_own_verdicts(found, body, missing, head=None, carry=None):
         names = own_failures(text, head, carry, row in ("Value safety", "Security"))
         if names and not any(isinstance(m, Seen) and not isinstance(m, Unproven) and m.startswith(row + ":") for m in missing):
             if (any(isinstance(m, Unproven) and m.startswith(row + ":") for m in missing)
-                    and not own_failures(without_unwalked(text or ""), head, carry, row in ("Value safety", "Security"))):
+                    and not any(own_failures(rest, head, carry, row in ("Value safety", "Security")) for rest in without_unwalked(text or ""))):
                 continue  # the build nobody walked has its own row; the rest reads as it would without that line
             out.append(Seen(f"{row}: it records FAIL, BLOCKED or not verified itself ({'; '.join(n[:50] for n in names[:3])}); repair it, read it "
                             "again and write the PASS with this head behind it"))
@@ -864,7 +866,7 @@ def check_installed_builds(safety, light=False, contracts=()):
                        "'Installed builds: not reached, <why>' line")
     for ln, verdict, rest in [(ln, *said) for ln in text.splitlines() for said in OLD_BUILD.findall(ln)]:
         if verdict.upper() == "BLOCKED":
-            missing.append((Seen if without_unwalked(ln) else Unproven)("Deploy safety: an installed build was not walked (BLOCKED" + rest.rstrip()[:120]
+            missing.append((Seen if any(without_unwalked(ln)) else Unproven)("Deploy safety: an installed build was not walked (BLOCKED" + rest.rstrip()[:120]
                                 + "); record the gate BLOCKED, never PASS"))
     if not WAITS.search(text):
         missing.append("Deploy safety: no 'Waits for the new build:' line (the behaviours gated on the new "

@@ -282,7 +282,8 @@ SYMPTOM_NEXT = 'Bind the reported live surface and check owner'       # the same
 TYPED_DAILY = True  # on since the Orchestrator has been through the backlog of 24 Dec 2026, so that the first list is short
 TYPED_NAMED = 40  # of the daily list; the rest is counted and stays on the list
 QUIET_LISTS = True  # an Orchestrator gets the "rows new or changed" list in the windows of bin/quiet_reports.py; its `off` command ends that
-RISK_WORDS = r'money|passwords?|secrets?|credentials?|leak(?:s|ed|ing)?|data loss'  # with agent_setup.deep_text, for live_risk
+RISK_WORDS = (r'money|passwords?|secrets?|credentials?|api keys?|leak(?:s|ed|ing)?|data loss|lost \d+|lost (?:orders?|rows?|records?|data)|locked out|'
+              r"(?:another|other|someone else's) (?:customer|user|account|client)'?s?|outage|(?:is|are|was|were|went|goes) down")  # with agent_setup.deep_text, for live_risk
 REPORT_MAX = 4000  # characters of a worker's report that are kept; one that fills it was cut
 ALERT_OLD_S = 86400  # told for the first time after a day: backlog, not news
 ALERT_NAMED = (20, 5)  # of one summary: his asks, then the rest
@@ -2989,6 +2990,21 @@ def live_risk(row):
     return bool(agent_setup.deep_text(text) or re.search(r'(?i)\b(?:' + words + r')\b', text))
 
 
+HIS_ANSWER = re.compile(r"\b(?:waits?|waiting|awaits?|awaiting|needs?|pending|blocked)\b[^.;\n]{0,30}\b(?:his|simon'?s?) (?:answer|word|yes|ok|decision|approval|reply)\b"
+                        r"|\b(?:after|once|when|until|if) (?:simon|he) (?:says?|decides?|answers?|confirms?|approves?|replies)\b", re.I)
+NOT_WAITING = re.compile(r"\b(?:no|not|never|nothing|without|don't|doesn't)\b[^.;\n]{0,25}\b(?:simon|his)\b|\bsimon\s*:\s*(?:he )?(?:said|answered|approved|confirmed|typed|yes\b(?! or))\b"
+                         r"|\b(?:simon|he) (?:has )?(?:said|answered|approved|confirmed)\b", re.I)
+
+
+def waits_for_his_answer(row):
+    """Does the list to an Orchestrator hold this row while he sleeps? Only one that plainly waits for his answer; a next step that says
+    nobody waits, or that he answered, goes out."""
+    if owner_kind(row.get('owner')) == 'simon':
+        return True
+    step = row.get('next') or ''
+    return bool(waits_on_simon(row) or HIS_ANSWER.search(step)) and not NOT_WAITING.search(step)
+
+
 def alert_overdue(root, send, now=None):
     """One summary for each session a project's rows go to: the Sub-orchestrator whose area holds a row, else the
     Orchestrator of the profile of the chat it came from, else the root's own (bin/agent_roles.py home). A row an area
@@ -3117,8 +3133,11 @@ def alert_overdue(root, send, now=None):
         gap = 0 <= now-last < ALERT_GAP_S
         if quiet and target != CONFIG_CONTACT and not target.startswith(AREA_TARGET):
             window, asleep, dropped = quiet
-            kept = [i for i in items if i[0]['id'] in dropped  # what waits for his answer names money or production more often than not
-                    or (window is not None and not asleep if waits_on_simon(i[0]) else window is not None or live_risk(i[0]))]
+            try:
+                kept = [i for i in items if i[0]['id'] in dropped  # what waits for his answer names money or production more often than not
+                        or (window is not None and not asleep if waits_for_his_answer(i[0]) else window is not None or live_risk(i[0]))]
+            except Exception:  # noqa: BLE001  a row the filter cannot read stops no list: all of it goes, as before
+                kept = items
             if len(kept) < len(items): out['held'] = 1
             if not kept: continue
             items = kept

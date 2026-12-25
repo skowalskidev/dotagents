@@ -883,11 +883,11 @@ class PastTheirDate(unittest.TestCase):
 
     def test_waiting_to_see_whether_he_says_it_again_is_no_observation(self):
         ident=self.add('watch',within_h=48)
-        for words in ('whether he repeats or corrects the question','see whether Alex asks again.','if he complains about it','Whether the user corrects the answer'):
+        for words in ('whether he repeats or corrects the question','see whether Simon asks again.','if he complains about it','Whether the user corrects the answer'):
             with self.assertRaisesRegex(ValueError,'only watches the person'):
                 outcome.park(ident,'orchestrator',now=200,by=200+86400,**{**self.WAIT,'next_observation':words})
         self.assertNotIn('waiting',outcome.read()[ident])
-        for words in ('read the export page','the next 3 messages that repeat a decision ask restate it in full','whether he repeats the export, read in the access log'):
+        for words in ('read the export page','whether checkout asks for it again','whether onboarding repeats the question','the next 3 messages that repeat a decision ask restate it in full','whether he repeats the export, read in the access log'):
             outcome.park(ident,'orchestrator',now=200,by=200+86400,**{**self.WAIT,'next_observation':words})
             self.assertEqual(outcome.read()[ident]['waiting']['next'],words)
 
@@ -961,12 +961,16 @@ class PastTheirDate(unittest.TestCase):
         def row(name,age,within_h=24,**fields):
             log=self.home/(name+'.log');log.write_text('started\n');os.utime(log,(10*day-age,)*2)
             ident=self.add(name,live_log=str(log),within_h=within_h);self.old(ident,**fields);return ident,log
-        for name,age,fields in (('written',3600,{}),('not-due',2*day,dict(within_h=11*24)),
+        for name,age,fields in (('written',3600,{}),('not-due',2*day,dict(within_h=11*24)),('not-there-yet',2*day,dict(within_h=11*24)),('unread',2*day,{}),
                                 ('read',2*day,dict(history=[dict(result='fail',at=200)])),('counted',2*day,dict(criteria=[dict(id='x',checks=[])]))):
             ident,log=row(name,age,**fields)
-            if name=='counted':log.unlink()
+            if name in ('counted','not-there-yet'):log.unlink()
+            if name=='unread':log.write_text('started\nthe export failed\n');os.utime(log,(8*day,)*2)
             with self.subTest(name),self.assertRaisesRegex(ValueError,'has a reader'):outcome.judge(ident,'holds','report.md:1',now=10*day)
-        still,_=row('still',2*day);gone,log=row('gone',0,within_h=11*24);log.unlink()
+        still,_=row('still',2*day);gone,log=row('gone',0);log.unlink()
+        landed,_=row('landed',2*day,session='config',real_use_plan={})
+        with mock.patch.object(outcome,'running_session',return_value='me'),mock.patch.object(outcome,'builder_of',return_value=''),\
+             self.assertRaisesRegex(ValueError,'nobody knows which session built'):outcome.judge(landed,'holds','report.md:1',now=10*day)
         for ident in (still,gone):
             with self.assertRaisesRegex(ValueError,'evidence that exists'):outcome.judge(ident,'holds','missing.md:1',now=10*day)
             self.assertEqual(outcome.judge(ident,'holds','report.md:1',now=10*day)['state'],'observed')
