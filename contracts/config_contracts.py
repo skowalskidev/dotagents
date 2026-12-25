@@ -4335,6 +4335,7 @@ CONTRACTS: dict[str, dict] = {
                      "Lists each branch bin/config_branches.py reports adoptable (no live owner, idle past ADOPT_AFTER_HOURS) under an ADOPTABLE heading with the adopt, merge-main, land or supersede-with-evidence steps, so an ownerless draft is never left as a note a later session skips.",
                      "Refreshes bin/agent_runtime.py subscriptions in the background on every session and machine and adds a SUBSCRIPTION LOGIN LOST block from the last finished check when Claude Code or Codex lost its subscription login; silent when both are signed in.",
                      "Runs the look, health, landable, waiting and adoptable reads side by side under ONE budget counted from its first line (6 s, AGENT_START_BUDGET_S); a read still running shows its last finished result, marked with its time and without branches landed since, so 50 unlanded branches never push the start past the 10 s hook cap (bin/config_health.test.py startup).",
+                     "Runs the link repair and bin/settings_split.py session-start under that same budget, as one read, and the supervisor line as another; with commits to bring in, the other reads start only after it ended or the budget is spent.",
                      "Prints every alert before the out-of-sync and branch lists, because Claude Code keeps only the first 2,000 characters of a hook text over 10,000.",
                      "Runs no network or CLI status read in line: the fetch and the subscription check run in the background, so a hung read never holds the start to the 10 s hook cap.",
                      "Runs bin/nightly_learning.py session-line and adds its line (the newest morning summary once, a LEARNING LAG alarm past the lag SLO, or a NIGHTLY LEARNING STALE warning) for the first reply; silent otherwise.",
@@ -5360,6 +5361,34 @@ KPI_HOMES = {
         'EXAMPLE: a new text colour is one edit, one check, one commit.': (
             {'home': 'KPIS.md', 'reason': 'definition'},
         ),
+        'DO let the first item go before everything else on every machine: lower heavy steps and config checks wait while it uses one.': (
+            {'home': '`references/parallelization.md` § Place tasks across machines', 'phrase': 'and a config check waits between two criteria'},
+        ),
+        'DO work out a promised time from measured steps, side by side where they can be. A time past twice the sum names the step that holds it.': (
+            {'home': '`references/parallelization.md` § Place tasks across machines', 'phrase': 'DO work out a time before you promise it'},
+        ),
+        'DO make a proof a condition only when a named risk of this change needs it. Money, access, the pay path and small screens keep theirs.': (
+            {'home': '`references/testing-strategy.md` § A merge order waives evidence-only rows', 'phrase': "DON'T start a film or a picture set for an ordered merge"},
+        ),
+        'DO run tests on GitHub when it can run them. Ours are for a diagnosis, a walk, a simulator or a database.': (
+            {'home': '`references/testing-strategy.md` § Defects first', 'phrase': "DO let the pull request's own run on GitHub be the pass"},
+            {'home': '`references/parallelization.md` § Place tasks across machines', 'phrase': "DON'T run on our machines what GitHub can run."},
+        ),
+        "DON'T run a check again on content that passed it, in any chat or folder.": (
+            {'home': '`references/testing-strategy.md` § Double tap', 'phrase': "DON'T rerun a suite that already passed on the same tree"},
+        ),
+        "DO cut a step over 60 minutes into parts. One that cannot be cut says why and starts an hour after the first item's last step.": (
+            {'home': '`references/parallelization.md` § Place tasks across machines', 'phrase': 'DO cut a step over 60 minutes into parts.'},
+        ),
+        'EXAMPLE: tests take 8 minutes and a deploy 3 to 7, so "ready around 13:00" at 04:00 was wrong.': (
+            {'home': 'KPIS.md', 'reason': 'definition'},
+        ),
+        'TEST: minutes the first item waited for a machine = 0; promised times over twice their sum without a named step = 0.': (
+            {'home': 'KPIS.md', 'reason': 'number'},
+        ),
+        'TEST: checks repeated on content that passed = 0.': (
+            {'home': 'KPIS.md', 'reason': 'number'},
+        ),
     },
     'Observability and monitoring': {
         'DO watch production after every deploy, and every machine: processor, memory, idle or overloaded.': (
@@ -5464,6 +5493,18 @@ KPI_HOMES = {
         ),
         'EXAMPLE: turning off an A/B test arm.': (
             {'home': 'KPIS.md', 'reason': 'definition'},
+        ),
+        'DO work in this order: production broken or money wrong; what he named first; the largest expected gain in LTV:CAC and revenue per user for the work left; the rest.': (
+            {'home': '`references/parallelization.md` § Place tasks across machines', 'phrase': 'Order: a break, his words, a number, a sales step without one, no sales effect.'},
+        ),
+        "DON'T let an item without a number go first by itself. It ranks last and is called that.": (
+            {'home': '`references/parallelization.md` § Place tasks across machines', 'phrase': 'one without a number never is.'},
+        ),
+        'DO give every open item buyers a week: measured, or an estimate with its source, or "no sales effect". Never an invented lift.': (
+            {'home': '`references/parallelization.md` § Place tasks across machines', 'phrase': 'DO give every open item its number'},
+        ),
+        "TEST: the first three items' share of machine time goes up; it stands in the line he sees each day.": (
+            {'home': 'KPIS.md', 'reason': 'number'},
         ),
     },
     "Don't water down the config": {

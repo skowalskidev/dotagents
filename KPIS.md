@@ -71,7 +71,7 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - EXAMPLE: a new text colour is one edit, one check, one commit.
    - TEST: a request takes 5 model turns or fewer in the middle case; the same check run twice on the same input = 0.
 
-   Full rules: `references/testing-strategy.md` §§ Size the checks to the change, Quick path, Verify once, Double tap; `references/parallelization.md` §§ Place tasks across machines, Parallelize across tasks AND stages; `references/session-performance.md` § End-of-session learning.
+   Full rules: `references/testing-strategy.md` §§ Size the checks to the change, Quick path, Verify once, Double tap, A merge order waives evidence-only rows, Defects first; `references/parallelization.md` §§ Place tasks across machines, Parallelize across tasks AND stages; `references/session-performance.md` § End-of-session learning.
 
 4. **Observability and monitoring.** Read real signals against acceptance criteria on a declared schedule;
    detect failures and missing or late checks, then repair and observe again.
@@ -158,7 +158,7 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - EXAMPLE: turning off an A/B test arm.
    - TEST: 100% of business decisions carry both numbers, or say why they can't be measured yet.
 
-   Full rules: `/sk:plan-corroborated-data-verdict-ltv-cac-revenue-per-user`; `references/research.md` § Independent judges; `rules/process.md` § Claims about third parties; `/sk:plan-corroborated-data-verdict-ltv-cac-revenue-per-user` §§ Corroborated data verdict, 1 · Frame.
+   Full rules: `/sk:plan-corroborated-data-verdict-ltv-cac-revenue-per-user`; `references/research.md` § Independent judges; `rules/process.md` § Claims about third parties; `/sk:plan-corroborated-data-verdict-ltv-cac-revenue-per-user` §§ Corroborated data verdict, 1 · Frame; `references/parallelization.md` § Place tasks across machines.
 
 8. **Don't water down the config.** (new, 23 Dec 2026)
 
