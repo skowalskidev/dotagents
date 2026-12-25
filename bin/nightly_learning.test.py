@@ -38,6 +38,7 @@ with mock.patch.object(nl.subprocess, "run", return_value=subprocess.CompletedPr
     day_said = nl.orchestrator_kpi()
 nl.orchestrator_kpi = lambda: "stub"
 nl.day_kpi = lambda: "stub"
+nl.database_backup = lambda: "stub"  # the real one reaches the live databases
 FAILS = []
 
 
@@ -221,6 +222,7 @@ spec.loader.exec_module(nl)
 nl.noticed_kpi = lambda: "stub"
 nl.orchestrator_kpi = lambda: "stub"
 nl.day_kpi = lambda: "stub"
+nl.database_backup = lambda: "stub"  # the real one reaches the live databases
 sl = nl._session_learning()
 sl.STORE = R / ".agents/state/session-learning"
 sl.PROJECTS = R / ".claude/projects"

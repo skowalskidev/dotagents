@@ -142,7 +142,7 @@ def has_evidence(host: str, session: str, dest_root: Path = None) -> bool:
     """True when the pulled evidence for `session` is here: its learning record or its transcript."""
     dest_root = dest_root or AGENT_HOME / "state" / "remote-evidence" / host
     record = dest_root / "agents" / "state" / "session-learning" / f"{session}.json"
-    return record.exists() or any((dest_root / "claude" / "projects").glob(f"*/{session}.jsonl"))
+    return record.exists() or any((dest_root / "claude" / "projects").glob(f"*/{session}.jsonl*"))
 
 
 def main(argv: list) -> int:

@@ -489,7 +489,7 @@ health passes. Commands and definitions: `references/machine-monitoring.md`.
    ```
    Verify `node --version` and `command -v node npm npx` in fresh `zsh -lc` and `zsh -c`
    shells from home, a repository and its subdirectory. Expect v24 and one nvm bin directory.
-3. **Make the hooks executable** (git preserves the bit, but ensure it): `chmod +x ~/.agents/hooks/*.py ~/.agents/hooks/*.sh ~/.agents/.githooks/*` — the `.githooks` ones too, or a non-executable `commit-msg` silently no-ops while reading as enforcement.
+3. **Make the hooks executable** (git preserves the bit; `bootstrap.sh` puts it back on exactly the files git marks) — the `.githooks` ones too, or a non-executable `commit-msg` silently no-ops while reading as enforcement. A `chmod +x` on every file changes tracked files, and a changed clone takes no updates.
    The connector-first hook uses `settings.json` for browser-family tools as well as navigation; GitHub media routing and empty-lookup setup live in `references/connectors-setup.md`; verify with `python3 ~/.agents/bin/connector_fallback.test.py`. Expect `OK` with temporary registry fixtures only.
 4. **Install tooling + enable the secret-scan gate** (see [§ Staying in sync](#staying-in-sync-no-daemon)):
    ```bash

@@ -1397,6 +1397,15 @@ the changed code, run the test, record `mutant <break>: FAILED` and restore the 
 NUMBER: one mutant per guarded rule; a mutant the test passes is a GAP row until the test is
 strengthened and the mutant fails. A row with no behaviour of its own (an ordering or manifest check)
 holds `n/a: <why>`.
+**DO see a new test fail once before you count it, on one break made for it.** A test file that lists its own tests runs only the
+listed ones. EXAMPLE: three tests were written and never ran; only the green breaks showed it (25 Dec 2026).
+**DO give each planned case one row, and mark a case that stopped before its end FAIL.** EXAMPLE: "82 of 82 PASS" hid a case that
+stopped before the sale. **DO give a count per size and engine beside "also red on main"** (12 of 16 against 7 of 16 is no equal), and
+check a small-screen claim in Chromium and in WebKit: a card crushed only in Safari's engine passed every Chromium test.
+**DO let somebody who built none of it try to break a unit that decides over a merge, an ask or a result, before it lands.**
+EXAMPLE: 38 green tests and 58 breaks of the builder; a second reader found six ways through in five minutes.
+**DO run a text that a program must read through that program's own reader before you publish it.** EXAMPLE: "Smoke:" inside a
+sentence was not read; four checked deploys waited as unchecked.
 **DO run a comparison that swaps whole files, or copies part of the tree, in its own detached worktree**
 (`git worktree add -d <path> <sha>`), and commit first. TEST: no comparison writes to a checkout another run
 or edit is using (the fix for a background run that overwrote live edits, and two partial copies that missed

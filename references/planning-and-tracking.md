@@ -963,6 +963,10 @@ a follow-up. **The verbatim prompts are never promoted.** They may carry pasted 
 session transcript already holds them outside the worktree, so copying them into a pushed artifact
 adds a leak path and no information.
 
+**DO look for merged work before AND after an ask's date, and whether the words stand in something he pasted, before you call the ask
+dropped.** EXAMPLE: an ask of 14 Dec stood in a timesheet he pasted; the work had been merged on 10 Dec.
+**DO take STOP from a safety check as a stop:** ask your parent. DON'T pass the same value through another setting.
+
 ## Gap sweep before the first push
 
 **DO, before the first push of a build, adopt or rebuild (a push to an adopted PR's existing branch

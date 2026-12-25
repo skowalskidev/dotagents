@@ -389,6 +389,37 @@ def evidence_case():
     check((merged / ".context" / "ev" / "shared.png").exists(), "a symlinked .context is never walked")
 
 
+def packed_copies_case():
+    """Copies of another machine's transcripts: the newest week stays plain, older ones are packed whole, 30 days ends them."""
+    import gzip
+    ev = TMP / "copies"
+
+    def copy(name, days, text="line\n" * 2000):
+        f = ev / "box" / "claude/projects/-p" / name
+        f.parent.mkdir(parents=True, exist_ok=True)
+        (gzip.open(f, "wt") if f.suffix == ".gz" else open(f, "w")).write(text)
+        os.utime(f, (NOW - days * 86400,) * 2)
+        return f
+    week, old, gone = copy("a.jsonl", 6), copy("b.jsonl", 9), copy("c.jsonl", 31)
+    back, stale, late = copy("d.jsonl", 6), copy("d.jsonl.gz", 9), copy("e.jsonl.gz", 31)
+    record = ev / "box/agents/state/session-learning/b.json"
+    record.parent.mkdir(parents=True)
+    record.write_text("{}")
+    os.utime(record, (NOW - 9 * 86400,) * 2)
+    said = sr.pack_evidence(ev, True)
+    check(old.exists() and gone.exists() and said["packed"] == 1 and said["removed"] == 3, f"a dry pass changes nothing and says what it would do: {said}")
+    said = sr.pack_evidence(ev, False)
+    packed = old.with_name("b.jsonl.gz")
+    check(week.exists() and back.exists() and record.exists(), "the newest week and every other record stay as they are")
+    check(not old.exists() and gzip.open(packed, "rt").read() == "line\n" * 2000, "an older copy is packed whole")
+    check(abs(packed.stat().st_mtime - (NOW - 9 * 86400)) < 2, "a packed copy keeps its age")
+    check(not gone.exists() and not late.exists() and not stale.exists(), "past 30 days, or beside a newer copy, it goes")
+    check(said["freed"] > 9000 and sr.pack_evidence(ev, False) == {"packed": 0, "removed": 0, "freed": 0}, f"freed bytes are said, a second pass finds nothing: {said}")
+    copy("f.jsonl", 9), copy("g.jsonl", 9)
+    with patch.object(sr, "EVIDENCE_PACK_BYTES", 5):
+        check(sr.pack_evidence(ev, False)["packed"] == 1, "one pass packs only so much, the next goes on")
+
+
 def node_cache_case():
     cache = TMP / "ncc" / "v24"
     cache.mkdir(parents=True)
@@ -757,6 +788,7 @@ def main():
     prompt_delta_case(root)
     caches_case()
     evidence_case()
+    packed_copies_case()
     node_cache_case()
     temp_case()
     floor_case()

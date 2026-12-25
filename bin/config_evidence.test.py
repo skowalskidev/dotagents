@@ -62,6 +62,10 @@ def main():
         (agents / "state" / "kpi-history.jsonl").write_text(json.dumps(
             {"slo": {"coverage.reAskRate": {"value": 0.2, "target": 0.02, "met": False},
                      "quality.reworkRate": {"value": 0.0, "target": 0.05, "met": True}}}) + "\n")
+        remote = agents / "state" / "remote-evidence" / "box" / "claude" / "projects" / "-p"
+        remote.mkdir(parents=True)
+        with gzip.open(remote / "far.jsonl.gz", "wt") as f:  # a packed copy (bin/state_retention.py pack_evidence)
+            f.write(entry("user", "2026-10-15T10:00:00Z", "widget drift on the other machine"))
         repo = tmp / "repo"
         env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
                "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
@@ -75,11 +79,11 @@ def main():
         ev_mod = load("config_evidence", HERE / "config_evidence.py")
         ev = ev_mod.gather(["Widget Drift"], tmp / "projects", repo, "")
         dates = [r["date"] for r in ev["typed"]]
-        check(dates == ["2026-08-01", "2026-11-01", "2026-12-05"],
-              f"typed words: archive + string + text-block only, got {dates}")
+        check(dates == ["2026-08-01", "2026-10-15", "2026-11-01", "2026-12-05"],
+              f"typed words: archive + packed copy + string + text-block only, got {dates}")
         check([r["date"] for r in ev["refusals"]] == ["2026-12-07"], f"one hook refusal, got {ev['refusals']}")
         verdicts = {f["subject"]: f["verdict"] for f in ev["fixes"]}
-        check(verdicts.get("fix(widget): stop widget drift", "").startswith("RECURRED 3x"),
+        check(verdicts.get("fix(widget): stop widget drift", "").startswith("RECURRED 4x"),
               f"a fix with later occurrences is RECURRED: {verdicts}")
         check(verdicts.get("fix(widget): enforce widget drift guard") == "HELD", f"a fix with none after is HELD: {verdicts}")
         check(any(f["kpi"] == "KPI: quality +" for f in ev["fixes"]), "the prior fix's KPI line is read")

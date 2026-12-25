@@ -409,6 +409,10 @@ def test_a_pending_switch_is_named_every_half_hour_until_it_is_done():
         meter.return_value = None
         qr.write_json(pending, {'to': 'anthropic', 'at': T0 + 33 * 60})
         check('PENDING to anthropic' in prompt(33), 'a changed switch shows at once')
+        off = qr.state() / 'his-list.json'
+        qr.write_json(off, {'subscriptions': [], 'switch_orders': 'off'})
+        with patch.dict(os.environ, {'AGENT_SUBSCRIPTIONS_FILE': str(off)}):
+            check(prompt(64) == '', 'his off switch silences a waiting switch')
         (qr.state() / 'switch-shown.json').write_text('broken')
         check('PENDING to anthropic' in prompt(34) and pending.exists(), 'an unreadable memory shows it, and never clears it')
         pending.unlink()

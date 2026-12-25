@@ -28,7 +28,8 @@ else
   git clone "$REPO_URL" "$DOT"
 fi
 
-chmod +x "$DOT"/hooks/*.sh "$DOT"/hooks/*.py "$DOT"/bin/*.sh "$DOT"/bin/*.py "$DOT"/.githooks/* 2>/dev/null || true
+# git keeps the bit that makes a file a program; any other file with it would count as a change and stop the updates.
+git -C "$DOT" ls-files -s -- hooks bin .githooks | grep ^100755 | cut -f2 | (cd "$DOT" && tr '\n' '\0' | xargs -0 chmod +x) 2>/dev/null || true
 
 # 1b. Linux packages the contract suite and the lander need (dotfiles/apt-packages.txt, the Brewfile's
 #     Linux counterpart). Only where apt and passwordless sudo exist; otherwise named, never fatal.
