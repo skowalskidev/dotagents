@@ -45,6 +45,7 @@ Running set-up there with `--new-passwords` instead makes new passwords and lock
 | New SQL files landed, or a login is missing | set-up again with the same words; it changes only what is missing |
 | Every day | nothing: the nightly job (`bin/nightly_learning.py`) makes one backup and keeps the newest 7 on this machine; without that job, `config_db_setup.py backup` |
 | Something looks wrong | `config_db_setup.py check`; each FAIL names its fix |
+| It grows | nothing deletes a row by itself. The check fails from 300 MB on (the [free plan](https://supabase.com/pricing) holds 500 MB) and names the two largest tables: then move old messages and readings to a file |
 | A write was kept back or refused | `config_db.py waiting` |
 | The project is gone | new project, set-up, load the newest backup with `psql` as the owner before anything is written, set-up again with `--new-passwords` |
 

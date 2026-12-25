@@ -50,6 +50,7 @@ HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]*")
 USER = re.compile(r"[a-z][a-z0-9_]*(\.[a-z0-9]+)?")
 LOCAL = {"localhost", "127.0.0.1"}
 BACKUPS_KEPT, BACKUP_FRESH_S = 7, 26 * 3600
+SIZE_ALARM = 300_000_000  # bytes, of the 500 MB of the free plan
 
 
 class Stop(Exception):
@@ -285,6 +286,16 @@ def part_waiting(profile):
     expect(not any(left.values()), f"{left['waiting']} writes wait and {left['refused']} were refused: config_db.py waiting")
 
 
+def part_size(profile):
+    """Nothing is deleted by itself: the alarm comes while there is still room to decide (Supabase's free plan holds 500 MB)."""
+    user = everyone(profile)[0]["user"]
+    got = db.query(profile, user, "select json_build_object('bytes', pg_database_size(current_database()), 'largest', (select json_agg(t) from "
+                                  "(select c.relname as name, pg_total_relation_size(c.oid) as bytes from pg_class c join pg_namespace n on n.oid = "
+                                  "c.relnamespace where n.nspname = 'config' and c.relkind = 'r' order by 2 desc limit 2) t));")
+    largest = ", ".join(f"{t['name']} {t['bytes'] / 1e6:.0f} MB" for t in got["largest"] or [])
+    expect(got["bytes"] < SIZE_ALARM, f"it holds {got['bytes'] / 1e6:.0f} MB, most of it in {largest}: move old rows to a file, or take a larger plan")
+
+
 def backups(profile):
     return sorted((db.waiting_room(profile) / "backup").glob("*.sql"))
 
@@ -333,7 +344,7 @@ def check(names=()):
         parts = [("connection files are private and encrypted", part_private), ("each login connects", part_logins),
                  ("the database is what the SQL files make", part_same), ("agents cannot change rows directly", part_rights),
                  ("public roles reach nothing", part_public), ("no write is waiting or refused", part_waiting),
-                 ("backup is under 26 h old", part_backup), ("the backup loads into an empty database", part_restore)]
+                 ("it has room", part_size), ("backup is under 26 h old", part_backup), ("the backup loads into an empty database", part_restore)]
         failed += sum(line(f"{profile}: {part}", test, profile) for part, test in parts)
     if bases:
         import orchestrator_log

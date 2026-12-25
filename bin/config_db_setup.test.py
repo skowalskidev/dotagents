@@ -151,7 +151,11 @@ done
         self.assertEqual([l for l in said.splitlines() if l.startswith("FAIL")], ["FAIL  personal: backup is under 26 h old: none yet: config_db_setup.py backup"])
         self.assertEqual(call("backup")[0], 0)
         code, said = call("check")
-        self.assertEqual((code, said.count("PASS"), "FAIL" in said, "SKIP" in said), (0, 10, False, False), said)
+        self.assertEqual((code, said.count("PASS"), "FAIL" in said, "SKIP" in said), (0, 11, False, False), said)
+        with unittest.mock.patch.object(st, "SIZE_ALARM", 1000):
+            code, said = call("check")
+        self.assertEqual(code, 1)
+        self.assertRegex(said, r"FAIL  personal: it has room: it holds \d+ MB, most of it in \w+ 0 MB, \w+ 0 MB: move old rows")
         # No secret on a command line, on screen or readable by others.
         home, words = db.files(), [line.rsplit(":", 1)[1] for line in st.pass_lines()]
         self.assertEqual(len(set(words)), 5)
