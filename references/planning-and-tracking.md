@@ -1086,11 +1086,11 @@ TEST: `bin/outcome_verification.test.py` replays 36 missing asks and 120 status 
 its resume and fresh proof, plus new failures and the unchanged restate-the-ask check.
 
 DO name what somebody will see when the result holds: a sentence such as "the intended result holds" is refused.
-DO give each wait the date it is looked at again (`--by`) and a role or area as owner (`orchestrator`, `reviewer`,
+DO give each wait the date it is looked at again (`--by`, at most 14 days ahead; put off three times, it stays on the daily list) and a role or area as owner (`orchestrator`, `reviewer`,
 `sub-orchestrator:<area>`, or `sub-orchestrator` for the config); a live terminal is stored as its area. The person who asked
 and an agent that ended are refused as owner, and an ended owner's rows move to the lead of its area by themselves.
 DO close or date every row of the daily list the day it comes. Each lead gets one list a day of its results past their date
-(`outcome_verification.daily_list`): `judge <id> holds|superseded --evidence '<file, link or commit>'`, `park <id> --by <date> ...`,
+(`outcome_verification.daily_list`): `judge <id> holds|superseded --evidence '<file:line, commit on main, or log.jsonl and row id>'`, `park <id> --by <date> ...`,
 or `reset <id>` for a landing with a check of its own. `due` prints all of them.
 An old row that names no result closes on its date as `no result was named`, counted apart (`outcomesNoResultNamed`), never as a pass.
 A check without enough readings at its date says why: no real case came, or its log holds no such event or field, and then the
