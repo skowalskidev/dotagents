@@ -511,7 +511,7 @@ def test_the_watch_starts_a_due_health_pass():
         def sample(cmd, **health):
             out=io.StringIO()
             with mock.patch.object(alloc,'event_session',return_value=(Path('/repo'),Path(d))), mock.patch.object(alloc,'event_leader',return_value=True), \
-                 mock.patch.object(alloc,'observation_readings'), mock.patch.object(wake_engine,'observer_parent',return_value=True), \
+                 mock.patch.object(alloc,'observation_readings'), mock.patch.object(wake_engine,'observer_parent',return_value='t7'), \
                  mock.patch.object(wake_engine,'fleet_state',return_value=dict(watch='w',interval_s=300,grace_s=60)), \
                  mock.patch.object(wake_engine,'hook_reading',return_value=dict(part='hooks')), \
                  mock.patch.object(wake_engine,'deployed_reading',return_value=dict(part='deploys')), \
@@ -520,7 +520,7 @@ def test_the_watch_starts_a_due_health_pass():
                 wake_engine.fleet_command(cmd,'/repo','sid')
             return due.call_args_list, [json.loads(line)['part'] for line in out.getvalue().splitlines()]
         started, parts = sample('fleet-sample')
-        check(started==[mock.call(str(ENGINE.resolve().parents[1]),cleanup=False)],f'one read-only pass is offered each look: {started}')
+        check(started==[mock.call('/repo','t7',cleanup=False)],f'one read-only pass is offered each look, for the project and lead of the watch: {started}')
         check(parts==['hooks','deploys','config-outcomes'],f'the pass writes no reading of its own: {parts}')
         check(sample('fleet-event-sample')[0]==[],'an event look starts none')
         check(sample('fleet-sample',side_effect=OSError)[1][:3]==['hooks','deploys','config-outcomes'],'a pass that cannot start costs no other reading')

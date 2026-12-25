@@ -2720,14 +2720,14 @@ test_a_member_suggestion_waits_for_his_word()
 
 def test_a_stacked_pr_is_judged_on_its_own_files():
     listed = ["bot/wishes.py", "web/pay.tsx", "web/old.tsx", "web/new.tsx"]
-    def files_of(base="feature/base", ahead=("bot/wishes.py", "server/base.py"), error=None, default="main"):
+    def files_of(base="feature/base", ahead=("bot/wishes.py", "server/base.py"), error=None, default="main", below=("server/base.py",)):
         asked = []
         def lines(*args):
             asked.append(args[1])
             if "/compare/" in args[1]:
                 if error:
                     raise error
-                return [f for f in ahead if f != "web/old.tsx" or "previous_filename" in args[-1]]  # GitHub names the old file only there
+                return [f for f in (ahead if args[1].endswith("b" * 40) else below) if f != "web/old.tsx" or "previous_filename" in args[-1]]  # GitHub names the old file only there
             if "/files" in args[1]:
                 return [json.dumps(dict(filename=f, status="modified", patch="+x")) for f in listed] if "tojson" in args[-1] else list(listed)
             return []
@@ -2739,11 +2739,13 @@ def test_a_stacked_pr_is_judged_on_its_own_files():
             got = gate.fetch("fixture/project", 42)
         return got[3], got[7], got[4], sorted(got[10]), [a for a in asked if "/compare/" in a]
     own = ["bot/wishes.py"]
-    check(files_of() == (own, own, own, own, ["repos/fixture/project/compare/main..." + "b" * 40]), f"a stacked PR kept its base's files: {files_of()}")
+    check(files_of() == (own, own, own, own, ["repos/fixture/project/compare/main..." + end for end in ("b" * 40, "feature%2Fbase")]), f"a stacked PR kept its base's files: {files_of()}")
     everything = (listed, listed, sorted(listed), sorted(listed))
     check(files_of(base="main") == (*everything, []), "a PR on the default branch keeps every file and asks nothing")
     check(files_of(error=RuntimeError("HTTP 502"))[:4] == everything, "an unread comparison leaves nothing out")
     check(files_of(ahead=["bot/wishes.py"] * 300)[:4] == everything, "a comparison at GitHub's limit may be cut and leaves nothing out")
+    check(files_of(below=["server/base.py"] * 300)[:4] == everything, "the base's comparison may be cut too")
+    check(files_of(below=("web/pay.tsx",))[1] == ["bot/wishes.py", "web/pay.tsx"], "a PR that takes back its base's own change is judged on that file")
     check(files_of(default="")[:4] == everything, "an unknown default branch leaves nothing out")
     check(files_of(ahead=("web/old.tsx", "web/new.tsx"))[1] == ["web/old.tsx", "web/new.tsx"], "both names of a renamed file stay")
     check(files_of(default="release/next")[4][0].startswith("repos/fixture/project/compare/release%2Fnext..."), "a branch name with a slash is one part")

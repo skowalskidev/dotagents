@@ -338,7 +338,7 @@ def _heartbeat(fd, path, owner_row, stop):
             return
         cpu = tree_cpu(pid)
         tick = remote_ticks()
-        moved = tick is not None and tick > (-1 if last_tick is None else last_tick)
+        moved = tick is not None and tick != last_tick  # a lower count is the next run under the same lock
         if moved:
             last_tick, owner_row["remote"] = tick, now_iso()
         if moved or _WAITING or (cpu is not None and last_cpu is not None and cpu > last_cpu + 0.05):
