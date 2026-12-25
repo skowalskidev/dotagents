@@ -79,6 +79,7 @@ class OverdueRowsAcrossRoots(Base):
         super().setUp()
         import obligations, config_home
         self.ob, self.config_home = obligations, config_home
+        held=mock.patch.object(obligations,'QUIET_LISTS',False);held.start();self.addCleanup(held.stop)  # these cases run at any hour
         self.registry = self.tmp/'obligation-ledgers.txt'
         patcher=mock.patch.object(obligations,'REGISTRY',self.registry);patcher.start();self.addCleanup(patcher.stop)
         self.root=self.tmp/'shop';(self.root/obligations.STORE).parent.mkdir(parents=True)
