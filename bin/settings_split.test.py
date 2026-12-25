@@ -109,6 +109,25 @@ def test_landed_pick_does_not_block_activation():
 
 test_landed_pick_does_not_block_activation()
 
+
+def test_new_sql_files_name_the_step_only_where_there_is_a_database():
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        repo, connection = d / "repo", d / "config-db"
+        name = ("git", "-c", "user.email=t@example.invalid", "-c", "user.name=t")
+        sh(d, "git", "init", "-q", "-b", "main", str(repo)); (repo / "supabase/migrations").mkdir(parents=True); connection.mkdir()
+        shas = []
+        for file in ("a.txt", "b.txt", "supabase/migrations/0009_new.sql"):
+            (repo / file).write_text("x\n"); sh(repo, "git", "add", file); sh(repo, *name, "commit", "-qm", file)
+            shas.append(ss.git(repo, "rev-parse", "HEAD").stdout.strip())
+        check(ss.database_waits(repo, shas[0], connection) == "", "a machine without a database hears nothing")
+        (connection / "pg_service.conf").write_text("")
+        check("1 changed SQL file" in ss.database_waits(repo, shas[0], connection), "new SQL files name the step")
+        check(ss.database_waits(repo, shas[2], connection) == "", "nothing new, nothing said")
+
+
+test_new_sql_files_name_the_step_only_where_there_is_a_database()
+
 # The fetch runs at most once per FETCH_EVERY_S per machine; the version line names sha and lag;
 # remotes fast-forwards each registered remote over ssh and reports one that failed.
 with tempfile.TemporaryDirectory() as d:

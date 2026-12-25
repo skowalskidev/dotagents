@@ -310,6 +310,7 @@ CONTRACTS: dict[str, dict] = {
             "(mode 600, merged), restores the tracked file to HEAD and commits nothing; a changed or removed committed key "
             "is reported with the exact fix and nothing moves.",
             "activate and session-start restore a working settings.json only when upstream already holds every edit made to it, removals included; any other edit stays and is reported (bin/settings_split.test.py).",
+            "session-start names the database step when an update changed supabase/migrations and this machine has a config database, and nothing otherwise (bin/settings_split.test.py).",
             "activate refuses a non-main or dirty checkout with the reason, fast-forwards live main to its upstream and runs "
             "agents-link.sh repair; bin/settings_split.test.py injects an autoMode block and ends with it moved and live main 0 behind.",
         ],
