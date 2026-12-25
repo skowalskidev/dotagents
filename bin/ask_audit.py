@@ -194,6 +194,14 @@ def his_words(row):
     return PASTE_TAG.sub("", raw).strip()
 
 
+def sent_by_an_agent(row):
+    """Whether his_words() refused this prompt because an agent sent it: a labelled brief, or one that agent_sends noted."""
+    if row.get("type") != "user" or row.get("isMeta") or row.get("isSidechain") or row.get("isCompactSummary"):
+        return False
+    raw = text_of((row.get("message") or {}).get("content"))
+    return bool(raw.strip()) and (not typed_messages.typed_origin(row) or "<hc " in raw or bool(COMMAND.sub(" ", NOISE.sub("", raw)).strip()))
+
+
 def short(text, head=HEAD, tail=TAIL):
     return text if len(text) <= head + tail else text[:head] + f"\n[... {len(text) - head - tail} characters left out ...]\n" + text[-tail:]
 
@@ -257,6 +265,8 @@ def read_chats(root, since, until):
                     continue
                 text = his_words(row)
                 if not text:
+                    if path.stem in workers and sent_by_an_agent(row):
+                        first = False  # that was its brief: what he types into this terminal next is his
                     sent = report_of(row) if since <= t <= until else ""
                     if sent:
                         answers.append({"t": t, "sid": path.stem, "text": sent, "kind": "report"})
@@ -946,47 +956,73 @@ def list_asks(said, model, meter, memory):
 
 
 def list_parts(text, model, now):
-    """The parts of one message from one call of the smallest model, or None when its one row must stay: no answer, a quote that is not
-    his words, a message too long to read whole, or "nothing" for a message that reads like an ask. What it left out becomes one more part."""
+    """(the parts of one message, whether its first row stays). One call of the smallest model; without an answer, for an empty answer and for
+    a message too long to read whole, the first row stays and nothing stands in its place."""
     if len(text) > BATCH_CHARS:
-        return None
-    meter = {"not his words": 0}
+        return [], True
     got, _ = model(LIST_RULES, f"=== m1 | {local(now)} ===\n{text}", "mechanic")
-    found = [a for _, a in read_asks(got, {"m1": {"id": "m1", "text": text}}, meter)]
-    return None if got is None or meter["not his words"] else whole_list(text, found)
+    return every_sentence(text, [a for _, a in read_asks(got, {"m1": {"id": "m1", "text": text}}, {"not his words": 0})])
 
 
-def reads_like_an_ask(text):
-    return "?" in text or bool(obligations.ASKS.search(text) or FAULT.search(text))
+IMAGE_MARK = re.compile(r"\[Image #\d+\]")
+LEFT_WORDS, LEFT_MAX = 3, 20
 
 
-def whole_list(text, parts):
-    """These parts and, as one more, the lines that read like an ask or a fault and stand in no part; None when no part is there but the
-    message reads like an ask. In Dec 2026 a fault he named between the lines of another subject was listed by nobody."""
+def every_sentence(text, parts):
+    """(parts, whether the first row stays): each sentence of his stands in a part that quotes it, or is a part of its own, marked as not
+    listed by the model. No list of words decides that a sentence asks nothing: "build the import page for the shop" matched none and was
+    lost (25 Dec 2026). Neighbours that read like no ask or fault share one part, a line for each, so that the asks are not buried. One or two
+    words around a quote ("ok, ... please") are shown with it. A message with more than LEFT_MAX sentences
+    left over is mostly pasted: its first row stays beside the parts."""
     if not parts:
-        return None if reads_like_an_ask(text) else []
-    quotes, left = [flat(a["quote"]) for a in parts], []
-    for line in text.splitlines():
-        words = set(flat(line).split())
-        if (len(words) >= 4 and reads_like_an_ask(line) and not any(q in flat(line) or flat(line) in q for q in quotes)
-                and all(len(words & set(q.split())) * 2 < len(words) for q in quotes)):
-            left.append(line.strip())
-    return [*parts, {"quote": " / ".join(left)[:400], "type": "do", "tells": False, "prs": []}] if left else parts
+        return [], True
+    sentences = [s.strip() for s in typed_messages.SENTENCE_SPLIT_RE.split(text)]
+    words = [(flat(w), n, w) for n, said in enumerate(sentences) for w in IMAGE_MARK.sub(" ", said).split() if flat(w)]
+    parts, spans = [dict(p) for p in parts], []
+    for part in parts:
+        want = flat(IMAGE_MARK.sub(" ", part["quote"])).split()
+        spans.append({i + k for i in range(len(words)) if [w for w, _, _ in words[i:i + len(want)]] == want for k in range(len(want))})
+    quoted, runs, run, seen = set().union(*spans), [], None, set()
+    for n, said in enumerate(sentences):
+        mine = [i for i, w in enumerate(words) if w[1] == n]
+        left = [i for i in mine if i not in quoted]
+        if not mine:
+            continue  # a line without a word parts no neighbours
+        if len(left) >= LEFT_WORDS or len(left) == len(mine):
+            quiet = not (obligations.ASKS.search(said) or FAULT.search(said))
+            if flat(said) not in seen:
+                seen.add(flat(said))
+                if quiet and run is not None:
+                    run.append(said)
+                else:
+                    runs.append([said])
+                    run = runs[-1] if quiet else None
+            continue
+        run = None
+        for i in left:  # to the quote before it, else to the one after it
+            near = max((j for j in mine if j in quoted and j < i), default=None)
+            near = min(j for j in mine if j in quoted) if near is None else near
+            next(span for span in spans if near in span).add(i)
+    for part, span in zip(parts, spans):
+        if span - quoted:
+            part["said"] = " ".join(words[i][2] for i in sorted(span))
+    if len(seen) > LEFT_MAX:
+        return parts, True
+    return [*parts, *({"quote": "\n".join(run), "type": "do", "tells": False, "prs": [], "unlisted": True} for run in runs)], False
 
 
 def typed(payload, model=auditor.model):
     """His message, written down while his prompt goes on (bin/obligations.py list_in_background): one row for all of it first, then a
-    row for each part in its place. Returns the id of the message, '' when it is not his or asks nothing by its form."""
+    row for each part in its place. Returns the id of the message, '' when it is not his."""
     at, sid = payload["at"], payload["session_id"]
     stamp = dt.datetime.fromtimestamp(at, dt.timezone.utc).isoformat()
     text = his_words({"type": "user", "timestamp": stamp, "message": {"content": payload["prompt"]}})
-    if not obligations.own_words(text) or text.startswith(sub_brief()) or sid in worker_chats():
+    if not obligations.his_typing(text) or text.startswith(sub_brief()) or sid in worker_chats():
         return ""
     root = obligations._root(payload.get("cwd"))
-    ident = obligations.write_message(root, sid, at, text, os.environ.get("HC_TERMINAL_ID", ""), payload["transcript_path"])
-    parts = None if quota_resume.soft_stop("claude") else list_parts(text, model, at)
-    if parts is not None:
-        obligations.write_parts(root, ident, parts)
+    ident = obligations.write_message(root, sid, at, text, os.environ.get("HC_TERMINAL_ID", ""), payload.get("transcript_path") or "")
+    if not quota_resume.soft_stop("claude"):
+        obligations.write_parts(root, ident, *list_parts(text, model, at))
     return ident
 
 
@@ -996,9 +1032,12 @@ def missed_when_typed(said, asks, now):
     kept, count = {}, 0
     for m in said:
         root = m.get("origin_root")
-        if not root or now - m["t"] < obligations.LATE_S or not obligations.own_words(m["text"]):
+        if not root or now - m["t"] < obligations.LATE_S or not obligations.his_typing(m["text"]):
             continue
-        have = kept.setdefault(root, obligations.listed_messages(root))
+        if root not in kept:
+            obligations.take_in(root)
+            kept[root] = obligations.listed_messages(root)
+        have = kept[root]
         if not have or m["t"] < min(t for times in have.values() for t in times):
             continue
         times = have.setdefault(obligations.message_key(m["sid"], m["text"]), [])
@@ -1007,9 +1046,8 @@ def missed_when_typed(said, asks, now):
         ident = obligations.write_message(root, m["sid"], m["t"], m["text"], transcript=m.get("transcript", ""))
         times.append(m["t"])
         mine = [a for a in asks if a["from"] == m["id"]]
-        parts = None if any(a["state"] == "unread" for a in mine) else whole_list(m["text"], mine)
-        if parts is not None:
-            obligations.write_parts(root, ident, parts)
+        if len(m["text"]) <= BATCH_CHARS and not any(a["state"] == "unread" for a in mine):
+            obligations.write_parts(root, ident, *every_sentence(m["text"], mine))
         count += 1
     return count
 

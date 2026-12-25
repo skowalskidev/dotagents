@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Fresh-use proof, reopening, KPI history and hand-back enforcement, isolated from live state."""
+import datetime
 import importlib.util
 import json
 import os
@@ -19,6 +20,13 @@ SEATS=[dict(address='t1',agent='claude-code',state='live',labels=dict(role='orch
        dict(address='t7',agent='claude-code',state='live',parent='t1',labels=dict(role='sub-orchestrator',scope='config',profile='personal',area='config')),
        dict(address='t8',agent='zsh',state='live',parent='t5')]
 os.environ['AGENT_SEATS']=json.dumps(SEATS)  # no test reads the machine's terminals
+os.environ.update(HC_TERMINAL_ID='t1',CLAUDE_CODE_SESSION_ID='reader-session')  # who judges here
+
+def on_main(root):
+    """A commit on main of a repository made in this folder."""
+    git=lambda *a:subprocess.run(['git','-C',str(root),'-c','user.email=f@example.com','-c','user.name=F',*a],capture_output=True,text=True,check=True).stdout.strip()
+    git('init','-q','-b','main');git('commit','-q','--allow-empty','-m','x')
+    return git('rev-parse','HEAD')
 
 class Outcomes(unittest.TestCase):
     def setUp(self):
@@ -423,14 +431,16 @@ class Outcomes(unittest.TestCase):
         self.assertEqual(outcome.read()[ident]['state'],'observed','20,000 records in one pass')
 
     def test_only_a_row_without_a_reader_is_closed_by_hand_and_only_on_named_evidence(self):
+        home=self.root/'config';home.mkdir();landed=on_main(home);(home/'report.md').write_text('a\n\n40 of 40\n')
+        env=mock.patch.dict(os.environ,AGENT_HOME=str(home));env.start();self.addCleanup(env.stop)
         read=self.armed(self.REVERT)
         old=outcome.register('config','c'*40,'x','within 1 hour',sha='c'*40,now=1)['id']
         for ident,evidence in ((read,'report.md:3'),(old,'looks fine')):
             with self.assertRaises(ValueError):
                 outcome.judge(ident,'holds',evidence)
-        with self.assertRaises(ValueError):outcome.judge(read,'superseded','read again by '+'d'*40)
-        self.armed(self.REVERT,'d'*40)
-        self.assertEqual(outcome.judge(read,'superseded','read again by '+'d'*40)['state'],'observed')
+        with self.assertRaises(ValueError):outcome.judge(read,'superseded','read again by '+landed)
+        self.armed(self.REVERT,landed)
+        self.assertEqual(outcome.judge(read,'superseded','read again by '+landed)['state'],'observed')
         self.assertEqual(outcome.judge(old,'holds','40 of 40 pull requests, report.md:3',now=9)['state'],'observed')
 
 
@@ -676,7 +686,7 @@ class OneCallParking(unittest.TestCase):
         return subprocess.run([sys.executable,self.script,*args],capture_output=True,text=True,env=self.env)
 
     def test_register_park_and_park_by_ask_id(self):
-        wait=['--owner','t1','--by','2099-01-01','--trigger','t1 reports back','--next-observation','t1 report','--reason','forwarded, delivered']
+        wait=['--owner','t1','--by',str(datetime.date.today()+datetime.timedelta(days=5)),'--trigger','t1 reports back','--next-observation','t1 report','--reason','forwarded, delivered']
         missing=self.run_cli('register','--session','s','--ask','ask-a','--outcome','o','--observe','b','--park','--owner','t1')
         self.assertNotEqual(missing.returncode,0);self.assertIn('--trigger',missing.stderr)
         done=self.run_cli('register','--session','s','--ask','ask-a','--outcome','o','--observe','b','--park',*wait)
@@ -765,7 +775,7 @@ class PastTheirDate(unittest.TestCase):
         landed=self.add('landed',session='config');self.old(landed,owner='t18')
         lost=self.add('lost',root='');self.old(lost,owner='t44',root='')
         self.add('young',within_h=1000)
-        self.assertEqual(self.lists(200),(0,set()))
+        self.assertEqual(self.lists(200)[:2],(0,set()))
         self.assertEqual({outcome.read()[i]['owner'] for i in (person,lost)},{'orchestrator'})
         self.assertEqual((outcome.read()[landed]['owner'],outcome.read()[kept]['area']),('sub-orchestrator','exports'))
         gone=[s for s in SEATS if s['address']!='t6']
@@ -780,7 +790,8 @@ class PastTheirDate(unittest.TestCase):
         self.assertTrue(all(outcome.read()[i].get('listed') for i in (kept,person,landed,lost)))
         counted=[json.loads(l) for l in (self.home/'state/orchestrator-log.jsonl').read_text().splitlines()]
         self.assertEqual([(r['t'],r['lists'],r['past'],r['on_no_list']) for r in counted],[('outcome-list',3,4,0)])
-        self.assertEqual(self.lists(now+3600,seats=gone),(0,set()),'once a day')
+        self.assertEqual(self.lists(now+3600,seats=gone)[:2],(0,set()),'once a day')
+        (self.home/'report.md').write_text('a\nb\nthe export opened\n')
         outcome.judge(person[:12],'holds','report.md:3')
         outcome.park(lost,'orchestrator',now=now,by=now+10**6,**self.WAIT)
         self.sent.clear()
@@ -790,19 +801,20 @@ class PastTheirDate(unittest.TestCase):
         import orchestrator_log
         self.add('one');self.add('two',session='config');now=100+3*86400
         self.lists(now,lambda root,text,target=None:target is None)
-        self.assertEqual(json.loads((self.home/'state/orchestrator-log.jsonl').read_text())['on_no_list'],1)
+        row=json.loads((self.home/'state/orchestrator-log.jsonl').read_text())
+        self.assertEqual((row['lists'],row['undelivered'],row['on_no_list']),(1,1,1))
         with mock.patch.object(orchestrator_log,'_append',side_effect=OSError('full disk')):
             self.assertEqual(self.lists(now+300)[0],1)
 
     def test_a_list_that_is_not_confirmed_is_never_typed_twice_and_an_unread_fleet_waits(self):
         ident=self.add('a');now,answers,typed=100+90000,['pending',False,'pending',True],[]
         send=lambda root,text,target=None:typed.append(text) or answers.pop(0)
-        self.assertEqual(outcome.daily_list(self.home,send,now,None),(0,set()))
+        self.assertEqual(outcome.daily_list(self.home,send,now,None),(0,set(),set()))
         self.assertEqual(typed,[])
         for step in range(4):self.lists(now+300*step,send)
         self.assertEqual((len(typed),len(set(typed)),answers),(4,1,[]),'the same text again only looks at its receipt')
         self.assertIn('listed',outcome.read()[ident])
-        self.assertEqual(self.lists(now+2000,send),(0,set()))
+        self.assertEqual(self.lists(now+2000,send),(0,set(),{ident}))
 
     def test_the_overdue_pass_sends_the_list_and_no_message_for_each_row(self):
         for n in range(3):
@@ -816,6 +828,101 @@ class PastTheirDate(unittest.TestCase):
         with mock.patch('agent_roles.profile_here',return_value=('personal',True)):
             for step in range(3):obligations.alert_overdue(self.home,send,100+90000+7300*step)
         self.assertEqual([t.count('\n- ') for t in self.sent],[3])
+
+    def test_a_wait_ends_within_14_days_and_the_third_one_stays_on_the_list(self):
+        ident=self.add('a');day=86400
+        with self.assertRaisesRegex(ValueError,'at most 14 days'):outcome.park(ident,'orchestrator',now=200,by='2099-01-01',**self.WAIT)
+        with self.assertRaisesRegex(ValueError,'at most 14 days'):outcome.park(ident,'orchestrator',now=200,by=201+14*day,**self.WAIT)
+        for n in range(3):
+            row=outcome.park(ident,'orchestrator',now=200+n*day,by=200+(n+14)*day,**self.WAIT)
+            self.assertEqual(outcome.list_date(row,201+n*day),None if n<2 else 200+2*day,n)
+            if n==1:
+                self.assertEqual(outcome.list_date(row,200+15*day),200+15*day)
+                self.assertIn('; put off 2 times since '+outcome.local_time(200)+' |',outcome.list_text([row],200+15*day))
+                self.assertNotIn('every day until',outcome.list_text([row],200+15*day))
+        for n in (3,4,5):self.assertEqual(self.lists(300+n*day)[0],1,'each day until it is closed')
+        self.assertIn('; put off 3 times since',self.sent[-1][2]);self.assertIn('every day until it is closed or repaired',self.sent[-1][2])
+        self.old(ident,outcome=self.GENERIC);outcome.scan(300+6*day)
+        self.assertEqual(outcome.read()[ident]['state'],'pending','standing on the list never closes a row before its date')
+        (self.home/'report.md').write_text('the export opened\n');outcome.judge(ident,'holds','report.md:1')
+        self.assertEqual(self.lists(300+7*day)[0],0)
+
+    def test_evidence_must_exist(self):
+        ident=self.add('a');mine=on_main(self.home)
+        shop=on_main(self.shop)
+        (self.shop/'notes.md').write_text('one\n\nthree\n')
+        (self.home/'.context/asks.jsonl').write_text(json.dumps(dict(id='row-77aa',text='row-88bb'))+'\n')
+        for text in ('notes.md','notes.md:2','notes.md:9','gone.md:1','a'*40,'https://example.com/','asks.jsonl row-88bb','asks.jsonl','state/outcomes.json:2'):
+            with self.assertRaisesRegex(ValueError,'evidence that exists',msg=text):outcome.judge(ident,'holds',text)
+        self.assertEqual(outcome.read()[ident]['history'],[])
+        row=outcome.read()[ident]
+        for text,found in (('see notes.md:3 there','notes.md:3'),(f'{shop[:9]} merged',shop[:9]+' on main'),(mine,mine+' on main'),('asks.jsonl row-77aa','asks.jsonl row-77aa')):
+            self.assertEqual(outcome.evidence_found(text,row),found)
+        self.assertEqual(outcome.evidence_found(shop,dict(row,sha=shop)),'','that a change landed never shows that it works')
+
+    def test_a_closing_by_judgement_says_who_and_never_the_builder(self):
+        import config_branches,config_land_queue,kpi
+        (self.home/'report.md').write_text('the export opened\n')
+        planned,older,free=(self.add(a,session='config') for a in ('planned','older','free'))
+        self.old(planned,real_use_plan=dict(builder='reader-session'));self.old(older,sha='b'*40)
+        with mock.patch.object(config_land_queue,'history',return_value=[dict(sha='b'*40,branch='config-update/x')]),\
+             mock.patch.object(config_branches,'load',return_value=dict(session='reader-session')):
+            for ident in (planned,older):
+                with self.assertRaisesRegex(ValueError,'did not build it'):outcome.judge(ident,'holds','report.md:1')
+            with mock.patch.dict(os.environ,CLAUDE_CODE_SESSION_ID='another'):
+                entry=outcome.judge(older,'holds','report.md:1',now=300)['history'][-1]
+        self.assertEqual((entry['judged'],entry['by'],entry['session'],entry['found'],'builder' in entry),(True,'t1','another','report.md:1',False))
+        with mock.patch.dict(os.environ,HC_TERMINAL_ID='',CLAUDE_CODE_SESSION_ID='',CODEX_THREAD_ID=''):
+            with self.assertRaisesRegex(ValueError,'no terminal or session'):outcome.judge(free,'holds','report.md:1')
+        self.assertEqual(outcome.judge(free,'holds','report.md:1',now=300)['history'][-1]['builder'],'not known')
+        records=outcome.read()
+        self.assertEqual((kpi.checks_read(records,0,10**6),kpi.checks_judged(records,0,10**6)),((0,3),2),'judged in time is still no reading')
+
+    def test_without_a_delivered_list_each_row_is_told_by_itself(self):
+        for n in range(3):self.old(self.add('landed'+str(n),session='config'),sha=str(n)*40)
+        now=100+90000;outcome.scan(now)
+        log=self.home/'state/orchestrator-log.jsonl'
+        single=lambda:[t for t in self.sent if 'Daily list' not in t]
+        import agent_roles
+        def run(at,refuse=False,unread=False):
+            def send(root,text,target=None):
+                if refuse and 'Daily list' in text:return False
+                self.sent.append(text);return True
+            with mock.patch('agent_roles.profile_here',return_value=('personal',True)),mock.patch('agent_roles.area_seats',return_value=None if unread else live):
+                obligations.alert_overdue(self.home,send,at)
+        live=agent_roles.area_seats(me='')
+        run(now);self.assertEqual((len(self.sent),single()),(1,[]),'a delivered list holds them')
+        run(now+3600,unread=True);self.assertEqual(single(),[],'so does the list of this morning when the terminals are unread')
+        run(now+90000,refuse=True);self.assertEqual(len(single()),1);self.assertTrue(all('landed '+str(n)*8 in single()[0] for n in range(3)),single())
+        rows=[json.loads(l) for l in log.read_text().splitlines() if '"outcome-list"' in l]
+        self.assertEqual([(r['lists'],r['undelivered'],r['past'],r['on_no_list']) for r in rows],[(1,0,3,0),(0,'unread',3,0),(0,1,3,0)])
+        run(now+3*86400,refuse=True)
+        self.assertEqual(json.loads(log.read_text().splitlines()[-1])['on_no_list'],3,'the list of three days ago reaches nobody today')
+
+    def test_unread_terminals_with_no_list_leave_the_single_alerts(self):
+        self.old(self.add('landed',session='config'),sha='1'*40);now=100+90000;outcome.scan(now)
+        for broken in (False,True):
+            self.sent.clear()
+            with mock.patch('agent_roles.profile_here',return_value=('personal',True)),mock.patch('agent_roles.area_seats',return_value=None),\
+                 mock.patch.object(outcome,'daily_list',**({'side_effect':OSError('store')} if broken else {'wraps':outcome.daily_list})):
+                with mock.patch.object(obligations,'alert_version',return_value='v'+str(broken)):
+                    obligations.alert_overdue(self.home,lambda root,text,target=None:self.sent.append(text) or True,now+1801+7300*broken)
+            self.assertEqual([('Daily list' in t) for t in self.sent],[False],broken)
+        rows=[json.loads(l) for l in (self.home/'state/orchestrator-log.jsonl').read_text().splitlines()]
+        self.assertEqual([(r['lists'],r['undelivered']) for r in rows if r.get('t')=='outcome-list'],[(0,'unread')]*2)
+
+    def test_only_a_named_reading_counts_as_one(self):
+        import kpi
+        row=lambda *results,**kw:dict(a=dict(state='pending',due_at=500,history=[dict(result=r,at=100) for r in results],**kw))
+        for result in ('parked','resumed','superseded','holds','owner','named','reset','handoff','something new',None):
+            self.assertEqual(kpi.checks_read(row(result),0,1000),(0,1),result)
+        for result in ('pass','fail','observed'):self.assertEqual(kpi.checks_read(row('parked',result),0,1000),(1,1),result)
+        missed=dict(result='fail',at=100,reason='criterion observation deadline missed: x')
+        self.assertEqual(kpi.checks_read(dict(a=dict(row()['a'],history=[missed])),0,1000),(0,1))
+        self.assertEqual(kpi.checks_read(row('holds',observed_at=100),0,1000),(0,1),'a judged closing sets observed_at too')
+        self.assertEqual(kpi.checks_read(row(criteria=[dict(checks=[dict(result='pass',checked_at=100)])]),0,1000),(1,1))
+        self.assertEqual((kpi.checks_judged(row('holds'),0,1000),kpi.checks_judged(row('pass','superseded'),0,1000)),(1,0))
+        self.assertIn('4 0%! (+2 judged)',kpi.ten_text(dict(ten={'4':dict(value=0,miss=True,judged=2)})))
 
     def landing(self,*checks,sha='a'*40):
         log=self.home/'state/orchestrator-log.jsonl'
