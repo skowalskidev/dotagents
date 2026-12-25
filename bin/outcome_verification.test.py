@@ -956,6 +956,21 @@ class PastTheirDate(unittest.TestCase):
             row=outcome.read()[asked]
             self.assertEqual([bool(outcome.evidence_found(f'{sid}.jsonl:{n}',row,session=s)) for s in ('me',sid) for n in (1,2)],[True,True,True,False])
 
+    def test_a_log_nobody_writes_to_any_more_is_no_reader(self):
+        (self.home/'report.md').write_text('the export opened\n');day=86400
+        def row(name,age,within_h=24,**fields):
+            log=self.home/(name+'.log');log.write_text('started\n');os.utime(log,(10*day-age,)*2)
+            ident=self.add(name,live_log=str(log),within_h=within_h);self.old(ident,**fields);return ident,log
+        for name,age,fields in (('written',3600,{}),('not-due',2*day,dict(within_h=11*24)),
+                                ('read',2*day,dict(history=[dict(result='fail',at=200)])),('counted',2*day,dict(criteria=[dict(id='x',checks=[])]))):
+            ident,log=row(name,age,**fields)
+            if name=='counted':log.unlink()
+            with self.subTest(name),self.assertRaisesRegex(ValueError,'has a reader'):outcome.judge(ident,'holds','report.md:1',now=10*day)
+        still,_=row('still',2*day);gone,log=row('gone',0,within_h=11*24);log.unlink()
+        for ident in (still,gone):
+            with self.assertRaisesRegex(ValueError,'evidence that exists'):outcome.judge(ident,'holds','missing.md:1',now=10*day)
+            self.assertEqual(outcome.judge(ident,'holds','report.md:1',now=10*day)['state'],'observed')
+
     def test_a_reverted_landing_closes_on_its_revert(self):
         landed=on_main(self.home);ident=self.add('landed',session='config',sha=landed);self.old(ident,criteria=[dict(id='x',checks=[])])
         git=lambda *a:subprocess.run(['git','-C',str(self.home),'-c','user.email=f@example.com','-c','user.name=F',*a],capture_output=True,text=True,check=True).stdout.strip()

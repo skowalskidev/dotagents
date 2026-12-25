@@ -1190,9 +1190,21 @@ def builder_of(row):
     return known or ''
 
 
+def silent_reader(row, now):
+    """Is a log this row's only reader, and will nothing write to it any more? Its file is gone, or nobody wrote to it for a day and the
+    row's date passed. One reading, good or bad, and the reader decides; so does a log that is still written to."""
+    if row.get('criteria') or row.get('placement') or not row.get('live_log') or any(is_reading(h) for h in row['history']):
+        return False
+    try:
+        written = os.stat(row['live_log']).st_mtime
+    except FileNotFoundError:
+        return True
+    return now-written > 86400 and now >= first_due(row)
+
+
 def judge(ident, result, evidence, now=None):
-    """Close a row no program can read, on evidence of its real use that exists. A row with a reader is decided by its reader, a
-    landing never by the session that built it. The entry says it was judged and by whom; bin/kpi.py counts it apart."""
+    """Close a row no program can read, on evidence of its real use that exists. A row with a reader is decided by its reader (one
+    whose log fell silent has none: silent_reader), a landing never by the session that built it. The entry says it was judged and by whom; bin/kpi.py counts it apart."""
     now = time.time() if now is None else now
     proven = running_session()
     session = proven or os.environ.get('CLAUDE_CODE_SESSION_ID') or os.environ.get('CODEX_THREAD_ID') or ''
@@ -1208,7 +1220,7 @@ def judge(ident, result, evidence, now=None):
         raise ValueError('this session built the landing; a reader that did not build it judges it')
     with transaction() as data:
         row = data[resolve_ident(data, ident)]
-        if row.get('criteria') or row.get('live_log') or row.get('placement'):
+        if (row.get('criteria') or row.get('live_log') or row.get('placement')) and not silent_reader(row, now):
             passed = {c['id'] for c in row.get('criteria') or []
                       if sum(h['result']=='pass' for h in c.get('checks',[])) >= c.get('required_observations',row['required'])
                       and not any(h['result']=='fail' for h in c.get('checks',[]))}
