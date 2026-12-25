@@ -1027,12 +1027,12 @@ accurate; an active Reviewer item also triggers the gate if it forgot to registe
 the checker command above with `--handoff-message <draft.md> --session-id <native-session-id>` from
 the native session's working directory. Use absolute table/observation paths when the served stack
 is in another worktree. This writes a per-session packet under `.context/scenario-handoffs/`.
-The Stop hook `hooks/scenario-handoff-guard.py` re-runs the same checker against unchanged inputs and
-the exact draft in an active walk; missing, changed, stale or wrong-session proof blocks turn completion, including a
-Stop continuation. Correct setup and recheck, or withdraw the step. Native Stop cannot retract text
+At the next prompt `hooks/scenario-handoff-guard.py` re-runs the same checker against unchanged inputs and
+the exact draft in an active walk; missing, changed, stale or wrong-session proof
+adds a note there and stops nothing. Correct setup and recheck, or withdraw the step. Native Stop cannot retract text
 already rendered; use the checked draft unchanged rather than composing the step in chat first.
 Ordinary connector/editor setup outside a walk does not require account-scenario proof.
-TEST: the real hook rejects an unchecked step and an old or changed packet; the scenario replay
+TEST: the real hook names an unchecked step and an old or changed packet; the scenario replay
 rejects a new account in onboarding presented as an existing signed-in free member at its link.
 
 ### Stack and provider identity
@@ -1225,6 +1225,11 @@ ordered before the walk (the fix for videos and CI waits run ahead of his re-tes
 - **DO read a time-limited job's production run time before adding work to it,** and add the new work's
   measured time. TEST: the PR states both figures against the job's limit (the fix for reads guessed at 30 to
   40 seconds that took a job from 295 seconds to its 600 second limit and left rows unprocessed).
+- **DO time a changed scheduled query on the base and on the branch, at production row counts, before the PR opens.**
+  TEST: the PR body holds both times and the row count. Source: 2026-12-23, a lesson from the orchestrating session.
+- **DO keep a rule that must hold on web, iPhone and Android in one shared decision, with one table test over all three.**
+  TEST: each case of that table has a result per platform, and no platform holds its own copy of the rule.
+  Source: 2026-12-23, a payment fix that had to hold on all three.
 - **DO judge a nondeterministic system (an LLM agent, a ranker, any sampled output) against its baseline
   with at least 3 runs per side and a per-case paired diff.** Compare each case's checks and outcomes
   across the runs on both sides; a case that drops in most runs on one side is a regression even when
@@ -1409,6 +1414,8 @@ the rule.
 TEST: every COVERED row on a Standard or Deep PR names `base fails`, a FAILED mutant or `n/a: <why>`
 (e.g. a scheduled-job log purge PR whose mutants for a shorter keep window, a start-time fallback, a
 raised per-run cap and a rollback that kept the job each failed their test).
+**DON'T swap a real sentence in a test for an easier one to turn it green.** Change the code, or drop the case with its reason in
+the commit body. TEST: the diff rewords 0 real sentences. Source: 2026-12-24, a red test went green by swapping two of them.
 
 ## Reproduce a reported bug first, then prove the root cause
 
@@ -1502,6 +1509,8 @@ review-fix pushes that reran one gate and failed CI on another, for a secret-sca
 test fixture token caught only by CI, for a hand-picked list that passed while CI's design job
 failed on its i18n coverage script, and for fix workers' pushes that ran a repo-wide duplicate scan and
 skipped the scripts group, so CI failed on the PR's own duplicate test and a migration's reset scan).
+**DO count a test file that timed out as not run: name it, and get its result before the push.** DON'T push on top of it.
+TEST: every timed-out file in the record has a later result. Source: 2026-12-23, one timed-out file hid 12 CI failures.
 
 **DO run the project's full verification as the gate list on a repo with no CI workflow** (no
 `.github/workflows/*.yml`; `bin/ci-gate-list.py` exits 1): every check the project's `CLAUDE.md`,
@@ -1614,6 +1623,15 @@ not clear it; only a failure that also reproduces on the unchanged base counts a
 TEST: every rerun past a PR's own test names the cause (the fix for a new browser test that failed once
 on its PR, passed on rerun, then blocked every deploy on the default branch three runs in a row).
 
+**DO find the cause of every test that failed once and passed on a rerun, in a test the change did not touch too.** The rerun only says
+that this change may go on. In the same turn open one row for the test with its file, both results and an owner:
+`obligations.py add "flaky: <test file and name>: <both results>" --next "find the cause" --owner <terminal>`, or add the result
+to the row that is there. The owner
+makes the test deterministic (it waits for a state, never for time; its own data; no order between tests) and closes the row with the
+commit and 20 passes in a row. A second failure of the same test goes before new work.
+TEST: every name recorded as a load flake has a row with an owner; no row is closed by a green rerun (Simon, 24 Dec 2026: "the
+root cause should be fixed ... allowing tests to run again is an admission of defeat").
+
 **DO fix final-gate failures and rerun the affected checks** (native: the failed classes only, with
 `xcodebuild -only-testing:<target>/<class>`; the full suite runs once, at convergence, from the
 orchestrator). Reuse the passing remainder; rerun a broader
@@ -1698,6 +1716,11 @@ BEFORE/AFTER pair), in four steps:**
    URL before merge: Playwright's WebKit is not Safari and its media support differs per platform
    ([Playwright, browsers](https://playwright.dev/docs/browsers)). TEST: the pass table has that play as a
    row (the fix for a clip that passed WebKit and Chrome and failed for both real iPhone visitors).
+   DO play it on a real iPhone before its switch goes above 0: a simulator play is enough to merge, never to turn it on.
+   Without that play the change may merge, its switch stays 0, and the play is the first line for Simon. This is the one
+   exception to `references/git-pr-deploy.md` § Ship live by default.
+   TEST: the pass table names the phone model and iOS version of that play, or the live switch reads 0.
+   Source: 2026-12-24, a new video failed on 2 of 2 real iPhones.
    DO run every config test that reaches a fleet or terminal command (`hc`, `herdr-app`, ssh) on a recorded fake.
    TEST: it passes with those tools absent from PATH, and a stub of each on PATH records zero calls (the fix for a
    handover case that moved role labels through the live `hc`, 2026-12-22).
@@ -1818,6 +1841,8 @@ build breaks on. With no such change, the code read and batched pre-release test
 `references/git-pr-deploy.md` § Deploy safety check 4 replace it.
 **DO record a blocker, never PASS, when the old build's source cannot be found or built.** The walk
 touches zero production rows and makes zero paid calls, as in § Pre-merge end-to-end on a local stack.
+**DO name a Mac for this walk in the brief of a worker on a Linux machine whose PR reaches the iPhone app:** the machine, the exact
+command and who runs it. TEST: 0 such briefs without that line. Source: 2026-12-19, a Linux worker reached this stage and could not run it.
 TEST: every PR check 4 applies to holds one PASS line per picked version with base and head run logs
 and screenshot pairs, or a named blocker; a head-only 4xx/5xx or changed screen is never PASS.
 

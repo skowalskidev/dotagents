@@ -24,6 +24,14 @@ def detail(address, idle_min, pid, status='done'):
             'foreground': {'pid': pid, 'cwd': '/w/' + address}}
 
 
+def setUpModule():
+    """A restart recorded on the machine that runs this must not add a call to the ones counted here."""
+    import session_rotate
+    nobody = mock.patch.object(session_rotate, "latest", return_value={})
+    nobody.start()
+    unittest.addModuleCleanup(nobody.stop)
+
+
 class Candidates(unittest.TestCase):
     def setUp(self):
         patcher = mock.patch.object(park, 'descendants', side_effect=lambda pid: [pid + 1])

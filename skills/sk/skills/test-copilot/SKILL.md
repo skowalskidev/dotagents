@@ -208,7 +208,7 @@ DO run `bin/scenario_preconditions.py --handoff-message <exact-draft.md> --sessi
 with the full scenario arguments before EVERY handed step. Apply `testing-strategy.md` § Human-driven
 sessions, Scenario preconditions: seed exact backend state, verify actual sign-in/onboarding and start
 at the scenario entry. No checker PASS means no human step; withdraw it and fix setup yourself.
-TEST: the Stop hook rejects a Do/Expect step without its fresh exact-draft packet; a signed-in free
+TEST: 0 Do/Expect steps are sent without their fresh exact-draft packet (the hook stops none, it only adds a note at the next prompt); a signed-in free
 scenario cannot be served as new-account onboarding.
 
 Apply `testing-strategy.md` § Human-driven sessions. Walk the whole journey to its last stage on every

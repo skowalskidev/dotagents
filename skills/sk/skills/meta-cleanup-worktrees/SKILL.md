@@ -283,6 +283,8 @@ For each confirmed branch, including a branch-only orphan:
 - Remote branch, only within explicit remote-deletion authority AND its tip author is Simon's (Step 4's `%ae %an` check):
   use the shared catalog's live-tip proof and expected-tip deletion condition. Never delete from a
   stale remote-tracking ref or touch a branch someone else authored.
+- **DON'T delete a branch a program keeps its state on**, merged or not: a name ending in `-ledger` or `-state`, such as
+  `sre-wish-ledger`, a bot's only memory. TEST: no such name in the list of removed branches. Source: https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches
 
 The normal worktree removal deletes its `.context` directory, including the plan, canonical dashboard,
 mockups and evidence. Never preserve a second dashboard archive during cleanup; promote
@@ -326,6 +328,8 @@ ref counts never satisfy a disk-space request. TEST: every candidate has a verif
 the report accounts for the whole requested root, not just workspace listings. After archive deletion,
 re-evaluate remaining large categories within the original cleanup scope and report the next safe
 reclamation candidates or their blocking reasons.
+DO report the space won as `df -k` free space before and after, never as a sum of `du`: on a Mac `du` counts blocks that cloned files
+share once per file. TEST: the report holds both `df` figures. Source: 2026-12-22, 21 GB estimated, 11 GB won.
 
 ## Session artifact sweep (learn first)
 

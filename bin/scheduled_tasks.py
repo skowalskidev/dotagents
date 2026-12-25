@@ -603,12 +603,18 @@ def fleet_command(cmd, root, sid):
         def sample_fleet():
             alloc.observation_readings(root, publish=publish)
             return ()
+        def restarts():
+            # A session a restart left at its shell is taken up again here, whatever pauses the restarts.
+            import session_rotate
+            session_rotate.start_finish()
+            return ()
         collectors = [('fleet',sample_fleet)]
         if cmd=='fleet-sample':
             # First: with nothing due it reads a few small files, and a slow fleet reading must not cost a kept report its turn.
             collectors.insert(0,('kept-reports',lambda:kept_reports(root,sid)))
             collectors.extend([('hooks',lambda:[hook_reading(time.time())]),('deploys',lambda:[deployed_reading()]),
-                               ('config-outcomes',lambda:[outcome_verification.scan_acceptance()]),('health',lambda:health_pass(root,parent))])
+                               ('config-outcomes',lambda:[outcome_verification.scan_acceptance()]),('health',lambda:health_pass(root,parent)),
+                               ('restarts',restarts)])
         for part, read in collectors:
             try:
                 for reading in read():

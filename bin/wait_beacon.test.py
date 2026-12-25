@@ -12,6 +12,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import wait_beacon  # noqa: E402
 
+SAMPLE = '''{"v": 1, "pid": 4242, "what": "config suite", "state": "queued", "reason": "heavy slot 1 held by ab12", "since": 1765400000, "beat": 1765400180, "every": 180, "until": 1765400900}'''
+
 
 class BeaconTests(unittest.TestCase):
     def setUp(self):
@@ -31,6 +33,16 @@ class BeaconTests(unittest.TestCase):
         self.assertEqual(rec["every"], 180)
         wait_beacon.clear(directory=self.dir)
         self.assertFalse(path.exists())
+
+    def test_the_written_fields_are_those_of_the_published_format(self):
+        # The sample of docs/wait-beacon.sample.json in the layout that reads beacons; compared with that file where it is checked out.
+        sample = json.loads(SAMPLE)
+        rec = wait_beacon.publish("config suite", "heavy slot 1 held by ab12", every=180, until=1765400900, directory=self.dir)
+        self.assertEqual({k: type(v) for k, v in rec.items()}, {k: type(v) for k, v in sample.items()})
+        self.assertEqual(rec["v"], sample["v"])
+        there = Path.home() / "dev/dark-night-herdr/docs/wait-beacon.sample.json"
+        if there.exists():
+            self.assertEqual(json.loads(there.read_text()), sample)
 
     def test_labels_are_capped(self):
         rec = wait_beacon.publish("w" * 500, "r" * 500, directory=self.dir)

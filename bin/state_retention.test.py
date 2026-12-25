@@ -687,6 +687,63 @@ def hook_temp_case():
           "a finished refresh moves its report into place")
 
 
+def shown_proof_case():
+    """Recorded 2026-12-25: state/auditor/shown.jsonl grew to 576 MB in two days, a full copy of every proof at each verdict."""
+    import fcntl
+    folder = sr.AGENTS / "state" / "auditor"
+    folder.mkdir(parents=True, exist_ok=True)
+    path, note = folder / "shown.jsonl", folder / "shown.jsonl.cut"
+
+    def row(key, days, state, proof=("PR#1",)):
+        at = NOW - days * sr.DAY
+        return {"at": at, "until": at, "ask": {"key": key, "quote": "his words", "state": state, "proof": list(proof), "why": "w"},
+                "docs": [{"id": i, "t": NOW - 25 * sr.DAY, "kind": "pr", "text": "copied text " * 9} for i in ("PR#1", "PR#2")]}
+    rows = [row("old", 20, "missing"), row("a", 6, "missing", ()), row("b", 9, "claimed"), row("a", 3, "missing", ()), row("a", 1, "done"), row("a", 0.5, "done")]
+    text = "".join(json.dumps(r) + "\n" for r in rows[:5]) + "not json\n" + json.dumps(rows[5]) + "\n"
+    os.environ["AGENT_AUDITOR_STATE"] = str(folder)
+    score = load("ask_score", "ask_score.py")
+    score.STATE = folder
+    path.write_text(text + '{"half": ')
+    check(sr.cut_shown() == {"bytes": path.stat().st_size}, "shown proof: a small file is left alone")
+    lines = [json.loads(x) for x in text.splitlines() if x != "not json"]
+    before = score.late_proof(lines)
+    check(len(before) == 1, "shown proof: the fixture holds one verdict proven late")
+    with patch.object(sr, "SHOWN_CAP", 10), patch.dict(os.environ, {"AGENT_ORCHESTRATOR_LOG": str(TMP / "cut-log.jsonl")}):
+        with open(folder / "ask-runs.lock", "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            check("at work" in sr.cut_shown().get("skipped", "") and path.read_text().startswith(text), "shown proof: a running check is never cut")
+        check(sr.cut_shown(dry=True)["left"] < len(text) and path.read_text().startswith(text) and not note.exists(), "shown proof: a dry run changes nothing")
+        out = sr.cut_shown()
+        left = path.read_text()
+        got = [json.loads(x) for x in left.splitlines() if x.startswith('{"at"')]
+        check(out["left"] == len(left.encode()) and out["archived_rows"] == 1, f"shown proof: the report counts what stays: {out}")
+        check(left.endswith('{"half": ') and "not json\n" in left, "shown proof: an unfinished row and one that cannot be read stay")
+        check(got[-1] == rows[5], "shown proof: the newest verdict on an ask keeps every text, for a saved case")
+        check([r["ask"]["key"] for r in got] == ["a", "b", "a", "a", "a"] and "copied text" not in json.dumps(got[:-1]), "shown proof: older rows keep their order and lose the copies")
+        check(score.late_proof(got) == before, "shown proof: the score reads the same late proofs")
+        check('"old"' in archived(sr.AGENTS, "shown"), "shown proof: a row past 14 days moves to the archive")
+        check("left" not in sr.cut_shown(), "shown proof: at most one whole read a day")
+        note.unlink()
+        sr.cut_shown()
+        check(path.read_text() == left, "shown proof: a second cut changes nothing")
+        check('"shown-proof-cut"' in (TMP / "cut-log.jsonl").read_text(), "shown proof: each cut writes its sizes to the event log")
+    check([f.name for f in folder.glob("shown.jsonl.*")] == ["shown.jsonl.cut"], "shown proof: no temp file stays")
+
+
+def shown_again_case():
+    """A verdict that says the same again leaves one short row naming its ask: it keeps the texts of the verdict it repeats, and goes with time."""
+    path = sr.AGENTS / "state" / "auditor" / "shown.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.with_name(path.name + ".cut").unlink(missing_ok=True)
+    full = lambda key, days: {"at": NOW - days * sr.DAY, "until": 1, "ask": {"key": key, "state": "missing", "proof": []}, "docs": [{"id": "x", "t": 1, "text": "copied"}]}
+    again = lambda key, days: {"at": NOW - days * sr.DAY, "until": 1, "again": key}
+    path.write_text("".join(json.dumps(r) + "\n" for r in [full("quiet", 16), again("quiet", 15), full("held", 16), full("alone", 9), again("held", 15), again("held", 1)]))
+    with patch.object(sr, "SHOWN_CAP", 10), patch.dict(os.environ, {"AGENT_ORCHESTRATOR_LOG": str(TMP / "cut-log.jsonl")}):
+        out = sr.cut_shown()
+    got = [(r.get("again") or r["ask"]["key"], "again" in r, "text" in str(r.get("docs"))) for r in map(json.loads, path.read_text().splitlines())]
+    check(got == [("held", False, True), ("alone", False, False), ("held", True, False)] and out["archived_rows"] == 3, f"shown proof: a repeated verdict: {got} {out}")
+
+
 def main():
     hook_temp_case()
     lost_reports_case()
@@ -705,6 +762,8 @@ def main():
     floor_case()
     telemetry_case()
     event_log_case()
+    shown_proof_case()
+    shown_again_case()
     import shutil
     shutil.rmtree(TMP, ignore_errors=True)
     print("FAILED" if FAILURES else "OK", f"{len(FAILURES)} failure(s)")
