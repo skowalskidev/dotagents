@@ -77,6 +77,7 @@ THROTTLE_RETRY = 15 * 60        # a rate_limit stop with no known reset (server 
 DIRTY_OK = ('.context/',)       # workspace state, never committed
 PAID_ENV = ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'OPENAI_API_KEY', 'CODEX_API_KEY', 'CLAUDE_CODE_USE_BEDROCK',
             'CLAUDE_CODE_USE_VERTEX')
+METER_READ = re.compile(r"""\bclaude\s+(?:-p|--print)\s+(?:'/usage'|"/usage"|/usage)(?=\s*(?:$|[;&|)]|2?>|--output-format\b))""")   # a local command, no model turn; the whole prompt, nothing after it
 HEAVY = re.compile(r'(worker_launch\.py|superspeed-dispatch|local-capacity\.py\s+run|\bclaude(-launch\.py)?\s+(.*\s)?'
                    r'(-p|--print)\b|\bcodex(-launch\.py)?\s+exec\b|\bhc\s+run\b)')
 CODEX_RUN = re.compile(r'\bcodex(-launch\.py)?\s+(exec|resume|review)\b|codex_print\.py|codex-launch\.py\s+-p\b')
@@ -102,6 +103,24 @@ def login_folder() -> str:
     """This session's own Claude login folder, '' for the default one. Each login has its own meter."""
     folder = os.environ.get('CLAUDE_CONFIG_DIR') or ''
     return '' if not folder or os.path.realpath(folder) == os.path.realpath(str(Path.home() / '.claude')) else folder
+
+
+def log_login(kind: str, **fields) -> None:
+    """One row of a login event for the later check in real use; side work that never stops its caller."""
+    try:
+        import orchestrator_log  # noqa: PLC0415
+        orchestrator_log._append([dict(t=kind, at=now(), **fields)], orchestrator_log.log_path())
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def login_address(folder: str | None = None) -> str:
+    """The address a login folder is signed in to (this session's folder unless named), '' when Claude Code names none."""
+    folder = login_folder() if folder is None else folder
+    path = Path(folder) / '.claude.json' if folder else Path(os.environ.get('QUOTA_LOGIN_FILE') or Path.home() / '.claude.json')
+    data = read_json(path, {})
+    account = data.get('oauthAccount') if isinstance(data, dict) else None
+    return str((account or {}).get('emailAddress') or '').casefold()
 
 
 def folder_name(stem: str, folder: str) -> str:
@@ -164,27 +183,85 @@ def write_json(path: Path, data) -> None:
 
 def claude_windows(folder: str | None = None) -> dict:
     """The meter of one login: this session's unless named ('' the default login)."""
-    reading = read_json(reading_file(login_folder() if folder is None else folder), {}) or {}
-    return {k: v for k, v in (reading.get('windows') or {}).items() if isinstance(v, dict)}
+    folder = login_folder() if folder is None else folder
+    return signed_in_windows(read_json(reading_file(folder), {}) or {}, login_address(folder))
 
 
-def account_readings(old: dict, windows: dict) -> dict:
+def signed_in_windows(reading: dict, address: str) -> dict:
+    """The meter of the login signed in now. After a switch the sessions that made no request yet go on writing the old login's
+    numbers: they are never this login's, and with no number of its own yet the answer is none (25 Dec 2026: idle sessions
+    stayed on the old login's 95% stop)."""
+    accounts = {k: v for k, v in (reading.get('accounts') or {}).items() if isinstance(v, dict) and int(k) > now()}
+    mine = [v for v in accounts.values() if address and v.get('account') == address]
+    windows = reading.get('windows') or {}
+    if mine:
+        windows = max(mine, key=lambda v: v.get('read_at') or 0).get('windows') or {}
+    elif address and ((accounts.get(week_key(accounts, windows)) or {}).get('account')
+                      or not windows.get('seven_day') and any(v.get('account') for v in accounts.values())):
+        windows = {}   # another login's week, or a line that does not say whose it is
+    return {k: v for k, v in windows.items() if isinstance(v, dict)}
+
+
+def week_key(accounts: dict, windows: dict) -> str:
+    """The key of these windows' week: its reset epoch, or the one on file that lies within two minutes of it."""
+    reset = int((windows.get('seven_day') or {}).get('resets_at') or 0)
+    return next((k for k in accounts if abs(int(k) - reset) <= 120), str(reset)) if reset else ''
+
+
+def account_readings(old: dict, windows: dict, address: str = '', sure: bool = False) -> dict:
     """Each Claude account's last windows, keyed by its weekly reset epoch: sessions on two accounts write the same
     status-line file in turn, and without the key the balancer read whichever wrote last as both accounts
-    (38% and 69% alternating, the worker order flipping every few minutes, 2026-12-20/21). Ended weeks drop."""
+    (38% and 69% alternating, the worker order flipping every few minutes, 2026-12-20/21). Ended weeks drop.
+    A new week belongs to the address signed in when it is first seen, and keeps it: a session gets a new number only from a
+    request, and a request uses the login of that moment. A week on file with no address gets one only from a `sure` read (asked with
+    that login just now): a session still on the old login writes higher numbers too."""
     kept = {k: v for k, v in (old.get('accounts') or {}).items()
             if isinstance(v, dict) and int(k) > now()}
-    weekly = windows.get('seven_day') or {}
-    if weekly.get('resets_at'):
-        kept[str(int(weekly['resets_at']))] = {'windows': windows, 'read_at': int(now())}
+    key = week_key(kept, windows)
+    if key:
+        row = kept.get(key) or {}
+        owner = address if sure or not row else row.get('account')
+        kept[key] = {'windows': windows, 'read_at': int(now()), **({'account': owner} if owner else {})}
     return kept
 
 
-def claude_account_windows(weekly_reset_at: float, tolerance: float = 3 * 3600, folder: str = '') -> dict:
-    """The windows of the Claude account whose weekly reset is weekly_reset_at, or {} when no session on that
-    account has reported one yet."""
-    accounts = (read_json(reading_file(folder), {}) or {}).get('accounts') or {}
-    best = min(((abs(int(k) - weekly_reset_at), v) for k, v in accounts.items() if isinstance(v, dict)),
+def record_reading(folder: str, windows: dict, session: str, sure: bool = False) -> bool:
+    """Save one meter under the login it belongs to. True when something changed."""
+    target, address = reading_file(folder), login_address(folder)
+    old = read_json(target, {}) or {}
+    new = {'windows': windows, 'accounts': account_readings(old, windows, address, sure), 'session': session,
+           'read_at': int(now())}
+    seen = {k: v for k, v in (old.get('sessions') or {}).items() if v.get('at', 0) > now() - 2 * 86400}
+    if not sure and session:
+        week = week_key(new['accounts'], windows)
+        if (seen.get(session) or {}).get('week') != week or (seen.get(session) or {}).get('at', 0) < now() - 3600:
+            seen[session] = {'week': week, 'at': int(now()), 'terminal': os.environ.get('HC_TERMINAL_ID') or ''}
+    new['sessions'] = seen
+    new['windows'] = signed_in_windows(new, address)
+    if all(old.get(k) == new[k] for k in ('windows', 'accounts', 'sessions')):
+        return False
+    write_json(target, new)
+    return True
+
+
+def sessions_behind(folder: str) -> list:
+    """[(session, terminal)] whose last number came from another login than the one signed in now."""
+    reading, address = read_json(reading_file(folder), {}) or {}, login_address(folder)
+    accounts = reading.get('accounts') or {}
+    return [(k, v.get('terminal') or '') for k, v in (reading.get('sessions') or {}).items()
+            if (accounts.get(v.get('week')) or {}).get('account') not in ('', None, address)]
+
+
+def claude_account_windows(weekly_reset_at: float | None, tolerance: float = 1800, folder: str = '', address: str = '') -> dict:
+    """One Claude account's windows, or {} when no session on it has reported yet: found by its address, or by its weekly reset
+    where the number on file or the caller has none. 25 Dec 2026: with three hours of tolerance another profile's login that
+    reset two hours earlier was read as the work login's room, and nobody was warned before 95%."""
+    accounts = {k: v for k, v in ((read_json(reading_file(folder), {}) or {}).get('accounts') or {}).items() if isinstance(v, dict)}
+    mine = [v for v in accounts.values() if address and v.get('account') == address]
+    if mine:
+        return max(mine, key=lambda v: v.get('read_at') or 0).get('windows') or {}
+    best = min(((abs(int(k) - weekly_reset_at), v) for k, v in accounts.items()
+                if weekly_reset_at and not (address and v.get('account'))),
                key=lambda kv: kv[0], default=None)
     if best is None or best[0] > tolerance:
         return {}
@@ -271,6 +348,14 @@ def parse_usage_text(text: str) -> dict:
     return windows
 
 
+def own_windows(folder: str) -> dict:
+    """What is on file for exactly the address signed in; nothing when no number there names it."""
+    address = login_address(folder)
+    rows = ((read_json(reading_file(folder), {}) or {}).get('accounts') or {}).values()
+    own = max((v for v in rows if address and v.get('account') == address), key=lambda v: v.get('read_at') or 0, default={})
+    return own.get('windows') or {}
+
+
 def read_claude_meter(folder: str | None = None) -> dict:
     """Run Claude Code's local /usage command in print mode: no model turn (num_turns 0, total_cost_usd 0)."""
     folder = login_folder() if folder is None else folder
@@ -285,9 +370,7 @@ def read_claude_meter(folder: str | None = None) -> dict:
         raise RuntimeError('/usage ran a model turn; not used as a meter')
     windows = parse_usage_text(data.get('result', ''))
     if windows:
-        old = read_json(reading_file(folder), {}) or {}
-        write_json(reading_file(folder), {'windows': {**(old.get('windows') or {}), **windows},
-                                          'read_at': int(now()), 'session': 'usage-command'})
+        record_reading(folder, {**own_windows(folder), **windows}, 'usage-command', sure=True)
     return windows
 
 
@@ -410,17 +493,10 @@ def cmd_statusline(_args) -> int:
     if windows:
         target = reading_file(login_folder())
         if login_folder() and not target.exists():
-            try:  # side work: the first meter of a profile's own login is counted, and never stops the status line
-                import orchestrator_log  # noqa: PLC0415
-                orchestrator_log._append([dict(t='login-meter', at=now(), apart=True)], orchestrator_log.log_path())
-            except Exception:  # noqa: BLE001
-                pass
-        old = read_json(target, {}) or {}
-        accounts = account_readings(old, windows)
-        if old.get('windows') != windows or old.get('accounts') != accounts:
-            write_json(target, {'windows': windows, 'read_at': int(now()), 'accounts': accounts,
-                                                  'session': payload.get('session_id')})
+            log_login('login-meter', apart=True)   # the first meter of a profile's own login is counted
+        if record_reading(login_folder(), windows, payload.get('session_id') or ''):
             rebalance()
+        windows = claude_windows() or windows   # a session that made no request since a switch still carries the old number
     parts = ['%s %d%%' % (WINDOW_NAMES[k], round(v['pct'])) for k, v in windows.items()]
     if parts and soft_stop('claude'):
         parts.append('soft stop')
@@ -479,12 +555,71 @@ def make_checkpoint(*, session, runtime, cwd, resets_at, window, reason, next_st
             'cwd': cwd, 'machine': machine(), 'terminal': terminal, 'reason': reason, 'window': window,
             'resets_at': int(resets_at), 'created_at': int(now()), 'next': next_step, 'status': 'pending',
             'transcript': transcript_for(session, login_folder()) if runtime == 'claude' else None, **{'git': facts}}
+    if runtime == 'claude':
+        row['account'] = login_address()
     if runtime == 'claude' and login_folder():
         row['login'] = login_folder()  # its meter, its records and its resume are all on this login
     if os.environ.get('AGENT_DELEGATED_WORKER') == '1':
         row['worker_environment'] = {key: os.environ[key] for key in (
             'AGENT_DELEGATED_WORKER', 'AGENT_WORKER_LAUNCH_ID') if os.environ.get(key)}
     return row
+
+
+WARN_BEFORE = 10   # points before the soft stop: about three hours at the pace of 25 Dec 2026 (88% to 89% in 18 minutes)
+
+
+def follow_login(folder: str) -> list:
+    """[(checkpoint, epoch)]: every pending checkpoint of this login folder that waits for another login's reset, moved to the login
+    signed in now. With room it goes on at once; near its stop it waits for the reset of the window that is full."""
+    address, windows = login_address(folder), claude_windows(folder)
+    weekly = (windows.get('seven_day') or {}).get('resets_at')
+    if not address or not weekly:
+        return []
+    full = [w['resets_at'] for w in windows.values() if w.get('resets_at') and w.get('pct', 0) >= threshold('claude', folder) - WARN_BEFORE]
+    due = max(full, default=int(now()) - GRACE)
+    moved = []
+    for row in checkpoints():
+        same = row.get('account') == address or not row.get('account') and abs((row.get('resets_at') or 0) - weekly) <= 600
+        if (row.get('status') != 'pending' or row.get('runtime') != 'claude' or row.get('machine') != machine()
+                or (row.get('login') or '') != folder or same):
+            continue
+        row.update(account=address, waited_for=row.get('resets_at'), resets_at=int(due))
+        save_checkpoint(row)
+        moved.append((row, due))
+    if moved:
+        arm()
+    return moved
+
+
+def login_warning(folder: str | None = None) -> str:
+    """One text per login and full window, WARN_BEFORE points before its soft stop: how full it is, and which login of the same profile
+    has more room."""
+    folder = login_folder() if folder is None else folder
+    windows, stop = claude_windows(folder), threshold('claude', folder)
+    live = [w for w in windows.values() if w.get('resets_at', 0) > now()]
+    full = max(live, key=lambda w: w['pct'], default=None)
+    if not full or full['pct'] < stop - WARN_BEFORE:
+        return ''
+    address = login_address(folder)
+    marker = notice_marker('login-' + hashlib.sha256((address or folder).encode()).hexdigest()[:8], full['resets_at'])
+    if marker.exists():
+        return ''
+    import boundaries, subscription_balance  # noqa: E401, PLC0415
+    profile = next((n for n, p in boundaries.profiles().items() if address and address in p['emails']), '')
+    rows = [r for r in subscription_balance.decide()['rows'] if r['account'] and r['account'] != address and r['used'] is not None
+            and profile and r['account'] in boundaries.profiles()[profile]['emails'] and r['used'] < full['pct'] - 5]
+    best = min(rows, key=lambda r: r['used'], default=None)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(str(int(now())))
+    log_login('login-near-stop', pct=round(full['pct']), points_before=round(stop - full['pct'], 1), other=bool(best))
+    text = 'LOGIN NEAR ITS STOP: %s is at %d%%, work stops at %d%%, it resets %s.' % (
+        address or 'this Claude login', round(full['pct']), stop, clock(full['resets_at']))
+    if not best:
+        return text + ' No other login of this profile is known to have more room. Tell Simon in one line.'
+    return text + (' %s has more room: %d%% used, resets %s. Put it to Simon in one line with the reply `switch %s to %s`; on his '
+                   'reply run `python3 ~/.agents/bin/claude_login.py switch %s --account %s` in the background: his browser opens '
+                   'and he signs in there.' % (best['account'], round(best['used']), clock(best['resets_at']) if best['resets_at'] else '?',
+                                               profile, best['account'], profile, best['account']))
 
 
 def cmd_checkpoint(args) -> int:
@@ -988,11 +1123,19 @@ def cmd_hook(_args) -> int:
             write_json(state() / 'switch-shown.json', {'switch': pending, 'at': now()})
             return 0
     runtime = runtime_of()
+    if event == 'UserPromptSubmit' and runtime == 'claude':
+        try:
+            warning = is_orchestrator(payload) and login_warning()
+        except Exception:  # noqa: BLE001 - a warning never stops a prompt
+            warning = ''
+        if warning:
+            print(json.dumps(context(event, warning)))
+            return 0
     if event == 'PreToolUse':
         tool = payload.get('tool_name')
         command = (payload.get('tool_input') or {}).get('command') or ''
         credit = tool == 'Bash' and CODEX_RUN.search(command)
-        heavy = tool in ('Agent', 'Task') or (tool == 'Bash' and HEAVY.search(command) and 'quota_resume.py' not in command)
+        heavy = tool in ('Agent', 'Task') or (tool == 'Bash' and HEAVY.search(METER_READ.sub(' ', command)) and 'quota_resume.py' not in command)
         if not (credit or heavy):
             return 0
         windows = None
