@@ -425,6 +425,17 @@ def wait_dates(row, r):
             dict(state='pending', due_at=first, first_due_at=first, waiting=dict(until=r['until']), history=row['held']), float('inf'))
 
 
+def holder(row, now):
+    """Who has this row now. One given to him until a date is, once that is over, its last holder's again, so that the lead of that area hears of it."""
+    until = row.get('quiet_until')
+    return (row.get('held_by') or 'orchestrator') if until and now > until and owner_kind(row.get('owner')) == 'simon' else row.get('owner')
+
+
+def held_rows(root, now):
+    """Every row with who has it now."""
+    return [{**r, 'owner': holder(r, now)} if 'quiet_until' in r else r for r in store_state(root)[0].values()]
+
+
 def _local(text):
     """Epoch of a naive local or offset ISO stamp (decision_ledger.py and scheduled_tasks.py write local time)."""
     import datetime as dt
@@ -2484,7 +2495,10 @@ def store_state(root):
                 if previous and previous["state"] in ("open", "blocked") and pr_delivery_report(previous):
                     previous["state"] = "superseded"
                 report_threads[key] = r["id"]
+            before = items.get(r["id"]) or {}
             items[r["id"]] = {**r, "state": "open", "since": r["ts"]}
+            if before and before["state"] not in SETTLED:  # new words for the same id: its first deadline and how often it was put off stay
+                items[r["id"]].update({k: v for k, v in (("first_due", before.get("first_due") or before.get("due")), ("held", before.get("held"))) if v})
         elif t == 'parts':  # his message has a row for each of its parts now
             if r['id'] in items:
                 items[r['id']].update({'state': 'superseded'} if not r.get('stays') else {'listed': True, 'unlisted': not r['parts'], 'unread': ''}
@@ -2569,7 +2583,7 @@ def store_state(root):
         elif t in ("close", "block", "update"):
             target = str(r.get("id", ""))
             old=overrides.get(target)
-            if t=='block' and old and old['t']=='block' and all(
+            if t=='block' and old and old['t']=='block' and old['ts'] >= items.get(target, {}).get('ts', 0) and all(
                     (old.get(k) or '')==(r.get(k) or '') for k in ('owner','next','reason','session','question','until')):
                 continue  # Repeating the same waiting note is no progress or state transition.
             if t != 'update':
@@ -2596,6 +2610,8 @@ def store_state(root):
                 o['moved'] = o.get('moved', o['since']) if still else r['ts']
                 o['noted'] = t == 'block' or bool(r.get('handed') and o.get('noted'))  # a second block in a row moves nothing
                 o.setdefault('first_due', o.get('due'))  # no later block or new time moves it
+                if owner_kind(r.get('owner') or r.get('changes', {}).get('owner')) == 'simon' != owner_kind(o.get('owner')):
+                    o['held_by'] = o.get('owner')
                 if t == "update":
                     o.update(r.get("changes", {}))
                     if 'due' in r.get('changes', {}): o.pop('quiet_until', None)  # a new time was named
@@ -2973,11 +2989,11 @@ def alert_overdue(root, send, now=None):
         out['sent'] += steps; out['messages'] += bool(steps)
     except (OSError, RuntimeError, ValueError, KeyError, SystemExit, subprocess.SubprocessError):  # tried again on the next pass
         out['unknown'] += 1
-    rows = list(store_state(root)[0].values())
+    rows = held_rows(root, now)
     import agent_roles
     live = agent_roles.area_seats(me='')  # for every area, whichever session's pass this is
     if live and rehome(root, rows, live, now):
-        rows = list(store_state(root)[0].values())
+        rows = held_rows(root, now)
     # Results past their date: one list a day for each lead, never a message per row. A row whose lead got no list is told by itself.
     listed, on_list = set(), set()
     if config_repo(root):
@@ -3095,8 +3111,9 @@ def typed_daily(root, send, now=None):
                       key=since, reverse=True)
         asked = asked_questions.daily(root, now)
         named = {r['id'] for r in dropped}
-        waits = sorted((r for r in store_state(root)[0].values() if r['state'] == 'blocked' and (r.get('quiet_until') or 0) > now and r.get('source') in HIS_ASKS
-                        and r['id'] not in named and owner_kind(r.get('owner')) != 'simon' and now - r['ts'] >= 86400), key=lambda r: r['quiet_until'])
+        waits = sorted((r for r in held_rows(root, now) if r['state'] == 'blocked' and (r.get('quiet_until') or 0) >= now and r['id'] not in named
+                        and (owner_kind(r.get('owner')) == 'simon' or r.get('source') in HIS_ASKS and now - r['ts'] >= 86400)), key=lambda r: r['quiet_until'])
+        for_him = [r for r in waits if owner_kind(r.get('owner')) == 'simon']
         if not rows and not asked and not dropped and not waits: return 0
         at, count = now, len(rows) + len(asked) + len(dropped) + len(waits)
         text = '\n'.join([f'[from obligation safety net] Daily list: {len(rows)} asks he typed are open for over 24 hours and nobody wrote a next step. '
@@ -3105,8 +3122,8 @@ def typed_daily(root, send, now=None):
                          + [f"- {r['id']} | {time.strftime('%d %b %H:%M', time.localtime(since(r)))} | {scrub(' '.join(str(r.get('item') or '').split()), limit=100)}"
                             for r in rows[:TYPED_NAMED]]
                          + ([f'- and {len(rows) - TYPED_NAMED} older ones, named once these are done'] if len(rows) > TYPED_NAMED else [])
-                         + ([f'Put off to a date: {len(waits)} asks he typed, each with its cause.'] if waits else [])
-                         + [f"- {r['id']} | {time.strftime('%d %b %H:%M', time.localtime(r['quiet_until']))} | {scrub(' '.join(str(r.get('item') or '').split()), limit=100)} | {scrub(' '.join(str(r.get('next') or '').split()), limit=100)}"
+                         + ([f'Put off to a date: {len(waits)}, each with its cause. {len(for_him)} of them wait for him; after the date their area has them again.'] if waits else [])
+                         + [f"- {r['id']} | {time.strftime('%d %b %H:%M', time.localtime(r['quiet_until']))} | {scrub(' '.join(str(r.get('item') or '').split()), limit=100)} | {scrub(' '.join(str(r.get('next') or '').split()), limit=100)}{' | waits for him' if r in for_him else ''}"
                             for r in waits[:TYPED_NAMED]]
                          + ([f'- and {len(waits) - TYPED_NAMED} with a later date'] if len(waits) > TYPED_NAMED else [])
                          + dropped_text(root, now, TYPED_NAMED, last and last['ts'])
@@ -3224,6 +3241,8 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
     waiting, worker, simon or blocked."""
     now = _now(now)
     items, overrides = store_state(root)
+    for o in items.values():
+        if 'quiet_until' in o: o['owner'] = holder(o, now)
     rows, old = ledger_items(ledger_text, now, include_old, session) if ledger_text else ([], 0)
     orders = _decisions(root, session, facts=facts, verify=facts is None)
     items = {k: o for k, o in items.items() if o.get('source') in ('product', 'pr-question') or not session or not o.get("session") or o["session"] == session
@@ -3256,10 +3275,13 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
             if o["t"] == "update":
                 d.update(o.get("changes", {}))
                 d["since"] = o["ts"]
+                d['owner'] = holder(d, now)
                 if owner_kind(d.get('owner')) == 'simon':
                     status = 'simon'
             else:
+                had = '' if owner_kind(d.get('owner')) == 'simon' else d.get('owner')
                 d.update(since=o["ts"], reason=o.get("reason", ""), owner=o.get("owner") or d.get("owner", ""))
+                d.update(owner=holder({'held_by': had, **o, **d}, now) or '')
                 if o['t']=='block':
                     d['next']=o.get('evidence') or o.get('reason') or d.get('next','')
                 status = "simon" if owner_kind(d["owner"]) == "simon" else (
@@ -5751,7 +5773,7 @@ def record_counts(root, days=1, now=None):
     own lists), dropped (dropped_parts), and closed in the window by a claim instead of a proof."""
     now = _now(now)
     items = store_state(root)[0]
-    rows = [r for r in items.values() if r['state'] in ('open', 'blocked')]
+    rows = [r for r in held_rows(root, now) if r['state'] in ('open', 'blocked')]
     shut = [r for r in store_rows(root) if r.get('t') == 'close' and r['ts'] >= now - days * 86400]
     dropped = {r['id'] for r in dropped_parts(root, now)}  # counted once, not as late too
     return {'no owner': sum(not str(r.get('owner') or '').strip() for r in rows), 'no deadline': sum(not r.get('due') for r in rows),
@@ -6360,10 +6382,16 @@ def unread(row):
     return '' if row.get('part') != 0 or row.get('listed') else row.get('unread') or NEVER_ASKED
 
 
+def date_over(row, now):
+    """Whether nothing holds this row back: open, or blocked and past its --until, else past the four hours of a block."""
+    return row.get('state') == 'open' or row.get('state') == 'blocked' and now > (row.get('quiet_until') or row['since'] + DEFAULT_WITHIN_H * 3600)
+
+
 def to_read_again(root, now=None):
-    """The messages to put to the model again: a day after the last try, at most three times. One that is too long never gets shorter."""
+    """The messages to put to the model again: a day after the last try, at most three times. One that is too long never gets shorter, and one
+    that is blocked comes back when its date is over."""
     now = _now(now)
-    return [r for r in store_state(root)[0].values() if r['state'] == 'open' and unread(r) and not str(r.get('unread')).startswith('longer') and r.get('again', 0) < READ_AGAIN
+    return [r for r in store_state(root)[0].values() if date_over(r, now) and unread(r) and not str(r.get('unread')).startswith('longer') and r.get('again', 0) < READ_AGAIN
             and now - max(r.get('tried_at', 0), r['source_message']['at']) >= DROPPED_S]
 
 
@@ -6410,9 +6438,11 @@ def write_parts(root, ident, parts, stays=False, read=False, again=0, now=None):
     from config_events import scrub
     with store_lock(root, blocking=False, attempts=40):  # nobody waits for it
         whole, stays = store_state(root)[0].get(ident) or {}, stays or not parts
-        if whole.get('state') != 'open' or whole.get('listed'):
+        if not date_over(whole, _now(now)) or whole.get('listed'):
             return 0
         kept = {k: whole[k] for k in ('source', 'session', 'owner', 'next', 'source_message', 'next_check_at', 'due', 'proof')}
+        if whole['state'] == 'blocked':  # what the whole message waited for is over, and is no next step of a part
+            kept.update(owner=holder(whole, _now(now)), next=TYPED_NEXT)
         for n, p in enumerate(parts, 1):
             said = p.get('said') or p['quote']
             bare = p['type'] == 'do' and len(p['prs']) == 1 and MERGES.match(said.strip()) and not further_steps(said)
@@ -6511,7 +6541,7 @@ def dropped_parts(root, now=None, kind='dropped'):
     event stands on its own list. Counted apart: 'perhaps', what a reply perhaps answered, and 'waits', what waits for him: only while the
     question put to him that the part names is open. "later --owner simon" moves nothing (25 Dec 2026)."""
     now, items = _now(now), store_state(root)[0]
-    rows = [r for r in items.values() if 'part' in r and r['state'] in ('open', 'blocked') and not r.get('after')]
+    rows = [r for r in held_rows(root, now) if 'part' in r and r['state'] in ('open', 'blocked') and not r.get('after')]
     terms = live_terminals() if any(owner_kind(r['owner']) == 'worker' for r in rows) else None
 
     def kind_of(r):
@@ -7558,7 +7588,8 @@ def main(argv):
         if name == "block":
             c.add_argument("--due", default="", help="ISO time of the new deadline")
             c.add_argument("--until", default="", help="ISO time with its zone, at most 14 days ahead: quiet until then, overdue one minute later. "
-                           "Put off three times, or 14 days after its first deadline, it stays overdue. An ask he typed stays on his daily list")
+                           "Put off three times, or 14 days after its first deadline, it stays overdue. An ask he typed stays on his daily list, and so does "
+                           "what waits for him (--owner simon); after the date that is overdue for the lead of its area")
             c.add_argument("--question", default="", help="the open question to Simon (its row id) that a part of his message waits for")
         if name == "close":
             c.add_argument("--shows", action="append", help="for a part of his message: what the receipt shows for it; one per id, in order")
