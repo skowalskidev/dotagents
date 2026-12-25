@@ -24,6 +24,7 @@ import re
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
@@ -31,7 +32,6 @@ if str(HERE) not in sys.path:
 HIS_ORDER_HOLDS = True  # False: what still holds a merge he ordered becomes a note and an alert to the area that runs the checks
 MERGE_RECORD_SCHEMA = 1  # bin/ask_audit.py counts by this record from the push that brought this line
 CUT, STAGE_CUT = 200, 1000
-FRESH_S = 600  # a PASS this young is not compared with the other machines
 
 
 class Until:
@@ -182,21 +182,6 @@ def judge(found, repo, pr, head, before=""):
     left = left_open(mine, repo, pr, head) if open_ else set()
     open_ = [t for t in dict.fromkeys(open_) if t not in left]
     return bool(gate) and not open_, open_
-
-
-def settled(found, repo, pr, head, now=None):
-    """Does the PASS on this commit need no look at the other machines: it is young, or this very chat wrote it on this machine?"""
-    import datetime
-    runs = [r for r in about(found, repo, pr, head) if r["result"] in ("PASS", "FAIL") and r.get("source") != "stages"]
-    if not runs or runs[-1]["result"] != "PASS":
-        return False
-    if "from" not in runs[-1] and runs[-1].get("session") and runs[-1]["session"] == os.environ.get("CLAUDE_CODE_SESSION_ID"):
-        return True
-    try:
-        at = datetime.datetime.fromisoformat(str(runs[-1].get("at")).replace("Z", "+00:00")).timestamp()
-    except ValueError:
-        return False
-    return abs((time.time() if now is None else now) - at) < FRESH_S
 
 
 def names(texts):
@@ -360,25 +345,32 @@ def waive(a):
 
 # --- a merge on his own order --------------------------------------------------------------------------------------
 def his_order(repo, pr, head, folders, passed=False):
-    """(the id of his signed merge order that names this pull request of this repository and counts now, or ""; what a conditional one
-    still waits for). An order for a class of changes is not read here."""
+    """His signed merge order that names this pull request of this repository: its id, what it still waits for ("" when it counts now)
+    and the words that may name a condition nobody wrote down. id "" without one. Read in the ledger of the folder and of every
+    followed project, since an order with a link may be typed in any of them. An order for a class of changes is not read here."""
     import decision_ledger
     import obligations
-    waits = ""
-    for folder in folders if pr else ():
+    followed = list(obligations.product_inventories(path().parent))
+    merged = {str(p["number"]) for d in followed if d["repo"].casefold() == repo.casefold() for w in d["windows"] for p in w["prs"]}
+    waiting, doubted, read = None, None, set()
+    for folder in [*folders, *(d["root"] for d in followed)] if pr else ():
         try:
             root = decision_ledger.root_of(folder)
+            if root in read:
+                continue
+            read.add(root)
             state = decision_ledger.replay(root)
             for order in decision_ledger.merge_orders(root, repo, pr, head, state):
-                merged = {str(p["number"]) for d in obligations.product_inventories(path().parent) if d["repo"].casefold() == repo.casefold()
-                          for w in d["windows"] for p in w["prs"]}
-                why = decision_ledger.order_waits(order, state, passed, merged)
-                if not why:
-                    return str(order["id"]), ""
-                waits = waits or f"his order {order['id']} counts once a record shows: {why}"
+                why, doubt = decision_ledger.order_waits(order, state, passed, merged), decision_ledger.order_doubt(order)
+                if not why and not doubt:
+                    return SimpleNamespace(id=str(order["id"]), waits="", doubt="")
+                if why:
+                    waiting = waiting or SimpleNamespace(id=str(order["id"]), waits=why, doubt="")
+                else:
+                    doubted = doubted or SimpleNamespace(id=str(order["id"]), waits="", doubt=doubt)
         except (Exception, SystemExit):  # a ledger that cannot be read holds no order
             continue
-    return "", waits
+    return doubted or waiting or SimpleNamespace(id="", waits="", doubt="")
 
 
 def changed_files(gate, repo, pr, head, folders, until):
@@ -418,35 +410,64 @@ def trouble(gate, mine, texts):
 
 
 def with_his_order(found, repo, pr, head, open_, folders, passed=False, until=None):
-    """(his order's id or "", why the merge waits all the same or "", what to note, failures first). Without an order that counts, the
-    second one says what a conditional order waits for."""
-    ident, waits = his_order(repo, pr, head, folders, passed)
-    if not ident:
-        return "", waits, []
+    """What his order does for this merge: `order` its id or "", `waits` what a conditional one waits for, `why` what holds the merge
+    all the same or "", `note` what stays open, failures first, `alert` what somebody must look at now, `files` those that hold it.
+
+    The changed files come first. Only on files of money, access or data does something hold: a failure somebody saw, an open
+    finding, or no result that can be read. The name of a row alone never does."""
+    order = his_order(repo, pr, head, folders, passed)
+    said = SimpleNamespace(order=order.id, waits=order.waits, why="", note=[], alert="", files=[])
+    if not order.id or order.waits:
+        return said
     gate, mine, until = landing_gate(), about(found, repo, pr, head), until or Until(10)
-    seen, marked, _ = marks(mine)
-    ran = any(r["result"] in ("PASS", "FAIL") and r.get("source") != "stages" for r in mine)
+    _, marked, _ = marks(mine)
     wrong = trouble(gate, mine, open_)
-    unnamed = [t for t in open_ if "names not kept" in t or t == UNREADABLE]
-    value = set(gate.value_rows(open_)) | {t for t in open_ if t in marked and "open blocking result" not in t and not t.startswith("His word:")}
-    note = sorted(open_ or ["no check ran on this commit"], key=lambda t: t not in wrong and " FAIL" not in t)
-    failed = [t for t in open_ if t in value and t in seen]
-    if failed:
-        return ident, "it was seen to fail in money, access or data: " + "; ".join(t[:110] for t in failed[:4]), note
-    if ran and not (unnamed or value or wrong):
-        return ident, "", note
+    blank = [t for t in open_ if "names not kept" in t or t == UNREADABLE]
+    if not any(r["result"] in ("PASS", "FAIL") and r.get("source") != "stages" for r in mine):
+        blank = blank or open_ or ["no check ran on this commit"]
+    named = set(gate.value_rows(open_)) | {t for t in open_ if t in marked and not t.startswith("His word:")}
+    said.note = sorted(open_ or blank, key=lambda t: t not in wrong and " FAIL" not in t)
+    serious = [t for t in said.note if t in wrong or t in named]
+    said.alert = "; ".join(([f"his words may name a condition: \"{order.doubt}\""] if order.doubt else []) + [t[:110] for t in serious[:4]])
+    if not wrong and not blank:
+        return said
     files = changed_files(gate, repo, pr, head, folders, until)
-    what = "; ".join(t[:110] for t in note if t in value or t in unnamed or t in wrong) or note[0]
+    what = "; ".join(t[:110] for t in said.note if t in wrong or t in blank)[:500]
     if files is None:
-        return ident, (f"its changed files cannot be read{'' if until.left(1) else ' in time'}, so nobody can say whether it touches money, access or data ({what}). "
-                       f"One command settles it: `python3 ~/.agents/bin/pr-landing-gate.py --repo {repo} --pr {pr}`"), note
-    touched = gate.value_files(files)
-    return ident, f"it touches money, access or data ({', '.join(touched[:3])}) and {what}" if touched else "", note
+        said.why = (f"its changed files cannot be read{'' if until.left(1) else ' in time'}, so nobody can say whether it touches money, access or data ({what}). "
+                    f"One command settles it: `python3 ~/.agents/bin/pr-landing-gate.py --repo {repo} --pr {pr}`")
+    elif touched := gate.value_files(files):
+        said.why, said.files = f"it touches money, access or data ({', '.join(touched[:3])}) and {what}", touched[:20]
+    return said
+
+
+def leave_held(repo, pr, head, order, reason, files, seconds):
+    """One row merge-order-held for each merge he ordered that waits all the same, and once per commit and reason an open row that is due
+    now for the config lead: a wrong hold is seen the same hour. No failure in here changes the answer."""
+    import machine_allocator
+    import obligations
+    row = {"event": "merge-order-held", "repo": repo, "pr": pr, "commit": head, "order": order, "reason": reason[:500], "files": files, "seconds": round(seconds, 1)}
+    try:
+        add(row)
+    except OSError:
+        pass
+    now, ident = time.time(), obligations.step_id(str(pr), f"his order held {repo} {head} {reason}").replace("after-merge", "order-held")
+    try:
+        home = machine_allocator.agents_home()
+        if ident in obligations.store_state(home)[0]:
+            return
+        obligations.set_down(home, obligations.shaped(dict(
+            t="open", id=ident, source="real-use", session="", repo=repo, pr=str(pr), owner=obligations.CONFIG_CONTACT, scope="config", ts=now, due=now, next_check_at=now,
+            item=f"A merge he ordered is held: {repo}#{pr} at {head[:12]}, order {order}: {reason[:300]}", evidence="",
+            proof="the merge done, or the reason read and found right",
+            next=f"Read whether the hold is right. A wrong one: repair bin/merge_record.py. Then: python3 ~/.agents/bin/obligations.py close {ident} --root ~/.agents --evidence \"...\"")), attempts=2)
+    except (Exception, SystemExit):
+        pass
 
 
 def leave_note(repo, pr, head, order, note, unread, folders, alert=""):
     """One row merge-note, and one open row of the area that runs the checks, once for the same gaps. "commit", not "head": a note
-    is no result. `alert`: what would have held the merge; its open row is due at once. No failure in here holds the merge."""
+    is no result. `alert`: what somebody must look at now; its open row is due at once. No failure in here holds the merge."""
     import obligations
     row = {"event": "merge-note", "repo": repo, "pr": pr, "commit": head, "order": order, "open": short(note), "unread": unread, **({"alert": alert[:300]} if alert else {})}
     try:
@@ -494,6 +515,15 @@ def keep(text, name, repo, pr, head):
     for row in new:
         add({**row, "from": name})
     return len(new)
+
+
+def silent(repo, unread):
+    """Those of the unread machines that were asked and gave no answer; one at rest was not asked."""
+    try:
+        resting = {name for name, why in machines(repo).items() if why}
+    except (OSError, ValueError, KeyError, TypeError, SystemExit):
+        resting = set()
+    return {name: why for name, why in unread.items() if name not in resting}
 
 
 def elsewhere(wanted, limit=5):

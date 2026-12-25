@@ -1375,9 +1375,8 @@ at the highest tier any record names for the branch.** A PASS records only once 
 that sha, so "CI green" and "gate 16/16" are never the evidence. Otherwise send
 `blocked: #N at <sha>: <what is missing>` naming the tier, the head and the failing check.
 `hooks/merge-record-guard.py` enforces it at the merge: the command passes only on a PASS, or a decision for
-every open row, at exactly the commit it names, and otherwise prints what is open. With no PASS here it first reads the records
+every open row, at exactly the commit it names, and otherwise prints what is open. With or without a PASS here it first reads the records
 of the other machines itself (5 s at most, none that he put to rest); the newest result counts, and an unread machine is named.
-A PASS older than 10 minutes costs the same look, one this chat recorded here costs none.
 His own order for the pull request: `references/testing-strategy.md` § A merge order waives evidence-only rows.
 **DO verify a worker's ready before relaying it to Simon,** on its own machine's record (`show`, without `--on`,
 when it worked here):

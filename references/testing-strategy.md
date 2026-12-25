@@ -351,13 +351,17 @@ ordered PR that waited for his second word because a third pass had brought the 
 **DO run the merge at once on his order for that pull request, whatever the record lacks:** `hooks/merge-record-guard.py` lets it
 through with one line and one `merge-note` row when no check ran, it ran on another commit, rows are open, the tier is too low or
 a check outside money, access and data failed. The line names a failure first, and the open rows become a row of the area that
-runs the checks. Only this still holds it: a failure seen in money, access or data, or changed files that touch one of them with
-no result, an open row of that kind, or any failure or open finding, whatever its row is called. Run the command it names at once.
-An order for a class of changes, or none, changes nothing. An order with a condition counts once a record shows it is met: the
-checks by the PASS on this commit, another pull request by its merge. Until then the merge needs its PASS like any other. An order
-counts only for the repository its link names, else the project he typed it in. `HIS_ORDER_HOLDS` in `bin/merge_record.py` turned to
+runs the checks. Only this still holds it: changed files that touch money, access or data, with no result, a seen failure or an open
+finding. The name of a row alone never holds; it goes out as an alert. Run the command it names at once.
+An order for a class of changes, or none, changes nothing. An order waits only for what a record says: the condition the intake wrote
+down, met by the PASS on this commit whatever he names, or another pull request he names by number, met by its merge. A closed list of
+phrases is no condition ("as soon as possible", "when you can", "if possible", "once and for all", "and after deploy <next step>":
+`IDIOM` in `bin/decision_ledger.py`) unless something else beside it reads like one. An order
+counts only for the repository its link names, else the project he typed it in, from whichever folder the merge runs. Each hold on his
+order leaves a `merge-order-held` row and tells the config lead at once. `HIS_ORDER_HOLDS` in `bin/merge_record.py` turned to
 False makes every such hold a note plus an alert.
-TEST: the daily count names each such merge, and its row closes on the checks, never on the merge.
+TEST: the daily count names each such merge, and its row closes on the checks, never on the merge; no held order names a word of his
+as its only reason (`hooks/merge-record-guard.test.py` `WhatHisWordsSay`).
 Source: his order of 25 Dec 2026: a missing record is a note, never a stop, but for money, access and data.
 **DON'T start a film or a picture set for an ordered merge:** go on with the next step to live. Money, access, the way to pay and small
 screens keep their proof (`--here "<which>"`). TEST: 0 films started after his merge word without that reason.

@@ -1136,7 +1136,7 @@ CONTRACTS: dict[str, dict] = {
             "A Hotfix PR fails on more than HOTFIX_MAX_FILES product file or any migration, schema or SQL file; it needs the Root cause, Mainstream practice (link or departs) and Judge lines, the Fails without the change column, the No-regression block, Check/Smoke/Rollback in its Deploy TLDR, and Value safety or the walk when it touches a payment, auth or native file; no Prod data, merge train or Part verdicts.",
             "On a deep-tier PR whose changed files (tests, docs and CI excluded) touch ios/ or android/ code or a PAYMENT_PATH file, fail a Real-environment walk that names no simulator or device walk (native) or no simulator, device, browser or local-stack walk (payment) with PASS, that rests on unit tests, or whose does-not-apply does not say why no user journey changed; a 'cannot run locally' N/A fails.",
             "Fail Prod data, Value safety, Deploy safety, Price match, Regression check, Parity or the Security line of Review when it gives its own verdict as FAIL, BLOCKED or not verified, as a seen failure no agent leaves open; the same section closes it with a repair and a PASS on this or a carried head. The last verdict of a row or line counts. A count of 0 failures, an expected failure, somebody kept out, a code block, a quoted log, a Pass/Fail heading, a base column and prose that tells of a failure are no verdict (bin/pr-landing-gate.test.py OWN_SECTIONS, OWN_CLEAN, OWN_ENDS).",
-            "Money, access and data files are read by whole words of a path (value_files); pictures, films, styles and translated texts are none (hooks/merge-record-guard.test.py).",
+            "Money, access and data files are read by whole words of a path (value_files); pictures, films, styles, articles and translated texts are none, a program among the texts is one (hooks/merge-record-guard.test.py).",
             "Fail Prod data without PASS, FAIL or a doesn't-apply verdict, or without a table or reasoned doesn't-apply; fail Deploy safety without merge train and rollback or a reasoned doesn't-apply.",
             "Fail Screenshots without an image or a stated no-visible-surface reason, any <details> lacking open in body_html, and any unresolved review thread.",
             "Fail when body_html renders fewer <img> than the body posts (Markdown images with alt text plus <img> tags, outside code and comments), naming the tags shown as text and the size-images fix; MD_IMAGE and prose_mask are the one home of what counts as a posted image.",
@@ -4914,16 +4914,21 @@ CONTRACTS: dict[str, dict] = {
             "Passes, without a word, a PASS or a fully waived FAIL at that commit, a merge of a repository nobody follows here, and "
             "text that only mentions a merge; a command that is no merge costs one text search and reaches no service.",
             "A clause accepted after the PASS holds the merge where the branch is checked out here at that commit.",
-            "With his signed order for that pull request, a missing, unreadable or open record, a lower tier or a failure outside money, access and "
-            "data lets the merge through with one line, one merge-note row and one open row of the pr-checks area; without that order nothing changes.",
-            "The order does not carry a failure seen in money, access or data, nor, when the changed files touch one of them (value_files in "
-            "bin/pr-landing-gate.py), a missing result, an open row of that kind, or any seen failure or open finding whatever its row is called; "
-            "files nobody can read hold it with one command. HIS_ORDER_HOLDS in bin/merge_record.py set to False makes each of these holds a note, "
+            "With his signed order for that pull request, a missing, unreadable or open record, a lower tier or a failure on files outside money, "
+            "access and data lets the merge through with one line, one merge-note row and one open row of the pr-checks area; without that order nothing changes.",
+            "The changed files decide first: only where they touch money, access or data (value_files in bin/pr-landing-gate.py) does a seen "
+            "failure, an open finding or a missing result hold his order; the name of a row alone never does and goes out as an alert. Files "
+            "nobody can read hold it with one command. HIS_ORDER_HOLDS in bin/merge_record.py set to False makes each of these holds a note, "
             "an alert in it and a row due at once.",
-            "An order with a condition counts once a record shows it is met (the checks by the PASS on the commit, another pull request by its "
-            "merge), and only for the repository its link names, else the project of the message; before that the merge is judged as ours.",
-            "Without a PASS here, or with one older than 10 minutes that this chat did not record here, it reads the other machines' records at "
-            "once, 5 s at most, none at rest on his order; the newest result wins, and a machine that was not read is named and proves nothing.",
+            "His order waits only for what a record says: the condition the intake wrote on its row (the checks, met by the PASS on the commit, "
+            "or free words) and another pull request named by number, met by its merge. A phrase of the closed list in bin/decision_ledger.py "
+            "(as soon as possible, when you can, a next step after the deploy) is none; behind a row that says now, a condition only a pattern finds is an alert.",
+            "An order counts for the repository its link names, else a followed one he calls by name, else the project of the message, and from "
+            "whichever folder the merge runs: the ledgers of all followed projects are read.",
+            "Each hold on his order leaves one merge-order-held row (number, commit, order, reason, files, seconds) and, once per commit and reason, a row "
+            "of the config lead that is due at once.",
+            "With or without a PASS here it reads the other machines' records at once, 5 s at most, none at rest on his order; the newest result "
+            "wins, a machine that gave no answer is named, also when the PASS lets the merge through, and proves nothing.",
             "One deadline of 10 s covers every pull request and machine of the command, and what has no limit of its own is cut off at 12 s: the "
             "answer is always a decision, with a merge-record-late row where a machine gave none in time.",
             "Reads `ssh`, `hc run`, `hc exec`, `bash -c`, `-Ro/n` and a GraphQL query file like the command itself; a `$` in the "
@@ -5079,7 +5084,7 @@ CONTRACTS: dict[str, dict] = {
             "A PR close-replaced cannot close stays open with one note naming the reason and is tried again at the next merge; the merge result never waits for it or fails with it (bin/decision_ledger.test.py test_a_failed_closure_never_reaches_the_merge).",
             "A bound unsuperseded merge decision is surfaced on each prompt with the merge-with-pinned-head instruction; running the merge on that PR marks it queued, never executed, and it remains pending until GitHub reports MERGED; prompt intake follows each queued merge: GitHub MERGED marks it executed, CLOSED carries it to its replacement or else cancels it, and an open PR with no merge-queue entry (ejected) puts it back to pending and blocks once asking for the re-queue (bin/decision_ledger.test.py case 6).",
             "An explicit typed order naming PRs (bin/typed_messages.py explicit_order) is logged with no model step, one decision per PR, condition when_ready for 'if ready' / 'when you're done' and now otherwise, with the PR's head at that moment; questions (a clean repeat such as 'i said merge #N what's stopping you?' excepted), negations and non-orders ('make #N merge ready', 'merge main into #N') log nothing (bin/decision_ledger.test.py case 7b).",
-            "Every merge order carries its repository: the one its link or owner/name#N names, else the project of the message, empty when his words name two or another one without an address; a pull request named only as what another one waits for is no order (hooks/merge-record-guard.test.py WhatHisWordsSay).",
+            "Every merge order carries its repository: the one its link or owner/name#N names, else a followed one he calls by name, else the project of the message, empty when his links name two; a pull request named only as what another one waits for is no order (hooks/merge-record-guard.test.py WhatHisWordsSay).",
             "A typed leaning to merge a PR (bin/typed_messages.py leaning, from a closed word list) with no explicit order is logged with no model step, condition 'once his question is answered in favour' when the message asks something, which the surfaced order spells out, else now; another person's view, a condition, a delay, a negation, a later sentence taking it back and a hold log no merge (bin/decision_ledger.test.py test_a_leaning_is_his_word_and_his_question_the_only_condition).",
             "A merge word naming no PR ('merge v', binds_nothing) is never logged or bound; a typed retraction ('i didn't tell you to merge ...') cancels the orders for each PR it names, or with none named every decision from the newest inferred merge prompt, never an explicit 'merge #N'; an armed auto-merge counts as queued and a run whose timeline shows no queue entry since it ran goes back to pending with no re-queue demand (bin/decision_ledger.test.py order_binding, the 8 Dec 'merge v' sequence).",
             "A decision-extract that timed out or failed on a message holding a merge verb (no explicit order, not a "
