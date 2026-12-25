@@ -555,11 +555,11 @@ def deployed_reading():
                 failed_at=min((r['failed_at'] for r in readings if r.get('failed_at')),default=None))
 
 
-def health_pass():
+def health_pass(root, owner):
     """Start the two-hourly health pass when it is due. It only reads, leaves a quiet machine alone and runs by itself.
     Until 25 Dec 2026 only an Orchestrator's typed heartbeat started it, and none ran for seven hours."""
     import machine_health
-    machine_health.start_due(str(Path(__file__).resolve().parents[1]), cleanup=False)
+    machine_health.start_due(str(root), owner, cleanup=False)
     return ()
 
 
@@ -592,7 +592,8 @@ def fleet_command(cmd, root, sid):
             return False
     if not state or not subscribed() or not alloc.event_leader():
         return 1
-    if not observer_parent(root,sid):
+    parent = observer_parent(root,sid)
+    if not parent:
         return 1
     if cmd in ('fleet-sample','fleet-event-sample'):
         import outcome_verification
@@ -606,7 +607,7 @@ def fleet_command(cmd, root, sid):
             # First: with nothing due it reads a few small files, and a slow fleet reading must not cost a kept report its turn.
             collectors.insert(0,('kept-reports',lambda:kept_reports(root,sid)))
             collectors.extend([('hooks',lambda:[hook_reading(time.time())]),('deploys',lambda:[deployed_reading()]),
-                               ('config-outcomes',lambda:[outcome_verification.scan_acceptance()]),('health',health_pass)])
+                               ('config-outcomes',lambda:[outcome_verification.scan_acceptance()]),('health',lambda:health_pass(root,parent))])
         for part, read in collectors:
             try:
                 for reading in read():

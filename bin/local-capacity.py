@@ -1851,12 +1851,14 @@ def stack_lease_holds(lease, workspace, now=None, at_cap=False):
 
 
 CHATS = (".claude*/projects/*/*.jsonl", ".claude*/projects/*/*/subagents/*.jsonl", ".codex*/sessions/*/*/*/*.jsonl")
+RESULT_OF = re.compile(rb'"(?:tool_use_id|call_id)":\s*"([^"]+)"')
 CHAT_TAIL = 4_000_000  # bytes of a chat's end, enough for its last two hours
 
 
 def last_command_in(workspace, now=None, home=None):
     """When a chat on this machine last ran a command naming the folder (its last two parts), 0 when none did in the last
-    STACK_HELD_QUIET_MIN. A test changes no file and its chat may stand in another folder, so neither says a stack is in use.
+    STACK_HELD_QUIET_MIN; a command without its result yet counts as now, so a long test keeps its stack.
+    A test changes no file and its chat may stand in another folder, so neither says a stack is in use.
     (the fix for two stacks stopped under a running test: "no live session, quiet 1298 min", 24 and 25 Dec 2026)"""
     fixture = host_fixture("commands", {})
     if fixture is not None:
@@ -1876,21 +1878,26 @@ def last_command_in(workspace, now=None, home=None):
                     lines = chat.read().splitlines()
             except OSError:
                 continue
+            ended = set()  # ids of the commands whose result stands further down
             for line in reversed(lines):
+                if b'"tool_result"' in line or b'_call_output"' in line:
+                    ended.update(RESULT_OF.findall(line))
                 if b'"tool_use"' not in line and b'_call"' not in line:
                     continue
                 try:
                     row = json.loads(line)
                     at = datetime.datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")).timestamp()
-                    if at <= max(since, last):
+                    if at <= since:
                         break
-                    given = ([b.get("input") for b in row["message"]["content"]] if "message" in row
-                             else [row["payload"].get("arguments") or row["payload"].get("input")])
+                    calls = ([(b.get("id"), b.get("input")) for b in row["message"]["content"]] if "message" in row
+                             else [(row["payload"].get("call_id"), row["payload"].get("arguments") or row["payload"].get("input"))])
                 except (ValueError, KeyError, TypeError, AttributeError):
                     continue
-                if at <= now and name.search(json.dumps(given)):
-                    last = at
-                    break
+                named = [call for call, given in calls if name.search(json.dumps(given))]
+                if any(call and call.encode() not in ended for call in named):
+                    return now
+                if named and at <= now:
+                    last = max(last, at)
     return last
 
 

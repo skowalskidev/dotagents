@@ -3391,6 +3391,13 @@ class StackTests(unittest.TestCase):
             ago = lambda folder: round((now - gate.last_command_in(folder, now, home)) / 60)
             self.assertEqual([ago("/w/work/shop-12"), ago("/w/work/shop-13"), ago("/w/work/shop-14")], [30, 20, 10])
             self.assertEqual(gate.last_command_in("/w/work/shop", now, home), 0)
+            # A command without its result still runs: a test of 80 minutes keeps its stack.
+            runs = lambda minutes, folder, call: json.dumps({"timestamp": stamp(minutes), "message": {"content": [{"type": "tool_use", "id": call, "input": {"command": "cd " + folder}}]}})
+            done = lambda minutes, call: json.dumps({"timestamp": stamp(minutes), "message": {"content": [{"type": "tool_result", "tool_use_id": call, "content": "ok"}]}})
+            cx = lambda minutes, kind, **row: json.dumps({"timestamp": stamp(minutes), "payload": dict(type=kind, call_id="c9", **row)})
+            Path(home, ".claude/projects/a/two.jsonl").write_text("\n".join([runs(80, "/w/work/shop-20", "a1"), runs(70, "/w/work/shop-21", "a2"), done(65, "a2")]) + "\n")
+            Path(home, ".codex/sessions/2027/01/02/s.jsonl").write_text("\n".join([cx(50, "function_call", arguments="cd /w/work/shop-22"), cx(40, "function_call_output", output="ok")]) + "\n")
+            self.assertEqual([ago("/w/work/shop-20"), ago("/w/work/shop-21"), ago("/w/work/shop-22")], [0, 70, 50])
             os.utime(Path(home, ".codex/sessions/2027/01/02/r.jsonl"), (now - 3 * 3600,) * 2)
             self.assertEqual(gate.last_command_in("/w/work/shop-13", now, home), 0, "a chat that wrote nothing for hours is not read")
 

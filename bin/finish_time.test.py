@@ -156,7 +156,7 @@ class Timetable(unittest.TestCase):
         (top / 'all.sh').write_text('npx vitest run\n')
         (top / 'walk.sh').write_text('npx vitest run\nnpx playwright test walk\n')
         self.assertIn('deploy.yml', route('bash', 'all.sh'))
-        for words in (('bash', 'walk.sh'), ('npx', 'vitest', 'run', 'src/a.test.ts'), ('npm', 'ci'), ('supabase', 'db', 'test'), ('bash', 'gone.sh')):
+        for words in (('bash', 'walk.sh'), ('npx', 'vitest', 'run', 'src/a.test.ts'), ('deno', 'test', '-A', 'jobs/paid.sqlcheck.ts'), ('npm', 'ci'), ('supabase', 'db', 'test'), ('bash', 'gone.sh')):
             self.assertEqual(route(*words), '', words)
         self.assertEqual(ft.on_github(('npm', 'test'), self.tmp.name), '', 'a folder without a repository')
 

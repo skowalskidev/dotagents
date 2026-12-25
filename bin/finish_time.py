@@ -37,7 +37,7 @@ def kind_of(command):
     return next((kind for kind, pattern in KINDS if re.search(pattern, text)), 'other')
 
 
-NAMED_TEST = re.compile(r'\S+(?:\.test\.\w+|_test\.\w+|\.spec\.\w+|::\w+)')
+NAMED_TEST = re.compile(r'\S+(?:\.test\.\w+|_test\.\w+|\.spec\.\w+|\.\w*check\.\w+|::\w+)')
 
 
 def said_by(command, cwd):

@@ -2119,18 +2119,19 @@ COMPARE_FILES = 300  # GitHub lists at most this many files for a comparison, so
 
 def own_files(repo, data, changed):
     """The changed files a stacked PR brings itself. On a base that lags behind the default branch, GitHub also lists every file the
-    default branch brought in through a merge; those equal the default branch and are left out. Unread or cut off: nothing is left out."""
+    default branch brought in through a merge; those equal the default branch and are left out. A file the base branch changed itself
+    stays: the PR may take that change back, which also equals the default branch. Unread or cut off: nothing is left out."""
     base = data.get("base") or {}
     default, head = (base.get("repo") or {}).get("default_branch") or "", (data.get("head") or {}).get("sha") or ""
     if not default or not head or base.get("ref") in (None, "", default):
         return set(changed)
     try:
-        ahead = gh_lines("api", f"repos/{repo}/compare/{quote(default, safe='')}...{head}",
-                         "--jq", ".files[] | .filename, (.previous_filename // empty)")
+        ahead, below = (gh_lines("api", f"repos/{repo}/compare/{quote(default, safe='')}...{quote(end, safe='')}",
+                                 "--jq", ".files[] | .filename, (.previous_filename // empty)") for end in (head, base["ref"]))
     except RuntimeError as exc:
         print(f"pr-landing-gate: note {repo}: own files of the stacked PR not read ({exc}); every listed file counts", file=sys.stderr)
         return set(changed)
-    return set(changed) if len(ahead) >= COMPARE_FILES else set(changed) & set(ahead)
+    return set(changed) if max(len(ahead), len(below)) >= COMPARE_FILES else set(changed) & (set(ahead) | set(below))
 
 
 def fetch(repo, pr):
