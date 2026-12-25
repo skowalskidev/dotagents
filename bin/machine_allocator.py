@@ -1121,6 +1121,8 @@ def ssh_argv(machine, timeout=6):
 
 
 def _remote(machine, flag):
+    if quiet_active(machine.get('_quiet_order')):
+        return None  # he sleeps beside it: no reading, as for a machine he ruled out (it was read 353 times in an hour, 25 Dec 2026)
     try:
         out = subprocess.run(ssh_argv(machine) + ['python3 ~/.agents/bin/host_platform.py ' + flag],
                              capture_output=True, text=True, timeout=45 if flag == '--audit-suspect-json' else 20, check=False)
@@ -1475,6 +1477,15 @@ def ruled_out(registry=None):
     is placed there, no agent command or background job reaches it, and it gets no cleanup pass."""
     rows = (read_registry() if registry is None else registry).get('machines', [])
     return {str(n) for m in rows if is_ruled_out(m) for n in (m.get('herdr'), m.get('name')) if n}
+
+
+def left_alone(registry=None):
+    """{name: why} of the machines no background pass may contact now: ruled out, or under his sleep order. 25 Dec 2026: the health
+    pass read a machine half an hour after "nothing may run there until I'm awake", because it asked only for the first."""
+    rows = (read_registry() if registry is None else registry).get('machines', [])
+    return {str(n): why for m in rows for why in ['ruled out in the registry' if is_ruled_out(m) else
+                                                  'quiet on his order' if quiet_active(m.get('_quiet_order')) else ''] if why
+            for n in (m.get('herdr'), m.get('name')) if n}
 
 
 # Commands about no single terminal: they read what hc's core on this machine already holds.
@@ -3313,7 +3324,7 @@ def observation_readings(root, publish=None):
 
     required = ('cores','cpu_percent','load_per_vcpu','free_ram_gib','active_tasks','eligible')
     def reading(name, values):
-        missing = [k for k in required if not finite(values.get(k))]
+        missing = [k for k in required if not finite(values.get(k))] if values.get('admission') != 'quiet' else []  # not read on his word
         overloaded = finite(values['load_per_vcpu']) and values['load_per_vcpu'] > 1.5
         row = dict(part='balancer/'+name, source='native host load, hc ls, allocator queue',
                    result='fail' if overloaded else 'unknown' if missing else 'pass', values=values)
