@@ -41,17 +41,16 @@ def check(cond, msg):
 
 with tempfile.TemporaryDirectory() as state:
     # Before any mark, nothing is an orchestrator.
-    check(run(bash("gh run watch 123 --exit-status"), state) == "allow", "unmarked session must pass")
+    check(run(bash("hc wait t1"), state) == "allow", "unmarked session must pass")
 
     # The role's slash command marks the session; a mention mid-sentence does not.
     run({"hook_event_name": "UserPromptSubmit", "session_id": "other",
          "prompt": f"what does {SKILL} do?"}, state)
-    check(run(bash("gh run watch 1", session="other"), state) == "allow", "a mention must not mark a session")
+    check(run(bash("hc wait t1", session="other"), state) == "allow", "a mention must not mark a session")
     run({"hook_event_name": "UserPromptSubmit", "session_id": "orch", "prompt": f"/sk:{SKILL} take over"}, state)
 
     denied = [
-        "gh run watch 123 --exit-status; gh run view 123 --log | grep error",
-        "gh pr checks 42 --watch",
+        "gh pr checks 42 --watch --interval 90",
         "hc wait --children any",
         "cd /repo && hc wait t3",
         "python3 ~/.agents/bin/wait_beacon.py run --what 'CI on #12' -- gh pr checks 12",
@@ -70,7 +69,7 @@ with tempfile.TemporaryDirectory() as state:
         "sleep 30",
         "sleep 2m && gh pr view 1",
         "until gh pr view 1 --json state | grep MERGED; do sleep 5; done",
-        "bash -c 'gh run watch 9'",
+        "bash -c 'hc wait t9'",
         "npx tsc --watch",
     ]
     for cmd in denied:
@@ -107,10 +106,22 @@ with tempfile.TemporaryDirectory() as state:
         check(run(bash(cmd, timeout=30000), state) == "deny", f"a wait that runs must still be refused: {cmd!r}")
 
     # Workers and subagents are unaffected, even on the orchestrator's session id.
-    check(run(bash("gh run watch 1"), state, AGENT_DELEGATED_WORKER="1") == "allow", "delegated worker must pass")
-    check(run(bash("gh run watch 1", agent_id="a1", agent_type="general-purpose"), state) == "allow",
+    check(run(bash("hc wait t1"), state, AGENT_DELEGATED_WORKER="1") == "allow", "delegated worker must pass")
+    check(run(bash("hc wait t1", agent_id="a1", agent_type="general-purpose"), state) == "allow",
           "an Agent-tool subagent must pass")
-    check(run(bash("gh run watch 1", session="worker-session"), state) == "allow", "a worker session must pass")
+    check(run(bash("hc wait t1", session="worker-session"), state) == "allow", "a worker session must pass")
+
+    # A watcher that empties the account's shared GitHub limit is refused for everyone, in the background too.
+    for cmd in ("gh run watch 1", "gh run watch 1 --interval 90 --exit-status", "cd /repo && timeout 600 gh run watch 9", "bash -c 'gh run watch 9'",
+                "gh pr checks 42 --watch", "gh pr checks 42 --watch -i 10", "gh pr checks --watch --interval=30 42",
+                "gh pr checks 1 --watch -i 90; gh pr checks 2 --watch", "gh pr checks 1 --watch; gh pr checks 2 --watch -i 90",
+                "bash <<'E'\ngh run watch 1\nE"):
+        for call in (dict(), dict(background=True), dict(session="worker-session"), dict(agent_id="a1", background=True)):
+            check(run(bash(cmd, **call), state) == "deny", f"a costly watcher must be refused: {cmd} {call}")
+        check(run(bash(cmd, background=True), state, AGENT_DELEGATED_WORKER="1") == "deny", f"a worker's watcher costs the same: {cmd}")
+    for cmd in ("gh pr checks 42 --watch -i 90", "gh pr checks 42 --interval=60 --watch", "gh pr checks 42", "gh run view 1", "gh run list",
+                "python3 ~/.agents/bin/pr-ci-wait.py --repo o/n --any run:1 merge:2", "echo 'no gh run watch here'", "git log --grep 'gh run watch'"):
+        check(run(bash(cmd, background=True), state) == "allow", f"must pass in the background: {cmd}")
 
     # A Skill call marks the session; the env role marks or unmarks it.
     run({"hook_event_name": "PostToolUse", "tool_name": "Skill", "session_id": "via-skill",

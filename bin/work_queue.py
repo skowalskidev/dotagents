@@ -569,6 +569,8 @@ FOLDERS_S = 5 * 60      # the machines are asked again after this long
 FOLDER_SPAN_S = 45 * 60 # the last part of a chat's work that says which folder is its own
 ACTIVE_S = 15 * 60      # a worker between two turns is still at work
 OWNED_S = 3 * 3600      # an idle worker keeps the pull request it worked on last this long against a second worker
+TOLD_S = 24 * 3600      # a pull request a lead sent a live worker a message about is that worker's this long
+TOLD_TAIL = 150_000_000 # bytes of a lead's chat that hold such a day
 RUNS_IN = re.compile(r"""(?:\bcd|\bgit\s+-C)\s+["']?(~?/[^\s"';&|)]+)""")
 MAIN_BRANCH = re.compile(r'(?:main|master|dev|develop)$')
 
@@ -600,17 +602,60 @@ def checkout_at(path, seen):
     return None
 
 
-def working_on(home=None):
+def told_in(path, now):
+    """{terminal: {pull request: messages}} a lead's chat sent within the last day. 25 Dec 2026: a worker holds several pull
+    requests at once, and its folder names one; of ten held ones the folders and reports knew seven, the leads' messages all."""
+    from datetime import datetime
+    import agent_sends
+    out = {}
+    with suppress(OSError), open(path, 'rb') as text:
+        text.seek(max(0, path.stat().st_size - TOLD_TAIL))
+        for raw in text:
+            if b'hc send' not in raw or b'"tool_use"' not in raw:
+                continue
+            with suppress(ValueError, KeyError, TypeError, AttributeError):   # one torn entry hides no other
+                entry = json.loads(raw)
+                if now - datetime.fromisoformat(entry['timestamp'].replace('Z', '+00:00')).timestamp() > TOLD_S:
+                    continue
+                for block in entry['message']['content']:
+                    command = str((block.get('input') or {}).get('command') or '') if block.get('type') == 'tool_use' else ''
+                    if 'hc send' not in command:
+                        continue
+                    sent, others = agent_sends.sends_in(command, entry.get('cwd') or '')
+                    for to, said in sent:
+                        said = ' '.join([said, *others]) if len(sent) == 1 else said   # a heredoc's text is told apart from its send
+                        for number in set(re.findall(r'#(\d{3,5})\b', said)):
+                            got = out.setdefault(to, {})
+                            got[number] = got.get(number, 0) + 1
+    return out
+
+
+def seats_here():
+    """{terminal: its role} of this machine's leads and reviewers, from their labels: a role given after the chat began stands
+    nowhere else. An unread one is {}: then the chat's own record says it."""
+    import agent_roles
+    out = {}
+    with suppress(OSError, ValueError, KeyError, SystemExit, subprocess.SubprocessError):
+        for seat in SEATS:
+            out.update({t['address']: seat for t in agent_roles._terminals('role=' + seat) if '/' not in t['address']})
+    return out
+
+
+def working_on(home=None, seats=None):
     """{terminal: where its live chat works} on this machine: the checkout most of its last commands ran in, a main checkout
     left out, and when it last ran one."""
     import rules_reread
     from datetime import datetime
-    home, out, seen = Path(home or Path.home()), {}, {}
+    seats = seats_here() if home is None else dict(seats or {})
+    home, out, seen, told = Path(home or Path.home()), {}, {}, {}
     for kept in rules_reread.state().glob('*.json'):
         chat = rules_reread.load(kept)
         if not chat or not chat.get('terminal') or not chat.get('pid') or not rules_reread.alive(chat['pid']):
             continue
+        role = seats.get(chat['terminal']) or chat.get('role')
         for path in home.glob('.claude*/projects/*/%s.jsonl' % chat['session']):
+            if role in SEATS:
+                told[chat['terminal']] = told_in(path, now_ts())
             calls = []
             with suppress(OSError), open(path, 'rb') as text:
                 text.seek(max(0, path.stat().st_size - SESSION_TAIL))
@@ -633,11 +678,13 @@ def working_on(home=None):
                 if last - at <= FOLDER_SPAN_S:
                     places.update({place for place in (checkout_at(p, seen) for p in paths if p)
                                    if place and not MAIN_BRANCH.match(place[2])})
-            row = dict(at=last, role=chat.get('role'))
+            row = dict(at=last, role=role)
             if places:
                 row.update(zip(('folder', 'repo', 'branch', 'head'), places.most_common(1)[0][0]))
             if last >= out.get(chat['terminal'], row)['at']:
                 out[chat['terminal']] = row
+    for lead in told.keys() & out.keys():
+        out[lead]['told'] = told[lead]
     return out
 
 
@@ -659,6 +706,51 @@ def folders(ts):
         return {}
 
 
+def holders(ts, known, root):
+    """{pull request: address} of each live worker that holds one of this repository's: the folder it works in says so, else the
+    lead that sent it the most messages about it. It stays the holder however long both are silent: until the pull request is
+    merged or closed, another worker gets it, or its machine answers without it. Only the queue's own picks ask this; a start by
+    name is somebody's word."""
+    places, out, told = folders(ts), {}, {}
+    for address, place in places.items():
+        if place.get('role') in SEATS:
+            machine = address.rpartition('/')[0]
+            for to, numbers in (place.get('told') or {}).items():
+                to = to if '/' in to or not machine else machine + '/' + to
+                if to in places and places[to].get('role') not in SEATS:
+                    for number, n in numbers.items():
+                        told.setdefault(number, Counter())[to] += n
+        elif ts - place.get('at', 0) <= OWNED_S and repo_at(place.get('repo') or '', known) == repo_at(root, known):
+            kind, what = folder_work(place, known) or (None, None)
+            if kind == 'pr':
+                out.setdefault(what, address)
+    now = {**{number: sent.most_common(1)[0][0] for number, sent in told.items()}, **out}
+    path, repo, own = folders_path().with_name('pr-holders.json'), repo_at(root, known), prs_of(root, known)
+    try:
+        kept = json.loads(path.read_text())
+        kept = kept if isinstance(kept, dict) else {}
+        answered = {name for name, got in json.loads(folders_path().read_text()).items() if ts - got['at'] <= READING_S}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        kept, answered = {}, set()
+    machines = machines_by_name()
+    ended = lambda address: address not in places and machine_of(address, machines) in answered
+    was = kept.get(repo) or {}
+    held = {number: address for number, address in {**was, **now}.items()
+            if not ended(address) and (number in own['prs'] or not fresh(own, ts))} if own else {**was, **now}
+    if held != was:
+        with suppress(OSError):
+            atomic_file.write_text(path, json.dumps({**kept, repo: held}))
+    return held
+
+
+def last_folders(name):
+    """What a machine's workers said last about where they work, however old: for a machine nobody may ask now."""
+    try:
+        return json.loads(folders_path().read_text())[name]['rows']
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
 def read_folders(terms, ts, run=subprocess.run):
     """Ask every machine with a live worker where its chats work, at most once per FOLDERS_S and all at the same time. A machine
     that gives no answer keeps its last one, then its workers count by name."""
@@ -674,8 +766,8 @@ def read_folders(terms, ts, run=subprocess.run):
            if ts - (kept.get(name) or {}).get('tried', 0) > FOLDERS_S}
     def ask(name):
         m = alloc.machine_alias({'machines': list(machines.values())}, name) or {'local': name == 'local'}
-        if alloc.is_ruled_out(m):
-            return name, None
+        if alloc.left_alone({'machines': [m]}):
+            return name, None   # its last answer stands: this very read reached a machine he had ordered quiet (25 Dec 2026)
         here = bool(m.get('local'))
         try:
             got = worker_launch.on_machine(None if here else m.get('ssh') or name, 'python3 -B ~/.agents/bin/work_queue.py working-on',
@@ -1446,7 +1538,8 @@ LISTED_OWNER = 'its owner has it, in the list of open questions'
 OTHER_AUTHOR = 'another person opened it'
 YOUNG_PULL = 'opened less than a day ago: the agent that opened it finishes it'
 LIVE_BRANCH = 'an agent may still be on its branch'
-START_WAITS = (HIS_ANSWER, PAUSED_OWNER, LISTED_OWNER, OTHER_AUTHOR, YOUNG_PULL, LIVE_BRANCH)
+HELD_PULL = 'a live worker holds it: '
+START_WAITS = (HIS_ANSWER, PAUSED_OWNER, LISTED_OWNER, OTHER_AUTHOR, YOUNG_PULL, LIVE_BRANCH, HELD_PULL)
 OWNER_WINDOW_H = 24
 SESSION_TAIL = 4_000_000  # bytes of a chat's end that say where it works now
 CODEX_QUIET_H = 3         # Codex keeps no list of its live chats: one that wrote nothing for this long is over
@@ -1457,9 +1550,9 @@ def questions_dir():
 
 
 def his_questions(root):
-    """{PR: (its hold, why)} from the newest questions-*.md of the last week, the one list the Orchestrator keeps. A line is
-    about the PRs in its reply words, else about the first one it names. An open question leaves repairs; a PR listed
-    without one is its owner's, so nothing starts."""
+    """{PR: why it waits} from the newest questions-*.md of the last week, the one list the Orchestrator keeps. A line is
+    about the PRs in its reply words, else about the first one it names. A PR listed
+    without a question is its owner's."""
     import monitoring_only
     files = sorted(questions_dir().glob('questions-*.md'), key=lambda p: p.stat().st_mtime)
     if not files or now_ts() - files[-1].stat().st_mtime > 7 * 86400:
@@ -1471,9 +1564,9 @@ def his_questions(root):
         named = re.findall(r'(?:#|/pull/)(\d{1,6})\b', line)
         words = ' / '.join(a or b for a, b in re.findall(r'\*\*(.+?)\*\*|`([^`/]+)`', line))[:120]
         owner = re.search(r'\bOwner ([\w/-]+)', line)
-        why = ('repair', f'{HIS_ANSWER}: {words}') if words else ('hold', f"{LISTED_OWNER}: {owner[1] if owner else 'see ' + files[-1].name}")
+        why = f'{HIS_ANSWER}: {words}' if words else f"{LISTED_OWNER}: {owner[1] if owner else 'see ' + files[-1].name}"
         for number in ([n for n in dict.fromkeys(named) if re.search(r'\b' + n + r'\b', words)] or named[:1]):
-            if words and not out.get(number, why)[1].startswith(HIS_ANSWER):
+            if words and not out.get(number, why).startswith(HIS_ANSWER):
                 out.pop(number)
             out.setdefault(number, why)
     return out
@@ -1502,16 +1595,16 @@ def row_about(row):
 
 
 def pr_waits(root, numbers, own=(), strict=False):
-    """{PR: (its hold, why)} for what no automatic start may take: an open question leaves repairs; a paused owner, a PR its
-    owner has in the Orchestrator's list and a PR another person opened leave nothing. own numbers are this account's."""
+    """{PR: why} for what no automatic start may take, a repair neither: a PR that waits for his answer, whose owner is paused
+    or stands in the Orchestrator's list, or that another person opened. own numbers are this account's."""
     import obligations
     numbers = {str(n) for n in numbers}
     out = {n: wait for n, wait in his_questions(root).items() if n in numbers}
-    out.update({n: ('hold', f'{PAUSED_OWNER}: {address}; resume it, or remove its terminal') for n, address in
+    out.update({n: f'{PAUSED_OWNER}: {address}; resume it, or remove its terminal' for n, address in
                 (paused_owners(numbers, strict) if numbers else {}).items()})
     asked = numbers - {str(n) for n in own}
     by = obligations.pr_authors(root, asked) if asked else {}
-    out.update({n: ('hold', f'{OTHER_AUTHOR}: {by[n]}' if n in by else f'{OTHER_AUTHOR}, or its author cannot be read')
+    out.update({n: f'{OTHER_AUTHOR}: {by[n]}' if n in by else f'{OTHER_AUTHOR}, or its author cannot be read'
                 for n in asked if by.get(n) or strict and n not in by})
     return out
 
@@ -1580,6 +1673,10 @@ def branch_in_use(root, branch, terms, machines, run=subprocess.run):
         m = alloc.machine_alias({'machines': list(machines.values())}, name) or {'local': name == 'local'}
         if alloc.is_ruled_out(m):
             return None
+        if alloc.left_alone({'machines': [m]}):   # quiet on his order: what its chats said last, never a new question
+            used = [address for address, place in last_folders(name).items()
+                    if place.get('branch') == branch and str(place.get('repo') or '').lower() == slug.rsplit('/', 1)[-1].lower()]
+            return f'{LIVE_BRANCH}: {name} is quiet, {used[0]} worked on it last' if used else None
         reply = worker_launch.on_machine(None if m.get('local') else m.get('ssh') or name, command, run)
         if reply is None:
             return f'{LIVE_BRANCH}: {name} cannot say who works on it'
@@ -1593,22 +1690,24 @@ JUDGE_HEAD = 'Judge this current head through the finish-line flow and record it
 
 
 def hold_waiting(rows, root, prs, waits=None):
-    """The waits of this pass. Every row of such a PR says what it waits for; the hold goes when its reason does. An open
-    question leaves a real repair, never a judgement: 24 Dec 2026, a second worker was sent to a reviewed PR for that."""
+    """The waits of this pass. Every row of such a PR says what it waits for; the hold goes when its reason does. A
+    lead sends a repair by name meanwhile."""
     mine = project_rows(root)
     rows = [r for r in rows if r.get('state', 'queued') in alloc.FILLABLE and mine(r)]
     own = [p['number'] for p in prs]
     waits = pr_waits(root, {*own, *filter(None, map(row_about, rows))}, own) if waits is None else waits
     fresh = {str(p['number']) for p in prs if young(p)}
+    held = holders(now_ts(), known_prs(), str(root))
     for r in rows:
         if str(r.get('discovery_hold')).startswith(START_WAITS):
             r.pop('discovery_hold')
-        kind, why = waits.get(str(row_about(r)), (None, None))
-        repairs = r['label'].startswith('Repair prerequisites') and JUDGE_HEAD not in (r.get('brief') or '')
-        if kind and not r.get('discovery_hold') and not (kind == 'repair' and repairs):
+        why = waits.get(str(row_about(r)))
+        if why and not r.get('discovery_hold'):
             r['discovery_hold'] = why
         elif own_pick(r) and str(row_about(r)) in fresh and not r.get('discovery_hold'):
             r['discovery_hold'] = YOUNG_PULL
+        elif own_pick(r) and str(row_about(r)) in held and not r.get('discovery_hold'):
+            r['discovery_hold'] = HELD_PULL + held[str(row_about(r))]
     return waits
 
 
@@ -1627,14 +1726,11 @@ def finish_line_holds(root,prs,items,waits=None):
     import finish_line_ledger
     import monitoring_only
     holds=human_pr_actions(items)
-    for number, (kind, _) in (waits or {}).items():
-        if holds.get(number) != 'hold':
-            holds[number] = kind
+    holds.update(dict.fromkeys(waits or {}, 'hold'))
     repo=monitoring_only.origin_slug(root)
     for pr in prs:
         status=finish_line_ledger.merge_status(root,repo,str(pr['number']),pr.get('headRefOid') or '')
         pr['finishLineSafety']=status
-        pr['waitsForHim']=str(pr['number']) in (waits or {})
         if status['state']=='hold':
             holds[str(pr['number'])]='hold'
         elif status['state']=='review' and holds.get(str(pr['number']))!='hold':
@@ -1648,7 +1744,7 @@ def pr_assignment(pr, holds):
     if action == 'hold' or pr.get('state', 'OPEN') != 'OPEN':
         return None
     safety=pr.get('finishLineSafety') or {}
-    why = (JUDGE_HEAD + '; ' + safety['reason'] if safety.get('state')=='review' and not pr.get('waitsForHim') else
+    why = (JUDGE_HEAD + '; ' + safety['reason'] if safety.get('state')=='review' else
            (merge_wait_repair(pr) or pr_repair(pr)) if action == 'repair' else pr_work(pr))
     if not why:
         return None
@@ -1692,6 +1788,15 @@ def unclear(o):
     return None if o.get('pr') or o.get('url') or NAMED.search(text + ' ' + step) else NAMELESS_HOLD
 
 
+def after_merge_lead(terms):
+    """True while a live lead has the checks after a merge. `hc ls` leaves the labels out, so its name counts too."""
+    import obligations
+    area = obligations.AFTER_MERGE_AREA
+    return any(t.get('state', 'live') in ('live', None) and (
+        t.get('name') in (area, 'sub-orchestrator-' + area) or isinstance(t.get('labels'), dict) and t['labels'].get('area') == area)
+        for t in terms or ())
+
+
 def starts_nobody(o, terms=None):
     """Why nobody starts on his bare words, a reply watch, or a worker's own report or question; None when a worker may. 24 Dec 2026, 10:03: a second worker was started on a
     question whose worker was live on the same ticket and had been answered minutes before."""
@@ -1699,7 +1804,8 @@ def starts_nobody(o, terms=None):
     import obligations
     if obligations.only_typed(o):
         return TYPED_HOLD
-    if o.get('source') == obligations.AFTER_MERGE:
+    if o.get('source') == obligations.AFTER_MERGE or o.get('source') == 'product' and after_merge_lead(
+            obligations.live_terminals() if terms is None else terms):   # production is read by that lead alone
         return AFTER_MERGE_HOLD
     if o.get('source') == 'scheduled':
         return CHECK_HOLD
@@ -2784,9 +2890,7 @@ def prepare_launch(args):
     number = row_about(row)
     if by_itself and number and row.get('cwd'):
         prs = open_prs(row['cwd'], timeout=4)
-        wait = (None if row['label'].startswith('Repair prerequisites') else
-                pr_waits(row['cwd'], [number], [p['number'] for p in prs], strict=True).get(str(number)))
-        wait = wait and wait[1]
+        wait = pr_waits(row['cwd'], [number], [p['number'] for p in prs], strict=True).get(str(number))
         if not wait and own_pick(row):
             pr = next((p for p in prs if str(p['number']) == str(number)), {})
             wait = YOUNG_PULL if young(pr) else branch_in_use(row['cwd'], pr.get('headRefName'), getattr(args, 'terms', None), machines)
@@ -3883,7 +3987,7 @@ def discover_event_work(rows, root, project, boundary, prs, obligations_rows, te
         for number in numbers:
             sources.setdefault(number, []).append(t)
     holds = finish_line_holds(root,prs,obligations_rows,waits)
-    human_prs = set(holds)
+    human_prs, taken = set(holds), holders(ts, known_prs(), root)
     for pr in prs:
         number = str(pr['number'])
         assignment = pr_assignment(pr, holds)
@@ -3897,6 +4001,9 @@ def discover_event_work(rows, root, project, boundary, prs, obligations_rows, te
             continue
         constraints, owner = {}, None
         matches = sources.get(number, [])
+        if number in taken and not matches:
+            waiting[project + ('/repair/' if repair else '/pr/') + number] = HELD_PULL + taken[number]
+            continue
         if matches:
             if len(matches) != 1:
                 continue

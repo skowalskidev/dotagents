@@ -1005,6 +1005,21 @@ def intake_hooks(payload):
     return {}, 0
 
 
+AFTER_BASH = '$HOME/.agents/hooks/bash-after.sh'
+IN_PROCESS = ('$HOME/.agents/bin/obligations.py hook', '$HOME/.agents/bin/quota_resume.py hook')
+
+
+def with_in_process(handlers):
+    """The one hook after a Bash call, preceded by the two of its checks that hook() below runs itself, once per native
+    call; AGENT_BASH_AFTER_DONE tells hooks/bash-after.sh to leave them out."""
+    out = []
+    for handler in handlers:
+        if handler.get('command') == AFTER_BASH:
+            out += [h for h in read_json(ROOT / 'contracts/bash_after.json')['handlers'] if h['command'] in IN_PROCESS]
+        out.append(handler)
+    return out
+
+
 def hook(event, payload):
     if event == 'UserPromptSubmit':
         return intake_hooks(payload)
@@ -1048,7 +1063,7 @@ def hook(event, payload):
             if event in ('PreToolUse', 'PostToolUse', 'PermissionRequest') and matcher not in ('', '*'):
                 if not re.search(matcher, adapted.get('tool_name', '')):
                     continue
-            for handler in group.get('hooks', []):
+            for handler in with_in_process(group.get('hooks', [])):
                 if handler.get('type') != 'command':
                     raise ValueError('Only command hooks are supported by the shared Codex adapter')
                 command = handler['command']
@@ -1094,7 +1109,8 @@ def hook(event, payload):
                 try:
                     completed = subprocess.run(command, shell=True, executable='/bin/bash',
                         input=json.dumps(adapted), text=True, capture_output=True, cwd=cwd,
-                        env={**os.environ, 'AGENT_BASH_GUARDS_STRICT': '1', 'AGENT_HOOK_HOST': 'codex'},
+                        env={**os.environ, 'AGENT_BASH_GUARDS_STRICT': '1', 'AGENT_HOOK_HOST': 'codex',
+                             'AGENT_BASH_AFTER_DONE': 'bin/obligations.py bin/quota_resume.py'},
                         timeout=min(handler.get('timeout', 30), 1) if event in ('SessionEnd', 'Interrupt')
                         else handler.get('timeout', 30))
                 except (OSError, subprocess.TimeoutExpired) as exc:
@@ -1108,7 +1124,7 @@ def hook(event, payload):
                     if event == 'Stop':
                         stop_diagnostic(payload, 'Stop hook deferred after local handler failure')
                         continue
-                    which = completed.stderr.strip().rpartition('\n')[2][:300] if command.endswith('/bash-guards.sh') else ''
+                    which = completed.stderr.strip().rpartition('\n')[2][:300] if command.endswith(('/bash-guards.sh', '/bash-after.sh')) else ''
                     return {'continue': False, 'stopReason': ('Shared hook blocked or failed: ' + command + ' ' + which).strip()}, 2
                 if not completed.stdout.strip():
                     continue

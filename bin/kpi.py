@@ -147,7 +147,7 @@ def executed(cmd):
 def is_poll(cmd):
     """A wait done by re-reading: a loop on a background task's output file, or a sleep loop around a status
     read. The event-driven waits replace it: the harness notification, `hc wait --children any|all`,
-    `hc wait <t>`, `gh run watch`, `gh pr checks --watch`, `gh pr merge --auto`. Judged on
+    `hc wait <t>`, `pr-ci-wait.py --any run:<id>` or `--pr <n>`, `gh pr merge --auto`. Judged on
     shell_code, so a heredoc a program reads as data never counts."""
     cmd = shell_code(cmd)
     return bool((TASK_OUTPUT.search(cmd) and WAIT_LOOP.search(cmd))
@@ -1941,8 +1941,8 @@ def main(argv=None):
     if a.cmd == "orchestrator-day":
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         if a.transcript:
-            day = a.day or time.strftime("%Y-%m-%d", time.localtime(time.time() - DAY))
-            print(json.dumps(orchestrator_day(a.transcript, day), indent=1))
+            wanted = a.day or time.strftime("%Y-%m-%d", time.localtime(time.time() - DAY))  # not `day`: that name is the command below
+            print(json.dumps(orchestrator_day(a.transcript, wanted), indent=1))
         else:
             print(json.dumps(orchestrator_days(a.day, record=a.record), indent=1))
         return 0

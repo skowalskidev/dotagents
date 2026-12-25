@@ -309,14 +309,14 @@ def fleet_tick(root, sid, state, due, event=None):
     for part in state['parts']:
         if event and part in ('hooks','deploys','config-outcomes'):
             continue
-        reading = readings.get(part, dict(part=part,result='unknown',source=None,reason='native reading unavailable'))
+        reading = readings.get(part, dict(part=part,result='unknown',source=None,reason=UNREAD))
         record_fleet(dict(reading,policy_id='live-acceptance-v1',t='observation-event' if event else 'observation-sample',
                           event=event,watch=state.get('report_watch',state['watch']),due_at=due,
                           epoch=observed,at=dt.datetime.now(dt.timezone.utc).isoformat()))
         before = previous.get(part, {})
         incidents, note = fleet_incident(reading, before, observed)
         previous[part] = incidents
-        if note:
+        if note and (part == 'fleet' or reading.get('reason') != UNREAD or 'fleet' in readings):   # nothing read at all is one alert
             record_fleet(dict(note,t='observation-alert',part=part,watch=state['watch'],epoch=observed,
                               at=dt.datetime.now(dt.timezone.utc).isoformat()))
             notices.append(note['message'])
@@ -434,6 +434,9 @@ def request_queued_placement(root,sid,state,due):
         os.close(fd)
 
 
+UNREAD = 'native reading unavailable'
+
+
 def fleet_incident(row, previous, now):
     values = row.get('values', {})
     state = dict(last=now)
@@ -442,7 +445,12 @@ def fleet_incident(row, previous, now):
         reason = 'load exceeds 1.5 per vCPU'
         state['last_good'] = previous.get('last_good')
     elif row.get('result') == 'unknown':
-        return state, None
+        if row.get('reason') != UNREAD:
+            return state, None
+        state['unread_since'] = since = previous.get('unread_since', now)
+        if now-since <= 900:
+            return state, None
+        reason, failure = 'no reading for over 15 minutes', since
     elif (values.get('eligible_ids') and values.get('active_tasks') == 0
           and values.get('assigned_tasks') == 0 and values.get('available')):
         continuous = now-previous.get('last',0) <= FLEET_PERIOD+FLEET_GRACE
@@ -521,7 +529,8 @@ def deployed_reading():
             for pr in window['prs']:
                 candidates[pr['url']] = pr
     roots = set(obligations.registered_product_roots(limit)) | set(merged)
-    for root in sorted(roots):
+    first = int(time.time()//FLEET_PERIOD) % (len(roots) or 1)   # the budget often ends early: each repository is first in turn
+    for root in sorted(roots)[first:]+sorted(roots)[:first]:
         if time.monotonic() >= limit:
             return dict(part='deploys',result='unknown',source='product-observation',reason='read budget exhausted')
         try:
@@ -555,9 +564,13 @@ def fleet_command(cmd, root, sid):
     root, directory = binding
     state = fleet_state(directory)
     def subscribed():
+        # Read again each time: a restart in place ends the watch while this process lives on. It then has to go, so that a
+        # new one can start (25 Dec 2026: every reading was empty for over three hours, and on 22 Dec for 91 minutes).
         try:
-            return not state.get('ended') and (directory/'subscription').read_text() == str(root)
-        except OSError:
+            now = fleet_state(directory)
+            return (now.get('watch') == state['watch'] and not now.get('ended')
+                    and (directory/'subscription').read_text() == str(root))
+        except (OSError, ValueError, AttributeError):
             return False
     if not state or not subscribed() or not alloc.event_leader():
         return 1

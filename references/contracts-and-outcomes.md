@@ -124,6 +124,9 @@ His words and the rule: `KPIS.md` 4. One row per clause he asked stands in `stat
 - A row is works only on a passing event read by someone other than its builder.
 - A landing, a test run, a registration and a `config_script_run` reading are refused as events.
 - Evidence names a place: a file and line, or a time and a session id.
+- DO write in a pass the promised effect that was seen, for a person outside the team, at a time after the deploy finished.
+  "Installed" or "deployed" is its own state, never a pass. TEST: the note names the effect, who had it and a time later than the
+  deploy (the fix for 4 of 13 stored passes that rested on a tester's tap, another store's sale or a check made before the site was live).
 - A message of his that repeats a row's quoted words after its live time is a failed event.
 - Live time comes from the config land history or the pull request's merge.
 
@@ -135,7 +138,25 @@ His words and the rule: `KPIS.md` 4. One row per clause he asked stands in `stat
 | A reader saw it | `mark <id> pass\|fail --by <reader session> --evidence <place>` |
 | Name the event it waits for | `wait <id> "<event>"` |
 | The number | `score` (add `--json`) |
+| Not seen yet | `mark <id> unseen --by <reader session> --evidence <place looked> --until <date>` |
+| Open after a landing | `due` (add `--json`) |
 
 The seed reads a `|` table: `| Id | Asked | His words | In live config | Practice | Verdict | Next step |`, one
 row per clause, `Verdict` one of WORKS, FAILS, NOT SEEN YET, ON A BRANCH, NOT BUILT, DROPPED.
 TEST: `bin/ask_audit.test.py` class Works.
+
+A behaviour test `| # | Behaviour | Verdict | What was seen | What shows it, by when |` seeds rows `S<#>` too.
+
+**After every config landing** its own outcome row lists what a reader must see: each clause its `Clause:` lines name,
+with the event its `Observe:` line waits for, and the two rows that worked and were read longest ago. A number is the
+row whose audit line lists it, else `C<number>`. So each commit that changes behaviour names its clauses.
+
+- A reader who did not build it marks each row; a session that drafted the landing is refused. Give that reader the
+  row's ask and event, never your expected result.
+- A pass or fail on a listed row names the time of the event, after the landing: `--at <ISO time>`.
+- `unseen` takes a date at most 14 days ahead; the row is open again when it passes.
+- Unread 24 h after the landing, or past that date: one line on the health list, told to the config lead once.
+- A fail on a row that worked names the landings between the two looks, newest first. Nothing is undone by itself.
+- After a fail: repair it and read it again, until it does what was asked.
+
+TEST: `bin/ask_audit.test.py` class AfterALanding; `bin/outcome_verification.test.py` class LandingBehaviourCheck.

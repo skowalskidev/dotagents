@@ -119,6 +119,48 @@ class SleepQuiet(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.sleep(at=99)
 
+    def test_a_move_off_a_quiet_machine_ends_and_asks_it_at_most_once_a_minute(self):
+        # 25 Dec 2026: three stopped agents could not be moved, so the machine he slept beside was asked 2,715 times in seven hours.
+        import types
+        import machine_allocator as native   # the module the move itself reads
+        import subscription_switch as switch
+        state, asked, now = Path(self.tmp.name), [], time.time()
+        rows = {}
+        def listing(*command, **_):
+            asked.append(command)
+            return types.SimpleNamespace(returncode=0, stdout='{"terminals": []}', stderr='')
+        with mock.patch.object(switch.quota_resume, 'state', return_value=state), mock.patch.object(switch, 'hc', side_effect=listing), \
+                mock.patch.object(native, 'this_role', return_value='orchestrator'), \
+                mock.patch('worker_launch.targets', side_effect=lambda name, run: (name, dict(laptop='bedroom', server='always-on')[name])), \
+                mock.patch.object(switch, 'sleep_rows', side_effect=lambda order=None: rows if order else {}):
+            run = lambda: switch.cmd_sleep_handover(types.SimpleNamespace(session=None))
+            def order(age, step, pending=False):
+                rows.clear()
+                rows[1] = dict(address='bedroom/t1', step=step, source_birth=1)
+                asked.clear()
+                (state / 'sleep-handover-looked').unlink(missing_ok=True)
+                alloc._write_rows(alloc.quiet_order_path(), dict(quiet=True, until=None, ordered_at=now - age, event_id='s%d%s' % (age, step), machine='bedroom',
+                                                                 destination='always-on', delivery_pending=pending, handover_pending=True))
+            left = lambda: alloc.read_quiet(alloc.quiet_order_path())
+            order(60, 'seen')
+            self.assertTrue(switch.pending_sleep_handover())
+            run()
+            self.assertEqual((len(asked), switch.pending_sleep_handover(), left()['handover_pending']), (1, False, True), 'asked, then a minute of silence')
+            os.utime(state / 'sleep-handover-looked', (now - 61, now - 61))
+            self.assertTrue(switch.pending_sleep_handover())
+            order(1801, 'seen')
+            self.assertEqual((run(), asked, left()['handover_pending'], alloc.quiet_active(left())), (0, [], False, True), 'over without a question, and the order stands')
+            self.assertFalse(switch.pending_sleep_handover())
+            ended = [json.loads(line) for line in (state / 'orchestrator-log.jsonl').read_text().splitlines() if 'sleep-handover-ended' in line]
+            self.assertEqual([r['remaining'] for r in ended], [['bedroom/t1']])
+            for step in switch.MOVING:
+                order(1801, step)
+                run()
+                self.assertEqual((len(asked), left()['handover_pending']), (1, True), 'a move under way is finished: ' + step)
+            order(1801, 'seen', pending=True)
+            run()
+            self.assertEqual(len(asked), 1, 'heavy work there is not stopped yet')
+
     def test_a_freed_slot_and_a_queue_event_launch_nothing_on_a_quiet_machine(self):
         # 2026-12-24: the cleanup ended two idle agents on a machine he had ordered quiet, and the queue filled both slots.
         row = dict(task(), label='queued', state='queued')
@@ -1110,6 +1152,8 @@ class SleepQuiet(unittest.TestCase):
             api.enter_context(mock.patch.object(native,'schedule_outcome_scan'))
             api.enter_context(mock.patch.object(wl,'launch',side_effect=launch))
             api.enter_context(mock.patch.object(switch,'hc',side_effect=lambda *a,**kw:transport(['hc',*a])))
+            api.enter_context(mock.patch.object(switch,'HANDOVER_S',float('inf')))   # these orders carry times of 1970
+            api.enter_context(mock.patch.object(switch,'HANDOVER_GAP_S',0))
             switch.record(address=source_addr, source_birth=1, step='closed', sleep_order='previous-night',pickup_verified=True)
             legacy = dict(source_receipt)
             del legacy['profile']
@@ -1441,6 +1485,7 @@ class MeasuredCpuPlacement(unittest.TestCase):
                 IDLE_LINUX, cores=4, cpu_idle_percent=99, ram_sampled_at=time.time())))
             stack.enter_context(mock.patch.object(work_queue, 'provider_hold', return_value=False))
             stack.enter_context(mock.patch.object(work_queue, 'quota_hold', return_value=False))
+            stack.enter_context(mock.patch.object(work_queue, 'paused', return_value=''))  # his live pause is not the fixture's
             stack.enter_context(mock.patch.object(alloc, 'reserve', side_effect=AssertionError('observation dispatched')))
             checkout = stack.enter_context(mock.patch.object(work_queue, 'checkout_origins', wraps=work_queue.checkout_origins))
             queued = dict(label='review', cwd=str(dest), project_root=d, agent='claude', boundary='work', state='queued')
@@ -1570,6 +1615,14 @@ class MeasuredCpuPlacement(unittest.TestCase):
                                 journal.assert_not_called()
                                 self.assertIsNone(host_row['values']['available'])
                                 self.assertIsNone(host_row['values']['eligible'])
+                # Not read on his word is no gap, although the record knows its cores; a machine nobody could read stays one.
+                registry.write_text(json.dumps({'machines':[dict(machine, audit=dict(os='linux', hardware=dict(cores=4)))]}))
+                hc.return_value = {'terminals':[]}
+                with mock.patch.object(alloc,'probe_load',return_value=None):
+                    for quiet, result in ((True,'pass'), (False,'unknown')):
+                        order.write_text(json.dumps(dict(machine='box', quiet=quiet, ordered_at=1)))
+                        host_row = {r['part']:r for r in alloc.observation_readings(root)}['balancer/box']
+                        self.assertEqual((host_row['values']['cores'], host_row['result']), (4, result), quiet)
 
     def test_sampler_verifies_distinct_remote_paths_in_one_connection(self):
         import shlex
@@ -1873,6 +1926,98 @@ class SSHTransport(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'ambiguous'): alloc.ssh_argv('shared')
             self.assertEqual(alloc.ssh_argv(one)[-1], 'user@one.invalid')
             self.assertEqual(alloc.ssh_argv(two)[-1], 'shared')
+
+    def test_no_reading_is_taken_from_a_machine_he_ordered_quiet(self):
+        box = dict(LINUX, name='bed', herdr='bed', ssh='user@bed.invalid')
+        ran = mock.Mock(return_value=subprocess.CompletedProcess([], 0, '{"cores": 4}', ''))
+        with mock.patch.object(alloc.subprocess, 'run', ran):
+            asleep = dict(box, _quiet_order=dict(quiet=True, until=None))
+            self.assertEqual((alloc.probe_load(asleep), alloc.audit(dict(asleep))), (None, False))
+            ran.assert_not_called()
+            for order in (dict(quiet=False), dict(quiet=True, until=1), None):  # awake, a night that is over, no order
+                self.assertEqual(alloc.probe_load(dict(box, _quiet_order=order))['cores'], 4, order)
+        registry = {'machines': [dict(box, _quiet_order=dict(quiet=True, until=None)), dict(LINUX, name='gone', herdr='away', runs=['none']), dict(LINUX, name='desk')]}
+        self.assertEqual(alloc.left_alone(registry), {'bed': 'quiet on his order', 'gone': 'ruled out in the registry', 'away': 'ruled out in the registry'})
+
+    def test_no_background_reader_asks_a_machine_he_ordered_quiet(self):
+        # 25 Dec 2026: a new reader of where the chats work asked only for the registry's switch and reached a sleeping machine at 09:34.
+        import agent_sends, connector_registry, decision_ledger, machine_allocator as alloc, work_queue as wq, worker_launch
+        from types import SimpleNamespace
+        desk = dict(LINUX, name='desk', local=True)
+        bed, two = (dict(LINUX, name=n, herdr=n, ssh='user@%s.invalid' % n, boundary='work') for n in ('bed', 'two'))
+        machines = lambda quiet: {'machines': [desk, dict(bed, _quiet_order=dict(quiet=quiet, until=None)), two]}
+        asked = []
+        def on_machine(on, command, run):
+            asked.append(on)
+            return SimpleNamespace(returncode=0, stdout=json.dumps({'t1': dict(folder='/w/a', repo='app', branch='feat/a', at=5)})
+                                   if 'working-on' in command else '')
+        def hc(*argv, **_):
+            asked.append(argv[2])
+            return 0, ''
+        def identity(machine, native, run, deadline):
+            asked.append(native or machine['name'])
+            return (native or machine['name'], 1)
+        terms = [dict(address=n + '/t1', state='live', cwd='/home/me/app') for n in ('bed', 'two')]
+        spaces = SimpleNamespace(returncode=0, stdout=json.dumps(dict(spaces=[dict(id=n, folder='/w/' + n, machine=n) for n in ('bed', 'two')])))
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / '.config/agents').mkdir(parents=True)
+            (Path(tmp) / '.config/agents/machines.json').write_text(json.dumps(dict(machines=[bed, two])))
+            load = importlib.util.spec_from_file_location('reaper_asleep', SOURCE.with_name('session-reaper.py'))
+            reaper = importlib.util.module_from_spec(load)
+            load.loader.exec_module(reaper)
+            def readers(quiet, ts):
+                reg = machines(quiet)
+                users = lambda branch: wq.branch_in_use('/w/app', branch, terms, {m['name']: m for m in reg['machines']})
+                def ran(read):
+                    del asked[:]
+                    got = read()
+                    return got, 'bed' in str(asked), 'two' in str(asked)
+                with mock.patch.object(alloc, 'read_registry', return_value=reg), mock.patch.object(worker_launch, 'on_machine', on_machine), \
+                        mock.patch.object(wq, 'folders_path', return_value=Path(tmp) / 'folders.json'), mock.patch.object(wq, 'log_line'), \
+                        mock.patch('monitoring_only.origin_slug', return_value='o/app'), mock.patch.object(wq, 'other_repo', return_value=False), \
+                        mock.patch.object(connector_registry, 'session_boundary', return_value='work'), \
+                        mock.patch.object(decision_ledger.Path, 'home', return_value=Path(tmp)), mock.patch.object(alloc, 'route_identity', identity), \
+                        mock.patch.object(reaper, 'hc', hc), mock.patch.object(reaper.subprocess, 'run', return_value=spaces):
+                    return dict(folders=ran(lambda: wq.read_folders(terms, ts, run=object())), branch=ran(lambda: users('feat/a')),
+                                other=ran(lambda: users('feat/b')), spaces=ran(lambda: reaper.stale_spaces(True)),
+                                names=ran(lambda: alloc.herdr_name(two, [dict(name='bed'), dict(name='two')])),
+                                sync=ran(lambda: alloc.sync_herdr_names(reg, [dict(name='two')])),
+                                sends=agent_sends._remotes(), orders=decision_ledger.relay_machines(Path(tmp)))
+            awake, asleep = readers(False, 1000.0), readers(True, 9000.0)
+        for name in ('folders', 'branch', 'other', 'spaces', 'names', 'sync'):
+            self.assertEqual((awake[name][1:], asleep[name][1:]), ((True, True), (False, True)), name)
+        self.assertEqual((awake['sends'], awake['orders'], asleep['sends'], asleep['orders']), (['bed', 'two'], ['bed', 'two'], ['two'], ['two']))
+        self.assertIn('bed is quiet, bed/t1 worked on it last', asleep['branch'][0])
+        self.assertIsNone(asleep['other'][0], 'the branch of nobody there is free')
+
+    def test_every_call_to_another_machine_knows_the_sleep_order(self):
+        # A new reader that asks other machines has to ask `left_alone` too, or say here why it may not matter.
+        import ast
+        said = ('left_alone', 'quiet_active', '_quiet_order')
+        given = {  # its machine comes from a caller that has asked, or from one order about that machine
+            'agent_door.py': {'_elsewhere'}, 'agent_sends.py': {'_asked'}, 'claude_login.py': {'probe', 'sweep'}, 'config_land_queue.py': {'adopt'},
+            'decision_ledger.py': {'_deliver'}, 'guarded_rollback.py': {'owner_elsewhere'},
+            'machine_allocator.py': {'read_sleep_source', 'submit_sleep_reference', 'route_identity'},
+            'session_rotate.py': {'ack_text', 'clear_ack', 'process_table', 'file_exists', 'probe'},
+            'subscription_switch.py': {'target_receipt', 'retry_absent_start', 'write_target_stamp', 'ack_file', 'cmd_overlays', 'owner_receipt',
+                                       'file_exists', 'cancel_released_orders'},
+            'work_queue.py': {'target_inventory'},
+            'worker_launch.py': {'checkout_origin', 'login_problem', 'capture_cleanup_receipt', 'registered_checkout', 'provider_available'}}
+        silent = {}
+        for path in sorted(SOURCE.parent.glob('*.py')):
+            if path.name.endswith('.test.py'):
+                continue
+            text = path.read_text()
+            tree = ast.parse(text)
+            for top in (n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.ClassDef))):
+                for n in ast.walk(top):
+                    listed = isinstance(n, ast.List) and [getattr(e, 'value', None) for e in n.elts[:2]] == ['hc', 'exec']
+                    name = isinstance(n, ast.Call) and getattr(n.func, 'attr', getattr(n.func, 'id', ''))
+                    if listed or name == 'on_machine' or name == 'hc' and n.args and getattr(n.args[0], 'value', None) == 'exec':
+                        if not any(w in ast.get_source_segment(text, top) for w in said):
+                            silent.setdefault(path.name, set()).add(top.name)
+                        break
+        self.assertEqual(silent, given)
 
     def test_nothing_connects_to_a_machine_simon_ruled_out(self):
         out = dict(LINUX, name='box-1', herdr='box', ssh='user@box.invalid', runs=['none'])
@@ -3520,6 +3665,29 @@ class PriorityHeavyHolds(unittest.TestCase):
                                   loadavg=lambda: (0, 0, 0), cores=4, beacon=lambda *a: None, log=lambda line: None, gap=3600)
             self.assertEqual((got[0], len(slept)), (alloc.BUSY, 1))
 
+    def test_a_held_step_tells_the_config_check_to_stand_back(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, AGENT_HEAVY_HOLD_FILE=str(Path(tmp) / 'heavy-hold.json')):
+            now, seen = time.time(), []
+            hold = dict(v=1, machine='box', floor='high', reason='load 11 on 4 cores', since=now, until=now + 900, release=dict(metric='health'))
+            alloc.heavy_hold_file().write_text(json.dumps(hold))
+            self.assertIsNone(alloc.held_here(now), 'nothing waits yet')
+            wait = lambda level, **k: alloc.hold_wait(level, 'film', max_wait_s=30, sleep=lambda s: seen.append(alloc.held_here(time.time())),
+                                                     clock=lambda: time.time() + 30 * len(seen), loadavg=lambda: (11, 11, 11), cores=4,
+                                                     beacon=lambda *a: None, log=lambda line: None, **k)
+            self.assertEqual(wait('high')[0], 0)
+            self.assertIsNone(alloc.held_here(now), 'a step that went ahead left a mark')
+            self.assertEqual(wait('normal', read=lambda: hold)[0], alloc.BUSY)
+            self.assertEqual(seen, [None], "a test's own hold left a mark")
+            seen.clear()
+            self.assertEqual(wait('normal')[0], alloc.BUSY)
+            self.assertIn('load 11 on 4 cores', seen[0])
+            at = json.loads(alloc.held_step_file().read_text())['at']
+            self.assertIsNone(alloc.held_here(at + 3 * alloc.HOLD_RECHECK_S + 1), 'a mark nobody renewed still counts')
+            gone = subprocess.Popen(['true'])
+            gone.wait()
+            alloc.held_step_file().write_text(json.dumps(dict(pid=gone.pid, at=now, why='x')))
+            self.assertIsNone(alloc.held_here(now), 'the mark of an ended step still counts')
+
     def test_every_awake_machine_hears_the_order_once(self):
         asleep = dict(LINUX, name='bed', _quiet_order=dict(quiet=True, until=None))
         gone, box = dict(LINUX, name='gone', runs=['none']), dict(LINUX, name='box')
@@ -4067,7 +4235,8 @@ class FleetEventHooks(unittest.TestCase):
         cfg = SOURCE.parent.parent
         catalog = json.loads((cfg / 'contracts/prompt_hooks.json').read_text())['handlers']
         command, = [h['command'] for h in catalog if 'machine_allocator.py' in h['command']]
-        settings = json.loads((cfg / 'settings.json').read_text())['hooks']
+        import config_events
+        settings = config_events.expand(json.loads((cfg / 'settings.json').read_text())['hooks'], cfg)
         for event in ('PostToolUse', 'SessionStart', 'Stop', 'SessionEnd'):
             commands = [h['command'] for group in settings[event] for h in group['hooks']]
             self.assertIn(command, commands)

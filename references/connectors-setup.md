@@ -290,7 +290,12 @@ Fields:
   a `cat` heredoc write and a non-executing `sed` edit are text (the fix for a local-stack diagnostic,
   a notes write and a launcher edit refused at :2x with no production request). Keep unknown
   scripts, substitutions and each network-capable sibling in a compound command gated; only the
-  actual `connector_registry.py run` invocation delegates to its own check. TEST: the registry and
+  actual `connector_registry.py run` invocation delegates to its own check. DO let a proven local
+  target pass: `psql` naming a loopback server itself (`-h 127.0.0.1`, a loopback `postgres://` URL)
+  or running in a local container; a variable, service, tunnel or other host keeps it refused. A CLI
+  word that is a `git ... --` path or an imported name is no call. A file edit (`cat` or a proven
+  Python heredoc) is data only while nothing else in the command can run a file. The refusal names
+  the allowed way in its own line. TEST: the registry and
   boundary-guard suites cover offline text, curl, SDK calls, substitutions and compound commands.
   DO list `hosts` and `clis` on every windowed route: a window with only MCP
   coverage lets a direct curl or script through (the fix for a production logs-API read at :34 inside

@@ -1121,6 +1121,8 @@ def ssh_argv(machine, timeout=6):
 
 
 def _remote(machine, flag):
+    if quiet_active(machine.get('_quiet_order')):
+        return None  # he sleeps beside it: no reading, as for a machine he ruled out (it was read 353 times in an hour, 25 Dec 2026)
     try:
         out = subprocess.run(ssh_argv(machine) + ['python3 ~/.agents/bin/host_platform.py ' + flag],
                              capture_output=True, text=True, timeout=45 if flag == '--audit-suspect-json' else 20, check=False)
@@ -1194,7 +1196,8 @@ def herdr_name(machine, listing, run=None, identities=None):
     # must observe fresh identity, including registered --via transports with opaque labels.
     cache = {} if identities is None else identities
     deadline = time.monotonic()+7
-    missing = [n for n in names if n not in cache]
+    asleep = set(left_alone()) - {machine.get('herdr'), machine.get('name')}   # placing work elsewhere asks it nothing
+    missing = [n for n in names if n not in cache and n not in asleep]
     with ThreadPoolExecutor(max_workers=min(8,1+len(missing))) as pool:
         read = lambda native: route_identity(machine,native,run or subprocess.run,deadline)
         ssh = pool.submit(read,None)
@@ -1202,7 +1205,7 @@ def herdr_name(machine, listing, run=None, identities=None):
         expected = ssh.result()
     if expected is None:
         return None,failure
-    hits = [n for n in names if cache[n]==expected]
+    hits = [n for n in names if cache.get(n)==expected]
     if len(hits)!=1:
         return None,failure
     return hits[0],None if hits[0]==want else 'native server and user verified as '+hits[0]
@@ -1215,6 +1218,8 @@ def sync_herdr_names(data, listing=None):
     lines, changed = [], False
     identities = {}
     for machine in data.get('machines', []):
+        if quiet_active(machine.get('_quiet_order')):
+            continue   # its name is checked with the first pass after he is awake
         name, problem = herdr_name(machine, listing, identities=identities)
         if not problem:
             continue
@@ -1475,6 +1480,15 @@ def ruled_out(registry=None):
     is placed there, no agent command or background job reaches it, and it gets no cleanup pass."""
     rows = (read_registry() if registry is None else registry).get('machines', [])
     return {str(n) for m in rows if is_ruled_out(m) for n in (m.get('herdr'), m.get('name')) if n}
+
+
+def left_alone(registry=None):
+    """{name: why} of the machines no background pass may contact now: ruled out, or under his sleep order. 25 Dec 2026: the health
+    pass read a machine half an hour after "nothing may run there until I'm awake", because it asked only for the first."""
+    rows = (read_registry() if registry is None else registry).get('machines', [])
+    return {str(n): why for m in rows for why in ['ruled out in the registry' if is_ruled_out(m) else
+                                                  'quiet on his order' if quiet_active(m.get('_quiet_order')) else ''] if why
+            for n in (m.get('herdr'), m.get('name')) if n}
 
 
 # Commands about no single terminal: they read what hc's core on this machine already holds.
@@ -2784,6 +2798,23 @@ def _beacon(what, until):
     return wait_beacon.Beacon(what, every=HOLD_RECHECK_S, until=until)
 
 
+def held_step_file():
+    return heavy_hold_file().with_name('held-step.json')
+
+
+def held_here(now_ts):
+    """Why a config check stands back although no first item works here, or None: a step of other work is held on this machine right
+    now. 25 Dec 2026: a pull request's film waited for the load that the config check beside it made. A mark not renewed is over."""
+    try:
+        mark = json.loads(held_step_file().read_text())
+        if not 0 <= now_ts - mark['at'] <= 3 * HOLD_RECHECK_S:
+            return None
+        os.kill(int(mark['pid']), 0)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return 'a step of other work waits on this machine (%s)' % (mark.get('why') or 'held')
+
+
 def hold_wait(level, what, max_wait_s=HOLD_MAX_WAIT_S, recheck_s=HOLD_RECHECK_S, read=read_hold, clock=None,
               sleep=None, loadavg=os.getloadavg, cores=None, beacon=_beacon, log=None, gap=None):
     """Wait while a hold applies to a heavy step of `level`; (0, None) to go, (BUSY, reason) after max_wait_s.
@@ -2803,6 +2834,11 @@ def hold_wait(level, what, max_wait_s=HOLD_MAX_WAIT_S, recheck_s=HOLD_RECHECK_S,
         while reason:
             if b is not None:
                 b.beat(reason)
+            if read is read_hold:  # the hold of this machine, never a test's own
+                try:
+                    _write_rows(held_step_file(), dict(pid=os.getpid(), at=clock(), why=str(reason)[:200]))
+                except OSError:
+                    pass  # a mark is a hint: the step waits all the same
             if clock() - start >= max_wait_s:
                 return BUSY, '%s for %d min; park this task and report the hold' % (reason, max_wait_s // 60)
             log('heavy-hold: %s; re-checking in %ds' % (reason, recheck_s))
@@ -3313,7 +3349,8 @@ def observation_readings(root, publish=None):
 
     required = ('cores','cpu_percent','load_per_vcpu','free_ram_gib','active_tasks','eligible')
     def reading(name, values):
-        missing = [k for k in required if not finite(values.get(k))]
+        unread = values.get('admission') == 'quiet' and not any(finite(values.get(k)) for k in required[1:4])  # on his word; cores are on record
+        missing = [] if unread else [k for k in required if not finite(values.get(k))]
         overloaded = finite(values['load_per_vcpu']) and values['load_per_vcpu'] > 1.5
         row = dict(part='balancer/'+name, source='native host load, hc ls, allocator queue',
                    result='fail' if overloaded else 'unknown' if missing else 'pass', values=values)

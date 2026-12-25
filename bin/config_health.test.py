@@ -12,6 +12,9 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 TOOL = Path(__file__).with_name("config_health.py")
 
@@ -127,6 +130,37 @@ def module(home):
     return mod
 
 
+def behaviour_after_landing(check):
+    """A landing nobody read in a day is one health line, told to the config lead once (KPIS.md 4)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        home = make_home(tmp)
+        state, now = home / ".agents" / "state", time.time()
+        (state / "auditor").mkdir()
+        (state / "auditor" / "clauses.json").write_text(json.dumps({"C5": {"state": "live", "live_at": now - 26 * 3600, "events": []}}))
+        def landing(sha, ago, clause):
+            return {"sha": sha, "real_use": {"at": now - ago * 3600, "clauses": {clause: "the next walk"}, "kept": {}}}
+        (state / "outcomes.json").write_text(json.dumps({"a": landing("abc12345def", 25, "C5"), "b": landing("fff00000aaa", 1, "C6")}))
+        rc, line = run(home, "session-line")
+        check("an unread landing is one health line", "kpi:real-use-after-landing" in line and "1 landing(s) unread, oldest abc12345: C5 no result" in line
+              and "C6" not in line, line)
+        import outcome_verification
+        other = state / "other.json"
+        other.write_text('{"x":1}')  # one line, so a rewrite of the same data still shows
+        with mock.patch.object(outcome_verification, "state_path", lambda: other):
+            h, sent = module(tmp), []
+            check("a store that is not this config's is never written", h.tell_unread(send=lambda text: sent.append(text) or True) == 0
+                  and other.read_text() == '{"x":1}' and not sent, other.read_text())
+        old, os.environ["AGENT_OUTCOME_STATE"] = os.environ.get("AGENT_OUTCOME_STATE"), str(state / "outcomes.json")
+        try:
+            h, sent = module(tmp), []
+            check("nobody there: nothing counts as told", h.tell_unread(send=lambda text: False) == 0 and h.tell_unread(send=lambda text: sent.append(text) or True) == 1,
+                  str(sent))
+            check("the message names the landing, the clause and its event", "abc12345: C5 no result; shows when: the next walk" in sent[0], sent[0])
+            check("told once", h.tell_unread(send=lambda text: sent.append(text) or True) == 0 and len(sent) == 1, str(sent))
+        finally:
+            os.environ.pop("AGENT_OUTCOME_STATE") if old is None else os.environ.__setitem__("AGENT_OUTCOME_STATE", old)
+
+
 def bash_runner(check):
     """A guard that fails inside hooks/bash-guards.py is a broken part under its own name, until it runs clean again."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -153,6 +187,12 @@ def bash_runner(check):
             fh.write(json.dumps(dict(row, component="hooks/bash-guards.py", kind="hook_ok", ts=iso(now - 40), session_id="s2")) + "\n")
         check("and gone after its next clean run", "hooks/bash-guards.py" not in {f["part"] for f in h.transcript_findings()})
         check("a missing guard catalog is a broken part", "contracts/bash_guards.json" in {f["part"] for f in h.static_findings()})
+        (Path(tmp) / ".agents" / "settings.json").write_text(json.dumps({"hooks": {"PostToolUse": [{"matcher": "Bash", "hooks": [
+            {"type": "command", "command": "$HOME/.agents/hooks/bash-after.sh"}]}]}}))
+        broken = {f["part"] for f in h.static_findings()}
+        check("the hook after a command, its runner and its list are seen the same way",
+              {"hooks/bash-after.sh", "hooks/bash-guards.py", "contracts/bash_after.json"} <= broken and "contracts/bash_guards.json" not in broken,
+              sorted(broken))
 
 
 def replay(check):
@@ -382,6 +422,32 @@ def startup(check):
         check("a slow read still finishes for the next start", (reads / "health.txt").exists() and "fixture 22" in (reads / "health.txt").read_text())
         check("a finished read leaves no lock", not list(reads.glob("*.lock")))
         check("the next quick start is fresh again", "CONFIG BROKEN fixture 33" in start()[0])
+        # Recorded 2026-12-24: 23 more starts killed at 10 s, "ran 10271 ms". The link repair and the settings step still ran in line.
+        def activation(age, wait):
+            stub("settings_split.py", f"if sys.argv[1] == 'session-start':\n    time.sleep({wait})\n    print('config fixture {age}')\n")
+            (repo / "bin" / "agents-link.sh").write_text(f'[ "$1" = repair ] || exit 0\nsleep {wait}\necho "relinked {age}"\n')
+        settle()
+        activation(44, 0)
+        text, _ = start()
+        check("a quick start shows the link repair and the activation", "LINKS REPAIRED (bin/agents-link.sh):\nrelinked 44" in text.replace("\\n", "\n")
+              and "CONFIG ACTIVATION" in text and "config fixture 44" in text and "still running" not in text, text)
+        settle()
+        activation(55, 5)
+        text, took = start()
+        check("a slow link repair and settings step share that budget", took < 8.5, f"{took:.1f} s")
+        check("they show their last finished result, marked", "config fixture 44" in text and "this start's read is still running" in text, text)
+        settle()
+        check("they still finish for the next start", "config fixture 55" in (reads / "activate.txt").read_text())
+        activation(66, 1)
+        git("update-ref", "refs/remotes/origin/main", "config-update/open")
+        git("config", "remote.origin.url", str(repo))
+        git("config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+        git("config", "branch.main.remote", "origin")
+        git("config", "branch.main.merge", "refs/heads/main")
+        stub("config_health.py", "import pathlib\nprint('CONFIG BROKEN fixture', 'after' if 'fixture 66' in "
+             "pathlib.Path(sys.argv[0]).parents[1].joinpath('state/session-start/activate.txt').read_text() else 'before')\n")
+        check("with commits to bring in, no read starts before the fast-forward ended", "CONFIG BROKEN fixture after" in start()[0])
+        settle()
 
 
 def main():
@@ -395,6 +461,7 @@ def main():
             failures.append(f"{label}: {detail[:400]}")
 
     bash_runner(check)
+    behaviour_after_landing(check)
     replay(check)
     outcomes(check)
     startup(check)

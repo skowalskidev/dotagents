@@ -47,10 +47,25 @@ landable_read() { python3 "$REPO/bin/config_branches.py" --root "$REPO" landable
 waiting_read() { python3 "$REPO/bin/config_land_queue.py" --root "$REPO" waiting --minutes 60 2>/dev/null; }
 adoptable_read() { python3 "$REPO/bin/config_branches.py" --root "$REPO" adoptable 2>/dev/null; }
 health_read() { /usr/bin/python3 "$REPO/bin/config_health.py" session-line 2>&1; }
-
+supervisor_read() { /usr/bin/python3 "$REPO/bin/supervisor.py" session-line 2>/dev/null; }
 # Link drift: the files Claude Code reads in ~/.claude are links into this repo (bin/agents-link.sh).
 # Repair quietly (one lstat per link); report only what it had to fix.
-linkfix="$(bash "$REPO/bin/agents-link.sh" repair 2>&1)"
+# Blockers next: move tool-written settings keys to the untracked machine file, then fast-forward live
+# main and repair links (bin/settings_split.py). Its lines name each move and any blocker left.
+activate_read() {
+  local out
+  out="$(bash "$REPO/bin/agents-link.sh" repair 2>&1)"
+  [ -n "$out" ] && printf 'LINKS REPAIRED (bin/agents-link.sh):\n%s\n\n' "$out"
+  out="$(python3 "$REPO/bin/settings_split.py" session-start --no-fetch --repo "$REPO" 2>&1)"
+  [ -n "$out" ] && printf '%s\n' "CONFIG ACTIVATION (bin/settings_split.py; a BLOCKER line is fixed first, before any other config work,
+by this session: rules/config-repo.md):
+$out"
+}
+# Under the budget too: in line these two took 3.3 s on a quiet machine, and on a busy one they passed the 10 s cap by
+# themselves (23 starts killed on 2026-12-24, after the reads below already had their budget).
+start_read activate activate_read
+# With commits to bring in, the reads below wait for it: none starts on half-replaced files.
+[ "$(git -C "$REPO" rev-list --count HEAD..@{upstream} 2>/dev/null || echo 0)" = 0 ] || wait_reads activate
 # Theme: home edits are captured and committed locally; startup never publishes them.
 # Detached, because a sync retakes the preview in a throwaway Herdr window (seconds). The log lives
 # outside the repo so a sync never leaves the checkout dirty.
@@ -63,15 +78,8 @@ synclog="${XDG_STATE_HOME:-$HOME/.local/state}/agents"
 # another, and the hook timed out in 270 of this month's session starts (config-events, 2026-12-18). The fetch
 # refreshes origin/main for the next start; this one fast-forwards to the last fetched ref.
 
-# Blockers first: move tool-written settings keys to the untracked machine file, then fast-forward live
-# main and repair links (bin/settings_split.py). Its lines name each move and any blocker left.
-blockers="$(python3 "$REPO/bin/settings_split.py" session-start --no-fetch --repo "$REPO" 2>&1)"
 ( python3 "$REPO/bin/settings_split.py" fetch --repo "$REPO" & ) </dev/null >/dev/null 2>&1
 ( python3 "$REPO/bin/settings_split.py" send-settings & ) </dev/null >/dev/null 2>&1  # a machine with older project settings
-
-status="$(git -C "$REPO" status --porcelain 2>/dev/null)"
-ahead="$(git -C "$REPO" rev-list --count @{upstream}..HEAD 2>/dev/null || echo 0)"
-behind="$(git -C "$REPO" rev-list --count HEAD..@{upstream} 2>/dev/null || echo 0)"
 
 # A change /sk:agent-config-update drafted and has not landed. The branch is the record, so naming
 # it at every session start keeps unfinished owned repairs visible.
@@ -90,6 +98,9 @@ only_pending() {
 # crash without blocking, failed scheduled jobs, a silent nightly run. Empty when healthy.
 start_read health health_read
 start_read look look_read
+# The supervisor's KPI (KPIS.md: stale items older than 1 h = 0): one line when its last pass missed it or no pass
+# ran for 3 h. Reads its kpi.json only; no ps or lsof at session start.
+start_read supervisor supervisor_read
 if [ -n "$pending" ]; then
   start_read landable landable_read
   start_read waiting waiting_read
@@ -99,10 +110,18 @@ fi
 # alarm past the KPIS.md lag SLO (2 days or 50 pending), or a stale-run warning. Relay it to Simon as one line in the
 # first reply. Read in line, never from a last result: it marks its summary as shown.
 nightly="$(/usr/bin/python3 "$REPO/bin/nightly_learning.py" session-line 2>/dev/null)"
-# The supervisor's KPI (KPIS.md: stale items older than 1 h = 0): one line when its last pass missed it or no pass
-# ran for 3 h. Reads its kpi.json only; no ps or lsof at session start.
-supervisor="$(/usr/bin/python3 "$REPO/bin/supervisor.py" session-line 2>/dev/null)"
-wait_reads look health landable waiting adoptable
+# What an app he removed left, what of it moved and until when, and apps that vanished (bin/app_leftovers.py). In line
+# for the same reason: it marks each line as told.
+apps="$(/usr/bin/python3 "$REPO/bin/app_leftovers.py" session-line 2>/dev/null)"
+wait_reads activate
+# After the fast-forward above, so a commit it just activated is not reported as missing. Without the index lock, which a
+# fast-forward still running past the budget needs, and without the results the reads above just wrote.
+status="$(git --no-optional-locks -C "$REPO" status --porcelain -- . ':(exclude)state/session-start' 2>/dev/null)"
+ahead="$(git -C "$REPO" rev-list --count @{upstream}..HEAD 2>/dev/null || echo 0)"
+behind="$(git -C "$REPO" rev-list --count HEAD..@{upstream} 2>/dev/null || echo 0)"
+wait_reads look health supervisor landable waiting adoptable
+activation="$(last_read activate)"
+supervisor="$(last_read supervisor)"
 
 out_of_sync=0
 { [ -n "$status" ] || [ "${ahead:-0}" -gt 0 ] || [ "${behind:-0}" -gt 0 ]; } && out_of_sync=1
@@ -173,8 +192,6 @@ ${subs}"
 
 ${nightly}
 (Give Simon this as one line in your first reply.)"
-# What an app he removed left, what of it moved and until when, and apps that vanished (bin/app_leftovers.py).
-apps="$(/usr/bin/python3 "$REPO/bin/app_leftovers.py" session-line 2>/dev/null)"
 [ -n "$apps" ] && msg="${msg}
 
 APP LEFTOVERS (give Simon each as one line in your first reply; never edit these files yourself. On his yes to a cleanup, add the app's removedApps row: references/dev-server-hygiene.md § Track what you started):
@@ -186,15 +203,9 @@ ${health}"
 [ -n "$supervisor" ] && msg="${msg}
 
 ${supervisor}"
-[ -n "$linkfix" ] && msg="${msg}
+[ -n "$activation" ] && msg="${msg}
 
-LINKS REPAIRED (bin/agents-link.sh):
-${linkfix}"
-[ -n "$blockers" ] && msg="${msg}
-
-CONFIG ACTIVATION (bin/settings_split.py; a BLOCKER line is fixed first, before any other config work,
-by this session: rules/config-repo.md):
-${blockers}"
+${activation}"
 [ -n "$repo" ] && msg="${msg}
 
 ${repo}"

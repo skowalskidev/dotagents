@@ -16,6 +16,18 @@ sys.path.insert(0, str(HERE))
 spec = importlib.util.spec_from_file_location("reaper_workers", HERE / "session-reaper.py")
 r = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(r)
+
+
+# 25 Dec 2026: a wake pass in a test found a real terminal, sent its Orchestrator a message and changed its label. No call of a
+# test reaches the real `hc`; one that needs an answer gives it itself.
+REAL_HC = []
+r.hc = lambda *args, **_: REAL_HC.append(args) or (-1, None)
+
+
+def tearDownModule():
+    if REAL_HC:
+        raise AssertionError("a test asked the real hc: %s" % REAL_HC[:5])
+
 import session_park
 import supervisor
 import machine_status
@@ -622,7 +634,7 @@ class Fleet(unittest.TestCase):
         sent = []
         def popen(argv, **kw):
             sent.append((argv, kw["stdin"].read().decode()))
-        with patch.object(r, "relay_handoffs", return_value={}):
+        with patch.multiple(r, relay_handoffs=lambda *_: {}, relay_ended=lambda *_: {}, relay_lost=lambda *_: {}):
             r.fleet("Wake", now=1_000_000, popen=popen)
             self.named.side_effect = OSError("unreadable")
             r.fleet("Wake", now=r.time.time() + 1e6, popen=popen)
@@ -653,7 +665,7 @@ class Fleet(unittest.TestCase):
     def test_each_machine_gets_one_detached_tick_per_window(self):
         started = []
         popen = lambda argv, **kw: started.append((argv, kw.get("start_new_session")))
-        with patch.object(r, "relay_handoffs", return_value={}):
+        with patch.multiple(r, relay_handoffs=lambda *_: {}, relay_ended=lambda *_: {}, relay_lost=lambda *_: {}):
             out = r.fleet("Wake", now=1_000_000, popen=popen)
             self.assertEqual(out["kicked"], ["mac", "box"])
             self.assertEqual(started[0][0][-3:], ["tick", "--event", "Wake"])

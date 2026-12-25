@@ -1058,13 +1058,16 @@ def relay_machines(root: Path) -> list:
     """The names `hc` knows the registered remote machines of this repo's boundary by (its own or shared)."""
     import connector_registry
     try:
+        import machine_allocator
         registry = json.loads((Path.home() / ".config" / "agents" / "machines.json").read_text())
+        asleep = set(machine_allocator.left_alone())  # it gets the order with the first run after he is awake
         mine = connector_registry.session_boundary(connector_registry.origin(str(root)),
                                                    connector_registry.read_identity(), str(root))
     except Exception:
         return []
     return [m.get("herdr") or m["name"] for m in registry.get("machines", []) if not m.get("local") and m.get("ssh")
-            and m.get("boundary") in (mine, "shared") and "none" not in (m.get("runs") or [])]
+            and m.get("boundary") in (mine, "shared") and "none" not in (m.get("runs") or [])
+            and not {m.get("herdr"), m["name"]} & asleep]
 
 
 def _deliver(machine: str, token: dict) -> bool:

@@ -52,6 +52,8 @@ Checks, all on the exact HEAD that will be pushed:
     for a config change);
   - each bin/, hooks/, skill, reference or agent role name the landing ADDS has a row in contracts/glossary.json
     (references/code-best-practices.md § Use the industry's name);
+  - each DO / DON'T line the landing ADDS or CHANGES in rules/, references/, KPIS.md or a skill has the owner's dated
+    words or a `Source:` line (references/config-writing-standard.md § Simon's raw words stand beside the rule);
   - dotfiles/secret-scan.sh --range passes (gitleaks + the identity guard) on the landing commits.
 
 The push goes to <remote> main for that sha only and is verified on the remote. The landing record
@@ -1304,6 +1306,149 @@ def mainstream_errors(bodies, root=None, base=None, head=None):
     return names,records,errors
 
 
+def holds_check(root, sha, name):
+    """True when the commit's own tree already holds this check, so its author could meet it."""
+    return not subprocess.run(["git", "-C", root, "grep", "-q", f"def {name}(", sha, "--", "bin/config-land-check.py"],
+                              capture_output=True).returncode
+
+
+RULE_FILE = re.compile(r"KPIS\.md|(?:rules|references|skills)/.+\.md")
+# An instruction: DO or DON'T in capitals before what to do. "a DO line" and "DO / DON'T" speak about rules.
+RULE_LINE = re.compile(r"(?<![\w\"'`/])(?<!/ )(?:DO NOT|DO|DON['’]T)\b[*_:]*\s+(?!(?:lines?|and|or|half|rules?)\b)[a-z`\"“\[(*]")
+WORDS_DATE = re.compile(r"\b20\d\d-\d\d-\d\d\b|\b\d{1,2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\b")
+HIS = (r"\b(?:his|the owner's)\s+(?:[\w-]+\s+){0,2}(?:words?|orders?|asks?|requests?|messages?)\b"
+       r"|\b(?:he|Simon|the owner)\s+(?:typed|said|wrote|asked|ordered|dictated|wanted)\b")
+HIS_WORDS = re.compile(rf"(?:{HIS}|\bSimon\b)" r"(?:(?![.!?]\s)[^\"“”]){0,160}(?:\"([^\"]{12,}?)\"|“([^”]{12,}?)”)", re.I)
+HIS_ORDER = re.compile(rf"(?:\S+\.md\W+)?(?:an?\s+|the\s+)?(?:{HIS})", re.I)
+SOURCE_LINE = re.compile(r"(?:[-*]\s+)?Source:\s*(.*)")
+BODY_RECORD = re.compile(r"(?:Reworded|Acceptance|mainstream|Capabilities):|\|")  # quoted text there is no speech
+BODY_HEAD = re.compile(r"(?:Before|After|Clause|KPI|Evidence|Practice|Source|Outcome|Observe|Reuse|Reworded|Acceptance"
+                       r"|mainstream|Capabilities|Safeguard changes|Co-Authored-By|Simon's words)\b[^:]*:|[-*]\s|\d+[.)]\s|#|\|")
+
+
+def written_items(text):
+    """Paragraphs, bullets and receipt lines with their wrapping joined; a bullet keeps the "Simon's words:" above it."""
+    items, lead, fresh = [], "", True
+    for line in map(str.strip, text.splitlines()):
+        if not line:
+            fresh = True
+        elif fresh or BODY_HEAD.match(line):
+            bullet = re.match(r"[-*]\s", line)
+            if items and items[-1].endswith(":"):
+                lead = items[-1] + " "
+            elif not bullet:
+                lead = ""
+            items.append((lead if bullet else "") + line)
+            fresh = False
+        else:
+            items[-1] += " " + line
+    return items
+
+
+def his_words(item):
+    """The owner's quoted words in one item that also names their date."""
+    if BODY_RECORD.match(item) or not WORDS_DATE.search(item):
+        return []
+    return [a or b for a, b in HIS_WORDS.findall(item)]
+
+
+def other_source(item):
+    """A usable `Source:` line. "his order" is no other source: a rule from him needs his words."""
+    found = SOURCE_LINE.match(item)
+    return bool(found) and len(found[1].split()) > 1 and "<" not in found[1] and not HIS_ORDER.match(found[1])
+
+
+def plain_rule(sentence):
+    return re.sub(r"[*_`]", "", sentence).rstrip(" .:;")
+
+
+def section_words(text, plain, sentences):
+    """The owner's dated words in the section of text that holds this sentence."""
+    for part in re.split(r"(?m)^(?=#{1,6} )", text):
+        if plain in {plain_rule(s) for s in sentences(part)}:
+            return [w for item in written_items(part) for w in his_words(item)]
+    return []
+
+
+def restored_texts(root, start, body, paths):
+    """What a revert brings back: these files as they stood on main in, or just before, a commit the body names."""
+    if not re.match(r"(?:revert|reapply|re-land)", body, re.I):
+        return []
+    named = [sha for sha in EVIDENCE_SHA.findall(body)
+             if not subprocess.run(["git", "-C", root, "merge-base", "--is-ancestor", sha, start], capture_output=True).returncode]
+    return [text_at(root, rev, path) for sha in named for rev in (sha, sha + "^") for path in paths]
+
+
+def text_at(root, rev, path):
+    return subprocess.run(["git", "-C", root, "show", f"{rev}:{path}"], capture_output=True, text=True).stdout
+
+
+def rule_words_missing(root, base, head, judged=None, reader=None):
+    """Problems of DO / DON'T lines that base..head adds or changes with neither the owner's dated words nor another
+    source (references/config-writing-standard.md § Simon's raw words stand beside the rule). The words stand in the body
+    of the commit that writes the rule, in any body of the landing that names the rule's file, or new beside the rule. A
+    moved line is not new, nor is one a revert brings back; a changed line keeps the words that stood beside it. Only a
+    commit whose own tree holds this check is judged, like kpi_line_problems."""
+    import functools
+    from difflib import SequenceMatcher
+    import config_text
+    judged = judged or (lambda sha: holds_check(root, sha, "rule_words_missing"))
+    sentences = functools.lru_cache(None)(config_text.sentences)
+    start = git(root, "merge-base", base, head)
+    try:
+        old, new = config_text.snapshot(root, start), config_text.snapshot(root, head)
+    except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
+        return [f"the rule lines are unreadable: {exc}"]
+    known = {plain_rule(s) for text in old.values() for s in sentences(text)}
+    added = {}
+    for path, text in new.items():
+        if RULE_FILE.fullmatch(path) and text != old.get(path):
+            added.update({plain_rule(s): (path, s) for s in sentences(text) if RULE_LINE.search(s) and plain_rule(s) not in known})
+    if not added:
+        return []
+    old_words = {w for text in old.values() for item in written_items(text) for w in his_words(item)}
+    settled = {p for p, (path, _) in added.items() if set(section_words(new[path], p, sentences)) - old_words}
+    named, quoted = set(), []
+    for sha in git(root, "rev-list", "--reverse", "--topo-order", f"{start}..{head}").split():
+        paths = [p for p in git(root, "diff-tree", "--no-commit-id", "--name-only", "-r", "-c", sha).splitlines() if config_text.protected(p)]
+        before = [text_at(root, parent, p) for parent in git(root, "log", "-1", "--format=%P", sha).split() for p in paths]
+        gone = {plain_rule(s): text for text in before for s in sentences(text)}
+        now = {plain_rule(s) for p in paths for s in sentences(text_at(root, sha, p))}
+        fresh = {p for p in now - set(gone) if p in added or RULE_LINE.search(p)}
+        body = git(root, "log", "-1", "--format=%B", sha)
+        settled |= {plain_rule(s) for text in restored_texts(root, start, body, paths) for s in sentences(text)}
+        items = written_items(body)
+        backing = [item for item in items if his_words(item) or other_source(item)]
+        named |= {p for p, (path, _) in added.items() if any(path in item for item in backing)}
+        if backing or not judged(sha):
+            settled |= fresh
+        if fresh & set(added) or any(path in item for item in backing for path, _ in added.values()):
+            quoted += [w for item in backing for w in his_words(item)]
+        for rule in fresh - settled:  # a changed line keeps the words of the line it was
+            likely = [(SequenceMatcher(None, rule, p).ratio(), p) for p in set(gone) - now
+                      if SequenceMatcher(None, rule, p).quick_ratio() > 0.6]
+            ratio, was = max(likely, default=(0, ""))
+            if ratio > 0.6 and (was in settled or section_words(gone[was], was, sentences)):
+                settled.add(rule)
+    problems = [f'{path}: the new or changed rule "{text[:90]}" names no origin'
+                for p, (path, text) in added.items() if p not in settled | named]
+    if problems:
+        path = next(path for p, (path, _) in added.items() if p not in settled | named)
+        problems.append(f"add one line per file to a commit body of this landing, his exact words when the rule comes from him: "
+                        f"`Simon's words, <date>, for {path}: \"<what he typed>\"`, else `Source: {path}: <research page, measured "
+                        f"defect, or the existing rule it repeats>`; a private name in the quote is cut or written {config_text.PRIVATE}")
+    patterns = config_text.private_patterns(root)
+    if any(pattern.search(w) for w in quoted for pattern in patterns):  # never print the name
+        problems.append(f"his words in a commit body hold a known private name: cut it or write {config_text.PRIVATE}")
+    elif quoted and not problems:
+        in_text = {q for text in new.values() for q in config_text.quotes(text)}
+        unread = [w for w in dict.fromkeys(map(config_text.norm, quoted)) if w not in in_text]
+        said = (reader or config_text.quote_reader)(unread) if unread else ""
+        if said:
+            problems.append("his words in a commit body may hold a private detail, or the second reader gave no verdict: " + said[:300])
+    return problems
+
+
 def kpi_line_problems(root, base, head):
     """Each KPI line names all ten, `=` allowed (KPIS.md 10). Only a commit whose own tree already holds this check is
     judged by it: one written before the rule landed, and waiting since, keeps the old rule."""
@@ -1311,8 +1456,7 @@ def kpi_line_problems(root, base, head):
     problems = []
     for sha in git(root, "rev-list", "--no-merges", f"{base}..{head}").split():
         lines = [x.strip() for x in git(root, "log", "-1", "--format=%B", sha).splitlines() if x.strip().startswith("KPI:")]
-        if not lines or subprocess.run(["git", "-C", root, "grep", "-q", "def kpi_line_problems", sha, "--",
-                                        "bin/config-land-check.py"], capture_output=True).returncode:
+        if not lines or not holds_check(root, sha, "kpi_line_problems"):
             continue
         problems += [f"the `KPI:` line of {sha[:8]} does not name {', '.join(gone)}"
                      for gone in (kpi.kpi_names_missing(line) for line in lines) if gone]
@@ -1359,6 +1503,7 @@ def receipt_problems(bodies, root, files=(), base=None, head=None):
         unnamed = glossary_missing(root, base, head or "HEAD")
         if unnamed:
             problems.append(unnamed)
+        problems += rule_words_missing(root, base, head or "HEAD")
     return problems
 
 
@@ -1425,7 +1570,7 @@ def post_observation(root, head, before, at):
     """One bounded background attempt; native landing history recovers missed activation."""
     import signal
     signal.signal(signal.SIGALRM, lambda *_: sys.exit(1))
-    signal.alarm(5)
+    signal.alarm(20)  # detached, so nobody waits; loading the behaviour check alone took 1.5 s on a loaded machine
     import outcome_verification
     subprocess.run([sys.executable,os.path.join(os.path.dirname(os.path.abspath(__file__)),'obligations.py'),
                     'event','landed','--text',head],capture_output=True,timeout=2)
@@ -1477,6 +1622,9 @@ def validate(root, remote, reviewed, base):
     unnamed = glossary_missing(root, base, head)
     if unnamed:
         fail(unnamed)
+    wordless = rule_words_missing(root, base, head)
+    if wordless:
+        fail("; ".join(wordless))
     unproven = saved_cases_problem(root, changed_files(root, base, head))
     if unproven:
         fail("saved cases: " + unproven)
@@ -1556,6 +1704,7 @@ def land(root, remote, head, digest, base):
     import outcome_verification
     bodies = git(root,'log','--no-merges','--format=%B',f'{before}..{head}')
     arm_observation(root,head,bodies,before)
+    outcome_verification.plan_behaviour(root,head,before,bodies)  # which clauses a reader must see (KPIS.md 4)
     pushed = subprocess.run(["git", "-C", root, "push", "--quiet", remote, f"{head}:refs/heads/main"],
                             capture_output=True, text=True)
     if pushed.returncode:

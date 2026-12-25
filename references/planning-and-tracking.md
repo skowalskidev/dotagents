@@ -1094,7 +1094,7 @@ waits on (sha and run), the next production run, and `observed <evidence link>`,
 `blocked <Simon-only reason>`. Copy each row into every reconcile note as one line holding
 `runtime: observed`, `runtime: open` or `runtime: blocked`. Next-input context lists open runtime clauses.
 **DO re-check after each deploy and each scheduled run of that system, waiting event-driven:**
-`gh run watch <id>`, or a `run_in_background` wait with a timeout that ends non-zero, until the run
+`bin/pr-ci-wait.py --repo <owner/name> --any run:<id>`, or a `run_in_background` wait with a timeout that ends non-zero, until the run
 finishes or its next scheduled slot passes. Read that run's output against every open row, fix what
 failed at its owning source, deploy, and wait for the next run. Start a run by hand only through a
 trigger the system already offers (e.g. `workflow_dispatch`) and only when the ask covers running it.

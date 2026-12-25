@@ -303,6 +303,23 @@ def _entry_prompt(entry):
     return text, tm.typed_origin(entry) and bool(tm.own_text(text).strip()) and not is_launch_brief(text)
 
 
+def nobody_typed(meta):
+    """True for a Codex chat an agent runs, by its session_meta: a headless run or another chat's helper."""
+    return meta.get("originator") == "codex_exec" or meta.get("source") == "exec" or isinstance(meta.get("source"), dict)
+
+
+def headless_codex(path):
+    """nobody_typed for the chat at PATH. Codex marks no prompt as typed, so a resumed judge's second one read as his."""
+    if not os.access(path or "", os.R_OK):
+        return False
+    with open(path, encoding="utf-8", errors="replace") as f:
+        try:
+            meta = json.loads(f.readline())
+        except ValueError:
+            return False
+    return isinstance(meta, dict) and meta.get("type") == "session_meta" and nobody_typed(meta.get("payload") or {})
+
+
 def latest_prompt(path):
     """(text, his, first): the prompt this reply answers, and whether it opened the chat (a worker's brief)."""
     import transcript_index
@@ -367,7 +384,7 @@ def verdict(said, payload):
             return "", ""  # the common path reads no transcript
         path = payload.get("transcript_path") or ""
         text, his, first = latest_prompt(path) if os.access(path, os.R_OK) else ("", False, True)
-        if os.environ.get("AGENT_DELEGATED_WORKER") == "1" and (first or not his):
+        if os.environ.get("AGENT_DELEGATED_WORKER") == "1" and (first or not his or headless_codex(path)):
             return "", ""  # a report to its supervisor
         found = problems(said, text if his else "")
     except Exception:  # noqa: BLE001 - a read error never holds a reply
@@ -399,7 +416,7 @@ def finals(path, since):
                 continue
             p = e.get("payload") if isinstance(e.get("payload"), dict) else {}
             if e.get("type") == "session_meta":
-                worker = p.get("originator") == "codex_exec" or p.get("source") == "exec" or isinstance(p.get("source"), dict)
+                worker = nobody_typed(p)
                 continue
             if e.get("type") == "derived-from":  # Claude Code's own mark: another chat started this one, so it wrote the first prompt
                 launched = any(s.get("via") == "subprocess" for s in e.get("sessions") or [])

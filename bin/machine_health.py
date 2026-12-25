@@ -46,6 +46,8 @@ def findings(rows):
     for name, row in rows.items():
         def add(kind, evidence):
             out.append({'machine': name, 'kind': kind, 'evidence': evidence})
+        if row.get('left_alone'):
+            continue  # not contacted on his word: that is no fault of the machine
         if row.get('unknown'):
             add('unknown', row['unknown'])
             continue
@@ -214,10 +216,10 @@ def obligation(root, owner, issues):
 def cleanup_machines(rows):
     """Only delegate to the reaper's existing gates. No name/age matching or direct signals."""
     import machine_allocator
-    results, out_of_bounds = {}, machine_allocator.ruled_out()
+    results, out_of_bounds = {}, machine_allocator.left_alone()
     for name, row in rows.items():
         if name in out_of_bounds:
-            results[name] = 'skipped: ruled out in the registry'
+            results[name] = 'skipped: ' + out_of_bounds[name]
             continue
         if row.get('unknown'):
             results[name] = 'skipped: machine not measured'

@@ -32,7 +32,7 @@ so an ask the caller forgot was invisible, and an agent had dropped one of his a
   ask_audit.py run --root DIR [--since ISO] [--until ISO] [--words FILE --at ISO] [--json OUT] [--file]    without --file read-only
   ask_audit.py tick --root DIR [--every HOURS] [--file]    one run at a time, only when the last is older than that; else nothing
   ask_audit.py report [--days N]                           runs, failures, what each found, time and tokens, the last good run
-  ask_audit.py works seed|add|live|mark|wait|score         one row per clause: does it work after deployment (KPIS.md 4;
+  ask_audit.py works seed|add|live|mark|wait|score|due     one row per clause: does it work after deployment (KPIS.md 4;
                                                            references/contracts-and-outcomes.md § Works in real use)
 
 The asks of one message are listed once and kept, so a second run counts the same asks; a newer version of the instructions may
@@ -600,10 +600,14 @@ def live_time(ref, root=None, inside=contains):
         return 0
 
 
+def cells_of(line):
+    return [c.strip() for c in line.strip().strip("|").split("|")]
+
+
 def table_rows(text):
     """The `|` rows of an audit table: Id, Asked, His words, In live config, Practice, Verdict, Next step."""
     for number, line in enumerate(text.splitlines(), 1):
-        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        cells = cells_of(line)
         if not line.lstrip().startswith("|") or len(cells) < 7 or not re.fullmatch(r"[A-Z]\d+", cells[0]):
             continue
         verdict = next((v for v in VERDICTS if cells[5].upper().startswith(v)), "")
@@ -611,23 +615,57 @@ def table_rows(text):
             yield number, cells, verdict
 
 
+# The agents' clause list numbers its rows; the audit that seeded the rows names them in its `Asked` cell.
+LIST_ROWS = re.compile(r"\brows?\s+(\d+(?:\s*(?:,|and)\s*\d+(?![\d:]|\s*(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)))*)")
+
+
+def behaviour_rows(text):
+    """(line, id, asked, what was seen, the event that shows it, verdict) of a behaviour test, `| # | Behaviour | Verdict |
+    What was seen | … |`. Its ids get an S, so they stay apart from the audit's."""
+    head = []
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line.lstrip().startswith("|"):
+            head = []
+            continue
+        cells = cells_of(line)
+        if "Behaviour" in cells and "Verdict" in cells:
+            head = cells
+            continue
+        if not head or len(cells) < len(head) or set(cells[0]) <= set("-: "):
+            continue
+        got = dict(zip(head, cells))
+        verdict = next((v for v in VERDICTS if got["Verdict"].upper().startswith(v.replace(" YET", ""))), "ON A BRANCH")
+        event = got.get("What shows it, by when") or (got.get("Repair", "") if verdict == "NOT SEEN YET" else "")
+        yield number, "S" + cells[0], got["Behaviour"], got.get("What was seen", ""), event, verdict
+
+
 def seed(table, at, root=None, timed=None):
-    """One-time: the rows of an audit someone else read. A second seed adds only ids that are not there yet."""
+    """One-time: the rows of an audit or a behaviour test someone else read. A second seed adds only ids that are not there
+    yet, and the clause list numbers of the ones that are."""
     timed, added = functools.cache(timed or (lambda ref: live_time(ref, root))), 0
+    text, name, found = Path(table).read_text(encoding="utf-8"), Path(table).name, {}
+    for number, cells, verdict in table_rows(text):
+        ident, asked, ask, config, practice, _, nxt = cells[:7]
+        found[ident] = (number, ask, (SHA.findall(config) or [""])[-1], practice, nxt, verdict,
+                        [n for hit in LIST_ROWS.findall(asked) for n in re.findall(r"\d+", hit)])
+    for number, ident, ask, saw, event, verdict in behaviour_rows(text):
+        if found.get(ident, ("",) * 6)[5] == "WORKS" and verdict == "NOT SEEN YET":
+            ident += "-2"  # "not seen" cannot undo "seen working": the later table used the number for another case
+        found[ident] = (number, ask, "", saw, event, verdict, [])  # a later reading of one id replaces the earlier
     with clauses() as rows:
-        for number, cells, verdict in table_rows(Path(table).read_text(encoding="utf-8")):
-            ident, _, ask, config, practice, _, nxt = cells[:7]
+        for ident, (number, ask, ref, saw, nxt, verdict, numbers) in found.items():
             if ident in rows:
+                if numbers:
+                    rows[ident]["numbers"] = numbers
                 continue
             state, result = VERDICTS[verdict]
-            ref = (SHA.findall(config) or [""])[-1]
             row = {"ask": ask, "words": re.findall(r'"([^"]+)"', ask), "builder": "", "ref": ref, "state": state,
                    "live_at": (timed(ref) if ref else 0) or (at if state == "live" else 0),
-                   "awaits": nxt if state == "live" and not result else "", "events": []}
+                   "awaits": nxt if state == "live" and not result else "", "events": [], "numbers": numbers}
             row["live_at"] = min(row["live_at"], at) if row["live_at"] else 0
             if result:
-                row["events"].append({"result": result, "at": at, "evidence": f"{Path(table).name}:{number}",
-                                      "reader": "audit", "saw": practice})
+                row["events"].append({"result": result, "at": at, "evidence": f"{name}:{number}",
+                                      "reader": "audit", "saw": saw})
             rows[ident] = row
             added += 1
     return added
@@ -637,9 +675,9 @@ def refusal(row, by, evidence, env=None):
     """Why this mark is not taken, else ''. The builder of a change cannot say that it works."""
     env = os.environ if env is None else env
     me = {by.strip(), env.get("CLAUDE_CODE_SESSION_ID", ""), env.get("CLAUDE_SESSION_ID", "")} - {""}
-    builder = row.get("builder") or ""
-    if builder and any(x.startswith(builder) or builder.startswith(x) for x in me if len(x) >= 8 or x == builder):
-        return f"{builder} built this; a reader who did not build it marks it"
+    for builder in [row.get("builder") or "", *row.get("barred", [])]:  # barred: drafted a landing that touched this row
+        if builder and any(x.startswith(builder) or builder.startswith(x) for x in me if len(x) >= 8 or x == builder):
+            return f"{builder} built this; a reader who did not build it marks it"
     if NOT_AN_EVENT.search(evidence):
         return "that only shows a program or a test ran, a landing or a registration; name what he or a user got"
     if not PLACE.search(evidence):
@@ -670,6 +708,62 @@ def said_again(row, said):
     return [m for m in said if m["t"] > row["live_at"] and any(f" {q} " in f" {flat(m['text'])} " for q in quotes)]
 
 
+def newest_look(row, records=None, since=0):
+    """The newest pass or fail of a row at or after `since`, else None. "Not seen yet" is neither."""
+    events = [e for e in row.get("events", []) + outcome_events(row, records or {})
+              if e["result"] in ("pass", "fail") and e["at"] >= since]
+    return max(events, key=lambda e: e["at"], default=None)
+
+
+def landed_between(after, until, records):
+    """The config landings in (after, until], newest first: what changed between two looks at a row."""
+    found = {r["sha"]: r["landed_at"] for r in land_history()}
+    for r in records.values():
+        if r.get("session") == "config" and r.get("landed_at") and r.get("sha"):
+            found.setdefault(r["sha"], r["landed_at"])
+    return [sha[:8] for sha, t in sorted(found.items(), key=lambda x: -x[1]) if after < t <= until][:8]
+
+
+def add_event(row, event, records=None):
+    """A fail on a row that worked at the look before names the landings between the two, the newest as first suspect.
+    Nothing is undone by itself."""
+    if event["result"] == "fail":
+        before = newest_look(row, records)
+        if before and before["result"] == "pass":
+            event["suspects"] = landed_between(before.get("seen_at") or before["at"],
+                                               event.get("seen_at") or event["at"], records or {})
+    row["events"].append(event)
+
+
+def landed(sha, at, plan, records=None):
+    """A landing is live (bin/outcome_verification.py writes its row): each clause it names waits for a new reading, and two
+    rows that worked, the longest unread first, are to be looked at again."""
+    if records is None:
+        import outcome_verification
+        records = outcome_verification.read()
+    with clauses() as rows:
+        ids = {}
+        for number, event in plan["clauses"].items():
+            named = [i for i, r in rows.items() if number in r.get("numbers", [])] if number.isdigit() else [number]
+            for ident in named or ["C" + number]:
+                ids[ident] = "; ".join(dict.fromkeys(filter(None, [ids.get(ident), event])))
+        worked = {i: newest_look(r, records, r.get("live_at") or 0) for i, r in rows.items()
+                  if i not in ids and r.get("state") == "live"}
+        looked = sorted((max([e["at"] for e in rows[i]["events"]] or [got["at"]]), i)
+                        for i, got in worked.items() if got and got["result"] == "pass")
+        kept = {i: f"as seen before: {worked[i]['evidence']}" for _, i in looked[:2]}
+        for ident, event in ids.items():
+            row = rows.setdefault(ident, {"ask": event or ident, "words": [], "builder": "", "ref": "", "state": "branch",
+                                          "live_at": 0, "awaits": "", "events": []})
+            if row["ref"] != sha and at >= row["live_at"]:
+                row.update(ref=sha, live_at=at, state="live", awaits=event)
+        for ident in [*ids, *kept]:
+            rows[ident]["check_at"] = max(at, rows[ident].get("check_at", 0))
+            if plan.get("builder"):
+                rows[ident]["barred"] = sorted({*rows[ident].get("barred", []), plan["builder"]})
+    return {"at": at, "clauses": ids, "kept": kept}
+
+
 def repeats(said):
     """Write each repeat once as a failed event. Returns how many were new."""
     new = 0
@@ -678,7 +772,7 @@ def repeats(said):
             for m in said_again(row, said):
                 evidence = f"typed again {local(m['t'])}, session {str(m['sid'])[:8]}"
                 if not any(e["evidence"] == evidence for e in row["events"]):
-                    row["events"].append({"result": "fail", "at": m["t"], "evidence": evidence, "reader": "his message"})
+                    add_event(row, {"result": "fail", "at": m["t"], "evidence": evidence, "reader": "his message"})
                     new += 1
     return new
 
@@ -688,9 +782,7 @@ def score(rows, now, records=None):
     kept = {i: r for i, r in rows.items() if r.get("state") != "dropped"}
     works, failing, late, waiting = [], [], [], []
     for ident, row in kept.items():
-        events = [e for e in row.get("events", []) + outcome_events(row, records or {})
-                  if e["at"] >= (row.get("live_at") or 0)]
-        newest = max(events, key=lambda e: e["at"], default=None)
+        newest = newest_look(row, records, row.get("live_at") or 0)
         if newest:
             (works if newest["result"] == "pass" else failing).append(ident)
         elif row.get("state") == "live" and not row.get("awaits") and now - row.get("live_at", now) > LATE_S:
@@ -710,8 +802,58 @@ def works_line(got):
     return f"works in real use: {got['works']} of {got['total']}" if got["total"] else "works in real use: unread (no row)"
 
 
+UNSEEN_MAX_S = 14 * 86400  # a "not seen yet" further out than this is a way of never looking
+
+
+def moment(stamp, end=False):
+    """An ISO date or time as seconds, else 0; a date alone given as a deadline lasts to the end of that day."""
+    at = epoch(stamp) if stamp else 0.0
+    return at + DAY - 1 if at and end and len(stamp) == 10 else at
+
+
+def mark(row, a, now, records):
+    """Record what a reader saw: it works (with the event and its time), it fails, or it is not seen yet (with the date by
+    which it should be). Raises on a mark that is not taken."""
+    why = refusal(row, a.by, a.evidence) or ("" if row.get("live_at") else "it is not live yet (works live)")
+    seen, until, floor = moment(a.at), moment(a.until, end=True), row.get("check_at") or row.get("live_at", 0)
+    if not why and a.result == "unseen":
+        why = "" if now < until <= now + UNSEEN_MAX_S else "not seen yet needs --until, a date within the next 14 days"
+    elif not why and (a.at or row.get("check_at")) and not seen:
+        why = "say when the event happened (--at, an ISO time)"
+    elif not why and seen and not floor <= seen <= now + 60:
+        why = f"--at must lie between the landing it judges ({local(floor)}) and now"
+    if why:
+        raise SystemExit("ask_audit: refused: " + why)
+    event = {"result": a.result, "at": now, "evidence": a.evidence, "reader": a.by, "marked": True}
+    event.update({"until": until} if a.result == "unseen" else {"seen_at": seen} if seen else {})
+    add_event(row, event, records)
+    row["awaits"] = "" if a.result != "unseen" else row.get("awaits") or f"a reading by {local(until)}"
+    if "suspects" in event:
+        first, rest = (event["suspects"][:1] or ["none"])[0], event["suspects"][1:]
+        print(f"ask_audit: {a.id} worked at the look before and fails now; first suspect landed between: {first}"
+              + (f" (also {', '.join(rest)})" if rest else ""))
+
+
+def due(as_json, now):
+    """The behaviour checks still open, one block per landing."""
+    import outcome_verification
+    gaps = outcome_verification.behaviour_gaps(outcome_verification.read(), clause_rows(), now)
+    if as_json:
+        print(json.dumps(gaps))
+        return 0
+    for sha, at in dict.fromkeys((g["sha"], g["at"]) for g in gaps):
+        print(f"{sha[:8]} landed {local(at)}")
+        for g in (g for g in gaps if g["sha"] == sha):
+            print(f"  {g['id'] or '-'}  {g['why']}" + (f"; shows when: {g['event']}" if g["event"] else ""))
+    if not gaps:
+        print("no behaviour check is open")
+    return 0
+
+
 def works(a, now=None):
     now = now or time.time()
+    if a.action == "due":
+        return due(a.json, now)
     if a.action == "seed":
         print(f"ask_audit: {seed(a.table, epoch(a.at) or now)} rows added")
         return 0
@@ -738,11 +880,8 @@ def works(a, now=None):
         elif a.action == "wait":
             row["awaits"] = a.event
         else:
-            why = refusal(row, a.by, a.evidence) or ("" if row.get("live_at") else "it is not live yet (works live)")
-            if why:
-                raise SystemExit("ask_audit: refused: " + why)
-            row["events"].append({"result": a.result, "at": now, "evidence": a.evidence, "reader": a.by})
-            row["awaits"] = ""
+            import outcome_verification
+            mark(row, a, now, outcome_verification.read())
     return 0
 
 
@@ -1369,13 +1508,17 @@ def main(argv=None):
     x.add_argument("--ref", required=True)
     x = w.add_parser("mark")
     x.add_argument("id")
-    x.add_argument("result", choices=("pass", "fail"))
+    x.add_argument("result", choices=("pass", "fail", "unseen"))
     x.add_argument("--by", required=True)
-    x.add_argument("--evidence", required=True)
+    x.add_argument("--evidence", required=True, help="the place: what was seen, or where it was looked for")
+    x.add_argument("--at", default="", help="when the event happened (needed on a row a landing listed)")
+    x.add_argument("--until", default="", help="unseen: the date by which it should show")
     x = w.add_parser("wait")
     x.add_argument("id")
     x.add_argument("event")
     x = w.add_parser("score")
+    x.add_argument("--json", action="store_true")
+    x = w.add_parser("due")
     x.add_argument("--json", action="store_true")
     a = p.parse_args(argv)
     if a.cmd == "works":

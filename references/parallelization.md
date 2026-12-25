@@ -433,6 +433,8 @@ regressions replay a worker at five times its core count beside a cool capable w
     the rest. Without an order the open PR with the largest known effect on buyers is first; one without a number never is.
     Source: his order of 25 Dec 2026, "highest priority tasks are done first according to kpis" (`KPIS.md` 3 and 7). This is
     cost of delay over the work left, [WSJF](https://framework.scaledagile.com/wsjf).
+  - **DO let a config check stand back for every held step:** it waits between two criteria while any other work's step is held on its
+    machine, inside the same 30 minutes (the fix for a pull request's film held by the load of the check beside it, 25 Dec 2026).
   - **DO work out a time before you promise it: `finish_time.py timetable ci+review=20 deploy --pr <PR> --at HH:MM`.** Steps
     joined by + run at the same time. Past twice the sum it refuses until `--held-by "<step>: <why>"` names the step. At
     `SLIPPED TWICE` look at the item yourself, now. Source: his words of 25 Dec 2026, "it shouldn't take that long".
@@ -443,7 +445,7 @@ regressions replay a worker at five times its core count beside a cool capable w
     buyers a week: with the same spend and price it moves LTV:CAC and revenue per user alike. A reach is shown as a reach, never as
     a gain. Order: a break, his words, a number, a sales step without one, no sales effect.
     Source: his order of 25 Dec 2026, "highest ltv to cac / revenue per user ones".
-  - **DON'T run on our machines what GitHub can run.** `local-capacity.py run` refuses whole test, type and build runs that a
+  - **DON'T run on our machines what GitHub can run.** The heavy-step door refuses whole test, type and build runs that a
     workflow does for the pull request anyway, one run per finished push. DON'T start an extra run: GitHub's machines may be paid. Up to three named test files pass; so does
     `--here "<what you diagnose>"`, which is counted in his daily line. Where the first item's worker lives, no second heavy step starts.
     Source: 25 Dec 2026, its tests waited 87 of its 252 minutes beside a workflow that runs them in 8.
@@ -1179,6 +1181,8 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
   uncited. TEST: `bin/ask_binding.test.py` binds the 21 Dec relayed "reply to <teammate> where i told
   you" to the five heavy-hitter asks, not to the relayer's Pro+ guess (the fix for a wrong summary posted
   top-level from a relayer's guess, then a second relay with a second wrong guess).
+  An ask he typed in another chat on this machine: add `--transcript <that chat's .jsonl>` to `bind` and `cite`. A handoff brief that
+  leaves a send to its reader names that file and the ask id (the fix for a correct reply blocked after a handoff).
 - **DO re-point the old orchestrator's live workers the moment a new orchestrator takes over** (a handover
   to another session, host or provider): `python3 ~/.agents/bin/agent_roles.py repoint --from <old
   terminal> --to <new terminal>` tells each live child of the old terminal, on every machine, to `hc

@@ -139,7 +139,7 @@ def view_changes(command, cwd="", depth=0, parser=None):
                                 [str(opts.get(k) or "") for k in ("name", "tab")], False))
                 elif name.partition(":")[0] in SHOWN and not opts.get("pane"):
                     out.append((f"`herdr-app do {name}`", [str(opts.get("name") or "")], False))
-            elif base == "gh" and any(a in ("--web", "-w") for a in args):
+            elif base == "gh" and ("--web" in args or "-w" in args and args[:2] != ["run", "list"]):  # there -w is --workflow
                 out.append(("`gh --web`", [], False))
             elif base == "open" and words[0] == "open" and re.search(r"(?m)(?:^|[;&{]\s*)(?:function\s+)?open\s*\(\)\s*\{", command):
                 pass  # a shell function of that name, defined in this text: what it runs is judged by itself
