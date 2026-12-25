@@ -65,6 +65,9 @@ def record_id(session, ask):
 NO_RESULT = re.compile(r"(?:(?:the|his|asks?|ask's|asked|intended|expected|requested|desired|real-use) )*(?:results?|outcomes?|behaviou?rs?|asks?|requests?|works?|changes?) "
                        r"(?:holds?|works?|(?:is|are|was) (?:met|done|delivered|right))(?: as (?:asked|intended|expected))?(?: in (?:real|actual) use)?"
                        r"|delivered(?: as asked)?", re.I)
+# Waiting to see whether he says it again reads his patience, not the result: 21 rows waited for only that (25 Dec 2026).
+WATCHES_HIM = re.compile(r"(?:read |see |watch )?(?:whether|if) (?:he|she|they|the user|the owner|[A-Z]\w+) (?:repeats?|corrects?|complains?|asks?|objects?|says?)\b"
+                         r"(?:(?:,| or| and|,? nor) (?:repeats?|corrects?|complains?|asks?|objects?|says?))*(?: (?:about|for|to|the|it|that|this|again|question|ask|same|thing|answer|anything|once|more)\b)*", re.I)
 MISSED = 'observation deadline missed'
 CLOSED = ('observed', 'unnamed')  # `unnamed`: closed because no result was named; never a pass
 
@@ -288,6 +291,8 @@ def park(ident, owner, trigger, next_observation, reason, now=None, session='', 
     owner that lives: a role or area, since a terminal ends and the person who asked is not the one who looks."""
     if not all(str(x).strip() for x in (owner, trigger, next_observation, reason)):
         raise ValueError('parking requires owner, trigger, next observation and dependency evidence')
+    if WATCHES_HIM.fullmatch(' '.join(str(next_observation).split()).rstrip(' .')):
+        raise ValueError(f'"{next_observation}" only watches the person: write what is read and where it shows the result, such as "the export page opens, read in the access log"')
     now = time.time() if now is None else now
     until = look_again(by, now)
     import agent_roles

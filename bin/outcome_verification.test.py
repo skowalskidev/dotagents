@@ -881,6 +881,16 @@ class PastTheirDate(unittest.TestCase):
         records=outcome.read()
         self.assertEqual((kpi.checks_read(records,0,10**6),kpi.checks_judged(records,0,10**6)),((0,3),2),'judged in time is still no reading')
 
+    def test_waiting_to_see_whether_he_says_it_again_is_no_observation(self):
+        ident=self.add('watch',within_h=48)
+        for words in ('whether he repeats or corrects the question','see whether Alex asks again.','if he complains about it','Whether the user corrects the answer'):
+            with self.assertRaisesRegex(ValueError,'only watches the person'):
+                outcome.park(ident,'orchestrator',now=200,by=200+86400,**{**self.WAIT,'next_observation':words})
+        self.assertNotIn('waiting',outcome.read()[ident])
+        for words in ('read the export page','the next 3 messages that repeat a decision ask restate it in full','whether he repeats the export, read in the access log'):
+            outcome.park(ident,'orchestrator',now=200,by=200+86400,**{**self.WAIT,'next_observation':words})
+            self.assertEqual(outcome.read()[ident]['waiting']['next'],words)
+
     def test_a_row_without_a_date_stops_no_writer(self):
         ident=self.add('dated',within_h=48);first=outcome.read()[ident]['first_due_at']
         with outcome.transaction() as data:
