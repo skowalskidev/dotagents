@@ -26,11 +26,11 @@ optional `capabilities`, `alsoServes` (capabilities this route also answers, lis
 serve) and optional `requires` ({"claudeAccount": <email or identity-overlay key>}).
 
 A route's optional `quietWindow` ({"minutes": [start, end], "reason", "projects"?, "tools"?, "hosts"?,
-"clis"?}) names minutes of every hour, UTC, both inclusive, when the route must not be used: e.g. a
+"clis"?, "scripts"?}) names minutes of every hour, UTC, both inclusive, when the route must not be used: e.g. a
 project's own monitor sweeps then and shares the provider's rate limit. `run` refuses with exit 75 inside
 it (or sleeps it out with --wait), and hooks/work-resource-guard.sh denies the route's MCP tools through
 `guard-facts` and network-capable shell invocations through `quiet-command`: calls naming one of
-`hosts`, invoking one of `clis`, or consuming the route's key variable. Proven offline text commands
+`hosts`, invoking one of `clis`, running one of the package `scripts`, or consuming the route's key variable. Proven offline text commands
 pass, a local git commit and text it takes from an offline substitution included; unknown scripts and
 every other substitution retain the check. `projects` limits it to sessions in those
 projects; `tools` to those MCP tools.
@@ -103,7 +103,7 @@ VIA = re.compile(r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_.@-]+$')  # provider/route of the
 VAULT_API = os.environ.get('AGENT_VAULT_API', 'https://api.supabase.com/v1/projects/')
 QUIET_NOW_ENV = 'AGENT_QUIET_NOW'  # an ISO time standing in for now: tests and dry checks of a window
 QUIET_EXIT = 75  # EX_TEMPFAIL: retry later, the same code bin/local-capacity.py uses for "wait and resume"
-QUIET_KEYS = ('minutes', 'reason', 'projects', 'tools', 'hosts', 'clis', '_comment')
+QUIET_KEYS = ('minutes', 'reason', 'projects', 'tools', 'hosts', 'clis', 'scripts', '_comment')
 
 
 class RegistryError(ValueError):
@@ -345,7 +345,7 @@ def validate_quiet_window(route):
         raise RegistryError(where + ' covers the whole hour, so the route could never run')
     if not isinstance(window.get('reason', ''), str):
         raise RegistryError(where + '.reason must be text')
-    for key in ('projects', 'tools', 'hosts', 'clis'):
+    for key in ('projects', 'tools', 'hosts', 'clis', 'scripts'):
         values = window.get(key)
         if values is not None and not (isinstance(values, list) and values
                                        and all(isinstance(v, str) and v.strip() for v in values)):
@@ -1546,6 +1546,7 @@ def command_marks(route):
     """[(kind, text)] a shell command names to reach ROUTE: its window's hosts and clis, its key variables."""
     window = route.get('quietWindow') or {}
     marks = [('host', h) for h in window.get('hosts') or []] + [('cli', c) for c in window.get('clis') or []]
+    marks += [('script', s) for s in window.get('scripts') or []]
     secret = secret_location(route) or {}
     if secret.get('store') == 'local':  # the variable, never the file: one key file often serves many routes
         marks += [('key variable', v) for v in secret.get('var') or []]
@@ -1741,6 +1742,11 @@ def key_consumed(var, candidate, hosts):
     return False
 
 
+# A package manager running one script by its whole name; `run` may be left out except with npm, whose own words it would be.
+PACKAGE_SCRIPT = (r'(?:^|[\s/;&|(])(?:npm\s+(?:-\S+\s+|--prefix\s+\S+\s+)*(?:run|run-script)|(?:pnpm|yarn|bun)(?:\s+-\S+)*(?:\s+run)?)'
+                  r'(?:\s+-\S+)*\s+%s(?=$|[\s;&|)])')
+
+
 def mark_reaches(kind, text, candidate, hosts):
     """True when CANDIDATE reaches a route through one of its command marks (host, CLI or key variable)."""
     if not text:
@@ -1749,6 +1755,8 @@ def mark_reaches(kind, text, candidate, hosts):
         candidate = without_paths(text, candidate)
         return any(not cli_stays_local(text, candidate[match.end():])
                    for match in re.finditer(CLI_WORD % re.escape(text), candidate))
+    if kind == 'script':  # `npm run local:up` reads production through a file nobody sees in the command
+        return bool(re.search(PACKAGE_SCRIPT % re.escape(text), re.sub(r' : ', ':', candidate)))
     if kind == 'key variable':
         return key_consumed(text, candidate, hosts)
     return names_host(text, candidate)

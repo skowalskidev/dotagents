@@ -308,6 +308,8 @@ Fields:
   For a command: `echo "curl https://<host>/..." | AGENT_QUIET_NOW=... connector_registry.py quiet-command` exits 75.
   DON'T route around a window (a raw `curl` with the key file, another route to the same project):
   wait for the minute it names.
+- `quietWindow.scripts` — package scripts that reach the route through a file nobody sees in the command, e.g. `["local:up"]`: a start of
+  the local stack that reads production on the way. `npm run`, `pnpm`, `yarn` and `bun` calls of that whole name wait like a `clis` call.
 - `ephemeral` — torn down after use (materialized key removed).
 - `mcp` — for `mcp-*` kinds, the canonical transport object (stdio: command/args/env;
   http: type+url). `~` in `env` values and `args` is expanded to `$HOME` at provision time.

@@ -740,6 +740,17 @@ class RegistryTests(unittest.TestCase):
         return reg.command_quiet(command, self.cwd, remote=WORK_REMOTE,
                                  roots=reg.load_all(self.identity), identity=self.identity, at=self.at(25))
 
+    def test_a_package_script_that_reads_production_waits_and_its_neighbours_do_not(self):
+        self.provider('work', 'dbq', [{'id': 'dbq', 'name': 'dbq', 'quietWindow': {'minutes': [20, 35], 'scripts': ['local:up']}}])
+        def said(command, minute=25):
+            return reg.command_quiet(command, self.cwd, remote=WORK_REMOTE, roots=reg.load_all(self.identity), identity=self.identity, at=self.at(minute))
+        for command in ('npm run local:up', 'cd /x && npm run local:up > /tmp/a.log 2>&1', 'pnpm local:up --flag', 'yarn run local:up',
+                        'npm --prefix app run local:up', "bash -c 'npm run local:up'"):
+            with self.subTest(waits=command): self.assertIn('quiet window', said(command))
+        for command in ('npm run local:down', 'npm run local:up-check', 'npm run other:local:up', 'npm test', 'rg "npm run local:up" package.json', 'git commit -m "npm run local:up"'):
+            with self.subTest(passes=command): self.assertEqual(said(command), '')
+        self.assertEqual(said('npm run local:up', minute=40), '')
+
     def test_waiting_registry_shapes_keep_every_service_call_behind_the_wait(self):
         run='python3 ~/.agents/bin/connector_registry.py run --wait dbq dbq -- '
         child="sh -c 'supabase functions logs --project-ref fixture'"
