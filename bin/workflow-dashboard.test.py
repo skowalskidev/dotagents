@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import unittest.mock
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import shutil
 import tempfile

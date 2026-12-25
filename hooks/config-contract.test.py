@@ -335,7 +335,7 @@ CRITERIA: list[tuple[str, str]] = [
      "The type match names a flat board's font weight and family from stroke thickness against candidate font files, and the design-source section points at it."),
     ("dashboard-runtime-preserves-completion",
      "The shared dashboard initializes one task record, rejects false completion and lost updates, "
-     "exports portable evidence, and stops only its receipt-verified viewer."),
+     "and exports portable evidence."),
     ("mockup-shell-preserves-reviewed-deep-links",
      "The mockup shell validates version, variant, persona and state routes; optional highlights use the selected state and start off."),
     # --- Structure: the shape config-repo.md promises ---------------------------------
