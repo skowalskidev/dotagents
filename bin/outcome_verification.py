@@ -65,6 +65,9 @@ def record_id(session, ask):
 NO_RESULT = re.compile(r"(?:(?:the|his|asks?|ask's|asked|intended|expected|requested|desired|real-use) )*(?:results?|outcomes?|behaviou?rs?|asks?|requests?|works?|changes?) "
                        r"(?:holds?|works?|(?:is|are|was) (?:met|done|delivered|right))(?: as (?:asked|intended|expected))?(?: in (?:real|actual) use)?"
                        r"|delivered(?: as asked)?", re.I)
+# Waiting to see whether he says it again reads his patience, not the result: 21 rows waited for only that (25 Dec 2026).
+WATCHES_HIM = re.compile(r"(?:read |see |watch )?(?:whether|if) (?:he|she|they|the user|the owner|Simon) (?:repeats?|corrects?|complains?|asks?|objects?|says?)\b"
+                         r"(?:(?:,| or| and|,? nor) (?:repeats?|corrects?|complains?|asks?|objects?|says?))*(?: (?:about|for|to|the|it|that|this|again|question|ask|same|thing|answer|anything|once|more)\b)*", re.I)
 MISSED = 'observation deadline missed'
 CLOSED = ('observed', 'unnamed')  # `unnamed`: closed because no result was named; never a pass
 
@@ -190,10 +193,12 @@ def reset(ident, now=None, live_log=None):
         row = data[resolve_ident(data, ident)]
         if row.get('waiting'):
             raise ValueError('resume the recorded dependency with event evidence before resetting')
-        if live_log:
-            row['live_log'] = str(Path(live_log).expanduser().resolve())
-        log = Path(row['live_log']) if row['live_log'] else None
+        path = str(Path(live_log).expanduser().resolve()) if live_log else row['live_log']
+        log = Path(path) if path else None
         stat = log.stat() if log and log.exists() else None
+        if row['live_log'] and (path != row['live_log'] or stat and stat.st_size > row.get('offset', 0)):
+            row['unread'] = True   # lines nobody read, or another log: from now on only a reading closes this row (silent_reader)
+        row['live_log'] = path
         row['history'].append(dict(result='reset',at=now))
         row.update(state='pending', successes=0, registered_at=now, due_at=now+row['within_h']*3600,
                    offset=stat.st_size if stat else 0, inode=stat.st_ino if stat else None,
@@ -288,6 +293,8 @@ def park(ident, owner, trigger, next_observation, reason, now=None, session='', 
     owner that lives: a role or area, since a terminal ends and the person who asked is not the one who looks."""
     if not all(str(x).strip() for x in (owner, trigger, next_observation, reason)):
         raise ValueError('parking requires owner, trigger, next observation and dependency evidence')
+    if WATCHES_HIM.fullmatch(' '.join(str(next_observation).split()).rstrip(' .')):
+        raise ValueError(f'"{next_observation}" only watches the person: write what is read and where it shows the result, such as "the export page opens, read in the access log"')
     now = time.time() if now is None else now
     until = look_again(by, now)
     import agent_roles
@@ -1185,9 +1192,23 @@ def builder_of(row):
     return known or ''
 
 
+def silent_reader(row, now):
+    """Is a log this row's only reader, and will nothing write to it any more? The row's date has passed, and the file is gone or got no
+    line for a day with every line in it read. One reading, good or bad, and the reader decides; so do a line nobody read yet, a log
+    that is still written to and one that does not exist yet."""
+    if (row.get('criteria') or row.get('placement') or not row.get('live_log') or now < first_due(row)
+            or row.get('unread') or any(is_reading(h) for h in row['history'])):
+        return False
+    try:
+        log = os.stat(row['live_log'])
+    except FileNotFoundError:
+        return True
+    return now-log.st_mtime > 86400 and log.st_size <= row.get('offset', 0)
+
+
 def judge(ident, result, evidence, now=None):
-    """Close a row no program can read, on evidence of its real use that exists. A row with a reader is decided by its reader, a
-    landing never by the session that built it. The entry says it was judged and by whom; bin/kpi.py counts it apart."""
+    """Close a row no program can read, on evidence of its real use that exists. A row with a reader is decided by its reader (one
+    whose log fell silent has none: silent_reader), a landing never by the session that built it. The entry says it was judged and by whom; bin/kpi.py counts it apart."""
     now = time.time() if now is None else now
     proven = running_session()
     session = proven or os.environ.get('CLAUDE_CODE_SESSION_ID') or os.environ.get('CODEX_THREAD_ID') or ''
@@ -1203,7 +1224,10 @@ def judge(ident, result, evidence, now=None):
         raise ValueError('this session built the landing; a reader that did not build it judges it')
     with transaction() as data:
         row = data[resolve_ident(data, ident)]
-        if row.get('criteria') or row.get('live_log') or row.get('placement'):
+        ended = silent_reader(row, now)
+        if ended and row['session'] == 'config' and not builder and not (result == 'superseded' and taken_back(row, found)):
+            raise ValueError('its log ended and nobody knows which session built this landing, so nobody can prove that another one judges it: reset it with a new reader')
+        if (row.get('criteria') or row.get('live_log') or row.get('placement')) and not ended:
             passed = {c['id'] for c in row.get('criteria') or []
                       if sum(h['result']=='pass' for h in c.get('checks',[])) >= c.get('required_observations',row['required'])
                       and not any(h['result']=='fail' for h in c.get('checks',[]))}

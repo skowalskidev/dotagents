@@ -7,3 +7,5 @@ brew "pillow"     # bin/pr-evidence.py renders the caption bands and callouts; b
 brew "jq"         # used by the hooks (config-status.sh, work-resource-guard.sh) and bin/connectors-provision.sh
 brew "uv"         # isolated Python Playwright environment for browser assertions
 brew "ripgrep"    # native source/evidence searches; Linux user-space bootstrap installs rg when missing
+brew "libpq"      # psql and pg_dump: bin/config_db.py and bin/config_db_setup.py (only with a config database)
+brew "supabase"  # runs supabase/migrations: bin/config_db_setup.py setup
