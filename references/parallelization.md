@@ -1357,16 +1357,22 @@ pass hands it to the live starter, else the Orchestrator (`session-reaper.py rel
 at the highest tier any record names for the branch.** A PASS records only once every CI check is green on
 that sha, so "CI green" and "gate 16/16" are never the evidence. Otherwise send
 `blocked: #N at <sha>: <what is missing>` naming the tier, the head and the failing check.
-`hooks/ready-claim-guard.py` enforces it on both channels (PreToolUse on `hc send`, Stop on the report line)
-and prints what is missing.
-**DO verify a worker's ready before relaying it to Simon,** on the worker's own ledger:
+`hooks/merge-record-guard.py` enforces it at the merge: the command passes only on a PASS, or a decision for
+every open row, at exactly the commit it names, and otherwise prints what is open.
+**DO verify a worker's ready before relaying it to Simon,** on its own machine's record (`show`, without `--on`,
+when it worked here):
 
 ```bash
-hc file read --on <machine> <worker checkout>/.context/intent-ledger.md | python3 ~/.agents/hooks/ready-claim-guard.py verify <sha> --ledger -
+python3 ~/.agents/bin/merge_record.py take --on <machine> --repo <owner/name> --pr <N> --head <full sha>
 ```
 
-Expect `PASS <tier> at <head> on <branch>` (exit 0); `NOT READY: <cause>` (exit 1) goes back to the worker,
+Expect `PASS <owner/name>#<N> at <head>` (exit 0); `NOT READY ...: <cause>` (exit 1) goes back to the worker,
 never to Simon. A Codex worker runs no Claude hooks, so this check is its only gate.
+**DO record a decision to merge with rows open where the merge reads it:** `merge_record.py waive --repo <owner/name>
+--pr <N> --head <full sha> --why "<reason>"`, with `--order <id>` when it rests on his order. Only the live
+Orchestrator of the repository's profile decides so; every other session, the one that recorded the FAIL included, is
+refused, and no agent leaves a row of money, access or data open. `--owner --order <id>` is his own waiver and covers evidence rows only. TEST: the daily count
+(`ask_audit.py run`) names no merge without a record.
 TEST: every ready Simon hears names a head whose verify printed PASS that turn (the fix for 10 Dec 2026:
 "ready" for #2076 over a BLOCKED standard record, #2057 with CI red, #2036/#2065 at PASS light where standard
 was required, each a merge round trip).

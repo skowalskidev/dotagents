@@ -1312,6 +1312,7 @@ def hand_over(root, asks, told, filed, now=None, send=role_send):
 
 
 FENCE, GATE = re.compile(r" *(`{3,}|~{3,})(.*)"), re.compile(r"gate: \S+ ([0-9a-f]{7,40}) (PASS|BLOCKED|N/A)(?: (.*))?$")
+RECORD = {"marker": "MERGE_RECORD_SCHEMA = 1", "path": "bin/merge_record.py", "allow_fetch": True}  # a merge reads its check since then
 RESULTS = {"marker": "STAGE_RESULT_SCHEMA=1", "path": "hooks/intent-ledger.sh", "allow_fetch": True}  # results travel to this machine since then
 
 
@@ -1341,6 +1342,22 @@ def unchecked(merged, results):
     return out
 
 
+def without_record(repo, merged):
+    """[(pull request, why)]: merged since a merge reads the record, with nothing there that let it through by then. A result
+    written after the merge does not count: the merge never read it."""
+    import merge_record
+    found = merge_record.rows()
+    said = ((p, *merge_record.judge(found, repo, p["number"], p["headRefOid"], before=p["mergedAt"])) for p in merged)
+    return [(p, "open: " + "; ".join(open_)[:160] if open_ else "no result on the merged commit") for p, passed, open_ in said if not passed]
+
+
+def guard_crashes(repo, until):
+    """["#7 KeyError"]: merges of the last 7 days the merge guard could not judge and let through."""
+    import merge_record
+    since, end = (dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") for t in (until - 7 * 86400, until))
+    return [f"#{r.get('pr') or '?'} {r.get('error')}" for r in merge_record.crashes(repo, since, end)]
+
+
 def of_project(ledger, home):
     """Is this evidence file from a checkout of the project? A worktree may lie anywhere."""
     try:
@@ -1352,12 +1369,19 @@ def of_project(ledger, home):
 def loops(root, until, file=False, send=None):
     """How many of our merged pull requests have their loops and judges finished. With `file` the rest are one row and one message."""
     home, start = obligations.product_root(Path(root)), obligations.product_rollout_epoch(**RESULTS)
-    merged = {p["number"]: p for data in obligations.product_inventories(auditor.STATE.parent) if Path(data["root"]) == home
-              for w in data["windows"] for p in w["prs"] if max(start, until - 7 * 86400) <= epoch(p["mergedAt"]) <= until}
+    mine = [data for data in obligations.product_inventories(auditor.STATE.parent) if Path(data["root"]) == home]
+    merged = {p["number"]: p for data in mine for w in data["windows"] for p in w["prs"] if max(start, until - 7 * 86400) <= epoch(p["mergedAt"]) <= until}
     places = {home / ".context" / "intent-ledger.md"} | {p for p in map(Path, obligations.registered()) if p.name == "intent-ledger.md" and of_project(p, home)}
     results = [r for p in places if p.is_file() for r in gate_results(p.read_text(encoding="utf-8", errors="replace"))]
-    missing = unchecked(merged.values(), results)
-    out = {"merged": len(merged), "unchecked": len(missing)}
+    try:
+        reads = obligations.product_rollout_epoch(**RECORD)
+    except ValueError:  # not live yet
+        reads = float("inf")
+    before = [p for p in merged.values() if epoch(p["mergedAt"]) < reads]  # counted as ever; none is left a week after `reads`
+    missing = unchecked(before, results) + without_record(mine[0]["repo"] if mine else "", [p for p in merged.values() if p not in before])
+    out = {"merged": len(merged), "unchecked": len(missing), "numbers": sorted(p["number"] for p, _ in missing)}
+    if mine and (crashes := guard_crashes(mine[0]["repo"], until)):
+        out["crashed"] = crashes
     if not file:
         return out
     mine = {i: r for i, r in obligations.store_state(home)[0].items() if r.get("kind") == "loops"}
@@ -1474,7 +1498,7 @@ def one_run(a, until):
 
 
 def loops_line(got):
-    return "" if not got else f"loops and judges NOT COUNTED: {got['error']}" if "error" in got else f"{got['unchecked']} of {got['merged']} merged pull requests without a finished check on the merged commit"
+    return "" if not got else f"loops and judges NOT COUNTED: {got['error']}" if "error" in got else f"{got['unchecked']} of {got['merged']} merged pull requests without a finished check on the merged commit" + "".join(f", #{n}" for n in got.get("numbers", [])) + (f"; the merge guard crashed and let through: {', '.join(got['crashed'])}" if got.get("crashed") else "")
 
 
 def main(argv=None):

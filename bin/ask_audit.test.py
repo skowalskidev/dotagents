@@ -1130,7 +1130,8 @@ class LoopsAndJudgesReallyRan(unittest.TestCase):
         sent, home = [], Path(folder).resolve()
         with patch.object(aa.obligations, "product_root", return_value=home), patch.object(aa.obligations, "registered", return_value=[]), \
                 patch.object(aa.obligations, "product_rollout_epoch", return_value=start), \
-                patch.object(aa.obligations, "product_inventories", return_value=[{"root": str(home), "windows": [{"prs": prs}]}, {"root": "/other", "windows": [{"prs": [self.merged(99)]}]}]):
+                patch.dict(os.environ, {"AGENT_ORCHESTRATOR_LOG": folder + "/log.jsonl"}), \
+                patch.object(aa.obligations, "product_inventories", return_value=[{"root": str(home), "repo": "o/shop", "windows": [{"prs": prs}]}, {"root": "/other", "windows": [{"prs": [self.merged(99)]}]}]):
             got = aa.loops(home, now, file, lambda _root, scope, text: sent.append((scope, text)) or reached)
         rows = [r for r in aa.obligations.store_state(home)[0].values() if r.get("kind") == "loops"]
         return got, sent, rows
@@ -1153,9 +1154,35 @@ class LoopsAndJudgesReallyRan(unittest.TestCase):
 
     def test_before_results_reach_this_machine_nothing_is_judged(self):
         with tempfile.TemporaryDirectory() as folder:
-            self.assertEqual(self.run_it(folder, [self.merged()], start=NOW)[0], {"merged": 0, "unchecked": 0})
+            self.assertEqual(self.run_it(folder, [self.merged()], start=NOW)[0], {"merged": 0, "unchecked": 0, "numbers": []})
             got, sent, rows = self.run_it(folder, [self.merged()], file=False)
             self.assertEqual((got["unchecked"], sent, rows), (1, [], []), "read-only without --file")
+
+    def test_a_merge_since_then_counts_by_the_record_as_it_stood_when_it_merged(self):
+        import merge_record
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {"AGENT_ORCHESTRATOR_LOG": folder + "/log.jsonl"}):
+            home, heads = Path(folder).resolve(), {n: f"{n:02d}" * 20 for n in range(10, 16)}
+            (home / ".context").mkdir()
+            line = "\n".join(self.ledger(f"gate: feat {heads[n]} PASS deep All stages ran") for n in (10, 11))
+            (home / ".context" / "intent-ledger.md").write_text(line)
+            at = lambda s: aa.dt.datetime.fromtimestamp(NOW + s, aa.dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+            row = lambda n, result, s=-90, **more: merge_record.add({"at": at(s), "repo": "o/shop", "pr": n, "head": heads[n], "result": result, **more})  # noqa: E731
+            row(12, "PASS")
+            row(13, "FAIL", rows=["Money: missing"])
+            row(14, "FAIL", rows=["Money: missing"])
+            row(14, "WAIVED", -80, source="waiver", rows=["Money: missing"])
+            row(15, "PASS", s=-10)  # written after the merge
+            for s, repo in ((-50, "o/shop"), (-40, "o/tool"), (-8 * 86400, "o/shop")):
+                merge_record.add({"at": at(s), "event": "merge-record-crash", "repo": repo, "pr": "16", "error": "KeyError"})
+            prs = [{**self.merged(n, head), "mergedAt": at(-60)} for n, head in heads.items()]
+            prs[0]["mergedAt"] = at(-600)  # before a merge read the record: the gate line counts as it always did
+            epochs = lambda marker, **_: NOW - 300 if marker == aa.RECORD["marker"] else T  # noqa: E731
+            with patch.object(aa.obligations, "product_root", return_value=home), patch.object(aa.obligations, "registered", return_value=[]), \
+                    patch.object(aa.obligations, "product_rollout_epoch", side_effect=epochs), \
+                    patch.object(aa.obligations, "product_inventories", return_value=[{"root": str(home), "repo": "o/shop", "windows": [{"prs": prs}]}]):
+                got = aa.loops(home, NOW)
+        self.assertEqual(got, {"merged": 6, "unchecked": 3, "numbers": [11, 13, 15], "crashed": ["#16 KeyError"]})
+        self.assertIn("3 of 6 merged pull requests without a finished check on the merged commit, #11, #13, #15; the merge guard crashed and let through: #16 KeyError", aa.loops_line(got))
 
     def test_a_part_that_cannot_count_says_so_and_the_asks_still_count(self):
         a = argparse.Namespace(root="/work/shop", file=False)

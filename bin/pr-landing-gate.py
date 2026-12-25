@@ -1994,8 +1994,8 @@ def finish_line_failures(repo,pr,head,root=None):
 
 
 def merge_ordered(repo, pr, root=None, head=None, classes=True):
-    """True when the project's decision ledger (bin/decision_ledger.py: signed lines logged only from Simon's typed
-    prompt) holds a pending, queued or executed merge decision bound to the PR, or a verified relay token for it."""
+    """The order's id (or the class order's row) when the project's decision ledger (bin/decision_ledger.py: signed lines logged only from Simon's typed
+    prompt) holds a pending, queued or executed merge decision bound to the PR, or a verified relay token for it; else False."""
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import decision_ledger
@@ -2004,13 +2004,14 @@ def merge_ordered(repo, pr, root=None, head=None, classes=True):
         if standard:return standard
         import monitoring_only
         if monitoring_only.origin_slug(root).lower() != repo.lower():
-            return bool(decision_ledger.relayed_for(str(pr), repo, head))
+            return (decision_ledger.relayed_for(str(pr), repo, head) or {}).get("id") or False
         state = decision_ledger.replay(root)
-        if any(d["action"] == "merge" and d["pr"] == str(pr) and d["status"] in ("pending", "queued", "executed")
-               and decision_ledger.order_at_head(d, head) and not decision_ledger.orders_nothing(d.get("quote", "")) for d in state.values()):
-            return True
+        for d in state.values():
+            if (d["action"] == "merge" and d["pr"] == str(pr) and d["status"] in ("pending", "queued", "executed")
+                    and decision_ledger.order_at_head(d, head) and not decision_ledger.orders_nothing(d.get("quote", ""))):
+                return d["id"]
         relay = decision_ledger.relayed_for(str(pr), repo, head)
-        return bool(relay and decision_ledger.order_at_head(state.get(relay["id"], relay), head))
+        return relay["id"] if relay and decision_ledger.order_at_head(state.get(relay["id"], relay), head) else False
     except Exception:
         return False
 
@@ -2022,6 +2023,9 @@ def merge_ordered(repo, pr, root=None, head=None, classes=True):
 EVIDENCE_ROWS = ("Verification runs", "Screenshots")
 # A missing text line his order also covers; the gate prints it and opens a row to add it after the merge.
 TEXT_LINE_ROWS = ("Money", "After-deploy check")
+# Money, access and data: no agent leaves one of these open, by row name and by the part a mixed row names (bin/merge_record.py waive).
+NO_AGENT_ROWS = ("Money", "Price match", "Value safety", "Prod data", "Deploy safety", "His word")
+NO_AGENT_PARTS = ("Paid paths", "payment or entitlement path", "ship-verify-with-prod-data", "security-review")
 FOUND, REGRESSED = "a posted scenario FAILED", "a posted regression check FAILED"
 SIMON_WALK = re.compile(r"^[ \t>*_-]*(?:walked by simon|simon(?:'|\u2019)s walk)\W{0,3}:\**\s*\S+(?:\s+\S+){2,}",
                         re.I | re.M)
@@ -2208,16 +2212,29 @@ def feedback_count(repo, pr):
     return len(reviews) + len(inline) + len(people)
 
 
-def record_result(repo, pr, head, missing):
-    """One row per run beside the event log: bin/pr_status.py shows the newest result at a head. Whoever runs the gate leaves it,
-    so a Sub-orchestrator's pass counts like the Orchestrator's (24 Dec 2026: two passed PRs read "no proof at this head")."""
+READER = re.compile(r"(Claude|OpenAI|Codex) reader: ([A-Za-z0-9_.-]+) head ([0-9a-f]{7,40}): "
+                    r"(SHIP|FIX|FAIL|BLOCKED|SKIPPED|TIMEOUT|EMPTY)(?:; output: ([^|\n]*))?", re.I)
+
+
+def reader_verdicts(body):
+    """Each reader's last line in the PR text: who, the verdict, on which commit, and where the report lies."""
+    last = {}
+    for who, ident, commit, verdict, where in READER.findall(re.sub(r"[*`]", "", prose_mask(body or "", strip_inline=False))):
+        last[who.casefold(), ident] = {"who": f"{who} {ident}", "verdict": verdict.upper(), "head": commit.lower(), "where": where.strip()}
+    return list(last.values())
+
+
+def record_result(repo, pr, head, missing, branch="", body="", waived=(), ordered=None):
+    """One row per run in the record bin/merge_record.py owns: bin/pr_status.py shows the newest result at a head and a merge
+    reads it. Whoever runs the gate leaves it, so a Sub-orchestrator's pass counts like the Orchestrator's (24 Dec 2026: two
+    passed PRs read "no proof at this head")."""
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
-        import json
-        import orchestrator_log
-        row = {"at": orchestrator_log._now(), "repo": repo, "pr": pr, "head": head, "result": "FAIL" if missing else "PASS", "missing": len(missing)}
-        with open(Path(orchestrator_log.log_path()).with_name("landing-gates.jsonl"), "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(row) + "\n")
+        import merge_record
+        order = ordered.get("id") if isinstance(ordered, dict) else ordered
+        merge_record.add({"repo": repo, "pr": pr, "branch": branch, "head": head, "source": "gate", "result": "FAIL" if missing else "PASS",
+                          "missing": len(missing), "rows": merge_record.short(missing), "readers": reader_verdicts(body),
+                          **({"waiver": {"by": "owner", "order": order if isinstance(order, str) else "", "rows": merge_record.short(waived)}} if waived else {})})
     except Exception as exc:  # the verdict stands without its row
         print(f"pr-landing-gate: result not recorded ({type(exc).__name__})", file=sys.stderr)
 
@@ -2376,7 +2393,7 @@ def main():
         except (OSError, KeyError, ValueError, subprocess.SubprocessError) as exc:
             opened = f"NO row could be opened ({exc}); add the line yourself after the merge"
         print(f"pr-landing-gate: WAIVED {args.repo}#{args.pr} {row} ({why}; add it to the PR text after the merge: {opened})")
-    record_result(args.repo, args.pr, head, missing)
+    record_result(args.repo, args.pr, head, missing, branch, body, waived, ordered)
     for row in missing:
         print(f"pr-landing-gate: FAIL {args.repo}#{args.pr} {row}")
     if missing:

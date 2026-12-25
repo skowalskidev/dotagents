@@ -6248,7 +6248,6 @@ def needs_candidates(root, sid, *, historical=False):
     ledger = _ledger_text(root)
     asks = list(numbered_asks(ledger_asks(ledger)))
     items, overrides = store_state(root)
-    guards = _sibling('needs_ready_claim', '../hooks/ready-claim-guard.py')
     gates = ship_evidence._gate_records(ledger) or []
     rows = []
     for item in items.values():
@@ -6268,7 +6267,7 @@ def needs_candidates(root, sid, *, historical=False):
                 or (proof.get('comment_url') and not mentions_feedback_url(ask[2], proof['comment_url']))):
             continue
         if proof.get('kind') in ('merge', 'close'):
-            verified, _ = guards.verdict(gates, proof.get('head', ''), ship_evidence.TIER_RANK) if gates and re.fullmatch(r'[0-9a-f]{40}', proof.get('head') or '') else (False, '')
+            verified, _ = ship_evidence.verdict(gates, proof.get('head', ''), ship_evidence.TIER_RANK) if gates and re.fullmatch(r'[0-9a-f]{40}', proof.get('head') or '') else (False, '')
             if not verified:
                 continue
         rows.append(dict(item, root=str(root), needs_you=proof))

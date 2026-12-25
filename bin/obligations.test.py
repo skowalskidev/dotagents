@@ -960,7 +960,7 @@ with tempfile.TemporaryDirectory() as case:
         if complete:
             # A running Claude session can keep all ten previous command registrations until restart.
             old_commands = (("hooks/intent-ledger.sh","stop"), ("hooks/bare-reference-guard.py",),
-                            ("hooks/scenario-handoff-guard.py",), ("hooks/ready-claim-guard.py","stop"),
+                            ("hooks/scenario-handoff-guard.py",),
                             ("hooks/config-branch-gate.py",), ("bin/decision_ledger.py","hook"),
                             ("bin/obligations.py","hook"), ("bin/worker_liveness.py","hook"),
                             ("bin/work_queue.py","hook"), ("bin/supervisor.py","hook"))
