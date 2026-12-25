@@ -132,6 +132,23 @@ class Health(unittest.TestCase):
             h.start_due(self.tmp.name, 't2')
         self.assertEqual(launch.call_count, 1)
 
+    def test_a_read_only_pass_never_takes_the_cleanup_turn(self):
+        # 25 Dec 2026: the five-minute watch would have won the shared two hours nearly every time, and no cleanup would have run.
+        def due(at, **kw):
+            with patch.object(h.subprocess, 'Popen') as launch, patch.object(h.time, 'time', return_value=at):
+                launch.return_value.pid = 987654
+                h.start_due(self.tmp.name, 't2', **kw)
+            return [('--cleanup' in c.args[0]) for c in launch.call_args_list]
+        self.assertEqual(due(100000), [False])
+        self.assertEqual(due(100001, cleanup=True), [], 'never beside a running pass')
+        later = 100001 + h.RUN_BUDGET_S
+        self.assertEqual(due(later, cleanup=True), [True])
+        self.assertEqual(due(later + h.CADENCE_S), [False])
+        self.assertEqual(due(later + h.CADENCE_S + h.RUN_BUDGET_S, cleanup=True), [True], 'the read-only pass keeps the time of the last cleanup')
+        self.assertEqual(due(later + h.CADENCE_S + 2 * h.RUN_BUDGET_S, cleanup=True), [], 'once in two hours')
+        self.assertEqual(due(later + h.CADENCE_S + 3 * h.RUN_BUDGET_S, force=True), [False])
+        self.assertEqual(due(later + h.CADENCE_S + 4 * h.RUN_BUDGET_S, cleanup=True), [], 'a forced read-only pass does not forget the last cleanup')
+
     def test_forced_nightly_and_disabled_fixture(self):
         with patch.dict(os.environ, AGENT_MACHINE_HEALTH='off'), patch.object(h.subprocess, 'Popen') as launch:
             self.assertEqual(h.start_due(self.tmp.name)['skipped'], 'disabled')

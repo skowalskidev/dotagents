@@ -1414,9 +1414,13 @@ def select(rows, machines, loads, ts, record=False, require_headroom=False, *, h
     return None, None, ('held: ' + '; '.join(reasons)) if pending else 'idle: queue is empty'
 
 
+QUOTA_HOLDS = 'subscription quota holds queued work'
+
+
 def take_next(rows, workers, machine_name, worker=None, ts=None, machines=None, loads=None, hold=None, reserve=True, candidates=None,
               cap=None):
-    """Claim the first row that can start. `cap` is a cap_reader: with it the cap on pull requests in work applies."""
+    """Claim the first row that can start. `cap` is a cap_reader: with it the cap on pull requests in work applies.
+    `hold`: None asks quota_hold(), a text is the reason itself."""
     ts = now_ts() if ts is None else ts
     machines = machines_by_name() if machines is None else machines
     if worker:
@@ -1424,7 +1428,7 @@ def take_next(rows, workers, machine_name, worker=None, ts=None, machines=None, 
     if not any(r.get('state', 'queued') in alloc.FILLABLE for r in rows):
         return None, 'idle: queue is empty', rows, workers
     if (quota_hold() if hold is None else hold):
-        return None, 'held: ' + (paused() or 'subscription quota holds queued work'), rows, workers
+        return None, 'held: ' + (hold if isinstance(hold, str) else paused() or QUOTA_HOLDS), rows, workers
     if loads is None and reserve:
         path = alloc.reservations_path()
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -2826,12 +2830,16 @@ def hook(payload):
 
 def cmd_next(args):
     rows, workers = alloc.read_parked(), read_workers()
+    pause = paused() if args.dry_run else ''  # a dry run looks past it; the subscription limit still holds
     row, line, rows, workers = take_next(rows, workers, args.machine, args.worker, reserve=not args.dry_run,
+                                         hold=(quota_hold(asked=True) and QUOTA_HOLDS) if pause else None,
                                          cap=cap_reader(agent_terminals(timeout=10, every_label=True, unread=None), None))
     if not args.dry_run:
         write(rows, workers)
-    print(json.dumps({'row': row, 'line': line}, indent=2) if args.json else line)
-    return 0 if row else 1
+    if pause:
+        line = f'The queue is {pause}. Nothing starts now; without the pause: {line}'
+    print(json.dumps({'row': row, 'line': line, **({'paused': pause} if pause else {})}, indent=2) if args.json else line)
+    return 0 if row and not pause else 1
 
 
 def claim_key(row):

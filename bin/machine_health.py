@@ -318,8 +318,12 @@ def start_due(root, owner='', force=False, cleanup=False):
             return {'skipped': 'another trigger is scheduling'}
         now = time.time()
         mark = read_json(store / 'schedule.json', {})
-        if now - mark.get('at', 0) < CADENCE_S and not force:
-            return {'skipped': 'not due', 'next_at': mark['at'] + CADENCE_S}
+        # Cleanup keeps its own rhythm: the watch's read-only pass comes first nearly every time and would end it for good.
+        last = mark.get('cleanup_at', 0) if cleanup else mark.get('at', 0)
+        if now - last < CADENCE_S and not force:
+            return {'skipped': 'not due', 'next_at': last + CADENCE_S}
+        if cleanup and now < mark.get('deadline', 0) and not force:
+            return {'skipped': 'another pass is running', 'next_at': mark['deadline']}
         # Native run.lock prevents a forced nightly and a heartbeat pass from overlapping.
         args = [sys.executable, str(Path(__file__).resolve()), 'run', '--root', str(Path(root).resolve()), '--owner', owner]
         if cleanup:
@@ -327,7 +331,8 @@ def start_due(root, owner='', force=False, cleanup=False):
         with (store / 'run.log').open('w') as output:
             child = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=output, stderr=output,
                                      start_new_session=True, close_fds=True)
-        mark = {'at': now, 'pid': child.pid, 'deadline': now + RUN_BUDGET_S, 'root': str(root)}
+        mark = {'at': now, 'cleanup_at': now if cleanup else mark.get('cleanup_at', 0), 'pid': child.pid,
+                'deadline': now + RUN_BUDGET_S, 'root': str(root)}
         status.atomic_json(store / 'schedule.json', mark)
         return mark
 

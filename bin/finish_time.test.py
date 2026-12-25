@@ -156,8 +156,14 @@ class Timetable(unittest.TestCase):
         (top / 'all.sh').write_text('npx vitest run\n')
         (top / 'walk.sh').write_text('npx vitest run\nnpx playwright test walk\n')
         self.assertIn('deploy.yml', route('bash', 'all.sh'))
-        for words in (('bash', 'walk.sh'), ('npx', 'vitest', 'run', 'src/a.test.ts'), ('npm', 'ci'), ('supabase', 'db', 'test'), ('bash', 'gone.sh')):
+        for words in (('bash', 'walk.sh'), ('npx', 'vitest', 'run', 'src/a.test.ts'), ('deno', 'test', '-A', 'jobs/paid.sqlcheck.ts'), ('npm', 'ci'), ('supabase', 'db', 'test'), ('bash', 'gone.sh')):
             self.assertEqual(route(*words), '', words)
+        for words in (('npx', 'tsc', '-p', 'tsconfig.typecheck.json'), ('npx', 'tsc', '--noEmit', 'tsconfig.typecheck.json'), ('npx', 'vitest', '--config', 'vitest.typecheck.config.ts'),
+                      ('npx', 'vitest', 'run', 'vitest.typecheck.config.ts'), ('npx', 'vitest', '-c', 'all.check.ts'), ('npx', 'vitest', '--config=all.check.ts'),
+                      ('npx', 'vitest', '--project', 'all.check.ts'), ('npx', 'tsc', '-p', 'all.check.ts')):
+            self.assertIn('deploy.yml', route(*words), 'a whole run with its settings file: %s' % (words,))
+        for name in ('a.check.ts', 'a.sqlcheck.tsx', 'a.check.mjs', 'a.check.js', 'a.check.py'):
+            self.assertEqual(route('npx', 'vitest', '-c', 'vitest.config.ts', name), '', name)
         self.assertEqual(ft.on_github(('npm', 'test'), self.tmp.name), '', 'a folder without a repository')
 
     def test_the_first_items_are_counted_apart(self):

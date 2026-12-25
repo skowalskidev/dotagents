@@ -15,6 +15,7 @@ import json
 import math
 import os
 from pathlib import Path
+import pwd
 import re
 import stat as stat_module
 import subprocess
@@ -49,7 +50,10 @@ def transaction(*, skip_busy=False):
             yield None
             return
         data = read()
+        first = {i: first_due(r) for i, r in data.items() if not r.get('staged')}
         yield data
+        for ident in first.keys() & data.keys():
+            data[ident]['first_due_at'] = first[ident]  # no verb moves it, one that is written later neither
         atomic_file.write_text(path, json.dumps(data, indent=1), mode=0o600)
 
 
@@ -186,7 +190,6 @@ def reset(ident, now=None, live_log=None):
         row = data[resolve_ident(data, ident)]
         if row.get('waiting'):
             raise ValueError('resume the recorded dependency with event evidence before resetting')
-        row.pop('listed', None)
         if live_log:
             row['live_log'] = str(Path(live_log).expanduser().resolve())
         log = Path(row['live_log']) if row['live_log'] else None
@@ -227,7 +230,7 @@ def resolve_ident(data, ident, session=''):
 PARK_DAYS = 14  # a wait until 2099 was accepted (25 Dec 2026)
 
 
-def look_again(by, now):
+def look_again(by, now, flag='--by'):
     """The time a wait is looked at again. A wait without one stood silent for nine days (48 rows, 25 Dec 2026)."""
     if type(by) in (int, float) and math.isfinite(by):
         at = by
@@ -237,9 +240,9 @@ def look_again(by, now):
         except ValueError:
             raise ValueError('a wait needs the date to look again: --by 2026-12-31 or --by 2026-12-31T18:00') from None
     if at <= now:
-        raise ValueError('the date to look again (--by) must lie ahead')
+        raise ValueError(f'the date to look again ({flag}) must lie ahead')
     if at > now + PARK_DAYS*DAY_S:
-        raise ValueError(f'the date to look again (--by) lies at most {PARK_DAYS} days ahead')
+        raise ValueError(f'the date to look again ({flag}) lies at most {PARK_DAYS} days ahead')
     return at
 
 
@@ -296,7 +299,6 @@ def park(ident, owner, trigger, next_observation, reason, now=None, session='', 
         waiting = dict(trigger=trigger, next=next_observation, reason=reason, until=until, **({'terminal':terminal} if terminal else {}))
         if row.get('waiting') != waiting or row.get('owner') != role:
             row.update(state='pending', owner=role, waiting=waiting)
-            row.pop('listed', None)
             row['history'].append(dict(result='parked', at=now, owner=role, **waiting))
         return dict(row)
 
@@ -313,7 +315,6 @@ def resume(ident, evidence, now=None, live_log=None):
         log = Path(live_log).expanduser().resolve() if live_log else (Path(row['live_log']) if row['live_log'] else None)
         stat = log.stat() if log and log.exists() else None
         row.pop('waiting')
-        row.pop('listed', None)
         row.pop('window_rows', None)
         row['history'].append(dict(result='resumed', at=now, evidence=evidence))
         row.update(registered_at=now, due_at=now+row['within_h']*3600,
@@ -433,21 +434,40 @@ def past_date(row, now):
     return due if now >= due else None
 
 
-STANDS_FROM = 3  # put off that often, a row stays on the daily list whatever its next date is
+# The entries that ARE a reading of real use, and the closings by somebody's judgement. Every other entry leaves a row without a
+# reading: a wait, a reset, a resume and whatever verb comes next. The last three are written by the store itself and move nothing.
+READINGS = frozenset(('pass', 'fail', 'observed'))
+JUDGED = frozenset(('holds', 'superseded'))
+OWN_NOTES = frozenset(('owner', 'named', 'no result was named'))
+STANDS_FROM, STANDS_AFTER_S = 3, 14 * 86400  # left without a reading that often or that long, a row stays on the daily list
+
+
+def is_reading(entry):
+    return entry.get('result') in READINGS and MISSED not in str(entry.get('reason') or '')  # a missed date is no reading
+
+
+def first_due(row):
+    """When this row's first reading was due: the one date no verb moves. A row from before that date was kept has it from its first entry."""
+    return row.get('first_due_at') or min([row['due_at'], *(h['at']+row.get('within_h', 24)*3600 for h in row['history'][:1])])
 
 
 def put_off(row):
-    """(how often this row was put off, since when)"""
-    times = [h['at'] for h in row['history'] if h.get('result') == 'parked']
-    return len(times), min(times, default=None)
+    """(when this row was left without a reading, each time since its last reading or judged closing; when that was)"""
+    last = max((n for n, h in enumerate(row['history'], 1) if is_reading(h) or h.get('result') in JUDGED), default=0)
+    read = max([h['at'] for h in row['history'][:last][-1:]]+[h['at'] for c in row.get('criteria') or [] for h in c.get('checks') or []], default=0)
+    return [h['at'] for h in row['history'][last:] if h['at'] >= read and h.get('result') not in READINGS | OWN_NOTES], read
 
 
 def list_date(row, now):
-    """The date a row stands on the daily list with, None when it does not: past its date, or put off for the third time and
-    neither closed nor repaired since. scan() closes by past_date alone, so a row that stands here early is never closed early."""
-    if row['state'] == 'pending' and row.get('waiting') and not row.get('staged') and put_off(row)[0] >= STANDS_FROM:
-        return past_date(row, now) or max(h['at'] for h in row['history'] if h.get('result') == 'parked')
-    return past_date(row, now)
+    """The date a row stands on the daily list with, None when it does not: past its date, or left without a reading three times or
+    for 14 days after its first date. It leaves the list by a reading or a closing alone. scan() closes by past_date, so a row that
+    stands here early is never closed early; a landing seen to fail is a repair with a row of its own."""
+    past = past_date(row, now)
+    if row['state'] in CLOSED or row.get('staged') or row['state'] == 'reopened' and not missed_only(row):
+        return past
+    times, read = put_off(row)
+    late = max(first_due(row), read)+STANDS_AFTER_S
+    return min([d for d in (past, late if now >= late else None, *times[STANDS_FROM-1:STANDS_FROM]) if d], default=None)
 
 
 CASE = dict(few='only %d of %d real cases came by its date',
@@ -659,8 +679,8 @@ def log_lists(now, told, missed=None):
 
 
 def list_text(items, now, scrub=lambda text, limit: text[:limit]):
-    often = {r['id']: put_off(r) for r in items}
-    delay = lambda r: '; put off %d time%s since %s' % (often[r['id']][0], 's'*(often[r['id']][0] > 1), local_time(often[r['id']][1])) if often[r['id']][0] else ''  # noqa: E731
+    often = {r['id']: len(put_off(r)[0]) for r in items}
+    delay = lambda r: '; first due %s, put off %d time%s' % (local_time(first_due(r)), often[r['id']], 's'*(often[r['id']] > 1)) if often[r['id']] else ''  # noqa: E731
     line = lambda r: f"- {r['id'][:12]} | {local_time(list_date(r, now))}{delay(r)} | " + scrub(' '.join(r['outcome'].split()), limit=90) + ' | ' + scrub(  # noqa: E731
         ' '.join(str(next((h['why'] for h in reversed(r['history']) if h.get('why')), '') if r.get('criteria') and not r.get('waiting')
                      else (r.get('waiting') or {}).get('next') or r['observe']).split()), limit=110)
@@ -673,7 +693,8 @@ def list_text(items, now, scrub=lambda text, limit: text[:limit]):
         f'It failed, or no real case yet: start the repair or name the case, then {tool}park <id> --by <date, {PARK_DAYS} days ahead at most> --owner <role or area> '
         '--trigger "<event>" --next-observation "<what to read>" --reason "<why not yet>"',
         *([f'A landing with a check of its own (marked *): correct the check in a new landing, or {tool}reset <id> for a new date'] if own else []),
-        *([f'Put off {STANDS_FROM} times or more: it stands here every day until it is closed or repaired.'] if any(n >= STANDS_FROM for n, _ in often.values()) else []),
+        *([f'Left without a reading {STANDS_FROM} times, or {STANDS_AFTER_S//DAY_S} days after its first date: it stands here every day until it is read or closed.']
+          if any(often[r['id']] >= STANDS_FROM or now >= first_due(r)+STANDS_AFTER_S for r in items) else []),
         'id | date that passed | the result | what to read',
         *[line(r).replace('- ', '- * ', 1) if r in own else line(r) for r in items]])
 
@@ -1048,22 +1069,78 @@ MAIN_PASSES = dict(id='main-passes-its-suite', source='orchestrator-log.jsonl', 
 
 FILE_LINE = re.compile(r'(?<![\w./~-])([~/\w.-][\w./~-]*\.\w+):(\d+)\b')
 LOG_ROW = re.compile(r'(?<![\w./~-])([~/\w.-][\w./~-]*\.jsonl)[ :#,]+(?:(?:row|id) )?([A-Za-z0-9][\w.:-]{5,})')
+CHAT_FILE = re.compile(r'[0-9a-f]{8}-[0-9a-f-]{27}\.jsonl')
 MAIN_REFS = ('main', 'master', 'origin/main', 'origin/master')
 
 
-def evidence_found(evidence, row, rows=()):
-    """What this evidence names that exists: a file with that line, a commit on main or a row of a log by its id. '' for none:
-    `notes.md` closed a row as seen though no such file was there (25 Dec 2026)."""
+FRESH_S, WROTE_S = 3600, 600
+
+
+def user_home():
+    return Path(pwd.getpwuid(os.getuid()).pw_dir)  # not HOME: a command can set that
+
+
+def running_session():
+    """The Claude session this command runs under, from the record the running program keeps under its process id, '' when no
+    parent process has one. CLAUDE_CODE_SESSION_ID proves nothing: a command can empty or invent it."""
+    import session_park
+    with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
+        for pid in session_park.ancestors(os.getpid()):
+            for path in user_home().glob(f'.claude*/sessions/{pid}.json'):
+                with contextlib.suppress(OSError, ValueError, KeyError):
+                    return str(json.loads(path.read_text())['sessionId'])
+    return ''
+
+
+def written_at(path):
+    """When this file last changed; a log grows with every line, so there it is when the file was made, where the system knows it."""
+    stat = path.stat()
+    return getattr(stat, 'st_birthtime', 0) if path.suffix == '.jsonl' and hasattr(stat, 'st_birthtime') else max(stat.st_mtime, stat.st_ctime)
+
+
+def of_another(path, session, now):
+    """Whether this file is no note the closer just wrote: it stood for an hour, or another session wrote it. This session wrote it when
+    one of its tool calls named the file in the ten minutes before its last change. Unknown session: only the hour counts."""
+    import obligations
+    at = written_at(path)
+    if now-at >= FRESH_S:
+        return True
+    chats = [p for p in user_home().glob(f'.claude*/projects/*/{session}*') if session] if now-at >= 60 else []
+    chats = [f for p in chats for f in ([p] if p.suffix == '.jsonl' else p.glob('subagents/*.jsonl')) if f.stat().st_mtime >= at-WROTE_S]
+    for chat in chats:
+        for raw in obligations._transcript_index().reverse_lines(chat):
+            with contextlib.suppress(ValueError, AttributeError, TypeError):
+                entry = json.loads(raw)
+                when = _epoch(entry.get('timestamp'))
+                if when and when < at-WROTE_S:
+                    break
+                parts = (entry.get('message') or {}).get('content')
+                if when and when <= at+5 and isinstance(parts, list) and any(p.get('type') == 'tool_use' and path.name in json.dumps(p.get('input')) for p in parts):
+                    return False
+    return bool(chats)
+
+
+def evidence_found(evidence, row, rows=(), session=''):
+    """What this evidence names that exists and that the closer did not just write: a file with that line, a commit on main, a row of a
+    log by its id or a line of a chat. '' for none: `notes.md` closed a row as seen though no such file was there (25 Dec 2026)."""
     roots = [Path(os.environ.get('AGENT_HOME') or Path.home()/'.agents'), *filter(None, [repo_of(row, rows)])]
     reports = Path.home()/'.local/state/agents'
     def lines(name):
         path = Path(name).expanduser()
-        for at in [path] if path.is_absolute() else [r/d/path for r in roots for d in ('', 'state', '.context')]+[reports/path, reports/'worker-reports'/path]:
-            if at.is_file() and at.resolve() != state_path().resolve():
+        for at in [path] if path.is_absolute() else [r/d/path for r in roots for d in ('', 'state', '.context')]+[reports/path, reports/'worker-reports'/path]+(
+                list(user_home().glob('.claude*/projects/*/'+path.name)) if CHAT_FILE.fullmatch(name) else []):
+            if at.is_file() and at.resolve() != state_path().resolve() and (CHAT_FILE.fullmatch(at.name) or of_another(at, session, time.time())):
                 with contextlib.suppress(OSError), at.open(errors='replace') as stream:
-                    yield str(at), stream
+                    yield at, stream
+    def said(at, text):  # of the closer's own chat only what was typed into it: its own replies prove nothing
+        if not CHAT_FILE.fullmatch(at.name) or at.stem != session:
+            return bool(text.strip())
+        with contextlib.suppress(ValueError, AttributeError):
+            entry = json.loads(text)
+            return entry.get('type') == 'user' and isinstance((entry.get('message') or {}).get('content'), str)
+        return False
     for name, number in FILE_LINE.findall(evidence):
-        if any(n == int(number) and text.strip() for _, stream in lines(name) for n, text in enumerate(stream, 1)):
+        if any(n == int(number) and said(at, text) for at, stream in lines(name) for n, text in enumerate(stream, 1)):
             return f'{name}:{number}'
     for name, ident in LOG_ROW.findall(evidence):
         for _, stream in lines(name) if row['id'][:12] not in ident else ():
@@ -1082,6 +1159,15 @@ def evidence_found(evidence, row, rows=()):
                     if not subprocess.run(['git', '-C', str(root), 'merge-base', '--is-ancestor', sha, ref], capture_output=True, timeout=5).returncode:
                         return f'{sha} on {ref}'
     return ''
+
+
+def taken_back(row, found):
+    """Whether this commit on main reverts this landing."""
+    sha, _, ref = found.partition(' on ')
+    if not ref or len(row.get('sha') or '') < 12:
+        return False
+    body = subprocess.run(['git', '-C', str(repo_of(row)), 'log', '-1', '--format=%B', sha], capture_output=True, text=True, timeout=5).stdout
+    return bool(re.match('revert', body, re.I)) and row['sha'][:12] in body
 
 
 def builder_of(row):
@@ -1103,13 +1189,16 @@ def judge(ident, result, evidence, now=None):
     """Close a row no program can read, on evidence of its real use that exists. A row with a reader is decided by its reader, a
     landing never by the session that built it. The entry says it was judged and by whom; bin/kpi.py counts it apart."""
     now = time.time() if now is None else now
-    session = os.environ.get('CLAUDE_CODE_SESSION_ID') or os.environ.get('CODEX_THREAD_ID') or ''
+    proven = running_session()
+    session = proven or os.environ.get('CLAUDE_CODE_SESSION_ID') or os.environ.get('CODEX_THREAD_ID') or ''
     by = os.environ.get('HC_TERMINAL_ID') or session
     if not by:
         raise ValueError('no terminal or session is known here: judge from the agent session that read the evidence')
     records = read()
     row = records[resolve_ident(records, ident)]
-    builder, found = builder_of(row), evidence_found(evidence, row, records.values())
+    if row['session'] == 'config' and not proven:
+        raise ValueError('no running session is on record for this command, so whether it built the landing is not known: judge from a Claude session that did not')
+    builder, found = builder_of(row), evidence_found(evidence, row, records.values(), session)
     if builder and builder in (session, by):
         raise ValueError('this session built the landing; a reader that did not build it judges it')
     with transaction() as data:
@@ -1120,11 +1209,11 @@ def judge(ident, result, evidence, now=None):
                       and not any(h['result']=='fail' for h in c.get('checks',[]))}
             newer = {c['id'] for r in data.values() if r is not row and len(r.get('sha') or '') >= 8 and r['sha'][:8] in evidence
                      and not r.get('staged') for c in r.get('criteria', [])}
-            if result != 'superseded' or not {c['id'] for c in row.get('criteria') or [{'id': ''}]} - passed <= newer:
+            if result != 'superseded' or not taken_back(row, found) and not {c['id'] for c in row.get('criteria') or [{'id': ''}]} - passed <= newer:
                 raise ValueError('this row has a reader; it decides, unless a later landing reads the same criteria again')
         if result not in ('holds','superseded') or not found:
-            raise ValueError('needs holds or superseded, and evidence that exists: a file with its line (report.md:12), a commit on main '
-                             'other than the landing itself, or a log and the id of its row (name.jsonl <id>)')
+            raise ValueError('needs holds or superseded, and evidence that exists: a file with its line (report.md:12) that this session '
+                             'did not just write, a commit on main other than the landing itself, a log and the id of its row (name.jsonl <id>) or a line of a chat')
         row['history'].append(dict(result=result, at=now, evidence=evidence, found=found, judged=True, by=by, session=session,
                                    **({} if builder or row['session'] != 'config' else {'builder': 'not known'})))
         row.update(state='observed', observed_at=now, next='')
@@ -1694,7 +1783,7 @@ def main():
     elif a.cmd=='due':
         rows=[r for r in read().values() if list_date(r,time.time())]
         result=dict(past=len(rows),onNoList=sum('listed' not in r for r in rows),noResultNamed=sum(r['state']=='unnamed' for r in read().values()),
-                    rows=[dict(id=r['id'],owner=r['owner'],date=local_time(list_date(r,time.time())),putOff=put_off(r)[0],outcome=r['outcome'],listed=r.get('listed')) for r in rows])
+                    rows=[dict(id=r['id'],owner=r['owner'],date=local_time(list_date(r,time.time())),putOff=len(put_off(r)[0]),firstDue=local_time(first_due(r)),outcome=r['outcome'],listed=r.get('listed')) for r in rows])
     else:result=list(read().values())
     print(json.dumps(result,indent=1))
 

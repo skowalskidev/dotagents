@@ -1565,6 +1565,32 @@ def test_his_words_in_a_commit_body_hold_no_private_name():
         check(len(said("light the lamps of the baker", "a customer")) == 1, "rule words: a refusal of the second reader passed")
 
 
+def test_a_quote_of_a_rule_is_no_private_detail():
+    with tempfile.TemporaryDirectory() as tmp:
+        repo, root, base, commit = rule_repo(tmp)
+        overlay = Path(tmp) / "identity.json"
+        overlay.write_text(json.dumps({"privateNames": ["Moon-Bakery"]}))
+        new = OLD_RULES.replace("before nine", "before ten") + NEW_RULE
+        lines = {'the new rule': 'Source: rules/a.md: read 2026-01-03, he wrote no word for "DO light every lamp at dusk"',
+                 'the rule before': 'Source: rules/a.md: read 2026-01-03, he wrote "DO empty the bins on Monday before nine."',
+                 'another file': 'Source: rules/a.md: read 2026-01-03, he wrote "DO sweep the yard on Friday morning."',
+                 'his own words': 'Simon\'s words, 2026-01-03, for rules/a.md: "DO light every lamp at dusk"',
+                 'a word more': 'Source: rules/a.md: read 2026-01-03, he wrote "DO light every lamp at dusk for the baker"',
+                 'a name': 'Source: rules/a.md: read 2026-01-03, he wrote "DO light every lamp of moon bakery at dusk"'}
+        for name, line in lines.items():
+            git(root, "reset", "-q", "--hard", base)
+            commit(line, {"rules/a.md": new.replace("every lamp at dusk", "every lamp of moon bakery at dusk") if name == 'a name' else new})
+            asked = []
+            with patch.dict(os.environ, AGENT_IDENTITY_FILE=str(overlay)):
+                found = mod.rule_words_missing(root, base, "HEAD", reader=lambda quotes: asked.extend(quotes) or "a private detail")
+            if name.startswith('the '):
+                check(not found and not asked, f"rule quote, {name}: {found} {asked}")
+            elif name == 'a name':
+                check(len(found) == 1 and "known private name" in found[0] and not asked, f"rule quote, {name}: {found} {asked}")
+            else:
+                check(len(asked) == 1 and len(found) == 1, f"rule quote, {name}: it was not read: {found} {asked}")
+
+
 def test_a_landing_with_a_wordless_rule_is_refused():
     with tempfile.TemporaryDirectory() as tmp:
         repo, root, base, commit = rule_repo(tmp)
@@ -1923,6 +1949,20 @@ def test_a_suite_on_another_machine_keeps_its_lock_while_it_works():
             holder.wait()
             check(took != kept, f"lease: {kind}: a waiter {'took' if took else 'did not take'} the lock")
             check(not kept or info.get("remote"), f"lease: the record does not say that the other machine works: {info}")
+    # A second run under the same lock counts from the start again: its lower count is progress too, the same count is none.
+    counts, writes, stop = iter([160000, 160000, 50, 50, 90, None]), [], threading.Event()
+    def next_count():
+        count = next(counts)
+        if count is None:
+            stop.set()
+        return count
+    with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, AGENT_LAND_HEARTBEAT_S="0.01"), \
+         patch.object(mod, "remote_ticks", side_effect=next_count), patch.object(mod, "tree_cpu", return_value=1.0), \
+         patch.object(mod.os, "pwrite", side_effect=lambda fd, data, at: writes.append(data)):
+        lock = Path(tmp) / "lock"
+        with open(lock, "w") as held:
+            mod._heartbeat(held.fileno(), str(lock), {}, stop)
+    check(len(writes) == 3, f"remote: three of six reports were progress, {len(writes)} renewed the lock")
     # The run itself: the reports reach the log while it goes on, and never the output that is judged.
     import machine_allocator
     with tempfile.TemporaryDirectory() as tmp:
@@ -2147,6 +2187,12 @@ def test_quotes_land_as_text_without_private_details():
             check(len(errors) == 1 and 'known private name' in errors[0] and name not in errors[0] and not asked,
                   f'a known private name is refused without printing it: {errors}')
         check(land('\nSimon: "the button of [product] sits in the wrong place"\n')[0] == [], 'the generic word passes')
+        short = '\nClose it with "no ask". DO answer him in the same reply, "ok" never does. Simon: "make the button blue on every page"\n'
+        check(land(short) == ([], [('config-quote-private', {'quotes': ['make the button blue on every page']})]),
+              f'a short quote hides no long one, and the rule between two quotes is no quote: {land(short)}')
+        errors, asked = land('\nClose it with "no ask". DO show the page of moon bakery in the reply, "ok" never does.\n')
+        check(len(errors) == 1 and 'known private name' in errors[0] and not asked, f'a known name between two quotes is still refused: {errors}')
+        check('make it 5 inches wide on every page' in str(land('\nA 5" part. Simon: "make it 5 inches wide on every page"\n')[1]), 'a mark without a partner hides nothing')
         run('reset', '-q', '--hard', base)
         rule.write_text(old_words.replace('Moon Bakery', 'a customer'))
         masked = 'Reworded: rules/a.md | wrong: it named a customer | "about %s that" -> "about a customer that"'
@@ -2524,7 +2570,7 @@ def in_parts(cases):
 
 def main():
     tests = [test_a_kpi_line_names_all_ten_only_on_work_written_under_the_rule, test_a_change_to_the_open_asks_check_needs_its_saved_cases, test_the_preview_runs_the_added_package_gate_too, test_quotes_land_as_text_without_private_details, test_config_text_preserves_words_over_the_whole_landing_range, test_instruction_sentences_preserve_whole_obligations, test_reworded_records_ignore_unprotected_files, test_record_suggestions_are_exact_complete_and_unapproved,
-             test_diff_preflight_names_missing_receipts, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_mainstream_landing_logging_failure_is_isolated, test_acceptance_requires_named_pass_not_only_suite_exit_zero, test_mainstream_receipt_and_upfront_inventory_are_required, test_landing_requires_bounded_outcome_and_observe_fields, test_a_first_failure_keeps_what_it_said_when_the_rerun_passes, test_a_suite_on_another_machine_keeps_its_lock_while_it_works, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_that_adds_a_part_needs_a_glossary_row, test_every_kind_of_new_name_is_judged_and_only_new_ones, test_the_shipped_glossary_has_a_term_a_meaning_and_a_source_per_row, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_a_code_landing_without_a_reuse_table_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks, test_a_new_rule_line_needs_his_words_or_a_source, test_rule_words_are_judged_over_the_whole_landing, test_his_words_in_a_commit_body_hold_no_private_name, test_a_landing_with_a_wordless_rule_is_refused, test_a_landing_keeps_the_clauses_a_reader_must_see,
+             test_diff_preflight_names_missing_receipts, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_mainstream_landing_logging_failure_is_isolated, test_acceptance_requires_named_pass_not_only_suite_exit_zero, test_mainstream_receipt_and_upfront_inventory_are_required, test_landing_requires_bounded_outcome_and_observe_fields, test_a_first_failure_keeps_what_it_said_when_the_rerun_passes, test_a_suite_on_another_machine_keeps_its_lock_while_it_works, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_that_adds_a_part_needs_a_glossary_row, test_every_kind_of_new_name_is_judged_and_only_new_ones, test_the_shipped_glossary_has_a_term_a_meaning_and_a_source_per_row, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_a_code_landing_without_a_reuse_table_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks, test_a_new_rule_line_needs_his_words_or_a_source, test_rule_words_are_judged_over_the_whole_landing, test_his_words_in_a_commit_body_hold_no_private_name, test_a_quote_of_a_rule_is_no_private_detail, test_a_landing_with_a_wordless_rule_is_refused, test_a_landing_keeps_the_clauses_a_reader_must_see,
              test_protocol_attempts_require_complete_current_verdicts, test_reference_scope_fallback_and_foreign_outer_verdict,
              test_required_reference_expiry_retries_exact_scope_and_optional_expiry_is_observed,
              test_mixed_reference_timeout_cannot_revert_a_landing,

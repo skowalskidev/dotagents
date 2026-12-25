@@ -508,7 +508,7 @@ def test_sub_handover_keeps_one_child_and_reports_to_current_profile_top():
             return subprocess.CompletedProcess(cmd,0,json.dumps(row),'')
         return subprocess.CompletedProcess(cmd,0,'','')
     def label(address,*tags):next(t for t in live if t['address']==address)['labels'].update(tag.split('=',1) for tag in tags)
-    def send(address,text):sent.append((address,text));return dict(delivered=True)
+    def send(address,text,typed=False):sent.append((address,text));return dict(delivered=True)
     with _tf.TemporaryDirectory() as td,patch.dict(_os.environ,{'HC_TERMINAL_ID':'cfg','AGENT_ROLES_LOCK':td+'/lock'}), \
          patch.object(ar,'profile_here',return_value=('personal',True)),patch.object(ar.boundaries,'profiles',return_value=IDENT['profiles']), \
          patch.object(ar,'_terminals',side_effect=seen),patch.object(ar,'_run',side_effect=native), \
