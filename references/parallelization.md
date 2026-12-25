@@ -1595,6 +1595,8 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
     `park_idle_min`. Simon, 17 Dec 2026: "the config should be auto managing the agents as well" (40 of 54
     agents idle on one box, the Mac at load 271 and 14 of 15 GiB swap); 4 of 5 products checked stop idle work
     and resume from saved state (Claude Code agent view, Codespaces, Knative, KEDA).
+  - **DO give a worker that is ready for a planned run a row of its own** (`obligations.py add` with `--owner <its address>` and the
+    run's time), so it is kept. EXAMPLE: four workers that only said "ready" were parked before their run (23 Dec 2026).
   - **What stays:** the Orchestrator, the Reviewer, a pinned terminal, a walk owner, a terminal at a live
     permission or question prompt (`blocked`), one with a running background job or a heavy lease, simulator
     or stack, and one idle under the line. Its plan row names the reason and its owner.
