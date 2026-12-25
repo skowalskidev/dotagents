@@ -2795,6 +2795,23 @@ def _beacon(what, until):
     return wait_beacon.Beacon(what, every=HOLD_RECHECK_S, until=until)
 
 
+def held_step_file():
+    return heavy_hold_file().with_name('held-step.json')
+
+
+def held_here(now_ts):
+    """Why a config check stands back although no first item works here, or None: a step of other work is held on this machine right
+    now. 25 Dec 2026: a pull request's film waited for the load that the config check beside it made. A mark not renewed is over."""
+    try:
+        mark = json.loads(held_step_file().read_text())
+        if not 0 <= now_ts - mark['at'] <= 3 * HOLD_RECHECK_S:
+            return None
+        os.kill(int(mark['pid']), 0)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return 'a step of other work waits on this machine (%s)' % (mark.get('why') or 'held')
+
+
 def hold_wait(level, what, max_wait_s=HOLD_MAX_WAIT_S, recheck_s=HOLD_RECHECK_S, read=read_hold, clock=None,
               sleep=None, loadavg=os.getloadavg, cores=None, beacon=_beacon, log=None, gap=None):
     """Wait while a hold applies to a heavy step of `level`; (0, None) to go, (BUSY, reason) after max_wait_s.
@@ -2814,6 +2831,11 @@ def hold_wait(level, what, max_wait_s=HOLD_MAX_WAIT_S, recheck_s=HOLD_RECHECK_S,
         while reason:
             if b is not None:
                 b.beat(reason)
+            if read is read_hold:  # the hold of this machine, never a test's own
+                try:
+                    _write_rows(held_step_file(), dict(pid=os.getpid(), at=clock(), why=str(reason)[:200]))
+                except OSError:
+                    pass  # a mark is a hint: the step waits all the same
             if clock() - start >= max_wait_s:
                 return BUSY, '%s for %d min; park this task and report the hold' % (reason, max_wait_s // 60)
             log('heavy-hold: %s; re-checking in %ds' % (reason, recheck_s))

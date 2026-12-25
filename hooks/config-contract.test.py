@@ -4486,17 +4486,21 @@ import machine_allocator as a
 a.read_hold = lambda: {}
 said = ["the first item is here"] * 3
 a.first_here = lambda hold, now: said.pop() if said else None
+a.held_here = lambda now: None
 out = [m.give_way(sleep=lambda s: None), m.give_way(sleep=lambda s: None)]
 a.first_here = lambda hold, now: "it never leaves"
 m._GAVE_WAY = m.shared_seconds()
 out += [m.give_way(2, sleep=lambda s: None), m.give_way(2, sleep=lambda s: None)]
+held = ["a step waits"] * 2
+a.first_here, a.held_here, m._GAVE_WAY = lambda hold, now: None, lambda now: held.pop() if held else None, None
+out += [m.give_way(sleep=lambda s: None)]
 def broken(): raise OSError
 a.read_hold, m._GAVE_WAY = broken, None
 print(json.dumps(out + [m.give_way(sleep=lambda s: None)]))
 """
     gave = run([sys.executable, "-c", way, str(ROOT / "hooks/config-contract.test.py")])
-    check(gave.stdout.strip().endswith("[45.0, 0.0, 3600.0, 0.0, 0.0]"),
-          "a config check must wait between two criteria for the first item, at most GIVE_WAY_S per run: " + gave.stdout[-300:] + gave.stderr[-600:])
+    check(gave.stdout.strip().endswith("[45.0, 0.0, 3600.0, 0.0, 30.0, 0.0]"),
+          "a config check must wait between two criteria for the first item and for a held step, at most GIVE_WAY_S per run: " + gave.stdout[-300:] + gave.stderr[-600:])
     check("give_way()" in inspect.getsource(run_criteria) and "give_way(_POOL_JOBS)" in inspect.getsource(_pool_worker), "a runner lost its safe point")
     check(f"return {GIVE_WAY_S} if" in read("bin/config-land-check.py"), "the lander's extra time and GIVE_WAY_S differ")
     result = run([sys.executable, "-c", probe, str(ROOT / "hooks/config-contract.test.py")])
@@ -5562,7 +5566,7 @@ def shared_seconds():
 
 def give_way(jobs: int = 1, sleep=time.sleep, step: float = 15.0) -> float:
     """Between two criteria is the safe point of a config check: wait there while the first item uses this machine
-    (bin/machine_allocator.py first_here). Returns the seconds waited; an unreadable hold never holds the run."""
+    (bin/machine_allocator.py first_here) or a step of other work is held on it (held_here). Returns the seconds waited; an unreadable hold never holds the run."""
     global _GAVE_WAY
     waited = 0.0
     if _GAVE_WAY is None:
@@ -5571,7 +5575,7 @@ def give_way(jobs: int = 1, sleep=time.sleep, step: float = 15.0) -> float:
         sys.path.insert(0, str(ROOT / "bin"))
         import machine_allocator
         while _GAVE_WAY[0] < GIVE_WAY_S:
-            why = machine_allocator.first_here(machine_allocator.read_hold(), time.time())
+            why = machine_allocator.first_here(machine_allocator.read_hold(), time.time()) or machine_allocator.held_here(time.time())
             if not why:
                 break
             if not waited:

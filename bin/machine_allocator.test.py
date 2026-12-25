@@ -3533,6 +3533,29 @@ class PriorityHeavyHolds(unittest.TestCase):
                                   loadavg=lambda: (0, 0, 0), cores=4, beacon=lambda *a: None, log=lambda line: None, gap=3600)
             self.assertEqual((got[0], len(slept)), (alloc.BUSY, 1))
 
+    def test_a_held_step_tells_the_config_check_to_stand_back(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, AGENT_HEAVY_HOLD_FILE=str(Path(tmp) / 'heavy-hold.json')):
+            now, seen = time.time(), []
+            hold = dict(v=1, machine='box', floor='high', reason='load 11 on 4 cores', since=now, until=now + 900, release=dict(metric='health'))
+            alloc.heavy_hold_file().write_text(json.dumps(hold))
+            self.assertIsNone(alloc.held_here(now), 'nothing waits yet')
+            wait = lambda level, **k: alloc.hold_wait(level, 'film', max_wait_s=30, sleep=lambda s: seen.append(alloc.held_here(time.time())),
+                                                     clock=lambda: time.time() + 30 * len(seen), loadavg=lambda: (11, 11, 11), cores=4,
+                                                     beacon=lambda *a: None, log=lambda line: None, **k)
+            self.assertEqual(wait('high')[0], 0)
+            self.assertIsNone(alloc.held_here(now), 'a step that went ahead left a mark')
+            self.assertEqual(wait('normal', read=lambda: hold)[0], alloc.BUSY)
+            self.assertEqual(seen, [None], "a test's own hold left a mark")
+            seen.clear()
+            self.assertEqual(wait('normal')[0], alloc.BUSY)
+            self.assertIn('load 11 on 4 cores', seen[0])
+            at = json.loads(alloc.held_step_file().read_text())['at']
+            self.assertIsNone(alloc.held_here(at + 3 * alloc.HOLD_RECHECK_S + 1), 'a mark nobody renewed still counts')
+            gone = subprocess.Popen(['true'])
+            gone.wait()
+            alloc.held_step_file().write_text(json.dumps(dict(pid=gone.pid, at=now, why='x')))
+            self.assertIsNone(alloc.held_here(now), 'the mark of an ended step still counts')
+
     def test_every_awake_machine_hears_the_order_once(self):
         asleep = dict(LINUX, name='bed', _quiet_order=dict(quiet=True, until=None))
         gone, box = dict(LINUX, name='gone', runs=['none']), dict(LINUX, name='box')

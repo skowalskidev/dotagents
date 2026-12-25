@@ -433,6 +433,8 @@ regressions replay a worker at five times its core count beside a cool capable w
     the rest. Without an order the open PR with the largest known effect on buyers is first; one without a number never is.
     Source: his order of 25 Dec 2026, "highest priority tasks are done first according to kpis" (`KPIS.md` 3 and 7). This is
     cost of delay over the work left, [WSJF](https://framework.scaledagile.com/wsjf).
+  - **DO let a config check stand back for every held step:** it waits between two criteria while any other work's step is held on its
+    machine, inside the same 30 minutes (the fix for a pull request's film held by the load of the check beside it, 25 Dec 2026).
   - **DO work out a time before you promise it: `finish_time.py timetable ci+review=20 deploy --pr <PR> --at HH:MM`.** Steps
     joined by + run at the same time. Past twice the sum it refuses until `--held-by "<step>: <why>"` names the step. At
     `SLIPPED TWICE` look at the item yourself, now. Source: his words of 25 Dec 2026, "it shouldn't take that long".
