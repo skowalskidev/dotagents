@@ -3117,8 +3117,8 @@ def alert_overdue(root, send, now=None):
         gap = 0 <= now-last < ALERT_GAP_S
         if quiet and target != CONFIG_CONTACT and not target.startswith(AREA_TARGET):
             window, asleep, dropped = quiet
-            kept = [i for i in items if i[0]['id'] in dropped or live_risk(i[0])
-                    or window is not None and not (asleep and waits_on_simon(i[0]))]
+            kept = [i for i in items if i[0]['id'] in dropped  # what waits for his answer names money or production more often than not
+                    or (window is not None and not asleep if waits_on_simon(i[0]) else window is not None or live_risk(i[0]))]
             if len(kept) < len(items): out['held'] = 1
             if not kept: continue
             items = kept

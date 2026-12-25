@@ -4043,6 +4043,7 @@ def quiet_lists_contract():
     root = fresh()
     add(root, 'plain')
     add(root, 'his', next_="wait for Simon's word on #12")
+    add(root, 'his-money', item='the refund change', next_="wait for Simon's word on #13")
     add(root, 'money', item='buyers cannot get a refund')
     add(root, 'prod', item='the export is broken in production')
     add(root, 'dropped', source='request', part=1, source_message={'at': clock('05:00:00', 23)}, ts=clock('05:00:00', 23))
@@ -4062,7 +4063,7 @@ def quiet_lists_contract():
     check(told(root, clock('16:00:00')) == [['plain2']], 'the next window, still without what waits for him')
     order.write_text(json.dumps({'quiet': False}))
     check(told(root, clock('18:30:00')) == [], 'awake, it still waits for a window')
-    check(told(root, clock('20:00:00')) == [['his']], 'and is told once he is awake')
+    check(told(root, clock('20:00:00')) == [['his', 'his-money']], 'and is told once he is awake; naming money made it no live risk')
     check(told(root, clock('12:00:00', 26)) == [], 'once only')
 
     root = fresh()
