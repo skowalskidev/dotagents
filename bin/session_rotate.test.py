@@ -876,11 +876,11 @@ def test_machine_probe_reads_only_lines_written_after_the_restart():
         check(got.get('sessions', {}).get(str(os.getpid()), {}).get('session') == 'abc', 'session found below the terminal: %s' % got)
         check([(o['pid'], o['headless']) for o in ask(mode='facts', pids=[1 << 22]).get('outside', [])] == [(child.pid, False)],
               'a Claude outside Herdr is listed')
-        fakes = tmp / 'fakes'  # a `ps` that gives two processes the name an agent has
+        fakes = tmp / 'fakes'  # a `ps` that gives two processes the name an agent has, and this test no parent: it may itself run below a Claude
         fakes.mkdir()
         agents = [subprocess.Popen(['sleep', '60']) for _ in range(2)]
-        (fakes / 'ps').write_text("#!/bin/sh\n/bin/ps \"$@\" | sed -E 's/^( *%d .* )[^ ]*sleep *$/\\1codex/; s/^( *%d .* )[^ ]*sleep *$/\\12.1.355/'\n"
-                                  % (agents[0].pid, agents[1].pid))
+        (fakes / 'ps').write_text("#!/bin/sh\n/bin/ps \"$@\" | sed -E 's/^( *%d .* )[^ ]*sleep *$/\\1codex/; s/^( *%d .* )[^ ]*sleep *$/\\12.1.355/; "
+                                  "s/^( *%d) +[0-9]+ /\\1 1 /'\n" % (agents[0].pid, agents[1].pid, os.getpid()))
         (fakes / 'ps').chmod(0o755)
         path_first.append(str(fakes))
         try:
@@ -1580,7 +1580,7 @@ def test_the_proof_names_a_lost_timer_and_a_changed_parent():
 def test_a_machine_reads_its_own_sessions():
     import rules_reread
     import session_rotate as rot
-    tmp = Path(tempfile.mkdtemp(prefix='here-test-'))
+    tmp = Path(tempfile.mkdtemp(prefix='here-test-')).resolve()   # the capacity gate refuses macOS' linked /var
     now = time.time()
     table = {10: (1, 'claude', 5000), 11: (10, 'zsh', 4990), 12: (11, 'node', 4980), 13: (10, 'zsh', 300), 14: (13, 'sleep', 300),
              15: (13, 'Python', 300), 16: (10, 'node', 4990)}
