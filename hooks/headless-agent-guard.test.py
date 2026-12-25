@@ -144,6 +144,15 @@ with tempfile.TemporaryDirectory() as d:
         check("fires: " + name, decision(cmd, d) == "deny")
     for name, cmd in must_pass:
         check("passes: " + name, decision(cmd, d) == "allow")
+    order = Path(d) / "sleep-order.json"
+    for asleep in (True, False):
+        order.write_text(json.dumps({"machine": "vps", "quiet": asleep, "until": None, "ordered_at": 1, "event_id": "e"}))
+        for cmd in ("hc exec --on vps -- uptime", "hc file read --on vps /etc/hosts", "for m in vps other; do hc exec --on $m -- ls; done",
+                    "hc send vps/t3 'next step'", "hc get vps/t3 --json", "hc run --bg --on vps --name w1 npm test", "ssh -o BatchMode=yes me@vps uptime", "ssh vps", "scp a.txt vps:/tmp/"):
+            check(f"a machine under his sleep order, asleep {asleep}: {cmd[:24]}", decision(cmd, d) == ("deny" if asleep else "allow"))
+        for cmd in ("hc exec --on other -- ls", "hc send t5 'vps/t3 sleeps, leave vps alone'", "for t in t1 t2; do hc read $t; done; grep vps notes.md", "ssh other grep vps /etc/hosts",
+                    "rsync -a vps/ other:/x", "git commit -m 'ssh vps is refused'", "hc ls --all"):
+            check(f"stays open, asleep {asleep}: {cmd[:40]}", decision(cmd, d) == "allow")
     p = subprocess.run([sys.executable, str(GUARD)], capture_output=True, text=True, input="not json")
     check("fails open on a malformed payload", p.returncode == 0 and p.stdout == "")
 

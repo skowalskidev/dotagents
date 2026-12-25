@@ -643,8 +643,8 @@ def sync() -> list:
         if m.get("local") or not m.get("ssh"):
             continue
         import machine_allocator
-        if machine_allocator.is_ruled_out(m):
-            out.append(f"{m['name']}: {machine_allocator.SKIPPED}")
+        if why := machine_allocator.closed(m):
+            out.append(f"{m['name']}: {why}")
             continue
         try:
             r = subprocess.run(machine_allocator.ssh_argv(m, timeout=10) +

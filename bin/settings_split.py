@@ -189,7 +189,7 @@ def version(repo=REPO):
 
 def remotes(run=subprocess.run):
     """Fast-forward ~/.agents on each registered remote machine and repair its links; [(name, line)]. A machine Simon
-    ruled out is not contacted; the first landing after he allows it brings it up to date and lifts its cleanup stop."""
+    ruled out or put to sleep is not contacted; the first landing after he allows it brings it up to date and lifts its cleanup stop."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     try:
         import machine_allocator
@@ -204,8 +204,8 @@ def remotes(run=subprocess.run):
               "python3 bin/connector_registry.py catalog-import >/dev/null && echo \"$b -> $(git rev-parse --short HEAD)\"")
     out = []
     for m in machines:
-        if machine_allocator.is_ruled_out(m):
-            out.append((m["name"], machine_allocator.SKIPPED))
+        if why := machine_allocator.closed(m):
+            out.append((m["name"], why))
             continue
         try:
             r = run(machine_allocator.ssh_argv(m, timeout=10) + [script],

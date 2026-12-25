@@ -682,8 +682,9 @@ def lost_report(payload, run=subprocess.run, get=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_file.write_text(path, json.dumps({'to': lost[0][0], 'text': lost[0][1], 'at': time.time()}), mode=0o600)
     try:
-        marked = run(['hc', 'label', me, LOST + '=1', LOST_FILE + '=' + str(path)], capture_output=True, text=True,
-                     timeout=5).returncode == 0
+        import machine_allocator
+        marked = machine_allocator.run_hc(['hc', 'label', me, LOST + '=1', LOST_FILE + '=' + str(path)], run, capture_output=True, text=True,
+                                          timeout=5).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         marked = False
     return ('REPORT NOT DELIVERED to %s. %s Also write the whole report as your final message.' % (

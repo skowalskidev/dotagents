@@ -270,9 +270,10 @@ def owner_elsewhere(root, question):
     The records and their key stay on their machine. No answer is no proof."""
     for machine in dl.relay_machines(Path(root)):
         try:
-            done = subprocess.run(["hc", "exec", "--on", machine, "--timeout", "40", "-i", "python3",
-                                   ".agents/bin/guarded_rollback.py", "owner"], input=json.dumps(question), text=True,
-                                  capture_output=True, timeout=50)
+            import machine_allocator
+            done = machine_allocator.run_hc(["hc", "exec", "--on", machine, "--timeout", "40", "-i", "python3",
+                                             ".agents/bin/guarded_rollback.py", "owner"], input=json.dumps(question), text=True,
+                                            capture_output=True, timeout=50)
             got = json.loads(done.stdout.strip().splitlines()[-1]) if done.returncode == 0 else {}
             if got.get("session"):
                 return dict(session=str(got["session"]), hold=str(got.get("hold") or ""), machine=machine)

@@ -228,11 +228,12 @@ def counts(days,now=None):
 
 def _elsewhere(days):
     """Request aggregates only; an old peer rejects --counts-only before it can export raw rows."""
+    import machine_allocator
     from agent_sends import _remotes
     out=[];silent=0;known=set(table()['kinds'])|{'unknown','unavailable-machines','unobserved-source'}
     for machine in _remotes():
         try:
-            result=subprocess.run(['hc','exec','--on',machine,'--timeout','20','bash','-lc',
+            result=machine_allocator.run_hc(['hc','exec','--on',machine,'--timeout','20','bash','-lc',
                                    f'python3 ~/.agents/bin/agent_door.py report --days {days:g} --counts-only --json'],capture_output=True,text=True,timeout=30)
             data=json.loads(result.stdout) if result.returncode==0 else None
             if not isinstance(data,list) or any(set(r)!={'kind','count','worker_to_top','sub_to_top','unknown_identity'} or r['kind'] not in known or any(type(r[k]) is not int or r[k]<0 for k in r if k!='kind') for r in data):raise ValueError('unknown aggregate schema')

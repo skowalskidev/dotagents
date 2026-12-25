@@ -1281,9 +1281,10 @@ def relay_machines(root: Path) -> list:
 
 def _deliver(machine: str, token: dict) -> bool:
     try:
-        r = subprocess.run(["hc", "exec", "--on", machine, "--timeout", "20", "-i", "python3",
-                            ".agents/bin/decision_ledger.py", "receive"], input=json.dumps(token), text=True,
-                           capture_output=True, timeout=30)
+        import machine_allocator
+        r = machine_allocator.run_hc(["hc", "exec", "--on", machine, "--timeout", "20", "-i", "python3",
+                                      ".agents/bin/decision_ledger.py", "receive"], input=json.dumps(token), text=True,
+                                     capture_output=True, timeout=30)
         return r.returncode == 0 and "received " + token["action"] in r.stdout
     except (OSError, subprocess.TimeoutExpired):
         return False
@@ -1468,8 +1469,8 @@ def relay_key_sync() -> list:
         if m.get("local") or not m.get("ssh"):
             continue
         import machine_allocator
-        if machine_allocator.is_ruled_out(m):
-            out.append(f"{m['name']}: {machine_allocator.SKIPPED}")
+        if why := machine_allocator.closed(m):
+            out.append(f"{m['name']}: {why}")
             continue
         try:
             r = subprocess.run(machine_allocator.ssh_argv(m, timeout=10) +
