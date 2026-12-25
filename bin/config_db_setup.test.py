@@ -66,11 +66,12 @@ class Alone(unittest.TestCase):
         with mock.patch.dict(os.environ, AGENT_ORCHESTRATOR_LOG=str(log)):
             self.assertEqual(st.nightly(), "no database on this machine")
             self.assertFalse(log.exists())
-            with mock.patch.object(st, "services", return_value={"personal": {}, "acme": {}}), mock.patch.object(st, "backup", side_effect=backup):
+            with mock.patch.object(st, "services", return_value={"personal": {}, "acme": {}}), mock.patch.object(st, "backup", side_effect=backup), \
+                    mock.patch.object(st, "tidy", return_value=4):
                 said = st.nightly()
-        self.assertEqual(said, "1 made; FAILED personal: no backup made: the server is away")
+        self.assertEqual(said, "1 made, 4 old rows moved to a file; FAILED personal: no backup made: the server is away")
         row = json.loads(log.read_text())
-        self.assertEqual((row["t"], row["made"], row["failed"]), ("config-backup", 1, 1))
+        self.assertEqual((row["t"], row["made"], row["tidied"], row["failed"]), ("config-backup", 1, 4, 1))
 
     def test_a_bad_address_level_profile_or_no_terminal_stops_before_anything_runs(self):
         with mock.patch.object(st.subprocess, "run", side_effect=AssertionError("ran a program")), mock.patch.object(db, "psql_path"):
@@ -155,7 +156,7 @@ done
         with unittest.mock.patch.object(st, "SIZE_ALARM", 1000):
             code, said = call("check")
         self.assertEqual(code, 1)
-        self.assertRegex(said, r"FAIL  personal: it has room: it holds \d+ MB, most of it in \w+ 0 MB, \w+ 0 MB: move old rows")
+        self.assertRegex(said, r"FAIL  personal: it has room: it holds \d+ MB, most of it in \w+ 0 MB, \w+ 0 MB: shorten the time")
         # No secret on a command line, on screen or readable by others.
         home, words = db.files(), [line.rsplit(":", 1)[1] for line in st.pass_lines()]
         self.assertEqual(len(set(words)), 5)
@@ -179,6 +180,29 @@ done
         self.assertEqual(code, 1)
         self.assertIn("FAIL  personal: the database is what the SQL files make", said)
         self.assertIn("FAIL  personal: public roles reach nothing: anon", said)
+
+    def test_old_rows_go_to_a_file_and_nothing_else_goes(self):
+        call(*SETUP)
+        made = self.owner("""
+            insert into config.ask (said_at, words, session, signature, author) values (now(), 'keep it', 's', 'x', 'hook');
+            insert into config.task (id, title, status, owner, outcome, finished_at, created_by, ask_id) values
+              (gen_random_uuid(), 'old', 'done', 'worker', 'ok', now() - interval '91 days', 'worker', null),
+              (gen_random_uuid(), 'old, answers him', 'done', 'worker', 'ok', now() - interval '91 days', 'worker', (select id from config.ask)),
+              (gen_random_uuid(), 'fresh', 'done', 'worker', 'ok', now() - interval '89 days', 'worker', null);
+            insert into config.message (id, from_agent, to_agent, body, read_at) values
+              (gen_random_uuid(), 'lead', 'worker', 'old read', now() - interval '31 days'),
+              (gen_random_uuid(), 'lead', 'worker', 'old unread', null),
+              (gen_random_uuid(), 'lead', 'worker', 'old read two', now() - interval '40 days')""")
+        self.assertEqual(made.returncode, 0, made.stderr)
+        with mock.patch.object(st, "TIDY_ROWS", 1):
+            self.assertEqual(st.tidy("personal"), 3)
+        self.assertEqual(st.tidy("personal"), 0)
+        left = lambda what, table: sorted(db.query("personal", "orchestrator", f"select json_agg({what}) from config.{table};"))  # noqa: E731
+        self.assertEqual((left("title", "task"), left("body", "message")), (["fresh", "old, answers him"], ["old unread"]))
+        files = sorted((db.waiting_room("personal") / "archive").iterdir())
+        kept = [json.loads(line) for f in files for line in f.read_text().splitlines()]
+        self.assertEqual(sorted(r.get("body") if "to_agent" in r else r["title"] for r in kept), ["old", "old read", "old read two"])
+        self.assertEqual({stat.S_IMODE(f.stat().st_mode) for f in files}, {0o600})
 
     def test_a_second_machine_never_locks_the_first_one_out(self):
         call(*SETUP)
