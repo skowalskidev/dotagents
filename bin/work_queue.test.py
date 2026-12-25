@@ -1159,6 +1159,23 @@ class ProactiveReconciliation(unittest.TestCase):
         wq.hold_waiting(rows, self.row['cwd'], [dict(number=4100, createdAt=ago(hours=25))], {})
         self.assertEqual([r.get('discovery_hold') for r in rows], [None, None])
 
+    def test_a_brief_that_starts_after_a_merge_waits_for_it(self):
+        from datetime import datetime, timedelta, timezone
+        old, cwd = (datetime.now(timezone.utc) - timedelta(hours=48)).strftime('%Y-%m-%dT%H:%M:%SZ'), self.row['cwd']
+        def holds(brief, *open_, hold=None):
+            r = dict(row('repair the export'), cwd=cwd, brief=brief, **({'discovery_hold': hold} if hold else {}))
+            wq.hold_waiting([r], cwd, [dict(number=n, createdAt=old) for n in open_], {})
+            return r.get('discovery_hold')
+        both = 'Read and do export.md. Start only after #4100 and #4200 are merged. Report to t9.'
+        self.assertEqual(holds(both, 4100, 4200, 4300), wq.AFTER_PULL + '#4100, #4200')
+        self.assertEqual(holds(both, 4200, hold=wq.AFTER_PULL + '#4100, #4200'), wq.AFTER_PULL + '#4200', 'one is in, the other is still open')
+        self.assertIsNone(holds(both, 4300, hold=wq.AFTER_PULL + '#4200'), 'both are in: it starts')
+        for text in ('Start it once #4100 is live.', 'Wait until #4100 has been merged', 'only when #4100 is deployed'):
+            self.assertEqual(holds(text, 4100), wq.AFTER_PULL + '#4100', text)
+        for text in ('Repair #4100. Only after the tests are green push it.', 'After #4100 was opened the page broke.', 'Start now. #4100 is live.'):
+            self.assertIsNone(holds(text, 4100), text)
+        self.assertEqual(holds(both, 4100, hold='kept by another reason'), 'kept by another reason')
+
     def test_the_chats_of_a_branch_are_the_live_ones_that_work_on_it(self):
         home = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, home)

@@ -1831,7 +1831,9 @@ OTHER_AUTHOR = 'another person opened it'
 YOUNG_PULL = 'opened less than a day ago: the agent that opened it finishes it'
 LIVE_BRANCH = 'an agent may still be on its branch'
 HELD_PULL = 'a live worker holds it: '
-START_WAITS = (HIS_ANSWER, PAUSED_OWNER, LISTED_OWNER, OTHER_AUTHOR, YOUNG_PULL, LIVE_BRANCH, HELD_PULL)
+AFTER_PULL = 'its brief starts it after a merge that is open: '
+START_WAITS = (HIS_ANSWER, PAUSED_OWNER, LISTED_OWNER, OTHER_AUTHOR, YOUNG_PULL, LIVE_BRANCH, HELD_PULL, AFTER_PULL)
+BRIEF_WAITS = re.compile(r"\b(?:only|start(?:s|ed)?(?: it| this)?|wait(?:s|ing)?) (?:after|once|when|until|for)\b([^.\n]{0,160}?)\b(?:is|are|has|have|been|get|gets) (?:both |all |been )?(?:merged|landed|live|deployed)\b", re.I)
 OWNER_WINDOW_H = 24
 SESSION_TAIL = 4_000_000  # bytes of a chat's end that say where it works now
 CODEX_QUIET_H = 3         # Codex keeps no list of its live chats: one that wrote nothing for this long is over
@@ -1981,6 +1983,13 @@ def branch_in_use(root, branch, terms, machines, run=subprocess.run):
 JUDGE_HEAD = 'Judge this current head through the finish-line flow and record its verdict'
 
 
+def waits_after(row, open_numbers):
+    """The open pull requests this row's own brief waits for ("Start only after #12 and #15 are merged"). 25 Dec 2026: nothing read that
+    line, and the row would have been the first start after a pause."""
+    named = {int(n) for m in BRIEF_WAITS.finditer(str(row.get('brief') or '')) for n in re.findall(r'#(\d+)', m[1])}
+    return sorted(named & set(open_numbers))
+
+
 def hold_waiting(rows, root, prs, waits=None):
     """The waits of this pass. Every row of such a PR says what it waits for; the hold goes when its reason does. A
     lead sends a repair by name meanwhile."""
@@ -1994,6 +2003,9 @@ def hold_waiting(rows, root, prs, waits=None):
         if str(r.get('discovery_hold')).startswith(START_WAITS):
             r.pop('discovery_hold')
         why = waits.get(str(row_about(r)))
+        after = waits_after(r, own)
+        if after and not r.get('discovery_hold'):
+            r['discovery_hold'] = AFTER_PULL + ', '.join(f'#{n}' for n in after)
         if why and not r.get('discovery_hold'):
             r['discovery_hold'] = why
         elif own_pick(r) and str(row_about(r)) in fresh and not r.get('discovery_hold'):
