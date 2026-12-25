@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""This machine takes the next task itself, when it has room by its own fresh reading (pull; nobody sends work here).
+
+  config_rooms.py show [--agent claude|codex]             what this machine and this login can hold now; writes nothing
+  config_rooms.py take [--agent ...] [--area A] [--lease "30 minutes"]
+                                                          read again, report both rooms, take one task and its places
+Prints one line of JSON. `take`: exit 0 with the task, 3 no room or nothing that fits (with the reason), 75 no database or
+not reachable. It starts no agent: the caller does, and ends the claim with task_finish or task_release.
+
+One claim takes the task and a place on the machine and on the login together (supabase/migrations/0006_rooms.sql), so two
+machines never both take the last one. The places: what holds one now, plus one when there is room for one more. So each
+claim needs a reading of its own, and an old one runs out after 10 minutes.
+  machine  bin/machine_allocator.py fill_reason: his sleep order, memory, CPU, how many agents it can hold
+  login    bin/quota_resume.py: its meter under its stop. No meter, or one without a time: unknown, so nothing is taken
+A login is named by a hash of its address. bin/local-capacity.py keeps the last word on this machine's heavy steps.
+"""
+# mainstream: workers that ask for a task only with a free slot, https://docs.temporal.io/develop/worker-performance
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import config_db as db  # noqa: E402
+
+NONE, AWAY = 3, 75
+
+
+def machine_room():
+    """{name, free, why, offers, read_at} of this machine."""
+    import machine_allocator as alloc
+    data = alloc.read_registry()
+    here = next((m for m in data.get("machines", []) if m.get("local")), None)
+    if here is None:
+        return dict(name=None, free=False, why="this machine is not in the registry", offers=[], read_at=time.time())
+    at = time.time()
+    # Never live_loads: it writes the registry back, and with this one machine in hand it would drop every other row.
+    load, census = alloc.probe_load(here), alloc.worker_census(data)
+    if load is not None:
+        if census is not None:
+            alloc.note_workers(load, here["name"], census)
+        pace = alloc.read_pacing().get(here["name"]) if alloc.pacing_on() else None
+        if pace:
+            load["pace_left"], load["pace_reason"] = alloc.admission_pacing.allowance(pace, at, alloc.thresholds())
+    why = alloc.fill_reason(here, load, data["machines"])
+    if why is None and alloc.agents_held(here, load) >= alloc.agent_cap(here):
+        why = "it holds as many agents as it can"
+    can = (here.get("audit") or {}).get("capabilities") or {}
+    return dict(name="machine/" + slug(here["name"]), free=why is None, why=why or "", read_at=at,
+                offers=sorted({slug(k) for k, yes in can.items() if yes} | {"macos" if sys.platform == "darwin" else "linux"}))
+
+
+def codex_account():
+    """Which ChatGPT account this machine's Codex is signed in to, '' when it does not say. Only the account's id is read."""
+    try:
+        home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+        return str(json.loads((home / "auth.json").read_text())["tokens"]["account_id"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+
+
+def login_room(agent):
+    """The same of the login this session works on."""
+    import quota_resume as quota
+    if agent == "codex":
+        meter = quota.read_json(quota.state() / "codex-reading.json", {}) or {}
+        who, windows, at = codex_account(), meter.get("windows") or {}, meter.get("read_at")
+    else:
+        meter = quota.read_json(quota.reading_file(quota.login_folder()), {}) or {}
+        who, windows = quota.login_address(), quota.claude_windows()
+        own = [v.get("read_at") for v in (meter.get("accounts") or {}).values() if isinstance(v, dict) and v.get("account") == who]
+        at = max([x for x in own if x], default=meter.get("read_at"))
+    room = dict(name=None, free=False, why="", offers=[agent], read_at=at)
+    if not who or not windows or not at:
+        return dict(room, why="this login has no name or no meter reading")
+    room["name"] = "login/" + hashlib.sha256(f"{agent}:{who}".encode()).hexdigest()[:12]
+    stop = quota.soft_stop(agent, windows)
+    return dict(room, free=stop is None, why=f"{stop[0]} is at {stop[1]:.0f} %" if stop else "")
+
+
+def slug(text):
+    return re.sub(r"[^a-z0-9._-]+", "-", str(text).lower()).strip("-._")[:60]
+
+
+def stamp(at):
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(at)) + f".{int(at % 1 * 1000):03d}Z"
+
+
+def array(words):
+    return "{" + ",".join(words) + "}"
+
+
+def take(agent, area=None, lease="30 minutes", cwd=None):
+    """(exit code, answer)."""
+    rooms = [machine_room(), login_room(agent)]
+    known = [r for r in rooms if r["name"]]
+    for room in known:
+        code, got = db.run("read", "room_now", {"name": room["name"]}, cwd=cwd)
+        if code:
+            return AWAY if code == db.AWAY else code, got
+        taken = got["rows"][0]["taken"] if got["rows"] else 0
+        code, got = db.run("do", "room_report", {
+            "name": room["name"], "places": str(taken + room["free"]), "read_at": stamp(room["read_at"]),
+            "offers": array(room["offers"]), "why": room["why"]}, cwd=cwd)
+        if code:
+            return code, got
+    shut = [r["why"] for r in rooms if not r["free"]]
+    if shut:
+        return NONE, {"ok": True, "task": None, "why": "; ".join(shut)}
+    claim = {"lease": lease, "rooms": array([r["name"] for r in rooms])}
+    code, got = db.run("do", "task_claim", {**claim, **({"area": area} if area else {})}, cwd=cwd)
+    if code:
+        return code, got
+    if not got["rows"]:
+        return NONE, {"ok": True, "task": None, "why": "no open task fits here, another claim was first, or a reading is over 10 minutes old"}
+    return 0, {"ok": True, "task": got["rows"][0]}
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="config_rooms.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="word", required=True)
+    for word in ("show", "take"):
+        one = sub.add_parser(word)
+        one.add_argument("--agent", choices=("claude", "codex"), default="claude")
+        if word == "take":
+            one.add_argument("--area")
+            one.add_argument("--lease", default="30 minutes")
+    a = p.parse_args(argv)
+    code, answer = (0, [machine_room(), login_room(a.agent)]) if a.word == "show" else take(a.agent, a.area, a.lease)
+    import orchestrator_log
+    orchestrator_log.signal("rooms-read", took=a.word == "take", machine=bool(answer[0]["name"]) if a.word == "show" else bool(answer.get("task") or answer.get("why")))
+    print(json.dumps(answer, ensure_ascii=False))
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

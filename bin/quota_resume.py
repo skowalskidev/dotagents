@@ -83,6 +83,41 @@ HEAVY = re.compile(r'(worker_launch\.py|superspeed-dispatch|local-capacity\.py\s
 CODEX_RUN = re.compile(r'\bcodex(-launch\.py)?\s+(exec|resume|review)\b|codex_print\.py|codex-launch\.py\s+-p\b')
 CODEX_EXEC = re.compile(r'\bcodex(-launch\.py)?\s+exec\b')
 WINDOW_NAMES = {'five_hour': '5h', 'seven_day': '7d', 'primary': 'codex', 'secondary': 'codex-2'}
+SHARED = ('five_hour', 'seven_day', 'primary', 'secondary')   # the limits all work on a login draws from
+
+
+# ------------------------------------------------------------------ every limit an account has
+
+def window_label(key: str) -> str:
+    """'7d Fable' for the week of one model, 'spend limit' for a limit this file has no short name for."""
+    return WINDOW_NAMES.get(key) or ('7d ' + key[5:] if key.startswith('week:') else key.replace('_', ' '))
+
+
+def limit_model(key: str) -> str:
+    """What a named limit is for ('fable' for 'week:Fable'), '' for one that all work on the login draws from. No list of models: a
+    new one matches by its name, and a name no model carries (another product's limit) stops nothing here."""
+    words = re.findall(r'[a-z0-9][a-z0-9.-]*', key.split(':', 1)[1].lower()) if ':' in key else []
+    return next((w for w in words if w not in ('claude', 'only')), '')
+
+
+def counting(windows: dict, model: str = '') -> dict:
+    """The limits that hold for work on `model`: every shared one, and its own. '' leaves the one-model limits out: a full week of
+    one model stops only that model."""
+    return {k: w for k, w in windows.items() if not limit_model(k) or limit_model(k) in (model or '').lower()}
+
+
+def session_model(session: str = '') -> str:
+    """The model a session last showed in its status line, '' when it showed none."""
+    session = session or os.environ.get('CLAUDE_CODE_SESSION_ID') or ''
+    rows = (read_json(reading_file(login_folder()), {}) or {}).get('sessions') or {}
+    return str((rows.get(session) or {}).get('model') or '')
+
+
+def launched_models(tool: str, tool_input: dict) -> list:
+    """The models a launch names itself; [] when it names none and runs on the session's own."""
+    if tool in ('Agent', 'Task'):
+        return [m for m in [str(tool_input.get('model') or '').lower()] if m]
+    return [m.lower() for m in re.findall(r'(?:--model[= ]|\s-m )[\'"]?([\w.:\[\]-]+)', tool_input.get('command') or '')]
 
 
 def home() -> Path:
@@ -226,22 +261,28 @@ def account_readings(old: dict, windows: dict, address: str = '', sure: bool = F
         on_file = {} if sure else row.get('windows') or {}
         older = {k: w for k, w in on_file.items() if k in windows and (w['resets_at'] - windows[k]['resets_at'] > 1800 or (
             abs(w['resets_at'] - windows[k]['resets_at']) <= 1800 and w['pct'] > windows[k]['pct']))}
+        # The status line names the shared limits only: the others stay from the last `/usage` read until they reset.
+        windows = {**{k: w for k, w in on_file.items() if k not in SHARED and k not in windows and w['resets_at'] > now()}, **windows}
         kept[key] = {'windows': {**windows, **older}, 'read_at': row['read_at'] if older and row.get('read_at') else int(now()),
                      **({'account': owner} if owner else {})}
     return kept
 
 
-def record_reading(folder: str, windows: dict, session: str, sure: bool = False) -> bool:
+def record_reading(folder: str, windows: dict, session: str, sure: bool = False, model: str = '') -> bool:
     """Save one meter under the login it belongs to. True when something changed."""
     target, address = reading_file(folder), login_address(folder)
     old = read_json(target, {}) or {}
     new = {'windows': windows, 'accounts': account_readings(old, windows, address, sure), 'session': session,
            'read_at': int(now())}
+    row = new['accounts'].get(week_key(new['accounts'], windows)) or {}
+    new['windows'] = {**windows, **{k: w for k, w in (row.get('windows') or {}).items() if k not in SHARED}}
     seen = {k: v for k, v in (old.get('sessions') or {}).items() if v.get('at', 0) > now() - 2 * 86400}
     if not sure and session:
         week = week_key(new['accounts'], windows)
         if (seen.get(session) or {}).get('week') != week or (seen.get(session) or {}).get('at', 0) < now() - 3600:
-            seen[session] = {'week': week, 'at': int(now()), 'terminal': os.environ.get('HC_TERMINAL_ID') or ''}
+            seen[session] = {**(seen.get(session) or {}), 'week': week, 'at': int(now()), 'terminal': os.environ.get('HC_TERMINAL_ID') or ''}
+        if model and seen[session].get('model') != model:
+            seen[session] = {**seen[session], 'model': model}
     new['sessions'] = seen
     new['windows'] = signed_in_windows(new, address)
     if all(old.get(k) == new[k] for k in ('windows', 'accounts', 'sessions')):
@@ -299,6 +340,8 @@ def codex_log_windows() -> dict:
                 limits = json.loads(match.group(1)) if match else {}
             except ValueError:
                 continue
+            if limits.get('limit_id') not in (None, 'codex'):
+                continue   # the limit of one model is not the plan's
             out = {}
             for key in ('primary', 'secondary'):
                 win = limits.get(key) or {}
@@ -341,20 +384,34 @@ def parse_reset_text(text: str):
 
 
 def parse_usage_text(text: str) -> dict:
-    """Windows from Claude Code's /usage text: 'Current session: 40% used · resets 3:45pm',
+    """Every limit in Claude Code's /usage text, which differ by account: 'Current session: 40% used · resets 3:45pm',
+    'Current week (Fable): 2% used · resets …' as 'week:Fable', a line with a name of its own under that name,
     'Current week (all models): 85% used · resets Dec 12 at 6pm (Asia/Bangkok)'. Other parts may stand between the dots
     ('93% used · day 7 of 7 · resets …', Claude Code 2.1.358). Such a line nobody can read raises: no number is not zero."""
     windows = {}
     for line in (text or '').splitlines():
-        match = re.match(r'\s*Current (session|week \(all models\))\s*:\s*(\d+(?:\.\d+)?)% used\s*·\s*(?:[^·]*·\s*)*?resets\s+(.+)$', line)
+        match = re.match(r'\s*([A-Z][^:%·]{2,60}?)\s*:\s*(\d+(?:\.\d+)?)% used\s*·\s*(?:[^·]*·\s*)*?resets\s+(.+)$', line)
         if match:
-            resets = parse_reset_text(match.group(3))
+            resets, name = parse_reset_text(match.group(3)), match.group(1)
+            week = re.fullmatch(r'Current week \((.+?)(?: only)?\)', name)
+            key = ('five_hour' if name == 'Current session' else 'seven_day' if week and week.group(1) == 'all models'
+                   else 'week:' + week.group(1) if week else re.sub(r'\W+', '_', name.lower()).strip('_'))
             if resets:
-                windows['five_hour' if match.group(1) == 'session' else 'seven_day'] = {
-                    'pct': float(match.group(2)), 'resets_at': int(resets)}
+                windows[key] = {'pct': float(match.group(2)), 'resets_at': int(resets)}
     if not windows and re.search(r'(?m)^\s*Current week \(all models\)\s*:\s*[\d.]+% used\s*·', text or ''):
         raise ValueError('the /usage line has a new wording')
     return windows
+
+
+def unread_limits(text: str) -> list:
+    """Lines of the /usage text that state a used share and gave no number here, so a new wording is named, not missed."""
+    def read(line):
+        try:
+            return parse_usage_text(line)
+        except ValueError:
+            return {}
+    return [line.strip() for line in (text or '').splitlines()
+            if re.match(r'\s*[A-Z][^:%·]{2,60}?\s*:\s*[\d.]+% used', line) and not read(line)]
 
 
 def own_windows(folder: str) -> dict:
@@ -379,7 +436,10 @@ def read_claude_meter(folder: str | None = None) -> dict:
         raise RuntimeError('/usage ran a model turn; not used as a meter')
     windows = parse_usage_text(data.get('result', ''))
     if windows:
-        record_reading(folder, {**own_windows(folder), **windows}, 'usage-command', sure=True)
+        shared = {k: w for k, w in own_windows(folder).items() if k in SHARED}   # /usage names every other limit there is
+        record_reading(folder, {**shared, **windows}, 'usage-command', sure=True)
+    for line in unread_limits(data.get('result', '')):
+        print('claude: a limit nobody here can read: ' + line[:120])
     return windows
 
 
@@ -411,6 +471,15 @@ def read_codex_meter() -> dict:
         win = limits.get(key) or {}
         if isinstance(win.get('usedPercent'), (int, float)) and win.get('resetsAt'):
             windows[key] = {'pct': float(win['usedPercent']), 'resets_at': int(win['resetsAt'])}
+    for limit_id, other in ((result or {}).get('rateLimitsByLimitId') or {}).items():   # a limit of one model or feature
+        for key in ('primary', 'secondary'):
+            win = (other or {}).get(key) or {}
+            if limit_id != (limits.get('limitId') or 'codex') and isinstance(win.get('usedPercent'), (int, float)) and win.get('resetsAt'):
+                windows['codex:%s%s' % (other.get('normalModelSlug') or other.get('limitName') or limit_id, ' 2' if key == 'secondary' else '')] = {
+                    'pct': float(win['usedPercent']), 'resets_at': int(win['resetsAt'])}
+    spend = limits.get('individualLimit') or {}
+    if isinstance(spend.get('remainingPercent'), (int, float)) and spend.get('resetsAt'):
+        windows['codex_spend_limit'] = {'pct': 100.0 - spend['remainingPercent'], 'resets_at': int(spend['resetsAt'])}
     resets = ((result or {}).get('rateLimitResetCredits') or {})
     if windows:
         write_json(state() / 'codex-reading.json', {
@@ -449,7 +518,7 @@ def cmd_read(args) -> int:
             print('%s: meter unreadable (%s); fall back to references/usage-limits.md § Read the meter'
                   % (name, type(exc).__name__))
             continue
-        print('%s: %s' % (name, ', '.join('%s %d%% used, resets %s' % (WINDOW_NAMES.get(k, k), round(v['pct']),
+        print('%s: %s' % (name, ', '.join('%s %d%% used, resets %s' % (window_label(k), round(v['pct']),
                                          clock(v['resets_at'])) for k, v in windows.items()) or 'no windows reported'))
     extra = read_json(state() / 'codex-reading.json', {}) or {}
     if extra.get('reset_credits_available'):
@@ -465,14 +534,16 @@ def runtime_of(explicit: str | None = None) -> str:
     return 'codex' if os.environ.get('AGENT_CODEX_BOUNDARY') is not None else 'claude'
 
 
-def soft_stop(runtime: str, windows=None, folder: str | None = None):
+def soft_stop(runtime: str, windows=None, folder: str | None = None, model: str | None = None):
     """(window, pct, resets_at) of the fullest window at or over the threshold that has not reset, else None. A Claude
-    window is the named login's, this session's when none is named."""
+    window is the named login's, this session's when none is named. A limit of one model counts for work on `model` only: this
+    session's own when none is named."""
     if windows is None:
         windows = codex_windows() if runtime == 'codex' else claude_windows(folder)
-    hits = [(name, w['pct'], w['resets_at']) for name, w in windows.items()
+    model = session_model() if model is None else model
+    hits = [(name, w['pct'], w['resets_at']) for name, w in counting(windows, model).items()
             if w.get('pct', 0) >= threshold(runtime, folder) and w.get('resets_at', 0) > now()]
-    return max(hits, key=lambda h: h[2]) if hits else None
+    return max(hits, key=lambda h: (h[2], h[0] in SHARED)) if hits else None
 
 
 def spent_runtimes(runtime: str, tool: str, command: str, codex) -> set:
@@ -495,19 +566,19 @@ def cmd_statusline(_args) -> int:
         return 0
     limits = payload.get('rate_limits') or {}
     windows = {}
-    for key in ('five_hour', 'seven_day'):
-        win = limits.get(key) or {}
+    for key in limits:   # every limit this account reports: a spend limit behind a gateway, or one that is new
+        win = limits[key] if isinstance(limits[key], dict) else {}
         if isinstance(win.get('used_percentage'), (int, float)) and win.get('resets_at'):
             windows[key] = {'pct': float(win['used_percentage']), 'resets_at': int(win['resets_at'])}
     if windows:
         target = reading_file(login_folder())
         if login_folder() and not target.exists():
             log_login('login-meter', apart=True)   # the first meter of a profile's own login is counted
-        if record_reading(login_folder(), windows, payload.get('session_id') or ''):
+        if record_reading(login_folder(), windows, payload.get('session_id') or '', model=str((payload.get('model') or {}).get('id') or '')):
             rebalance()
         windows = claude_windows() or windows   # a session that made no request since a switch still carries the old number
-    parts = ['%s %d%%' % (WINDOW_NAMES[k], round(v['pct'])) for k, v in windows.items()]
-    if parts and soft_stop('claude'):
+    parts = ['%s %d%%' % (window_label(k), round(v['pct'])) for k, v in sorted(windows.items(), key=lambda kv: kv[0] not in SHARED)]
+    if parts and soft_stop('claude', model=str((payload.get('model') or {}).get('id') or '')):
         parts.append('soft stop')
     print(' · '.join(parts))
     return 0
@@ -584,14 +655,15 @@ def follow_login(folder: str) -> list:
     weekly = (windows.get('seven_day') or {}).get('resets_at')
     if not address or not weekly:
         return []
-    full = [w['resets_at'] for w in windows.values() if w.get('resets_at') and w.get('pct', 0) >= threshold('claude', folder) - WARN_BEFORE]
-    due = max(full, default=int(now()) - GRACE)
     moved = []
     for row in checkpoints():
         same = row.get('account') == address or not row.get('account') and abs((row.get('resets_at') or 0) - weekly) <= 600
         if (row.get('status') != 'pending' or row.get('runtime') != 'claude' or row.get('machine') != machine()
                 or (row.get('login') or '') != folder or same):
             continue
+        full = [w['resets_at'] for w in counting(windows, session_model(row.get('session') or '')).values()
+                if w.get('resets_at') and w.get('pct', 0) >= threshold('claude', folder) - WARN_BEFORE]
+        due = max(full, default=int(now()) - GRACE)
         row.update(account=address, waited_for=row.get('resets_at'), resets_at=int(due))
         save_checkpoint(row)
         moved.append((row, due))
@@ -605,14 +677,21 @@ def login_warning(folder: str | None = None) -> str:
     has more room."""
     folder = login_folder() if folder is None else folder
     windows, stop = claude_windows(folder), threshold('claude', folder)
-    live = [w for w in windows.values() if w.get('resets_at', 0) > now()]
-    full = max(live, key=lambda w: w['pct'], default=None)
-    if not full or full['pct'] < stop - WARN_BEFORE:
-        return ''
     address = login_address(folder)
-    marker = notice_marker('login-' + hashlib.sha256((address or folder).encode()).hexdigest()[:8], full['resets_at'])
-    if marker.exists():
+
+    def told(key, w):
+        return notice_marker('login-' + hashlib.sha256((address or folder).encode()).hexdigest()[:8], w['resets_at'], key)
+    near = [(k, w) for k, w in windows.items() if w.get('resets_at', 0) > now() and w['pct'] >= stop - WARN_BEFORE and not told(k, w).exists()]
+    if not near:
         return ''
+    name, full = max(near, key=lambda kw: (kw[0] in SHARED, kw[1]['pct']))
+    marker = told(name, full)
+    if limit_model(name):
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(str(int(now())))
+        log_login('login-near-stop', pct=round(full['pct']), points_before=round(stop - full['pct'], 1), other=False, one_model=True)
+        return ('MODEL NEAR ITS STOP: %s on %s is at %d%%, work on that model stops at %d%%, it resets %s. Other models go on. Tell Simon in one line.'
+                % (window_label(name), address or 'this Claude login', round(full['pct']), stop, clock(full['resets_at'])))
     import boundaries, subscription_balance  # noqa: E401, PLC0415
     profile = next((n for n, p in boundaries.profiles().items() if address and address in p['emails']), '')
     rows = [r for r in subscription_balance.decide()['rows'] if r['account'] and r['account'] != address and r['used'] is not None
@@ -621,8 +700,8 @@ def login_warning(folder: str | None = None) -> str:
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text(str(int(now())))
     log_login('login-near-stop', pct=round(full['pct']), points_before=round(stop - full['pct'], 1), other=bool(best))
-    text = 'LOGIN NEAR ITS STOP: %s is at %d%%, work stops at %d%%, it resets %s.' % (
-        address or 'this Claude login', round(full['pct']), stop, clock(full['resets_at']))
+    text = 'LOGIN NEAR ITS STOP: %s is at %d%% (%s), work stops at %d%%, it resets %s.' % (
+        address or 'this Claude login', round(full['pct']), window_label(name), stop, clock(full['resets_at']))
     if not best:
         return text + ' No other login of this profile is known to have more room. Tell Simon in one line.'
     return text + (' %s has more room: %d%% used, resets %s. Put it to Simon in one line with the reply `switch %s to %s`; on his '
@@ -678,8 +757,9 @@ def parse_reset(message: str):
 def on_stop_failure(payload: dict) -> None:
     if payload.get('error') != 'rate_limit':
         return
-    hit = soft_stop('claude')
-    windows = claude_windows()
+    model = session_model(payload.get('session_id') or '')
+    hit = soft_stop('claude', model=model)
+    windows = counting(claude_windows(), model)
     full = [w['resets_at'] for w in windows.values() if w.get('pct', 0) >= 99 and w['resets_at'] > now()]
     resets = (parse_reset(payload.get('last_assistant_message') or '') or (max(full) if full else None)
               or (hit[2] if hit else None))
@@ -945,7 +1025,7 @@ def cmd_resume(args) -> int:
         if max(row['resets_at'] + GRACE, row.get('retry_at') or 0) > now():
             waiting.append(row)
             continue
-        still = soft_stop(row.get('runtime') or 'claude', folder=row.get('login') or '')
+        still = soft_stop(row.get('runtime') or 'claude', folder=row.get('login') or '', model=session_model(row.get('session') or ''))
         if still and still[2] > row['resets_at']:       # e.g. the 5h window reset but the weekly one did not
             row['resets_at'], row['window'] = still[2], still[0]
             if not args.dry_run:
@@ -1030,7 +1110,7 @@ def stop_text(hit) -> str:
             'it, write the return point into the living plan, run `python3 ~/.agents/bin/quota_resume.py checkpoint '
             '--next "<first action after the reset>"`, then end the turn. Launch no new agents, workers or builds. '
             'The one-shot timer resumes this session after the reset (references/usage-limits.md).'
-            % (WINDOW_NAMES.get(hit[0], hit[0]), round(hit[1]), threshold(runtime_of()), clock(hit[2])))
+            % (window_label(hit[0]), round(hit[1]), threshold(runtime_of()), clock(hit[2])))
 
 
 def has_checkpoint(session, resets_at) -> bool:
@@ -1084,14 +1164,16 @@ def post_notice(payload):
         fresh = False
     windows = reading.get('windows') or {}
     if fresh and any(w.get('resets_at', 0) > now() for w in windows.values()):
-        hit = soft_stop(runtime, windows)
-        if not hit or notice_marker(payload.get('session_id') or '', hit[2]).exists():
+        hit = soft_stop(runtime, windows, model=session_model(payload.get('session_id') or ''))
+        if not hit or notice_marker(payload.get('session_id') or '', hit[2], hit[0]).exists():
             return current_notice(take_ready('quota-post', identity))
     return current_notice(deferred_context('quota-post', identity, [sys.executable, str(HERE), 'post-notice']))
 
 
-def notice_marker(session, reset):
-    return state() / 'noticed' / ('%s-%d' % (re.sub(r'[^A-Za-z0-9_-]', '_', session), reset))
+def notice_marker(session, reset, window=''):
+    """One file per notice. A limit of one model has its own: it often resets with the shared week, whose notice must still come."""
+    name = '%s-%d' % (re.sub(r'[^A-Za-z0-9_-]', '_', session), reset)
+    return state() / 'noticed' / (name + ('-' + re.sub(r'\W', '_', window) if limit_model(window) else ''))
 
 
 def cmd_hook(_args) -> int:
@@ -1148,29 +1230,32 @@ def cmd_hook(_args) -> int:
         if not (credit or heavy):
             return 0
         windows = None
+        named = launched_models(tool, payload.get('tool_input') or {})
         if credit:
             windows = codex_windows()
+            windows = {k: w for k, w in windows.items() if not named or not limit_model(k) or any(limit_model(k) in m for m in named)}
             codex = [w['pct'] for w in windows.values() if w.get('resets_at', 0) > now()]
             if codex and max(codex) >= CREDIT_GUARD:
                 print(json.dumps(deny('Codex is at %d%% of its included limit; past it Codex draws paid credits '
                                       '(rules/spend-approval.md). Wait for its reset.' % round(max(codex)))))
                 return 0
         if heavy:
-            hits = [soft_stop(r, windows if r == 'codex' else None)
-                    for r in sorted(spent_runtimes(runtime, tool, command, windows))]
+            hits = [soft_stop(r, windows if r == 'codex' else None, model=m)
+                    for r in sorted(spent_runtimes(runtime, tool, command, windows))
+                    for m in (named or [session_model(payload.get('session_id') or '')])]
             hit = next((h for h in hits if h), None)
             if hit:
                 print(json.dumps(deny(stop_text(hit) + ' Denied: this launches new heavy work.')))
         return 0
-    hit = soft_stop(runtime)
+    session = payload.get('session_id') or ''
+    hit = soft_stop(runtime, model=session_model(session))
     if not hit:
         return 0
-    session = payload.get('session_id') or ''
     if event == 'UserPromptSubmit':
         print(json.dumps(context(event, stop_text(hit))))
         return 0
     if event == 'PostToolUse' and not has_checkpoint(session, hit[2]):
-        marker = notice_marker(session, hit[2])
+        marker = notice_marker(session, hit[2], hit[0])
         if not marker.exists():
             marker.parent.mkdir(parents=True, exist_ok=True)
             marker.write_text(str(int(now())))
@@ -1184,7 +1269,7 @@ def cmd_hook(_args) -> int:
 def cmd_status(_args) -> int:
     for runtime in ('claude', 'codex'):
         wins = claude_windows() if runtime == 'claude' else codex_windows()
-        shown = ', '.join('%s %d%% resets %s' % (WINDOW_NAMES.get(k, k), round(v['pct']), clock(v['resets_at']))
+        shown = ', '.join('%s %d%% resets %s' % (window_label(k), round(v['pct']), clock(v['resets_at']))
                           for k, v in wins.items()) or 'no reading'
         print('%s: %s%s' % (runtime, shown, ' [SOFT STOP]' if soft_stop(runtime) else ''))
     timer = read_json(state() / 'timer.json')

@@ -117,6 +117,19 @@ failures require access triage. Keep event counts and failed-unit checks, includ
 TEST: physical-interface errors, unknown victims and failed services retain their findings; idle age and
 zombie state never prove an owner ended. Keep zombies under a live owner until its lifecycle permits cleanup.
 
+## The config's own checks
+
+`bin/config_checks.py run` reads what the config's watchers already know (broken parts, stale background tasks, the night run,
+outcomes past their date, the machines, branches waiting to land, commits behind, disk, the database) in about 2 seconds, by
+script. It only watches. `status` shows the last run without a new one, `list` the commands.
+
+DO read `unknown` as "nobody knows": look at its reason, repair the reading, and take no other step on it.
+DO let a job that must run once per profile take its turn first (`turn_take` in `supabase/SCHEMA.md`) and write its result with
+the number it got. A function that changes something under a turn calls `config.hold_turn` first, so a machine that slept past
+its end is refused where the change happens.
+DON'T remove an older timer because this runs. NUMBER: 3 days side by side with zero things missed here, then Simon's word on
+the timer that replaces them. TEST: `state/checks/changes.jsonl` holds every item the older watcher reported in those days.
+
 ## Practice check, 2026-12-12
 
 The choice is native probes and existing history versus a new monitoring service or terminal dependency.

@@ -72,6 +72,24 @@
       "talks_to_simon": false
     }
   ],
+  "decisions": {
+    "_doc": "Who decides what: the one table (python3 bin/agent_roles.py decides [role] prints it). Lowest level first. A decision is made at the lowest level that may make it and goes up only when it can't be undone, touches somebody else's work, costs money, or the goal is unclear. It grants nothing: approvals, guards and Simon's words stay as they are. A higher level can overturn a decision, never overwrite it silently. The names are the levels of the config database.",
+    "levels": [
+      {"level": "worker", "roles": ["worker"],
+       "decides": ["how to do its own task: code, tests, the order of steps"],
+       "asks": ["a change of scope", "another task's files", "a finding that contradicts the brief"]},
+      {"level": "lead", "roles": ["sub-orchestrator", "reviewer"],
+       "decides": ["everything inside its area: who does what, retry, park, low-risk choices between its workers"],
+       "asks": ["anything that touches two areas", "a missed promise to Simon"]},
+      {"level": "orchestrator", "roles": ["orchestrator"],
+       "decides": ["priorities", "conflicts between areas", "the checks on money, access and data", "what goes to another profile's Orchestrator"],
+       "asks": ["everything on Simon's list"]},
+      {"level": "human", "roles": [],
+       "decides": ["a product merge with no merge word", "a production write outside a merged PR's Deploy TLDR", "a paid call", "a message to a person",
+                   "security or access", "an irreversible data change outside a merged Deploy TLDR", "product and price choices"],
+       "asks": []}
+    ]
+  },
   "forwarding": {
     "up": "Hand the escalation target ALL the context you hold plus Simon's words verbatim: write a file (his words verbatim, the asks, the evidence with links, the cause if known, owning sources to check), send its path with hc send <escalation target>, then tell him in one line where it went; start none of that work yourself.",
     "down": "Forward Simon's words verbatim to the owning role with hc send; that role answers the sender on that topic. For a role agent such as the Reviewer (what to test, review, see or preview, or an item ready for his testing): hand it the item and his words with python3 ~/.agents/bin/agent_roles.py send <role> --cwd <repo root> \"<message>\" (it starts the role top-level in its own tab when none is live, shows its space, and types nothing into a blocked one), never hc run, and reply one line; never walk him through tests yourself. A walk, preview or test-copilot ask on an open PR goes to the Reviewer with his words verbatim: it owns setup, the window, pacing and teardown, and the Orchestrator spawns nothing for that walk unless the Reviewer asks. hooks/orchestrator-walk-guard.py denies such a spawn and flags such a prompt.",
@@ -83,7 +101,7 @@
     "config": {"prefix": "Config", "owns": ["config changes", "config faults, wishes, contradictions and lessons"]}
   },
   "messages": {
-    "_doc": "Facts, results and questions may go between all agents. Orders and merge words bind only the native parent; only native human input is Simon's. Between all other agents this is a counter, never a permission table. Report kinds and their labels are defined here once; agent_door counts them, and bin/quiet_reports.py keeps a message from a lead of `quiet_reports.areas` to its own Orchestrator back when it opens with none that needs it now.",
+    "_doc": "Facts, results and questions may go between all agents of one profile; between two profiles only the Orchestrators talk (bin/agent_door.py across_profiles). Orders and merge words bind only the native parent; only native human input is Simon's. Between all other agents this is a counter, never a permission table. Report kinds and their labels are defined here once; agent_door counts them, and bin/quiet_reports.py keeps a message from a lead of `quiet_reports.areas` to its own Orchestrator back when it opens with none that needs it now.",
     "mode": "count",
     "quiet_reports": {"enabled": true, "mode": "label-or-summary", "areas": ["config", "pr-checks", "after-merge"], "windows": ["11:45-12:30", "15:45-16:30", "19:45-20:30"]},
     "kinds": {
