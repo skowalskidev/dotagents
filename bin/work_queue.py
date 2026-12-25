@@ -1550,9 +1550,9 @@ def questions_dir():
 
 
 def his_questions(root):
-    """{PR: (its hold, why)} from the newest questions-*.md of the last week, the one list the Orchestrator keeps. A line is
-    about the PRs in its reply words, else about the first one it names. An open question leaves repairs; a PR listed
-    without one is its owner's, so nothing starts."""
+    """{PR: why it waits} from the newest questions-*.md of the last week, the one list the Orchestrator keeps. A line is
+    about the PRs in its reply words, else about the first one it names. A PR listed
+    without a question is its owner's."""
     import monitoring_only
     files = sorted(questions_dir().glob('questions-*.md'), key=lambda p: p.stat().st_mtime)
     if not files or now_ts() - files[-1].stat().st_mtime > 7 * 86400:
@@ -1564,9 +1564,9 @@ def his_questions(root):
         named = re.findall(r'(?:#|/pull/)(\d{1,6})\b', line)
         words = ' / '.join(a or b for a, b in re.findall(r'\*\*(.+?)\*\*|`([^`/]+)`', line))[:120]
         owner = re.search(r'\bOwner ([\w/-]+)', line)
-        why = ('repair', f'{HIS_ANSWER}: {words}') if words else ('hold', f"{LISTED_OWNER}: {owner[1] if owner else 'see ' + files[-1].name}")
+        why = f'{HIS_ANSWER}: {words}' if words else f"{LISTED_OWNER}: {owner[1] if owner else 'see ' + files[-1].name}"
         for number in ([n for n in dict.fromkeys(named) if re.search(r'\b' + n + r'\b', words)] or named[:1]):
-            if words and not out.get(number, why)[1].startswith(HIS_ANSWER):
+            if words and not out.get(number, why).startswith(HIS_ANSWER):
                 out.pop(number)
             out.setdefault(number, why)
     return out
@@ -1595,16 +1595,16 @@ def row_about(row):
 
 
 def pr_waits(root, numbers, own=(), strict=False):
-    """{PR: (its hold, why)} for what no automatic start may take: an open question leaves repairs; a paused owner, a PR its
-    owner has in the Orchestrator's list and a PR another person opened leave nothing. own numbers are this account's."""
+    """{PR: why} for what no automatic start may take, a repair neither: a PR that waits for his answer, whose owner is paused
+    or stands in the Orchestrator's list, or that another person opened. own numbers are this account's."""
     import obligations
     numbers = {str(n) for n in numbers}
     out = {n: wait for n, wait in his_questions(root).items() if n in numbers}
-    out.update({n: ('hold', f'{PAUSED_OWNER}: {address}; resume it, or remove its terminal') for n, address in
+    out.update({n: f'{PAUSED_OWNER}: {address}; resume it, or remove its terminal' for n, address in
                 (paused_owners(numbers, strict) if numbers else {}).items()})
     asked = numbers - {str(n) for n in own}
     by = obligations.pr_authors(root, asked) if asked else {}
-    out.update({n: ('hold', f'{OTHER_AUTHOR}: {by[n]}' if n in by else f'{OTHER_AUTHOR}, or its author cannot be read')
+    out.update({n: f'{OTHER_AUTHOR}: {by[n]}' if n in by else f'{OTHER_AUTHOR}, or its author cannot be read'
                 for n in asked if by.get(n) or strict and n not in by})
     return out
 
@@ -1690,8 +1690,8 @@ JUDGE_HEAD = 'Judge this current head through the finish-line flow and record it
 
 
 def hold_waiting(rows, root, prs, waits=None):
-    """The waits of this pass. Every row of such a PR says what it waits for; the hold goes when its reason does. An open
-    question leaves a real repair, never a judgement: 24 Dec 2026, a second worker was sent to a reviewed PR for that."""
+    """The waits of this pass. Every row of such a PR says what it waits for; the hold goes when its reason does. A
+    lead sends a repair by name meanwhile."""
     mine = project_rows(root)
     rows = [r for r in rows if r.get('state', 'queued') in alloc.FILLABLE and mine(r)]
     own = [p['number'] for p in prs]
@@ -1701,9 +1701,8 @@ def hold_waiting(rows, root, prs, waits=None):
     for r in rows:
         if str(r.get('discovery_hold')).startswith(START_WAITS):
             r.pop('discovery_hold')
-        kind, why = waits.get(str(row_about(r)), (None, None))
-        repairs = r['label'].startswith('Repair prerequisites') and JUDGE_HEAD not in (r.get('brief') or '')
-        if kind and not r.get('discovery_hold') and not (kind == 'repair' and repairs):
+        why = waits.get(str(row_about(r)))
+        if why and not r.get('discovery_hold'):
             r['discovery_hold'] = why
         elif own_pick(r) and str(row_about(r)) in fresh and not r.get('discovery_hold'):
             r['discovery_hold'] = YOUNG_PULL
@@ -1727,14 +1726,11 @@ def finish_line_holds(root,prs,items,waits=None):
     import finish_line_ledger
     import monitoring_only
     holds=human_pr_actions(items)
-    for number, (kind, _) in (waits or {}).items():
-        if holds.get(number) != 'hold':
-            holds[number] = kind
+    holds.update(dict.fromkeys(waits or {}, 'hold'))
     repo=monitoring_only.origin_slug(root)
     for pr in prs:
         status=finish_line_ledger.merge_status(root,repo,str(pr['number']),pr.get('headRefOid') or '')
         pr['finishLineSafety']=status
-        pr['waitsForHim']=str(pr['number']) in (waits or {})
         if status['state']=='hold':
             holds[str(pr['number'])]='hold'
         elif status['state']=='review' and holds.get(str(pr['number']))!='hold':
@@ -1748,7 +1744,7 @@ def pr_assignment(pr, holds):
     if action == 'hold' or pr.get('state', 'OPEN') != 'OPEN':
         return None
     safety=pr.get('finishLineSafety') or {}
-    why = (JUDGE_HEAD + '; ' + safety['reason'] if safety.get('state')=='review' and not pr.get('waitsForHim') else
+    why = (JUDGE_HEAD + '; ' + safety['reason'] if safety.get('state')=='review' else
            (merge_wait_repair(pr) or pr_repair(pr)) if action == 'repair' else pr_work(pr))
     if not why:
         return None
@@ -2893,9 +2889,7 @@ def prepare_launch(args):
     number = row_about(row)
     if by_itself and number and row.get('cwd'):
         prs = open_prs(row['cwd'], timeout=4)
-        wait = (None if row['label'].startswith('Repair prerequisites') else
-                pr_waits(row['cwd'], [number], [p['number'] for p in prs], strict=True).get(str(number)))
-        wait = wait and wait[1]
+        wait = pr_waits(row['cwd'], [number], [p['number'] for p in prs], strict=True).get(str(number))
         if not wait and own_pick(row):
             pr = next((p for p in prs if str(p['number']) == str(number)), {})
             wait = YOUNG_PULL if young(pr) else branch_in_use(row['cwd'], pr.get('headRefName'), getattr(args, 'terms', None), machines)

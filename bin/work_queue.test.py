@@ -1061,6 +1061,21 @@ class ProactiveReconciliation(unittest.TestCase):
         self.assertEqual(self.draft_start(other, event='q9')[0], ['box/t90'], 'only named beside another question')
         listed = '## Our open PRs with no question for you yet\n| [#4100](https://github.com/o/r/pull/4100) new table | Checks. Owner t7 |\n'
         self.assertEqual(self.draft_start(listed, event='q10')[0], [], 'its owner has it')
+        broken = dict(isDraft=False, statusCheckRollup=[dict(name='unit', conclusion='FAILURE')])
+        self.assertEqual(self.draft_start(event='q11', **broken)[0], ['box/t90'], 'a repair nobody waits for goes on')
+        self.assertEqual(self.draft_start(asks, event='q12', **broken)[0], [], 'a repair is a start too')
+        real, looks = wq.pr_waits, []
+        def later(*args, strict=False, **kw):   # the question came after the pass had chosen it: only the look at the start sees it
+            looks.append(strict)
+            return real(*args, strict=strict, **kw) if strict else {}
+        with patch.object(wq, 'human_pr_actions', side_effect=lambda items: {'4100': 'repair'}):   # this one gives a row its repair label
+            self.assertEqual(self.draft_start(event='q14', **broken)[0], ['box/t90'], 'a repair nobody waits for goes on')
+            self.assertTrue(any(r['label'].startswith('Repair prerequisites') for r in wq.alloc.read_parked()))
+            with patch.object(wq, 'pr_waits', side_effect=later):
+                self.assertEqual(self.draft_start(asks, event='q15', **broken)[0], [], 'a repair is asked about again at the start')
+                self.assertIn(True, looks, 'the pass itself chose it')
+        with patch.object(wq, 'pr_waits', side_effect=later):
+            self.assertEqual(self.draft_start(asks, event='q13', **broken)[0], [], 'and so is any other row')
 
     def test_a_live_agent_keeps_its_own_pull_request(self):
         # 24 Dec 2026, #2838: one minute after its own agent opened it, the queue sent a second worker to it.
@@ -1145,25 +1160,30 @@ class ProactiveReconciliation(unittest.TestCase):
                 patch('worker_liveness.hc_json', return_value={'terminals': []}):
             asks.write_text('o/r\n- #4100: `design yes` / `changes`\n')
             wq.hold_waiting(rows, root, [dict(number=4100), dict(number=4200)])
-            self.assertEqual([r.get('discovery_hold') for r in rows], ['waits for his answer: design yes / changes', None, None])
+            self.assertEqual([r.get('discovery_hold') for r in rows], ['waits for his answer: design yes / changes'] * 2 + [None])
             asks.write_text('o/r\n')
             wq.hold_waiting(rows, root, [dict(number=4100), dict(number=4200)])
             self.assertEqual([r.get('discovery_hold') for r in rows], [None] * 3)
 
-    def test_a_pull_request_that_waits_for_him_gets_a_worker_for_a_repair_only(self):
+    def test_a_pull_request_that_waits_for_him_gets_no_worker_not_even_for_a_repair(self):
+        # 25 Dec 2026: a dry run would have sent a worker to repair one that waits for his yes or no to the whole feature.
         import finish_line_ledger
-        wait = {'4200': ('repair', 'waits for his answer: merge 4200 / hold 4200')}
+        wait = {'4200': 'waits for his answer: merge 4200 / hold 4200'}
+        broken = dict(statusCheckRollup=[dict(name='unit', conclusion='FAILURE')])
         with patch('monitoring_only.origin_slug', return_value='o/r'), \
-                patch.object(finish_line_ledger, 'merge_status', return_value=dict(state='review', reason='no verdict for this head')):
-            for waits, more, want in ((wait, {}, None), (wait, dict(statusCheckRollup=[dict(name='unit', conclusion='FAILURE')]), 'failing check unit'),
-                                      ({}, {}, 'Judge this current head')):
+                patch.object(finish_line_ledger, 'merge_status', return_value=dict(state='review', reason='no verdict for this head')) as status:
+            for waits, more, state, want in ((wait, {}, 'review', None), (wait, broken, 'review', None), (wait, broken, 'clear', None),
+                                             ({}, {}, 'review', 'Judge this current head'), ({}, broken, 'clear', 'failing check unit')):
+                status.return_value = dict(state=state, reason='no verdict for this head')
                 pr = dict(number=4200, state='OPEN', headRefOid='a' * 40, isDraft=False, title='change', mergeStateStatus='CLEAN', **more)
                 got = wq.pr_assignment(pr, wq.finish_line_holds(Path('/fixture'), [pr], [], waits))
                 self.assertEqual(got and got[2][:len(want or got[2])], want)
             root = self.row['cwd']
-            rows = [dict(row('Repair prerequisites for #4200'), cwd=root, brief=brief) for brief in ('Repair PR #4200: Judge this current head through the finish-line flow and record its verdict; x', 'Repair PR #4200: failing check unit')]
+            rows = [dict(row(label), cwd=root, brief='Repair PR #4200: failing check unit') for label in ('Repair prerequisites for #4200', '#4200 change')]
             wq.hold_waiting(rows, root, [dict(number=4200)], wait)
-            self.assertEqual([r.get('discovery_hold') for r in rows], [wait['4200'][1], None])
+            self.assertEqual([r.get('discovery_hold') for r in rows], [wait['4200']] * 2)
+            wq.hold_waiting(rows, root, [dict(number=4200)], {})
+            self.assertEqual([r.get('discovery_hold') for r in rows], [None] * 2, 'his answer frees it')
 
     def test_a_paused_session_still_owns_its_branch(self):
         self.assertEqual(self.draft_start(paused={'cleanup.ended': 'parked'}, event='p1')[0], [])
