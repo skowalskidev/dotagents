@@ -1753,7 +1753,9 @@ class MeasuredCpuPlacement(unittest.TestCase):
             self.assertEqual((readings['queue']['values']['queued'], readings['balancer/box']['values']['eligible']), (151,150))
             unplaced.pop('discovery_hold')
             parked.write_text(json.dumps(ready + [unplaced]))
-            self.assertIsNone(sample()['balancer/box']['values']['eligible'])
+            # It can start nowhere, so it is named and hides nothing (until 25 Dec 2026 it hid all 150).
+            named = sample()['balancer/box']['values']
+            self.assertEqual((named['eligible'], named['no_checkout']), (150, ['ended worker']))
             parked.write_text(json.dumps(ready))
             subprocess.run(['git','-C',str(dest),'remote','set-url','origin','fixture-other'],check=True)
             self.assertEqual(sample()['balancer/box']['values']['eligible'],0)

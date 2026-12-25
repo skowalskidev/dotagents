@@ -861,6 +861,8 @@ test: `visual-check.py --phone-helper <file>.mjs` writes `checkPhone(page, {stat
 `visual-check.py rows.json --phones --against main-rows.json`. A text fault main has too is listed on the line, not failed; repair it
 in the same PR when the PR touches that element. A control nobody can tap always fails.
 DEFAULT: put the same check in the project's CI where it has Playwright; the hand run is for a project without it.
+DO build the site for this check without asking: one build per head, under a lease with at most 2 workers, on a machine that loses at
+most 10 percent of its processor time, with `local-capacity.py run --here "phone check of <head sha>"`.
 DO, for a native screen, tap every control in the smallest supported and a normal simulator with safe areas on, and post
 `Phones checked: native 375x667, 402x874; <N> taps; 0 failing; moved: <none | name (why)>`.
 DO compare taps that do nothing and people who get past each changed screen with the days before, after the deploy: the

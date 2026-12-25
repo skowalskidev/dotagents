@@ -31,6 +31,8 @@ class Status(unittest.TestCase):
                    process_rss_mib=dict(agents=1024,builds=0,containers=0),agent_processes=1,
                    stale_candidates=0,uptime_s=3600,logs={})
         text = m.render({'box':row})
+        self.assertNotIn('started simulators', text)
+        self.assertIn('started simulators=1', m.render({'box':dict(row, simulators=1)}))
         self.assertIn('CPU % avg/instant',text)
         self.assertIn('38.0/98.7',text)
         self.assertIn('15.8/8.9/5.3 (4)',text)

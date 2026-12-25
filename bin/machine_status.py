@@ -557,6 +557,7 @@ def snapshot(since):
                agent_sessions=host_platform.managed_agent_count(local) if herdr_available else None,
                agent_count_source='Herdr native sessions' if herdr_available else 'unavailable',
                zombies=sum(p["zombie"] for p in procs) if processes_available else None,
+               simulators=sum(p.get("name") == "launchd_sim" for p in procs) if processes_available and not linux else None,
                processes_available=processes_available, zombie_processes=zombie_identities(procs),
                stale_candidates=sum(t["stale_candidate"] for t in terminals), terminals=terminals,
                top_processes=sorted(procs, key=lambda p: -p["rss_mib"])[:20],
@@ -667,6 +668,8 @@ def render(rows, samples=None):
         out.append("  inodes=" + fmt(r.get("inode_percent"), "%") + " zombies=" + str(r.get("zombies")) +
                    " failed units=" + str(r["logs"].get("failed_units", "n/a")) +
                    " log unknown=" + str(r["logs"].get("unknown", [])))
+        if r.get("simulators"):  # its first minutes push the load over 15 per core (25 Dec 2026)
+            out.append("  started simulators=" + str(r["simulators"]) + ": a high load beside this is theirs, not a stuck job")
         io = r.get('io_network', {})
         out.append('  network RX/TX MiB/s=' + fmt(io.get('rx_mib_s'), digits=3) + '/' +
                    fmt(io.get('tx_mib_s'), digits=3) + ' I/O wait=' + fmt(io.get('iowait_percent'), '%') +

@@ -3445,7 +3445,7 @@ def misplaced(args):
     except Exception:  # noqa: BLE001 - a workflow that cannot be read keeps the step here
         return None
     return ("github", "GitHub runs these tests: %s. To diagnose, name up to three test files, or pass --here \"<what you "
-            "diagnose>\"" % route) if route else None
+            "diagnose>\". The one build a phone check needs for a head passes with --here \"phone check of <head sha>\"" % route) if route else None
 
 
 def heavy_hold_wait(priority, command, gap=None):
