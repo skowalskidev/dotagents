@@ -166,6 +166,22 @@ class Timetable(unittest.TestCase):
             self.assertEqual(route('npx', 'vitest', '-c', 'vitest.config.ts', name), '', name)
         self.assertEqual(ft.on_github(('npm', 'test'), self.tmp.name), '', 'a folder without a repository')
 
+    def test_a_web_build_there_never_stands_for_an_android_build(self):
+        top = Path(self.tmp.name) / 'app'
+        flow = top / '.github/workflows/deploy.yml'
+        flow.parent.mkdir(parents=True)
+        subprocess.run(['git', 'init', '-q', str(top)], check=True)
+        gradle = (('android/gradlew', '-p', 'android', ':app:assembleDebug'), ('./gradlew', 'testDebugUnitTest'), ('gradle', 'build'), ('pytest', '-q'))
+        web = 'on:\n  pull_request:\njobs:\n  a:\n    run: npm run build && npm test\n'
+        for said in (web, web + '    # gradle and pytest run elsewhere\n'):
+            flow.write_text(said)
+            for words in gradle:
+                self.assertEqual(ft.on_github(words, str(top)), '', words)
+            self.assertIn('deploy.yml', ft.on_github(('npm', 'run', 'build'), str(top)))
+        flow.write_text(web + '  b:\n    run: ./gradlew build && pytest\n')
+        for words in gradle:
+            self.assertIn('deploy.yml', ft.on_github(words, str(top)), words)
+
     def test_the_first_items_are_counted_apart(self):
         rows = [dict(time=NOW - 60, event='result', result=0, wait_seconds=w, hold_seconds=h, **p)
                 for w, h, p in ((90, 300, {'place': 0}), (500, 200, {'place': 2}), (700, 500, {}))]

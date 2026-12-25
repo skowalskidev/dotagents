@@ -19,7 +19,8 @@ the human-read part only (references/tldr-report-formats.md § Message for someo
 applies to the block itself. An unclosed fence is not a block: its lines count. The human part holds
 - at most MAX_LINES non-blank lines and MAX_WORDS words in all;
 - at most MAX_LINE_WORDS words on any one line, its bullet marker excluded; a URL-only line is exempt;
-- a message of BULLETS_FROM_LINES lines or more carries its facts on bullets or numbered steps.
+- a message of BULLETS_FROM_LINES lines or more carries its facts on bullets or numbered steps;
+- no emoji, exclamation mark or stock cheer (voice_problems): his voice is friendly and plain.
 A Slack-style fence counts as a block too: "```Goal: ..." opening with content, "...```" closing at a
 line's end, and a one-line "```text```".
 
@@ -356,9 +357,23 @@ def line_words(line: str) -> int:
     return 0 if URL_ONLY.match(body) else len(body.split())
 
 
+# His voice in a message sent as him: friendly, plain, no pep. Only what words alone show; a cold text needs the writer's eye.
+PEP = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u2712\u2719-\u27BF\u2B50\u2B55]|(?<![\w:/])[:;]-?[)(DPp](?!\w)|(?<![\w:/])<3(?!\d)|(?<![\w:]):[a-z][a-z_+-]+:(?![\w:])"
+                 r"|(?<=[\w)\]\"'’])!+(?!=)|\b(?:i['’]?m|i am|we['’]?re|we are|more than|only too)\s+(?:\w+\s+)?happy to\b|\bhappy to (?:help|finish|take|do|jump)\b"
+                 r"|\bwhatever['’]?s (?:easier|easiest|best)\b", re.I)
+
+
+def voice_problems(text: str) -> list[str]:
+    """Emoji, exclamation marks and stock cheer in the human part (references/tldr-report-formats.md § His voice)."""
+    body = "\n".join(ln for ln in human_lines(text or "") if not ln.startswith(">"))
+    body = re.sub(r"https?://\S+|<![^>]*>", " ", CODE_SPAN.sub(" ", body))
+    hits = list(dict.fromkeys(m.group(0) for m in PEP.finditer(body)))
+    return ["words he doesn't use when he writes to someone: " + ", ".join(hits[:4]) + "; write it plain and friendly"] if hits else []
+
+
 def problems(text: str) -> list[str]:
     lines = counted_lines(text)
-    found = action_needed_problems(text) + markdown_table_problems(text)
+    found = action_needed_problems(text) + markdown_table_problems(text) + voice_problems(text)
     n_words = sum(len(ln.split()) for ln in lines)
     if len(lines) > MAX_LINES or n_words > MAX_WORDS:
         found.append(f"{len(lines)} lines and {n_words} words, over the cap of {MAX_LINES} lines "

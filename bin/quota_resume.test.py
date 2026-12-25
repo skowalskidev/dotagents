@@ -236,6 +236,17 @@ def test_reset_message_codex_and_no_paid_env():
     utc = qr.parse_usage_text('Current week (all models): 93% used · resets Dec 12, 11am (UTC)')
     check(utc.get('seven_day', {}).get('resets_at') == 1797073200,
           'the UTC machine form "Dec 12, 11am (UTC)" is the same Sat 12 Dec 11:00 UTC: %r' % (utc,))
+    day = qr.parse_usage_text('Current session: 12% used · hour 2 of 5 · resets 3:45am\n'
+                              'Current week (all models): 93% used · day 7 of 7 · resets Dec 12 at 6pm (Asia/Bangkok)\n'
+                              'Current week (Fable): 2% used · resets Dec 12 at 6pm (Asia/Bangkok)')
+    check(day.get('seven_day') == {'pct': 93.0, 'resets_at': 1797073200} and day.get('five_hour', {}).get('pct') == 12.0,
+          'a part between the number and the reset does not hide either: %r' % (day,))
+    try:
+        new = qr.parse_usage_text('Current week (all models): 93% used · renews Dec 12 at 6pm (Asia/Bangkok)')
+    except ValueError:
+        new = 'unreadable'
+    check(new == 'unreadable', 'a weekly line in new words is an unreadable meter, never an empty one: %r' % (new,))
+    check(qr.parse_usage_text('You are using an API key') == {} == qr.parse_usage_text(''), 'a text without a weekly line is no fault')
     os.environ['QUOTA_NOW'] = str(T0)
     os.environ['ANTHROPIC_API_KEY'] = 'x'
     os.environ['OPENAI_API_KEY'] = 'x'
@@ -468,6 +479,24 @@ def test_each_login_keeps_its_own_meter():
         check(worker.call_count == 0, 'a fresh meter of this login starts no reader')
 
 
+def test_an_older_chat_never_lowers_the_number():
+    import quota_resume as qr
+    week, five = T0 + 5 * 86400, T0 + 3600
+    old = {'accounts': {str(week): {'windows': {'five_hour': dict(pct=60, resets_at=five), 'seven_day': dict(pct=95, resets_at=week)},
+                                    'read_at': T0 - 900, 'account': 'one@shop.test'}}}
+    os.environ['QUOTA_NOW'] = str(T0)
+
+    def read(pct5, reset5, pct7, sure=False):
+        row = qr.account_readings(old, {'five_hour': dict(pct=pct5, resets_at=reset5), 'seven_day': dict(pct=pct7, resets_at=week)},
+                                  'one@shop.test', sure)[str(week)]
+        return row['windows']['five_hour']['pct'], row['windows']['seven_day']['pct'], T0 - row['read_at']
+    check(read(20, five, 79) == (60, 95, 900), 'an older chat changes neither the number nor its time: %r' % (read(20, five, 79),))
+    check(read(20, five - 18000, 79) == (60, 95, 900), 'a five hours that ended earlier is older too')
+    check(read(61, five, 96) == (61, 96, 0), 'a higher number is the newer one')
+    check(read(3, five + 18000, 95) == (3, 95, 0), 'the next five hours start low')
+    check(read(20, five, 79, sure=True) == (20, 79, 0), 'a number asked for just now counts as it is')
+
+
 def test_a_switch_of_login_takes_the_meter_the_stop_and_the_timers_along():
     """25 Dec 2026: after a switch idle sessions kept the old login's 95% stop and its reset, and another profile's login that reset
     two hours earlier was read as this one's room."""
@@ -535,7 +564,7 @@ def test_a_switch_of_login_takes_the_meter_the_stop_and_the_timers_along():
     def short(qr):
         saved = qr.read_json(qr.reading_file(''), {})
         qr.save_checkpoint(row)
-        qr.record_reading('', {'five_hour': dict(pct=86, resets_at=T0 + 3600), 'seven_day': dict(pct=10, resets_at=sat)}, 's2')
+        qr.record_reading('', {'five_hour': dict(pct=86, resets_at=T0 + 3600), 'seven_day': dict(pct=10, resets_at=sat)}, 's2', sure=True)
         out = [at for _, at in qr.follow_login('')]
         qr.write_json(qr.reading_file(''), saved)
         return out
@@ -610,6 +639,7 @@ def main():
                test_a_codex_run_is_judged_on_the_codex_meter, test_post_only_submits_identity, test_warm_post_avoids_worker_and_drains_once,
                test_a_pending_switch_is_named_every_half_hour_until_it_is_done, test_each_login_keeps_its_own_meter,
                test_a_meter_log_that_cannot_be_written_never_stops_the_reading,
+               test_an_older_chat_never_lowers_the_number,
                test_a_switch_of_login_takes_the_meter_the_stop_and_the_timers_along):
         fn()
     print('quota_resume.test.py: %s' % ('FAIL (%d)' % len(FAILURES) if FAILURES else 'ok'))
