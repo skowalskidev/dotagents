@@ -2433,6 +2433,10 @@ def delivery_contract():
             check(False,'a smoke passed before any successful deploy')
         except ValueError:
             pass
+        try:
+            ob.product_smoke(root,1,'fail','edge logs 17:08 UTC show no deal step',merged+4*3600)
+            check(False,'a failed smoke was recorded without saying whether our own logging is at fault')
+        except ValueError as e: check('logging fault' in str(e),f'the refusal does not name the three words: {e}')
         for number,evidence in ((5,'the screen opened and showed the list'),(1,'ok')):
             try:
                 ob.product_smoke(root,number,'pass',evidence,merged+4*3600)
@@ -2441,7 +2445,7 @@ def delivery_contract():
                 pass
         ob.product_smoke(root,1,'pass','edge logs 17:08 UTC show each of the five steps twice',merged+8*3600)
         check(states()['1']=='closed','a recorded passing smoke left the merge open')
-        ob.product_smoke(root,3,'fail','edge logs 17:08 UTC show no deal step',merged+8*3600)
+        ob.product_smoke(root,3,'fail','real: edge logs 17:08 UTC show no deal step',merged+8*3600)
         # A merge that joins an open one, a re-run that repairs a deploy, and a Smoke line added later are all read.
         with patch.object(ob,'register'):
             ob.note_product_merges(root,[pr(7,merged+36*3600)])
@@ -2450,7 +2454,7 @@ def delivery_contract():
         end=tick(merged+37*3600)
         check(ids(end)==['#2 deploy failed','#3 smoke failed','#4 smoke not recorded','#5 has no Smoke line','#6 has no deploy result'],f'overdue merges: {ids(end)}')
         check(end['values']['observed']==1 and end['values']['missing']==5,f"open merges were not counted: {end['values']}")
-        ob.product_smoke(root,1,'fail','edge logs 18:08 UTC show one step missing',merged+38*3600)
+        ob.product_smoke(root,1,'fail','not known yet: edge logs 18:08 UTC show one step missing',merged+38*3600)
         check(states()['1']=='open','a later failing smoke did not reopen the merge')
         shown={r['pr']:r for r in ob.collect(root,now=merged+39*3600)[0] if r.get('source')=='product'}
         check(shown['1'].get('smoke_failed') and not shown['4'].get('smoke_failed'),'a recorded fail is not told from a missing result')
@@ -3067,6 +3071,9 @@ def after_merge_contract():
     read=[(x['text'],x['proof']) for x in ob.tldr_steps(body)]
     check(read==[('Paste the new list text into the shop listing.','Check: the listing shows the new text.'),('Ship the next app versions with the next release.','')],
           f'the Deploy TLDR steps: {read}')
+    keyed=ob.tldr_steps('## Deploy TLDR\n\n1. Merge this PR.\n\nMissing key: SHOP_TOKEN | Dana | the vault | the new price source\n**Missing key:** half a line\n')
+    check([(x['text'],x['proof']) for x in keyed]==[('Remind Dana to add the key SHOP_TOKEN (the vault), once a day until it is there','the key works: the new price source')],
+          f'a missing key left no reminder: {keyed}')
     check(ob.tldr_smokes(body)==['Smoke: open the page.','Smoke: look once more.'],'the Smoke lines moved')
     check([ob.tldr_steps('1. Set it.'),ob.tldr_steps(None)]==[[],[]],'a body without a Deploy TLDR produced a step')
     bodies={1:'## Deploy TLDR\n\n1. Merge.\n   - Smoke: open the list.\n',2:body,3:'## Deploy TLDR\n\n1. Merge.\n2. Fill the board.\n',

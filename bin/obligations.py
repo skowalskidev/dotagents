@@ -1336,6 +1336,7 @@ CALLED_DONE_S = 3*86400     # the daily check looks at merges of the last three 
 AFTER_MERGE_GAP_S = 600     # steps and checks fall due one by one: at most one message in ten minutes
 STEP_ITEM = re.compile(r'(?m)^ {0,2}\d{1,2}[.)][ \t]+')
 STEP_PROOF = re.compile(r'^[\s*+>`\-]*(?:\[[ xX]\][\s*`]*)?(check|smoke|rollback)\b', re.I)
+MISSING_KEY = re.compile(r'(?i)^missing key:\s*([^|]+)\|([^|]+)\|([^|]+)\|(.+)$')  # references/git-pr-deploy.md § Merge before the key is there
 STEP_TICKED = re.compile(r'^[\s*]*(?:\[[xX]\]|✅|~~)')
 STEP_VERB = re.compile(r'(?i)^(?:tell|reply|respond|answer|send|message|dm|email|notify|announce|post|publish|submit|paste|update|set|'
                        r'turn|switch|flip|enable|disable|deploy|release|run|backfill|fill|remove|delete|close|watch|check|verify|add|arm|'
@@ -1372,6 +1373,11 @@ def tldr_steps(body):
         said=step_words(' '.join(x.strip(' -+>') for x in text))
         if said and not re.match(r'(?i)(?:then )?(?:merge|squash|queue|enqueue)\b',said):
             out.append(dict(text=said[:200],proof=check[:200]))
+    for line in section.splitlines():
+        named=MISSING_KEY.match(step_words(line.strip(' -+>')))
+        if named:
+            key,who,where,works=(x.strip(' .') for x in named.groups())
+            out.append(dict(text=f'Remind {who} to add the key {key} ({where}), once a day until it is there'[:200],proof=('the key works: '+works)[:200]))
     return out
 
 
@@ -1820,7 +1826,9 @@ def watch_next(item,check,failed):
                exposed_at=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(watch['since'])),mitigation_mode='manual')
     return (f"{bad}Watch check {watch_label(delivery,check)} ({at} of {len(watch['checks'])}) of {item['repo']}#{number}. Read production "
             'read-only, outside :20-:35: references/git-pr-deploy.md § Live request path after every switch flip, steps 1-2, for what the PR '
-            'changed, judged by § Guarded rollout against the same hour before the deploy. For each rollout template registered for this PR '
+            'changed, judged by § Guarded rollout against the same hour before the deploy. '
+            'Count too, for each button and step on the screens it changed, how many of the people who saw it got past it. '
+            'For each rollout template registered for this PR '
             f'send DATA REQUEST query template:<id> with checkpoint-minutes {watch_label(delivery,check)[1:-4]} (references/connectors-setup.md '
             f'§ Remote data requests); its signed result reaches bin/guarded_rollback.py by itself, which alone decides. Scope: {json.dumps(scope)}. '
             f'Then record: {record}')
@@ -2001,12 +2009,18 @@ def product_watch(root,number,result,evidence,source,window,kind='',now=None):
     return f"#{number} watch {result} {'was already on record, kept once' if again else 'recorded'} by {reader}; {said}"
 
 
+FAULT_WORD = re.compile(r'(?i)\b(?:real|logging fault|not known yet)\b')
+
+
 def product_smoke(root,number,result,evidence,now=None):
     """Record what a merged PR's Smoke lines showed on production. A pass needs its deploy to have succeeded."""
     common=product_root(root)
     now=time.time() if now is None else now
     if len(evidence.split())<4:
         raise ValueError('evidence must say what was read on production and what it showed')
+    if result=='fail' and not FAULT_WORD.search(evidence):
+        raise ValueError('a fail says which it is: "real", "logging fault" or "not known yet", from a second signal our own logging does '
+                         'not write (references/git-pr-deploy.md, step 5 of the smoke after a deploy)')
     with store_lock(common):
         item=next((r for r in store_state(common)[0].values() if r.get('source')=='product' and r.get('pr')==str(number)
                    and r.get('landed_at')),None)
