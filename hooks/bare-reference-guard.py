@@ -236,7 +236,8 @@ def advice(refs: list[str]) -> str:
 
 
 def record_observation(payload):
-    """Record counts from an actual delivered reply, never its private text."""
+    """Record counts from an actual delivered reply, never its private text. A link the screen added (hooks/link-display.py) counts,
+    by the rule of bin/noticed.py; the start of the chat's id finds the reply behind a miss."""
     if not isinstance(payload, dict) or payload.get('hook_event_name') != 'Stop':
         return
     text = final_message(payload)
@@ -246,11 +247,15 @@ def record_observation(payload):
         return  # A reply without references is not a real-use opportunity.
     import time
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'bin'))
+    import noticed
     import orchestrator_log
-    missing=len(bare_references(text))
+    chat, now = str(payload.get('session_id') or ''), time.time()
+    bare = bare_references(text)
+    left = noticed.still_bare(bare, chat, now, noticed.shown_links(now - noticed.SHOWN_S))
+    missing = sum(ref in left for ref in bare)  # each mention counts, as before
     unavailable=sum(stripped.startswith(UNAVAILABLE,m.end()) for m,_ in refs)
     orchestrator_log._append([dict(t='status-links-observed', policy_id='per-mention-v1',
-        epoch=time.time(), unlinked=missing, unavailable=unavailable, fully_linked=missing==0 and unavailable==0)],
+        epoch=now, chat=chat[:8], unlinked=missing, unavailable=unavailable, fully_linked=missing==0 and unavailable==0)],
         orchestrator_log.log_path())
 
 

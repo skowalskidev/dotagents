@@ -515,7 +515,11 @@ def shared_readings(start, end, root=CONFIG, state=None):
     got = newest(log, lambda r: r.get("t") == "reuse-kpi")
     out[5] = _reading(5, unread="no reuse-kpi row in 2 days") if not got else _reading(
         5, round(100 * (got["prs"] - got["gap"]) / got["prs"]) if got["prs"] else None, none="no PR to judge")
-    out[6] = _reading(6, unread="no log holds marks of each point by a second reader")
+    try:  # a point counts once somebody who didn't build it saw it work; one nobody marked is no match (ask_audit.mark refuses the builder)
+        got = ask_audit.score_now(end)
+        out[6] = _reading(6, round(100 * got["works"] / got["total"]) if got["total"] else None, unread="" if got["total"] else "no point is on record")
+    except (OSError, ValueError, KeyError) as e:
+        out[6] = _reading(6, unread=f"marks of the points: {type(e).__name__}")
     verdicts = Path(os.environ.get("AGENT_VERDICT_STATE") or state / "verdicts.jsonl")
     got = newest(verdicts, lambda r: r.get("kind") == "replies")
     out[7] = _reading(7, unread="no `kpi_verdict.py replies` row in 2 days") if not got else _reading(
@@ -532,7 +536,12 @@ def shared_readings(start, end, root=CONFIG, state=None):
         else:
             out[10] = _reading(10, round(100 * sum(not kpi_names_missing(x) for x in lines) / len(lines)) if lines else None,
                                none="nothing landed")
-    out[9] = _reading(9, unread="no log counts rules written twice")
+    try:
+        import config_text
+        twice = config_text.RULE_LISTS["two-owners"][1]
+        out[9] = _reading(9, sum(map(twice, config_text.read_rule_map(root)[2])))
+    except (OSError, ValueError, KeyError, SystemExit) as e:
+        out[9] = _reading(9, unread=f"rule map: {type(e).__name__}")
     return out
 
 
@@ -639,7 +648,8 @@ def log_day(date, rows, now=None):
         import orchestrator_log
         got = ask_audit.score_now(now)
         orchestrator_log._append([{"t": "day-kpi-run", "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now or time.time())),
-                                   "day": date, "chats": len(rows), "works": got["works"], "total": got["total"]}],
+                                   "day": date, "chats": len(rows), "works": got["works"], "total": got["total"],
+                                   "unread": sum(1 for x in (rows[0]["ten"] if rows else {}).values() if x.get("unread"))}],
                                  orchestrator_log.log_path())
     except Exception:  # noqa: BLE001
         pass

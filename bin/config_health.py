@@ -790,7 +790,7 @@ def main(argv=None) -> int:
     o.add_argument("part")
     o.add_argument("--owner", required=True)
     o.add_argument("--next", required=True, dest="step")
-    sub.add_parser("open")
+    sub.add_parser("open").add_argument("--json", action="store_true", help="the last scan as it was written")
     a = ap.parse_args(argv)
     if a.cmd == "own":
         print(own(a.part, a.owner, a.step))
@@ -801,6 +801,9 @@ def main(argv=None) -> int:
         except (OSError, ValueError):
             print("no scan yet: run config_health.py scan")
             return 1
+        if a.json:
+            print(json.dumps(state))
+            return 0
         print("\n".join(f"- {_line(p)}" for p in state["parts"].values()) or "no open repair items")
         return 1 if unowned(state) else 0
     if a.cmd == "scan":

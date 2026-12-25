@@ -10,7 +10,8 @@ other machines hold for the commit (at most 5 s, never one he put to rest), besi
 them counts, and one that gave no answer is named.
 His own signed order for the pull request carries the merge past a missing or open record: one row `merge-note`, one line, and
 an open row for the area that runs the checks. Only changed files of money, access or data still hold it, with a seen failure or an
-open finding; missing evidence and the name of a row never do, no result at all is an alert. An order counts for the repository it names,
+open finding; missing evidence and the name of a row never do. An alert says so when there is no result at all, and when a walk or a
+regression table records a FAIL. An order counts for the repository it names,
 from whichever project he typed it in, and waits only for what a record says (decision_ledger.order_waits). Each hold on his
 order leaves a row `merge-order-held` and a row due now for the config lead, which closes once the merge is seen. merge_record.HIS_ORDER_HOLDS set to False makes
 each of these holds a note and an alert. Only repositories whose pull requests are followed or checked here are judged

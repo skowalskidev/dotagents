@@ -1494,6 +1494,7 @@ names the missing key. No key, no error for a user.
 since);** that list is what the project's monitoring bot reads: it looks every hour and reminds the owner once a day, later once a week.
 **Only a project without such a list writes one line in the Deploy TLDR: `Missing key: <name> | <who adds it> | <where> | <what
 works once it is there>`,** and opens a reply watch for that person (`references/planning-and-tracking.md` § Reply watches).
+The merge check opens one row from that line, owned until the key works (`bin/obligations.py` tldr_steps).
 **DON'T hold the PR open for the key, and DON'T close the row when the PR merges:** it closes when the key works.
 **DO hold a PR whose merge would itself start using an existing key or access in a new place until Simon says yes:** that is a
 permission, not a missing key, and an earlier "merge when ready" does not cover it. EXAMPLE: a second job that would read a bot's
@@ -1755,6 +1756,13 @@ Simon's words, 15 Dec 2026: "remember that the post deploy smoke and watch shoul
   the PR, or the Orchestrator when one of our sessions merged it, sets the switch to 0, else merges that revert at
   once through the normal queue under Simon's standing rollback order. No native proof of the merge: the row says
   so, and only the Orchestrator may act, after it reads `merged_by` on GitHub.
+Simon's words, 25 Dec 2026: "there should be regression protection after deployment eg if people cannot get past or click certain
+buttons compared with prior data".
+
+- **DO count at every check, for each button and step on the screens the change touched, how many of the people who saw it got
+  past it,** beside the same hours before the deploy. EXAMPLE: 200 people open the pay screen and 60 press Pay before the deploy; after
+  it 190 open it and 4 press Pay. That is a fail, though no error was logged. TEST: each check's evidence names the button, both
+  counts and both windows, or says that nothing on a screen changed.
 **DON'T count the smoke as the watch,** don't record a check nobody read, and don't revert on one reading.
 EXAMPLE: a PR deployed at 23:10 is due at 23:25, 00:10, 01:10, 03:10 and 07:10. Nobody reads 00:10: it is reported at 00:40.
 TEST: `bin/obligations.test.py` deploy_watch_contract.
@@ -1866,6 +1874,7 @@ before reporting done.** "Merged" is not "live".
    fault` or `not known yet`, with what was read. A logging fault gets its fix and the change goes back on
    by its own rollout; a real one keeps the change off until the fix is seen working in production.
    TEST: no report of a switched-off change names a cause without one of the three words and two signals.
+   `obligations.py product-smoke --result fail` refuses evidence without one of the three words.
 
 **DO hand Simon only the step that needs a device or account only he has** (e.g. a real phone), after
 running every mechanically checkable step, with that step's expected result.
