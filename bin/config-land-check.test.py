@@ -11,11 +11,14 @@ gets one retry and a named failure gets one confirming rerun.
 import importlib.util
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -2072,6 +2075,29 @@ def mod_names(line):
     return kpi.kpi_names_missing(line)
 
 
+PARTS = 3  # one after another the cases need about ten minutes on a busy Mac, past the check's own limit (25 Dec 2026)
+
+
+def end_with_parent(parent):
+    """A part whose starter was stopped at a time limit stops as well."""
+    while os.getppid() == parent:
+        time.sleep(1)
+    os._exit(1)
+
+
+def in_parts(cases):
+    with ThreadPoolExecutor(PARTS) as pool:
+        done = list(pool.map(lambda part: subprocess.run([sys.executable, __file__, str(part)], text=True, stdin=subprocess.DEVNULL,
+                                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT), range(PARTS)))
+    passed = sum(int(n) for d in done for n in re.findall(r"^config-land-check: (\d+) cases passed$", d.stdout, re.M))
+    bad = [d.stdout for d in done if d.returncode]
+    if bad or passed != cases:
+        print("\n".join(bad) or f"FAIL: {passed} of {cases} cases ran")
+        return 1
+    print(f"config-land-check: {cases} cases passed")
+    return 0
+
+
 def main():
     tests = [test_a_kpi_line_names_all_ten_only_on_work_written_under_the_rule, test_a_change_to_the_open_asks_check_needs_its_saved_cases, test_the_preview_runs_the_added_package_gate_too, test_quotes_land_as_text_without_private_details, test_config_text_preserves_words_over_the_whole_landing_range, test_instruction_sentences_preserve_whole_obligations, test_reworded_records_ignore_unprotected_files, test_record_suggestions_are_exact_complete_and_unapproved,
              test_diff_preflight_names_missing_receipts, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_mainstream_landing_logging_failure_is_isolated, test_acceptance_requires_named_pass_not_only_suite_exit_zero, test_mainstream_receipt_and_upfront_inventory_are_required, test_landing_requires_bounded_outcome_and_observe_fields, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_that_adds_a_part_needs_a_glossary_row, test_every_kind_of_new_name_is_judged_and_only_new_ones, test_the_shipped_glossary_has_a_term_a_meaning_and_a_source_per_row, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_a_code_landing_without_a_reuse_table_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks,
@@ -2087,7 +2113,11 @@ def main():
              test_a_recorded_pass_on_the_same_tree_is_reused, test_a_pass_on_another_tree_or_a_stale_one_runs_the_suite,
              test_a_landing_records_its_own_pass, test_a_branch_checked_before_queuing_is_not_checked_again, test_a_timeout_under_load_retries_once,
              test_load_timeout_criteria_are_retried_alone, test_nested_fail_lines_are_not_criteria_and_empty_retry_cannot_pass, test_a_preland_flake_passes_its_rerun_and_a_real_break_does_not]
-    for test in tests:
+    if len(sys.argv) == 1:
+        return in_parts(len(tests))
+    part = int(sys.argv[1])
+    threading.Thread(target=end_with_parent, args=(os.getppid(),), daemon=True).start()
+    for test in tests[part::PARTS]:
         try:
             test()
         except Exception as e:  # a crash in one case is a failure, not a skipped suite
@@ -2095,7 +2125,7 @@ def main():
     if FAILS:
         print("\n".join(f"FAIL: {f}" for f in FAILS))
         return 1
-    print(f"config-land-check: {len(tests)} cases passed")
+    print(f"config-land-check: {len(tests[part::PARTS])} cases passed")
     return 0
 
 
