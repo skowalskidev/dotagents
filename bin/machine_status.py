@@ -516,7 +516,7 @@ def snapshot(since):
     details = {}
     def detail(t):
         import machine_allocator
-        if t["address"].rpartition("/")[0] in machine_allocator.ruled_out():
+        if t["address"].rpartition("/")[0] in machine_allocator.left_alone():
             return t["address"], {}
         code, raw = run(["hc", "get", t["address"], "--json"], 3)
         try:
@@ -582,7 +582,7 @@ def fleet(previous=None):
             machines, error = [], "Herdr machine discovery unreadable"
     now = time.time()
     import machine_allocator
-    out_of_bounds = machine_allocator.ruled_out()
+    out_of_bounds = machine_allocator.left_alone()
     tasks = [("local", None)] + [(m["name"], m) for m in machines if m["name"] not in out_of_bounds]
     source = Path(__file__).read_text()
     def probe(item):
@@ -602,7 +602,7 @@ def fleet(previous=None):
         rows = dict(pool.map(probe, tasks))
     for m in machines:
         if m["name"] in out_of_bounds:
-            rows[m["name"]] = {"machine": m["name"], "unknown": "ruled out in the registry, not measured"}
+            rows[m["name"]] = {"machine": m["name"], "left_alone": True, "unknown": out_of_bounds[m["name"]] + ", not measured"}
     if error:
         rows["discovery"] = {"machine": "discovery", "unknown": error}
     return rows

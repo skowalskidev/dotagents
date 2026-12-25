@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """worker_launch.py: the standing order picks codex; a failed codex start falls back to claude and is logged."""
 import argparse
+import atexit
 import hashlib
 import json
 import os
@@ -13,6 +14,7 @@ import io
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import herdr_fake  # noqa: E402
 import worker_launch  # noqa: E402
 
 os.environ['AGENT_SEATS'] = '[]'  # no case reads the live fleet's roles
@@ -113,6 +115,8 @@ os.environ['AGENT_OUTCOME_STATE'] = str(Path(home)/'outcomes.json')
 registry = Path(home) / 'machines.json'
 os.environ['AGENT_MACHINE_REGISTRY'] = str(registry)
 os.environ['HOME'] = home
+herdr = herdr_fake.Herdr().__enter__()  # the real hc would start a server for this home, and nobody would stop it
+atexit.register(herdr.__exit__)
 (Path(home) / '.agents' / '.git').mkdir(parents=True)
 log = Path(home) / '.agents' / '.git' / worker_launch.LOG
 

@@ -35,6 +35,8 @@ DO stop and ask the parent when a safety check says STOP or refuses a value. DON
 
 Worker file operations: inspect exact task-owned targets before cleanup. Use literal delete paths or quote EVERY variable expansion as "${VAR:?}" (for example, rm -f "${OUT:?}"/*.png). An unset or empty variable must abort. Follow references/code-best-practices.md, Agent-written shell. Keep native permissions active; never approve a prompt, widen permissions or retry a denied write/delete through another tool.
 
+DO delete your temporary files as soon as their data is safe, by exact path, in a command that does nothing else: `references/code-best-practices.md`, Agent-written shell.
+
 ## Finish
 
 DO run end-of-session learning using `references/session-performance.md` § End-of-session learning. Intake records a supervisor-written brief as `empty`; never write the supervisor's learning note. Verify `session_learning.py covered <session id>` before cleanup.

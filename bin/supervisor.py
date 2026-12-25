@@ -67,6 +67,7 @@ never arguments. Standard library only; Python 3.9+.
 """
 import argparse
 import contextlib
+import datetime as dt
 import fcntl
 import hashlib
 import json
@@ -510,7 +511,7 @@ def requeue_worker(prop: dict, t: float, kill_term=None) -> str:
 # per-kill human approval. Policy, the merge-queue shape (one serial owner; a duplicate or a stuck holder leaves):
 #   - a lander that also has its branch in the marshal queue is a duplicate: the marshal lands it; propose its stop;
 #   - the suite-lock holder with under LANDER_MIN_CPU_S of CPU in LANDER_STALL_MIN while another lander or the
-#     marshal's queue waits is stuck: propose its stop;
+#     marshal's queue waits is stuck: propose its stop; a suite at work on another machine is not stuck;
 #   - anything making progress, the marshal and the marshal's own lander are kept; another live session's lander
 #     is logged `due` for that session's own turn; an ended session's lander is reported, never stopped.
 # The owning session's agent runs `supervisor.py apply <id>` visibly; the permission system reviews that kill.
@@ -577,6 +578,13 @@ def read_json(path: Path):
         return None
 
 
+def works_elsewhere(info: dict, t: float) -> bool:
+    """The suite runs on another machine and its processor time there grew in the last LANDER_STALL_MIN (config-land-check.py)."""
+    with contextlib.suppress(KeyError, TypeError, ValueError):
+        return t - dt.datetime.fromisoformat(info["remote"]).timestamp() < LANDER_STALL_MIN * 60
+    return False
+
+
 def landers(t: float, session: str, live: dict, procs: dict, dry: bool, holders_fn=None, cwd=None, cpu=None,
             branch=None) -> list:
     holders_fn, cwd, cpu, branch = holders_fn or holders_of, cwd or cwd_of, cpu or cpu_seconds, branch or branch_of
@@ -623,7 +631,7 @@ def landers(t: float, session: str, live: dict, procs: dict, dry: bool, holders_
             rows = samples[f"{pid}:{procs[pid]['name']}"]
             then = [r for r in rows if t - r[0] >= LANDER_STALL_MIN * 60]
             waiting = [p for p in pids if p != pid] or (queued and marshal_tree)
-            if then and waiting and rows[-1][1] - then[-1][1] < LANDER_MIN_CPU_S:
+            if then and waiting and rows[-1][1] - then[-1][1] < LANDER_MIN_CPU_S and not works_elsewhere(info, t):
                 reason = (f"holds the suite lock with {rows[-1][1] - then[-1][1]:.1f} CPU s in "
                           f"{round((t - then[-1][0]) / 60)} min while another lander waits")
         if not reason:

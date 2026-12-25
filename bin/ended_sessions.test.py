@@ -21,6 +21,18 @@ import ended_sessions as e  # noqa: E402
 spec = importlib.util.spec_from_file_location("_session_reaper", BIN / "session-reaper.py")
 reaper = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(reaper)
+
+
+# 25 Dec 2026: a wake pass in a test found a real terminal, sent its Orchestrator a message and changed its label. No call of a
+# test reaches the real `hc`; one that needs an answer gives it itself.
+REAL_HC = []
+reaper.hc = lambda *args, **_: REAL_HC.append(args) or (-1, None)
+
+
+def tearDownModule():
+    if REAL_HC:
+        raise AssertionError("a test asked the real hc: %s" % REAL_HC[:5])
+
 ENDED, LIVE = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
 HOUR = 3600
 
@@ -598,7 +610,8 @@ class Trigger(unittest.TestCase):
                                  {"name": "box-1", "herdr": "box", "local": False, "runs": runs}]}
         self.assertEqual((ma.ruled_out(registry(["none"])), ma.ruled_out(registry(None))), ({"box", "box-1"}, set()))
         with tempfile.TemporaryDirectory() as tmp, patch.object(reaper, "STATE", Path(tmp)), patch.object(reaper, "log"), \
-                patch.object(reaper, "relay_handoffs", return_value=[]), patch.object(e, "named_here", return_value={"x"}):
+                patch.multiple(reaper, relay_handoffs=lambda *_: [], relay_ended=lambda *_: [], relay_lost=lambda *_: []), \
+                patch.object(e, "named_here", return_value={"x"}):
             for runs, reached in ((["none"], False), (None, True)):
                 started = []
                 with patch.object(ma, "read_registry", return_value=registry(runs)):

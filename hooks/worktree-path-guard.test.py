@@ -32,6 +32,7 @@ def expect(label, got, want):
 
 
 with tempfile.TemporaryDirectory() as tmp:
+    tmp = os.path.realpath(tmp)  # macOS hands out a link; the guard names the folder itself
     live = Path(tmp) / "live"
     (live / "rules").mkdir(parents=True)
     (live / "work").mkdir()

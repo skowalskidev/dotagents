@@ -1083,6 +1083,30 @@ def sleep_step(order,row,term,info,receipt,target,data,scope):
         # Reconcile the exact birth from the original machine's complete inventory.
 
 
+HANDOVER_GAP_S = 60       # one look at the quiet machine a minute at most
+HANDOVER_S = 1800         # a move not begun half an hour after his order stays undone until the machine wakes
+MOVING = ('prepared','launching','launched','awaiting-pickup','closing')   # two terminals may exist: this one is always finished
+
+
+def end_handover(order, **said):
+    """The order stands; only its move is over. A newer order keeps its own."""
+    import fcntl
+    import machine_allocator as alloc
+    path = alloc.quiet_order_path()
+    with open(str(path)+'.lock','a') as file:
+        fcntl.flock(file,fcntl.LOCK_EX)
+        current = alloc.read_quiet(path)
+        if current.get('event_id') == order['event_id'] and current.get('handover_pending'):
+            current['handover_pending'] = False
+            alloc._write_rows(path,current)
+            if said:
+                alloc.log_rows([dict(t='sleep-handover-ended',at=alloc.now(),order=order['event_id'],**said)])
+
+
+def looked_at():
+    return quota_resume.state() / 'sleep-handover-looked'
+
+
 def cmd_sleep_handover(args):
     import machine_allocator as alloc
     import worker_launch as wl
@@ -1090,6 +1114,8 @@ def cmd_sleep_handover(args):
     data = alloc.read_registry()
     order = alloc.read_quiet(alloc.quiet_order_path())
     if not alloc.quiet_active(order) and not pending_retirements() and not pending_cancellations(order):
+        print('No sleep order stands, so there is nothing to hand over. His words become an order with '
+              'machine_allocator.py sleep-order.')
         return 0
     if alloc.this_role(data) != 'orchestrator':
         return alloc.REFUSED
@@ -1117,6 +1143,15 @@ def cmd_sleep_handover(args):
                 _, destination = wl.targets(target['name'],subprocess.run)
             except ValueError:
                 target = None
+        # 25 Dec 2026: three stopped workers kept a move open, so the machine he slept beside was asked 2,715 times in seven hours.
+        moves = sleep_rows(order).values()
+        if (not order.get('delivery_pending') and time.time() - (order.get('ordered_at') or 0) > HANDOVER_S
+                and not any(r['step'] in MOVING for r in moves)):
+            stay = sorted(r['address'] for r in moves if r['step'] not in ('closed','source-completed'))
+            end_handover(order,remaining=stay)
+            print('Sleep handover over: '+(', '.join(stay) or 'nothing')+' stays there, stopped, until the machine wakes.')
+            return alloc.BUSY if finish_retirements(data) else 0
+        looked_at().touch()
         listing = hc('exec','--on',native_source,'--','hc','ls','--all','--json')
         if listing.returncode:
             alloc.log_rows([dict(t='sleep-handover-held',at=alloc.now(),reason='source inventory unavailable')])
@@ -1175,13 +1210,7 @@ def cmd_sleep_handover(args):
                              gate_delivered=gate_delivered,complete=complete,owners_verified=complete and closed>0)])
         print(f'Sleep handover: {closed} verified, {completed} already completed, {remaining} retained, gate delivered={gate_delivered}.')
         if complete:
-            path=alloc.quiet_order_path()
-            with open(str(path)+'.lock','a') as file:
-                fcntl.flock(file,fcntl.LOCK_EX)
-                current=alloc.read_quiet(path)
-                if current.get('event_id')==order['event_id']:
-                    current['handover_pending']=False
-                    alloc._write_rows(path,current)
+            end_handover(order)
         return 0 if complete and not pending_releases and not cancellation_pending else alloc.BUSY
 
 
@@ -1424,7 +1453,8 @@ def pending_sleep_handover(order=None):
     import machine_allocator as alloc
     if order is None:
         order = alloc.read_quiet(alloc.quiet_order_path())
-    return bool(order and ((order.get('handover_pending') and alloc.quiet_active(order)) or pending_retirements() or pending_cancellations(order)))
+    due = looked_at().stat().st_mtime + HANDOVER_GAP_S <= time.time() if looked_at().exists() else True
+    return bool(order and ((order.get('handover_pending') and alloc.quiet_active(order) and due) or pending_retirements() or pending_cancellations(order)))
 
 
 def pending_rebalance():

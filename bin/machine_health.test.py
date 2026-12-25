@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -139,6 +140,44 @@ class Health(unittest.TestCase):
         self.assertEqual(results['offline'], 'skipped: machine not measured')
         self.assertFalse(any('kill' == arg for call in run.call_args_list for arg in call.args[0]))
 
+    def test_no_background_pass_contacts_a_machine_he_ordered_quiet(self):
+        """25 Dec 2026: the health pass read a machine half an hour after "nothing may run there until I'm awake"."""
+        import machine_allocator
+        import obligations
+        import quota_resume
+        machines = [{'name': 'bed', 'herdr': 'bed', 'state': 'ready'}, {'name': 'gone', 'herdr': 'gone', 'runs': ['none']},
+                    {'name': 'desk', 'herdr': 'desk', 'state': 'ready'}]
+        Path(self.tmp.name, 'machines.json').write_text(json.dumps({'machines': machines}))
+        order = Path(self.tmp.name, 'sleep-order.json')
+        listed = json.dumps({'machines': [{'name': m['name'], 'state': 'connected'} for m in machines]})
+        reached = []
+        def ran(argv, *a, **kw):
+            argv = list(argv)
+            if '--on' in argv:
+                reached.append(argv[argv.index('--on') + 1])
+            out = listed if argv[1:3] == ['machine', 'ls'] else '[]' if 'index' in argv else '{}'
+            return subprocess.CompletedProcess(argv, 0, out, '')
+        def everything():
+            reached.clear()
+            with patch('subprocess.run', side_effect=ran), patch.object(h.status, 'run', side_effect=lambda argv, *a, **kw: (0, ran(argv).stdout)), \
+                 patch.object(h.status, 'snapshot', return_value={}), patch.object(quota_resume, 'no_scheduler', return_value=False), \
+                 patch.object(quota_resume.shutil, 'which', return_value='/bin/hc'), patch.object(quota_resume, 'hc', side_effect=lambda *w, **kw: ran(['hc', *w])):
+                rows = h.status.fleet()
+                h.cleanup_machines({n: {} for n in ('bed', 'gone', 'desk')})
+                quota_resume.fanout(False)
+                with patch.object(obligations, 'registered', return_value=[]):
+                    obligations.index(['bed', 'gone', 'desk'])
+            return rows
+        order.write_text(json.dumps({'quiet': True, 'until': None, 'machine': 'bed', 'ordered_at': 1}))
+        rows = everything()
+        self.assertEqual(set(reached), {'desk'})
+        self.assertEqual(reached.count('desk'), 4, reached)  # status, cleanup, quota restart, index
+        self.assertIn('quiet on his order', rows['bed']['unknown'])
+        self.assertEqual([f['machine'] for f in h.findings({n: rows[n] for n in ('bed', 'gone')})], [], 'his own order raised an alert')
+        order.write_text(json.dumps({'quiet': False, 'machine': 'bed', 'ordered_at': 2}))  # he is awake
+        everything()
+        self.assertEqual(set(reached), {'bed', 'desk'})
+
     def test_setup_machine_beside_queued_work_is_a_loud_finding_with_the_resume_line(self):
         now = 1797850000.0
         machines = [{'name': 'box', 'state': 'setup', 'setup_reason': 'docker cap', 'setup_since': now - 3 * 3600},
@@ -213,6 +252,15 @@ class Health(unittest.TestCase):
         n = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(n)
         calls = []
+        import deps_update
+        import usage_history
+        # Left real until 25 Dec 2026: each run of this test asked for upgrades and wrote into his own KPI logs.
+        kpis = [patch.object(n, name, return_value='test') for name in dir(n) if name.endswith('_kpi')]
+        self.assertGreater(len(kpis), 3)
+        for real in [*kpis, patch.object(deps_update, 'nightly', return_value='test'), patch.object(usage_history, 'nightly', return_value='test'),
+                     patch.object(n.subprocess, 'run', side_effect=AssertionError('the test started a real program'))]:
+            real.start()
+            self.addCleanup(real.stop)
         with patch.object(herdr_update, 'scheduled', side_effect=lambda: calls.append('update') or {'status': 'test'}), \
                 patch.object(h, 'start_due', side_effect=lambda *a, **k: calls.append('health')), \
                 patch.object(n, 'learn', side_effect=lambda *a: calls.append('learn') or 0), \

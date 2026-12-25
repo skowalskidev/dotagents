@@ -104,11 +104,12 @@ def area_contract():
 
         def call(command, session="orch", tool="Bash", **extra):
             return {"hook_event_name": "PreToolUse", "tool_name": tool, "session_id": session, "tool_input": {"command": command}, **extra}
-        for payload in (call('hc send w1 "go on"'), call("gcloud logging read x"), call("", tool="mcp__supabase__execute_sql")):
+        for payload in (call('hc send w1 "go on"'), call("gcloud logging read x"), call("", tool="mcp__supabase__execute_sql"),
+                        call('python3 ~/.agents/bin/worker_launch.py --name fix "go"'), dict(call("", tool="SendMessage"), tool_input={"to": "w1", "message": "go on"})):
             out = run(payload, state, **env)
             check(out.get("permissionDecision") == "deny" and "t4" in out["permissionDecisionReason"], f"handed to the lead: {payload} {out}")
         lines = log.read_text().splitlines()
-        check([json.loads(line)["kind"] for line in lines] == ["worker-message", "production-read", "production-read"],
+        check([json.loads(line)["kind"] for line in lines] == ["worker-message", "production-read", "production-read", "worker-start", "session-message"],
               f"each refusal is one row: {lines}")
         check(not any("go on" in line for line in lines), "a row holds no text")
         for payload in (call('hc send t4 "go on"'), call("git status"), call('hc send w1 "x"', session="other"),

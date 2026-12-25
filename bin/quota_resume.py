@@ -765,10 +765,10 @@ def fanout(dry: bool) -> list:
     except (ValueError, AttributeError):
         return ['fan-out: hc machine ls unreadable']
     import machine_allocator
-    lines, out_of_bounds = [], machine_allocator.ruled_out()
+    lines, out_of_bounds = [], machine_allocator.left_alone()
     for name in machines:
         if name in out_of_bounds:
-            lines.append('%s: ruled out, not reached' % name)
+            lines.append('%s: %s, not reached' % (name, out_of_bounds[name]))
             continue
         cmd = ['python3', '.agents/bin/quota_resume.py', 'resume', '--summary'] + (['--dry-run'] if dry else [])
         try:

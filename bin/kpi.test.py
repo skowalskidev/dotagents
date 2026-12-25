@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """bin/kpi.py on a synthetic transcript: requests, turns, tools, repeats, stops, polls, rework."""
+import contextlib
+import io
 import importlib.util
 import json
 import sys
@@ -694,6 +696,18 @@ def test_ten_numbers_per_long_chat_and_the_line():
             kpi.PROJECTS, kpi.HISTORY, kpi.CONFIG = old
 
 
+def test_the_day_command_reaches_the_day_function():
+    """Until 25 Dec 2026 a local name in main hid it, so every `kpi.py day` and the nightly record ended in an error."""
+    asked, old = [], kpi.day
+    kpi.day = lambda *a: asked.append(a) or {"day": "2026-02-03", "rows": [], "cpuSeconds": 0}
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            check(kpi.main(["day", "--date", "2026-02-03", "--record", "--orchestrator", "aaaa1111"]) in (0, None), "the command ends well")
+    finally:
+        kpi.day = old
+    check(asked == [("2026-02-03", True, ["aaaa1111"])], f"asked {asked}")
+
+
 def test_a_number_missed_two_days_without_a_repair():
     def row(day, *missed, lead=True):
         return {"t": "day-kpi", "day": day, "orchestrator": lead, "ten": {str(n): {"miss": n in missed} for n in range(1, 11)}}
@@ -716,6 +730,7 @@ def test_a_kpi_line_names_all_ten():
 
 test_ten_numbers_per_long_chat_and_the_line()
 test_a_number_missed_two_days_without_a_repair()
+test_the_day_command_reaches_the_day_function()
 test_a_kpi_line_names_all_ten()
 test_answer_accuracy_slis()
 test_a_request_is_one_message_he_typed_counted_once_on_its_day()
@@ -795,5 +810,38 @@ def test_a_refused_message_reached_no_worker():
 
 
 test_a_refused_message_reached_no_worker()
+
+
+def test_the_daily_line_shows_the_first_item():
+    import finish_time
+    import noticed
+    rows = [dict(machine="a", first=[600, 60, 600], kept_here=[9, 9]), dict(machine="a", first=[120, 300, 600], kept_here=[2, 0]),
+            dict(machine="b", first=[60, 0, 400], kept_here=[1, 1]), dict(machine="c", first=None, kept_here=None)]
+    with mock.patch.object(noticed, "machine_reads", return_value=rows), mock.patch.object(finish_time, "far_promises", return_value=(1, 4)):
+        line = kpi.first_item_line(1000)
+    check(line == "first item waited 3 min, top 3 used 30% of machine time, 3 test runs kept off GitHub, 1 steps over an hour, "
+          "1 of 4 promised times over twice the sum", "the last reading per machine counts: " + line)
+    with mock.patch.object(noticed, "machine_reads", return_value=rows[3:]), mock.patch.object(finish_time, "far_promises", return_value=(0, 0)):
+        check(kpi.first_item_line(1000) == "first item: no step seen", "nothing measured is no zero")
+    with mock.patch.object(noticed, "machine_reads", side_effect=OSError), mock.patch.object(finish_time, "far_promises", return_value=(0, 0)):
+        check("unread" in kpi.first_item_line(1000), "an unreadable log is called unread")
+
+
+test_the_daily_line_shows_the_first_item()
+
+
+def test_the_daily_line_shows_the_counts_per_task():
+    import work_queue
+    task = dict(starts=2, false_starts=1, stopped=["x"], rework=0, over_min=None, waited_min=4)
+    role = dict(messages=3, slow=1, slowest_min=50)
+    with mock.patch.object(work_queue, "task_report", return_value=dict(tasks={"a": task}, roles={"b": role})):
+        check(kpi.task_line(1000) == "2 starts, 1 false, 1 stopped, 0 redone, 1 of 3 messages over 30 min without a logged step", "a figure no log holds is left out")
+    with mock.patch.object(work_queue, "task_report", return_value=dict(unread="OSError", roles_unread="OSError")):
+        check(kpi.task_line(1000) == "tasks: unread", "an unreadable log shows no 0")
+    with mock.patch.object(work_queue, "task_report", side_effect=ValueError):
+        check(kpi.task_line(1000) == "tasks: unread (ValueError)", "a failed read never breaks the line")
+
+
+test_the_daily_line_shows_the_counts_per_task()
 print(f"\n{'ALL PASSED' if not FAILS else str(len(FAILS)) + ' FAILED'}")
 sys.exit(1 if FAILS else 0)

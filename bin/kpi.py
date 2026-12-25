@@ -147,7 +147,7 @@ def executed(cmd):
 def is_poll(cmd):
     """A wait done by re-reading: a loop on a background task's output file, or a sleep loop around a status
     read. The event-driven waits replace it: the harness notification, `hc wait --children any|all`,
-    `hc wait <t>`, `gh run watch`, `gh pr checks --watch`, `gh pr merge --auto`. Judged on
+    `hc wait <t>`, `pr-ci-wait.py --any run:<id>` or `--pr <n>`, `gh pr merge --auto`. Judged on
     shell_code, so a heredoc a program reads as data never counts."""
     cmd = shell_code(cmd)
     return bool((TASK_OUTPUT.search(cmd) and WAIT_LOOP.search(cmd))
@@ -662,7 +662,42 @@ def day_line(chat="", now=None):
         works = ask_audit.works_line(ask_audit.score_now(now))
     except (OSError, ValueError, KeyError) as e:
         works = f"works in real use: unread ({type(e).__name__})"
-    return f"KPIs yesterday: {ten}; {works}."
+    return f"KPIs yesterday: {ten}; {works}; {first_item_line(now)}; {task_line(now)}."
+
+
+def first_item_line(now=None):
+    """KPIS.md 3 and 7: how long the first item waited for a machine, the top three's share of machine time, and promises past
+    twice their measured sum, over the last day. What no machine reported is called unread."""
+    import finish_time
+    import noticed
+    now = now or time.time()
+    try:
+        last = {r["machine"]: r["first"] for r in noticed.machine_reads(1, now) if r.get("first")}
+        waited, top, every = (sum(v[i] for v in last.values()) for i in range(3))
+        said = f"first item waited {round(waited / 60)} min, top 3 used {round(100 * top / every)}% of machine time" if every else "first item: no step seen"
+    except Exception as e:  # noqa: BLE001 - one unreadable log never hides the other numbers
+        said = f"first item: unread ({type(e).__name__})"
+    try:
+        kept = [r["kept_here"] for r in {r["machine"]: r for r in noticed.machine_reads(1, now) if r.get("kept_here")}.values()]
+        here, long = (sum(v[i] for v in kept) for i in range(2))
+        said += "".join(f", {n} {words}" for n, words in ((here, "test runs kept off GitHub"), (long, "steps over an hour")) if n)
+    except Exception:  # noqa: BLE001 - the part above already says what is unread
+        pass
+    far, promises = finish_time.far_promises(now - DAY, now)
+    return said + (f", {far} of {promises} promised times over twice the sum" if promises else "")
+
+
+def task_line(now=None):
+    """The totals of the last day from work_queue.py `starts --tasks`. What cannot be read is called unread, what no log holds is left out."""
+    try:
+        import work_queue
+        got = work_queue.task_report(ts=now or time.time())
+        t = work_queue.task_totals(got)
+    except Exception as e:  # noqa: BLE001 - one unreadable log never hides the other numbers
+        return f"tasks: unread ({type(e).__name__})"
+    said = "tasks: unread" if "unread" in got else f"{t['starts']} starts, {t['false_starts']} false, {t['stopped']} stopped, {t['rework']} redone"
+    said += f", {t['over_min']} min over" if t["over_min"] is not None else ""
+    return said + (f", {t['slow_replies']} of {t['messages']} messages over 30 min without a logged step" if t["messages"] else "")
 
 
 def _leads(payload):
@@ -1919,8 +1954,8 @@ def main(argv=None):
     if a.cmd == "orchestrator-day":
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         if a.transcript:
-            day = a.day or time.strftime("%Y-%m-%d", time.localtime(time.time() - DAY))
-            print(json.dumps(orchestrator_day(a.transcript, day), indent=1))
+            wanted = a.day or time.strftime("%Y-%m-%d", time.localtime(time.time() - DAY))  # not `day`: that name is the command below
+            print(json.dumps(orchestrator_day(a.transcript, wanted), indent=1))
         else:
             print(json.dumps(orchestrator_days(a.day, record=a.record), indent=1))
         return 0

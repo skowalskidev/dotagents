@@ -51,6 +51,7 @@ import inspect
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -179,7 +180,7 @@ CRITERIA: list[tuple[str, str]] = [
     ("capacity-timeout-guard-covers-background-queues-both-ways",
      "A capacity-gated task whose timeout ends before its summed queue and run budget, or a foreground call past 600 s, is rewritten to a background run with the needed timeout, a 2-hour budget is denied and sent detached, and foreground calls, adequate timeouts and named-only text pass."),
     ("orchestrator-never-waits-in-the-foreground",
-     "In an orchestrator session a foreground long wait (gh run watch, gh pr checks --watch, hc wait, a build, a test suite, a sleep over 10 s, a timeout over 60000 ms) is denied, the same call with run_in_background passes, and a delegated worker, a subagent and an unmarked session are unaffected."),
+     "In an orchestrator session a foreground long wait (hc wait, a build, a test suite, a sleep over 10 s, a timeout over 60000 ms) is denied, the same call with run_in_background passes, and a delegated worker, a subagent and an unmarked session are unaffected; gh run watch, and gh pr checks --watch faster than every 60 s, are denied in every session and in the background too."),
     ("ready-claim-guard-holds-worker-ready-to-the-gate-record",
      "A worker's hc send merge hand-back is denied unless its ledger holds a gate PASS at that exact head and the branch's tier, and the orchestrator's verify command gives the same verdict on a worker's ledger."),
     ("long-running-routes-state-their-platform-limit",
@@ -1167,7 +1168,7 @@ def check_runtime_asks_met_only_in_production() -> None:
     check("a merge" in process.split("### Prove every point", 1)[-1].split("###", 1)[0],
           "rules/process.md § Prove every point no longer rejects a merge as proof.")
     body = ref.split("## " + section, 1)[-1].split("\n## ", 1)[0] if ("## " + section) in ref else ""
-    for need in ("started AFTER the change", "live acceptance list", "runtime: open", "gh run watch",
+    for need in ("started AFTER the change", "live acceptance list", "runtime: open", "--any run:<id>",
                  "DON'T poll in a tight loop, install a cron", "2 consecutive failed production observations", "keep fixing authorized work", "TEST:"):
         check(need in body, f"planning-and-tracking.md § {section} lost: {need}")
     check("runtime clause still `open`" in ref.split("## Close the session", 1)[-1].split("\n## ", 1)[0],
@@ -2038,10 +2039,17 @@ def check_suite_leaves_no_temp_entries() -> None:
     root is gone after the context ends; the machine temp dir gains nothing."""
     machine = Path(MACHINE_TMP)
     before = {p.name for p in machine.iterdir()} if machine.is_dir() else set()
+    real = shutil.which("hc") or "false"
     with isolated_tmpdir() as root:
         child = run([sys.executable, "-c", "import tempfile; print(tempfile.mkdtemp(prefix='leak-probe-'))"])
         made = child.stdout.strip()
         check(made.startswith(root.rstrip("/") + "/"), f"a child's mkdtemp must land in the run's TMPDIR, got {made!r}")
+        for home in (made, os.path.realpath(made)):
+            asked = run(["hc", "ls"], env={**os.environ, "HOME": home})
+            check(asked.returncode == 1 and "herdr_fake" in asked.stderr and not os.path.exists(os.path.join(made, ".local")),
+                  "a test's own home must get no Herdr server: the real hc would start one that nobody stops")
+        shim = Path(shutil.which("hc")).read_text()
+        check(shim.rstrip().endswith("exec %s \"$@\"" % shlex.quote(real)), "outside a test's home the real hc runs")
     check(not os.path.exists(root), "the run's TMPDIR must be removed when the run ends")
     after = {p.name for p in machine.iterdir()} if machine.is_dir() else set()
     check(not {n for n in after - before if n.startswith("leak-probe-")}, "the machine temp dir gained a probe entry")
@@ -3467,7 +3475,7 @@ def check_allocator_sleep_quiet() -> None:
 
 def check_allocator_rebalance_measures_migration_cost() -> None:
     for test, args in (("machine_allocator.test.py", ["HardFilters", "PriorityPlacement", "LoadAndCapacity", "AgentCap",
-                                                      "RemoteFirstRefusals", "SoonestFinish"]),
+                                                      "RemoteFirstRefusals", "SoonestFinish", "PriorityHeavyHolds"]),
                        ("finish_time.test.py", []), ("work_queue.test.py", []), ("scheduled_tasks.test.py", []),
                        ("subscription_switch.test.py", [])):
         result = run(["/usr/bin/python3", str(ROOT / "bin" / test)] + args)
@@ -3483,7 +3491,7 @@ def check_allocator_one_priority_model_routes_live_work() -> None:
         return " ".join((ROOT / rel).read_text().split())
     for test, args in (("machine_allocator.test.py", ["OnePriorityModel", "LiveRouting", "InterleavedTiming", "MeasuredCpuPlacement"]),
                        ("orchestrator_log.test.py", []), ("kpi.test.py", []),
-                       ("local-capacity.test.py", ["StackTests"])):
+                       ("local-capacity.test.py", ["StackTests", "MisplacedTests", "HeavyHoldTests"])):
         result = run(["/usr/bin/python3", str(ROOT / "bin" / test)] + args)
         check(result.returncode == 0, f"bin/{test} {' '.join(args)} failed:\n" + result.stdout[-3000:] + result.stderr[-2000:])
     engine = (ROOT / "bin" / "machine_allocator.py").read_text()
@@ -4493,6 +4501,32 @@ def verdicts(jobs):
     return sorted((c, bool(msgs), load) for c, msgs, load, _ in m.run_criteria(ids, checks, jobs, {"d-slow": 9}))
 print(json.dumps([verdicts(1), verdicts(2)]))
 """
+    way = r"""
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("suite", sys.argv[1])
+m = importlib.util.module_from_spec(spec); sys.modules["suite"] = m; spec.loader.exec_module(m)
+sys.path.insert(0, str(m.ROOT / "bin"))
+import machine_allocator as a
+a.read_hold = lambda: {}
+said = ["the first item is here"] * 3
+a.first_here = lambda hold, now: said.pop() if said else None
+a.held_here = lambda now: None
+out = [m.give_way(sleep=lambda s: None), m.give_way(sleep=lambda s: None)]
+a.first_here = lambda hold, now: "it never leaves"
+m._GAVE_WAY = m.shared_seconds()
+out += [m.give_way(2, sleep=lambda s: None), m.give_way(2, sleep=lambda s: None)]
+held = ["a step waits"] * 2
+a.first_here, a.held_here, m._GAVE_WAY = lambda hold, now: None, lambda now: held.pop() if held else None, None
+out += [m.give_way(sleep=lambda s: None)]
+def broken(): raise OSError
+a.read_hold, m._GAVE_WAY = broken, None
+print(json.dumps(out + [m.give_way(sleep=lambda s: None)]))
+"""
+    gave = run([sys.executable, "-c", way, str(ROOT / "hooks/config-contract.test.py")])
+    check(gave.stdout.strip().endswith("[45.0, 0.0, 3600.0, 0.0, 30.0, 0.0]"),
+          "a config check must wait between two criteria for the first item and for a held step, at most GIVE_WAY_S per run: " + gave.stdout[-300:] + gave.stderr[-600:])
+    check("give_way()" in inspect.getsource(run_criteria) and "give_way(_POOL_JOBS)" in inspect.getsource(_pool_worker), "a runner lost its safe point")
+    check(f"return {GIVE_WAY_S} if" in read("bin/config-land-check.py"), "the lander's extra time and GIVE_WAY_S differ")
     result = run([sys.executable, "-c", probe, str(ROOT / "hooks/config-contract.test.py")])
     try:
         one, two = json.loads(result.stdout.strip().splitlines()[-1])
@@ -5544,6 +5578,40 @@ def suite_jobs(count: int) -> int:
     return max(1, min(jobs, count))
 
 
+GIVE_WAY_S = 1800  # one run waits at most this long in all for the first item; bin/config-land-check.py adds it to its time limit
+_GAVE_WAY = None
+
+
+def shared_seconds():
+    """One number the forked workers share. No lock: two workers adding at once only makes the wait a little longer."""
+    import mmap
+    return memoryview(mmap.mmap(-1, 8)).cast("d")
+
+
+def give_way(jobs: int = 1, sleep=time.sleep, step: float = 15.0) -> float:
+    """Between two criteria is the safe point of a config check: wait there while the first item uses this machine
+    (bin/machine_allocator.py first_here) or a step of other work is held on it (held_here). Returns the seconds waited; an unreadable hold never holds the run."""
+    global _GAVE_WAY
+    waited = 0.0
+    if _GAVE_WAY is None:
+        _GAVE_WAY = shared_seconds()
+    try:
+        sys.path.insert(0, str(ROOT / "bin"))
+        import machine_allocator
+        while _GAVE_WAY[0] < GIVE_WAY_S:
+            why = machine_allocator.first_here(machine_allocator.read_hold(), time.time()) or machine_allocator.held_here(time.time())
+            if not why:
+                break
+            if not waited:
+                print(f"config check waits between two criteria: {why}", file=sys.stderr, flush=True)
+            sleep(step)
+            waited += step
+            _GAVE_WAY[0] += step / jobs  # the workers wait side by side
+    except Exception:  # noqa: BLE001
+        pass
+    return waited
+
+
 def run_criterion(cid: str, fn) -> tuple:
     """(cid, failure messages, timed out under load, seconds) for one criterion."""
     del FAILURES[:]
@@ -5560,9 +5628,11 @@ def run_criterion(cid: str, fn) -> tuple:
 
 
 _POOL_CHECKS: dict = {}
+_POOL_JOBS = 1
 
 
 def _pool_worker(cid: str) -> tuple:
+    give_way(_POOL_JOBS)
     return run_criterion(cid, _POOL_CHECKS[cid.replace("-", "_")])
 
 
@@ -5575,8 +5645,11 @@ SERIAL_CRITERIA = ("config-landing-serializes-concurrent-landers",)
 def run_criteria(runnable: list, checks: dict, jobs: int, durations: dict):
     """Yield run_criterion results: in order with one job, else from a fork pool, slowest recorded first
     (longest-processing-time scheduling) so the run ends near max(longest, total / jobs)."""
+    global _GAVE_WAY, _POOL_JOBS
+    _GAVE_WAY, _POOL_JOBS = shared_seconds(), max(1, jobs)
     if jobs <= 1:
         for cid in runnable:
+            give_way()
             yield run_criterion(cid, checks[cid.replace("-", "_")])
         return
     import multiprocessing
@@ -6235,6 +6308,21 @@ def run_in_background_priority() -> None:
     os.execv(policy, [policy, "-c", "utility", sys.executable, *sys.argv])
 
 
+def no_herdr_in(root: str) -> str:
+    """A folder for the front of PATH whose `hc` refuses while HOME lies in this run's temp root, and is the real one otherwise.
+    The real `hc` starts a server for a home that has none, and no test stops it: 15 stood on the Mac on 25 Dec 2026, one per
+    full run since the day before, their folders long gone."""
+    folder = os.path.join(root, "no-herdr")
+    os.makedirs(folder)
+    real = shutil.which("hc") or "false"
+    shim = os.path.join(folder, "hc")
+    with open(shim, "w") as f:
+        f.write('#!/bin/sh\ncase "$HOME/" in %s/*|%s/*) echo "hc: this home is a test\'s; use bin/herdr_fake.py" >&2; exit 1 ;; esac\n'
+                'exec %s "$@"\n' % (shlex.quote(root), shlex.quote(os.path.realpath(root)), shlex.quote(real)))
+    os.chmod(shim, 0o755)
+    return folder
+
+
 @contextlib.contextmanager
 def isolated_tmpdir():
     """One temp root per suite run, removed at the end: every child test and in-process criterion inherits it
@@ -6246,6 +6334,8 @@ def isolated_tmpdir():
     saved = os.environ.get("TMPDIR")
     os.environ.setdefault("AGENT_SUITE_MACHINE_TMP", MACHINE_TMP)  # the macOS re-exec and children keep the cache home
     os.environ["TMPDIR"] = root
+    path = os.environ.get("PATH", "")
+    os.environ["PATH"] = no_herdr_in(root) + os.pathsep + path
     tempfile.tempdir = None  # re-read TMPDIR on the next tempfile call
     try:
         yield root
@@ -6254,6 +6344,7 @@ def isolated_tmpdir():
             os.environ.pop("TMPDIR", None)
         else:
             os.environ["TMPDIR"] = saved
+        os.environ["PATH"] = path
         tempfile.tempdir = None
         shutil.rmtree(root, ignore_errors=True)
 
