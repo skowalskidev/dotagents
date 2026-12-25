@@ -498,5 +498,34 @@ def test_the_clock_tells_a_late_named_launch_even_when_nothing_is_eligible():
 
 test_the_clock_tells_a_late_named_launch_even_when_nothing_is_eligible()
 
+def test_the_watch_starts_a_due_health_pass():
+    # Nothing started one from 03:31 to 10:43 on 25 Dec 2026: only an Orchestrator's typed heartbeat did.
+    from unittest import mock
+    import contextlib
+    import io
+    import machine_allocator as alloc
+    import machine_health
+    import outcome_verification
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d)/'subscription').write_text('/repo')
+        def sample(cmd, **health):
+            out=io.StringIO()
+            with mock.patch.object(alloc,'event_session',return_value=(Path('/repo'),Path(d))), mock.patch.object(alloc,'event_leader',return_value=True), \
+                 mock.patch.object(alloc,'observation_readings'), mock.patch.object(wake_engine,'observer_parent',return_value=True), \
+                 mock.patch.object(wake_engine,'fleet_state',return_value=dict(watch='w',interval_s=300,grace_s=60)), \
+                 mock.patch.object(wake_engine,'hook_reading',return_value=dict(part='hooks')), \
+                 mock.patch.object(wake_engine,'deployed_reading',return_value=dict(part='deploys')), \
+                 mock.patch.object(outcome_verification,'scan_acceptance',return_value=dict(part='config-outcomes')), \
+                 mock.patch.object(machine_health,'start_due',**health) as due, contextlib.redirect_stdout(out):
+                wake_engine.fleet_command(cmd,'/repo','sid')
+            return due.call_args_list, [json.loads(line)['part'] for line in out.getvalue().splitlines()]
+        started, parts = sample('fleet-sample')
+        check(started==[mock.call(str(ENGINE.resolve().parents[1]),cleanup=False)],f'one read-only pass is offered each look: {started}')
+        check(parts==['hooks','deploys','config-outcomes'],f'the pass writes no reading of its own: {parts}')
+        check(sample('fleet-event-sample')[0]==[],'an event look starts none')
+        check(sample('fleet-sample',side_effect=OSError)[1][:3]==['hooks','deploys','config-outcomes'],'a pass that cannot start costs no other reading')
+
+test_the_watch_starts_a_due_health_pass()
+
 print("ok" if not FAILURES else f"{len(FAILURES)} failure(s)")
 sys.exit(1 if FAILURES else 0)
