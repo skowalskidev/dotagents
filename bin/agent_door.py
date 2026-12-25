@@ -146,6 +146,81 @@ def leads(live) -> str:
     return ', '.join(f"{address} ({lead['area'] or lead['scope']})" for address, lead in sorted(live['subs'].items()))
 
 
+LONG_TEXT = 1000   # characters: 799 of 4,742 messages in 3 days were longer and held 41 % of all their text (26 Dec 2026)
+NOTED_S = 86400
+REFERENCE = re.compile(r"(?:~|\.{0,2})/[\w@.+-]+(?:/[\w@.+-]+)*\.\w{1,5}\b|\b[\w@.+-]+/[\w@.+/-]+\.(?:md|jsonl?|txt|py|ts|sql|sh)\b|https://\S+")
+
+
+def by_reference(texts, session) -> str:
+    """What to tell the sender of a long message that names no file, page or link, once a day per session; '' otherwise. It never
+    stops a message. Each one leaves a row that says whether the sender had been told before."""
+    long = [t for t in texts if len(t) > LONG_TEXT and not REFERENCE.search(t)]
+    if not long:
+        return ''
+    mark = state_dir()/'by-reference'/re.sub(r'\W', '_', session or 'none')[:80]
+    try:
+        told = time.time() - mark.stat().st_mtime < NOTED_S
+    except OSError:
+        told = False
+    import orchestrator_log
+    orchestrator_log.signal('long-message', again=told, chars=max(map(len, long)))
+    if told:
+        return ''
+    mark.parent.mkdir(parents=True, exist_ok=True)
+    mark.touch()
+    return (f'This message has {max(map(len, long))} characters and names no file. It was sent. Next time point to where the text already is '
+            '(plan and section, brief, branch, ticket, task id) and write only the ask and what is new. '
+            '(references/parallelization.md § Point to it, never copy it)')
+
+
+ACROSS = "This message goes to another profile."  # opens each refusal below
+
+
+def across_profiles(address, sender=None, get=_get, orchestrator=None) -> str:
+    """Why this message goes through the Orchestrators instead, or ''. Between two profiles only their Orchestrators talk; the config
+    area serves every profile, a parent and its own agents always talk, and a terminal that cannot be read refuses nothing."""
+    sender = sender or os.environ.get('HC_TERMINAL_ID', '')
+
+    def place(start):
+        """(labels, profile, scope, every parent above): a worker without the labels has those of the nearest agent above it."""
+        labels, profile, scope, above, at = {}, '', '', [], start
+        for step in range(CLIMB):
+            t = get(at) if at else {}
+            if not t.get('address'):
+                break
+            here = t.get('labels') or {}
+            labels = labels if step else here
+            profile, scope = profile or here.get('profile') or '', scope or here.get('scope') or ''
+            at = t.get('parent') or ''
+            above.append(at)
+        return labels, profile, scope, above
+    try:
+        (mine, from_, my_scope, over_me), (theirs, to, scope, over_them) = place(sender), place(address)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+        return ''
+    if not from_ or not to or from_ == to or 'config' in (scope, my_scope) and (scope == 'config' or theirs.get('role') == 'orchestrator'):
+        return ''
+    if address in over_me or sender in over_them or mine.get('role') == theirs.get('role') == 'orchestrator':
+        return ''
+
+    def lead(profile):
+        if orchestrator:
+            return orchestrator(profile)
+        import agent_roles
+        import boundaries
+        t = agent_roles.find(agent_roles.load(), 'orchestrator', profile=profile, owner=bool(boundaries.profiles().get(profile, {}).get('owner')))
+        return t['address'] if t else ''
+    try:
+        first = to if mine.get('role') == 'orchestrator' or my_scope == 'config' else from_
+        found = lead(first)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+        found = ''
+    way = (f"Send it to {found}, the Orchestrator of {first}" if found else
+           f"No Orchestrator of {first} is live; start it with agent_roles.py start orchestrator --cwd <a repo of {first}> and give it the message")
+    return (f"{ACROSS} {address} belongs to {to}, you to {from_}. {way}"
+            + ("; it gives the work to its own agents." if first == to else f"; it talks to the Orchestrator of {to}."))
+
+
 START = re.compile(r'(?:^|[;&|(\n])\s*(?:[\w]+=\S*\s+)*(?:python3\s+)?(?:\S*/)?(worker_launch\.py\s(?=[^;&|\n]*--name)|hc\s+run\s(?=[^;&|\n]*\b(?:claude|codex)\b))([^;&|\n]*)')
 
 

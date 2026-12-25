@@ -121,6 +121,7 @@ def reading(sub: dict) -> dict:
         windows = quota_resume.claude_account_windows(weekly, folder=sub_folder(sub), address=sub_address(sub))
     else:
         windows = quota_resume.claude_windows(sub_folder(sub))
+    windows = quota_resume.counting(windows)   # a full week of one model is not a full account
     live = [w for w in windows.values() if w.get('resets_at', 0) > quota_resume.now()]
     if live:
         fullest = max(live, key=lambda w: w['pct'])
@@ -142,7 +143,7 @@ def machine_stop(provider: str, windows: dict, role: str | None = None) -> str |
     its reserve role. The worker order is one answer for the whole fleet, so it cannot say this: 22 Dec 2026, "Claude
     first" was right for the servers' account (35% used) and put workers on the Mac's (94% used, floor 50). No reading
     or no matching account answers None."""
-    live = [w for w in (windows or {}).values() if isinstance(w, dict) and isinstance(w.get('pct'), (int, float))
+    live = [w for w in quota_resume.counting(windows or {}).values() if isinstance(w, dict) and isinstance(w.get('pct'), (int, float))
             and (w.get('resets_at') or 0) > quota_resume.now()]
     subs = subs_of(provider)  # the windows a machine reports are its default login's
     if not live or not subs:

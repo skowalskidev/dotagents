@@ -356,7 +356,8 @@ class Quiet(unittest.TestCase):
             with patch.object(guard.roles_mod, 'seats', return_value=live) as seats, \
                     patch.object(guard.roles_mod, 'role_of', return_value=role), patch.object(door, 'check') as counted, \
                     patch.object(qr.refusal, '__defaults__', (None, self.get, None, False)), patch.object(qr.settle, '__defaults__', (None, self.get, None, True, '')), \
-                    patch.object(guard.fwg, 'is_orchestrator', return_value=False), contextlib.redirect_stdout(io.StringIO()) as out, \
+                    patch.object(guard.fwg, 'is_orchestrator', return_value=False), \
+                    patch.object(guard, 'across_refusal', return_value=''), contextlib.redirect_stdout(io.StringIO()) as out, \
                     patch.object(sys, 'stdin', io.StringIO(json.dumps(payload))):
                 guard.main()
             self.assertEqual(seats.called, role == 'sub-orchestrator', 'only a lead pays for the whole list')

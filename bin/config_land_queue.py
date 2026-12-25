@@ -772,6 +772,7 @@ def main(argv=None):
     p.add_argument("--days", type=float, default=7)
     p = sub.add_parser("waiting")
     p.add_argument("--minutes", type=float, default=WAIT_WARN_MIN)
+    p.add_argument("--json", action="store_true")
     p = sub.add_parser("wait")
     p.add_argument("--branch", required=True)
     p.add_argument("--timeout", type=float, default=LAND_TIMEOUT_S)
@@ -810,6 +811,8 @@ def main(argv=None):
             print(json.dumps(numbers(a.root, a.days)))
         elif a.cmd == "lag":
             print(json.dumps(lag(a.root, a.days)))
+        elif a.json:
+            print(json.dumps([{"branch": b, "waiting_min": round(m, 1), "state": s} for b, m, s in waiting(a.root, a.minutes)]))
         else:
             for branch, age, state in waiting(a.root, a.minutes):
                 print(f"{branch}\twaiting {age:.0f} min\t{state}")
