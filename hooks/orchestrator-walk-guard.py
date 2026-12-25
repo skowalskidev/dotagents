@@ -23,6 +23,10 @@ WHAT:
   - PreToolUse SendMessage of an area lead or worker to an Orchestrator: DENY a message without a report label
     (bin/quiet_reports.py; `hc send` and the report commands meet the same rule in bin/worker_liveness.py).
 
+  - PreToolUse Bash `hc send` and SendMessage of ANY agent: DENY a message to another profile's agent unless both are
+    Orchestrators, and name the Orchestrator to give it to (bin/agent_door.py across_profiles). WHY: on 26 Dec 2026 one
+    profile's Orchestrator gave config work to another profile's Reviewer while that profile's Orchestrator was live.
+
 Fails OPEN on anything malformed: a guard that breaks the session gets switched off.
 """
 import importlib.util
@@ -76,6 +80,31 @@ def report_refusal(payload):
     return why
 
 
+def across_refusal(payload):
+    """Any agent's message to an agent of another profile that is not between the two Orchestrators (bin/agent_door.py)."""
+    tool, given = payload.get("tool_name"), payload.get("tool_input") or {}
+    command = str(given.get("command") or "")
+    if not os.environ.get("HC_TERMINAL_ID") or not (tool == "SendMessage" or tool == "Bash" and "hc send" in command):
+        return ""
+    sys.path.insert(0, str(ROOT / "bin"))
+    import agent_door
+    if tool == "Bash":
+        import agent_sends
+        targets = [to for to, _ in agent_sends.sends_in(command, str(payload.get("cwd") or ""))[0]]
+    else:
+        named = re.sub(r"\s*\[[^\]]*\]$", "", str(given.get("to") or ""))
+        # One read of the list, not the seats of every role: this runs for each message of each agent.
+        try:
+            targets = [t["address"] for t in roles_mod._terminals() if named and named in (t["address"], t.get("name"))]
+        except (SystemExit, OSError, ValueError, KeyError):  # the list cannot be read: refuse nothing
+            return ""
+    for to in dict.fromkeys(targets):
+        why = agent_door.across_profiles(to)
+        if why:
+            return why
+    return ""
+
+
 def main():
     try:
         payload = json.loads(sys.stdin.read() or "{}")
@@ -86,6 +115,12 @@ def main():
         why = report_refusal(payload)
         if why:
             emit("PreToolUse", permissionDecision="deny", permissionDecisionReason=why)
+            return 0
+    if event == "PreToolUse":
+        why = across_refusal(payload)
+        if why:
+            emit("PreToolUse", permissionDecision="deny", permissionDecisionReason=(
+                f"{why} Nothing was sent. (references/parallelization.md § Agent roles)"))
             return 0
     if not fwg.is_orchestrator(payload):
         return 0

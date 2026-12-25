@@ -2450,7 +2450,8 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Work reaches the agent that owns it and orders come from one boss, so nothing about the config or the work crosses over by a side way.",
         "purpose": "Counts native message roles and report kinds from the one catalog, refusing nothing in the count and exporting only aggregates without message text; area_refusal says what the Orchestrator hands to an area lead.",
         "criteria": [
-            "Facts, results and questions pass between every role, including unknown identities; obsolete refuse mode cannot turn them away (bin/agent_door.test.py).",
+            "across_profiles lets only the two Orchestrators talk between profiles and names the one to write to; the config area, a parent with its own agents, a terminal without a profile and an unreadable one are never refused (bin/agent_door.test.py AcrossProfiles).",
+            "Facts, results and questions pass between every role of one profile, including unknown identities; obsolete refuse mode cannot turn them away (bin/agent_door.test.py).",
             "messages.kinds defines each report kind once. The message check reads those labels, keeps unrecognised prose unknown, ignores quoted/code labels and prefers an urgent kind over progress (bin/agent_door.test.py).",
             "The raw hc-send hook and agent_roles.send count through the same owner without a message-table refusal; native sender provenance and permission dialogs remain unchanged (bin/agent_door.test.py).",
             "New logs store metadata and existing message hashes without text. report exports numeric aggregates only, including unknown identity counts (bin/agent_door.test.py).",
@@ -4152,6 +4153,7 @@ CONTRACTS: dict[str, dict] = {
             "The 2026-12-10 prompt \"i wqant to test it quickly to verify the happy path\" gets the Reviewer context; \"run the tests on main\" and \"do you need me to test?\" get none.",
             "Reads only words Simon typed (typed_messages.own_text): an agent's report, a job notice, a wake, a skill's text and a paste get no context.",
             "PreToolUse Bash and the MCP tools of live systems: denies the Orchestrator's message to another lead's worker and its read of a live system, names the lead to ask (bin/agent_door.py area_refusal), and writes one text-free area-refusal row; a lead, a worker, a subagent and an unmarked session pass.",
+            "PreToolUse Bash `hc send` and SendMessage of any agent: a message to another profile's agent is denied unless both are Orchestrators, with the address to write to (bin/agent_door.py across_profiles).",
             "PreToolUse SendMessage: a lead's message to its Orchestrator without a report label that needs it now is denied by bin/quiet_reports.py; one with such a label is counted and sent, and takes no kept text out, because no receipt is seen; every other chat pays one read (bin/quiet_reports.test.py).",
             "hooks/orchestrator-walk-guard.test.py and HOOK_ROUTING cases in contracts/routing_scenarios.py pin both directions; fails open on a malformed payload.",
         ],

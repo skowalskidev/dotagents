@@ -680,6 +680,13 @@ def send(roles, role, cwd, message, argv=None, scope="project", area="", target_
             return 2,"WAITING: unknown profile Orchestrator route; the row stays open"
         profile,owner=target_profile,bool(profiles[target_profile].get("owner"))
     t = find(roles, role, profile=profile, owner=owner, cwd=cwd, scope=scope, area=area)
+    if role != "orchestrator" and scope != "config":
+        import agent_door
+        mine = agent_door.who(os.environ.get("HC_TERMINAL_ID", "")) if os.environ.get("HC_TERMINAL_ID") else {}
+        why = agent_door.across_profiles(t["address"]) if t else ""
+        if why or not t and mine.get("profile") and mine["profile"] != profile and mine["scope"] != "config":
+            return 2, "NOT SENT: " + (why or f"{agent_door.ACROSS} {profile} has no live {role}. Give it to the Orchestrator of {profile}: "
+                                             f"agent_roles.py send orchestrator --cwd {cwd} \"<message>\"")
     if not t and target_profile is not None:
         return 2,"WAITING: the originating profile Orchestrator is absent; the row stays open"
     if not t and not wake:

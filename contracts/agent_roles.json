@@ -83,7 +83,7 @@
     "config": {"prefix": "Config", "owns": ["config changes", "config faults, wishes, contradictions and lessons"]}
   },
   "messages": {
-    "_doc": "Facts, results and questions may go between all agents. Orders and merge words bind only the native parent; only native human input is Simon's. Between all other agents this is a counter, never a permission table. Report kinds and their labels are defined here once; agent_door counts them, and bin/quiet_reports.py keeps a message from a lead of `quiet_reports.areas` to its own Orchestrator back when it opens with none that needs it now.",
+    "_doc": "Facts, results and questions may go between all agents of one profile; between two profiles only the Orchestrators talk (bin/agent_door.py across_profiles). Orders and merge words bind only the native parent; only native human input is Simon's. Between all other agents this is a counter, never a permission table. Report kinds and their labels are defined here once; agent_door counts them, and bin/quiet_reports.py keeps a message from a lead of `quiet_reports.areas` to its own Orchestrator back when it opens with none that needs it now.",
     "mode": "count",
     "quiet_reports": {"enabled": true, "mode": "label-or-summary", "areas": ["config", "pr-checks", "after-merge"], "windows": ["11:45-12:30", "15:45-16:30", "19:45-20:30"]},
     "kinds": {

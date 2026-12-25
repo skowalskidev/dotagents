@@ -10,6 +10,7 @@ from pathlib import Path
 import atexit, os as _state_os, shutil as _state_shutil, tempfile as _state_tempfile  # noqa: E401,E402
 _state = _state_tempfile.mkdtemp()  # a test never writes into the live message count or start lock
 atexit.register(_state_shutil.rmtree, _state, True)
+_state_os.environ.pop("HC_TERMINAL_ID", None)  # the sender is the case's, never the terminal the suite runs in
 _state_os.environ.update(AGENT_DOOR_STATE=_state + "/door", AGENT_ROLES_LOCK=_state + "/lock", AGENT_ORCHESTRATOR_LOG=_state + "/events.jsonl")
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -650,6 +651,29 @@ test_handover_child_lookup_survives_label_move_and_end_without_second_start()
 test_sub_handover_keeps_one_child_and_reports_to_current_profile_top()
 test_source_profile_route_is_metadata_and_unknown_stays_unknown()
 
+
+def test_a_message_to_another_profiles_reviewer_is_not_sent():
+    """26 Dec 2026: config work went to another profile's Reviewer while that profile's Orchestrator was live."""
+    import agent_door
+    reviewer = {"address": "b-rev", "status": "idle", "labels": {"role": "reviewer", "profile": "b"}}
+    me = {"address": "a-top", "role": "orchestrator", "scope": "project", "profile": "a", "parent": ""}
+    sent = []
+    for live, refused in ((reviewer, agent_door.ACROSS + " b-rev belongs to b."), (reviewer, ""), (None, "")):
+        with patch.dict(os.environ, {"HC_TERMINAL_ID": "a-top"}), patch.object(ar, "profile_here", return_value=("b", False)), \
+                patch.object(ar, "find", return_value=live), patch.object(agent_door, "who", return_value=me), \
+                patch.object(agent_door, "across_profiles", return_value=refused), \
+                patch.object(ar, "start", side_effect=AssertionError("nobody is started")), \
+                patch("worker_liveness.dispatch", side_effect=lambda to, *a, **k: sent.append(to) or {"delivered": True}):
+            code, line = ar.send(roles, "reviewer", "/repo", "look")
+        if live and not refused:
+            check((code, line) == (0, "b-rev"), f"a message inside the rule arrives: {code} {line}")
+        else:
+            check(code == 2 and line.startswith("NOT SENT: " + agent_door.ACROSS), f"held back: {code} {line}")
+    check(sent == ["b-rev"], f"only the allowed one was sent: {sent}")
+    check("agent_roles.py send orchestrator --cwd /repo" in line, f"with no Reviewer there it names the command: {line}")
+
+
+test_a_message_to_another_profiles_reviewer_is_not_sent()
 test_sub_orchestrator_native_parent_and_single_layer()
 test_sub_role_row_migration_keeps_evidence_and_deadline()
 
