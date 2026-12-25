@@ -881,6 +881,15 @@ class PastTheirDate(unittest.TestCase):
         records=outcome.read()
         self.assertEqual((kpi.checks_read(records,0,10**6),kpi.checks_judged(records,0,10**6)),((0,3),2),'judged in time is still no reading')
 
+    def test_a_row_without_a_date_stops_no_writer(self):
+        ident=self.add('dated',within_h=48);first=outcome.read()[ident]['first_due_at']
+        with outcome.transaction() as data:
+            data['bare']=dict(id='bare',state='pending')
+        with outcome.transaction() as data:
+            data[ident]['first_due_at']=1
+        self.assertEqual(outcome.read()[ident]['first_due_at'],first,'the others keep theirs')
+        self.assertNotIn('first_due_at',outcome.read()['bare'])
+
     def test_no_verb_moves_the_first_date_and_only_a_reading_takes_a_row_off_the_list(self):
         day=86400
         for verbs in (['reset']*3,['park','resume','reset'],['park','park','park','resume'],['later']*3):

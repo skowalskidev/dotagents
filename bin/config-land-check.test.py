@@ -142,6 +142,7 @@ class Repo:
                    AGENT_LAND_POST_MERGE="off", AGENT_LAND_QOS="off", AGENT_LAND_SUITE_HOST="local",
                    AGENT_LAND_PRELAND="full")
         env.pop("HC_TERMINAL_ID", None)
+        env["PYTHONDONTWRITEBYTECODE"] = "1"  # the detached observation outlives a case: its cache files met the clean-up of this home
         env.update(extra)
         return env
 

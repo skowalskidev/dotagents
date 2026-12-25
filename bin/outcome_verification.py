@@ -50,7 +50,7 @@ def transaction(*, skip_busy=False):
             yield None
             return
         data = read()
-        first = {i: first_due(r) for i, r in data.items() if not r.get('staged')}
+        first = {i: first_due(r) for i, r in data.items() if not r.get('staged') and (r.get('first_due_at') or r.get('due_at'))}  # one row without a date stops no writer
         yield data
         for ident in first.keys() & data.keys():
             data[ident]['first_due_at'] = first[ident]  # no verb moves it, one that is written later neither
@@ -448,7 +448,7 @@ def is_reading(entry):
 
 def first_due(row):
     """When this row's first reading was due: the one date no verb moves. A row from before that date was kept has it from its first entry."""
-    return row.get('first_due_at') or min([row['due_at'], *(h['at']+row.get('within_h', 24)*3600 for h in row['history'][:1])])
+    return row.get('first_due_at') or min([row['due_at'], *(h['at']+row.get('within_h', 24)*3600 for h in row.get('history', [])[:1])])
 
 
 def put_off(row):
