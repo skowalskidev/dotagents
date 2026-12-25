@@ -86,11 +86,11 @@ class HisMessageIsWrittenDownWhenHeTypesIt(unittest.TestCase):
             return {"asks": [ask(), ask("is the page live?", "question")]}, {}
         self.type(text, model)
         self.assertEqual((seen_first, calls), ([[text]], ["mechanic"]), "one call of the smallest tier, after the row")
-        self.assertEqual(self.open_rows(), ["add the calendar export button", "is the page live?"])
+        self.assertEqual(self.open_rows(), ["add the calendar export button and", "is the page live?"])
 
     def test_a_listing_that_fails_leaves_the_whole_message(self):
         text = "please add the calendar export button"
-        for answer in (None, {"asks": [ask("words he never wrote")]}, {"asks": [ask(), ask("words he never wrote")]}, {"asks": []}):
+        for answer in (None, {"asks": [ask("words he never wrote")]}, {"asks": []}):
             with self.subTest(answer=answer):
                 (self.root / ".context/obligations.jsonl").unlink(missing_ok=True)
                 self.type(text, lambda *_: (answer, {}))
@@ -100,19 +100,74 @@ class HisMessageIsWrittenDownWhenHeTypesIt(unittest.TestCase):
             self.type(text, mock.Mock(side_effect=OSError("no model")))
         self.assertEqual(self.open_rows(), [text])
         long = "add the button " * (aa.BATCH_CHARS // 10)
-        self.assertIsNone(aa.list_parts(long, mock.Mock(side_effect=AssertionError("never asked")), T))
+        self.assertEqual(aa.list_parts(long, mock.Mock(side_effect=AssertionError("never asked")), T), ([], True))
 
-    def test_a_message_that_asks_nothing_leaves_no_open_row_and_an_agent_gets_none(self):
+    def test_no_list_of_words_decides_that_he_asked_for_nothing(self):
         nothing = lambda *_: ({"asks": []}, {})  # noqa: E731
-        self.type("the coffee here is great today", nothing)
-        self.assertEqual(self.open_rows(), [])
+        texts = ["change the label to Voice", "build the import page for the shop", "write the changelog for the release", "the export button should be blue",
+                 "the coffee here is great today", "go"]
+        for text in texts:
+            self.type(text, nothing)
+        self.assertEqual(self.open_rows(), texts)
+        self.assertTrue(all(r["unlisted"] for r in aa.obligations.store_state(self.root)[0].values()), "an agent may close it as no ask")
         for text, sid in (("YOUR JOB add a button", "chat"), ("add a button", "worker"), ("REPORT: done. the button is there, please read", "chat")):
             self.assertEqual(self.type(text, nothing, sid), "", text)
 
-    def test_a_fault_between_other_lines_that_nobody_listed_is_a_part_of_its_own(self):
-        text = "update the calendar sheet\n09:00 - 10:00\nthe export link doesn’t work\n11:00 - 12:00"
-        self.type(text, lambda *_: ({"asks": [ask("update the calendar sheet")]}, {}))
-        self.assertEqual(self.open_rows(), ["update the calendar sheet", "the export link doesn’t work"])
+    def test_every_sentence_the_model_left_out_is_a_part_of_its_own(self):
+        first = "Fix the export on the Android phone"
+        for left in ("change the second label to Voice everywhere", "Fix the export on the iPhone as well", "fix the import", "the export link doesn’t work", "Blue."):
+            with self.subTest(left=left):
+                (self.root / ".context/obligations.jsonl").unlink(missing_ok=True)
+                self.type(f"{first}\n{left}", lambda *_: ({"asks": [ask(first)]}, {}))
+                self.assertEqual([(r["item"], r.get("unlisted", False)) for r in aa.obligations.store_state(self.root)[0].values() if r["state"] == "open"],
+                                 [(first, False), (left, True)])
+
+    def test_neighbours_share_a_part_and_an_ask_or_a_fault_stands_alone(self):
+        text = "add the menu\nwhat a week. It rains.\n---\nWe had tea. please paint the page blue. The sun is back. the link doesn't work"
+        self.type(text, lambda *_: ({"asks": [ask("add the menu")]}, {}))
+        self.assertEqual(self.open_rows(), ["add the menu", "what a week.\nIt rains.\nWe had tea.", "please paint the page blue.", "The sun is back.", "the link doesn't work"])
+        parts, _ = aa.every_sentence("It rains. add the menu. We had tea.", [ask("add the menu")])
+        self.assertEqual([p["quote"] for p in parts], ["add the menu", "It rains.", "We had tea."], "a listed sentence between them parts them")
+
+    def test_what_he_types_into_a_workers_terminal_is_listed_by_the_run(self):
+        stamp = lambda t: aa.dt.datetime.fromtimestamp(t, aa.dt.timezone.utc).isoformat()  # noqa: E731
+        def line(t, text, **more):
+            return json.dumps({"type": "user", "timestamp": stamp(t), "message": {"role": "user", "content": text}, **more}, separators=(",", ":"))
+        queued = json.dumps({"type": "attachment", "timestamp": stamp(T + 180), "attachment": {"type": "queued_command", "prompt": "fix the import", "commandMode": "prompt",
+                                                                                              "origin": {"kind": "human"}}}, separators=(",", ":"))
+        plain, chats = "Build the export page. Work in your own folder.", self.root / "chats/-x-shop-worktree"
+        chats.mkdir(parents=True)
+        for brief, noted in ((plain, False), (f'<hc from="t1">{plain}</hc>', False), (plain, True)):
+            with self.subTest(brief=brief, noted=noted):
+                (self.root / ".context/obligations.jsonl").unlink(missing_ok=True)
+                self.type("add the calendar export button", lambda *_: ({"asks": [ask()]}, {}))
+                (chats / "worker.jsonl").write_text("\n".join([line(T + 1, "<local-command-stdout>ok</local-command-stdout>"), line(T + 61, brief),
+                    line(T + 120, "change the label to Voice", origin={"kind": "human"}), queued, line(T + 240, '<hc from="t1">ready?</hc>')]) + "\n")
+                os.utime(chats / "worker.jsonl", (NOW, NOW))
+                with patch.object(aa, "PROJECTS", self.root / "chats"), patch.object(aa, "CONFIG", self.root / "agents"), \
+                        patch.object(aa.agent_sends, "noted", lambda text, *_: noted and text == plain):
+                    said, _ = aa.read_chats(self.root / "shop", T, NOW)
+                said = [{**m, "origin_root": self.root} for m in said]
+                self.assertEqual(aa.missed_when_typed(said, [], NOW), 2)
+                self.assertEqual(self.open_rows()[1:], ["change the label to Voice", "fix the import"], "his words, never the brief")
+
+    def test_the_words_around_a_quote_are_not_lost(self):
+        def items(text, *quotes):
+            self.assertEqual(aa.every_sentence(text, []), ([], True))
+            parts, stays = aa.every_sentence(text, [ask(q) for q in quotes])
+            self.assertFalse(stays)
+            return [(p.get("said") or p["quote"], bool(p.get("unlisted"))) for p in parts]
+        self.assertEqual(items("add the menu, not blue", "add the menu"), [("add the menu, not blue", False)])
+        self.assertEqual(items("ok add the menu. And the footer", "add the menu. And the footer"), [("ok add the menu. And the footer", False)])
+        self.assertEqual(items("add the menu and later paint the whole page blue", "add the menu"),
+                         [("add the menu", False), ("add the menu and later paint the whole page blue", True)])
+        self.assertEqual(items("add the menu, add the footer now", "add the menu", "add the footer"), [("add the menu", False), ("add the footer now", False)])
+        self.assertEqual(items("don't merge #4100", "merge #4100"), [("don't merge #4100", False)])
+
+    def test_a_message_with_many_sentences_left_over_keeps_its_whole_row(self):
+        text = "add the menu\n" + "\n".join(f"line {n} of a long paste" for n in range(aa.LEFT_MAX + 1))
+        self.type(text, lambda *_: ({"asks": [ask("add the menu")]}, {}))
+        self.assertEqual(self.open_rows(), [text, "add the menu"])
 
     def test_the_next_read_brings_what_the_prompt_hook_missed(self):
         late = lambda n, text, t: {"id": f"m{n}", "t": t, "sid": "chat", "text": text, "origin_root": self.root}  # noqa: E731
@@ -124,6 +179,10 @@ class HisMessageIsWrittenDownWhenHeTypesIt(unittest.TestCase):
         self.assertEqual(aa.missed_when_typed([early, missed, fresh, there], [listed], NOW), 1)
         self.assertEqual(self.open_rows(), ["add the calendar export button", "add the footer"])
         self.assertEqual(aa.missed_when_typed([early, missed, fresh, there], [listed], NOW), 0, "once")
+        with patch.object(aa.obligations, "STORE_LOCK_BACKOFF_S", 0), aa.obligations.store_lock(self.root):
+            aa.obligations.write_message(self.root, "chat", T + 90, "add the logo")
+        self.assertEqual(aa.missed_when_typed([late(5, "add the logo", T + 95)], [], NOW), 0, "it waited beside the store and is taken in, not written again")
+        self.assertEqual(self.open_rows()[2:], ["add the logo"])
 
 
 class TwoWrongMarks(unittest.TestCase):
