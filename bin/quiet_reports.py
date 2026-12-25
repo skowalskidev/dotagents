@@ -132,10 +132,10 @@ def urgent_names(rules):
 
 def meant(text, rules):
     """The words without a label that says there is nothing: "BLOCKED: none", "RISK: 0", "No RISK: all good". More words after it
-    ("BLOCKED: none of the servers answers", "RISK: none, but ...") may be news, so that label counts."""
+    ("BLOCKED: none of the servers answers", "BLOCKED: no, the key is missing") may be news, so that label counts."""
     label = r'(?:' + urgent_names(rules) + r')\b[*_]*[ \t]*:'
     return re.sub(r'(?im)\bno[ \t]+[*_]*' + label + r'|\b' + label + r'[*_ \t]*(?:none|nothing|no|0)\b[*_]*'
-                  r'(?=[ \t]*(?:$|[.,](?!\w)|[;!|()]|[-\u2013\u2014][ \t]))(?![^\n]*\bbut\b)[.,;!]*', '', str(text))
+                  r'(?=[ \t]*(?:$|[.,!]+[ \t]*(?:$|[*_]*(?:no[ \t]+)?' + label + r')|[;|()]|[-\u2013\u2014][ \t]))(?![^\n]*\bbut\b)[.,;!]*', '', str(text))
 
 
 def urgent(text, rules):
