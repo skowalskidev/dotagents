@@ -1097,6 +1097,15 @@ def switch_due(pending) -> bool:
         return True
 
 
+def switch_wanted() -> bool:
+    """False while Simon's local subscription list turns these orders off; a list nobody can read turns nothing off."""
+    try:
+        import subscription_balance  # noqa: PLC0415 - imports this module back
+        return subscription_balance.switch_orders()
+    except Exception:  # noqa: BLE001 - a reminder never stops a prompt
+        return True
+
+
 def switch_text(provider: str) -> str:
     return ('SUBSCRIPTION SWITCH PENDING to %s (bin/subscription_balance.py flipped every machine\'s worker order). '
             'Run it now in the background: `python3 ~/.agents/bin/subscription_switch.py migrate --to %s '
@@ -1209,7 +1218,7 @@ def cmd_hook(_args) -> int:
     if event in ('UserPromptSubmit', 'SessionStart'):
         rebalance()
         pending = read_json(state() / 'switch-pending.json')
-        if pending and switch_due(pending) and is_orchestrator(payload):
+        if pending and switch_due(pending) and is_orchestrator(payload) and switch_wanted():
             print(json.dumps(context(event, switch_text(pending['to']))))
             write_json(state() / 'switch-shown.json', {'switch': pending, 'at': now()})
             return 0
