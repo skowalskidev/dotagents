@@ -3602,18 +3602,30 @@ def forward_list_contract():
             cli(root, 'close', f'{ident}-1', '--evidence', proof)
             check(stored(root)[f'{ident}-1']['state'] == 'closed', f'a receipt closes it: {proof}')
 
-    # 4. what he only wanted to know closes with the reply about it; work never does; an order closes with its merge
+    # 4. a reply with the words of his question closes nothing: it is marked and shown to its chat; an order closes with its merge
     root = fresh()
     says(chat, (at - 60, 'end_turn', 'The export page is live since noon.'), (at + 60, 'tool_use', 'The export page is live, I look.'),
          (at + 300, 'end_turn', 'Nothing needed from you.\n\n- The invoice is sent.'), (at + 600, 'end_turn', 'Hello.\n\n- The export page is live since noon.'))
     whole = ob.write_message(root, 's1', at, 'is the export page live? add the export page button. merge #4100', 't7', str(chat))
     ob.write_parts(root, whole, [part('is the export page live?', 'question'), part('add the export page button'), part('merge #4100', prs=[4100])])
     with patch.object(ob, 'pr_states', lambda _, prs: {p: 'MERGED' for p in map(str, prs)}):
-        check(ob.settle_parts(root, 's1') == 1 and ob.settle_parts(root, 's2') == 0, 'his chat closes its own answers')
+        check(ob.settle_parts(root, 's1') == 0 and ob.settle_parts(root, 's2') == 0, 'the same words close nothing')
         check(ob.settle_parts(root, now=at + 700) == 1, 'the merge closes the order')
     rows = stored(root)
-    check([rows[f'{whole}-{n}']['state'] for n in (1, 2, 3)] == ['closed', 'open', 'closed'], f'work stays open: {rows}')
-    check('(u3)' in rows[f'{whole}-1']['evidence'] and rows[f'{whole}-3']['evidence'] == '#4100 merged', 'each names its receipt')
+    check([rows[f'{whole}-{n}']['state'] for n in (1, 2, 3)] == ['open', 'open', 'closed'], f'a question and work stay open: {rows}')
+    check('(u3)' in rows[f'{whole}-1'].get('perhaps', '') and not rows[f'{whole}-2'].get('perhaps') and rows[f'{whole}-3']['evidence'] == '#4100 merged',
+          'the question carries the link of that reply, work never does')
+    check(ob.perhaps_note(root, 's2') == [], 'another chat is not asked')
+    with patch.object(ob, '_root', lambda _=None, **_k: root), patch.object(ob, 'pr_states', return_value={}):
+        told = ob.prompt_context(dict(hook_event_name='UserPromptSubmit', session_id='s1', cwd=str(root), prompt='go on', transcript_path=str(chat)))
+    check(f'[{whole}-1] perhaps answered, still open' in str(told) and '(u3)' in str(told), f'its owner is shown the reply: {told}')
+    ob.write_parts(root, ob.write_message(root, 's1', at + 1, 'and is the footer live?', 't7', str(chat)), [part('and is the footer live?', 'question')])
+    second = next(i for i, r in stored(root).items() if r['item'] == 'and is the footer live?' and r['part'])
+    (root / 'projects/p').mkdir(parents=True)
+    (root / 'projects/p/0a1b2c3d-1.jsonl').write_text(chat.read_text())
+    with patch.object(ask_audit, 'PROJECTS', root / 'projects'), patch.object(ob, 'pr_states', return_value={}):
+        cli(root, 'close', f'{whole}-1', second, '--evidence', 'reply 0a1b2c3d ' + time.strftime('%H:%M', time.localtime(at + 600)))
+    check([stored(root)[i]['state'] for i in (f'{whole}-1', second)] == ['closed', 'closed'], 'who answered closes several with one link of the reply')
 
     # 5. the number: a day old, and nobody alive or nothing moved
     root = fresh()
@@ -3631,13 +3643,20 @@ def forward_list_contract():
         check(names(later) == {'lives', 'gone', 'handed', 'young'}, f'no movement or no living owner; handing on is no movement: {names(later)}')
         counts = ob.record_counts(root, 1, later)
         check((counts['dropped'], counts['past deadline']) == (4, 2), f'the number stands beside the other goals of 0, and none counts twice: {counts}')
-        with patch.object(ob, 'dropped_parts', wraps=lambda r, now=None: real(r, later)):
+        with patch.object(ob, 'dropped_parts', wraps=lambda r, now=None, perhaps=False: real(r, later, perhaps)):
             out = cli(root, 'dropped')
-            check(out.startswith('4 dropped (goal 0)') and all(ident[n] in out for n in ('lives', 'gone', 'handed')), f'each is named: {out}')
+            check(out.startswith('Dropped: 4 parts') and all(ident[n] in out for n in ('lives', 'gone', 'handed')), f'each is named: {out}')
+        ob.store_add(root, dict(t='perhaps', id=ident['lives'], ts=later, reply='reply 0a1b2c3d 10:00 (u9)'))
+        check(names(later) == {'gone', 'handed', 'young'} and [r['id'] for r in ob.dropped_parts(root, later, perhaps=True)] == [ident['lives']],
+              'perhaps answered is counted apart and stays open')
+        for n, when in enumerate((at - day, at + 60)):
+            ob.store_add(root, dict(t='open', ts=when, id=f'before-{n}', source='request', session='o', owner='t1', item='an ask', next=ob.TYPED_NEXT, pr=''))
+        check(ob.older_asks(root) == 1 and len(ob.dropped_parts(root, later)) == 3, 'only what he typed before the first listed message is older, and it is in no other number')
         sent = []
         with patch.object(ob, 'TYPED_DAILY', True):
             ob.typed_daily(root, lambda _, text: sent.append(text) or True, later)
-        check(len(sent) == 1 and 'Dropped: 4 parts' in sent[0] and all(ident[n] in sent[0] for n in ('lives', 'gone', 'handed')) and ident['moved'] not in sent[0],
+        check(len(sent) == 1 and 'Dropped: 3 parts' in sent[0] and all(ident[n] in sent[0] for n in ('lives', 'gone', 'handed')) and ident['moved'] not in sent[0]
+              and 'Perhaps answered, still open: 1.' in sent[0] and '(u9)' in sent[0] and 'Older, being read by hand: 1' in sent[0],
               f'the daily list has the number and the names: {sent}')
 
 

@@ -1300,7 +1300,9 @@ TEST: `bin/ask_audit.test.py`; 40 of his asks drawn at random and judged by hand
 
 **DO close each part of his message with a receipt:** it has a row, with the chat that got it as owner, from the moment he types it
 (`ask_audit.py typed`, started by the prompt hook). A receipt is a merged pull request, a commit on main, the link of the sent message,
-`reply <session> <HH:MM>` or `his word: "<quote>"`; `obligations.py close` refuses anything else. A question closes with the reply about it.
+`reply <session> <HH:MM>` or `his word: "<quote>"`; `obligations.py close` refuses anything else.
+**DO close his questions yourself when you answer them,** all of one reply in one command: `obligations.py close <id> <id> --evidence
+"reply <session> <HH:MM>"`. A reply that only shares its words is marked `perhaps answered`: it stays open until you read it.
 **DO bring "dropped" to 0:** `obligations.py dropped` names each part over 24 hours old with no living owner or no movement; the daily
 list carries it. Do it, close it, or give it an owner and a next step with `block`.
 TEST: `bin/obligations.test.py` forward_list_contract, `bin/ask_audit.test.py` HisMessageIsWrittenDownWhenHeTypesIt.

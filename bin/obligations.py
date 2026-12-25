@@ -2427,6 +2427,9 @@ def store_state(root):
         elif t == 'parts':  # his message has a row for each of its parts now
             if r['id'] in items:
                 items[r['id']]['state'] = 'superseded'
+        elif t == 'perhaps':  # a reply that perhaps answers this part: no progress, it stays open
+            if r['id'] in items:
+                items[r['id']]['perhaps'] = r['reply']
         elif t == 'shape':  # parts written down later: no progress, so its age and its alerts stay
             if r['id'] in items:
                 items[r['id']].update(r['parts'])
@@ -2991,7 +2994,7 @@ def typed_daily(root, send, now=None):
         from shlex import quote
         since = lambda r: r.get('since') or r.get('ts') or now  # noqa: E731
         settle_parts(root, now=now)
-        dropped = dropped_parts(root, now)
+        dropped = dropped_parts(root, now) + dropped_parts(root, now, perhaps=True)
         rows = sorted((r for r in store_state(root)[0].values() if r['state'] == 'open' and only_typed(r) and 'part' not in r and now - since(r) >= 86400),
                       key=since, reverse=True)
         asked = asked_questions.daily(root, now)
@@ -3003,10 +3006,7 @@ def typed_daily(root, send, now=None):
                          + [f"- {r['id']} | {time.strftime('%d %b %H:%M', time.localtime(since(r)))} | {scrub(' '.join(str(r.get('item') or '').split()), limit=100)}"
                             for r in rows[:TYPED_NAMED]]
                          + ([f'- and {len(rows) - TYPED_NAMED} older ones, named once these are done'] if len(rows) > TYPED_NAMED else [])
-                         + [f'Dropped: {len(dropped)} parts of his messages are over 24 hours old with no living owner or no movement (goal 0).'
-                            + (f' Close each with a receipt: {RECEIPT}. Or give it an owner and next step with block. '
-                               f"Every one: python3 ~/.agents/bin/obligations.py dropped --root {quote(str(root))}" if dropped else '')]
-                         + dropped_lines(dropped[:TYPED_NAMED])
+                         + dropped_text(root, now, TYPED_NAMED)
                          + ([f'Questions put to him: {len(asked)} to put again, each alone with its reply words, or to close with --evidence "withdrawn: <why>":', *asked] if asked else []))
     got = send(root, text)
     if got is not False:
@@ -5553,6 +5553,7 @@ def prompt_context(payload):
                  + (f" | {r['late']}" if r.get('late') else '') + (f" | up: {r['up']}" if r.get('up') else '')) for r in handed_rows(snapshot)]
     inbox_note = ('WORKER INBOX: incomplete native history reads for ' + ', '.join(snapshot.inbox_missed)
                   + '; read their full available history and serve unanswered asks.') if getattr(snapshot, 'inbox_missed', None) else ''
+    findings.extend(perhaps_note(root, sid))
     findings.extend(outcome_verification.pending_context(sid,os.environ.get("HC_TERMINAL_ID","")))
     if prior:
         missed = promise_note(root, sid, said, at)  # by a busy store at Stop; a second read of the same reply writes nothing
@@ -6221,44 +6222,79 @@ def final_replies(path, since, max_bytes=None):
 
 
 def answers(text, part):
-    """Whether one paragraph of this reply holds at least half of the words of what he wanted to know."""
+    """Whether one paragraph of this reply holds at least half of the words of what he wanted to know. It points at a reply and closes
+    nothing: on 25 Dec 2026 it would have closed 4 of 8 questions that nobody had answered."""
     stems = lambda t: {w[:6] for w in _tokens(t)}  # noqa: E731
     want = stems(part['item'])
     return bool(want) and any(len(want & stems(p)) >= max(min(2, len(want)), (len(want) + 1) // 2) for p in PARAGRAPH.split(text))
 
 
 def settle_parts(root, sid='', now=None, max_bytes=None):
-    """Close what a receipt already settles: a bare merge order by its merge, and what he only wanted to know by the reply about it.
-    Everything else is closed by who did it. Returns how many."""
+    """Close a bare merge order by its merge, and mark a question whose words stand in a later reply as perhaps answered: it stays open,
+    and its owner is shown that reply. Returns how many it closed."""
     if sid and not any(r.get('tells') and r['session'] == sid for r in store_rows(root)):
         return 0  # most prompts: no second fold of the store
     parts = [r for r in store_state(root)[0].values() if 'part' in r and r['state'] in ('open', 'blocked') and (not sid or r['session'] == sid)]
-    states, chats, done = pr_states(root, {r['pr'] for r in parts if r['pr']}) if not sid else {}, {}, []
+    states, chats, done, rows = pr_states(root, {r['pr'] for r in parts if r['pr']}) if not sid else {}, {}, 0, []
     for r in parts:
         if states.get(r['pr']) == 'MERGED':
-            done.append((r, f"#{r['pr']} merged"))
-        elif r.get('tells') and r['source_message'].get('transcript'):
+            rows.append(dict(t='close', id=r['id'], ts=_now(now), evidence=f"#{r['pr']} merged"))
+            done += 1
+        elif r.get('tells') and not r.get('perhaps') and r['source_message'].get('transcript'):
             chats.setdefault(r['source_message']['transcript'], []).append(r)
     for path, asked in chats.items():
         replies = final_replies(path, min(r['source_message']['at'] for r in asked), max_bytes)
         for r in asked:
             hit = next(((at, i) for at, i, text in replies if at > r['source_message']['at'] and answers(text, r)), None)
             if hit:
-                done.append((r, f"reply {r['session'][:8]} {time.strftime('%H:%M', time.localtime(hit[0]))} ({hit[1]})"))
-    for r, evidence in done:
-        store_add(root, dict(t='close', id=r['id'], ts=_now(now), evidence=evidence), blocking=False)
-    return len(done)
+                rows.append(dict(t='perhaps', id=r['id'], ts=_now(now), reply=reply_link(r['session'], *hit)))
+    for row in rows:
+        store_add(root, row, blocking=False)
+    return done
 
 
-def dropped_parts(root, now=None):
+def reply_link(sid, at, uuid):
+    return f"reply {sid[:8]} {time.strftime('%H:%M', time.localtime(at))} ({uuid})"
+
+
+def perhaps_note(root, sid):
+    """[(key, line)] for the chat he asked: the questions a reply of its own perhaps answered, with the one command that closes them."""
+    if not any(r.get('t') == 'perhaps' for r in store_rows(root)):
+        return []  # most prompts: no second fold of the store
+    rows = [r for r in store_state(root)[0].values() if r.get('perhaps') and r['state'] in ('open', 'blocked') and r['session'] == sid]
+    return [('perhaps:' + r['id'], f"[{r['id']}] perhaps answered, still open: \"{' '.join(r['item'].split())[:100]}\" | {r['perhaps']}. Read that reply. Did it answer? "
+             f"obligations.py close {r['id']} [more ids] --evidence \"{r['perhaps']}\". If not, answer him now") for r in rows[:5]]
+
+
+def dropped_parts(root, now=None, perhaps=False):
     """The parts of his messages older than a day with no owner that lives, or that nobody moved for a day. Goal 0. What waits for him or
-    for a named event stands on its own list."""
+    for a named event stands on its own list; what a reply perhaps answered is counted apart (`perhaps`)."""
     now = _now(now)
     rows = [r for r in store_state(root)[0].values() if 'part' in r and r['state'] in ('open', 'blocked') and not r.get('after')
-            and owner_kind(r['owner']) != 'simon' and now - r['source_message']['at'] >= DROPPED_S]
+            and owner_kind(r['owner']) != 'simon' and now - r['source_message']['at'] >= DROPPED_S and bool(r.get('perhaps')) == perhaps]
     terms = live_terminals() if any(owner_kind(r['owner']) == 'worker' for r in rows) else None
     return sorted((r for r in rows if now - r.get('moved', r['since']) >= DROPPED_S
                    or owner_kind(r['owner']) == 'worker' and owner_alive(r['owner'], terms) is False), key=lambda r: r['source_message']['at'])
+
+
+def older_asks(root):
+    """How many asks he typed before the first message that was written down part by part are still open: the dropped number starts with
+    that message, and these are read by hand."""
+    rows = store_state(root)[0].values()
+    start = min((r['source_message']['at'] for r in rows if 'part' in r), default=0)
+    return sum(r['state'] in ('open', 'blocked') and 'part' not in r and only_typed(r) and r['ts'] < start for r in rows)
+
+
+def dropped_text(root, now=None, limit=None):
+    """The number, then what is counted apart from it, each by name."""
+    from shlex import quote
+    dropped, perhaps, older = dropped_parts(root, now), dropped_parts(root, now, perhaps=True), older_asks(root)
+    return ([f'Dropped: {len(dropped)} parts of his messages are over 24 hours old with no living owner or no movement (goal 0).'
+             + (f' Close each with a receipt: {RECEIPT}. Or give it an owner and next step with block.' if dropped else '')] + dropped_lines(dropped[:limit])
+            + ([f'Perhaps answered, still open: {len(perhaps)}. Read the reply; close it with that link, or answer him.'] if perhaps else [])
+            + [f"{line} | {r['perhaps']}" for r, line in zip(perhaps[:limit], dropped_lines(perhaps[:limit]))]
+            + ([f'Older, being read by hand: {older}'] if older else [])
+            + ([f'Every one: python3 ~/.agents/bin/obligations.py dropped --root {quote(str(root))}'] if limit and max(len(dropped), len(perhaps)) > limit else []))
 
 
 def dropped_lines(rows):
@@ -7394,8 +7430,7 @@ def main(argv):
             print(f"{len(rows)} ask(s)" + (" with no closing verdict" if a.open else ""))
         return 1 if a.open and rows else 0
     if a.cmd == "dropped":
-        rows = dropped_parts(_root(a.root, explicit=True))
-        print("\n".join([f"{len(rows)} dropped (goal 0)", *dropped_lines(rows)]))
+        print("\n".join(dropped_text(_root(a.root, explicit=True))))
         return 0
     if a.cmd == "records":
         for root in [_root(a.root, explicit=True)] if a.root else store_roots():
