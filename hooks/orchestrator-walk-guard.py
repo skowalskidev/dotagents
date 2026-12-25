@@ -16,14 +16,18 @@ WHAT:
   - PreToolUse Agent|Task (the prompt) and Bash (an `hc run`, worker_launch.py or claude-launch.py brief):
     DENY a spawn whose brief sets up a walk, preview or copilot test for Simon (agent_roles.walk_setup).
     Exempt: a brief stating the Reviewer asked for it ("the Reviewer asked ...").
-  - PreToolUse Bash and the MCP tools of a live system: DENY a message to another lead's worker and a read of the live
-    system, and name the lead to ask (bin/agent_door.py area_refusal). WHY: on 23 Dec 2026 the Orchestrator read
+  - PreToolUse Bash, SendMessage and the MCP tools of a live system: DENY a message to another lead's worker, the start of
+    a worker and a read of the live system, and name the lead to ask (bin/agent_door.py area_refusal). WHY: on 23 Dec 2026 the Orchestrator read
     production 171 times and wrote 1,687 messages with workers; counting it for two landings changed nothing.
+
+  - PreToolUse SendMessage of an area lead or worker to an Orchestrator: DENY a message without a report label
+    (bin/quiet_reports.py; `hc send` and the report commands meet the same rule in bin/worker_liveness.py).
 
 Fails OPEN on anything malformed: a guard that breaks the session gets switched off.
 """
 import importlib.util
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -49,12 +53,40 @@ def emit(event, **fields):
     print(json.dumps({"hookSpecificOutput": {"hookEventName": event, **fields}}))
 
 
+def report_refusal(payload):
+    """The label rule of bin/quiet_reports.py for a lead's SendMessage that names its Orchestrator's terminal."""
+    me = os.environ.get("HC_TERMINAL_ID")
+    if not me or roles_mod.role_of(me) != roles_mod.SUB:  # one read for every chat; only a lead pays for what follows
+        return ""
+    sys.path.insert(0, str(ROOT / "bin"))
+    import agent_door
+    import quiet_reports
+    tool_input = payload.get("tool_input") or {}
+    named = re.sub(r"\s*\[[^\]]*\]$", "", str(tool_input.get("to") or ""))
+    live = roles_mod.seats() if named else None
+    to = next((a for a in sorted((live or {}).get("tops") or ()) if named in (a, live["terms"][a].get("name"))), "")
+    text = str(tool_input.get("message") or "")
+    why = to and quiet_reports.refusal(to, text)
+    if to and not why:  # no hook runs after this tool, so it counts as sent here
+        agent_door.check(to, text)
+        # It has not been sent yet, so a kept text stays kept.
+        waiting = quiet_reports.settle(to, text, proved=False, transcript=str(payload.get("transcript_path") or ""))
+        if waiting:
+            emit("PreToolUse", additionalContext=waiting)
+    return why
+
+
 def main():
     try:
         payload = json.loads(sys.stdin.read() or "{}")
     except ValueError:
         return 0
     event = payload.get("hook_event_name")
+    if event == "PreToolUse" and payload.get("tool_name") == "SendMessage":
+        why = report_refusal(payload)
+        if why:
+            emit("PreToolUse", permissionDecision="deny", permissionDecisionReason=why)
+            return 0
     if not fwg.is_orchestrator(payload):
         return 0
     if event == "UserPromptSubmit":
@@ -73,14 +105,16 @@ def main():
         return 0
     tool = payload.get("tool_name")
     tool_input = payload.get("tool_input") or {}
-    if tool == "Bash" or str(tool).startswith("mcp__"):
+    if tool in ("Bash", "SendMessage") or str(tool).startswith("mcp__"):
         sys.path.insert(0, str(ROOT / "bin"))
         import agent_door
         why = agent_door.area_refusal(tool, tool_input, str(payload.get("cwd") or ""))
         if why:
-            agent_door.refused("production-read" if agent_door.reads_production(tool, tool_input) else "worker-message")
+            agent_door.refused("session-message" if tool == "SendMessage"   # no send of `hc`, so the day's count of those keeps it out
+                               else "worker-start" if agent_door.starts_worker(tool_input.get("command"))
+                               else "production-read" if agent_door.reads_production(tool, tool_input) else "worker-message")
             emit("PreToolUse", permissionDecision="deny", permissionDecisionReason=(
-                f"{agent_door.HANDED_ON} {why} Nothing was sent or read. (references/parallelization.md § Agent roles)"))
+                f"{agent_door.HANDED_ON} {why} Nothing was sent, started or read. (references/parallelization.md § Agent roles)"))
             return 0
     if tool in ("Agent", "Task"):
         brief = " ".join(str(tool_input.get(k) or "") for k in ("description", "prompt"))

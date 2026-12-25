@@ -522,8 +522,8 @@ def targets(on, run):
     if not on:
         return None, None
     machine = registry_machine(on)
-    if machine_allocator.is_ruled_out(machine or {}):
-        raise machine_allocator.RuledOut(f'{on} {machine_allocator.SKIPPED}')
+    if why := machine_allocator.closed(machine or {}):
+        raise machine_allocator.RuledOut(f'{on} {why}')
     listing = machine_allocator.herdr_machines(run)
     machine = dict(machine or {'name':on,'herdr':on}, ssh=(machine or {}).get('ssh') or on)
     name, _ = machine_allocator.herdr_name(machine, listing, run=run)
@@ -613,7 +613,7 @@ else:
     cmd = ['hc','exec'] + (['--on',machine] if machine else []) + [
         '--timeout','8','--','env',*environment,'python3','-B','-c',probe,launcher,provider]
     try:
-        result = run(cmd,capture_output=True,text=True,timeout=12)
+        result = machine_allocator.run_hc(cmd,run,capture_output=True,text=True,timeout=12)
     except (OSError,subprocess.TimeoutExpired):
         return None
     status = result.stdout.strip() if result.returncode == 0 else ''
@@ -820,9 +820,9 @@ def capture_cleanup_receipt(args, receipt, run):
     home = remote_home(ssh_on, run)
     if not home:
         return False
-    result = run(['hc', 'exec', '--on', herdr_on, '-i', 'python3',
-                  home + '/.agents/bin/worker_launch.py', 'receipt-store'],
-                 input=json.dumps(receipt), capture_output=True, text=True, timeout=15)
+    result = machine_allocator.run_hc(['hc', 'exec', '--on', herdr_on, '-i', 'python3',
+                                       home + '/.agents/bin/worker_launch.py', 'receipt-store'], run,
+                                      input=json.dumps(receipt), capture_output=True, text=True, timeout=15)
     return result.returncode == 0
 
 
@@ -1406,7 +1406,7 @@ def launch_worker(args, run, sleep, placement, before_start):
             if before_start:
                 before_start()
             try:
-                r = run(cmd, capture_output=True, text=True, timeout=60, **client_env)
+                r = machine_allocator.run_hc(cmd, run, capture_output=True, text=True, timeout=60, **client_env)
             except (OSError, subprocess.TimeoutExpired):
                 return 1, maybe_started(args.name, pick['name'], 'native start outcome unavailable')
             if r.returncode != 0:

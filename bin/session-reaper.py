@@ -1410,7 +1410,7 @@ def remotes() -> list:
     try:
         import machine_allocator
         return [m["ssh"] for m in machine_allocator.read_registry().get("machines", [])
-                if not m.get("local") and m.get("ssh") and not machine_allocator.is_ruled_out(m)]
+                if not m.get("local") and m.get("ssh") and not machine_allocator.closed(m)]
     except Exception:  # noqa: BLE001 - no registry: this machine only
         return []
 
@@ -2410,12 +2410,19 @@ def stale_spaces(dry: bool) -> dict:
         spaces = None
     if spaces is None:
         return {"skipped": "herdr-app unavailable"}
+    try:
+        import machine_allocator
+        asleep = machine_allocator.left_alone()
+    except (Exception, SystemExit):  # noqa: BLE001 - who may be asked is unknown: only this machine's own spaces are looked at
+        asleep = {str(sp.get("machine")) for sp in spaces}
     out = {"closed": [], "kept": {}}
     for sp in spaces:
         folder, machine = str(sp.get("folder") or ""), sp.get("machine")
         if not folder or os.path.realpath(folder) in (os.path.realpath(str(HOME)), "/"):
             continue
         if machine:
+            if str(machine) in asleep:
+                continue
             rc, _ = hc("exec", "--on", str(machine), "test", "-d", folder)
             gone = rc == 1
         else:
@@ -2651,7 +2658,7 @@ def fleet(event: str = "Wake", now: float = None, popen=subprocess.Popen) -> dic
                     REMOTE_TICK % {"unit": UNIT, "event": shlex.quote(event)} + (SWEEP_PASS % {"now": now} if names else "")]
         try:
             with open(names if names and not m.get("local") else os.devnull, "rb") as given:
-                popen(argv, start_new_session=True, stdin=given, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                machine_allocator.run_hc(argv, popen, start_new_session=True, stdin=given, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError as e:
             out["skipped"][name] = "start failed: %s" % type(e).__name__
             continue

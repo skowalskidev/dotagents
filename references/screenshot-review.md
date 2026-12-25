@@ -850,6 +850,23 @@ with media and neither. Simon, 2026-12-03, on a desktop-only PR: "Add mobile scr
 that it doesn't miss mobile screenshots and recordings".
 TEST: `bin/pr-landing-gate.test.py`: a body with only desktop media fails; phone-named media or the stated
 reason passes; a body with no media needs neither.
+DO prove, unasked, on every PR that changes something a phone shows, that every control still works on small phones:
+`python3 ~/.agents/bin/visual-check.py <page> --phones --against <the same page on main> --state ...`, one state per
+changed screen and state, then post its last line (`Phones checked: ...`) in the PR. NUMBER: six sizes (320x568,
+360x640, 375x667, 390x844, 402x874, 430x932) in WebKit and Chromium, normal text size only. Each link, button and field
+takes a real trial tap; no text is cut, wrapped inside its tag or on top of other text; a control that main places
+elsewhere fails unless the shift is named (`--moved "<name>=<why>"`). A picture, or "it is in the page", is no proof.
+DO, for a screen only the project's own test can reach (signed in, a stand-in backend), run the same check inside that
+test: `visual-check.py --phone-helper <file>.mjs` writes `checkPhone(page, {state})`, and its rows go back through
+`visual-check.py rows.json --phones --against main-rows.json`. A text fault main has too is listed on the line, not failed; repair it
+in the same PR when the PR touches that element. A control nobody can tap always fails.
+DEFAULT: put the same check in the project's CI where it has Playwright; the hand run is for a project without it.
+DO, for a native screen, tap every control in the smallest supported and a normal simulator with safe areas on, and post
+`Phones checked: native 375x667, 402x874; <N> taps; 0 failing; moved: <none | name (why)>`.
+DO compare taps that do nothing and people who get past each changed screen with the days before, after the deploy: the
+PR's Smoke names that watch. TEST: `bin/pr-landing-gate.py` (check_small_phones) fails a body with media and no such
+line, a missing size or engine, a failing row or a shift nobody named (the fix for a headline that lay over a close
+button at 320 wide while the pictures and Chromium were green).
 DO show each phone image at a phone's display width: 300 px for one frame, 600 px for a before/after pair side
 by side. `python3 ~/.agents/bin/pr-evidence.py size-images BODY.md` writes those widths from the alt (`phone`,
 `before and after`) and adds the `<!-- pr-evidence -->` marker. The landing gate (check_phone_images) fails a

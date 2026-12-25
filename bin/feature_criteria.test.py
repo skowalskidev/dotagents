@@ -154,23 +154,25 @@ class FeatureCriteria(unittest.TestCase):
         self.proof(['second'],feature='second')
         self.assertIn('PASS',f.check(self.repo,required=True))
 
-    def test_ready_claim_rechecks_a_later_accepted_clause_after_an_earlier_gate_pass(self):
+    def test_a_merge_rechecks_a_later_accepted_clause_after_an_earlier_gate_pass(self):
         self.seed()
         self.proof(['1965.2'])
-        script=Path(__file__).resolve().parents[1]/'hooks/ready-claim-guard.py'
-        spec=importlib.util.spec_from_file_location('feature_ready_guard',script)
+        script=Path(__file__).resolve().parents[1]/'hooks/merge-record-guard.py'
+        spec=importlib.util.spec_from_file_location('feature_merge_guard',script)
         guard=importlib.util.module_from_spec(spec)
         spec.loader.exec_module(guard)
         head=self.git('rev-parse','HEAD')
-        fake=SimpleNamespace(session_id=lambda p:'fixture',TIER_RANK={'light':1},
-                             _session_gates=lambda p:(True,[('main',head,'PASS','light','fixture')]))
-        with patch.object(guard,'_evidence',return_value=fake):
-            self.assertEqual(guard.claim_problems({'cwd':str(self.repo)},[('1965',head)]),[])
+        merge='gh pr merge 1965 -R o/shop --match-head-commit '+head
+        with patch.dict(os.environ,{'AGENT_ORCHESTRATOR_LOG':str(self.root/'log.jsonl')}):
+            import merge_record
+            for source in ('gate','stages'):
+                merge_record.add(dict(repo='o/shop',branch='main',head=head,source=source,tier='light',result='PASS'))
             nested=self.repo/'site'/'web'
             nested.mkdir(parents=True)
-            self.assertEqual(guard.claim_problems({'cwd':str(nested)},[('1965',head)]),[])
+            self.assertEqual(guard.held(merge,str(self.repo))+guard.held(merge,str(nested)),[])
             f.capture(self.repo,dict(feature='story-video',pr='pr:1965',parents=[],criteria=[self.watch]))
-            problems=guard.claim_problems({'cwd':str(self.repo)},[('1965',head)])
+            problems=guard.held(merge,str(self.repo))
+            self.assertEqual(guard.held(merge,str(self.root)),[],'not checked out there: the PASS stands')
         self.assertIn('followup.watch',' '.join(problems))
 
     def hook(self,*args):

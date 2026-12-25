@@ -2463,11 +2463,63 @@ def grounded_binding_and_withdrawal_cases(dl):
             check(not told.called and not delivered.called,"a never-told order produced a withdrawal")
 
 
+def test_his_verb_is_never_the_name_of_the_work(dl):
+    """25 Dec 2026: "merge and deploy if smaller screens ..." took a bot's later PR, because its title held the word deploy."""
+    order, goal = "merge and deploy if smaller screens can access the buttons and monitor it", "prioritise this deploy to completion"
+    late = dict(number="12", title="Deploy waits for the queue", branch="sre-agent/deploy-queue", head="b")
+    named = dict(number="11", title="The welcome screen fits small phones", branch="fix/welcome", head="a")
+    done = dict(number="13", title="Search completion in production", branch="fix/search", head="c")
+    for quote in (order, goal, "merge and release to production", "deploy it to live"):
+        check(dl.binding_words(quote) == [] and dl.binding_target(quote, [late, done]) == "", f"a verb or its goal named a PR: {quote}")
+        check(dl.binding_target(quote, [late, named, done], "Ready: #11 fits small phones.") == "11", f"the one PR he answered was lost: {quote}")
+    check(dl.binding_target("merge the welcome screen", [late, named, done]) == "11", "a real description no longer names its PR")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        def said(uid, before):
+            dl.append(root, {"t": "decision", "id": uid, "session": "s", "action": "merge", "target": "", "target_text": "", "exclude": [],
+                             "condition": "now", "quote": "merge the queue fix", "supersedes": [], "open_before": before, "head": ""})
+        fix = dict(number="14", title="Queue fix", branch="sre-agent/queue-fix", head="d")
+        said("late0001", ["11"])
+        dl.bind(root, [fix, named])
+        check(dl.replay(root)["late0001"]["pr"] == "", "a PR the bot opened after he spoke took his order")
+        said("open0001", ["11", "14"])
+        dl.bind(root, [fix, named])
+        check(dl.replay(root)["open0001"]["pr"] == "14", "a bot PR he could see is no longer found")
+        dl.bind(root, [dict(fix, branch="fix/queue"), named])
+        check(dl.replay(root)["late0001"]["pr"] == "14", "a worker's later PR for the work he named is no longer found")
+
+
+def test_the_order_of_several_pull_requests(dl):
+    """[sentence, the one read, those merged before it, "only" when it is named just as what another waits for, "unclear"]."""
+    cases = [
+        ("merge #7 after #6 and #5", 7, "5 6", ""), ("merge #7 after #6 and #5", 6, "", "only"), ("merge #7 when #6 and #5 are in", 7, "5 6", ""), ("merge #7 as soon as #6, #5 and #4 landed", 7, "4 5 6", ""),
+        ("merge #6 first, then #7", 7, "6", ""), ("merge #6 first, then #7", 6, "", ""), ("merge #7 but first merge #6", 7, "6", ""), ("merge #7 but first merge #6", 6, "", ""),
+        ("merge #7 after you merge #6", 7, "6", ""), ("merge #7 as soon as you merged #6", 7, "6", ""), ("merge #7 when we've landed #6", 7, "6", ""), ("merge #7 after the merge of #6", 7, "6", ""),
+        ("merge #7 after merging #6", 7, "6", ""), ("merge #7 when done with #6", 7, "6", ""), ("merge #7, wait for #6", 7, "6", ""), ("merge #7 but not until #6 is merged", 7, "6", ""), ("merge #7 following #6", 7, "6", ""),
+        ("merge 2811 after 2806 and 2808", 2811, "2806 2808", ""), ("merge PR 7 after PR 6", 7, "6", ""), ("merge o/shop#7 after https://github.com/o/shop/pull/6/files", 7, "6", ""),
+        ("after #6, merge #7 and #8", 8, "6", ""), ("merge #6 and #7 first, then #8", 8, "6 7", ""), ("merge #6 and #7 first, then #8", 6, "", ""), ("merge #6 then #7 then #8", 7, "6", ""),
+        ("merge #6, #7, #8 in that order", 8, "6 7", ""), ("merge #6, #7, #8 in that order", 6, "", ""), ("merge #6 and #7, but #6 before #7", 7, "6", ""), ("merge #6 and #7, but #6 before #7", 6, "", ""),
+        ("merge #7 before #8", 7, "", ""), ("merge #7 before #8", 8, "", "only"), ("merge this after #6", 6, "", "only"), ("merge #7 after #6 and #8 after #7", 7, "6", ""),
+        ("merge #6, #7 and #8", 7, "", ""), ("merge #7 and #8, then deploy", 7, "", ""), ("merge #7 when green and #8 when ready", 8, "", ""), ("merge #7 in order to unblock #8", 7, "", ""),
+        ("when #7 is green, merge it", 7, "", ""), ("when #6 and #7 are green merge them", 7, "", ""), ("once you are done merge #7", 7, "", ""),
+        ("merge #7, don't wait for #6", 7, "", ""), ("merge #7 even if #6 is not merged yet", 7, "", ""),
+        ("merge #7 and #8, the small one first", 7, "", "unclear"), ("merge #7 and once it is live #8", 7, "", "unclear"), ("merge #7 once #6, #7", 7, "", "unclear"), ("merge #7 and #6 first", 7, "", "unclear"),
+        ("merge #7, it needs #6", 7, "", "unclear"), ("merge #8, #7 is the last one", 8, "", "unclear"),
+    ]
+    for quote, number, before, more in cases:
+        awaited, only, unclear = dl.merge_order(str(number), quote)
+        got = (" ".join(sorted(awaited, key=int)), " ".join(["only"] * only + ["unclear"] * unclear))
+        check(got == (before, more), f"merge_order({number}, {quote!r}) is {got}")
+    check([n for n, *_ in dl.explicit_orders("when #7 is green, merge it")] == ["7"], "an order on its own state was lost")
+    check([n for n, *_ in dl.explicit_orders("merge #7 after #6 and #5")] == ["7"], "what a merge waits for became an order")
+
+
 def main() -> int:
     env = setup()
     sys.path.insert(0, str(ROOT / "bin"))
     import decision_ledger as dl
     test_an_empty_git_folder_is_no_checkout(dl)
+    test_the_order_of_several_pull_requests(dl)
     grounded_binding_and_withdrawal_cases(dl)
 
     # 1. record while PR B does not exist yet; A is open
@@ -2747,6 +2799,7 @@ def main() -> int:
     test_a_workers_merge_is_closed_from_home(dl)
     test_a_merge_made_in_another_clone_is_closed_from_home(dl)
     test_a_failed_closure_never_reaches_the_merge(dl)
+    test_his_verb_is_never_the_name_of_the_work(dl)
     standing_cases(dl)
     standing_relay_cases(dl)
     print(f"decision_ledger: {'FAIL (%d failures)' % len(FAILURES) if FAILURES else 'PASS (0 failures)'}")

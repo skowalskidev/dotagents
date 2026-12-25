@@ -32,7 +32,7 @@
         ]
       },
       {
-        "matcher": "Agent|Task",
+        "matcher": "Agent|Task|SendMessage",
         "hooks": [
           {
             "type": "command",
@@ -155,7 +155,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.agents/hooks/ready-claim-guard.py",
+            "command": "$HOME/.agents/hooks/merge-record-guard.py",
             "timeout": 15
           }
         ]

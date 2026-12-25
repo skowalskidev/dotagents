@@ -208,9 +208,12 @@ class Noticed(unittest.TestCase):
             (root / obligations.STORE).write_text(json.dumps(dict(t="open", id="x", source="handoff", item="x", next="y", ts=NOW - 60, **row)) + "\n")
         with mock.patch.object(obligations, "store_roots", return_value=[a, b]):
             missed, total, more = noticed.open_records(1, NOW)
-        self.assertEqual((missed, total, more["parts"]), (3, 2, {"no owner": 1, "no deadline": 1, "past deadline": 1, "closed without proof": 0}))
+        self.assertEqual((missed, total, more["parts"]), (3, 2, {"no owner": 1, "no deadline": 1, "past deadline": 1, "dropped": 0, "closed without proof": 0}))
         line = noticed.text(dict(result="open-records", missed=missed, total=total, **more))
         self.assertTrue(line.endswith("3 of 2, 1 no owner, 1 no deadline, 1 past deadline"), line)
+        obligations.write_message(a, "s", NOW - 86400, "add the export button", "orchestrator")
+        with mock.patch.object(obligations, "store_roots", return_value=[a, b]):
+            self.assertEqual(noticed.open_records(1, NOW)[2]["parts"]["dropped"], 1, "a part of his message a day old that nobody moved")
 
     def test_no_words_of_his_are_stored(self):
         kept = noticed.record(self.measured(), NOW)

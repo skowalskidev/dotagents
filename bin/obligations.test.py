@@ -18,6 +18,7 @@ os.environ["AGENT_OUTCOME_STATE"] = str(Path(_T) / "outcomes.json")
 os.environ["AGENT_SENDS_STORE"] = str(Path(_T) / "sends.jsonl")
 os.environ["WORKER_LIVENESS_STATE"] = str(Path(_T) / "worker-liveness")
 os.environ["AGENT_PROMPT_STATE"] = str(Path(_T) / "prompt-state")
+os.environ["AGENT_STEP_TIMES"] = str(Path(_T) / "step-times.jsonl")  # its invented deploys filled the live log on 25 Dec 2026
 os.environ["AGENT_ORCHESTRATOR_LOG"] = str(Path(_T) / "observations.jsonl")
 os.environ.update(AGENT_OBLIGATION_EVENTS=str(Path(_T) / "state" / "events.jsonl"), DECISION_LEDGER_HOME=str(Path(_T) / "state"),
                   OBLIGATIONS_PR_STATES="{}", OBLIGATIONS_LIVE="")
@@ -224,6 +225,7 @@ def product_observation_contract(*, unread_rotation=False):
             emit('smoke',now+10)
             emit('real-use',now+20)
             resolved=tick(now+21)
+            check(resolved['values']['planned']==1,'a merge with a frozen plan is not counted as one')
             result=ob.store_state(root)[0][ident]
             check(resolved['values']['real_use_verified']==1 and result['state']=='closed',
                   'fresh passing smoke and real use on the rotated source did not recover the obligation')
@@ -958,7 +960,7 @@ with tempfile.TemporaryDirectory() as case:
         if complete:
             # A running Claude session can keep all ten previous command registrations until restart.
             old_commands = (("hooks/intent-ledger.sh","stop"), ("hooks/bare-reference-guard.py",),
-                            ("hooks/scenario-handoff-guard.py",), ("hooks/ready-claim-guard.py","stop"),
+                            ("hooks/scenario-handoff-guard.py",),
                             ("hooks/config-branch-gate.py",), ("bin/decision_ledger.py","hook"),
                             ("bin/obligations.py","hook"), ("bin/worker_liveness.py","hook"),
                             ("bin/work_queue.py","hook"), ("bin/supervisor.py","hook"))
@@ -2807,6 +2809,12 @@ def cut_message_contract():
             ("a worker's name and terminal", "simcheck-2661 (t18z): prep done on dc3747b28, nothing booted.", ""),
             ("a worker's name", "simcheck-2661: stopped. Repeat and older build cancelled.", ""),
             ("a worker's name and state", "dropped-tests-learnings done: no dropped test has a winner missing.", ""),
+            ("a report from a machine that keeps no note here", "REPORT: status #12 page is built, NOT pushed. Red first, then green.", ""),
+            ("a report from another machine's worker", "REPORT: done. From t1d5: AB-12 checks = 07df82abb. Unrun. It needs a run.", ""),
+            ("a report on a push", "REPORT: done. #12 pushed: 4f9e25817 (one test: red before, 3 green). Next: point 3.", ""),
+            ("a report that goes on", "REPORT: progress. Both pushed, start CI on both. Not run in a browser here.", ""),
+            ("a report's other heads", "BLOCKED: the build waits for a key.", ""),
+            ("his order that starts like one", "report the numbers again please", "report the numbers again please"),
             ("his shorthand for a PR", "pr-2706: merge", "pr-2706: merge"),
             ("his remark on a part", "sign-in: make the button bigger", "sign-in: make the button bigger"),
             ("his words with no tag at all", "make the arrow bigger please", "make the arrow bigger please")):
@@ -3147,6 +3155,20 @@ def after_merge_contract():
             check('#5 has a further step without a row or a proof' in whys(merged+3600),'a step without a row was not caught')
             check('#5 has a further step without a row or a proof' not in whys(merged+ob.CALLED_DONE_S+3600),'the check reaches further back than three days')
         check(whys(merged+3600)==[] and 'Step after the merge of #5: post the note' in steps(),'an order logged after the merge got no row')
+        # Watched in real use: no sample ever counted one, since that count needs a frozen plan and no merge had one (25 Dec 2026).
+        seen=lambda: {k:tick(live+482*60)['values'][k] for k in ('watched','planned','real_use_verified')}  # noqa: E731
+        check(seen()['watched']==0,'a merge whose watch still runs counted as watched')
+        read=dict(t='product-watch',id=watched['id'],kind='',reader='m/t5 s5',source='log',window='c/d',evidence='no new errors at the end')
+        ob.store_add(root,dict(read,result='pass',at=live+481*60))
+        check(seen()==dict(watched=1,planned=0,real_use_verified=0),f'one merge was read on production to the end of its watch: {seen()}')
+        blind=[dict(r,result='not-enough-data') for r in ob.store_state(root)[0][watched['id']]['delivery']['watched']]
+        real=ob.store_state
+        def unread(where):
+            items,rest=real(where)
+            items[watched['id']]['delivery']['watched']=blind
+            return items,rest
+        with patch.object(ob,'store_state',unread):
+            check(seen()['watched']==0,'a watch that never had enough data counted as watched')
 
 
 after_merge_contract()
@@ -3375,7 +3397,9 @@ def promise_records_contract():
     root = fresh()
     import prompt_hook
     heard = []
-    stop = dict(hook_event_name='Stop', session_id='s1', cwd=str(root), stop_hook_active=False, last_assistant_message=said)
+    # The hook reads the real clock: the hour named is always nine hours ahead, else this is red whenever it is under six (11:00 to 17:00 UTC).
+    ahead = __import__('datetime').datetime.fromtimestamp(ob.time.time() + 9 * H, __import__('datetime').timezone.utc).strftime('%H:%M UTC')
+    stop = dict(hook_event_name='Stop', session_id='s1', cwd=str(root), stop_hook_active=False, last_assistant_message=said.replace('17:00 UTC', ahead))
     with patch.object(ob, '_root', lambda _=None, **_k: root), patch.object(prompt_hook, 'quiet_note', lambda notes, _payload: heard.extend(filter(None, notes))):
         ob.hook(stop)
         check(len(stored(root)) == 1 and any(n.startswith('Promises of this chat: written down as open: ') for n in heard), f'Stop writes the record and tells the agent: {heard}')
@@ -3523,7 +3547,7 @@ def promise_records_contract():
         store.write(json.dumps(dict(t='open', id='q1', source='real-use', owner='simon', item='x', next='y', ts=at, due=at + 1, proof='p')) + '\n')
         store.write(json.dumps(dict(t='close', id='o20', evidence='done', ts=at)) + '\n')
     counts = ob.record_counts(root, 1, at + 60)
-    check(counts == {'no owner': 3, 'no deadline': 21, 'past deadline': 0, 'closed without proof': 1, 'records': 23}, f'the four counts: {counts}')
+    check(counts == {'no owner': 3, 'no deadline': 21, 'past deadline': 0, 'dropped': 0, 'closed without proof': 1, 'records': 23}, f'the four counts: {counts}')
     text = (root / ob.STORE).read_text()
     plan = ob.fill_records(root, at, dry=True)
     check((root / ob.STORE).read_text() == text and plan == {'open': 22, 'owner': 3, 'deadline': 20, 'proof': 20, 'left': 1}, f'a dry run only counts: {plan}')
@@ -3541,6 +3565,460 @@ def promise_records_contract():
 
 
 promise_records_contract()
+
+
+def forward_list_contract():
+    """25 Dec 2026: his message is written down part by part when he types it, only a receipt closes a part, and "dropped" counts the rest."""
+    import contextlib
+    import io
+    import json
+    import subprocess
+    import time
+    from unittest.mock import patch
+    import ask_audit
+    at, day = ob._stamp('2026-12-24T10:00:00Z'), 86400
+    part = lambda quote, kind='do', prs=(), tells=False: dict(quote=quote, type=kind, prs=list(prs), tells=tells)  # noqa: E731
+    def fresh():
+        root = Path(tempfile.mkdtemp(dir=_T))
+        (root / '.context').mkdir()
+        return root
+    def stored(root):
+        return ob.store_state(root)[0]
+    def cli(root, *args):
+        with patch.object(ob, '_root', lambda _=None, **_k: root), contextlib.redirect_stdout(io.StringIO()) as out:
+            try:
+                ob.main(list(args))
+            except SystemExit as why:
+                return str(why)
+        return out.getvalue()
+    def says(path, *replies):
+        path.write_text(''.join(json.dumps(dict(type='assistant', uuid=f'u{n}', timestamp=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(t)),
+                                                message=dict(stop_reason=stop, content=[dict(type='text', text=text)]))) + '\n' for n, (t, stop, text) in enumerate(replies)))
+
+    # 1. the prompt starts the listing and does not wait for it; a test or a worktree starts none
+    root = fresh()
+    chat = root / 'chat.jsonl'
+    chat.write_text('')
+    typed = dict(session_id='s1', transcript_path='/none/of/a/new/chat.jsonl', cwd=str(root), prompt='add the export button')
+    with patch.object(ob.subprocess, 'Popen') as start:
+        check(not ob.list_in_background(typed) and not start.called, 'a worktree starts no listing')
+        with patch.object(ob, 'config_repo', return_value=True):
+            given = []
+            start.side_effect = lambda cmd, **k: given.append((cmd, json.loads(k['stdin'].read()), k))
+            check(ob.list_in_background(typed) and given[0][0][-1] == 'typed' and given[0][1]['prompt'] == typed['prompt'] and given[0][2]['start_new_session'],
+                  f'the installed config hands his message to a process of its own: {given}')
+            check(not start.return_value.mock_calls, 'nobody waits for it')
+            check(given[0][1]['transcript_path'] == typed['transcript_path'], 'the file of a new chat need not be there yet')
+            check(ob.list_in_background(dict(typed, prompt='go')) and not ob.list_in_background(dict(typed, prompt='REPORT: done. the button is there')) and len(given) == 2,
+                  'a bare "go" is his ask too, a report is not')
+            check(not ob.list_in_background(dict(typed, transcript_path=str(chat))) and len(given) == 2, 'a chat of a test gets none')
+            start.side_effect = OSError('no process')
+            check(ob.list_in_background(typed) is False, 'a failed start never reaches his prompt')
+    with patch.object(ob, 'list_in_background') as began:
+        ob.capture_prompt(dict(typed, hook_event_name='UserPromptSubmit'))
+        check(began.call_count == 1, 'the prompt hook starts it')
+
+    # 2. one row first, then its parts in its place
+    root = fresh()
+    whole = ob.write_message(root, 's1', at, 'add the export button, merge #4100 and is the page live?', 't7', str(chat))
+    row = stored(root)[whole]
+    check((row['state'], row['owner'], row['part'], row['since']) == ('open', 't7', 0, at), f'the whole message is a row at once: {row}')
+    check(ob.write_parts(root, whole, [part('add the export button', prs=[4100]), part('merge #4100', prs=[4100]), part('is the page live?', 'question')]) == 3, 'three parts')
+    rows = stored(root)
+    check(rows[whole]['state'] == 'superseded' and [rows[f'{whole}-{n}']['item'] for n in (1, 2, 3)] == ['add the export button', 'merge #4100', 'is the page live?'],
+          'the parts replace the one row')
+    check([rows[f'{whole}-{n}']['pr'] for n in (1, 2, 3)] == ['', '4100', ''] and all(rows[f'{whole}-{n}']['owner'] == 't7' for n in (1, 2, 3)), 'only the bare order hangs on the merge')
+    check(ob.write_parts(root, whole, [part('again')]) == 0 and len(stored(root)) == 4, 'a second listing adds nothing')
+    check(ob.listed_when_typed(rows, 's1', at + 60, 'add the export button,') and not ob.listed_when_typed(rows, 's1', at + ob.LATE_S + 1, 'add the export button,')
+          and not ob.listed_when_typed(rows, 's2', at, 'add the export button,'), 'a reply writes no second row for it')
+
+    # 3. only a receipt closes one
+    one, two, three = (f'{whole}-{n}' for n in (1, 2, 3))
+    ends = {'4200': ('MERGED', at + 30), '4201': ('MERGED', at - 30), '4202': ('CLOSED', at + 30)}
+    says_so = ('--shows', 'the export button now stands on the calendar page')
+    github = 'https://github.com/o/r/pull/7#issuecomment-'
+    with patch.object(ob, 'pr_ends', lambda _, prs: {p: ends[p] for p in map(str, prs) if p in ends}), \
+            patch.object(ob, 'on_main', lambda _, sha, since: sha == 'abcdef1234' and since == at), \
+            patch.object(ob.subprocess, 'run', lambda cmd, **_: subprocess.CompletedProcess(cmd, 0, '2026-12-24T10:05:00Z\n' if cmd[2].endswith('/12') else '2026-12-24T09:00:00Z\n')), \
+            patch.object(ask_audit, 'PROJECTS', root / 'projects'), \
+            patch.object(ask_audit, 'read_chats', lambda *_: ([dict(t=at + 60, text='never mind the export button'), dict(t=at + 90, text='drop it'), dict(t=at - 90, text='forget the old button')], [])):
+        (root / 'projects/p').mkdir(parents=True)
+        for sid in ('0a1b2c3d-1', 'ffffffff-1'):
+            says(root / f'projects/p/{sid}.jsonl', (at + 600, 'end_turn', 'The button is there.'))
+        whole = ob.write_message(root, '0a1b2c3d-1', at, 'add the export button', 't7')
+        ob.write_parts(root, whole, [part('add the export button')])
+        one = f'{whole}-1'
+        clock = lambda t: time.strftime('%H:%M', time.localtime(t))  # noqa: E731
+        for claim in ('the vendor saw the button work in 12 of 12 tries', '#4100', '#4201', '#4202', 'commit 1234567abc', f'reply 0a1b2c3d {clock(at + 1200)}',
+                      f'reply ffffffff {clock(at + 600)}', 'his word: "drop it all"', 'his word: "o"', 'his word: "export button"', 'his word: "forget the old button"',
+                      'https://example.com/', 'see http://localhost:3000', 'https://team.slack.com/archives/C1/p1766570000000000', 'https://team.slack.com/archives/C1/p9999999999000000',
+                      github + '11', 'withdrawn: not needed'):
+            check('only a receipt' in cli(root, 'close', one, '--evidence', claim, *says_so) and stored(root)[one]['state'] == 'open', f'a claim closes nothing: {claim}')
+        with patch.dict(os.environ, HC_TERMINAL_ID='t8'):
+            check('only a receipt' in cli(root, 'close', one, '--evidence', f'reply ffffffff {clock(at + 600)}', '--session', 'ffffffff-1', *says_so), 'the reply of an agent it was not handed to')
+        for shows in ((), ('--shows', 'done'), ('--shows', 'button there'), ('--shows', 'add the export button'), ('--shows', 'it is done now')):
+            check('one sentence of its own' in cli(root, 'close', one, '--evidence', '#4200', *shows) and stored(root)[one]['state'] == 'open', f'a receipt says what it shows: {shows}')
+        ob.store_add(root, dict(t='close', id=one, evidence='#4200 merged', ts=at + 700))
+        check(stored(root)[one]['state'] == 'open', 'no other writer closes a part without that sentence')
+        with patch.dict(os.environ, HC_TERMINAL_ID='t7'):
+            cli(root, 'close', one, '--evidence', f'reply ffffffff {clock(at + 600)}', '--session', 'ffffffff-1', *says_so)
+        check(stored(root)[one]['state'] == 'closed' and stored(root)[one]['shows'] == says_so[1], 'a reply of the agent it was handed to closes it')
+        listed = ob.dropped_text(root, None, 1)
+        check(any(one in x and 'add the export button' in x and says_so[1] in x for x in listed), f'the close stands beside his words: {listed}')
+        check(cli(root, 'block', one, 'put it back').startswith('{') and stored(root)[one]['state'] == 'blocked' and not ob.closed_parts(root), 'a wrong close opens again')
+        for n, proof in enumerate(('#4200', 'abcdef1234 on main', f'reply 0a1b2c3d {clock(at + 600)}', 'his word: "never mind the export button"',
+                                   'his word: "drop it"', f'https://team.slack.com/archives/C1/p{at + 60:.0f}000000', github + '12')):
+            ident = ob.write_message(root, '0a1b2c3d-1', at + n / 100, 'add the export button')
+            ob.write_parts(root, ident, [part('add the export button')])
+            with patch.object(ob, 'on_main', lambda _, sha, since: sha == 'abcdef1234'):
+                cli(root, 'close', f'{ident}-1', '--evidence', proof, *says_so)
+            check(stored(root)[f'{ident}-1']['state'] == 'closed', f'a receipt closes it: {proof}')
+
+        # what the model did not list closes as no ask, with his sentence in the list of that day; what it listed never does
+        ident = ob.write_message(root, 's5', at, 'add the menu. what a week.')
+        ob.write_parts(root, ident, [part('add the menu'), dict(part('what a week.'), unlisted=True)])
+        check('closes only what the model did not list' in cli(root, 'close', f'{ident}-1', f'{ident}-2', '--evidence', 'no ask') and stored(root)[f'{ident}-2']['state'] == 'open',
+              'a listed part is no "no ask"')
+        cli(root, 'close', f'{ident}-2', '--evidence', 'no ask')
+        check(stored(root)[f'{ident}-2']['state'] == 'closed' and f'- {ident}-2 | what a week. | no ask' in ob.dropped_text(root, None, 1), 'his sentence is shown that day')
+        check(ob.closed_parts(root, None, time.time() + 5) == [] and len(ob.closed_parts(root, time.time() + 90000, time.time() - 60)) == 8, 'once: the next list begins where the last one ended')
+
+    repo = fresh()
+    git = lambda *a, **env: subprocess.run(['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@example.com', *a], env={**os.environ, **env}, capture_output=True, text=True, check=True).stdout.strip()  # noqa: E731
+    git('init', '-q')
+    git('commit', '-q', '--allow-empty', '-m', 'x', GIT_COMMITTER_DATE=f'{at:.0f} +0000')
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+    with patch.dict(os.environ, AGENT_HOME=str(repo)):
+        check(ob.on_main(repo, git('rev-parse', 'HEAD'), at - 60) and not ob.on_main(repo, git('rev-parse', 'HEAD'), at + 60), 'a commit from before his message is no receipt')
+
+    # 3a. a part of several sentences: "no ask" shows them all, and one sentence comes out as an ask of its own
+    root = fresh()
+    ident = ob.write_message(root, 's1', at, 'a long message')
+    ob.write_parts(root, ident, [part('add the menu'), dict(part('what a week.\nthe page in blue would be nice.\n' + 'we had tea. ' * 40 + '\nit rains.'), unlisted=True)])
+    for name, words in ((f'{ident}-1', 'add the menu'), (f'{ident}-2', 'the page'), (f'{ident}-9', 'it rains.')):
+        check('one whole sentence' in cli(root, 'split', name, words) and len(stored(root)) == 3, f'only a whole sentence of what was not listed comes out: {name}')
+    cli(root, 'split', f'{ident}-2', 'the page in blue would be nice')
+    rows = stored(root)
+    check((rows[f'{ident}-3']['item'], rows[f'{ident}-3']['since'], rows[f'{ident}-3'].get('unlisted'), rows[f'{ident}-3']['owner']) == ('the page in blue would be nice.', at, None, rows[f'{ident}-2']['owner'])
+          and 'blue' not in rows[f'{ident}-2']['item'] and rows[f'{ident}-2']['item'].endswith('it rains.'), f'it is a part of its own and the rest stays: {rows}')
+    check('closes only what the model did not list' in cli(root, 'close', f'{ident}-3', '--evidence', 'no ask'), 'from then on it needs a receipt')
+    cli(root, 'close', f'{ident}-2', '--evidence', 'no ask')
+    check(any(x.startswith(f'- {ident}-2 | what a week. / we had tea.') and x.endswith('/ it rains. | no ask') for x in ob.dropped_text(root, None, 1)), 'every sentence of it is shown')
+
+    # 3b. an empty answer replaces nothing, a store that is busy loses nothing, and two chats at once lose and double nothing
+    root = fresh()
+    ident = ob.write_message(root, 's1', at, 'change the label to Voice')
+    ob.write_parts(root, ident, [])
+    check((stored(root)[ident]['state'], ob.unread(stored(root)[ident])) == ('open', ob.NO_ANSWER), 'the first row stays, unread')
+    ident = ob.write_message(root, 's1', at + 1, 'a long paste')
+    ob.write_parts(root, ident, [part('add the menu')], stays=True)
+    check([stored(root)[i]['state'] for i in (ident, ident + '-1')] == ['open', 'open'] and not stored(root)[ident]['unlisted'], 'the first row stays beside the parts')
+
+    # 3c. a message the model never answered for is unread: no "no ask" closes it, and it is put to the model again once a day, three times at most
+    import ask_audit
+    import quota_resume
+    base, root = root, fresh()
+    old, day = time.time() - 9 * 86400, 86400
+    silent = ob.write_message(root, 's1', old, 'fix the refund page on the phone')
+    ob.write_parts(root, silent, [], now=old)
+    huge = ob.write_message(root, 's1', old, 'fix the menu. ' * (ask_audit.BATCH_CHARS // 10))
+    ob.write_parts(root, huge, [], now=old)
+    never = ob.write_message(root, 's1', old + 1, 'thank you for the tea')
+    given = []
+    say = lambda answer: lambda system, text, tier: (given.append(text) or answer, {})  # noqa: E731
+    with patch.object(quota_resume, 'soft_stop', return_value=False):
+        for ident in (silent, huge, never):
+            check('never read for its asks' in cli(root, 'close', ident, '--evidence', 'no ask') and stored(root)[ident]['state'] == 'open', 'no ask closes no unread message')
+        tries = [(ob.read_again(root, old + h * 3600, say(None)), len(given)) for h in (1, 23, 25, 26, 48, 50, 75, 200)]
+        check(tries == [(0, n) for n in (0, 0, 2, 2, 2, 4, 6, 6)], f'once a day, three times, two messages: {tries}')
+        shown = ob.dropped_text(root, old + 9 * day, 40)
+        check(any(x.startswith('Not read for his asks: 3 of them') for x in shown) and not any('the model did not list' in x for x in shown), f'unread stands apart from not listed: {shown}')
+        check([sum(ident in x for x in shown) for ident in (silent, huge, never)] == [1, 1, 1] and any(silent in x and x.endswith(f'{ob.NO_ANSWER}, asked again 3 of 3 times') for x in shown)
+              and any(huge in x and 'longer than the model reads at once' in x for x in shown), f'one line each, with why: {shown}')
+        check('never read for its asks' in cli(root, 'close', silent, '--evidence', 'no ask'), 'after the third time neither')
+        late = ob.write_message(root, 's1', old + 2, 'add the menu')
+        thanks = ob.write_message(root, 's1', old + 3, 'what a lovely week')
+        answer = lambda system, text, tier: ({'asks': [{'from': 'm1', 'quote': 'add the menu', 'type': 'do'}] if 'menu' in text else []}, {})  # noqa: E731
+        check(ob.read_again(root, old + 2 * day, answer) == 2, 'both were answered for')
+        check(stored(root)[late]['state'] == 'superseded' and stored(root)[late + '-1']['item'] == 'add the menu', 'its parts take its place')
+        cli(root, 'close', thanks, '--evidence', 'no ask')
+        check(stored(root)[thanks]['state'] == 'closed', 'the model read it and it asks for nothing')
+        ob.write_message(root, 's1', old + 4, 'paint the page')
+        with patch.object(quota_resume, 'soft_stop', return_value=True):
+            check(ob.read_again(root, old + 3 * day, say(None)) == 0 and len(given) == 6, 'nothing is asked at the limit of the plan')
+        check(ob.to_read_again(root) and not ob.read_again_in_background(root), 'a test starts no model')
+    root = base
+    waiting = lambda: sorted(p.name for p in (root / '.context').glob('obligations.waiting-*'))  # noqa: E731
+    code = ("import sys, time; sys.path.insert(0, sys.argv[1]); import obligations as ob\n"
+            "for n in range(12): ob.write_message(sys.argv[2], sys.argv[3], float(sys.argv[4]) + n, f'add button {n}')")
+    with patch.object(ob, 'STORE_LOCK_BACKOFF_S', 0), ob.store_lock(root):
+        busy = ob.write_message(root, 's1', at + 2, 'fix the import')
+        check(busy not in stored(root) and len(waiting()) == 1, 'a busy store: the message waits beside it')
+    with patch.object(ob, '_root', lambda _=None, **_k: root), patch.object(ob, 'pr_states', return_value={}):
+        ob.prompt_context(dict(hook_event_name='UserPromptSubmit', session_id='s9', cwd=str(root), prompt='go on', transcript_path=''))
+    check(stored(root).get(busy, {}).get('item') == 'fix the import' and not waiting() and ob.take_in(root) == 0, 'the next prompt takes it in, once')
+    (root / f'.context/obligations.waiting-{busy}.json').write_text(json.dumps(next(r for r in ob.store_rows(root) if r['id'] == busy)))
+    check(ob.take_in(root) == 0 and not waiting() and sum(r['id'] == busy for r in ob.store_rows(root)) == 1, 'a process that died after the write doubles nothing')
+    chats = [subprocess.Popen([sys.executable, '-c', code, str(Path(ob.__file__).parent), str(root), sid, str(at)]) for sid in ('two', 'three')]
+    check([c.wait(60) for c in chats] == [0, 0], 'two chats at once')
+    ob.take_in(root)
+    ids = [r['id'] for r in ob.store_rows(root) if r['t'] == 'open' and r.get('session') in ('two', 'three')]
+    check((len(ids), len(set(ids)), waiting()) == (24, 24, []), f'no message is lost and none is there twice: {len(ids)}, {len(set(ids))}')
+
+    # 4. a reply with the words of his question closes nothing: it is marked and shown to its chat; an order closes with its merge
+    root = fresh()
+    says(chat, (at - 60, 'end_turn', 'The export page is live since noon.'), (at + 60, 'tool_use', 'The export page is live, I look.'),
+         (at + 300, 'end_turn', 'Nothing needed from you.\n\n- The invoice is sent.'), (at + 600, 'end_turn', 'Hello.\n\n- The export page is live since noon.'))
+    whole = ob.write_message(root, 's1', at, 'is the export page live? add the export page button. merge #4100', 't7', str(chat))
+    ob.write_parts(root, whole, [part('is the export page live?', 'question'), part('add the export page button'), part('merge #4100', prs=[4100])])
+    with patch.object(ob, 'pr_ends', lambda _, prs: {p: ('MERGED', at - 5) for p in map(str, prs)}):
+        check(ob.settle_parts(root, now=at + 650) == 0, 'a merge from before his order closes nothing')
+    with patch.object(ob, 'pr_ends', lambda _, prs: {p: ('MERGED', at + 5) for p in map(str, prs)}):
+        check(ob.settle_parts(root, 's1') == 0 and ob.settle_parts(root, 's2') == 0, 'the same words close nothing')
+        check(ob.settle_parts(root, now=at + 700) == 1, 'the merge closes the order')
+    rows = stored(root)
+    check([rows[f'{whole}-{n}']['state'] for n in (1, 2, 3)] == ['open', 'open', 'closed'], f'a question and work stay open: {rows}')
+    check('(u3)' in rows[f'{whole}-1'].get('perhaps', '') and not rows[f'{whole}-2'].get('perhaps') and rows[f'{whole}-3']['evidence'] == '#4100 merged',
+          'the question carries the link of that reply, work never does')
+    check(ob.perhaps_note(root, 's2') == [], 'another chat is not asked')
+    with patch.object(ob, '_root', lambda _=None, **_k: root), patch.object(ob, 'pr_states', return_value={}):
+        told = ob.prompt_context(dict(hook_event_name='UserPromptSubmit', session_id='s1', cwd=str(root), prompt='go on', transcript_path=str(chat)))
+    check(f'[{whole}-1] perhaps answered, still open' in str(told) and '(u3)' in str(told), f'its owner is shown the reply: {told}')
+    ob.write_parts(root, ob.write_message(root, 's1', at + 1, 'and is the footer live?', 't7', str(chat)), [part('and is the footer live?', 'question')])
+    second = next(i for i, r in stored(root).items() if r['item'] == 'and is the footer live?' and r['part'])
+    (root / 'projects/p').mkdir(parents=True)
+    (root / 'projects/p/s1.jsonl').write_text(chat.read_text())
+    with patch.object(ask_audit, 'PROJECTS', root / 'projects'), patch.object(ob, 'pr_ends', return_value={}), patch.object(ob, 'REPLY_AT', re.compile(r'reply (s1) (\d\d:\d\d)')):
+        reply = 'reply s1 ' + time.strftime('%H:%M', time.localtime(at + 600))
+        check('each of the 2 parts' in cli(root, 'close', f'{whole}-1', second, '--evidence', reply, '--shows', 'the export page is live since noon'), 'one sentence is not enough for two')
+        cli(root, 'close', f'{whole}-1', second, '--evidence', reply, '--shows', 'the export page is live since noon', '--shows', 'the footer went live with that page')
+    check([stored(root)[i]['state'] for i in (f'{whole}-1', second)] == ['closed', 'closed'], 'who answered closes several with one link of the reply')
+
+    # 4b. a block moves a part only with a named owner that lives and a new next step, and never twice in a row
+    root = fresh()
+    ident, later = ob.write_message(root, 's1', at, 'add the menu', 't1'), at + day + 60
+    clock = [later]
+    with patch.object(ob, 'live_terminals', return_value=[]), patch.object(ob, 'owner_alive', lambda owner, _: dict(t1=True, t9=False).get(owner)), \
+            patch.object(ob, '_now', lambda now=None: now or clock[0]), patch.object(ob.time, 'time', lambda: clock[0]):
+        dropped = lambda: [r['id'] for r in ob.dropped_parts(root, later)] == [ident]  # noqa: E731
+        store = root / ob.STORE
+        clean = store.read_text()
+        for why, args in (('no owner', ('later',)), ('an owner that is gone', ('build it', '--owner', 't9')), ('an owner nobody knows', ('build it', '--owner', 't5')),
+                          ('the same next step', (ob.TYPED_NEXT, '--owner', 't1'))):
+            cli(root, 'block', ident, *args)
+            check(dropped(), f'it stays in the dropped number: {why}')
+            store.write_text(clean)
+        cli(root, 'block', ident, 'build it on the new page', '--owner', 't1')
+        check(not dropped(), 'a living owner and a new next step move it')
+        moved = stored(root)[ident]['moved']
+        clock[0] = later + 7200
+        cli(root, 'block', ident, 'build it on the old page', '--owner', 't1')
+        check(stored(root)[ident]['moved'] == moved, 'the next block moves nothing')
+        ob.store_add(root, dict(t='update', id=ident, evidence='handed on', handed=True, changes={}))
+        cli(root, 'block', ident, 'build it on the third page', '--owner', 't1')
+        check(stored(root)[ident]['moved'] == moved and stored(root)[ident]['next'] == 'build it on the third page', 'a second one in a row is written down and moves nothing')
+
+    # 5. the number: a day old, and nobody alive or nothing moved
+    root = fresh()
+    ident = {name: ob.write_message(root, name, at, 'add the button of ' + name, owner) for name, owner in
+             (('lives', 't1'), ('moved', 't1'), ('gone', 't9'), ('handed', 't1'), ('his', 't1'), ('waits', 't1'), ('asked', 't1'), ('young', 't1'))}
+    later = at + day + 60
+    for name, when, change, more in (('moved', 7200, {}, {}), ('gone', 7200, {}, {}), ('handed', 7200, dict(owner='orchestrator'), dict(handed=True)),
+                                     ('his', 1, dict(owner='simon'), {}), ('waits', 1, dict(after=dict(kind='merged', prs=['7'])), {})):
+        ob.store_add(root, dict(t='update', id=ident[name], ts=at + when, evidence='x', changes=change, **more))
+    ob.store_add(root, dict(t='open', ts=later - 60, id='young-1', source='request', session='y', owner='t1', item='young', next=ob.TYPED_NEXT, pr='', part=1,
+                            source_message=dict(session='y', at=later - 60, key='k', transcript='')))
+    for name, when in (('q-old', at - 60), ('q-new', at + 60)):
+        ob.store_add(root, dict(t='open', ts=when, id=name, source='his-question', session='s', owner='simon', item='1 or 2: which of the two?', next='answer', pr='', prs=[], reply_words=['1', '2']))
+    check('no open question to him' in cli(root, 'block', ident['asked'], 'he picks', '--question', 'q-old') and 'no open question' in cli(root, 'block', ident['asked'], 'x', '--question', 'none'),
+          'a part waits only for a question that was asked after it')
+    cli(root, 'block', ident['asked'], 'he picks', '--question', 'q-new')
+    cli(root, 'block', ident['his'], 'later', '--owner', 'simon')
+    with patch.object(ob, 'live_terminals', return_value=[]), patch.object(ob, 'owner_alive', lambda owner, _: owner != 't9'):
+        names = lambda now: {next(k for k, i in ident.items() if i == r['id']) for r in ob.dropped_parts(root, now)}  # noqa: E731
+        check(names(at + day - 1) == set(), 'nothing is dropped before a day')
+        check(names(later) == {'lives', 'gone', 'handed', 'young', 'his'}, f'no movement or no living owner; handing on is no movement: {names(later)}')
+        counts = ob.record_counts(root, 1, later)
+        check((counts['dropped'], counts['past deadline']) == (5, 2), f'the number stands beside the other goals of 0, and none counts twice: {counts}')
+        with patch.object(ob, 'dropped_parts', wraps=lambda r, now=None, kind='dropped': real(r, later, kind)):
+            out = cli(root, 'dropped')
+            check('Waits for him: 1,' in out and f"- {ident['asked']} " in out and 'q-new: 1 or 2: which of the two?' in out, f'what waits for him has its own number and names the question: {out}')
+            check(out.startswith('Dropped: 5 parts') and all(ident[n] in out for n in ('lives', 'gone', 'handed')), f'each is named: {out}')
+        ob.store_add(root, dict(t='perhaps', id=ident['lives'], ts=later, reply='reply 0a1b2c3d 10:00 (u9)'))
+        ob.store_add(root, dict(t='close', id='q-new', ts=later, evidence='he answered: 2'))
+        check('asked' in names(later) and not ob.dropped_parts(root, later, 'waits'), 'once the question is closed it is dropped again')
+        for name in ('asked', 'his'):
+            ob.store_add(root, dict(t='close', id=ident[name], ts=at + 60, evidence='#4200', shows='the button of that name is there'))
+        check(names(later) == {'gone', 'handed', 'young'} and [r['id'] for r in ob.dropped_parts(root, later, 'perhaps')] == [ident['lives']],
+              'perhaps answered is counted apart and stays open')
+        for n, when in enumerate((at - day, at + 60)):
+            ob.store_add(root, dict(t='open', ts=when, id=f'before-{n}', source='request', session='o', owner='t1', item='an ask', next=ob.TYPED_NEXT, pr=''))
+        check(ob.older_asks(root) == 1 and len(ob.dropped_parts(root, later)) == 3, 'only what he typed before the first listed message is older, and it is in no other number')
+        sent = []
+        with patch.object(ob, 'TYPED_DAILY', True):
+            ob.typed_daily(root, lambda _, text: sent.append(text) or True, later)
+        check(len(sent) == 1 and 'Dropped: 3 parts' in sent[0] and all(ident[n] in sent[0] for n in ('lives', 'gone', 'handed')) and ident['moved'] not in sent[0]
+              and 'Perhaps answered, still open: 1.' in sent[0] and '(u9)' in sent[0] and 'Older, being read by hand: 1' in sent[0],
+              f'the daily list has the number and the names: {sent}')
+
+
+def put_off_contract():
+    """25 Dec 2026: two rows blocked with a cause and "read again tomorrow 09:00" came back as overdue after four hours, to their owner and to a second lead."""
+    import contextlib
+    import io
+    from unittest.mock import patch
+    at, hour, day = ob._stamp('2026-12-24T10:00:00Z'), 3600, 86400
+    iso = lambda t: time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(t))  # noqa: E731
+    said = io.StringIO()
+    def cli(now, *args):
+        with patch.dict(os.environ, OBLIGATIONS_NOW=iso(now)), patch.object(ob, '_root', lambda _=None, **_k: root), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(said):
+            said.seek(0); said.truncate()
+            try:
+                return ob.main(list(args)) or ''
+            except SystemExit as why:
+                return str(why)
+    def fresh(**more):
+        made = Path(tempfile.mkdtemp(dir=_T))
+        (made / '.context').mkdir()
+        ob.store_add(made, dict(dict(t='open', id='w1', source='promise', session='s1', owner='t11', item='read the export numbers', next='read them', pr='', ts=at), **more))
+        return made
+    row = lambda: ob.store_state(root)[0]['w1']  # noqa: E731
+    status = lambda now, name='w1', text='': next(r['status'] for r in ob.collect(root, text, '', now, facts={})[0] if r['id'] == name)  # noqa: E731
+    def alerted(now):
+        sent = []
+        with patch.object(ob, 'live_terminals', return_value=None), patch.object(ob, 'TYPED_DAILY', False):
+            ob.alert_overdue(root, lambda _root, text, target=None: sent.append(text) or True, now)
+        return any('w1' in text for text in sent)
+
+    # 1. quiet until the date for its owner and for whoever leads it, past its own deadline too, and overdue one minute later
+    for more in ({}, dict(due=at + 6 * hour), dict(evidence=None), dict(after=dict(kind='merged', prs=['7']))):
+        root, until = fresh(**more), at + 3 * day
+        cli(at + hour, 'block', 'w1', 'the numbers of Saturday are not in yet, read them then', '--until', iso(until))
+        check([status(t) for t in (at + 6 * hour, until - 60, until + 60)] == ['blocked', 'blocked', 'overdue'], f'its owner hears of it at the date: {more}')
+        check(not alerted(at + 6 * hour) and not alerted(until - 60) and alerted(until + 60), f'and so does its lead: {more}')
+        check(ob.record_counts(root, 1, until - 60)['past deadline'] == 0, f'nor is it counted as late before: {more}')
+
+    # 2. without --until nothing changes, also on a row that had one
+    for first in ((), ('--until', iso(at + 3 * day))):
+        root = fresh()
+        cli(at + hour, 'block', 'w1', 'waits for the vendor', *first)
+        cli(at + 2 * hour, 'block', 'w1', 'waits for the vendor' if first else 'waits for the second vendor')
+        check([status(t) for t in (at + 6 * hour, at + 6 * hour + 60)] == ['blocked', 'overdue'] and not alerted(at + 6 * hour - 60) and alerted(at + 6 * hour),
+              f'four hours, as before: {first}')
+
+    # 3. what is refused leaves the row as it was
+    root = fresh()
+    for given, why in ((iso(at), 'must lie ahead'), (iso(at + 14 * day + hour + 60), 'at most 14 days ahead'), ('2026-12-26T09:00', 'with its zone'), ('2026-12-26', 'with its zone'), ('tomorrow', 'with its zone')):
+        answer = cli(at + hour, 'block', 'w1', 'later', '--until', given)
+        check(why in answer and '--by' not in answer and row()['state'] == 'open', f'{given} is refused: {answer}')
+    for _ in range(3):
+        answer = cli(at + hour, 'block', 'w1', 'later', '--until', '2026-12-26T09:00+07:00')
+    check(answer == '' and len(row()['held']) == 1, 'the same note again counts once')
+    check(answer == '' and row()['quiet_until'] == ob._stamp('2026-12-26T02:00:00Z'), 'the zone counts')
+    ob.store_add(root, dict(t='open', id='product-1', source='product', owner='t11', item='PR #9', next='check it', pr='9', ts=at))
+    check('follows its own deploy' in cli(at + hour, 'block', 'product-1', 'later', '--owner', 't11', '--until', iso(at + day)), 'a PR check has its own clock')
+
+    # 4. the third date, or 14 days after the first deadline, holds nothing; a new deadline or a new owner does not start that anew, a close does
+    root = fresh()
+    for n in (1, 2, 3):
+        cli(at + n * hour, 'block', 'w1', 'the numbers are not in yet', '--until', iso(at + (n + 1) * day))
+        check((status(at + n * hour + 60), 'put off three times' in said.getvalue()) == (('overdue', True) if n == 3 else ('blocked', False)), f'date {n}: {said.getvalue()}')
+        ob.store_add(root, dict(t='update', id='w1', ts=at + n * hour + 120, evidence='handed on', handed=True, changes=dict(owner='t12')))
+    cli(at + 4 * hour, 'close', 'w1', '--evidence', '412 exports, 0 failed')
+    cli(at + 5 * hour, 'block', 'w1', 'the numbers of Sunday are missing', '--until', iso(at + 4 * day))
+    check(status(at + 6 * hour) == 'blocked', 'opened again after a proof, it may wait again')
+    root = fresh()
+    cli(at + hour, 'block', 'w1', 'waits for the vendor', '--due', iso(at + 10 * day))
+    cli(at + 9 * day, 'block', 'w1', 'the vendor is away', '--until', iso(at + 20 * day))
+    check(row()['quiet_until'] == at + 15 * day + ob.OVERDUE_MIN * 60 and [status(at + n * day) for n in (14, 16)] == ['blocked', 'overdue'] and '14 days past' in said.getvalue(),
+          f'14 days after its first deadline of one day, whatever was named since: {row()}')
+
+    # 5. a line of the intent ledger has no row of its own and gets the same date and the same limit
+    root = fresh()
+    for n in (1, 2, 3):
+        cli(at + n * hour, 'block', '#4', f'waits for the vendor, look {n}', '--until', iso(at + (n + 1) * day))
+        check(ob.store_state(root)[1]['#4']['quiet_until'] == (at + 3 * hour if n == 3 else at + (n + 1) * day), f'a thread, date {n}')
+
+    # 6. the owner that ended hands it on, quiet as it was
+    root = fresh()
+    cli(at + hour, 'block', 'w1', 'the numbers are not in yet', '--until', iso(at + 3 * day))
+    with patch.object(ob, 'live_terminals', return_value=[]), patch.object(ob, 'owner_alive', return_value=False):
+        ob.rehome(root, [row()], dict(subs={}, terms={}, tops={}), at + 2 * hour)
+    check(row()['owner'] == 'orchestrator' and status(at + 7 * hour) == 'blocked' and not alerted(at + 7 * hour) and alerted(at + 3 * day + 60), f'its next owner hears of it at the date: {row()}')
+
+    ob.store_add(root, dict(t='update', id='w1', ts=at + 8 * hour, evidence='said again', changes=dict(next_check_at=at + 9 * hour, due=at + 10 * hour)))
+    check(status(at + 10 * hour + 60) == 'overdue' and alerted(at + 9 * hour + 60), 'an earlier time that was named since counts instead')
+
+    # 7. an ask he typed stays on his daily list while it waits, a note of an agent does not
+    for source, listed in (('request', True), ('relayed', True), ('promise', False)):
+        root, sent = fresh(source=source), []
+        cli(at + hour, 'block', 'w1', 'the vendor answers on Saturday', '--owner', 't11', '--until', iso(at + 5 * day))
+        for n in (2, 3):
+            ob.typed_daily(root, lambda _, text: sent.append(text) or True, at + n * day)
+        check(len(sent) == (2 if listed else 0) and all('Put off to a date: 1, ' in text and '0 of them wait for him' in text and 'the vendor answers on Saturday' in text for text in sent), f'{source}: {sent}')
+
+    # 8. a message the model never read comes back to it when its date is over, four hours after a block without one, and stays listed until then
+    import agent_roles
+    import quota_resume
+    answer = lambda _system, _text, _tier: ({'asks': [{'from': 'm1', 'quote': 'add the menu', 'type': 'do'}]}, {})  # noqa: E731
+    for given, over in ((('--until', iso(at + 3 * day)), at + 3 * day), ((), at + 6 * hour)):
+        root = fresh()
+        ident = ob.write_message(root, 's2', at, 'add the menu', 't11')
+        cli(at + 2 * hour, 'block', ident, 'the phone is away until Saturday', *given)
+        with patch.object(quota_resume, 'soft_stop', return_value=False), patch.object(ob, 'DROPPED_S', hour), patch.object(ob, 'live_terminals', return_value=None):
+            check(ob.read_again(root, over - 60, answer) == 0 and any(ident in x for x in ob.dropped_text(root, over - 60, 40)), f'before the date it waits, on the list: {given}')
+            if given:
+                sent = []
+                with patch.object(ob, 'dropped_parts', return_value=[]):
+                    ob.typed_daily(root, lambda _, text: sent.append(text) or True, over - 60)
+                check(ident in ''.join(sent), 'also when nobody counts it as dropped')
+            check(ob.read_again(root, over + 60, lambda *_: (None, {})) == 0 and ob.store_state(root)[0][ident]['again'] == 1, f'after it the model is asked: {given}')
+            check(ob.read_again(root, over + 2 * hour, answer) == 1, f'and asked again as any other: {given}')
+        after = ob.store_state(root)[0]
+        check(after[ident]['state'] == 'superseded' and (after[ident + '-1']['item'], after[ident + '-1']['next'], after[ident + '-1']['owner']) == ('add the menu', ob.TYPED_NEXT, 't11'),
+              f'its parts take its place, without what the whole waited for: {after}')
+
+    # 9. what waits for him until a date stays on his lists; after the date it is overdue for the lead of the area that had it
+    def term(address, parent, **labels):
+        return dict(address=address, parent=parent, name='', state='live', agent='codex', labels=labels)
+    seats = json.dumps([term('t1', None, role='orchestrator', profile='fixture'), term('t10', 't1', role='sub-orchestrator', scope='project', profile='fixture', area='pr-checks'), term('t11', 't10')])
+    def told(now):
+        sent = []
+        with patch.dict(os.environ, AGENT_SEATS=seats, OBLIGATIONS_LIVE=seats), patch.object(ob, 'TYPED_DAILY', False), patch.object(agent_roles, 'profile_here', return_value=('fixture', False)):
+            ob.alert_overdue(root, lambda _root, text, target='': sent.append((target, 'w1' in text)) or True, now)
+        return sent
+    for source in ('request', 'handoff'):
+        root, until, sent = fresh(source=source), at + 3 * day, []
+        for n in (1, 2):  # moved once by the same hand: who had it before him is not forgotten
+            cli(at + n * hour, 'block', 'w1', f'he picks the colour, look {n}', '--owner', 'simon', '--until', iso(until))
+        check([status(t) for t in (at + 2 * day, until - 60, until + 60)] == ['simon', 'simon', 'overdue'], f'it waits for him until the date: {source}')
+        check(not told(until - 60) and told(until + 60) == [('area:fixture:pr-checks', True)], f'then the lead of its area hears of it: {source}')
+        check(next(r for r in ob.collect(root, '', '', until + 60, facts={})[0])['owner'] == 't11' and ob.record_counts(root, 1, until + 60)['past deadline'] == 1, f'it is its last holder\'s again: {source}')
+        ob.typed_daily(root, lambda _, text: sent.append(text) or True, at + 2 * day)
+        check(len(sent) == 1 and '1 of them wait for him' in sent[0] and 'he picks the colour, look 2 | waits for him' in sent[0], f'the daily list names it: {sent}')
+    root = fresh()
+    cli(at + hour, 'block', 'w1', 'he picks the colour', '--owner', 'simon')
+    check(status(at + 9 * day) == 'simon' and not told(at + 9 * day), 'without a date it is his until he answers, as before')
+
+    # 10. new words for the same id are the same row: its first deadline and its count stay, a close starts both anew
+    root = fresh()
+    first = row()['due']
+    for n in (1, 2):
+        cli(at + n * hour, 'block', 'w1', 'look again tomorrow', '--until', iso(at + (n + 1) * day))
+        ob.store_add(root, dict(t='open', id='w1', source='promise', session='s1', owner='t11', item=f'read the export numbers of {n} machines', next='read them', pr='', ts=at + n * hour + 60))
+        check((row()['state'], row()['first_due'], len(row()['held'])) == ('open', first, n) and row()['due'] > first, f'the count and the first deadline stay: {row()}')
+    cli(at + 3 * hour, 'block', 'w1', 'look again tomorrow', '--until', iso(at + 3 * day))
+    check(row()['state'] == 'blocked' and status(at + 3 * hour + 60) == 'overdue', 'the third date holds nothing, whatever its words are now')
+    cli(at + 4 * hour, 'close', 'w1', '--evidence', '412 exports, 0 failed')
+    ob.store_add(root, dict(t='open', id='w1', source='promise', session='s1', owner='t11', item='read the numbers of the new month', next='read them', pr='', ts=at + 30 * day))
+    cli(at + 30 * day + hour, 'block', 'w1', 'look again tomorrow', '--until', iso(at + 32 * day))
+    check(status(at + 31 * day) == 'blocked' and row()['held'] == [dict(at=at + 30 * day + hour, result='parked')], f'closed on a proof and opened again, it may wait: {row()}')
+
+
+real = ob.dropped_parts
+forward_list_contract()
+put_off_contract()
 
 print("\n".join("FAIL " + f for f in FAILS) or f"obligations: PASS ({CHECKS} checks)")
 sys.exit(1 if FAILS else 0)

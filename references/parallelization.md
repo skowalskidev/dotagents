@@ -427,6 +427,31 @@ regressions replay a worker at five times its core count beside a cool capable w
     over a 0.5 budget holds normal and low steps, lets the high step through and offloads its stage to the
     free Mac; the hold lifts at 0.4 per core (the fix for ~17 workers on the 3-slot box while Simon's priority
     PRs waited and the orchestrator messaged each worker by hand, 2026-12-10).
+  - **DO write what he names first down at once: `work_queue.py order <PR> ... --reason "<his words>"`.** `hold-sync` puts it on
+    every awake machine. While the first item's heavy step waits or runs there, and for 10 minutes after, lower heavy steps
+    wait and a config check waits between two criteria (at most 30 minutes per run). A machine it doesn't use stays open to
+    the rest. Without an order the open PR with the largest known effect on buyers is first; one without a number never is.
+    Source: his order of 25 Dec 2026, "highest priority tasks are done first according to kpis" (`KPIS.md` 3 and 7). This is
+    cost of delay over the work left, [WSJF](https://framework.scaledagile.com/wsjf).
+  - **DO let a config check stand back for every held step:** it waits between two criteria while any other work's step is held on its
+    machine, inside the same 30 minutes (the fix for a pull request's film held by the load of the check beside it, 25 Dec 2026).
+  - **DO work out a time before you promise it: `finish_time.py timetable ci+review=20 deploy --pr <PR> --at HH:MM`.** Steps
+    joined by + run at the same time. Past twice the sum it refuses until `--held-by "<step>: <why>"` names the step. At
+    `SLIPPED TWICE` look at the item yourself, now. Source: his words of 25 Dec 2026, "it shouldn't take that long".
+    TEST (`Timetable`, `PriorityHeavyHolds`): a lower step waits while the first item's step runs and goes on 10 minutes
+    after it; "about 13:00" for 13 minutes of work is refused.
+  - **DO give every open item its number: `work_queue.py value` lists them all, `value <PR> <+n or -n> --why "<source>"` writes an estimate,**
+    `none` says no sales effect, and `value <step> <n> --step --why "<source>"` writes how many people pass a step in a week. The unit is
+    buyers a week: with the same spend and price it moves LTV:CAC and revenue per user alike. A reach is shown as a reach, never as
+    a gain. Order: a break, his words, a number, a sales step without one, no sales effect.
+    Source: his order of 25 Dec 2026, "highest ltv to cac / revenue per user ones".
+  - **DON'T run on our machines what GitHub can run.** The heavy-step door refuses whole test, type and build runs that a
+    workflow does for the pull request anyway, one run per finished push. DON'T start an extra run: GitHub's machines may be paid. Up to three named test files pass; so does
+    `--here "<what you diagnose>"`, which is counted in his daily line. Where the first item's worker lives, no second heavy step starts.
+    Source: 25 Dec 2026, its tests waited 87 of its 252 minutes beside a workflow that runs them in 8.
+  - **DO cut a step over 60 minutes into parts.** `--max-min` over 60 needs `--long "<why it cannot be cut>"`. It starts an hour
+    after the first item's last step there. A simulator session he sits at is exempt.
+    Source: his words of 25 Dec 2026, "no redundant day long tasks".
 - **DO omit `--on` on ordinary `bin/worker_launch.py` launches:** every launch calls
   `machine_allocator.place` with the boundary, capacity and live load, reserves the slot and launches
   on the chosen machine through its `--on` path. Pass `--needs macos|linux|any` only for a real platform need, never to spare a machine:
@@ -890,7 +915,10 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   `--clear` lifts it).
 - **DO finish before you start: at most 4 PRs are in work over all machines** (`prs_in_work`, a WIP limit,
   https://dora.dev/capabilities/wip-limits/; `orchestrator_log.py set-threshold` changes it). In work = an open PR whose live worker is
-  busy; one that waits for him, for CI or only in GitHub's merge queue is not counted, nor is a read-only helper. The cap holds queue
+  busy; one that waits for him, for CI or only in GitHub's merge queue is not counted, nor is a read-only helper.
+  What a worker works on is read from the folder its last commands ran in (`work_queue.py working-on`), not from its name: a worker
+  gets its next task under its old name. Its branch counts before its PR exists, and a stop of under 15 minutes is still work. No second
+  writer starts on a PR or branch a live worker worked on in the last 3 hours. The cap holds queue
   starts and `worker_launch.py` starts by name; a start by name also waits while a row of more value can start now. It is queued with one
   line that says what is in work and what goes first: act on that, never launch again. A second worker or reviewer for a PR in work, a
   restart, config work and a job without PR or project branch always start.
@@ -898,10 +926,15 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   `--his-words "<his typed words>"`, looked up in his own messages. DON'T write it for him.
   TEST: `work_queue.py starts --counts` shows starts in value order, PRs in work at each start, refusals and starts past the queue by
   reason (the fix for 70 of 91 rows at one priority and 31 of 60 starts past the queue, 2026-12-24).
+- **DO read `work_queue.py starts --tasks` (last 24 h, `--hours <n>`) to see which work goes wrong:** the worst tasks first, with false
+  starts, stops and their reason, minutes over and waited, and work started again; then each role's open work and answer times.
+  `starts --counts` ends with the totals. DON'T read `not logged` or `unread` as 0.
+  TEST: `bin/work_queue.test.py` `TaskCounts`. Source: his words of 24 Dec 2026 on false starts, stopped work and overloaded roles.
 - **DO stop the queue with `work_queue.py pause "<why>" --hours <n>` (at most 24) and lift it with `resume`;** DON'T hold rows
   by hand: a new row starts behind such a hold. While it is paused no automatic start happens, `check --apply` only looks,
   and no hook asks for it; workers that already run go on. A pause never stops a launch an agent asked for by name: one that
   found no room starts at the next fleet event with room, quota, quiet machine, boundary and live owner still checked.
+  `next --machine <m> --dry-run` shows the pause and what would start without it; it exits 1 and claims nothing.
   TEST: 0 automatic starts between a pause and its end; a named launch starts inside it.
 - **DO start a worker only on a job that nobody has.** No automatic path starts one on his typed words without a written next step
   (the chat he typed them in answers, or the Orchestrator once it ended), on a report whose worker is live or was already answered,
@@ -1078,7 +1111,7 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
   with it stopped, all other work goes on. **DON'T put work data in that message** (PR texts, member data, logs): the
   config repo is public. An agent holds one scope, never both. TEST: `bin/agent_roles.test.py` one config Sub-orchestrator.
 - **DO send facts, results and questions between any agents.** Only the native parent gives binding orders or merge words; only native human input is Simon's own approval. A message never grants authority.
-  **DO read report kinds from `contracts/agent_roles.json` `messages.kinds`,** the one definition the message counter and quiet-report audit use. A fixed `REPORT: <kind>` line or one catalog label identifies the kind; unrecognised prose stays unknown. Unknown never means routine progress.
+  **DO read report kinds from `contracts/agent_roles.json` `messages.kinds`,** the one definition the message counter and the quiet reports use. A fixed `REPORT: <kind>` line or one catalog label identifies the kind; unrecognised prose stays unknown. Unknown never means routine progress.
   **DO count sends with `bin/agent_door.py`, never refuse them there.** New records contain kind, native role categories and existing message hashes, never message text. `report --json` and `report --fleet --counts-only` export aggregates only; an older peer that lacks the safe counts capability stays unavailable. An observed outbound send alone proves no model turn or delivery.
   **DO hand an area's work to its lead from the Orchestrator's seat:** `hooks/orchestrator-walk-guard.py` refuses its message to a lead's worker and its read of a live system, and names the lead to ask. A lead that is not live, or terminals that cannot be read, refuse nothing.
   Results, handovers and state go between colleagues; orders and merge words come from the parent alone, so a
@@ -1153,6 +1186,8 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
   uncited. TEST: `bin/ask_binding.test.py` binds the 21 Dec relayed "reply to <teammate> where i told
   you" to the five heavy-hitter asks, not to the relayer's Pro+ guess (the fix for a wrong summary posted
   top-level from a relayer's guess, then a second relay with a second wrong guess).
+  An ask he typed in another chat on this machine: add `--transcript <that chat's .jsonl>` to `bind` and `cite`. A handoff brief that
+  leaves a send to its reader names that file and the ask id (the fix for a correct reply blocked after a handoff).
 - **DO re-point the old orchestrator's live workers the moment a new orchestrator takes over** (a handover
   to another session, host or provider): `python3 ~/.agents/bin/agent_roles.py repoint --from <old
   terminal> --to <new terminal>` tells each live child of the old terminal, on every machine, to `hc
@@ -1264,6 +1299,22 @@ Cases are added, never changed or removed.
 EXAMPLE: he asked for "more pro+" in an overnight list; an agent dropped it on its own numbers and he found out by asking again.
 TEST: `bin/ask_audit.test.py`; 40 of his asks drawn at random and judged by hand agree on at least 38, and no open one is called done.
 
+**DO close each part of his message with a receipt:** it has a row, with the chat that got it as owner, from the moment he types it
+(`ask_audit.py typed`, started by the prompt hook). A receipt is younger than his message: a merged pull request, a commit on main, the
+link of the sent Slack message or GitHub comment, `reply <session> <HH:MM>` of the chat he asked or of the row's owner, or `his word: "<3
+words or more>"`. Add `--shows "<one sentence: what it shows for this part>"`, one per id; `obligations.py close` refuses anything else.
+The next daily list shows each close beside his words: read it, and reopen a wrong one with `block`.
+**DO read a part marked "not listed by the model" as his ask first.** Each sentence of his has a row, whatever its words. One that asks for
+nothing closes with `--evidence "no ask"`; a listed part never does. Neighbours that read like no ask share one part: take an ask out of it
+with `obligations.py split <id> "<sentence>"`.
+**DO close his questions yourself when you answer them,** all of one reply in one command: `obligations.py close <id> <id> --evidence
+"reply <session> <HH:MM>" --shows "<first>" --shows "<second>"`. A reply that only shares its words is marked `perhaps answered`: it stays open until you read it.
+**DO bring "dropped" to 0:** `obligations.py dropped` names each part over 24 hours old with no living owner or no movement; the daily
+list carries it. Do it, close it, or give it an owner and a next step: `block <id> "<next>" --owner <terminal>`.
+It moves only with an owner that lives and a new next step, and a second block in a row moves nothing. One that waits for him names the open question put to
+him: `block <id> "<next>" --question <row id>`; `--owner simon` without one stays dropped.
+TEST: `bin/obligations.test.py` forward_list_contract, `bin/ask_audit.test.py` HisMessageIsWrittenDownWhenHeTypesIt.
+
 ### The plan check: one look at a plan before it starts, one at the end
 
 A check, not a role (`contracts/agent_roles.json` `checks.plan`), run by `bin/auditor.py`: a strong model with a fresh context that sees only
@@ -1323,16 +1374,28 @@ pass hands it to the live starter, else the Orchestrator (`session-reaper.py rel
 at the highest tier any record names for the branch.** A PASS records only once every CI check is green on
 that sha, so "CI green" and "gate 16/16" are never the evidence. Otherwise send
 `blocked: #N at <sha>: <what is missing>` naming the tier, the head and the failing check.
-`hooks/ready-claim-guard.py` enforces it on both channels (PreToolUse on `hc send`, Stop on the report line)
-and prints what is missing.
-**DO verify a worker's ready before relaying it to Simon,** on the worker's own ledger:
+`hooks/merge-record-guard.py` enforces it at the merge: the command passes only on a PASS, or a decision for
+every open row, at exactly the commit it names, and otherwise prints what is open. With or without a PASS here it first reads the records
+of the other machines itself (5 s at most, none that he put to rest); the newest result counts, and an unread machine is named.
+His own order for the pull request: `references/testing-strategy.md` § A merge order waives evidence-only rows.
+**DO verify a worker's ready before relaying it to Simon,** on its own machine's record (`show`, without `--on`,
+when it worked here):
 
 ```bash
-hc file read --on <machine> <worker checkout>/.context/intent-ledger.md | python3 ~/.agents/hooks/ready-claim-guard.py verify <sha> --ledger -
+python3 ~/.agents/bin/merge_record.py take --on <machine> --repo <owner/name> --pr <N> --head <full sha>
 ```
 
-Expect `PASS <tier> at <head> on <branch>` (exit 0); `NOT READY: <cause>` (exit 1) goes back to the worker,
+Expect `PASS <owner/name>#<N> at <head>` (exit 0); `NOT READY ...: <cause>` (exit 1) goes back to the worker,
 never to Simon. A Codex worker runs no Claude hooks, so this check is its only gate.
+**DO record a decision to merge with rows open where the merge reads it:** `merge_record.py waive --repo <owner/name>
+--pr <N> --head <full sha> --why "<reason>"`, with `--order <id>` when it rests on his order. Only the live
+Orchestrator of the repository's profile decides so; every other session, the one that recorded the FAIL included, is
+refused, and no agent leaves a row of money, access or data open, nor anything that was seen to fail: missing evidence can be
+decided, a failure is fixed. A terminal whose session cannot be read writes no waiver. A stage row counts as missing only when it reads `Not run: <stage>, <stage>` and nothing else.
+The landing gate has to have run on the commit; a stage PASS or N/A stands beside its result and never in its place.
+**DO write the number, the repository and the full commit out in the merge command,** also behind `ssh` or `hc run`. A merge
+inside a script, an alias or a program is not seen, so never put one there. `--owner --order <id>` is his own waiver and covers evidence rows only. TEST: the daily count
+(`ask_audit.py run`) names no merge without a record.
 TEST: every ready Simon hears names a head whose verify printed PASS that turn (the fix for 10 Dec 2026:
 "ready" for #2076 over a BLOCKED standard record, #2057 with CI red, #2036/#2065 at PASS light where standard
 was required, each a merge round trip).
@@ -2456,14 +2519,26 @@ the verification half if it was the part that died.
 - Trivial one-line fixes during a conversation are fine to do inline; anything multi-file should fan out to smaller-model agents.
 
 
-### Quiet-report comparison
+### Quiet reports
 
-DO keep `contracts/agent_roles.json` `messages.quiet_reports.enabled` false until the parent separately activates it. The Worker and Sub-orchestrator both keep their existing native reports while it is false. `messages.kinds` is the one definition used by the message classifier and the proposed policy; unknown content always goes through. The count-only audit appends decision/kind/minutes to the existing message journal. It never withholds a message, even with a planted true flag. Live observations count sends, not receipt times or Top model turns.
+The Orchestrator's order (25 Dec 2026): "send me only READY, a risk, or something only Simon can decide; everything else in one message at 12:00, 16:00 and 20:00."
+WHY: that morning 142 of its 165 replies answered its area leads, and 66 of them said "nothing needed".
 
-DO run the following comparison only in the profile authorized to read its own messages. The personal worker never reads work messages. The authorized reader keeps source JSONL and per-message audit artifacts in that profile; share only the printed numeric aggregates by kind. No text, message identifiers or per-message hashes leave that profile.
+DO open each message from a lead of the areas config, pr-checks and after-merge (`messages.quiet_reports.areas`) to its own Orchestrator with one label of `messages.kinds` in `contracts/agent_roles.json`. `bin/quiet_reports.py` refuses one without a label before it is sent, for `hc send`, `agent_roles.py send` and `report-to-origin`, `worker_liveness.py send` and the SendMessage tool.
+EXAMPLE: `hc send t1 "READY: #12 at abc1234, all checks green, waits for your merge: <link>"`.
 
-1. Prepare local JSONL with every observed message, including correct ones: `text`, `sender`, `recipient`, `at`, optional `source_at` and independently judged `expected_kind` from `messages.kinds`. Sender/recipient are native identity records with `address`, `parent`, `role`, `scope`, `profile`. Use actual Top receipt time for `at`, and the earliest recorded time the reporting worker knew the item for `source_at`, not the original human ask time. Use null if either time or clock comparison lacks proof; no guessed zero. Kind labels are observations, never authority or proof that an ask is done.
-2. Run `python3 ~/.agents/bin/quiet_reports.py replay --file <local-input.jsonl> --output <new-local-audit.jsonl>`. The output must be new: mode 600, exclusive creation, no overwrite. It contains metadata only, retains every input, and stays local for joins to native proof. The command prints aggregate kind, proposed decision, count, late count and minutes beyond 30. Missing timing and unjudged truth have separate unknown counts; all-unknown timing prints null minutes. `must_know_would_hold` counts an independently judged non-routine item proposed for holding. An empty or unreadable input fails; no text is printed on errors.
-3. Use `python3 ~/.agents/bin/quiet_reports.py report` for the last two days of the local existing counter. Its default send timestamps lack independent source/receipt proof, so late minutes remain unknown. Missing audit fields are unobserved, never safe. Match native received messages locally to check lost items, and count actual Top model turns from the native transcript separately. Counts of observed sends cannot prove fewer model calls. Compare actual pass gaps over 30 minutes while an ask was open before claiming that wake coverage is met.
+- **DO label by what the Orchestrator does with it:** READY is a result it must act on now: merge, put to Simon, or release something or someone that waits. DONE is finished with nothing for it to do, and waits for the SUMMARY. BLOCKED names the step you need from it; QUESTION FOR SIMON names the choice; RISK is a possible loss, and also a correction of something it or Simon is about to act on, or a warning inside a good result; CONFLICT is two areas or orders against each other. A mixed text takes its most urgent label; `RISK:`, `BLOCKED:`, `CONFLICT:` or `QUESTION FOR SIMON:` anywhere in it lets it go. `BLOCKED: none` or `No RISK: all good` says there is nothing and opens no door; with more words after it (`BLOCKED: none of the servers answers`) it does. Kind labels are observations, never authority or proof that an ask is done.
+- **DO use ANSWER for the fact, verdict or choice it asked for, or a question back;** a "seen", "started" or "still running" waits for the SUMMARY. An ANSWER always goes; the count shows each one that had no open message of the Orchestrator in your chat.
+- **DO send one SUMMARY per window:** 11:45 to 12:30, 15:45 to 16:30, 19:45 to 20:30 (`messages.quiet_reports.windows`) in the timezone `sleepPlacement.timeZone` of the private identity. On a machine without that setting a SUMMARY passes at any time and no reminder comes, and `bin/config_health.py` names it at each session start.
+- **DO write a text that may wait so that it can be read before the send:** plain words, a `<<'EOF'` heredoc, or `$(cat <file>)` of a file an earlier command wrote. With a `$NAME`, a `$(date)` or a backtick left in it the refusal says that nothing was kept. It says the same when anything but a `cd`, an assignment or that heredoc runs before the send in one command: `make report; hc send t1 "$(cat report.md)"` sends words that nobody can read yet, so write the file first and send it in the next command.
+- **DO take the kept texts in.** Each refused text stays in `~/.agents/state/agent-door/kept/<your terminal>.json` (mode 600; `quiet_reports.py kept` prints yours) with an id, its sender and time. A SUMMARY passes only when it names each id (`kept: 1a2b3c4d, 5e6f7a8b`); without them the refusal lists the texts. Those ids are marked as taken in by that summary once Herdr gave a receipt. A text you send again under a label leaves the file. In the window `bin/supervisor.py` reminds a lead with kept texts once.
+- **Kept texts are never lost.** What is still kept 15 minutes into a window, so at 12:00, 16:00 and 20:00, goes out by itself: one message per lead with up to 300 characters of each and the path of the full texts. The five-minute watch (`bin/scheduled_tasks.py`) sends it, also for a lead that has ended, and to the Orchestrator that took over. Without a receipt it looks for the message in the Orchestrator's chat file; not there, the texts stay kept and go again, three times a window, so a text may come twice. After that, or 5 hours after a due text was written, one alert goes to the chat of the session that owns the watch. A kept file that cannot be read or written is one alert too. A text that joins the waiting ones brings no second alert, and a look into the chat that fails counts as not seen.
+- **Nothing is held without a way out.** When the watch has not looked on this machine for 15 minutes, or the Orchestrator is on another machine, every message goes, and the count says so (`no-watch`, `other-machine`). While the watch stands still, each message that goes tells its sender the ids that still wait and to take them into a SUMMARY, which then passes at any hour.
+- **DON'T expect a refusal for** a worker's message, one between leads or to a Reviewer, a message a program sends (an alert, a production break, a machine fault, a landing), Simon's own words with `agent_roles.py forward`, any other receiver, or a role this machine cannot read; that last one passes and is counted.
+- **DO leave the texts in their profile.** The personal worker never reads work messages. Share only the printed counts. No text, message identifiers or per-message hashes leave that profile.
 
-DO leave suppression OFF until the parent has the hand-judged/saved-case proof and a real night proves typed asks equal open rows plus closed rows. The comparison itself does not enable anything or close an ask. After activation, routine upstream progress goes to the existing report file; a missing report path is a blocker, never permission to discard it. Non-routine, unknown and peer facts keep their native path. Reverse quiet reports on one dropped ask or two must-know items over 30 minutes late; reverse the Sub-orchestrator on one held-back or bent must-know item. Each activation or reversal is a separate parent-owned commit. No real-message comparison, call reduction or timing improvement is proved by fixture tests.
+DO read the counts with `python3 ~/.agents/bin/quiet_reports.py report --days 1`: messages per day, sender role and kind, passed, refused with the reason, and noted (an ANSWER nobody asked for, a message that could not be held), never a text. Counts of observed sends cannot prove fewer model calls.
+DO switch it off with `python3 ~/.agents/bin/quiet_reports.py off` (`on` brings it back): at once, on this machine, for running sessions too; what is kept goes out at the next look. `messages.quiet_reports.enabled` false does it everywhere.
+
+Reverse quiet reports on one dropped ask or two must-know items over 30 minutes late; reverse the Sub-orchestrator on one held-back or bent must-know item. The rows that show it: `verdict: refused` with `why` and `at` in `state/agent-door/messages.jsonl`, and in the sender's kept file `told` (`at` refused, `told` sent, `by` the label it went under or `program`, `message` the id of the message that took it in). A text that went on under `by: risk`, `question` or `blocked` more than 1,800 seconds after `at` came late.
+TEST: `bin/quiet_reports.test.py`.

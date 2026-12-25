@@ -60,3 +60,26 @@ def _gate_records(text: str):
         if g:
             records.append(g.groups() + (stamp,))
     return None if fence else records
+
+
+def verdict(records: list, sha: str, rank: dict) -> tuple:
+    """(ok, line) for a claim at sha over gate records [(branch, head, status, tier, reason, ...)] in file order."""
+    on_head = [r for r in records if r[1].lower().startswith(sha)]
+    if not on_head:
+        return False, (f"no gate record is at {sha}. Run the ship gate at the branch's tier on that exact head and "
+                       "record it with `intent-ledger.sh gate <branch> <sha> PASS <tier> ...`")
+    if len({r[1] for r in on_head}) > 1:
+        return False, f"{sha} matches more than one recorded head; send the full 40-character sha"
+    branch, head = on_head[-1][0], on_head[-1][1]
+    status, tier, reason = on_head[-1][2], on_head[-1][3] or "", " ".join(str(on_head[-1][4]).split())[:160]
+    tiers = [r[3] for r in records if r[0] == branch and r[3] in rank]
+    required = max(tiers, key=rank.get) if tiers else ""
+    if status != "PASS":
+        return False, (f"the newest gate record at {head[:12]} on {branch} is {status} {tier or '(no tier)'}"
+                       + (f": {reason}" if reason else "") + ". Fix what it names, then gate the head again")
+    if tier not in rank:
+        return False, f"the PASS at {head[:12]} on {branch} names no tier"
+    if required and rank[tier] < rank[required]:
+        return False, (f"the PASS at {head[:12]} on {branch} is {tier}, below {required}, the tier its records set "
+                       f"for the branch. Run the {required} gate on this head")
+    return True, f"PASS {tier} at {head} on {branch}"

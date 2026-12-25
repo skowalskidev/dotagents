@@ -26,7 +26,7 @@ EXPECTED = {
     "machine_allocator.py", "task-intake.sh", "intent-ledger.sh", "scheduled_tasks.py", "decision_ledger.py",
     "obligations.py", "stop_blocks.py", "work_queue.py", "supervisor.py", "repo_freshness.py",
     "foreground-wait-guard.py", "orchestrator-walk-guard.py", "quota_resume.py",
-    "scenario-handoff-guard.py", "ready-claim-guard.py", "config-branch-gate.py",
+    "scenario-handoff-guard.py", "merge-record-guard.py", "config-branch-gate.py",
     "worker_liveness.py", "routing_check.py",
 }
 MIB = 1024 * 1024
@@ -286,11 +286,12 @@ class PromptBudget(unittest.TestCase):
             self.assertEqual(again, CONTEXT)  # every prompt carries the reply shape, and only that when nothing waits
 
     def test_the_days_first_prompt_carries_the_kpi_line(self):
+        import finish_time
         import kpi
         with patch.object(prompt_hook,'catalog',return_value=[]), patch.object(prompt_hook,'deferred_context',lambda *a,**k: ''), \
-             patch.object(kpi,'first_prompt_line',return_value='KPI LINE'):
+             patch.object(kpi,'first_prompt_line',return_value='KPI LINE'), patch.object(finish_time,'priority_line',return_value='PRIORITY LINE'):
             text = json.loads(prompt_hook.dispatch(self.payload))['hookSpecificOutput']['additionalContext']
-        self.assertEqual(text, 'KPI LINE\n\n' + CONTEXT)
+        self.assertEqual(text, 'KPI LINE\n\nPRIORITY LINE\n\n' + CONTEXT)
 
     def test_large_context_is_delivered_across_two_prompts(self):
         folder = prompt_hook._directory("fixture", self.payload)

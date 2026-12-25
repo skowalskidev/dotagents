@@ -939,6 +939,16 @@ def log_refusal(exc, wait_s):
         print("refusal log unavailable (%s)" % type(log_error).__name__, file=sys.stderr)
 
 
+def log_thread_safe_run(code):
+    """One row per run whose starter asked for a stop with its thread: `stopped` 1 when it still ended by SIGTERM."""
+    try:
+        import machine_allocator
+        machine_allocator.log_rows([{"t": "thread-safe-run", "at": machine_allocator.now(), "result": code,
+                                     "stopped": int(code == 128 + signal.SIGTERM)}])
+    except Exception as log_error:  # noqa: BLE001 - a lost row never changes the result
+        print("run log unavailable (%s)" % type(log_error).__name__, file=sys.stderr)
+
+
 def dedicated_memory_reason(memory):
     """The dedicated box's floor, from the allocator's one definition (PSI memory, available RAM), or None."""
     import machine_allocator
@@ -1850,6 +1860,73 @@ def stack_lease_holds(lease, workspace, now=None, at_cap=False):
     return owner_session_live(lease["owner"], workspace)
 
 
+CHATS = (".claude*/projects/*/*.jsonl", ".claude*/projects/*/*/subagents/*.jsonl", ".codex*/sessions/*/*/*/*.jsonl")
+RESULT_OF = re.compile(rb'"(?:tool_use_id|call_id)":\s*"([^"]+)"')
+IN_BACKGROUND = re.compile(rb'"backgroundTaskId":\s*"[^"]')  # the result of a command that goes on in the background comes at once
+BACKGROUND_END = re.compile(rb'<tool-use-id>([\w-]+)</tool-use-id>.*?<status>')  # its completion notice names the command's id
+CHAT_TAIL = 4_000_000  # bytes of a chat's end, enough for its last two hours
+
+
+def last_command_in(workspace, now=None, home=None):
+    """When a chat on this machine last ran a command naming the folder (its last two parts), 0 when none did in the last
+    STACK_HELD_QUIET_MIN; a command without its result yet counts as now, so a long test keeps its stack. So does one that
+    runs in the background until its completion notice stands in the chat.
+    A test changes no file and its chat may stand in another folder, so neither says a stack is in use.
+    (the fix for two stacks stopped under a running test: "no live session, quiet 1298 min", 24 and 25 Dec 2026)"""
+    fixture = host_fixture("commands", {})
+    if fixture is not None:
+        return fixture.get(workspace, 0)
+    now = time.time() if now is None else now
+    since = now - STACK_HELD_QUIET_MIN * 60
+    name = re.compile(r"(?<![\w.-])%s(?![\w.-])" % re.escape("/".join(Path(workspace).parts[-2:])))
+    last = 0
+    for pattern in CHATS:
+        for path in Path(home or Path.home()).glob(pattern):
+            try:
+                info = path.stat()
+                if info.st_mtime < since:
+                    continue
+                with open(path, "rb") as chat:
+                    chat.seek(max(0, info.st_size - CHAT_TAIL))
+                    lines = chat.read().splitlines()
+            except OSError:
+                continue
+            ended = set()  # ids of the commands whose result stands further down
+            for line in reversed(lines):
+                ended.update(BACKGROUND_END.findall(line))
+                if (b'"tool_result"' in line or b'_call_output"' in line) and not IN_BACKGROUND.search(line):
+                    ended.update(RESULT_OF.findall(line))
+                if b'"tool_use"' not in line and b'_call"' not in line:
+                    continue
+                try:
+                    row = json.loads(line)
+                    at = datetime.datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")).timestamp()
+                    if at <= since:
+                        break
+                    calls = ([(b.get("id"), b.get("input")) for b in row["message"]["content"]] if "message" in row
+                             else [(row["payload"].get("call_id"), row["payload"].get("arguments") or row["payload"].get("input"))])
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    continue
+                named = [call for call, given in calls if name.search(json.dumps(given))]
+                if any(call and call.encode() not in ended for call in named):
+                    return now
+                if named and at <= now:
+                    last = max(last, at)
+    return last
+
+
+def log_stop(workspace, project, quiet):
+    """One row per stopped stack in the machine's event log; a test writes none."""
+    if HOST_FIXTURE is not None or os.environ.get("LOCAL_CAPACITY_OFFLINE"):
+        return
+    try:
+        import orchestrator_log
+        orchestrator_log._append([dict(t="stack-stopped", at=orchestrator_log._now(), workspace=str(workspace), project=project, quiet_min=quiet)],
+                                 orchestrator_log.log_path())
+    except Exception:  # noqa: BLE001 - the stop stands without its row
+        pass
+
+
 def idle_stacks(stacks, exclude=None, leases=None, at_cap=False):
     """(Supabase stacks with no live session in their workspace and no change for STACK_IDLE_MIN, unknown).
 
@@ -1875,7 +1952,8 @@ def idle_stacks(stacks, exclude=None, leases=None, at_cap=False):
             # (the fix for a test stack stopped 10 minutes after its start, while Simon was about to test on it).
             quiet = (time.time() - max(workspace_activity(workspace), stack.get("started", 0))) / 60
             kept = (leases.get(workspace) or {}).get("keep_until", 0) > time.time()
-            if quiet >= (STACK_HELD_QUIET_MIN if kept else STACK_IDLE_MIN):
+            limit = STACK_HELD_QUIET_MIN if kept else STACK_IDLE_MIN
+            if quiet >= limit and (time.time() - last_command_in(workspace)) / 60 >= limit:
                 idle.append((workspace, stack["project"], int(quiet)))
     except GateError as exc:
         return [], str(exc)
@@ -1978,6 +2056,7 @@ def stack_sweep(apply, exclude=None, leases=None, at_cap=False, leased_only=Fals
         if apply:
             try:
                 stop_stack(project)
+                log_stop(workspace, project, quiet)
                 lines.append("stopped idle stack %s (%s): no live session, quiet %d min; data volumes kept" % (project, workspace, quiet))
             except (GateError, OSError, subprocess.TimeoutExpired, ValueError) as exc:
                 lines.append("idle stack %s (%s) did not stop: %s" % (project, workspace, exc))
@@ -3044,6 +3123,30 @@ class CooperativeRun(OwnedGroup):
                 print("capacity resumed owned command after stable recovery", file=sys.stderr)
 
 
+PR_SET_PDEATHSIG, PR_GET_PDEATHSIG = 1, 2
+
+
+def outlive_starting_thread():
+    """The pid whose end still ends this run, or None when nobody asked for that.
+
+    Codex on Linux asks the kernel to stop a command when its parent dies, and for the kernel the parent is the THREAD that
+    started it (prctl PR_SET_PDEATHSIG(2const)): once Codex retires that idle thread, a healthy job gets SIGTERM at a random
+    moment (https://github.com/openai/codex/issues/46702; seven jobs in 45 minutes, 25 Dec 2026). Drop the request and watch the
+    parent program itself."""
+    if not sys.platform.startswith("linux"):
+        return None
+    import ctypes
+    libc, asked = ctypes.CDLL(None), ctypes.c_int(0)
+    parent = os.getppid()
+    if libc.prctl(PR_GET_PDEATHSIG, ctypes.byref(asked), 0, 0, 0) or not asked.value or libc.prctl(PR_SET_PDEATHSIG, 0, 0, 0, 0):
+        return None
+    return parent
+
+
+def starter_gone(starter):
+    return starter is not None and os.getppid() != starter
+
+
 def _run_command(root, owner, simulator, command, max_seconds, metrics, legacy_fds, second_slot_only=False,
                  pause_safe=False, resource="native", sample=None):
     if not command:
@@ -3112,6 +3215,9 @@ def _run_command(root, owner, simulator, command, max_seconds, metrics, legacy_f
         deadline = metrics["start"] + max_seconds
         next_priority_check = metrics["start"]
         while True:
+            if interrupted[0] is None and starter_gone(metrics.get("starter")):
+                print("the program that started this run has ended; stopping it", file=sys.stderr)
+                interrupted[0] = signal.SIGTERM
             if interrupted[0] is not None:
                 cooperative.terminate() if cooperative else terminate_group(child)
                 break
@@ -3188,7 +3294,7 @@ def cleanup_run(root, token, simulator):
 
 
 def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=WAIT_SECONDS, pause_safe=False,
-                resource="native"):
+                resource="native", why=None):
     if not math.isfinite(wait_seconds) or wait_seconds < 0 or wait_seconds > MAX_WAIT_MIN * 60:
         raise GateError("--wait-min must be 0..%d minutes (got %g); for a longer wait, rerun at the next task "
                         "boundary" % (MAX_WAIT_MIN, wait_seconds / 60))
@@ -3198,11 +3304,14 @@ def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=
         raise GateError("compute resource cannot use a simulator")
     if pause_safe and (simulator or (resource != "compute" and bridge_paths(root))):
         raise GateError("pause-safe requires an isolated command without simulator or legacy locks")
-    metrics = {"requested": time.monotonic()}
+    metrics = {"requested": time.monotonic(), "starter": outlive_starting_thread()}
     deadline = metrics["requested"] + wait_seconds
     try:
         while True:
             try:
+                if starter_gone(metrics["starter"]):
+                    print("the program that started this run has ended; it no longer waits", file=sys.stderr)
+                    return 128 + signal.SIGTERM
                 sample = sample_host()  # before the legacy lock: a refused attempt holds it only briefly
                 metrics["sample"] = sample
                 bridge = nullcontext(((), False)) if resource == "compute" else legacy_bridge(root, owner)
@@ -3233,11 +3342,13 @@ def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=
                 if HOST_REFUSAL.search(str(exc)):  # waiting behind another run is the queue at work, not the machine saying no
                     metrics["refused"] = metrics.get("refused", 0) + time.monotonic() - asked
         try:
-            telemetry(root, event="result", owner=owner, result=code, **run_estimate(root, command),
+            telemetry(root, event="result", owner=owner, result=code, **run_estimate(root, command), **(why or {}),
                       wait_seconds=round(metrics.get("wait", 0), 3), refused_seconds=round(metrics.get("refused", 0), 3),
                       hold_seconds=round(time.monotonic() - metrics["start"], 3) if "start" in metrics else 0)
         except GateError:
             print("capacity telemetry could not be written", file=sys.stderr)
+        if metrics["starter"] is not None:
+            log_thread_safe_run(code)
         return code
     except Busy as exc:
         try:
@@ -3255,7 +3366,10 @@ def run_estimate(root, command):
     try:
         import finish_time
         expected = finish_time.expected_run(command, root / "telemetry.jsonl")
-        return dict({"kind": finish_time.kind_of(command)}, **({"expected_seconds": expected} if expected else {}))
+        import machine_allocator
+        place = machine_allocator.item_place(machine_allocator.read_hold(), os.getcwd())[0]
+        return dict({"kind": finish_time.kind_of(command)}, **({"expected_seconds": expected} if expected else {}),
+                    **({"place": place} if place is not None else {}))
     except Exception:  # noqa: BLE001 - an estimate never costs the run its row
         return {}
 
@@ -3297,7 +3411,44 @@ def print_stacks(leases):
         print("dev stacks: %s" % exc)
 
 
-def heavy_hold_wait(priority, command):
+def first_step():
+    """Marks this machine as used by the first item while its step waits or runs (machine_allocator.first_step)."""
+    try:
+        import machine_allocator
+        return machine_allocator.first_step(os.getcwd())
+    except Exception:  # noqa: BLE001 - the mark is a hint, never a gate
+        return nullcontext()
+
+
+def misplaced(args):
+    """(kind, what to do instead) for a step that belongs elsewhere or is too long, else None. A simulator session a person sits at
+    is neither."""
+    if args.simulator:
+        return None
+    if args.max_min > 60 and not (args.long or "").strip():
+        return "long", ("a step over 60 minutes holds this machine from everything of higher value: cut it into parts, or name why it "
+                        "cannot be cut with --long \"<why>\"")
+    if (args.here or "").strip():
+        return None
+    try:
+        import finish_time
+        import machine_allocator
+        if finish_time.only_shows(args.command, os.getcwd()) and (
+                machine_allocator.item_place(machine_allocator.read_hold(), os.getcwd())[1] or {}).get("ordered"):
+            return "shown", ("Simon ordered this merge, so its film and pictures are waived: go on with the next step to live. Is this the "
+                             "proof of money, access, the way to pay or a small screen? Pass --here \"<which>\"")
+    except Exception:  # noqa: BLE001 - an unreadable order keeps the step
+        pass
+    try:
+        import finish_time
+        route = finish_time.on_github(args.command, os.getcwd())
+    except Exception:  # noqa: BLE001 - a workflow that cannot be read keeps the step here
+        return None
+    return ("github", "GitHub runs these tests: %s. To diagnose, name up to three test files, or pass --here \"<what you "
+            "diagnose>\"" % route) if route else None
+
+
+def heavy_hold_wait(priority, command, gap=None):
     """Before admission: wait while the orchestrator's heavy-step hold on this machine applies to this step's
     priority (machine_allocator.py hold-wait: a cooperative wait with a wait beacon, nothing running is stopped).
     0 to go on, BUSY after the hold's max wait. A missing allocator or hold file means go."""
@@ -3312,7 +3463,7 @@ def heavy_hold_wait(priority, command):
                                                     os.environ)
     words = [c for c in command or () if c != "--"]
     what = "heavy step: " + (os.path.basename(words[0]) if words else "command")
-    code, reason = machine_allocator.hold_wait(level, what)
+    code, reason = machine_allocator.hold_wait(level, what, **({"gap": gap} if gap else {}))
     if code:
         print("capacity held: %s (priority %s from %s)" % (reason, level, source), file=sys.stderr)
         return BUSY
@@ -3380,6 +3531,9 @@ def main(argv=None):
     run_parser.add_argument("--priority", choices=("live", "high", "normal", "low"),
                             help="this step's priority for a capped machine's heavy-step hold (machine_allocator.py "
                             "hold-wait); default: AGENT_TASK_PRIORITY, the worker's row in the hold, else normal")
+    run_parser.add_argument("--here", metavar="WHY", help="why this step runs here: what you diagnose, or which proof the film of an ordered merge is")
+    run_parser.add_argument("--long", metavar="WHY", help="why a step over 60 minutes cannot be cut into parts; it starts only while the first item "
+                            "has not used this machine for an hour")
     run_parser.add_argument("command", nargs=argparse.REMAINDER)
     stage_parser = sub.add_parser("stage")
     stage_parser.add_argument("--timeout-seconds", type=float, required=True)
@@ -3519,11 +3673,17 @@ def main(argv=None):
             refuse_nested_lease(root)
             if not math.isfinite(args.max_min) or args.max_min <= 0:
                 raise GateError("--max-min must be a positive number")
-            held = heavy_hold_wait(args.priority, args.command)
+            refused = misplaced(args)
+            if refused:
+                telemetry(root, event="refused", owner=args.owner, result=2, reason=refused[0])
+                raise GateError(refused[1])
+            held = heavy_hold_wait(args.priority, args.command, **({"gap": 3600} if args.long else {}))
             if held:
                 return held
-            return run_command(root, args.owner, args.simulator, args.command, args.max_min * 60,
-                               args.wait_min * 60, args.pause_safe, args.resource)
+            with first_step():
+                return run_command(root, args.owner, args.simulator, args.command, args.max_min * 60,
+                                   args.wait_min * 60, args.pause_safe, args.resource,
+                                   {k: v[:200] for k, v in (("here", args.here), ("long", args.long)) if v})
         elif args.action == "stage":
             if not math.isfinite(args.timeout_seconds):
                 raise GateError("--timeout-seconds must be finite")

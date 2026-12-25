@@ -420,7 +420,8 @@ def memory_reading():
 def pressure_reason():
     """Why this machine is over the allocator's line for parking idle agents, '' when it is not: memory thrash
     (machine_allocator.thrash_reason: pressure level, PSI, swap paging, available RAM) or a run queue at or over
-    BUSY_LOAD_PER_CORE per core. Unknown readings are ''."""
+    BUSY_LOAD_PER_CORE per core, unless the allocator reads that queue as disk waits (load_counts_io: macOS counts them, up to
+    390 at half the CPU idle on 24 Dec 2026). Unknown readings are ''."""
     try:
         data = machine_allocator.read_registry()
         local = next((m for m in data.get('machines', []) if m.get('local')), None)
@@ -433,7 +434,7 @@ def pressure_reason():
         if why and 'refresh native load' not in why:
             return why
         limit = machine_allocator.BUSY_LOAD_PER_CORE.get((local.get('audit') or {}).get('os', 'linux'), 1.0)
-        if (load.get('load_per_core') or 0) >= limit:
+        if (load.get('load_per_core') or 0) >= limit and not machine_allocator.load_counts_io(local, load):
             return 'load %.2f per core at or over %.1f' % (load['load_per_core'], limit)
     except Exception:  # noqa: BLE001 - an unreadable machine is not proof of pressure
         return ''

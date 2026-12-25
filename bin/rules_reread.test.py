@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -23,11 +24,20 @@ OWN = ('AGENT_DELEGATED_WORKER', 'AGENT_ROLE', 'AGENT_HOOK_HOST', 'CLAUDE_CODE_E
        'AGENT_WORKER_START_TEXT')
 
 
+def remove(folder):
+    """The prompt hook leaves a detached monitor behind on purpose. It may still write here, so removing the folder takes a few tries."""
+    for _ in range(100):
+        shutil.rmtree(folder, ignore_errors=True)
+        if not os.path.exists(folder):
+            return
+        time.sleep(.1)
+    raise AssertionError(f'{folder} is still written to after 10 s')
+
+
 class Case(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.tmp = Path(tmp.name)
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(remove, self.tmp)
         self.root = self.tmp / 'config'
         for rel, text in (('CLAUDE.md', 'index\n'), ('rules/a.md', 'keep\nold line\n'), ('rules/b.md', 'other\n'),
                           ('dotfiles/global-AGENTS.md', 'entry\n'), ('contracts/agent_roles.json', json.dumps(ROLES)),
@@ -191,16 +201,14 @@ class Size(Case):
 
 
 class WhoNeedsNothing(Case):
-    def test_helpers_and_judges_get_nothing_and_leave_no_record(self):
+    def test_headless_runs_and_judges_get_nothing_and_leave_no_record(self):
         self.start()
         self.write('rules/a.md', 'keep\nnew line\n')
-        self.assertEqual(self.tool(agent_id='sub1'), '')
         with mock.patch.dict(os.environ, CLAUDE_CODE_ENTRYPOINT='sdk-cli'):
             self.assertEqual(self.tool('headless'), '')
         with mock.patch.dict(os.environ, AGENT_ROLE='judge'):
             self.assertEqual(self.tool('judge'), '')
         self.assertEqual(len(list((self.tmp / 'state/rules').glob('*.json'))), 1)
-        self.assertIn('+ new line', self.tool())  # the subagent did not use up its parent's notice
 
     def test_it_never_fails_an_event_and_says_so_in_its_log(self):
         self.start()
@@ -217,6 +225,187 @@ class WhoNeedsNothing(Case):
             fcntl.flock(lock, fcntl.LOCK_EX)
             self.assertEqual(self.tool(), '')
         self.assertIn('+ new line', self.tool())
+
+
+class Helpers(Case):
+    """Measured 25 Dec 2026: a subagent gets the text its parent's process loaded, also when it starts later."""
+    def test_a_running_and_a_later_helper_each_hear_the_change_once_and_their_parent_still_does(self):
+        self.start()
+        self.assertEqual(self.tool(agent_id='sub1', agent_type='general-purpose'), '')
+        self.write('rules/a.md', 'keep\nnew line\n')
+        self.assertIn('- old line\n+ new line', self.tool(agent_id='sub1', agent_type='general-purpose'))
+        self.assertEqual(self.tool(agent_id='sub1', agent_type='general-purpose'), '')
+        self.assertIn('+ new line', self.tool())
+        self.assertIn('- old line\n+ new line', self.tool(agent_id='later', agent_type='general-purpose'),
+                      'a helper started after its parent heard it still gets the text of the parent process')
+        self.assertEqual(len(rr.behind()['agents']), 1, 'a helper is no session of its own')
+
+    def test_after_a_compaction_a_new_helper_starts_on_the_new_text(self):
+        self.start()
+        self.write('rules/a.md', 'keep\nnew line\n')
+        self.start(source='compact')
+        self.assertEqual(self.tool(agent_id='sub1', agent_type='general-purpose'), '')
+
+    def test_a_built_in_reader_that_loads_no_rules_and_a_role_page_change_say_nothing(self):
+        self.start()
+        self.write(rr.PAGE % 'work-page', 'work v2\n')
+        self.assertEqual(self.tool(agent_id='sub1', agent_type='general-purpose'), '')
+        self.write('rules/a.md', 'keep\nnew line\n')
+        self.assertEqual(self.tool(agent_id='look', agent_type='Explore'), '')
+
+
+class WhatNeedsARestart(Case):
+    SETTINGS = {'model': 'opus', 'outputStyle': 'tldr', 'hooks': {'Stop': [{'hooks': [{'command': 'a'}]}]}}
+
+    def setUp(self):
+        super().setUp()
+        self.home, self.versions = self.tmp / 'login', self.tmp / 'home/.local/share/claude/versions'
+        (self.home / 'sessions').mkdir(parents=True)
+        (self.tmp / 'home/.local/bin').mkdir(parents=True)
+        os.environ.update(HOME=str(self.tmp / 'home'), CLAUDE_CONFIG_DIR=str(self.home))
+        self.settings()
+        self.mcp({'one': {'command': 'a'}})
+        self.install('2.1.358')
+        self.runs('2.1.358')
+
+    def settings(self, **change):
+        self.write('settings.json', json.dumps(dict(self.SETTINGS, **change)))
+
+    def mcp(self, servers):
+        (self.home / '.claude.json').write_text(json.dumps({'mcpServers': servers, 'numStartups': os.urandom(4).hex()}))
+
+    def install(self, version):
+        self.versions.mkdir(parents=True, exist_ok=True)
+        (self.versions / version).write_text('')
+        link = self.tmp / 'home/.local/bin/claude'
+        link.unlink(missing_ok=True)
+        link.symlink_to(self.versions / version)
+
+    def runs(self, version):
+        (self.home / 'sessions' / ('%d.json' % os.getpid())).write_text(json.dumps({'version': version}))
+
+    def needed(self):
+        rows = rr.behind()['agents']
+        self.assertEqual(len(rows), 1)
+        return rows[0]['needs'], rows[0]['unknown']
+
+    def test_nothing_changed_and_a_rules_change_need_none(self):
+        self.start()
+        self.assertEqual(self.needed(), ([], []))
+        self.write('rules/a.md', 'keep\nnew line\n')
+        self.mcp({'one': {'command': 'a'}})  # Claude Code rewrites this file all day; its servers are the same
+        self.settings(permissions={'allow': ['x']}, hooks={'Stop': []})
+        self.assertEqual(self.needed(), ([], []))
+
+    def test_each_part_read_only_at_the_start_needs_one_until_the_next_start(self):
+        for change, part in ((lambda: self.settings(model='fable'), 'model and effort'),
+                             (lambda: self.settings(outputStyle='other'), 'output style choice'),
+                             (lambda: self.mcp({'one': {'command': 'b'}}), 'MCP servers'),
+                             (lambda: self.write('skills/x/.claude-plugin/plugin.json', '{"version": "2"}'), 'plugins'),
+                             (lambda: self.install('2.1.359'), 'Claude Code version')):
+            with self.subTest(part):
+                self.settings()
+                self.start()
+                self.assertEqual(self.needed()[0], [])
+                want = rr.behind()['agents'][0]['want']
+                change()
+                self.assertEqual(self.needed(), ([part], []))
+                self.assertNotEqual(rr.behind()['agents'][0]['want'], want)
+                self.start(source='compact')
+                self.assertEqual(self.needed()[0], [part], 'a compaction keeps the process')
+                self.runs('2.1.359' if 'version' in part else '2.1.358')
+                self.start(source='resume')
+                self.assertEqual(self.needed(), ([], []))
+
+    def test_two_changes_and_a_revert_are_compared_by_content(self):
+        self.start()
+        self.settings(model='fable')
+        self.settings(model='sonnet')
+        self.assertEqual(self.needed()[0], ['model and effort'])
+        self.settings()
+        self.assertEqual(self.needed()[0], [])
+
+    def test_a_worker_keeps_its_tier_and_a_rolled_back_version_restarts_nobody(self):
+        with mock.patch.dict(os.environ, AGENT_DELEGATED_WORKER='1'):
+            self.start()
+        self.settings(model='fable', effortLevel='max')
+        self.install('2.1.357')
+        self.assertEqual(self.needed()[0], [])
+
+    def test_a_new_session_in_the_same_process_keeps_what_the_process_started_with(self):
+        self.start('one')
+        self.settings(model='fable')
+        self.start('two', source='clear')
+        self.assertEqual([a['needs'] for a in rr.behind()['agents']], [['model and effort']])
+
+    def test_a_compaction_with_no_record_of_the_start_claims_nothing(self):
+        self.start(source='compact')  # the process is older than the record: today's parts are not what it holds
+        self.assertIn('MCP servers', self.needed()[1])
+
+    def test_a_session_older_than_this_record_is_worked_out_from_history_else_unknown(self):
+        git = RunningBeforeTheCode.git
+        git(self, 'init', '-q')
+        git(self, 'add', '-A')
+        git(self, 'commit', '-qm', 'before')
+        self.start()
+        path = rr.record_path('one')
+        record = rr.load(path)
+        for key in ('start', 'loaded', 'cwd', 'home', 'worker'):
+            record.pop(key)
+        rr.save(path, record)
+        self.assertEqual(self.needed()[0], [], 'no record of its start: nothing is claimed')
+        self.assertIn('MCP servers', self.needed()[1])
+        with mock.patch.object(rr, 'process_started', return_value=1770000000):  # between the commit and the change
+            self.settings(model='fable')
+            git(self, 'commit', '-qam', 'after', date='2026-03-01T00:00:00+00:00')
+            self.tool()
+            self.tool()
+        needs, unknown = self.needed()
+        self.assertEqual(needs, ['model and effort'])
+        self.assertEqual(unknown, ['MCP servers', 'plugins'], 'what history cannot tell is unknown, not a restart')
+
+    def test_codex_needs_one_for_its_hook_events_servers_base_config_and_build(self):
+        import agent_runtime
+        self.write('dotfiles/codex/config.toml', 'model = "a"\n')
+        servers, build = ['mcp_servers.a={}'], ['/x/codex', '1.0']
+        with mock.patch.object(agent_runtime, 'overrides', side_effect=lambda cwd: (['-c', *servers], None)), \
+                mock.patch.object(rr, 'codex_build', side_effect=lambda: list(build)):
+            for change, part in ((lambda: self.settings(hooks={'Stop': [], 'PreCompact': []}), 'hook events'),
+                                 (lambda: servers.append('mcp_servers.b={}'), 'MCP servers'),
+                                 (lambda: self.write('dotfiles/codex/config.toml', 'model = "b"\n'), "Codex's base config"),
+                                 (lambda: build.append('2.0'), 'Codex version')):
+                with self.subTest(part):
+                    self.start(agent_host='codex')
+                    self.settings(**dict(json.loads((self.root / 'settings.json').read_text()), statusLine={'a': os.urandom(2).hex()}))
+                    self.assertEqual(self.needed(), ([], []))
+                    change()
+                    self.assertEqual(self.needed(), ([part], []))
+
+    def test_what_a_landing_means(self):
+        def means(files, before=None, after=None):
+            found = rr.effect(files, before, after)
+            return found['claude'], found['codex'], found['unknown']
+        old = self.SETTINGS
+        self.assertEqual(means(['rules/a.md', 'CLAUDE.md']), ('lines', 'lines', []))
+        self.assertEqual(means(['bin/x.py', 'hooks/y.sh', 'references/z.md', 'README.md', 'dotfiles/Brewfile']), ('nothing', 'nothing', []))
+        self.assertEqual(means([rr.PAGE % 'work-page']), ('lines', 'lines', []))
+        self.assertEqual(means([rr.PAGE % 'any-other']), ('nothing', 'nothing', []))
+        self.assertEqual(means(['dotfiles/codex/config.toml', 'rules/a.md']), ('lines', 'restart', []))
+        self.assertEqual(means(['settings.json'], old, dict(old, hooks={'Stop': []})), ('nothing', 'nothing', []),
+                         'both hosts read a matcher and a command at the next event')
+        self.assertEqual(means(['settings.json'], old, dict(old, hooks={'Stop': [], 'PreCompact': []})), ('nothing', 'restart', []))
+        self.assertEqual(means(['settings.json'], old, dict(old, enabledMcpjsonServers=['a'])), ('restart', 'restart', []))
+        self.assertEqual(means(['settings.json'], old, dict(old, model='fable')), ('restart', 'nothing', []))
+        self.assertEqual(means(['settings.json', 'new-kind/a.bin'], old, dict(old, brandNew=1)),
+                         ('nothing', 'nothing', ['settings.json brandNew', 'new-kind/a.bin']))
+
+    def test_the_table_knows_every_file_and_setting_this_repository_has(self):
+        repo = HERE.parent
+        listed = subprocess.run(['git', '-C', str(repo), 'ls-files'], capture_output=True, text=True)
+        files = listed.stdout.split('\n')[:-1]
+        self.assertGreater(len(files), 100)
+        os.environ['AGENT_RULES_ROOT'] = str(repo)
+        self.assertEqual(rr.effect(files, {}, json.loads((repo / 'settings.json').read_text()))['unknown'], [])
 
 
 class RunningBeforeTheCode(Case):
@@ -302,11 +491,32 @@ class WhoIsBehind(Case):
             {'address': 'box-h/t9', 'name': 'far', 'state': 'live', 'status': 'working'}]}))
         with mock.patch.dict(os.environ, AGENT_ALLOCATOR_WORKERS_FIXTURE=str(census)):
             found = alloc.old_rules(data, {'box': {'rules': remote}})
-        self.assertEqual(found['home'], {'running': 1, 'idle': 1, 'oldest': 'first', 'checkout_differs': False})
-        self.assertEqual(found['box'], {'running': 1, 'idle': 0, 'oldest': 'far', 'checkout_differs': True})
+        self.assertEqual(found['home'], {'running': 1, 'idle': 1, 'oldest': 'first', 'checkout_differs': False, 'restart': []})
+        self.assertEqual(found['box'], {'running': 1, 'idle': 0, 'oldest': 'far', 'checkout_differs': True, 'restart': []})
         self.assertIsNone(found['mute'])
-        self.assertEqual(alloc.old_rules_text(found['home']), 'old-rules=1 (oldest first) +1 idle')
-        self.assertEqual(alloc.old_rules_text(None), 'old-rules=unknown')
+        self.assertEqual(alloc.old_rules_text(found['home']), 'old-rules=1 (oldest first) +1 idle needs-restart=0')
+        self.assertEqual(alloc.old_rules_text(None), 'old-rules=unknown needs-restart=unknown')
+
+    def test_the_status_names_who_needs_a_restart_and_why_it_waits(self):
+        import machine_allocator as alloc
+        import session_rotate
+        data = {'machines': [{'name': 'home', 'local': True}, {'name': 'box', 'herdr': 'box-h'}]}
+        far = {'terminal': 't9', 'role': '', 'behind': False, 'since': 5, 'seen': 0, 'needs': ['MCP servers']}
+        gone = dict(far, terminal='t8')
+        with mock.patch.dict(os.environ, HC_TERMINAL_ID='t1'):
+            self.start('one')
+        census = self.tmp / 'terminals.json'
+        census.write_text(json.dumps({'terminals': [
+            {'address': 't1', 'name': 'first', 'state': 'live', 'status': 'working'},
+            {'address': 'box-h/t8', 'name': 'closed', 'state': 'exited', 'status': 'done'},
+            {'address': 'box-h/t9', 'name': 'far', 'state': 'live', 'status': 'done'}]}))
+        remote = {'version': rr.version(), 'agents': [far, gone]}
+        with mock.patch.dict(os.environ, AGENT_ALLOCATOR_WORKERS_FIXTURE=str(census)), \
+                mock.patch.object(session_rotate, 'waiting', return_value={'box-h/t9': 'text in its prompt box'}):
+            found = alloc.old_rules(data, {'box': {'rules': remote}})
+        self.assertEqual(found['box']['restart'], ['far: text in its prompt box'])
+        self.assertEqual(alloc.old_rules_text(found['box']), 'old-rules=0 needs-restart=1 (far: text in its prompt box)')
+        self.assertTrue(alloc.old_rules_text(found['home']).endswith('needs-restart=0'))
 
 
 class Hooks(Case):

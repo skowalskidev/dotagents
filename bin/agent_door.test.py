@@ -35,10 +35,10 @@ def get(address):
 
 def seats(**subs):
     """The live terminals as agent_roles.seats() returns them: w1 works for the pay lead t4, w9 for nobody."""
-    subs = subs or {"t4": {"scope": "project", "area": "pay"}, "cfg": {"scope": "config", "area": "config"}}
+    subs = subs or {"t4": {"scope": "project", "area": "pay", "profile": "p"}, "cfg": {"scope": "config", "area": "config", "profile": "p"}}
     parents = {"top": None, "rev": None, "t4": "top", "cfg": "top", "w1": "t4", "box/w2": "w1", "w9": "top", "c1": "cfg", "gone": "t4"}
     return {"terms": {a: {"parent": p, "name": a, "live": a != "gone", "working": True} for a, p in parents.items()},
-            "subs": subs, "tops": {"top"}, "reviewers": {"rev"}, "me": {"address": "top", "role": "orchestrator"}}
+            "subs": subs, "tops": {"top"}, "reviewers": {"rev"}, "me": {"address": "top", "role": "orchestrator", "profile": "p"}}
 
 
 class AreaRefusal(unittest.TestCase):
@@ -66,6 +66,37 @@ class AreaRefusal(unittest.TestCase):
                         'python3 ~/.agents/bin/connector_registry.py run github -- gh pr list'):
             self.assertEqual(self.why(command), '', command)
         self.assertEqual(self.why(tool='mcp__supabase__search_docs'), '')
+
+    def test_a_session_message_to_a_leads_worker_names_that_lead(self):
+        # 24 Dec 2026: every one of the Orchestrator's calls of this tool went to a helper of its own.
+        live = seats()
+        live['terms']['w1']['name'] = 'fix-page'
+        said = lambda to: door.area_refusal('SendMessage', {'to': to, 'message': 'go on'}, '', live)
+        for to in ('fix-page', 'fix-page [a1b2]', 'w1', 'box/w2'):
+            self.assertIn('Tell t4', said(to), to)
+        for to in ('a28f7618eb2e65726', 'my-helper', 't4', 'rev', 'w9', '', '[x]'):
+            self.assertEqual(said(to), '', to)
+
+    def test_a_worker_is_started_by_the_lead_of_its_area(self):
+        # 24 Dec 2026: the Orchestrator started three workers for pull requests while the lead for them was live.
+        start = 'python3 ~/.agents/bin/worker_launch.py --name fix --cwd /r "do it"'
+        for command in (start, "cat > b.md <<'E'\ntext\nE\n" + start, 'cd /r; X=1 ' + start, 'python3 ~/.agents/bin/worker_launch.py \\\n --name fix "go"',
+                        'hc run --bg --name fix -- claude "go"'):
+            why = self.why(command)
+            self.assertIn('t4 (pay)', why, command)
+            self.assertNotIn('cfg', why, command)
+        self.assertIn('t4 (pay)', self.why(start.replace('--cwd', '--role lead --cwd')), 'that role is a model, not a seat')
+        for command in ('python3 ~/.agents/bin/agent_roles.py start sub-orchestrator --area pay --cwd /r "take it"', start.replace('--cwd', '--parent t4 --cwd'), 'python3 ~/.agents/bin/worker_launch.py --help',
+                        'hc run --bg -- npm test', 'grep worker_launch.py --name x', "cat > b.md <<'E'\n" + start + '\nE', 'hc send t4 "%s"' % start.replace('"', "'"),
+                        'python3 ~/.agents/bin/worker_launch.py status fix'):
+            self.assertEqual(self.why(command), '', command)
+        self.assertEqual(self.why(start, live=seats(cfg={"scope": "config", "area": "config", "profile": "p"})), '', 'no lead to give it to')
+
+    def test_a_lead_of_another_profile_is_never_named(self):
+        # 25 Dec 2026: a live read by one profile's Orchestrator would have been handed to another company's leads.
+        other = seats(t4={"scope": "project", "area": "pay", "profile": "other"})
+        for command in ('gcloud logging read x', 'python3 ~/.agents/bin/worker_launch.py --name fix "do it"'):
+            self.assertEqual(self.why(command, live=other), '', command)
 
     def test_without_an_area_to_ask_nothing_is_refused(self):
         only_config = seats(cfg={"scope": "config", "area": "config"})
@@ -112,6 +143,7 @@ class Door(unittest.TestCase):
         self.assertEqual((row.get('kind'),row.get('verdict')),('progress','counted'))
         self.assertTrue(row.get('hashes'))
         self.assertEqual((door.state_dir()/'messages.jsonl').stat().st_mode & 0o777,0o600)
+        for verdict in ('refused','note'):door.append(dict(row,verdict=verdict))  # never sent, or a remark on a counted send
         data=door.report(1)
         self.assertIsInstance(data,list,'the report exports aggregates, not raw rows or text')
         self.assertEqual(data,[dict(kind='progress',count=1,worker_to_top=1,sub_to_top=0,unknown_identity=0)])

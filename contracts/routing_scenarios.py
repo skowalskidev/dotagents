@@ -247,6 +247,7 @@ SCENARIOS: list[dict] = [
     {"phrase": "restart every terminal including this one", "expect": "meta-restart-all-sessions"},
     {"phrase": "switch all sessions to the new opus model", "expect": "meta-restart-all-sessions"},
     {"phrase": "restart the claude terminals too to update", "expect": "meta-restart-all-sessions"},
+    {"phrase": "restart so all have the new config", "expect": "meta-restart-all-sessions"},
     #
     # ship-finish-line-merge-or-close — Simon hands over PRs he is almost sure of; the skill verifies and
     # decides merge, close or flag. Discriminator: the DECISION (merge or cancel), not batching ready PRs.
@@ -663,11 +664,11 @@ HOOK_ROUTING: list[dict] = [
     {"event": "MessageDisplay", "tool": None, "expect": ["link-display.sh"]},
     # Matcher-less like SessionStart, so every UserPromptSubmit hook fires on every prompt.
     {"event": "UserPromptSubmit", "tool": None,
-     "expect": ["task-intake.sh", "intent-ledger.sh", "scheduled_tasks.py", "decision_ledger.py", "obligations.py", "work_queue.py", "stop_blocks.py", "supervisor.py", "repo_freshness.py", "scenario-handoff-guard.py", "ready-claim-guard.py",
+     "expect": ["task-intake.sh", "intent-ledger.sh", "scheduled_tasks.py", "decision_ledger.py", "obligations.py", "work_queue.py", "stop_blocks.py", "supervisor.py", "repo_freshness.py", "scenario-handoff-guard.py", "merge-record-guard.py",
                 "config-branch-gate.py", "worker_liveness.py", "routing_check.py"]},
     # Infrastructure wake wording retains the same prompt hook route as worker reports.
     {"event": "UserPromptSubmit", "tool": None, "prompt": "SESSION WAKE [fleet]: check machine load before dispatch",
-     "expect": ["task-intake.sh", "intent-ledger.sh", "scheduled_tasks.py", "decision_ledger.py", "obligations.py", "work_queue.py", "stop_blocks.py", "supervisor.py", "repo_freshness.py", "scenario-handoff-guard.py", "ready-claim-guard.py",
+     "expect": ["task-intake.sh", "intent-ledger.sh", "scheduled_tasks.py", "decision_ledger.py", "obligations.py", "work_queue.py", "stop_blocks.py", "supervisor.py", "repo_freshness.py", "scenario-handoff-guard.py", "merge-record-guard.py",
                 "config-branch-gate.py", "worker_liveness.py", "routing_check.py"]},
     # Only current-turn human-answer and unexhausted native connector-ladder checks may interrupt Stop.
     {"event": "Stop", "tool": None, "expect": ["obligations.py"]},
@@ -679,24 +680,23 @@ HOOK_ROUTING: list[dict] = [
                 "scheduled_tasks.py"]},
 ]
 
-# The ready-claim guard reads every Bash call: a worker's `hc send` merge hand-back passes only with a gate PASS
-# at that head and tier in its ledger (hooks/ready-claim-guard.py); with no ledger here, a claim is denied.
+# The merge guard reads every Bash call: a merge of a followed repository passes only with a check result for exactly its
+# commit (hooks/merge-record-guard.test.py drives those). Nothing is followed here, so a merge passes; so does a ready message.
 for case in HOOK_ROUTING:
     if case['event'] == 'PreToolUse' and case['tool'] == 'Bash':
-        case['expect'].append('ready-claim-guard.py')
+        case['expect'].append('merge-record-guard.py')
 HOOK_ROUTING += [
     {"event": "PreToolUse", "tool": "Bash",
      "expect": ["work-resource-guard.sh", "background-process-guard.py",
                 "secret-echo-guard.py", "process-kill-guard.py", "capacity-timeout-guard.py",
                 "formatter-scope-guard.py", "check-cache-guard.py", "headless-agent-guard.py", "detached-job-guard.py",
-                "ready-claim-guard.py"],
-     "tool_input": {"command": command}, "decides": {"ready-claim-guard.py": decision}}
+                "merge-record-guard.py"],
+     "tool_input": {"command": command}, "decides": {"merge-record-guard.py": decision}}
     for command, decision in (
-        ('hc send t1 "ready: merge #2076 at 566ec260b (CI green, landing gate 16/16)"', "deny"),
-        ('hc send mac/t1 "queue #2076 at 566ec260b"', "deny"),
-        ('hc send t1 "ready: merge #2076"', "deny"),
-        ('hc send t1 "ready for the next task"', "allow"),
-        ('echo "ready: merge #2076 at 566ec260b"', "allow"),
+        ("gh api graphql -f query='mutation { enqueuePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'", "deny"),
+        ("gh pr merge 2076 -R fixture/unfollowed --match-head-commit " + "5" * 40, "allow"),
+        ('hc send t1 "ready: merge #2076 at 566ec260b (CI green, landing gate 16/16)"', "allow"),
+        ('echo "gh pr merge 2076"', "allow"),
     )
 ]
 # The foreground-wait guard: in an orchestrator session a foreground long wait (gh run watch, hc wait,
@@ -707,9 +707,12 @@ HOOK_ROUTING.append({"event": "PreToolUse", "tool": "Bash",
                      "expect": ["work-resource-guard.sh", "background-process-guard.py",
                                 "secret-echo-guard.py", "process-kill-guard.py", "capacity-timeout-guard.py",
                                 "formatter-scope-guard.py", "check-cache-guard.py", "headless-agent-guard.py",
-                                "detached-job-guard.py", "ready-claim-guard.py"],
-                     "tool_input": {"command": "gh run watch 1 --exit-status"},
+                                "detached-job-guard.py", "merge-record-guard.py"],
+                     "tool_input": {"command": "gh run view 1 --exit-status"},
                      "decides": {"foreground-wait-guard.py": "allow"}})
+# `gh run watch` asks GitHub about 170 times a round, so it is refused in every session.
+HOOK_ROUTING.append({**HOOK_ROUTING[-1], "expect": list(HOOK_ROUTING[-1]["expect"]), "tool_input": {"command": "gh run watch 1 --exit-status"},
+                     "decides": {"foreground-wait-guard.py": "deny"}})
 # The view guard: nothing an agent runs moves what Simon is looking at; with no transcript here there is no ask of
 # his, so every view change is denied (hooks/view-focus-guard.test.py drives his "show me X").
 for case in HOOK_ROUTING:
@@ -718,7 +721,7 @@ for case in HOOK_ROUTING:
 HOOK_ROUTING.extend({"event": "PreToolUse", "tool": "Bash", "expect": ["work-resource-guard.sh", "background-process-guard.py",
                                 "secret-echo-guard.py", "process-kill-guard.py", "capacity-timeout-guard.py",
                                 "formatter-scope-guard.py", "check-cache-guard.py", "headless-agent-guard.py",
-                                "detached-job-guard.py", "ready-claim-guard.py", "view-focus-guard.py"],
+                                "detached-job-guard.py", "merge-record-guard.py", "view-focus-guard.py"],
                      "tool_input": {"command": command}, "decides": {"view-focus-guard.py": decision}}
                     for command, decision in (
                         ("herdr-app do agent.focus --terminal t7", "deny"),
@@ -763,6 +766,9 @@ HOOK_ROUTING += [
      'decides': {'orchestrator-walk-guard.py': 'allow'}}
     for tool in ('Agent', 'Task')
 ]
+# A message to another lead's worker through the session tool is that lead's; outside an orchestrator session (as here) it passes.
+HOOK_ROUTING += [{'event': 'PreToolUse', 'tool': 'SendMessage', 'expect': ['orchestrator-walk-guard.py'],
+                  'tool_input': {'to': 'some-worker', 'message': 'go on'}, 'decides': {'orchestrator-walk-guard.py': 'allow'}}]
 # A read of a live system through MCP belongs to an area lead; outside an orchestrator session (as here) it passes.
 HOOK_ROUTING += [
     {'event': 'PreToolUse', 'tool': 'mcp__' + name + '__execute_sql', 'expect': ['work-resource-guard.sh', 'orchestrator-walk-guard.py'],
@@ -830,18 +836,18 @@ HOOK_ROUTING += [
 HOOK_ROUTING += [
     {"event": "PreToolUse", "tool": tool,
      "expect": (["quota_resume.py", "connector-first-guard.py", "orchestrator-walk-guard.py"]
-                if tool in ("Agent", "Task") else []) + ["ready-claim-guard.py"],
+                if tool in ("Agent", "Task") else []) + ["merge-record-guard.py"],
      "tool_input": ({"cmd": 'hc send t1 "#42 is queued. Wait for #42 to merge."'} if tool == "exec_command"
                     else {"message" if tool == "spawn_agent" else "prompt":
                           "Dependency #42 is queued. Wait for #42 to merge, then adapt."}),
-     "decides": {"ready-claim-guard.py": "allow"}}
+     "decides": {"merge-record-guard.py": "allow"}}
     for tool in ("Agent", "Task", "spawn_agent", "exec_command")
 ]
 
 for case in HOOK_ROUTING:
     if case['event'] == 'PreToolUse' and case['tool'] in ('Agent', 'Task'):
-        if 'ready-claim-guard.py' not in case['expect']:
-            case['expect'].append('ready-claim-guard.py')
+        if 'merge-record-guard.py' not in case['expect']:
+            case['expect'].append('merge-record-guard.py')
         if 'worktree-path-guard.py' not in case['expect']:  # a helper is started in the worktree it edits
             case['expect'].append('worktree-path-guard.py')
 

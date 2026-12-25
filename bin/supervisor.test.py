@@ -1035,6 +1035,16 @@ class Landers(Base):
         out = self.run_landers(t, cpu=5.5)
         self.assertEqual([(o["target"], o["action"], o["pgid"]) for o in out], [("config-update/a", "proposed", 200)])
 
+    def test_a_suite_at_work_on_another_machine_is_not_stuck(self):
+        stamp = lambda s: time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(s))  # noqa: E731
+        t = time.time()
+        for age, proposed in ((5, 0), (20, 1), (None, 1)):
+            (sv.state_dir() / "landers.json").unlink(missing_ok=True)
+            row = {"pid": 201, "branch": "suite", "progress": stamp(t)}
+            (self.g / "agent-config-suite.lock").write_text(json.dumps(dict(row, **({"remote": stamp(t - age * 60)} if age else {}))))
+            self.run_landers(t - 16 * 60, cpu=5.0)
+            self.assertEqual(len(self.run_landers(t, cpu=5.5)), proposed, age)
+
     def test_a_holder_making_progress_is_kept(self):
         t = time.time()
         self.run_landers(t - 16 * 60, cpu=5.0)

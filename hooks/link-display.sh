@@ -1,8 +1,7 @@
 #!/bin/sh
 # MessageDisplay hook: a bare PR number or ticket in a reply is shown with its link. Never refuses, never adds a turn.
 # Claude Code waits for this before it shows each batch of lines, so Python starts only for a batch that holds a
-# reference or a code fence; workers' replies are read by agents and are skipped.
-[ -z "$AGENT_DELEGATED_WORKER" ] || exit 0
+# reference or a code fence. Every chat on screen gets its links: an area lead runs with the worker marker too.
 batch=$(cat)
 text=${batch#*'"delta":'}  # only the shown text decides: ids and paths beside it hold digits too
 text=${text%%'","'*}

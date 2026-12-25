@@ -81,6 +81,13 @@ resume, repeated wakes, and quota/capacity/named-human-wait controls. The one-sh
 after firing; its paused rows and resume trigger remain in the queue (the fix for triage ending with
 “stop” while the lower queue waited for another human word).
 
+## Warn before the stop
+
+DO put the hook's `LOGIN NEAR ITS STOP` line to Simon at once, in one line with its reply words. NUMBER: ten points
+before the soft stop, once per login and full window. It names a login of the same profile with more room; on his reply run its
+`claude_login.py switch` command. A meter counts for a login only by its address (`bin/quota_resume.py`).
+TEST: no soft stop of a login comes without this line before it.
+
 ## Resume after the reset
 
 Simon's words, 2026-12-11: "be able to pick up gracefully after the reset".

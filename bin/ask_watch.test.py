@@ -199,6 +199,13 @@ class NonPrAsk(unittest.TestCase):
         self.assertEqual([r['label'] for r in rows], ['ob work-ask-4', 'ob work-ask-3', 'ob work-ask-2'])
         self.assertEqual(sum('next check repairs it' in ln for ln in lines), 2)
 
+    def test_the_parts_of_his_messages_never_push_an_order_off_the_list_and_start_no_worker(self):
+        import obligations
+        parts = [dict(REQUEST, id='work-ask-p-%d' % i, item='add the export button to page %d' % i, next=obligations.TYPED_NEXT, since=T0 + 60 + i) for i in range(20)]
+        lines, launches, _, rows, _ = run([*parts, ORDER], [])
+        self.assertIn('ORDER NOT MOVING', lines[0])
+        self.assertFalse([r for r in rows if r['label'].startswith('ob work-ask-p')], 'no worker for a part')
+
     def test_closed_ask_leaves_the_state(self):
         state = {}
         run([REQUEST], [], state=state)
