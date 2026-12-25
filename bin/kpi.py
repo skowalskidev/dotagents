@@ -662,7 +662,7 @@ def day_line(chat="", now=None):
         works = ask_audit.works_line(ask_audit.score_now(now))
     except (OSError, ValueError, KeyError) as e:
         works = f"works in real use: unread ({type(e).__name__})"
-    return f"KPIs yesterday: {ten}; {works}; {first_item_line(now)}."
+    return f"KPIs yesterday: {ten}; {works}; {first_item_line(now)}; {task_line(now)}."
 
 
 def first_item_line(now=None):
@@ -685,6 +685,19 @@ def first_item_line(now=None):
         pass
     far, promises = finish_time.far_promises(now - DAY, now)
     return said + (f", {far} of {promises} promised times over twice the sum" if promises else "")
+
+
+def task_line(now=None):
+    """The totals of the last day from work_queue.py `starts --tasks`. What cannot be read is called unread, what no log holds is left out."""
+    try:
+        import work_queue
+        got = work_queue.task_report(ts=now or time.time())
+        t = work_queue.task_totals(got)
+    except Exception as e:  # noqa: BLE001 - one unreadable log never hides the other numbers
+        return f"tasks: unread ({type(e).__name__})"
+    said = "tasks: unread" if "unread" in got else f"{t['starts']} starts, {t['false_starts']} false, {t['stopped']} stopped, {t['rework']} redone"
+    said += f", {t['over_min']} min over" if t["over_min"] is not None else ""
+    return said + (f", {t['slow_replies']} of {t['messages']} messages over 30 min without a logged step" if t["messages"] else "")
 
 
 def _leads(payload):

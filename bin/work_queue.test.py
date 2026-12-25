@@ -4087,5 +4087,141 @@ class ValueAndCap(unittest.TestCase):
         self.assertTrue(wq.at_work(dict(term, status='done')))
 
 
+class TaskCounts(unittest.TestCase):
+    """Each count has a case that raises it and a control that does not; what no log holds is never a 0."""
+
+    def setUp(self):
+        self.ts = 1_798_000_000
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.log, self.ledger = self.dir / 'log.jsonl', self.dir / 'obligations.jsonl'
+        self.log.write_text('')
+        self.ledger.write_text('')
+        p = patch.dict(os.environ, AGENT_ORCHESTRATOR_LOG=str(self.log), AGENT_ROLE_STATE_DIR=str(self.dir / 'marks'))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def at(self, minutes_ago):
+        return wq.time.strftime('%Y-%m-%dT%H:%M:%SZ', wq.time.gmtime(self.ts - minutes_ago * 60))
+
+    def write(self, *events):
+        self.log.write_text('not json "cap"\n' + ''.join(json.dumps(dict(t=t, at=self.at(ago), **more)) + '\n' for t, ago, more in events))
+
+    def counts(self, *events, **more):
+        self.write(*events)
+        return wq.task_counts(ts=self.ts, **dict(dict(launched={}, promises=[]), **more))
+
+    def run_of(self, label, claim, start, end=None, kind='queue-requeued', **more):
+        out = [('queue-started', start, dict(label=label, decision_id=claim, worker='box/' + claim))]
+        return out + ([(kind, end, dict(label=label, decision_id=claim, worker='box/' + claim, **more))] if end is not None else [])
+
+    def test_a_start_without_a_report_is_false_and_its_stop_has_the_logged_reason(self):
+        got = self.counts(*self.run_of('fix-501', 'aa', 90, 60, reason='no live worker (box/aa ended)'),
+                          *self.run_of('fix-502', 'bb', 90, 60, 'queue-report', status='done', actual_s=60),
+                          *self.run_of('fix-503', 'cc', 90, 60, 'queue-retired', reason='PR #503 merged'),
+                          *self.run_of('fix-504', 'dd', 90, 60, 'queue-retired', reason='replaced by another plan'),
+                          *self.run_of('fix-505', 'ee', 90, 60, 'queue-report', status='blocked', actual_s=60),
+                          *self.run_of('fix-506', 'ff', 3000, 2000, reason='no live worker'),
+                          ('queue-requeued', 50, dict(label='fix-507', decision_id='gg', reason='held: no room')),
+                          *self.run_of('fix-508', 'hh', 90))['tasks']
+        self.assertEqual({k: (t['false_starts'], t['stopped']) for k, t in got.items() if t['false_starts'] or t['stopped']},
+                         {'#501': (1, ['no live worker (box/aa ended)']), '#504': (1, ['replaced by another plan']),
+                          '#505': (0, ['its worker reported it blocked'])})
+        self.assertNotIn('#506', got, 'an event before the window counted')
+
+    def test_a_late_report_makes_no_false_start(self):
+        got = self.counts(*self.run_of('fix-501', 'aa', 90, 60, reason='no live worker'),
+                          ('queue-report', 55, dict(label='fix-501', decision_id='aa', worker='box/aa', status='done', actual_s=60)))['tasks']['#501']
+        self.assertEqual((got['false_starts'], got['stopped']), (0, []))
+
+    def test_work_started_again_after_done_or_ready_is_rework(self):
+        got = self.counts(*self.run_of('Repair prerequisites for #501', 'aa', 90, 60, 'queue-report', status='ready', actual_s=60),
+                          *self.run_of('finish-501', 'bb', 30),
+                          *self.run_of('fix-502', 'cc', 90, 60, reason='no live worker'), *self.run_of('fix-502', 'dd', 30),
+                          *self.run_of('fix-503', 'ee', 90, 60, 'queue-report', status='done', actual_s=60),
+                          *self.run_of('fix-504', 'ff', 90, 60, 'queue-report', status='blocked', actual_s=60), *self.run_of('fix-504', 'gg', 30))['tasks']
+        self.assertEqual({k: t['rework'] for k, t in got.items()}, {'#501': 1, '#502': 0, '#503': 0, '#504': 0})
+
+    def test_minutes_over_need_an_expected_finish(self):
+        def launch(n):
+            return ('placement', 90, dict(phase='started', launch_id=str(n), finish_s=600))
+        claims = {n: '%d' % n * 32 for n in (1, 2, 3)}
+        got = self.counts(*[e for n, s in ((1, 1500), (2, 300), (3, 900)) for e in self.run_of('fix-50%d' % n, claims[n], 90, 60, 'queue-report', status='done', actual_s=s)],
+                          launch(1), launch(2), launched={str(n): ('fix-50%d-%s' % (n, claims[n][:10]), None) for n in (1, 2)})
+        self.assertEqual({k: t['over_min'] for k, t in got['tasks'].items()}, {'#501': 15, '#502': 0, '#503': None})
+        self.assertEqual({t['starts'] for t in got['tasks'].values()}, {1}, 'one launch counted twice')
+        self.assertIn('the expected finish of 1 reported tasks', got['missing'])
+        promise = lambda pr, due: dict(step='promise', key=str(pr), time=self.ts - 9000, due=self.ts - due * 60)
+        got = self.counts(promises=[promise(601, 100), promise(601, 70), promise(602, 50), promise(603, 40)], landed={'601': self.ts - 3600, '602': self.ts - 3600})
+        self.assertEqual({k: t['over_min'] for k, t in got['tasks'].items()}, {'#601': 40, '#602': 0}, 'the first promise counts')
+        self.assertIn('when 1 promised pull requests landed', got['missing'])
+
+    def test_minutes_waited_run_from_the_queue_to_the_start(self):
+        pick = lambda label, ago: ('rebalance-decision', ago, dict(label=label, to=None))
+        self.assertTrue(json.dumps(dict(t='rebalance-decision', at='x')).startswith('{"t": "rebalance-decision", "at": "'))
+        got = self.counts(pick('fix-505', 3000), ('queue-reconcile-result', 90, dict(added=['fix-501'])), pick('fix-502', 80), pick('fix-502', 50),
+                          *self.run_of('fix-501', 'aa', 60), *self.run_of('fix-503', 'bb', 60), pick('fix-504', 40),
+                          ('queue-retired', 30, dict(label='fix-504', decision_id=None, reason='obligation closed')), pick('fix-505', 5))
+        self.assertEqual({k: t['waited_min'] for k, t in got['tasks'].items()}, {'#501': 30, '#502': 30, '#503': None, '#505': 0})
+        self.assertIn('when 1 started tasks joined the queue', got['missing'])
+
+    def test_a_start_by_hand_counts_and_its_end_is_not_logged(self):
+        got = self.counts(('placement', 60, dict(phase='started', launch_id='x', finish_s=60)), ('placement', 50, {}), launched={'x': ('merge-501', 'box/t9')})
+        self.assertEqual((got['tasks']['#501']['starts'], got['tasks']['#501']['over_min']), (1, None))
+        self.assertIn('how 1 starts by hand ended', got['missing'])
+
+    def test_a_machine_over_its_cap_counts_and_one_at_its_cap_does_not(self):
+        cap = lambda name, agents, ago=60: ('cap', ago, dict(machine=name, agents=agents, agent_cap=4))
+        got = self.counts(cap('a', 5), cap('a', 2), cap('b', 4), cap('c', 9, 3000))
+        self.assertEqual(got['machines'], {'a': (5, 4), 'b': (4, 4)})
+        self.assertEqual(wq.task_totals(got)['overloaded'], 1)
+        self.assertIsNone(wq.task_totals(self.counts())['overloaded'], 'no reading was shown as 0')
+
+    def test_a_role_shows_its_open_work_and_its_answer_times(self):
+        def r(t, i, ago, **more):
+            return dict(t=t, id=i, ts=self.ts - ago * 60, **more)
+        sent = lambda i, ago, owner='t2': r('open', i, ago, source='handoff', owner=owner, session='s2', **{'from': 't3 checks'})
+        rows = [sent('old', 5000), sent('a', 100), sent('a', 99), sent('b', 95), r('block', 'b', 90, owner='t3'), r('close', 'a', 60), r('close', 'b', 50), r('close', 'old', 49),
+                sent('c', 80, 't3'), r('close', 'c', 79, evidence='settled by its pull request since it was written: x'),
+                sent('d', 45, 't3'), sent('e', 10, 't3'), r('open', 'f', 5, source='after-merge', owner='t3', pr='501', landed_at=7.0)]
+        self.ledger.write_text('not json\n' + ''.join(json.dumps(x) + '\n' for x in rows))
+        (self.dir / 'marks').mkdir()
+        (self.dir / 'marks' / 's2').write_text('orchestrator')
+        roles, landed, missing = wq.role_counts(ts=self.ts, ledgers=[str(self.ledger)])
+        self.assertEqual(roles['t2 orchestrator'], dict(most_open=2, messages=2, unanswered=0, median_min=22.5, slowest_min=40.0, slow=1))
+        self.assertEqual(roles['t3 checks'], dict(most_open=3, messages=2, unanswered=2, median_min=None, slowest_min=None, slow=1))
+        self.assertEqual((landed, missing), ({'501': 7.0}, []))
+        self.assertEqual(len(wq.role_counts(ts=self.ts, ledgers=[])[2]), 1)
+
+    def shown(self, *argv, ledgers=None):
+        import obligations
+        with patch.dict(os.environ, WORK_QUEUE_NOW=str(self.ts)), patch.object(obligations, 'registered', return_value=ledgers or []), \
+                patch.object(wq, 'launch_names', return_value={}), patch('finish_time.step_rows', return_value=[]), patch('sys.stdout', io.StringIO()) as out:
+            self.assertEqual(wq.main(['starts', *argv]), 0)
+        return out.getvalue()
+
+    def test_the_worst_task_comes_first_and_the_totals_join_the_trial(self):
+        self.write(*self.run_of('fix-502', 'bb', 90), ('queue-reconcile-result', 90, dict(added=['fix-503'])), ('rebalance-decision', 10, dict(label='fix-503', to=None)),
+                   *self.run_of('fix-501', 'aa', 90, 60, reason='no live worker'))
+        text = self.shown('--tasks')
+        self.assertTrue(text.startswith('#501: 1 started, 1 false start, 0 min waited; stopped: no live worker\n#503: 80 min waited\n#502: 1 started'), text)
+        for words in ('2 starts, 1 false starts, 1 stopped, 0 started again', 'over the expected finish: not logged; waited before the start: 80 min',
+                      'agents: not logged; messages that waited over 30 min for an answer: not logged', 'not logged: messages between agents'):
+            self.assertIn(words, text)
+        self.assertIn('in value order', self.shown('--counts'))
+        self.assertIn('2 starts, 1 false starts', self.shown('--counts'))
+        self.assertEqual(json.loads(self.shown('--counts', '--json'))['tasks']['false_starts'], 1)
+        self.assertEqual(json.loads(self.shown('--tasks', '--json', '--hours', '0.1'))['totals']['false_starts'], 0)
+
+    def test_an_unreadable_log_is_unread_and_never_0(self):
+        self.log.unlink()
+        for flag in ('--tasks', '--counts'):
+            text = self.shown(flag, ledgers=[str(self.dir / 'gone' / 'obligations.jsonl')])
+            self.assertIn('unread starts, unread false starts, unread stopped', text)
+            self.assertIn('for an answer: unread', text)
+            self.assertNotRegex(text, r'\b0 ')
+        self.assertIsNone(json.loads(self.shown('--tasks', '--json'))['totals']['false_starts'])
+
+
 if __name__ == '__main__':
     unittest.main()
