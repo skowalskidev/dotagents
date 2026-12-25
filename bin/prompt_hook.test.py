@@ -64,6 +64,7 @@ class PromptBudget(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
+        self.addCleanup(self.workers_ended)  # runs first: a detached worker writes until it lets go of its lock
         self.home = Path(temporary.name).resolve()
         self.project = self.home / "fixture"
         self.project.mkdir()
@@ -75,6 +76,15 @@ class PromptBudget(unittest.TestCase):
         self.addCleanup(scope.stop)
         self.payload = {"cwd": str(self.project), "session_id": "fixture", "hook_event_name": "UserPromptSubmit",
                         "prompt": "Synthetic prompt fixture."}
+
+    def workers_ended(self, wait=10):
+        """Every background worker this test started has ended; one that is left behind fails the test instead of its clean-up."""
+        end, held = time.monotonic() + wait, list(self.home.rglob("worker.lock"))
+        while held and time.monotonic() < end:
+            free = [path for path in held if (fd := prompt_hook._locked(path)) is not None and os.close(fd) is None]
+            held = [path for path in held if path not in free]
+            time.sleep(.01 if held else 0)
+        self.assertEqual([str(path.parent.name) for path in held], [], "a background worker outlived its test")
 
     def worker_transcript(self, task, *, admitted=True):
         path = self.home / '.claude/projects/fixture/fixture.jsonl'
