@@ -14,6 +14,8 @@ Three length rules changed nothing, and a count alone changed nothing: nobody wr
   report      counts per day, sender role, kind and refusal, no text.   kept   this sender's waiting texts.
   off, on     the way back on this machine, at once and for running sessions; `off` lets everything kept go at the next look.
 
+The safety net's list to an Orchestrator waits for the same windows, and `off` ends that too (bin/obligations.py quiet_hours).
+
 Only the leads of `messages.quiet_reports.areas` writing to the Orchestrator of their own profile are judged. Programs send
 without this check, and so do his own forwarded words. A role, zone or chat that cannot be read lets the message through, and
 so does a lead without a proven way out: flush() has not looked here for WATCH_S, or the Orchestrator is on another machine.

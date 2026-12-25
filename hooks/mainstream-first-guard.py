@@ -101,7 +101,7 @@ def option_errors(proof, today, option=''):
             identity=(canonical and
                       (option.lower()==repo[-1].lower() or option.lower().removeprefix('github.com/').removeprefix('@')=='/'.join(repo[-2:]).lower()))
             package_link=urlsplit(proof.get('package_source',''))
-            package_identity=(package_link.hostname in ('www.npmjs.com','npmjs.com','pypi.org','pkg.go.dev','crates.io','rubygems.org') and
+            package_identity=(package_link.hostname in ('www.npmjs.com','npmjs.com','pypi.org','pkg.go.dev','crates.io','rubygems.org','formulae.brew.sh') and
                               package_link.path.rstrip('/').endswith('/'+option))
             # Package/repository aliases require both primary identities in the research receipt;
             # the independent source review verifies the registry's repository binding.

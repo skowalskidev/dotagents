@@ -881,6 +881,16 @@ class PastTheirDate(unittest.TestCase):
         records=outcome.read()
         self.assertEqual((kpi.checks_read(records,0,10**6),kpi.checks_judged(records,0,10**6)),((0,3),2),'judged in time is still no reading')
 
+    def test_waiting_to_see_whether_he_says_it_again_is_no_observation(self):
+        ident=self.add('watch',within_h=48)
+        for words in ('whether he repeats or corrects the question','see whether Simon asks again.','if he complains about it','Whether the user corrects the answer'):
+            with self.assertRaisesRegex(ValueError,'only watches the person'):
+                outcome.park(ident,'orchestrator',now=200,by=200+86400,**{**self.WAIT,'next_observation':words})
+        self.assertNotIn('waiting',outcome.read()[ident])
+        for words in ('read the export page','whether checkout asks for it again','whether onboarding repeats the question','the next 3 messages that repeat a decision ask restate it in full','whether he repeats the export, read in the access log'):
+            outcome.park(ident,'orchestrator',now=200,by=200+86400,**{**self.WAIT,'next_observation':words})
+            self.assertEqual(outcome.read()[ident]['waiting']['next'],words)
+
     def test_a_row_without_a_date_stops_no_writer(self):
         ident=self.add('dated',within_h=48);first=outcome.read()[ident]['first_due_at']
         with outcome.transaction() as data:
@@ -946,6 +956,36 @@ class PastTheirDate(unittest.TestCase):
             row=outcome.read()[asked]
             self.assertEqual([bool(outcome.evidence_found(f'{sid}.jsonl:{n}',row,session=s)) for s in ('me',sid) for n in (1,2)],[True,True,True,False])
 
+    def test_a_log_nobody_writes_to_any_more_is_no_reader(self):
+        (self.home/'report.md').write_text('the export opened\n');day=86400
+        def row(name,age,within_h=24,**fields):
+            log=self.home/(name+'.log');log.write_text('started\n');os.utime(log,(10*day-age,)*2)
+            ident=self.add(name,live_log=str(log),within_h=within_h);self.old(ident,**fields);return ident,log
+        for name,age,fields in (('written',3600,{}),('not-due',2*day,dict(within_h=11*24)),('not-there-yet',2*day,dict(within_h=11*24)),('unread',2*day,{}),
+                                ('read',2*day,dict(history=[dict(result='fail',at=200)])),('counted',2*day,dict(criteria=[dict(id='x',checks=[])]))):
+            ident,log=row(name,age,**fields)
+            if name in ('counted','not-there-yet'):log.unlink()
+            if name=='unread':log.write_text('started\nthe export failed\n');os.utime(log,(8*day,)*2)
+            with self.subTest(name),self.assertRaisesRegex(ValueError,'has a reader'):outcome.judge(ident,'holds','report.md:1',now=10*day)
+        still,_=row('still',2*day);gone,log=row('gone',0);log.unlink()
+        landed,_=row('landed',2*day,session='config',real_use_plan={})
+        with mock.patch.object(outcome,'running_session',return_value='me'),mock.patch.object(outcome,'builder_of',return_value=''),\
+             self.assertRaisesRegex(ValueError,'nobody knows which session built'):outcome.judge(landed,'holds','report.md:1',now=10*day)
+        for ident in (still,gone):
+            with self.assertRaisesRegex(ValueError,'evidence that exists'):outcome.judge(ident,'holds','missing.md:1',now=10*day)
+            self.assertEqual(outcome.judge(ident,'holds','report.md:1',now=10*day)['state'],'observed')
+        # A reset jumps over what the log says: lines nobody read, or a new log, leave a row that only a reading closes.
+        for name,grow,other in (('jumped',True,False),('swapped',False,True),('plain',False,False)):
+            ident,log=row(name,2*day)
+            if grow:log.write_text('started\nthe export failed\n')
+            new=self.home/'quiet.log';new.write_text('')
+            outcome.reset(ident,now=day,live_log=str(new) if other else None)
+            for f in (log,new):os.utime(f,(8*day,)*2)
+            with self.subTest(name):
+                if name=='plain':self.assertEqual(outcome.judge(ident,'holds','report.md:1',now=10*day)['state'],'observed')
+                else:
+                    with self.assertRaisesRegex(ValueError,'has a reader'):outcome.judge(ident,'holds','report.md:1',now=10*day)
+
     def test_a_reverted_landing_closes_on_its_revert(self):
         landed=on_main(self.home);ident=self.add('landed',session='config',sha=landed);self.old(ident,criteria=[dict(id='x',checks=[])])
         git=lambda *a:subprocess.run(['git','-C',str(self.home),'-c','user.email=f@example.com','-c','user.name=F',*a],capture_output=True,text=True,check=True).stdout.strip()
@@ -953,6 +993,11 @@ class PastTheirDate(unittest.TestCase):
         git('commit','-q','--allow-empty','-m','revert(config): auto-revert '+landed[:12]);back=git('rev-parse','HEAD')
         with self.assertRaisesRegex(ValueError,'has a reader'):outcome.judge(ident,'superseded',other)
         self.assertEqual(outcome.judge(ident,'superseded',back)['state'],'observed')
+        log=self.home/'dead.log';log.write_text('x\n');os.utime(log,(100,)*2)   # its log is dead and its builder unknown: the revert still closes it
+        dead=self.add('dead',session='config',sha=landed,live_log=str(log),within_h=24);self.old(dead,real_use_plan={})
+        with mock.patch.object(outcome,'running_session',return_value='me'),mock.patch.object(outcome,'builder_of',return_value=''):
+            with self.assertRaisesRegex(ValueError,'nobody knows which session built'):outcome.judge(dead,'superseded',other,now=10*86400)
+            self.assertEqual(outcome.judge(dead,'superseded',back,now=10*86400)['state'],'observed')
 
     def test_without_a_delivered_list_each_row_is_told_by_itself(self):
         for n in range(3):self.old(self.add('landed'+str(n),session='config'),sha=str(n)*40)

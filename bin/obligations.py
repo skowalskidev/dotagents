@@ -281,6 +281,12 @@ TYPED_NEXT = 'Complete the requested action and verify its outcome'  # the recor
 SYMPTOM_NEXT = 'Bind the reported live surface and check owner'       # the same for a fault he names in passing
 TYPED_DAILY = True  # on since the Orchestrator has been through the backlog of 24 Dec 2026, so that the first list is short
 TYPED_NAMED = 40  # of the daily list; the rest is counted and stays on the list
+QUIET_LISTS = True  # an Orchestrator gets the "rows new or changed" list in the windows of bin/quiet_reports.py; its `off` command ends that
+RISK_WORDS = (r'money|passwords?|secrets?|credentials?|api keys?|leak(?:s|ed|ing)?|data loss|locked out|outage|'
+              r'lost (?:\d+ )?(?:orders?|rows?|records?|data|customers?|users?|payments?)|(?:orders?|rows?|records?|users?|payments?|files?) (?:was|were|got|are) (?:deleted|lost|wiped)|'
+              r'tokens? (?:was |were |is |are |got )?(?:printed|exposed|public)|'
+              r"(?:sees?|saw|shows?|shown|reads?|opens?|gets?)\b[^.;\n]{0,40}\b(?:another|other|someone else's) (?:customer|user|account|client)'?s?|"
+              r"(?:site|app|server|api|database|checkout|login|production|prod|page|service)\b[^.;\n]{0,20}\b(?:is|are|was|were|went|goes) down")  # with agent_setup.deep_text, for live_risk
 REPORT_MAX = 4000  # characters of a worker's report that are kept; one that fills it was cut
 ALERT_OLD_S = 86400  # told for the first time after a day: backlog, not news
 ALERT_NAMED = (20, 5)  # of one summary: his asks, then the rest
@@ -2975,11 +2981,52 @@ def rehome(root, rows, live, now):
     return wrote
 
 
+def quiet_hours(root, now):
+    """What holds the list to an Orchestrator back (25 Dec 2026: three lists in two hours held nothing new): (start of the open window of
+    bin/quiet_reports.py or None, his sleep order stands, ids of his dropped asks). None when nothing may be held, a fault in here included."""
+    import datetime as dt
+    try:
+        import agent_door, machine_allocator, quiet_reports
+        rules = agent_door.table()
+        if not (QUIET_LISTS and quiet_reports.enabled(rules)):
+            return None
+        tz = quiet_reports.zone() or dt.datetime.fromtimestamp(now).astimezone().tzinfo
+        span = quiet_reports.windows(now, rules, tz)[0]
+        asleep = machine_allocator.quiet_active(machine_allocator.read_quiet(machine_allocator.quiet_order_path()), now)
+        return span[0].timestamp() if span else None, asleep, {r['id'] for r in dropped_parts(root, now)}
+    except (Exception, SystemExit):  # noqa: BLE001  a list too many costs less than a lost one
+        return None
+
+
+def live_risk(row):
+    """Does the row name money, access, data or production? The Deep words (bin/agent_setup.py) and the ones they miss. A PR's own check
+    names production by its form, so there the word alone says nothing."""
+    import agent_setup
+    text = f"{row.get('item') or ''}\n{row.get('next') or ''}"
+    words = RISK_WORDS if row.get('source') == 'product' else RISK_WORDS + '|prod|production'
+    return bool(agent_setup.deep_text(text) or re.search(r'(?i)\b(?:' + words + r')\b', text))
+
+
+# The step itself opens with the wait. A wait named later in it is one part of work somebody has to do, and that row goes out.
+HIS_ANSWER = re.compile(r"^\W*(?:(?:waits?|waiting|awaits?|awaiting|pending|blocked)(?: (?:for|on|by))? (?:simon\b|his (?:answer|word|yes|ok|decision|approval|reply)\b)"
+                        r"|needs? (?:simon\b|his (?:answer|word|yes|ok|decision|approval|reply)\b)"
+                        r"|(?:merge|start|land|deploy)\b[^.,;\n]{0,40}\b(?:after|once|when) (?:simon|he) (?:says?|decides?|answers?|confirms?|approves?|replies)\b"
+                        r"|simon\s*:(?!\s*(?:he )?(?:said|answered|approved|confirmed|typed|yes\b(?! or))))", re.I)
+
+
+def waits_for_his_answer(row):
+    """Does the list to an Orchestrator hold this row while he sleeps? Only one that is his, or whose next step opens with the wait for
+    his answer; everything else goes out."""
+    return owner_kind(row.get('owner')) == 'simon' or bool(HIS_ANSWER.search(row.get('next') or ''))
+
+
 def alert_overdue(root, send, now=None):
     """One summary for each session a project's rows go to: the Sub-orchestrator whose area holds a row, else the
     Orchestrator of the profile of the chat it came from, else the root's own (bin/agent_roles.py home). A row an area
     was told and left unchanged for agent_roles.SILENT_S goes to the Orchestrator. It tells what is new or changed: his asks first, and one of his is receipted only when
     a delivered summary named it, in the same journal. `open --all` keeps every row.
+    An Orchestrator's list waits for a window (quiet_hours); one of his asks that was dropped and a row with a live risk go at once, and
+    what waits for his answer stays off while he sleeps. What is held has no receipt, so the next list counts it. Leads get theirs as before.
     send(root, text[, profile]) answers True (delivered), False (nothing was typed) or anything else (it may have gone out)."""
     now = _now(now)
     out = dict(due=0,sent=0,waiting=0,unknown=0,messages=0,attempts=0,held=0,settled=0,typed=0)
@@ -3086,15 +3133,32 @@ def alert_overdue(root, send, now=None):
             elif item[0].get('source') == 'product':
                 continue
         groups.setdefault(target,[]).append(item)
-    attempted = {}
+    attempted, unconfirmed = {}, {}
     for r in store_rows(root):  # every attempt starts that Orchestrator's gap, confirmed or not
-        if r.get('t') == 'overdue-alert': attempted[r.get('to','')] = max(attempted.get(r.get('to',''),0),r.get('ts',0))
+        if r.get('t') == 'overdue-alert':
+            attempted[r.get('to','')] = max(attempted.get(r.get('to',''),0),r.get('ts',0))
+            unconfirmed[r.get('to','')] = bool(r.get('unconfirmed'))
     told = _confirm_alerts(root,send,now,out)
     # Whoever got a message in this pass gets the rest in the next one.
     busy = {t for t in groups if t in listed or t == '' and out['typed'] or steps and t.endswith(':' + AFTER_MERGE_AREA)}
     groups = {target:kept for target,items in groups.items() if (kept := [i for i in items if told.get(i[0]['id']) != i[1]])}
+    quiet = quiet_hours(root, now)
     for target, items in sorted(groups.items()):
-        if target in busy or 0 <= now-attempted.get(target,float('-inf')) < ALERT_GAP_S:
+        last = attempted.get(target,float('-inf'))
+        gap = 0 <= now-last < ALERT_GAP_S
+        if quiet and target != CONFIG_CONTACT and not target.startswith(AREA_TARGET):
+            window, asleep, dropped = quiet
+            try:
+                kept = [i for i in items if i[0]['id'] in dropped  # what waits for his answer names money or production more often than not
+                        or (window is not None and not asleep if waits_for_his_answer(i[0]) else window is not None or live_risk(i[0]))]
+            except Exception:  # noqa: BLE001  a row the filter cannot read stops no list: all of it goes, as before
+                kept = items
+            if len(kept) < len(items): out['held'] = 1
+            if not kept: continue
+            items = kept
+            if window is not None:  # one list in each window; one sent before it opened takes nothing from it
+                gap = gap and (last >= window or unconfirmed[target])
+        if target in busy or gap:
             out['held'] = 1  # the rows stay due and go into the next summary
         else:
             _alert(root,send,now,target,items,out)
