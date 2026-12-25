@@ -193,7 +193,7 @@ VARIABLE = re.compile(r'\$\{?([A-Za-z_]\w*)\}?')
 
 
 # While a command is read, a character the shell prints as it stands is swapped, so what is left of `$` and backticks is work
-# the shell still has to do. STALE marks a file the same command writes: what it holds now is not what will be sent.
+# the shell still has to do. STALE marks a file this command may still change: what it holds now may not be what will be sent.
 PLAIN = str.maketrans({'$': '\ue000', '`': '\ue001'})
 BACK = str.maketrans({'\ue000': '$', '\ue001': '`', '\ue003': ''})
 TOKEN = re.compile('\ue002(\\d+)\ue002')
@@ -211,12 +211,15 @@ def _quoted_plain(command: str) -> str:
             out.append(c.translate(PLAIN))
         elif c == '\\' and i + 1 < len(command):
             i += 1
-            out.append(command[i].translate(PLAIN) if command[i] in '$`' else c + command[i])
+            if command[i] != '\n':  # the shell joins the two lines
+                out.append(command[i].translate(PLAIN) if command[i] in '$`' else c + command[i])
         elif c == '#' and not quote and (i == 0 or command[i - 1] in ' \t\n;'):  # a comment: its apostrophe opens nothing
             i = command.find('\n', i)
             if i < 0:
                 break
             continue
+        elif c == '\n' and not quote:  # a line's end ends its command
+            out.append(' ;\n')
         else:
             if c in ('"', "'") and quote in ('', c):
                 quote = '' if quote else c
@@ -225,9 +228,26 @@ def _quoted_plain(command: str) -> str:
     return ''.join(out)
 
 
+ASSIGNED = re.compile(r'([A-Za-z_]\w*)(\+?)=(.*)\Z', re.S)
+RUNS = re.compile(r'`|\$\(')  # after every readable file is put in: a program the shell still starts
+
+
+def _steps(words: list) -> list:
+    """The words of each simple command, in order; a bracket is a step of its own: what a subshell does stays in it."""
+    steps = [[]]
+    for word in words:
+        if word and not word.strip(';&|()<>'):
+            steps += [['('], []] if set(word) & set('()') else [[]]
+        else:
+            steps[-1].append(word)
+    return [step for step in steps if step]
+
+
 def sends_read(command: str, cwd: str = '') -> tuple:
     """([(recipient, text, computed)] of each `hc send` in a shell command, [other texts it could send]). Reads a plain
-    variable, a heredoc and "$(cat <file>)"; anything a shell would still compute stays as written and makes `computed` true."""
+    variable, a heredoc and "$(cat <file>)"; anything a shell would still compute stays as written and makes `computed` true.
+    So does a file when anything but `cd`, an assignment or the heredoc read here runs before it: `make report; hc send t1
+    "$(cat report.md)"` sends words that nobody can read yet."""
     import shlex
     from outcome_verification import hc_sends
     files, bodies, inline, source, values = {}, [], [], [], {}
@@ -254,34 +274,43 @@ def sends_read(command: str, cwd: str = '') -> tuple:
     except ValueError:
         words = []
 
-    def written(name):
-        """The command changes this file after, or by other means than, the heredoc read above."""
-        last = re.escape(Path(name).name)
-        return bool(re.search(r'(?:>|\btee\b|\bsed\s+-i|\bcp\b|\bmv\b)[^;&|\n]*' + last, plain)
-                    or any(re.search(last, text) for text in bodies if text is not files.get(name)))
-
-    def fill(text):
+    def fill(text, folder, still):
+        """The words with every variable and file put in, read from `folder`. Not `still`: a file may change before the send."""
         text = TOKEN.sub(lambda m: inline[int(m[1])], text)
         text = VARIABLE.sub(lambda m: values.get(m[1], m[0]), text)
 
         def read(match):
             name = match[1].strip()
             try:
-                found = files.get(name) or (Path(cwd or '.') / Path(os.path.expandvars(name)).expanduser()).read_text(encoding='utf-8').translate(PLAIN)
+                found = files.get(name) or (folder / os.path.expanduser(os.path.expandvars(name))).read_text(encoding='utf-8').translate(PLAIN)
             except (OSError, ValueError):
                 return match[0]
-            return found + (STALE if written(name) else '')
+            return found + ('' if still else STALE)
         return CAT.sub(read, text)
-    for word in words:
-        found = re.match(r'([A-Za-z_]\w*)(\+?)=(.*)\Z', word, re.S)
-        if found:
-            value = fill(found[3])
+    folder, still, places = Path(cwd or '.'), True, []  # places: the folder and whether nothing else ran, at each send
+    for step in _steps(words):
+        if ('hc', 'send') in zip(step, step[1:]):
+            places.append((folder, still))
+        given = step[1:] if step[0] == 'export' else step
+        plain_step = True
+        for word in given:
+            found = ASSIGNED.match(word)
+            if not found:
+                plain_step = False
+                continue
+            value = fill(found[3], folder, still)
+            plain_step = plain_step and not RUNS.search(value)
             if found[2] or COMPUTED.search(value):
                 values.pop(found[1], None)
             else:
                 values[found[1]] = value
+        if step[0] == 'cd' and len(step) <= 2:
+            to = fill(step[1] if step[1:] else '~', folder, still)
+            plain_step = not RUNS.search(to)
+            folder = folder / os.path.expanduser(to)  # a name the shell still computes is no folder, so nothing is read there
+        still = still and plain_step
     files = {VARIABLE.sub(lambda m: values.get(m[1], m[0]), path): body for path, body in files.items()}
-    sent = [(fill(to), fill(text)) for to, text in hc_sends(plain)]
+    sent = [(fill(to, *place), fill(text, *place)) for (to, text), place in zip(hc_sends(plain), places + [(folder, False)] * len(words))]
     return ([(to.translate(BACK), text.translate(BACK), bool(COMPUTED.search(text))) for to, text in sent],
             [text.translate(BACK) for text in inline + bodies + [v for v in values.values() if len(v) >= LONG]])
 

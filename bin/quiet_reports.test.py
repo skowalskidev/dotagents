@@ -134,7 +134,8 @@ class Quiet(unittest.TestCase):
     def test_words_the_shell_still_computes_are_refused_and_never_kept(self):
         for command in ('hc send t1 "$(cat /nowhere/x.md)"', 'hc send t1 "DONE: $(cat /nowhere/x.md)"', 'N=$(gh x); hc send t1 "DONE: $N rows"',
                         'hc send t1 "DONE: at $(date)"', 'hc send t1 "DONE: `git rev-parse HEAD`"', "hc send t1 \"$(cat <<EOF\nDONE: $N\nEOF\n)\"",
-                        f"echo x > {self.root}/r.md; hc send t1 \"DONE: $(cat {self.root}/r.md)\""):
+                        f"echo x > {self.root}/r.md; hc send t1 \"DONE: $(cat {self.root}/r.md)\"", f'python3 gen.py --out {self.root}/r.md && hc send t1 "$(cat {self.root}/r.md)"',
+                        f'make report; hc send t1 "$(cat {self.root}/r.md)"'):
             (self.root / 'r.md').write_text('yesterday')
             why = self.hook(command)[0].get('permissionDecisionReason', '')
             self.assertIn('Your text is NOT kept', why, command)
@@ -142,6 +143,8 @@ class Quiet(unittest.TestCase):
             self.assertEqual(self.kept(), [], command)
         self.assertIn('computed by the shell', self.hook('hc send t1 "$(cat /nowhere/x.md)"')[0]['permissionDecisionReason'])
         self.assertEqual(self.hook('hc send t1 "READY: $(cat /nowhere/x.md)"')[0], {}, 'a label that can be read decides')
+        self.try_('some news')
+        self.assertIn('NOT kept', self.try_('SUMMARY: old words', '11:50', computed=True), 'the ids it names cannot be read')
 
     def test_the_kept_text_is_the_text_the_shell_would_send(self):
         (self.root / 'r.md').write_text('costs $5, see `x`')
@@ -159,6 +162,19 @@ class Quiet(unittest.TestCase):
             self.assertEqual(self.try_(text, '18:00'), '', text)
         for text in ('DONE: a\n> RISK: quoted', 'DONE: a\n```\nRISK: code\n```', 'DONE: the label `RISK`: is counted', 'DONE: no risk: all calm'):
             self.assertIn('NOT SENT', self.try_(text, '18:00'), text)
+
+    def test_a_label_that_says_there_is_nothing_opens_no_door(self):
+        for n, text in enumerate(('BLOCKED: none', 'RISK: none', 'No RISK: all good', 'no **BLOCKER**: x', '**RISK**: None.', 'RISK: 0', 'RISK: no', 'CONFLICT: nothing!',
+                                  'DONE: a\nRISK: none (read twice)\nBLOCKED: no', 'DONE: a. BLOCKED: none, RISK: none', 'RISK: none\nDONE: a', 'SUMMARY: a\nBLOCKED: none',
+                                  'BLOCKED: none | RISK: none - all read')):
+            self.assertIn('NOT SENT', self.try_(text, '18:00'), text)
+            if 'DONE' in text:
+                self.assertEqual(self.kept()[-1], text, 'the whole text is kept')
+        for text in ('BLOCKED: none of the servers answers', 'RISK: 0.5% of the payments fail', 'BLOCKED: no key', 'RISK: none, but one person paid twice', 'RISK: nothing works',
+                     'BLOCKED: none\nRISK: money lost', 'No BLOCKER: x. RISK: money lost', 'Read? No. RISK: money lost', 'RISK: none\nREADY: #12'):
+            self.assertEqual(self.try_(text, '18:00'), '', text)
+        self.assertEqual(self.send('RISK: none\nSUMMARY: a ' + self.ids(), '19:50'), '')
+        self.assertIn('is out', self.try_('SUMMARY: b', '19:55'), 'it used up its window')
 
     def test_who_is_never_held_back(self):
         self.assertIn('NOT SENT', self.try_('plain words'), 'the control: the same words of a lead to its Orchestrator')
@@ -205,6 +221,19 @@ class Quiet(unittest.TestCase):
         self.assertEqual(rows, {'unknown': ({'no-watch': 2, 'other-machine': 1}, {'no-label': 1}), 'summary': ({'no-watch': 1}, {})})
         self.look('18:05')
         self.assertIn('NOT SENT', self.try_('later news', '18:06', looked=False), 'a look of the watch opens the holding again')
+
+    def test_a_lead_hears_which_texts_wait_while_the_watch_stands_still(self):
+        self.try_('news')
+        self.try_('other news')
+        settle = lambda text, at: qr.settle('t1', text, 't2', self.get, clock(at))  # noqa: E731
+        self.assertEqual(settle('RISK: x', '10:01'), '', 'the watch looks, so they go out by themselves')
+        for part in ('stands still', self.ids()[6:], str(qr.box_path('t2'))):
+            self.assertIn(part, settle('plain words', '10:20'))
+        with patch.object(qr, 'watch_stands', return_value=True):
+            said, _ = self.hook("cd /r && hc send t1 'RISK: x'", 'PostToolUse', tool_response={'stdout': '{"turn": 3}'})
+            self.assertIn(self.ids()[6:], said['additionalContext'])
+            self.assertIn(self.ids()[6:], self.dispatch('RISK: x', typed=True)[0]['kept_texts'])
+        self.assertEqual(settle('SUMMARY: both ' + self.ids(), '10:25'), '', 'nothing waits any more')
 
     def test_summary_once_per_window_in_the_orchestrators_timezone(self):
         for at in ('11:45', '12:30', '15:45', '16:30', '19:45', '20:30'):
@@ -331,10 +360,15 @@ class Quiet(unittest.TestCase):
                     patch.object(sys, 'stdin', io.StringIO(json.dumps(payload))):
                 guard.main()
             self.assertEqual(seats.called, role == 'sub-orchestrator', 'only a lead pays for the whole list')
+            heard.append(out.getvalue())
             return 'deny' in out.getvalue(), counted.called
+        heard = []
         self.assertEqual(call('top-lead [ab12]', 'some news'), (True, False))
         self.assertEqual(call('t1', 'RISK: some news'), (False, True))
         self.assertEqual(self.kept(), ['some news'], 'nobody sees whether this tool delivered, so the text stays')
+        with patch.object(qr, 'watch_stands', return_value=True):
+            self.assertEqual(call('t1', 'RISK: some news'), (False, True))
+        self.assertIn(self.ids()[6:], heard[-1], 'the watch stands still: it names what waits')
         self.assertEqual(call('my-helper', 'go on'), (False, False))
         self.assertEqual(call('t1', 'plain words', role='worker'), (False, False))
 
@@ -403,10 +437,15 @@ class Quiet(unittest.TestCase):
             self.assertEqual((out, len(alerts), self.kept()), ([], 1, ['news']), at)
             said.update(alerts)
         self.assertEqual(len(said), 1, 'the same words each time, so it is given once')
-        for part in ('1 kept reports of t2', '05 Jan 10:00', 'not provably reached', str(qr.box_path('t2'))):
+        for part in ('kept reports of t2', '05 Jan 10:00', 'not provably reached', str(qr.box_path('t2'))):
             self.assertIn(part, alerts[0])
         self.assertNotIn('news', alerts[0])
-        self.assertEqual((len(self.look('16:00')[0]), self.kept()), (1, []), 'the next window tries again')
+        self.try_('more news', '15:46')
+        self.assertEqual(len(self.look('16:00', answer=False)[0]), 1)
+        for at in ('16:05', '16:10'):
+            self.look(at, answer=False)
+        self.assertEqual(self.look('16:15', answer=False), ([], alerts), 'two wait now: the same alert, not a second one')
+        self.assertEqual((len(self.look('20:00')[0]), self.kept()), (1, []), 'the next window tries again')
 
     def test_an_orchestrator_nobody_reaches_is_an_alert_after_five_hours(self):
         self.try_('news')
@@ -422,6 +461,14 @@ class Quiet(unittest.TestCase):
         out, _ = self.look('16:00', answer=False, seen=lambda to, asked: (to, asked) == ('t1', mark))
         self.assertEqual((len(out), self.kept(part='told'), self.kept()), (1, ['news'], ['other news']), 'the one that came is out, the later one is sent')
         self.assertNotIn(' 10:00 news', out[0][1])
+
+    def test_a_look_for_the_message_that_fails_saw_nothing(self):
+        self.try_('news')
+        self.look('12:00', answer=False)
+        def late(to, mark):
+            raise subprocess.TimeoutExpired('pgrep', 3)
+        out, alerts = self.look('12:05', seen=late)
+        self.assertEqual((len(out), alerts, self.kept()), (1, [], []), 'it goes once more and is no alert')
 
     def test_the_chat_file_says_what_arrived_and_the_screen_only_without_one(self):
         chat = self.root / 'chat.jsonl'
@@ -470,7 +517,7 @@ class Quiet(unittest.TestCase):
         real = qr.atomic_file.write_text
 
         def full(path, *args, **kwargs):
-            if 't2' in str(path):
+            if Path(path).stem == 't2':  # the random folder name may hold these letters too
                 raise OSError(28, 'no space')
             return real(path, *args, **kwargs)
         with patch.object(qr.atomic_file, 'write_text', side_effect=full):

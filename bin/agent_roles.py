@@ -697,6 +697,8 @@ def send(roles, role, cwd, message, argv=None, scope="project", area="", target_
         result = dispatch(t['address'], message, **({"typed": True} if typed else {}))
         if result.get('refused'):
             return 4, result['next']
+        if result.get('kept_texts'):
+            print(result['kept_texts'], file=sys.stderr)
         if not result['delivered'] and not result.get('pending'):
             raise SystemExit(f"agent_roles: unconfirmed dispatch to {t['address']}; next: {result['next']}")
         address = t["address"]

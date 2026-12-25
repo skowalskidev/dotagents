@@ -126,17 +126,30 @@ def open_question(transcript, top, answers, since):
     return came > len(answers) if read else None
 
 
+def urgent_names(rules):
+    return '|'.join(re.escape(v) for kind in URGENT for v in rules['kinds'][kind]['labels'])
+
+
+def meant(text, rules):
+    """The words without a label that says there is nothing: "BLOCKED: none", "RISK: 0", "No RISK: all good". More words after it
+    ("BLOCKED: none of the servers answers", "RISK: none, but ...") may be news, so that label counts."""
+    label = r'(?:' + urgent_names(rules) + r')\b[*_]*[ \t]*:'
+    return re.sub(r'(?im)\bno[ \t]+[*_]*' + label + r'|\b' + label + r'[*_ \t]*(?:none|nothing|no|0)\b[*_]*'
+                  r'(?=[ \t]*(?:$|[.,](?!\w)|[;!|()]|[-\u2013\u2014][ \t]))(?![^\n]*\bbut\b)[.,;!]*', '', str(text))
+
+
 def urgent(text, rules):
     """A label that cannot wait stands anywhere in the text, outside quotes and code."""
-    names = '|'.join(re.escape(v) for kind in URGENT for v in rules['kinds'][kind]['labels'])
+    names = urgent_names(rules)
     plain = re.sub(r'(?ms)^\s*(```|~~~).*?^\s*\1', '', text)
     return bool(re.search(r"(?m)^(?!\s*>).*?(?<![\w`\"'])(?:" + names + r')\b[*_]*\s*:', plain))
 
 
 def judge(text, at, state, rules, tz, computed=False):
     """'' when the message goes now, else why not."""
-    opening, kind = agent_door.message_kind(text, rules, opening=True), agent_door.message_kind(text, rules)
-    if urgent(text, rules):
+    words = meant(text, rules)
+    opening, kind = agent_door.message_kind(words, rules, opening=True), agent_door.message_kind(words, rules)
+    if urgent(words, rules):
         return ''
     if opening == 'unknown':
         return 'computed' if computed and COMPUTED.match(text) else 'no-label'
@@ -160,8 +173,8 @@ WHY = {
     'kept-left-out': 'a SUMMARY names the id of each kept text.',
 }
 NOTES = ('unasked', 'no-watch', 'other-machine')
-NOT_KEPT = ('Your text is NOT kept: the shell still has to compute a part of it, so its words cannot be read before the send. Write them to a '
-            'file in a command of its own, then send "$(cat <file>)".')
+NOT_KEPT = ('Your text is NOT kept: the shell still has to compute a part of it, or a step before the send may still change the file, so its words '
+            'cannot be read before the send. Write them to a file in a command of its own, then send "$(cat <file>)" in the next one.')
 
 
 def log(**row):
@@ -174,7 +187,8 @@ def explain(why, state, path, at, rules, tz, computed=False):
     if why == 'kept-left-out':
         lines = [f"{k['id']} {' '.join(k['text'].split())[:160]}" for k in state['kept']]
         return (f"{REFUSED}{len(lines)} kept texts wait for this SUMMARY. Take each in, or leave it out on purpose, and write this line in it: "
-                f"`kept: {', '.join(k['id'] for k in state['kept'])}`. In full: {path}\n" + '\n'.join(lines))
+                f"`kept: {', '.join(k['id'] for k in state['kept'])}`. In full: {path}\n" + '\n'.join(lines)
+                + (f'\n{NOT_KEPT}' if computed else ''))
     if why == 'computed':
         return f'{REFUSED}{WHY[why]} {NOT_KEPT}'
     labels = ', '.join('/'.join(data['labels']) for kind, data in rules['kinds'].items() if not data.get('routine') and kind != 'summary')
@@ -213,10 +227,14 @@ def no_way_out(to, get, at):
     """Why a held text might never leave, or '': flush() must have looked on this machine within WATCH_S, and reach the Orchestrator here."""
     if '/' in str(get(to).get('address') or to):
         return 'other-machine'
+    return 'no-watch' if watch_stands(at) else ''
+
+
+def watch_stands(at):
     try:
-        return '' if abs(at - looked_file().stat().st_mtime) < WATCH_S else 'no-watch'
+        return abs(at - looked_file().stat().st_mtime) >= WATCH_S
     except OSError:
-        return 'no-watch'
+        return True
 
 
 def once(get):
@@ -235,7 +253,7 @@ def refusal(to, text, sender=None, get=agent_door._get, now=None, computed=False
         if not role:
             return ''
         at, tz = time.time() if now is None else now, zone()
-        row = dict(at=at, sender=role, recipient='orchestrator', kind=agent_door.message_kind(text, rules), identity_known=True)
+        row = dict(at=at, sender=role, recipient='orchestrator', kind=agent_door.message_kind(meant(text, rules), rules), identity_known=True)
         with box(sender) as state:
             why = judge(text, at, state, rules, tz, computed)
             if not why:
@@ -254,17 +272,19 @@ def refusal(to, text, sender=None, get=agent_door._get, now=None, computed=False
 
 
 def settle(to, text, sender=None, get=agent_door._get, now=None, proved=True, transcript=''):
-    """What a message uses up once it is out. Never raises. Not `proved`: the send may still fail, so every kept text stays."""
+    """What a message uses up once it is out. Never raises. Not `proved`: the send may still fail, so every kept text stays.
+    Returns what its sender must hear, or '': the watch stands still, so messages pass, and nothing sends the texts kept before."""
     try:
         sender = os.environ.get('HC_TERMINAL_ID', '') if sender is None else sender
         rules, at, get = agent_door.table(), time.time() if now is None else now, once(get)
-        opening, kind = agent_door.message_kind(text, rules, opening=True), agent_door.message_kind(text, rules)
+        words = meant(text, rules)
+        opening, kind = agent_door.message_kind(words, rules, opening=True), agent_door.message_kind(words, rules)
         summary, answer = 'summary' in (opening, kind), 'answer' in (opening, kind)
         if not box_path(sender).exists() and not summary and not answer:
-            return
+            return ''
         role = upward(to, sender, rules, get)
         if not role:
-            return
+            return ''
         with box(sender) as state:
             words = body(text, rules)
             out = [k for k in state['kept'] if proved and (k['id'] in text if summary else body(k['text'], rules) == words)]
@@ -274,6 +294,7 @@ def settle(to, text, sender=None, get=agent_door._get, now=None, proved=True, tr
             if answer:
                 before = [t for t in state['answers'] if at - t < DAY_S]
                 state['answers'] = [*before, at]
+            waiting = [k['id'] for k in state['kept']] if watch_stands(at) else []
         if summary:
             log(t='quiet-summary', kept=len(out))
         if answer:  # after the box is free: this reads the chat
@@ -281,8 +302,10 @@ def settle(to, text, sender=None, get=agent_door._get, now=None, proved=True, tr
             log(t='quiet-answer', asked=asked)
             if asked is False:
                 agent_door.append(dict(at=at, sender=role, recipient='orchestrator', kind='answer', identity_known=True, verdict='note', why='unasked'))
+        return (f"[from quiet-reports] The five-minute watch stands still on this machine, so messages pass, but nothing sends what was kept before. "
+                f"Still waiting: {', '.join(waiting)}. In full: {box_path(sender)} . Take them into a SUMMARY now; it passes at any hour.") if waiting else ''
     except Exception:  # noqa: BLE001
-        pass
+        return ''
 
 
 def told(state, out, at, by, message):
@@ -380,6 +403,14 @@ def arrived(address, mark):
         return mark.encode() in chat.read()
 
 
+def came(seen, address, mark):
+    """`seen`, where a look that fails or runs out of time saw nothing: the text goes once more, and that is no fault of its file."""
+    try:
+        return bool(seen(address, mark))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def flush(send=native_send, get=agent_door._get, seen=arrived, now=None):
     """One message per lead with every kept text that is due. Returns the alerts that hold now, each in the same words at every look:
     who hands them out (bin/scheduled_tasks.py) remembers which one was given. A text leaves the file only on a receipt or when the
@@ -411,7 +442,7 @@ def hand_over(path, at, rules, send, get, seen, time_left):
     if not due or not time_left():
         return ''
     top, done = orchestrator(due[-1]['to'], profile, get), []
-    if top and tried and seen(top, tried['mark']):  # it came without a receipt
+    if top and tried and came(seen, top, tried['mark']):  # it came without a receipt
         done = [k for k in due if k['id'] in tried['ids']]
         with box(sender) as state:
             program_told(state, done, at, tried['mark'])
@@ -430,7 +461,8 @@ def hand_over(path, at, rules, send, get, seen, time_left):
     waits = [k for k in due if given_up or at - k['at'] > LATE_S]
     with contextlib.suppress(Exception):
         log(t='quiet-flush', kept=len(done) + len(due), delivered=not due, late=len(waits))
-    return (f"{len(waits)} kept reports of {sender}, the first of {dt.datetime.fromtimestamp(waits[0]['at'], zone()):%d %b %H:%M}, have not provably "
+    # No count in it: the alert is handed out once per wording, and a text that joins the waiting ones is no second alert.
+    return (f"kept reports of {sender}, the first of {dt.datetime.fromtimestamp(waits[0]['at'], zone()):%d %b %H:%M}, have not provably "
             f"reached the Orchestrator; they stay in {path}") if waits else ''
 
 

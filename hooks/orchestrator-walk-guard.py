@@ -70,7 +70,9 @@ def report_refusal(payload):
     if to and not why:  # no hook runs after this tool, so it counts as sent here
         agent_door.check(to, text)
         # It has not been sent yet, so a kept text stays kept.
-        quiet_reports.settle(to, text, proved=False, transcript=str(payload.get("transcript_path") or ""))
+        waiting = quiet_reports.settle(to, text, proved=False, transcript=str(payload.get("transcript_path") or ""))
+        if waiting:
+            emit("PreToolUse", additionalContext=waiting)
     return why
 
 
