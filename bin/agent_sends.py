@@ -158,9 +158,10 @@ def _remotes() -> list:
 def _asked(machine: str, wanted: list, at: float, to: str):
     """True or False as that machine answers, None when it does not answer."""
     try:
-        said = subprocess.run(['hc', 'exec', '--on', machine, '--timeout', '5', 'bash', '-c',
-                               'python3 ~/.agents/bin/agent_sends.py seen %d %s %s' % (at, _id(to) or '-', ' '.join(wanted))],
-                              capture_output=True, text=True, timeout=LOOKUP_S).stdout.strip()
+        import machine_allocator as alloc
+        said = alloc.run_hc(['hc', 'exec', '--on', machine, '--timeout', '5', 'bash', '-c',
+                             'python3 ~/.agents/bin/agent_sends.py seen %d %s %s' % (at, _id(to) or '-', ' '.join(wanted))],
+                            capture_output=True, text=True, timeout=LOOKUP_S).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return None
     return {'seen': True, 'not seen': False}.get(said)

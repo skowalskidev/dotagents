@@ -2905,8 +2905,8 @@ def gone_everywhere(paths, run=None):
             raise SystemExit(f'{name} is told to be quiet, so nobody can look there now')
         shell = ['bash', '-c', look, 'look', *rel]
         try:
-            got = run(shell if m.get('local') else ['hc', 'exec', '--on', name, '--timeout', '20', '--', *shell],
-                      capture_output=True, text=True, timeout=40)
+            got = alloc.run_hc(shell if m.get('local') else ['hc', 'exec', '--on', name, '--timeout', '20', '--', *shell], run,
+                               capture_output=True, text=True, timeout=40)
         except (OSError, subprocess.TimeoutExpired):
             raise SystemExit(f'{name} could not be read') from None
         lines = got.stdout.split('\n')
@@ -6776,8 +6776,8 @@ def index(remote=(), now=None):
             import machine_allocator
             if machine in machine_allocator.left_alone():
                 continue
-            p = subprocess.run(["hc", "exec", "--on", machine, "python3", "~/.agents/bin/obligations.py", "index",
-                                "--json"], capture_output=True, text=True, timeout=30)
+            p = machine_allocator.run_hc(["hc", "exec", "--on", machine, "python3", "~/.agents/bin/obligations.py", "index",
+                                          "--json"], capture_output=True, text=True, timeout=30)
             out += [{**r, "root": f"{machine}:{r.get('root', '')}"} for r in json.loads(p.stdout or "[]")]
         except Exception:
             out.append({"id": "remote", "source": "remote", "owner": "t1", "item": f"{machine} index unreadable",

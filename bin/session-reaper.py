@@ -1410,7 +1410,7 @@ def remotes() -> list:
     try:
         import machine_allocator
         return [m["ssh"] for m in machine_allocator.read_registry().get("machines", [])
-                if not m.get("local") and m.get("ssh") and not machine_allocator.is_ruled_out(m)]
+                if not m.get("local") and m.get("ssh") and not machine_allocator.closed(m)]
     except Exception:  # noqa: BLE001 - no registry: this machine only
         return []
 
@@ -2658,7 +2658,7 @@ def fleet(event: str = "Wake", now: float = None, popen=subprocess.Popen) -> dic
                     REMOTE_TICK % {"unit": UNIT, "event": shlex.quote(event)} + (SWEEP_PASS % {"now": now} if names else "")]
         try:
             with open(names if names and not m.get("local") else os.devnull, "rb") as given:
-                popen(argv, start_new_session=True, stdin=given, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                machine_allocator.run_hc(argv, popen, start_new_session=True, stdin=given, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError as e:
             out["skipped"][name] = "start failed: %s" % type(e).__name__
             continue

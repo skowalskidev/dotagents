@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """machine_allocator.py: hard filters, busy machines, proportional spread, big-task fallback, learning."""
+import ast
+import types
 import importlib.util
 import copy
 import json
@@ -62,6 +64,76 @@ def sleep_path(directory):
     return paths[0] if paths else directory/'sleep-submit.json'
 
 
+HC_HERE = alloc.HC_LOCAL                              # verbs that reach no other machine
+DOORS = {'run_hc', 'ssh_argv', 'run_process'}
+STARTS = {'run', 'Popen', 'popen', 'call', 'check_output', 'check_call', 'system', 'execvp', 'split'}
+LOGINS = ('ssh', 'scp', 'sftp', 'rsync')
+BEFORE = {'env', 'timeout', 'nice', 'nohup', 'sudo', 'caffeinate', 'taskpolicy', 'exec'}   # programs that start the one after them
+TYPED = re.compile(r'(?:^|[;&|(]\s*|\b(?:%s)\s(?:\S+\s)*?)(?:\S*/)?(?:(?:ssh|scp|sftp)\s+(?!-V)\S|hc\s+(?:exec|run|send|file|get|read|put|kill|keys|label|wait)\s)' % '|'.join(BEFORE), re.M)
+
+
+def side_doors(path, seen={}):
+    """[(line, words)] where a file starts ssh, or an `hc` command that can reach another machine, beside alloc.ssh_argv and alloc.run_hc."""
+    def name(f):
+        return f.attr if isinstance(f, ast.Attribute) else getattr(f, 'id', '')
+    def parsed(file):
+        if file not in seen:
+            tree = ast.parse(file.read_text())
+            seen[file] = tree, DOORS | {f.name for f in ast.walk(tree) if isinstance(f, ast.FunctionDef)
+                                        and any(name(x) in DOORS for x in ast.walk(f) if isinstance(x, (ast.Attribute, ast.Name)))}
+        return seen[file]
+    tree, through = parsed(path)
+    held = {t.id: n.value.value for n in ast.walk(tree) if isinstance(n, ast.Assign) and isinstance(n.value, ast.Constant)
+            and isinstance(n.value.value, str) for t in n.targets if isinstance(t, ast.Name)}
+    def word(n):
+        said = 'hc' if isinstance(n, ast.Call) and name(n.func) == 'hc_bin' else held.get(n.id) if isinstance(n, ast.Name) else n.value if isinstance(n, ast.Constant) else None
+        return said.rpartition('/')[2] if isinstance(said, str) and ' ' not in said else said
+    up = {c: n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
+    modules = {a.asname or a.name: path.with_name(a.name + '.py') for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+    def passes(f):
+        if isinstance(f, ast.BoolOp):                 # (run or run_hc)(...): the stand-in of a test, else the door
+            return passes(f.values[-1])
+        owner = modules.get(getattr(getattr(f, 'value', None), 'id', None))
+        return name(f) in (parsed(owner)[1] if owner and owner.is_file() else through)
+    def within(n):
+        while n in up and not isinstance(n, ast.FunctionDef):
+            n = up[n]
+        return n
+    out = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call) and name(n.func) in STARTS and not passes(n.func):   # a command typed as one text
+            texts = [x for a in [*n.args, *([n.func.value] if name(n.func) == 'split' and isinstance(n.func, ast.Attribute) else [])]
+                     for x in ast.walk(a) if isinstance(x, ast.Constant) and isinstance(x.value, str) and TYPED.search(x.value)]
+            out += [(x.lineno, [x.value[:60]]) for x in texts]
+        if not (isinstance(n, (ast.List, ast.Tuple)) and n.elts):
+            continue
+        words = [word(e) for e in n.elts]
+        at = next((i for i, w in enumerate(words) if w in ('hc', *LOGINS)), None) if words[0] in BEFORE else 0
+        if at is None or words[at] not in ('hc', *LOGINS):
+            continue
+        tool, words = words[at], words[at:]
+        if tool == 'hc' and len(words) > 1 and words[1] in HC_HERE:
+            continue
+        if tool == 'rsync' and getattr(within(n), 'name', '') in through:   # its way out is the ssh command it is given
+            continue
+        inner = n
+        while not isinstance(up[inner], (ast.Call, ast.stmt)):
+            inner = up[inner]
+        by = up[inner]
+        if isinstance(by, ast.Call) and (name(by.func) == 'CompletedProcess' or tool == 'hc' and passes(by.func)):
+            continue
+        if isinstance(by, ast.Assign):
+            f, names = within(by), {x.id for x in by.targets if isinstance(x, ast.Name)}
+            uses = [c for c in ast.walk(f) if isinstance(c, ast.Call) and c.args and (passes(c.func) or name(c.func) in STARTS)
+                    and any(isinstance(x, ast.Name) and x.id in names for x in ast.walk(c.args[0]))]
+            if getattr(f, 'name', '') == 'ssh_argv' or tool == 'hc' and uses and all(passes(c.func) for c in uses):
+                continue
+        elif isinstance(by, (ast.If, ast.For)):       # a pattern a text is compared with
+            continue
+        out.append((n.lineno, words[:4]))
+    return out
+
+
 class SleepQuiet(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -92,6 +164,145 @@ class SleepQuiet(unittest.TestCase):
         sends = mock.patch('agent_sends._remotes',return_value=[])
         sends.start()
         self.addCleanup(sends.stop)
+
+    def test_nothing_reaches_a_sleeping_machine_through_either_door(self):
+        self.laptop['ssh'], self.server['ssh'] = 'user@laptop.invalid', 'user@server.invalid'
+        alloc.write_registry(self.fleet)
+        order = dict(machine='laptop', quiet=True, until=None, ordered_at=time.time() - 3 * 3600, event_id='e1')
+        alloc._write_rows(alloc.quiet_order_path(), order)
+        ran = lambda argv, **kw: subprocess.CompletedProcess(argv, 0, 'ran', '')
+        fresh = mock.patch.object(alloc, '_AT_THE_DOOR', set())   # each program run notes its own tries
+        fresh.start()
+        self.addCleanup(fresh.stop)
+        far = [['hc', 'exec', '--on', 'bedroom', '--', 'true'], ['hc', 'send', 'bedroom/t3', 'hello'], ['hc', 'get', 'laptop/t3', '--json'],
+               ['hc', 'file', 'read', '--on=bedroom', '/x'], ['hc', 'exec', '--on', 'user@laptop.invalid', 'x'], ['hc', 'events', '--on', 'laptop'], ['hc', 'run', '--bg', '--on', 'bedroom', '--', 'x']]
+        def ssh(target, passed=contextlib.nullcontext):
+            try:
+                with passed():
+                    return alloc.ssh_argv(target)[-1]
+            except alloc.RuledOut as error:
+                return str(error)
+        raw = {k: v for k, v in self.laptop.items() if k != '_quiet_order'}
+        for target in ('laptop', 'bedroom', self.laptop['ssh'], 'Root@LAPTOP.invalid', 'laptop.invalid', raw):
+            self.assertEqual(ssh(target), alloc.ASLEEP, target)
+            self.assertEqual(ssh(target, alloc.for_his_order), alloc.ASLEEP, 'three hours after the order its own move is over too')
+        for argv in far:
+            for passed in (contextlib.nullcontext, alloc.for_his_order):
+                with passed():
+                    got = alloc.run_hc(argv, ran)
+                self.assertEqual((got.returncode, got.stderr), (125, alloc.ASLEEP), argv)
+        with self.assertRaises(subprocess.CalledProcessError):
+            alloc.run_hc(far[0], ran, check=True)
+        self.assertEqual([alloc.run_hc(x, ran).stdout for x in (['hc', 'ls', '--json'], ['hc', 'get', 't3'], ['hc', 'exec', '--on', 'always-on', '--', 'hc', 'get', 'bedroom/t3'])], ['ran'] * 3)
+        rows = [json.loads(line) for line in Path(os.environ['AGENT_ORCHESTRATOR_LOG']).read_text().splitlines()]
+        self.assertEqual([(r['machine'], r['passed']) for r in rows if r['t'] == 'asleep-door'], [('laptop', False)], 'one line per program, not one per try')
+        with mock.patch.object(alloc, 'log_rows', side_effect=OSError), mock.patch.object(alloc, '_AT_THE_DOOR', set()):
+            self.assertEqual(ssh('laptop'), alloc.ASLEEP, 'a note that fails opens nothing')
+        alloc._write_rows(alloc.quiet_order_path(), dict(order, ordered_at=time.time() - 60))
+        self.assertEqual((ssh('laptop'), ssh('laptop', alloc.for_his_order)), (alloc.ASLEEP, self.laptop['ssh']), 'the order itself and its move')
+        with alloc.for_his_order():
+            self.assertEqual(alloc.run_hc(far[0], ran).returncode, 0)
+        self.assertEqual(alloc.run_hc(far[0], ran).returncode, 125, 'the pass ends with its bracket')
+        alloc._write_rows(alloc.quiet_order_path(), dict(order, quiet=False))
+        self.assertEqual((ssh('laptop'), alloc.run_hc(far[0], ran).stdout), (self.laptop['ssh'], 'ran'), 'he is awake')
+
+    def test_awake_reaches_the_sleeping_machine_eight_hours_later(self):
+        self.laptop['ssh'], self.server['ssh'] = 'user@laptop.invalid', 'user@server.invalid'
+        alloc.write_registry(self.fleet)
+        order = dict(machine='laptop', destination='server', quiet=True, until=None, ordered_at=time.time() - 8 * 3600, event_id='e1')
+        alloc._write_rows(alloc.quiet_order_path(), order)
+        asleep = alloc.machine_alias(alloc.read_registry(), 'laptop')
+        self.assertTrue(alloc.closed(asleep))
+        wake = dict(quiet=False, ordered_at=time.time(), event_id='wake')
+        ran = mock.Mock(return_value=subprocess.CompletedProcess([], 0, json.dumps(wake), ''))
+        with mock.patch('herdr.subprocess.run', ran):   # typed beside the sleeping machine: the words are read there
+            got = alloc.read_sleep_source(types.SimpleNamespace(source_machine='laptop', session='s', transcript='/t', cwd='/c', zone='UTC', quiet_sources=()), alloc.read_registry())
+        self.assertEqual(got, wake)
+        took = lambda packet: subprocess.CompletedProcess([], 0, json.dumps({k: packet[k] for k in ('event_id', 'quiet')}), '')
+        with mock.patch('decision_ledger._relay_sig', return_value='s'):
+            for plan in (dict(order, quiet=False, event_id='wake', ordered_at=time.time()), order):   # the lift; an order that machine never got
+                self.assertTrue(alloc.push_hold(asleep, dict(plan), run=lambda argv, **kw: took(json.loads(kw['input'])), quiet=True), plan)
+            self.assertFalse(alloc.push_hold(asleep, dict(priority='normal'), run=lambda *a, **k: self.fail('a heavy hold went to the sleeping machine')))
+        self.assertTrue(alloc.closed(asleep), 'the pass is over')
+
+    def test_a_sleep_order_the_machine_refuses_is_retried_ever_more_rarely_and_a_lift_at_once(self):
+        for quiet, tries in ((True, 4), (False, 60)):   # one pass a minute for an hour
+            alloc._write_rows(alloc.quiet_order_path(), dict(machine='laptop', destination='server', quiet=quiet, until=None, ordered_at=1000,
+                                                             event_id='e1', delivery_pending=True))
+            with mock.patch.object(alloc, 'push_hold', return_value=False) as asked:
+                for minute in range(60):
+                    with mock.patch.object(alloc, 'now', return_value=2000 + 60 * minute):
+                        self.assertTrue(alloc.retry_quiet_delivery(self.fleet)[0].startswith('sleep admission pending'))
+            self.assertEqual(asked.call_count, tries, quiet)
+
+    def test_a_move_still_open_after_two_hours_ends_without_a_question(self):
+        import machine_allocator as native   # the module the move itself reads
+        import subscription_switch as switch
+        for pending in (False, True):
+            alloc._write_rows(alloc.quiet_order_path(), dict(machine='laptop', destination='server', quiet=True, until=None, ordered_at=time.time() - 3 * 3600,
+                                                             event_id='e1', delivery_pending=pending, handover_pending=True))
+            row = dict(address='bedroom/t1', step='launched', sleep_order='e1')
+            with mock.patch.object(native, 'this_role', return_value='orchestrator'), mock.patch.object(switch.quota_resume, 'state', return_value=Path(self.tmp.name)), \
+                    mock.patch.object(switch, 'sleep_rows', return_value={('bedroom/t1', 1): row}), mock.patch.object(switch, 'cancel_released_orders', return_value=False), \
+                    mock.patch.object(switch, 'pending_retirements', return_value=[row]), \
+                    mock.patch('worker_launch.targets', side_effect=AssertionError('asked')), contextlib.redirect_stdout(io.StringIO()) as said:
+                self.assertTrue(switch.pending_sleep_handover())
+                self.assertEqual(switch.cmd_sleep_handover(None), 0)
+                self.assertFalse(switch.pending_sleep_handover(), 'no pass all night for what waits until he wakes')
+            self.assertIn('bedroom/t1 stays there', said.getvalue())
+            order = alloc.read_quiet(alloc.quiet_order_path())
+            self.assertEqual((order['handover_pending'], order['delivery_pending']), (False, pending))
+
+    def test_a_landing_leaves_a_sleeping_machine_out(self):
+        import settings_split
+        self.laptop['ssh'], self.server['ssh'] = 'user@laptop.invalid', 'user@server.invalid'
+        alloc.write_registry(self.fleet)
+        alloc._write_rows(alloc.quiet_order_path(), dict(machine='laptop', quiet=True, until=None, ordered_at=time.time() - 9000, event_id='e1'))
+        went = []
+        def ran(argv, **kw):
+            went.append(argv[-2])
+            return subprocess.CompletedProcess(argv, 0, 'a -> b\n', '')
+        with mock.patch('connector_registry.export_catalogs', return_value={}):
+            lines = dict(settings_split.remotes(ran))
+        self.assertEqual((went, lines['laptop']), ([self.server['ssh']], alloc.ASLEEP))
+
+    def test_no_program_opens_a_way_beside_the_door(self):
+        here = Path(__file__).resolve().parent
+        files = [f for folder in (here, here.parent / 'hooks') for f in sorted(folder.glob('*.py')) if '.test.' not in f.name]
+        self.assertGreater(len(files), 100)
+        self.assertEqual({f.name: found for f in files if (found := side_doors(f))}, {}, 'go through machine_allocator.ssh_argv or run_hc')
+        users = [(f.name, f.read_text().count('for_his_order():')) for f in files if 'for_his_order' in f.read_text()]
+        self.assertEqual(users, [('machine_allocator.py', 0), ('subscription_switch.py', 1)], 'only the move')
+        self.assertEqual(Path(alloc.__file__).read_text().count('for_his_order(math.inf):'), 2, 'the delivery of an order, and the words he typed there')
+        for n, text in enumerate(("import subprocess\nsubprocess.run(['ssh', 'x', 'true'])", "def f(run):\n    run(['hc', 'exec', '--on', 'x', 'true'])",
+                                  "def f(run):\n    cmd = ['hc', 'send', 'x/t1']\n    cmd += ['hi']\n    run(cmd, timeout=3)",
+                                  "import subprocess as s\ndef f(cmd=('scp', 'a', 'b')):\n    s.Popen(cmd)", "A = ['ssh', 'x']",
+                                  "import subprocess\nsubprocess.run(['rsync', 'x:/a', 'b'])",
+                                  "import os\nos.system('ssh x true')", "import subprocess\nsubprocess.run('cd /x && scp a b:', shell=True)",
+                                  "def f(run):\n    run(['bash', '-c', 'hc exec --on x -- true'])", "def f(run):\n    run('hc exec --on x true'.split())",
+                                  "def f(run):\n    run(['/usr/bin/ssh', 'x'])", "def f(run):\n    run(['env', 'A=1', 'ssh', 'x'])", "def f(run):\n    run(['timeout', '5', 'hc', 'get', 'x/t1'])",
+                                  "HC = 'hc'\ndef f(run):\n    run([HC, 'get', 'x/t1'])", "def f(run):\n    run([hc_bin(), 'exec', '--on', 'x'])",
+                                  "import os\nos.execvp('ssh', ['ssh', 'x'])", "import machine_allocator\ndef run(c):\n    return machine_allocator.run_hc(c)\nrun(['ssh', 'x'])")):
+            made = Path(self.tmp.name) / f'side{n}.py'
+            made.write_text(text + '\n')
+            self.assertTrue(side_doors(made), text)
+        shell = re.compile(r'^\s*(?!#|echo\b)(?:.*[;&|(]\s*)?(?:ssh|scp|sftp|hc (?:exec|run|send|file|read|get|kill|keys|label)) ')
+        lines = [(f.name, n) for folder in (here, here.parent / 'hooks') for f in sorted(folder.glob('*.sh'))
+                 for n, line in enumerate(f.read_text().splitlines(), 1) if shell.match(line) and '.test.' not in f.name]
+        self.assertEqual({name for name, _ in lines}, {'remote-box-preflight.sh'}, 'only the check of a new box, which prints commands for him')
+
+    def test_a_message_elsewhere_asks_the_sleeping_machine_nothing(self):
+        self.laptop['ssh'], self.server['ssh'] = 'user@laptop.invalid', 'user@server.invalid'
+        alloc.write_registry(self.fleet)
+        alloc._write_rows(alloc.quiet_order_path(), dict(machine='laptop', quiet=True, until=None, ordered_at=time.time() - 60, event_id='e1'))
+        names = [dict(name='bedroom', id='a'), dict(name='always-on', id='b'), dict(name='new-name', id='a')]
+        for listed, address, passes in ((names, 'always-on/t1', True), (names, 't1', True), (names, 'bedroom/t1', False),
+                                        (names, 'new-name/t1', False), (names, 'unknown/t1', False), (names[1:], 'always-on/t1', False),
+                                        (None, 't1', True), (None, 'always-on/t1', False)):
+            with mock.patch.object(alloc, 'herdr_machines', return_value=listed), \
+                    mock.patch.object(alloc.subprocess, 'run', side_effect=AssertionError('nobody is asked')), \
+                    alloc.start_order_guard('other', native_address=address) as allowed:
+                self.assertEqual(allowed, passes, address)
 
     def sleep(self, at=100, delivered=True):
         return alloc.apply_sleep_order(dict(quiet=True, until=None, ordered_at=at, event_id='sleep-'+str(at)), self.fleet, self.aliases,
@@ -252,13 +463,12 @@ class SleepQuiet(unittest.TestCase):
             self.assertFalse(wl.dispatch('bedroom/t2','[from test] next',run=run)['delivered'])
             self.assertFalse(calls)
             import machine_allocator as native
-            with mock.patch.object(native,'route_identity',side_effect=[('quiet-core',501),('quiet-core',501)]) as probe:
+            listed = [dict(name='bedroom',id='quiet-core'),dict(name='renamed',id='quiet-core'),dict(name='server-route',id='server-core')]
+            with mock.patch.object(native,'herdr_machines',return_value=listed), \
+                    mock.patch.object(native,'route_identity',side_effect=AssertionError('the sleeping machine is not asked')):
                 self.assertFalse(wl.dispatch('renamed/t2','[from test] next',run=run)['delivered'])
-                self.assertEqual([c.args[1] for c in probe.call_args_list],[None,'renamed'])
-            with mock.patch.object(native,'route_identity',side_effect=[('quiet-core',501),None]):
                 self.assertFalse(wl.dispatch('unresolved/t2','[from test] next',run=run)['delivered'])
-            self.assertFalse(calls)
-            with mock.patch.object(native,'route_identity',side_effect=[('quiet-core',501),('server-core',501)]):
+                self.assertFalse(calls)
                 self.assertTrue(wl.dispatch('server-route/t2','[from test] next',run=run)['delivered'])
             calls.clear()
             alloc.apply_sleep_order(dict(quiet=False,ordered_at=101,event_id='wake'),self.fleet,self.aliases,
@@ -1153,6 +1363,7 @@ class SleepQuiet(unittest.TestCase):
             api.enter_context(mock.patch.object(wl,'launch',side_effect=launch))
             api.enter_context(mock.patch.object(switch,'hc',side_effect=lambda *a,**kw:transport(['hc',*a])))
             api.enter_context(mock.patch.object(switch,'HANDOVER_S',float('inf')))   # these orders carry times of 1970
+            api.enter_context(mock.patch.object(native,'ORDER_REACH_S',float('inf')))
             api.enter_context(mock.patch.object(switch,'HANDOVER_GAP_S',0))
             switch.record(address=source_addr, source_birth=1, step='closed', sleep_order='previous-night',pickup_verified=True)
             legacy = dict(source_receipt)
@@ -1985,7 +2196,9 @@ class SSHTransport(unittest.TestCase):
                                 sends=agent_sends._remotes(), orders=decision_ledger.relay_machines(Path(tmp)))
             awake, asleep = readers(False, 1000.0), readers(True, 9000.0)
         for name in ('folders', 'branch', 'other', 'spaces', 'names', 'sync'):
-            self.assertEqual((awake[name][1:], asleep[name][1:]), ((True, True), (False, True)), name)
+            self.assertEqual((awake[name][1:], asleep[name][1]), ((True, True), False), name)
+            if name != 'branch':   # there the quiet machine's stored answer is enough, so the question to the other one may be cancelled
+                self.assertTrue(asleep[name][2], name)
         self.assertEqual((awake['sends'], awake['orders'], asleep['sends'], asleep['orders']), (['bed', 'two'], ['bed', 'two'], ['two'], ['two']))
         self.assertIn('bed is quiet, bed/t1 worked on it last', asleep['branch'][0])
         self.assertIsNone(asleep['other'][0], 'the branch of nobody there is free')
@@ -1999,7 +2212,7 @@ class SSHTransport(unittest.TestCase):
             'decision_ledger.py': {'_deliver'}, 'guarded_rollback.py': {'owner_elsewhere'},
             'machine_allocator.py': {'read_sleep_source', 'submit_sleep_reference', 'route_identity'},
             'session_rotate.py': {'ack_text', 'clear_ack', 'process_table', 'file_exists', 'probe'},
-            'subscription_switch.py': {'target_receipt', 'retry_absent_start', 'write_target_stamp', 'ack_file', 'cmd_overlays', 'owner_receipt',
+            'subscription_switch.py': {'target_receipt', 'retry_absent_start', 'write_target_stamp', 'ack_file', 'owner_receipt',
                                        'file_exists', 'cancel_released_orders'},
             'work_queue.py': {'target_inventory'},
             'worker_launch.py': {'checkout_origin', 'login_problem', 'capture_cleanup_receipt', 'registered_checkout', 'provider_available'}}
@@ -2049,8 +2262,8 @@ class SSHTransport(unittest.TestCase):
         """A raw call here is how a ruled-out machine still got reads and messages (23 Dec 2026)."""
         verbs = 'get|read|label|send|wait|keys|interrupt|keep|rm|kill|put|attach|file'
         raw = re.compile(r"""(?<!run_hc\()(?<!_hc\()\[\s*(?:hc_bin\(\)|['"]hc['"])\s*,\s*['"](?:%s)['"]""" % verbs)
-        # Each hands its list to a function that goes through run_hc: _run, _hc_quick, call, snapshot.read; a session's own label.
-        through = {'agent_roles.py': 7, 'claude_login.py': 6, 'obligations.py': 2, 'machine_status.py': 1, 'worker_liveness.py': 1}
+        # Each hands its list to a function that goes through run_hc: _run, _hc_quick, call, snapshot.read.
+        through = {'agent_roles.py': 7, 'claude_login.py': 6, 'obligations.py': 2, 'machine_status.py': 1}
         found = {}
         for path in sorted(Path(alloc.__file__).parent.glob('*.py')):
             if not path.name.endswith('.test.py'):
