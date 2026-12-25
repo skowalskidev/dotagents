@@ -141,6 +141,18 @@ check(len(orders) == 1 and orders[0]["action"] == "merge" and orders[0]["pr"] ==
 ob.store_add(root, {"t": "close", "id": w["id"], "evidence": "#2558 merged", "session": SID})
 check(w["id"] not in collect_rows(root, float(SENT) + 40 * 60), "closing with evidence ends the watch")
 
+# 2b. the background reader saw the pick first: that is no proof of who wrote it, so one read of ours decides, never a second question to him
+root, tx = scenario("polled", [])
+row = next(iter(collect_rows(root, float(SENT) + 60).values()))
+os.environ["REPLY_WATCH_NOW"] = str(float(SENT) + 20 * 60)
+rw.ingest(str(root), SID, CH, [dict(ts=reply_ts, name="Ana Test", uid=MATE_UID, email="", text="Merge receipts")])
+polled = next(iter(collect_rows(root, float(SENT) + 21 * 60).values()))
+check("read it once" in polled["next"] and "slack_read_channel" in polled["next"] and "Simon's delegated word" not in polled["next"],
+      f"a polled pick asks for one read of ours: {polled['next']}")
+check(not [d for d in dl.replay(dl.root_of(str(root))).values() if d.get("kind") == "delegated-choice"], "a polled pick alone orders nothing")
+_, inbound, after = wake_then_read(root, tx, [(reply_ts, "Ana Test", MATE_UID, "Merge receipts")], float(SENT) + 31 * 60)
+check("Simon's delegated word" in next(iter(after.values()), {}).get("next", ""), f"the read makes it his word: {after}")
+
 # 3. off-menu reply: surfaces, but goes to Simon; no order
 root, tx = scenario("offmenu", [])
 _, inbound, after = wake_then_read(root, tx, [(reply_ts, "Ana Test", MATE_UID, "merge it and also turn on the 69.99 test")],
