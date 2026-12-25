@@ -63,6 +63,21 @@ config_db.py read ask_open
 config_db.py add decision context=... choice=... why=... can_undo=true certainty=sure
 ```
 
+## Machines take work themselves
+
+`bin/config_rooms.py take` reads this machine and this session's login, reports both and takes one task that fits, all in one go.
+Nobody sends work to a machine from numbers that are minutes old. `config_rooms.py show` prints the readings alone.
+
+DO name what a task needs when you add it: `config_db.py do task_add title=... needs={macos,claude}`. Words: `macos`, `linux`,
+`claude`, `codex` and the capabilities `show` prints, e.g. `docker` or `ios-simulator`.
+DO end the claim with `task_finish` or `task_release`; its places are free from then on, also when the lease runs out.
+DON'T switch placement over to it yet. The replay of 340 recorded starts (16 to 24 Dec 2026) started 6 of them earlier and
+none later: most waited because every machine was full, and no way of handing out work changes that. On 24 and 25 Dec a machine
+had room in 1,139 readings while work that could start was waiting; those starts are not in the record, so only 3 days side by
+side can show the gain.
+TEST for the switch: in those days no idle machine beside waiting work it may do, no refusal that proves wrong, no reading over
+10 minutes used, no lead moved.
+
 ## What protects what
 
 - The database refuses: another login's claim, a late result, an edit of words or decisions, a merge without a pass on that

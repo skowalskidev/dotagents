@@ -356,6 +356,19 @@ CONTRACTS: dict[str, dict] = {
             "Without a config database, or while it is away, every other check runs.",
         ],
     },
+    "bin/config_rooms.py": {
+        "mission": "A machine with room starts the most valuable task it may do, and no old number and no second machine can overfill it or a login.",
+        "purpose": "Reads this machine and this session's login fresh, reports both as rooms and takes one task with a place in each.",
+        "criteria": [
+            "Of 12 claims at one moment on 3 machines and a login with 5 places, 5 start (bin/config_schema_faults.test.py Rooms).",
+            "A reading older than 10 minutes, a login without a name or a meter, and an unknown room give no task; an older number never replaces a newer one (Rooms, bin/config_rooms.test.py Login and Take).",
+            "A place is free again when the task ends, is given back or its lease runs out; nobody has to free it (Rooms).",
+            "A task goes only where every need is offered; of equal tasks the one with more needs goes first, so the Mac's last place goes to Mac work (Rooms).",
+            "Reading the machine writes neither the machine registry nor the pacing state (Machine).",
+            "A login appears in the database as a hash, never as an address (Login).",
+            "It starts no agent and replaces no older program before the replay and 3 days side by side.",
+        ],
+    },
     "bin/config_db_setup.py": {
         "mission": "Anybody who clones the repo gets a working config database per profile, and learns in one command what is broken.",
         "purpose": "Sets up a profile's database and this machine's connection files, checks every part and backs the rows up.",

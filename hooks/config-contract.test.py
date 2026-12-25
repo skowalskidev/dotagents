@@ -252,6 +252,8 @@ CRITERIA: list[tuple[str, str]] = [
      "bin/config_db.py reaches only the database of the folder's profile, passes text through unchanged and keeps writes while the server is away (bin/config_db.test.py); other machines print SKIP and the home machine runs it."),
     ("config-checks-watch-and-never-guess",
      "bin/config_checks.py counts no failed or empty reading as healthy, can start only its pinned read-only commands, and one machine at a time holds the turn in the database (bin/config_checks.test.py); other machines print SKIP and the home machine runs it."),
+    ("config-rooms-take-only-what-fits",
+     "bin/config_rooms.py takes a task only on fresh readings of this machine and its login, both places in one step, and its reading changes nothing on the machine (bin/config_rooms.test.py); other machines print SKIP and the home machine runs it."),
     ("config-db-setup-reaches-pass-from-nothing",
      "bin/config_db_setup.py takes an empty Postgres to PASS on every part, hides every password, spots a change made by hand and never locks another machine out (bin/config_db_setup.test.py); other machines print SKIP and the home machine runs it."),
     ("design-board-passes-its-own-test",
@@ -670,6 +672,7 @@ REQUIRES: dict[str, str] = {
     "config-schema-survives-faults": "macos",
     "config-db-keeps-profiles-apart-and-loses-no-write": "macos",
     "config-checks-watch-and-never-guess": "macos",
+    "config-rooms-take-only-what-fits": "macos",
     "config-db-setup-reaches-pass-from-nothing": "macos",
     "design-board-passes-its-own-test": "node-playwright",             # skips its browser half without it
     "visual-check-passes-its-own-test": "node-playwright",
@@ -4320,7 +4323,7 @@ def check_config_schema_survives_faults() -> None:
         return run(["/usr/bin/python3", str(ROOT / "bin/config_schema_faults.test.py"), name],
                    env={**os.environ, "CONFIG_DB_REQUIRED": "1"})
     with concurrent.futures.ThreadPoolExecutor() as pool:
-        for result in pool.map(group, ("Rights", "Workers", "Restore")):
+        for result in pool.map(group, ("Rights", "Rooms", "Workers", "Restore")):
             check(result.returncode == 0, "bin/config_schema_faults.test.py failed:\n" + result.stderr[-3000:])
 
 
@@ -4332,6 +4335,11 @@ def check_config_db_keeps_profiles_apart_and_loses_no_write() -> None:
 def check_config_checks_watch_and_never_guess() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin/config_checks.test.py")], env={**os.environ, "CONFIG_DB_REQUIRED": "1"})
     check(result.returncode == 0, "bin/config_checks.test.py failed:\n" + result.stderr[-3000:])
+
+
+def check_config_rooms_take_only_what_fits() -> None:
+    result = run(["/usr/bin/python3", str(ROOT / "bin/config_rooms.test.py")], env={**os.environ, "CONFIG_DB_REQUIRED": "1"})
+    check(result.returncode == 0, "bin/config_rooms.test.py failed:\n" + result.stderr[-3000:])
 
 
 def check_config_db_setup_reaches_pass_from_nothing() -> None:

@@ -70,6 +70,7 @@ def one_of_each(run):
       select config.task_add('00000000-0000-4000-8000-000000000004', 'held', p_ask => '00000000-0000-4000-8000-000000000001');
       select from config.task_claim('1 hour');
       select config.turn_take('one-turn', 'mac', '1 hour');
+      select config.room_report('machine/mac', 2, now(), '{{macos}}');
       select config.message_send('00000000-0000-4000-8000-000000000005', 'bob', 'look now');
       select config.message_send('00000000-0000-4000-8000-000000000006', 'bob', 'again', p_reply_to => '00000000-0000-4000-8000-000000000005');
     """, "ann")
@@ -160,6 +161,96 @@ class Rights(unittest.TestCase):
             self.assertEqual(allowed == "t", group.get(user) in may[name], f"{user} {name}")
         self.assertEqual({n for n, who in may.items() if "config_cleanup" in who}, {"my_level"})
         self.assertEqual(may["task_claim"], {"config_agent"})
+
+
+class Rooms(unittest.TestCase):
+    """Machines take tasks when their own fresh reading and the login's say there is a place."""
+    @classmethod
+    def setUpClass(cls):
+        cls.run_sql = staticmethod(fresh(cls))
+        cls.people = [f"puller{n}" for n in range(12)]
+        add_logins(cls.run_sql, [(p, "config_agent", "worker") for p in cls.people])
+
+    def sql(self, text, user="puller0"):
+        return must(self.run_sql, text, user)
+
+    def setUp(self):
+        must(self.run_sql, "truncate config.room, config.task cascade")
+
+    def room(self, name, places, offers="{}", age="0 seconds"):
+        return self.sql(f"select config.room_report('{name}', {places}, now() - interval '{age}', '{offers}')")
+
+    def add(self, *rows):
+        """(number, priority, needs) of each task."""
+        self.sql("".join(f"select config.task_add('{uuid.UUID(int=n)}', 't{n}', p_priority => {p}, p_needs => '{needs}');" for n, p, needs in rows))
+
+    def take(self, rooms, user="puller0", lease="1 minute", more=""):
+        """The number of the task it got, or ''."""
+        got = self.sql(f"select id from config.task_claim('{lease}', p_rooms => '{{{rooms}}}'{more})", user)
+        return uuid.UUID(got).int if got else ""
+
+    def test_machines_that_share_a_login_never_take_more_than_it_holds(self):
+        """12 at one moment, 3 machines with 4 places each, one login with 5: 5 start."""
+        self.add(*((n, 3, "{claude}") for n in range(1, 13)))
+        for m in ("a", "b", "c"):
+            self.room(f"machine/{m}", 4)
+        self.room("login/one", 5, "{claude}")
+        rooms = [f"login/one,machine/{'abc'[n % 3]}" if n % 2 else f"machine/{'abc'[n % 3]},login/one" for n in range(12)]
+        with concurrent.futures.ThreadPoolExecutor(12) as pool:
+            got = [x for x in pool.map(self.take, rooms, self.people) if x]
+        self.assertEqual((len(got), len(set(got))), (5, 5))
+        self.assertEqual(self.sql("select taken, free from config.room_now where name = 'login/one'"), "5|0")
+
+    def test_a_place_is_free_again_after_the_end_a_give_back_and_a_crash(self):
+        self.add(*((n, 3, "{}") for n in range(1, 5)))
+        self.room("machine/a", 1)
+        one, id1 = self.take("machine/a"), uuid.UUID(int=1)
+        self.assertEqual((one, self.take("machine/a")), (1, ""))
+        self.sql(f"select config.task_finish('{id1}', 1, 'done')")
+        self.assertEqual(self.take("machine/a"), 2)
+        self.sql(f"select config.task_release('{uuid.UUID(int=2)}', 1, now() + interval '1 hour')")
+        self.assertEqual(self.take("machine/a", lease="1 second"), 3)
+        time.sleep(1.2)
+        self.assertEqual(self.take("machine/a"), 3, "the task of a dead worker comes first again")
+        # taken over without rooms: the old rooms are free, they are not counted for the new holder
+        self.sql(f"select config.task_release('{uuid.UUID(int=3)}', 2)")
+        self.assertEqual(self.sql(f"select count(*) from config.task_claim('1 minute', p_id => '{uuid.UUID(int=3)}')"), "1")
+        self.assertEqual(self.sql("select free from config.room_now"), "1")
+
+    def test_an_old_or_missing_reading_gives_nothing(self):
+        self.add((1, 3, "{}"))
+        self.room("machine/a", 9, age="11 minutes")
+        self.assertEqual((self.take("machine/a"), self.sql("select free is null from config.room_now")), ("", "t"))
+        self.room("machine/a", 9)
+        self.assertEqual(self.take("machine/a,login/unknown"), "")
+        self.assertEqual(self.take("machine/a"), 1)
+
+    def test_an_older_number_never_replaces_a_newer_one(self):
+        """25 Dec 2026: 95 % was shown as 79 % because an old number came in last."""
+        self.assertEqual(self.room("login/one", 0, age="1 minute"), "t")
+        self.assertEqual(self.room("login/one", 5, age="2 minutes"), "f")
+        self.assertEqual(self.sql("select places from config.room"), "0")
+        done = self.run_sql("\\set VERBOSITY sqlstate\nselect config.room_report('login/one', 5, now() + interval '1 hour')", "-At", user="puller0")
+        self.assertIn("22023", done.stderr)
+
+    def test_a_task_goes_only_where_everything_it_needs_is_offered(self):
+        self.add((1, 1, "{macos,claude}"), (2, 2, "{claude}"), (3, 3, "{}"))
+        for name, offers in (("machine/linux", "{linux}"), ("machine/mac", "{macos,simulator}"), ("login/c", "{claude}"), ("login/x", "{codex}")):
+            self.room(name, 9, offers)
+        self.assertEqual(self.take("machine/linux,login/x"), 3)
+        self.assertEqual(self.take("machine/linux,login/c"), 2)
+        self.assertEqual(self.sql("select count(*) from config.task_claim()"), "0", "without rooms nobody vouches for its needs")
+        self.assertEqual(self.take("machine/mac,login/c"), 1)
+
+    def test_the_only_machine_for_a_kind_of_work_takes_that_first(self):
+        """The Mac's last place goes to the task only a Mac can do, also when an equal task has waited longer."""
+        self.add((1, 2, "{}"), (2, 2, "{macos}"), (3, 1, "{}"))
+        self.room("machine/mac", 1, "{macos}")
+        got = []
+        for _ in range(3):
+            got.append(self.take("machine/mac"))
+            self.sql(f"select config.task_finish('{uuid.UUID(int=got[-1])}', 1, 'done')")
+        self.assertEqual(got, [3, 2, 1])
 
 
 class Workers(unittest.TestCase):
