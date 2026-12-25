@@ -119,6 +119,48 @@ class SleepQuiet(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.sleep(at=99)
 
+    def test_a_move_off_a_quiet_machine_ends_and_asks_it_at_most_once_a_minute(self):
+        # 25 Dec 2026: three stopped agents could not be moved, so the machine he slept beside was asked 2,715 times in seven hours.
+        import types
+        import machine_allocator as native   # the module the move itself reads
+        import subscription_switch as switch
+        state, asked, now = Path(self.tmp.name), [], time.time()
+        rows = {}
+        def listing(*command, **_):
+            asked.append(command)
+            return types.SimpleNamespace(returncode=0, stdout='{"terminals": []}', stderr='')
+        with mock.patch.object(switch.quota_resume, 'state', return_value=state), mock.patch.object(switch, 'hc', side_effect=listing), \
+                mock.patch.object(native, 'this_role', return_value='orchestrator'), \
+                mock.patch('worker_launch.targets', side_effect=lambda name, run: (name, dict(laptop='bedroom', server='always-on')[name])), \
+                mock.patch.object(switch, 'sleep_rows', side_effect=lambda order=None: rows if order else {}):
+            run = lambda: switch.cmd_sleep_handover(types.SimpleNamespace(session=None))
+            def order(age, step, pending=False):
+                rows.clear()
+                rows[1] = dict(address='bedroom/t1', step=step, source_birth=1)
+                asked.clear()
+                (state / 'sleep-handover-looked').unlink(missing_ok=True)
+                alloc._write_rows(alloc.quiet_order_path(), dict(quiet=True, until=None, ordered_at=now - age, event_id='s%d%s' % (age, step), machine='bedroom',
+                                                                 destination='always-on', delivery_pending=pending, handover_pending=True))
+            left = lambda: alloc.read_quiet(alloc.quiet_order_path())
+            order(60, 'seen')
+            self.assertTrue(switch.pending_sleep_handover())
+            run()
+            self.assertEqual((len(asked), switch.pending_sleep_handover(), left()['handover_pending']), (1, False, True), 'asked, then a minute of silence')
+            os.utime(state / 'sleep-handover-looked', (now - 61, now - 61))
+            self.assertTrue(switch.pending_sleep_handover())
+            order(1801, 'seen')
+            self.assertEqual((run(), asked, left()['handover_pending'], alloc.quiet_active(left())), (0, [], False, True), 'over without a question, and the order stands')
+            self.assertFalse(switch.pending_sleep_handover())
+            ended = [json.loads(line) for line in (state / 'orchestrator-log.jsonl').read_text().splitlines() if 'sleep-handover-ended' in line]
+            self.assertEqual([r['remaining'] for r in ended], [['bedroom/t1']])
+            for step in switch.MOVING:
+                order(1801, step)
+                run()
+                self.assertEqual((len(asked), left()['handover_pending']), (1, True), 'a move under way is finished: ' + step)
+            order(1801, 'seen', pending=True)
+            run()
+            self.assertEqual(len(asked), 1, 'heavy work there is not stopped yet')
+
     def test_a_freed_slot_and_a_queue_event_launch_nothing_on_a_quiet_machine(self):
         # 2026-12-24: the cleanup ended two idle agents on a machine he had ordered quiet, and the queue filled both slots.
         row = dict(task(), label='queued', state='queued')
@@ -1110,6 +1152,8 @@ class SleepQuiet(unittest.TestCase):
             api.enter_context(mock.patch.object(native,'schedule_outcome_scan'))
             api.enter_context(mock.patch.object(wl,'launch',side_effect=launch))
             api.enter_context(mock.patch.object(switch,'hc',side_effect=lambda *a,**kw:transport(['hc',*a])))
+            api.enter_context(mock.patch.object(switch,'HANDOVER_S',float('inf')))   # these orders carry times of 1970
+            api.enter_context(mock.patch.object(switch,'HANDOVER_GAP_S',0))
             switch.record(address=source_addr, source_birth=1, step='closed', sleep_order='previous-night',pickup_verified=True)
             legacy = dict(source_receipt)
             del legacy['profile']

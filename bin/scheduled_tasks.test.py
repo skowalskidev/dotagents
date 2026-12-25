@@ -253,6 +253,75 @@ def test_bound_sampler_entry_runs_without_owner_tool_events():
               'bound sampler entry reads real local load on three timer ticks and exits when unsubscribed')
 
 
+def test_an_ended_watch_leaves_and_an_outage_is_told_once():
+    # 25 Dec 2026: a restart in place ended the watch while its process lived on. It kept the run lock, so no new one could
+    # start, and every five-minute reading was empty for over three hours without a word.
+    import time
+    from unittest import mock
+    import machine_allocator
+    for change in (dict(ended=5.0), dict(watch='b'*32), None):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(machine_allocator,'registry_path',return_value=Path(d).resolve()/'fleet.json'):
+            root=Path(d).resolve()
+            _,directory=machine_allocator.event_session(root,'sid')
+            directory.mkdir(parents=True)
+            (directory/'subscription').write_text(str(root))
+            state=dict(watch='a'*32,epoch=time.time(),interval_s=0.02,grace_s=0.01,parts=['workers'],parent='t1',birth=10)
+            (directory/'observation.json').write_text(json.dumps(state))
+            reads=[]
+            def tick(*_):
+                reads.append(1)
+                if change and len(reads)==2:
+                    (directory/'observation.json').write_text(json.dumps(dict(state,**change)))
+                if len(reads)==5:
+                    (directory/'subscription').unlink()
+            with mock.patch.object(machine_allocator,'event_leader',return_value=True), mock.patch.object(wake_engine,'observer_parent',return_value='t1'), \
+                 mock.patch.object(wake_engine,'record_fleet'), mock.patch.object(wake_engine,'fleet_tick',side_effect=tick):
+                rc=wake_engine.fleet_command('fleet-watch',root,'sid')
+            check((rc,len(reads))==(0,2 if change else 5),f'a watch goes on until it ended or a newer one took over: {change} {len(reads)}')
+    unread=dict(part='fleet',result='unknown',reason=wake_engine.UNREAD)
+    state,told={},[]
+    for at in range(0,2700,300):
+        state,alert=wake_engine.fleet_incident(unread,state,at)
+        told+=[(at,alert['failed_at'],'no reading for over 15 minutes' in alert['message'])] if alert else []
+    check(told==[(1200,0,True)],f'one alert, with the time the readings stopped: {told}')
+    state,alert=wake_engine.fleet_incident(dict(part='fleet',result='pass',values={}),state,2700)
+    check(alert is None and 'unread_since' not in state,'a reading ends it')
+    for at in range(0,2700,300):
+        state,alert=wake_engine.fleet_incident(dict(unread,reason='read budget exhausted'),state,at)
+        check(alert is None,'a part that says why it could not read is no outage')
+    with tempfile.TemporaryDirectory() as d, mock.patch.object(machine_allocator,'registry_path',return_value=Path(d).resolve()/'fleet.json'):
+        root=Path(d).resolve()
+        _,directory=machine_allocator.event_session(root,'sid')
+        directory.mkdir(parents=True)
+        for fleet, want in ((b'',1),(json.dumps(dict(part='fleet',result='pass',values={})).encode()+b'\n',2)):
+            old=time.time()-1500
+            (directory/'observation-incidents.json').write_text(json.dumps({p:dict(last=old,unread_since=old) for p in ('fleet','workers','deploys')}))
+            proc=mock.Mock(communicate=mock.Mock(return_value=(fleet,b'')))
+            with mock.patch.object(wake_engine.subprocess,'Popen',return_value=proc), mock.patch.object(wake_engine,'record_fleet'), \
+                 mock.patch.object(wake_engine,'dispatch_subscribed_work'), mock.patch('obligations.queue_context') as said:
+                wake_engine.fleet_tick(root,'sid',dict(watch='w',parts=['fleet','workers','deploys'],epoch=0,interval_s=300),300)
+            check(len(said.call_args[0][3])==want,f'nothing read at all is one line, a missing part is its own: {said.call_args}')
+
+
+def test_each_repository_is_read_first_in_turn():
+    # The reading's 15 seconds ran out in more than half of a day's passes, always before the last repository by name.
+    from unittest import mock
+    import obligations
+    import outcome_verification
+    read=[]
+    with tempfile.TemporaryDirectory() as d, mock.patch.object(outcome_verification,'state_path',return_value=Path(d)/'o.json'), \
+         mock.patch.object(obligations,'refresh_product_inventories',return_value={}), mock.patch.object(obligations,'product_inventories',return_value=[]), \
+         mock.patch.object(obligations,'registered_product_roots',return_value=[Path('/a'),Path('/b'),Path('/c')]), \
+         mock.patch.object(obligations,'product_inventory_gap'), \
+         mock.patch.object(obligations,'observe_due_products',side_effect=lambda root,limit: read.append(str(root)) or dict(result='pass',values={})):
+        for tick in range(4):
+            with mock.patch.object(wake_engine.time,'time',return_value=tick*wake_engine.FLEET_PERIOD+7.0):
+                wake_engine.deployed_reading()
+        with mock.patch.object(obligations,'registered_product_roots',return_value=[]):
+            check(wake_engine.deployed_reading()['result']=='pass','no repository at all is no error')
+    check(''.join(read).replace('/','')=='abcbcacababc',f'every repository each time, another one first: {read}')
+
+
 def test_reader_health_and_native_lifecycle():
     from unittest import mock
     import config_events
@@ -371,6 +440,8 @@ def test_shared_clock_routes_eligible_work_to_verified_secondary():
                               'arming refuses an invalid owner pointer without following it')
 
 test_shared_clock_routes_eligible_work_to_verified_secondary()
+test_an_ended_watch_leaves_and_an_outage_is_told_once()
+test_each_repository_is_read_first_in_turn()
 test_reader_health_and_native_lifecycle()
 
 test_quiet_owner_ticks_without_tool_events()
