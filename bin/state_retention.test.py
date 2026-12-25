@@ -696,6 +696,13 @@ def hook_temp_case():
     check(sr.prune_hook_temps() == ["orphan-sweep.json.11"], "only a day-old numbered temp goes")
     check(sorted(f.name for f in folder.glob("orphan-sweep.json*"))
           == ["orphan-sweep.json", "orphan-sweep.json.12", "orphan-sweep.json.bak"], "the report and new temps stay")
+    (folder / "quota").mkdir(exist_ok=True)
+    for name, days in (("reading.json.3uef17u9.tmp", 2), ("reading.json.4us5gqbz.tmp", 0), ("reading.json", 9), ("his notes.tmp", 9)):
+        (folder / "quota" / name).write_text("x")
+        os.utime(folder / "quota" / name, (sr.now() - days * sr.DAY,) * 2)
+    check((sr.prune_half_written(dry=True), sr.prune_half_written()) == (1, 1), "one half-written file, a day old, goes")
+    check(sorted(f.name for f in (folder / "quota").iterdir()) == ["his notes.tmp", "reading.json", "reading.json.4us5gqbz.tmp"],
+          "a new one, the file itself and any other .tmp stay")
     home = TMP / "hookhome"
     (home / ".agents" / "bin").mkdir(parents=True)
     detector = home / ".agents" / "bin" / "kill-orphan-workers.sh"

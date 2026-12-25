@@ -1893,6 +1893,8 @@ def observe_delivery(root,item,route,now,read):
         return 'open',incident('has no deploy result',item['landed_at']+DEPLOY_WAIT_S)
     if deploy=='success' and age>SMOKE_WAIT_S and not item.get('beside'):
         what='smoke not recorded' if delivery.get('smokes') else 'has no Smoke line'
+        rest=unread_smokes(delivery) if delivery.get('smoke_lines') else []
+        what+=': line '+', '.join(rest) if rest else ''
         return 'open',incident(what,item['landed_at']+SMOKE_WAIT_S)
     return 'waiting',told
 
@@ -2018,7 +2020,24 @@ def product_watch(root,number,result,evidence,source,window,kind='',now=None):
 FAULT_WORD = re.compile(r'(?i)\b(?:real|logging fault|not known yet)\b')
 
 
-def product_smoke(root,number,result,evidence,now=None):
+def smoke_of(delivery):
+    """What the Smoke lines of a merge showed, as one result: failed when one line failed, passed when each has a pass of its
+    own. WHY (23 Dec 2026): one line had passed beside one that waited for a later event, and no single word was true."""
+    lines=delivery.get('smoke_lines') or {}
+    read=[lines[s] for s in delivery.get('smokes') or [] if s in lines]
+    failed=[r for r in read if r['result']=='fail']
+    if failed:
+        return max(failed,key=lambda r:r['at'])
+    return max(read,key=lambda r:r['at']) if read and not unread_smokes(delivery) else None
+
+
+def unread_smokes(delivery):
+    """The Smoke lines nobody read yet, each with its number."""
+    lines=delivery.get('smoke_lines') or {}
+    return [f'{n} ({s[:60]})' for n,s in enumerate(delivery.get('smokes') or [],1) if s not in lines]
+
+
+def product_smoke(root,number,result,evidence,now=None,lines=()):
     """Record what a merged PR's Smoke lines showed on production. A pass needs its deploy to have succeeded."""
     common=product_root(root)
     now=time.time() if now is None else now
@@ -2038,8 +2057,16 @@ def product_smoke(root,number,result,evidence,now=None):
             raise ValueError(f'#{number} has no successful deploy on record, so a smoke cannot pass yet')
         if result=='pass' and not item['delivery'].get('smokes'):
             raise ValueError(f'#{number} has no Smoke line in its Deploy TLDR: add one, wait for the next five-minute reading, then record what it showed')
-        append_locked(common,dict(t='product-smoke',id=item['id'],result=result,evidence=evidence[:1000],at=now))
-    return f"#{number} smoke {result} recorded"
+        smokes=(item.get('delivery') or {}).get('smokes') or []
+        if lines and not set(lines)<=set(range(1,len(smokes)+1)):
+            raise ValueError(f'#{number} has {len(smokes)} Smoke lines: --line takes their numbers from 1')
+        if result=='pass' and len(smokes)>1 and not lines:
+            raise ValueError(f'#{number} has {len(smokes)} Smoke lines: say with --line which of them you read, for example --line 1 2. '
+                             +' / '.join(f'{n}: {s[:80]}' for n,s in enumerate(smokes,1)))
+        append_locked(common,dict(t='product-smoke',id=item['id'],result=result,evidence=evidence[:1000],at=now,
+                                  **({'lines':[smokes[n-1] for n in lines]} if lines else {})))
+        rest=unread_smokes(store_state(common)[0][item['id']].get('delivery') or {}) if lines else []
+    return f"#{number} smoke {result} recorded"+('; still to read: line '+', '.join(rest) if rest else '')
 
 
 def merge_commit(row):
@@ -2565,7 +2592,9 @@ def store_state(root):
             elif t=='product-hold':
                 item.setdefault('delivery',{})['hold']=dict(why=r['why'],owned=bool(r.get('owned')),at=r['at'],session=r.get('session') or '',machine=r.get('machine') or '')
             else:
-                item.setdefault('delivery',{})['smoke']=dict(result=r['result'],evidence=r['evidence'],at=r['at'])
+                delivery,read=item.setdefault('delivery',{}),dict(result=r['result'],evidence=r['evidence'],at=r['at'])
+                delivery.setdefault('smoke_lines',{}).update({s:read for s in r.get('lines') or delivery.get('smokes') or []})
+                delivery['smoke']=smoke_of(delivery) or {} if r.get('lines') else read
         elif t in ('product-arm','product-check','product-recovery','product-landed','product-scan'):
             item = items.get(r['id'],{})
             if item.get('source')!='product':
@@ -7623,6 +7652,7 @@ def main(argv):
     smoke.add_argument("pr",type=int)
     smoke.add_argument("--result",required=True,choices=('pass','fail'))
     smoke.add_argument("--evidence",required=True)
+    smoke.add_argument("--line",type=int,nargs='+',default=[],help="the numbers of the Smoke lines this reading covers; needed for a pass when there are several")
     smoke.add_argument("--root")
     watch = sub.add_parser("product-watch", help="record one read of the watch a merged PR starts after its deploy")
     watch.add_argument("pr",type=int)
@@ -7751,7 +7781,7 @@ def main(argv):
             if a.cmd=='product-plan':
                 print(product_plan(root,json.loads(Path(a.file).read_text()),a.session,a.recover))
             elif a.cmd=='product-smoke':
-                print(product_smoke(root,a.pr,a.result,a.evidence))
+                print(product_smoke(root,a.pr,a.result,a.evidence,lines=a.line))
             elif a.cmd=='product-watch':
                 print(product_watch(root,a.pr,a.result,a.evidence,a.source,a.window,a.kind))
             elif a.cmd=='product-hold':

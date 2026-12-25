@@ -873,6 +873,16 @@ def prune_hook_temps(dry: bool = False) -> list:
     return [f.name for f in old]
 
 
+def prune_half_written(dry: bool = False) -> int:
+    """What bin/atomic_file.py leaves when its program is killed between writing and moving, a day on (26 Dec 2026: 45 beside one
+    reading on a server). Only its own names: `<file>.<8 letters>.tmp`."""
+    old = [f for part in ("*.tmp", "*/*.tmp", "*/*/*.tmp") for f in (AGENTS / "state").glob(part)
+           if re.search(r"\.[a-z0-9_]{8}\.tmp$", f.name) and f.is_file() and not f.is_symlink() and not _recent(f, DAY)]
+    for f in old if not dry else []:
+        f.unlink(missing_ok=True)
+    return len(old)
+
+
 def _machine(cwds, dry: bool = False) -> dict:
     out = {}
     try:
@@ -913,6 +923,7 @@ def _machine(cwds, dry: bool = False) -> dict:
     out["remote_evidence_removed"] = [d.name for d in old_ev]
     out["lost_reports_removed"] = prune_reports(dry)
     out["hook_temps_removed"] = prune_hook_temps(dry)
+    out["half_written_removed"] = prune_half_written(dry)
     out["scratch"] = prune_scratch(cwds, dry)
     out["transcript_indexes"] = compact_transcript_indexes(dry)
     for name, fn in (("node_cache", lambda: cap_node_cache(dry=dry)), ("temp", lambda: prune_temp(cwds, dry)),

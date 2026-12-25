@@ -2490,6 +2490,39 @@ def delivery_contract():
 delivery_contract()
 
 
+def smoke_line_contract():
+    """Several Smoke lines: each has its own result, and the check passes only when every line has a pass (23 Dec 2026)."""
+    with tempfile.TemporaryDirectory() as raw:
+        root,now=Path(raw).resolve(),1900000000
+        for cmd in (['init','-q'],['remote','add','origin','https://github.com/o/r.git']):
+            subprocess.run(['git','-C',str(root),*cmd],check=True,capture_output=True)
+        (root/'.context').mkdir()
+        two=['Smoke: the list opens','Smoke: the mail of the next sale arrives']
+        with ob.store_lock(root):
+            ob.append_locked(root,dict(t='open',id='m1',source='product',session='',repo='o/r',pr='1',head='a'*40,owner='x',criteria=[],
+                                       checks=[],landed_at=now,merge_sha='b'*40,item='Watch 1',next='read it'))
+            ob.append_locked(root,dict(t='product-delivery',id='m1',deploy=dict(state='success',at=now+60),smokes=two,steps=[]))
+        row=lambda: ob.store_state(root)[0]['m1']  # noqa: E731
+        def refused(*args,**kw):
+            try:
+                ob.product_smoke(root,1,*args,**kw)
+            except ValueError as e:
+                return str(e)
+            return ''
+        said='the list opened and showed five rows'
+        check('--line' in refused('pass',said,now+90) and '2: '+two[1] in refused('pass',said,now+90),'one pass covered two lines, or the lines were not shown')
+        check('take' in refused('pass',said,now+90,lines=[3]),'a line that does not exist took a result')
+        told=ob.product_smoke(root,1,'pass',said,now+100,lines=[1])
+        check('still to read: line 2' in told and not ob.delivered(row()),f'one line of two closed the check: {told}')
+        late=ob.product_smoke(root,1,'fail','real: no mail came after the sale of 10:00',now+200,lines=[2])
+        check('still' not in late and row()['delivery']['smoke']['result']=='fail','a failed line did not fail the check')
+        ob.product_smoke(root,1,'pass','the mail came one minute after the sale of 12:00',now+300,lines=[2])
+        check(row()['delivery']['smoke']['result']=='pass' and ob.delivered(row()),'every line passed and the check is not closed')
+
+
+smoke_line_contract()
+
+
 def merge_line_rows_contract():
     """A merge he ordered gets its ledger row, and a text line his order let pass becomes a row (24 Dec 2026)."""
     with tempfile.TemporaryDirectory() as raw:
