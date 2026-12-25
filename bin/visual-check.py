@@ -23,6 +23,15 @@ Usage:
         [--wait-timeout 30000]     --wait-for timeout in ms; a timeout fails that row ("wait-for timed out: CSS")
         [--route GLOB=FILE]...     serve FILE (path relative to the cwd) for every request whose URL matches GLOB,
                                    before navigation; use to give a local page a fixture for its API route
+        [--phones]                 six phone sizes in WebKit and Chromium instead of --viewport; every link, button and
+                                   field takes a trial tap, and no text is cut, wrapped in its tag or on other text
+        [--against URL]            with --phones: the same page before the change; a control that moved or went on a size
+                                   that was fine before fails its row
+        [--moved NAME=REASON]...   with --against: a shift that is meant; NAME * covers every shift, and each is still listed
+        [--tap-skip CSS=REASON]... with --phones: controls and text a finger reaches another way, such as slides
+    visual-check.py --phone-helper FILE.mjs    writes checkPhone(page, {state}) for a project's own Playwright test, for a screen
+                                   only that test can reach; put its rows of all sizes and both engines in a JSON file, then
+                                   visual-check.py rows.json --phones --against main-rows.json --out DIR
         [--split-hint TEXT]        the fix named when a full page is too large for one screenshot
                                    (default "split it into smaller pages")
 
@@ -46,6 +55,7 @@ import mimetypes
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import node_playwright
@@ -53,7 +63,227 @@ from node_playwright import LAUNCH_JS
 
 SETTLE_MS = 800
 MAX_ROWS = 24
+MAX_PHONE_STATES = 8
+# The smallest phones still sold or in use up to the largest; normal text size.
+PHONES = ("320x568", "360x640", "375x667", "390x844", "402x874", "430x932")
 
+PHONE_JS = r"""
+// ---- --phones: what a person on a phone can reach. A picture, or "it is in the page", missed a headline lying over a close
+// button (25 Dec 2026); only a real tap finds it, so each control gets Playwright's trial click, which does every check of a
+// click (in view, still, enabled, receives the pointer) without clicking.
+const CONTROLS = "a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=switch],[role=checkbox],[role=radio],[role=menuitem],[role=option],[onclick]";
+// What lies behind an open dialog is not on offer, when that dialog or its backdrop really covers the page: a banner does not.
+const armPhone = () => {
+  const covers = (n) => { const b = n.getBoundingClientRect(); return Math.min(b.right, innerWidth) - Math.max(b.left, 0) > innerWidth * .9 && Math.min(b.bottom, innerHeight) - Math.max(b.top, 0) > innerHeight * .9; };
+  const modal = [...document.querySelectorAll("[aria-modal=true],dialog[open]")].filter((m) => m.getClientRects().length && getComputedStyle(m).visibility === "visible" && Number(getComputedStyle(m).opacity) > 0).pop();
+  const whole = modal && (modal.matches(":modal") || covers(modal));
+  const backs = new Set();
+  if (modal && !whole) for (const [x, y] of [[4, 4], [innerWidth - 4, 4], [4, innerHeight - 4], [innerWidth - 4, innerHeight - 4]])
+    for (let h = document.elementFromPoint(x, y); h && h !== document.body; h = h.parentElement) if (/fixed|absolute/.test(getComputedStyle(h).position) && covers(h)) backs.add(h);
+  window.__behindDialog = (e) => !!modal && !modal.contains(e) && (whole || [...backs].some((h) => !h.contains(e)));
+};
+// A box or switch is often drawn by its label while the field itself is hidden: the label is what a finger aims at.
+const aim = (e) => (/^(checkbox|radio|file)$/.test(e.type) && [...(e.labels || [])].find((l) => l.getBoundingClientRect().width > 2)) || e;
+// Runs in the page: null for a control nobody is shown now, else its name, key and place at entry.
+const controlInfo = (field0, skips) => {
+  const label0 = /^(checkbox|radio|file)$/.test(field0.type) && [...(field0.labels || [])].find((l) => l.getBoundingClientRect().width > 2);
+  const e = field0, at = label0 || e;
+  for (const s of skips) if (e.closest(s)) return { skipped: s };
+  const r = at.getBoundingClientRect(), cs = getComputedStyle(at), field = /^(INPUT|SELECT|TEXTAREA)$/.test(e.tagName);
+  if (r.width < 2 || r.height < 2 || cs.visibility !== "visible" || e.closest("[inert],[aria-hidden=true]")) return null;
+  // Closed: a skip link parked off the top or left, a drawer or sheet moved out by a transform, a fold of no height.
+  if (r.right + scrollX <= 1 || r.bottom + scrollY <= 1) return null;
+  const off = r.left >= innerWidth || r.top >= innerHeight;
+  for (let a = at; a && a !== document.body; a = a.parentElement) {
+    const s = getComputedStyle(a), b = a.getBoundingClientRect();
+    if (off && (s.transform !== "none" || (s.translate && s.translate !== "none")) && /fixed|absolute/.test(s.position) && (b.left >= innerWidth - 1 || b.top >= innerHeight - 1)) return null;
+    if ((b.height < 2 && /hidden|clip/.test(s.overflowY)) || (b.width < 2 && /hidden|clip/.test(s.overflowX))) return null;
+  }
+  if (e.matches(":disabled,[aria-disabled=true]")) return null;
+  for (let a = at; a; a = a.parentElement) if (Number(getComputedStyle(a).opacity) === 0 && !(a === e && field)) return null;
+  if (window.__behindDialog(e)) return null;
+  const label = field && e.labels && e.labels[0] ? e.labels[0].innerText : "";
+  const name = (e.getAttribute("aria-label") || label || e.innerText || e.getAttribute("placeholder") || e.getAttribute("title") || e.getAttribute("name") || e.id || "").replace(/\s+/g, " ").trim().slice(0, 40);
+  return { name: name || "<" + e.tagName.toLowerCase() + (e.getAttribute("class") ? " ." + e.getAttribute("class").trim().split(/\s+/)[0] : "") + ">",
+    key: e.tagName + "|" + (e.getAttribute("role") || "") + "|" + name, x: r.left + scrollX, y: r.top + scrollY };
+};
+// A script can scroll a box with hidden overflow, a finger cannot: remember those boxes, and look whether the tap moved one.
+const holdScroll = (e) => {
+  e.__held = [];
+  for (let a = e.parentElement; a; a = a.parentElement) {
+    const s = getComputedStyle(a), x = /hidden|clip/.test(s.overflowX), y = /hidden|clip/.test(s.overflowY);
+    if (a === document.body) { const h = getComputedStyle(document.documentElement); if (h.overflowX === "visible" && h.overflowY === "visible") { e.__held.push([document.scrollingElement, x, y, scrollX, scrollY]); continue; } }
+    if (x || y) e.__held.push([a, x, y, a.scrollLeft, a.scrollTop]);
+  }
+};
+const afterTap = (e) => {
+  const name = (n) => n.tagName.toLowerCase() + (n.id ? "#" + n.id : "") + (typeof n.className === "string" && n.className.trim() ? "." + n.className.trim().split(/\s+/)[0] : "");
+  const floats = (n) => { for (let a = n; a; a = a.parentElement) if (/fixed|sticky/.test(getComputedStyle(a).position)) return true; return false; };
+  const dots = [[.5, .5], [.2, .25], [.8, .25], [.2, .75], [.8, .75]], root = e.getRootNode();
+  const spot = () => [...e.getClientRects()].sort((a, b) => b.width * b.height - a.width * a.height)[0];
+  const alien = (hit) => hit && !e.contains(hit) && !hit.contains(e) && ![...(e.labels || [])].some((l) => l.contains(hit));
+  // A bar that floats over a control covers it only when no scrolling frees it; one too tall for that has had its middle tapped.
+  const freed = () => {
+    if (e.getBoundingClientRect().height > innerHeight / 2) return true;
+    const boxes = [document.scrollingElement]; for (let a = e.parentElement; a && a !== document.body; a = a.parentElement) if (/auto|scroll/.test(getComputedStyle(a).overflowY)) boxes.push(a);
+    for (const box of boxes) for (const by of [-.35, .35]) {
+      const was = box.scrollTop; box.scrollTop = was + by * innerHeight;
+      const r = spot(), ok = r && dots.every(([fx, fy]) => { const h = root.elementFromPoint(r.left + r.width * fx, r.top + r.height * fy); return h && !alien(h); });
+      box.scrollTop = was;
+      if (ok) return true;
+    }
+    return false;
+  };
+  let why = "";
+  for (const [a, x, y, l, t] of e.__held) if ((x && Math.abs(a.scrollLeft - l) > 1) || (y && Math.abs(a.scrollTop - t) > 1)) why = `out of reach: ${name(a)} hides it and does not scroll`;
+  if (!why) {
+    const r = spot(), over = new Map(), add = (hit) => over.set(name(hit), (over.get(name(hit)) || 0) + 1);
+    let floating = 0;
+    for (const [fx, fy] of dots) {
+      const hit = r && root.elementFromPoint(r.left + r.width * fx, r.top + r.height * fy);
+      if (!alien(hit)) continue;
+      if (floats(hit) && !floats(e)) floating++;
+      add(hit);
+    }
+    if (floating && freed()) over.clear();
+    // Paint that lets the tap through still hides the control: words or a solid box over it. A field's own floating label does.
+    if (r && !over.size && !/^(INPUT|SELECT|TEXTAREA|LABEL)$/.test(e.tagName)) {
+      const all = document.createElement("style"); all.textContent = "*{pointer-events:auto!important}"; document.head.append(all);
+      for (const [fx, fy] of dots) {
+        const x = r.left + r.width * fx, y = r.top + r.height * fy, hit = root.elementFromPoint(x, y);
+        if (!alien(hit) || (floats(hit) && !floats(e))) continue;
+        const s = getComputedStyle(hit), m = s.backgroundColor.match(/^rgba?\(([^)]+)\)/), v = m ? m[1].split(",").map(Number) : [0, 0, 0, 0];
+        const words = [...hit.childNodes].some((n) => { if (n.nodeType !== 3 || !n.data.trim()) return false; const g = document.createRange(); g.selectNodeContents(n);
+          return [...g.getClientRects()].some((b) => b.left <= x && b.right >= x && b.top <= y && b.bottom >= y); });
+        if (words || (v.length < 4 ? 1 : v[3]) > .5 || /^(IMG|VIDEO|CANVAS)$/.test(hit.tagName)) add(hit);
+      }
+      all.remove();
+    }
+    const n = [...over.values()].reduce((a, b) => a + b, 0);
+    if (n > 1) why = `covered at ${n} of 5 points by ${[...over.keys()].join(", ")}`;
+  }
+  for (const [a, x, y, l, t] of e.__held) { if (x) a.scrollLeft = l; if (y) a.scrollTop = t; }
+  delete e.__held;
+  return why;
+};
+// Text a person cannot read: cut by its box, on two lines inside a tag, on top of other text, or below a page that does not scroll.
+const textProblems = (skips) => {
+  const out = [], items = [], W = document.documentElement.clientWidth;
+  const short = (s) => '"' + s.replace(/\s+/g, " ").trim().slice(0, 40) + '"';
+  const skip = (n) => skips.some((s) => n.closest(s));
+  const wide = document.scrollingElement.scrollWidth - W, rootX = [document.documentElement, document.body].some((n) => /hidden|clip/.test(getComputedStyle(n).overflowX));
+  if (wide > 1 && !rootX) out.push(`the page scrolls ${Math.round(wide)}px sideways`);
+  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+    const p = n.parentElement;
+    if (!n.data.trim() || !p || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|OPTION)$/.test(p.tagName) || skip(p) || window.__behindDialog(p)) continue;
+    const box = p.getBoundingClientRect();
+    if (box.width < 2 || box.height < 2) continue;
+    let seen = getComputedStyle(p).visibility === "visible", fixed = false;
+    for (let a = p; a && seen; a = a.parentElement) { const s = getComputedStyle(a), b = a.getBoundingClientRect(); if (Number(s.opacity) === 0 || (b.height < 2 && /hidden|clip/.test(s.overflowY)) || (b.width < 2 && /hidden|clip/.test(s.overflowX))) seen = false; if (/fixed|sticky/.test(s.position)) fixed = true; }
+    if (!seen) continue;
+    const range = document.createRange(); range.selectNodeContents(n);
+    const rects = [...range.getClientRects()].filter((r) => r.width > 1 && r.height > 1);
+    if (rects.length) items.push({ n, p, rects, fixed });
+  }
+  for (const { n, p, rects } of items) {
+    let scrolls = false, held = false;
+    for (let a = p; a && a !== document.body; a = a.parentElement) {
+      const s = getComputedStyle(a);
+      if (/hidden|clip|auto|scroll/.test(s.overflowX)) held = true;
+      // Shortened words are fine in a list; on a small button they hide what the tap does.
+      if (s.textOverflow === "ellipsis" && a.scrollWidth > a.clientWidth + 1) {
+        const b = a.closest("button,[role=button],a[href]"), bs = b && getComputedStyle(b), all = b ? b.innerText.trim() : "";
+        if (b && all === a.innerText.trim() && all.length <= 30 && b.getBoundingClientRect().height < 72 && (!/^rgba\(.*, 0\)$|^transparent$/.test(bs.backgroundColor) || parseFloat(bs.borderTopWidth) > 0)) out.push(`text cut on its button: ${short(all)}`);
+      }
+      if (/auto|scroll/.test(s.overflowX + s.overflowY)) { scrolls = true; break; }
+      const hx = /hidden|clip/.test(s.overflowX), hy = /hidden|clip/.test(s.overflowY);
+      if ((!hx && !hy) || s.textOverflow === "ellipsis" || (s.webkitLineClamp && s.webkitLineClamp !== "none")) continue;
+      const b = a.getBoundingClientRect();
+      const cut = rects.find((r) => r.right > b.left && r.left < b.right && r.bottom > b.top && r.top < b.bottom
+        && ((hx && (r.left < b.left - 2 || r.right > b.right + 2)) || (hy && (r.top + r.height * .2 < b.top - 1 || r.bottom - r.height * .2 > b.bottom + 1))));
+      if (cut) { out.push(`text cut: ${short(n.data)}`); break; }
+    }
+    if (rootX && !held && rects.some((r) => r.left < W && r.right > W + 2 && r.right > 0)) out.push(`text runs off the screen: ${short(n.data)}`);
+    const root = [document.documentElement, document.body].some((x) => /hidden|clip/.test(getComputedStyle(x).overflowY));
+    if (!scrolls && root && rects[0].top > innerHeight && scrollY === 0) out.push(`text out of reach below a page that does not scroll: ${short(n.data)}`);
+  }
+  const tags = new Map();
+  for (const { p, rects } of items) for (let a = p, up = 0; a && up < 3; a = a.parentElement, up++) {
+    const s = getComputedStyle(a), text = (a.innerText || "").trim();
+    if (!text || text.length > 20 || /\n/.test(text) || a.querySelector("br")) break;
+    const painted = !/^rgba\(.*, 0\)$|^transparent$/.test(s.backgroundColor) || parseFloat(s.borderTopWidth) > 0;
+    if (!painted || !(parseFloat(s.borderTopLeftRadius) > 0) || a.getBoundingClientRect().height > 90) continue;
+    tags.set(a, [...(tags.get(a) || []), ...rects]); break;
+  }
+  for (const [a, rects] of tags) {
+    const lines = []; for (const r of rects) if (!lines.some((l) => Math.min(l.bottom, r.bottom) - Math.max(l.top, r.top) > Math.min(l.height, r.height) / 2)) lines.push(r);   // big and small words share a line
+    if (lines.length > 1) out.push(`text on ${lines.length} lines inside its tag or button: ${short(a.innerText)}`);
+  }
+  // The inner 60% of each line box, near what is really inked; a fixed bar over text that scrolls away is no overlap.
+  const inner = (r) => ({ l: r.left, r: r.right, t: r.top + r.height * .2, b: r.bottom - r.height * .2 });
+  const meet = (a, b) => { const w = Math.min(a.r, b.r) - Math.max(a.l, b.l), h = Math.min(a.b, b.b) - Math.max(a.t, b.t);
+    return w > 3 && h > 3 && w * h > .1 * Math.min((a.r - a.l) * (a.b - a.t), (b.r - b.l) * (b.b - b.t)) ? { x: Math.max(a.l, b.l) + w / 2, y: Math.max(a.t, b.t) + h / 2 } : null; };
+  const [sx, sy] = [scrollX, scrollY]; let tried = 0;
+  for (let i = 0; i < items.length; i++) for (let j = i + 1; j < items.length; j++) {
+    const A = items[i], B = items[j];
+    if (A.p === B.p || A.fixed !== B.fixed || tried > 60) continue;
+    let at = null; for (const a of A.rects) for (const b of B.rects) at = at || meet(inner(a), inner(b));
+    if (!at) continue;
+    tried++;
+    if (!A.fixed) window.scrollTo({ left: 0, top: at.y + sy - innerHeight / 2, behavior: "instant" });
+    const stack = document.elementsFromPoint(at.x + sx - scrollX, at.y + sy - scrollY), ia = stack.indexOf(A.p), ib = stack.indexOf(B.p);
+    window.scrollTo({ left: sx, top: sy, behavior: "instant" });
+    if (ia < 0 || ib < 0) continue;
+    const solid = stack.slice(Math.min(ia, ib), Math.max(ia, ib)).some((e) => { const s = getComputedStyle(e), m = s.backgroundColor.match(/^rgba?\(([^)]+)\)/), v = m ? m[1].split(",").map(Number) : [0, 0, 0, 0];
+      return s.backgroundImage !== "none" || (v.length < 4 ? 1 : v[3]) > .5 || /^(IMG|VIDEO|CANVAS)$/.test(e.tagName); });
+    if (!solid) out.push(`text on top of text: ${short(A.n.data)} and ${short(B.n.data)}`);
+  }
+  return [...new Set(out)];
+};
+async function phoneCheck(page, row) {
+  const skips = job.tapSkip.map((s) => s.css), found = [], used = new Set();
+  for (const frame of page.frames()) await frame.evaluate(armPhone).catch(() => null);
+  row.controls = []; row.problems.push(...await page.evaluate(textProblems, skips));
+  for (const frame of page.frames()) {
+    let els = []; try { els = await frame.locator(CONTROLS).elementHandles(); } catch { continue; }
+    for (const el of els) {
+      const info = await el.evaluate(controlInfo, skips).catch(() => null);
+      if (info && info.skipped) used.add(info.skipped); else if (info) found.push({ el, info, main: frame === page.mainFrame() });
+    }
+  }
+  const seen = {};
+  for (const { el: own, info, main } of found) {
+    row.regions++;
+    const el = (await own.evaluateHandle(aim)).asElement() || own;
+    await el.evaluate(holdScroll);
+    let why = "";
+    try { await el.click({ trial: true, timeout: 1500 }); }
+    catch (e) { const m = String(e.message), over = m.match(/(<[^>]*>)[^\n]*intercepts pointer events/g);
+      why = over ? "covered by " + over.pop().replace(/ (?:from .* )?intercepts pointer events/, "").slice(0, 90)
+        : /outside of the viewport/.test(m) ? "outside the screen, and scrolling does not bring it in" : /not visible/.test(m) ? "not visible" : /not stable/.test(m) ? "never stands still" : m.split("\n")[0].slice(0, 90); }
+    const more = await el.evaluate(afterTap).catch(() => "");
+    why = more.startsWith("out of reach") ? more : why || more;
+    if (why) { row.clipped++; row.problems.push(`"${info.name}" cannot be tapped: ${why}`); }
+    seen[info.key] = (seen[info.key] || 0) + 1;
+    if (main) row.controls.push({ key: info.key + "|" + seen[info.key], name: info.name, x: Math.round(info.x), y: Math.round(info.y) });
+  }
+  for (const s of used) row.notes.push(`not tapped: ${s} (${job.tapSkip.find((t) => t.css === s).why})`);
+}
+"""
+# The same check for a screen only the project's own Playwright test can reach (a signed-in page, a stand-in backend).
+PHONE_HELPER = ("// Written by bin/visual-check.py --phone-helper; do not edit. checkPhone(page) at the size and state the test has set.\n"
+                "const job = { tapSkip: [] };\n" + PHONE_JS + """
+export const PHONES = @@SIZES@@;
+export async function checkPhone(page, { state = "default", tapSkip = [] } = {}) {
+  job.tapSkip = tapSkip;
+  const { width, height } = page.viewportSize();
+  const row = { viewport: width + "x" + height, engine: page.context().browser().browserType().name(), state, before: false,
+    problems: [], notes: [], regions: 0, clipped: 0, minRegionInk: null, ink: 1, expectMissing: [] };
+  await phoneCheck(page, row);
+  return row;
+}
+""")
 NODE_RUNNER = r"""
 import { createRequire } from "node:module";
 import { readFileSync, mkdirSync, writeFileSync, openSync, writeSync, closeSync, renameSync, rmSync } from "node:fs";
@@ -64,7 +294,9 @@ const job = JSON.parse(readFileSync(process.argv[2], "utf8"));
 """ + LAUNCH_JS + r"""
 mkdirSync(job.outdir, { recursive: true });
 const browser = await launchChromium(job.playwright);
+const engines = { chromium: browser };
 try {
+if (job.phones) engines.webkit = await launchChromium(job.playwright, "webkit");
 const probe = await browser.newPage();
 // Ink share of a PNG: pixels differing from the most common colour by more than 8 on any channel, after an inset.
 // flatFrom is the first row of the bottom band whose every pixel is within 8 of the bottom-right pixel (height when none).
@@ -220,19 +452,20 @@ const clipped = (el) => {
   if ((clip(cs.overflowX) || clip(cs.overflowY)) && (el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1)) out.push("its own content is cut");
   return out.join("; ");
 };
+""" + PHONE_JS + r"""
 const rows = [];
-for (const vp of job.viewports) for (const st of job.states) {
-  const row = { viewport: vp, state: st.name, problems: [], notes: [], regions: 0, clipped: 0, minRegionInk: null, ink: 0, expectMissing: [] };
+async function checkOne({ vp, st, engine, url, before }) {
+  const row = { viewport: vp, engine, before, state: st.name, problems: [], notes: [], regions: 0, clipped: 0, minRegionInk: null, ink: 0, expectMissing: [] };
   const [w, h] = vp.split("x").map(Number);
   // reducedMotion: entrance animations finish at once, so a screenshot never catches a mid-fade frame.
-  const page = await browser.newPage({ viewport: { width: w, height: h }, deviceScaleFactor: 1, reducedMotion: "reduce" });
+  const page = await engines[engine].newPage({ viewport: { width: w, height: h }, deviceScaleFactor: 1, reducedMotion: "reduce", ...(job.phones ? { isMobile: true, hasTouch: true } : {}) });
   page.on("pageerror", (e) => row.problems.push("page error: " + e.message));
   // Set just before this check closes the page: a request still in flight then, such as a link prefetch, is cut off
   // by the check itself. A request the page aborted while it was open still counts.
   let closing = false;
   const abortedFetches = [];
   page.on("requestfailed", (r) => {
-    const why = r.failure()?.errorText || "unknown error";
+    const said = r.failure()?.errorText || "unknown error", why = /cancelled/i.test(said) ? "net::ERR_ABORTED" : said;   // WebKit's word for the same
     if (closing && why === "net::ERR_ABORTED") return;
     // A framework prefetches the pages a page links to and cancels those fetches freely, so an aborted fetch is judged
     // against the page's links just before closing: a fetch of anything else still counts.
@@ -255,11 +488,13 @@ for (const vp of job.viewports) for (const st of job.states) {
       const body = readFileSync(rt.file);
       await page.route(rt.glob, (route) => route.fulfill({ status: 200, contentType: rt.contentType, headers: { "access-control-allow-origin": "*" }, body }));
     }
-    await page.goto(job.url, { waitUntil: "load" });
+    const came = await page.goto(url, { waitUntil: "load" });
+    if (job.phones && came && came.status() >= 400) { row.problems.push(`the page answered ${came.status()}`); row.gone = true; }
     await waitAll();
     await page.waitForTimeout(job.settleMs);
     if (st.js) { await page.evaluate(st.js); await waitAll(); await page.waitForTimeout(job.settleMs); }
-    const file = join(job.outdir, `${vp}-${st.name}.png`);
+    const file = join(job.outdir, `${before ? "before-" : ""}${job.phones ? engine + "-" : ""}${vp}-${st.name}.png`);
+    if (job.phones && !waitFailed) await phoneCheck(page, row);
     // One screenshot holds at most job.maxPixels; past it Chromium fails to capture or the PNG fails to decode,
     // so name the page size and the fix instead of passing on a browser error.
     const [pw, ph] = await page.evaluate(() => {
@@ -329,10 +564,18 @@ for (const vp of job.viewports) for (const st of job.states) {
   }
   closing = true;
   await page.close();
-  rows.push(row);
+  return row;
 }
+const plan = [];
+for (const engine of Object.keys(engines)) for (const vp of job.viewports) for (const st of job.states) {
+  plan.push({ vp, st, engine, url: job.url, before: false });
+  if (job.against) plan.push({ vp, st, engine, url: job.against, before: true });
+}
+// Four pages at once at most, and only for --phones: a dozen rows a state would take minutes one by one.
+const next = plan.map((p, i) => [p, i]);
+await Promise.all(Array.from({ length: job.phones ? 4 : 1 }, async () => { for (let p = next.shift(); p; p = next.shift()) rows[p[1]] = await checkOne(p[0]); }));
 console.log(JSON.stringify({ rows }));
-} finally { await browser.close(); }
+} finally { for (const b of Object.values(engines)) await b.close(); }
 """
 
 
@@ -343,6 +586,81 @@ def to_url(target: str) -> str:
     if not p.is_file():
         raise SystemExit(f"not a file: {p}")
     return p.as_uri()
+
+
+def spec_rows(path: str, before: bool) -> list:
+    """The rows a project's own test wrote with checkPhone: every size in both engines for each state, or it is no check."""
+    rows = json.loads(Path(path).read_text(encoding="utf-8"))
+    have = {(r["engine"], r["viewport"], r["state"]) for r in rows}
+    gone = sorted({(e, v, s) for e in ("chromium", "webkit") for v in PHONES for s in {r["state"] for r in rows}} - have)
+    if not rows or gone:
+        raise ValueError(f"{path} lacks " + (", ".join(" ".join(g) for g in gone[:6]) if rows else "every row"))
+    return [dict(r, before=before) for r in rows]
+
+
+def named(pairs: list, flag: str) -> dict:
+    """{name: reason} of repeated NAME=REASON values; an exception without its reason is refused."""
+    out = {}
+    for pair in pairs:
+        name, sep, why = pair.rpartition("=")
+        if not sep or not name.strip() or not why.strip():
+            raise ValueError(f"{flag} needs NAME=REASON, got {pair!r}")
+        out[name.strip()] = why.strip()
+    return out
+
+
+def compare(rows: list, moved_ok: dict) -> list:
+    """The rows of the page itself, each with the controls that left the place they had before. Only a size that was fine before counts:
+    where a control could not be tapped, moving it is the repair."""
+    place = lambda r: (r["engine"], r["viewport"], r["state"])  # noqa: E731
+    before = {place(r): r for r in rows if r["before"]}
+    out = [r for r in rows if not r["before"]]
+    for row in out:
+        old = before.get(place(row))
+        if old is None:
+            if before:
+                row["notes"].append("new: the page before has no such state")
+            continue
+        # Words that were cut, wrapped or on top of others before are listed, not failed: the author did not break them. A control always fails.
+        was = [x for x in row["problems"] if x.startswith("text ") and x in old["problems"]]
+        row["problems"] = [x for x in row["problems"] if x not in was]
+        row["old_text"] = was
+        row["notes"] += ["there before too: " + x for x in was]
+        if old.get("gone") or not old.get("controls"):
+            row["problems"].append("the page before did not open or holds no control; leave --against out for a screen that is new")
+            continue
+        if old["clipped"]:
+            row["notes"].append("not compared: before the change a control could not be tapped here")
+            continue
+        now = {c["key"]: c for c in row.get("controls") or []}
+        row["compared"] = True
+        for c in old["controls"]:
+            here = now.get(c["key"])
+            shift = None if here is None else (here["x"] - c["x"], here["y"] - c["y"])
+            if shift and max(map(abs, shift)) <= 1:
+                continue
+            text = f'"{c["name"]}" ' + ("is gone" if here is None else "moved " + " and ".join(
+                f"{abs(d)}px {way}" for d, way in ((shift[0], "right" if shift[0] > 0 else "left"), (shift[1], "down" if shift[1] > 0 else "up")) if abs(d) > 1))
+            why = moved_ok.get(c["name"]) or (moved_ok.get("*") if here else None)   # a control that is gone is named by itself
+            row.setdefault("moved", {})[c["name"]] = (text.split('" ', 1)[1], why)
+            row["notes" if why else "problems"].append(text + (f" ({why})" if why else " against the page before"))
+    if before and out and not any(place(r) in before for r in out):
+        for row in out:
+            row["problems"].append("no state of the page before has this name, so nothing was compared")
+    return out
+
+
+def phone_line(rows: list, against: str) -> str:
+    """The one line the PR body carries (bin/pr-landing-gate.py reads it)."""
+    failing = sum(1 for r in rows if r["problems"])
+    moved = {n: m for r in rows for n, m in r.get("moved", {}).items()}
+    compared = sum(1 for r in rows if r.get("compared"))
+    shifts = "not compared" if not against else "; ".join(f"{n} {how} ({why or 'NOT NAMED'})" for n, (how, why) in sorted(moved.items())) or "none"
+    if against and compared < len(rows):
+        shifts += f" ({compared} of {len(rows)} rows compared; the others are new or had a control out of reach before)"
+    old = sorted({x for r in rows for x in r.get("old_text", [])})
+    return (f"Phones checked: {', '.join(PHONES)} in WebKit and Chromium; {len({r['state'] for r in rows})} states; "
+            f"{sum(r['regions'] for r in rows)} taps; {failing} of {len(rows)} rows failing; " + (f"text faults from before: {', '.join(old)}; " if old else "") + f"moved: {shifts}")
 
 
 def table(rows: list, out: Path) -> str:
@@ -357,11 +675,15 @@ def table(rows: list, out: Path) -> str:
         res = "PASS" if not r["problems"] else "FAIL: " + "; ".join(r["problems"])
         if r.get("notes"):
             res += "; note: " + "; ".join(r["notes"])
-        lines.append(f"| {r['viewport']} | {r['state']} | {r['ink'] * 100:.2f}% | {r['regions']} | {r['clipped']} | {mn} | {res} |")
+        lines.append(f"| {(r['engine'] + ' ') if r.get('controls') is not None else ''}{r['viewport']} | {r['state']} | {r['ink'] * 100:.2f}% | {r['regions']} | {r['clipped']} | {mn} | {res} |")
     return "\n".join(lines)
 
 
 def main(argv: list) -> int:
+    if argv[:1] == ["--phone-helper"] and len(argv) == 2:
+        Path(argv[1]).write_text(PHONE_HELPER.replace("@@SIZES@@", json.dumps([list(map(int, p.split("x"))) for p in PHONES])), encoding="utf-8")
+        print(argv[1])
+        return 0
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("artifact")
     ap.add_argument("--out", required=True)
@@ -375,6 +697,10 @@ def main(argv: list) -> int:
     ap.add_argument("--wait-for", action="append", default=[])
     ap.add_argument("--wait-timeout", type=int, default=30000)
     ap.add_argument("--route", action="append", default=[])
+    ap.add_argument("--phones", action="store_true")
+    ap.add_argument("--against", default="")
+    ap.add_argument("--moved", action="append", default=[])
+    ap.add_argument("--tap-skip", action="append", default=[])
     ap.add_argument("--split-hint", default="split it into smaller pages")
     a = ap.parse_args(argv)
     states = [{"name": "default", "js": ""}]
@@ -397,13 +723,33 @@ def main(argv: list) -> int:
         ctype = "application/json" if path.suffix == ".json" else (mimetypes.guess_type(path.name)[0] or "application/octet-stream")
         routes.append({"glob": glob, "file": str(path), "contentType": ctype})
     out = Path(a.out).resolve()
-    if len(a.viewport or [1]) * len(states) > MAX_ROWS:
+    try:
+        moved_ok, tap_skip = named(a.moved, "--moved"), named(a.tap_skip, "--tap-skip")
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        return 2
+    if a.phones and (a.viewport or len(states) > MAX_PHONE_STATES):
+        print(f"--phones brings its own sizes and takes at most {MAX_PHONE_STATES} states", file=sys.stderr)
+        return 2
+    if not a.phones and (a.against or a.moved or a.tap_skip):
+        print("--against, --moved and --tap-skip belong to --phones", file=sys.stderr)
+        return 2
+    if not a.phones and len(a.viewport or [1]) * len(states) > MAX_ROWS:
         print(f"{len(a.viewport or [1]) * len(states)} rows exceeds the cap of {MAX_ROWS}; split the check", file=sys.stderr)
         return 2
+    if a.phones and a.artifact.endswith(".json"):
+        try:
+            return report(spec_rows(a.artifact, False) + (spec_rows(a.against, True) if a.against else []), a, out, moved_ok)
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            print(f"not a result of checkPhone: {e}", file=sys.stderr)
+            return 2
     job = {
         "url": to_url(a.artifact),
         "outdir": str(out),
-        "viewports": a.viewport or ["1440x900"],
+        "phones": a.phones,
+        "against": to_url(a.against) if a.against else "",
+        "tapSkip": [{"css": css, "why": why} for css, why in tap_skip.items()],
+        "viewports": list(PHONES) if a.phones else a.viewport or ["1440x900"],
         "states": states,
         "regions": a.region,
         "visible": a.visible,
@@ -434,7 +780,25 @@ def main(argv: list) -> int:
     except (IndexError, ValueError, KeyError):
         print(proc.stdout + proc.stderr, file=sys.stderr)
         return 2
+    return report(rows, a, out, moved_ok)
+
+
+def report(rows: list, a, out: Path, moved_ok: dict) -> int:
+    if a.phones:
+        rows = compare(rows, moved_ok)
+        for row in rows:
+            if not row["regions"] and not row["problems"]:
+                row["problems"].append("no control found to tap")
     text = table(rows, out)
+    if a.phones:
+        text += "\n\n" + phone_line(rows, a.against)
+        try:   # side work: how often the check runs and what it finds, for the later look at real use
+            import orchestrator_log
+            orchestrator_log._append([dict(t="phones-check", at=int(time.time()), states=len({r["state"] for r in rows}), taps=sum(r["regions"] for r in rows),
+                                           failing=sum(1 for r in rows if r["problems"]), compared=bool(a.against), own_test=a.artifact.endswith(".json"))], orchestrator_log.log_path())
+        except Exception:  # noqa: BLE001 - a log that cannot be written never fails a check
+            pass
+    out.mkdir(parents=True, exist_ok=True)
     (out / "pass-table.md").write_text(text + "\n", encoding="utf-8")
     print(text)
     return 1 if any(r["problems"] for r in rows) else 0
