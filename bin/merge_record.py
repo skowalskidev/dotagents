@@ -4,7 +4,8 @@
 
   merge_record.py show  --repo o/n --pr N --head SHA                       PASS, or what is still open (exit 1)
   merge_record.py waive --repo o/n --pr N --head SHA --why "<reason>" [--order ID] [--rows "Review,Money"]
-                                          the live Orchestrator of the profile leaves open rows open, never one of money, access or data
+                                          the live Orchestrator of the profile leaves missing evidence open, never a
+                                          seen failure or a row of money, access or data
   merge_record.py waive --repo o/n --pr N --head SHA --owner --order ID    his own waiver: his logged merge order, checked,
                                           and only for the rows such an order covers
   merge_record.py take  --on MACHINE --repo o/n --pr N --head SHA          copy the results a worker's machine holds for it
@@ -26,7 +27,7 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 MERGE_RECORD_SCHEMA = 1  # bin/ask_audit.py counts by this record from the push that brought this line
-CUT = 200
+CUT, STAGE_CUT = 200, 1000
 
 
 def path():
@@ -34,26 +35,47 @@ def path():
     return Path(orchestrator_log.log_path()).with_name("landing-gates.jsonl")
 
 
-def rows():
-    """Every row, oldest first. No file is no result; one that cannot be read raises OSError."""
-    try:
-        lines = path().read_text(encoding="utf-8", errors="replace").splitlines()
-    except FileNotFoundError:
-        return []
-    out = []
-    for line in lines:
+KNOWN = ("PASS", "FAIL", "N/A", "WAIVED")
+UNREADABLE = "Unreadable line in the record of this commit: run the check again"
+
+
+def sound(row):
+    texts = all(row.get(k) is None or isinstance(row[k], str) for k in ("at", "repo", "branch", "tier", "source"))
+    lists = all(row.get(k) is None or isinstance(row[k], list) and all(isinstance(t, str) for t in row[k]) for k in ("rows", "seen", "no_agent"))
+    return (texts and lists and isinstance(row.get("result"), str) and row["result"] in KNOWN
+            and isinstance(row.get("pr") or "", (int, str)) and isinstance(row.get("waiver") or {}, dict))
+
+
+def parsed(text):
+    """The rows of a record's text, oldest first. A line about a commit that is torn or holds something else than a row is a FAIL
+    of its own there, until a newer run of the landing gate stands after it."""
+    out, last = [], ""
+    for line in text.splitlines():
         try:
             row = json.loads(line)
         except ValueError:
-            continue
-        if isinstance(row, dict) and isinstance(row.get("head"), str) and row.get("result"):
-            out.append(row)
-    return sorted(out, key=lambda r: str(r.get("at") or ""))
+            head = re.search(r'"head": ?"([0-9a-fA-F]{7,40})', line)
+            row = {"head": head[1]} if head else None
+        if not isinstance(row, dict) or not isinstance(row.get("head"), str):
+            continue  # a crash of the guard, or nothing that names a commit
+        if not sound(row):
+            row = {"at": last, "head": row["head"], "source": "gate", "result": "FAIL", "rows": [UNREADABLE], "seen": [], "no_agent": [UNREADABLE]}
+        last = max(last, row.get("at") or "")
+        out.append(row)
+    return sorted(out, key=lambda r: r.get("at") or "")
+
+
+def rows():
+    """Every row, oldest first. No file is no result; one that cannot be read raises OSError."""
+    try:
+        return parsed(path().read_text(encoding="utf-8", errors="replace"))
+    except FileNotFoundError:
+        return []
 
 
 def add(row):
     import orchestrator_log
-    row = {"at": orchestrator_log._now(), **row}
+    row = {"at": orchestrator_log._now(), **({"head": row["head"]} if "head" in row else {}), **row}  # the commit first: a line cut short still names it
     if row.get("source") in ("gate", "stages") and "from" not in row:  # who ran the check, so it cannot also wave it through
         row = {"terminal": os.environ.get("HC_TERMINAL_ID", ""), "session": os.environ.get("CLAUDE_CODE_SESSION_ID", ""), **row}
     orchestrator_log._append([row], str(path()))
@@ -83,25 +105,48 @@ def about(found, repo, pr, head):
             and (not r.get("pr") or not pr or str(r["pr"]) == str(pr))]
 
 
-def judge(found, repo, pr, head, before=""):
-    """(True, []) when this commit may merge; else (False, what is open), and an empty list means no result at all.
+def stands(waiver, repo, pr, head):
+    """Is this waiver his: does the decision ledger hold, now, his signed merge order for this pull request under its id?"""
+    if not waiver.get("order") or not waiver.get("root") or not pr:
+        return False
+    try:
+        return bool(order_for(waiver["root"], waiver["order"], repo, pr, head))
+    except (SystemExit, OSError, ValueError, KeyError, TypeError):
+        return False
 
-    The newest landing-gate run and the newest stage result each have to pass: one never hides what the other found."""
+
+def left_open(mine, repo, pr, head):
+    """The row texts somebody who may do so left open. Judged again at the merge: a waiver covers no row it could not cover when written."""
+    out = set()
+    for r in (r for r in mine if r["result"] == "WAIVED"):
+        waiver, texts = r.get("waiver") or {}, r.get("rows") or []
+        if waiver.get("by") == "owner":
+            out |= set(covered_by_order(mine, texts)) if stands(waiver, repo, pr, head) else set()
+        else:
+            out |= set(texts) - set(no_agent(mine, texts))
+    return out
+
+
+def judge(found, repo, pr, head, before=""):
+    """(True, []) when this commit may merge; else (False, what is open), and an empty list means the landing gate never ran on it.
+
+    The newest landing-gate run decides, and the newest stage result beside it can only add to what is open: no stage result
+    replaces the run or hides what it found. An N/A of the stages is no result; with his signed order it ends an older list of
+    stages that did not run, and nothing else."""
     import ship_evidence
     mine = [r for r in about(found, repo, pr, head) if not before or str(r.get("at") or "") <= before]
-    newest = {r.get("source") or "gate": r for r in mine if r["result"] in ("PASS", "FAIL", "N/A")}
-    if not newest:
-        return False, []
-    left = {t for r in mine if r["result"] == "WAIVED" for t in r.get("rows") or []}
-    open_, stages = [], newest.get("stages") or {}
-    waiver = stages.get("waiver") or {}
-    if waiver and not waiver.get("order"):
-        return True, []  # his own typed words let the whole check go (hooks/intent-ledger.sh gate proved them)
-    for row in newest.values():
-        if row["result"] == "FAIL":
-            open_ += row.get("rows") or [f"{row.get('missing') or 'some'} rows, names not kept: run the check again"]
-        elif row["result"] == "N/A" and not row.get("waiver"):
-            open_ += short(["Not checked: " + " ".join(row.get("rows") or [])])
+    pr = pr or next((r["pr"] for r in mine if r.get("pr")), "")
+    gate, stages = {}, {}
+    for row in mine:
+        if row["result"] in ("PASS", "FAIL"):
+            if row.get("source") == "stages":
+                stages = row
+            else:
+                gate = row
+        elif row["result"] == "N/A" and stages.get("result") == "FAIL" and only_not_run(stages) and stands(row.get("waiver") or {}, repo, pr, head):
+            stages = {}
+    open_ = [t for row in (gate, stages) if row.get("result") == "FAIL"
+             for t in row.get("rows") or [f"{row.get('missing') or 'some'} rows, names not kept: run the check again"]]
     rank = ship_evidence.TIER_RANK
     if stages.get("result") == "PASS" and stages.get("branch"):
         asked = [r["tier"] for r in found if r.get("branch") == stages["branch"] and r.get("tier") in rank
@@ -109,8 +154,9 @@ def judge(found, repo, pr, head, before=""):
         most = max(asked, key=rank.get, default="")
         if most and rank.get(stages.get("tier"), -1) < rank[most]:
             open_.append(f"Tier: the PASS is {stages.get('tier') or 'without a tier'}, below {most}, the tier recorded for this branch")
+    left = left_open(mine, repo, pr, head) if open_ else set()
     open_ = [t for t in dict.fromkeys(open_) if t not in left]
-    return not open_, open_
+    return bool(gate) and not open_, open_
 
 
 def names(texts):
@@ -119,8 +165,9 @@ def names(texts):
 
 # --- who leaves a row open -----------------------------------------------------------------------------------------
 def my_role(repo):
-    """(this terminal's own role, is it the live Orchestrator of the repository's profile, that profile). Read from the live
-    terminals and never typed; a terminal somebody started that has no role is a "worker". None when the roles cannot be read."""
+    """(this terminal's own role, is it the live Orchestrator of the repository's profile, that profile). Which terminal this is
+    comes from HC_TERMINAL_ID, a variable a command can set, so `waive` also compares the sessions (terminal_session); the role
+    comes from the live terminals. One that somebody started without a role is a "worker". None when the roles cannot be read."""
     import agent_roles
     import boundaries
     live = agent_roles.seats()
@@ -138,6 +185,19 @@ def my_role(repo):
     return role, role == "orchestrator" and me["address"] in live["tops"] and me.get("scope") == "project" and same, profile
 
 
+def terminal_session(address):
+    """The Claude session that runs in this terminal now, or "" when it cannot be read (another host, no such program)."""
+    import machine_allocator
+    import session_park
+    import subprocess
+    try:
+        got = machine_allocator.run_hc(["hc", "get", address, "--json"], capture_output=True, text=True, timeout=5)
+        pid = json.loads(got.stdout)["pid"] if got.returncode == 0 else 0
+        return session_park.claude_session([pid, *session_park.descendants(pid)])[0] or "" if pid else ""
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return ""
+
+
 def i_recorded(found, repo, pr, head):
     """Did this terminal or session write a FAIL on this commit itself?"""
     mine = {os.environ.get("HC_TERMINAL_ID"), os.environ.get("CLAUDE_CODE_SESSION_ID")} - {None, ""}
@@ -145,10 +205,9 @@ def i_recorded(found, repo, pr, head):
 
 
 def order_for(root, ident, repo, pr, head):
-    """His logged merge order for exactly this pull request, or SystemExit with what is wrong."""
+    """His logged merge order for exactly this pull request, or SystemExit with what is wrong. `root` holds the project's ledger."""
     import decision_ledger
     import monitoring_only
-    root = decision_ledger.root_of(root)
     order = decision_ledger.waiver_order(root, ident)
     if not order:
         raise SystemExit(f"merge_record: {ident} is no live merge order of his here (bin/decision_ledger.py list shows them)")
@@ -160,6 +219,11 @@ def order_for(root, ident, repo, pr, head):
     return order
 
 
+def ledger_root(folder):
+    import decision_ledger
+    return str(decision_ledger.root_of(folder))
+
+
 def landing_gate():
     import importlib.util
     spec = importlib.util.spec_from_file_location("_pr_landing_gate", HERE / "pr-landing-gate.py")
@@ -168,18 +232,36 @@ def landing_gate():
     return gate
 
 
-def no_agent(texts):
-    """The open rows no agent leaves open: money, access and data and a reader's open finding, as
-    bin/pr-landing-gate.py lists them, and a check that never looked at them (no names kept, not checked, a lower tier)."""
-    gate = landing_gate()
-    return [t for t in texts if t.split(":", 1)[0] in gate.NO_AGENT_ROWS + ("Not checked", "Tier") or "names not kept" in t
-            or any(part in t for part in gate.NO_AGENT_PARTS)]
+def marks(mine):
+    """(rows seen to fail, rows the gate marked for no agent, rows without a mark) of the landing-gate runs on this commit."""
+    runs = [r for r in mine if r["result"] == "FAIL" and r.get("source") != "stages"]
+    return ({t for r in runs for t in r.get("seen") or []}, {t for r in runs for t in r.get("no_agent") or []},
+            {t for r in runs if r.get("seen") is None for t in r.get("rows") or []})
 
 
-def covered_by_order(texts):
-    """What his merge order alone covers: the evidence rows and text lines bin/pr-landing-gate.py names, never a failed scenario."""
-    gate = landing_gate()
-    return [t for t in texts if t.split(":", 1)[0] in gate.EVIDENCE_ROWS + gate.TEXT_LINE_ROWS
+NOT_RUN = re.compile(r"Stages: (?:(?:hotfix|light|standard|deep) )?Not run: (?:sk:)?[a-z]+(?:-[a-z]+)+(?:, ?(?:sk:)?[a-z]+(?:-[a-z]+)+)*\.?"
+                     r"(?:; stood in for by the open PR: [\w:, -]+)?", re.I)
+
+
+def only_not_run(row):
+    """Does a stage result say which stages did not run, and nothing more? Every other sentence in it may be a failure somebody saw."""
+    return bool(row.get("rows")) and all(NOT_RUN.fullmatch(t) and len(t) < STAGE_CUT for t in row["rows"])
+
+
+def no_agent(mine, texts):
+    """The open rows no agent leaves open: what was seen to fail; money, access, data and a reader's open finding, as
+    bin/pr-landing-gate.py marks them; a stage result that says more than what did not run; and a check that never looked (no
+    names or marks kept, a lower tier)."""
+    seen, marked, bare = marks(mine)
+    listed = set(landing_gate().no_agent_rows(texts))
+    return [t for t in texts if t in seen | marked | bare | listed or t.startswith("Tier:") or "names not kept" in t
+            or t.startswith("Stages:") and not only_not_run({"rows": [t]})]
+
+
+def covered_by_order(mine, texts):
+    """What his merge order alone covers: the evidence rows and text lines bin/pr-landing-gate.py names, never what was seen to fail."""
+    gate, (seen, _, _) = landing_gate(), marks(mine)
+    return [t for t in texts if t.split(":", 1)[0] in gate.EVIDENCE_ROWS + gate.TEXT_LINE_ROWS and t not in seen
             and gate.FOUND not in t and gate.REGRESSED not in t]
 
 
@@ -189,6 +271,11 @@ def waive(a):
         print("merge_record: the roles of the live agents cannot be read, so no waiver is written. Run it again when `hc ls` answers", file=sys.stderr)
         return 2
     (role, decides, profile), found = read, rows()
+    here, session = os.environ.get("HC_TERMINAL_ID", ""), os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    runs = terminal_session(here) if here and session else ""
+    if runs and runs != session:
+        print(f"merge_record: terminal {here} runs another session than this one, so its role is not yours and no waiver is written", file=sys.stderr)
+        return 2
     own = i_recorded(found, a.repo, a.pr, a.head)
     if not decides and (role == "worker" or own or not a.owner):
         print(f"merge_record: this {role} may not leave rows open" + (", and it recorded the FAIL itself" if own else "")
@@ -204,26 +291,28 @@ def waive(a):
     if strange:
         print(f"merge_record: not open: {', '.join(strange)}. Open: {', '.join(names(open_))}", file=sys.stderr)
         return 2
-    chosen = [t for t in open_ if not wanted or t.split(":", 1)[0].casefold() in wanted]
-    order = order_for(a.root, a.order, a.repo, a.pr, a.head) if a.order else {}
+    chosen, mine = [t for t in open_ if not wanted or t.split(":", 1)[0].casefold() in wanted], about(found, a.repo, a.pr, a.head)
+    root = ledger_root(a.root) if a.order else ""
+    order = order_for(root, a.order, a.repo, a.pr, a.head) if a.order else {}
     if a.owner:
         if not order:
             print("merge_record: his waiver names his logged order: --order ID", file=sys.stderr)
             return 2
-        beyond = [t for t in chosen if t not in covered_by_order(chosen)]
+        beyond = [t for t in chosen if t not in covered_by_order(mine, chosen)]
         if beyond:
             print(f"merge_record: his merge order does not cover: {', '.join(names(beyond))}. Finish them, or the Orchestrator "
                   "decides with --why; it is then recorded as its own", file=sys.stderr)
             return 2
-    elif no_agent(chosen):
-        print(f"merge_record: no agent leaves open a row of money, access or data, or a reader's open finding: {', '.join(names(no_agent(chosen)))}. Finish it and run "
-              "the check again, or he decides; name the others with --rows", file=sys.stderr)
+    elif beyond := no_agent(mine, chosen):
+        print(f"merge_record: no agent leaves open what was seen to fail, a row of money, access or data, or a reader's open finding: "
+              f"{', '.join(names(beyond))}. Finish it and run the check again; name the others with --rows. A stage row counts as "
+              "missing only when it reads \"Not run: <stage>, <stage>\" and nothing else", file=sys.stderr)
         return 2
     elif len(a.why.split()) < 3:
         print("merge_record: say why these rows stay open: --why \"<reason>\"", file=sys.stderr)
         return 2
     row = add({"repo": a.repo, "pr": a.pr, "head": a.head, "source": "waiver", "result": "WAIVED", "rows": chosen, "waiver": {
-        "by": "owner" if a.owner else role, "terminal": os.environ.get("HC_TERMINAL_ID", ""), "order": a.order,
+        "by": "owner" if a.owner else role, "terminal": os.environ.get("HC_TERMINAL_ID", ""), "order": a.order, "root": root,
         "why": " ".join((order.get("quote", "") if a.owner else a.why).split())[:300]}})
     print(f"recorded: {row['waiver']['by']} leaves open on {a.repo}#{a.pr} at {a.head[:12]}: {', '.join(names(chosen))}")
     return 0
@@ -246,14 +335,9 @@ def take(a):
         return 3
     here, new = about(rows(), a.repo, a.pr, a.head), 0
     known = {(r.get("at"), r.get("source") or "gate", r["result"]) for r in here}
-    for line in got.stdout.splitlines():
-        try:
-            row = json.loads(line)
-            wanted = (row["result"] in ("PASS", "FAIL") and row.get("repo") and about([row], a.repo, a.pr, a.head)
-                      and (row["at"], row.get("source") or "gate", row["result"]) not in known)
-        except (ValueError, KeyError, TypeError, AttributeError):
-            continue
-        if wanted:
+    for row in about(parsed(got.stdout), a.repo, a.pr, a.head):
+        if row["result"] in ("PASS", "FAIL") and (row.get("repo") or row.get("rows") == [UNREADABLE]) \
+                and (row.get("at"), row.get("source") or "gate", row["result"]) not in known:
             add({**row, "from": a.on})
             new += 1
     print(f"{new} results taken from {a.on}")
@@ -268,12 +352,15 @@ def show(a):
 
 
 def stages(a):
-    """One gate line of an evidence file, called by hooks/intent-ledger.sh gate once the line is written."""
+    """One gate line of an evidence file, called by hooks/intent-ledger.sh gate once the line is written. Nothing here is proof:
+    judge() counts a PASS only beside a landing-gate PASS, and a waiver only with his signed order."""
     import monitoring_only
     said = re.search(r"waived by Simon:(.*?)(?:\[order ([\w-]+)\s*\]|$)", a.reason) if a.status == "N/A" else None
     add({"repo": monitoring_only.origin_slug(a.root), "branch": a.branch, "head": a.head, "source": "stages", "tier": a.tier,
-         "result": "FAIL" if a.status == "BLOCKED" else a.status, "rows": [] if a.status == "PASS" else short(["Stages: " + a.reason], 1000),
-         **({"waiver": {"by": "owner", "order": said[2] or "", "why": " ".join(said[1].split())[:300]}} if said else {})})
+         "result": "FAIL" if a.status == "BLOCKED" else a.status, "rows": [] if a.status == "PASS" else short(["Stages: " + a.reason], STAGE_CUT),
+         **({"waiver": {"by": "owner", "order": said[2] or "", "root": ledger_root(a.root) if said[2] else "", "why": " ".join(said[1].split())[:300]}} if said else {})})
+    if said and not said[2]:
+        print("merge_record: a merge reads no waiver without his signed order: end the reason with [order <id>]", file=sys.stderr)
     return 0
 
 

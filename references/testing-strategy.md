@@ -325,6 +325,8 @@ and stop running the waived stages on that PR. The gate refuses a quote that is 
 the record covers the branch's later heads until one touches a money, auth, stored-data or native path.
 CI, required hooks, spend approval and read-only production still hold.
 TEST: every waiver record quotes words from the ledger's asks.
+**DO end the reason with `[order <id>]` when he ordered the merge:** the merge itself reads no waiver without his signed order
+for that pull request, and the landing gate still has to pass (`references/parallelization.md` § Worker ready claims).
 
 ### A merge order waives evidence-only rows
 

@@ -1320,8 +1320,8 @@ class LoopsAndJudgesReallyRan(unittest.TestCase):
             row = lambda n, result, s=-90, **more: merge_record.add({"at": at(s), "repo": "o/shop", "pr": n, "head": heads[n], "result": result, **more})  # noqa: E731
             row(12, "PASS")
             row(13, "FAIL", rows=["Money: missing"])
-            row(14, "FAIL", rows=["Money: missing"])
-            row(14, "WAIVED", -80, source="waiver", rows=["Money: missing"])
+            row(14, "FAIL", rows=["Reuse: no table"], seen=[])
+            row(14, "WAIVED", -80, source="waiver", rows=["Reuse: no table"])
             row(15, "PASS", s=-10)  # written after the merge
             for s, repo in ((-50, "o/shop"), (-40, "o/tool"), (-8 * 86400, "o/shop")):
                 merge_record.add({"at": at(s), "event": "merge-record-crash", "repo": repo, "pr": "16", "error": "KeyError"})

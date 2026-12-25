@@ -14,6 +14,9 @@ WHY: 25 Dec 2026, 27 of 34 merges carried no check on the merged commit; no guar
 PreToolUse (Bash, Agent, Task and Codex's own names) and the prompt (`merge-record-guard.py context`) also carry quiet advice
 on a wait for another pull request to merge first; it never denies.
 
+`ssh`, `hc run`, `hc exec`, `bash -c`, `eval` and the like are read like the command itself. A repository or number behind a
+`$` is refused: write it out. NOT seen: a merge inside a script file, an alias, a program (`python3 -c`), a heredoc fed to a
+shell, an address that is one variable, a GraphQL file that cannot be read here in a command that never says merge, the web page.
 A command that is no merge costs one text search. A record that cannot be read holds the merge; malformed hook input passes. A crash
 in here lets the merge through and leaves one row `merge-record-crash`, which the daily count (bin/ask_audit.py) names.
 """
@@ -28,12 +31,14 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 BIN = HERE.parent / "bin"
-MAYBE = re.compile(r"\bmerge\b|(?:enqueue|merge)PullRequest|enablePullRequestAutoMerge")
-API_MERGE = re.compile(r"(?:^|/)repos/([^/\s]+/[^/\s]+)/pulls/(\d+)/merge/?$")
+MAYBE = re.compile(r"\bmerge\b|(?:enqueue|merge)PullRequest|enablePullRequestAutoMerge|graphql")
+API_MERGE = re.compile(r"(?:^|/)repos/(.+?)/pulls/([^/\s]+)/merge/?$")
+UNKNOWN = re.compile(r"[$`\x00]|\{\}")  # what only the shell fills in: a variable, a substitution, xargs' {}
 GRAPHQL_MERGE = re.compile(r"\b(?:enqueuePullRequest|mergePullRequest|enablePullRequestAutoMerge)\b")
 PULL_URL = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
 SHA = re.compile(r"(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])")
 TAKES_VALUE = {"-R", "--repo", "--match-head-commit", "-b", "--body", "-F", "--body-file", "-t", "--subject", "-A", "--author-email"}
+SSH_VALUE, HC_VALUE = set("BbcDEeFIiJLlmOoPpQRSWw"), {"--name", "--cwd", "--on", "--label", "--parent", "--timeout", "--env"}
 
 
 def hc_texts(command: str) -> list:
@@ -66,6 +71,9 @@ def gh_merge(words):
     """{pr, repo, head} of one `gh pr merge`, or None. `gh pr -R o/n merge` is the same command."""
     found, plain, i = {"pr": "", "repo": "", "head": ""}, [], 1
     while i < len(words):
+        short = re.match(r"-[dmrs]*[RbFtA]", words[i])  # `-Ro/shop`, `-sR o/shop`
+        if short:
+            words = words[:i] + [short[0][:1] + short[0][-1]] + ([words[i][short.end():].removeprefix("=")] if words[i][short.end():] else []) + words[i + 1:]
         name, eq, value = words[i].partition("=")
         if name in TAKES_VALUE and words[i].startswith("-"):
             if not eq:
@@ -86,14 +94,34 @@ def gh_merge(words):
         url = PULL_URL.search(plain[2])
         if url:
             found.update(repo=url[1], pr=url[2])
-        elif plain[2].lstrip("#").isdecimal():
+        elif plain[2].lstrip("#").isdecimal() or UNKNOWN.search(plain[2]):
             found["pr"] = plain[2].lstrip("#")
     return found
 
 
-def api_merge(words):
+def query_file(words, cwd, command):
+    """The text of the file a GraphQL call reads its query from. One that cannot be read here counts by what the whole command
+    says, and as a merge when that names one."""
+    text = ""
+    for i, word in enumerate(words):
+        name = words[i + 1] if word == "--input" and i + 1 < len(words) else re.sub(r"^(?:-[dF]|[^@]*=)?@", "", word) if "@" in word else ""
+        if not name or name == word:
+            continue
+        try:
+            if name == "-" or UNKNOWN.search(name) or cwd is None:
+                raise OSError
+            with open(os.path.join(cwd, os.path.expanduser(name)), encoding="utf-8", errors="replace") as fh:
+                text += " " + fh.read(200_000)
+        except OSError:
+            text += " " + (command if GRAPHQL_MERGE.search(command) else "mergePullRequest" if re.search(r"merge|enqueue", command, re.I) else "")
+    return text
+
+
+def api_merge(words, cwd, command):
     """{pr, repo, head} of a merge through the API, or None. The same address read with GET only asks whether it is merged."""
     text = " ".join(words[1:])
+    if any("graphql" in w for w in words[1:]):
+        text += query_file(words[1:], cwd, command)
     head = SHA.search(text)
     head = head[0] if head else ""
     if GRAPHQL_MERGE.search(text):
@@ -101,29 +129,55 @@ def api_merge(words):
     for word in words[1:]:
         hit = API_MERGE.search(word)
         if hit and re.search(r"(?:^|\s)(?:-X\s*|--method[ =]|--request[ =])[\"']?PUT\b", text, re.I):
-            return {"pr": hit[2], "repo": "" if "{" in hit[1] else hit[1], "head": head}
+            return {"pr": hit[2], "repo": "" if "{owner}" in hit[1] else hit[1], "head": head}
     return None
 
 
-def merges(P, cmds, cwd, depth=0):
-    """Every merge the command would run, with the folder it runs in. Text that only mentions one is no command."""
+def carried(P, words, cwd):
+    """(what `ssh` or `hc run|exec` runs, its folder or None on another machine), else (None, cwd). `hc run` takes one line for a
+    shell or a program with its arguments; the task text of a template or an agent is an argument, no command."""
+    base = os.path.basename(words[0]) if words else ""
+    if base == "ssh":
+        i = 1
+        while i < len(words) and words[i].startswith("-"):
+            i += 2 if words[i][-1] in SSH_VALUE and not set(words[i][1:-1]) & SSH_VALUE else 1
+        return P.parse(" ".join(words[i + 1:])), None
+    if base == "hc" and words[1:2] in (["run"], ["exec"]):
+        i = 2
+        while i < len(words) and words[i].startswith("-"):
+            if words[i].split("=")[0] == "--on":
+                cwd = None
+            i += 2 if words[i] in HC_VALUE else 1
+        rest = words[i:]
+        if len(rest) == 1:
+            return P.parse(rest[0]), cwd
+        cmd = P.Cmd()
+        cmd.words = [(w, True) for w in rest]
+        return [cmd], cwd
+    return None, cwd
+
+
+def merges(P, cmds, cwd, command="", depth=0):
+    """Every merge the command would run, with the folder it runs in (None on another machine). Text that only mentions one is no
+    command."""
     out = []
     for cmd in cmds:
         texts = cmd.texts()
         words = P.effective(texts)[0]
-        if words and os.path.basename(words[0]) not in ("gh", "curl") and texts and os.path.basename(texts[0]) in P.WRAPPERS:
-            at = next((i for i, w in enumerate(words) if os.path.basename(w) in ("gh", "curl")), None)
+        if words and os.path.basename(words[0]) not in ("gh", "curl", "ssh", "hc") and texts and os.path.basename(texts[0]) in P.WRAPPERS:
+            at = next((i for i, w in enumerate(words) if os.path.basename(w) in ("gh", "curl", "ssh", "hc")), None)
             words = words[at:] if at is not None else words  # `timeout 60s gh ...`, `xargs -I {} gh ...`
         base = os.path.basename(words[0]) if words else ""
-        if base == "cd" and len(words) > 1:
+        if base == "cd" and len(words) > 1 and cwd is not None:
             cwd = os.path.normpath(os.path.join(cwd, os.path.expanduser(words[1])))
-        found = gh_merge(words) if base == "gh" and "api" not in words[1:2] else api_merge(words) if base in ("gh", "curl") else None
+        found = gh_merge(words) if base == "gh" and "api" not in words[1:2] else api_merge(words, cwd, command) if base in ("gh", "curl") else None
         if found:
             named = next((t[len("GH_REPO="):] for t in texts if t.startswith("GH_REPO=")), "")
             out.append({**found, "repo": found["repo"] or slug(named), "cwd": cwd})
         body = P.shell_body(words)
-        for group in ([P.parse(body)] if body else []) + list(cmd.substs):
-            out += merges(P, group, cwd, depth + 1) if depth < 6 else []
+        inner, there = carried(P, words, cwd)
+        for group, where in ([(P.parse(body), cwd)] if body else []) + ([(inner, there)] if inner else []) + [(g, cwd) for g in cmd.substs]:
+            out += merges(P, group, where, command, depth + 1) if depth < 6 else []
     return out
 
 
@@ -160,29 +214,36 @@ def problem(merge, found):
     import merge_record
     import monitoring_only
     repo, pr, head = merge["repo"], merge["pr"], merge["head"]
-    repo = repo or ("" if merge.get("any") else monitoring_only.origin_slug(merge["cwd"]))
+    here = merge["cwd"] is not None
+    repo = repo or ("" if merge.get("any") or not here else monitoring_only.origin_slug(merge["cwd"]))
+    write_out = ("the command hides which pull request this is, so no check can be read for it. Write the number and repository out: "
+                 "`gh pr merge <number> -R <owner/name> --match-head-commit <full commit>`")
+    if not merge.get("any") and (UNKNOWN.search(repo) or not repo and not here):
+        return write_out
     mine = merge_record.about(found, repo, pr, head) if head else []
     if not merge.get("any") and not mine and not any((r.get("repo") or "").casefold() == repo.casefold() for r in found):
         import obligations
         if not repo or not any(d["repo"].casefold() == repo.casefold() for d in obligations.product_inventories(merge_record.path().parent)):
             return ""
+    if UNKNOWN.search(pr):
+        return write_out
     repo = repo or next((r["repo"] for r in mine if r.get("repo")), "<owner/name>")
     pr = pr or next((str(r["pr"]) for r in mine if r.get("pr")), "<number>")
     if not head:
-        last = next((r["head"] for r in reversed(found) if str(r.get("pr")) == pr and r.get("repo", "").casefold() == repo.casefold()), "<full commit>")
+        last = next((r["head"] for r in reversed(found) if str(r.get("pr")) == pr and (r.get("repo") or "").casefold() == repo.casefold()), "<full commit>")
         return (f"#{pr}: the command names no commit, so no check can be read for it. Merge with "
                 f"`gh pr merge {pr} -R {repo} --match-head-commit {last}` (newest commit checked here)")
     passed, open_ = merge_record.judge(found, repo, pr if pr.isdecimal() else "", head)
     record = "python3 ~/.agents/bin/merge_record.py"
     where = f"--repo {repo} --pr {pr} --head {head}"
     if passed:
-        gap = feature_gap(mine, merge)
+        gap = feature_gap(mine, merge) if here else ""
         return f"#{pr} at {head[:12]}: {gap}. Prove it on this commit, then run its gate again" if gap else ""
     if not open_:
         return (f"#{pr} at {head[:12]} has no check result. Record one: `python3 ~/.agents/bin/pr-landing-gate.py --repo {repo} --pr {pr}`"
                 f" (a worker checked it on another machine: `{record} take --on <machine> {where}`)")
     return (f"#{pr} at {head[:12]}, open: {'; '.join(t[:110] for t in open_[:6])}{f' and {len(open_) - 6} more' if len(open_) > 6 else ''}. "
-            f"Finish them and run the check again, or the Orchestrator records the decision to leave them (never money, access or data): "
+            f"Finish them and run the check again, or the Orchestrator records the decision to leave them (never money, access, data or what failed): "
             f"`{record} waive {where} --why \"<reason>\"`")
 
 
@@ -191,7 +252,7 @@ def held(command, cwd):
     if not MAYBE.search(command) or not re.search(r"\bgh\b|\bcurl\b", command):
         return []
     P = load("secret_echo_guard", HERE / "secret-echo-guard.py")
-    todo = merges(P, P.parse(command), cwd)
+    todo = merges(P, P.parse(command), cwd, command)
     if not todo:
         return []
     sys.path.insert(0, str(BIN))

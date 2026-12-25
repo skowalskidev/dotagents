@@ -84,7 +84,8 @@
 #                                 (exit 2 otherwise); an N/A reason "waived by Simon: <quote>" records
 #                                 only when the quote is in an ask of this ledger, or, written
 #                                 "waived by Simon: <quote> [order <id>]", in that logged merge order
-#                                 (bin/decision_ledger.py quote <id>), and it also covers
+#                                 (bin/decision_ledger.py quote <id>; a merge reads no other
+#                                 waiver, hooks/merge-record-guard.py), and it also covers
 #                                 the branch's later heads whose delta touches no Deep path;
 #                                 PASS for a branch with an open PR records only when
 #                                 bin/pr-landing-gate.py passes on the fetched PR and
