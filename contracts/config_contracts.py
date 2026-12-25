@@ -354,6 +354,7 @@ CONTRACTS: dict[str, dict] = {
             "A thing that turned up or went away is noted once; `status` shows since when.",
             "A check that belongs to the profile runs on the one machine that holds the turn. Of 8 callers at one moment 1 gets it; a holder that wakes up after its end gets CF001 on every write, also before anybody took over (Turns).",
             "Without a config database, or while it is away, every other check runs.",
+            "The supervisor's pass starts it once in 55 minutes on every machine that has the config, in the background; a start that fails never stops the pass (bin/supervisor.test.py test_the_configs_own_checks_start_once_an_hour_on_any_machine_and_never_stop_the_pass).",
         ],
     },
     "bin/config_rooms.py": {
