@@ -1380,7 +1380,11 @@ never to Simon. A Codex worker runs no Claude hooks, so this check is its only g
 **DO record a decision to merge with rows open where the merge reads it:** `merge_record.py waive --repo <owner/name>
 --pr <N> --head <full sha> --why "<reason>"`, with `--order <id>` when it rests on his order. Only the live
 Orchestrator of the repository's profile decides so; every other session, the one that recorded the FAIL included, is
-refused, and no agent leaves a row of money, access or data open. `--owner --order <id>` is his own waiver and covers evidence rows only. TEST: the daily count
+refused, and no agent leaves a row of money, access or data open, nor anything that was seen to fail: missing evidence can be
+decided, a failure is fixed. A stage row counts as missing only when it reads `Not run: <stage>, <stage>` and nothing else.
+The landing gate has to have run on the commit; a stage PASS or N/A stands beside its result and never in its place.
+**DO write the number, the repository and the full commit out in the merge command,** also behind `ssh` or `hc run`. A merge
+inside a script, an alias or a program is not seen, so never put one there. `--owner --order <id>` is his own waiver and covers evidence rows only. TEST: the daily count
 (`ask_audit.py run`) names no merge without a record.
 TEST: every ready Simon hears names a head whose verify printed PASS that turn (the fix for 10 Dec 2026:
 "ready" for #2076 over a BLOCKED standard record, #2057 with CI red, #2036/#2065 at PASS light where standard

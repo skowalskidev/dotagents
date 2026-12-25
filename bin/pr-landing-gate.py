@@ -312,6 +312,11 @@ EVIDENCE_COLUMN = re.compile(r"base[- ]vs[- ]head", re.I)
 TLDR_HEADER = re.compile(r"^\s*\|[^\n]*\bBefore\b[^\n]*\|[^\n]*\bAfter\b[^\n]*\|[^\n]*\bWhy\b[^\n]*\|", re.M | re.I)
 # /sk:ship-pr § Rewrite the body when the PR changes: the Test matrix heading names the head it describes.
 HEAD_NAMED = re.compile(r"\bhead\W{0,3}([0-9a-f]{7,40})\b", re.I)
+class Seen(str):
+    """A missing-row string for something that was seen to fail, not for evidence that is absent. The code that builds the row
+    says which it is, and record_result keeps that beside the row: no agent and no order leaves a seen failure open."""
+
+
 REGRESSION_BAD = re.compile(r"\b(?:FAIL|REGRESSED)\b")
 # references/testing-strategy.md § Prove each test fails without the change: on a Standard or Deep PR each
 # COVERED row of the Test matrix table names how its test was seen to fail; a mutant the test passed survived.
@@ -410,7 +415,7 @@ def check_regression(text, modified, light=False):
     rows = [ln for ln in text.splitlines() if re.match(r"^\s*\|.*\|\s*$", ln)]
     out = []
     if any(REGRESSION_BAD.search(r) for r in rows):
-        out.append("Regression check: a row records FAIL")
+        out.append(Seen("Regression check: a row records FAIL"))
     if not modified:
         if not has_table(text) and not reasoned_na(text) \
                 and not re.search(r"no pre-?existing file", text, re.I):
@@ -521,7 +526,7 @@ def check_value_safety(text, deep):
     if absent:
         out.append("Value safety: no " + ", ".join(label + ":" for label in absent) + " line")
     if any(re.search(r"\bFAIL(?:ED|S)?\b", line) for label, line in lines.items() if label != "Residual risk"):
-        out.append("Value safety: a line records a FAIL")
+        out.append(Seen("Value safety: a line records a FAIL"))
     replay = lines.get("Incident replay")
     if replay and not re.search(r"\b\d+\s*/\s*\d+\b", replay) and not reasoned_na(replay):
         out.append("Value safety: the Incident replay line has no N/N count and no doesn't-apply reason")
@@ -871,7 +876,7 @@ def failed_scenarios(*texts):
             if len(cells) == len(columns) and re.match(r"(?:FAIL|BROKEN)", cells[columns.index("verdict")], re.I):
                 kind = cells[columns.index("kind")].upper() if "kind" in columns else ""
                 (broke if kind in COMPARISON_ORDER[1:] else names).append(cells[0])
-    return [f"Verification runs: {said}: {', '.join(found)[:200]}" for said, found in ((FOUND, names), (REGRESSED, broke)) if found]
+    return [Seen(f"Verification runs: {said}: {', '.join(found)[:200]}") for said, found in ((FOUND, names), (REGRESSED, broke)) if found]
 
 
 def check_comparison_video(body, runs, head=None, order=(), carry=None):
@@ -970,7 +975,7 @@ def check_price_match(body):
     out = []
     body_rows = rows[2:]
     if any(re.search(r"\bFAIL", r) for r in body_rows):
-        out.append("Price match: a row records a FAIL")
+        out.append(Seen("Price match: a row records a FAIL"))
     if any(not re.search(r"\bPASS\b", r) for r in body_rows):
         out.append("Price match: a row has no PASS verdict")
     if any(len(re.findall(r"\d", r)) < 3 for r in body_rows):
@@ -1220,8 +1225,8 @@ def check_fails_without(matrix):
             out.append(f"Test matrix: {len(empty)} COVERED row(s) with an empty 'Fails without the change' cell; "
                        "write 'base fails', 'mutant <break>: FAILED' or 'n/a: <why>'")
         if any(len(cells(r)) > column and SURVIVED.search(cells(r)[column]) for r in body):
-            out.append("Test matrix: a mutant survived (its test passed with the code broken); strengthen the "
-                       "test until the mutant fails and mark the row GAP until then")
+            out.append(Seen("Test matrix: a mutant survived (its test passed with the code broken); strengthen the "
+                            "test until the mutant fails and mark the row GAP until then"))
     return out
 
 
@@ -1331,10 +1336,12 @@ def check_design_match(text, boards=(), claimed=False):
         get = lambda name: r[col[name]] if len(r) > col[name] else ""
         board = get("Board") or "?"
         if not re.search(r"\bPASS\b", get("Verdict")) or re.search(r"\bFAIL", get("Verdict")):
-            out.append(f"Design match: {board} is not PASS; loop fix, re-render, re-measure until it is")
+            out.append((Seen if re.search(r"\bFAIL", get("Verdict")) else str)(
+                f"Design match: {board} is not PASS; loop fix, re-render, re-measure until it is"))
         nonzero = [n for n in DESIGN_ZERO if get(n).strip("* ") != "0"]
         if nonzero:
-            out.append(f"Design match: {board} has non-zero or blank " + ", ".join(nonzero) + " rows")
+            out.append((Seen if any(get(n).strip("* ").isdigit() for n in nonzero) else str)(
+                f"Design match: {board} has non-zero or blank " + ", ".join(nonzero) + " rows"))
         if ".report.md" not in get("Report"):
             out.append(f"Design match: {board} names no .report.md measurement report")
         if excepted is not None and len(r) > excepted and r[excepted].strip("* ").isdigit():
@@ -1387,8 +1394,9 @@ def check_parity(text, claimed=False):
             if not re.search(r"https?://", line):
                 out.append(f"Parity: {state} is CANT with no '### Can't match, why' line naming it and a policy link")
         elif not PARITY_MATCH.match(verdict):
-            out.append(f"Parity: {state} verdict '{verdict}' is an unexplained gap; build the source's behaviour "
-                       "(MATCH) or list it under '### Can't match, why' with a policy link (CANT)")
+            out.append((Seen if verdict else str)(
+                f"Parity: {state} verdict '{verdict}' is an unexplained gap; build the source's behaviour "
+                "(MATCH) or list it under '### Can't match, why' with a policy link (CANT)"))
     return out
 
 
@@ -1497,7 +1505,7 @@ def check_review(text, head=None, carry=None, dual=False):
             malformed[key]='Review: missing nonempty output path for '+key[0]+' reader: '+reader
     open_readers = [p+' reader: '+reader for (p,reader),bad in blocked.items() if bad]
     if open_readers:
-        return ['Review: open blocking result from '+', '.join(open_readers)] + list(malformed.values())
+        return [Seen('Review: open blocking result from '+', '.join(open_readers))] + list(malformed.values())
     if malformed:
         return list(malformed.values())
     visible = '\n'.join(lines)
@@ -1630,7 +1638,7 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
             if not light and not (hotfix and not trigger):
                 missing.append("Test matrix: no Real-environment walk line")
         elif any(re.search(r"\bFAIL", w) for w in walk):
-            missing.append("Test matrix: the Real-environment walk records a FAIL")
+            missing.append(Seen("Test matrix: the Real-environment walk records a FAIL"))
         elif not any(re.search(r"\bPASS\b", w) or reasoned_na(w) or TIER_SKIP.search(w) for w in walk):
             missing.append("Test matrix: the Real-environment walk has no PASS, doesn't-apply reason or skip line")
         elif (DEEP_TIER.search(matrix) or hotfix) and trigger:
@@ -2027,6 +2035,13 @@ TEXT_LINE_ROWS = ("Money", "After-deploy check")
 NO_AGENT_ROWS = ("Money", "Price match", "Value safety", "Prod data", "Deploy safety", "His word")
 # An open blocking result is a reader's "fix this": only that reader closes it, after reading again.
 NO_AGENT_PARTS = ("Paid paths", "payment or entitlement path", "ship-verify-with-prod-data", "security-review", "open blocking result")
+
+
+
+def no_agent_rows(texts):
+    return [t for t in texts if t.split(":", 1)[0] in NO_AGENT_ROWS or any(part in t for part in NO_AGENT_PARTS)]
+
+
 FOUND, REGRESSED = "a posted scenario FAILED", "a posted regression check FAILED"
 SIMON_WALK = re.compile(r"^[ \t>*_-]*(?:walked by simon|simon(?:'|\u2019)s walk)\W{0,3}:\**\s*\S+(?:\s+\S+){2,}",
                         re.I | re.M)
@@ -2234,7 +2249,10 @@ def record_result(repo, pr, head, missing, branch="", body="", waived=(), ordere
         import merge_record
         order = ordered.get("id") if isinstance(ordered, dict) else ordered
         merge_record.add({"repo": repo, "pr": pr, "branch": branch, "head": head, "source": "gate", "result": "FAIL" if missing else "PASS",
-                          "missing": len(missing), "rows": merge_record.short(missing), "readers": reader_verdicts(body),
+                          "missing": len(missing), "rows": merge_record.short(missing),
+                          # judged on the whole text, before the cut
+                          "seen": merge_record.short(m for m in missing if isinstance(m, Seen)), "no_agent": merge_record.short(no_agent_rows(missing)),
+                          "readers": reader_verdicts(body),
                           **({"waiver": {"by": "owner", "order": order if isinstance(order, str) else "", "rows": merge_record.short(waived)}} if waived else {})})
     except Exception as exc:  # the verdict stands without its row
         print(f"pr-landing-gate: result not recorded ({type(exc).__name__})", file=sys.stderr)
@@ -2379,7 +2397,9 @@ def main():
             if not_applicable:
                 print(f"pr-landing-gate: N/A {args.repo}#{args.pr} Acceptance: {not_applicable}")
             else:
-                missing += obligations.product_gate(os.getcwd(), args.repo, args.pr, head, body, acceptance_checks)
+                # Only a successful step counts as executed there, so a failed test reads the same as one that never ran.
+                missing += [Seen(m) if "missing trusted executed" in m else m
+                            for m in obligations.product_gate(os.getcwd(), args.repo, args.pr, head, body, acceptance_checks)]
         except (OSError, KeyError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             missing.append("Acceptance: product observation could not be armed: "+str(exc))
     for row in waived:

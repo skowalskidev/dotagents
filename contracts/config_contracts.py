@@ -4901,11 +4901,13 @@ CONTRACTS: dict[str, dict] = {
                    "repository pass only when bin/merge_record.py holds a PASS, or a decision for every open row, at the commit "
                    "the command names; on worker briefs, hc send and the next prompt it advises on waits for another merge.",
         "criteria": [
-            "Holds a merge with no result, an open row, a newest stage record that is BLOCKED, a PASS below the tier the branch's "
+            "Holds a merge with no landing-gate result, an open row, a newest stage record that is BLOCKED, a PASS below the tier the branch's "
             "records set, or no full commit, with one short text: what is open and the one command that records it.",
             "Passes, without a word, a PASS or a fully waived FAIL at that commit, a merge of a repository nobody follows here, and "
             "text that only mentions a merge; a command that is no merge costs one text search and reaches no service.",
             "A clause accepted after the PASS holds the merge where the branch is checked out here at that commit.",
+            "Reads `ssh`, `hc run`, `hc exec`, `bash -c`, `-Ro/n` and a GraphQL query file like the command itself; a `$` in the "
+            "repository or number is refused with the words to write it out. A merge in a script, an alias, a program or a heredoc fed to a shell is not seen, and the file says so.",
             "A crash lets the merge through and leaves one merge-record-crash row (time, repository, number, error class); the daily count names it.",
             "Advises on wait-for-merge text in Agent/Task/native worker briefs, hc send hand-backs and next-input context; approved or queued dependency code is integrated immediately, while undecided design waits name the decision. The advice never denies.",
             "Replays the 2026-12-10 hand-backs (#2076 BLOCKED standard, #2036 PASS light, #2057 CI red) as merges in "
@@ -4918,13 +4920,18 @@ CONTRACTS: dict[str, dict] = {
                    "(missing rows by name, both readers' verdicts, what his order waived) and hooks/intent-ledger.sh gate (tier, stages); "
                    "the judgement a merge and the daily count read; `show`, `waive` and `take`.",
         "criteria": [
-            "The newest landing-gate run and the newest stage result each have to pass; a waiver covers only the row texts it names, "
-            "at its own commit, so a new finding is open again.",
+            "The newest landing-gate run on the commit has to pass, and an open stage result beside it stays open; no stage row replaces "
+            "that run or hides its FAIL, and a plain N/A takes nothing away. A waiver covers only the row texts it names, at its own commit.",
+            "A waiver of his counts only with the id of his signed order for that pull request, read in the decision ledger when the merge "
+            "comes; a sentence in a reason is none.",
+            "What was seen to fail is never left open: the gate marks such rows where it builds them (Seen) on the whole text, before the "
+            "cut; a row without marks, or a stage reason that says more than `Not run: <stages>`, counts the same.",
+            "A line torn or misshapen on this commit is an open row until a newer landing-gate run; it crashes nothing.",
             "`waive --owner` needs his logged merge order for that pull request and commit and covers only what such an order covers; "
             "any other decision is the live Orchestrator's of the repository's profile, read from the live terminals, and never covers a row "
             "of money, access or data (NO_AGENT_ROWS in bin/pr-landing-gate.py).",
             "An area lead, a reviewer, a worker, a chat without a role and the session that recorded the FAIL are refused with who can "
-            "decide; roles that cannot be read write no waiver.",
+            "decide; roles that cannot be read write no waiver, and neither does a terminal id whose live session is another one.",
             "`take` copies PASS and FAIL rows of that commit from a worker's machine over `hc file read`; a machine at rest on his "
             "order or ruled out is not contacted, and the text says so.",
             "bin/ask_audit.py counts merges by this record from the push that brought it, by what stood there when they merged, and "

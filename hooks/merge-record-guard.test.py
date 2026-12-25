@@ -54,13 +54,16 @@ class Case(unittest.TestCase):
         known = patch.object(boundaries, "identity", return_value={"profiles": {"home": {"owner": True}, "client": {"match": ["clientorg"]}}})
         known.start()
         self.addCleanup(known.stop)
+        runs = patch.object(mr, "terminal_session", return_value="")  # no test asks a live terminal
+        self.runs = runs.start()
+        self.addCleanup(runs.stop)
 
     def tearDown(self):
         self.assertFalse((self.dir / "called").exists(), "a test reached gh or hc")
 
     def gate(self, *rows, head=H, pr=7, at="2026-12-25T01:00:00Z", **more):
         return mr.add({"at": at, "repo": REPO, "pr": pr, "head": head, "source": "gate", "result": "FAIL" if rows else "PASS",
-                       "missing": len(rows), "rows": list(rows), **more})
+                       "missing": len(rows), "rows": list(rows), "seen": [], "no_agent": [], **more})
 
     def stages(self, result, tier, why="", at="2026-12-25T01:00:01Z", head=H, **more):
         return mr.add({"at": at, "repo": REPO, "branch": "feat", "head": head, "source": "stages", "tier": tier, "result": result,
@@ -153,10 +156,60 @@ class TheMergeReadsTheRecord(Case):
         self.gate()
         self.assertEqual(self.held(f"gh api -X PUT repos/o/shop/pulls/7/merge -f sha={H}"), "")
 
+    def test_a_merge_carried_to_a_shell_or_a_machine_is_read_like_the_command(self):
+        for command in (f"ssh box {MERGE}", f"ssh -p 22 -o BatchMode=yes me@box '{MERGE}'", f'hc run --on box "{MERGE}"', f"hc run --bg --on box --name m {MERGE}",
+                        f"hc exec --on box {MERGE}", f"hc exec --on box bash -c '{MERGE}'", f"timeout 60s ssh box '{MERGE}'", f'ssh box "cd shop && {MERGE}"',
+                        f"gh pr merge 7 -Ro/shop --match-head-commit {H}", f"gh pr merge 7 -sdR o/shop --match-head-commit {H}", f"command {MERGE}", f"eval \"{MERGE}\""):
+            self.assertIn("no check result", self.held(command), command)
+        self.gate()
+        self.assertEqual(self.held(f"ssh box {MERGE}"), "")
+
+    def test_a_number_or_repository_only_the_shell_knows_is_refused(self):
+        for command in ('gh pr merge 7 -R "$REPO" --squash', f"R=o/shop; gh pr merge 7 -R $R --match-head-commit {H}", f'gh pr merge "$N" -R o/shop --match-head-commit {H}',
+                        f"gh pr merge $(cat n) -R o/shop --match-head-commit {H}", f"gh api -X PUT repos/o/shop/pulls/$N/merge -f sha={H}", f"echo 7 | xargs -I {{}} gh pr merge {{}} -R o/shop",
+                        f'gh api -X PUT "repos/$R/pulls/7/merge" -f sha={H}', f"GH_REPO=$R gh pr merge 7 --match-head-commit {H}", f"ssh box gh pr merge 7 --match-head-commit {H}"):
+            self.assertIn("rite the number and repository out", self.held(command), command)
+        self.assertEqual(self.held("gh pr merge $N -R o/tool"), "", "nobody follows that one")
+
+    def test_a_query_file_is_read(self):
+        (self.dir / "q.graphql").write_text(f'mutation {{ mergePullRequest(input: {{expectedHeadOid: "{H}"}}) {{ clientMutationId }} }}')
+        (self.dir / "read.graphql").write_text("query { viewer { login } }")
+        for command in ("gh api graphql -F query=@q.graphql", "gh api graphql --input q.graphql", "curl https://api.github.com/graphql -d @q.graphql"):
+            self.assertIn("no check result", self.held(command), command)
+        for command in ("gh api graphql -F query=@merge.graphql", 'gh api graphql -F query=@"$S/merge.graphql"',
+                        "cat > new.graphql <<'EOF'\nmutation { enqueuePullRequest(input: {}) { clientMutationId } }\nEOF\ngh api graphql -F query=@new.graphql"):
+            self.assertIn("names no commit", self.held(command), command)
+        for command in ("gh api graphql -F query=@read.graphql", "gh api graphql -f query='{ viewer { login } }' -f who=@me", "gh api graphql -F query=@gone.graphql"):
+            self.assertEqual(self.held(command), "", command)
+
+    def test_a_line_torn_in_the_middle_swallows_nothing_and_is_an_open_row(self):
+        log = self.dir / "landing-gates.jsonl"
+        self.gate()
+        with open(log, "a") as fh:
+            fh.write('{"at":"2027","repo":"o/sh')
+        self.gate("Money: missing", at="2026-12-25T02:00:00Z")
+        self.assertIn("Money: missing", self.held())
+        self.gate(at="2026-12-25T03:00:00Z")
+        self.assertEqual(self.held(), "")
+        line = json.dumps(mr.add({"at": "2026-12-25T04:00:00Z", "repo": REPO, "pr": 7, "head": H, "source": "gate", "result": "FAIL", "rows": ["Money: missing"]}))
+        log.write_text(log.read_text()[:-len(line) // 2])
+        self.assertIn("Unreadable line", self.held())
+        self.gate(at="2026-12-25T05:00:00Z")
+        self.assertEqual(self.held(), "", "a newer run of the check is the way out")
+
+    def test_a_row_of_another_shape_is_open_and_crashes_nothing(self):
+        for odd in ({"result": ["x"]}, {"result": "FAIL", "rows": [None]}, {"result": "PASS", "rows": "abc"}, {"result": "PASS", "repo": 5}, {"result": "WAIVED", "rows": 5},
+                    {"result": "PASS", "waiver": 3}, {"result": "PASS", "pr": [7]}, {}):
+            (self.dir / "landing-gates.jsonl").write_text(json.dumps({"head": H, **odd}) + '\nnull\n5\n{"head": 5}\n')
+            self.assertIn("Unreadable line", self.held(), odd)
+
     def test_what_is_no_merge_passes(self):
         for command in (f'echo "{MERGE}"', f"hc send t1 'ready: merge #7 at {H}'", "gh pr merge 7 -R o/shop --disable-auto", "gh pr merge --help",
                         "gh api repos/o/shop/pulls/7/merge", "gh pr view 7 -R o/shop --json mergeCommit", "git merge origin/main && gh pr view 7",
-                        f"cat > note.md <<'EOF'\n{MERGE}\nEOF", f"git commit -m 'then {MERGE}'"):
+                        f"cat > note.md <<'EOF'\n{MERGE}\nEOF", f"git commit -m 'then {MERGE}'",
+                        f"rg -n '{MERGE}' docs", f'hc run claude "Read this, then: {MERGE}"', f"hc run --bg reviewer 'check it; {MERGE}'", f"ssh box \"echo '{MERGE}'\"",
+                        f"hc send t1 'use {MERGE} then'", f"hc read t1 | grep '{MERGE}'", f"ssh box cat merge.log", "gh pr list -R $REPO --search merge",
+                        f"cat > run.sh <<EOF\nssh box {MERGE}\ngh api graphql -F query=@merge.graphql\nEOF"):
             self.assertEqual(self.held(command), "", command)
 
     def test_a_repository_nobody_follows_passes_until_something_was_checked_there(self):
@@ -231,8 +284,9 @@ class WhoLeavesARowOpen(Case):
         self.assertIn("Screenshots", self.held())
         self.assertEqual(self.waive("--owner", "--order", "o1")[0], 0)
         self.assertEqual(self.asked.args[1], "o1")
-        self.assertEqual(self.held(), "")
-        self.assertEqual({k: v for k, v in mr.rows()[-1]["waiver"].items() if k != "terminal"}, {"by": "owner", "order": "o1", "why": "merge 7 now"})
+        self.assertEqual(self.merge_with(self.order()), "")
+        self.assertEqual({k: v for k, v in mr.rows()[-1]["waiver"].items() if k != "terminal"},
+                         {"by": "owner", "order": "o1", "root": str(self.dir), "why": "merge 7 now"})
 
     def test_his_merge_order_is_no_word_on_a_review_or_a_failed_scenario(self):
         for row in ("Review: one reader", "Verification runs: a posted scenario FAILED"):
@@ -295,7 +349,7 @@ class WhoLeavesARowOpen(Case):
                                  "Test matrix: names no browser walk for a deep PR touching a payment or entitlement path",
                                  "Stages: Not run: sk:ship-verify-with-prod-data", "Stages: Not run: security-review")):
             self.gate(f"Review: finding {n}", row, at=f"2026-12-25T02:{n:02d}:00Z")
-            self.refused("no agent leaves open a row of money, access or data, or a reader's open finding: " + row.split(":")[0])
+            self.refused("a reader's open finding: " + row.split(":")[0])
             self.assertEqual(self.waive("--why", "the second is on its way", "--rows", "review")[0], 0)
             self.assertIn(row[:60], self.held())
 
@@ -313,12 +367,12 @@ class WhoLeavesARowOpen(Case):
         self.refused("names not kept")
         self.gate(at="2026-12-26T00:00:00Z")
         self.stages("N/A", "deep", "a small change")
-        self.refused("Not checked")
         self.stages("PASS", "light", at="2026-12-26T00:00:01Z")
         self.refused("Tier")
 
     def test_a_long_list_of_stages_keeps_the_one_about_data(self):
         why = "Not run: " + ", ".join(f"sk:stage-number-{n}" for n in range(20)) + ", sk:ship-verify-with-prod-data"
+        self.gate()
         mr.stages(argparse.Namespace(branch="feat", head=H, status="BLOCKED", tier="deep", reason=why, root=str(self.dir)))
         self.refused("a reader's open finding: Stages")
 
@@ -328,11 +382,111 @@ class WhoLeavesARowOpen(Case):
         self.assertIn("say why", self.waive("--why", "fine")[1])
         self.assertIn("not open: parity", self.waive("--why", "it is a small one", "--rows", "Parity")[1])
 
-    def test_his_typed_waiver_of_the_whole_check_counts_and_an_agents_sentence_does_not(self):
-        self.stages("N/A", "deep", "a small change")
-        self.assertIn("Not checked", self.held())
-        self.stages("N/A", "deep", "waived", at="2026-12-25T03:00:00Z", waiver={"by": "owner", "order": "", "why": "just merge it"})
+    def record_stages(self, status, reason, tier="deep"):
+        with contextlib.redirect_stderr(io.StringIO()) as said, patch.object(decision_ledger, "root_of", return_value=self.dir):
+            mr.stages(argparse.Namespace(branch="feat", head=H, status=status, tier=tier, reason=reason, root=str(self.dir)))
+        return said.getvalue()
+
+    def merge_with(self, order):
+        with patch.object(decision_ledger, "waiver_order", return_value=order):
+            return self.held()
+
+    def test_a_sentence_in_a_reason_is_no_waiver_of_his(self):
+        self.gate("Money: missing")
+        self.assertIn("without his signed order", self.record_stages("N/A", "waived by Simon: ship it all please"))
+        self.assertIn("Money: missing", self.held())
+        self.stages("N/A", "deep", "waived", at="2026-12-25T00:00:00Z", waiver={"by": "owner", "order": "", "why": "look at the page"})
+        self.assertIn("Money: missing", self.held())
+
+    def test_no_stage_result_hides_what_the_landing_gate_found(self):
+        for at in ("2026-12-25T00:00:00Z", "2026-12-26T00:00:00Z"):
+            (self.dir / "landing-gates.jsonl").unlink(missing_ok=True)
+            self.gate("Money: missing")
+            self.stages("PASS", "deep", at=at)
+            self.stages("N/A", "deep", "x", at=at, waiver={"by": "owner", "order": "o1", "root": str(self.dir)})
+            self.assertIn("Money: missing", self.merge_with(self.order()))
+
+    def test_a_stage_pass_counts_only_beside_a_landing_gate_pass(self):
+        self.stages("PASS", "deep")
+        self.assertIn("has no check result", self.held())
+        self.stages("N/A", "deep", "x", waiver={"by": "owner", "order": "o1", "root": str(self.dir)})
+        self.assertIn("has no check result", self.merge_with(self.order()))
+        self.gate()
         self.assertEqual(self.held(), "")
+
+    def test_his_order_is_read_in_the_ledger_when_the_merge_comes(self):
+        self.gate()
+        self.record_stages("BLOCKED", "Not run: sk:ship-screenshot-changes")
+        self.assertIn("Not run", self.held())
+        self.record_stages("N/A", "waived by Simon: merge 7 now [order o1]")
+        self.assertEqual(self.merge_with(self.order()), "")
+        for no_longer in ({}, self.order(pr="8"), self.order(repo="o/tool"), self.order(consolidation_head=H2)):
+            self.assertIn("Not run", self.merge_with(no_longer))
+
+    def test_his_order_ends_no_failure_somebody_saw(self):
+        self.gate()
+        self.record_stages("BLOCKED", "Not run: sk:ship-review; the refund path double charges")
+        self.record_stages("N/A", "waived by Simon: merge 7 now [order o1]")
+        self.assertIn("double charges", self.merge_with(self.order()))
+
+    def test_his_waived_row_opens_again_when_the_order_is_gone(self):
+        self.gate("Screenshots: missing")
+        self.assertEqual(self.waive("--owner", "--order", "o1")[0], 0)
+        self.assertEqual(self.merge_with(self.order()), "")
+        self.assertIn("Screenshots", self.merge_with({}))
+
+    def test_a_landing_gate_pass_stands_beside_a_plain_not_applicable(self):
+        self.gate()
+        self.record_stages("N/A", "docs only change, harness does not apply", "")
+        self.assertEqual(self.held(), "")
+        self.record_stages("BLOCKED", "Not run: sk:ship-review")
+        self.record_stages("N/A", "docs only change, harness does not apply", "")
+        self.assertIn("Not run: sk:ship-review", self.held(), "it takes nothing away, and hides nothing")
+
+    def test_what_was_seen_to_fail_is_never_left_open(self):
+        landing = mr.landing_gate()
+        for n, row in enumerate(("Test matrix: the Real-environment walk records a FAIL", "Parity: " + "a long state name " * 20 + "is a gap")):
+            landing.record_result(REPO, 7, H, [landing.Seen(row), f"Reuse: no table {n}"])
+            self.refused("what was seen to fail", row.split(":")[0])
+            self.assertEqual(self.waive("--why", "the table comes later", "--rows", "reuse")[0], 0)
+            self.assertIn(row[:60], self.held())
+
+    def test_a_waiver_written_for_such_a_row_opens_nothing_at_the_merge(self):
+        self.gate("Review: one reader", "Money: missing", "Reuse: no table", seen=["Review: one reader"])
+        mr.add({"repo": REPO, "pr": 7, "head": H, "source": "waiver", "result": "WAIVED", "rows": ["Review: one reader", "Money: missing", "Reuse: no table"],
+                "waiver": {"by": "orchestrator"}})
+        held = self.held()
+        self.assertEqual([part in held for part in ("Review: one reader", "Money: missing", "Reuse: no table")], [True, True, False])
+
+    def test_the_gate_marks_what_it_saw_fail_and_what_no_agent_leaves_open_on_the_whole_text(self):
+        landing = mr.landing_gate()
+        self.assertIsInstance(landing.failed_scenarios("| Scenario | Kind | Verdict |\n|---|---|---|\n| pay | CHANGED | FAIL |")[0], landing.Seen)
+        self.assertIsInstance(landing.check_review(f"- Claude reader: a1 head {H}: FIX; output: /tmp/a.md", H)[0], landing.Seen)
+        self.assertIsInstance(landing.check_regression("| File | Result |\n|---|---|\n| a.py | FAIL |", ["a.py"])[0], landing.Seen)
+        self.assertNotIsInstance(landing.check_regression(None, ["a.py"])[0], landing.Seen)
+        landing.record_result(REPO, 7, H, ["Review: " + "x" * 195 + " open blocking result", "Reuse: none"])
+        self.assertEqual([t[:9] for t in mr.rows()[-1]["no_agent"]], ["Review: x"])
+        self.refused("no agent leaves open", args=("--why", "I think it is fine", "--rows", "review"))
+
+    def test_a_row_without_its_marks_is_not_waived(self):
+        mr.add({"repo": REPO, "pr": 7, "head": H, "source": "gate", "result": "FAIL", "missing": 1, "rows": ["Reuse: no table"]})
+        self.refused("no agent leaves open")
+
+    def test_a_stage_row_is_missing_evidence_only_when_it_says_nothing_else(self):
+        self.gate()
+        for said, waivable in (("Not run: sk:ship-review, sk:ship-pr", True), ("Not run: ship-review; stood in for by the open PR: sk:ship-screenshot-changes", True),
+                               ("Not run: sk:ship-review; the refund path double charges", False), ("entitlement check failed", False),
+                               ("All stages ran; a reader said FIX", False), ("Not run: sk:ship-verify-with-prod-data", False)):
+            self.record_stages("BLOCKED", said)
+            self.assertEqual(self.waive("--why", "the second is on its way")[0], 0 if waivable else 2, said)
+
+    def test_a_role_taken_from_another_terminal_is_refused(self):
+        self.gate("Reuse: no table")
+        self.runs.return_value = "s-of-the-orchestrator"
+        self.refused("terminal t1 runs another session than this one")
+        self.assertEqual(self.runs.call_args.args, ("t1",))
+        self.runs.return_value = "s1"
+        self.assertEqual(self.waive("--why", "the table comes later")[0], 0)
 
 
 class ACrashIsNamed(Case):
@@ -341,16 +495,16 @@ class ACrashIsNamed(Case):
                               capture_output=True, text=True, timeout=60)
 
     def test_a_crash_lets_the_merge_through_and_leaves_one_row(self):
-        mr.add({"at": "2026-12-25T01:00:00Z", "repo": REPO, "pr": 7, "head": H, "source": "waiver", "result": "WAIVED", "rows": 5})
         self.gate()
         for command in (MERGE, f"gh api -X PUT repos/{REPO}/pulls/7/merge -f sha={H}", f"gh pr merge https://github.com/{REPO}/pull/7 --match-head-commit {H}"):
             before = len(self.lines())
-            p = self.hook(command)
-            self.assertEqual((p.returncode, p.stdout), (1, ""))
+            said = io.StringIO(json.dumps({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(self.dir)}))
+            with patch.object(guard, "problem", side_effect=TypeError("x")), patch.object(sys, "stdin", said), self.assertRaises(TypeError):
+                guard.hook()
             self.assertEqual(len(self.lines()), before + 1)
             row = self.lines()[-1]
             self.assertEqual((row["event"], row["repo"], row["pr"], row["error"]), ("merge-record-crash", REPO, "7", "TypeError"))
-        self.assertEqual(len(mr.rows()), 2, "a crash is no result")
+        self.assertEqual(len(mr.rows()), 1, "a crash is no result")
         self.assertEqual([len(mr.crashes(r, "2026", "2999")) for r in (REPO, "o/tool")], [3, 0])
 
     def test_a_merge_that_is_judged_leaves_none(self):
