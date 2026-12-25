@@ -325,6 +325,19 @@ CONTRACTS: dict[str, dict] = {
             "bin/set_secret.test.py verifies native hidden terminal input, wrong-cwd safety, prefix rejection, replacement/append, private mode and error paths using synthetic values only.",
         ],
     },
+    "bin/config_schema.py": {
+        "mission": "Anybody can rebuild the config's database from the repo alone, and no database drifts from it unseen.",
+        "purpose": "Keeps the numbered SQL files in supabase/migrations as the one source of the database, generates "
+                   "supabase/SCHEMA.md from a clean rebuild and refuses a difference.",
+        "criteria": [
+            "check exits 1 on a landed file that was edited, renamed or removed, on a gap or a double in the numbers, on a page edited by hand or older than the files, on a page a clean rebuild does not give, and on a table, type or function without a comment (bin/config_schema.test.py Files).",
+            "The rebuild runs in a throwaway container with no network, port or volume, as a login that is no superuser, is removed on every exit and never downloads an image; when it cannot run, exit 75 names what is missing and never passes.",
+            "check --files needs no Docker and is what a machine without it runs.",
+            "On the built database a task is held by one login at a time, a result from a lease that ran out or an older claim is refused with CF001, and sending the same task, message or outcome again changes nothing (bin/config_schema.test.py Built).",
+            "The human's words are written by the hook's login only; words, decisions, evidence and readings refuse update, delete and truncate, the owner included; nobody writes as another login or level; a merge needs a pass on its exact commit.",
+            "The SQL files hold no project id, address, email or password.",
+        ],
+    },
     "bin/atomic_file.py": {
         "mission": "No session or hook crashes, or loses a state file, because another session wrote the same file at the same moment.",
         "purpose": "The one atomic-replace writer for shared state files: a mkstemp temp beside the target, fsync, chmod, os.replace, and the temp removed on any error.",

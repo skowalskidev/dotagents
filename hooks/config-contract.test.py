@@ -241,6 +241,10 @@ CRITERIA: list[tuple[str, str]] = [
      "Main checkouts stay current without touching uncommitted work, secrets and private names stay out of the public repo, and settings and links stay whole."),
     ("routing-and-learning-parts-pass-their-own-tests",
      "Skill matching, routing, learning durability, metrics and the finish-line and draft records keep their recorded behaviour."),
+    ("config-schema-files-and-page-agree",
+     "A landed SQL file of the config database never changes, the numbers have no gap and supabase/SCHEMA.md belongs to exactly these supabase/migrations files (bin/config_schema.py check --files)."),
+    ("config-schema-rebuilds-clean",
+     "An empty Postgres built from supabase/migrations gives exactly supabase/SCHEMA.md and keeps its claim, once-only and row rules (bin/config_schema.test.py); other machines print SKIP and the home machine runs it."),
     ("design-board-passes-its-own-test",
      "The design board builds, round-trips and is judged in a real browser; a machine without one prints SKIP and the home machine runs it."),
     ("visual-check-passes-its-own-test",
@@ -653,6 +657,7 @@ CRITERIA: list[tuple[str, str]] = [
 REQUIRES: dict[str, str] = {
     "design-type-match-names-weight-from-strokes": "macos",            # /System/Library/Fonts candidates
     "node24-shell-runtime": "zsh-login",                               # the zsh runtime snippet
+    "config-schema-rebuilds-clean": "macos",                           # the home machine holds the Postgres image
     "design-board-passes-its-own-test": "node-playwright",             # skips its browser half without it
     "visual-check-passes-its-own-test": "node-playwright",
     "mockup-shell-passes-its-own-test": "uv",                          # Python Playwright through uv
@@ -4282,6 +4287,19 @@ def check_design_board_passes_its_own_test() -> None:
 def check_visual_check_passes_its_own_test() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin/visual-check.test.py")], timeout=max(300, RUN_TIMEOUT_S))
     check(result.returncode == 0, "bin/visual-check.test.py failed:\n" + result.stdout[-1500:] + result.stderr[-800:])
+
+
+def check_config_schema_files_and_page_agree() -> None:
+    result = run(["/usr/bin/python3", str(ROOT / "bin/config_schema.py"), "check", "--files"])
+    check(result.returncode == 0, "supabase/migrations and supabase/SCHEMA.md disagree:\n" + result.stderr[-2000:])
+    result = run(["/usr/bin/python3", str(ROOT / "bin/config_schema.test.py"), "Files"])
+    check(result.returncode == 0, "bin/config_schema.test.py Files failed:\n" + result.stderr[-3000:])
+
+
+def check_config_schema_rebuilds_clean() -> None:
+    result = run(["/usr/bin/python3", str(ROOT / "bin/config_schema.test.py"), "Built"],
+                 env={**os.environ, "CONFIG_DB_REQUIRED": "1"})
+    check(result.returncode == 0, "supabase/migrations does not rebuild as supabase/SCHEMA.md says:\n" + result.stderr[-3000:])
 
 
 def check_mockup_shell_passes_its_own_test() -> None:
