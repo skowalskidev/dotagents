@@ -603,7 +603,8 @@ slot on its owner's next `run`. Keep shut-down simulators, derived data and cach
 If an older lease schema is reported, run `python3 ~/.agents/bin/local-capacity.py migrate` to
 upgrade that receipt under lock before any new admission; the owner and child identity remain held.
 
-DO start every command over a minute from a Codex session on Linux as the one command of its call, under `local-capacity.py run`:
+DO start every command over a minute from a Codex session on Linux as the one command of its call, under
+`python3 ~/.agents/bin/local-capacity.py run --owner <session-id> -- <cmd>`:
 Codex stops a bare command when it retires the thread that started it ([issue 46702](https://github.com/openai/codex/issues/46702)),
 at a random moment and with exit 143. `run` drops that and ends with Codex itself. TEST: `thread-safe-run` rows show `stopped` 0.
 
