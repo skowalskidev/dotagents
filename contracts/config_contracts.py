@@ -4233,6 +4233,7 @@ CONTRACTS: dict[str, dict] = {
             "Reads only words Simon typed (typed_messages.own_text): an agent's report, a job notice, a wake, a skill's text and a paste get no context.",
             "PreToolUse Bash and the MCP tools of live systems: denies the Orchestrator's message to another lead's worker and its read of a live system, names the lead to ask (bin/agent_door.py area_refusal), and writes one text-free area-refusal row; a lead, a worker, a subagent and an unmarked session pass.",
             "PreToolUse Bash `hc send` and SendMessage of any agent: a message to another profile's agent is denied unless both are Orchestrators, with the address to write to (bin/agent_door.py across_profiles).",
+            "PreToolUse `hc send` and SendMessage of any agent: a message over 1,000 characters that names no file, path or link goes out with one note a day per session to point to the text instead, and each leaves a long-message row (bin/agent_door.py by_reference).",
             "PreToolUse SendMessage: a lead's message to its Orchestrator without a report label that needs it now is denied by bin/quiet_reports.py; one with such a label is counted and sent, and takes no kept text out, because no receipt is seen; every other chat pays one read (bin/quiet_reports.test.py).",
             "hooks/orchestrator-walk-guard.test.py and HOOK_ROUTING cases in contracts/routing_scenarios.py pin both directions; fails open on a malformed payload.",
         ],
