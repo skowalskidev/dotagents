@@ -21,6 +21,8 @@ pattern).
   settings_split.py activate [--repo R]        fast-forward live main to its upstream and run
                                                agents-link.sh repair; exit 1 with the reason if it can't
                                                (bin/config-land-check.py runs it after every landing)
+  settings_split.py catch-up [--repo R]        fetch when nobody did for CATCH_UP_EVERY_S, then activate: started by an agent at
+                                               work (bin/rules_reread.py catch_up), for a landing whose push missed this machine
   settings_split.py version [--repo R]         "config <sha> (N behind origin/main)" for this machine
   settings_split.py stop-cleanup MACHINE      no cleanup there any more; run it before its registry row says runs none
   settings_split.py send-settings              send the private project settings to each machine that lacks the newest
@@ -46,6 +48,7 @@ import atomic_file  # noqa: E402
 REPO = Path(os.environ.get("AGENT_HOME", Path.home() / ".agents"))
 FETCH_EVERY_S = 600
 FETCH_TIMEOUT_S = 6
+CATCH_UP_EVERY_S = 1800
 MACHINE = Path(os.environ.get("AGENT_MACHINE_SETTINGS",
                               Path.home() / ".config/agents/claude-settings.local.json"))
 
@@ -140,6 +143,10 @@ def activate(repo=REPO):
         if ff.returncode:
             if saved is not None and git(repo, "rev-parse", "HEAD").stdout == head:
                 (repo / "settings.json").write_text(saved)  # nothing landed, so the live pick stays in force
+            own = git(repo, "rev-list", "--count", "@{upstream}..HEAD").stdout.strip()
+            if own not in ("", "0"):
+                return (f"{repo} has {own} commit(s) of its own and {behind} new one(s) wait on origin; "
+                        f"fix: git -C {repo} merge origin/main, then push yours")
             return f"fast-forward of {repo} failed: {ff.stderr.strip()}"
     link = repo / "bin" / "agents-link.sh"
     if link.exists():
@@ -148,6 +155,19 @@ def activate(repo=REPO):
         if r.returncode:
             return f"agents-link.sh repair failed: {(r.stderr or r.stdout).strip()[:200]}"
     return ""
+
+
+def upstream_remote(repo=REPO):
+    """["upstream"] in a fork that names the repo it came from (GitHub's own name for it), else []."""
+    return ["upstream"] if "upstream" in git(repo, "remote").stdout.split() else []
+
+
+def from_upstream(repo=REPO):
+    """What a fork's owner has not taken yet, with the command; '' when there is nothing. A fork holds its owner's own choices and
+    this repo's hooks run by themselves, so its owner merges: nothing here does."""
+    new = git(repo, "rev-list", "--count", "HEAD..upstream/main").stdout.strip() if upstream_remote(repo) else ""
+    return (f"{new} new change(s) in the repo this fork came from. Read: git -C {repo} log -p HEAD..upstream/main; "
+            f"take: git -C {repo} merge upstream/main") if new not in ("", "0") else ""
 
 
 def fetch_if_due(repo=REPO, every_s=FETCH_EVERY_S, timeout_s=FETCH_TIMEOUT_S, now=None):
@@ -164,8 +184,8 @@ def fetch_if_due(repo=REPO, every_s=FETCH_EVERY_S, timeout_s=FETCH_TIMEOUT_S, no
     stamp.touch()
     os.utime(stamp, (now, now))
     try:
-        r = subprocess.run(["git", "-C", str(repo), "fetch", "--quiet", "origin"], capture_output=True,
-                           text=True, timeout=timeout_s)
+        r = subprocess.run(["git", "-C", str(repo), "fetch", "--quiet", "--multiple", "--jobs=2", "origin", *upstream_remote(repo)],
+                           capture_output=True, text=True, timeout=timeout_s)
     except subprocess.TimeoutExpired:
         return False
     return r.returncode == 0
@@ -272,7 +292,7 @@ def stop_cleanup(name, run=subprocess.run):
 
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("action", choices=("session-start", "fetch", "activate", "version", "remotes", "send-settings", "stop-cleanup"))
+    ap.add_argument("action", choices=("session-start", "catch-up", "fetch", "activate", "version", "remotes", "send-settings", "stop-cleanup"))
     ap.add_argument("machine", nargs="?", default="", help="stop-cleanup: the machine to tell")
     ap.add_argument("--repo", default=str(REPO))
     ap.add_argument("--no-fetch", action="store_true", help="session-start without the fetch (the caller runs `fetch` in the background)")
@@ -300,6 +320,11 @@ def main(argv):
             print("config not activated: " + problem, file=sys.stderr)
             return 1
         return 0
+    if a.action == "catch-up":
+        if fetch_if_due(a.repo, every_s=CATCH_UP_EVERY_S, timeout_s=30) and git(a.repo, "rev-list", "--count", "HEAD..@{upstream}").stdout.strip() not in ("", "0"):
+            before, problem = version(a.repo), activate(a.repo)   # what blocks it is said at the next session start, as ever
+            print(problem or f"{before} -> {version(a.repo)}")
+        return 0
     if a.action == "fetch":
         fetch_if_due(a.repo)
         return 0
@@ -319,6 +344,8 @@ def main(argv):
             print("BLOCKER (fix first): " + problem)
     after = version(a.repo)
     print(before if after == before else f"{before} -> {after}")
+    if waiting := from_upstream(a.repo):
+        print(waiting)
     behind = [m["name"] for m in machines_behind_on_settings()]
     if behind:
         print(f"project settings on {', '.join(behind)} are older than the private files here; they are being sent in the background")
