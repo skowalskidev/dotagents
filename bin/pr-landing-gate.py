@@ -134,6 +134,7 @@ import subprocess
 import sys
 from collections import Counter
 from pathlib import Path
+from urllib.parse import quote
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -2113,6 +2114,25 @@ def parse_patches(changed, lines):
     return patches
 
 
+COMPARE_FILES = 300  # GitHub lists at most this many files for a comparison, so a full list may be cut
+
+
+def own_files(repo, data, changed):
+    """The changed files a stacked PR brings itself. On a base that lags behind the default branch, GitHub also lists every file the
+    default branch brought in through a merge; those equal the default branch and are left out. Unread or cut off: nothing is left out."""
+    base = data.get("base") or {}
+    default, head = (base.get("repo") or {}).get("default_branch") or "", (data.get("head") or {}).get("sha") or ""
+    if not default or not head or base.get("ref") in (None, "", default):
+        return set(changed)
+    try:
+        ahead = gh_lines("api", f"repos/{repo}/compare/{quote(default, safe='')}...{head}",
+                         "--jq", ".files[] | .filename, (.previous_filename // empty)")
+    except RuntimeError as exc:
+        print(f"pr-landing-gate: note {repo}: own files of the stacked PR not read ({exc}); every listed file counts", file=sys.stderr)
+        return set(changed)
+    return set(changed) if len(ahead) >= COMPARE_FILES else set(changed) & set(ahead)
+
+
 def fetch(repo, pr):
     owner, name = repo.split("/", 1)
     data = gh("api", f"repos/{repo}/pulls/{pr}", "-H", "Accept: application/vnd.github.full+json")
@@ -2131,9 +2151,12 @@ def fetch(repo, pr):
     files = gh_lines("api", f"repos/{repo}/pulls/{pr}/files", "--paginate",
                      "--jq", f'.[] | select(.status | test("^({statuses})$")) | .filename')
     changed = gh_lines("api", f"repos/{repo}/pulls/{pr}/files", "--paginate", "--jq", ".[] | .filename, (.previous_filename // empty)")
+    own = own_files(repo, data, changed)
+    files, changed = [f for f in files if f in own], [f for f in changed if f in own]
     roots = gh_lines("api", f"repos/{repo}/contents", "--jq", '.[] | select(.type == "dir") | .name')
     patches = parse_patches(changed, gh_lines("api", f"repos/{repo}/pulls/{pr}/files", "--paginate",
                                               "--jq", ".[] | {filename, status, patch} | tojson"))
+    patches = {f: text for f, text in patches.items() if f in own}
     ignore, warning = installed_ignore(repo) if ships_native_app(roots) else ((), "")
     if warning:
         print(f"pr-landing-gate: note {repo}#{pr}: {warning}", file=sys.stderr)
