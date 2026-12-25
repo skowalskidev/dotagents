@@ -38,7 +38,7 @@ WHAT `compact` DOES for one repo root (each step skips a file another writer hol
   bin/typed_messages.py own_text() is empty) is a note, not an ask: it moves after 3 days once a later reconcile
   exists, even in a session that has no learning record yet (a multi-day orchestrator). His typed asks stay.
 Machine-wide (`compact --machine`, one sweep at a time under a machine flock): expired haiku-judge cache files
-(past their own TTL), logs over LOG_CAP rotated to gzip (4 kept), remote-evidence copies and saved undelivered reports past 30 days,
+(past their own TTL), logs over LOG_CAP rotated to gzip (4 kept), remote-evidence copies packed after 8 days, they and saved undelivered reports gone after 30,
 the orphan-sweep hook's left-over temp files after a day, the journal rows of state/orchestrator-log.jsonl older than
 EVENT_LOG_WINDOW_D (cut_event_log: to the archive, once a day, and the byte positions the observation records hold in the
 log move with the rows),
@@ -484,6 +484,7 @@ SHA256 = re.compile(r"\b[0-9a-f]{64}\b")
 # The PR body proves a video posted only on its verified playback line (references/screenshot-review.md § Post
 # under Verification runs: "Playback: PASS ... video SHA-256"); a hash anywhere else (a failed upload note) is not proof.
 PLAYBACK_PASS = re.compile(r"^.*\bplayback:\s*pass\b.*$", re.I | re.M)
+EVIDENCE_PACK_D, EVIDENCE_PACK_BYTES = 8, 1 << 30  # a pull takes the last 7 days, so nothing packed is copied again
 EVIDENCE_IDLE_S = 3600  # a file written in the last hour may still be uploading or composing
 
 
@@ -902,6 +903,7 @@ def _machine(cwds, dry: bool = False) -> dict:
             old.unlink()
     out["logs_rotated"] = rotated
     ev = AGENTS / "state" / "remote-evidence"
+    out["remote_evidence"] = pack_evidence(ev, dry)
     old_ev = [d for d in ev.glob("*") if d.is_dir() and not _recent(d, 30 * DAY)] if ev.is_dir() else []
     if not dry:
         for d in old_ev:
@@ -918,6 +920,39 @@ def _machine(cwds, dry: bool = False) -> dict:
         except Exception as e:  # noqa: BLE001 - one step never stops the others
             out[name] = {"error": f"{type(e).__name__}: {str(e)[:160]}"}
     return out
+
+
+def pack_evidence(folder: Path, dry: bool) -> dict:
+    """Each transcript copied from another machine (bin/config_home.py pull): packed once it is EVIDENCE_PACK_D days old,
+    gone after 30. The nightly job and the KPIs read the newest week; bin/config_evidence.py searches packed ones too. A host
+    that still works never counted as old, so its copies stood at 7 GB on 26 Dec 2026. One sweep packs at most EVIDENCE_PACK_BYTES."""
+    done, room = {"packed": 0, "removed": 0, "freed": 0}, EVIDENCE_PACK_BYTES
+    for f in sorted(p for pattern in ("*/claude/projects/**/*.jsonl*", "*/codex/sessions/**/*.jsonl*") for p in folder.glob(pattern)):
+        if f.suffix not in (".jsonl", ".gz") or f.is_symlink():
+            continue
+        seen = f.stat()
+        packed = f.with_name(f.name + ".gz")
+        if now() - seen.st_mtime > 30 * DAY or f.suffix == ".gz" and f.with_suffix("").exists():  # a newer copy came back
+            done["removed"] += 1
+            done["freed"] += seen.st_size
+            if not dry:
+                f.unlink()
+        elif f.suffix == ".jsonl" and now() - seen.st_mtime > EVIDENCE_PACK_D * DAY and room > 0:
+            room -= seen.st_size
+            done["packed"] += 1
+            if dry:
+                continue
+            half = f.with_name("." + f.name + ".packing")
+            with open(f, "rb") as src, gzip.open(half, "wb", 6) as dst:
+                shutil.copyfileobj(src, dst, 1 << 20)
+            if (f.stat().st_mtime, f.stat().st_size) != (seen.st_mtime, seen.st_size):
+                half.unlink()  # a pull wrote it meanwhile: the next sweep looks again
+                continue
+            os.utime(half, (seen.st_mtime, seen.st_mtime))
+            os.replace(half, packed)
+            f.unlink()
+            done["freed"] += seen.st_size - packed.stat().st_size
+    return done
 
 
 def scratch_roots() -> list:

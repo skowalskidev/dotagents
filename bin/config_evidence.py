@@ -107,7 +107,7 @@ def _refusal_text(obj):
 def transcripts(terms, projects, since):
     typed, refusals, seen = [], [], set()
     remote = AGENTS / "state" / "remote-evidence"   # other machines' transcripts, pulled by config_home.py pull
-    for path, body in _rg(terms, [projects, remote], "--glob", "*.jsonl", "--glob", "!**/subagents/**"):
+    for path, body in _rg(terms, [projects, remote], "-z", "--glob", "*.jsonl", "--glob", "*.jsonl.gz", "--glob", "!**/subagents/**"):
         try:
             obj = json.loads(body)
         except ValueError:

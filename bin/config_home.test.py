@@ -60,6 +60,8 @@ with tempfile.TemporaryDirectory() as tmp:
     check((remote_agents / ".intent-ledger" / "task.md").read_text() == "ask", "the pull changed the remote")
     check(ch.has_evidence("local", "s1", dest), "pulled evidence for s1 was not found")
     check(not ch.has_evidence("local", "s2", dest), "a session never pulled counted as having evidence")
+    (dest / "claude" / "projects" / "p" / "s3.jsonl.gz").write_bytes(b"packed")
+    check(ch.has_evidence("local", "s3", dest), "a packed transcript no longer counted as evidence")
 
     trust = tmp / 'known-hosts'
     trust.write_text('fixture trusted public key\n')
