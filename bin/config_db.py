@@ -1,0 +1,290 @@
+#!/usr/bin/env python3
+"""The one way an agent reads and writes the config database. The folder you stand in picks the profile, the profile
+picks the database; there is no switch to reach another one.
+
+  config_db.py read task_open|ask_open|decision_now|<any table or view> [column=value ...] [--limit 50]
+  config_db.py do   <function> [name=value ...]        e.g. do task_claim area=reviews
+                                                            do task_finish id=<id> attempt=1 outcome="built in 1a2b3c4"
+  config_db.py add  ask|evidence|decision|trial|kpi_reading column=value ...
+  config_db.py waiting                                 writes kept back and writes refused, for this profile
+  config_db.py send                                    send what was kept back now (every other call does it first)
+
+Tables, columns, functions and who may use them: supabase/SCHEMA.md. Function names there start with p_; leave it out here.
+Prints one line of JSON. Exit 0 done or kept back ("queued": true), 1 refused by the database, 2 wrong use,
+75 not reachable: go on with other work; a claim, a merge or a read cannot wait in line.
+
+While the database is away, writes that stand on their own wait in a private folder and go out in order, each once:
+the id is made here, so a repeat changes nothing. A write the database then refuses is kept under refused/, never lost.
+Connection: Postgres' own files in ~/.config/agents/config-db (or CONFIG_DB_HOME): pg_service.conf with one [profile]
+section, pgpass with the password. This program never reads the password.
+CONFIG_DB_LOGIN picks another login of the same database; its default is `user` in the section.
+"""
+# mainstream: psql, libpq service file and password file, https://www.postgresql.org/docs/current/libpq-pgservice.html
+import argparse
+import configparser
+import contextlib
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import time
+import uuid
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import atomic_file  # noqa: E402
+import boundaries  # noqa: E402
+
+NAME = re.compile(r"[a-z][a-z0-9_]{0,60}")
+AWAY, REFUSED, WRONG = 75, 1, 2
+CONNECT_S, ANSWER_S = 5, 15
+SEND_AT_ONCE = 50
+KEGS = ("/opt/homebrew/opt/libpq/bin/psql", "/usr/local/opt/libpq/bin/psql")  # Homebrew leaves libpq off PATH
+# What a bare read shows: open rows, only the columns a turn needs.
+READS = {
+    "task_open": ("task", "id, title, area, priority, status, owner, attempt, needs_level, question",
+                  "status not in ('done', 'dropped')", "priority, created_at"),
+    "ask_open": ("ask_open", "id, said_at, words", "", "said_at"),
+    "decision_now": ("decision_now", "id, kind, choice, why, level, author, created_at", "", "created_at desc"),
+}
+# These need no answer from the database, so they may wait. Everything else says "not reachable".
+WAIT_ADD = {"ask", "evidence", "decision", "kpi_reading"}
+WAIT_DO = {"task_add", "task_finish", "message_send", "message_read"}
+OWN_ID = {"task_add", "message_send"}
+
+
+class Away(Exception):
+    pass
+
+
+class Refused(Exception):
+    pass
+
+
+class Wrong(Exception):
+    pass
+
+
+def files():
+    return Path(os.environ.get("CONFIG_DB_HOME") or Path.home() / ".config/agents/config-db").expanduser()
+
+
+def waiting_room(profile):
+    base = Path(os.environ.get("CONFIG_DB_STATE") or Path.home() / ".local/state/agents/config-db")
+    return base / profile
+
+
+def profile_here(cwd=None):
+    cwd = str(cwd or Path.cwd())
+    return boundaries.profile_of(boundaries.origin(cwd), cwd)
+
+
+def login_for(profile):
+    """The user name to connect with. A pooler wants <login>.<project>, so CONFIG_DB_LOGIN replaces the part before the dot."""
+    parser = configparser.ConfigParser(interpolation=None)
+    try:
+        parser.read_string((files() / "pg_service.conf").read_text(encoding="utf-8"))
+        user = parser[profile]["user"]
+    except (OSError, KeyError, configparser.Error):
+        raise Away(f"profile {profile} has no database set up in {files() / 'pg_service.conf'}")
+    wanted = os.environ.get("CONFIG_DB_LOGIN")
+    if not wanted:
+        return user
+    if not NAME.fullmatch(wanted):
+        raise Wrong("CONFIG_DB_LOGIN is no login name")
+    return wanted + user[user.index("."):] if "." in user else wanted
+
+
+def psql_path():
+    found = shutil.which("psql") or next((k for k in KEGS if os.access(k, os.X_OK)), None)
+    if not found:
+        raise Away("psql is not installed (Mac: brew install libpq, Linux: apt install postgresql-client)")
+    return found
+
+
+def query(profile, login, sql):
+    """The rows as a list. One short connection, one statement, no prepared statement: what the shared pooler allows."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PG")}  # a project's own PGHOST never applies
+    env.update(PGSERVICEFILE=str(files() / "pg_service.conf"), PGPASSFILE=str(files() / "pgpass"),
+               PGCONNECT_TIMEOUT=str(CONNECT_S), PGAPPNAME="config_db")
+    try:
+        done = subprocess.run([psql_path(), "-X", "-q", "-A", "-t", "-w", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=verbose",
+                               "-f", "-", f"service={profile} user={login}"],
+                              input=sql, env=env, capture_output=True, text=True, timeout=ANSWER_S)
+    except subprocess.TimeoutExpired:
+        raise Away(f"no answer in {ANSWER_S} s")
+    if not done.returncode:
+        return json.loads(done.stdout or "[]")
+    error = re.search(r"ERROR:\s+(\w{5}): (.*)", done.stderr)
+    # Class 57, 08 and 53: the server is stopping, the line broke, it is full. Not an answer to this statement.
+    if error and error.group(1)[:2] not in ("57", "08", "53"):
+        raise Refused(f"{error.group(1)}: {error.group(2)}")
+    raise Away(" ".join(done.stderr.split())[-300:] or f"psql ended with {done.returncode}")
+
+
+def name(text):
+    if not NAME.fullmatch(text):
+        raise Wrong(f"{text!r} is no name from supabase/SCHEMA.md")
+    return text
+
+
+def literal(value):
+    """A quoted SQL text; Postgres turns it into the column's type. Backslashes are plain (standard_conforming_strings)."""
+    if value is None:
+        return "null"
+    if "\0" in value:
+        raise Wrong("a value holds a NUL byte")
+    return "'" + value.replace("'", "''") + "'"
+
+
+def sql_for(verb, what, values, limit=50):
+    what = name(what)
+    pairs = [(name(k), literal(v)) for k, v in values.items()]
+    if verb == "read":
+        table, columns, where, order = READS.get(what, (what, "*", "", ""))
+        tests = [f"{k} = {v}" for k, v in pairs] + ([where] if where else [])
+        inner = (f"select {columns} from config.{table}" + (" where " + " and ".join(tests) if tests else "")
+                 + (f" order by {order}" if order else "") + f" limit {int(limit)}")
+        return f"select coalesce(json_agg(x), '[]') from ({inner}) x;"
+    if verb == "do":
+        call = ", ".join(f"p_{k} => {v}" for k, v in pairs)
+        return f"select coalesce(json_agg(x), '[]') from config.{what}({call}) x;"
+    # Only a row with this same id is passed over: any other clash (a second running trial) must show.
+    again = "" if what == "trial" else " on conflict (id) do nothing"
+    return (f"with x as (insert into config.{what} ({', '.join(k for k, _ in pairs)}) values ({', '.join(v for _, v in pairs)})"
+            f"{again} returning *) select coalesce(json_agg(x), '[]') from x;")
+
+
+def may_wait(verb, what, values):
+    if verb == "do":
+        return what in WAIT_DO
+    return verb == "add" and what in WAIT_ADD and values.get("kind") != "merge"
+
+
+def private(room, place):
+    """Both folders for this user only: they hold the human's words. mkdir's mode skips the parents it makes."""
+    room.mkdir(parents=True, exist_ok=True, mode=0o700)
+    room.chmod(0o700)
+    (room / place).mkdir(exist_ok=True, mode=0o700)
+    return room / place
+
+
+@contextlib.contextmanager
+def one_sender(room):
+    """Yields True for the one session that may send this profile's waiting writes; the others go on."""
+    with open(room / "lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            yield False
+            return
+        yield True
+
+
+def keep(room, row):
+    atomic_file.write_text(private(room, "waiting") / f"{time.time_ns():020d}-{uuid.uuid4().hex[:8]}.json", json.dumps(row), mode=0o600)
+
+
+def kept(room, place="waiting"):
+    return sorted((room / place).glob("*.json"))
+
+
+def send_waiting(profile):
+    """Sends kept writes oldest first; stops at the first that finds the database away. Returns (sent, refused rows)."""
+    room, sent, refused = waiting_room(profile), 0, []
+    if not kept(room):
+        return sent, refused
+    with one_sender(room) as mine:
+        for path in kept(room)[:SEND_AT_ONCE] if mine else []:
+            row = json.loads(path.read_text(encoding="utf-8"))
+            try:
+                query(profile, row["login"], sql_for(row["verb"], row["what"], row["values"]))
+                path.unlink()
+                sent += 1
+            except (Refused, Wrong) as why:
+                row["refused"] = str(why)
+                atomic_file.write_text(private(room, "refused") / path.name, json.dumps(row), mode=0o600)
+                path.unlink()
+                refused.append(row)
+    return sent, refused
+
+
+def tell_refused(rows):
+    for row in rows:
+        print(f"config-db: a write kept back earlier was refused: {row['verb']} {row['what']}: {row['refused']} "
+              f"(kept: config_db.py waiting)", file=sys.stderr)
+
+
+def run(verb, what, values, limit=50, cwd=None):
+    """(exit code, answer) of one call."""
+    profile = profile_here(cwd)
+    values = dict(values)
+    if verb == "do" and what in OWN_ID or verb == "add" and what != "trial":
+        values.setdefault("id", str(uuid.uuid4()))
+    sql = sql_for(verb, what, values, limit)
+    login = None
+    try:
+        login = login_for(profile)
+        tell_refused(send_waiting(profile)[1])
+        # Something of ours still waits: a later write goes behind it, never past it.
+        if may_wait(verb, what, values) and kept(waiting_room(profile)):
+            raise Away("earlier writes are still waiting")
+        rows = query(profile, login, sql)
+    except Refused as why:
+        return REFUSED, {"ok": False, "refused": str(why)}
+    except Away as why:
+        if login is None or not may_wait(verb, what, values):
+            return AWAY, {"ok": False, "away": str(why)}
+        keep(waiting_room(profile), {"verb": verb, "what": what, "values": values, "login": login})
+        return 0, {"ok": True, "queued": True, "id": values.get("id"), "away": str(why)}
+    answer = {"ok": True, "rows": rows}
+    if "id" in values and verb != "read":
+        answer["id"] = values["id"]
+    return 0, answer
+
+
+def pairs(words):
+    out = {}
+    for word in words:
+        key, eq, value = word.partition("=")
+        if not eq or key in out:
+            raise Wrong(f"{word!r}: write name=value, each name once")
+        out[key] = value
+    return out
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("verb", choices=["read", "do", "add", "waiting", "send"])
+    parser.add_argument("what", nargs="?")
+    parser.add_argument("values", nargs="*", metavar="name=value")
+    parser.add_argument("--limit", type=int, default=50, choices=range(1, 501), metavar="1-500")
+    args = parser.parse_args(argv)
+    try:
+        if args.verb in ("waiting", "send"):
+            profile = profile_here()
+            code, answer = 0, {"ok": True}
+            if args.verb == "send":
+                login_for(profile)
+                sent, refused = send_waiting(profile)
+                tell_refused(refused)
+                answer["sent"] = sent
+            for place in ("waiting", "refused"):
+                answer[place] = [json.loads(p.read_text(encoding="utf-8")) for p in kept(waiting_room(profile), place)]
+        elif not args.what:
+            raise Wrong(f"{args.verb} needs a name from supabase/SCHEMA.md")
+        else:
+            code, answer = run(args.verb, args.what, pairs(args.values), args.limit)
+    except Wrong as why:
+        code, answer = WRONG, {"ok": False, "wrong": str(why)}
+    except Away as why:
+        code, answer = AWAY, {"ok": False, "away": str(why)}
+    print(json.dumps(answer, ensure_ascii=False))
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

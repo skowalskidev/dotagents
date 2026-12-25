@@ -191,6 +191,17 @@ def fetch_if_due(repo=REPO, every_s=FETCH_EVERY_S, timeout_s=FETCH_TIMEOUT_S, no
     return r.returncode == 0
 
 
+def database_waits(repo, was, folder=None):
+    """What to do when the update since `was` brought new SQL files and this machine has a config database, else ''. Only the human can
+    run them: they need the owner's password (references/config-database.md)."""
+    folder = Path(folder or os.environ.get("CONFIG_DB_HOME") or Path.home() / ".config/agents/config-db")
+    files = git(repo, "diff", "--name-only", was, "HEAD", "--", "supabase/migrations").stdout.split() if was else []
+    if not files or not (folder / "pg_service.conf").exists():
+        return ""
+    return (f"config database: this update brought {len(files)} changed SQL file(s). Simon runs `config_db_setup.py setup` once per profile "
+            "with the words of the first time; `python3 ~/.agents/bin/config_db_setup.py check` says which profile still waits")
+
+
 def role():
     """This machine's role from the machine registry (bin/machine_allocator.py this_role), or 'unregistered'."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -337,7 +348,7 @@ def main(argv):
     if a.action == "fetch":
         fetch_if_due(a.repo)
         return 0
-    before = version(a.repo)
+    before, was = version(a.repo), git(a.repo, "rev-parse", "HEAD").stdout.strip()
     if not a.no_fetch:
         fetch_if_due(a.repo)
     # split reports a changed committed key as a blocker; activate brings one that already landed.
@@ -354,6 +365,8 @@ def main(argv):
     after = version(a.repo)
     print(before if after == before else f"{before} -> {after}")
     note_behind(a.repo, "start")
+    if waiting := database_waits(a.repo, was):
+        print(waiting)
     if waiting := from_upstream(a.repo):
         print(waiting)
     behind = [m["name"] for m in machines_behind_on_settings()]

@@ -1,0 +1,87 @@
+# The config database: set-up and daily use
+
+One Postgres database per profile holds the shared records: the human's words, decisions, tasks, evidence, messages, trials
+and KPI readings. Its tables and rules: `supabase/SCHEMA.md`, generated from `supabase/migrations/`.
+The config works without one: every other part runs, and the check prints SKIP for a profile that has none.
+
+## Set up one profile (Mac or Linux, about 10 minutes)
+
+Repeat for each profile (`bin/boundaries.py list`). Each gets a project of its own, under its own Supabase account.
+
+1. Install the two programs. Mac: `brew install libpq supabase/tap/supabase`. Debian or Ubuntu:
+   `sudo apt install postgresql-client`, and the `.deb` from the
+   [Supabase CLI page](https://supabase.com/docs/guides/cli/getting-started). `psql` must be as new as the server or newer
+   (`psql --version`), or the backup refuses.
+2. Create a free project at [supabase.com/dashboard](https://supabase.com/dashboard). Keep its database password in your
+   password manager: Supabase never shows it again.
+3. In the project's [Data API settings](https://supabase.com/dashboard/project/_/integrations/data_api/settings) turn off the
+   Data API. Nothing here uses it.
+4. In [Database settings](https://supabase.com/dashboard/project/_/database/settings) download the SSL certificate.
+5. Click **Connect**, choose **Transaction pooler**, and read the host and the user (`postgres.<project>`) from it.
+6. Run this in a terminal. It asks for the password at a hidden prompt:
+
+   ```bash
+   python3 ~/.agents/bin/config_db_setup.py setup <profile> --host <host> --owner postgres.<project> --ca <certificate file>
+   ```
+
+   It runs the SQL files, makes the logins `hook`, `cleanup`, `orchestrator`, `lead` and `worker`, writes this machine's
+   connection files and ends with the check. More logins: `--login <name>:<level>`, once per login.
+7. Make the first backup, then check again. Every line reads PASS:
+
+   ```bash
+   python3 ~/.agents/bin/config_db_setup.py backup && python3 ~/.agents/bin/config_db_setup.py check
+   ```
+
+## A second machine
+
+Do step 1, then copy the folder `~/.config/agents/config-db` from the first machine over SSH with its rights (`scp -p -r`) and
+run the check. The certificate's path in `pg_service.conf` must exist there too. Copy only the profiles that machine serves.
+Running set-up there with `--new-passwords` instead makes new passwords and locks the first machine out.
+
+## Later
+
+| When | Command |
+|---|---|
+| New SQL files landed, or a login is missing | set-up again with the same words; it changes only what is missing |
+| Every day | `config_db_setup.py backup`; the newest 14 stay on this machine |
+| Something looks wrong | `config_db_setup.py check`; each FAIL names its fix |
+| A write was kept back or refused | `config_db.py waiting` |
+| The project is gone | new project, set-up, load the newest backup with `psql` as the owner before anything is written, set-up again with `--new-passwords` |
+
+Supabase [pauses a free project](https://supabase.com/docs/guides/platform/free-project-pausing) after a week with little
+activity, and its own daily backups are for [paid plans](https://supabase.com/docs/guides/platform/backups). The daily backup
+covers the second; it lies on the same machine, so copy it to another one as well.
+
+## What agents run
+
+`bin/config_db.py --help` has the words. The folder decides the profile. Examples:
+
+```bash
+config_db.py do task_claim area=reviews              # the next free task, or no rows
+config_db.py do task_finish id=<id> attempt=<n> outcome="built in <commit>"
+config_db.py read ask_open
+config_db.py add decision context=... choice=... why=... can_undo=true certainty=sure
+```
+
+## Machines take work themselves
+
+`bin/config_rooms.py take` reads this machine and this session's login, reports both and takes one task that fits, all in one go.
+Nobody sends work to a machine from numbers that are minutes old. `config_rooms.py show` prints the readings alone.
+
+DO name what a task needs when you add it: `config_db.py do task_add title=... needs={macos,claude}`. Words: `macos`, `linux`,
+`claude`, `codex` and the capabilities `show` prints, e.g. `docker` or `ios-simulator`.
+DO end the claim with `task_finish` or `task_release`; its places are free from then on, also when the lease runs out.
+DON'T switch placement over to it yet. The replay of 340 recorded starts (16 to 24 Dec 2026) started 6 of them earlier and
+none later: most waited because every machine was full, and no way of handing out work changes that. On 24 and 25 Dec a machine
+had room in 1,139 readings while work that could start was waiting; those starts are not in the record, so only 3 days side by
+side can show the gain.
+TEST for the switch: in those days no idle machine beside waiting work it may do, no refusal that proves wrong, no reading over
+10 minutes used, no lead moved.
+
+## What protects what
+
+- The database refuses: another login's claim, a late result, an edit of words or decisions, a merge without a pass on that
+  commit, a lower level replacing a higher one's decision.
+- The logins tell agents apart so that mistakes are caught. They are no wall between agents of one machine: those share a
+  user account and could read each other's password from `pgpass`.
+- The owner's password is on no machine. Only a human typing it can change tables.

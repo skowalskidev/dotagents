@@ -310,6 +310,7 @@ CONTRACTS: dict[str, dict] = {
             "(mode 600, merged), restores the tracked file to HEAD and commits nothing; a changed or removed committed key "
             "is reported with the exact fix and nothing moves.",
             "activate and session-start restore a working settings.json only when upstream already holds every edit made to it, removals included; any other edit stays and is reported (bin/settings_split.test.py).",
+            "session-start names the database step when an update changed supabase/migrations and this machine has a config database, and nothing otherwise (bin/settings_split.test.py).",
             "A clone takes an update at session start; a clone with commits of its own keeps them and gets the merge command; a fork with an `upstream` remote is told how many changes wait and nothing merges into it (bin/settings_split.test.py).",
             "activate refuses a non-main or dirty checkout with the reason, fast-forwards live main to its upstream and runs "
             "agents-link.sh repair; bin/settings_split.test.py injects an autoMode block and ends with it moved and live main 0 behind.",
@@ -324,6 +325,81 @@ CONTRACTS: dict[str, dict] = {
             "Replace or append the exact variable, remove duplicate variable lines, preserve other lines and export prefixes, and use atomic_file at mode 600 under a private per-target lock.",
             "Print only saved (N chars) on success; errors contain no value, no exported variable survives, and failure preserves the old file.",
             "bin/set_secret.test.py verifies native hidden terminal input, wrong-cwd safety, prefix rejection, replacement/append, private mode and error paths using synthetic values only.",
+        ],
+    },
+    "bin/config_schema.py": {
+        "mission": "Anybody can rebuild the config's database from the repo alone, and no database drifts from it unseen.",
+        "purpose": "Keeps the numbered SQL files in supabase/migrations as the one source of the database, generates "
+                   "supabase/SCHEMA.md from a clean rebuild and refuses a difference.",
+        "criteria": [
+            "check exits 1 on a landed file that was edited, renamed or removed, on a gap or a double in the numbers, on a page edited by hand or older than the files, on a page a clean rebuild does not give, and on a table, type or function without a comment (bin/config_schema.test.py Files).",
+            "The rebuild runs in a throwaway container with no network, port or volume, as a login that is no superuser, is removed on every exit and never downloads an image; when it cannot run, exit 75 names what is missing and never passes.",
+            "check --files needs no Docker and is what a machine without it runs.",
+            "On the built database a task is held by one login at a time, a result from a lease that ran out or an older claim is refused with CF001, and sending the same task, message or outcome again changes nothing (bin/config_schema.test.py Built).",
+            "The human's words are written by the hook's login only; words, decisions, evidence and readings refuse update, delete and truncate, the owner included; nobody writes as another login or level; a merge needs a pass on its exact commit.",
+            "The SQL files hold no project id, address, email or password.",
+            "25 workers finish 150 tasks once each, with one message each, while 5 die holding a claim, the server process is killed and all connections are cut for 2.5 s; every late result gets CF001 (bin/config_schema_faults.test.py Workers).",
+            "Every login is refused a direct update, delete, truncate or forged insert on every table in the catalog, clean-up's own deletes aside; an unlisted login and Supabase's public roles read nothing (Rights).",
+            "A data-only dump restores into a fresh server built from the files with equal rows; config.agent_logins() makes the missing logins and a claim held before the dump can be finished after it (Restore).",
+            "The rebuild container ends itself after 10 minutes when a killed run could not remove it.",
+        ],
+    },
+    "bin/config_checks.py": {
+        "mission": "One look tells whether the config itself is healthy on this machine, and what nobody could read is never taken for healthy.",
+        "purpose": "Runs the readings the config's watchers already have side by side, by script, and keeps what turned up and what went away.",
+        "criteria": [
+            "An empty, broken, late or failed answer of any check is unknown: it is shown with its reason, clears nothing, adds nothing and sends no count (bin/config_checks.test.py Readers, Runs, Counts).",
+            "It repairs nothing, starts no model and installs no timer: the list of commands it can start is pinned in a test, and a run with writes to the home folder and the repo forbidden by macOS still ends with exit 0 (WatchOnly).",
+            "Each check has 25 s and the whole run 50 s; two runs never overlap.",
+            "A thing that turned up or went away is noted once; `status` shows since when.",
+            "A check that belongs to the profile runs on the one machine that holds the turn. Of 8 callers at one moment 1 gets it; a holder that wakes up after its end gets CF001 on every write, also before anybody took over (Turns).",
+            "Without a config database, or while it is away, every other check runs.",
+        ],
+    },
+    "bin/config_rooms.py": {
+        "mission": "A machine with room starts the most valuable task it may do, and no old number and no second machine can overfill it or a login.",
+        "purpose": "Reads this machine and this session's login fresh, reports both as rooms and takes one task with a place in each.",
+        "criteria": [
+            "Of 12 claims at one moment on 3 machines and a login with 5 places, 5 start (bin/config_schema_faults.test.py Rooms).",
+            "A reading older than 10 minutes, a login without a name or a meter, and an unknown room give no task; an older number never replaces a newer one (Rooms, bin/config_rooms.test.py Login and Take).",
+            "A place is free again when the task ends, is given back or its lease runs out; nobody has to free it (Rooms).",
+            "A task goes only where every need is offered; of equal tasks the one with more needs goes first, so the Mac's last place goes to Mac work (Rooms).",
+            "Reading the machine writes neither the machine registry nor the pacing state (Machine).",
+            "A login appears in the database as a hash, never as an address (Login).",
+            "It starts no agent and replaces no older program before the replay and 3 days side by side.",
+        ],
+    },
+    "bin/config_db_setup.py": {
+        "mission": "Anybody who clones the repo gets a working config database per profile, and learns in one command what is broken.",
+        "purpose": "Sets up a profile's database and this machine's connection files, checks every part and backs the rows up.",
+        "criteria": [
+            "The owner's password comes from a hidden prompt only, reaches the Supabase CLI and psql through their environment, and is stored, printed or passed as an argument nowhere; without a terminal it stops (bin/config_db_setup.test.py).",
+            "Agent passwords are random, kept in pgpass at mode 600 and never printed; the database receives a SCRAM verifier.",
+            "A second run changes nothing that is there; on a second machine it names the logins that have a password elsewhere and changes none without --new-passwords.",
+            "check prints PASS, FAIL with the fix, or SKIP with the reason per part: files, psql, private and encrypted connection files, logins, live schema against supabase/SCHEMA.md, direct changes refused, public roles, waiting writes, backup age and a trial restore; a profile without a database is SKIP and exit 0.",
+            "backup keeps the newest 14 dumps at mode 600 and saves none that is incomplete.",
+        ],
+    },
+    "references/config-database.md": {
+        "mission": "A person who has only this repo sets up the database without help and knows what it does not protect.",
+        "purpose": "The set-up guide for one or more profiles on Mac and Linux, the second machine, upkeep and the agents' command.",
+        "criteria": [
+            "Holds no real project, account, address or password.",
+            "Every command in it exists, with these options (bin/config_db_setup.test.py Guide).",
+            "Says that the config works without a database and that logins are no wall between agents of one machine.",
+        ],
+    },
+    "bin/config_db.py": {
+        "mission": "Every agent reads and writes the shared records of its own profile, and an outage loses no write.",
+        "purpose": "One command with read, do and add over the config database, through psql and Postgres' own connection "
+                   "files; the folder picks the profile and the profile picks the database.",
+        "criteria": [
+            "The profile comes from bin/boundaries.py for the current folder; no option or login value reaches another profile's database (bin/config_db.test.py).",
+            "Table, column and function names pass one pattern and values go in as quoted text over stdin, never in the process list; text with quotes, backslashes, psql variables and line breaks arrives unchanged.",
+            "While the database is away, writes that stand on their own wait in a mode-700 folder and go out oldest first, each once; reads, claims, trials and merge decisions exit 75 instead.",
+            "A waiting write the database refuses is kept under refused/ and named on stderr by the call that sent it.",
+            "It never reads the password file, never prints a password and drops every PG setting of the calling project.",
+            "Python 3.9+, standard library plus psql; a missing psql is named with its install command and writes wait.",
         ],
     },
     "bin/atomic_file.py": {

@@ -1,0 +1,347 @@
+#!/usr/bin/env python3
+"""One look at the health of the config on this machine: every watcher's own reading, side by side, by script.
+
+  config_checks.py run [--json]      run every check that belongs here, keep the result, print what is red or unknown
+  config_checks.py status [--json]   the last result, no check runs
+  config_checks.py list              each check, where it runs and the command it calls
+
+Watch only: it repairs nothing, starts no model, installs no timer, tells nobody. Each check calls a reading that a part
+already has; the list below is the whole list of commands this program can start. A check answers
+  ok       it was read and nothing is wrong
+  red      it was read and these things are wrong
+  unknown  it failed, ran too long, or came back empty or unreadable. Never counted as ok, and no reason to do anything.
+  skip     it does not belong here (another machine's job, no database), with the reason
+Where: `each` machine looks at itself; `home` reads records only the home machine has; `once` runs on one machine per
+profile and hour, whichever takes the turn in the database (supabase/migrations/0005_turns.sql).
+
+The result lies in state/checks: last.json, and changes.jsonl with a line for each thing that turned up or went away.
+With a config database, a count that changed (or is a day old) also goes there as kpi_reading `check.<name>.<machine>`;
+while the database is away the checks run on and the writes wait (bin/config_db.py).
+Exit 0 it ran, whatever it found; 75 another run is on, or nothing was ever run.
+Seams for tests: AGENT_CHECKS_STATE, AGENT_CHECKS_NOW.
+"""
+# mainstream: the Nagios plugin contract (OK, not OK and UNKNOWN are three answers), https://nagios-plugins.org/doc/guidelines.html
+import argparse
+import concurrent.futures
+import contextlib
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import time
+
+BIN = Path(__file__).resolve().parent
+sys.path.insert(0, str(BIN))
+import atomic_file  # noqa: E402
+
+EACH_S, ALL_S, TURN = 25, 50, "config-checks"
+KEEP_CHANGES, SHOWN = 2000, 5
+NIGHT_LATE_H, FLEET_LATE_H, FLOOR = 36, 26, 0.15
+
+
+class Unknown(Exception):
+    """The reading says nothing. Its text is the reason."""
+
+
+def now():
+    return float(os.environ.get("AGENT_CHECKS_NOW") or time.time())
+
+
+def state():
+    return Path(os.environ.get("AGENT_CHECKS_STATE") or BIN.parent / "state" / "checks")
+
+
+def machine():
+    return re.sub(r"[^a-z0-9-]+", "-", socket.gethostname().split(".")[0].lower()).strip("-") or "machine"
+
+
+# --- readers: the output of one command -> [(key, what is wrong)] -------------------------------------------------------
+
+def data(text, kind):
+    """The JSON a command printed. Empty or another shape than expected is unknown, never 'nothing wrong'."""
+    try:
+        got = json.loads(text)
+    except ValueError:
+        raise Unknown("no JSON came back")
+    if not isinstance(got, kind):
+        raise Unknown(f"expected a {kind.__name__}")
+    return got
+
+
+def need(row, *names):
+    lost = [n for n in names if n not in row]
+    if lost:
+        raise Unknown(f"no {', '.join(lost)} in the answer")
+    return [row[n] for n in names]
+
+
+def broken_parts(text):
+    parts, at = need(data(text, dict), "parts", "scannedAt")
+    late = (now() - (at if isinstance(at, (int, float)) else iso(at))) / 3600
+    old = [("late", f"the last scan of the parts is {late:.0f} h old")] if late > FLEET_LATE_H else []
+    return old + [(key, f"{key}: {p['why']}"[:200]) for key, p in parts.items()]
+
+
+def stale_tasks(text):
+    items, _ = need(data(text, dict), "items", "ts")
+    return [(i["task"], f"background task {i['task']} is stale for {i['age_min'] / 60:.0f} h") for i in items]
+
+
+def night_run(text):
+    last, waiting = need(data(text, dict), "lastSuccess", "pending")
+    out = []
+    age = (now() - iso(last)) / 3600 if last else None
+    if age is None or age > NIGHT_LATE_H:
+        out.append(("late", "the night run never finished" if age is None else f"the last good night run is {age:.0f} h old"))
+    if waiting:
+        out.append(("waiting", f"{waiting} batches wait for the night run"))
+    return out
+
+
+def iso(text):
+    import datetime as dt
+    try:
+        return dt.datetime.fromisoformat(str(text).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        raise Unknown(f"no time: {str(text)[:40]}")
+
+
+def past_outcomes(text):
+    rows, = need(data(text, dict), "rows")
+    return [(r["id"], f"no reading since {r.get('firstDue') or r.get('date')}: {r['outcome'][:120]}") for r in rows]
+
+
+def fleet(text):
+    at, rows = need(data(text, dict), "at", "findings")
+    late = (now() - float(at)) / 3600
+    old = [("late", f"the last look at the machines is {late:.0f} h old")] if late > FLEET_LATE_H else []
+    return old + [(f"{r['machine']}:{r['kind']}", f"{r['machine']}: {r['evidence'][:160]}") for r in rows]
+
+
+def landing(text):
+    rows = data(text, list)
+    return [(r["branch"], f"{r['branch']} waits {r['waiting_min'] / 60:.0f} h to land: {r['state'][:120]}") for r in rows]
+
+
+def current(text):
+    got = re.search(r"\((\d+) behind origin/main\)", text)
+    if not got:
+        raise Unknown("no count of commits behind")
+    return [("behind", f"{got[1]} commits behind origin/main")] if int(got[1]) else []
+
+
+def database(text):
+    lines = text.splitlines()
+    if not lines or not lines[-1].startswith("config-db: "):
+        raise Unknown("the database check did not finish")
+    return [(line[6:].split(": ")[0] + ":" + line[6:].split(": ")[1] if line.count(": ") > 1 else line[6:], line[6:][:200])
+            for line in lines if line.startswith("FAIL  ")]
+
+
+def disk():
+    here = Path.home()
+    use = shutil.disk_usage(here)
+    if use.total <= 0:
+        raise Unknown("no size of the disk")
+    free = use.free / use.total
+    return [("space", f"{free:.0%} of the disk is free, the floor is {FLOOR:.0%}")] if free < FLOOR else []
+
+
+# name: (where, command or None, reader, exit codes that carry a reading)
+CHECKS = {
+    "parts": ("each", ["config_health.py", "open", "--json"], broken_parts, (0,)),
+    "stale-tasks": ("each", ["supervisor.py", "kpi", "--json"], stale_tasks, (0, 1)),
+    "disk": ("each", None, disk, ()),
+    "current": ("each", ["settings_split.py", "version"], current, (0,)),
+    "night-run": ("home", ["nightly_learning.py", "status"], night_run, (0,)),
+    "outcomes": ("home", ["outcome_verification.py", "due"], past_outcomes, (0, 1)),
+    "machines": ("home", ["machine_health.py", "status"], fleet, (0,)),
+    "landing": ("home", ["config_land_queue.py", "waiting", "--json"], landing, (0,)),
+    "database": ("once", ["config_db_setup.py", "check"], database, (0, 1)),
+}
+
+
+def look(name):
+    """(state, [(key, text)], why) of one check. No error leaves this function."""
+    _, command, reader, good = CHECKS[name]
+    try:
+        if command is None:
+            found = reader()
+        else:
+            done = subprocess.run([sys.executable, str(BIN / command[0]), *command[1:]], capture_output=True, text=True,
+                                  timeout=EACH_S, stdin=subprocess.DEVNULL, cwd=str(BIN.parent))
+            if done.returncode not in good:
+                last = (done.stderr.strip() or done.stdout.strip() or "no output").splitlines()[-1]
+                raise Unknown(f"exit {done.returncode}: {last[:160]}")
+            found = reader(done.stdout)
+        return ("red" if found else "ok"), found, ""
+    except subprocess.TimeoutExpired:
+        return "unknown", [], f"no answer in {EACH_S} s"
+    except Unknown as why:
+        return "unknown", [], str(why)
+    except Exception as why:  # noqa: BLE001 - one broken reader never hides the other checks
+        return "unknown", [], f"{type(why).__name__}: {str(why)[:160]}"
+
+
+# --- one run ------------------------------------------------------------------------------------------------------------
+
+def is_home():
+    done = subprocess.run([sys.executable, str(BIN / "config_home.py"), "is-home"], capture_output=True, timeout=EACH_S)
+    return done.returncode == 0
+
+
+def ask_database(verb, what, **values):
+    """(exit code, answer); (75, ...) when this folder's profile has none or it cannot be reached."""
+    import config_db as db
+    try:
+        return db.run(verb, what, values, cwd=str(BIN.parent))
+    except (db.Away, db.Wrong, db.Refused, KeyError, OSError) as why:
+        return 75, {"away": str(why)}
+
+
+def has_database():
+    import config_db as db
+    try:
+        return (db.files()[0]).is_file() and bool(db.login_for(db.profile_here(str(BIN.parent))))
+    except Exception:  # noqa: BLE001 - no profile, no section, no file: the config works without one
+        return False
+
+
+def take_turn():
+    """(fence, why not). Without a fence the `once` checks are somebody else's."""
+    code, answer = ask_database("do", "turn_take", name=TURN, machine=machine(), lease="5 minutes")
+    if code:
+        return None, answer.get("away") or answer.get("refused") or "the database did not answer"
+    fence = (answer["rows"] or [None])[0]   # one number, or null
+    return fence, "" if fence is not None else "another machine has the turn, or did it this hour"
+
+
+def read_last():
+    try:
+        return json.loads((state() / "last.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def note_changes(before, after, at):
+    """What turned up or went away since the last run. An unknown check changes nothing: its things stay as they were."""
+    lines = []
+    for name, row in after.items():
+        old = before.get(name) or {}
+        had, has = set(old.get("found", {})), set(row["found"])
+        if row["state"] in ("ok", "red"):
+            lines += [{"at": at, "check": name, "new": k, "text": row["found"][k]["text"]} for k in sorted(has - had)]
+            lines += [{"at": at, "check": name, "gone": k} for k in sorted(had - has)]
+        if row["state"] == "unknown" and old.get("state") != "unknown":
+            lines.append({"at": at, "check": name, "unknown": row["why"]})
+    if lines:
+        path = state() / "changes.jsonl"
+        kept = path.read_text().splitlines()[-KEEP_CHANGES:] if path.exists() else []
+        atomic_file.write_text(path, "\n".join(kept + [json.dumps(x, ensure_ascii=False) for x in lines]) + "\n")
+    return lines
+
+
+def send_counts(before, after, at):
+    """A changed or day-old count goes to the database; an unknown one never does."""
+    for name, row in after.items():
+        if row["state"] not in ("ok", "red"):
+            continue
+        old = before.get(name) or {}
+        count = len(row["found"])
+        if old.get("sent") == count and at - old.get("sent_at", 0) < 86400:
+            row["sent"], row["sent_at"] = count, old["sent_at"]
+            continue
+        when = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))
+        code, _ = ask_database("add", "kpi_reading", kpi=f"check.{name}.{machine()}", value=str(count), cases="1", measured_at=when)
+        if code == 0:
+            row["sent"], row["sent_at"] = count, at
+
+
+def run():
+    folder = state()
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (folder / "lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return None
+        at, before = now(), read_last().get("checks", {})
+        skip, fence, base = {}, None, has_database()
+        with contextlib.suppress(subprocess.SubprocessError, OSError):
+            home = is_home()
+            skip.update({n: "the home machine keeps these records" for n, c in CHECKS.items() if c[0] == "home" and not home})
+        once = [n for n, c in CHECKS.items() if c[0] == "once"]
+        if base:
+            fence, why = take_turn()
+        else:
+            why = "no config database for this folder's profile"
+        if fence is None:
+            skip.update({n: why for n in once})
+        after = {}
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=4)
+        jobs = {pool.submit(look, n): n for n in CHECKS if n not in skip}
+        ready, late = concurrent.futures.wait(jobs, timeout=ALL_S)
+        for job, name in jobs.items():
+            got, found, reason = job.result() if job in ready else ("unknown", [], f"the run ended after {ALL_S} s")
+            old = (before.get(name) or {}).get("found", {})
+            rows = {k: {"text": t, "since": old.get(k, {}).get("since", at)} for k, t in found}
+            if got == "unknown":
+                rows = old   # shown with their age; not read this time
+            after[name] = {"state": got, "found": rows, "why": reason, "read_at": at if got != "unknown" else (before.get(name) or {}).get("read_at")}
+        pool.shutdown(wait=False, cancel_futures=True) if sys.version_info >= (3, 9) else pool.shutdown(wait=False)
+        for name, reason in skip.items():
+            after[name] = {"state": "skip", "found": {}, "why": reason, "read_at": None}
+        note_changes(before, after, at)
+        if base:
+            send_counts(before, after, at)
+        if fence is not None:
+            told = ", ".join(f"{n} {after[n]['state']} {len(after[n]['found'])}" for n in once)
+            ask_database("do", "turn_end", name=TURN, fence=str(fence), result=told, next_in="55 minutes")
+        result = {"at": at, "machine": machine(), "seconds": round(time.time() - at, 1) if not os.environ.get("AGENT_CHECKS_NOW") else 0,
+                  "checks": {n: after[n] for n in CHECKS}}
+        atomic_file.write_text(folder / "last.json", json.dumps(result, indent=1, ensure_ascii=False), mode=0o600)
+        return result
+
+
+def show(result):
+    order = {"red": 0, "unknown": 1, "ok": 2, "skip": 3}
+    rows = sorted(result["checks"].items(), key=lambda x: order[x[1]["state"]])
+    print(f"{result['machine']}, {time.strftime('%d %b %H:%M', time.localtime(result['at']))}: " + ", ".join(
+        f"{sum(r['state'] == s for _, r in rows)} {s}" for s in order))
+    for name, row in rows:
+        if row["state"] == "skip":
+            print(f"skip     {name}: {row['why']}")
+            continue
+        print(f"{row['state']:8} {name}" + (f": {row['why']}" if row["why"] else f": {len(row['found'])}" if row["found"] else ""))
+        for item in list(row["found"].values())[:SHOWN]:
+            print(f"           {item['text']} (seen for {(result['at'] - item['since']) / 3600:.0f} h)")
+        if len(row["found"]) > SHOWN:
+            print(f"           and {len(row['found']) - SHOWN} more: config_checks.py status --json")
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="config_checks.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="word", required=True)
+    for word in ("run", "status"):
+        sub.add_parser(word).add_argument("--json", action="store_true")
+    sub.add_parser("list")
+    a = p.parse_args(argv)
+    if a.word == "list":
+        for name, (where, command, _, _) in CHECKS.items():
+            print(f"{name:12} {where:5} {' '.join(command) if command else 'reads the disk itself'}")
+        return 0
+    result = run() if a.word == "run" else read_last()
+    if not result:
+        print("another run is on" if a.word == "run" else "no run yet: config_checks.py run", file=sys.stderr)
+        return 75
+    print(json.dumps(result, ensure_ascii=False)) if a.json else show(result)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
