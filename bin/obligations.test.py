@@ -26,6 +26,7 @@ os.environ.pop("HC_TERMINAL_ID", None)
 spec = importlib.util.spec_from_file_location("ob", Path(__file__).resolve().parent / "obligations.py")
 ob = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ob)
+ob.QUIET_LISTS = False  # no other case here depends on the hour it runs; quiet_lists_contract turns it on
 FAILS = []
 CHECKS = 0
 HANG_S = 60  # only stops a hung child; how long a live hook takes is measured on the event log, not here
@@ -4016,9 +4017,92 @@ def put_off_contract():
     check(status(at + 31 * day) == 'blocked' and row()['held'] == [dict(at=at + 30 * day + hour, result='parked')], f'closed on a proof and opened again, it may wait: {row()}')
 
 
+def quiet_lists_contract():
+    """25 Dec 2026: three lists to an Orchestrator in two hours held nothing new; most rows only waited for his word while he slept."""
+    import datetime as dt
+    import json
+    from unittest.mock import patch
+    import agent_roles
+    import quiet_reports
+    made = Path(tempfile.mkdtemp(dir=_T))
+    order, off = made / 'sleep-order.json', made / 'quiet-reports-off'
+    def clock(time_, day=25):
+        return dt.datetime.fromisoformat(f'2026-12-{day}T{time_}+00:00').timestamp()
+    def fresh():
+        root = Path(tempfile.mkdtemp(dir=_T))
+        (root / '.context').mkdir()
+        return root
+    def add(root, ident, item='read the export report', next_='read it', **more):
+        ob.store_add(root, dict(dict(t='open', id=ident, source='handoff', owner='orchestrator', item=item, next=next_, ts=clock('05:00:00'), due=clock('05:00:00', 31)), **more))
+    def told(root, now, to=None):
+        sent = []
+        with patch.object(ob, 'QUIET_LISTS', True), patch.object(ob, 'TYPED_DAILY', False), patch.object(ob, 'live_terminals', return_value=None), \
+                patch.object(agent_roles, 'area_seats', return_value={}), patch.object(quiet_reports, 'zone', return_value=dt.timezone.utc), \
+                patch.object(quiet_reports, 'off_file', return_value=off), patch.dict(os.environ, AGENT_MACHINE_REGISTRY=str(made / 'machines.json')):
+            ob.alert_overdue(root, lambda _root, text, target=None: sent.append((target, text)) or True, now)
+        return [sorted(re.findall(r'(?m)^- (\S+) \|', text)) for target, text in sent if target == to]
+
+    root = fresh()
+    add(root, 'plain')
+    add(root, 'his', next_="wait for Simon's word on #12")
+    add(root, 'his-money', item='the refund change', next_="wait for Simon's word on #13")
+    add(root, 'money', item='buyers cannot get a refund')
+    add(root, 'prod', item='the export is broken in production')
+    add(root, 'dropped', source='request', part=1, source_message={'at': clock('05:00:00', 23)}, ts=clock('05:00:00', 23))
+    add(root, 'lead', owner=ob.CONFIG_CONTACT, scope='config')
+    order.write_text(json.dumps({'quiet': True, 'until': None}))
+    early = [sorted(x) for x in (told(root, clock('09:00:00')),)][0]
+    check(early == [['dropped', 'money', 'prod']], f'outside a window only a dropped ask and a live risk go: {early}')
+    root2 = fresh()
+    add(root2, 'lead', owner=ob.CONFIG_CONTACT, scope='config')
+    check(told(root2, clock('09:00:00'), ob.CONFIG_CONTACT) == [['lead']], 'a lead keeps its list at any hour')
+    check(told(root, clock('11:40:00')) == [], 'nothing new, nothing sent')
+    add(root, 'late-risk', item='a password is in the log')
+    check(told(root, clock('11:40:00')) == [['late-risk']], 'as today, at once when its gap is over')
+    check(told(root, clock('11:50:00')) == [['plain']], 'the window list goes though one went ten minutes before it; what waits for him stays off while he sleeps')
+    add(root, 'plain2')
+    check(told(root, clock('12:10:00')) == [], 'one list in a window')
+    check(told(root, clock('16:00:00')) == [['plain2']], 'the next window, still without what waits for him')
+    order.write_text(json.dumps({'quiet': False}))
+    check(told(root, clock('18:30:00')) == [], 'awake, it still waits for a window')
+    check(told(root, clock('20:00:00')) == [['his', 'his-money']], 'and is told once he is awake; naming money made it no live risk')
+    check(told(root, clock('12:00:00', 26)) == [], 'once only')
+
+    root = fresh()
+    add(root, 'his', next_="wait for Simon's word on #12")
+    add(root, 'plain')
+    check(told(root, clock('12:00:00')) == [['his', 'plain']], 'with no sleep order a window list holds what waits for him')
+    order.write_text(json.dumps({'quiet': True, 'until': clock('11:00:00')}))
+    root = fresh()
+    add(root, 'his', next_="wait for Simon's word on #12")
+    check(told(root, clock('12:00:00')) == [['his']], 'a sleep order whose end is over holds nothing')
+    root = fresh()
+    add(root, 'plain')
+    off.touch()
+    check(told(root, clock('09:00:00')) == [['plain']], "quiet_reports' own `off` ends it at once")
+    off.unlink()
+    product = dict(source='product', item='Verify merged PR #9 on production', next='run its Smoke lines on production')
+    check(not ob.live_risk(product) and ob.live_risk(dict(product, item='Verify the refund of PR #9')) and ob.live_risk(dict(item='the site is down', next='read prod')),
+          "a PR check's own words are no live risk")
+    for text in ('a customer sees the orders of another customer', 'the API key is in the public repo', 'the database lost 40 orders', 'the site is down for all users', 'users locked out of their accounts', '40 orders were deleted', 'a token was printed in the log'):
+        check(ob.live_risk(dict(item=text)), f'{text!r} waits for a window')
+    for text in ('the download button is grey', 'write down the numbers', 'scroll down on the account page', 'another try of the export', 'CPU use is down', 'the count went down by 2', 'we lost 2 hours', 'add another account to the test list'):
+        check(not ob.live_risk(dict(item=text)), f'{text!r} reads as a live risk')
+    for text, waits in (("wait for Simon's word", True), ('wait for his answer', True), ('merge after Simon says yes', True), ('blocked by Simon', True), ("wait for Simon's word, do not merge before his yes", True), ('needs his decision on the price', True), ('Simon: yes or no to #12', True),
+                        ('no need for Simon', False), ('do not wait for Simon', False), ('Simon: said yes, run the refund', False), ('Simon has approved it, merge now', False), ('read the report', False), ('fix the refund; if he answers no, roll back', False), ('roll back now, tell him when he confirms receipt', False),
+                        ('repair it until he approves', False), ('repair the refund, then wait for his word', False)):
+        check(ob.waits_for_his_answer(dict(owner='orchestrator', next=text)) == waits, f'{text!r}: waits is not {waits}')
+    root = fresh()
+    order.write_text(json.dumps({'quiet': True, 'until': None}))
+    add(root, 'plain')
+    with patch.object(ob, 'live_risk', side_effect=ValueError('unreadable')):
+        check(told(root, clock('09:00:00')) == [['plain']], 'a fault of the filter stops the list')
+
+
 real = ob.dropped_parts
 forward_list_contract()
 put_off_contract()
+quiet_lists_contract()
 
 print("\n".join("FAIL " + f for f in FAILS) or f"obligations: PASS ({CHECKS} checks)")
 sys.exit(1 if FAILS else 0)

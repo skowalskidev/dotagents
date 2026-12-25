@@ -50,6 +50,7 @@ def path():
 
 KNOWN = ("PASS", "FAIL", "N/A", "WAIVED")
 UNREADABLE = "Unreadable line in the record of this commit: run the check again"
+RECORDS_FAIL = re.compile(r"\brecords (?:a )?FAIL\b")  # the words bin/pr-landing-gate.py gives a section that holds a FAIL
 
 
 def sound(row):
@@ -280,8 +281,8 @@ SAY_WHICH = 'write "Nothing failed." and behind it only the "Not run: <stage>, <
 
 def only_progress(text):
     """Does a stage record say that nothing failed: the list of what has not run, the sentence, or both, and not one word more?"""
-    rest = NOTHING_FAILED.sub("", text, count=1)
-    return rest.strip() == "Stages:" or only_not_run({"rows": [rest]})
+    rest, said = NOTHING_FAILED.subn("", text, count=1)
+    return len(text) < STAGE_CUT and (bool(said) and rest.strip() == "Stages:" or only_not_run({"rows": [rest]}))
 
 
 def no_agent(mine, texts):
@@ -447,9 +448,12 @@ def with_his_order(found, repo, pr, head, open_, folders, passed=False, until=No
     said.note = sorted(open_ or blank, key=lambda t: t not in wrong and " FAIL" not in t)
     serious = [t for t in said.note if t in wrong or t in named or t in marks(mine)[0] or t.startswith("Stages:")]
     said.alert = "; ".join(([f"his words may name a condition: \"{order.doubt}\""] if order.doubt else []) + [t[:110] for t in serious[:4]])
-    if not wrong and not blank:
+    failed = [t for t in said.note if t not in serious and RECORDS_FAIL.search(t)]  # a walk or a table that no check marked as seen
+    if not wrong and not blank and not failed:
         return said
     files = changed_files(gate, repo, pr, head, folders, until)
+    if failed and (files is None or gate.value_files(files)):  # it holds nothing, and on money, access or data it is looked at now
+        said.alert = "; ".join(filter(None, [said.alert, *(t[:110] for t in failed[:4])]))
     if blank and (files is None or gate.value_files(files)):
         said.alert = "; ".join(filter(None, [said.alert, "nobody can read what was checked on money, access or data: " + "; ".join(t[:110] for t in blank[:3])]))
     if not wrong:
