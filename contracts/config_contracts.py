@@ -4777,6 +4777,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every task lands on a machine that can run it, on the right work/personal boundary and billing, with room for it, without Simon picking.",
         "purpose": "Machine registry (local data), capability audit, live load over ssh, filter-then-score placement and the whole-vs-split timing log.",
         "criteria": [
+            "A load reading refreshes the audit of the machines it read inside the registry as it stands, and never drops or changes another row (test_a_fresh_audit_of_one_machine_leaves_the_others_in_the_registry).",
             "His newest sleep or wake words are read first. An input whose words are in no message of his is dropped and logged as sleep-reference-dropped after 10 minutes, and an input ends once the heavy gate is confirmed closed; the handover keeps its own retries (bin/machine_allocator.test.py SleepQuiet).",
             "Where the first item's worker lives no lower heavy step starts, and a long step starts an hour after its last one (test_no_second_heavy_step_where_its_worker_lives, test_a_long_step_keeps_an_hour_away_from_the_first_item).",
             "The first item (work_queue.py first_items: a break, the written order, the largest known effect) goes before all other work on every awake machine: lower heavy steps wait while its step waits or runs there and 10 minutes after, and a machine it does not use stays open (bin/machine_allocator.test.py PriorityHeavyHolds).",
