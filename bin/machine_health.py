@@ -199,10 +199,10 @@ def obligation(root, owner, issues):
     items, _ = obligations.store_state(root)
     previous = items.get(OBLIGATION_ID)
     if not issues:
-        return previous['id'] if previous and previous.get('state') != 'closed' else None
+        return previous['id'] if previous and previous.get('state') not in obligations.SETTLED else None
     summary = '; '.join('%s %s' % (r['machine'], r['kind']) for r in issues[:6])
     item = 'Machine health: ' + summary
-    if previous and previous.get('state') != 'closed' and previous.get('item') == item:
+    if previous and previous.get('state') not in obligations.SETTLED and previous.get('item') == item:
         return OBLIGATION_ID
     stalls = [r['evidence'] for r in issues if r['kind'] == 'setup-stalled']
     obligations.store_add(root, {'t': 'open', 'id': OBLIGATION_ID, 'source': 'machine-health',

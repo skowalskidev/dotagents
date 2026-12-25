@@ -2050,6 +2050,7 @@ BLOCKED_HOLD = 'somebody has its next step: '
 
 
 TYPED_HOLD = 'his typed words without a next step: the chat he typed them in has them, or the Orchestrator'
+SAID_HOLD = 'a promise from an agent\'s own reply: that agent keeps it, or its lead once it is gone'
 READER_HOLD = 'a reply watch needs a reader, not a worker'
 AFTER_MERGE_HOLD = "a step after a merge: the after-merge Sub-orchestrator holds it, and it may need him or a message in his name"
 CONFIG_HOLD = "work on this agent config: it is on the config Sub-orchestrator's list, no product worker starts on it"
@@ -2097,6 +2098,8 @@ def starts_nobody(o, terms=None):
         return AFTER_MERGE_HOLD
     if o.get('source') == 'scheduled':
         return CHECK_HOLD
+    if o.get('said'):
+        return SAID_HOLD
     if o.get('source') == 'reply-watch':
         return READER_HOLD
     if o.get('source') == 'handoff' and o.get('from'):
@@ -3939,7 +3942,7 @@ PR_DONE_HOLD = 'its PR is merged or closed; check what is left, then unpark it, 
 LIMIT_HOLD = '%d workers ended without closing it; a new next step or PR head releases it' % ask_watch.LAUNCH_LIMIT
 SENDER_HOLD = 'its sender is gone; nobody is left to answer'
 CHAT_HOLD = 'a chat message that names no task on its own; answer it in your reply, then close it'
-ITEM_HOLDS = (BLOCKED_HOLD, CHAT_HOLD, SENDER_HOLD, TYPED_HOLD, CHECK_HOLD, READER_HOLD, ANSWERED_HOLD, ASKER_HOLD, CONFIG_HOLD, CUT_HOLD,
+ITEM_HOLDS = (BLOCKED_HOLD, CHAT_HOLD, SENDER_HOLD, TYPED_HOLD, SAID_HOLD, CHECK_HOLD, READER_HOLD, ANSWERED_HOLD, ASKER_HOLD, CONFIG_HOLD, CUT_HOLD,
               NAMELESS_HOLD, TRIAGE_HOLD, UNLISTED_HOLD)  # item_hold()'s, and the row without an ask
 LOOK_HOLDS = (CHAT_HOLD, CUT_HOLD, NAMELESS_HOLD, UNLISTED_HOLD, TRIAGE_HOLD, RESULT_HOLD, PR_DONE_HOLD, LIMIT_HOLD, SENDER_HOLD)
 NAMES_PR = re.compile(r'#\d+|/pull/\d+|\b(?:PR|pull request)\s+\d+|^ob\s', re.I)

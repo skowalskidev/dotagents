@@ -477,7 +477,8 @@ REPLY = "Drop is weekday-shaped, not the new arm. I'll re-read at 13:00 UTC with
 check(ob.promises(REPLY) == ["I'll re-read at 13:00 UTC with the #1661 watch."], f"promise found: {ob.promises(REPLY)}")
 check(ob.promises("Re-check kill count tomorrow.") and ob.promises("Smoke after deploy."), "imperative promises count")
 check(not ob.promises("I read the 13:00 UTC numbers: no drop."), "a past read is not a promise")
-check(ob.unregistered_promises(root, REPLY, T - 60) != [], "no task scheduled this turn: flagged")
+UNREAD = "The next read is at 13:00 UTC."  # who does what is not in it, so the agent is asked
+check(ob.unregistered_promises(root, UNREAD, T - 60) == [UNREAD], "no task scheduled this turn: flagged")
 tr = root / "t.jsonl"
 tr.write_text("\n".join(json.dumps(e) for e in [
     {"type": "user", "timestamp": utc(1), "message": {"role": "user", "content": "how did the flip do?"}},
@@ -486,7 +487,7 @@ tr.write_text("\n".join(json.dumps(e) for e in [
     {"id": "abc123", "job_id": "abc123", "cron": "0 20 8 12 *", "prompt": "re-read the flip at 13:00 UTC", "recurring": False,
      "created": local(0), "session": "s1", "armed_session": "s1", "status": "pending", "last_fired": None,
      "due": None, "tz": ""}]}))
-check(ob.unregistered_promises(root, REPLY, T - 60) == [], "a task created this turn registers the promise")
+check(ob.unregistered_promises(root, UNREAD, T - 60) == [], "a task created this turn registers the promise")
 
 # Every prompt, a worker message included, runs the check and injects OVERDUE lines.
 (root / ".context" / "intent-ledger.md").write_text(LOST + f"## {utc(60)} · reconcile\n- [Simon] build pip 1-3 -> open: dispatch the build | owner: t1\n")
@@ -1039,6 +1040,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check(any(r['source']=='request' and r['item']==task for r in rows) and
           not any(r['source']=='ask' and r['item']==task for r in rows),
           'the reply covers the input while a promised action remains ordinary open work')
+    check(all(r.get('due') and r.get('proof') and r['owner'] for r in ob.store_state(root)[0].values() if r['source'] == 'request'), 'and it has every part of a record')
     check(not ob.question_only('What failed? Then deploy the fix.'), 'multi-clause actionable work keeps its verdict')
 
 # Reported symptoms use fresh records from the original surface. A test/replay receipt cannot close one.
@@ -1117,7 +1119,7 @@ with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, CLAUDE_P
     check(item()['state'] == 'open' and item()['successes'] == 0 and item()['owner'] == 'checker',
           'postclosure live recurrence automatically reopens with original owner')
     ordinary = command('add', 'archive the note', '--next', 'archive')
-    command('close', ordinary['id'], '--evidence', 'archived')
+    command('close', ordinary['id'], '--evidence', 'archived in ~/notes/old.md')
     check(ob.store_state(root)[0][ordinary['id']]['state'] == 'closed', 'ordinary closure unaffected')
     proof_snapshot.refresh()
     trace = root / 'native.jsonl'
@@ -3236,6 +3238,288 @@ def test_a_session_is_handed_its_areas_rows_only():
 
 
 test_a_session_is_handed_its_areas_rows_only()
+
+def promise_records_contract():
+    """His order of 24 Dec 2026, "the config will not drop tasks and will carry on": every open record has an owner, a next check,
+    a deadline and a proof, a promise in a reply becomes one by itself, and none closes on "done"."""
+    import contextlib
+    import io
+    import json
+    from unittest.mock import patch
+    import agent_roles
+    H = 3600
+    at = ob._stamp('2026-12-24T10:00:00Z')
+    def fresh():
+        root = Path(tempfile.mkdtemp(dir=_T))
+        (root / '.context').mkdir()
+        return root
+    def cli(root, *args):
+        out = io.StringIO()
+        with patch.object(ob, '_root', lambda _=None, **_k: root), contextlib.redirect_stdout(out):
+            try:
+                ob.main(list(args))
+            except SystemExit as why:
+                return str(why)
+        return out.getvalue()
+    def stored(root):
+        return ob.store_state(root)[0]
+
+    # 1. one shape, whoever writes the row
+    root = fresh()
+    with patch.dict(os.environ, HC_TERMINAL_ID='t7'):
+        for kind, extra, hours in (('handoff', {}, 4), ('promise', {}, 24), ('his-question', {}, 72), ('a free label', {}, 24),
+                                   ('promise', dict(after=dict(kind='merged', prs=['7'])), 168)):
+            row = ob.append_locked(root, dict(t='open', id=f'k{hours}{len(kind)}', source=kind, item='x', next='tell the vendor', ts=at, **extra))
+            check((row['owner'], row['next_check_at'], row['due'], row['evidence']) == ('t7', at + 1800, at + 1800 + hours * H, ''),
+                  f'a bare {kind} row gets its owner, check and deadline: {row}')
+            check(row['proof'] == 'the link of the sent message, read back', f'its proof follows its step: {row}')
+        kept = ob.store_add(root, dict(t='open', id='own', source='handoff', item='x', next='y', ts=at, owner='t3', due=at + 9, proof='the sha'))
+        check((kept['owner'], kept['due'], kept['proof']) == ('t3', at + 9, 'the sha'), f'what the writer gave stays: {kept}')
+        check(ob.shaped(dict(t='open', id='c', item='x', scope='config', ts=at))['owner'] == ob.CONFIG_CONTACT, 'config work is its lead\'s')
+        check('next_check_at' not in ob.shaped(dict(t='open', id='s', source='symptom', item='x', ts=at)), 'a symptom keeps its own watch')
+        added = json.loads(cli(root, 'add', 'read the export', '--next', 'read it', '--due', '2026-12-26T10:00:00Z', '--proof', 'the count'))
+    check((added['owner'], added['due'], added['proof']) == ('t7', at + 48 * H, 'the count'), f'add takes the parts: {added}')
+    check('--due is an ISO time' in cli(root, 'add', 'x', '--next', 'y', '--due', 'soon'), 'a deadline that is no time is refused')
+    check(ob.shaped(dict(t='open', id='n', item='x', ts=at))['owner'] == 'orchestrator', 'with no terminal the Orchestrator has it')
+
+    # 2. what a reply promises
+    def read(text, far=0):  # far=0: every promise is worth a record, so that each part of the reading shows
+        with patch.object(ob, 'FAR_S', far):
+            return ob.read_promises(text, at, root)
+    ts = lambda text: ob._stamp(text)  # noqa: E731
+    for text, when in (("I'll re-read the export numbers at 13:00 UTC.", '2026-12-24T13:00:00Z'), ("I'll check the export page in 20 min.", '2026-12-24T10:20:00Z'),
+                       ("We’ll compare the export counts on 26 Dec at 05:41 UTC.", '2026-12-26T05:41:00Z'), ("I'll check the export at 09:00 UTC.", '2026-12-25T09:00:00Z'),
+                       ("I'll walk the export 23:00-23:30 UTC on 24 Dec.", None), ("I'll read the logs at 3pm (UTC).", '2026-12-24T15:00:00Z'),
+                       ("I'll read the logs at 3:07pm (UTC).", '2026-12-24T15:07:00Z'), ("I'll read the logs at 18:30 +07:00.", '2026-12-24T11:30:00Z')):
+        got = read(text)
+        check(len(got) == 1 and got[0][1] and (not when or got[0][1]['next_check_at'] == ts(when)), f'{text} -> {when}: {got}')
+    for text, after in (("I'll tell the vendor once #4100 is live.", ('deployed', ['4100'])), ("When #4100 and #4101 merge, I'll rebuild the index.", ('merged', ['4100', '4101'])),
+                        ("After you merge #4100 I'll check the deploy log.", ('merged', ['4100'])), ("Once it lands I'll sync the servers.", ('landed', []))):
+        got = read(text)
+        check(len(got) == 1 and got[0][1] and (got[0][1]['after']['kind'], got[0][1]['after']['prs']) == after, f'{text} waits for {after}: {got}')
+    got = read("I'll merge #4100 once its checks pass.")[0][1]
+    check('after' not in got and got['pr'] == '4100', f'its own merge is no trigger, and its merge closes it: {got}')
+    check('after' not in read("I'll merge #4100 once the export fix is live.")[0][1], 'its own merge never waits for itself')
+    check('after' not in read("I'll tell the lead when #4100 can merge.")[0][1], 'ready to merge is not merged')
+    for text in ("I read the 13:00 UTC numbers.", "Shall I'll check it at 13:00 UTC?", "> I'll check the export at 13:00 UTC.", "## I'll check the export at 13:00",
+                 'The page says "I\'ll call at 13:00 UTC".', "Say the word before 13:00 and I'll merge it.", "I'll merge #4100 when you approve it.", "I'll merge it after your yes.",
+                 "I'll be told when the build finishes.", "I won't touch the export at 13:00 UTC.", "I'll check the export page."):
+        check(read(text) == [], f'no promise: {text} {read(text)}')
+    check(read("I'll do it when it's done.") == [("I'll do it when it's done.", None)], 'an act nobody can read is asked about')
+    check(read("The refund page is slow. I'll check it once it's live.")[0][1]['item'].startswith('The refund page is slow.'), 'the sentence before says what "it" is')
+
+    # which of them a chat can lose
+    for text in ("I'll re-read the export numbers at 17:00 UTC.", "I'll check the export on 28 Dec.", "I'll merge #4100 once its checks pass.", "Once #4100 is live I'll check the export page.",
+                 "I'll tell Dana once the build passes.", "Slack alert: I'll reply once the walk passes."):
+        check(bool(read(text, 6 * H)[0][1]), f'far off, about a pull request or to somebody else is a record: {text}')
+    for text in ("I'll re-read the export numbers at 13:00 UTC.", "I'll check the export page once the build ends.", "I'll recheck the export at 13:00 UTC.", "I'll tell you when #4100 is ready.",
+                 "I'll send you the pictures of #4100 once its checks pass.", "I'll send t7 the totals when the run ends.", "Once it lands I'll sync the servers.",
+                 "I'll tell the Orchestrator when the walk passes.", "I'll send you the result as soon as the run ends."):
+        got = read(text, 6 * H)
+        check(got[0][1] == {} and ob.unregistered_promises(fresh(), text, at - 60) == [], f'news of the next hour is no record, and nobody is asked for one: {text} {got}')
+
+    root = fresh()
+    said = "The export is live. I'll re-read the export numbers at 17:00 UTC."
+    with patch.dict(os.environ, AGENT_DELEGATED_WORKER='1'):
+        check(ob.promise_note(root, 's1', said, at) == '' and not stored(root), "a delegated worker's report writes no record")
+    note = ob.promise_note(root, 's1', said, at)
+    rows = list(stored(root).values())
+    check(len(rows) == 1 and note.startswith('Promises of this chat: written down as open: ' + rows[0]['id']) and '\n' not in note, f'one record, said in one line: {note} {rows}')
+    check((rows[0]['source'], rows[0]['session'], rows[0]['next_check_at'], rows[0]['due']) == ('promise', 's1', at + 7 * H, at + 31 * H), f'its time and deadline: {rows}')
+    check(ob.unregistered_promises(root, said, at - 60) == [], 'a promise with a record is not asked about again')
+    check(ob.promise_note(root, 's1', said, at + 60) == '' and ob.promise_note(root, 's1', "I'll read the export numbers again at 17:00 UTC.", at + 60) == ''
+          and len(stored(root)) == 1, 'the same promise, or other words for it, writes nothing')
+    ob.promise_note(root, 's2', said, at)
+    check(len(stored(root)) == 2, 'another chat has its own')
+    ob.store_add(root, dict(t='close', id=rows[0]['id'], ts=at + 70, evidence='412 exports'))
+    check(ob.promise_note(root, 's1', said, at + 80) == '', 'a kept promise is not opened again by the same reply')
+    root = fresh()
+    ob.store_add(root, dict(t='open', id='hand', source='promise', session='s1', ts=at, item='re-read the export numbers', next='read them'))
+    check(ob.promise_note(root, 's1', said, at + 60) == '', 'one added by hand this hour is the record')
+    root = fresh()
+    armed = [(dict(session='s1'), 'pending', ob.__dict__.get('_dt', __import__('datetime')).datetime.fromtimestamp(at + 7 * H))]
+    with patch.object(ob, '_scheduled', return_value=armed):
+        check(ob.promise_note(root, 's1', said, at) == '' and not stored(root), 'a scheduled task at that time has it')
+    with ob.store_lock(root):
+        check(ob.promise_note(root, 's1', said, at) == '', 'a busy store stops nothing')
+    check(ob.promise_note(root, 's1', said, at) != '', 'and the next read writes it')
+    root = fresh()
+    with patch.object(ob, 'FAR_S', 0):
+        ob.promise_note(root, 's1', "Once it lands I'll sync the servers.", at)
+    row = next(iter(stored(root).values()))
+    check(not ob.after_fired(row['after'], {}, [dict(kind='landed', t=at - 5)])[0] and ob.after_fired(row['after'], {}, [dict(kind='landed', t=at + 5)])[0],
+          f'only a landing after the promise fires it: {row}')
+    check(ob.parse_after('landed')['prs'] == [], '--after landed parses')
+
+    root = fresh()
+    import prompt_hook
+    heard = []
+    stop = dict(hook_event_name='Stop', session_id='s1', cwd=str(root), stop_hook_active=False, last_assistant_message=said)
+    with patch.object(ob, '_root', lambda _=None, **_k: root), patch.object(prompt_hook, 'quiet_note', lambda notes, _payload: heard.extend(filter(None, notes))):
+        ob.hook(stop)
+        check(len(stored(root)) == 1 and any(n.startswith('Promises of this chat: written down as open: ') for n in heard), f'Stop writes the record and tells the agent: {heard}')
+        with patch.object(ob, '_scheduled', side_effect=ValueError('broken file')):
+            check(ob.promise_note(root, 's3', said, at) == '', 'an unreadable schedule stops no reply')
+
+    # a later reply of the same chat keeps, moves or repeats it
+    def after(first, *later):
+        """The records of a chat that said `first`, then each of `later` (text, hours on)."""
+        root = fresh()
+        ob.promise_note(root, 's1', first, at)
+        for text, hours in later:
+            ob.promise_note(root, 's1', text, at + hours * H)
+        return sorted(stored(root).values(), key=lambda r: r['ts'])
+    merge, look, page = "I'll merge #4100 once its checks pass.", "I'll check #4100 once it's live.", "Once #4100 is live I'll check the export page and its totals."
+    for first, text, hours in ((merge, 'The export fix (#4100): merged at 12:20 UTC.', 3), (merge, '#4100 is live.', 3), (merge, '#4100 and #4101 are merged.', 3),
+                               (look, '#4100 is live: the pages open, no payment errors.', 3), (look, '#4100 (export page) works on the live site.', 3),
+                               (look, '#4100 is merged and passed its production check.', 3), (page, 'The export page of #4100 shows its totals and works on the live site.', 3),
+                               ("I'll check the deploy of #4100 at 17:00 UTC.", '#4100 is live: its deploy passed.', 8), ("I'll merge #4100 at 17:00 UTC.", '#4100 is merged.', 3)):
+        row, = after(first, (text, hours))
+        check(row['state'] == 'closed' and row['evidence'].startswith(f'"{text}"') and '(reply of ' in row['evidence'], f'"{text}" keeps "{first}", quoted with its turn: {row}')
+    for first, text, hours, why in (
+            (merge, "I'll merge #4100 once its checks pass.", 3, 'said again'), (merge, 'Done, #4100 as promised.', 3, 'a claim'), (merge, "#4100 isn't merged yet.", 3, 'not yet'),
+            (merge, '#4100 is merged once the checks pass.', 3, 'still to come'), (merge, '#4101 is merged.', 3, 'another pull request'), (merge, '#4100 passed 14 checks.', 3, 'a check is no merge'),
+            (merge, 'So #4100 is merged?', 3, 'a question'), (merge, 'What is left now that #4100 is merged:', 3, 'a heading'), (merge, '> #4100 is merged.', 3, 'a quote'), (merge, '"take both" (recommended): #4101 is held and merged first, then #4100.', 3, 'a plan'),
+            (merge, 'You can pick "#4100 is merged" here.', 3, 'words in quotes'), (merge, '#4100 is ready and the latest main is merged in.', 3, 'main merged into it'),
+            (merge, '#4101 drops the switch after #4100 is live.', 3, 'an order of work'), ("I'll merge #4100 once green, then rebuild the index.", '#4100 is merged.', 3, 'a second act is left:'),
+            (look, '#4100 is live.', 3, 'live is not checked'), ("I'll merge #4100 once green and tell Dana.", '#4100 is merged.', 3, 'Dana not told:'), (look, '#4100 merged at 12:20 UTC as 9f3c2ab1.', 3, 'nor is merged'), (look, '#4100 is live: its deploy passed.', 3, 'nor is its deploy'),
+            (look, '#4100 passed its checks.', 3, 'a check before it was live'), (look, '#4100 is live at 50% for 412 people.', 3, 'a number is no result'),
+            (look, '#4100 is live and the agent works out its cause.', 3, 'no result'), (look, "GitHub's checks passed and #4100 is live.", 3, 'a check of the build'),
+            (page, '#4100 is live and the sign-up works.', 3, 'another part'), (page.replace(' and its', ', then its'), '#4100: the export page works on the live site.', 3, 'half of it'),
+            ("I'll check #4100 at 17:00 UTC.", '#4100 works on the live site.', 3, 'before its time'), ("I'll check #4100 on 28 Dec.", '#4100 works on the live site.', 30, 'three days early'),
+            ("I'll compare the export totals with the ledger at 17:00 UTC.", 'The export totals with the ledger: no errors in production.', 8, 'the same words without a pull request'),
+            ("I'll tell Dana the export totals once #4100 is live.", '#4100 is live: the export totals show no errors.', 3, 'no message')):
+        row = after(first, (text, hours))[0]
+        check(row['state'] == 'open', f'{why} closes nothing: "{text}" for "{first}": {row}')
+    rows = after("I'll check #4100 once it's live. I'll read the refund numbers of #4100 once it is live.", ('#4100 is live: the refund numbers show no errors.', 3))
+    check([r['state'] for r in rows] == ['open', 'open'], f'a proof that fits two closes neither: {rows}')
+    row, = after("I'll merge #4100 at 17:00 UTC.", ("#4100 is slow. I'll merge #4100 at 19:45 UTC now.", 3))
+    check((row['state'], row['next_check_at'], row['due']) == ('open', at + 9 * H + 45 * 60, at + 33 * H + 45 * 60) and '17:00' not in row['moved'].split(': "')[1] and '19:45' in row['moved'],
+          f'another time moves the check and the deadline, and the record says so: {row}')
+    row, = after("I'll merge #4100 at 17:00 UTC.", ("#4100 is merged. I'll merge #4100 at 19:45 UTC.", 3))
+    check(row['state'] == 'open' and row['moved'], f'a reply that says both leaves it open: {row}')
+    row, = after("#4100 works on the live site. I'll check #4100 again once it's live.", ("#4100 works on the live site. I'll check #4100 again once it's live.", 0))
+    check(row['state'] == 'open', f'no reply proves its own promise, also when it is read twice: {row}')
+    rows = after("I'll merge #4100 at 17:00 UTC.", ("I'll merge #4101 at 19:45 UTC.", 1), ("I'll merge it at 20:45 UTC.", 2))
+    check([(r['pr'], r['next_check_at']) for r in rows[:2]] == [('4100', at + 7 * H), ('4101', at + 9 * H + 45 * 60)], f'the time of another pull request moves nothing: {rows}')
+    check(len(after(look, ("I'll verify #4100 as soon as it's live.", 1))) == 1, 'a bare look at one pull request, said in other words, is one record')
+    rows = after("I'll re-read the export numbers at 17:00 UTC.", ("I'll check the refund page at 17:10 UTC.", 1))
+    check([r['next_check_at'] for r in rows] == [at + 7 * H, at + 7 * H + 600] and not any('moved' in r for r in rows), f'nor does a time for another thing: {rows}')
+
+    # 3. no close without proof
+    root = fresh()
+    ob.store_add(root, dict(t='open', id='a1', source='handoff', item='check the export page', next='read it', ts=at))
+    for weak in ('done', 'Done, all fixed now', 'merged and deployed', 'checked the export page', 'done on 24 Dec at 13:05', 'withdrawn', 'withdrawn: no'):
+        check(cli(root, 'close', 'a1', '--evidence', weak).startswith('close: ') and stored(root)['a1']['state'] == 'open', f'"{weak}" closes nothing')
+    for proof in ('9f3c2ab1', 'https://example.test/a', '~/reports/export.md', '412 exports, 0 failed', 'the vendor confirmed by phone', 'merged #4100'):
+        check(not ob.unproven(proof, stored(root)['a1']), f'"{proof}" is a proof: {ob.unproven(proof, stored(root)["a1"])}')
+    tell = dict(source='promise', said=True, item="I'll tell the vendor once #4100 is live.", next='tell the vendor')
+    check(ob.unproven('merged #4100', tell) and ob.unproven('https://github.com/o/r/pull/4100', tell), 'a merge is no proof that the vendor was told')
+    check(not ob.unproven('https://github.com/o/r/pull/4100#issuecomment-5', tell), 'a comment that was sent is')
+    check(ob.unproven('told them, all done with #4100', tell), 'nor is a claim beside the merge')
+    check(ob.unproven('merged #4100', dict(source='promise', item='rebuild the index', next='rebuild it', after=dict(kind='merged', prs=['4100']))), 'what waits for a merge is not that merge')
+    check(not ob.unproven('412 exports', dict(item='count the exports')) and not ob.unproven('reports/export.md', dict(item='write reports/export.md')),
+          'a number or a file counts, also in the words of the ask')
+    cli(root, 'close', 'a1', '--evidence', 'withdrawn: the page is gone')
+    check(stored(root)['a1']['state'] == 'withdrawn' and 'a1' in ob.settled(root)[0] and not [r for r in ob.collect(root, '', '', at)[0] if r['id'] == 'a1'],
+          'withdrawn is its own state, and it leaves the lists')
+    ob.store_add(root, dict(t='open', id='m1', source='handoff', item='merge #4100', next='merge it', pr='4100', ts=at))
+    ob.store_add(root, dict(tell, t='open', id='m2', pr='4100', ts=at))
+    check([r['id'] for r in ob.collect(root, '', '', at, facts={'4100': {'state': 'MERGED'}})[0]] == ['m2'], 'a merged PR leaves what comes after it on the list')
+    ob.store_add(root, dict(t='open', id='m3', source='promise', said=True, item="I'll check that #4100 is as strict.", next='check that it is as strict', pr='4100', ts=at))
+    check(ob.outlives_merge(stored(root)['m3']) and not ob.outlives_merge(dict(source='promise', said=True, item="I'll merge #4100", next='merge it')), 'a promised check outlives the merge, a promised merge does not')
+    check(ob.outlives_merge(dict(source='promise', said=True, item='x', next='merge #4100, then rebuild the index')), 'nor does the merge end the act after it')
+    cli(root, 'close', '#4100', '--evidence', 'merged 9f3c2ab1')
+    check((stored(root)['m1']['state'], stored(root)['m2']['state']) == ('closed', 'open'), f'a merge closes only the merge: {stored(root)}')
+    cli(root, 'close', '#4100', '--evidence', 'https://chat.example.test/p1')
+    check(stored(root)['m2']['state'] == 'closed', 'a real proof of the thread closes the rest')
+
+    ob.store_add(root, dict(t='open', id='b1', source='handoff', item='read it', next='read it', ts=at))
+    cli(root, 'block', 'b1', 'waits for the vendor', '--due', '2026-12-30T10:00:00Z')
+    check((stored(root)['b1']['state'], stored(root)['b1']['due']) == ('blocked', ts('2026-12-30T10:00:00Z')), 'a block can move the deadline')
+    ob.store_add(root, dict(t='open', id='r1', source='handoff', item='the export is merged', report='READY. After the merge I will check the export.', next='read it', pr='7', ts=at))
+    ob.store_add(root, dict(t='open', id='r2', source='handoff', item='the export is merged', next='read it', pr='8', ts=at))
+    check([i for i in ob.settled(root)[1] if i in ('r1', 'r2')] == ['r2'], f'only a report with nothing left ends with its PR: {ob.settled(root)[1]}')
+
+    # 4. checked again: a gone owner, a deadline, an event
+    def term(address, parent, **labels):
+        return dict(address=address, parent=parent, name='', state='live', agent='codex', labels=labels)
+    lead = dict(role='sub-orchestrator', scope='project', profile='fixture', area='pr-checks')
+    fleet = [term('t1', None, role='orchestrator', profile='fixture'), term('t10', 't1', **lead), term('t11', 't10')]
+    def live(terms):
+        return patch.dict(os.environ, AGENT_SEATS=json.dumps(terms), OBLIGATIONS_LIVE=json.dumps(terms))
+    def alerts(root, now, terms):
+        sent = []
+        with live(terms), patch.object(agent_roles, 'profile_here', return_value=('fixture', False)):
+            ob.alert_overdue(root, lambda _root, text, target=None: sent.append((target, text)) or True, now)
+        return sent
+    root = fresh()
+    ob.store_add(root, dict(t='open', id='w1', source='handoff', owner='t11', item='read the export report', next='read it', ts=at))
+    alerts(root, at + 60, fleet)
+    check(stored(root)['w1'].get('area') == 'pr-checks' and stored(root)['w1']['since'] == at, f"the living owner's area is kept, its age too: {stored(root)}")
+    sent = alerts(root, at + 120, fleet[:2])
+    check(stored(root)['w1']['owner'] == 'sub-orchestrator:pr-checks', f'the record of a gone owner moves to the lead of its area: {stored(root)}')
+    check(len(sent) == 1 and 'pr-checks' in str(sent[0][0]), f'its lead hears it once: {sent}')
+    check(alerts(root, at + 180, fleet[:2]) == [], 'and not again')
+    ob.store_add(root, dict(t='open', id='w2', source='handoff', owner='t99', item='read the other report', next='read it', ts=at))
+    with live(fleet), patch.object(agent_roles, 'profile_here', return_value=('fixture', False)), patch.object(ob, 'live_terminals', return_value=None):
+        check(not ob.rehome(root, list(stored(root).values()), agent_roles.area_seats(me=''), at), 'an inventory that cannot be read moves nothing')
+    alerts(root, at + 180, fleet)
+    check(stored(root)['w2']['owner'] == 'orchestrator', f'with no area the Orchestrator has it: {stored(root)["w2"]}')
+
+    root = fresh()
+    ob.store_add(root, dict(t='open', id='d1', source='promise', owner='t11', item='read the export report', next='read it', ts=at, due=at + H, next_check_at=at + 90 * H))
+    ob.store_add(root, dict(t='open', id='e1', source='promise', owner='t11', item='sync the servers', next='sync', ts=at, due=at + 99 * H, after=dict(kind='landed', prs=[], since=at)))
+    mine = lambda now: {r['id']: r for r in ob.collect(root, '', '', now)[0]}  # noqa: E731
+    check(mine(at + 40 * 60)['d1']['status'] == 'worker' and 'late' not in mine(at + 40 * 60)['d1'], 'one that waits for its time is not late')
+    ob.store_add(root, dict(t='open', id='his', source='real-use', owner='simon', item='pick a colour', next='pick', ts=at, due=at + 60))
+    check('late' not in mine(at + H)['his'] and mine(at + H)['his']['status'] == 'simon', 'what waits for him is never late')
+    check(mine(at + H + 5)['d1']['status'] == 'overdue' and 'past its deadline' in mine(at + H + 5)['d1']['late'], 'its owner sees the deadline first')
+    check(alerts(root, at + H + 60, fleet) == [], 'the lead is not told at once')
+    sent = alerts(root, at + 2 * H, fleet)
+    check(len(sent) == 1 and 'past its deadline' in sent[0][1] and 'sync the servers' not in sent[0][1], f'half an hour later the lead hears it: {sent}')
+    check([to for to, _ in alerts(root, at + 5 * H, fleet)] == [None] and alerts(root, at + 9 * H, fleet) == [], 'once; a lead that stays silent is reported to the Orchestrator, once too')
+    events = Path(os.environ['AGENT_OBLIGATION_EVENTS'])
+    before = events.read_text() if events.exists() else None
+    with patch.object(ob, 'events', return_value=[dict(kind='landed', t=at + 9 * H)]):
+        sent = alerts(root, at + 12 * H, fleet)
+        check(len(sent) == 1 and 'what it waited for has happened' in sent[0][1], f'a landing wakes what waited for it: {sent}')
+        check([to for to, _ in alerts(root, at + 15 * H, fleet)] == [None] and alerts(root, at + 19 * H, fleet) == [], 'also once')
+    check((events.read_text() if events.exists() else None) == before, 'the test wrote no event')
+
+    root = fresh()
+    ob.store_add(root, dict(t='open', id='typed', source='request', owner='orchestrator', item='the export page is slow', next=ob.TYPED_NEXT, ts=at - 48 * H))
+    ob.store_add(root, dict(t='open', id='plain', source='handoff', owner='orchestrator', item='read the import report', next='read it', ts=at - H))
+    first, second = alerts(root, at, fleet), alerts(root, at + 60, fleet)
+    check(len(first) == 1 and 'Daily list' in first[0][1] and len(second) == 1 and 'import report' in second[0][1], f'one message to one reader per pass: {first} {second}')
+
+    # 5 and 6. the counts, and old rows filled once without a flood
+    root = fresh()
+    with (root / ob.STORE).open('w') as store:
+        for i in range(21):
+            store.write(json.dumps(dict(t='open', id=f'o{i}', source='handoff', owner='' if i < 3 else 't11', item=f'report {i}', next='read it', ts=at - i * H)) + '\n')
+        store.write(json.dumps(dict(t='open', id='x1', source='a label of its own', owner='t11', item='x', next='y', ts=at)) + '\n')
+        store.write(json.dumps(dict(t='open', id='q1', source='real-use', owner='simon', item='x', next='y', ts=at, due=at + 1, proof='p')) + '\n')
+        store.write(json.dumps(dict(t='close', id='o20', evidence='done', ts=at)) + '\n')
+    counts = ob.record_counts(root, 1, at + 60)
+    check(counts == {'no owner': 3, 'no deadline': 21, 'past deadline': 0, 'closed without proof': 1, 'records': 23}, f'the four counts: {counts}')
+    text = (root / ob.STORE).read_text()
+    plan = ob.fill_records(root, at, dry=True)
+    check((root / ob.STORE).read_text() == text and plan == {'open': 22, 'owner': 3, 'deadline': 20, 'proof': 20, 'left': 1}, f'a dry run only counts: {plan}')
+    ages = {i: r['since'] for i, r in stored(root).items()}
+    check(ob.fill_records(root, at) == plan and {i: r['since'] for i, r in stored(root).items()} == ages, 'the run does what the dry run said, and is no progress')
+    dues = [r['due'] for i, r in stored(root).items() if i.startswith('o') and r['state'] == 'open']
+    check(min(dues) >= at + 4 * H and max(sum(d == x for d in dues) for x in dues) <= 3, f'deadlines start at the landing and spread over a week: {dues}')
+    again = ob.fill_records(root, at)
+    check((again['owner'], again['deadline'], again['left']) == (0, 0, 1), f'a second run finds nothing: {again}')
+    check(ob.record_counts(root, 1, at + 60)['no deadline'] == 1, 'only the label nobody defined is left')
+    told = [to for to, _ in alerts(root, at + 60, fleet)]
+    check(len(told) == len(set(told)) and alerts(root, at + 120, fleet) == [], f'one message to a lead after the landing: {told}')
+    with patch.object(ob, 'REGISTRY', root / 'none'), patch.dict(os.environ, AGENT_HOME=str(root)):
+        check(ob.store_roots() == [root], 'the config is a store too')
+
+
+promise_records_contract()
 
 print("\n".join("FAIL " + f for f in FAILS) or f"obligations: PASS ({CHECKS} checks)")
 sys.exit(1 if FAILS else 0)

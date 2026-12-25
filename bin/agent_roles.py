@@ -500,6 +500,8 @@ def home(row, live, profile, prs=None, config_root=False):
     default = not address or address in live["tops"]
     if not default and not (live["terms"].get(address) or {}).get("live"):
         if "/" not in address or address in live["terms"]:  # a far terminal that is not listed here proves nothing
+            if row.get("area") in areas:  # noted while its owner lived (obligations.rehome)
+                return areas[row["area"]], why or silent
             return "", why or "its owner %s is gone" % address
     if default and source in HIS_WORDS:
         return "", why

@@ -173,7 +173,7 @@ class Noticed(unittest.TestCase):
         self.assertEqual(state(), {"balancer-calm-beside-work": "closed"})
 
     def measured(self, **over):
-        reads = dict(replies=(1, 0, 0, 10), long_answers=(0, 20, {"median": 40}), asked_again=(0, 50), late_merges=(0, 3), lost_orders=(0, 3), wrong_machine=(0, 9), calm_beside_work=(3, 1440), misjudged_runs=(1, 40), **over)
+        reads = dict(replies=(1, 0, 0, 10), long_answers=(0, 20, {"median": 40}), asked_again=(0, 50), late_merges=(0, 3), lost_orders=(0, 3), open_records=(0, 9, {"parts": {"no owner": 0}}), wrong_machine=(0, 9), calm_beside_work=(3, 1440), misjudged_runs=(1, 40), **over)
         patches = [mock.patch.object(noticed, k, side_effect=v if isinstance(v, Exception) else None, return_value=v)
                    for k, v in reads.items()]
         for p in patches:
@@ -184,7 +184,7 @@ class Noticed(unittest.TestCase):
     def test_each_result_has_its_own_row_and_the_day_line_names_only_misses(self):
         rows = self.measured()
         self.assertEqual({r["result"]: r["holds"] for r in rows}, {"long-replies": False, "long-answers": True, "missing-links": True, "part-missing": True, "asked-again": True,
-                                                                  "late-merges": True, "lost-orders": True, "wrong-machine": True, "calm-beside-work": True, "misjudged-runs": True})
+                                                                  "late-merges": True, "lost-orders": True, "open-records": True, "wrong-machine": True, "calm-beside-work": True, "misjudged-runs": True})
         noticed.record(rows, NOW)
         kept = [json.loads(x) for x in self.log.read_text().splitlines()]
         self.assertEqual([r["t"] for r in kept], ["noticed"] * len(noticed.LIMITS))
@@ -200,9 +200,21 @@ class Noticed(unittest.TestCase):
         self.assertEqual((rows["long-replies"]["holds"], rows["long-replies"]["unread"]), (False, "OSError"))
         self.assertIn("not readable", noticed.text(rows["missing-links"]))
 
+    def test_the_records_of_every_store_are_one_line(self):
+        import obligations
+        a, b = Path(self.tmp.name) / "a", Path(self.tmp.name) / "b"
+        for root, row in ((a, dict(owner="")), (b, dict(owner="t1", due=NOW - 5))):
+            (root / ".context").mkdir(parents=True)
+            (root / obligations.STORE).write_text(json.dumps(dict(t="open", id="x", source="handoff", item="x", next="y", ts=NOW - 60, **row)) + "\n")
+        with mock.patch.object(obligations, "store_roots", return_value=[a, b]):
+            missed, total, more = noticed.open_records(1, NOW)
+        self.assertEqual((missed, total, more["parts"]), (3, 2, {"no owner": 1, "no deadline": 1, "past deadline": 1, "closed without proof": 0}))
+        line = noticed.text(dict(result="open-records", missed=missed, total=total, **more))
+        self.assertTrue(line.endswith("3 of 2, 1 no owner, 1 no deadline, 1 past deadline"), line)
+
     def test_no_words_of_his_are_stored(self):
         kept = noticed.record(self.measured(), NOW)
-        self.assertTrue(all(set(r) <= {"t", "at", "epoch", "result", "missed", "total", "value", "limit", "holds", "unread", "median"} for r in kept))
+        self.assertTrue(all(set(r) <= {"t", "at", "epoch", "result", "missed", "total", "value", "limit", "holds", "unread", "median", "parts"} for r in kept))
 
     def test_a_miss_or_a_missing_count_is_a_breach_until_a_clean_day(self):
         rows = [dict(result=r, name=n, missed=0, total=9, value=0, limit=limit, holds=True) for r, (n, limit) in noticed.LIMITS.items()]
