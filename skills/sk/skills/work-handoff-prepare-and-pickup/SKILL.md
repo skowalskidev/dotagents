@@ -25,13 +25,13 @@ same plan reports the next hop, proving the chain never degrades.
 
 DO run PICK UP for the fresh agent:
 - `workflow-dashboard.py resolve --target "<pasted>"` to get `PLAN_PATH`, `WORKTREE`, the recorded
-  `ENGINE`/`GAUNTLET`/`ITERATION`/`PHASE` and `HANDOFF_HOP`. It accepts a loopback dashboard URL, a
+  `ENGINE`/`GAUNTLET`/`ITERATION`/`PHASE` and `HANDOFF_HOP`. It accepts a
   `file://`/filesystem dashboard `.html`, or a plan `.md`.
-- Regenerate the dashboard (`link`) and, if the user wants it open, `serve` it.
+- Regenerate the dashboard (`link`).
 - Resume the recorded engine from `PLAN_PATH` with NO fresh options interview, via
   `/sk:work-full-detailed-workflow --resume <PLAN_PATH>` for every engine. Continue where the sections
   left off with the full plan context.
-TEST: pick-up resumes the exact recorded engine and progress from any of the three target forms,
+TEST: pick-up resumes the exact recorded engine and progress from either target form,
 without re-asking the run options.
 DO, when the pick-up takes over an orchestrator, start yours with `agent_roles.py start <role> --handover` if it is not running yet, then run `python3 ~/.agents/bin/agent_roles.py repoint
 --from <old terminal> --to <your terminal>` before dispatching anything (`references/parallelization.md`
@@ -40,6 +40,6 @@ DO, when the pick-up takes over an orchestrator, start yours with `agent_roles.p
 DO keep the chain unbounded: pick-up leaves the manifest in place, and the next agent runs PREPARE
 again to hand off further. Nothing accumulates; every hop regenerates from the one plan.
 
-DO surface the same-machine limit plainly: a pasted loopback URL or worktree path only resolves on the
+DO surface the same-machine limit plainly: a pasted dashboard or worktree path only resolves on the
 machine that produced it. If a target does not resolve here, say so and ask for the plan `.md` path in
 this checkout, rather than guessing.

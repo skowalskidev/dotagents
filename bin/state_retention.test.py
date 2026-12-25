@@ -456,6 +456,7 @@ def telemetry_case():
         row = json.loads(log.read_text().splitlines()[-1])
         check(row["t"] == "disk-retention" and row["below_floor"] and row["unswept_below_floor"] == 0
               and row["evidence_bytes"] == 5 and row["classification_blocked"] == 2, f"sweep row: {row}")
+        check(row["apps_left"] == 0, f"the config still carries an app: {row}")
         sr.record_sweep(False)
         check(json.loads(log.read_text().splitlines()[-1])["unswept_below_floor"] == 1, "unswept under the floor is 1")
         with patch.object(ol, "_append", side_effect=OSError("disk full")):

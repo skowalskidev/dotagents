@@ -817,7 +817,8 @@ def record_sweep(swept: bool, evidence: dict = None, blocked: int = 0) -> None:
             "t": "disk-retention", "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
             "host": socket.gethostname(), "free_fraction": round(frac, 4), "below_floor": bool(low),
             "swept": bool(swept), "unswept_below_floor": int(bool(low) and not swept),
-            "evidence_bytes": int((evidence or {}).get("bytes", 0) or 0), "classification_blocked": int(blocked)}],
+            "evidence_bytes": int((evidence or {}).get("bytes", 0) or 0), "classification_blocked": int(blocked),
+            "apps_left": sum(1 for _ in (Path(__file__).resolve().parents[1] / "apps").glob("*"))}],  # the config has no app of its own
             orchestrator_log.log_path())
     except Exception:  # noqa: BLE001 - side telemetry never fails the sweep
         pass

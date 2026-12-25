@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One plan, one reusable dashboard engine, bridged to the gauntlet Next.js app for viewing."""
+"""One plan file per session and its offline page. Nothing here serves a page or needs a running program."""
 import argparse
 import copy
 import datetime as dt
@@ -9,12 +9,11 @@ import json
 import os
 from pathlib import Path
 import re
-import signal
 import subprocess
 import tempfile
 import time
-from urllib.parse import quote, urlsplit
-from urllib.request import Request, url2pathname, urlopen
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
 
 BLOCK = re.compile(r'^```dashboard-state\n(.*?)\n```\s*$', re.M | re.S)
 TEMPLATE = Path(__file__).with_name('workflow-dashboard.html')
@@ -31,9 +30,6 @@ def _priorities():
 
 
 PRIORITIES = _priorities()
-APP_DIR = Path.home() / '.agents' / 'apps' / 'gauntlet'
-APP_PORT = 4747
-APP_RECEIPT = Path.home() / '.agents' / 'state' / 'gauntlet-server.json'
 RECORD_HEADINGS = (
     ('standing orders', 'Standing orders'),
     ('goal & user journey', 'User journey'),
@@ -222,6 +218,7 @@ def canonical_dashboard_path(plan):
 
 
 def runtime_receipt_path(plan):
+    """What the viewer app left beside a plan until December 2026: moved or removed with its plan."""
     plan = Path(plan)
     return plan.with_name(plan.stem.removesuffix('-plan') + '-dashboard.runtime.json')
 
@@ -792,10 +789,6 @@ def stamp_handoff(plan, note=None, by=None):
     _, _, state = read_plan(plan)
     root = workspace_root(plan.parent)
     dashboard = canonical_dashboard_path(plan)
-    try:
-        runtime = live_runtime(plan)
-    except (ValueError, OSError):
-        runtime = None
     previous = state.get('handoff') or {}
     new = copy.deepcopy(state)
     new['handoff'] = {
@@ -805,7 +798,6 @@ def stamp_handoff(plan, note=None, by=None):
         'planPath': state.get('planPath', str(plan)),
         'worktree': str(root),
         'dashboard': str(dashboard),
-        'dashboardUrl': runtime['url'] if runtime else None,
         'resumeSkill': '/sk:work-handoff-prepare-and-pickup',
     }
     if by:
@@ -813,260 +805,32 @@ def stamp_handoff(plan, note=None, by=None):
     if note:
         new['handoff']['note'] = str(note)[:2000]
     result, rendered = update(plan, new, state['revision'])
-    link = runtime['url'] if runtime else dashboard.as_uri()
-    return result, rendered, link
+    return result, rendered, dashboard.as_uri()
 
 
 def resolve_handoff(target):
-    """Map a pasted loopback dashboard URL, a dashboard .html, or a plan .md back to its plan
-    on THIS machine. Same-machine only by design: a loopback URL and a worktree path do not
-    cross machines. Returns (plan_path, state)."""
+    """Map a dashboard .html or a plan .md back to its plan on THIS machine. Same-machine only by
+    design: a worktree path does not cross machines. Returns (plan_path, state)."""
     target = target.strip()
-    require(target, 'resolve needs a dashboard URL, a dashboard .html, or a plan .md')
-    if re.match(r'^https?://', target, re.I):
-        url = urlsplit(target)
-        require(url.hostname in ('127.0.0.1', 'localhost', '::1') and url.port,
-                'Only a loopback dashboard URL (http://127.0.0.1:PORT) resolves on this machine')
-        with urlopen(target.rstrip('/') + '/state', timeout=2) as response:
-            require(response.status == 200, 'Dashboard viewer is not responding')
-            spec = json.loads(response.read())
-        info = spec.get('handoff') or {}
-        require(info.get('plan'),
-                'That dashboard has no handoff manifest yet; prepare a handoff in the source session first')
-        plan = Path(info['plan'])
+    require(target, 'resolve needs a dashboard .html or a plan .md')
+    require(not re.match(r'^https?://', target, re.I), 'A plan has no web address: give its .md or its dashboard .html')
+    raw = url2pathname(urlsplit(target).path) if target.startswith('file://') else target
+    path = Path(raw).expanduser()
+    require(path.exists(), 'No dashboard or plan at ' + str(path) + ' (same machine only)')
+    if path.suffix == '.md':
+        plan = path
+    elif path.suffix == '.html':
+        plan = path.with_name(path.stem.removesuffix('-dashboard') + '-plan.md')
     else:
-        raw = url2pathname(urlsplit(target).path) if target.startswith('file://') else target
-        path = Path(raw).expanduser()
-        require(path.exists(), 'No dashboard or plan at ' + str(path) + ' (same machine only)')
-        if path.suffix == '.md':
-            plan = path
-        elif path.suffix == '.html':
-            plan = path.with_name(path.stem.removesuffix('-dashboard') + '-plan.md')
-        else:
-            raise ValueError('Give a loopback dashboard URL, a dashboard .html, or a plan .md')
+        raise ValueError('Give a dashboard .html or a plan .md')
     plan = plan.resolve()
     require(plan.is_file(), 'Resolved plan is missing: ' + str(plan) + ' (same machine only)')
     return plan, read_plan(plan)[2]
 
 
-def pid_command_and_cwd(pid):
-    command = subprocess.run(
-        ['ps', '-ww', '-p', str(pid), '-o', 'command='], capture_output=True, text=True
-    )
-    require(command.returncode == 0 and command.stdout.strip(), 'Dashboard viewer PID is not running')
-    cwd = subprocess.run(
-        ['lsof', '-a', '-p', str(pid), '-d', 'cwd', '-Fn'], capture_output=True, text=True
-    )
-    require(cwd.returncode == 0, 'Cannot resolve dashboard viewer working directory')
-    paths = [line[1:] for line in cwd.stdout.splitlines() if line.startswith('n')]
-    require(len(paths) == 1, 'Cannot resolve one dashboard viewer working directory')
-    return command.stdout.strip(), Path(paths[0]).resolve()
-
-
-def app_health(port):
-    """GET the gauntlet app's health endpoint; None if it is not up or not responding in time."""
-    try:
-        with urlopen('http://127.0.0.1:' + str(port) + '/api/health', timeout=1.5) as response:
-            if response.status != 200:
-                return None
-            return json.loads(response.read())
-    except (OSError, ValueError, json.JSONDecodeError):
-        return None
-
-
-def app_projects(port):
-    with urlopen('http://127.0.0.1:' + str(port) + '/api/projects', timeout=2) as response:
-        return json.loads(response.read())
-
-
-def served_plan(port, plan):
-    """True if the gauntlet app on `port` currently has `plan` registered."""
-    plan = Path(plan).resolve()
-    try:
-        projects = app_projects(port)
-    except (OSError, ValueError, json.JSONDecodeError):
-        return False
-    return any(Path(row['plan']).resolve() == plan for row in projects if row.get('plan'))
-
-
-def _projects_request(port, method, plan):
-    body = json.dumps({'plan': str(plan)}).encode()
-    request = Request(
-        'http://127.0.0.1:' + str(port) + '/api/projects',
-        data=body, method=method, headers={'Content-Type': 'application/json'},
-    )
-    with urlopen(request, timeout=2) as response:
-        return json.loads(response.read())
-
-
-def register_plan(port, plan):
-    return _projects_request(port, 'POST', plan)
-
-
-def unregister_plan(port, plan):
-    return _projects_request(port, 'DELETE', plan)
-
-
-def resolve_nvm_bin():
-    nvm_bin = os.environ.get('NVM_BIN')
-    if nvm_bin and Path(nvm_bin).is_dir():
-        return nvm_bin
-    versions_dir = Path.home() / '.nvm' / 'versions' / 'node'
-
-    def version_key(path):
-        return tuple(int(part) if part.isdigit() else -1 for part in path.name.lstrip('v').split('.'))
-
-    candidates = sorted((p for p in versions_dir.glob('v24.*') if (p / 'bin').is_dir()), key=version_key)
-    require(candidates, 'No nvm-installed Node v24.x found under ' + str(versions_dir))
-    return str(candidates[-1] / 'bin')
-
-
-def ensure_deps(env, app_dir=None, run=subprocess.run):
-    """Install the app's locked dependencies when the lockfile changed since the last install.
-
-    A merged dependency bump (a Dependabot security fix, say) changes package-lock.json but not the
-    node_modules the server runs from; on 2026-11-29 the live app still ran next 16.3.6 two bumps
-    later. The stamp is the lockfile's sha256 at the last successful `npm ci`."""
-    app_dir = Path(app_dir or APP_DIR)
-    lock = app_dir / 'package-lock.json'
-    if not lock.is_file():
-        return False
-    stamp = app_dir / 'node_modules' / '.lock-sha256'
-    want = hashlib.sha256(lock.read_bytes()).hexdigest()
-    if stamp.is_file() and stamp.read_text().strip() == want:
-        return False
-    run(['npm', 'ci', '--no-audit', '--no-fund'], cwd=app_dir, env=env, check=True,
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=900)
-    stamp.parent.mkdir(parents=True, exist_ok=True)
-    stamp.write_text(want + '\n')
-    return True
-
-
-def start_app(port):
-    """Spawn the gauntlet Next.js dev server on `port` and wait for it to become healthy."""
-    node_bin = resolve_nvm_bin()
-    env = dict(os.environ)
-    env['PATH'] = node_bin + os.pathsep + env.get('PATH', '')
-    APP_DIR.mkdir(parents=True, exist_ok=True)
-    ensure_deps(env)
-    log_path = APP_DIR / '.gauntlet.log'
-    with log_path.open('ab') as log:
-        process = subprocess.Popen(
-            ['npm', 'run', 'dev', '--', '-p', str(port)],
-            cwd=APP_DIR, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
-        )
-    atomic_write(APP_RECEIPT, json.dumps({
-        'pid': process.pid, 'port': port, 'startedAt': now(),
-    }, indent=2) + '\n')
-    deadline = time.monotonic() + 40
-    while time.monotonic() < deadline:
-        health = app_health(port)
-        if health:
-            return health
-        time.sleep(.5)
-    tail = ''
-    try:
-        tail = log_path.read_text()[-4000:]
-    except OSError:
-        pass
-    raise ValueError('gauntlet app did not become healthy on port ' + str(port) + ' within 40s\n' + tail)
-
-
-def validate_runtime_owner(plan, data):
-    plan = Path(plan).resolve()
-    require(plan.is_file(), 'Runtime plan is missing')
-    root = workspace_root(plan.parent)
-    require(plan.is_relative_to(root), 'Runtime plan is outside its worktree')
-    require(Path(data['plan']).resolve() == plan, 'Runtime plan mismatch')
-    port = int(data['port'])
-    health = app_health(port)
-    require(health and health.get('ok'), 'Gauntlet app is not healthy on port ' + str(port))
-    require(int(data['pid']) == int(health.get('pid', -1)),
-            'Runtime receipt PID does not match the running gauntlet app')
-    require(served_plan(port, plan), 'Plan is not registered with the gauntlet app')
-    return data
-
-
-def live_runtime(plan):
-    receipt = runtime_receipt_path(plan)
-    try:
-        data = json.loads(receipt.read_text())
-    except (OSError, TypeError, json.JSONDecodeError):
-        receipt.unlink(missing_ok=True)
-        return None
-    try:
-        os.kill(int(data['pid']), 0)
-    except (OSError, KeyError, TypeError, ValueError):
-        receipt.unlink(missing_ok=True)
-        return None
-    return validate_runtime_owner(plan, data)
-
-
-def pid_exited(pid):
-    result = subprocess.run(
-        ['ps', '-p', str(pid), '-o', 'stat='], capture_output=True, text=True
-    )
-    return result.returncode != 0 or not result.stdout.strip() or result.stdout.lstrip().startswith('Z')
-
-
-def stop_runtime(plan, expected_pid):
-    plan = Path(plan).resolve()
-    receipt = runtime_receipt_path(plan)
-    require(receipt.is_file(), 'Dashboard runtime receipt is missing')
-    data = json.loads(receipt.read_text())
-    require(int(data['pid']) == expected_pid, 'Dashboard viewer PID changed after confirmation')
-    port = int(data['port'])
-    try:
-        unregister_plan(port, plan)
-    except (OSError, ValueError, json.JSONDecodeError) as exc:
-        raise ValueError('Could not unregister the plan from the gauntlet app: ' + str(exc)) from exc
-    receipt.unlink(missing_ok=True)
-    try:
-        projects = app_projects(port)
-    except (OSError, ValueError, json.JSONDecodeError):
-        projects = []
-    if not projects:
-        require(APP_RECEIPT.is_file(), 'No plans remain, but the gauntlet app receipt is missing')
-        app_data = json.loads(APP_RECEIPT.read_text())
-        app_pid = int(app_data['pid'])
-        require(app_pid == expected_pid, 'Gauntlet app PID does not match --expect-pid')
-        command, _ = pid_command_and_cwd(app_pid)
-        require('next' in command or 'gauntlet' in command,
-                'PID does not look like the gauntlet app; refusing to kill it')
-        os.kill(app_pid, signal.SIGTERM)
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline and not pid_exited(app_pid):
-            time.sleep(.05)
-        require(pid_exited(app_pid), 'Gauntlet app did not stop within 5 seconds')
-        APP_RECEIPT.unlink(missing_ok=True)
-    return data
-
-
-def serve(plan, output, port=APP_PORT):
-    plan = Path(plan).resolve()
-    output = Path(output).resolve()
-    export_dashboard(plan, output)
-    print('DASHBOARD_PATH=' + str(output), flush=True)
-
-    health = app_health(port) or start_app(port)
-    register_plan(port, plan)
-
-    url = 'http://127.0.0.1:' + str(port) + '/p?plan=' + quote(str(plan), safe='')
-    atomic_write(runtime_receipt_path(plan), json.dumps({
-        'pid': health['pid'],
-        'port': port,
-        'url': url,
-        'plan': str(plan),
-        'app': 'gauntlet',
-        'startedAt': now(),
-    }, indent=2) + '\n')
-    print(url, flush=True)
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('validate', 'export', 'serve', 'state', 'update', 'add-section', 'link', 'init',
-                                            'stop', 'handoff', 'resolve'))
+    parser.add_argument('command', choices=('validate', 'export', 'state', 'update', 'add-section', 'link', 'init', 'handoff', 'resolve'))
     parser.add_argument('plan', type=Path, nargs='?')
     parser.add_argument('--root', type=Path, default=Path.cwd())
     parser.add_argument('--title')
@@ -1079,13 +843,11 @@ def main():
     parser.add_argument('--priority', choices=PRIORITIES, help='add-section: live, high, normal or low')
     parser.add_argument('--owner', help='add-section: the worker address or space carrying it')
     parser.add_argument('--output', type=Path)
-    parser.add_argument('--port', type=int, default=APP_PORT)
     parser.add_argument('--input', type=Path)
     parser.add_argument('--target')
     parser.add_argument('--note')
     parser.add_argument('--by')
     parser.add_argument('--expect-revision', type=int)
-    parser.add_argument('--expect-pid', type=int)
     args = parser.parse_args()
     try:
         if args.command in ('init', 'link'):
@@ -1103,19 +865,9 @@ def main():
             plan = discover_plan(args.root)
             output = export_dashboard(plan)
             print('DASHBOARD_PATH=' + str(output))
-            receipt = runtime_receipt_path(plan)
-            if receipt.is_file():
-                try:
-                    data = json.loads(receipt.read_text())
-                    port = int(data['port'])
-                    health = app_health(port)
-                    if health and health.get('ok') and served_plan(port, plan):
-                        print('DASHBOARD_URL=' + data['url'])
-                except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
-                    pass
         elif args.command == 'resolve':
             require(args.target is not None,
-                    'resolve needs --target <dashboard url | dashboard.html | plan.md>')
+                    'resolve needs --target <dashboard.html | plan.md>')
             plan, state = resolve_handoff(args.target)
             info = state.get('handoff') or {}
             print('PLAN_PATH=' + str(plan))
@@ -1140,10 +892,6 @@ def main():
             print('PLAN_PATH=' + str(Path(args.plan).resolve()))
             print('DASHBOARD_PATH=' + str(output))
             print('Updated revision', result['revision'])
-        elif args.command == 'stop':
-            require(args.expect_pid is not None, 'stop needs --expect-pid from the confirmed receipt')
-            stopped = stop_runtime(args.plan, args.expect_pid)
-            print('STOPPED_PID=' + str(stopped['pid']))
         elif args.command == 'update':
             require(args.input is not None and args.expect_revision is not None, 'update needs --input and --expect-revision')
             result, rendered = update(args.plan, json.loads(args.input.read_text()), args.expect_revision)
@@ -1165,8 +913,6 @@ def main():
             print('Plan and assets valid')
         elif args.command == 'export':
             print(export_dashboard(args.plan, output))
-        elif args.command == 'serve':
-            serve(args.plan, output, args.port)
     except (ValueError, OSError, KeyError, TypeError) as exc:
         parser.exit(1, str(exc) + '\n')
 
