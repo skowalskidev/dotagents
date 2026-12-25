@@ -145,6 +145,10 @@ for own_beside in ("Old build 1.5.0 against the new backend: PASS, renewal FAILE
     for own_text in (own_beside + own_deploy, own_deploy + own_beside):
         own_got = [type(r).__name__ for r in gate.check_own_verdicts({"Deploy safety": own_text}, "", own_blocked, OWN_HEAD)]
         check(own_got == ["Seen"], f"an old build nobody walked hides {own_beside!r}: {own_got}")
+own_got = gate.check_own_verdicts({"Deploy safety": "| Step | Before | After |\n|---|---|---|\n| a | b | c |\n" + own_deploy.strip() + "\n| Step | Result |\n|---|---|\n| sign-in | FAIL |\n"}, "", own_blocked, OWN_HEAD)
+check(len(own_got) == 1, f"two tables run together without the line between them: {own_got}")
+own_got = gate.check_own_verdicts({"Deploy safety": "| Step | Result |\n|---|---|\n| a | PASS |\n" + own_deploy.strip() + "\n| sign-in | FAIL |\n"}, "", own_blocked, OWN_HEAD)
+check(len(own_got) == 1, f"the line inside one table hides the row below it: {own_got}")
 for own_line in ("Rollback FAILED. Old build 1.4.1 against the new backend: BLOCKED, no phone", "| Old build 1.4.1 against the new backend: BLOCKED, no phone | refund FAILED |"):
     check([type(r).__name__ for r in gate.check_installed_builds(own_line, False, ()) if isinstance(r, gate.Seen)] == ["Seen"], f"{own_line!r} reads as a walk nobody did")
 check([type(r).__name__ for r in gate.check_installed_builds("Old build 1.4.1 against the new backend: BLOCKED, the walk on refund charged twice was not finished", False, ()) if isinstance(r, gate.Seen)] == ["Seen"],

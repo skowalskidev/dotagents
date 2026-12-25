@@ -481,6 +481,8 @@ machine, so no session prunes by hand and nothing runs on a timer.
   readers look back 7. Every other kind stays, because some readers take all of its history. Observation records hold byte
   positions in this file: DON'T cut, rotate or edit it by hand. The pass moves each position with its row, keeps a row an
   open record has yet to read, and waits while an open symptom reads the log. Append only through `orchestrator_log._append`.
+- The open-asks check's proof log (`state/auditor/shown.jsonl`): over 16 MB, once a day, only the newest verdict on each ask of
+  the last 7 days keeps the texts it rested on; older rows keep the verdict and its times for 14 days, which is all the score reads.
 - A multi-day session (an orchestrator with no learning record yet): an ask entry with no word Simon typed
   (a worker relay, a notification) is a note once a later reconcile exists and leaves after its window; closed
   obligation rows leave after 14 days when the replay of open and blocked items is unchanged; an idle session's

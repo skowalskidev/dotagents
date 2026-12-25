@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""bin/config_checks.py: a failed or empty reading is never 'ok', nothing is repaired, and one machine at a time has the turn.
+
+Turns runs on a throwaway local Postgres, like bin/config_schema_faults.test.py: skipped without Docker or the image,
+failed when CONFIG_DB_REQUIRED=1.
+"""
+import concurrent.futures
+import fcntl
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import config_checks as cc  # noqa: E402
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name.replace(".", "_"), HERE / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+NOW = 1798225200.0  # 2026-12-25T19:00:00Z
+GOOD = {  # check: (an answer with nothing wrong, one with something wrong, its keys)
+    "parts": ({"parts": {}, "scannedAt": NOW - 60}, {"parts": {"mcp:x": {"why": "CLOSED"}}, "scannedAt": NOW - 60}, ["mcp:x"]),
+    "stale-tasks": ({"ts": 1, "items": []}, {"ts": 1, "items": [{"task": "b1", "sid": "s", "age_min": 90}]}, ["b1"]),
+    "night-run": ({"lastSuccess": "2026-12-25T01:04:22Z", "pending": 0}, {"lastSuccess": "2026-12-22T01:04:22Z", "pending": 3}, ["late", "waiting"]),
+    "outcomes": ({"past": 0, "rows": []}, {"rows": [{"id": "o1", "outcome": "it works", "firstDue": "17 Dec"}]}, ["o1"]),
+    "machines": ({"at": NOW, "findings": []}, {"at": NOW - 2 * 86400, "findings": [{"machine": "a", "kind": "disk", "evidence": "full"}]}, ["late", "a:disk"]),
+    "landing": ([], [{"branch": "b", "waiting_min": 90.0, "state": "not queued"}], ["b"]),
+    "current": ("config abc (0 behind origin/main) · role worker", "config abc (7 behind origin/main) · role worker", ["behind"]),
+    "database": ("PASS  psql is installed\nconfig-db: OK", "FAIL  me: backup is under 26 h old: none yet\nconfig-db: 1 to fix", ["me:backup is under 26 h old"]),
+}
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        for patch in (mock.patch.dict(os.environ, AGENT_CHECKS_STATE=str(self.tmp / "state"), AGENT_CHECKS_NOW=str(NOW)),
+                      mock.patch.object(cc, "is_home", return_value=True), mock.patch.object(cc, "has_database", return_value=False)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def answers(self, **got):
+        """Run once with these answers in place of the commands; a check that is not named finds nothing."""
+        def look(name):
+            return got.get(name.replace("-", "_"), ("ok", [], ""))
+        with mock.patch.object(cc, "look", look):
+            return cc.run()
+
+    def changes(self):
+        path = self.tmp / "state/changes.jsonl"
+        return [json.loads(x) for x in path.read_text().splitlines()] if path.exists() else []
+
+
+class Readers(Case):
+    def test_every_reader_tells_ok_red_and_unknown_apart(self):
+        read = {n: c[2] for n, c in cc.CHECKS.items() if c[1]}
+        self.assertEqual(set(read), set(GOOD), "a check without samples here")
+        for name, (fine, wrong, keys) in GOOD.items():
+            text = lambda x: x if isinstance(x, str) else json.dumps(x)  # noqa: E731
+            self.assertEqual(read[name](text(fine)), [], name)
+            self.assertEqual([k for k, _ in read[name](text(wrong))], keys, name)
+            for nothing in ("", "\n", "Traceback (most recent call last):", "null", "{}" if isinstance(fine, (dict, str)) else '{"a": 1}'):
+                with self.assertRaises(cc.Unknown, msg=f"{name} took {nothing!r} for an answer"):
+                    read[name](nothing)
+
+    def test_a_command_that_fails_hangs_or_breaks_its_reader_is_unknown(self):
+        def answer(code="", kind=cc.landing, good=(0,)):
+            (self.tmp / "part.py").write_text(code)
+            with mock.patch.object(cc, "BIN", self.tmp), mock.patch.object(cc, "EACH_S", 1), \
+                    mock.patch.dict(cc.CHECKS, x=("each", ["part.py"], kind, good)):
+                return cc.look("x")
+        self.assertEqual(answer("print('[]')"), ("ok", [], ""))
+        for code, why in (("print('[]'); raise SystemExit(3)", "exit 3"), ("import time; time.sleep(9)", "no answer in 1 s"),
+                          ("pass", "no JSON"), ("print('[{}]')", "KeyError")):
+            state, found, reason = answer(code)
+            self.assertEqual((state, found), ("unknown", []), code)
+            self.assertIn(why, reason)
+
+
+class WatchOnly(Case):
+    def test_it_can_start_these_commands_and_no_other(self):
+        self.assertEqual({n: (c[1] or [None])[:2] for n, c in cc.CHECKS.items()}, {
+            "parts": ["config_health.py", "open"], "stale-tasks": ["supervisor.py", "kpi"], "disk": [None],
+            "current": ["settings_split.py", "version"], "night-run": ["nightly_learning.py", "status"],
+            "outcomes": ["outcome_verification.py", "due"], "machines": ["machine_health.py", "status"],
+            "landing": ["config_land_queue.py", "waiting"], "database": ["config_db_setup.py", "check"]})
+
+    @unittest.skipUnless(sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").exists(), "needs macOS sandbox-exec")
+    def test_the_real_commands_answer_with_every_other_write_forbidden(self):
+        """A throwaway config folder has no records, so most answers are unknown. What counts: the run ends, and nothing was written."""
+        home = self.tmp / "home"
+        home.mkdir()
+        rules = f'(version 1)(allow default)(deny file-write* (subpath "{home.resolve()}") (subpath "{HERE.parent}"))'
+        env = dict(os.environ, HOME=str(home), AGENT_HOME=str(home / ".agents"), PYTHONDONTWRITEBYTECODE="1")
+        env.pop("AGENT_CHECKS_NOW")
+        done = subprocess.run(["/usr/bin/sandbox-exec", "-p", rules, sys.executable, str(HERE / "config_checks.py"), "run", "--json"],
+                              capture_output=True, text=True, env=env, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stderr[-600:])
+        self.assertEqual(set(json.loads(done.stdout)["checks"]), set(cc.CHECKS))
+        self.assertEqual(list(home.iterdir()), [])
+
+
+class Runs(Case):
+    RED = ("red", [("a", "a is broken")], "")
+
+    def test_a_thing_is_noted_when_it_comes_and_when_it_goes_and_not_between(self):
+        for got in (self.RED, self.RED, ("ok", [], "")):
+            self.answers(parts=got)
+        self.assertEqual([(c["check"], c.get("new"), c.get("gone")) for c in self.changes()], [("parts", "a", None), ("parts", None, "a")])
+
+    def test_an_unknown_answer_neither_clears_nor_adds_anything(self):
+        self.answers(parts=self.RED)
+        os.environ["AGENT_CHECKS_NOW"] = str(NOW + 7200)
+        for _ in range(2):
+            row = self.answers(parts=("unknown", [], "no answer"))["checks"]["parts"]
+        self.assertEqual((row["state"], row["found"]["a"]["since"], row["read_at"]), ("unknown", NOW, NOW))
+        self.assertEqual([c for c in self.changes() if "gone" in c], [])
+        self.assertEqual(len([c for c in self.changes() if "unknown" in c]), 1, "said once, not every hour")
+
+    def test_a_slow_check_ends_as_unknown_and_the_others_still_count(self):
+        def look(name):
+            time.sleep(1.5 if name == "parts" else 0)
+            return "ok", [], ""
+        with mock.patch.object(cc, "look", look), mock.patch.object(cc, "ALL_S", 0.4):
+            checks = cc.run()["checks"]
+        self.assertEqual((checks["parts"]["state"], checks["disk"]["state"]), ("unknown", "ok"))
+
+    def test_two_runs_never_overlap(self):
+        (self.tmp / "state").mkdir()
+        with (self.tmp / "state/lock").open("a") as other:
+            fcntl.flock(other, fcntl.LOCK_EX)
+            self.assertIsNone(self.answers())
+        self.assertIsNotNone(self.answers())
+
+    def test_records_of_the_home_machine_are_skipped_elsewhere_with_the_reason(self):
+        with mock.patch.object(cc, "is_home", return_value=False):
+            checks = self.answers()["checks"]
+        self.assertEqual({n for n, r in checks.items() if r["state"] == "skip"}, {n for n, c in cc.CHECKS.items() if c[0] != "each"})
+        self.assertTrue(all(r["why"] for r in checks.values() if r["state"] == "skip"))
+
+
+class Counts(Case):
+    """What goes to the database, with its answers played here."""
+    def run_with(self, got, fence=7, code=0):
+        said = []
+
+        def ask(verb, what, **values):
+            said.append((what, values))
+            return (0, {"rows": [fence]}) if what == "turn_take" else (code, {})
+        with mock.patch.object(cc, "has_database", return_value=True), mock.patch.object(cc, "ask_database", ask):
+            result = self.answers(**got)
+        return result, said
+
+    def test_a_count_goes_out_when_it_changes_and_once_a_day(self):
+        kinds = lambda said: sorted(v["kpi"].split(".")[1] + v["value"] for w, v in said if w == "kpi_reading")  # noqa: E731
+        first = kinds(self.run_with({"parts": Runs.RED, "disk": ("unknown", [], "x")})[1])
+        self.assertIn("parts1", first)
+        self.assertFalse([k for k in first if k.startswith("disk")], "an unknown count was sent")
+        self.assertEqual(kinds(self.run_with({"parts": Runs.RED, "disk": ("unknown", [], "x")})[1]), [])
+        self.assertEqual(kinds(self.run_with({"disk": ("unknown", [], "x")})[1]), ["parts0"])
+        os.environ["AGENT_CHECKS_NOW"] = str(NOW + 90000)
+        self.assertEqual(kinds(self.run_with({"disk": ("unknown", [], "x")})[1]), sorted(k.replace("parts1", "parts0") for k in first))
+
+    def test_a_count_that_was_not_taken_is_sent_again(self):
+        self.run_with({}, code=75)
+        self.assertTrue([1 for w, _ in self.run_with({})[1] if w == "kpi_reading"])
+
+    def test_only_the_machine_with_the_turn_checks_the_database(self):
+        result, said = self.run_with({}, fence=None)
+        self.assertEqual(result["checks"]["database"]["state"], "skip")
+        self.assertNotIn("turn_end", [w for w, _ in said])
+        result, said = self.run_with({"database": ("red", [("k", "t")], "")})
+        self.assertEqual((said[-1][0], said[-1][1]["fence"], said[-1][1]["result"]), ("turn_end", "7", "database red 1"))
+
+
+class Turns(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        faults = load("config_schema_faults.test")
+        cls.run_sql = staticmethod(faults.fresh(cls))
+        cls.must = staticmethod(lambda sql, user="ann": faults.must(cls.run_sql, sql, user))
+        faults.add_logins(cls.run_sql, [("ann", "config_agent", "worker"), ("bob", "config_agent", "worker")])
+
+    def refused(self, sql, code, user="ann"):
+        done = self.run_sql("\\set VERBOSITY sqlstate\n" + sql, "-At", user=user)
+        self.assertIn(code, done.stderr, f"{user}: {sql}")
+
+    def test_machines_that_ask_at_the_same_moment_get_one_turn(self):
+        for n in range(3):
+            with concurrent.futures.ThreadPoolExecutor(8) as pool:
+                got = list(pool.map(lambda i: self.must(f"select config.turn_take('same-{n}', 'm{i}')", "ann" if i % 2 else "bob"), range(8)))
+            self.assertEqual(sorted(got), [""] * 7 + ["1"])
+
+    def test_who_wakes_up_late_is_refused_everywhere(self):
+        self.assertEqual(self.must("select config.turn_take('late', 'mac', '1 second')"), "1")
+        time.sleep(1.3)
+        self.refused("select config.turn_end('late', 1, 'too late')", "CF001")   # nobody took over yet; still too late
+        self.assertEqual(self.must("select config.turn_take('late', 'server')"), "2")  # the same login on another machine
+        for call in ("turn_end('late', 1, 'old')", "turn_renew('late', 1)", "turn_end('late', 3, 'guess')"):
+            self.refused(f"select config.{call}", "CF001")
+        self.refused("select config.turn_end('late', 2, 'not mine')", "CF001", "bob")
+        self.must("select config.turn_renew('late', 2), config.turn_end('late', 2, 'fine')")
+        self.assertEqual(self.must("select result, holder is null from config.turn where name = 'late'"), "fine|t")
+
+    def test_a_finished_turn_is_due_again_later_and_not_before(self):
+        self.must("select config.turn_end('due', config.turn_take('due', 'mac'), 'done', '1 second')")
+        self.assertEqual(self.must("select config.turn_take('due', 'mac')"), "")
+        time.sleep(1.2)
+        self.assertEqual(self.must("select config.turn_take('due', 'mac')"), "2")
+
+    def test_nobody_writes_the_table_and_wrong_words_are_refused(self):
+        for sql, code in (("update config.turn set fence = 0", "42501"), ("insert into config.turn (name) values ('x-y')", "42501"),
+                          ("select config.hold_turn('late', 1)", "42501"), ("select config.turn_take('late', '')", "22023"),
+                          ("select config.turn_take('late', 'mac', '2 days')", "22023"), ("select config.turn_end('late', 2, '')", "22023")):
+            self.refused(sql, code)
+
+    def test_the_program_and_the_real_functions_fit_together(self):
+        """take_turn and turn_end as run() sends them, through config_db's own SQL."""
+        import config_db as db
+
+        def ask(verb, what, **values):
+            return 0, {"rows": json.loads(self.must(db.sql_for(verb, what, values)))}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, AGENT_CHECKS_STATE=tmp), \
+                mock.patch.object(cc, "is_home", return_value=True), mock.patch.object(cc, "has_database", return_value=True), \
+                mock.patch.object(cc, "ask_database", ask), mock.patch.object(cc, "look", return_value=("ok", [], "")):
+            self.assertEqual(cc.run()["checks"]["database"]["state"], "ok")
+            again = cc.run()["checks"]["database"]
+        self.assertEqual((again["state"], again["why"]), ("skip", "another machine has the turn, or did it this hour"))
+        self.assertEqual(self.must(f"select fence, result, holder is null from config.turn where name = '{cc.TURN}'"), "1|database ok 0|t")
+        self.assertEqual(self.must("select count(*), max(value) from config.kpi_reading where kpi like 'check.%'"), f"{len(cc.CHECKS)}|0")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

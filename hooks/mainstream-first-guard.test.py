@@ -82,6 +82,11 @@ def test_mainstream_capability_decision():
     for other in ('fixture-other/releases/v1','fixture/%2e%2e/other/releases/v1'):
         changed=dict(repo,maintenance=dict(repo['maintenance'],source='https://github.com/example/'+other))
         assert not valid(changed), 'a different repository supplied maintenance'
+    brew=dict(repo,option='libexample',selected='libexample',package_source='https://formulae.brew.sh/formula/libexample')
+    assert valid(brew), 'a Homebrew name is tied to its repository by its page in the Homebrew index'
+    for page in ('https://formulae.brew.sh/formula/other','https://brew.example/formula/libexample',''):
+        assert not valid(dict(brew,package_source=page)), page
+    assert not valid(dict(brew,adoption=dict(repo['adoption'],value=999))), 'too few stars'
     finding=dict(row,source='https://github.com/example/fixture/blob/main/docs.md')
     assert valid(dict(repo,decision=dict(decision,kind='unavailable',capabilities=[finding])))
     for foreign in ('https://github.com/example/other/issues/1','https://github.com/example/fixture/%2e%2e/other/docs'):

@@ -1,0 +1,241 @@
+#!/usr/bin/env python3
+"""Tests for bin/config_db.py. Words runs anywhere. Real talks to a throwaway local Postgres (bin/config_schema.py) through
+the image's own psql: two profiles with a database each, passwords checked, and a server that is away.
+Without Docker or the image Real is skipped with the reason, or fails when CONFIG_DB_REQUIRED=1."""
+import contextlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, HERE / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+cs, db = load("config_schema"), load("config_db")
+SHA = "a" * 40
+
+
+def call(*words):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = db.main(list(words))
+    return code, json.loads(out.getvalue()), err.getvalue()
+
+
+def check_passwords(box):
+    """The image trusts its own address; a password that is never checked would prove nothing."""
+    done = cs.docker("exec", "-u", "root", box, "bash", "-c",
+                     "f=$(psql -X -At -h 127.0.0.1 -U postgres -c 'show hba_file') && sed -i 's/trust$/scram-sha-256/' $f && "
+                     "psql -X -At -h 127.0.0.1 -U postgres -c 'select 1' >/dev/null; kill -HUP $(pgrep -o postgres)")
+    assert done.returncode == 0, done.stderr
+
+
+def image_client(folder, box):
+    """psql and pg_dump on PATH that run the image's own. They see the connection files at the same place inside it."""
+    folder.mkdir()
+    client = folder / "psql"
+    client.write_text(f"""#!/bin/bash
+for f in pg_service.conf pgpass; do
+  [ ! -f "$CONFIG_DB_HOME/$f" ] || docker exec -i {box} bash -c "umask 077; mkdir -p $CONFIG_DB_HOME; cat > $CONFIG_DB_HOME/$f" < "$CONFIG_DB_HOME/$f"
+done
+[ -z "$PGHOST" ] && [ "$PGPASSWORD" != leaked ] || {{ echo "a foreign PG setting got through" >&2; exit 9; }}
+exec docker exec -i -e PGSERVICEFILE -e PGPASSFILE -e PGCONNECT_TIMEOUT -e PGAPPNAME -e PGPASSWORD {box} "$(basename "$0")" "$@"
+""")
+    client.chmod(0o755)
+    (folder / "pg_dump").symlink_to(client)
+
+
+class Words(unittest.TestCase):
+    def test_a_name_that_is_no_name_never_reaches_sql(self):
+        for bad in ("task; drop table config.task", "Task", "", "a b", 'x"', "p=>1"):
+            with self.assertRaises(db.Wrong):
+                db.sql_for("read", bad, {})
+            with self.assertRaises(db.Wrong):
+                db.sql_for("do", "task_add", {bad: "x"})
+
+    def test_what_may_wait_and_what_may_not(self):
+        self.assertTrue(db.may_wait("add", "decision", {"kind": "choice"}))
+        for verb, what, values in (("add", "decision", {"kind": "merge"}), ("do", "task_claim", {}), ("do", "message_take", {}),
+                                   ("add", "trial", {}), ("read", "ask", {}), ("do", "task_answer", {})):
+            self.assertFalse(db.may_wait(verb, what, values), what)
+
+    def test_wrong_use_says_so(self):
+        self.assertEqual(call("do")[0], 2)
+        self.assertEqual(call("do", "task_add", "title")[0], 2)
+        self.assertEqual(call("do", "task_add", "title=a", "title=b")[0], 2)
+
+    def test_a_profile_without_a_database_is_told_apart(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, CONFIG_DB_HOME=tmp, CONFIG_DB_STATE=tmp):
+            code, answer, _ = call("add", "evidence", f"commit_sha={SHA}", "check_name=x", "result=pass")
+            self.assertEqual(code, 75)
+            self.assertIn("no database set up", answer["away"])
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+
+class Real(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        server = cs.empty_database()
+        try:
+            cls.owner = staticmethod(server.__enter__())
+        except cs.CannotRun as why:
+            if os.environ.get("CONFIG_DB_REQUIRED") == "1":
+                raise
+            raise unittest.SkipTest(str(why))
+        cls.addClassCleanup(server.__exit__, None, None, None)
+        box = cls.owner.container
+        cs.build(cls.owner, cs.files_in(cs.ROOT))
+        cls.sql("select config.agent_add('ann', 'config_agent', 'worker'), config.agent_add('hook', 'config_hook', 'human'); "
+                "alter role ann password 'right-one'; alter role hook password 'right-two'")
+        cls.sql("create database other")
+        dump = cs.docker("exec", "-e", "PGPASSWORD=throwaway", box, "bash", "-c",
+                         "pg_dump -h 127.0.0.1 -U postgres -d postgres --schema=config | psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d other")
+        assert dump.returncode == 0, dump.stderr
+        check_passwords(box)
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.tmp = Path(tmp.name)
+        image_client(cls.tmp / "bin", box)
+        for repo, origin in (("mine", "git@example.com:me/thing.git"), ("theirs", "git@example.com:Acme-Inc/thing.git")):
+            subprocess.run(["git", "init", "-q", str(cls.tmp / repo)], check=True)
+            subprocess.run(["git", "-C", str(cls.tmp / repo), "remote", "add", "origin", origin], check=True)
+        (cls.tmp / "identity.json").write_text(json.dumps({"profiles": {
+            "personal": {"class": "personal", "owner": True}, "acme": {"class": "work", "match": ["Acme-Inc"]}}}))
+
+    @classmethod
+    def sql(cls, text, database="postgres"):
+        done = cls.owner(f"\\c {database}\n" + text if database != "postgres" else text, "-At")
+        assert done.returncode == 0, done.stderr
+        return done.stdout.strip()
+
+    def setUp(self):
+        self.home, self.state = self.tmp / "home" / self.id(), self.tmp / "state" / self.id()
+        self.home.mkdir(parents=True)
+        self.connect()
+        env = mock.patch.dict(os.environ, CONFIG_DB_HOME=str(self.home), CONFIG_DB_STATE=str(self.state),
+                              AGENT_IDENTITY_FILE=str(self.tmp / "identity.json"), PGHOST="elsewhere.example", PGPASSWORD="leaked",
+                              PATH=f"{self.tmp / 'bin'}:{os.environ['PATH']}")
+        env.start()
+        self.addCleanup(env.stop)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.tmp / "mine")
+
+    def connect(self, port=5432, password="right-one"):
+        (self.home / "pg_service.conf").write_text("".join(
+            f"[{p}]\nhost=127.0.0.1\nport={port}\ndbname={d}\nuser=ann\n" for p, d in (("personal", "postgres"), ("acme", "other"))))
+        (self.home / "pgpass").write_text(f"127.0.0.1:*:*:ann:{password}\n127.0.0.1:*:*:hook:right-two\n")
+        (self.home / "pgpass").chmod(0o600)
+
+    def good(self, *words):
+        code, answer, err = call(*words)
+        self.assertEqual(code, 0, (answer, err))
+        return answer
+
+    def test_the_folder_picks_the_database(self):
+        mine = self.good("do", "task_add", "title=in mine", "area=pick")["id"]
+        os.chdir(self.tmp / "theirs")
+        theirs = self.good("do", "task_add", "title=in theirs", "area=pick")["id"]
+        count = "select string_agg(id::text, ' ') from config.task where area = 'pick'"
+        self.assertEqual((self.sql(count), self.sql(count, "other")), (mine, theirs))
+        self.assertEqual([r["title"] for r in self.good("read", "task_open", "area=pick")["rows"]], ["in theirs"])
+
+    def test_text_arrives_exactly_as_written(self):
+        odd = "it's \"this\"; drop table config.task; -- \\ $1 :x :'y' %s\n\\q\n\té 日本"
+        task = self.good("do", "task_add", "title=" + odd, "area=text", "body=a=b=c")["id"]
+        row, = self.good("read", "task", f"id={task}")["rows"]
+        self.assertEqual((row["title"], row["body"]), (odd, "a=b=c"))
+
+    def test_a_task_from_adding_to_done(self):
+        task = self.good("do", "task_add", "title=whole way", "area=way")["id"]
+        row, = self.good("do", "task_claim", "area=way", "lease=5 minutes")["rows"]
+        self.assertEqual((row["id"], row["attempt"], row["owner"]), (task, 1, "ann"))
+        self.assertEqual(self.good("do", "task_claim", "area=way")["rows"], [])
+        self.good("do", "task_release", f"id={task}", "attempt=1")
+        self.good("do", "task_claim", "area=way")
+        code, answer, _ = call("do", "task_finish", f"id={task}", "attempt=1", "outcome=old")
+        self.assertEqual((code, answer["refused"][:5]), (1, "CF001"))
+        self.assertEqual(self.good("do", "task_finish", f"id={task}", "attempt=2", "outcome=built")["rows"], [True])
+        self.assertEqual(self.good("read", "task_open", "area=way")["rows"], [])
+
+    def test_another_login_of_the_same_database(self):
+        ask = ("add", "ask", "said_at=2026-01-01T10:00:00Z", "words=do it", "session=s", "signature=x")
+        self.assertIn("42501", call(*ask)[1]["refused"])
+        with mock.patch.dict(os.environ, CONFIG_DB_LOGIN="hook"):
+            row, = self.good(*ask)["rows"]
+        self.assertEqual(row["author"], "hook")
+        self.assertIn(row["id"], [r["id"] for r in self.good("read", "ask_open")["rows"]])
+        with mock.patch.dict(os.environ, CONFIG_DB_LOGIN="hook dbname=other"):
+            self.assertEqual(call("read", "ask_open")[0], 2)
+
+    def test_a_pooler_user_keeps_its_project_part(self):
+        path = self.home / "pg_service.conf"
+        path.write_text(path.read_text().replace("user=ann", "user=ann.example"))
+        self.assertEqual(db.login_for("personal"), "ann.example")
+        with mock.patch.dict(os.environ, CONFIG_DB_LOGIN="hook"):
+            self.assertEqual(db.login_for("personal"), "hook.example")
+
+    def test_writes_wait_while_the_server_is_away_and_arrive_once_in_order(self):
+        self.connect(port=1)
+        proof = self.good("add", "evidence", f"commit_sha={SHA}", "check_name=suite", "result=pass")
+        self.assertTrue(proof["queued"])
+        choice = self.good("add", "decision", "context=c", "choice=it's on", "why=w", "can_undo=true", "certainty=sure", f"evidence_id={proof['id']}")
+        task = self.good("do", "task_add", "title=while away", "area=away")
+        for words in (("read", "task_open"), ("do", "task_claim"), ("add", "decision", "kind=merge", "context=c", "choice=m", "why=w",
+                      "can_undo=true", "certainty=sure", f"evidence_id={proof['id']}", f"commit_sha={SHA}")):
+            self.assertEqual(call(*words)[0], 75, words)
+        room = self.state / "personal"
+        rows = sorted((room / "waiting").iterdir())
+        self.assertEqual(len(rows), 3)
+        self.assertEqual({stat.S_IMODE(p.stat().st_mode) for p in rows + [room, room / "waiting"]}, {0o600, 0o700})
+        self.assertNotIn("right-one", "".join(p.read_text() for p in rows))
+        copy = rows[0].read_text()
+        self.connect()
+        self.assertEqual([r["id"] for r in self.good("read", "task_open", "area=away")["rows"]], [task["id"]])
+        self.assertEqual(len(self.good("read", "decision_now", f"id={choice['id']}")["rows"]), 1)
+        (room / "waiting" / rows[0].name).write_text(copy)  # the answer was lost, so it goes out again
+        self.assertEqual(self.good("send"), {"ok": True, "sent": 1, "waiting": [], "refused": []})
+        self.assertEqual(self.sql(f"select count(*) from config.evidence where id = '{proof['id']}'"), "1")
+
+    def test_a_waiting_write_that_is_refused_is_kept_and_named(self):
+        task = self.good("do", "task_add", "title=late", "area=late")["id"]
+        self.good("do", "task_claim", "area=late", "lease=1 second")
+        self.connect(port=1)
+        self.good("do", "task_finish", f"id={task}", "attempt=1", "outcome=finished offline")
+        self.connect()
+        self.sql("select pg_sleep(1)")
+        code, answer, err = call("read", "task_open", "area=late")
+        self.assertEqual((code, len(answer["rows"])), (0, 1))
+        self.assertIn("CF001", err)
+        kept, = self.good("waiting")["refused"]
+        self.assertEqual(kept["values"]["outcome"], "finished offline")
+
+    def test_a_wrong_password_loses_nothing(self):
+        self.connect(password="wrong-one")
+        answer = self.good("do", "task_add", "title=kept", "area=password")
+        self.assertIn("password authentication failed", answer["away"])
+        self.assertNotIn("wrong-one", json.dumps(answer))
+        self.connect()
+        self.assertEqual(self.good("send")["sent"], 1)
+
+    def test_a_missing_client_says_how_to_get_it(self):
+        with mock.patch.object(db.shutil, "which", return_value=None), mock.patch.object(db, "KEGS", ()):
+            code, answer, _ = call("read", "task_open")
+        self.assertEqual(code, 75)
+        self.assertIn("psql is not installed", answer["away"])
+
+
+if __name__ == "__main__":
+    unittest.main()

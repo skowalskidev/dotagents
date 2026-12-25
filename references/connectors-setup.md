@@ -4,6 +4,8 @@ Deep, on-demand how-to. The always-on behavioral rule is `rules/connectors.md`; 
 technical spec the engine derives from. Read it when resolving a route, setting up connectors, adding
 one, or debugging the provisioner/guard.
 
+The config's own database (one per profile), its set-up and its two commands: `references/config-database.md`.
+
 ## Shape (DRY/SRP)
 
 - **Generic engine, once, in `~/.agents`:** `bin/connector_registry.py` (the ONE loader and the route

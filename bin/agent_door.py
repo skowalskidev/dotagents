@@ -146,6 +146,33 @@ def leads(live) -> str:
     return ', '.join(f"{address} ({lead['area'] or lead['scope']})" for address, lead in sorted(live['subs'].items()))
 
 
+LONG_TEXT = 1000   # characters: 799 of 4,742 messages in 3 days were longer and held 41 % of all their text (26 Dec 2026)
+NOTED_S = 86400
+REFERENCE = re.compile(r"(?:~|\.{0,2})/[\w@.+-]+(?:/[\w@.+-]+)*\.\w{1,5}\b|\b[\w@.+-]+/[\w@.+/-]+\.(?:md|jsonl?|txt|py|ts|sql|sh)\b|https://\S+")
+
+
+def by_reference(texts, session) -> str:
+    """What to tell the sender of a long message that names no file, page or link, once a day per session; '' otherwise. It never
+    stops a message. Each one leaves a row that says whether the sender had been told before."""
+    long = [t for t in texts if len(t) > LONG_TEXT and not REFERENCE.search(t)]
+    if not long:
+        return ''
+    mark = state_dir()/'by-reference'/re.sub(r'\W', '_', session or 'none')[:80]
+    try:
+        told = time.time() - mark.stat().st_mtime < NOTED_S
+    except OSError:
+        told = False
+    import orchestrator_log
+    orchestrator_log.signal('long-message', again=told, chars=max(map(len, long)))
+    if told:
+        return ''
+    mark.parent.mkdir(parents=True, exist_ok=True)
+    mark.touch()
+    return (f'This message has {max(map(len, long))} characters and names no file. It was sent. Next time point to where the text already is '
+            '(plan and section, brief, branch, ticket, task id) and write only the ask and what is new. '
+            '(references/parallelization.md § Point to it, never copy it)')
+
+
 ACROSS = "This message goes to another profile."  # opens each refusal below
 
 

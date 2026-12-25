@@ -508,6 +508,7 @@ def test_the_watch_sends_the_kept_reports_that_are_due():
     import quiet_reports
     with tempfile.TemporaryDirectory() as d:
         (Path(d)/'subscription').write_text('/repo')
+        restarts=[]
         def sample(cmd, **flush):
             out=io.StringIO()
             with mock.patch.object(alloc,'event_session',return_value=(Path('/repo'),Path(d))), mock.patch.object(alloc,'event_leader',return_value=True), \
@@ -516,11 +517,13 @@ def test_the_watch_sends_the_kept_reports_that_are_due():
                  mock.patch.object(wake_engine,'hook_reading',return_value=dict(part='hooks')), \
                  mock.patch.object(wake_engine,'deployed_reading',return_value=dict(part='deploys')), \
                  mock.patch.object(outcome_verification,'scan_acceptance',return_value=dict(part='config-outcomes')), \
-                 mock.patch.object(machine_health,'start_due'), mock.patch.object(wake_engine,'record_fleet') as logged, \
+                 mock.patch.object(machine_health,'start_due'), mock.patch('session_rotate.start_finish') as again, mock.patch.object(wake_engine,'record_fleet') as logged, \
                  mock.patch.object(obligations,'queue_context') as told, mock.patch.object(quiet_reports,'flush',**flush) as sent, contextlib.redirect_stdout(out):
                 wake_engine.fleet_command(cmd,'/repo','sid')
+            restarts.append(again.call_count)
             return sent.call_count, told.call_args_list, logged.call_args_list, [json.loads(line)['part'] for line in out.getvalue().splitlines()]
         check(sample('fleet-sample',return_value=[])==(1,[],[],['hooks','deploys','config-outcomes']),'each look sends what is due and says nothing')
+        check(restarts==[1],f'each look takes up a session a restart left at its shell: {restarts}')
         count,told,_,_ = sample('fleet-sample',return_value=['late one','late two'])
         check([c.args[3] for c in told]==[['late one'],['late two']] and len({c.args[2] for c in told})==2,f'each late report is one alert: {told}')
         with mock.patch.dict(os.environ,AGENT_QUIET_CONTEXT_STATE=d), mock.patch.object(quiet_reports,'flush',return_value=['late one']):  # the real staging: the same words at every look
@@ -534,6 +537,7 @@ def test_the_watch_sends_the_kept_reports_that_are_due():
                 wake_engine.kept_reports(Path(d),'sid')
             check('late two' in str(obligations.pending_context(Path(d),'sid')),'one that could not be staged comes at the next look')
         check(sample('fleet-event-sample',return_value=[])[0]==0,'an event look sends none')
+        check(restarts[-1]==0,'and starts no restart')
         check(sample('fleet-sample',side_effect=OSError)[3]==['kept-reports','hooks','deploys','config-outcomes'],'a fault costs no other reading')
 
 test_the_watch_sends_the_kept_reports_that_are_due()
@@ -556,7 +560,7 @@ def test_the_watch_starts_a_due_health_pass():
                  mock.patch.object(wake_engine,'hook_reading',return_value=dict(part='hooks')), \
                  mock.patch.object(wake_engine,'deployed_reading',return_value=dict(part='deploys')), \
                  mock.patch.object(outcome_verification,'scan_acceptance',return_value=dict(part='config-outcomes')), \
-                 mock.patch('quiet_reports.flush',return_value=[]), mock.patch.object(machine_health,'start_due',**health) as due, contextlib.redirect_stdout(out):
+                 mock.patch('quiet_reports.flush',return_value=[]), mock.patch.object(machine_health,'start_due',**health) as due, mock.patch('session_rotate.start_finish'), contextlib.redirect_stdout(out):
                 wake_engine.fleet_command(cmd,'/repo','sid')
             return due.call_args_list, [json.loads(line)['part'] for line in out.getvalue().splitlines()]
         started, parts = sample('fleet-sample')
