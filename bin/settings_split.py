@@ -140,6 +140,10 @@ def activate(repo=REPO):
         if ff.returncode:
             if saved is not None and git(repo, "rev-parse", "HEAD").stdout == head:
                 (repo / "settings.json").write_text(saved)  # nothing landed, so the live pick stays in force
+            own = git(repo, "rev-list", "--count", "@{upstream}..HEAD").stdout.strip()
+            if own not in ("", "0"):
+                return (f"{repo} has {own} commit(s) of its own and {behind} new one(s) wait on origin; "
+                        f"fix: git -C {repo} merge origin/main, then push yours")
             return f"fast-forward of {repo} failed: {ff.stderr.strip()}"
     link = repo / "bin" / "agents-link.sh"
     if link.exists():
@@ -148,6 +152,19 @@ def activate(repo=REPO):
         if r.returncode:
             return f"agents-link.sh repair failed: {(r.stderr or r.stdout).strip()[:200]}"
     return ""
+
+
+def upstream_remote(repo=REPO):
+    """["upstream"] in a fork that names the repo it came from (GitHub's own name for it), else []."""
+    return ["upstream"] if "upstream" in git(repo, "remote").stdout.split() else []
+
+
+def from_upstream(repo=REPO):
+    """What a fork's owner has not taken yet, with the command; '' when there is nothing. A fork holds its owner's own choices and
+    this repo's hooks run by themselves, so its owner merges: nothing here does."""
+    new = git(repo, "rev-list", "--count", "HEAD..upstream/main").stdout.strip() if upstream_remote(repo) else ""
+    return (f"{new} new change(s) in the repo this fork came from. Read: git -C {repo} log -p HEAD..upstream/main; "
+            f"take: git -C {repo} merge upstream/main") if new not in ("", "0") else ""
 
 
 def fetch_if_due(repo=REPO, every_s=FETCH_EVERY_S, timeout_s=FETCH_TIMEOUT_S, now=None):
@@ -164,8 +181,8 @@ def fetch_if_due(repo=REPO, every_s=FETCH_EVERY_S, timeout_s=FETCH_TIMEOUT_S, no
     stamp.touch()
     os.utime(stamp, (now, now))
     try:
-        r = subprocess.run(["git", "-C", str(repo), "fetch", "--quiet", "origin"], capture_output=True,
-                           text=True, timeout=timeout_s)
+        r = subprocess.run(["git", "-C", str(repo), "fetch", "--quiet", "--multiple", "--jobs=2", "origin", *upstream_remote(repo)],
+                           capture_output=True, text=True, timeout=timeout_s)
     except subprocess.TimeoutExpired:
         return False
     return r.returncode == 0
@@ -319,6 +336,8 @@ def main(argv):
             print("BLOCKER (fix first): " + problem)
     after = version(a.repo)
     print(before if after == before else f"{before} -> {after}")
+    if waiting := from_upstream(a.repo):
+        print(waiting)
     behind = [m["name"] for m in machines_behind_on_settings()]
     if behind:
         print(f"project settings on {', '.join(behind)} are older than the private files here; they are being sent in the background")
