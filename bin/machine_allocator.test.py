@@ -3348,6 +3348,114 @@ class PriorityHeavyHolds(unittest.TestCase):
         self.assertIsNone(plans['box'])  # hold-sync lifts it on the next turn boundary
         self.assertEqual(offloads, [])
 
+    # --- the first item
+    ITEMS = [dict(pr='501', branch='page-test', head='', why='the written order'), dict(pr='502', branch='', head='', why='x')]
+
+    def first(self, tmp):
+        env = mock.patch.dict(os.environ, AGENT_HEAVY_HOLD_FILE=str(Path(tmp) / 'heavy-hold.json'))
+        env.start()
+        self.addCleanup(env.stop)
+        folder = Path(tmp) / 'work'
+        folder.mkdir()
+        for argv in (['init', '-q', '-b', 'page-test'], ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'x']):
+            subprocess.run(['git', '-C', str(folder), *argv], check=True, capture_output=True)
+        return folder, alloc.with_first([MAC], {'mac': None}, self.ITEMS, time.time())['mac']
+
+    def test_lower_steps_wait_only_while_the_first_item_uses_the_machine(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder, hold = self.first(tmp)
+            why = lambda level, at=None: alloc.hold_reason(hold, level, at or time.time(), (0, 0, 0), 4)
+            self.assertIsNone(why('normal'), 'a machine the first item does not use stayed closed')
+            with alloc.first_step(str(folder), hold) as place:
+                self.assertEqual(place, 0)
+                for level in ('high', 'normal', 'low'):
+                    self.assertIn('#501 goes first', why(level))
+                self.assertIsNone(why('live'), 'what he waits for now was held')
+            self.assertIn('#501', why('normal'), 'its next step found the machine taken')
+            self.assertIsNone(why('normal', time.time() + alloc.FIRST_GAP_S + 1))
+            self.assertIsNone(why('normal', time.time() + alloc.FIRST_KEEP_S + 1))
+            with alloc.first_step(str(Path(tmp) / 'app-502'), hold) as place:
+                self.assertEqual(place, 1)
+                alloc.first_step_file().write_text(json.dumps(dict(pr='501', pid=999999999, at=1)))
+                self.assertIsNone(why('normal'), 'a step that died held the machine')
+                alloc.first_step_file().write_text(json.dumps(dict(pr='777', pid=os.getpid(), at=1)))
+                self.assertIsNone(why('normal'), 'the item before it still held the machine')
+
+    def test_the_first_item_is_known_by_its_branch_head_or_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder, hold = self.first(tmp)
+            head = subprocess.run(['git', '-C', str(folder), 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
+            self.assertEqual(alloc.item_place(hold, str(folder))[0], 0)
+            subprocess.run(['git', '-C', str(folder), 'checkout', '-q', '--detach'], check=True)
+            self.assertEqual(alloc.item_place(hold, str(folder))[0], None)
+            self.assertEqual(alloc.item_place(dict(hold, first=[dict(self.ITEMS[0], head=head)]), str(folder))[0], 0)
+            for path, place in (('/w/app-501', 0), ('/w/app-5012', None), ('/w/pr502-shots', 1), ('/w/other', None), (None, None)):
+                self.assertEqual(alloc.item_place(hold, path)[0], place, path)
+            self.assertEqual(alloc.step_priority('low', hold, '/w/app-501', None, {}), ('live', 'first item #501'))
+            self.assertEqual(alloc.step_priority('low', hold, '/w/app-502', None, {})[0], 'low')
+
+    def test_no_second_heavy_step_where_its_worker_lives(self):
+        worker = lambda **k: dict(dict(worker='box/t1', machine='box', cwd='/w/other', label='x', priority='normal'), **k)
+        for w, homes in ((worker(cwd='/w/app-501'), {'box'}), (worker(label='finish #501'), {'box'}), (worker(cwd='/w/page-test'), {'box'}),
+                         (worker(cwd='/w/app-5012'), set()), (worker(cwd='/w/501/app'), set()), (worker(), set())):
+            self.assertEqual(alloc.lives_on(self.ITEMS[0], [w]), homes, w)
+        now, box = time.time(), dict(LINUX, name='box')
+        plans = alloc.with_first([MAC, box], {'mac': None, 'box': None}, self.ITEMS, now, [worker(cwd='/w/app-501')])
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, AGENT_HEAVY_HOLD_FILE=str(Path(tmp) / 'heavy-hold.json')):
+            why = lambda name, level: alloc.hold_reason(plans[name], level, now, (0, 0, 0), 4)
+            self.assertIn('its worker lives on this machine', why('box', 'normal'))
+            self.assertIsNone(why('box', 'live'))
+            self.assertIsNone(why('mac', 'normal'), 'the other machine was closed too')
+            told = []
+            push = lambda m, plan: told.append(m['name']) or True
+            _, pushed = alloc.sync_holds([MAC, box], plans, {}, now, push)
+            told.clear()
+            alloc.sync_holds([MAC, box], alloc.with_first([MAC, box], {'mac': None, 'box': None}, self.ITEMS, now), pushed, now, push)
+            self.assertEqual(told, ['box'], 'its worker left and the machine stayed closed')
+
+    def test_a_long_step_keeps_an_hour_away_from_the_first_item(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder, hold = self.first(tmp)
+            with alloc.first_step(str(folder), hold):
+                pass
+            at, slept = time.time() + alloc.FIRST_GAP_S + 1, []
+            self.assertIsNone(alloc.hold_reason(hold, 'normal', at, (0, 0, 0), 4))
+            self.assertIn('#501', alloc.hold_reason(hold, 'normal', at, (0, 0, 0), 4, 3600))
+            got = alloc.hold_wait('normal', 'x', max_wait_s=30, read=lambda: hold, clock=lambda: at + len(slept) * 30, sleep=slept.append,
+                                  loadavg=lambda: (0, 0, 0), cores=4, beacon=lambda *a: None, log=lambda line: None, gap=3600)
+            self.assertEqual((got[0], len(slept)), (alloc.BUSY, 1))
+
+    def test_every_awake_machine_hears_the_order_once(self):
+        asleep = dict(LINUX, name='bed', _quiet_order=dict(quiet=True, until=None))
+        gone, box = dict(LINUX, name='gone', runs=['none']), dict(LINUX, name='box')
+        machines, told = [MAC, asleep, gone, box], []
+        push = lambda m, plan: told.append((m['name'], plan and plan.get('first') and plan['first'][0]['pr'])) or True
+        empty = {m['name']: None for m in machines}
+        plans = alloc.with_first(machines, empty, self.ITEMS, 1000)
+        lines, pushed = alloc.sync_holds(machines, plans, {}, 1000, push)
+        self.assertEqual(told, [('mac', '501'), ('box', '501')])
+        self.assertIn('first item on box: #501', '\n'.join(lines))
+        told.clear()
+        for at in (1060, 1000 + alloc.HOLD_TTL_S):
+            _, pushed = alloc.sync_holds(machines, alloc.with_first(machines, empty, self.ITEMS, at), pushed, at, push)
+        self.assertEqual(told, [], 'an unchanged order was sent again')
+        _, pushed = alloc.sync_holds(machines, alloc.with_first(machines, empty, self.ITEMS[::-1], 1100), pushed, 1100, push)
+        self.assertEqual(told, [('mac', '502'), ('box', '502')], 'a new first item did not reach the machines')
+        _, pushed = alloc.sync_holds(machines, alloc.with_first(machines, empty, self.ITEMS, 1100), pushed, 1100, push)
+        told.clear()
+        late = 1000 + alloc.FIRST_KEEP_S * 0.6
+        _, pushed = alloc.sync_holds(machines, alloc.with_first(machines, empty, self.ITEMS, late), pushed, late, push)
+        self.assertEqual([n for n, _ in told], ['mac', 'box'], 'the order ended on the machines while it still stood')
+        told.clear()
+        alloc.sync_holds(machines, empty, pushed, late, push)
+        self.assertEqual(told, [('mac', None), ('box', None)])
+
+    def test_a_capped_machine_keeps_its_own_hold_beside_the_order(self):
+        plans, _ = self.plan(self.CAPPED)
+        both = alloc.with_first([MAC, self.BOX], plans, self.ITEMS, 1000)['box']
+        self.assertEqual((both['floor'], both['first'][0]['pr']), ('high', '501'))
+        self.assertIn('high work goes first', alloc.hold_reason(both, 'normal', 1010, (6.4, 6.3, 6.0), 4))
+
     def test_nothing_with_a_priority_in_flight_holds_nothing(self):
         plans, offloads = self.plan(self.CAPPED, workers=[])
         self.assertEqual(plans, {'mac': None, 'box': None})

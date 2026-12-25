@@ -346,6 +346,9 @@ order is logged.
 **DO merge an ordered PR whose last reads are all SHIP on the current head, however many review rounds it took:** the
 round-count row prints WAIVED and nobody asks him again. An open, missing or outdated read still holds it (the fix for an
 ordered PR that waited for his second word because a third pass had brought the missing second provider's SHIP, 2026-12-24).
+**DON'T start a film or a picture set for an ordered merge:** go on with the next step to live. Money, access, the way to pay and small
+screens keep their proof (`--here "<which>"`). TEST: 0 films started after his merge word without that reason.
+Source: his order of 25 Dec 2026, "no redundant day long tasks".
 **DON'T ask him for a separate waiver, and DON'T waive a safety item this way:** tests, CI, review
 findings, prod-data checks, value and deploy safety still need their own result. A scenario already posted as FAIL
 is a finding: fix it, or disclose it to him, before the merge. BLOCKED means not proven and is waived. A FAIL on an AFFECTED or UNCHANGED scenario is a
@@ -1458,6 +1461,11 @@ when rerun alone is a load flake: record it by name with both results. Run the w
 before every later push to a ready PR whose diff touches files any gate reads (a base-merge-only push
 takes the scoped pass below): a review fix that edits a test still owes the duplicate-code and
 dead-code gates, not only the suite it touched.
+**DO let the pull request's own run on GitHub be the pass for whole test, type and build rows:** finish the work, commit, push once,
+mark it ready at merge prep and wait in the background. DON'T start an extra run there: its machines may be paid. Run here before the
+flip the rows GitHub skips, the quick static ones and the tests that name what you changed. TEST: 0 whole test rows run on both sides at one head.
+Source: his order of 25 Dec 2026, "highest priority tasks are done first according to kpis"; our copy of the tests cost the first item
+87 waiting minutes, GitHub's takes 8.
 **DON'T run a hand-picked or remembered list at merge prep.** TEST: the merge-prep record lists each
 CI job step it mirrored, by helper row, with its result, names every step not run locally with its
 reason, and its row count equals the helper's `TOTAL`; no CI run on the pull request, first or later,

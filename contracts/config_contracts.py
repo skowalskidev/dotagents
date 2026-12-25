@@ -190,6 +190,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon's simultaneous sessions share heavy local capacity without stealing devices or silently overlapping abandoned work.",
         "purpose": "Bounded foreground scheduling for heavy work, simulators and Docker dev stacks, with ownership checks and a read-only watchdog.",
         "criteria": [
+            "A whole test or build run that GitHub does for the pull request anyway is refused, and no extra run is started; a diagnosis passes with its reason, and a step over 60 minutes names why it cannot be cut (bin/local-capacity.test.py MisplacedTests).",
             "run waits before admission while this machine's heavy-step hold (machine_allocator.py hold-wait) applies to the step's priority (--priority, AGENT_TASK_PRIORITY, the worker's hold row by terminal or checkout), exits 75 when the hold outlasts its max wait, and admits as before with no hold file (bin/local-capacity.test.py HeavyHoldTests).",
             "Hands off at acquire time: claim-sim shuts down and unclaims the same owner's other unleased simulator, stack-acquire stops the same owner's other leased Supabase stack without a future keep marker (volumes kept), `handoff` does both before an untracked runtime boots, and --keep-previous skips it; a leased simulator and another owner's runtime are never touched (bin/local-capacity.test.py hands_off, stops_the_previous).",
             "At the stack cap, stack-acquire first stops each kept stack whose owner is proven ended for STACK_HELD_QUIET_MIN with a quiet workspace (volumes kept) and admits the new stack; a live owner's kept stack still refuses it and below the cap a keep marker holds to its end (bin/local-capacity.test.py at_the_cap, below_the_cap).",
@@ -979,6 +980,8 @@ CONTRACTS: dict[str, dict] = {
             "The run time is the machine's own median for that kind of step, else the fleet's median corrected for CPU speed; load over the core count, stolen CPU and a big job stretch it (Estimate).",
             "A run over twice its estimate and at least 60 seconds late counts as misjudged; a file that cannot be read says nothing and never stops a run or a placement (test_a_missing_or_broken_file_says_nothing).",
             "Only the kind of a command is stored, never its arguments (test_only_the_kind_of_a_command_is_named).",
+            "A promised time is the sum of measured steps, side by side counted once; past twice the sum it is refused until the step that holds it is named, and the second slip in a row is called out (Timetable).",
+            "CI and deploy times are kept once per commit; a priority order he types brings the measured times into the chat, any other prompt nothing.",
         ],
     },
     "bin/admission_pacing.py": {
@@ -2568,6 +2571,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "No machine sits idle while work it can do is queued: when a worker finishes, the next fitting item goes out at once, and Simon hears every ready or blocked result in the next reply.",
         "purpose": "Moves machine_allocator.py's parked store (the one work queue) through running and waiting-human: next hands the freed machine its item, report records a worker's done, ready or blocked, check finds idle slots, unlaunched hand-outs and unnamed waits; its hook reads worker reports and injects QUEUE NEXT lines.",
         "criteria": [
+            "Every open item carries buyers a week (measured, or an estimate with its source), a sales step, or no sales effect; one with a number goes before every one without, however long that waited (bin/work_queue.test.py test_every_item_carries_its_number_or_says_it_has_none).",
             "One order (by_value) serves select, the reminder, fill, the check and the launcher: level live, then the lead agent's written order (work_queue.py order, 24 h, lead agents only), then (effect on buyers from pr_status.effect_rank + time pressure + risk + waiting) over the work left. A PR without its number reads \"no number\" and ranks under any with one; each row prints why it stands there (bin/work_queue.test.py ValueAndCap).",
             "At most prs_in_work (4) open PRs have a busy worker over all machines. The cap holds queue starts and starts by name, a start by name also waits behind a row of its project worth more that can start now, and both are queued with one line naming the PRs in work and what goes first. A worker or reviewer for a PR in work, a restart, level live from the queue, config work and a job without PR or branch pass (bin/work_queue.test.py ValueAndCap).",
             "An unreadable worker or PR list never counts as free: the last reading of at most 10 minutes stands in, then one start per 10 minutes goes on and is logged as start-let-through. Every refusal is one start-refused row; starts --counts reads the three measures (bin/work_queue.test.py ValueAndCap).",
@@ -4233,6 +4237,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every reply Simon reads opens with his part and holds only what he needs to act or decide, in every chat, role and host.",
         "purpose": "Measures a reply's shape once for four users: the per-prompt line, the Stop backstop called from bin/obligations.py, the replay that reports the share over the cap, and the words per day by what woke the turn.",
         "criteria": [
+            "In the Orchestrator's chat a time for the first item is held until finish_time.py timetable added it up from its steps; every other reply passes unread (test_a_time_for_the_first_item_needs_its_sum).",
             "The 22 Dec verify-before-publishing reply (335 words, 10 steps, no part) is held for his missing part and noted as too long, and the 64-word reply Simon accepted passes (bin/reply_shape.test.py).",
             "Notes to the agent, never to Simon, a reply above 150 words, above 125 in the ask block (50 per decision when that is more, so no option is cut to fit), or past 5 bullets or steps in a reply over 120 words; fenced blocks, quotes, tables, link URLs and one-line PR rows are not counted.",
             "A reply over 60 words whose first two lines hold no part statement is held for that one line, never for a second copy. It passes when a yes or no answers his message, a step for him starts in the first four lines, his part stands under its own label, or a reply inside the cap speaks to him at all near its top; the false stops of 22 Dec, an independent reader's 140 probes and the real catches are tests.",
@@ -4270,6 +4275,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "No turn is spent polling a background task or rerunning a check whose answer cannot have changed.",
         "purpose": "Bash PreToolUse and PostToolUse: denies a loop polling a background task's output file and a check rerun on identical inputs after a completed run in the same session.",
         "criteria": [
+            "A check that passed in any chat or folder of the machine on the same content, base and settings is refused for a day, a money or access check never; an end that proves no pass (a pipe, a list, a failure) is never shared (hooks/check-cache-guard.test.py).",
             "A run the machine refused for load is no finished check, and a test file named by `hc file` or in a written text is no check (hooks/check-cache-guard.test.py).",
             "Keys a check by command segment, cd target, repo HEAD and the hash of the working-tree diff plus untracked file contents; any edit makes a new key.",
             "Records a key as done only in PostToolUse for an uninterrupted foreground run, so an interrupted, killed, refused or background run never blocks its rerun; stateful checks (browser, simulator, e2e) are never cached.",
@@ -4303,6 +4309,7 @@ CONTRACTS: dict[str, dict] = {
                      "Lists each branch bin/config_branches.py reports adoptable (no live owner, idle past ADOPT_AFTER_HOURS) under an ADOPTABLE heading with the adopt, merge-main, land or supersede-with-evidence steps, so an ownerless draft is never left as a note a later session skips.",
                      "Refreshes bin/agent_runtime.py subscriptions in the background on every session and machine and adds a SUBSCRIPTION LOGIN LOST block from the last finished check when Claude Code or Codex lost its subscription login; silent when both are signed in.",
                      "Runs the look, health, landable, waiting and adoptable reads side by side under ONE budget counted from its first line (6 s, AGENT_START_BUDGET_S); a read still running shows its last finished result, marked with its time and without branches landed since, so 50 unlanded branches never push the start past the 10 s hook cap (bin/config_health.test.py startup).",
+                     "Runs the link repair and bin/settings_split.py session-start under that same budget, as one read, and the supervisor line as another; with commits to bring in, the other reads start only after it ended or the budget is spent.",
                      "Prints every alert before the out-of-sync and branch lists, because Claude Code keeps only the first 2,000 characters of a hook text over 10,000.",
                      "Runs no network or CLI status read in line: the fetch and the subscription check run in the background, so a hung read never holds the start to the 10 s hook cap.",
                      "Runs bin/nightly_learning.py session-line and adds its line (the newest morning summary once, a LEARNING LAG alarm past the lag SLO, or a NIGHTLY LEARNING STALE warning) for the first reply; silent otherwise.",
@@ -4684,6 +4691,8 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every task lands on a machine that can run it, on the right work/personal boundary and billing, with room for it, without Simon picking.",
         "purpose": "Machine registry (local data), capability audit, live load over ssh, filter-then-score placement and the whole-vs-split timing log.",
         "criteria": [
+            "Where the first item's worker lives no lower heavy step starts, and a long step starts an hour after its last one (test_no_second_heavy_step_where_its_worker_lives, test_a_long_step_keeps_an_hour_away_from_the_first_item).",
+            "The first item (work_queue.py first_items: a break, the written order, the largest known effect) goes before all other work on every awake machine: lower heavy steps wait while its step waits or runs there and 10 minutes after, and a machine it does not use stays open (bin/machine_allocator.test.py PriorityHeavyHolds).",
             "Native work/capacity events for registered orchestrator sessions start bounded coalesced background reconciliation; the foreground performs no network probe or launch. Delegated, unrelated and malformed events cannot schedule work; session end removes its subscription.",
             "Read fleet load at every wake and dispatch through rebalance; record task, reason, source/target, load before and projected after. Queue placement retains capability, boundary and subscription filters (allocator regression tests).",
             "A merged PR's check given to a live worker with obligations.py block --owner starts nobody whatever labels that worker has, and returns to the queue when it ends; a recorded pass or fail takes its row out, and a fail stays open for the Orchestrator (bin/work_queue.test.py test_a_pr_check_given_to_a_live_worker_waits_for_it_without_any_label and test_a_recorded_smoke_takes_its_row_out_of_the_queue).",
@@ -5321,6 +5330,34 @@ KPI_HOMES = {
         'EXAMPLE: a new text colour is one edit, one check, one commit.': (
             {'home': 'KPIS.md', 'reason': 'definition'},
         ),
+        'DO let the first item go before everything else on every machine: lower heavy steps and config checks wait while it uses one.': (
+            {'home': '`references/parallelization.md` § Place tasks across machines', 'phrase': 'and a config check waits between two criteria'},
+        ),
+        'DO work out a promised time from measured steps, side by side where they can be. A time past twice the sum names the step that holds it.': (
+            {'home': '`references/parallelization.md` § Place tasks across machines', 'phrase': 'DO work out a time before you promise it'},
+        ),
+        'DO make a proof a condition only when a named risk of this change needs it. Money, access, the pay path and small screens keep theirs.': (
+            {'home': '`references/testing-strategy.md` § A merge order waives evidence-only rows', 'phrase': "DON'T start a film or a picture set for an ordered merge"},
+        ),
+        'DO run tests on GitHub when it can run them. Ours are for a diagnosis, a walk, a simulator or a database.': (
+            {'home': '`references/testing-strategy.md` § Defects first', 'phrase': "DO let the pull request's own run on GitHub be the pass"},
+            {'home': '`references/parallelization.md` § Place tasks across machines', 'phrase': "DON'T run on our machines what GitHub can run."},
+        ),
+        "DON'T run a check again on content that passed it, in any chat or folder.": (
+            {'home': '`references/testing-strategy.md` § Double tap', 'phrase': "DON'T rerun a suite that already passed on the same tree"},
+        ),
+        "DO cut a step over 60 minutes into parts. One that cannot be cut says why and starts an hour after the first item's last step.": (
+            {'home': '`references/parallelization.md` § Place tasks across machines', 'phrase': 'DO cut a step over 60 minutes into parts.'},
+        ),
+        'EXAMPLE: tests take 8 minutes and a deploy 3 to 7, so "ready around 13:00" at 04:00 was wrong.': (
+            {'home': 'KPIS.md', 'reason': 'definition'},
+        ),
+        'TEST: minutes the first item waited for a machine = 0; promised times over twice their sum without a named step = 0.': (
+            {'home': 'KPIS.md', 'reason': 'number'},
+        ),
+        'TEST: checks repeated on content that passed = 0.': (
+            {'home': 'KPIS.md', 'reason': 'number'},
+        ),
     },
     'Observability and monitoring': {
         'DO watch production after every deploy, and every machine: processor, memory, idle or overloaded.': (
@@ -5425,6 +5462,18 @@ KPI_HOMES = {
         ),
         'EXAMPLE: turning off an A/B test arm.': (
             {'home': 'KPIS.md', 'reason': 'definition'},
+        ),
+        'DO work in this order: production broken or money wrong; what he named first; the largest expected gain in LTV:CAC and revenue per user for the work left; the rest.': (
+            {'home': '`references/parallelization.md` § Place tasks across machines', 'phrase': 'Order: a break, his words, a number, a sales step without one, no sales effect.'},
+        ),
+        "DON'T let an item without a number go first by itself. It ranks last and is called that.": (
+            {'home': '`references/parallelization.md` § Place tasks across machines', 'phrase': 'one without a number never is.'},
+        ),
+        'DO give every open item buyers a week: measured, or an estimate with its source, or "no sales effect". Never an invented lift.': (
+            {'home': '`references/parallelization.md` § Place tasks across machines', 'phrase': 'DO give every open item its number'},
+        ),
+        "TEST: the first three items' share of machine time goes up; it stands in the line he sees each day.": (
+            {'home': 'KPIS.md', 'reason': 'number'},
         ),
     },
     "Don't water down the config": {

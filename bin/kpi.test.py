@@ -774,5 +774,23 @@ def test_orchestrator_day_counts_what_should_stay_with_an_area():
 
 
 test_orchestrator_day_counts_what_should_stay_with_an_area()
+
+
+def test_the_daily_line_shows_the_first_item():
+    import finish_time
+    import noticed
+    rows = [dict(machine="a", first=[600, 60, 600], kept_here=[9, 9]), dict(machine="a", first=[120, 300, 600], kept_here=[2, 0]),
+            dict(machine="b", first=[60, 0, 400], kept_here=[1, 1]), dict(machine="c", first=None, kept_here=None)]
+    with mock.patch.object(noticed, "machine_reads", return_value=rows), mock.patch.object(finish_time, "far_promises", return_value=(1, 4)):
+        line = kpi.first_item_line(1000)
+    check(line == "first item waited 3 min, top 3 used 30% of machine time, 3 test runs kept off GitHub, 1 steps over an hour, "
+          "1 of 4 promised times over twice the sum", "the last reading per machine counts: " + line)
+    with mock.patch.object(noticed, "machine_reads", return_value=rows[3:]), mock.patch.object(finish_time, "far_promises", return_value=(0, 0)):
+        check(kpi.first_item_line(1000) == "first item: no step seen", "nothing measured is no zero")
+    with mock.patch.object(noticed, "machine_reads", side_effect=OSError), mock.patch.object(finish_time, "far_promises", return_value=(0, 0)):
+        check("unread" in kpi.first_item_line(1000), "an unreadable log is called unread")
+
+
+test_the_daily_line_shows_the_first_item()
 print(f"\n{'ALL PASSED' if not FAILS else str(len(FAILS)) + ' FAILED'}")
 sys.exit(1 if FAILS else 0)

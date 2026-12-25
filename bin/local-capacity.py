@@ -3145,7 +3145,7 @@ def cleanup_run(root, token, simulator):
 
 
 def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=WAIT_SECONDS, pause_safe=False,
-                resource="native"):
+                resource="native", why=None):
     if not math.isfinite(wait_seconds) or wait_seconds < 0 or wait_seconds > MAX_WAIT_MIN * 60:
         raise GateError("--wait-min must be 0..%d minutes (got %g); for a longer wait, rerun at the next task "
                         "boundary" % (MAX_WAIT_MIN, wait_seconds / 60))
@@ -3190,7 +3190,7 @@ def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=
                 if HOST_REFUSAL.search(str(exc)):  # waiting behind another run is the queue at work, not the machine saying no
                     metrics["refused"] = metrics.get("refused", 0) + time.monotonic() - asked
         try:
-            telemetry(root, event="result", owner=owner, result=code, **run_estimate(root, command),
+            telemetry(root, event="result", owner=owner, result=code, **run_estimate(root, command), **(why or {}),
                       wait_seconds=round(metrics.get("wait", 0), 3), refused_seconds=round(metrics.get("refused", 0), 3),
                       hold_seconds=round(time.monotonic() - metrics["start"], 3) if "start" in metrics else 0)
         except GateError:
@@ -3212,7 +3212,10 @@ def run_estimate(root, command):
     try:
         import finish_time
         expected = finish_time.expected_run(command, root / "telemetry.jsonl")
-        return dict({"kind": finish_time.kind_of(command)}, **({"expected_seconds": expected} if expected else {}))
+        import machine_allocator
+        place = machine_allocator.item_place(machine_allocator.read_hold(), os.getcwd())[0]
+        return dict({"kind": finish_time.kind_of(command)}, **({"expected_seconds": expected} if expected else {}),
+                    **({"place": place} if place is not None else {}))
     except Exception:  # noqa: BLE001 - an estimate never costs the run its row
         return {}
 
@@ -3254,7 +3257,44 @@ def print_stacks(leases):
         print("dev stacks: %s" % exc)
 
 
-def heavy_hold_wait(priority, command):
+def first_step():
+    """Marks this machine as used by the first item while its step waits or runs (machine_allocator.first_step)."""
+    try:
+        import machine_allocator
+        return machine_allocator.first_step(os.getcwd())
+    except Exception:  # noqa: BLE001 - the mark is a hint, never a gate
+        return nullcontext()
+
+
+def misplaced(args):
+    """(kind, what to do instead) for a step that belongs elsewhere or is too long, else None. A simulator session a person sits at
+    is neither."""
+    if args.simulator:
+        return None
+    if args.max_min > 60 and not (args.long or "").strip():
+        return "long", ("a step over 60 minutes holds this machine from everything of higher value: cut it into parts, or name why it "
+                        "cannot be cut with --long \"<why>\"")
+    if (args.here or "").strip():
+        return None
+    try:
+        import finish_time
+        import machine_allocator
+        if finish_time.only_shows(args.command, os.getcwd()) and (
+                machine_allocator.item_place(machine_allocator.read_hold(), os.getcwd())[1] or {}).get("ordered"):
+            return "shown", ("Simon ordered this merge, so its film and pictures are waived: go on with the next step to live. Is this the "
+                             "proof of money, access, the way to pay or a small screen? Pass --here \"<which>\"")
+    except Exception:  # noqa: BLE001 - an unreadable order keeps the step
+        pass
+    try:
+        import finish_time
+        route = finish_time.on_github(args.command, os.getcwd())
+    except Exception:  # noqa: BLE001 - a workflow that cannot be read keeps the step here
+        return None
+    return ("github", "GitHub runs these tests: %s. To diagnose, name up to three test files, or pass --here \"<what you "
+            "diagnose>\"" % route) if route else None
+
+
+def heavy_hold_wait(priority, command, gap=None):
     """Before admission: wait while the orchestrator's heavy-step hold on this machine applies to this step's
     priority (machine_allocator.py hold-wait: a cooperative wait with a wait beacon, nothing running is stopped).
     0 to go on, BUSY after the hold's max wait. A missing allocator or hold file means go."""
@@ -3269,7 +3309,7 @@ def heavy_hold_wait(priority, command):
                                                     os.environ)
     words = [c for c in command or () if c != "--"]
     what = "heavy step: " + (os.path.basename(words[0]) if words else "command")
-    code, reason = machine_allocator.hold_wait(level, what)
+    code, reason = machine_allocator.hold_wait(level, what, **({"gap": gap} if gap else {}))
     if code:
         print("capacity held: %s (priority %s from %s)" % (reason, level, source), file=sys.stderr)
         return BUSY
@@ -3329,6 +3369,9 @@ def main(argv=None):
     run_parser.add_argument("--priority", choices=("live", "high", "normal", "low"),
                             help="this step's priority for a capped machine's heavy-step hold (machine_allocator.py "
                             "hold-wait); default: AGENT_TASK_PRIORITY, the worker's row in the hold, else normal")
+    run_parser.add_argument("--here", metavar="WHY", help="why this step runs here: what you diagnose, or which proof the film of an ordered merge is")
+    run_parser.add_argument("--long", metavar="WHY", help="why a step over 60 minutes cannot be cut into parts; it starts only while the first item "
+                            "has not used this machine for an hour")
     run_parser.add_argument("command", nargs=argparse.REMAINDER)
     stage_parser = sub.add_parser("stage")
     stage_parser.add_argument("--timeout-seconds", type=float, required=True)
@@ -3466,11 +3509,17 @@ def main(argv=None):
             refuse_nested_lease(root)
             if not math.isfinite(args.max_min) or args.max_min <= 0:
                 raise GateError("--max-min must be a positive number")
-            held = heavy_hold_wait(args.priority, args.command)
+            refused = misplaced(args)
+            if refused:
+                telemetry(root, event="refused", owner=args.owner, result=2, reason=refused[0])
+                raise GateError(refused[1])
+            held = heavy_hold_wait(args.priority, args.command, **({"gap": 3600} if args.long else {}))
             if held:
                 return held
-            return run_command(root, args.owner, args.simulator, args.command, args.max_min * 60,
-                               args.wait_min * 60, args.pause_safe, args.resource)
+            with first_step():
+                return run_command(root, args.owner, args.simulator, args.command, args.max_min * 60,
+                                   args.wait_min * 60, args.pause_safe, args.resource,
+                                   {k: v[:200] for k, v in (("here", args.here), ("long", args.long)) if v})
         elif args.action == "stage":
             if not math.isfinite(args.timeout_seconds):
                 raise GateError("--timeout-seconds must be finite")
