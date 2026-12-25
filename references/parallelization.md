@@ -1376,6 +1376,7 @@ that sha, so "CI green" and "gate 16/16" are never the evidence. Otherwise send
 `hooks/merge-record-guard.py` enforces it at the merge: the command passes only on a PASS, or a decision for
 every open row, at exactly the commit it names, and otherwise prints what is open. With no PASS here it first reads the records
 of the other machines itself (5 s at most, none that he put to rest); the newest result counts, and an unread machine is named.
+A PASS older than 10 minutes costs the same look, one this chat recorded here costs none.
 His own order for the pull request: `references/testing-strategy.md` § A merge order waives evidence-only rows.
 **DO verify a worker's ready before relaying it to Simon,** on its own machine's record (`show`, without `--on`,
 when it worked here):
@@ -1390,7 +1391,7 @@ never to Simon. A Codex worker runs no Claude hooks, so this check is its only g
 --pr <N> --head <full sha> --why "<reason>"`, with `--order <id>` when it rests on his order. Only the live
 Orchestrator of the repository's profile decides so; every other session, the one that recorded the FAIL included, is
 refused, and no agent leaves a row of money, access or data open, nor anything that was seen to fail: missing evidence can be
-decided, a failure is fixed. A stage row counts as missing only when it reads `Not run: <stage>, <stage>` and nothing else.
+decided, a failure is fixed. A terminal whose session cannot be read writes no waiver. A stage row counts as missing only when it reads `Not run: <stage>, <stage>` and nothing else.
 The landing gate has to have run on the commit; a stage PASS or N/A stands beside its result and never in its place.
 **DO write the number, the repository and the full commit out in the merge command,** also behind `ssh` or `hc run`. A merge
 inside a script, an alias or a program is not seen, so never put one there. `--owner --order <id>` is his own waiver and covers evidence rows only. TEST: the daily count

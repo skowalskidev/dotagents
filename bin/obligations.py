@@ -1425,21 +1425,21 @@ def open_missing_line(root, repo, pr, what, now=None):
 CHECKS_OWNER = 'sub-orchestrator:pr-checks'  # the area that runs the checks of a pull request
 
 
-def open_left_checks(root, repo, pr, head, rows, now=None):
-    """What his merge order carried past the merge becomes one row of the area that runs the checks, once per commit."""
+def open_left_checks(root, repo, pr, head, rows, now=None, alert=False):
+    """What his merge order carried past the merge becomes one row of the area that runs the checks, once per commit. A busy store is
+    waited for half a second. `alert`: due at once, so the five-minute pass tells its owner."""
     import monitoring_only
     common=product_root(root)
     if (monitoring_only.origin_slug(root) or '').lower()!=repo.lower():
         raise ValueError('this checkout is not '+repo)
     now=time.time() if now is None else now
     ident=step_id(str(pr),'checks left open at '+head)
-    with store_lock(common):
-        if ident not in store_state(common)[0]:
-            append_locked(common,dict(
-                t='open',id=ident,source=AFTER_MERGE,session='',repo=repo,pr=str(pr),owner=CHECKS_OWNER,
-                item=f'Finish the checks of #{pr} that were open at its merge: '+'; '.join(rows)[:400],due=now+STEP_DUE_S,ts=now,
-                proof='each named check run on the merged code, a failure fixed in a new pull request',evidence='',next_check_at=now+STEP_DUE_S,
-                next=(f'Run each one on {head[:12]}, fix what fails, then: obligations.py close {ident} --evidence "...". The merge is no proof.')))
+    due=now if alert else now+STEP_DUE_S
+    set_down(common,shaped(dict(
+        t='open',id=ident,source=AFTER_MERGE,session='',repo=repo,pr=str(pr),owner=CHECKS_OWNER,
+        item=f'Finish the checks of #{pr} that were open at its merge: '+'; '.join(rows)[:400],due=due,ts=now,
+        proof='each named check run on the merged code, a failure fixed in a new pull request',evidence='',next_check_at=due,
+        next=(f'Run each one on {head[:12]}, fix what fails, then: obligations.py close {ident} --evidence "...". The merge is no proof.'))),attempts=2)
     return ident
 
 
@@ -2912,6 +2912,10 @@ def alert_overdue(root, send, now=None):
     now = _now(now)
     out = dict(due=0,sent=0,waiting=0,unknown=0,messages=0,attempts=0,held=0,settled=0,typed=0)
     selected, steps = [], 0
+    try:
+        take_in(root)
+    except OSError:  # its files stay for the next pass
+        out['unknown'] += 1
     try:
         out['settled'] = settle_reports(root, now)
     except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError):  # the alert still goes out
@@ -6257,13 +6261,18 @@ def write_message(root, sid, at, text, owner='', transcript=''):
     row = shaped(dict(t='open', ts=at, id=ident, source='request', session=sid, owner=owner, item=scrub(text, limit=len(text)), next=TYPED_NEXT, pr='', part=0,
                          source_message=dict(session=sid, at=at, key=key, transcript=transcript),
                          next_check_at=at + DROPPED_S, due=at + DROPPED_S, proof=RECEIPT))
-    path = (Path(root) / STORE).parent / f'{WAITING}{ident}.json'
+    set_down(root, row)
+    return ident
+
+
+def set_down(root, row, attempts=None):
+    """One open row, in a small file beside the store first and then in the store. A store that stays busy takes it in on the next pass."""
+    path = (Path(root) / STORE).parent / f"{WAITING}{row['id']}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     half = path.with_suffix('.half')
     half.write_text(json.dumps(row), encoding='utf-8')
     os.replace(half, path)
-    take_in(root)
-    return ident
+    take_in(root, attempts)
 
 
 WAITING = 'obligations.waiting-'

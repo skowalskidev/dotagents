@@ -1330,6 +1330,7 @@ class LoopsAndJudgesReallyRan(unittest.TestCase):
             row(16, "FAIL", rows=["Reuse: no table"])  # the last run was on another machine; for 17 it ran there after the merge
             there = "".join(json.dumps({"at": at(s), "repo": "o/shop", "pr": n, "head": heads[n], "result": "PASS"}) + "\n" for n, s in ((16, -70), (17, -20)))
             for _ in range(2):
+                merge_record.add({"at": at(-50), "event": "merge-record-late", "repo": "o/shop", "pr": "15", "commit": heads[15], "unread": {"box": "no answer in 5 s"}})
                 merge_record.add({"at": at(-50), "event": "merge-note", "repo": "o/shop", "pr": "13", "commit": heads[13], "open": ["Money: missing"]})
             def hc(argv, **_):
                 return argparse.Namespace(returncode=0, stdout=there, stderr="") if "box" in argv else argparse.Namespace(returncode=1, stdout="", stderr="no line")
@@ -1342,9 +1343,9 @@ class LoopsAndJudgesReallyRan(unittest.TestCase):
                 got = aa.loops(home, NOW)
                 self.assertEqual(asked.call_count, 2, "each machine once for all of them")
                 [why] = [why for p, why in aa.without_record("o/shop", prs) if p["number"] == 13]
-        self.assertEqual(got, {"merged": 8, "unchecked": 4, "numbers": [11, 13, 15, 17], "crashed": ["#16 KeyError"], "on his order": ["#13"]})
+        self.assertEqual(got, {"merged": 8, "unchecked": 4, "numbers": [11, 13, 15, 17], "crashed": ["#16 KeyError"], "not read in time": ["#15"], "on his order": ["#13"]})
         self.assertIn("4 of 8 merged pull requests without a finished check on the merged commit, #11, #13, #15, #17; the merge guard crashed and let through: #16 KeyError; "
-                      "merged on his order with checks still open: #13", aa.loops_line(got))
+                      "held while a record could not be read in time: #15; merged on his order with checks still open: #13", aa.loops_line(got))
         self.assertEqual(why, "open: Money: missing; not read: far (no line)")
 
     def test_a_part_that_cannot_count_says_so_and_the_asks_still_count(self):
