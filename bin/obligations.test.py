@@ -3954,7 +3954,64 @@ def put_off_contract():
         cli(at + hour, 'block', 'w1', 'the vendor answers on Saturday', '--owner', 't11', '--until', iso(at + 5 * day))
         for n in (2, 3):
             ob.typed_daily(root, lambda _, text: sent.append(text) or True, at + n * day)
-        check(len(sent) == (2 if listed else 0) and all('Put off to a date: 1 asks' in text and 'the vendor answers on Saturday' in text for text in sent), f'{source}: {sent}')
+        check(len(sent) == (2 if listed else 0) and all('Put off to a date: 1, ' in text and '0 of them wait for him' in text and 'the vendor answers on Saturday' in text for text in sent), f'{source}: {sent}')
+
+    # 8. a message the model never read comes back to it when its date is over, four hours after a block without one, and stays listed until then
+    import agent_roles
+    import quota_resume
+    answer = lambda _system, _text, _tier: ({'asks': [{'from': 'm1', 'quote': 'add the menu', 'type': 'do'}]}, {})  # noqa: E731
+    for given, over in ((('--until', iso(at + 3 * day)), at + 3 * day), ((), at + 6 * hour)):
+        root = fresh()
+        ident = ob.write_message(root, 's2', at, 'add the menu', 't11')
+        cli(at + 2 * hour, 'block', ident, 'the phone is away until Saturday', *given)
+        with patch.object(quota_resume, 'soft_stop', return_value=False), patch.object(ob, 'DROPPED_S', hour), patch.object(ob, 'live_terminals', return_value=None):
+            check(ob.read_again(root, over - 60, answer) == 0 and any(ident in x for x in ob.dropped_text(root, over - 60, 40)), f'before the date it waits, on the list: {given}')
+            if given:
+                sent = []
+                with patch.object(ob, 'dropped_parts', return_value=[]):
+                    ob.typed_daily(root, lambda _, text: sent.append(text) or True, over - 60)
+                check(ident in ''.join(sent), 'also when nobody counts it as dropped')
+            check(ob.read_again(root, over + 60, lambda *_: (None, {})) == 0 and ob.store_state(root)[0][ident]['again'] == 1, f'after it the model is asked: {given}')
+            check(ob.read_again(root, over + 2 * hour, answer) == 1, f'and asked again as any other: {given}')
+        after = ob.store_state(root)[0]
+        check(after[ident]['state'] == 'superseded' and (after[ident + '-1']['item'], after[ident + '-1']['next'], after[ident + '-1']['owner']) == ('add the menu', ob.TYPED_NEXT, 't11'),
+              f'its parts take its place, without what the whole waited for: {after}')
+
+    # 9. what waits for him until a date stays on his lists; after the date it is overdue for the lead of the area that had it
+    def term(address, parent, **labels):
+        return dict(address=address, parent=parent, name='', state='live', agent='codex', labels=labels)
+    seats = json.dumps([term('t1', None, role='orchestrator', profile='fixture'), term('t10', 't1', role='sub-orchestrator', scope='project', profile='fixture', area='pr-checks'), term('t11', 't10')])
+    def told(now):
+        sent = []
+        with patch.dict(os.environ, AGENT_SEATS=seats, OBLIGATIONS_LIVE=seats), patch.object(ob, 'TYPED_DAILY', False), patch.object(agent_roles, 'profile_here', return_value=('fixture', False)):
+            ob.alert_overdue(root, lambda _root, text, target='': sent.append((target, 'w1' in text)) or True, now)
+        return sent
+    for source in ('request', 'handoff'):
+        root, until, sent = fresh(source=source), at + 3 * day, []
+        for n in (1, 2):  # moved once by the same hand: who had it before him is not forgotten
+            cli(at + n * hour, 'block', 'w1', f'he picks the colour, look {n}', '--owner', 'simon', '--until', iso(until))
+        check([status(t) for t in (at + 2 * day, until - 60, until + 60)] == ['simon', 'simon', 'overdue'], f'it waits for him until the date: {source}')
+        check(not told(until - 60) and told(until + 60) == [('area:fixture:pr-checks', True)], f'then the lead of its area hears of it: {source}')
+        check(next(r for r in ob.collect(root, '', '', until + 60, facts={})[0])['owner'] == 't11' and ob.record_counts(root, 1, until + 60)['past deadline'] == 1, f'it is its last holder\'s again: {source}')
+        ob.typed_daily(root, lambda _, text: sent.append(text) or True, at + 2 * day)
+        check(len(sent) == 1 and '1 of them wait for him' in sent[0] and 'he picks the colour, look 2 | waits for him' in sent[0], f'the daily list names it: {sent}')
+    root = fresh()
+    cli(at + hour, 'block', 'w1', 'he picks the colour', '--owner', 'simon')
+    check(status(at + 9 * day) == 'simon' and not told(at + 9 * day), 'without a date it is his until he answers, as before')
+
+    # 10. new words for the same id are the same row: its first deadline and its count stay, a close starts both anew
+    root = fresh()
+    first = row()['due']
+    for n in (1, 2):
+        cli(at + n * hour, 'block', 'w1', 'look again tomorrow', '--until', iso(at + (n + 1) * day))
+        ob.store_add(root, dict(t='open', id='w1', source='promise', session='s1', owner='t11', item=f'read the export numbers of {n} machines', next='read them', pr='', ts=at + n * hour + 60))
+        check((row()['state'], row()['first_due'], len(row()['held'])) == ('open', first, n) and row()['due'] > first, f'the count and the first deadline stay: {row()}')
+    cli(at + 3 * hour, 'block', 'w1', 'look again tomorrow', '--until', iso(at + 3 * day))
+    check(row()['state'] == 'blocked' and status(at + 3 * hour + 60) == 'overdue', 'the third date holds nothing, whatever its words are now')
+    cli(at + 4 * hour, 'close', 'w1', '--evidence', '412 exports, 0 failed')
+    ob.store_add(root, dict(t='open', id='w1', source='promise', session='s1', owner='t11', item='read the numbers of the new month', next='read them', pr='', ts=at + 30 * day))
+    cli(at + 30 * day + hour, 'block', 'w1', 'look again tomorrow', '--until', iso(at + 32 * day))
+    check(status(at + 31 * day) == 'blocked' and row()['held'] == [dict(at=at + 30 * day + hour, result='parked')], f'closed on a proof and opened again, it may wait: {row()}')
 
 
 real = ob.dropped_parts
