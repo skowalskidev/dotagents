@@ -282,8 +282,11 @@ SYMPTOM_NEXT = 'Bind the reported live surface and check owner'       # the same
 TYPED_DAILY = True  # on since the Orchestrator has been through the backlog of 24 Dec 2026, so that the first list is short
 TYPED_NAMED = 40  # of the daily list; the rest is counted and stays on the list
 QUIET_LISTS = True  # an Orchestrator gets the "rows new or changed" list in the windows of bin/quiet_reports.py; its `off` command ends that
-RISK_WORDS = (r'money|passwords?|secrets?|credentials?|api keys?|leak(?:s|ed|ing)?|data loss|lost \d+|lost (?:orders?|rows?|records?|data)|locked out|'
-              r"(?:another|other|someone else's) (?:customer|user|account|client)'?s?|outage|(?:is|are|was|were|went|goes) down")  # with agent_setup.deep_text, for live_risk
+RISK_WORDS = (r'money|passwords?|secrets?|credentials?|api keys?|leak(?:s|ed|ing)?|data loss|locked out|outage|'
+              r'lost (?:\d+ )?(?:orders?|rows?|records?|data|customers?|users?|payments?)|(?:orders?|rows?|records?|users?|payments?|files?) (?:was|were|got|are) (?:deleted|lost|wiped)|'
+              r'tokens? (?:was |were |is |are |got )?(?:printed|exposed|public)|'
+              r"(?:sees?|saw|shows?|shown|reads?|opens?|gets?)\b[^.;\n]{0,40}\b(?:another|other|someone else's) (?:customer|user|account|client)'?s?|"
+              r"(?:site|app|server|api|database|checkout|login|production|prod|page|service)\b[^.;\n]{0,20}\b(?:is|are|was|were|went|goes) down")  # with agent_setup.deep_text, for live_risk
 REPORT_MAX = 4000  # characters of a worker's report that are kept; one that fills it was cut
 ALERT_OLD_S = 86400  # told for the first time after a day: backlog, not news
 ALERT_NAMED = (20, 5)  # of one summary: his asks, then the rest
@@ -2990,19 +2993,17 @@ def live_risk(row):
     return bool(agent_setup.deep_text(text) or re.search(r'(?i)\b(?:' + words + r')\b', text))
 
 
-HIS_ANSWER = re.compile(r"\b(?:waits?|waiting|awaits?|awaiting|needs?|pending|blocked)\b[^.;\n]{0,30}\b(?:his|simon'?s?) (?:answer|word|yes|ok|decision|approval|reply)\b"
-                        r"|\b(?:after|once|when|until|if) (?:simon|he) (?:says?|decides?|answers?|confirms?|approves?|replies)\b", re.I)
-NOT_WAITING = re.compile(r"\b(?:no|not|never|nothing|without|don't|doesn't)\b[^.;\n]{0,25}\b(?:simon|his)\b|\bsimon\s*:\s*(?:he )?(?:said|answered|approved|confirmed|typed|yes\b(?! or))\b"
-                         r"|\b(?:simon|he) (?:has )?(?:said|answered|approved|confirmed)\b", re.I)
+# The step itself opens with the wait. A wait named later in it is one part of work somebody has to do, and that row goes out.
+HIS_ANSWER = re.compile(r"^\W*(?:(?:waits?|waiting|awaits?|awaiting|pending|blocked)(?: (?:for|on|by))? (?:simon\b|his (?:answer|word|yes|ok|decision|approval|reply)\b)"
+                        r"|needs? (?:simon\b|his (?:answer|word|yes|ok|decision|approval|reply)\b)"
+                        r"|(?:merge|start|land|deploy)\b[^.,;\n]{0,40}\b(?:after|once|when) (?:simon|he) (?:says?|decides?|answers?|confirms?|approves?|replies)\b"
+                        r"|simon\s*:(?!\s*(?:he )?(?:said|answered|approved|confirmed|typed|yes\b(?! or))))", re.I)
 
 
 def waits_for_his_answer(row):
-    """Does the list to an Orchestrator hold this row while he sleeps? Only one that plainly waits for his answer; a next step that says
-    nobody waits, or that he answered, goes out."""
-    if owner_kind(row.get('owner')) == 'simon':
-        return True
-    step = row.get('next') or ''
-    return bool(waits_on_simon(row) or HIS_ANSWER.search(step)) and not NOT_WAITING.search(step)
+    """Does the list to an Orchestrator hold this row while he sleeps? Only one that is his, or whose next step opens with the wait for
+    his answer; everything else goes out."""
+    return owner_kind(row.get('owner')) == 'simon' or bool(HIS_ANSWER.search(row.get('next') or ''))
 
 
 def alert_overdue(root, send, now=None):

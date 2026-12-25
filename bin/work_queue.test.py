@@ -1162,18 +1162,20 @@ class ProactiveReconciliation(unittest.TestCase):
     def test_a_brief_that_starts_after_a_merge_waits_for_it(self):
         from datetime import datetime, timedelta, timezone
         old, cwd = (datetime.now(timezone.utc) - timedelta(hours=48)).strftime('%Y-%m-%dT%H:%M:%SZ'), self.row['cwd']
-        def holds(brief, *open_, hold=None):
-            r = dict(row('repair the export'), cwd=cwd, brief=brief, **({'discovery_hold': hold} if hold else {}))
+        def holds(brief, *open_, hold=None, label='repair the export'):
+            r = dict(row(label), cwd=cwd, brief=brief, **({'discovery_hold': hold} if hold else {}))
             wq.hold_waiting([r], cwd, [dict(number=n, createdAt=old) for n in open_], {})
             return r.get('discovery_hold')
         both = 'Read and do export.md. Start only after #4100 and #4200 are merged. Report to t9.'
         self.assertEqual(holds(both, 4100, 4200, 4300), wq.AFTER_PULL + '#4100, #4200')
         self.assertEqual(holds(both, 4200, hold=wq.AFTER_PULL + '#4100, #4200'), wq.AFTER_PULL + '#4200', 'one is in, the other is still open')
         self.assertIsNone(holds(both, 4300, hold=wq.AFTER_PULL + '#4200'), 'both are in: it starts')
-        for text in ('Start it once #4100 is live.', 'Wait until #4100 has been merged', 'only when #4100 is deployed'):
+        for text in ('Start it once #4100 is live.', 'Do not start before #4100 is merged', 'Start after #4100 merges.', 'Start only after the merge of #4100.', 'Start once PR 4100 is on main', 'Start when v1.2 is out and https://example.com/a/b/pull/4100 is merged'):
             self.assertEqual(holds(text, 4100), wq.AFTER_PULL + '#4100', text)
-        for text in ('Repair #4100. Only after the tests are green push it.', 'After #4100 was opened the page broke.', 'Start now. #4100 is live.'):
+        for text in ('Repair #4100. Only after the tests are green push it.', 'After #4100 was opened the page broke.', 'Start now. #4100 is live.', 'Merge #4100, wait until #4100 is live, then smoke it', 'Do not wait until #4100 is merged', 'Repair it. Wait until CI is green and #4100 is merged, then clean up'):
             self.assertIsNone(holds(text, 4100), text)
+        self.assertEqual(holds('Start only after #4100 and #4200 are merged', 4100, 4200, label='merge-4100'), wq.AFTER_PULL + '#4200', 'it never waits for its own pull request')
+        self.assertEqual(holds(both, hold=wq.AFTER_PULL + '#4200'), wq.AFTER_PULL + '#4200', 'a list that could not be read frees nothing')
         self.assertEqual(holds(both, 4100, hold='kept by another reason'), 'kept by another reason')
 
     def test_the_chats_of_a_branch_are_the_live_ones_that_work_on_it(self):

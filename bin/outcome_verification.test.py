@@ -974,6 +974,17 @@ class PastTheirDate(unittest.TestCase):
         for ident in (still,gone):
             with self.assertRaisesRegex(ValueError,'evidence that exists'):outcome.judge(ident,'holds','missing.md:1',now=10*day)
             self.assertEqual(outcome.judge(ident,'holds','report.md:1',now=10*day)['state'],'observed')
+        # A reset jumps over what the log says: lines nobody read, or a new log, leave a row that only a reading closes.
+        for name,grow,other in (('jumped',True,False),('swapped',False,True),('plain',False,False)):
+            ident,log=row(name,2*day)
+            if grow:log.write_text('started\nthe export failed\n')
+            new=self.home/'quiet.log';new.write_text('')
+            outcome.reset(ident,now=day,live_log=str(new) if other else None)
+            for f in (log,new):os.utime(f,(8*day,)*2)
+            with self.subTest(name):
+                if name=='plain':self.assertEqual(outcome.judge(ident,'holds','report.md:1',now=10*day)['state'],'observed')
+                else:
+                    with self.assertRaisesRegex(ValueError,'has a reader'):outcome.judge(ident,'holds','report.md:1',now=10*day)
 
     def test_a_reverted_landing_closes_on_its_revert(self):
         landed=on_main(self.home);ident=self.add('landed',session='config',sha=landed);self.old(ident,criteria=[dict(id='x',checks=[])])
@@ -982,6 +993,11 @@ class PastTheirDate(unittest.TestCase):
         git('commit','-q','--allow-empty','-m','revert(config): auto-revert '+landed[:12]);back=git('rev-parse','HEAD')
         with self.assertRaisesRegex(ValueError,'has a reader'):outcome.judge(ident,'superseded',other)
         self.assertEqual(outcome.judge(ident,'superseded',back)['state'],'observed')
+        log=self.home/'dead.log';log.write_text('x\n');os.utime(log,(100,)*2)   # its log is dead and its builder unknown: the revert still closes it
+        dead=self.add('dead',session='config',sha=landed,live_log=str(log),within_h=24);self.old(dead,real_use_plan={})
+        with mock.patch.object(outcome,'running_session',return_value='me'),mock.patch.object(outcome,'builder_of',return_value=''):
+            with self.assertRaisesRegex(ValueError,'nobody knows which session built'):outcome.judge(dead,'superseded',other,now=10*86400)
+            self.assertEqual(outcome.judge(dead,'superseded',back,now=10*86400)['state'],'observed')
 
     def test_without_a_delivered_list_each_row_is_told_by_itself(self):
         for n in range(3):self.old(self.add('landed'+str(n),session='config'),sha=str(n)*40)

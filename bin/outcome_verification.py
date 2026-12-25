@@ -193,10 +193,12 @@ def reset(ident, now=None, live_log=None):
         row = data[resolve_ident(data, ident)]
         if row.get('waiting'):
             raise ValueError('resume the recorded dependency with event evidence before resetting')
-        if live_log:
-            row['live_log'] = str(Path(live_log).expanduser().resolve())
-        log = Path(row['live_log']) if row['live_log'] else None
+        path = str(Path(live_log).expanduser().resolve()) if live_log else row['live_log']
+        log = Path(path) if path else None
         stat = log.stat() if log and log.exists() else None
+        if row['live_log'] and (path != row['live_log'] or stat and stat.st_size > row.get('offset', 0)):
+            row['unread'] = True   # lines nobody read, or another log: from now on only a reading closes this row (silent_reader)
+        row['live_log'] = path
         row['history'].append(dict(result='reset',at=now))
         row.update(state='pending', successes=0, registered_at=now, due_at=now+row['within_h']*3600,
                    offset=stat.st_size if stat else 0, inode=stat.st_ino if stat else None,
@@ -1195,7 +1197,7 @@ def silent_reader(row, now):
     line for a day with every line in it read. One reading, good or bad, and the reader decides; so do a line nobody read yet, a log
     that is still written to and one that does not exist yet."""
     if (row.get('criteria') or row.get('placement') or not row.get('live_log') or now < first_due(row)
-            or any(is_reading(h) for h in row['history'])):
+            or row.get('unread') or any(is_reading(h) for h in row['history'])):
         return False
     try:
         log = os.stat(row['live_log'])
@@ -1223,7 +1225,7 @@ def judge(ident, result, evidence, now=None):
     with transaction() as data:
         row = data[resolve_ident(data, ident)]
         ended = silent_reader(row, now)
-        if ended and row['session'] == 'config' and not builder:
+        if ended and row['session'] == 'config' and not builder and not (result == 'superseded' and taken_back(row, found)):
             raise ValueError('its log ended and nobody knows which session built this landing, so nobody can prove that another one judges it: reset it with a new reader')
         if (row.get('criteria') or row.get('live_log') or row.get('placement')) and not ended:
             passed = {c['id'] for c in row.get('criteria') or []

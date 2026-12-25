@@ -4082,12 +4082,13 @@ def quiet_lists_contract():
     product = dict(source='product', item='Verify merged PR #9 on production', next='run its Smoke lines on production')
     check(not ob.live_risk(product) and ob.live_risk(dict(product, item='Verify the refund of PR #9')) and ob.live_risk(dict(item='the site is down', next='read prod')),
           "a PR check's own words are no live risk")
-    for text in ('a customer sees the orders of another customer', 'the API key is in the public repo', 'the database lost 40 orders', 'the site is down for all users', 'users locked out of their accounts'):
+    for text in ('a customer sees the orders of another customer', 'the API key is in the public repo', 'the database lost 40 orders', 'the site is down for all users', 'users locked out of their accounts', '40 orders were deleted', 'a token was printed in the log'):
         check(ob.live_risk(dict(item=text)), f'{text!r} waits for a window')
-    for text in ('the download button is grey', 'write down the numbers', 'scroll down on the account page', 'another try of the export'):
+    for text in ('the download button is grey', 'write down the numbers', 'scroll down on the account page', 'another try of the export', 'CPU use is down', 'the count went down by 2', 'we lost 2 hours', 'add another account to the test list'):
         check(not ob.live_risk(dict(item=text)), f'{text!r} reads as a live risk')
-    for text, waits in (("wait for Simon's word", True), ('wait for his answer', True), ('merge after Simon says yes', True), ('blocked by Simon', True), ('Simon: yes or no to #12', True),
-                        ('no need for Simon', False), ('do not wait for Simon', False), ('Simon: said yes, run the refund', False), ('Simon has approved it, merge now', False), ('read the report', False)):
+    for text, waits in (("wait for Simon's word", True), ('wait for his answer', True), ('merge after Simon says yes', True), ('blocked by Simon', True), ("wait for Simon's word, do not merge before his yes", True), ('needs his decision on the price', True), ('Simon: yes or no to #12', True),
+                        ('no need for Simon', False), ('do not wait for Simon', False), ('Simon: said yes, run the refund', False), ('Simon has approved it, merge now', False), ('read the report', False), ('fix the refund; if he answers no, roll back', False), ('roll back now, tell him when he confirms receipt', False),
+                        ('repair it until he approves', False), ('repair the refund, then wait for his word', False)):
         check(ob.waits_for_his_answer(dict(owner='orchestrator', next=text)) == waits, f'{text!r}: waits is not {waits}')
     root = fresh()
     order.write_text(json.dumps({'quiet': True, 'until': None}))
