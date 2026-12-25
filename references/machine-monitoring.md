@@ -51,7 +51,8 @@ DO use `bin/machine_health.py run --root <workspace> --owner <terminal>` for a r
 local records, or `--cleanup` to delegate cleanup to the existing reaper. The orchestrator's existing
 `obligations.py heartbeat` calls `start_due` only for a driving session: its first event at least two
 hours after the previous attempt starts one detached pass. This is event-driven, not a promise to
-sample while the orchestrator is inactive. The allowed `nightly_learning.py run` launchd event also
+sample while the orchestrator is inactive. DO let the five-minute watch start a read-only pass too when
+none ran for two hours (`bin/scheduled_tasks.py health_pass`; none ran for seven hours on 25 Dec 2026). The allowed `nightly_learning.py run` launchd event also
 starts a forced read-only pass before learning, even if quotas skip learning; its existing cleanup
 still runs after learning. No new background service is installed.
 

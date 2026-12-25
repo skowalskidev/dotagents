@@ -254,6 +254,16 @@ def record_docker_firewall(rows):
         pass
 
 
+def record_pass(before, report):
+    """One row per finished pass with the hours since the one before, so a silent stretch can be counted."""
+    try:
+        import orchestrator_log
+        orchestrator_log._append([{'t': 'health-pass', 'at': report['at'], 'findings': len(report['findings']),
+                                   'gap_h': round((report['at'] - before) / 3600, 2) if before else None}], orchestrator_log.log_path())
+    except Exception:  # noqa: BLE001 - side telemetry never fails the health pass
+        pass
+
+
 def run_check(root, owner='', cleanup=False):
     root = str(Path(root).resolve())
     store = status.state_dir()
@@ -289,7 +299,9 @@ def run_check(root, owner='', cleanup=False):
                   'observed_findings': observed, 'suppressed_findings': suppressed,
                   'cleanup': cleanup_result, 'memory_change': deltas,
                   'obligation': obligation(root, owner, issues)}
+        before = read_json(store / 'health.json', {}).get('at')
         status.atomic_json(store / 'health.json', report)
+        record_pass(before, report)
         return report
 
 

@@ -16,6 +16,7 @@ class Health(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.env = patch.dict(os.environ, AGENT_MACHINE_HEALTH_STATE=self.tmp.name, AGENT_MACHINE_HEALTH='on',
+                              AGENT_ORCHESTRATOR_LOG=str(Path(self.tmp.name) / 'log.jsonl'),
                               AGENT_MACHINE_REGISTRY=str(Path(self.tmp.name) / 'machines.json'))
         self.env.start()
         self.addCleanup(self.env.stop)
@@ -65,6 +66,16 @@ class Health(unittest.TestCase):
         self.assertEqual(len(report['observed_findings']), 1)
         self.assertEqual(len(report['suppressed_findings']), 1)
         self.assertEqual(obligation.call_args.args[-1], [])
+
+    def test_each_pass_writes_the_hours_since_the_one_before(self):
+        # No pass ran for seven hours on 25 Dec 2026 and no number said so.
+        for at in (100000, 100000 + 7.25 * 3600):
+            with patch.object(h.status, 'fleet', return_value={}), patch.object(h.status, 'save'), \
+                    patch.object(h, 'admission_findings', return_value=[]), patch.object(h, 'obligation', return_value=None), \
+                    patch.object(h.time, 'time', return_value=at):
+                h.run_check(self.tmp.name)
+        rows = [json.loads(line) for line in Path(os.environ['AGENT_ORCHESTRATOR_LOG']).read_text().splitlines()]
+        self.assertEqual([r['gap_h'] for r in rows if r['t'] == 'health-pass'], [None, 7.25])
 
     def test_expired_changed_and_unmeasured_identities_alert_again(self):
         row = self.review_row()
