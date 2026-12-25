@@ -500,6 +500,9 @@ def dispatch(address, text, typed=False, **kwargs):
         if waits:
             return {'delivered': False, 'refused': True, 'address': address, 'next': waits}
     import machine_allocator as alloc
+    held = '' if pending or kwargs.get('already_sent') else alloc.restart_holds([address])
+    if held:
+        return {'delivered': False, 'refused': True, 'address': address, 'next': held}
     machine = alloc.machine_alias(alloc.read_registry(), address.rpartition('/')[0] or 'here')
     from contextlib import nullcontext
     guard = nullcontext(True) if pending else alloc.start_order_guard(
@@ -717,6 +720,10 @@ def send_hook(payload):
         unnamed = next((flag for to, text in sent for flag in untagged_sender(text, to=to)), '')
         if unnamed:
             return unnamed
+        import machine_allocator
+        held = next((why for to, _ in sent for why in [machine_allocator.restart_holds([to])] if why), '')
+        if held:
+            return held + ' Nothing of this command ran.'
         import quiet_reports
         waits = [why for to, text, computed in read for why in [quiet_reports.refusal(to, text, computed=computed)] if why]
         if waits:  # before the note: a text that never left is no agent's message

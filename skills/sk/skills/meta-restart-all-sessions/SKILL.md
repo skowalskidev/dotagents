@@ -19,26 +19,28 @@ is green:
 
 1. It waits 10 minutes for the next landing, 60 at most, so several landings are one restart.
 2. It compares what each Claude and Codex session on every connected machine started with against what is there now, and picks
-   those that differ.
+   the Claude sessions that differ. An update alone restarts nothing. Codex sessions are named and left running.
 3. One at a time: workers, then leads and the Reviewer, then the Orchestrator, the session that landed last.
-4. Before each stop it looks at that session. An open dialog, typed text in the prompt box, a message typed in the last 10
-   minutes, a build, simulator or test run, a background shell or monitor, an unfinished subagent: that one waits with its
-   reason and the next one goes. It may be asked once, after an hour, to save its work and may decline. A session with words
-   in its box is never restarted, and a machine under a sleep order is not even looked at.
-5. The subagents it had, with id, task and folder, are named in its first message after the restart. Continue each with SendMessage.
+4. Before each stop it looks at that session, and once more just before the signal. It waits on: an open dialog; anything in
+   the prompt box but nothing or the dim `Try "…"` hint; a message typed in the last 10 minutes; a build, simulator or test
+   run; a background shell, monitor, helper or Workflow agent that still runs; a `/clear`; settings it cannot read. That one
+   is named with its reason and the next one goes. It may be asked once, after an hour, to save its work and may decline.
+5. It comes back with its own model, effort, permission mode and added folders. The subagents it had are named in its first
+   message. Continue each with SendMessage.
 6. After each start it checks version, model, effort, the config it holds, its timers and its parent, then that the
    five-minute observer reads it again. A failed check stops the pass until `by-itself --on`.
 
 What waited, and a machine that was away, is tried again by itself at a later turn of the Orchestrator. The session's lead
-gets one line: at once for typed text, a dialog, a background shell or a subagent, after a day for the rest.
+gets one line: at once for what only Simon or the session can clear, after a day for the rest. A session is restarted by
+itself at most once in 6 hours. While one stands at its shell, messages to it wait and are then refused.
 
 - **See it:** `python3 ~/.agents/bin/machine_allocator.py status` prints `needs-restart=<n>` per machine with the reasons (goal
   0). `python3 ~/.agents/bin/session_rotate.py by-itself --dry-run` lists every session; the last pass is
   `~/.agents/state/quota/restart-reports/by-itself.md`.
 - **Pause it:** `python3 ~/.agents/bin/session_rotate.py by-itself --off "<why>"`; back on with `--on`. While it is off the
   command below keeps working.
-- **When one fails a check:** its lead gets the reason and nothing else is started; a session left at its shell is still
-  tried once more. Do step 4 below for it, then `by-itself --on`.
+- **When one fails a check:** a live lead gets the reason and nothing else is started; a session left at its shell is still
+  taken up again, also by the five-minute tick. Do step 4 below for it, then `by-itself --on`.
 - **Undo a config that broke sessions:** `--off`, take the landing back (`/sk:agent-config-sync`), then `--on`: the sessions that
   took the bad config differ again and restart onto the good one.
 

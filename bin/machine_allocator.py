@@ -1513,8 +1513,26 @@ def run_hc(argv, run=None, **kw):
             raise subprocess.CalledProcessError(125, argv, '', SKIPPED)
         if refused:
             return subprocess.CompletedProcess(argv, 125, '', SKIPPED)
+    if words[:1] in (['send'], ['keys']) and not (kw.get('env') or os.environ).get('AGENT_RESTART_TYPES'):
+        held = restart_holds(words[1:])
+        if held:
+            if kw.get('check'):
+                raise subprocess.CalledProcessError(75, argv, '', held)
+            return subprocess.CompletedProcess(argv, 75, '', held)
     import herdr
     return herdr._execute(argv, run=run, **kw)
+
+
+def restart_holds(words) -> str:
+    """'' when this send may go now, else why not: a restart still holds that terminal at its shell, after the sender
+    waited at the door (session_rotate.restart_door)."""
+    rest = words[words.index('--') + 1:] if '--' in words else [
+        w for i, w in enumerate(words) if not w.startswith('-') and (not i or words[i - 1] not in ('--if', '--timeout'))]
+    try:
+        import session_rotate
+        return session_rotate.restart_door(rest[0] if rest else '')
+    except (Exception, SystemExit):  # noqa: BLE001 - a door that cannot be read never stops a message
+        return ''
 
 
 def allowed_boundaries(machine):

@@ -394,19 +394,31 @@ resumed session keeps the model it was saved on unless `--model` is passed (http
   tries again at most every 10 minutes: what waited, and the machines that came back. The pattern is the checksum annotation
   (https://helm.sh/docs/howto/charts_tips_and_tricks/#automatically-roll-deployments) and Ansible's handlers, which run once
   after all changes (https://docs.ansible.com/ansible/latest/playbook_guide/playbooks_handlers.html).
-- **A safe moment, or it waits.** Right before each stop: an open dialog, typed text in the prompt box (Claude Code draws its own
-  suggestion dim, so a box that is not dim from end to end is typed text), a message typed in the last 10 minutes, a heavy
-  lease, a simulator, a dev stack, a background shell or monitor, an unfinished subagent. Unreadable counts as not safe. It
-  never interrupts. A monitor, subagent or dev stack is cleared only by the session's own READY, asked for once after an hour,
-  which it may decline; a program still working in a background shell is never cleared. Its lead gets one line: at once
-  for typed text, a dialog, a background shell or a subagent, after a day for the rest. No report is typed into a box that
-  holds words or into a dialog. The age rotation and `restart-all` leave typed text alone too.
+- **A safe moment, or it waits.** It waits on: an open dialog; anything in the prompt box but nothing or the dim `Try "…"` hint
+  (a pasted block, an image, a stashed draft, a suggested prompt); a message typed in the last 10 minutes; a heavy lease or
+  simulator; anything `hc get` lists under `records` as working (background shells, helpers) or a Claude Code shell still
+  running (both never cleared by READY); an agent of a running Workflow; a `/clear` since the survey; a model, effort,
+  permission mode or added folder that cannot be read or passed on. Unreadable counts as not safe. A subagent or dev stack
+  is cleared by the session's own READY, asked for once after an hour, which it may decline. It never interrupts. Right
+  before the signal, state, turn, records, dialog, box and mode are read once more on that machine in under 1 s; a change in
+  the about 5 ms left is not seen. Its lead gets one line: at once for what only Simon or the session can clear, after a day
+  for the rest. No report is typed into a box that holds words or into a dialog. The age rotation and `restart-all` leave
+  typed text alone too.
+- **It comes back as it was:** the model, effort, permission mode and added folders it has at that moment, read from its
+  transcript; never a wider mode. `Resume this conversation?` after a relaunch is named, never answered.
+- **Nothing reaches its shell:** while a restart holds a terminal there, `hc send` through `machine_allocator.run_hc`, the Bash
+  hook and dispatch wait 45 s, then refuse (exit 75): zsh would run the words.
+- **One left at its shell is finished first,** at every pass and at the five-minute tick (`scheduled_tasks.py fleet-watch`),
+  whatever its age and whatever pauses the rest (a landing, the hold file, the soft stop, `--off`); only a sleep order holds
+  it. Its failure goes to another live lead.
 - **A quiet machine is left alone:** ruled out or under Simon's sleep order, it gets no restart, no look and no config
   push (`session_rotate.left_alone`, inside its `hc()`), and its sessions are picked up once he is awake.
 - **Two checks after each restart,** else the pass stops until `by-itself --on`: the session's own transcript, config,
   timers and parent; and a new reading of the five-minute observer whose listing shows the terminal live (on a machine with
   an Orchestrator).
-- **No restart loop.** Once per config version and session, twice a day, a failed one repeated once, also after a stop. `state/quota/restart-by-itself.json` holds what waits and what was tried.
+- **No restart loop.** Once per config version and session, at most once in 6 hours, a failed one repeated once. A Claude
+  Code or Codex update alone restarts nothing: the next config change takes it along. `state/quota/restart-by-itself.json`
+  holds what waits and what was tried. While off, the dry run takes no lock, so `restart-all` never waits for it.
 - **Subagents are written down first:** id, task and folder go into `rotations.jsonl` and into the resumed session's first
   message.
 - **In place, both kinds.** A shell-hosted agent is signalled and its shell takes the relaunch. An `hc run` worker is
@@ -437,9 +449,9 @@ resumed session keeps the model it was saved on unless `--model` is passed (http
   Reports stay in `state/quota/restart-reports/`.
 - **The five-minute observer** ends with the Orchestrator's old session, so the driver stops the leftover, re-arms it as
   that terminal and waits up to 150 s for a new reading; without one the row is `CHECK`. `rotate` does the same.
-- Codex terminals are listed and left running by `restart-all`; the automatic start takes a shell-hosted one through `rotate`,
-  and names an `hc run` Codex worker as not possible (its terminal ends with it). A terminal with typed text in its prompt box
-  is left running and named, by hand too.
+- Codex terminals are listed and left running, by `restart-all` and by itself: their current model and approval mode cannot
+  be read. `session_rotate.py rotate` restarts a shell-hosted one. A terminal with typed text in its prompt box is left
+  running and named, by hand too.
 - **Also proven:** the config version the new process holds, its `CronCreate` timers against the entry Claude Code writes when it
   carries them over (`session_cron_carry`), its parent. What is missing makes the row `CHECK`, with the repair.
 - **A resumed Codex can swallow its first input** (2026-12-24: 2 sessions side by side, empty prompt, no turn). `rotate`

@@ -14,9 +14,11 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -55,7 +57,7 @@ elif cmd == 'get':
     print(json.dumps({'address': t['address'], 'argv': t['argv'], 'created_ms': t['birth'], 'turn': t.get('turn', 0),
                       'pid': t['pid'], 'parent': t.get('parent'), 'keep': t.get('keep', False), 'labels': t.get('labels', {}),
                       'status_ms': t.get('status_ms', 0), 'foreground': {'argv': t['fg'], 'pid': t['pid']},
-                      'status': {'app': t['agent'], 'state': t['status']}}))
+                      'status': {'app': t['agent'], 'state': t['status']}, 'records': t.get('records', {})}))
 elif cmd == 'send':
     t, text = term(args[1]), args[2]
     if t.get('types_on') and t['types_on'] in text:
@@ -166,7 +168,9 @@ elif q['mode'] == 'needs':
 elif q['mode'] == 'moment':
     t = next(t for t in mine if t['address'] == q['address'])
     d['moments'] = d.get('moments', 0) + 1
-    out = dict({'status': 'idle', 'typed_s': 9999, 'held': [], 'stacks': [], 'work': [], 'waits': [], 'helpers': [], 'timers': [], 'carried': None},
+    out = dict({'status': 'idle', 'typed_s': 9999, 'held': [], 'stacks': [], 'work': [], 'helpers': [], 'timers': [], 'carried': None,
+                'session': t['session'], 'settings': {'model': t.get('answer', {}).get('model', 'claude-opus-5-6'),
+                                                      'effort': t.get('answer', {}).get('effort', 'high'), 'mode': 'auto', 'dirs': []}},
                **t.get('moment', {})) if t.get('moment') != 'mute' else {'error': 'connection lost'}
     if q.get('since') and 'after' in t:
         out.update(t['after'])
@@ -185,6 +189,8 @@ elif q['mode'] == 'stop':
         t['fg'], t['blind_until'], out = ['/bin/zsh'], time.time() + t['cut'], {'error': 'connection lost'}
     elif t.get('unreached'):
         out = {'error': 'connection lost'}
+    elif t.get('moved'):
+        out = {'refused': True, 'changed': True, 'error': 'it changed since the look'}
     elif t.get('lost') and not q.get('again'):
         t['fg'], out = ['/bin/zsh'], {'error': 'connection lost'}
     else:
@@ -257,6 +263,7 @@ def env_for(tmp):
                 SESSION_ROTATE_HC=str(tmp / 'hc'), SESSION_ROTATE_ACK_END_S='0.1', SESSION_ROTATE_PROBE=str(tmp / 'probe.py'),
                 SESSION_ROTATE_PS=str(tmp / 'ps.txt'), HC_TERMINAL_ID='t17p',
                 SESSION_ROTATE_TRANSCRIPTS=str(tmp / 'projects'), SESSION_ROTATE_VERIFY_S='2',
+                SESSION_ROTATE_CHECKOUT=str(tmp),  # never this checkout's unchecked landings
                 SESSION_ROTATE_LOCK_WAIT_S='1', SESSION_ROTATE_TAKEN_S='2', CLAUDE_MODEL_CATALOG_DIR=str(tmp / 'catalog'),
                 AGENT_IDENTITY_FILE=str(tmp / 'identity.local.json'),  # never this machine's own profiles
                 AGENT_MACHINE_REGISTRY=str(tmp / 'machines.json'), AGENT_HEAVY_HOLD_FILE=str(tmp / 'hold' / 'heavy.json'))  # nor its machines
@@ -1008,7 +1015,8 @@ def test_nobody_who_holds_the_current_parts_is_restarted():
     tmp, _ = setup()
     due_state(tmp)
     r, by, order = pass_over(tmp)
-    check(r.returncode == 0 and not order and '5 sessions: 5 not needed' in r.stdout, 'nothing to renew: no restart: ' + r.stdout + r.stderr[-300:])
+    check(r.returncode == 0 and not order and '5 sessions: 5 not needed' in r.stdout and 'update alone' not in r.stdout,
+          'nothing to renew: no restart: ' + r.stdout + r.stderr[-300:])
     check(not any(t.get('renewed') for t in by.values()) and not rows(tmp), 'and nothing was typed anywhere')
 
 
@@ -1017,13 +1025,13 @@ def test_the_pass_restarts_exactly_who_needs_it_workers_first_and_the_caller_las
     due_state(tmp, t1=MCP, t17n=dict(MCP, parent='t1'), t14j=MCP, t20=MCP, box_t9={})
     r, by, order = pass_over(tmp)
     check(order == ['t17n', 't14j', 't1'], 'one at a time, the worker, the Reviewer, the Orchestrator: %s %s' % (order, r.stdout + r.stderr[-400:]))
-    check('5 sessions: 1 not needed, 4 restarted' in r.stdout and by['t20'].get('renewed') and not by['box/t9'].get('renewed'),
-          'Codex too, and the one that needs nothing stays: ' + r.stdout)
+    check('5 sessions: 1 not needed, 1 not possible, 3 restarted' in r.stdout and not by['t20'].get('renewed') and not by['box/t9'].get('renewed'),
+          'the one that needs nothing stays, and Codex is named, not restarted: ' + r.stdout)
     typed = [t for t in sent(json.loads((tmp / 'state.json').read_text()), 't17n') if t.startswith('clear && ')][0]
     check('restarted by itself' in typed and 'MCP servers' in typed and 'Simon ordered' not in typed, 'its brief says why: ' + typed[-900:])
     check(by['t17n']['held'] and not (tmp / 'agents/state/quota/restart-all.json').exists(), 'the queue holds only while one restarts')
     r, by, again = pass_over(tmp)
-    check(again == order and '5 not needed' in r.stdout, 'the next pass finds nothing to do: ' + r.stdout)
+    check(again == order and '4 not needed, 1 not possible' in r.stdout, 'the next pass finds nothing to do: ' + r.stdout)
 
     tmp, _ = setup()
     due_state(tmp, t17n=MCP, t14j=MCP)
@@ -1049,8 +1057,7 @@ def test_a_session_that_is_not_safe_waits_with_its_reason_and_the_next_one_goes(
                            ({'moment': {'typed_s': 60}}, 'typed in it in the last 10 minutes'),
                            ({'moment': {'typed_s': None}}, 'it cannot be told when he last typed'),
                            ({'moment': {'held': ['a heavy lease (build, walk or test run)']}}, 'it holds a heavy lease'),
-                           ({'moment': {'work': ['xcodebuild']}}, 'its background shell still runs xcodebuild'),
-                           ({'moment': {'waits': ['sleep']}}, 'its background shell or monitor still waits (sleep)'),
+                           ({'moment': {'work': ['xcodebuild']}}, 'its background shell or monitor still runs xcodebuild'),
                            ({'moment': {'helpers': [helper]}}, 'its helper a1 has uncommitted work'),
                            ({'moment': {'helpers': [dict(helper, state='running')]}}, 'its helper a1 is still at work'),
                            ({'moment': {'stacks': ['a dev stack']}}, 'it holds a dev stack'),
@@ -1077,9 +1084,10 @@ def test_text_typed_while_the_pass_gets_ready_still_stops_it():
     info = {'status': {'state': 'idle'}, 'argv': ['/bin/zsh'], 'foreground': {'argv': ['/x/claude-launch.py'], 'pid': 1}, 'created_ms': 1}
     calls = []
     with patch.object(rot, 'detail', return_value=info), patch.object(rot, 'here_on', return_value={}), \
-            patch.object(rot, 'hc', side_effect=lambda *a, **k: calls.append(a)), patch.object(rot, 'probe', side_effect=lambda *a, **k: calls.append(a)):
+            patch.object(rot, 'hc', side_effect=lambda *a, **k: calls.append(a) or subprocess.CompletedProcess(a, 0, EMPTY, '')), \
+            patch.object(rot, 'probe', side_effect=lambda *a, **k: calls.append(('probe',))):
         row = rot.restart_one(target, auto=dict(note='', parts=['x'], guard=lambda *_: 'text in its prompt box'))
-    check(row['verdict'] == 'WAITS' and not calls, 'the last look is right before the stop: %s %s' % (row, calls))
+    check(row['verdict'] == 'WAITS' and {c[0] for c in calls} <= {'read'}, 'the guard is asked before anything is done: %s %s' % (row, calls))
 
 
 def test_a_restart_by_hand_never_loses_typed_text():
@@ -1102,17 +1110,18 @@ def test_a_restart_by_hand_never_loses_typed_text():
 def test_the_box_tells_typed_text_from_a_hint():
     import session_rotate as rot
     dim = '\x1b[0m\r\n\x1b[38;2;2;2;2m%s\x1b[0m\r\n❯\u00a0\x1b[0m\x1b[2m%%s\x1b[0m\r\n%s' % (BAR, BAR)
-    hint = EMPTY.replace('❯\u00a0', '❯\u00a0ask it again')
+    hint = EMPTY.replace('❯\u00a0', '❯\u00a0Try "fix it"')
     for name, screen, paint, want in (
-            ('empty', EMPTY, '', ''), ('a dim hint', hint, dim % 'ask it again', ''),
-            ('a hint under the cursor', hint, dim.replace('[2m%s', '[7ma\x1b[0m\x1b[2m%s') % 'sk it again', ''),
-            ('a hint over two lines', hint.replace('ask it', 'ask it\n  '), dim % 'ask it\r\n   again', ''),
-            ('the same words typed', hint, (dim % 'ask it again').replace('\x1b[2m', ''), 'text'),
-            ('typed in a colour with a 2 in it', hint, (dim % 'ask it again').replace('[2m', '[38;2;9;9;9m'), 'text'),
-            ('a hint with a typed end', hint, dim % 'ask it\x1b[0m again', 'text'),
-            ('no styles to read', hint, '', 'text'), ('one letter under the cursor', EMPTY.replace('❯\u00a0', '❯\u00a0a'),
+            ('empty', EMPTY, '', ''), ('a dim hint', hint, dim % 'Try "fix it"', ''),
+            ('a hint under the cursor', hint, dim.replace('[2m%s', '[7mT\x1b[0m\x1b[2m%s') % 'ry "fix it"', ''),
+            ('a hint over two lines', hint.replace('fix it', 'fix\n  it'), dim % 'Try "fix\r\n   it"', ''),
+            ('the same words typed', hint, (dim % 'Try "fix it"').replace('\x1b[2m', ''), 'text'),
+            ('typed in a colour with a 2 in it', hint, (dim % 'Try "fix it"').replace('[2m', '[38;2;9;9;9m'), 'text'),
+            ('a hint with a typed end', hint, dim % 'Try "fix\x1b[0m it"', 'text'),
+            ('no styles to read', hint, '', 'text'), ('the hint all inverse', hint, dim.replace('[2m%s', '[7m%s') % 'Try "fix it"', 'text'),
+            ('one letter under the cursor', EMPTY.replace('❯\u00a0', '❯\u00a0a'),
              dim.replace('[2m%s', '[7m%s') % 'a', 'text'),
-            ('typed, with a dim sign drawn after the box', hint, (dim % 'ask it again').replace('\x1b[2m', '') + '\r\n❯ \x1b[2mmore\x1b[0m', 'text'),
+            ('typed, with a dim sign drawn after the box', hint, (dim % 'Try "fix it"').replace('\x1b[2m', '') + '\r\n❯ \x1b[2mmore\x1b[0m', 'text'),
             ('a dialog', DIALOG, '', None), ('nothing', '', '', None)):
         with patch.object(rot, 'hc', side_effect=lambda *a, **k: subprocess.CompletedProcess(a, 0, paint if a[0] == 'attach' else screen, '')):
             got = rot.typed_text('t1')
@@ -1129,7 +1138,7 @@ def test_a_session_that_never_rests_is_asked_once_and_may_decline():
         tmp, _ = setup()
         helper = {'id': 'a1', 'task': 'read the docs', 'folder': '/x', 'state': 'running'}
         due_state(tmp, t17n=dict(MCP, status='working', ack=ack or None, session='worker-session-1',
-                                 moment={'helpers': [helper], 'waits': ['sleep']}))
+                                 moment={'helpers': [helper]}))
         put_book(tmp, waiting={'worker-session-1': {'address': 't17n', 'reason': 'x', 'since': time.time() - 3000}})
         r, by, order = pass_over(tmp)
         check(not order and not sent(json.loads((tmp / 'state.json').read_text()), 't17n'), 'under an hour it is not disturbed: ' + r.stdout)
@@ -1148,14 +1157,13 @@ def test_a_session_that_never_rests_is_asked_once_and_may_decline():
         check(not any(c[0] == 'interrupt' for c in json.loads((tmp / 'state.json').read_text())['calls']), 'never interrupted')
 
 
-def test_a_codex_that_declines_is_not_asked_at_every_pass():
+def test_a_codex_session_is_never_restarted_by_itself():
     tmp, _ = setup()
-    due_state(tmp, t20=dict(MCP, ack='defer'))
-    for _ in range(2):
-        r, by, order = pass_over(tmp)
-        check('| t20 | t20 | MCP servers | waiting: live walk' in r.stdout, 'it waits with its own reason: ' + r.stdout)
+    due_state(tmp, t20=MCP)
+    r, by, order = pass_over(tmp)
     state = json.loads((tmp / 'state.json').read_text())
-    check(len(sent(state, 't20')) == 1 and not book(tmp)['tries'].get('codex-thread-1'), 'asked once, and no restart counted: %s' % sent(state, 't20'))
+    check(not order and not sent(state, 't20') and '| t20 | t20 | MCP servers | not possible: its current model and approval mode cannot be read'
+          in r.stdout, 'its settings cannot be read, so it is left and named: ' + r.stdout)
 
 
 def test_a_landing_during_a_pass_is_kept_and_holds_the_rest():
@@ -1175,16 +1183,20 @@ def test_a_landing_during_a_pass_is_kept_and_holds_the_rest():
     check(len(gone) == 1 and 'under 10 minutes old' in str(said.call_args_list) and book(tmp)['landing'], 'the rest waits for it: %s %s' % (gone, book(tmp)))
 
 
-def test_one_restart_per_config_two_a_day_and_a_failed_one_is_repeated_once():
+def test_one_restart_per_config_and_six_hours_and_a_failed_one_is_repeated_once():
     now = time.time()
     for tries, reason in (([{'at': now - 90000, 'want': 'w1', 'ok': True}], 'restarted for this config already'),
-                          ([{'at': now - 9000, 'want': 'a', 'ok': True}, {'at': now - 90, 'want': 'b', 'ok': True}], 'restarted 2 times in the last day'),
+                          ([{'at': now - 5 * 3600, 'want': 'a', 'ok': True}], 'restarted by itself in the last 6 hours'),
                           ([{'at': now - 90000, 'want': 'w1', 'ok': False}] * 2, 'its restart failed twice')):
         tmp, _ = setup()
         due_state(tmp, t17n=MCP)
         put_book(tmp, tries={'w1': tries})
         r, by, order = pass_over(tmp)
         check(not order and reason in r.stdout, '%s: %s' % (reason, r.stdout))
+    tmp, _ = setup()
+    due_state(tmp, t17n=MCP)
+    put_book(tmp, tries={'w1': [{'at': now - 7 * 3600, 'want': 'a', 'ok': True}]})
+    check(pass_over(tmp)[2] == ['t17n'], 'six hours later the next change may restart it')
     tmp, _ = setup()
     due_state(tmp, t17n=dict(MCP, stuck=True))
     r, by, order = pass_over(tmp)
@@ -1202,11 +1214,9 @@ def test_one_restart_per_config_two_a_day_and_a_failed_one_is_repeated_once():
     check([t['ok'] for t in book(tmp)['tries']['w1']] == [False, False], 'repeated once: %s' % book(tmp)['tries'])
     before = len(sent(json.loads((tmp / 'state.json').read_text()), 't17n'))
     r, by, order = pass_over(tmp, 'by-itself', '--relaunch-wait', '1')
-    check(len(sent(json.loads((tmp / 'state.json').read_text()), 't17n')) == before and order == ['t17n'] and 'failed twice' in r.stdout,
-          'never a third time, and the others still wait: ' + r.stdout)
-    pass_over(tmp, 'by-itself', '--on')
-    r, by, order = pass_over(tmp, 'by-itself', '--relaunch-wait', '1')
-    check(order == ['t17n'] and 'waiting: t17n did not come back' in r.stdout.replace('build-it', 't17n'), 'switched on again, one that is down still holds the rest: %s %s' % (order, r.stdout))
+    check(len(sent(json.loads((tmp / 'state.json').read_text()), 't17n')) > before and order == ['t17n'],
+          'taken up a third time, and the others still wait: %s %s' % (order, r.stdout))
+    check(len(sent(json.loads((tmp / 'state.json').read_text()), 't1')) == 1, 'its lead heard it once')
 
 
 def test_landings_in_one_quiet_spell_are_one_restart_and_the_pauses_hold():
@@ -1351,7 +1361,7 @@ def test_his_unsent_text_holds_a_session_however_old_and_it_is_reported_once():
     helper = {'id': 'a1', 'task': 'build it', 'folder': '/x', 'state': 'running'}
     for change, reason in (({'screen': TYPED}, 'text in its prompt box'), ({'screen': DIALOG}, 'its prompt box cannot be read'),
                            ({'status': 'blocked'}, 'a question or dialog is open'),
-                           ({'moment': {'work': ['node']}}, 'its background shell still runs node'),
+                           ({'moment': {'work': ['node']}}, 'its background shell or monitor still runs node'),
                            ({'moment': {'helpers': [helper]}}, 'its helper a1 is still at work')):
         tmp, _ = setup()
         due_state(tmp, t17n=dict(MCP, parent='t14j', session='worker-session-1', **change))
@@ -1370,8 +1380,12 @@ def test_his_unsent_text_holds_a_session_however_old_and_it_is_reported_once():
     tmp, _ = setup()
     due_state(tmp, t17n=dict(MCP, parent='t14j', screen=TYPED), t14j={'screen': TYPED})
     pass_over(tmp)
-    check(not sent(json.loads((tmp / 'state.json').read_text()), 't14j') and not book(tmp)['waiting']['w1']['told'],
-          'a lead with his words in its box is not typed into; the report waits')
+    state = json.loads((tmp / 'state.json').read_text())
+    check(not sent(state, 't14j') and len(sent(state, 't1')) == 1, 'a lead with his words in its box is not typed into; the Orchestrator hears it')
+    tmp, _ = setup()
+    due_state(tmp, t17n=dict(MCP, parent='t14j', screen=TYPED), t14j={'screen': TYPED}, t1={'screen': TYPED})
+    pass_over(tmp)
+    check(not book(tmp)['waiting']['w1']['told'], 'with nobody who can take it the report waits')
 
 
 def test_nothing_is_typed_over_his_words_or_into_a_dialog():
@@ -1489,6 +1503,9 @@ def test_a_failed_check_after_a_restart_stops_the_pass():
     check([('by-itself --on' in x) for x in sent(json.loads((tmp / 'state.json').read_text()), 't1')] == [True], 'the lead hears once how to go on')
     tmp2, _ = setup()
     due_state(tmp2, t17n=dict(MCP, stuck=True, parent='t14j'), t14j={'screen': TYPED})
+    state = json.loads((tmp2 / 'state.json').read_text())
+    next(x for x in state['terminals'] if x['address'] == 't1')['screen'] = TYPED
+    (tmp2 / 'state.json').write_text(json.dumps(state))
     pass_over(tmp2)
     check(not sent(json.loads((tmp2 / 'state.json').read_text()), 't14j'), 'not into his words')
     state = json.loads((tmp2 / 'state.json').read_text())
@@ -1567,16 +1584,9 @@ def test_a_machine_reads_its_own_sessions():
     now = time.time()
     table = {10: (1, 'claude', 5000), 11: (10, 'zsh', 4990), 12: (11, 'node', 4980), 13: (10, 'zsh', 300), 14: (13, 'sleep', 300),
              15: (13, 'Python', 300), 16: (10, 'node', 4990)}
-    waits = tmp / 'waits'
-    waits.mkdir()
-    with patch.dict(os.environ, HERDR_WAITS_DIR=str(waits)):
-        check(rot.running_work(table, 10) == (['Python'], []), "an MCP server's own shell is none: %s" % (rot.running_work(table, 10),))
-        (waits / '15.json').write_text('{}')
-        check(rot.running_work(table, 10) == ([], ['Python', 'sleep']), 'a program that says it only waits is a monitor')
-        table[17] = (13, 'xcodebuild', 100)
-        check(rot.running_work(table, 10) == (['xcodebuild'], []), 'a build below a waiting shell')
-        table = {10: (1, 'claude', 100), 18: (10, 'zsh', 90), 19: (18, 'hc', 90), 20: (10, 'zsh', 90), 21: (20, 'node', 90)}
-        check(rot.running_work(table, 10) == ([], ['hc']), 'a monitor armed again right after a restart counts')
+    with patch.object(rot, 'bash_tool_shells', side_effect=lambda pids: {p for p in pids if p != 11}):
+        check(rot.running_work(table, 10) == ['Python', 'sleep'], "an MCP server's own shell is none: %s" % (rot.running_work(table, 10),))
+        check(rot.running_work({10: (1, 'claude', 100), 20: (10, 'zsh', 90)}, 10) == ['zsh'], 'a shell with nothing below it still counts')
 
     def git(folder, *args):
         subprocess.run(['git', '-C', str(folder), '-c', 'user.name=a', '-c', 'user.email=a@example.com', *args], check=True,
@@ -1632,6 +1642,369 @@ def test_a_machine_reads_its_own_sessions():
         check('error' in rot.here({'mode': 'needs', 'sessions': []}), 'unreadable records are an error, not "nobody"')
 
 
+def down_at_its_shell(tmp, address, birth, session, hours=25):
+    # A pass stopped this session `hours` ago and never got it back.
+    path = tmp / 'state.json'
+    state = json.loads(path.read_text())
+    next(t for t in state['terminals'] if t['address'] == address).update(fg=['/bin/zsh'])
+    path.write_text(json.dumps(state))
+    quota = tmp / 'agents' / 'state' / 'quota'
+    quota.mkdir(parents=True, exist_ok=True)
+    at = int(time.time() - hours * 3600)
+    with open(quota / 'rotations.jsonl', 'a') as fh:
+        fh.write(json.dumps(dict(address=address, step='exited', at=at, birth=birth, agent='claude-code', session=session,
+                                 command='clear && ~/.agents/bin/claude-launch.py --model sonnet --effort high --resume ' + session)) + '\n')
+    put_book(tmp, tries={**book(tmp).get('tries', {}), session: [{'at': at, 'want': 'w1', 'ok': False, 'told': True}]})
+
+
+LISTED = {'1': {'app': 'shell', 'state': 'working', 'title': 'x'}}
+
+
+def test_what_herdr_lists_as_at_work_holds_and_its_own_ready_never_clears_it():
+    for records, goes in (({}, True), ({'1': dict(LISTED['1'], state='done')}, True), (LISTED, False),
+                          ({'2': {'app': 'agent', 'state': 'working'}}, False)):
+        tmp, _ = setup()
+        due_state(tmp, t17n=dict(MCP, records=records))
+        r, by, order = pass_over(tmp)
+        check(bool(order) == goes and ('Herdr lists 1' in r.stdout) != goes, 'records %s: %s %s' % (records, order, r.stdout + r.stderr[-300:]))
+    tmp, _ = setup()
+    due_state(tmp, t17n=dict(MCP, status='working', session='worker-session-1', records=LISTED))
+    put_book(tmp, waiting={'worker-session-1': {'address': 't17n', 'reason': 'x', 'since': time.time() - 3700}})
+    r, by, order = pass_over(tmp)
+    texts = sent(json.loads((tmp / 'state.json').read_text()), 't17n')
+    check(not order and len(texts) >= 1 and 'ROTATION DEFERRED' in texts[0] and 'Herdr lists 1' in r.stdout
+          and not any(t.startswith(('/exit', 'clear')) for t in texts), 'it said READY and still holds: %s %s' % (order, r.stdout + r.stderr[-300:]))
+
+
+def test_the_agents_of_a_running_workflow_hold_it():
+    import session_rotate as rot
+    now = time.time()
+    path = Path(tempfile.mkdtemp(prefix='flow-test-')) / 's.jsonl'
+    flow = path.with_suffix('') / 'subagents' / 'workflows' / 'wf_1'
+    flow.mkdir(parents=True)
+
+    def agent(key, age=0):
+        (flow / ('agent-%s.meta.json' % key)).write_text('{}')
+        (flow / ('agent-%s.jsonl' % key)).write_text('{}')
+        os.utime(flow / ('agent-%s.jsonl' % key), (now - age, now - age))
+    for key, age in (('a', 0), ('b', 0), ('old', 9000)):
+        agent(key, age)
+    (flow / 'journal.jsonl').write_text('{"type":"started","agentId":"a"}\nnot json\n{"type":"started","agentId":"b"}\n'
+                                        '{"type":"result","agentId":"b"}\n')
+    got = [(h['id'], h['state'], h['task']) for h in rot.open_helpers(path, now - 5000, '/cwd')]
+    check(got == [('a', 'workflow', 'wf_1')], 'only the one that started here and has no result: %s' % got)
+    ended = path.with_suffix('') / 'workflows'
+    ended.mkdir()
+    for status, left in (('running', 1), ('completed', 0), ('killed', 0)):
+        (ended / 'wf_1.json').write_text(json.dumps({'status': status}))
+        check(len(rot.open_helpers(path, now - 5000, '/cwd')) == left, 'a workflow that is %s' % status)
+    helper = {'id': 'a7', 'task': 'wf_1', 'folder': '/x', 'state': 'workflow'}
+    tmp, _ = setup()
+    due_state(tmp, t17n=dict(MCP, status='working', session='worker-session-1', moment={'helpers': [helper]}))
+    put_book(tmp, waiting={'worker-session-1': {'address': 't17n', 'reason': 'x', 'since': time.time() - 3700}})
+    r, by, order = pass_over(tmp)
+    check(not order and not any(t.startswith(('/exit', 'clear')) for t in sent(json.loads((tmp / 'state.json').read_text()), 't17n')),
+          'READY does not clear it either: %s' % r.stdout)
+
+
+def test_a_session_left_at_its_shell_is_finished_whatever_else_pauses_the_pass():
+    import session_rotate as rot
+    tmp, _ = setup()
+    due_state(tmp, t14j=MCP)
+    down_at_its_shell(tmp, 't17n', 12, 'w1', hours=1000)
+    quota = tmp / 'agents' / 'state' / 'quota'
+    (quota / 'restart-all.json').write_text(json.dumps({'until': time.time() + 600}))
+    put_book(tmp, landing={'first': time.time(), 'last': time.time()})
+    (quota / 'restart-by-itself.stopped').write_text('stopped after x\n')
+    (quota / 'restart-by-itself.switch').write_text('watching it\n')
+    with patch.dict(os.environ, env_for(tmp), clear=True), patch.object(rot.quota_resume, 'soft_stop', return_value=('w', 99, 0)), \
+            patch('builtins.print') as said:
+        rot.by_itself(wait=10)
+    state = json.loads((tmp / 'state.json').read_text())
+    by = {t['address']: t for t in state['terminals']}
+    check(by['t17n']['fg'] != ['/bin/zsh'] and not by['t14j'].get('renewed'),
+          'a day-old one comes back under a hold file, a fresh landing, the soft stop and --off; nothing else starts: %s' % said.call_args_list)
+
+    tmp, _ = setup()
+    due_state(tmp, t17n=MCP)
+    down_at_its_shell(tmp, 't1', 11, SESSION)
+    state = json.loads((tmp / 'state.json').read_text())
+    next(t for t in state['terminals'] if t['address'] == 't1')['dead_shell'] = True
+    (tmp / 'state.json').write_text(json.dumps(state))
+    put_book(tmp, tries={SESSION: [{'at': time.time() - 90000, 'want': 'w1', 'ok': False}] * 3})
+    r, by, order = pass_over(tmp, 'by-itself', '--relaunch-wait', '1')
+    state = json.loads((tmp / 'state.json').read_text())
+    heard = sent(state, 't14j')
+    check(len(heard) == 1 and 'FAILED' in heard[0] and '(t1)' in heard[0] and not [x for x in sent(state, 't1') if 'FAILED' in x],
+          'the Orchestrator is down, so another lead hears it, whatever the try count: %s %s' % (heard, r.stdout + r.stderr[-300:]))
+
+    tmp, _ = setup()
+    due_state(tmp, t17n=MCP)
+    with patch.dict(os.environ, env_for(tmp), clear=True):
+        check(rot.start_finish() is None, 'nobody down: the tick starts nothing')
+        down_at_its_shell(tmp, 't17n', 12, 'w1', hours=1000)
+        pid = rot.start_finish()
+        check(bool(pid), 'the tick takes one that is down up again')
+        if pid:
+            os.waitpid(pid, 0)
+    by = {t['address']: t for t in json.loads((tmp / 'state.json').read_text())['terminals']}
+    check(by['t17n']['fg'] != ['/bin/zsh'], 'and it is back')
+
+
+def test_the_last_look_before_the_signal_holds_what_changed():
+    import session_rotate as rot
+    home = Path(tempfile.mkdtemp(prefix='look-test-'))
+    (home / 'sessions').mkdir()
+    fake = home / 'hc'
+    fake.write_text('#!/bin/sh\nsleep $(cat %s/slow)\ncat %s/$1\n' % (home, home))
+    os.chmod(fake, 0o755)
+    info = {'status': {'state': 'idle'}, 'turn': 3, 'status_ms': 9}
+
+    def stop(now_info, screen, was_screen=EMPTY, sid='s', slow='0'):
+        (home / 'get').write_text(json.dumps(now_info))
+        (home / 'read').write_text(screen)
+        (home / 'slow').write_text(slow)
+        old = subprocess.Popen(['sleep', '60'])  # this test's own process stands in for Claude
+        (home / 'sessions' / ('%d.json' % old.pid)).write_text(json.dumps({'sessionId': 's'}))
+        query = dict(mode='stop', root=old.pid, session=sid, kill=False, pid=None, homes=[str(home)],
+                     look=dict(terminal='t1', hc=str(fake), was=rot.glance_of(info, was_screen)))
+        out = subprocess.run([sys.executable, '-I', '-', json.dumps(query)], input=rot.PROBE, capture_output=True, text=True, timeout=60)
+        try:
+            old.wait(timeout=2)
+            alive = False
+        except subprocess.TimeoutExpired:
+            alive = True
+            old.kill()
+            old.wait()
+        return json.loads(out.stdout or '{}'), alive
+    got, alive = stop(info, EMPTY)
+    check(not alive and 'now' in got, 'nothing changed: it is stopped: %s' % got)
+    for name, args in (('a shell it just started', (dict(info, records=LISTED), EMPTY)), ('a new turn', (dict(info, turn=4), EMPTY)),
+                       ('it works now', (dict(info, status={'state': 'working'}), EMPTY)), ('words in the box', (info, TYPED)),
+                       ('a dialog', (info, DIALOG)), ('a draft he stashed', (info, EMPTY.replace('some answer', 'draft stashed'))),
+                       ('another mode', (info, EMPTY.replace('auto mode on', 'plan mode on')))):
+        got, alive = stop(*args)
+        check(alive and got.get('changed') and 'now' not in got, '%s holds it: %s' % (name, got))
+    got, alive = stop(info, EMPTY, slow='0.8')
+    check(alive and got.get('changed'), 'two reads over 1 s hold it: %s' % got)
+    got, alive = stop(info, EMPTY, sid='other')
+    check(alive and got.get('changed'), 'another conversation: %s' % got)
+
+    tmp, _ = setup()
+    due_state(tmp, t17n=dict(MCP, moved=True), t14j=MCP)
+    r, by, order = pass_over(tmp)
+    state = json.loads((tmp / 'state.json').read_text())
+    looked = [q[1].get('look') for q in state['probes'] if q[1]['mode'] == 'stop']
+    check(looked and all(x and x['was'][0] == 'idle' and x['terminal'] in ('t17n', 't14j') for x in looked), 'the pass sends its first look: %s' % looked)
+    check('| t17n | build-it | MCP servers | waiting: it changed since the look' in r.stdout and by['t14j'].get('renewed')
+          and not book(tmp)['tries'].get('w1'), 'a change at the last look waits, uncounted, and the next goes: %s' % r.stdout)
+
+
+def test_screens_claude_really_draws_hold_unless_the_box_is_provably_empty():
+    # Drawn by Claude Code 2.1.358 in a throwaway session, 2026-12-25; only the text of the styles is kept.
+    import session_rotate as rot
+    rule = '\x1b[38;5;244m%s\x1b[0m' % BAR
+    footer = '  \x1b[38;5;220m\u23f5\u23f5 auto mode on\x1b[39m \x1b[38;5;248m(shift+tab to cycle)\x1b[39m'
+    stash = ' ' * 60 + '\x1b[38;5;248mdraft stashed\x1b[39m'
+    hint = '\x1b[39m\u276f\u00a0\x1b[2mTry "write a test for obligations.py"\x1b[0m'
+    for name, above, box, below, want in (
+            ('a fresh session', '', hint, footer, ''),
+            ('a resumed one', '', '\x1b[39m\u276f\u00a0', footer, ''),
+            ('a pasted block', '', '\x1b[39m\u276f\u00a0[Pasted text #1 +7 lines]', '  paste again to expand', 'text'),
+            ('an image', stash, '\x1b[39m\u276f\u00a0[Image #2]', footer, 'text'),
+            ('a dim line with a pasted block', '', '\x1b[39m\u276f\u00a0\x1b[2m[Pasted text #1 +7 lines]\x1b[0m', footer, 'text'),
+            ('a dim image', '', '\x1b[39m\u276f\u00a0\x1b[2m[Image #2]\x1b[0m', footer, 'text'),
+            ('a stashed draft behind the hint', stash, hint, footer, 'text'),
+            ('a stashed draft, older wording', ' \u203a Stashed (auto-restores after submit)', '\u276f\u00a0', footer, 'text'),
+            ('a suggested prompt, dim too', '', '\x1b[39m\u276f\u00a0\x1b[2mrun the tests again\x1b[0m', footer, 'text')):
+        styled = '\n'.join([above, rule, box, rule, below])
+        plain = re.sub(r'\x1b\[[0-9;:]*m', '', styled)
+        with patch.object(rot, 'hc', side_effect=lambda *a, **k: subprocess.CompletedProcess(a, 0, styled if a[0] == 'attach' else plain, '')):
+            got = rot.typed_text('t1')
+        check(got == want, 'the box, %s: %r' % (name, got))
+    screens = [EMPTY.replace('\u276f\u00a0', '\u276f\u00a0Try "fix it"'), TYPED]
+    paint = '\u276f\u00a0\x1b[2mTry "fix it"\x1b[0m'
+    with patch.object(rot, 'painted', return_value=paint), \
+            patch.object(rot, 'hc', side_effect=lambda *a, **k: subprocess.CompletedProcess(a, 0, screens.pop(0), '')):
+        check(rot.typed_text('t1') == 'text', 'typed over the hint while it was watched')
+
+
+def test_the_restart_keeps_model_effort_mode_and_added_folders():
+    import session_rotate as rot
+    launcher = str(ENGINE.parent / 'claude-launch.py')
+
+    def plan(argv, mode='auto', model='claude-opus-5-6', dirs=()):
+        info = {'argv': ['/bin/zsh'], 'foreground': {'argv': ['python3', launcher, *argv]}}
+        return rot.own_plan(info, {}, dict(model=model, effort='max', mode=mode, dirs=list(dirs)))
+    got, why = plan(['--model', 'opus', '--effort', 'low', '--dangerously-skip-permissions', '--add-dir', '/a', '--add-dir=/b'], dirs=['/c'])
+    check(not why and got['model'] == 'claude-opus-5-6' and got['effort'] == 'max'
+          and got['flags'] == ['--add-dir', '/c', '/a', '/b', '--permission-mode', 'auto'], 'as it is now, never wider: %s %s' % (got, why))
+    check(plan([], mode='default')[0]['flags'] == ['--permission-mode', 'manual'], 'the default mode by the name the CLI takes')
+    got, why = plan(['--dangerously-skip-permissions'], mode='bypassPermissions')
+    check(not why and '--dangerously-skip-permissions' in got['flags'], 'bypass stays where the start allows it: %s %s' % (got, why))
+    got, why = plan([], mode='bypassPermissions')
+    check(got is None and 'bypass' in why, 'and holds where it cannot be passed on: %s' % why)
+    check(plan(['--model', 'claude-opus-5-6[1m]'])[0]['model'] == 'claude-opus-5-6[1m]', 'the long window stays')
+
+    folder = Path(tempfile.mkdtemp(prefix='settings-test-'))
+    path = folder / 's.jsonl'
+    mode = {'type': 'permission-mode', 'permissionMode': 'plan'}
+    reply = {'type': 'assistant', 'effort': 'high', 'message': {'model': 'claude-sonnet-5-6'}}
+    env = {'type': 'attachment', 'attachment': {'type': 'environment', 'snapshot': {'additionalWorkingDirectories': [str(folder)]}}}
+    used = {'type': 'system', 'subtype': 'local_command', 'content': '<command-name>/effort</command-name>'}
+
+    def read(*rows):
+        path.write_text(''.join(json.dumps(r, separators=(',', ':')) + '\n' for r in rows))
+        return rot.session_settings(path)
+    check(read(env, mode, reply) == dict(model='claude-sonnet-5-6', effort='high', mode='plan', dirs=[str(folder)]), 'all four')
+    check('no effort' in read(env, mode, dict(reply, effort=None)).get('error', ''), 'one that is missing')
+    check('/effort' in read(env, mode, reply, used).get('error', '') and 'error' not in read(env, mode, used, reply), 'changed, no reply yet')
+    gone = dict(env, attachment={'type': 'environment', 'snapshot': {'additionalWorkingDirectories': ['/nowhere-at-all']}})
+    check('gone' in read(gone, mode, reply).get('error', ''), 'a folder that is gone')
+    check(rot.verdict({'model': 'claude-opus-5-5', 'version': '2.1.355', 'effort': 'high'}, '2.1.355', 'claude-opus-5-6', 'high'),
+          'another release of the family is not the model it had')
+    check(rot.verdict({'model': 'claude-opus-5-6', 'version': '2.1.355', 'effort': 'high'}, '2.1.355', 'claude-opus-5-5', 'high'),
+          'also a newer one')
+
+    tmp, _ = setup()
+    due_state(tmp, t17n=MCP)
+    pass_over(tmp)
+    typed = [t for t in sent(json.loads((tmp / 'state.json').read_text()), 't17n') if t.startswith('clear && ')]
+    check(typed and '--model claude-sonnet-5-6 --effort high' in typed[0] and '--permission-mode auto' in typed[0], 'typed: %s' % typed[:1])
+    settings = {'model': 'claude-sonnet-5-6', 'effort': 'high', 'mode': 'plan', 'dirs': []}
+    for change, reason in (({'settings': settings}, 'its permission mode on screen is not the one on record'),
+                           ({'settings': {'error': 'no effort on record'}}, 'cannot be read (no effort on record)')):
+        tmp, _ = setup()
+        due_state(tmp, t17n=dict(MCP, moment=change))
+        r, by, order = pass_over(tmp)
+        check(not order and reason in r.stdout, '%s: %s' % (reason, r.stdout + r.stderr[-300:]))
+
+
+RESUMING = 'Resume this conversation?\n \u276f 1. Yes\n   2. No'
+
+
+def test_nothing_reaches_the_shell_of_a_terminal_being_restarted():
+    import machine_allocator as alloc
+    import session_rotate as rot
+    import worker_liveness
+    tmp, _ = setup()
+    due_state(tmp)
+    down_at_its_shell(tmp, 't17n', 12, 'w1', hours=0)
+    hc = str(tmp / 'hc')
+    env = env_for(tmp)
+    env.pop('AGENT_RESTART_TYPES', None)
+
+    def sends():
+        return sent(json.loads((tmp / 'state.json').read_text()), 't17n')
+    with patch.dict(os.environ, env, clear=True), patch.object(rot, 'DOOR_S', 0.3):
+        got = alloc.run_hc([hc, 'send', 't17n', 'rm the lot'], capture_output=True, text=True)
+        check(got.returncode == 75 and 'NOT SENT' in got.stderr and not sends(), 'it waits at the door, then holds: %s' % (got.stderr,))
+        check('NOT SENT' in worker_liveness.send_hook({'hook_event_name': 'PreToolUse', 'tool_input': {'command': "hc send t17n 'hello'"}}),
+              "a hand-typed send is denied too")
+        check(worker_liveness.dispatch('t17n', 'work on').get('refused') and not sends(), 'and the allocator path')
+        check(alloc.run_hc([hc, 'send', 't14j', 'x'], capture_output=True, text=True).returncode == 0, 'other terminals are not held')
+        check(alloc.run_hc([hc, 'send', 't17n', 'clear && x'], capture_output=True, text=True,
+                           env=dict(os.environ, AGENT_RESTART_TYPES='1')).returncode == 0 and len(sends()) == 1, "the restart's own typing passes")
+        state = json.loads((tmp / 'state.json').read_text())
+        next(t for t in state['terminals'] if t['address'] == 't17n')['fg'] = ['/usr/bin/python3', str(ENGINE.parent / 'claude-launch.py')]
+        (tmp / 'state.json').write_text(json.dumps(state))
+        check(alloc.run_hc([hc, 'send', 't17n', 'x'], capture_output=True, text=True).returncode == 0, 'back again: it goes')
+        claude = next(t for t in state['terminals'] if t['address'] == 't17n')['fg']
+        state = json.loads((tmp / 'state.json').read_text())
+        next(t for t in state['terminals'] if t['address'] == 't17n')['fg'] = ['/bin/zsh']
+        (tmp / 'state.json').write_text(json.dumps(state))
+        rot.record(address='t17n', step='compacted', birth=12, session='w1')
+        check('NOT SENT' in rot.restart_door('t17n', 0.2), 'between /exit and the record of it, too')
+
+        def back():
+            now = json.loads((tmp / 'state.json').read_text())
+            next(t for t in now['terminals'] if t['address'] == 't17n')['fg'] = claude
+            (tmp / 'state.json').write_text(json.dumps(now))
+        later = threading.Timer(1.0, back)
+        later.start()
+        check(rot.restart_door('t17n', 30) == '', 'the sender waits for it and then sends')
+        later.join()
+
+
+def test_a_question_how_to_resume_is_named_and_never_answered():
+    import session_rotate as rot
+    info = {'status': {'state': 'idle'}, 'foreground': {'argv': ['/x/claude-launch.py']}, 'argv': ['/bin/zsh']}
+    for screen, goes in ((RESUMING, False), ('some answer', True), (EMPTY.replace('some answer', 'Resume this conversation?'), True)):
+        sends = []
+        with patch.object(rot, 'left_alone', return_value=''), patch.object(rot, 'detail', return_value=info), \
+                patch.object(rot, 'hc', side_effect=lambda *a, **k: (a[0] == 'send' and sends.append(a))
+                             or subprocess.CompletedProcess(a, 0, screen, '')):
+            rot.tell('t1', 'x')
+        check(bool(sends) == goes, 'a report onto %r: %s' % (screen[:25], sends))
+    for screen, asks in ((RESUMING, True), (EMPTY.replace('some answer', 'Resume this conversation?'), False), ('some answer', False)):
+        with patch.object(rot, 'hc', return_value=subprocess.CompletedProcess([], 0, screen, '')):
+            check(rot.asks_to_resume('t1') == asks, 'the question only where the box would be: %r' % screen[:30])
+    tmp, _ = setup(types_on='clear && ', typed_screen=RESUMING)
+    r, state = run(tmp, 'rotate', 't1', '--ack-wait', '30', '--step-wait', '30', '--pickup-wait', '3')
+    texts = sent(state, 't1')
+    check(r.returncode == 1 and "it asks 'Resume this conversation?'" in r.stdout and texts[-1].startswith('clear && '),
+          'the rotation by age too: %s %s' % (r.stdout + r.stderr[-300:], [x[:30] for x in texts]))
+    tmp, _ = setup()
+    due_state(tmp, t17n=dict(MCP, types_on='clear && ', typed_screen=RESUMING, answer={}))
+    r, by, order = pass_over(tmp, 'by-itself', '--relaunch-wait', '1')
+    texts = sent(json.loads((tmp / 'state.json').read_text()), 't17n')
+    check("CHECK: it asks 'Resume this conversation?'" in r.stdout and texts and texts[-1].startswith('clear && '),
+          'named, and nothing typed after the relaunch: %s %s' % (r.stdout + r.stderr[-300:], [x[:30] for x in texts]))
+
+
+def test_a_clear_between_the_look_and_the_turn_skips_that_one():
+    tmp, _ = setup()
+    due_state(tmp, t17n=dict(MCP, moment={'session': 'a-new-one'}), t14j=MCP)
+    r, by, order = pass_over(tmp)
+    check(order == ['t14j'] and 'its conversation changed since the look' in r.stdout, 'it is skipped, the next goes: %s %s' % (order, r.stdout))
+
+
+def test_an_update_alone_restarts_nothing():
+    for needs, goes in ((['Claude Code version'], False), (['Claude Code version', 'MCP servers'], True)):
+        tmp, _ = setup()
+        due_state(tmp, t17n={'needs': needs})
+        r, by, order = pass_over(tmp)
+        check(bool(order) == goes and ('an update alone restarts nothing' in r.stdout) != goes, '%s: %s %s' % (needs, order, r.stdout))
+
+
+def test_a_dry_run_while_off_never_makes_a_restart_by_hand_wait():
+    import session_rotate as rot
+    tmp, _ = setup()
+    due_state(tmp, t17n=MCP)
+    quota = tmp / 'agents' / 'state' / 'quota'
+    switch = quota / 'restart-by-itself.switch'
+    for on in (False, True):
+        switch.write_text('on\n' if on else 'not yet\n')
+        with patch.dict(os.environ, env_for(tmp), clear=True), patch('builtins.print') as said, open(quota / 'rotate.lock', 'a') as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            rot.locked_pass('', landing=True)
+        written = str(said.call_args_list)
+        check(('would restart' in written) != on and ('another rotation is running' in written) == on,
+              'switched %s with the lock taken: %s' % ('on' if on else 'off', written[-600:]))
+    switch.write_text('not yet\n')
+    down = tmp / 'state.json'
+    with patch.dict(os.environ, env_for(tmp), clear=True), patch('builtins.print'):
+        down_at_its_shell(tmp, 't17n', 12, 'w1')
+        rot.by_itself(reading=True, landing=True)
+    check(not [q for q in json.loads(down.read_text())['probes'] if q[1]['mode'] == 'stop'], 'a pass without the lock restarts nobody')
+    tmp, _ = setup()
+    due_state(tmp, t17n=MCP)
+    quota = tmp / 'agents' / 'state' / 'quota'
+    (quota / 'restart-by-itself.switch').write_text('not yet\n')
+    free = []
+    real = rot.survey
+
+    def survey(*args):
+        lock = rot.rotation_lock()
+        free.append(bool(lock))
+        if lock:
+            lock.close()
+        return real(*args)
+    with patch.dict(os.environ, env_for(tmp), clear=True), patch.object(rot, 'survey', side_effect=survey), patch('builtins.print'):
+        rot.locked_pass('', landing=True)
+    check(free == [True], 'and the dry run takes none itself: %s' % free)
+
+
 def main() -> int:
     tests = [test_a_stop_whose_answer_is_lost_is_never_called_left_running,
              test_an_error_after_the_relaunch_never_says_it_did_not_happen,
@@ -1660,8 +2033,8 @@ def main() -> int:
              test_a_session_that_is_not_safe_waits_with_its_reason_and_the_next_one_goes,
              test_text_typed_while_the_pass_gets_ready_still_stops_it, test_a_restart_by_hand_never_loses_typed_text,
              test_the_box_tells_typed_text_from_a_hint, test_a_session_that_never_rests_is_asked_once_and_may_decline,
-             test_a_codex_that_declines_is_not_asked_at_every_pass, test_a_landing_during_a_pass_is_kept_and_holds_the_rest,
-             test_one_restart_per_config_two_a_day_and_a_failed_one_is_repeated_once,
+             test_a_codex_session_is_never_restarted_by_itself, test_a_landing_during_a_pass_is_kept_and_holds_the_rest,
+             test_one_restart_per_config_and_six_hours_and_a_failed_one_is_repeated_once,
              test_landings_in_one_quiet_spell_are_one_restart_and_the_pauses_hold,
              test_a_landing_says_what_it_means_and_waits_for_the_later_one, test_a_machine_that_was_away_or_behind_catches_up,
              test_his_unsent_text_holds_a_session_however_old_and_it_is_reported_once, test_nothing_is_typed_over_his_words_or_into_a_dialog,
@@ -1671,7 +2044,18 @@ def main() -> int:
              test_every_session_is_in_the_report_and_an_unknown_part_restarts_nothing, test_after_a_day_its_lead_hears_it_once,
              test_the_proof_names_a_lost_timer_and_a_changed_parent, test_a_machine_reads_its_own_sessions,
              test_a_machine_that_is_behind_gets_the_config_pushed_once_per_version,
-             test_only_a_landing_that_is_still_checked_pauses_the_pass]
+             test_only_a_landing_that_is_still_checked_pauses_the_pass,
+             test_what_herdr_lists_as_at_work_holds_and_its_own_ready_never_clears_it,
+             test_the_agents_of_a_running_workflow_hold_it,
+             test_a_session_left_at_its_shell_is_finished_whatever_else_pauses_the_pass,
+             test_the_last_look_before_the_signal_holds_what_changed,
+             test_screens_claude_really_draws_hold_unless_the_box_is_provably_empty,
+             test_the_restart_keeps_model_effort_mode_and_added_folders,
+             test_nothing_reaches_the_shell_of_a_terminal_being_restarted,
+             test_a_question_how_to_resume_is_named_and_never_answered,
+             test_a_clear_between_the_look_and_the_turn_skips_that_one,
+             test_an_update_alone_restarts_nothing,
+             test_a_dry_run_while_off_never_makes_a_restart_by_hand_wait]
     check({fn.__name__ for fn in tests} == {name for name in globals() if name.startswith('test_')}, 'main() runs every test')
     alone = [test_a_stop_whose_answer_is_lost_is_never_called_left_running,
              test_an_error_after_the_relaunch_never_says_it_did_not_happen,
@@ -1687,7 +2071,15 @@ def main() -> int:
              test_a_restart_resumes_on_the_login_folder_the_session_was_found_in,
              test_a_failed_check_after_a_restart_stops_the_pass,
              test_a_machine_that_is_behind_gets_the_config_pushed_once_per_version,
-             test_only_a_landing_that_is_still_checked_pauses_the_pass]  # these patch shared modules
+             test_only_a_landing_that_is_still_checked_pauses_the_pass,
+             test_the_agents_of_a_running_workflow_hold_it,
+             test_a_session_left_at_its_shell_is_finished_whatever_else_pauses_the_pass,
+             test_the_last_look_before_the_signal_holds_what_changed,
+             test_screens_claude_really_draws_hold_unless_the_box_is_provably_empty,
+             test_the_restart_keeps_model_effort_mode_and_added_folders,
+             test_nothing_reaches_the_shell_of_a_terminal_being_restarted,
+             test_a_question_how_to_resume_is_named_and_never_answered,
+             test_a_dry_run_while_off_never_makes_a_restart_by_hand_wait]  # these patch shared modules
     for fn in alone:
         fn()
     with ThreadPoolExecutor(6) as pool:  # each test owns its temp home and mostly waits on timeouts
