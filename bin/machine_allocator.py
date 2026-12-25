@@ -3346,7 +3346,8 @@ def observation_readings(root, publish=None):
 
     required = ('cores','cpu_percent','load_per_vcpu','free_ram_gib','active_tasks','eligible')
     def reading(name, values):
-        missing = [k for k in required if not finite(values.get(k))] if values.get('admission') != 'quiet' else []  # not read on his word
+        unread = values.get('admission') == 'quiet' and not any(finite(values.get(k)) for k in required[1:4])  # on his word; cores are on record
+        missing = [] if unread else [k for k in required if not finite(values.get(k))]
         overloaded = finite(values['load_per_vcpu']) and values['load_per_vcpu'] > 1.5
         row = dict(part='balancer/'+name, source='native host load, hc ls, allocator queue',
                    result='fail' if overloaded else 'unknown' if missing else 'pass', values=values)

@@ -1571,6 +1571,14 @@ class MeasuredCpuPlacement(unittest.TestCase):
                                 journal.assert_not_called()
                                 self.assertIsNone(host_row['values']['available'])
                                 self.assertIsNone(host_row['values']['eligible'])
+                # Not read on his word is no gap, although the record knows its cores; a machine nobody could read stays one.
+                registry.write_text(json.dumps({'machines':[dict(machine, audit=dict(os='linux', hardware=dict(cores=4)))]}))
+                hc.return_value = {'terminals':[]}
+                with mock.patch.object(alloc,'probe_load',return_value=None):
+                    for quiet, result in ((True,'pass'), (False,'unknown')):
+                        order.write_text(json.dumps(dict(machine='box', quiet=quiet, ordered_at=1)))
+                        host_row = {r['part']:r for r in alloc.observation_readings(root)}['balancer/box']
+                        self.assertEqual((host_row['values']['cores'], host_row['result']), (4, result), quiet)
 
     def test_sampler_verifies_distinct_remote_paths_in_one_connection(self):
         import shlex
