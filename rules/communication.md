@@ -18,7 +18,7 @@ the new fact; worker progress is none (orchestrator skill).**
 **DO label an item waiting on Claude or CI `nothing needed from you`.** DON'T leave a pending ask only in a trailing status list.
 DO keep authorized work out of `Action needed`: `references/tldr-report-formats.md` § Human-facing messages.
 **DO write a message for anyone but Simon, or a draft he sends as himself: line 1 is the ask, or the
-verdict on their report, then one fact per bullet; at most 5 lines, no preamble, the thread read first.** A sent ask owns its reply: `references/planning-and-tracking.md` § Reply watches. **DO put agent-doable multi-step work in ONE
+verdict on their report, then one fact per bullet; at most 5 lines, no preamble, the thread read first, in tldr § His voice.** A sent ask owns its reply: `references/planning-and-tracking.md` § Reply watches. **DO put agent-doable multi-step work in ONE
 fenced paste-ready agent prompt below, never a ticket;** caps skip it. Tables: `references/tldr-report-formats.md` § Data table.
 NUMBER: at most 5 bullets and 5 steps, each ≤20 words, 120 words in all; pending-item lists use one line per item.
 Long answers too: tldr § Reply shape.

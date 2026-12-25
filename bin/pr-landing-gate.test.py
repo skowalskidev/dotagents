@@ -377,7 +377,8 @@ RUNS = ("## Verification runs (head abc1234)\n\n"
         "Playback: PASS; browser Chrome 142; control PASS; currentTime 0 to 1; sha256 0000000000000000000000000000000000000000000000000000000000000000; base abc1234; head abc1234; https://github.com/user-attachments/assets/11111111-1111-1111-1111-111111111111\n\nFindings: none\n"
         "Fixed during review: none\nNot covered: AFFECTED: isolated static fixture only. UNCHANGED: isolated static fixture only.\n"
         "Sources: https://playwright.dev/docs/videos\n\nMobile 390x844 comparison.\n\n" + ATTACH + "\n")
-PASSING = PASSING.replace("## Screenshots\n", RUNS + "\n## Screenshots\n", 1)
+PHONES_OK = "Phones checked: 320x568, 360x640, 375x667, 390x844, 402x874, 430x932 in WebKit and Chromium; 2 states; 96 taps; 0 of 24 rows failing; moved: none"
+PASSING = PASSING.replace("## Screenshots\n", RUNS + "\n## Screenshots\n" + PHONES_OK + "\n\n", 1)
 HTML = ('<h2>TLDR</h2><video controls src="review.mp4"></video><details open=""><summary>video</summary></details><a href="#"><img '
         'src="https://private-user-images.githubusercontent.com/1/settings.png" width="800" alt="Settings"></a>')
 
@@ -1288,7 +1289,7 @@ def fixture_product_plan(repo, stub, git):
         'guarded_rollback.github=fixture\n'
         'import obligations\n_original_epoch=obligations.product_rollout_epoch\n'
         'def fixture_epoch(*args,**kwargs):\n'
-        ' return 4102444800 if str(kwargs.get("marker","")).startswith(("REVIEW_RESULT_SCHEMA","STAGE_RESULT_SCHEMA","GATE_LINES_SCHEMA")) else _original_epoch(*args,**kwargs)\n'
+        ' return 4102444800 if str(kwargs.get("marker","")).startswith(("REVIEW_RESULT_SCHEMA","STAGE_RESULT_SCHEMA","GATE_LINES_SCHEMA","PHONES_LINE_SCHEMA")) else _original_epoch(*args,**kwargs)\n'
         'obligations.product_rollout_epoch=fixture_epoch\n')
     git('commit','-q','--allow-empty','-m','feature')
     (stub/'first').write_text(git('rev-parse','HEAD'))
@@ -1794,6 +1795,21 @@ check(gate.check_mobile("## Screenshots\n" + DESK.replace("before and after", "b
       "phone-named media must pass the mobile check")
 check(gate.check_mobile("No mobile surface: a desktop Chrome extension does not run in mobile Chrome.\n" + DESK + "\n" + CLIP) == [],
       "a stated reason must pass the mobile check")
+for name, line, said in (("the whole line", PHONES_OK, ""), ("a named shift", PHONES_OK.replace("moved: none", "moved: Pay moved 84px down (taller headline)"), ""),
+                         ("a new screen", PHONES_OK.replace("moved: none", "moved: new screen"), ""), ("no line", "", "no 'Phones checked:' line"),
+                         ("a size left out", PHONES_OK.replace("320x568, ", ""), "sizes missing: 320x568"), ("one engine", PHONES_OK.replace("WebKit and ", ""), "both owed"),
+                         ("no tap", PHONES_OK.replace("96 taps", "0 taps"), "no control was tapped"), ("a failing row", PHONES_OK.replace("0 of 24", "2 of 24"), "2 failing"),
+                         ("no result", PHONES_OK.replace("0 of 24 rows failing; ", ""), "how many rows fail"), ("a shift nobody named", PHONES_OK.replace("moved: none", "moved: Pay moved 84px down (NOT NAMED)"), "nobody named why"),
+                         ("no comparison", PHONES_OK.replace("moved: none", "moved: not compared"), "not compared with main"),
+                         ("two simulators", "Phones checked: native 375x667, 402x874; 31 taps; 0 failing; moved: none", ""), ("bold words", "**Phones checked:** native 375x667, 402x874; 31 taps; 0 failing; moved: none", ""),
+                         ("a text fault main has too", PHONES_OK.replace("moved: none", 'text faults from before: text on 2 lines inside its tag or button: "Save 50%"; moved: none'), ""), ("one simulator", "Phones checked: native 402x874; 31 taps; 0 failing; moved: none", "two simulator sizes")):
+    _phone_rows = gate.check_small_phones("## Screenshots\n" + DESK + "\n" + line + "\n")
+    check((_phone_rows == []) if not said else len(_phone_rows) == 1 and said in _phone_rows[0], f"small phones, {name}: {_phone_rows}")
+check(gate.check_small_phones("No mobile surface: an extension.\n" + DESK) == [] and gate.check_small_phones("No visible change.") == [], "a body with no phone surface owes no phone line")
+_owed = ["Small phones: no 'Phones checked:' line; run it", "Small phones: 2 failing; run it"]
+check(gate.evidence_waiver(_owed, "", True) == (_owed[1:], _owed[:1]), "his merge order covers a missing line, never a failing control")
+check(gate.result_rollout(_owed, "2026-12-01T00:00:00Z", 1, 1, 1900000000) == ([], _owed) and gate.result_rollout(_owed, "2026-12-01T00:00:00Z", 1, 1, 1) == (_owed, []),
+      "the small-phones line binds PRs opened after its landing")
 check(gate.check_mobile("## Summary\nNo visible change.") == [], "a body with no media needs no mobile evidence")
 
 # Phone images at phone width, sized by pr-evidence.py (2026-12-03: "the mobile ones are too wide").

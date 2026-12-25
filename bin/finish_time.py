@@ -65,11 +65,16 @@ def only_shows(command, cwd):
     return bool(SHOWS.search(text)) and kind_of([text]) == 'other'
 
 
+# "npm test" may start vitest, tsc or deno, so those stand for each other; Gradle and pytest only run where they are named.
+OWN_TOOL = (r'\bgradlew?\b', r'\bpytest\b')
+
+
 def on_github(command, cwd):
     """How this pull request gets these tests or this build from GitHub anyway, or '' when they stay here: no workflow runs any for
     a pull request, the step is a walk, a simulator or a database, or it names at most three test files (a diagnosis). A shell
     script counts by what it starts. No extra run is started: GitHub's machines may be paid. The first item's tests waited 87 of
-    its 252 minutes on 24 and 25 Dec 2026, beside the pull request's own run of 8."""
+    its 252 minutes on 24 and 25 Dec 2026, beside the pull request's own run of 8. A web build there never stands for a Gradle
+    build here: on 25 Dec 2026 that left Android code with no compile anywhere."""
     text = said_by(command, cwd)
     kinds = {kind for kind, pattern in KINDS if re.search(pattern, text)}
     if not kinds or kinds - {'unit-test', 'build'} or 0 < len(NAMED_TEST.findall(SETTING.sub(' ', text))) <= 3:
@@ -80,7 +85,9 @@ def on_github(command, cwd):
     except (OSError, subprocess.SubprocessError):
         return ''
     for flow in sorted(Path(top, '.github/workflows').glob('*.y*ml')):
-        said = flow.read_text(errors='replace')
+        said = re.sub(r'^\s*#.*$', '', flow.read_text(errors='replace'), flags=re.M)
+        if any(re.search(tool, text) and not re.search(tool, said) for tool in OWN_TOOL):
+            continue
         if re.search(r'^\s+pull_request:|^on:.*\bpull_request\b', said, re.M) and any(
                 kind in kinds and re.search(pattern, said) for kind, pattern in KINDS):
             return (f'{flow.name} runs them for this pull request anyway: finish the work, commit, push once, mark it ready when it is a draft '
