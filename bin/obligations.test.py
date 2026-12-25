@@ -3689,6 +3689,20 @@ def forward_list_contract():
     with patch.dict(os.environ, AGENT_HOME=str(repo)):
         check(ob.on_main(repo, git('rev-parse', 'HEAD'), at - 60) and not ob.on_main(repo, git('rev-parse', 'HEAD'), at + 60), 'a commit from before his message is no receipt')
 
+    # 3a. a part of several sentences: "no ask" shows them all, and one sentence comes out as an ask of its own
+    root = fresh()
+    ident = ob.write_message(root, 's1', at, 'a long message')
+    ob.write_parts(root, ident, [part('add the menu'), dict(part('what a week.\nthe page in blue would be nice.\n' + 'we had tea. ' * 40 + '\nit rains.'), unlisted=True)])
+    for name, words in ((f'{ident}-1', 'add the menu'), (f'{ident}-2', 'the page'), (f'{ident}-9', 'it rains.')):
+        check('one whole sentence' in cli(root, 'split', name, words) and len(stored(root)) == 3, f'only a whole sentence of what was not listed comes out: {name}')
+    cli(root, 'split', f'{ident}-2', 'the page in blue would be nice')
+    rows = stored(root)
+    check((rows[f'{ident}-3']['item'], rows[f'{ident}-3']['since'], rows[f'{ident}-3'].get('unlisted'), rows[f'{ident}-3']['owner']) == ('the page in blue would be nice.', at, None, rows[f'{ident}-2']['owner'])
+          and 'blue' not in rows[f'{ident}-2']['item'] and rows[f'{ident}-2']['item'].endswith('it rains.'), f'it is a part of its own and the rest stays: {rows}')
+    check('closes only what the model did not list' in cli(root, 'close', f'{ident}-3', '--evidence', 'no ask'), 'from then on it needs a receipt')
+    cli(root, 'close', f'{ident}-2', '--evidence', 'no ask')
+    check(any(x.startswith(f'- {ident}-2 | what a week. / we had tea.') and x.endswith('/ it rains. | no ask') for x in ob.dropped_text(root, None, 1)), 'every sentence of it is shown')
+
     # 3b. an empty answer replaces nothing, a store that is busy loses nothing, and two chats at once lose and double nothing
     root = fresh()
     ident = ob.write_message(root, 's1', at, 'change the label to Voice')
@@ -3742,6 +3756,30 @@ def forward_list_contract():
         check('each of the 2 parts' in cli(root, 'close', f'{whole}-1', second, '--evidence', reply, '--shows', 'the export page is live since noon'), 'one sentence is not enough for two')
         cli(root, 'close', f'{whole}-1', second, '--evidence', reply, '--shows', 'the export page is live since noon', '--shows', 'the footer went live with that page')
     check([stored(root)[i]['state'] for i in (f'{whole}-1', second)] == ['closed', 'closed'], 'who answered closes several with one link of the reply')
+
+    # 4b. a block moves a part only with a named owner that lives and a new next step, and never twice in a row
+    root = fresh()
+    ident, later = ob.write_message(root, 's1', at, 'add the menu', 't1'), at + day + 60
+    clock = [later]
+    with patch.object(ob, 'live_terminals', return_value=[]), patch.object(ob, 'owner_alive', lambda owner, _: dict(t1=True, t9=False).get(owner)), \
+            patch.object(ob, '_now', lambda now=None: now or clock[0]), patch.object(ob.time, 'time', lambda: clock[0]):
+        dropped = lambda: [r['id'] for r in ob.dropped_parts(root, later)] == [ident]  # noqa: E731
+        store = root / ob.STORE
+        clean = store.read_text()
+        for why, args in (('no owner', ('later',)), ('an owner that is gone', ('build it', '--owner', 't9')), ('an owner nobody knows', ('build it', '--owner', 't5')),
+                          ('the same next step', (ob.TYPED_NEXT, '--owner', 't1'))):
+            cli(root, 'block', ident, *args)
+            check(dropped(), f'it stays in the dropped number: {why}')
+            store.write_text(clean)
+        cli(root, 'block', ident, 'build it on the new page', '--owner', 't1')
+        check(not dropped(), 'a living owner and a new next step move it')
+        moved = stored(root)[ident]['moved']
+        clock[0] = later + 7200
+        cli(root, 'block', ident, 'build it on the old page', '--owner', 't1')
+        check(stored(root)[ident]['moved'] == moved, 'the next block moves nothing')
+        ob.store_add(root, dict(t='update', id=ident, evidence='handed on', handed=True, changes={}))
+        cli(root, 'block', ident, 'build it on the third page', '--owner', 't1')
+        check(stored(root)[ident]['moved'] == moved and stored(root)[ident]['next'] == 'build it on the third page', 'a second one in a row is written down and moves nothing')
 
     # 5. the number: a day old, and nobody alive or nothing moved
     root = fresh()

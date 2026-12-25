@@ -122,6 +122,35 @@ class HisMessageIsWrittenDownWhenHeTypesIt(unittest.TestCase):
                 self.assertEqual([(r["item"], r.get("unlisted", False)) for r in aa.obligations.store_state(self.root)[0].values() if r["state"] == "open"],
                                  [(first, False), (left, True)])
 
+    def test_neighbours_share_a_part_and_an_ask_or_a_fault_stands_alone(self):
+        text = "add the menu\nwhat a week. It rains.\n---\nWe had tea. please paint the page blue. The sun is back. the link doesn't work"
+        self.type(text, lambda *_: ({"asks": [ask("add the menu")]}, {}))
+        self.assertEqual(self.open_rows(), ["add the menu", "what a week.\nIt rains.\nWe had tea.", "please paint the page blue.", "The sun is back.", "the link doesn't work"])
+        parts, _ = aa.every_sentence("It rains. add the menu. We had tea.", [ask("add the menu")])
+        self.assertEqual([p["quote"] for p in parts], ["add the menu", "It rains.", "We had tea."], "a listed sentence between them parts them")
+
+    def test_what_he_types_into_a_workers_terminal_is_listed_by_the_run(self):
+        stamp = lambda t: aa.dt.datetime.fromtimestamp(t, aa.dt.timezone.utc).isoformat()  # noqa: E731
+        def line(t, text, **more):
+            return json.dumps({"type": "user", "timestamp": stamp(t), "message": {"role": "user", "content": text}, **more}, separators=(",", ":"))
+        queued = json.dumps({"type": "attachment", "timestamp": stamp(T + 180), "attachment": {"type": "queued_command", "prompt": "fix the import", "commandMode": "prompt",
+                                                                                              "origin": {"kind": "human"}}}, separators=(",", ":"))
+        plain, chats = "Build the export page. Work in your own folder.", self.root / "chats/-x-shop-worktree"
+        chats.mkdir(parents=True)
+        for brief, noted in ((plain, False), (f'<hc from="t1">{plain}</hc>', False), (plain, True)):
+            with self.subTest(brief=brief, noted=noted):
+                (self.root / ".context/obligations.jsonl").unlink(missing_ok=True)
+                self.type("add the calendar export button", lambda *_: ({"asks": [ask()]}, {}))
+                (chats / "worker.jsonl").write_text("\n".join([line(T + 1, "<local-command-stdout>ok</local-command-stdout>"), line(T + 61, brief),
+                    line(T + 120, "change the label to Voice", origin={"kind": "human"}), queued, line(T + 240, '<hc from="t1">ready?</hc>')]) + "\n")
+                os.utime(chats / "worker.jsonl", (NOW, NOW))
+                with patch.object(aa, "PROJECTS", self.root / "chats"), patch.object(aa, "CONFIG", self.root / "agents"), \
+                        patch.object(aa.agent_sends, "noted", lambda text, *_: noted and text == plain):
+                    said, _ = aa.read_chats(self.root / "shop", T, NOW)
+                said = [{**m, "origin_root": self.root} for m in said]
+                self.assertEqual(aa.missed_when_typed(said, [], NOW), 2)
+                self.assertEqual(self.open_rows()[1:], ["change the label to Voice", "fix the import"], "his words, never the brief")
+
     def test_the_words_around_a_quote_are_not_lost(self):
         def items(text, *quotes):
             self.assertEqual(aa.every_sentence(text, []), ([], True))

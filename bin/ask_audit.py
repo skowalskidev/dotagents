@@ -96,6 +96,7 @@ COMMAND = re.compile(r"<command-(?:message|name)>[\s\S]*?</command-(?:message|na
 TYPED_COMMAND = re.compile(r"<command-name>\s*(/[\w:.-]+)\s*</command-name>(?=[\s\S]*?<command-args>\s*[^\s<])", re.I)
 PASTE_TAG = re.compile(r"</?pasted_content\b[^<>]*>")
 WORD = re.compile(r"[A-Za-z][A-Za-z0-9'-]{2,}|\d{3,}")
+FAULT = re.compile(r"\b(?:(?:do|does|did|is|are|was|has|have|wo)n|can)['’]?t\b|\b(?:cannot|not work\w*|broken|bugs?|errors?|wrong|missing|stuck|fail(?:s|ed)?|crash\w*)\b", re.I)
 IMPOSSIBLE = re.compile(r"\b(?:not possible|impossible|can(?:no|')t be done|won't (?:help|work)|does(?:n't| not) (?:exist|offer|allow|support|share)|only (?:enrolls?|signs|works for))\b", re.I)
 LINK = re.compile(r"https?://(?!(?:www\.)?github\.com)")  # GitHub's own state is read there, not in a report
 MESSAGE_LINK = re.compile(r"https://[\w-]+\.slack\.com/archives/\w+/p(\d{10})\d{5,6}\b")  # the link holds the second it was sent
@@ -193,6 +194,14 @@ def his_words(row):
     return PASTE_TAG.sub("", raw).strip()
 
 
+def sent_by_an_agent(row):
+    """Whether his_words() refused this prompt because an agent sent it: a labelled brief, or one that agent_sends noted."""
+    if row.get("type") != "user" or row.get("isMeta") or row.get("isSidechain") or row.get("isCompactSummary"):
+        return False
+    raw = text_of((row.get("message") or {}).get("content"))
+    return bool(raw.strip()) and (not typed_messages.typed_origin(row) or "<hc " in raw or bool(COMMAND.sub(" ", NOISE.sub("", raw)).strip()))
+
+
 def short(text, head=HEAD, tail=TAIL):
     return text if len(text) <= head + tail else text[:head] + f"\n[... {len(text) - head - tail} characters left out ...]\n" + text[-tail:]
 
@@ -256,6 +265,8 @@ def read_chats(root, since, until):
                     continue
                 text = his_words(row)
                 if not text:
+                    if path.stem in workers and sent_by_an_agent(row):
+                        first = False  # that was its brief: what he types into this terminal next is his
                     sent = report_of(row) if since <= t <= until else ""
                     if sent:
                         answers.append({"t": t, "sid": path.stem, "text": sent, "kind": "report"})
@@ -960,7 +971,8 @@ LEFT_WORDS, LEFT_MAX = 3, 20
 def every_sentence(text, parts):
     """(parts, whether the first row stays): each sentence of his stands in a part that quotes it, or is a part of its own, marked as not
     listed by the model. No list of words decides that a sentence asks nothing: "build the import page for the shop" matched none and was
-    lost (25 Dec 2026). One or two words around a quote ("ok, ... please") are shown with it. A message with more than LEFT_MAX sentences
+    lost (25 Dec 2026). Neighbours that read like no ask or fault share one part, a line for each, so that the asks are not buried. One or two
+    words around a quote ("ok, ... please") are shown with it. A message with more than LEFT_MAX sentences
     left over is mostly pasted: its first row stays beside the parts."""
     if not parts:
         return [], True
@@ -970,13 +982,23 @@ def every_sentence(text, parts):
     for part in parts:
         want = flat(IMAGE_MARK.sub(" ", part["quote"])).split()
         spans.append({i + k for i in range(len(words)) if [w for w, _, _ in words[i:i + len(want)]] == want for k in range(len(want))})
-    quoted, alone = set().union(*spans), []
-    for n in range(len(sentences)):
+    quoted, runs, run, seen = set().union(*spans), [], None, set()
+    for n, said in enumerate(sentences):
         mine = [i for i, w in enumerate(words) if w[1] == n]
         left = [i for i in mine if i not in quoted]
-        if len(left) >= LEFT_WORDS or len(left) == len(mine) > 0:
-            alone.append({"quote": sentences[n], "type": "do", "tells": False, "prs": [], "unlisted": True})
+        if not mine:
+            continue  # a line without a word parts no neighbours
+        if len(left) >= LEFT_WORDS or len(left) == len(mine):
+            quiet = not (obligations.ASKS.search(said) or FAULT.search(said))
+            if flat(said) not in seen:
+                seen.add(flat(said))
+                if quiet and run is not None:
+                    run.append(said)
+                else:
+                    runs.append([said])
+                    run = runs[-1] if quiet else None
             continue
+        run = None
         for i in left:  # to the quote before it, else to the one after it
             near = max((j for j in mine if j in quoted and j < i), default=None)
             near = min(j for j in mine if j in quoted) if near is None else near
@@ -984,8 +1006,9 @@ def every_sentence(text, parts):
     for part, span in zip(parts, spans):
         if span - quoted:
             part["said"] = " ".join(words[i][2] for i in sorted(span))
-    alone = list({flat(p["quote"]): p for p in alone}.values())
-    return (parts, True) if len(alone) > LEFT_MAX else ([*parts, *alone], False)
+    if len(seen) > LEFT_MAX:
+        return parts, True
+    return [*parts, *({"quote": "\n".join(run), "type": "do", "tells": False, "prs": [], "unlisted": True} for run in runs)], False
 
 
 def typed(payload, model=auditor.model):

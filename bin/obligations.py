@@ -51,7 +51,9 @@ counted from the first reconcile that listed it. A delegated clause closes only 
                                 each part of a message Simon typed that is over a day old with no living owner or no movement;
                                 goal 0. Its parts are written down when he types it (bin/ask_audit.py typed); only a receipt closes one
                                 (close <id> --evidence "<receipt>" --shows "<what it shows for this part>"); block --question <row id>
-                                counts it as waiting for him while that question to him is open
+                                counts it as waiting for him while that question to him is open. A block moves it only with a new
+                                next step and --owner <living terminal>, and never twice in a row
+  obligations.py split <id> "<sentence>"   takes that sentence out of a part the model did not list, as a part of its own
   obligations.py records [--root DIR] [--days N] [--fill [--dry-run]]
                                 per store: open without an owner, without a deadline, past it, closed without proof.
                                 --fill gives old open rows their missing parts, once; --dry-run only counts
@@ -2532,7 +2534,9 @@ def store_state(root):
                     continue  # A waiting-state note cannot revive an older delivery report.
                 if r.get("session"):
                     o["touched_session"] = r["session"]
-                o['moved'] = o.get('moved', o['since']) if r.get('handed') else r['ts']
+                still = r.get('handed') or 'part' in o and t == 'block' and (o.get('noted') or not r.get('moves'))
+                o['moved'] = o.get('moved', o['since']) if still else r['ts']
+                o['noted'] = t == 'block' or bool(r.get('handed') and o.get('noted'))  # a second block in a row moves nothing
                 if t == "update":
                     o.update(r.get("changes", {}))
                     o["since"] = r["ts"]
@@ -6282,6 +6286,25 @@ def write_parts(root, ident, parts, stays=False):
     return len(parts)
 
 
+def split_part(root, ident, sentence):
+    """Take one sentence out of a part the model did not list and make it a part of its own, an ask from now on: it closes only on a
+    receipt. The other sentences stay where they are."""
+    from ask_audit import flat
+    with store_lock(root):
+        items = store_state(root)[0]
+        part = items.get(ident) or {}
+        lines = str(part.get('item') or '').split('\n')
+        at = next((n for n, line in enumerate(lines) if flat(line) == flat(sentence)), None)
+        if not part.get('unlisted') or part['state'] not in ('open', 'blocked') or len(lines) < 2 or at is None:
+            raise SystemExit(f'split: give one whole sentence of an open part of several that the model did not list: {ident}')
+        whole = ident.rpartition('-')[0]
+        number = 1 + max(r['part'] for i, r in items.items() if 'part' in r and i.startswith(whole + '-'))
+        kept = {k: part[k] for k in ('source', 'session', 'owner', 'source_message', 'next_check_at', 'due', 'proof', 'kind_of', 'tells', 'pr')}
+        row = append_locked(root, dict(kept, t='open', ts=part['ts'], id=f'{whole}-{number}', part=number, item=lines.pop(at), next=TYPED_NEXT))
+        append_locked(root, dict(t='shape', id=ident, parts=dict(item='\n'.join(lines))))
+    return row
+
+
 def final_replies(path, since, max_bytes=None):
     """[(when, id, text)] of the replies that ended a turn in this chat after `since`, oldest first."""
     out, index = [], _transcript_index()
@@ -6391,20 +6414,25 @@ def dropped_text(root, now=None, limit=None, since=0):
     items = store_state(root)[0] if waits else {}
     unlisted = sum(bool(r.get('unlisted')) for r in dropped)
     return ([f'Dropped: {len(dropped)} parts of his messages are over 24 hours old with no living owner or no movement (goal 0).'
-             + (f' {unlisted} of them the model did not list: one that asks for nothing closes with --evidence "{NO_ASK}".' if unlisted else '')
-             + (f' Close each with a receipt: {RECEIPT}. Or give it an owner and next step with block.' if dropped else '')] + dropped_lines(dropped[:limit])
+             + (f' {unlisted} of them the model did not list: one that asks for nothing closes with --evidence "{NO_ASK}"; an ask between others comes out with split <id> "<sentence>".' if unlisted else '')
+             + (f' Close each with a receipt: {RECEIPT}. Or name its living owner and a new next step: block <id> "<next>" --owner <terminal>.' if dropped else '')] + dropped_lines(dropped[:limit])
             + ([f'Perhaps answered, still open: {len(perhaps)}. Read the reply; close it with that link, or answer him.'] if perhaps else [])
             + [f"{line} | {r['perhaps']}" for r, line in zip(perhaps[:limit], dropped_lines(perhaps[:limit]))]
             + ([f'Waits for him: {len(waits)}, each with the open question to him it names.'] if waits else [])
             + [f"{line} | {r['question']}: {' '.join(items[r['question']]['item'].split())[:100]}" for r, line in zip(waits[:limit], dropped_lines(waits[:limit]))]
             + ([f'Closed since the last list: {len(shut)}. Read each beside his words; a wrong one opens again with block <id> "<next step>".'] if shut else [])
-            + [f"- {r['id']} | {' '.join(r['item'].split())[:300]} | " + (NO_ASK if r['shows'] == NO_ASK else f"{r['evidence'][:120]} | {r['shows'][:200]}") for r in shut]
+            + [f"- {r['id']} | {one_line(r) if r['shows'] == NO_ASK else one_line(r)[:300]} | " + (NO_ASK if r['shows'] == NO_ASK else f"{r['evidence'][:120]} | {r['shows'][:200]}") for r in shut]
             + ([f'Older, being read by hand: {older}'] if older else [])
             + ([f'Every one: python3 ~/.agents/bin/obligations.py dropped --root {quote(str(root))}'] if limit and max(map(len, (dropped, perhaps, waits))) > limit else []))
 
 
+def one_line(row):
+    """His words of this row on one line, its sentences apart."""
+    return ' / '.join(' '.join(line.split()) for line in row['item'].split('\n'))
+
+
 def dropped_lines(rows):
-    return [f"- {r['id']} | {time.strftime('%d %b %H:%M', time.localtime(r['source_message']['at']))} | {r['owner']} | {' '.join(r['item'].split())[:100]}" for r in rows]
+    return [f"- {r['id']} | {time.strftime('%d %b %H:%M', time.localtime(r['source_message']['at']))} | {r['owner']} | {one_line(r)[:None if r.get('unlisted') and r['part'] else 100]}" for r in rows]
 
 
 def on_main(root, sha, since=0):
@@ -7441,6 +7469,10 @@ def main(argv):
     rc.add_argument("--dry-run", action="store_true", help="with --fill: only count")
     dp = sub.add_parser("dropped", help="each part of his messages over a day old with no living owner or no movement")
     dp.add_argument("--root")
+    sp = sub.add_parser("split", help="take one sentence out of a part the model did not list, as a part of its own")
+    sp.add_argument("id")
+    sp.add_argument("sentence")
+    sp.add_argument("--root")
     ss = sub.add_parser("status", help="the explicit full inventory check: one markdown row per pending task by priority")
     ss.add_argument("--root")
     ss.add_argument("--plan", help="default: the workspace's active dashboard plan")
@@ -7580,6 +7612,9 @@ def main(argv):
                 print(f"- {dt.datetime.fromtimestamp(r['ts']).strftime('%d %b %H:%M')} [{r['verdict']}] {r['ask']}")
             print(f"{len(rows)} ask(s)" + (" with no closing verdict" if a.open else ""))
         return 1 if a.open and rows else 0
+    if a.cmd == "split":
+        print(json.dumps(split_part(_root(a.root, explicit=True), a.id, a.sentence)))
+        return 0
     if a.cmd == "dropped":
         print("\n".join(dropped_text(_root(a.root, explicit=True))))
         return 0
@@ -7678,6 +7713,9 @@ def main(argv):
                 row["question"] = a.question
             if i in shows:
                 row["shows"] = shows[i]
+            if a.cmd == "block" and a.owner and parts and owner_alive(a.owner, live_terminals()) is True and all(
+                    ' '.join(why.lower().split()) != ' '.join(str(p.get('next') or '').lower().split()) for p in parts if i in (p['id'], '#' + (p['pr'] or '-'))):
+                row["moves"] = True  # only a named owner that lives and a new next step move a part of his message
             if a.cmd == "block" and a.due:
                 row["due"] = _iso(a.due)
             print(json.dumps(store_add(root, row)))
