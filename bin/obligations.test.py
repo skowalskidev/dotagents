@@ -3597,7 +3597,7 @@ def forward_list_contract():
     root = fresh()
     chat = root / 'chat.jsonl'
     chat.write_text('')
-    typed = dict(session_id='s1', transcript_path=str(chat), cwd=str(root), prompt='add the export button')
+    typed = dict(session_id='s1', transcript_path='/none/of/a/new/chat.jsonl', cwd=str(root), prompt='add the export button')
     with patch.object(ob.subprocess, 'Popen') as start:
         check(not ob.list_in_background(typed) and not start.called, 'a worktree starts no listing')
         with patch.object(ob, 'config_repo', return_value=True):
@@ -3606,7 +3606,10 @@ def forward_list_contract():
             check(ob.list_in_background(typed) and given[0][0][-1] == 'typed' and given[0][1]['prompt'] == typed['prompt'] and given[0][2]['start_new_session'],
                   f'the installed config hands his message to a process of its own: {given}')
             check(not start.return_value.mock_calls, 'nobody waits for it')
-            check(not ob.list_in_background(dict(typed, transcript_path=str(root / 'none'))) and len(given) == 1, 'a chat that does not exist gets none')
+            check(given[0][1]['transcript_path'] == typed['transcript_path'], 'the file of a new chat need not be there yet')
+            check(ob.list_in_background(dict(typed, prompt='go')) and not ob.list_in_background(dict(typed, prompt='REPORT: done. the button is there')) and len(given) == 2,
+                  'a bare "go" is his ask too, a report is not')
+            check(not ob.list_in_background(dict(typed, transcript_path=str(chat))) and len(given) == 2, 'a chat of a test gets none')
             start.side_effect = OSError('no process')
             check(ob.list_in_background(typed) is False, 'a failed start never reaches his prompt')
     with patch.object(ob, 'list_in_background') as began:
@@ -3629,21 +3632,87 @@ def forward_list_contract():
 
     # 3. only a receipt closes one
     one, two, three = (f'{whole}-{n}' for n in (1, 2, 3))
-    with patch.object(ob, 'pr_states', lambda _, prs: {p: 'MERGED' if p == '4200' else 'OPEN' for p in map(str, prs)}), \
-            patch.object(ob, 'on_main', lambda _, sha: sha == 'abcdef1234'), \
+    ends = {'4200': ('MERGED', at + 30), '4201': ('MERGED', at - 30), '4202': ('CLOSED', at + 30)}
+    says_so = ('--shows', 'the export button now stands on the calendar page')
+    github = 'https://github.com/o/r/pull/7#issuecomment-'
+    with patch.object(ob, 'pr_ends', lambda _, prs: {p: ends[p] for p in map(str, prs) if p in ends}), \
+            patch.object(ob, 'on_main', lambda _, sha, since: sha == 'abcdef1234' and since == at), \
+            patch.object(ob.subprocess, 'run', lambda cmd, **_: subprocess.CompletedProcess(cmd, 0, '2026-12-24T10:05:00Z\n' if cmd[2].endswith('/12') else '2026-12-24T09:00:00Z\n')), \
             patch.object(ask_audit, 'PROJECTS', root / 'projects'), \
-            patch.object(ask_audit, 'read_chats', lambda *_: ([dict(t=at + 60, text='never mind the export button')], [])):
+            patch.object(ask_audit, 'read_chats', lambda *_: ([dict(t=at + 60, text='never mind the export button'), dict(t=at + 90, text='drop it'), dict(t=at - 90, text='forget the old button')], [])):
         (root / 'projects/p').mkdir(parents=True)
-        says(root / 'projects/p/0a1b2c3d-1.jsonl', (at + 600, 'end_turn', 'The button is there.'))
+        for sid in ('0a1b2c3d-1', 'ffffffff-1'):
+            says(root / f'projects/p/{sid}.jsonl', (at + 600, 'end_turn', 'The button is there.'))
+        whole = ob.write_message(root, '0a1b2c3d-1', at, 'add the export button', 't7')
+        ob.write_parts(root, whole, [part('add the export button')])
+        one = f'{whole}-1'
         clock = lambda t: time.strftime('%H:%M', time.localtime(t))  # noqa: E731
-        for claim in ('the vendor saw the button work in 12 of 12 tries', '#4100', 'commit 1234567abc', f'reply 0a1b2c3d {clock(at + 1200)}', 'his word: "drop it all"', 'withdrawn: not needed'):
-            check('only a receipt' in cli(root, 'close', one, '--evidence', claim) and stored(root)[one]['state'] == 'open', f'a claim closes nothing: {claim}')
+        for claim in ('the vendor saw the button work in 12 of 12 tries', '#4100', '#4201', '#4202', 'commit 1234567abc', f'reply 0a1b2c3d {clock(at + 1200)}',
+                      f'reply ffffffff {clock(at + 600)}', 'his word: "drop it all"', 'his word: "o"', 'his word: "export button"', 'his word: "forget the old button"',
+                      'https://example.com/', 'see http://localhost:3000', 'https://team.slack.com/archives/C1/p1766570000000000', 'https://team.slack.com/archives/C1/p9999999999000000',
+                      github + '11', 'withdrawn: not needed'):
+            check('only a receipt' in cli(root, 'close', one, '--evidence', claim, *says_so) and stored(root)[one]['state'] == 'open', f'a claim closes nothing: {claim}')
+        with patch.dict(os.environ, HC_TERMINAL_ID='t8'):
+            check('only a receipt' in cli(root, 'close', one, '--evidence', f'reply ffffffff {clock(at + 600)}', '--session', 'ffffffff-1', *says_so), 'the reply of an agent it was not handed to')
+        for shows in ((), ('--shows', 'done'), ('--shows', 'button there'), ('--shows', 'add the export button'), ('--shows', 'it is done now')):
+            check('one sentence of its own' in cli(root, 'close', one, '--evidence', '#4200', *shows) and stored(root)[one]['state'] == 'open', f'a receipt says what it shows: {shows}')
+        ob.store_add(root, dict(t='close', id=one, evidence='#4200 merged', ts=at + 700))
+        check(stored(root)[one]['state'] == 'open', 'no other writer closes a part without that sentence')
+        with patch.dict(os.environ, HC_TERMINAL_ID='t7'):
+            cli(root, 'close', one, '--evidence', f'reply ffffffff {clock(at + 600)}', '--session', 'ffffffff-1', *says_so)
+        check(stored(root)[one]['state'] == 'closed' and stored(root)[one]['shows'] == says_so[1], 'a reply of the agent it was handed to closes it')
+        listed = ob.dropped_text(root, None, 1)
+        check(any(one in x and 'add the export button' in x and says_so[1] in x for x in listed), f'the close stands beside his words: {listed}')
+        check(cli(root, 'block', one, 'put it back').startswith('{') and stored(root)[one]['state'] == 'blocked' and not ob.closed_parts(root), 'a wrong close opens again')
         for n, proof in enumerate(('#4200', 'abcdef1234 on main', f'reply 0a1b2c3d {clock(at + 600)}', 'his word: "never mind the export button"',
-                                   'https://team.slack.com/archives/C1/p1')):
-            ident = ob.write_message(root, f'r{n}', at, 'add the export button')
+                                   'his word: "drop it"', f'https://team.slack.com/archives/C1/p{at + 60:.0f}000000', github + '12')):
+            ident = ob.write_message(root, '0a1b2c3d-1', at + n / 100, 'add the export button')
             ob.write_parts(root, ident, [part('add the export button')])
-            cli(root, 'close', f'{ident}-1', '--evidence', proof)
+            with patch.object(ob, 'on_main', lambda _, sha, since: sha == 'abcdef1234'):
+                cli(root, 'close', f'{ident}-1', '--evidence', proof, *says_so)
             check(stored(root)[f'{ident}-1']['state'] == 'closed', f'a receipt closes it: {proof}')
+
+        # what the model did not list closes as no ask, with his sentence in the list of that day; what it listed never does
+        ident = ob.write_message(root, 's5', at, 'add the menu. what a week.')
+        ob.write_parts(root, ident, [part('add the menu'), dict(part('what a week.'), unlisted=True)])
+        check('closes only what the model did not list' in cli(root, 'close', f'{ident}-1', f'{ident}-2', '--evidence', 'no ask') and stored(root)[f'{ident}-2']['state'] == 'open',
+              'a listed part is no "no ask"')
+        cli(root, 'close', f'{ident}-2', '--evidence', 'no ask')
+        check(stored(root)[f'{ident}-2']['state'] == 'closed' and f'- {ident}-2 | what a week. | no ask' in ob.dropped_text(root, None, 1), 'his sentence is shown that day')
+        check(ob.closed_parts(root, None, time.time() + 5) == [] and len(ob.closed_parts(root, time.time() + 90000, time.time() - 60)) == 8, 'once: the next list begins where the last one ended')
+
+    repo = fresh()
+    git = lambda *a, **env: subprocess.run(['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@example.com', *a], env={**os.environ, **env}, capture_output=True, text=True, check=True).stdout.strip()  # noqa: E731
+    git('init', '-q')
+    git('commit', '-q', '--allow-empty', '-m', 'x', GIT_COMMITTER_DATE=f'{at:.0f} +0000')
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+    with patch.dict(os.environ, AGENT_HOME=str(repo)):
+        check(ob.on_main(repo, git('rev-parse', 'HEAD'), at - 60) and not ob.on_main(repo, git('rev-parse', 'HEAD'), at + 60), 'a commit from before his message is no receipt')
+
+    # 3b. an empty answer replaces nothing, a store that is busy loses nothing, and two chats at once lose and double nothing
+    root = fresh()
+    ident = ob.write_message(root, 's1', at, 'change the label to Voice')
+    ob.write_parts(root, ident, [])
+    check((stored(root)[ident]['state'], stored(root)[ident]['unlisted']) == ('open', True), 'the first row stays')
+    ident = ob.write_message(root, 's1', at + 1, 'a long paste')
+    ob.write_parts(root, ident, [part('add the menu')], stays=True)
+    check([stored(root)[i]['state'] for i in (ident, ident + '-1')] == ['open', 'open'] and not stored(root)[ident]['unlisted'], 'the first row stays beside the parts')
+    waiting = lambda: sorted(p.name for p in (root / '.context').glob('obligations.waiting-*'))  # noqa: E731
+    code = ("import sys, time; sys.path.insert(0, sys.argv[1]); import obligations as ob\n"
+            "for n in range(12): ob.write_message(sys.argv[2], sys.argv[3], float(sys.argv[4]) + n, f'add button {n}')")
+    with patch.object(ob, 'STORE_LOCK_BACKOFF_S', 0), ob.store_lock(root):
+        busy = ob.write_message(root, 's1', at + 2, 'fix the import')
+        check(busy not in stored(root) and len(waiting()) == 1, 'a busy store: the message waits beside it')
+    with patch.object(ob, '_root', lambda _=None, **_k: root), patch.object(ob, 'pr_states', return_value={}):
+        ob.prompt_context(dict(hook_event_name='UserPromptSubmit', session_id='s9', cwd=str(root), prompt='go on', transcript_path=''))
+    check(stored(root).get(busy, {}).get('item') == 'fix the import' and not waiting() and ob.take_in(root) == 0, 'the next prompt takes it in, once')
+    (root / f'.context/obligations.waiting-{busy}.json').write_text(json.dumps(next(r for r in ob.store_rows(root) if r['id'] == busy)))
+    check(ob.take_in(root) == 0 and not waiting() and sum(r['id'] == busy for r in ob.store_rows(root)) == 1, 'a process that died after the write doubles nothing')
+    chats = [subprocess.Popen([sys.executable, '-c', code, str(Path(ob.__file__).parent), str(root), sid, str(at)]) for sid in ('two', 'three')]
+    check([c.wait(60) for c in chats] == [0, 0], 'two chats at once')
+    ob.take_in(root)
+    ids = [r['id'] for r in ob.store_rows(root) if r['t'] == 'open' and r.get('session') in ('two', 'three')]
+    check((len(ids), len(set(ids)), waiting()) == (24, 24, []), f'no message is lost and none is there twice: {len(ids)}, {len(set(ids))}')
 
     # 4. a reply with the words of his question closes nothing: it is marked and shown to its chat; an order closes with its merge
     root = fresh()
@@ -3651,7 +3720,9 @@ def forward_list_contract():
          (at + 300, 'end_turn', 'Nothing needed from you.\n\n- The invoice is sent.'), (at + 600, 'end_turn', 'Hello.\n\n- The export page is live since noon.'))
     whole = ob.write_message(root, 's1', at, 'is the export page live? add the export page button. merge #4100', 't7', str(chat))
     ob.write_parts(root, whole, [part('is the export page live?', 'question'), part('add the export page button'), part('merge #4100', prs=[4100])])
-    with patch.object(ob, 'pr_states', lambda _, prs: {p: 'MERGED' for p in map(str, prs)}):
+    with patch.object(ob, 'pr_ends', lambda _, prs: {p: ('MERGED', at - 5) for p in map(str, prs)}):
+        check(ob.settle_parts(root, now=at + 650) == 0, 'a merge from before his order closes nothing')
+    with patch.object(ob, 'pr_ends', lambda _, prs: {p: ('MERGED', at + 5) for p in map(str, prs)}):
         check(ob.settle_parts(root, 's1') == 0 and ob.settle_parts(root, 's2') == 0, 'the same words close nothing')
         check(ob.settle_parts(root, now=at + 700) == 1, 'the merge closes the order')
     rows = stored(root)
@@ -3665,32 +3736,45 @@ def forward_list_contract():
     ob.write_parts(root, ob.write_message(root, 's1', at + 1, 'and is the footer live?', 't7', str(chat)), [part('and is the footer live?', 'question')])
     second = next(i for i, r in stored(root).items() if r['item'] == 'and is the footer live?' and r['part'])
     (root / 'projects/p').mkdir(parents=True)
-    (root / 'projects/p/0a1b2c3d-1.jsonl').write_text(chat.read_text())
-    with patch.object(ask_audit, 'PROJECTS', root / 'projects'), patch.object(ob, 'pr_states', return_value={}):
-        cli(root, 'close', f'{whole}-1', second, '--evidence', 'reply 0a1b2c3d ' + time.strftime('%H:%M', time.localtime(at + 600)))
+    (root / 'projects/p/s1.jsonl').write_text(chat.read_text())
+    with patch.object(ask_audit, 'PROJECTS', root / 'projects'), patch.object(ob, 'pr_ends', return_value={}), patch.object(ob, 'REPLY_AT', re.compile(r'reply (s1) (\d\d:\d\d)')):
+        reply = 'reply s1 ' + time.strftime('%H:%M', time.localtime(at + 600))
+        check('each of the 2 parts' in cli(root, 'close', f'{whole}-1', second, '--evidence', reply, '--shows', 'the export page is live since noon'), 'one sentence is not enough for two')
+        cli(root, 'close', f'{whole}-1', second, '--evidence', reply, '--shows', 'the export page is live since noon', '--shows', 'the footer went live with that page')
     check([stored(root)[i]['state'] for i in (f'{whole}-1', second)] == ['closed', 'closed'], 'who answered closes several with one link of the reply')
 
     # 5. the number: a day old, and nobody alive or nothing moved
     root = fresh()
     ident = {name: ob.write_message(root, name, at, 'add the button of ' + name, owner) for name, owner in
-             (('lives', 't1'), ('moved', 't1'), ('gone', 't9'), ('handed', 't1'), ('his', 't1'), ('waits', 't1'), ('young', 't1'))}
+             (('lives', 't1'), ('moved', 't1'), ('gone', 't9'), ('handed', 't1'), ('his', 't1'), ('waits', 't1'), ('asked', 't1'), ('young', 't1'))}
     later = at + day + 60
     for name, when, change, more in (('moved', 7200, {}, {}), ('gone', 7200, {}, {}), ('handed', 7200, dict(owner='orchestrator'), dict(handed=True)),
                                      ('his', 1, dict(owner='simon'), {}), ('waits', 1, dict(after=dict(kind='merged', prs=['7'])), {})):
         ob.store_add(root, dict(t='update', id=ident[name], ts=at + when, evidence='x', changes=change, **more))
     ob.store_add(root, dict(t='open', ts=later - 60, id='young-1', source='request', session='y', owner='t1', item='young', next=ob.TYPED_NEXT, pr='', part=1,
                             source_message=dict(session='y', at=later - 60, key='k', transcript='')))
+    for name, when in (('q-old', at - 60), ('q-new', at + 60)):
+        ob.store_add(root, dict(t='open', ts=when, id=name, source='his-question', session='s', owner='simon', item='1 or 2: which of the two?', next='answer', pr='', prs=[], reply_words=['1', '2']))
+    check('no open question to him' in cli(root, 'block', ident['asked'], 'he picks', '--question', 'q-old') and 'no open question' in cli(root, 'block', ident['asked'], 'x', '--question', 'none'),
+          'a part waits only for a question that was asked after it')
+    cli(root, 'block', ident['asked'], 'he picks', '--question', 'q-new')
+    cli(root, 'block', ident['his'], 'later', '--owner', 'simon')
     with patch.object(ob, 'live_terminals', return_value=[]), patch.object(ob, 'owner_alive', lambda owner, _: owner != 't9'):
         names = lambda now: {next(k for k, i in ident.items() if i == r['id']) for r in ob.dropped_parts(root, now)}  # noqa: E731
         check(names(at + day - 1) == set(), 'nothing is dropped before a day')
-        check(names(later) == {'lives', 'gone', 'handed', 'young'}, f'no movement or no living owner; handing on is no movement: {names(later)}')
+        check(names(later) == {'lives', 'gone', 'handed', 'young', 'his'}, f'no movement or no living owner; handing on is no movement: {names(later)}')
         counts = ob.record_counts(root, 1, later)
-        check((counts['dropped'], counts['past deadline']) == (4, 2), f'the number stands beside the other goals of 0, and none counts twice: {counts}')
-        with patch.object(ob, 'dropped_parts', wraps=lambda r, now=None, perhaps=False: real(r, later, perhaps)):
+        check((counts['dropped'], counts['past deadline']) == (5, 2), f'the number stands beside the other goals of 0, and none counts twice: {counts}')
+        with patch.object(ob, 'dropped_parts', wraps=lambda r, now=None, kind='dropped': real(r, later, kind)):
             out = cli(root, 'dropped')
-            check(out.startswith('Dropped: 4 parts') and all(ident[n] in out for n in ('lives', 'gone', 'handed')), f'each is named: {out}')
+            check('Waits for him: 1,' in out and f"- {ident['asked']} " in out and 'q-new: 1 or 2: which of the two?' in out, f'what waits for him has its own number and names the question: {out}')
+            check(out.startswith('Dropped: 5 parts') and all(ident[n] in out for n in ('lives', 'gone', 'handed')), f'each is named: {out}')
         ob.store_add(root, dict(t='perhaps', id=ident['lives'], ts=later, reply='reply 0a1b2c3d 10:00 (u9)'))
-        check(names(later) == {'gone', 'handed', 'young'} and [r['id'] for r in ob.dropped_parts(root, later, perhaps=True)] == [ident['lives']],
+        ob.store_add(root, dict(t='close', id='q-new', ts=later, evidence='he answered: 2'))
+        check('asked' in names(later) and not ob.dropped_parts(root, later, 'waits'), 'once the question is closed it is dropped again')
+        for name in ('asked', 'his'):
+            ob.store_add(root, dict(t='close', id=ident[name], ts=at + 60, evidence='#4200', shows='the button of that name is there'))
+        check(names(later) == {'gone', 'handed', 'young'} and [r['id'] for r in ob.dropped_parts(root, later, 'perhaps')] == [ident['lives']],
               'perhaps answered is counted apart and stays open')
         for n, when in enumerate((at - day, at + 60)):
             ob.store_add(root, dict(t='open', ts=when, id=f'before-{n}', source='request', session='o', owner='t1', item='an ask', next=ob.TYPED_NEXT, pr=''))

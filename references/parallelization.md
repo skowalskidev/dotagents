@@ -1299,12 +1299,17 @@ EXAMPLE: he asked for "more pro+" in an overnight list; an agent dropped it on i
 TEST: `bin/ask_audit.test.py`; 40 of his asks drawn at random and judged by hand agree on at least 38, and no open one is called done.
 
 **DO close each part of his message with a receipt:** it has a row, with the chat that got it as owner, from the moment he types it
-(`ask_audit.py typed`, started by the prompt hook). A receipt is a merged pull request, a commit on main, the link of the sent message,
-`reply <session> <HH:MM>` or `his word: "<quote>"`; `obligations.py close` refuses anything else.
+(`ask_audit.py typed`, started by the prompt hook). A receipt is younger than his message: a merged pull request, a commit on main, the
+link of the sent Slack message or GitHub comment, `reply <session> <HH:MM>` of the chat he asked or of the row's owner, or `his word: "<3
+words or more>"`. Add `--shows "<one sentence: what it shows for this part>"`, one per id; `obligations.py close` refuses anything else.
+The next daily list shows each close beside his words: read it, and reopen a wrong one with `block`.
+**DO read a part marked "not listed by the model" as his ask first.** Each sentence of his has a row, whatever its words. One that asks for
+nothing closes with `--evidence "no ask"`; a listed part never does.
 **DO close his questions yourself when you answer them,** all of one reply in one command: `obligations.py close <id> <id> --evidence
-"reply <session> <HH:MM>"`. A reply that only shares its words is marked `perhaps answered`: it stays open until you read it.
+"reply <session> <HH:MM>" --shows "<first>" --shows "<second>"`. A reply that only shares its words is marked `perhaps answered`: it stays open until you read it.
 **DO bring "dropped" to 0:** `obligations.py dropped` names each part over 24 hours old with no living owner or no movement; the daily
-list carries it. Do it, close it, or give it an owner and a next step with `block`.
+list carries it. Do it, close it, or give it an owner and a next step with `block`. One that waits for him names the open question put to
+him: `block <id> "<next>" --question <row id>`; `--owner simon` without one stays dropped.
 TEST: `bin/obligations.test.py` forward_list_contract, `bin/ask_audit.test.py` HisMessageIsWrittenDownWhenHeTypesIt.
 
 ### The plan check: one look at a plan before it starts, one at the end
