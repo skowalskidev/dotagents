@@ -1176,11 +1176,16 @@ def cut_shown(dry: bool = False) -> dict:
             end = at + len(line)
             try:
                 row = json.loads(line)
-                ask, named = row["ask"], set(row["ask"]["proof"])
-                short = {"at": row["at"], "until": row["until"], "ask": {k: ask[k] for k in ("key", "state", "proof")},
-                         "docs": [{"id": d["id"], "t": d["t"]} for d in row["docs"] if d["id"] in named]}
-                newest[ask["key"]] = len(rows)
-                rows.append([row["at"], at, end, json.dumps(short, ensure_ascii=False).encode() + b"\n"])
+                if "again" in row:  # the same verdict once more: the row it repeats is as fresh as this one
+                    rows.append([row["at"], at, end, line])
+                    if row["again"] in newest:
+                        rows[newest[row["again"]]][0] = row["at"]
+                else:
+                    ask, named = row["ask"], set(row["ask"]["proof"])
+                    short = {"at": row["at"], "until": row["until"], "ask": {k: ask[k] for k in ("key", "state", "proof")},
+                             "docs": [{"id": d["id"], "t": d["t"]} for d in row["docs"] if d["id"] in named]}
+                    newest[ask["key"]] = len(rows)
+                    rows.append([row["at"], at, end, json.dumps(short, ensure_ascii=False).encode() + b"\n"])
             except (ValueError, KeyError, TypeError):
                 rows.append([now(), at, end, None])  # never drop what cannot be read
             at = end

@@ -729,6 +729,20 @@ def shown_proof_case():
     check([f.name for f in folder.glob("shown.jsonl.*")] == ["shown.jsonl.cut"], "shown proof: no temp file stays")
 
 
+def shown_again_case():
+    """A verdict that says the same again leaves one short row naming its ask: it keeps the texts of the verdict it repeats, and goes with time."""
+    path = sr.AGENTS / "state" / "auditor" / "shown.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.with_name(path.name + ".cut").unlink(missing_ok=True)
+    full = lambda key, days: {"at": NOW - days * sr.DAY, "until": 1, "ask": {"key": key, "state": "missing", "proof": []}, "docs": [{"id": "x", "t": 1, "text": "copied"}]}
+    again = lambda key, days: {"at": NOW - days * sr.DAY, "until": 1, "again": key}
+    path.write_text("".join(json.dumps(r) + "\n" for r in [full("quiet", 16), again("quiet", 15), full("held", 16), full("alone", 9), again("held", 15), again("held", 1)]))
+    with patch.object(sr, "SHOWN_CAP", 10), patch.dict(os.environ, {"AGENT_ORCHESTRATOR_LOG": str(TMP / "cut-log.jsonl")}):
+        out = sr.cut_shown()
+    got = [(r.get("again") or r["ask"]["key"], "again" in r, "text" in str(r.get("docs"))) for r in map(json.loads, path.read_text().splitlines())]
+    check(got == [("held", False, True), ("alone", False, False), ("held", True, False)] and out["archived_rows"] == 3, f"shown proof: a repeated verdict: {got} {out}")
+
+
 def main():
     hook_temp_case()
     lost_reports_case()
@@ -748,6 +762,7 @@ def main():
     telemetry_case()
     event_log_case()
     shown_proof_case()
+    shown_again_case()
     import shutil
     shutil.rmtree(TMP, ignore_errors=True)
     print("FAILED" if FAILURES else "OK", f"{len(FAILURES)} failure(s)")
