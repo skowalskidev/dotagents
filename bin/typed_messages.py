@@ -620,7 +620,13 @@ NOT_AN_ORDER_AFTER_RE = re.compile(r"\A[\s-]*(?:ready|readiness|able|queue[ds]?|
 REFERENT_AFTER_RE = re.compile(r"\A\W*(?:it|this|that|them|both|these|those)\b", re.I)
 
 
-PR_NUMBERS_RE = re.compile(r"(?:#|/pulls?/|\bprs?\s*#?\s*)(\d+)\b|(?<![\w.#/:%$-])(\d{3,6})(?![\w:%]|\.\d)", re.I)
+# The tag Claude Code puts where he attached a picture or a paste. Its number is no PR, and it is no word of his (24 Dec 2026:
+# "[Image #N] <link> merge but ensure it doesn't regress" was logged with no PR, because the tag stood before the link).
+ATTACHMENT_TAG = r"\[(?:Image|Pasted text) #\d+[^\]\n]*\]"
+
+
+PR_NUMBERS_RE = re.compile(r"(?:(?<!\[Image )(?<!\[Pasted text )#|/pulls?/|\bprs?\s*#?\s*)(\d+)\b"
+                           r"|(?<![\w.#/:%$-])(\d{3,6})(?![\w:%]|\.\d)", re.I)
 
 
 SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?;])\s+|\n+")
@@ -653,8 +659,23 @@ def unnamed_order(text: str) -> bool:
     return any(_verb_orders(flat, m) for m in EXPLICIT_VERB_RE.finditer(flat))
 
 
-LEADING_REFS_RE = re.compile(r"(?:https?://\S+/pull/\d+\S*|(?:\bprs?\s*)?#\d+|(?<![\w.])\d{3,6}(?![\w.])|,|&|\band\b)",
+LEADING_REFS_RE = re.compile(rf"(?:{ATTACHMENT_TAG}|https?://\S+/pull/\d+\S*|(?:\bprs?\s*)?#\d+|(?<![\w.])\d{{3,6}}(?![\w.])|,|&|\band\b)",
                              re.I)
+
+
+# An order that opens with the word and goes on to a second act, naming no PR: "merge and deploy it and tell Sam". Never one
+# that names what to merge ("merge main into it", "merge the other one").
+OPENING_ORDER_RE = re.compile(r"\W*(?:(?:ok(?:ay)?|also|yes|yeah|so|then|now|please|pls|just|and)\W+)*(?:auto[- ]?)?merge"
+                              r"(?:\s+(?:it|this|that))?(?=\s*$|[.!,]|\s+(?:and|then|when|if|once|but)\b)", re.I)
+
+
+def opening_order(text: str) -> bool:
+    """A short typed message that opens with a merge order and names no PR. Only the link he sends right after it says
+    which PR it means (bin/decision_ledger.py pair_orders); alone it orders nothing here."""
+    flat = " ".join(str(text or "").translate(APOSTROPHES).split())
+    return bool(OPENING_ORDER_RE.match(flat) and len(flat) <= 200 and not PR_NUMBERS_RE.search(flat) and "/pull/" not in flat
+                and not flat.endswith("?") and not QUESTION_RE.match(flat) and not HOLD_MERGE_RE.search(flat)
+                and not re.search(r"\b(?:not|don'?t|never|them|both|all|these|those)\b", flat, re.I))
 
 
 # "i said merge #12 what's stopping you?" (24 Dec 2026) repeats an order; the question after it takes nothing back. Only a
@@ -682,6 +703,9 @@ def explicit_order(text: str, number: str) -> str:
             continue
         if re.search(rf"\b(?:not|except|excluding|apart from|other than|without|but)\W+(?:pr\s*)?#?0*{n}(?!\d)", s, re.I):
             continue
+        if (re.search(rf"\b(?:the|a|an)\s+{n}(?!\d)", s, re.I) and n not in {x.lstrip("0") for x in PR_REF_RE.findall(s)}
+                and PR_REF_RE.search(s)):
+            continue  # "merge <link> ... the 300 limit": an amount beside the PR he linked
         named = names_pr(s, number)
         for m in EXPLICIT_VERB_RE.finditer(s):
             before, after = s[:m.start()], s[m.end():]

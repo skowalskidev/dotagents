@@ -36,6 +36,9 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import agent_door  # noqa: E402
+
 HOME = Path(os.path.expanduser("~"))
 CONFIG = Path(os.environ.get("AGENT_HOME") or HOME / ".agents")
 CODE = Path(__file__).resolve().parents[1]
@@ -144,7 +147,7 @@ def executed(cmd):
 def is_poll(cmd):
     """A wait done by re-reading: a loop on a background task's output file, or a sleep loop around a status
     read. The event-driven waits replace it: the harness notification, `hc wait --children any|all`,
-    `hc wait <t>`, `gh run watch`, `gh pr checks --watch`, `gh pr merge --auto`. Judged on
+    `hc wait <t>`, `pr-ci-wait.py --any run:<id>` or `--pr <n>`, `gh pr merge --auto`. Judged on
     shell_code, so a heredoc a program reads as data never counts."""
     cmd = shell_code(cmd)
     return bool((TASK_OUTPUT.search(cmd) and WAIT_LOOP.search(cmd))
@@ -381,15 +384,18 @@ def offset_at(path, stamp):
         return f.tell()
 
 
-def _bare_references():
-    return _module("noticed").guard().bare_references
+def _bare_references(chat, since):
+    """(text, time) -> the items of a reply that had no link on his screen: bare as saved and not completed while shown."""
+    noticed = _module("noticed")
+    refs, shown = noticed.guard().bare_references, noticed.shown_links(since - noticed.SHOWN_S)
+    return lambda text, at: noticed.still_bare(refs(text), chat, at, shown)
 
 
 def chat_day(path, start, end):
     """One chat's counts for one day, from that day's first byte: requests, his messages, replies to him, tool calls."""
     import reply_shape
     path = Path(path)
-    offset, own_text, bare = offset_at(path, start), _typed_reader(), _bare_references()
+    offset, own_text, bare = offset_at(path, start), _typed_reader(), _bare_references(path.stem, start)
     requests = [r for r in session_metrics(path, own_text, offset) or []
                 if r["t"] and start <= r["t"] < end and not r["brief"]]
     said, woke = [], []
@@ -424,7 +430,7 @@ def chat_day(path, start, end):
             if text and message.get("stop_reason") == "end_turn":
                 out["replies"] += 1
                 if "his" in woke:
-                    out["bareReplies"] += bool(bare(text))
+                    out["bareReplies"] += bool(bare(text, at))
                 woke = []
     closings = getattr(reply_shape, "closings", None)
     if closings:  # reply_shape.py owns the count of words (`reply_shape.py kinds`)
@@ -447,18 +453,29 @@ def _reading(number, value=None, unread="", none=""):
     return {"value": value, "miss": value < worst if higher else value > worst}
 
 
-def checks_read(records, start, end):
-    """(read by their deadline, due) over the outcome rows whose first deadline fell on that day."""
-    due = read = 0
+def due_checks(records, start, end):
+    """(row, deadline, whether real use was read by then) for each outcome row whose first deadline fell on that day. Only what
+    outcome_verification.is_reading names counts; a check put off counted as read until 25 Dec 2026."""
+    from outcome_verification import is_reading
     for row in records.values():
         deadline = row.get("first_due_at") or row.get("due_at") if isinstance(row, dict) else None
         if not deadline or not start <= float(deadline) < end or row.get("staged"):
             continue
-        times = [h.get("at") for h in row.get("history") or []] + [row.get("observed_at")]
-        times += [h.get("checked_at") or h.get("at") for c in row.get("criteria") or [] for h in c.get("checks") or []]
-        due += 1
-        read += any(t and float(t) <= float(deadline) for t in times)
-    return read, due
+        entries = [*(row.get("history") or []), *(h for c in row.get("criteria") or [] for h in c.get("checks") or [])]
+        times = [h.get("checked_at") or h.get("at") for h in entries if is_reading(h)]
+        yield row, deadline, row.get("state") != "unnamed" and any(t and float(t) <= float(deadline) for t in times)
+
+
+def checks_read(records, start, end):
+    """(read by their deadline, due) over the outcome rows whose first deadline fell on that day."""
+    got = [read for _, _, read in due_checks(records, start, end)]
+    return sum(got), len(got)
+
+
+def checks_judged(records, start, end):
+    """How many of that day's checks nobody read in time and somebody closed by judgement, at any time."""
+    from outcome_verification import JUDGED
+    return sum(not read and any(h.get("result") in JUDGED for h in row.get("history") or []) for row, _, read in due_checks(records, start, end))
 
 
 def landed_lines(root, history, start, end):
@@ -480,8 +497,12 @@ def shared_readings(start, end, root=CONFIG, state=None):
     state = Path(state or root / "state")
     out = {}
     try:
-        read, due = checks_read(json.loads((state / "outcomes.json").read_text()), start, end)
+        records = json.loads((state / "outcomes.json").read_text())
+        read, due = checks_read(records, start, end)
         out[4] = _reading(4, round(100 * read / due) if due else None, none="no check was due")
+        judged = checks_judged(records, start, end)
+        if judged:
+            out[4]["judged"] = judged
     except (OSError, ValueError) as e:
         out[4] = _reading(4, unread=f"outcome store: {type(e).__name__}")
 
@@ -538,12 +559,15 @@ def long_chats(start, known):
 
 def direct_sends(start, end):
     """Messages the Orchestrator sent a worker itself (bin/agent_door.py counts each send). Unread, never 0, when the
-    counter did not run yet as that day began."""
-    import agent_door
+    counter did not run yet as that day began. A try the walk guard refused reached nobody, so it does not count."""
     rows = agent_door.rows(36500)
     if not rows or min(r.get("at", 0) for r in rows) > start:
         return "unread: the send counter did not cover that day"
-    return sum(start <= r.get("at", 0) < end and r.get("sender") == "orchestrator" and r.get("recipient") == "worker" for r in rows)
+    tried = sum(start <= r.get("at", 0) < end and r.get("sender") == "orchestrator" and r.get("recipient") == "worker" for r in rows)
+    olog = _orchestrator_log()
+    refused = sum(r.get("kind") == "worker-message" and r["at"] < olog._iso_at(end)
+                  for r in olog._rows(str(olog.log_path()), olog._iso_at(start), kinds=("area-refusal",)))
+    return max(0, tried - refused)
 
 
 def orchestrator_chats():
@@ -638,7 +662,7 @@ def ten_text(row):
         if v.get("value") is None:
             return f"{number} none"
         shown = f"{v['value']:g}{'%' if DAY_TARGETS[number][2] else ''}"
-        return f"{number} {shown}{'!' if v['miss'] else ''}"
+        return f"{number} {shown}{'!' if v['miss'] else ''}" + (f" (+{v['judged']} judged)" if v.get("judged") else "")
     return ", ".join(one(int(k), v) for k, v in sorted(row["ten"].items(), key=lambda kv: int(kv[0])))
 
 
@@ -653,7 +677,42 @@ def day_line(chat="", now=None):
         works = ask_audit.works_line(ask_audit.score_now(now))
     except (OSError, ValueError, KeyError) as e:
         works = f"works in real use: unread ({type(e).__name__})"
-    return f"KPIs yesterday: {ten}; {works}."
+    return f"KPIs yesterday: {ten}; {works}; {first_item_line(now)}; {task_line(now)}."
+
+
+def first_item_line(now=None):
+    """KPIS.md 3 and 7: how long the first item waited for a machine, the top three's share of machine time, and promises past
+    twice their measured sum, over the last day. What no machine reported is called unread."""
+    import finish_time
+    import noticed
+    now = now or time.time()
+    try:
+        last = {r["machine"]: r["first"] for r in noticed.machine_reads(1, now) if r.get("first")}
+        waited, top, every = (sum(v[i] for v in last.values()) for i in range(3))
+        said = f"first item waited {round(waited / 60)} min, top 3 used {round(100 * top / every)}% of machine time" if every else "first item: no step seen"
+    except Exception as e:  # noqa: BLE001 - one unreadable log never hides the other numbers
+        said = f"first item: unread ({type(e).__name__})"
+    try:
+        kept = [r["kept_here"] for r in {r["machine"]: r for r in noticed.machine_reads(1, now) if r.get("kept_here")}.values()]
+        here, long = (sum(v[i] for v in kept) for i in range(2))
+        said += "".join(f", {n} {words}" for n, words in ((here, "test runs kept off GitHub"), (long, "steps over an hour")) if n)
+    except Exception:  # noqa: BLE001 - the part above already says what is unread
+        pass
+    far, promises = finish_time.far_promises(now - DAY, now)
+    return said + (f", {far} of {promises} promised times over twice the sum" if promises else "")
+
+
+def task_line(now=None):
+    """The totals of the last day from work_queue.py `starts --tasks`. What cannot be read is called unread, what no log holds is left out."""
+    try:
+        import work_queue
+        got = work_queue.task_report(ts=now or time.time())
+        t = work_queue.task_totals(got)
+    except Exception as e:  # noqa: BLE001 - one unreadable log never hides the other numbers
+        return f"tasks: unread ({type(e).__name__})"
+    said = "tasks: unread" if "unread" in got else f"{t['starts']} starts, {t['false_starts']} false, {t['stopped']} stopped, {t['rework']} redone"
+    said += f", {t['over_min']} min over" if t["over_min"] is not None else ""
+    return said + (f", {t['slow_replies']} of {t['messages']} messages over 30 min without a logged step" if t["messages"] else "")
 
 
 def _leads(payload):
@@ -733,11 +792,6 @@ def session_load_balancing(path, state=None, now=None):
 
 
 # The Orchestrator's day (KPIS.md § Units): it talks to Simon, the Sub-orchestrators and the Reviewer, nobody else.
-DAY_PRODUCTION = ("supabase", "stripe", "revenuecat", "firebase", "postgres", "aws", "gcloud", "google-observability",
-                  "googleplay", "meta", "posthog", "sentry", "appstoreconnect", "cloudflare", "vercel")
-DAY_REGISTRY_RUN = re.compile(r"connector_registry\.py\s+run(?:\s+--[\w-]+(?:=\S+)?)*\s+([\w-]+)")
-DAY_PROD_CLI = re.compile(r"(?:^|[|;&\n(]\s*)(?:npx\s+)?(?:gcloud|firebase|stripe|aws|psql|supabase|bq|gsutil|sentry-cli)\s+"
-                          r"(?!(?:config|use|login|auth|help|version)\b|-)")
 DAY_SEND = re.compile(r"\bhc\s+(?:send|read|kill)\s+((?:[\w.-]+/)?t\d[a-z0-9]*)(?![\w-])")
 DAY_START = re.compile(r"worker_launch\.py\s+--|\bhc\s+run\s")
 DAY_FROM = re.compile(r'<hc\s+from="([^"]+)"[^>]*>([\s\S]*?)</hc>')
@@ -773,7 +827,7 @@ def orchestrator_day(path, day, roles=()):
     own = _typed_reader()
     reads = sends = started = 0
     received, rows, handed, open_asks, shown, names = set(), set(), 0, [], [], {}
-    queued_rows = 0
+    queued_rows, tries = 0, {}
     with open(path, "rb") as stream:
         for raw in stream:
             if not any(d in raw for d in wanted):
@@ -798,6 +852,10 @@ def orchestrator_day(path, day, roles=()):
                 continue
             if kind in ("user", "attachment"):
                 body = att.get("prompt") if kind == "attachment" else (entry.get("message") or {}).get("content")
+                for block in body if isinstance(body, list) else []:
+                    if isinstance(block, dict) and block.get("type") == "tool_result" and agent_door.HANDED_ON in str(block.get("content")):
+                        n = tries.pop(block.get("tool_use_id"), (0, 0, 0))  # the guard refused it: nothing was read or sent
+                        reads, sends, started = reads - n[0], sends - n[1], started - n[2]
                 body = _text(body or "")
                 for sender, said in DAY_FROM.findall(body):
                     address, _, name = sender.partition(" ")
@@ -824,11 +882,8 @@ def orchestrator_day(path, day, roles=()):
                     continue
                 seen += 1
                 tool, args = str(block.get("name", "")), block.get("input") or {}
-                command = str(args.get("command", ""))
-                if tool == "Bash" and (any(p in DAY_PRODUCTION for p in DAY_REGISTRY_RUN.findall(command))
-                                       or DAY_PROD_CLI.search(command)) or tool.startswith("mcp__") and any(
-                                           f"_{p}__" in tool.lower() for p in DAY_PRODUCTION):
-                    reads += 1
+                command, before = str(args.get("command", "")), (reads, sends, started)
+                reads += agent_door.reads_production(tool, args)
                 if tool == "Bash":
                     for address in DAY_SEND.findall(command):
                         if not (role_peer(names.get(address, "")) or address.rsplit("/", 1)[-1] in roles):
@@ -836,6 +891,8 @@ def orchestrator_day(path, day, roles=()):
                     started += len(DAY_START.findall(command))
                 if tool == "SendMessage" and not role_peer(str(args.get("to", ""))):
                     sends += 1
+                if (reads, sends, started) != before:
+                    tries[block.get("id")] = (reads - before[0], sends - before[1], started - before[2])
             open_asks = [n + seen for n in open_asks]
     return {"day": day, "productionReads": reads, "workerMessages": sends + started + len(received),
             "sent": sends, "started": started, "received": len(received),
@@ -1912,8 +1969,8 @@ def main(argv=None):
     if a.cmd == "orchestrator-day":
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         if a.transcript:
-            day = a.day or time.strftime("%Y-%m-%d", time.localtime(time.time() - DAY))
-            print(json.dumps(orchestrator_day(a.transcript, day), indent=1))
+            wanted = a.day or time.strftime("%Y-%m-%d", time.localtime(time.time() - DAY))  # not `day`: that name is the command below
+            print(json.dumps(orchestrator_day(a.transcript, wanted), indent=1))
         else:
             print(json.dumps(orchestrator_days(a.day, record=a.record), indent=1))
         return 0

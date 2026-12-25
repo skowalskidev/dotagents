@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """worker_launch.py: the standing order picks codex; a failed codex start falls back to claude and is logged."""
 import argparse
+import atexit
 import hashlib
 import json
 import os
@@ -13,6 +14,7 @@ import io
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import herdr_fake  # noqa: E402
 import worker_launch  # noqa: E402
 
 os.environ['AGENT_SEATS'] = '[]'  # no case reads the live fleet's roles
@@ -113,6 +115,8 @@ os.environ['AGENT_OUTCOME_STATE'] = str(Path(home)/'outcomes.json')
 registry = Path(home) / 'machines.json'
 os.environ['AGENT_MACHINE_REGISTRY'] = str(registry)
 os.environ['HOME'] = home
+herdr = herdr_fake.Herdr().__enter__()  # the real hc would start a server for this home, and nobody would stop it
+atexit.register(herdr.__exit__)
 (Path(home) / '.agents' / '.git').mkdir(parents=True)
 log = Path(home) / '.agents' / '.git' / worker_launch.LOG
 
@@ -199,6 +203,37 @@ registry.write_text(json.dumps({'machines': [{'name': 'server', 'subscriptions':
 rc, result = worker_launch.launch(args('server'), run=run, sleep=lambda s: None)
 check(rc == 1 and not state['runs'], f'boundary: a personal repo ran on a work codex or claude login: {result}')
 check('registers no personal codex login' in result['fallback_from'][0]['reason'], f'boundary: codex reason: {result}')
+registry.unlink()
+
+# 24 Dec 2026: this machine's registry entry listed the Claude login as work only, with the personal one beside it.
+registry.write_text(json.dumps({'machines': [{'name': 'mac', 'local': True, 'subscriptions': [
+    {'agent': 'claude', 'boundary': 'work'}, {'agent': 'codex', 'boundary': 'work'}]}]}))
+own = Path(home) / 'claude-own'
+own.mkdir()
+TWO = {'profiles': {'mine': {'class': 'personal', 'owner': True, 'emails': ['me@home.test'],
+                             'logins': {'claude': str(own), 'codex': str(own)}},
+                    'acme': {'class': 'work', 'match': ['AcmeCorp']}}}
+
+
+def read_login(email, asked):
+    return lambda cmd, **kw: asked.append(cmd[-1]) or subprocess.CompletedProcess(
+        cmd, 0, json.dumps({'loggedIn': True, 'email': email}), '')
+
+
+with mock.patch.object(worker_launch.boundaries, 'unwired', return_value=[]):
+    asked = []
+    problem = worker_launch.login_problem('anthropic', 'personal', None, TWO, read_login('me@home.test', asked), 'mine')
+    check(problem == '' and asked and f'CLAUDE_CONFIG_DIR={own}' in asked[0],
+          f'personal work starts on the personal login this machine holds: {problem!r} {asked}')
+    problem = worker_launch.login_problem('anthropic', 'personal', None, TWO, read_login('me@acme.test', []), 'mine')
+    check('is not mine' in problem, f'a work account in that folder is still refused: {problem!r}')
+    problem = worker_launch.login_problem('openai', 'personal', None, TWO, read_login('me@home.test', []), 'mine')
+    check('registers no personal codex login' in problem, f'a Codex account is not read, so the entry decides: {problem!r}')
+    problem = worker_launch.login_problem('anthropic', 'personal', 'mac', TWO, read_login('me@home.test', []), 'mine')
+    check('registers no personal claude login' in problem, f'a named machine keeps to its entry: {problem!r}')
+    own.rmdir()
+    problem = worker_launch.login_problem('anthropic', 'personal', None, TWO, read_login('me@home.test', []), 'mine')
+    check('registers no personal claude login' in problem, f'no folder, no login: {problem!r}')
 registry.unlink()
 
 state, run = fake_hc(codex_starts=True, origin=WORK, email='me@acme.test')
@@ -1074,6 +1109,25 @@ for provider in ('anthropic','openai'):
           and any(value.startswith('AGENT_WORKER_BRIEF_SHA256=') for value in command)
           and 'AGENT_DELEGATED_WORKER=1' in command,
           provider+' terminal lost its role marker or launch-brief provenance')
+
+# A caller that runs on a login folder of its own does not hand it to work that runs on the default login.
+for folder in ('/home/me/.claude-personal', None):
+    state, base = fake_hc(True)
+    request = args(None)
+    request.required_provider = 'anthropic'
+    with mock.patch.object(worker_launch, 'place_worker', return_value=(0, dict(name='here', local=True), 'fixture')), \
+            mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': folder} if folder else {}):
+        if not folder:
+            os.environ.pop('CLAUDE_CONFIG_DIR', None)
+        rc, result = worker_launch.launch(request, run=base)
+    command = state['runs'][0] if state['runs'] else []
+    after = command[command.index('--outlive-parent') + 1:] if command else []
+    asked = [c[-1] for c in state['probes'] if 'auth status' in c[-1]]
+    unset = ['-u', 'CLAUDE_CONFIG_DIR'] if folder else []
+    check(rc == 0 and after[:len(unset) + 2] == ['env', *unset, 'AGENT_DELEGATED_WORKER=1'],
+          f'the worker starts on the default login, caller on {folder}: rc={rc} {after[:4]}')
+    check(asked and asked[0].startswith('env -u CLAUDE_CONFIG_DIR ') == bool(folder),
+          f'the login read is the one the worker starts on, caller on {folder}: {asked}')
 
 # A destination with a broken role page is refused before any native worker starts, with its reason.
 state,base=fake_hc(True)

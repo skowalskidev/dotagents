@@ -1541,6 +1541,135 @@ def test_the_order_numbers_count_what_he_typed(dl):
         check(dl.order_metrics([dl.replay(root)], time.time() + 9e8)["merged"] == 0, "an order before the window was counted")
 
 
+def test_every_clear_merge_word_gets_a_row(dl):
+    """24 Dec 2026: of the merge orders he typed since 21 Dec, about a quarter never got a row, and he said some twice."""
+    from unittest.mock import patch
+    import monitoring_only
+    link = "https://github.com/owner/repo/pull/"
+    pr = lambda n: {"number": n, "head": "h" + n, "title": "", "branch": ""}
+    opened = [pr(n) for n in ("12", "13", "14", "15", "300")]
+    four = ("Checks are green.\n\n**Your call:** should I merge #12, #13 (once ready), [#14](" + link + "14) and #15? "
+            "I recommend yes: reply `merge all four`.")
+    named = ("**Two cleanup PRs are ready.**\n\n| PR | What |\n|---|---|\n| #14 | x |\n\n**Your call:** shall I merge the cleanup ones? "
+             "Reply `merge 12 13`, or name the ones you want.")
+
+    def recorded(text, reply="", prs=opened):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(monitoring_only, "origin_slug", return_value="owner/repo"), \
+                patch.object(dl, "_extract", return_value=({}, False)), patch.object(dl, "not_his", return_value=""):
+            root = Path(tmp)
+            (root / ".context").mkdir()
+            dl.record(root, {"session_id": "s1", "prompt": text, "binding_reply": reply}, prs=prs)
+            return [d for d in dl.replay(root).values() if d["action"] == "merge" and d["status"] == "pending" and d["pr"]
+                    and not dl.orders_nothing(d["quote"])]
+    orders = lambda *a, **k: sorted(d["pr"] for d in recorded(*a, **k))
+    for text, want in ((f"merge {link}12", ["12"]), (f"{link}12 merge", ["12"]),
+                       (f"[Image #2001] {link}12 merge but ensure it doesn't regress, the 300 limit matters", ["12"]),
+                       (f"merge {link}12 and {link}13", ["12", "13"]),
+                       (f"merge {link}12 and {link}13 the sre bot needs a fix to merge more and only hold off on critical ones", ["12", "13"]),
+                       (f"{link}12 finish this pr and merge it in when it's done", ["12"])):
+        got = orders(text)
+        check(got == want, f"clear order {text!r} gave {got}, not {want}")
+    check(recorded(f"[Image #2001] {link}12 merge but ensure it doesn't regress")[0]["condition"] == "when_ready", "its condition was lost")
+    check(orders(f"merge {link}12 the sre bot needs to check it first") == [], "a second sentence that ties back was cut off")
+    for tail in ("and don't merge the other", "so hold off for now", "but not yet", f"and leave {link}13 alone"):
+        got = orders(f"merge {link}12 the sre bot needs work {tail}")
+        check(got == [], f"a second sentence that may hold was cut off: {tail!r} gave {got}")
+    check(orders(f"automerge sre bot fixes {link}12") == [], "words about a class of fixes order no ordinary PR")
+    check(orders(f"automerge sre bot fixes {link}12 the sre bot needs more reach") == [], "a class order was cut into a PR order")
+    kept = dl.finite_merge_text(f"merge the sre bot fix {link}12 the sre bot needs more reach")
+    check("/pull/12" not in kept, f"words about a class of fixes were cut out as a finite order: {kept!r}")
+    for text, reply, want in (("ok merge all four", four, ["12", "13", "14", "15"]), ("merge them all", four, ["12", "13", "14", "15"]),
+                              ("merge all the cleanup prs", named, ["12", "13"]), ("merge both", named, ["12", "13"]),
+                              ("merge all three", four, []), ("merge both", four, []), ("merge all the search prs", four, []),
+                              ("merge all four", "", []), ("merge all four", four + "\n\nAlso merge #300?", []),
+                              ("merge all four?", four, []), ("don't merge them all", four, []), ("merge them all later", four, [])):
+        got = orders(text, reply)
+        check(got == want, f"list order {text!r} gave {got}, not {want}")
+    check(orders("merge all four", four, prs=opened[1:]) == ["13", "14", "15"], "a PR that is no longer open got an order")
+    with tempfile.TemporaryDirectory() as tmp, patch.object(monitoring_only, "origin_slug", return_value="owner/repo"), \
+            patch.object(dl, "not_his", return_value=""):
+        root = Path(tmp)
+        (root / ".context").mkdir()
+        dl.record(root, {"session_id": "s1", "prompt": "don't merge #13 yet"}, prs=opened)
+        unbound = {"data": {"decisions": [{"action": "merge", "target": "", "quote": "merge all four"}]}}
+        with patch.object(dl, "_extract", return_value=(unbound, False)):
+            dl.record(root, {"session_id": "s1", "prompt": "merge all four", "binding_reply": four}, prs=opened)
+        got = sorted(d["pr"] for d in dl.replay(root).values() if d["action"] == "merge" and d["status"] == "pending")
+        check(got == ["12", "14", "15"], f"a held PR, or a second unbound reading of the same words: {got}")
+    # Fifteen look-alikes: no row from the hook, from the transcript, or in the daily count.
+    alikes = ("should we merge 112?", "don't merge 112 yet", "why was 112 merged", "after 112 is merged, look at 113",
+              "is 112 ready to merge", "112 is ready to merge", "did you merge 112", "when will 112 merge?",
+              "the merge of 112 failed", "the merge queue is stuck on 112", "tell Sam to merge 112", "i will merge 112 myself",
+              "if you merge 112 it breaks", "merge conflicts again in 112", "Sam said merge 112 broke the page")
+    for text in alikes:
+        check(orders(text, prs=[pr("112"), pr("113")]) == [], f"no order, yet logged: {text!r}")
+        check(dl.order_numbers(text) == [], f"no order, yet counted: {text!r} gave {dl.order_numbers(text)}")
+
+    def chat(talk, before=(), open_numbers=("12", "13"), again=1, refused=""):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(monitoring_only, "origin_slug", return_value="owner/repo"), \
+                patch.object(dl, "not_his", return_value=refused):
+            root, start = Path(tmp), time.time() - 900
+            (root / ".context").mkdir()
+            for row in before:
+                dl.append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": "s1", "target_text": "", "exclude": [],
+                                 "condition": "now", "supersedes": [], "open_before": [], "head": "", **row})
+            rows = []
+            for i, (who, text, *extra) in enumerate(talk):
+                start += 1 if not extra or isinstance(extra[0], dict) else extra[0]
+                row = {"uuid": f"u{i}", "timestamp": dt.datetime.fromtimestamp(start, dt.timezone.utc).isoformat(), "sessionId": "s1",
+                       "type": "assistant" if who == "A" else "user", "message": {"content": [{"type": "text", "text": text}]},
+                       **(extra[0] if extra and isinstance(extra[0], dict) else {})}
+                rows.append(json.dumps(row))
+            path = root / "s1.jsonl"
+            path.write_text("\n".join(rows) + "\n")
+            for _ in range(again):
+                dl.pair_orders(root, {"session_id": "s1", "transcript_path": str(path)}, set(open_numbers))
+            return [(d["pr"], d["kind"]) for d in dl.replay(root).values() if d["action"] == "merge" and d.get("pair_of")]
+    opening, bare = "merge and deploy it for a quarter and tell Sam", link + "12"
+    check(chat([("U", opening), ("U", bare)], open_numbers=()) == [("12", "explicit")], "an opening order and its link are one order")
+    check(chat([("U", opening), ("U", bare, dl.REPEAT_S + 5)], open_numbers=()) == [], "a link sent later belongs to another thought")
+    check(chat([("U", "merge the other one"), ("U", bare)], open_numbers=()) == [], "a named thing is not the link's PR")
+    typed = f"merge {link}12"
+    check(chat([("U", typed)], again=3) == [("12", "explicit")], "an order no hook logged was not logged once")
+    check(chat([("U", f"/sk:ship-finish-line-merge-or-close {link}13")]) == [("13", "finish-line")], "a typed finish line was not logged")
+    row = lambda action, **kw: dict(action=action, target="12", quote=action + " #12", ts=dl.now(), **kw)
+    check(chat([("U", "hello", 0), ("U", typed, 890)]) == [], "a message typed just now is the hook's to read")
+    with patch.object(dl, "TALK_TAIL", 600):
+        check(chat([("A", "Reading the logs now. " * 40), ("U", typed)]) == [], "an order was read without the replies before it")
+    both = chat([("U", "merge #12 and #13")], open_numbers=("13",))
+    check(both == [("13", "explicit")], f"the transcript ordered a PR that is not open: {both}")
+    run_on = chat([("U", "merge #12 and #13 the sre bot needs a fix to merge more and only hold off on critical ones")])
+    check(run_on == [("12", "explicit"), ("13", "explicit")], f"a queued order with a second sentence was not logged: {run_on}")
+    held = chat([("U", "merge #12 and #13. don't merge #13 yet")])
+    check(held == [("12", "explicit")], f"a hold in the same queued message lost: {held}")
+    none = {"it has its row": dict(talk=[("U", typed)], before=[row("merge")]),
+            "a hold stands": dict(talk=[("U", typed)], before=[row("hold")]),
+            "a later hold": dict(talk=[("U", typed), ("U", "don't merge #12")]),
+            "taken back": dict(talk=[("U", typed), ("U", "i didn't tell you to merge that")]),
+            "the PR is not open": dict(talk=[("U", typed)], open_numbers=("13",)),
+            "a reply he pasted back": dict(talk=[("A", "Waiting on the walk: merge #12 once it is green, then merge #13 after that one."),
+                                                 ("U", "Waiting on the walk: merge #12 once it is green, then merge #13 after that one.")]),
+            "a reply's closing line quoted beside a complaint": dict(talk=[
+                ("A", "Still open with you: merge #12 in time for the release, and pick one."),
+                ("U", "you still give no links. Still open with you: merge #12 in time for the release, and pick one."),
+                *[("A", f"Working on step {k} of the walk now.") for k in range(25)]]),
+            "a summary": dict(talk=[("U", typed, {"isCompactSummary": True})]),
+            "an agent's message": dict(talk=[("U", typed, {"origin": {"kind": "peer"}})]),
+            "a turn an agent opened": dict(talk=[("U", typed, {"turnOrigin": "peer"})]),
+            "an agent's send, label lost": dict(talk=[("U", typed)], refused="an agent sent this text"),
+            "another repo": dict(talk=[("U", "merge https://github.com/other/repo/pull/12")])}
+    none.update({text: dict(talk=[("U", text.replace("112", "12").replace("113", "13"))]) for text in alikes})
+    for name, case in none.items():
+        got = chat(**case)
+        check(got == [], f"{name}: the transcript gave an order: {got}")
+    said = lambda i, own, at=0: dict(id=f"m{i}", t=time.time() - 3600 + at, sid="s1", own=own)
+    rows = {"a": dict(action="merge", pr="12", status="executed", ts=dt.datetime.now().isoformat()),
+            "b": dict(action="merge", pr="14", status="executed", ts="2026-01-01T00:00:00")}
+    missed, total = dl.missing_orders([rows], [said(1, f"merge {link}12"), said(2, "merge #13"), said(3, "merge #14")] +
+                                      [said(9 + i, text) for i, text in enumerate(alikes)])
+    check(([m[2] for m in missed], total) == ([["13"], ["14"]], 3), f"the count of lost orders: {missed} of {total}")
+
+
 def test_an_order_and_its_link_in_two_messages_are_one_order(dl):
     """23 Dec 2026: "merge when ready v", then the #2709 link one second later (queued mid-turn, so no prompt hook saw
     it), logged nothing, and the PR's worker waited for an order he had given."""
@@ -2334,11 +2463,63 @@ def grounded_binding_and_withdrawal_cases(dl):
             check(not told.called and not delivered.called,"a never-told order produced a withdrawal")
 
 
+def test_his_verb_is_never_the_name_of_the_work(dl):
+    """25 Dec 2026: "merge and deploy if smaller screens ..." took a bot's later PR, because its title held the word deploy."""
+    order, goal = "merge and deploy if smaller screens can access the buttons and monitor it", "prioritise this deploy to completion"
+    late = dict(number="12", title="Deploy waits for the queue", branch="sre-agent/deploy-queue", head="b")
+    named = dict(number="11", title="The welcome screen fits small phones", branch="fix/welcome", head="a")
+    done = dict(number="13", title="Search completion in production", branch="fix/search", head="c")
+    for quote in (order, goal, "merge and release to production", "deploy it to live"):
+        check(dl.binding_words(quote) == [] and dl.binding_target(quote, [late, done]) == "", f"a verb or its goal named a PR: {quote}")
+        check(dl.binding_target(quote, [late, named, done], "Ready: #11 fits small phones.") == "11", f"the one PR he answered was lost: {quote}")
+    check(dl.binding_target("merge the welcome screen", [late, named, done]) == "11", "a real description no longer names its PR")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        def said(uid, before):
+            dl.append(root, {"t": "decision", "id": uid, "session": "s", "action": "merge", "target": "", "target_text": "", "exclude": [],
+                             "condition": "now", "quote": "merge the queue fix", "supersedes": [], "open_before": before, "head": ""})
+        fix = dict(number="14", title="Queue fix", branch="sre-agent/queue-fix", head="d")
+        said("late0001", ["11"])
+        dl.bind(root, [fix, named])
+        check(dl.replay(root)["late0001"]["pr"] == "", "a PR the bot opened after he spoke took his order")
+        said("open0001", ["11", "14"])
+        dl.bind(root, [fix, named])
+        check(dl.replay(root)["open0001"]["pr"] == "14", "a bot PR he could see is no longer found")
+        dl.bind(root, [dict(fix, branch="fix/queue"), named])
+        check(dl.replay(root)["late0001"]["pr"] == "14", "a worker's later PR for the work he named is no longer found")
+
+
+def test_the_order_of_several_pull_requests(dl):
+    """[sentence, the one read, those merged before it, "only" when it is named just as what another waits for, "unclear"]."""
+    cases = [
+        ("merge #7 after #6 and #5", 7, "5 6", ""), ("merge #7 after #6 and #5", 6, "", "only"), ("merge #7 when #6 and #5 are in", 7, "5 6", ""), ("merge #7 as soon as #6, #5 and #4 landed", 7, "4 5 6", ""),
+        ("merge #6 first, then #7", 7, "6", ""), ("merge #6 first, then #7", 6, "", ""), ("merge #7 but first merge #6", 7, "6", ""), ("merge #7 but first merge #6", 6, "", ""),
+        ("merge #7 after you merge #6", 7, "6", ""), ("merge #7 as soon as you merged #6", 7, "6", ""), ("merge #7 when we've landed #6", 7, "6", ""), ("merge #7 after the merge of #6", 7, "6", ""),
+        ("merge #7 after merging #6", 7, "6", ""), ("merge #7 when done with #6", 7, "6", ""), ("merge #7, wait for #6", 7, "6", ""), ("merge #7 but not until #6 is merged", 7, "6", ""), ("merge #7 following #6", 7, "6", ""),
+        ("merge 2811 after 2806 and 2808", 2811, "2806 2808", ""), ("merge PR 7 after PR 6", 7, "6", ""), ("merge o/shop#7 after https://github.com/o/shop/pull/6/files", 7, "6", ""),
+        ("after #6, merge #7 and #8", 8, "6", ""), ("merge #6 and #7 first, then #8", 8, "6 7", ""), ("merge #6 and #7 first, then #8", 6, "", ""), ("merge #6 then #7 then #8", 7, "6", ""),
+        ("merge #6, #7, #8 in that order", 8, "6 7", ""), ("merge #6, #7, #8 in that order", 6, "", ""), ("merge #6 and #7, but #6 before #7", 7, "6", ""), ("merge #6 and #7, but #6 before #7", 6, "", ""),
+        ("merge #7 before #8", 7, "", ""), ("merge #7 before #8", 8, "", "only"), ("merge this after #6", 6, "", "only"), ("merge #7 after #6 and #8 after #7", 7, "6", ""),
+        ("merge #6, #7 and #8", 7, "", ""), ("merge #7 and #8, then deploy", 7, "", ""), ("merge #7 when green and #8 when ready", 8, "", ""), ("merge #7 in order to unblock #8", 7, "", ""),
+        ("when #7 is green, merge it", 7, "", ""), ("when #6 and #7 are green merge them", 7, "", ""), ("once you are done merge #7", 7, "", ""),
+        ("merge #7, don't wait for #6", 7, "", ""), ("merge #7 even if #6 is not merged yet", 7, "", ""),
+        ("merge #7 and #8, the small one first", 7, "", "unclear"), ("merge #7 and once it is live #8", 7, "", "unclear"), ("merge #7 once #6, #7", 7, "", "unclear"), ("merge #7 and #6 first", 7, "", "unclear"),
+        ("merge #7, it needs #6", 7, "", "unclear"), ("merge #8, #7 is the last one", 8, "", "unclear"),
+    ]
+    for quote, number, before, more in cases:
+        awaited, only, unclear = dl.merge_order(str(number), quote)
+        got = (" ".join(sorted(awaited, key=int)), " ".join(["only"] * only + ["unclear"] * unclear))
+        check(got == (before, more), f"merge_order({number}, {quote!r}) is {got}")
+    check([n for n, *_ in dl.explicit_orders("when #7 is green, merge it")] == ["7"], "an order on its own state was lost")
+    check([n for n, *_ in dl.explicit_orders("merge #7 after #6 and #5")] == ["7"], "what a merge waits for became an order")
+
+
 def main() -> int:
     env = setup()
     sys.path.insert(0, str(ROOT / "bin"))
     import decision_ledger as dl
     test_an_empty_git_folder_is_no_checkout(dl)
+    test_the_order_of_several_pull_requests(dl)
     grounded_binding_and_withdrawal_cases(dl)
 
     # 1. record while PR B does not exist yet; A is open
@@ -2607,6 +2788,7 @@ def main() -> int:
     test_a_typed_hold_always_wins_and_agent_text_orders_nothing(dl)
     test_worker_role_envelopes_never_supply_own_words(dl)
     test_an_unnamed_merge_order_lapses_after_a_day(dl)
+    test_every_clear_merge_word_gets_a_row(dl)
     test_an_order_and_its_link_in_two_messages_are_one_order(dl)
     test_the_order_numbers_count_what_he_typed(dl)
     test_each_order_and_hold_reaches_the_worker_machines_once(dl)
@@ -2617,6 +2799,7 @@ def main() -> int:
     test_a_workers_merge_is_closed_from_home(dl)
     test_a_merge_made_in_another_clone_is_closed_from_home(dl)
     test_a_failed_closure_never_reaches_the_merge(dl)
+    test_his_verb_is_never_the_name_of_the_work(dl)
     standing_cases(dl)
     standing_relay_cases(dl)
     print(f"decision_ledger: {'FAIL (%d failures)' % len(FAILURES) if FAILURES else 'PASS (0 failures)'}")

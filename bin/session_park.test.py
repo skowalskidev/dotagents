@@ -339,6 +339,14 @@ class Pressure(unittest.TestCase):
         self.assertIn('per core', self.reason({'load_per_core': limit + 0.5}))
         self.assertEqual(self.reason({'load_per_core': limit - 0.5}), '')
 
+    def test_a_mac_whose_processor_is_idle_is_not_under_pressure(self):
+        """It parked idle agents at a load of disk waits, beside a processor with half its time free."""
+        high = {'load_per_core': 24.0}
+        self.assertEqual(self.reason({**high, 'cpu_idle_percent': 53.0}, 'macos'), '')
+        self.assertIn('per core', self.reason({**high, 'cpu_idle_percent': 2.0}, 'macos'))
+        self.assertIn('per core', self.reason(high, 'macos'), 'an unread processor counted as idle')
+        self.assertIn('per core', self.reason({**high, 'cpu_idle_percent': 53.0}), 'the allocator reads only macOS that way')
+
     def test_memory_thrash_is_pressure_and_an_unreadable_machine_is_not(self):
         machine = {'name': 'box', 'local': True, 'audit': {'os': 'macos'}}
         with mock.patch.object(park.machine_allocator, 'read_registry', return_value={'machines': [machine]}), \

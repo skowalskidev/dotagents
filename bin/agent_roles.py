@@ -72,6 +72,21 @@ def load(path=ROLES_FILE):
     return {r["role"]: r for r in data["roles"]}
 
 
+def decides(role="", path=ROLES_FILE):
+    """The lines of the one table of who decides what: all levels, or the role's own level and whom it asks. '' for an unknown role."""
+    levels = json.loads(Path(path).read_text())["decisions"]["levels"]
+    out = []
+    for at, row in enumerate(levels):
+        if role and role not in (row["level"], *row["roles"]):
+            continue
+        who = "Simon" if row["level"] == "human" else ", ".join(row["roles"])
+        out.append(f"{who} decides alone: {'; '.join(row['decides'])}.")
+        if row["asks"]:
+            up = levels[at + 1]
+            out.append(f"  asks {'Simon' if up['level'] == 'human' else 'the ' + ' or '.join(r for r in up['roles'] if r != 'reviewer')}: {'; '.join(row['asks'])}.")
+    return "\n".join(out)
+
+
 def _swapped(a, b):
     """True when a is b with two neighbouring letters swapped ("tset" -> "test")."""
     diff = [i for i in range(len(a)) if len(a) == len(b) and a[i] != b[i]]
@@ -207,14 +222,16 @@ def home_folder(roles, role, cwd, profile=None, ident=None):
 
 def space_for(roles, role, profile=None, ident=None, cwd=None):
     """The space a role agent's tab lives in: the repo's for a role whose home is the repo, else its profile's,
-    named by the profile's label.
+    named by the profile's label. Personal agents with a login of their own (class personal, a declared login home)
+    all stand in their profile's space, their own area (Simon, 2026-12-24).
     In Herdr a space is a place (a project folder on one machine) and agents are tabs in it, so a role agent is a
     tab named for its role, never a space of its own (herdr.dev concepts; Simon, 2026-12-13). None for a worker."""
     if not roles[role]["space"]:
         return None
-    if roles[role].get("home") == "repo" and cwd:  # the Reviewer sits with the work it reviews (Simon, 2026-12-13)
-        return repo_name(cwd)
     p = boundaries.profiles(ident).get(profile) or {} if profile else {}
+    own_area = p.get("class") == "personal" and bool(p.get("logins"))
+    if roles[role].get("home") == "repo" and cwd and not own_area:  # it sits with the work it reviews (Simon, 2026-12-13)
+        return repo_name(cwd)
     return p.get("label") or (profile.title() if profile else roles[role]["space"])
 
 
@@ -334,6 +351,15 @@ def terminal_of(owner):
     return found[1] if found else ""
 
 
+def role_of(address, run=None, timeout=2):
+    """The role label of one terminal, '' when there is none or it cannot be read: one read, where seats() takes several."""
+    try:
+        p = (run or _hc_quick)(["hc", "get", address, "--json"], capture_output=True, text=True, timeout=timeout)
+        return str((json.loads(p.stdout or "{}").get("labels") or {}).get("role") or "") if p.returncode == 0 else ""
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        return ""
+
+
 def seats(me=None, run=None, timeout=2):
     """{"terms": {address: {parent, name, live}}, "subs": {address: {scope, profile, area, blocked}}, "tops",
     "reviewers", "me": {address, role, scope, profile, area}} from one `hc ls` and the role labels; None when the
@@ -392,11 +418,7 @@ def area_seats(me=None, run=None, timeout=2):
     if not load().get(SUB, {}).get("takes_rows", True):
         return None
     if me and os.environ.get("AGENT_SEATS", os.environ.get("OBLIGATIONS_LIVE")) is None:
-        try:
-            p = (run or _hc_quick)(["hc", "get", me, "--json"], capture_output=True, text=True, timeout=timeout)
-            if (json.loads(p.stdout).get("labels") or {}).get("role") not in ("orchestrator", SUB):
-                return None
-        except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        if role_of(me, run, timeout) not in ("orchestrator", SUB):
             return None
     return seats(me, run=run, timeout=timeout)
 
@@ -471,7 +493,13 @@ def home(row, live, profile, prs=None, config_root=False):
     words = " ".join(str(row.get(k) or "") for k in ("item", "next", "report"))
     why = _came_up(row, words)
     silent = "its area was told over %d minutes ago and has not acted" % (SILENT_S // 60) if row.get("silent") else ""
-    if config_root or row.get("scope") == "config" or row.get("owner") == SUB:
+    holders = {area_of(address, live), area_of(terminal_of(row.get("from")), live)} & set(subs)
+    of_pr = (prs or {}).get(str(row["pr"]), set()) & set(subs) if row.get("pr") else set()
+    # A row in the config repository is config work when nothing names another owner: not marked for a project, held
+    # by no area and by no live session. 24 Dec 2026: every row there went to the config lead, whosever it was.
+    unowned = (row.get("scope") != "project" and not (holders or of_pr)
+               and not (live["terms"].get(address) or {}).get("live"))
+    if row.get("scope") == "config" or row.get("owner") == SUB or config_root and unowned:
         if config:
             return config, why or silent
         return "", why or "the config Sub-orchestrator is not live"
@@ -482,9 +510,7 @@ def home(row, live, profile, prs=None, config_root=False):
         return "", why or "no Sub-orchestrator of area %s is live" % named[1]
     if source == "scheduled":  # a session's own timer
         return "", ""
-    holders = {area_of(address, live), area_of(terminal_of(row.get("from")), live)} & set(subs)
-    if not holders and row.get("pr"):
-        holders = (prs or {}).get(str(row["pr"]), set()) & set(subs)
+    holders = holders or of_pr
     if len(holders) > 1:
         return "", why or "it crosses " + " and ".join(sorted(subs[a]["area"] for a in holders))
     if holders:
@@ -494,6 +520,8 @@ def home(row, live, profile, prs=None, config_root=False):
     default = not address or address in live["tops"]
     if not default and not (live["terms"].get(address) or {}).get("live"):
         if "/" not in address or address in live["terms"]:  # a far terminal that is not listed here proves nothing
+            if row.get("area") in areas:  # noted while its owner lived (obligations.rehome)
+                return areas[row["area"]], why or silent
             return "", why or "its owner %s is gone" % address
     if default and source in HIS_WORDS:
         return "", why
@@ -552,6 +580,32 @@ def sub_parent(roles, cwd, profile, owner, ident=None, *, automatic=False):
     raise SystemExit("agent_roles: only the native Orchestrator starts a Sub-orchestrator; send config work to its service with --scope config")
 
 
+def own_login(profile, argv, ident=None):
+    """argv on the profile's own login, or a refusal. 24 Dec 2026: a restarted personal role named no login folder, so it
+    would have opened on the work login, which is the default one."""
+    ident = boundaries.identity() if ident is None else ident
+    program = Path(argv[0]).name.split("-")[0].split(".")[0]
+    if program not in boundaries.LOGIN_ENV:
+        return list(argv)
+    import worker_launch
+    provider = {agent: name for name, agent in worker_launch.AGENT_KIND.items()}[program]
+    env = boundaries.start_env(profile, program, ident)
+    dropped = {value for flag, value in zip(env, env[1:]) if flag == "-u"}
+
+    def run(cmd, **kwargs):  # the login is read in the environment the start will have
+        return subprocess.run(cmd, env={k: v for k, v in os.environ.items() if k not in dropped}, **kwargs)
+
+    problem = worker_launch.login_problem(provider, boundaries.profiles(ident)[profile]["class"], None, ident, run, profile)
+    try:  # side work: counting a start never stops it
+        import orchestrator_log
+        orchestrator_log._append([dict(t="role-login", at=time.time(), refused=bool(problem))], orchestrator_log.log_path())
+    except Exception:
+        pass
+    if problem:
+        raise SystemExit(f"agent_roles: nobody is started for {profile}: {problem}")
+    return ["env", *env, *argv]
+
+
 def start_sub(roles,cwd,brief,argv,ident,scope,area,*,automatic=False):
     profile,owner=profile_here(cwd,ident)
     parent=sub_parent(roles,cwd,profile,owner,ident,automatic=automatic and scope == "config")
@@ -564,6 +618,7 @@ def start_sub(roles,cwd,brief,argv,ident,scope,area,*,automatic=False):
         flags=agent_setup.launch_flags(provider,"lead")
         if provider == "openai": flags=["--model",agent_setup.resolve_tier(provider,"top"),"-c",'model_reasoning_effort="high"']
         argv=[str(ROLES_FILE.parent.parent/'bin'/launcher),*flags]
+    argv=own_login(profile,argv,ident)
     command=["hc","run","--bg","--name",f"sub-orchestrator-{area}","--cwd",str(cwd),"--parent",parent,"--outlive-parent",
              "--label","role="+SUB,"--label","scope="+scope,"--label","area="+area,"--label","profile="+profile,
              "env","AGENT_DELEGATED_WORKER=0",*argv,f"/sk:{roles[SUB]['skill']} "+brief]
@@ -604,6 +659,7 @@ def start(roles, role, cwd, brief, argv=None, ident=None, handover=False, termin
         tab = json.loads(ROLES_FILE.read_text())["scopes"]["config"]["prefix"] + " " + tab
     argv = argv or [str(ROLES_FILE.parent.parent / "bin" / "claude-launch.py"),
                     *agent_setup.launch_flags("anthropic", role.lower())]
+    argv = own_login(profile, argv, ident)
     task = (f"/sk:{row['skill']} " if row.get("skill") else "") + brief
     before = {t["address"] for t in _terminals()}
     home = next((s for s in _spaces() if s.get("name") == space and not s.get("machine")), None)
@@ -628,9 +684,9 @@ def _state(t):
     return s if isinstance(s, str) else (s or {}).get("state")
 
 
-def send(roles, role, cwd, message, argv=None, scope="project", area="", target_profile=None, wake=True):
+def send(roles, role, cwd, message, argv=None, scope="project", area="", target_profile=None, wake=True, typed=False):
     """(exit code, line): the address it reached, or the blocked notice. It never moves Simon's view (2026-12-22).
-    wake=False starts nobody."""
+    wake=False starts nobody. typed=True: an agent wrote the message, so bin/quiet_reports.py may keep it (exit code 4)."""
     cwd = str(CONFIG) if scope == "config" else cwd
     profile, owner = profile_here(cwd)
     if target_profile is not None:
@@ -639,6 +695,13 @@ def send(roles, role, cwd, message, argv=None, scope="project", area="", target_
             return 2,"WAITING: unknown profile Orchestrator route; the row stays open"
         profile,owner=target_profile,bool(profiles[target_profile].get("owner"))
     t = find(roles, role, profile=profile, owner=owner, cwd=cwd, scope=scope, area=area)
+    if role != "orchestrator" and scope != "config":
+        import agent_door
+        mine = agent_door.who(os.environ.get("HC_TERMINAL_ID", "")) if os.environ.get("HC_TERMINAL_ID") else {}
+        why = agent_door.across_profiles(t["address"]) if t else ""
+        if why or not t and mine.get("profile") and mine["profile"] != profile and mine["scope"] != "config":
+            return 2, "NOT SENT: " + (why or f"{agent_door.ACROSS} {profile} has no live {role}. Give it to the Orchestrator of {profile}: "
+                                             f"agent_roles.py send orchestrator --cwd {cwd} \"<message>\"")
     if not t and target_profile is not None:
         return 2,"WAITING: the originating profile Orchestrator is absent; the row stays open"
     if not t and not wake:
@@ -655,7 +718,11 @@ def send(roles, role, cwd, message, argv=None, scope="project", area="", target_
                    f"notified Simon. Read its prompt with hc read {t['address']}; tell him the tab and the input it needs.")
     else:
         from worker_liveness import dispatch
-        result = dispatch(t['address'], message)
+        result = dispatch(t['address'], message, **({"typed": True} if typed else {}))
+        if result.get('refused'):
+            return 4, result['next']
+        if result.get('kept_texts'):
+            print(result['kept_texts'], file=sys.stderr)
         if not result['delivered'] and not result.get('pending'):
             raise SystemExit(f"agent_roles: unconfirmed dispatch to {t['address']}; next: {result['next']}")
         address = t["address"]
@@ -724,7 +791,7 @@ def report_to_origin(roles,root,row_id,text,*,own_fault=False):
     route=reply_route(str(CONFIG)) if own_fault else obligations.store_state(Path(root))[0].get(row_id,{}).get("reply_to")
     if not isinstance(route,dict) or route.get("role") != "orchestrator" or not isinstance(route.get("profile"),str) or route["profile"] not in boundaries.profiles():
         return 2,"WAITING: missing originating profile route; the row stays open"
-    result=send(roles,"orchestrator",str(root),text,target_profile=route["profile"])
+    result=send(roles,"orchestrator",str(root),text,target_profile=route["profile"],typed=True)
     try:
         import orchestrator_log
         orchestrator_log._append([dict(t='sub-orchestrator-route',at=time.time(),kind='own-fault' if own_fault else 'origin',delivered=result[0]==0)],orchestrator_log.log_path())
@@ -770,6 +837,10 @@ def migrate_config_rows(root,at=None):
 
 def main(argv):
     roles = load()
+    if argv[:1] == ["decides"]:
+        text = decides(*argv[1:2])
+        print(text or f"no role {argv[1]}; roles: {', '.join(roles)}")
+        return 0 if text else 2
     if argv[:1] == ["source-route"]:
         opts=dict(zip(argv[1::2],argv[2::2]))
         route=reply_route(source=opts.get("--from")) if opts.get("--from") else None
@@ -819,7 +890,7 @@ def main(argv):
         if action == "start":
             print(start(roles, role, cwd, text, agent_argv, handover=handover, scope=scope, area=area))
             return 0
-        code, line = send(roles, role, cwd, text, agent_argv, scope=scope, area=area)
+        code, line = send(roles, role, cwd, text, agent_argv, scope=scope, area=area, typed=True)
         print(line)
         return code
     if argv[:1] == ["repoint"]:

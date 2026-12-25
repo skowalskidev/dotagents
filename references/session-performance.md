@@ -26,6 +26,9 @@ starts Python once and runs each guard in its own copy, so a crash, a hang or a 
 answers standing. TEST: `settings.json` starts one hook before a Bash call.
 The way back on one machine, for running sessions too: `touch ~/.config/agents/bash-guards-apart` (each guard as its
 own program again, none switched off).
+DO add a check that runs after a Bash call to `contracts/bash_after.json`: `hooks/bash-after.sh` runs it the same way and
+passes on every text word for word. A check for every tool also needs its own `settings.json` group with the matcher
+`^(?!Bash$).*$`. Way back: `touch ~/.config/agents/bash-after-apart`. TEST: `settings.json` starts one hook after a Bash call.
 
 Run `python3 bin/prompt_hook.test.py` for the isolated latency fixture. Timing comparisons must
 identify synthetic handlers, host load and whether the measured path included interpreter startup.

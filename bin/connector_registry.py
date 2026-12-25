@@ -1233,9 +1233,12 @@ def mcp_quiet(tool_name, cwd, remote=None, roots=None, identity=None, at=None):
                          window, resume, at, hint='Do other work meanwhile; never reach the same data another way.')
 
 
-OFFLINE_COMMANDS = {'rg', 'grep', 'cat', 'head', 'tail', 'wc', 'echo', 'printf', 'true', 'false', 'ls', 'pwd'}
+OFFLINE_COMMANDS = {'rg', 'grep', 'cat', 'head', 'tail', 'wc', 'echo', 'printf', 'true', 'false', 'ls', 'pwd', 'cut', 'tr',
+                    'date', 'sort'}
 OFFLINE_GIT = {'diff', 'show', 'log', 'status', 'blame', 'grep', 'rev-parse', 'ls-files', 'add', 'commit'}
 REGISTRY_READS = {'show', 'resolve', 'record'}  # they read or write the local registry files and reach nothing
+# Programs that stay under the check but never run a file another part of the command wrote.
+RUNS_NO_FILE = {'mkdir', 'rm', 'touch', 'chmod'}
 SUBSTITUTED = 'SUBSTITUTED_TEXT'  # stands for the output of a substitution that reaches nothing
 CLI_WORD = r'(?:^|[\s;&|(`$])(?:\S*/)?%s(?=\s|$)'
 
@@ -1250,9 +1253,10 @@ def offline_python(words):
         return False
     nodes = (ast.Module, ast.Expr, ast.Assign, ast.Name, ast.Load, ast.Store, ast.Constant,
              ast.Call, ast.Attribute, ast.keyword, ast.ImportFrom, ast.alias, ast.List, ast.Tuple,
-             ast.Dict, ast.BinOp, ast.Add, ast.Subscript, ast.Slice)
+             ast.Dict, ast.BinOp, ast.Add, ast.Subscript, ast.Slice, ast.For, ast.With, ast.withitem,
+             ast.Assert, ast.Compare, ast.Eq, ast.NotEq, ast.In, ast.NotIn, ast.Gt, ast.GtE)
     assigned = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)}
-    safe_names = {'print', 'Path', 'str', 'len'}
+    safe_names = {'print', 'Path', 'str', 'len', 'open'}
     if assigned & (set(vars(builtins)) | safe_names):
         return False
     for node in ast.walk(tree):
@@ -1267,9 +1271,10 @@ def offline_python(words):
             return False
         if isinstance(node, ast.Call):
             call = node.func
-            if isinstance(call, ast.Name) and call.id in {'print', 'Path', 'str', 'len'}:
+            if isinstance(call, ast.Name) and call.id in safe_names:
                 continue
-            if isinstance(call, ast.Attribute) and call.attr in {'read_text', 'write_text', 'replace', 'split', 'join'}:
+            if isinstance(call, ast.Attribute) and call.attr in {'read_text', 'write_text', 'replace', 'split', 'join',
+                                                                 'read', 'write', 'count'}:
                 continue
             return False
     return True
@@ -1279,12 +1284,13 @@ HEREDOC_START = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_]\w*)\1")
 
 
 def strip_data_heredocs(command):
-    """COMMAND without the bodies of heredocs `cat` writes to a file: text, never a request.
+    """(COMMAND without the heredoc bodies that are only data, True when a file edit was left out).
 
-    Only a quoted delimiter, or a body with no command substitution, is literal; any other consumer
-    (an interpreter, a shell) keeps its body, since that body is the code that runs.
+    Data: what `cat` writes, and Python on stdin that offline_python proves only edits files. Only a quoted
+    delimiter, or a `cat` body with no command substitution, is literal; any other consumer (an interpreter, a
+    shell) keeps its body, since that body is the code that runs.
     """
-    lines, out, i = command.split('\n'), [], 0
+    lines, out, i, edited = command.split('\n'), [], 0, False
     while i < len(lines):
         line = lines[i]
         out.append(line)
@@ -1296,13 +1302,21 @@ def strip_data_heredocs(command):
         if end is None:
             continue
         body = '\n'.join(lines[i:end])
-        consumer = re.split(r'[;&|(]', line[:start.start()])[-1].split()
+        head = re.split(r'[;&|(]', line[:start.start()])[-1]
+        consumer = head.split()
         while consumer and re.match(r'^[A-Za-z_][A-Za-z0-9_]*=', consumer[0]):
             consumer.pop(0)
-        literal = bool(start[1]) or not any(mark in body for mark in ('$(', '`'))
-        if consumer and Path(consumer[0]).name == 'cat' and literal:
+        if not consumer:
+            continue
+        name = Path(consumer[0]).name
+        if name == 'cat' and (start[1] or not any(mark in body for mark in ('$(', '`'))):
+            out[-1] = line[:start.start()] + '<<.' + line[start.end():]  # a second pass must not pair it again
             i = end + 1
-    return '\n'.join(out)
+        elif (name in {'python', 'python3'} and start[1] and set(consumer[1:]) <= {'-', '-I'}
+              and offline_python([name, '-c', body])):
+            out[-1] = line[:start.start() - len(head)] + ' true ' + line[start.end():]
+            i, edited = end + 1, True
+    return '\n'.join(out), edited
 
 
 def sed_executes(words):
@@ -1356,7 +1370,53 @@ def takes_text(words):
     return Path(words[0]).name in {'echo', 'printf'} or (Path(words[0]).name == 'git' and words[1:2] == ['commit'])
 
 
-def quiet_commands(command):
+def unwrapped(words):
+    """WORDS without a leading `timeout <time>` or `nice`, which only run what follows them."""
+    while words:
+        name = Path(words[0]).name
+        if name == 'timeout' and len(words) > 2 and re.fullmatch(r'\d+[smhd]?', words[1]):
+            words = words[2:]
+        elif name == 'nice' and len(words) > 1:
+            words = words[3:] if words[1] == '-n' else words[1:]
+        else:
+            break
+    return words
+
+
+def offline_filter(words):
+    """True when an OFFLINE_COMMANDS call only reads and prints: `rg --pre` runs a program, `sort -o` writes a file."""
+    name = Path(words[0]).name
+    if name == 'rg':
+        return not any(word.startswith('--pre') for word in words[1:])
+    if name == 'sort':
+        return not any(word.startswith(('--output', '--compress-program')) or re.match(r'-[A-Za-z]*o', word)
+                       for word in words[1:])
+    return name in OFFLINE_COMMANDS
+
+
+def runs_no_file(words):
+    """True when this call cannot execute what the command wrote: a syntax check, a file chore or a GitHub read."""
+    name, rest = Path(words[0]).name, words[1:]
+    return (name in RUNS_NO_FILE
+            or ((name in {'bash', 'sh', 'zsh'} and rest[:1] == ['-n'] or name == 'node' and rest[:1] == ['--check'])
+                and not any(word.startswith(('-', '+')) for word in rest[1:]))  # `--require` would run a file
+            or (name in {'python', 'python3'} and [w for w in rest if w != '-I'][:2] == ['-m', 'py_compile'])
+            or (name == 'gh' and rest[:1] in (['pr'], ['run'], ['issue']) and rest[1:2] in (['view'], ['list'], ['checks'])))
+
+
+def writes_a_file(tokens):
+    """True when an output or input redirection can carry one command's text to a file another runs."""
+    for i, token in enumerate(tokens):
+        if not token or not set(token) <= set('<>&|') or not set(token) & set('<>'):
+            continue
+        following = tokens[i + 1] if i + 1 < len(tokens) else ''
+        if following == '/dev/null' or (token.endswith('&') and re.fullmatch(r'\d+|-', following)):
+            continue
+        return True
+    return False
+
+
+def quiet_commands(command, edited=False):
     """Return executable segments; substitutions or an unparsed shell retain conservative checking."""
     # A quoted delimiter proves the shell does not evaluate the Python text. Match the WHOLE command
     # so a suffix cannot borrow this exception; the AST proof rejects imports/calls that reach a network.
@@ -1366,10 +1426,11 @@ def quiet_commands(command):
         return []
     # A notes or file write through `cat <<EOF` is data; every fallback below still returns the
     # ORIGINAL command, so a later `bash written.sh` sees the written text.
-    text = strip_data_heredocs(command)
+    text, left_out = strip_data_heredocs(command)
+    edited = edited or left_out  # carried into the pass over the text without substitutions
     if '$(' in text:
         plain = offline_substitutions(text)
-        left = [(command, None)] if plain is None else quiet_commands(plain)
+        left = [(command, None)] if plain is None else quiet_commands(plain, edited)
         # A command that is left and saw the text, or may run a file with it, is judged on the whole command.
         return [(command, None)] if any(kind is None or SUBSTITUTED in said for said, kind in left) else left
     if any(mark in text for mark in ('$(', '`', '<(', '>(', '/dev/tcp/', '/dev/udp/')):
@@ -1399,6 +1460,7 @@ def quiet_commands(command):
             pending_pipe = False
     assignments = []
     result = []
+    runs_a_file = False
     for segments in pipelines:
         pipeline_text = ' | '.join(' '.join(words) for words in segments)
         for words in segments:
@@ -1409,26 +1471,26 @@ def quiet_commands(command):
             executable = Path(words[0]).name
             if any(SUBSTITUTED in word for word in words) and not takes_text(words):
                 result.append((' '.join(assignments + [pipeline_text]), None))
+                runs_a_file = True
                 continue
             # Only the guarded invocation delegates its window check. Unknown pipeline consumers
             # keep the producer text, so a pipe cannot move a second service call outside the wait.
             guarded = registry_wait(words)
             offline_pipe = all(other is words or
-                               (other and Path(other[0]).name in OFFLINE_COMMANDS and
-                                not (Path(other[0]).name=='rg' and any(w.startswith('--pre') for w in other[1:])))
+                               (other and offline_filter(other))
                                for other in segments)
             if guarded and segments[0] is words and offline_pipe:
                 result.append((' '.join(assignments+[pipeline_text]),guarded))
                 continue
             if words[:1]==['do']:
                 words=words[1:]
-                executable=Path(words[0]).name if words else ''
+            words = unwrapped(words)
+            executable = Path(words[0]).name if words else ''
             if executable=='cd' and len(words)==2 and not any(c in words[1] for c in '<>'):
                 continue
             if words==['done']:
                 continue
-            if executable in OFFLINE_COMMANDS and not (
-                    executable == 'rg' and any(word.startswith('--pre') for word in words[1:])):
+            if words and offline_filter(words):
                 continue
             git_hook = any(word in {'--ext-diff', '--textconv'} for word in words[1:]) or any(
                 assignment.startswith(('GIT_EXTERNAL_DIFF=', 'GIT_CONFIG', 'GIT_PAGER=', 'PAGER=', 'GIT_EDITOR=', 'EDITOR=', 'VISUAL='))
@@ -1440,17 +1502,44 @@ def quiet_commands(command):
             if executable in {'python', 'python3'} and offline_python(words):
                 continue
             call = words[1:] if executable in {'python', 'python3'} else words
-            if len(call) > 1 and Path(call[0]).name == 'connector_registry.py' and call[1] in REGISTRY_READS:
+            if len(call) > 1 and Path(call[0]).name == 'connector_registry.py' and (
+                    call[1] in REGISTRY_READS or ('--help' in call[2:] and '--' not in call)):
                 continue
             # A consumer can execute a producer's text (bash, xargs, node, etc.). Never discard that
             # marker merely because its producer is offline; entirely offline pipelines still pass.
             result.append((' '.join(assignments + [pipeline_text]), executable))
-    if any(executable!='for' and not isinstance(executable,tuple) for _,executable in result) and any(
-            token and all(char in '<>' for char in token) for token in tokens):
+            if executable != 'for' and not (words and runs_no_file(words)):
+                runs_a_file = True
+    if runs_a_file and (edited or writes_a_file(tokens)):
         # Redirections can write an offline producer's text to a script a later command executes.
         # Without a shell dataflow proof, preserve the whole command when it has an unknown consumer.
         return [(command, None)]
     return result
+
+
+def shell_strings(command):
+    """What each `sh -c '...'` statement of COMMAND runs, judged as a command of its own.
+
+    A whole command that is judged as typed hides the first word of such a string behind its quote, so this only adds
+    to what is checked."""
+    try:
+        lexer = shlex.shlex(strip_data_heredocs(command)[0], posix=True, punctuation_chars=';&|()<>\n')
+        lexer.whitespace = ' \t\r'
+        tokens = list(lexer)
+    except ValueError:
+        return []
+    found, words = [], []
+    for token in tokens + [';']:
+        if not (token and all(char in ';&|()\n' for char in token)):
+            words.append(token)
+            continue
+        while words and (words[0] in {'do', 'then', 'else'} or re.match(r'^[A-Za-z_][A-Za-z0-9_]*=', words[0])):
+            words = words[1:]
+        words = unwrapped(words)
+        if len(words) > 2 and Path(words[0]).name in {'bash', 'sh', 'zsh'} and words[1] in {'-c', '-lc'}:
+            found += quiet_commands(words[2])
+        words = []
+    return found
 
 
 def command_marks(route):
@@ -1470,7 +1559,9 @@ LOCAL_CLI = {'supabase': {
     'subcommands': {('start',), ('stop',), ('status',), ('init',), ('help',), ('migration', 'new'),
                     ('migration', 'up'), ('functions', 'serve'), ('functions', 'new'), ('db', 'reset'),
                     ('db', 'diff'), ('db', 'lint'), ('db', 'start'), ('test', 'db')},
-    'remote_flags': ('--linked', '--project-ref', '--project-id')}}
+    'remote_flags': ('--linked', '--project-ref', '--project-id'),
+    'value_flags': ('--workdir', '--network-id', '--profile', '--dns-resolver', '--output', '-o', '--output-format',
+                    '--agent')}}
 
 
 def cli_stays_local(cli, rest):
@@ -1478,7 +1569,8 @@ def cli_stays_local(cli, rest):
     local = LOCAL_CLI.get(cli)
     if not local:
         return False
-    words = re.split(r'[;&|)\n]', rest, maxsplit=1)[0].split()
+    plain = re.sub(r'(?:(?<=\s)\d ?)?[<>]+&? ?[^\s;&|()<>]*', ' ', rest)  # a redirection is no argument
+    words = re.split(r'[;&|)\n]', plain, maxsplit=1)[0].split()
     if any(word.split('=')[0] in local['remote_flags'] for word in words):
         return False
     for i, word in enumerate(words):
@@ -1486,11 +1578,16 @@ def cli_stays_local(cli, rest):
             value = word.partition('=')[2] or (words[i + 1] if i + 1 < len(words) else '')
             if not LOCAL_TARGET.search(value):
                 return False
-    path = []
+    path, value = [], False
     for word in words:
         if word.startswith('-'):
-            break
-        path.append(word)
+            if path:
+                break
+            value = word in local['value_flags']  # a global flag before the subcommand
+        elif value:
+            value = False
+        else:
+            path.append(word)
     return not path or '--local' in words or any(tuple(path[:len(sub)]) == sub for sub in local['subcommands'])
 
 
@@ -1499,24 +1596,106 @@ IN_CONTAINER = re.compile(r'(?:^|[;&|({\n]|\b(?:do|then|else)\s)\s*(?:\S*/)?dock
                           r'(?:\s+(?:-[it]+|(?:-u|--user|-w|--workdir)[ =]\S+))*\s+(?!-)[^\s;&|<>]+$')
 
 
+# One shell word or separator; a quoted string is one unit, so its `;` or newline separates nothing.
+QUOTED = r"""'[^']*'|"(?:\\.|[^"\\])*\""""
+# libpq connects by URI only with these two schemes; an app's own `name://` link is not a database.
+REMOTE_DATABASE = re.compile(r'''postgres(?:ql)?://(?!(?:[^/\s"'@]*@)?(?:localhost|127\.0\.0\.1|\[::1\])'''
+                             r'''(?::(?:\d+|\$\{?\w+\}?))?(?=[/"'\s?;)]|$))''')
+REMOTE_HOST_FLAG = re.compile(r'''(?:^|\s)(?:-h|--host)(?:\s+|=)?(?!["']?(?:localhost|127\.0\.0\.1|::1)\b)["']?[A-Za-z0-9$]'''
+                              r'''|(?:host|hostaddr|service)\s*=\s*(?!["']?(?:localhost|127\.0\.0\.1|::1)\b)''')
+# What can move a loopback address or a session to another server.
+REDIRECTS_PSQL = re.compile(r'PGHOSTADDR|PGSERVICE|\\c(?:onnect)?\s|\bssh\b[^\n;|&]*\s-\w*L|port-forward|sql[-_]proxy')
+
+
+def call_words(rest):
+    """The words of the call whose arguments start REST, quotes kept, up to the next separator; redirections left out."""
+    rest = re.sub(r'\\\n', ' ', rest)
+    words, word = [], ''
+    for token in re.findall(QUOTED + r"""|\d?>&\d|\d?[<>]+|[;&|\n)]|\s|[^'"\s;&|<>)]+|.""", rest):
+        if token in {';', '&', '|', '\n', ')'}:
+            break
+        if token.isspace() or re.fullmatch(r'\d?[<>]+|\d?>&\d', token):
+            words.append(word)
+            word = ''
+            if re.fullmatch(r'\d?[<>]+', token):
+                words.append('>')
+        else:
+            word += token
+    words = [w for w in words + [word] if w]
+    return [w for i, w in enumerate(words) if w != '>' and (not i or words[i - 1] != '>')]
+
+
+def psql_names_loopback(command, rest):
+    """True when the psql call whose arguments start REST names a loopback server itself and nothing can move it."""
+    if REDIRECTS_PSQL.search(command):
+        return False
+    words, proven, i = call_words(rest), False, 0
+    loopback = {'localhost', '127.0.0.1', '::1'}
+    while i < len(words):
+        word = words[i]
+        flag, equals, value = word.partition('=')
+        i += 1
+        text_flag = flag in {'-f', '--file', '-c', '--command', '-o', '--output', '-v', '--set', '--variable',
+                             '-p', '--port', '-U', '--username', '-F', '-R', '-P'}
+        if text_flag:  # one quoted or plain word that never names the server
+            if not equals:
+                value, i = words[i] if i < len(words) else '', i + 1
+            if (re.search(r"""(?<!\\)[$`]""", re.sub(QUOTED, '', value)) or REMOTE_DATABASE.search(value)
+                    or REMOTE_HOST_FLAG.search(value)):
+                return False
+            continue
+        if flag in {'-h', '--host'} or re.match(r'-h.', word):
+            if flag in {'-h', '--host'} and not equals:
+                value, i = words[i] if i < len(words) else '', i + 1
+            elif not equals:
+                value = word[2:]
+            if value.strip('"\'') not in loopback:
+                return False
+            proven = True
+            continue
+        if re.fullmatch(r'-[AXtqbaeEHxwW1ln]+|--[a-z-]+', word):
+            continue
+        if flag in {'-d', '--dbname'}:
+            if not equals:
+                value, i = words[i] if i < len(words) else '', i + 1
+            word = value
+        elif word.startswith('-'):
+            return False
+        word = word.strip('"\'')
+        if re.match(r'postgres(?:ql)?://', word):
+            if re.search(r'[$`]', word) or REMOTE_DATABASE.search(word) or re.search(r'host\w*=|service=', word):
+                return False
+            proven = True
+        elif not re.fullmatch(r'[A-Za-z0-9_.-]+', word):
+            return False
+    return proven
+
+
 def without_local_psql(command):
-    """COMMAND with each psql that runs in a container of this machine against that container's own database renamed.
+    """COMMAND with each psql proven to stay on this machine renamed: in a local container against its own database,
+    or naming a loopback server itself.
 
     Judged on the command as typed, its quotes included. A host, a URL, a service or a value that cannot be read here
     makes it a possible production read, and it stays."""
-    if re.search(r'DOCKER_(?:HOST|CONTEXT)|docker\s+context', command):
-        return command
     elsewhere = re.compile(r'(?:^|\s)(?:-\w*h|--host)|host\w*\s*=|service\s*=|://')
+    containers = not re.search(r'DOCKER_(?:HOST|CONTEXT)|docker\s+context', command)
 
-    def local(match):
-        args = re.sub(r"""'[^']*'|"[^"$`]*\"""", lambda q: q[0] if elsewhere.search(q[0]) else "''", command[match.end():])
+    def in_container(match):
+        args = re.sub(QUOTED, lambda q: q[0] if elsewhere.search(q[0]) or (q[0][0] == '"' and re.search(r'[$`]', q[0]))
+                      else "''", command[match.end():])
         args = re.split(r'[;&|\n]', args, maxsplit=1)[0]
         args = re.sub(r'\d?[<>]+\s*(?:"[^"]*"|\S+)', ' ', args)
-        if '"$@"' in args and '://' not in command:
+        if '"$@"' in args and ('://' not in command or not (
+                REMOTE_DATABASE.search(command) or REMOTE_HOST_FLAG.search(command)
+                or re.search(r'\$\{?\w*(?:DATABASE|POSTGRES|PGRO|PG_)\w*', command))):
             args = args.replace('"$@"', '')
-        return bool(IN_CONTAINER.search(command[:match.start()])) and not elsewhere.search(args) and not re.search(r'[$`]', args)
+        return (containers and bool(IN_CONTAINER.search(command[:match.start()]))
+                and not elsewhere.search(args) and not re.search(r'[$`]', args))
 
-    return re.sub(CLI_WORD % 'psql', lambda m: m[0].replace('psql', 'container-sql') if local(m) else m[0], command)
+    def local(match):
+        return in_container(match) or psql_names_loopback(command, command[match.end():])
+
+    return re.sub(CLI_WORD % 'psql', lambda m: m[0].replace('psql', 'local-sql') if local(m) else m[0], command)
 
 
 # A folder that shares the program's name, as an argument of a program that only takes paths and prints none of them
@@ -1524,8 +1703,19 @@ def without_local_psql(command):
 PATH_ONLY = re.compile(r'(?:^|[;&|(\n])\s*(?:git(?:\s+-C\s+[\w./~-]+)?\s+(?:add|commit|mv|rm|restore)|cd|mkdir|cp|mv|rm)\s(?:[^;&|\n`$<>()]|\$\w+)*')
 
 
+# What follows `--` of a git read is a path, also inside `bash -c '...'`.
+GIT_PATHS = re.compile(r"""((?:^|[;&|(\n]|\b(?:bash|sh)\s+-l?c\s+['"])\s*(?:(?:timeout|nice)\s+(?:-n\s*)?\d+[smh]?\s+)?"""
+                       r"""git(?:\s+-C\s+[\w./~-]+)?\s+(?:grep|log|diff|show|ls-files)\s"""
+                       r"""(?:'[^'\n]*'|"[^"$`\n]*"|\$\w+|[^;&|\n`$<>()'"])*?\s--)((?:[ \t]+(?:'[^'\n]*'|[\w./:!*^-]+))+)""")
+JS_IMPORT = re.compile(r'\bimport\s*\{[^{}]*\}\s*from\b')
+
+
 def without_paths(cli, text):
-    """TEXT with CLI blanked where it can only be a path."""
+    """TEXT with CLI blanked where it can only be a path or an imported name."""
+    bare = r'(?<=[\s{,])%s(?=[\s,}]|$)' % re.escape(cli)
+    text = JS_IMPORT.sub(lambda m: re.sub(bare, 'a-name', m[0]), text)
+    text = GIT_PATHS.sub(lambda m: m[1] + re.sub(r"'[^']*'|" + bare, lambda w: w[0] if w[0][0] == "'" else 'a-folder', m[2]),
+                         text)
     return PATH_ONLY.sub(lambda m: re.sub(r'(?<=\s)%s(?=\s|$)' % re.escape(cli), 'a-folder', m[0]), text)
 
 
@@ -1564,6 +1754,16 @@ def mark_reaches(kind, text, candidate, hosts):
     return names_host(text, candidate)
 
 
+def way_on(route):
+    """One line naming the shortest allowed way, so nobody tries variants."""
+    real = ('`python3 ~/.agents/bin/connector_registry.py run --wait %s %s -- <command>` as its own command'
+            % (route['provider'], route['route'])
+            if secret_location(route) else 'the same command after that minute')
+    return ('Allowed way: for the real call, %s; for a local stack, write the target out (`psql -h 127.0.0.1`, '
+            '`docker exec <container> psql`, `supabase ... --local`); for text only, the Edit tool. '
+            'Never reach the same data another way.' % real)
+
+
 def command_quiet(command, cwd, remote=None, roots=None, identity=None, at=None):
     """The deny message for a shell COMMAND that reaches a route inside its quietWindow, else ''.
 
@@ -1573,7 +1773,8 @@ def command_quiet(command, cwd, remote=None, roots=None, identity=None, at=None)
     """
     if not command:
         return ''
-    commands = quiet_commands(without_local_psql(command))
+    masked = without_local_psql(command)
+    commands = quiet_commands(masked) + shell_strings(masked)
     if not commands:
         return ''
     roots = load_all(identity) if roots is None else roots
@@ -1597,8 +1798,7 @@ def command_quiet(command, cwd, remote=None, roots=None, identity=None, at=None)
                           if wrapper != ('registry-wait',route['provider'],route['route']))
                 if hit:
                     return quiet_message('This command reaches %s (its %s %s)' % (
-                        route.get('_label') or route['id'], kind, text), window, resume, at,
-                        hint='Do other work meanwhile; never reach the same data another way.')
+                        route.get('_label') or route['id'], kind, text), window, resume, at, hint=way_on(route))
     return ''
 
 

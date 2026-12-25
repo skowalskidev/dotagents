@@ -41,13 +41,13 @@ class Module(unittest.TestCase):
     def test_the_existing_ruled_out_gate_still_refuses_without_execution(self):
         import machine_allocator
         for caller in (herdr.run_process, machine_allocator.run_hc):
-            with patch("machine_allocator.ruled_out", return_value={"box"}), patch.object(herdr.subprocess, "run") as run:
+            with patch("machine_allocator.read_registry", return_value={"machines": [{"name": "box", "herdr": "box", "runs": ["none"]}]}), patch.object(herdr.subprocess, "run") as run:
                 r = caller(["hc", "send", "box/t2", "hi"])
                 self.assertEqual((r.returncode, r.stderr), (125, machine_allocator.SKIPPED))
                 with self.assertRaises(subprocess.CalledProcessError):
                     caller(["hc", "exec", "--on", "box", "--", "true"], check=True)
                 run.assert_not_called()
-        with patch("machine_allocator.ruled_out", side_effect=OSError("unknown")), patch.object(herdr.subprocess, "run") as run:
+        with patch("machine_allocator.read_registry", side_effect=OSError("unknown")), patch.object(herdr.subprocess, "run") as run:
             self.assertEqual(herdr.run_process(["hc", "get", "box/t2"]).returncode, 125)
             run.assert_not_called()
 

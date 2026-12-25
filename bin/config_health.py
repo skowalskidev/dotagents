@@ -34,6 +34,10 @@ WHAT IT CHECKS (stdlib only, read-only apart from the event log, about 1 s; `dee
              work queue holding more than STALE_ROWS_MAX rows marked running for over a day.
   checks     the check on Simon's open asks with no good run in CHECK_SILENT_S while work went on, and the plan check
              with only failed looks in a day.
+  behaviour  a config landing whose changed clauses, or the two working ones picked with it, no reader marked within 24 h,
+             or a "not seen yet" whose date passed; session-line also tells the config lead each such result once
+             (references/contracts-and-outcomes.md § Works in real use).
+  setting    `sleepPlacement.timeZone` missing on a machine where the quiet reports are on (bin/quiet_reports.py).
   deep       COMMANDS: a status command that no longer exits 0; an observation part that returned no pass or fail
              reading in 24 h; and `claude mcp get` on each server the event log names, because a server that failed
              some session starts but connects now is not broken (below MCP_FLAKY_SESSIONS a day).
@@ -204,16 +208,23 @@ def static_findings() -> list[dict]:
         except (OSError, ValueError):
             out.append({"part": _short(str(f)), "kind": "settings", "why": "not valid JSON", "owner": _owner(str(f))})
             continue
-        if config_events.BASH_GUARDS in json.dumps(hooks):  # expand() shows the guards in its place
-            for part in config_events.BASH_RUNNER:
-                hit = check_command(str(f.parent / part))
-                if hit:
-                    out.append({"part": part, "kind": "hook (PreToolUse)", "why": hit[1], "owner": "config"})
+        wired = [entry for entry in config_events.BASH_LISTS if entry in json.dumps(hooks)]
+        for part in [*wired, "hooks/bash-guards.py"] if wired else []:  # expand() shows the guards in their place
+            hit = check_command(str(f.parent / part))
+            if hit:
+                event = "PostToolUse" if part == config_events.BASH_AFTER else "PreToolUse"
+                out.append({"part": part, "kind": f"hook ({event})", "why": hit[1], "owner": "config"})
         try:
             hooks = config_events.expand(hooks, f.parent)
         except (OSError, ValueError, KeyError):
-            out.append({"part": "contracts/bash_guards.json", "kind": "hook (PreToolUse)", "why": "missing or not valid JSON, "
-                        "so no Bash guard runs", "owner": "config"})
+            for entry in wired:
+                try:
+                    config_events.guard_handlers(f.parent, entry)
+                except (OSError, ValueError, KeyError):
+                    after = entry == config_events.BASH_AFTER
+                    out.append({"part": config_events.BASH_LISTS[entry], "kind": f"hook ({'PostToolUse' if after else 'PreToolUse'})",
+                                "why": "missing or not valid JSON, so no " + ("check runs after a Bash call" if after else "Bash guard runs"),
+                                "owner": "config"})
         for event, groups in hooks.items():
             for g in groups or []:
                 for h in g.get("hooks") or []:
@@ -421,6 +432,20 @@ def check_findings(now: float | None = None) -> list[dict]:
     return out
 
 
+def quiet_findings() -> list[dict]:
+    """Without the Orchestrator's timezone the summary windows cannot be judged: every SUMMARY passes and no reminder comes."""
+    try:
+        rules = json.loads((REPO / "contracts" / "agent_roles.json").read_text())["messages"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    import quiet_reports
+    if not quiet_reports.enabled(rules) or quiet_reports.zone():
+        return []
+    return [{"part": "sleepPlacement.timeZone in identity.local.json", "kind": "missing setting", "owner": "config",
+             "why": "not set, or no timezone name: here a SUMMARY passes at any hour and no sender is reminded of its kept reports; "
+                    "outcome: one summary per window. Set it to the Orchestrator's zone, for example Asia/Tokyo"}]
+
+
 def observation_findings(now: float | None = None) -> list[dict]:
     """Observation parts sampled all day that never returned a pass or fail: nobody is watching them."""
     now, seen = now or _now(), {}
@@ -532,6 +557,77 @@ def adherence_findings(now: float | None = None) -> list[dict]:
              "why": "KPI " + ", ".join(f"{k} {kpi.TEN[k - 1]}" for k in missed) + " missed two days running, no landed repair"}]
 
 
+def outcomes_path() -> Path:
+    return Path(os.environ.get("AGENT_OUTCOME_STATE") or REPO / "state" / "outcomes.json")
+
+
+def behaviour_gaps(now: float | None = None) -> list[dict]:
+    """The overdue behaviour checks of the config landings, from this config's own two stores."""
+    import outcome_verification
+    outcomes = outcomes_path()
+    rows = Path(os.environ.get("AGENT_AUDITOR_STATE") or REPO / "state" / "auditor") / "clauses.json"
+    try:
+        records = json.loads(outcomes.read_text(encoding="utf-8"))
+        rows = json.loads(rows.read_text(encoding="utf-8")) if rows.exists() else {}
+    except (OSError, ValueError):
+        return []
+    return [g for g in outcome_verification.behaviour_gaps(records, rows, now or _now()) if g["overdue"]]
+
+
+def behaviour_findings(now: float | None = None) -> list[dict]:
+    """KPIS.md 4: what a landing changed and nobody read in real use, one line for all of them."""
+    gaps = behaviour_gaps(now)
+    if not gaps:
+        return []
+    shas = list(dict.fromkeys(g["sha"][:8] for g in gaps))
+    named = list(dict.fromkeys(f"{g['id']} {g['why']}".strip() for g in gaps))
+    return [{"part": "kpi:real-use-after-landing", "kind": "unread landing", "owner": "config",
+             "why": f"{len(shas)} landing(s) unread, oldest {shas[0]}: {', '.join(named[:6])}"
+                    + (f" and {len(named) - 6} more" if len(named) > 6 else "")
+                    + "; a reader who did not build them marks each (ask_audit.py works due)"}]
+
+
+def tell_unread(send=None, now: float | None = None) -> int:
+    """Tell the config lead each overdue result once. Claimed on the landing's row first, so two session starts do not both
+    send; given back when nobody was there. Returns how many were told."""
+    import outcome_verification
+    gaps = [g for g in behaviour_gaps(now) if g["key"] not in g["told"]]
+    if not gaps or outcome_verification.state_path() != outcomes_path():
+        return 0  # a throwaway config reads its own store and never writes the machine's
+
+    def keep(add: bool) -> bool:
+        with outcome_verification.transaction(skip_busy=True) as data:
+            if data is None:
+                return False
+            for g in gaps:
+                check = data.get(g["record"], {}).get("real_use")
+                if check is None:
+                    return False
+                check["told"] = [k for k in check.get("told", []) if k != g["key"]] + ([g["key"]] if add else [])
+        return True
+    if not keep(True):
+        return 0
+    lines = "\n".join(f"- {g['sha'][:8]}: {g['id']} {g['why']}" + (f"; shows when: {g['event']}" if g["event"] else "")
+                      for g in gaps[:12])
+    message = ("[from config health] A config landing changed behaviour and nobody read it in real use (KPIS.md 4). Give "
+               "each to a reader who did not build it; it records `python3 ~/.agents/bin/ask_audit.py works mark <id> "
+               "pass|fail|unseen --by <its session> --evidence <place>` with --at <when> or, unseen, --until <date>.\n" + lines
+               + ("\nAll of them: ask_audit.py works due" if len(gaps) > 12 else ""))
+    try:
+        if send is None:
+            import ask_audit
+
+            def send(text):
+                return ask_audit.role_send(ask_audit.CONFIG, "config", text, wake=False)
+        reached = send(message)
+    except (Exception, SystemExit):  # noqa: BLE001 - the health line stands; the next scan tries again
+        reached = False
+    if not reached:
+        keep(False)
+        return 0
+    return len(gaps)
+
+
 def scan(hours: float = HOURS, budget_s: float | None = None, deep: bool = False) -> dict:
     """Every check; `deep` adds the ones that start a process (seconds, so never at session start). The checks run
     unlocked; the result is merged under the lock, so a claim made or an item found meanwhile is kept."""
@@ -553,7 +649,7 @@ def scan(hours: float = HOURS, budget_s: float | None = None, deep: bool = False
 
 def _quick_findings() -> list[dict]:
     """The checks that read only files and one job list: cheap and definitive, so fresh at every session start."""
-    return [{**f, "quick": True} for f in static_findings() + effort_findings() + outcome_findings() + check_findings() + job_findings() + adherence_findings()]
+    return [{**f, "quick": True} for f in static_findings() + effort_findings() + outcome_findings() + check_findings() + quiet_findings() + job_findings() + adherence_findings() + behaviour_findings()]
 
 
 @contextlib.contextmanager
@@ -721,7 +817,9 @@ def main(argv=None) -> int:
     except Exception as exc:  # noqa: BLE001 - a broken checker must say so, never stay silent
         out = f"CONFIG BROKEN: bin/config_health.py itself failed ({type(exc).__name__}: {exc})"
     if out:
-        print(out)
+        print(out, flush=True)
+    with contextlib.suppress(Exception):
+        tell_unread()
     return 0
 
 

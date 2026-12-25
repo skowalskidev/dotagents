@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Share an existing Next dev + API stack in this orchestrator turn. No worker relay."""
+"""Share an existing Next dev + API stack in this orchestrator turn. No worker relay.
+
+`open` puts the current scenario of a running walk on Simon's phone: `phone_preview.py open --help`."""
 from __future__ import annotations
 
 import argparse
 import importlib
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -12,11 +15,14 @@ import signal
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
+import urllib.parse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import supervisor
 import atomic_file
+import scenario_preconditions
 
 HOME = Path(__file__).resolve().parents[1]
 
@@ -293,7 +299,253 @@ class Preview:
         self.args.state.unlink()
 
 
+# ---- open: the scenario on the phone itself ----
+OPEN_HELP = """Open the current scenario on Simon's phone and check that the part that counts is on screen.
+
+Needs a running walk (scenario_preconditions.py begin-walk). The scenario's row in its table says what is under test:
+  "phone": {"server": "<test address>", "app": "<bundle id or package, only for a native app>"}
+A web page opens server + the step's route in the phone's own browser; a native app opens at the step's route when that
+is a link, else at its start. The command opens, takes a picture and reads it. It has no tap, typing, unlock or setting.
+Exit 0: shown, the `Say:` line is the one for Simon. 1: refused. 3: the `Ask:` line is his. 4: not proven on screen."""
+BROWSER = {'ios': 'com.apple.mobilesafari', 'android': 'com.android.chrome'}
+PHONE_OWN = ('com.apple.', 'com.android.', 'com.google.android.')  # Settings, Messages, the stores: never under test
+WALK_LIVE_MIN = 60  # every handed step rewrites the walk's record, so an older one is a test nobody is doing now
+SHOW_SECONDS = 20  # a cold page load on a dev server; the picture is taken again until then
+REFUSED, ASK, UNPROVEN = 1, 3, 4
+# macOS reads the words in the picture with its own Vision framework; nothing to install, nothing leaves the Mac.
+READ_PICTURE = """ObjC.import('Vision');
+function run(argv) {
+  const request = $.VNRecognizeTextRequest.alloc.init;
+  request.automaticallyDetectsLanguage = true;
+  const picture = $.NSURL.fileURLWithPath(argv[0]);
+  const handler = $.VNImageRequestHandler.alloc.initWithURLOptions(picture, $.NSDictionary.dictionary);
+  if (!handler.performRequestsError($.NSArray.arrayWithObject(request), null)) throw new Error('not read');
+  const lines = [];
+  for (let i = 0; i < request.results.count; i++)
+    lines.push(request.results.objectAtIndex(i).topCandidates(1).objectAtIndex(0).string.js);
+  return lines.join('\\n');
+}"""
+
+
+class Stop(Exception):
+    def __init__(self, code, text):
+        super().__init__(text)
+        self.code = code
+
+
+def test_address(host):
+    """True for a host only this machine, its private network or the tailnet can reach; any public host may be production."""
+    host = (host or '').rstrip('.').lower()
+    try:
+        ip = ipaddress.ip_address(host)
+        return ip.is_private or ip in ipaddress.ip_network('100.64.0.0/10')  # the tailnet's own range
+    except (ValueError, TypeError):
+        return bool(host) and ('.' not in host or host.endswith(('.ts.net', '.local', '.localhost')))
+
+
+def web_addresses(text):
+    """Every web address in a link, one wrapped inside another link's query included."""
+    found = set()
+    for _ in range(4):
+        found.update(re.findall(r'(?=(https?://[^\s"\'<>]+))', text, re.I))
+        text = urllib.parse.unquote(text)
+    return found
+
+
+def origin(url):
+    parts = urllib.parse.urlsplit(url)
+    return parts.scheme.lower(), parts.hostname, parts.port
+
+
+def scenario_target(args, now=None):
+    """(app, link or None) of the walk running in this session, or Stop. Reads files only; no phone is touched."""
+    context = scenario_preconditions.walk_context_path(Path.cwd(), args.session_id)
+    try:
+        age = (time.time() if now is None else now) - context.stat().st_mtime
+        walk = json.loads(context.read_text())
+        if walk['session_id'] != args.session_id:
+            raise ValueError('another session')
+        row = json.loads(Path(walk['table']).read_text())[walk['scenario']]
+    except (OSError, ValueError, KeyError, TypeError):
+        raise Stop(REFUSED, 'no test is running in this session; scenario_preconditions.py begin-walk starts one') from None
+    if age > WALK_LIVE_MIN * 60:
+        raise Stop(REFUSED, f'no step of this test in the last {WALK_LIVE_MIN} minutes; begin the walk again once he is testing')
+    try:
+        phone, route = row['phone'], row['steps'][args.step]['route']
+        server, app = phone['server'], phone.get('app') or BROWSER[args.platform]
+        if not all(isinstance(value, str) for value in (route, server, app)):
+            raise TypeError('text expected')
+    except (KeyError, TypeError, AttributeError):
+        raise Stop(REFUSED, 'the scenario needs this step\'s route and "phone": {"server": ...} in its table') from None
+    if args.app and args.app != app:
+        raise Stop(REFUSED, 'that is another app than the one under test')
+    web = app == BROWSER[args.platform]
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', app) or (not web and app.startswith(PHONE_OWN)):
+        raise Stop(REFUSED, 'one of the phone\'s own apps is never the app under test')
+    link = args.url or (server.rstrip('/') + '/' + route.lstrip('/') if web else route if '://' in route else None)
+    try:
+        inside = [server] + sorted(web_addresses(link or ''))
+        if origin(server)[0] not in ('http', 'https') or not all(test_address(origin(url)[1]) for url in inside):
+            raise Stop(REFUSED, 'a public address may be production; open only a test server on this network or the tailnet')
+        if web and origin(link) != origin(server):
+            raise Stop(REFUSED, 'the page is not on the server under test')
+    except ValueError:
+        raise Stop(REFUSED, 'the address cannot be read') from None
+    return app, link
+
+
+class Phone:
+    """The platform owner's own tools: Apple's devicectl, Android's adb."""
+    def __init__(self, platform, device):
+        self.ios, self.device = platform == 'ios', device
+
+    def call(self, command):
+        try:
+            result = subprocess.run(command, capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
+        except FileNotFoundError:
+            raise Stop(UNPROVEN, f'{command[0]} is not installed on this machine') from None
+        except subprocess.TimeoutExpired:
+            raise Stop(ASK, 'Ask: I cannot reach your phone. Is it unlocked and connected?') from None
+        text = (result.stdout + result.stderr).decode(errors='replace')
+        if result.returncode:
+            if re.search(r'\blocked\b|\bunlocked\b', text, re.I):
+                self.ask_unlock()
+            if re.search(r'not found|no devices|offline|unauthorized|unavailable|not connected', text, re.I):
+                raise Stop(ASK, 'Ask: I cannot reach your phone. Is it unlocked and connected?')
+            reason = (text.strip().splitlines() or ['no reason given'])[0].replace(self.device, '<phone>')
+            raise Stop(UNPROVEN, f'{command[0]} failed: {reason[:200]}')
+        return result.stdout
+
+    def tool(self, *args):
+        if self.ios:
+            return self.call(['xcrun', 'devicectl', 'device', *args[:2], '--device', self.device, *args[2:]])
+        return self.call(['adb', '-s', self.device, *args])
+
+    @staticmethod
+    def ask_unlock():
+        raise Stop(ASK, 'Ask: Your phone is locked. Please unlock it and say go.')
+
+    def android_front(self):
+        """The package in front; asks him when the screen is locked or cannot be read."""
+        text = self.tool('shell', 'dumpsys activity activities').decode(errors='replace')
+        shown = re.findall(r'KeyguardShowing=(true|false)', text)
+        front = re.search(r'ResumedActivity[:=].*?\bu\d+ ([\w.]+)/', text)
+        if 'true' in shown:
+            self.ask_unlock()
+        if not shown or not front:
+            raise Stop(ASK, 'Ask: Is your phone unlocked and free for the test?')
+        return front[1]
+
+    def ready(self, app):
+        """Ask him when the phone is locked or, where the system tells, in use for something else."""
+        if self.ios:
+            # iOS names no app in front, and refuses a launch on a locked phone by itself (call() reads that).
+            try:
+                state = json.loads(self.tool('info', 'lockState', '--quiet', '--json-output', '-'))['result']
+            except (ValueError, KeyError, TypeError):
+                return
+            except Stop as stop:
+                if stop.code == ASK:
+                    raise
+                return  # an Xcode without this command
+            if isinstance(state, dict) and state.get('passcodeRequired') is True:
+                self.ask_unlock()
+            return
+        front = self.android_front()
+        home = self.tool('shell', 'cmd package resolve-activity --brief -a android.intent.action.MAIN '
+                                  '-c android.intent.category.HOME').decode(errors='replace').split()
+        if front != app and not (home and home[-1].startswith(front + '/')):
+            raise Stop(ASK, 'Ask: Your phone is showing another app. May I open the test on it now?')
+
+    def open(self, app, link):
+        if self.ios:
+            self.tool('process', 'launch', *(['--payload-url', link] if link else []), app)
+            return
+        # The phone's own shell reads this line, so the address is quoted for it; the package keeps other apps out.
+        view = f'-a android.intent.action.VIEW -d {shlex.quote(link)} ' if link else ''
+        text = self.tool('shell', f'am start -W {view}{app}').decode(errors='replace')
+        if re.search(r'^Error', text, re.M):
+            raise Stop(UNPROVEN, 'the phone did not open the app under test')
+
+    def picture(self, path):
+        if self.ios:
+            self.tool('capture', 'screenshot', '--destination', str(path))
+        else:
+            path.write_bytes(self.tool('exec-out', 'screencap', '-p'))
+        path.chmod(0o600)
+
+
+def words(text):
+    return ' '.join(text.split()).casefold()
+
+
+def read_picture(path):
+    """The words in the picture, or None when this machine cannot read them."""
+    try:
+        result = subprocess.run(['osascript', '-l', 'JavaScript', '-e', READ_PICTURE, str(path)], text=True,
+                                capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return result.stdout if result.returncode == 0 else None
+
+
+def open_scenario(args):
+    app, link = scenario_target(args)
+    expect, look = words(args.expect), ' '.join(args.look.split())
+    if not expect or not look:
+        raise Stop(REFUSED, '--expect and --look each need words')
+    phone = Phone(args.platform, args.device)
+    phone.ready(app)
+    phone.open(app, link)
+    path = Path(tempfile.mkdtemp(prefix='phone-walk-')) / 'screen.png'  # a private folder, never the project
+    end = time.monotonic() + SHOW_SECONDS
+    while True:
+        phone.picture(path)
+        seen = read_picture(path)
+        if seen is None:
+            raise Stop(UNPROVEN, f'the words in {path} could not be read here; view it, and hand over only if the part shows')
+        if expect in words(seen):
+            break
+        if time.monotonic() >= end:
+            raise Stop(UNPROVEN, f'"{args.expect}" is not on the screen; view {path}, and delete it if it shows anything else than the test')
+        time.sleep(1)
+    if not phone.ios and phone.android_front() != app:
+        path.unlink()
+        raise Stop(UNPROVEN, 'another app is in front; its picture is deleted')
+    print(f'SHOWN: {path}')
+    print(f'Say: On your phone now: {look} (I opened it and took a picture of the screen.)')
+
+
+def open_main(argv):
+    p = argparse.ArgumentParser(prog='phone_preview.py open', description=OPEN_HELP,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--session-id', required=True, help='the native session id the walk was begun with')
+    p.add_argument('--platform', required=True, choices=('ios', 'android'))
+    p.add_argument('--device', required=True, help='from `xcrun devicectl list devices` or `adb devices`')
+    p.add_argument('--step', required=True, help='the step of the scenario table to open')
+    p.add_argument('--expect', required=True, help='words on screen that prove the part that counts is there')
+    p.add_argument('--look', required=True, help='what he should look at, in one short line')
+    p.add_argument('--url', help='the same page with its own query, such as ?v=2; must stay on the server under test')
+    p.add_argument('--app', help='refuse unless this is the app under test')
+    args = p.parse_args(argv)
+    code = 0
+    try:
+        open_scenario(args)
+    except Stop as stop:
+        print(stop if stop.code == ASK else f'Not shown: {stop}', file=sys.stderr)
+        code = stop.code
+    try:  # counts only: no page, app, device or word of the test
+        import orchestrator_log
+        orchestrator_log._append([dict(t='phone-open', at=time.time(), platform=args.platform, shown=code == 0, code=code)],
+                                 orchestrator_log.log_path())
+    except Exception:  # noqa: BLE001 - a count that cannot be written never stops a test
+        pass
+    return code
+
+
 def main():
+    if sys.argv[1:2] == ['open']:
+        return open_main(sys.argv[2:])
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--stop', action='store_true')
     p.add_argument('--web-cwd', type=Path)

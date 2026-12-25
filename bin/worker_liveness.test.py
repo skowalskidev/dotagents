@@ -210,6 +210,17 @@ with patch.dict(os.environ):
     os.environ['HC_TERMINAL_ID'] = 't1'
     check(not wl.untagged_sender('#7 accepted', get=lambda *_: {'reported': True}), 'a tagged send was refused')
     check(wl.untagged_sender('#7 accepted', get=lambda *_: {'reported': False}), 'a session hc does not know sent with no name')
+    known = lambda command, **_: {'reported': command[-1] != 'box/t2'}  # noqa: E731 - t2 is a chat hc shows as a plain shell
+    check(wl.untagged_sender('REPORT: done', get=known, to='box/t2')[0].endswith('send it again.'),
+          'a send with no name reached a chat hc does not know')
+    check(not wl.untagged_sender('REPORT: done', get=known, to='t3') and not wl.untagged_sender('[from w-1] done', get=known, to='box/t2'),
+          'a tagged or a named send was refused')
+    check(not wl.untagged_sender('done', get=lambda c, **_: {} if c[-1] == 't4' else {'reported': True}, to='t4'),
+          'a receiver nobody could look up was called unknown')
+    with patch.object(wl, 'hc_json', side_effect=lambda c, *a, **k: known(c)):
+        check(wl.send_hook({'hook_event_name': 'PreToolUse', 'tool_input': {'command': "hc send box/t2 'REPORT: done'"}}).startswith(wl.UNTAGGED),
+              'the check before a send did not look at the receiver')
+        check(wl.dispatch('box/t2', 'REPORT: done')['next'].startswith(wl.UNTAGGED), "our own sender did not look at the receiver")
 check(wl.report_flags('ETA in 8 minutes', 'Asia/Bangkok') == [], 'relative duration was flagged')
 check(wl.report_flags('READY at 03:09 +07', 'Asia/Bangkok') == [], 'Simon-zone time was flagged')
 check(wl.report_flags('READY at 03:09 Asia/Bangkok', 'Asia/Bangkok') == [], 'named Simon zone was flagged')

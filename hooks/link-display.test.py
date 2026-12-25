@@ -36,11 +36,12 @@ def main():
         (Path(tmp) / "newest" / "acme_app.json").write_text("1300")
         (Path(tmp) / "identity.json").write_text(json.dumps({"ticketUrls": {"ABC": "https://tracker.example/issue"}}))
         env = {k: v for k, v in os.environ.items() if k != "AGENT_DELEGATED_WORKER"}
-        env.update(AGENT_LINK_STATE=str(Path(tmp) / "newest"), AGENT_LINK_OFFLINE="1", TMPDIR=tmp, AGENT_IDENTITY_FILE=str(Path(tmp) / "identity.json"))
+        env.update(AGENT_LINK_STATE=str(Path(tmp) / "newest"), AGENT_LINK_OFFLINE="1", TMPDIR=tmp, AGENT_IDENTITY_FILE=str(Path(tmp) / "identity.json"),
+                   AGENT_ORCHESTRATOR_LOG=str(Path(tmp) / "log.jsonl"))
 
-        def show(delta, index=0, final=True, message="m1", cwd=repo, **more):
+        def show(delta, index=0, final=True, message="m1", cwd=repo, session="", **more):
             payload = {"hook_event_name": "MessageDisplay", "message_id": message, "index": index, "final": final,
-                       "delta": delta, "cwd": str(cwd)}
+                       "delta": delta, "cwd": str(cwd), **({"session_id": session} if session else {})}
             r = subprocess.run([str(HERE / "link-display.sh")], input=json.dumps(payload), capture_output=True, text=True,
                                env={**env, **more}, timeout=20)
             check(r.returncode == 0, f"exit {r.returncode}: {r.stderr}")
@@ -80,13 +81,24 @@ def main():
                 ("Still open with you: `merge 1200 1201` and `picks yes`.\n",
                  f"Still open with you: `merge 1200 1201` ([#1200]({PR}1200), [#1201]({PR}1201)) and `picks yes`.\n")):
             check(show(text) == want, f"{text!r} -> {show(text)!r}")
+        # What got its link is noted for the daily count: which chat and which numbers, never the words.
+        noted = Path(tmp) / "links-shown.jsonl"
+        check(not noted.exists(), "a batch without a chat was noted")
+        show(f"Secret words: #1200, [#1201]({PR}1201), #2043 and ABC-12.\n", session="chat-1")
+        show("Nothing to link here, PRs.\n", session="chat-1")
+        rows = [json.loads(x) for x in noted.read_text().splitlines()]
+        check([(r["chat"], r["linked"]) for r in rows] == [("chat-1", ["#1200", "ABC-12"])], f"noted: {rows}")
+        check(set(rows[0]) == {"at", "chat", "linked"} and noted.stat().st_mode & 0o777 == 0o600, f"more than counts kept: {rows}")
+        noted.unlink()
+        noted.mkdir()  # it cannot be written
+        check(show("#1200\n", session="chat-1") == f"[#1200]({PR}1200)\n", "a note that cannot be kept cost the link")
         # A code block that spans batches stays code, and the text after it is linked again.
         check(show("Run this:\n```sh\n", 0, False) == "Run this:\n```sh\n", "a fence alone changed")
         check(show("echo #1200\n", 1, False) == "echo #1200\n", "code of an earlier batch's fence was linked")
         check(show("```\n#1200 is next.\n", 2, True) == f"```\n[#1200]({PR}1200) is next.\n", "text after the fence was not linked")
         check(show("#1200\n", 0, True, message="m2") == f"[#1200]({PR}1200)\n", "another message inherited the fence")
         check(show("#1200\n", cwd=tmp) == "#1200\n", "a folder with no repository invented a link")
-        check(show("#1200\n", AGENT_DELEGATED_WORKER="1") == "#1200\n", "a worker's reply paid for it")
+        check(show("#1200\n", AGENT_DELEGATED_WORKER="1") == show("#1200\n") != "#1200\n", "a lead's chat, started as a worker, got no link")
         r = subprocess.run([str(HERE / "link-display.sh")], input="not json #1200", capture_output=True, text=True, env=env, timeout=20)
         check(r.returncode == 0 and not r.stdout, "broken input changed the reply")
         (Path(tmp) / "newest" / "acme_app.json").unlink()

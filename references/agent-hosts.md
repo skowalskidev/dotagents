@@ -280,6 +280,15 @@ owns the list, read from `profiles` in the identity overlay.
   the profile's `emails`. `agent_runtime.subscription_home` keeps that `CODEX_HOME` and drops any other.
 - **DO start a profile's Orchestrator and Reviewer with `agent_roles.py send <role> --cwd <repo>`:** each
   profile gets its own Orchestrator and Reviewer tabs in its space (`references/parallelization.md` § Agent roles).
+  The start names the profile's login folder, drops a key or token that would replace it, and starts nobody when
+  `claude auth status` there is not that profile. A login folder on this machine counts beside its registry entry.
+- **DO sign one profile's Claude login in with `claude_login.py profile <p>`,** in a terminal Simon can see. Its
+  meter, checkpoints and restarts then stay on that folder (`quota_resume.py`, `session_rotate.py`).
+- **DO switch one profile to another of its logins with `claude_login.py switch <p> --account <address>`,** in the
+  background, on his word. DEFAULT: this machine and that profile only. He signs in once in the browser; the command then
+  checks the address and the other profiles, reads the new meter, moves waiting sessions to it and names each agent still
+  on the old login. For another machine: `claude_login.py open --account <address> --on <machine>`.
+  TEST: its output names the address, the meter and the agents, and no other profile's login changed.
 - **DO add a company or client with `boundaries.py add <name> --label <Label> --match <git org>`,** and rename
   one with `boundaries.py edit <name> --label <Label>`. A repo's profile is the one
   whose `match` its git origin contains, else Simon's own; `edit` also renames that profile's space in

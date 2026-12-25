@@ -303,6 +303,23 @@ def _entry_prompt(entry):
     return text, tm.typed_origin(entry) and bool(tm.own_text(text).strip()) and not is_launch_brief(text)
 
 
+def nobody_typed(meta):
+    """True for a Codex chat an agent runs, by its session_meta: a headless run or another chat's helper."""
+    return meta.get("originator") == "codex_exec" or meta.get("source") == "exec" or isinstance(meta.get("source"), dict)
+
+
+def headless_codex(path):
+    """nobody_typed for the chat at PATH. Codex marks no prompt as typed, so a resumed judge's second one read as his."""
+    if not os.access(path or "", os.R_OK):
+        return False
+    with open(path, encoding="utf-8", errors="replace") as f:
+        try:
+            meta = json.loads(f.readline())
+        except ValueError:
+            return False
+    return isinstance(meta, dict) and meta.get("type") == "session_meta" and nobody_typed(meta.get("payload") or {})
+
+
 def latest_prompt(path):
     """(text, his, first): the prompt this reply answers, and whether it opened the chat (a worker's brief)."""
     import transcript_index
@@ -320,6 +337,35 @@ def latest_prompt(path):
     return (found or ("", False)) + (True,)
 
 
+def unmeasured_time(said, payload, items=None, leads=None, now=None):
+    """The hold for a time he is about to be promised for the first item that nobody added up from its steps, else ''. 24 and
+    25 Dec 2026: "ready about" went 09:30, 12:30, 10:00, 13:00 for work whose tests take 8 minutes. Only the Orchestrator's chat."""
+    if not re.search(r"\d:[0-5]\d", said):
+        return ""
+    import datetime
+    import finish_time
+    import pr_status
+    now = datetime.datetime.now(datetime.timezone.utc) if now is None else now
+    times = pr_status.promised_times(said, now.isoformat())
+    if not times:
+        return ""
+    if items is None:
+        import work_queue
+        items = work_queue.first_items(now.timestamp())
+    first = str(items[0]["pr"]) if items else ""
+    due = next((due for number, _, due in times if str(number) == first), None)
+    if due is None or finish_time.promised(first, due, now.timestamp()):
+        return ""
+    if leads is None:
+        import kpi
+        leads = kpi._leads
+    if not leads(payload):
+        return ""
+    return (f"The time for #{first}, the first item, has no measured sum. Run `python3 ~/.agents/bin/finish_time.py timetable <steps> --pr {first} "
+            f"--at {time.strftime('%H:%M', time.localtime(due))}` (steps such as ci+review=20 deploy). If it refuses, promise the time it names, or name "
+            "the step that holds it. Then send only the line that changes.")
+
+
 def verdict(said, payload):
     """(stop, note): his part is missing, so hold the turn for that one line; the reply was too long, so tell the
     agent quietly. Either is '' when it does not apply (fails open: a backstop)."""
@@ -328,11 +374,17 @@ def verdict(said, payload):
     if os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk") or said.lstrip().startswith("{"):
         return "", ""  # a headless judge's or reviewer's structured answer
     try:
+        guess = unmeasured_time(said, payload)
+        if guess:
+            return guess, ""
+    except Exception:  # noqa: BLE001 - an unreadable order or log never holds a reply
+        pass
+    try:
         if not problems(said):
             return "", ""  # the common path reads no transcript
         path = payload.get("transcript_path") or ""
         text, his, first = latest_prompt(path) if os.access(path, os.R_OK) else ("", False, True)
-        if os.environ.get("AGENT_DELEGATED_WORKER") == "1" and (first or not his):
+        if os.environ.get("AGENT_DELEGATED_WORKER") == "1" and (first or not his or headless_codex(path)):
             return "", ""  # a report to its supervisor
         found = problems(said, text if his else "")
     except Exception:  # noqa: BLE001 - a read error never holds a reply
@@ -364,7 +416,7 @@ def finals(path, since):
                 continue
             p = e.get("payload") if isinstance(e.get("payload"), dict) else {}
             if e.get("type") == "session_meta":
-                worker = p.get("originator") == "codex_exec" or p.get("source") == "exec" or isinstance(p.get("source"), dict)
+                worker = nobody_typed(p)
                 continue
             if e.get("type") == "derived-from":  # Claude Code's own mark: another chat started this one, so it wrote the first prompt
                 launched = any(s.get("via") == "subprocess" for s in e.get("sessions") or [])

@@ -59,7 +59,8 @@ REFUSED = re.compile(r"\b(?:don'?t|do not|doesn'?t|didn'?t|not|never|stop|no|wit
                      r"^(?!.*\b(?:can|could|would|will|want|need|like|if|please)\b).*\byou\s+(?:\w+\s+)?$", re.I)
 FILES = {"screenshot", "screenshots", "image", "images", "picture", "pictures", "video", "videos", "pdf", "report", "file",
          "files", "folder", "finder", "mockup", "mockups", "simulator", "browser", "chrome"}  # what he calls an opened file or app
-LOGIN = re.compile(r"\b(?:log|sign)(?:ging|ing|ged|ed)?[\s-]*(?:me[\s-]+)?(?:back[\s-]+)?in(?:to)?\b|\blogin\b", re.I)
+LOGIN = re.compile(r"\b(?:log|sign)(?:ging|ing|ged|ed)?[\s-]*(?:me[\s-]+)?(?:back[\s-]+)?in(?:to)?\b|\blogin\b"
+                   r"|\bswitch(?:ing|ed)?\b[^.?!\n]{0,60}(?:\b(?:subs?(?!-)|subscriptions?|accounts?)\b(?!\s+(?:button|link|screen|page|menu|flow|row)s?\b)|\S@)", re.I)
 THIS = re.compile(r"\s+(?:me\s+|up\s+)*(?:to\s+)?(?:it|that|this|them)\b(?:\s+(?:tab|space|terminal|agent|window|one|"
                   r"file|page|screen|now|please|pls|up|again))*\s*(?:[.,!?;]|$)", re.I)
 COMMON = {"the", "new", "and", "for", "tab", "space", "agent", "main", "app", "home", "user", "users", "simon", "dev", "tmp",
@@ -139,7 +140,7 @@ def view_changes(command, cwd="", depth=0, parser=None):
                                 [str(opts.get(k) or "") for k in ("name", "tab")], False))
                 elif name.partition(":")[0] in SHOWN and not opts.get("pane"):
                     out.append((f"`herdr-app do {name}`", [str(opts.get("name") or "")], False))
-            elif base == "gh" and any(a in ("--web", "-w") for a in args):
+            elif base == "gh" and ("--web" in args or "-w" in args and args[:2] != ["run", "list"]):  # there -w is --workflow
                 out.append(("`gh --web`", [], False))
             elif base == "open" and words[0] == "open" and re.search(r"(?m)(?:^|[;&{]\s*)(?:function\s+)?open\s*\(\)\s*\{", command):
                 pass  # a shell function of that name, defined in this text: what it runs is judged by itself

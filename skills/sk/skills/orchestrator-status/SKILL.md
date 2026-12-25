@@ -58,7 +58,7 @@ answering a test or review question holds no test steps and issues the hand-off,
    merges, and CronCreate each timed check you promise as you promise it. `obligations.py index --remote
    <machines>` is the ledger of ledgers: every ask Simon typed, anywhere, until a verdict closes it.
 2. **Wait on events, never by re-reading, and never in the foreground:** `hc wait --children any|all` or
-   `hc wait <t>` (status) for a worker, `gh run watch` or `gh pr checks --watch` for CI, each with
+   `hc wait <t>` (status) for a worker, `pr-ci-wait.py --any run:<id>` or `--pr <n>` for CI, each with
    `run_in_background: true`, then end the turn so Simon's next message is answered at once; `gh pr merge
    --auto` for a merge; no sleep loop and no repeated `hc read` (KPIS.md polls = 0; `hooks/check-cache-guard.py`
    refuses the loops, `hooks/foreground-wait-guard.py` a foreground wait). Simon, 2026-12-10: "the whole
@@ -67,7 +67,7 @@ answering a test or review question holds no test steps and issues the hand-off,
    it, clear its blocker, update the plan. Simon, 2026-12-03: "just tell me when things are finished and
    ready for me to look at". Write to him only when:
    - an item is finished and READY for him to look at: its link, what to look at, how to try it; a
-     worker's merge ready only after `ready-claim-guard.py verify` printed PASS on its ledger
+     worker's merge ready only after `merge_record.py take` (or `show`) printed PASS for its commit
      (`references/parallelization.md` § Worker ready claims);
    - or it needs his decision or a human-only step.
 

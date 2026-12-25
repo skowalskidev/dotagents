@@ -14,6 +14,7 @@ from pathlib import Path
 
 ENGINE = Path(__file__).resolve().parent / 'subscription_balance.py'
 FAILURES: list = []
+os.environ.pop('CLAUDE_CONFIG_DIR', None)   # the cases name their own login: the suite passes whoever runs it
 NOW = 1796927400             # Fri 11 Dec 2026 01:30 +07
 CODEX_RESET = 1797419199     # Wed 16 Dec 2026 18:06 +07 (5 d 16 h later)
 
@@ -132,6 +133,9 @@ def test_a_machine_is_judged_by_its_own_account():
     with mock.patch.object(sb, 'load_subs', return_value=subs), mock.patch.dict(os.environ, {'QUOTA_NOW': str(wed - 30000)}):
         stop = sb.machine_stop('anthropic', week(94, wed))
         check(stop and '94% used and keeps 50% for the orchestrator only' in stop, 'spent account takes a worker: %s' % stop)
+        one_model = {**week(20, wed), 'week:Fable': {'pct': 100.0, 'resets_at': wed}}
+        check(sb.machine_stop('anthropic', one_model) is None, 'a full week of one model closed the whole account')
+        check(sb.machine_stop('anthropic', {**week(20, wed), 'spend_limit': {'pct': 97.0, 'resets_at': wed}}), 'a shared limit of another name was not seen')
         check(sb.machine_stop('anthropic', week(94, wed), 'orchestrator') is None, 'the reserve role lost its account')
         check(sb.machine_stop('anthropic', week(95, wed), 'orchestrator'), 'the reserve role passed the soft stop')
         check(sb.machine_stop('anthropic', week(35, sat)) is None, 'the other account was refused')
@@ -169,10 +173,36 @@ def test_two_claude_accounts_read_their_own_meter():
     check(len(orders[0]) == len(set(orders[0])), 'no provider listed twice: %s' % orders[0])
 
 
+def test_a_profiles_own_login_is_read_apart_and_never_moves_the_worker_order():
+    from unittest import mock
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import subscription_balance as sb
+    own_sub = {'provider': 'anthropic', 'plan': 'own', 'profile': 'side', 'floor_pct_left': 50}
+    tmp = setup(codex_used=12, claude_used=99, extra_sub=own_sub)
+    folder = str(tmp / 'own-login')
+    (tmp / 'agents' / 'identity.local.json').write_text(json.dumps({
+        'workerProviderOrder': ['anthropic', 'openai'], 'profiles': {'side': {'logins': {'claude': folder}}}}))
+    env = dict(os.environ, TZ='Asia/Bangkok', QUOTA_NOW=str(NOW), AGENT_HOME=str(tmp / 'agents'),
+               CLAUDE_CONFIG_DIR=folder, AGENT_QUOTA_NO_SCHEDULER='1')
+    payload = {'rate_limits': {'seven_day': {'used_percentage': 10, 'resets_at': NOW + 2 * 86400}}}
+    engine = Path(__file__).resolve().parent / 'quota_resume.py'
+    subprocess.run([sys.executable, str(engine), 'statusline'], input=json.dumps(payload), text=True,
+                   capture_output=True, env=env, timeout=30)
+    decision = json.loads(run(tmp, 'status', '--json'))
+    used = {r['plan']: r['used'] for r in decision['rows']}
+    check(used.get('Max') == 99 and used.get('own') == 10, 'each login keeps its own reading: %s' % used)
+    check(decision['order'][0] == 'openai', 'room on a profile login never sends workers there: %s' % decision['order'])
+    with mock.patch.dict(os.environ, {'AGENT_SUBSCRIPTIONS_FILE': str(tmp / 'subs.json'),
+                                      'AGENT_IDENTITY_FILE': str(tmp / 'agents' / 'identity.local.json')}):
+        check(sb.stop_pct('anthropic') == 95.0 and sb.stop_pct('anthropic', folder) == 50.0,
+              'each login stops at its own floor')
+
+
 if __name__ == '__main__':
     for fn in (test_simons_numbers, test_codex_floor_then_reviews_only, test_all_at_floor_then_reset,
                test_sub_needing_simon, test_two_claude_accounts_read_their_own_meter,
-               test_a_machine_is_judged_by_its_own_account, test_each_real_run_records_how_often_the_order_changed_in_a_day):
+               test_a_machine_is_judged_by_its_own_account, test_each_real_run_records_how_often_the_order_changed_in_a_day,
+               test_a_profiles_own_login_is_read_apart_and_never_moves_the_worker_order):
         fn()
     print('subscription_balance.test.py: %s' % ('FAIL (%d)' % len(FAILURES) if FAILURES else 'ok'))
     sys.exit(1 if FAILURES else 0)

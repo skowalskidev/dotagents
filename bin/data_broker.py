@@ -817,7 +817,7 @@ def start_service(path, parent=None, run=subprocess.run):
     if parent:
         cmd += ["--parent", parent]
     cmd += [sys.executable, str(Path(__file__).resolve()), "serve", "--config", str(Path(path).resolve())]
-    child = run(cmd, capture_output=True, text=True, timeout=30, check=True)
+    child = _hc(cmd, run, capture_output=True, text=True, timeout=30, check=True)
     return child.stdout.strip()
 
 

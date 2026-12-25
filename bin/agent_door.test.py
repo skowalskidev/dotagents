@@ -33,6 +33,125 @@ def get(address):
     return FLEET.get(address, {})
 
 
+def seats(**subs):
+    """The live terminals as agent_roles.seats() returns them: w1 works for the pay lead t4, w9 for nobody."""
+    subs = subs or {"t4": {"scope": "project", "area": "pay", "profile": "p"}, "cfg": {"scope": "config", "area": "config", "profile": "p"}}
+    parents = {"top": None, "rev": None, "t4": "top", "cfg": "top", "w1": "t4", "box/w2": "w1", "w9": "top", "c1": "cfg", "gone": "t4"}
+    return {"terms": {a: {"parent": p, "name": a, "live": a != "gone", "working": True} for a, p in parents.items()},
+            "subs": subs, "tops": {"top"}, "reviewers": {"rev"}, "me": {"address": "top", "role": "orchestrator", "profile": "p"}}
+
+
+class AreaRefusal(unittest.TestCase):
+    """24 Dec 2026: counting alone left the Orchestrator at 171 live reads and 1,687 worker messages in a day."""
+    def why(self, command='', tool='Bash', live=None):
+        return door.area_refusal(tool, {'command': command}, '', seats() if live is None else live)
+
+    def test_a_message_to_another_leads_worker_names_that_lead(self):
+        for command in ('hc send w1 "[from top] go on"', 'cd /r && hc send box/w2 "stop that"', "hc send t4 'ok' && hc send w1 'and you'"):
+            self.assertIn('Tell t4', self.why(command), command)
+        self.assertIn('Tell cfg', self.why('hc send c1 "change it"'))
+        for command in ('hc send t4 "ask w1 for it"', 'hc send rev "a walk"', 'hc send w9 "go on"', 'hc send gone "hello"',
+                        'hc read w1', 'hc kill w1', "echo 'hc send w1 now'", 'hc send t4 "then run: hc send w1 go"'):
+            self.assertEqual(self.why(command), '', command)
+
+    def test_a_live_read_names_the_leads_of_project_work(self):
+        run = 'python3 ~/.agents/bin/connector_registry.py run supabase -- python3 q.py'
+        for command in (run, 'gcloud logging read x', 'cd /r && gcloud logging read x'):
+            why = self.why(command)
+            self.assertIn('t4 (pay)', why, command)
+            self.assertNotIn('cfg', why, 'the config lead reads no live system')
+        self.assertIn('t4 (pay)', self.why(tool='mcp__supabase__execute_sql'))
+        for command in ('gcloud config get-value project', 'hc send t4 "check it (gcloud logging read x)"',
+                        "git commit -F - <<'X'\ngcloud logging read x\nX", 'python3 ~/.agents/bin/connector_registry.py resolve supabase.read',
+                        'python3 ~/.agents/bin/connector_registry.py run github -- gh pr list'):
+            self.assertEqual(self.why(command), '', command)
+        self.assertEqual(self.why(tool='mcp__supabase__search_docs'), '')
+
+    def test_a_session_message_to_a_leads_worker_names_that_lead(self):
+        # 24 Dec 2026: every one of the Orchestrator's calls of this tool went to a helper of its own.
+        live = seats()
+        live['terms']['w1']['name'] = 'fix-page'
+        said = lambda to: door.area_refusal('SendMessage', {'to': to, 'message': 'go on'}, '', live)
+        for to in ('fix-page', 'fix-page [a1b2]', 'w1', 'box/w2'):
+            self.assertIn('Tell t4', said(to), to)
+        for to in ('a28f7618eb2e65726', 'my-helper', 't4', 'rev', 'w9', '', '[x]'):
+            self.assertEqual(said(to), '', to)
+
+    def test_a_worker_is_started_by_the_lead_of_its_area(self):
+        # 24 Dec 2026: the Orchestrator started three workers for pull requests while the lead for them was live.
+        start = 'python3 ~/.agents/bin/worker_launch.py --name fix --cwd /r "do it"'
+        for command in (start, "cat > b.md <<'E'\ntext\nE\n" + start, 'cd /r; X=1 ' + start, 'python3 ~/.agents/bin/worker_launch.py \\\n --name fix "go"',
+                        'hc run --bg --name fix -- claude "go"'):
+            why = self.why(command)
+            self.assertIn('t4 (pay)', why, command)
+            self.assertNotIn('cfg', why, command)
+        self.assertIn('t4 (pay)', self.why(start.replace('--cwd', '--role lead --cwd')), 'that role is a model, not a seat')
+        for command in ('python3 ~/.agents/bin/agent_roles.py start sub-orchestrator --area pay --cwd /r "take it"', start.replace('--cwd', '--parent t4 --cwd'), 'python3 ~/.agents/bin/worker_launch.py --help',
+                        'hc run --bg -- npm test', 'grep worker_launch.py --name x', "cat > b.md <<'E'\n" + start + '\nE', 'hc send t4 "%s"' % start.replace('"', "'"),
+                        'python3 ~/.agents/bin/worker_launch.py status fix'):
+            self.assertEqual(self.why(command), '', command)
+        self.assertEqual(self.why(start, live=seats(cfg={"scope": "config", "area": "config", "profile": "p"})), '', 'no lead to give it to')
+
+    def test_a_lead_of_another_profile_is_never_named(self):
+        # 25 Dec 2026: a live read by one profile's Orchestrator would have been handed to another company's leads.
+        other = seats(t4={"scope": "project", "area": "pay", "profile": "other"})
+        for command in ('gcloud logging read x', 'python3 ~/.agents/bin/worker_launch.py --name fix "do it"'):
+            self.assertEqual(self.why(command, live=other), '', command)
+
+    def test_without_an_area_to_ask_nothing_is_refused(self):
+        only_config = seats(cfg={"scope": "config", "area": "config"})
+        self.assertEqual(self.why('gcloud logging read x', live=only_config), '')
+        for live in ({}, dict(seats(), subs={})):
+            self.assertEqual(self.why('hc send w1 "go"', live=live), '')
+        with patch('agent_roles.seats', return_value=None):
+            self.assertEqual(door.area_refusal('Bash', {'command': 'hc send w1 "go"'}), '', 'unreadable terminals refuse nothing')
+
+    def test_a_plain_command_reads_no_terminals(self):
+        with patch('agent_roles.seats', side_effect=AssertionError('no read')):
+            self.assertEqual(door.area_refusal('Bash', {'command': 'git status'}), '')
+
+
+class AcrossProfiles(unittest.TestCase):
+    """26 Dec 2026: one profile's Orchestrator gave work to another profile's Reviewer, past the Orchestrator that was live there."""
+    ROLES = dict([
+        terminal('a-top', role='orchestrator', profile='a'), terminal('a-rev', role='reviewer', profile='a'),
+        terminal('a-lead', 'a-top', role='sub-orchestrator', scope='project', area='pay', profile='a'), terminal('a-w', 'a-lead', profile=''),
+        terminal('b-top', role='orchestrator', profile='b'), terminal('b-rev', role='reviewer', profile='b'), terminal('b-w', 'b-top', profile=''),
+        terminal('cfg', 'a-top', role='sub-orchestrator', scope='config', profile='a'), terminal('cfg-w', 'cfg', profile=''),
+        terminal('chat', profile=''), terminal('b-child', 'a-w', profile='b'),
+    ])
+
+    def why(self, sender, to, tops=None):
+        tops = {'a': 'a-top', 'b': 'b-top'} if tops is None else tops
+        return door.across_profiles(to, sender, lambda a: self.ROLES.get(a, {}), lambda p: tops.get(p, ''))
+
+    def test_an_orchestrator_is_sent_to_the_other_orchestrator(self):
+        for to in ('b-rev', 'b-w'):
+            self.assertIn('Send it to b-top, the Orchestrator of b;', self.why('a-top', to), to)
+
+    def test_every_other_agent_is_sent_to_its_own_orchestrator(self):
+        for sender in ('a-rev', 'a-lead', 'a-w'):
+            for to in ('b-top', 'b-rev', 'b-w'):
+                self.assertIn('Send it to a-top, the Orchestrator of a;', self.why(sender, to), (sender, to))
+
+    def test_what_goes_on_as_before(self):
+        for sender, to in (('a-top', 'b-top'), ('b-top', 'a-top'), ('a-top', 'a-rev'), ('a-w', 'a-lead'), ('a-rev', 'a-top'),
+                           ('b-rev', 'cfg'), ('b-w', 'cfg'), ('cfg', 'b-top'), ('b-top', 'cfg-w'), ('a-w', 'b-child'), ('b-child', 'a-w'),
+                           ('chat', 'b-rev'), ('a-top', 'chat'), ('a-top', 'nobody'), ('nobody', 'b-rev')):
+            self.assertEqual(self.why(sender, to), '', (sender, to))
+
+    def test_the_config_area_also_goes_through_the_orchestrator(self):
+        self.assertIn('Send it to b-top', self.why('cfg', 'b-rev'))
+
+    def test_without_a_live_orchestrator_it_says_how_to_start_one(self):
+        self.assertIn('agent_roles.py start orchestrator', self.why('a-top', 'b-rev', {}))
+
+    def test_an_unreadable_terminal_refuses_nothing(self):
+        def broken(_):
+            raise ValueError('no answer')
+        self.assertEqual(door.across_profiles('b-rev', 'a-top', broken, lambda p: ''), '')
+
+
 class Door(unittest.TestCase):
     def setUp(self):
         tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup)
@@ -65,6 +184,7 @@ class Door(unittest.TestCase):
         self.assertEqual((row.get('kind'),row.get('verdict')),('progress','counted'))
         self.assertTrue(row.get('hashes'))
         self.assertEqual((door.state_dir()/'messages.jsonl').stat().st_mode & 0o777,0o600)
+        for verdict in ('refused','note'):door.append(dict(row,verdict=verdict))  # never sent, or a remark on a counted send
         data=door.report(1)
         self.assertIsInstance(data,list,'the report exports aggregates, not raw rows or text')
         self.assertEqual(data,[dict(kind='progress',count=1,worker_to_top=1,sub_to_top=0,unknown_identity=0)])

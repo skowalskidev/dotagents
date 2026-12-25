@@ -32,7 +32,7 @@
         ]
       },
       {
-        "matcher": "Agent|Task",
+        "matcher": "Agent|Task|SendMessage",
         "hooks": [
           {
             "type": "command",
@@ -47,6 +47,16 @@
           {
             "type": "command",
             "command": "$HOME/.agents/hooks/work-resource-guard.sh"
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__.*(supabase|stripe|revenuecat|firebase|postgres|aws|gcloud|posthog|sentry|cloudflare|vercel)__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.agents/hooks/orchestrator-walk-guard.py",
+            "timeout": 5
           }
         ]
       },
@@ -145,7 +155,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.agents/hooks/ready-claim-guard.py",
+            "command": "$HOME/.agents/hooks/merge-record-guard.py",
             "timeout": 15
           }
         ]
@@ -168,28 +178,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.agents/hooks/intent-ledger.sh push",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "$HOME/.agents/hooks/config-branch-gate.py",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "$HOME/.agents/hooks/check-cache-guard.py",
-            "timeout": 10
-          },
-          {
-            "type": "command",
-            "command": "$HOME/.agents/bin/decision_ledger.py hook",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "$HOME/.agents/bin/session-reaper.py hook",
-            "timeout": 5
+            "command": "$HOME/.agents/hooks/bash-after.sh",
+            "timeout": 90
           }
         ]
       },
@@ -229,6 +219,7 @@
         ]
       },
       {
+        "matcher": "^(?!Bash$).*$",
         "hooks": [
           {
             "type": "command",
@@ -238,17 +229,7 @@
         ]
       },
       {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "$HOME/.agents/bin/worker_liveness.py delivery-hook",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "matcher": "mcp__.*|Bash|exec_command|Edit|Write|apply_patch",
+        "matcher": "mcp__.*|exec_command|Edit|Write|apply_patch",
         "hooks": [
           {
             "type": "command",
@@ -258,6 +239,7 @@
         ]
       },
       {
+        "matcher": "^(?!Bash$).*$",
         "hooks": [
           {
             "type": "command",
@@ -267,6 +249,7 @@
         ]
       },
       {
+        "matcher": "^(?!Bash$).*$",
         "hooks": [
           {
             "type": "command",

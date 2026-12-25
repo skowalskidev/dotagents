@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from urllib.parse import unquote, urlsplit
 
 from ci_checks import latest_checks
 
@@ -1335,6 +1336,7 @@ REPLY_WORDS_DAYS = 7     # an older ask is stale, like an older PR
 REPLY_TOKEN = re.compile(r"`([A-Za-z][\w ',#+-]{1,60})`(\s*\((?:rec|recommended|my pick)\b)?")
 ASKS_HIM = re.compile(r"\breply\b|\byour call\b|\brecommend|\(rec\b|\bpick\b|\bwaits? for\b|\bstill open\b|`\s*(?:/|or)\s*`", re.I)
 CODE_WORD = re.compile(r'\A(?:(?:gh|git|npm|npx|sudo|python3?)\b|[\da-f]{7,40}\Z|[\w+]+(?:-[\w+]+)+\Z)|_', re.I)  # a command, commit or slug
+SAYS_WHAT = re.compile(r'`(?:\s*\((?:rec|recommended|my pick)\b[^)]*\))?\s*:')  # "`yes` (rec): it merges tonight"
 SETTLED = re.compile(r"\b(?:noted|recorded|queued|in the queue|already|is merged|was merged)\b", re.I)
 NOTHING_NEEDED = re.compile(r'\bnothing (?:is )?needed\b|\bstill working on\b', re.I)
 
@@ -1382,7 +1384,10 @@ def asked_words(text):
         words = [w for w, _ in tokens]
         numbers = list(dict.fromkeys(n for w in words for n in _numbers(w)))
         opens = numbers and re.match(r'\s*(?:[-*]|\d+[.)])\s+`', line)  # "- `hold 12`: ..." under its question
-        if not tokens or line.lstrip().startswith('>') or SETTLED.search(line) or not (opens or ASKS_HIM.search(line)):
+        # "`close 12`: ..., the page is live already" says what a reply does. Only the words before the replies can settle an ask.
+        head = line[:REPLY_TOKEN.search(line).start()] if tokens else ''
+        settled = SETTLED.search(head if '?' in head and SAYS_WHAT.search(line) else line)
+        if not tokens or line.lstrip().startswith('>') or settled or not (opens or ASKS_HIM.search(line)):
             continue
         if not numbers:
             numbers = _numbers(REPLY_TOKEN.sub('', line))[:1]  # "#12 card: `low` / `high`": the line opens with its PR
@@ -1426,7 +1431,7 @@ KNOWN_REPLIES = ((r'merge(?: #?\d+)?', 'goes live once its checks pass'), (r'clo
                  (r'done|tested', 'you have tested it'), (r'keep(?: #?\d+)?', 'stays open and is finished'))
 from outbound_message import LOOK_CHOICE as ABOUT_LOOKS  # one pattern for the tables and for a question in chat
 A_REASON = re.compile(r"\b(?:because|since|already|no longer|replaced|covered|instead|only|nobody|never|still|while|not|isn't|0|without)\b", re.I)
-A_LINK = re.compile(r'\[([^\]]+)\]\((https?://[^)\s]+)\)|(https?://[^\s<>|)`]+)|(?<![\w:/])((?:~|/[\w.-]+)/[^\s<>|)`]+)')
+A_LINK = re.compile(r'\[([^\]]+)\]\(((?:https?|file)://[^)\s]+)\)|((?:https?|file)://[^\s<>|)`]+)|(?<![\w:/])((?:~|/[\w.-]+)/[^\s<>|)`]+)')
 
 
 def ask_details(text, n, words):
@@ -1443,7 +1448,8 @@ def ask_details(text, n, words):
             continue
         for m in A_LINK.finditer(line):
             url = (m[2] or m[3] or m[4]).rstrip('.,;')
-            if re.search(r'/pull/\d+/?\Z|linear\.app/', url) or m[4] and not Path(url).expanduser().exists():
+            here = m[4] and url or url.startswith('file://') and unquote(urlsplit(url).path)
+            if re.search(r'/pull/\d+/?\Z|linear\.app/', url) or here and not Path(here).expanduser().exists():
                 continue  # the PR's own page shows no picture, and a file that is gone shows nothing
             look = f"[{cell(m[1])}]({url})" if m[2] else f'[picture or page]({url})' if m[3] else url
             break
@@ -1458,9 +1464,11 @@ def ask_gaps(ask):
     gaps = []
     if own and len(re.findall(r"[A-Za-z][\w'-]+", question or about)) < 4:
         gaps.append('the question in plain words')
-    if re.match(r'close\b', ask.get('pick') or words[0], re.I) and not A_REASON.search(f'{question} {about}'):
+    advised = ask.get('pick') or words[0]
+    if re.match(r'close\b', advised, re.I) and not A_REASON.search(f"{question} {about} {(ask.get('effects') or {}).get(advised, '')}"):
         gaps.append('why to close it')
-    if own and ABOUT_LOOKS.search(' '.join([question, about, *own])) and not ask.get('look'):
+    # "Look at:" is the label of a line in the list, not a question about looks.
+    if own and ABOUT_LOOKS.search(re.sub(r'\blook at\b', '', ' '.join([question, about, *own]), flags=re.I)) and not ask.get('look'):
         gaps.append('a picture or preview')
     gaps += [f'what ‘{w}’ does' for w in own if w not in (ask.get('effects') or {})]
     return gaps
@@ -1737,7 +1745,7 @@ def gate_passes(repo):
     for line in lines:
         try:
             row = json.loads(line)
-            if row['repo'].casefold() == repo.casefold():
+            if row.get('source', 'gate') == 'gate' and row['repo'].casefold() == repo.casefold():
                 newest[str(row['pr']), row['head'].lower()] = row['result']
         except (ValueError, KeyError, TypeError, AttributeError):
             continue

@@ -47,7 +47,7 @@ security risk, not a recommendation.
 **DEFAULT: before writing a new utility, adding a dependency or adopting a pattern, look in this order
 and take the first that fits Simon’s requested outcome:** (1) an OS or runtime facility (`flock`, cgroups through `systemd-run -p
 MemoryMax=`, launchd/systemd timers, `timeout`, git's own commands); (2) the service's official CLI
-(`gh pr checks --watch`, `gh run watch`); (3) the most-adopted package that covers the job in whole or
+(`gh pr merge --auto`); (3) the most-adopted package that covers the job in whole or
 in part, built on, with our code only for the missing part; (4) our own code.
 Record one line: option, adoption signal from its own repo or registry (stars, weekly downloads,
 official or OS backing, a release this year), primary link, verdict.
@@ -239,6 +239,12 @@ names the step and exits non-zero.
 path to `/*.log` or `/build`. List the target before deleting it. TEST: zero `rm`, `rm -rf` or
 `find … -delete` lines whose path holds a bare `$VAR` or `"$VAR"` (the fix for a scratch cleanup
 declined for `rm -f $S/*.md` with an unguarded `$S`).
+**DO delete temporary files as soon as their data is safe, by exact path, as a plain command of their own.**
+Simon, 22 Dec 2026: "if the temporary files are no longer needed, then they should also be deleted". On another
+machine the removal is its own `hc exec` call. DON'T put it inside `sh -c '…'` or behind a merge, test or copy
+step: one part that needs approval stops the whole command, so an unattended worker waits and the files stay.
+TEST: each removal of temporary files is a tool call that does nothing else (the fix for three stops in under
+an hour by two workers).
 **DON'T end a tool command inside a subdirectory** (`cd site/web && npx vitest …`): the harness keeps
 that directory for the next command, so a later relative path resolves under it. Run a subproject tool
 with `npm --prefix <dir> …` or inside a subshell `(cd <dir> && …)`, and start every multi-step command
@@ -284,8 +290,9 @@ TEST: no loop body uses a lookup result that was not checked non-empty first.
 suite, a sleep-poll) as a background task and keep answering Simon while it runs;** react to its
 completion notification instead of sleeping. A foreground wait blocks his messages until it ends.
 Primary sources: Claude Code background tasks notify on completion
-(https://code.claude.com/docs/en/sub-agents); the GitHub CLI's `run watch --exit-status` is the
-vendor's own completion wait (https://cli.github.com/manual/gh_run_watch).
+(https://code.claude.com/docs/en/sub-agents); GitHub asks for few
+requests instead of polling (https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api), so a
+wait on runs is one question for all of them (`references/git-pr-deploy.md` § After a push).
 TEST: no foreground tool call waits over 60 seconds while Simon has written in the last 30 minutes
 (the fix for a 9-minute foreground CI wait that left Simon unable to talk to the session).
 
