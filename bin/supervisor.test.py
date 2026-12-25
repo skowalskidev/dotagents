@@ -403,6 +403,13 @@ class OverdueRowsAcrossRoots(Base):
         self.assertEqual(got['queue_check'],'isolated fixture')
         self.assertIn('supervisor-pass',(self.tmp/'pass-events.jsonl').read_text())
 
+    def test_a_pass_that_finds_the_alerts_taken_leaves_the_row_to_the_one_that_holds_them(self):
+        with mock.patch.object(sv,'pass_lock',side_effect=[contextlib.nullcontext(True),contextlib.nullcontext(False)]):
+            got=self.passing(10100)
+        self.assertEqual((got['overdue_rows']['status'],got['queue_check']),('alerts in flight','isolated fixture'))
+        log=self.tmp/'pass-events.jsonl'
+        self.assertNotIn('supervisor-pass',log.read_text() if log.exists() else '')
+
     def test_an_unchanged_row_is_told_once_and_a_changed_one_again(self):
         self.seed()
         self.assertEqual(self.passing(10100)['overdue_rows']['sent'],1)

@@ -1042,7 +1042,9 @@ def run_pass(session: str = "", cwd: str = "", event: str = "tick", dry: bool = 
         result["kept_reports"] = failure(error)
     try:
         import orchestrator_log
-        orchestrator_log._append([dict(t='supervisor-pass',at=now(),checked_at=checked_at,overdue_rows=result["overdue_rows"])],orchestrator_log.log_path())
+        # Another pass holds the alerts: it writes the row. One pass in 27 did, and a check that waits for "checked" failed on it.
+        if result["overdue_rows"].get("status") != "alerts in flight":
+            orchestrator_log._append([dict(t='supervisor-pass',at=now(),checked_at=checked_at,overdue_rows=result["overdue_rows"])],orchestrator_log.log_path())
     except OSError:
         pass  # Missing telemetry never blocks the existing pass or makes an unknown period look verified.
     result["asks"] = asks_pass(t, cwd, dry)
