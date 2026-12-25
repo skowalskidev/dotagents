@@ -14,6 +14,17 @@ Made by Simon. Fork it and make it yours.
 4. Edit `identity.local.json` with your own accounts: the git-origin substring that marks a WORK repo, your work and personal emails, and your work and personal cloud projects. Optional `workClaudeLogins` lists extra Claude logins accepted in a work repo (alongside `workEmail`). Untracked, so it is never pushed; it drives the work/personal guard and the boundary context injected each session.
 5. Set `connectorRoots` in `identity.local.json` (one local registry root per boundary, plus an optional account-free `common` root, outside every repo), then set up connectors with `/sk:setup-connectors` (or copy the `connectors/*.json.example` templates into each root). Schema and steps in `references/connectors-setup.md`.
 
+## Stay up to date
+
+| Your copy | What happens | Your part |
+|---|---|---|
+| A clone | Every session start takes the newest version, at most once in 10 minutes | none |
+| A server registered with `bin/machine_allocator.py register` | As a clone, and each landing updates it at once over SSH | none |
+| A fork | Every session start says how many changes wait | once: `git -C ~/.agents remote add upstream https://github.com/skowalskidev/dotagents.git`; then read and merge with the two commands it prints |
+
+A clone runs new hooks without asking you. To read changes before they run, use a fork. `python3 ~/.agents/bin/settings_split.py version`
+prints the version you have. A copy that cannot update says why at the next session start and changes nothing.
+
 Your accounts live only in the untracked overlay (`identity.local.json`) and the local connector registry roots outside this repo, so nothing personal is ever committed. The full step-by-step an agent can run is in [§ Agent setup](#-agent-setup-run-in-order); `bootstrap.sh` automates its mechanical parts and tells you what is left.
 
 For sleep handover, set the optional `sleepPlacement` object in the orchestrator's

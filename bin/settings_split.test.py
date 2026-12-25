@@ -128,6 +128,44 @@ def test_new_sql_files_name_the_step_only_where_there_is_a_database():
 
 test_new_sql_files_name_the_step_only_where_there_is_a_database()
 
+
+def test_every_kind_of_copy_learns_of_an_update():
+    """A clone takes it by itself, a fork is told and keeps its own changes, a clone with own commits gets the command."""
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        name = ("git", "-c", "user.email=t@example.invalid", "-c", "user.name=t")
+        source, fork, work = d / "source.git", d / "fork.git", d / "work"
+
+        def change(repo, file):
+            (repo / file).write_text("x\n"); sh(repo, "git", "add", file); sh(repo, *name, "commit", "-qm", file)
+
+        def start(repo):
+            done = subprocess.run([sys.executable, str(HERE / "settings_split.py"), "session-start", "--repo", str(repo)], capture_output=True,
+                                  text=True, env={**os.environ, "HOME": str(d), "AGENT_MACHINE_SETTINGS": str(d / "machine.json")})
+            check(done.returncode == 0, f"session-start: {done.stderr[-300:]}")
+            return done.stdout
+        sh(d, "git", "init", "-q", "--bare", "-b", "main", str(source)); sh(d, "git", "clone", "-q", str(source), str(work))
+        (work / "settings.json").write_text("{}\n"); sh(work, "git", "add", "settings.json"); change(work, "one"); sh(work, "git", "push", "-q", "origin", "HEAD:main")
+        sh(d, "git", "clone", "-q", "--bare", str(source), str(fork))
+        for repo, home in (("clone", source), ("own", source), ("forked", fork), ("no-upstream", fork)):
+            sh(d, "git", "clone", "-q", str(home), str(d / repo))
+        sh(d / "forked", "git", "remote", "add", "upstream", str(source))
+        change(d / "own", "mine"); change(d / "forked", "mine"); sh(d / "forked", *name, "push", "-q", "origin", "HEAD:main")
+        change(work, "two"); sh(work, "git", "push", "-q", "origin", "HEAD:main")
+        out = start(d / "clone")
+        check((d / "clone/two").exists() and "0 behind" in out and "BLOCKER" not in out, f"a clone updates by itself: {out}")
+        out = start(d / "own")
+        check("BLOCKER" in out and "1 commit(s) of its own" in out and "merge origin/main" in out and (d / "own/mine").exists(), f"own commits: {out}")
+        out = start(d / "forked")
+        check("1 new change(s) in the repo this fork came from" in out and "merge upstream/main" in out and "BLOCKER" not in out, f"a fork is told: {out}")
+        check(not (d / "forked/two").exists(), "nothing merges into a fork by itself")
+        sh(d / "forked", *name, "merge", "-q", "--no-edit", "upstream/main")
+        check((d / "forked/two").exists() and (d / "forked/mine").exists() and ss.from_upstream(d / "forked") == "", "the printed command takes it and keeps the owner's change")
+        check("this fork" not in start(d / "no-upstream"), "without an upstream remote nothing is said")
+
+
+test_every_kind_of_copy_learns_of_an_update()
+
 # The fetch runs at most once per FETCH_EVERY_S per machine; the version line names sha and lag;
 # remotes fast-forwards each registered remote over ssh and reports one that failed.
 with tempfile.TemporaryDirectory() as d:

@@ -1048,6 +1048,10 @@ each remote machine in the allocator registry (`bin/machine_allocator.py registe
 `~/.agents` over ssh and repairs its links, one line per machine; a machine it cannot reach is named and
 catches up at its next session start. One Simon ruled out prints `skipped: ruled out` and gets no command and no copy;
 the first landing after he allows it brings it up to date. `bin/settings_split.py version` prints the line on demand.
+Simon, 2026-12-26: "ensure that the config keeps up to date eg if someone downloads it and i make an update or my separate server
+machines need to update their config instances." Someone else's clone runs the same session start. DO tell a fork's owner how many
+changes wait and the command, and merge nothing for them: the fork holds their choices, and hooks run by themselves
+([syncing a fork](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/working-with-forks/syncing-a-fork)).
 TEST: `bin/settings_split.test.py`: a behind clean checkout fast-forwards; a dirty one is not touched and
 is reported; a second fetch inside 10 min does not run; a remote that fails is named (the fix for a server
 29 commits behind with a clean tree, 2026-12-02).
