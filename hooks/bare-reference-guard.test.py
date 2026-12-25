@@ -6,9 +6,11 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 import shlex
@@ -70,7 +72,9 @@ class AdvisoryTests(unittest.TestCase):
         self.assertEqual(len(guard.bare_references(bare)), 40)
         self.assertEqual(guard.bare_references(linked), [])
         self.assertEqual(guard.bare_references('#2393,#2400'), ['#2393','#2400'])
-        with tempfile.TemporaryDirectory() as root, mock.patch('outcome_verification.stop_problem',return_value=None):
+        root = tempfile.mkdtemp()  # the observation it starts apart can still write here while this case ends
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        with mock.patch('outcome_verification.stop_problem',return_value=None):
             def stop(text, role, **extra):
                 payload=dict(hook_event_name='Stop',session_id='fixture',cwd=root,last_assistant_message=text,**extra)
                 with mock.patch.dict(os.environ,AGENT_ROLE=role,AGENT_DELEGATED_WORKER='0',AGENT_QUIET_CONTEXT_STATE=root,AGENT_PROMPT_STATE=root,AGENT_ORCHESTRATOR_LOG=str(Path(root)/'observations.jsonl')), \
@@ -93,7 +97,8 @@ class AdvisoryTests(unittest.TestCase):
     def test_native_observation_records_counts_without_text(self):
         sys.path.insert(0,str(HOOK.parent.parent/'bin'))
         import orchestrator_log
-        with mock.patch.object(orchestrator_log,'_append') as append:
+        with tempfile.TemporaryDirectory() as temp, mock.patch.dict(os.environ,AGENT_ORCHESTRATOR_LOG=str(Path(temp)/'observations.jsonl')), \
+                mock.patch.object(orchestrator_log,'_append') as append:
             guard.record_observation(dict(hook_event_name='Stop',last_assistant_message='A private sentence [#7](https://github.com/example/repo/pull/7).'))
             row=append.call_args.args[0][0]
             self.assertEqual((row['t'],row['unlinked']),('status-links-observed',0))
@@ -105,10 +110,32 @@ class AdvisoryTests(unittest.TestCase):
             guard.record_observation(dict(hook_event_name='Stop',last_assistant_message='No reference in this reply.'))
             append.assert_not_called()
 
+    def test_a_link_shown_on_screen_counts_and_the_row_names_the_chat_not_the_words(self):
+        """The screen adds links the saved text never holds (hooks/link-display.py): counting the text alone called fine replies wrong."""
+        sys.path.insert(0,str(HOOK.parent.parent/'bin'))
+        chat, said = 'abcdef12-3456-4890-8bcd-ef1234567890', 'A private sentence: #41, #42 and again #41.'
+        with tempfile.TemporaryDirectory() as temp:
+            log = Path(temp)/'observations.jsonl'
+            def observed(*shown, session=chat):
+                (Path(temp)/'links-shown.jsonl').write_text(''.join(json.dumps(row)+'\n' for row in shown))
+                with mock.patch.dict(os.environ,AGENT_ORCHESTRATOR_LOG=str(log)):
+                    guard.record_observation(dict(hook_event_name='Stop',session_id=session,last_assistant_message=said))
+                row = json.loads(log.read_text().splitlines()[-1])
+                return row['unlinked'], row['fully_linked'], row['chat']
+            link = dict(at=time.time()-5, chat=chat, linked=['#41','#42'])
+            self.assertEqual(observed(link), (0, True, 'abcdef12'))
+            self.assertEqual(observed(dict(link, linked=['#41'])), (1, False, 'abcdef12'), 'the one that stayed bare on screen')
+            self.assertEqual(observed(dict(link, linked=['#42'])), (2, False, 'abcdef12'), 'each mention counts')
+            for other in (dict(link, chat='another'), dict(link, at=time.time()-700)):
+                self.assertEqual(observed(other), (3, False, 'abcdef12'), f'another chat or time proves nothing: {other}')
+            self.assertNotIn('private', log.read_text())
+            self.assertNotIn(chat, log.read_text(), 'eight characters of the id, no more')
+
     def test_observation_failure_keeps_stop_and_next_prompt_working(self):
         sys.path.insert(0,str(HOOK.parent.parent/'bin'))
         import obligations,prompt_hook
-        with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ,AGENT_ROLE='orchestrator',AGENT_DELEGATED_WORKER='0',AGENT_PROMPT_STATE=root), \
+        with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ,AGENT_ROLE='orchestrator',AGENT_DELEGATED_WORKER='0',AGENT_PROMPT_STATE=root,
+                                                                  AGENT_ORCHESTRATOR_LOG=str(Path(root)/'observations.jsonl')), \
              mock.patch('outcome_verification.stop_problem',return_value=None), mock.patch.object(obligations,'_root',return_value=root):
             payload=dict(hook_event_name='Stop',session_id='observation-failure',cwd=root,last_assistant_message='See #7.')
             with mock.patch.object(prompt_hook,'deferred_context',side_effect=RuntimeError('telemetry unavailable')):
