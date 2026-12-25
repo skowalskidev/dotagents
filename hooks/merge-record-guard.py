@@ -14,7 +14,8 @@ WHY: 25 Dec 2026, 27 of 34 merges carried no check on the merged commit; no guar
 PreToolUse (Bash, Agent, Task and Codex's own names) and the prompt (`merge-record-guard.py context`) also carry quiet advice
 on a wait for another pull request to merge first; it never denies.
 
-A command that is no merge costs one text search. A record that cannot be read holds the merge; malformed hook input passes.
+A command that is no merge costs one text search. A record that cannot be read holds the merge; malformed hook input passes. A crash
+in here lets the merge through and leaves one row `merge-record-crash`, which the daily count (bin/ask_audit.py) names.
 """
 
 import importlib.util
@@ -181,7 +182,8 @@ def problem(merge, found):
         return (f"#{pr} at {head[:12]} has no check result. Record one: `python3 ~/.agents/bin/pr-landing-gate.py --repo {repo} --pr {pr}`"
                 f" (a worker checked it on another machine: `{record} take --on <machine> {where}`)")
     return (f"#{pr} at {head[:12]}, open: {'; '.join(t[:110] for t in open_[:6])}{f' and {len(open_) - 6} more' if len(open_) > 6 else ''}. "
-            f"Finish them and run the check again, or record the decision to leave them: `{record} waive {where} --why \"<reason>\"`")
+            f"Finish them and run the check again, or the Orchestrator records the decision to leave them (never money, access or data): "
+            f"`{record} waive {where} --why \"<reason>\"`")
 
 
 def held(command, cwd):
@@ -199,6 +201,22 @@ def held(command, cwd):
     except OSError as exc:
         return [f"the record of checks cannot be read ({type(exc).__name__}): {merge_record.path()}"]
     return [why for why in (problem(m, found) for m in todo) if why]
+
+
+def crashed(command, cwd, exc):
+    """One row for a merge nobody could judge. Written without bin/merge_record.py, which may be what broke."""
+    try:
+        sys.path.insert(0, str(BIN))
+        import monitoring_only
+        import orchestrator_log
+        repo = re.search(r"(?:-R|--repo|GH_REPO)[ =]*[\"']?(?:https://)?(?:github\.com/)?([\w.-]+/[\w.-]+)|repos/([\w.-]+/[\w.-]+)/pulls/"
+                         r"|github\.com/([\w.-]+/[\w.-]+)/pull/", command)
+        pr = re.search(r"/pulls?/(\d+)", command) or re.search(r"\bmerge\b[^;&|]*?\s#?(\d+)(?=\s|$)", command)
+        orchestrator_log._append([{"at": orchestrator_log._now(), "event": "merge-record-crash", "error": type(exc).__name__,
+                                   "repo": next(filter(None, repo.groups())) if repo else monitoring_only.origin_slug(cwd) or "",
+                                   "pr": pr[1] if pr else ""}], str(Path(orchestrator_log.log_path()).with_name("landing-gates.jsonl")))
+    except Exception:
+        pass
 
 
 def dependency_wait_advice(text: str) -> str:
@@ -229,7 +247,12 @@ def hook() -> int:
         return 0
     texts = []
     if tool in {"Bash", "exec_command"}:
-        why = held(command, str(payload.get("cwd") or os.getcwd()))
+        cwd = str(payload.get("cwd") or os.getcwd())
+        try:
+            why = held(command, cwd)
+        except Exception as exc:
+            crashed(command, cwd, exc)
+            raise
         if why:
             answer("PreToolUse", permissionDecision="deny", permissionDecisionReason="Merge held. " + "\n".join(why) + ".")
             return 0

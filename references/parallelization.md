@@ -1369,8 +1369,9 @@ python3 ~/.agents/bin/merge_record.py take --on <machine> --repo <owner/name> --
 Expect `PASS <owner/name>#<N> at <head>` (exit 0); `NOT READY ...: <cause>` (exit 1) goes back to the worker,
 never to Simon. A Codex worker runs no Claude hooks, so this check is its only gate.
 **DO record a decision to merge with rows open where the merge reads it:** `merge_record.py waive --repo <owner/name>
---pr <N> --head <full sha> --why "<reason>"`, with `--order <id>` when it rests on his order; it stands under the
-role of whoever ran it. `--owner --order <id>` is his own waiver and covers evidence rows only. TEST: the daily count
+--pr <N> --head <full sha> --why "<reason>"`, with `--order <id>` when it rests on his order. Only the live
+Orchestrator of the repository's profile decides so; every other session, the one that recorded the FAIL included, is
+refused, and no agent leaves a row of money, access or data open. `--owner --order <id>` is his own waiver and covers evidence rows only. TEST: the daily count
 (`ask_audit.py run`) names no merge without a record.
 TEST: every ready Simon hears names a head whose verify printed PASS that turn (the fix for 10 Dec 2026:
 "ready" for #2076 over a BLOCKED standard record, #2057 with CI red, #2036/#2065 at PASS light where standard

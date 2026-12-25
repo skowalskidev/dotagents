@@ -4,7 +4,7 @@
 
   merge_record.py show  --repo o/n --pr N --head SHA                       PASS, or what is still open (exit 1)
   merge_record.py waive --repo o/n --pr N --head SHA --why "<reason>" [--order ID] [--rows "Review,Money"]
-                                          whoever runs it leaves the open rows open; its own role is written down
+                                          the live Orchestrator of the profile leaves open rows open, never one of money, access or data
   merge_record.py waive --repo o/n --pr N --head SHA --owner --order ID    his own waiver: his logged merge order, checked,
                                           and only for the rows such an order covers
   merge_record.py take  --on MACHINE --repo o/n --pr N --head SHA          copy the results a worker's machine holds for it
@@ -54,12 +54,25 @@ def rows():
 def add(row):
     import orchestrator_log
     row = {"at": orchestrator_log._now(), **row}
+    if row.get("source") in ("gate", "stages") and "from" not in row:  # who ran the check, so it cannot also wave it through
+        row = {"terminal": os.environ.get("HC_TERMINAL_ID", ""), "session": os.environ.get("CLAUDE_CODE_SESSION_ID", ""), **row}
     orchestrator_log._append([row], str(path()))
     return row
 
 
-def short(texts):
-    return [" ".join(str(t).split())[:CUT] for t in texts]
+def short(texts, cut=CUT):
+    return [" ".join(str(t).split())[:cut] for t in texts]
+
+
+def crashes(repo, since, until):
+    """The merges hooks/merge-record-guard.py let through because it crashed, between two times written as in the rows."""
+    try:
+        lines = path().read_text(encoding="utf-8", errors="replace").splitlines()
+    except FileNotFoundError:
+        return []
+    found = [json.loads(line) for line in lines if '"merge-record-crash"' in line and line.endswith("}")]
+    return [r for r in found if r.get("event") == "merge-record-crash" and since <= str(r.get("at") or "") <= until
+            and (not r.get("repo") or r["repo"].casefold() == repo.casefold())]
 
 
 def about(found, repo, pr, head):
@@ -105,18 +118,30 @@ def names(texts):
 
 
 # --- who leaves a row open -----------------------------------------------------------------------------------------
-def my_role():
-    """This terminal's own role, read and never typed: "orchestrator", "sub-orchestrator", "session", or "worker" when somebody
-    started it and it has no role."""
-    if os.environ.get("AGENT_DELEGATED_WORKER") == "1":
-        return "worker"
+def my_role(repo):
+    """(this terminal's own role, is it the live Orchestrator of the repository's profile, that profile). Read from the live
+    terminals and never typed; a terminal somebody started that has no role is a "worker". None when the roles cannot be read."""
     import agent_roles
+    import boundaries
     live = agent_roles.seats()
     if not live:
-        return "session (role not readable)"
+        return None
+    try:
+        profile = boundaries.profile_of("https://github.com/" + repo)
+        owners = bool(boundaries.profiles()[profile]["owner"])
+    except (OSError, ValueError, KeyError):
+        return None
     me = live["me"]
     parent = (live["terms"].get(me["address"]) or {}).get("parent")
-    return me.get("role") or ("worker" if parent else "session")
+    role = "worker" if os.environ.get("AGENT_DELEGATED_WORKER") == "1" else me.get("role") or ("worker" if parent else "session")
+    same = me.get("profile") == profile or not me.get("profile") and owners  # his own may still run without the label
+    return role, role == "orchestrator" and me["address"] in live["tops"] and me.get("scope") == "project" and same, profile
+
+
+def i_recorded(found, repo, pr, head):
+    """Did this terminal or session write a FAIL on this commit itself?"""
+    mine = {os.environ.get("HC_TERMINAL_ID"), os.environ.get("CLAUDE_CODE_SESSION_ID")} - {None, ""}
+    return any(r["result"] == "FAIL" and mine & {r.get("session"), "" if r.get("from") else r.get("terminal")} for r in about(found, repo, pr, head))
 
 
 def order_for(root, ident, repo, pr, head):
@@ -135,22 +160,42 @@ def order_for(root, ident, repo, pr, head):
     return order
 
 
-def covered_by_order(texts):
-    """What his merge order alone covers: the evidence rows and text lines bin/pr-landing-gate.py names, never a failed scenario."""
+def landing_gate():
     import importlib.util
     spec = importlib.util.spec_from_file_location("_pr_landing_gate", HERE / "pr-landing-gate.py")
     gate = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(gate)
+    return gate
+
+
+def no_agent(texts):
+    """The open rows no agent leaves open: money, access and data as bin/pr-landing-gate.py lists them, and a check that never
+    looked at them (no names kept, not checked, a lower tier)."""
+    gate = landing_gate()
+    return [t for t in texts if t.split(":", 1)[0] in gate.NO_AGENT_ROWS + ("Not checked", "Tier") or "names not kept" in t
+            or any(part in t for part in gate.NO_AGENT_PARTS)]
+
+
+def covered_by_order(texts):
+    """What his merge order alone covers: the evidence rows and text lines bin/pr-landing-gate.py names, never a failed scenario."""
+    gate = landing_gate()
     return [t for t in texts if t.split(":", 1)[0] in gate.EVIDENCE_ROWS + gate.TEXT_LINE_ROWS
             and gate.FOUND not in t and gate.REGRESSED not in t]
 
 
 def waive(a):
-    role = my_role()
-    if role == "worker":
-        print("merge_record: a worker records results; whoever gave it the work decides what stays open", file=sys.stderr)
+    read = my_role(a.repo)
+    if not read:
+        print("merge_record: the roles of the live agents cannot be read, so no waiver is written. Run it again when `hc ls` answers", file=sys.stderr)
         return 2
-    passed, open_ = judge(rows(), a.repo, a.pr, a.head)
+    (role, decides, profile), found = read, rows()
+    own = i_recorded(found, a.repo, a.pr, a.head)
+    if not decides and (role == "worker" or own or not a.owner):
+        print(f"merge_record: this {role} may not leave rows open" + (", and it recorded the FAIL itself" if own else "")
+              + f". Who can: the live Orchestrator of the {profile} profile, or his logged order for {a.repo}#{a.pr}, which the landing "
+              "gate reads when it runs again (bin/pr-landing-gate.py)", file=sys.stderr)
+        return 2
+    passed, open_ = judge(found, a.repo, a.pr, a.head)
     if passed or not open_:
         print("merge_record: nothing to waive, " + ("it passes" if passed else "no check ran on this commit yet"), file=sys.stderr)
         return 2
@@ -167,9 +212,13 @@ def waive(a):
             return 2
         beyond = [t for t in chosen if t not in covered_by_order(chosen)]
         if beyond:
-            print(f"merge_record: his merge order does not cover: {', '.join(names(beyond))}. Finish them, or decide it yourself with "
-                  "--why; it is then recorded as yours", file=sys.stderr)
+            print(f"merge_record: his merge order does not cover: {', '.join(names(beyond))}. Finish them, or the Orchestrator "
+                  "decides with --why; it is then recorded as its own", file=sys.stderr)
             return 2
+    elif no_agent(chosen):
+        print(f"merge_record: no agent leaves a row of money, access or data open: {', '.join(names(no_agent(chosen)))}. Finish it and run "
+              "the check again, or he decides; name the others with --rows", file=sys.stderr)
+        return 2
     elif len(a.why.split()) < 3:
         print("merge_record: say why these rows stay open: --why \"<reason>\"", file=sys.stderr)
         return 2
@@ -223,7 +272,7 @@ def stages(a):
     import monitoring_only
     said = re.search(r"waived by Simon:(.*?)(?:\[order ([\w-]+)\s*\]|$)", a.reason) if a.status == "N/A" else None
     add({"repo": monitoring_only.origin_slug(a.root), "branch": a.branch, "head": a.head, "source": "stages", "tier": a.tier,
-         "result": "FAIL" if a.status == "BLOCKED" else a.status, "rows": [] if a.status == "PASS" else short(["Stages: " + a.reason]),
+         "result": "FAIL" if a.status == "BLOCKED" else a.status, "rows": [] if a.status == "PASS" else short(["Stages: " + a.reason], 1000),
          **({"waiver": {"by": "owner", "order": said[2] or "", "why": " ".join(said[1].split())[:300]}} if said else {})})
     return 0
 

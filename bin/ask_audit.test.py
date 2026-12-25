@@ -1165,6 +1165,8 @@ class LoopsAndJudgesReallyRan(unittest.TestCase):
             row(14, "FAIL", rows=["Money: missing"])
             row(14, "WAIVED", -80, source="waiver", rows=["Money: missing"])
             row(15, "PASS", s=-10)  # written after the merge
+            for s, repo in ((-50, "o/shop"), (-40, "o/tool"), (-8 * 86400, "o/shop")):
+                merge_record.add({"at": at(s), "event": "merge-record-crash", "repo": repo, "pr": "16", "error": "KeyError"})
             prs = [{**self.merged(n, head), "mergedAt": at(-60)} for n, head in heads.items()]
             prs[0]["mergedAt"] = at(-600)  # before a merge read the record: the gate line counts as it always did
             epochs = lambda marker, **_: NOW - 300 if marker == aa.RECORD["marker"] else T  # noqa: E731
@@ -1172,8 +1174,8 @@ class LoopsAndJudgesReallyRan(unittest.TestCase):
                     patch.object(aa.obligations, "product_rollout_epoch", side_effect=epochs), \
                     patch.object(aa.obligations, "product_inventories", return_value=[{"root": str(home), "repo": "o/shop", "windows": [{"prs": prs}]}]):
                 got = aa.loops(home, NOW)
-        self.assertEqual(got, {"merged": 6, "unchecked": 3, "numbers": [11, 13, 15]})
-        self.assertIn("3 of 6 merged pull requests without a finished check on the merged commit, #11, #13, #15", aa.loops_line(got))
+        self.assertEqual(got, {"merged": 6, "unchecked": 3, "numbers": [11, 13, 15], "crashed": ["#16 KeyError"]})
+        self.assertIn("3 of 6 merged pull requests without a finished check on the merged commit, #11, #13, #15; the merge guard crashed and let through: #16 KeyError", aa.loops_line(got))
 
     def test_a_part_that_cannot_count_says_so_and_the_asks_still_count(self):
         a = argparse.Namespace(root="/work/shop", file=False)

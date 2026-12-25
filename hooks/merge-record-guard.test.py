@@ -21,6 +21,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bin"))
 import agent_roles
+import boundaries
 import decision_ledger
 import machine_allocator
 import merge_record as mr
@@ -45,11 +46,14 @@ class Case(unittest.TestCase):
         (self.dir / "product-merged-inventory").mkdir()
         (self.dir / "product-merged-inventory/a.json").write_text(json.dumps(
             {"source": "github.graphql.paginated-merged-author", "root": "/x", "viewer": "me", "repo": REPO, "windows": []}))
-        env = {"AGENT_ORCHESTRATOR_LOG": str(self.dir / "log.jsonl"), "PATH": f"{self.dir}/bin:{os.environ['PATH']}", "HC_TERMINAL_ID": "t1",
+        env = {"AGENT_ORCHESTRATOR_LOG": str(self.dir / "log.jsonl"), "PATH": f"{self.dir}/bin:{os.environ['PATH']}", "HC_TERMINAL_ID": "t1", "CLAUDE_CODE_SESSION_ID": "s1",
                "AGENT_SEATS": json.dumps([{"address": "t1", "labels": {"role": "orchestrator"}}]), "AGENT_DELEGATED_WORKER": "0"}
         patcher = patch.dict(os.environ, env)
         patcher.start()
         self.addCleanup(patcher.stop)
+        known = patch.object(boundaries, "identity", return_value={"profiles": {"home": {"owner": True}, "client": {"match": ["clientorg"]}}})
+        known.start()
+        self.addCleanup(known.stop)
 
     def tearDown(self):
         self.assertFalse((self.dir / "called").exists(), "a test reached gh or hc")
@@ -190,10 +194,20 @@ class WhoLeavesARowOpen(Case):
         self.asked = read.call_args
         return got
 
+    def seat(self, *terminals, **env):
+        return patch.dict(os.environ, {"AGENT_SEATS": json.dumps(list(terminals)), **env})
+
+    def refused(self, *said, args=("--why", "I think it is fine"), **more):
+        rows = len(mr.rows())
+        rc, text = self.waive(*args, **more)
+        self.assertEqual((rc, len(mr.rows())), (2, rows), text)
+        for part in said:
+            self.assertIn(part, text)
+
     def test_the_orchestrators_decision_is_written_as_its_own_and_lets_the_merge_through(self):
-        self.gate("Review: one reader", "Money: missing")
+        self.gate("Review: one reader", "Reuse: missing")
         self.assertEqual(self.waive("--why", "both rows are about text", "--order", "o1", "--rows", "review")[0], 0)
-        self.assertIn("Money: missing", self.held())
+        self.assertIn("Reuse: missing", self.held())
         self.assertNotIn("Review: one reader", self.held())
         self.assertEqual(self.waive("--why", "both rows are about text")[0], 0)
         self.assertEqual(self.held(), "")
@@ -226,18 +240,82 @@ class WhoLeavesARowOpen(Case):
             rc, said = self.waive("--owner", "--order", "o1")
             self.assertEqual((rc, "does not cover" in said), (2, True), said)
 
-    def test_a_worker_may_not_decide(self):
-        self.gate("Money: missing")
+    def test_only_the_live_orchestrator_decides_and_the_text_names_it(self):
+        self.gate("Review: one reader", terminal="t9", session="")
+        top = {"address": "t0", "labels": {"role": "orchestrator"}}
+        who = "Who can: the live Orchestrator of the home profile, or his logged order for o/shop#7"
+        for role in ("sub-orchestrator", "reviewer"):
+            with self.seat(top, {"address": "t1", "labels": {"role": role}}):
+                self.refused(f"this {role} may not", who)
+        with self.seat(top, {"address": "t1"}):
+            self.refused("this session may not", who)
+        with self.seat(top, {"address": "t1", "parent": "t0"}):
+            self.refused("this worker may not", who)
+            self.refused("this worker may not", args=("--owner", "--order", "o1"))
         with patch.dict(os.environ, {"AGENT_DELEGATED_WORKER": "1"}):
-            self.assertEqual(self.waive("--why", "I think it is fine")[0], 2)
-        with patch.dict(os.environ, {"AGENT_SEATS": json.dumps([{"address": "t1", "parent": "t0"}, {"address": "t0"}])}):
-            self.assertEqual(self.waive("--why", "I think it is fine")[0], 2)
-        with patch.dict(os.environ, {"AGENT_SEATS": json.dumps([{"address": "t1"}])}):
-            self.assertEqual((self.waive("--why", "I think it is fine")[0], mr.rows()[-1]["waiver"]["by"]), (0, "session"))
+            self.refused("this worker may not", who)
+
+    def test_an_orchestrator_that_ended_or_is_of_another_profile_is_refused(self):
+        self.gate("Review: one reader")
+        mine = {"role": "orchestrator"}
+        for seat in ({"address": "t1", "labels": mine, "state": "ended"}, {"address": "t1", "labels": {**mine, "profile": "client"}},
+                     {"address": "t1", "labels": {**mine, "scope": "config"}}):
+            with self.seat(seat):
+                self.refused("of the home profile")
+        with patch.object(boundaries, "profile_of", return_value="client"):
+            self.refused("of the client profile")
+        with self.seat({"address": "t1", "labels": {**mine, "profile": "home"}}):
+            self.assertEqual(self.waive("--why", "the second is on its way")[0], 0)
+
+    def test_roles_that_cannot_be_read_write_no_waiver(self):
+        self.gate("Screenshots: missing")
+        with patch.dict(os.environ, {"AGENT_SEATS": "not json"}):
+            self.refused("roles of the live agents cannot be read, so no waiver is written")
+            self.refused("roles of the live agents cannot be read", args=("--owner", "--order", "o1"))
+
+    def test_who_recorded_the_fail_does_not_wave_it_through(self):
+        self.gate("Screenshots: missing")
+        self.assertEqual(mr.rows()[-1]["terminal"], "t1")
+        lead = {"address": "t1", "labels": {"role": "sub-orchestrator"}}
+        with self.seat(lead):
+            self.refused("it recorded the FAIL itself")
+            self.refused("it recorded the FAIL itself", args=("--owner", "--order", "o1"))
+        with self.seat({**lead, "address": "t2"}, HC_TERMINAL_ID="t2"):
+            self.refused("it recorded the FAIL itself")
+        with self.seat({**lead, "address": "t2"}, HC_TERMINAL_ID="t2", CLAUDE_CODE_SESSION_ID="s2"):
+            self.assertEqual((self.waive("--owner", "--order", "o1")[0], mr.rows()[-1]["waiver"]["by"]), (0, "owner"))
+
+    def test_the_orchestrator_may_decide_on_a_fail_it_recorded_itself(self):
+        self.gate("Review: one reader")
+        self.assertEqual(self.waive("--why", "the second is on its way")[0], 0)
+
+    def test_no_agent_leaves_money_access_or_data_open(self):
+        for n, row in enumerate(("Money: missing", "Price match: the table has no row", "Value safety: missing", "Prod data: no verdict", "Deploy safety: no rollback",
+                                 "His word: it builds a suggestion", "Regression check: no 'No-regression:' block (Happy paths, Paid paths)",
+                                 "Test matrix: names no browser walk for a deep PR touching a payment or entitlement path",
+                                 "Stages: Not run: sk:ship-verify-with-prod-data", "Stages: Not run: security-review")):
+            self.gate(f"Review: finding {n}", row, at=f"2026-12-25T02:{n:02d}:00Z")
+            self.refused("no agent leaves a row of money, access or data open: " + row.split(":")[0])
+            self.assertEqual(self.waive("--why", "the second is on its way", "--rows", "review")[0], 0)
+            self.assertIn(row[:60], self.held())
+
+    def test_a_check_that_never_looked_at_them_is_not_waived_either(self):
+        mr.add({"repo": REPO, "pr": 7, "head": H, "result": "FAIL", "missing": 2})
+        self.refused("names not kept")
+        self.gate(at="2026-12-26T00:00:00Z")
+        self.stages("N/A", "deep", "a small change")
+        self.refused("Not checked")
+        self.stages("PASS", "light", at="2026-12-26T00:00:01Z")
+        self.refused("Tier")
+
+    def test_a_long_list_of_stages_keeps_the_one_about_data(self):
+        why = "Not run: " + ", ".join(f"sk:stage-number-{n}" for n in range(20)) + ", sk:ship-verify-with-prod-data"
+        mr.stages(argparse.Namespace(branch="feat", head=H, status="BLOCKED", tier="deep", reason=why, root=str(self.dir)))
+        self.refused("money, access or data open: Stages")
 
     def test_a_waiver_needs_a_reason_an_open_row_and_a_result(self):
         self.assertIn("no check ran", self.waive("--why", "it is a small one")[1])
-        self.gate("Money: missing")
+        self.gate("Review: one reader")
         self.assertIn("say why", self.waive("--why", "fine")[1])
         self.assertIn("not open: parity", self.waive("--why", "it is a small one", "--rows", "Parity")[1])
 
@@ -246,6 +324,32 @@ class WhoLeavesARowOpen(Case):
         self.assertIn("Not checked", self.held())
         self.stages("N/A", "deep", "waived", at="2026-12-25T03:00:00Z", waiver={"by": "owner", "order": "", "why": "just merge it"})
         self.assertEqual(self.held(), "")
+
+
+class ACrashIsNamed(Case):
+    def hook(self, command):
+        return subprocess.run([sys.executable, str(GUARD)], input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(self.dir)}),
+                              capture_output=True, text=True, timeout=60)
+
+    def test_a_crash_lets_the_merge_through_and_leaves_one_row(self):
+        mr.add({"at": "2026-12-25T01:00:00Z", "repo": REPO, "pr": 7, "head": H, "source": "waiver", "result": "WAIVED", "rows": 5})
+        self.gate()
+        for command in (MERGE, f"gh api -X PUT repos/{REPO}/pulls/7/merge -f sha={H}", f"gh pr merge https://github.com/{REPO}/pull/7 --match-head-commit {H}"):
+            before = len(self.lines())
+            p = self.hook(command)
+            self.assertEqual((p.returncode, p.stdout), (1, ""))
+            self.assertEqual(len(self.lines()), before + 1)
+            row = self.lines()[-1]
+            self.assertEqual((row["event"], row["repo"], row["pr"], row["error"]), ("merge-record-crash", REPO, "7", "TypeError"))
+        self.assertEqual(len(mr.rows()), 2, "a crash is no result")
+        self.assertEqual([len(mr.crashes(r, "2026", "2999")) for r in (REPO, "o/tool")], [3, 0])
+
+    def test_a_merge_that_is_judged_leaves_none(self):
+        self.hook(MERGE)
+        self.assertFalse((self.dir / "landing-gates.jsonl").exists())
+
+    def lines(self):
+        return [json.loads(line) for line in (self.dir / "landing-gates.jsonl").read_text().splitlines()]
 
 
 class WhoWritesTheRecord(Case):

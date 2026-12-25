@@ -4885,6 +4885,7 @@ CONTRACTS: dict[str, dict] = {
             "Passes, without a word, a PASS or a fully waived FAIL at that commit, a merge of a repository nobody follows here, and "
             "text that only mentions a merge; a command that is no merge costs one text search and reaches no service.",
             "A clause accepted after the PASS holds the merge where the branch is checked out here at that commit.",
+            "A crash lets the merge through and leaves one merge-record-crash row (time, repository, number, error class); the daily count names it.",
             "Advises on wait-for-merge text in Agent/Task/native worker briefs, hc send hand-backs and next-input context; approved or queued dependency code is integrated immediately, while undecided design waits name the decision. The advice never denies.",
             "Replays the 2026-12-10 hand-backs (#2076 BLOCKED standard, #2036 PASS light, #2057 CI red) as merges in "
             "hooks/merge-record-guard.test.py.",
@@ -4899,7 +4900,10 @@ CONTRACTS: dict[str, dict] = {
             "The newest landing-gate run and the newest stage result each have to pass; a waiver covers only the row texts it names, "
             "at its own commit, so a new finding is open again.",
             "`waive --owner` needs his logged merge order for that pull request and commit and covers only what such an order covers; "
-            "any other decision is written down under the role read from the terminal, and a worker may not take one.",
+            "any other decision is the live Orchestrator's of the repository's profile, read from the live terminals, and never covers a row "
+            "of money, access or data (NO_AGENT_ROWS in bin/pr-landing-gate.py).",
+            "An area lead, a reviewer, a worker, a chat without a role and the session that recorded the FAIL are refused with who can "
+            "decide; roles that cannot be read write no waiver.",
             "`take` copies PASS and FAIL rows of that commit from a worker's machine over `hc file read`; a machine at rest on his "
             "order or ruled out is not contacted, and the text says so.",
             "bin/ask_audit.py counts merges by this record from the push that brought it, by what stood there when they merged, and "
