@@ -959,6 +959,14 @@ def overdue_pass(t, cwd='', dry=False, send=overdue_send):
         return result
 
 
+def kept_pass(dry=False):
+    """Kept texts reach their window: bin/quiet_reports.py remind, on each machine for its own terminals."""
+    if dry: return 0
+    import quiet_reports, worker_liveness
+    with pass_lock('kept.lock') as got:
+        return quiet_reports.remind(lambda to, text: (lambda r: r.get('delivered') or r.get('pending'))(worker_liveness.dispatch(to, text))) if got else 0
+
+
 def failure(error):
     from config_events import scrub
     return scrub(f'{type(error).__name__}: {error}',limit=160)
@@ -1028,6 +1036,10 @@ def run_pass(session: str = "", cwd: str = "", event: str = "tick", dry: bool = 
         result["overdue_rows"] = overdue_pass(checked_at,cwd,dry)
     except (Exception, SystemExit) as error:  # the pass row and the later checks still run
         result["overdue_rows"] = dict(status="failed", unknown=1, reasons=[failure(error)])
+    try:
+        result["kept_reports"] = kept_pass(dry)
+    except (Exception, SystemExit) as error:
+        result["kept_reports"] = failure(error)
     try:
         import orchestrator_log
         orchestrator_log._append([dict(t='supervisor-pass',at=now(),checked_at=checked_at,overdue_rows=result["overdue_rows"])],orchestrator_log.log_path())

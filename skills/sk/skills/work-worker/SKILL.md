@@ -45,6 +45,6 @@ DO preserve the result on its authorized remote, or deliver a durable patch and 
 
 DO write the report to `~/.local/state/agents/worker-reports/<your name>.md`, or the parent's authorized fallback if native permissions deny it. Include open work, reasons, next steps and durable proof paths. Report `done, preserved: <sha | PR link | patch>, learned: <session id>` only when nothing remains. The parent verifies preservation and learning before ending the worker.
 
-## Quiet-report policy and audit
+## Quiet reports
 
-DO start a report with `REPORT: <kind>`, a kind from `contracts/agent_roles.json` `messages.kinds`, and keep the native reporting path while `messages.quiet_reports.enabled` is false: the audit only counts. The policy, its switch and its reversal: `references/parallelization.md` § Quiet-report comparison.
+DO open every message to an Orchestrator with its label from `contracts/agent_roles.json` `messages.kinds`: DONE or READY with the proof, BLOCKED for a step you need from it, QUESTION FOR SIMON, RISK (also a correction of something it or Simon acts on), CONFLICT, or ANSWER to what it asked you. Put everything else in one SUMMARY at 12:00, 16:00 and 20:00; a message without a label is refused and kept for that summary. Windows, kept texts and the way back: `references/parallelization.md` § Quiet reports.

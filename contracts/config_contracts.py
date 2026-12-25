@@ -2416,13 +2416,14 @@ CONTRACTS: dict[str, dict] = {
         ],
     },
     "bin/quiet_reports.py": {
-        "mission": "Prove what quiet reports would hold before any real report can be lost.",
-        "purpose": "Adds count-only decision/timing metadata to the existing message counter and replays local native observations without exporting text.",
+        "mission": "The Orchestrator is woken only for what it or Simon must act on, and nothing its leads wrote is lost.",
+        "purpose": "Keeps an area lead's or worker's message to an Orchestrator back when it opens with no report label, and brings the kept texts into the next summary.",
         "criteria": [
-            "messages.quiet_reports.enabled is false. Audit records would-held or would-through, kind and known elapsed minutes; no message is actually held, even if a future flag is planted true (bin/quiet_reports.test.py).",
-            "The shared messages.kinds routine field drives the proposed policy. Non-routine and unknown items go through; peer facts are retained and only native/logical upstream routine reports would be held (bin/quiet_reports.test.py).",
-            "Missing, invalid or incomparable source time stays unknown, never zero. Local replay retains every input and reports unknown timing/truth separately; a manually judged must-know item proposed for holding is counted (bin/quiet_reports.test.py).",
-            "Replay writes only kind/decision/timing/hashes to an exclusive mode-600 artifact; stdout contains aggregates, no text or private identifiers. Empty input and an occupied output fail without overwriting (bin/quiet_reports.test.py).",
+            "A message without a label of messages.kinds is refused before the send, for hc send, the report commands typed by an agent and SendMessage; the refusal names the labels and the private file (mode 600) that keeps the text (bin/quiet_reports.test.py).",
+            "ANSWER passes once per question the Orchestrator put to this chat since the last ANSWER; SUMMARY passes once per window, and only when it says how many kept texts it covers; progress is refused (bin/quiet_reports.test.py).",
+            "Never refused: a program's own message, Simon's forwarded words, a receiver that is no labelled Orchestrator, and a role, chat or timezone this machine cannot read (bin/quiet_reports.test.py).",
+            "In a window a sender with kept texts is reminded once, and the Orchestrator gets the file of a sender that ended (bin/quiet_reports.test.py).",
+            "`off` stops the refusals on this machine at once and `on` brings them back; `report` counts per day by sender role, kind and refusal reason, without text (bin/quiet_reports.test.py).",
         ],
     },
     "bin/agent_door.py": {
@@ -4122,6 +4123,7 @@ CONTRACTS: dict[str, dict] = {
             "The 2026-12-10 prompt \"i wqant to test it quickly to verify the happy path\" gets the Reviewer context; \"run the tests on main\" and \"do you need me to test?\" get none.",
             "Reads only words Simon typed (typed_messages.own_text): an agent's report, a job notice, a wake, a skill's text and a paste get no context.",
             "PreToolUse Bash and the MCP tools of live systems: denies the Orchestrator's message to another lead's worker and its read of a live system, names the lead to ask (bin/agent_door.py area_refusal), and writes one text-free area-refusal row; a lead, a worker, a subagent and an unmarked session pass.",
+            "PreToolUse SendMessage: a lead's or worker's message to an Orchestrator without a report label is denied by bin/quiet_reports.py; one with a label is counted and sent (bin/quiet_reports.test.py).",
             "hooks/orchestrator-walk-guard.test.py and HOOK_ROUTING cases in contracts/routing_scenarios.py pin both directions; fails open on a malformed payload.",
         ],
     },

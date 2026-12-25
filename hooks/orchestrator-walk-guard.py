@@ -20,10 +20,14 @@ WHAT:
     a worker and a read of the live system, and name the lead to ask (bin/agent_door.py area_refusal). WHY: on 23 Dec 2026 the Orchestrator read
     production 171 times and wrote 1,687 messages with workers; counting it for two landings changed nothing.
 
+  - PreToolUse SendMessage of an area lead or worker to an Orchestrator: DENY a message without a report label
+    (bin/quiet_reports.py; `hc send` and the report commands meet the same rule in bin/worker_liveness.py).
+
 Fails OPEN on anything malformed: a guard that breaks the session gets switched off.
 """
 import importlib.util
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -49,12 +53,36 @@ def emit(event, **fields):
     print(json.dumps({"hookSpecificOutput": {"hookEventName": event, **fields}}))
 
 
+def report_refusal(payload):
+    """The label rule of bin/quiet_reports.py for a lead's or worker's SendMessage that names an Orchestrator's terminal."""
+    if not os.environ.get("HC_TERMINAL_ID"):
+        return ""
+    sys.path.insert(0, str(ROOT / "bin"))
+    import agent_door
+    import quiet_reports
+    tool_input = payload.get("tool_input") or {}
+    named = re.sub(r"\s*\[[^\]]*\]$", "", str(tool_input.get("to") or ""))
+    live = roles_mod.seats() if named else None
+    to = next((a for a in sorted((live or {}).get("tops") or ()) if named in (a, live["terms"][a].get("name"))), "")
+    text = str(tool_input.get("message") or "")
+    why = to and quiet_reports.refusal(to, text, str(payload.get("transcript_path") or ""))
+    if to and not why:  # no hook runs after this tool, so it counts as sent here
+        agent_door.check(to, text)
+        quiet_reports.settle(to, text)
+    return why
+
+
 def main():
     try:
         payload = json.loads(sys.stdin.read() or "{}")
     except ValueError:
         return 0
     event = payload.get("hook_event_name")
+    if event == "PreToolUse" and payload.get("tool_name") == "SendMessage":
+        why = report_refusal(payload)
+        if why:
+            emit("PreToolUse", permissionDecision="deny", permissionDecisionReason=why)
+            return 0
     if not fwg.is_orchestrator(payload):
         return 0
     if event == "UserPromptSubmit":

@@ -83,9 +83,9 @@
     "config": {"prefix": "Config", "owns": ["config changes", "config faults, wishes, contradictions and lessons"]}
   },
   "messages": {
-    "_doc": "Facts, results and questions may go between all agents. Orders and merge words bind only the native parent; only native human input is Simon's. This is a counter, never a permission table. Report kinds and their labels are defined here once; agent_door and the quiet-report audit read them.",
+    "_doc": "Facts, results and questions may go between all agents. Orders and merge words bind only the native parent; only native human input is Simon's. Between all other agents this is a counter, never a permission table. Report kinds and their labels are defined here once; agent_door counts them, and bin/quiet_reports.py keeps an area lead's or worker's message to an Orchestrator back when it opens with none.",
     "mode": "count",
-    "quiet_reports": {"enabled": false, "mode": "count-only"},
+    "quiet_reports": {"enabled": true, "mode": "label-or-summary", "windows": ["11:45-12:30", "15:45-16:30", "19:45-20:30"]},
     "kinds": {
       "done": {
         "labels": [
@@ -137,6 +137,24 @@
         "description": "Routine progress with no done proof, blocker, human question, risk or conflict.",
         "priority": 10,
         "routine": true
+      },
+      "answer": {
+        "labels": [
+          "ANSWER"
+        ],
+        "description": "The reply to something the Orchestrator asked this sender since its last ANSWER.",
+        "priority": 60,
+        "opening": true,
+        "routine": false
+      },
+      "summary": {
+        "labels": [
+          "SUMMARY"
+        ],
+        "description": "Everything else since the last one, in one message per window; it names how many kept texts it covers.",
+        "priority": 100,
+        "opening": true,
+        "routine": false
       }
     }
   },
