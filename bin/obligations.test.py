@@ -3502,7 +3502,7 @@ def promise_records_contract():
         store.write(json.dumps(dict(t='open', id='q1', source='real-use', owner='simon', item='x', next='y', ts=at, due=at + 1, proof='p')) + '\n')
         store.write(json.dumps(dict(t='close', id='o20', evidence='done', ts=at)) + '\n')
     counts = ob.record_counts(root, 1, at + 60)
-    check(counts == {'no owner': 3, 'no deadline': 21, 'past deadline': 0, 'closed without proof': 1, 'records': 23}, f'the four counts: {counts}')
+    check(counts == {'no owner': 3, 'no deadline': 21, 'past deadline': 0, 'dropped': 0, 'closed without proof': 1, 'records': 23}, f'the four counts: {counts}')
     text = (root / ob.STORE).read_text()
     plan = ob.fill_records(root, at, dry=True)
     check((root / ob.STORE).read_text() == text and plan == {'open': 22, 'owner': 3, 'deadline': 20, 'proof': 20, 'left': 1}, f'a dry run only counts: {plan}')
@@ -3520,6 +3520,129 @@ def promise_records_contract():
 
 
 promise_records_contract()
+
+
+def forward_list_contract():
+    """25 Dec 2026: his message is written down part by part when he types it, only a receipt closes a part, and "dropped" counts the rest."""
+    import contextlib
+    import io
+    import json
+    import subprocess
+    import time
+    from unittest.mock import patch
+    import ask_audit
+    at, day = ob._stamp('2026-12-24T10:00:00Z'), 86400
+    part = lambda quote, kind='do', prs=(), tells=False: dict(quote=quote, type=kind, prs=list(prs), tells=tells)  # noqa: E731
+    def fresh():
+        root = Path(tempfile.mkdtemp(dir=_T))
+        (root / '.context').mkdir()
+        return root
+    def stored(root):
+        return ob.store_state(root)[0]
+    def cli(root, *args):
+        with patch.object(ob, '_root', lambda _=None, **_k: root), contextlib.redirect_stdout(io.StringIO()) as out:
+            try:
+                ob.main(list(args))
+            except SystemExit as why:
+                return str(why)
+        return out.getvalue()
+    def says(path, *replies):
+        path.write_text(''.join(json.dumps(dict(type='assistant', uuid=f'u{n}', timestamp=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(t)),
+                                                message=dict(stop_reason=stop, content=[dict(type='text', text=text)]))) + '\n' for n, (t, stop, text) in enumerate(replies)))
+
+    # 1. the prompt starts the listing and does not wait for it; a test or a worktree starts none
+    root = fresh()
+    chat = root / 'chat.jsonl'
+    chat.write_text('')
+    typed = dict(session_id='s1', transcript_path=str(chat), cwd=str(root), prompt='add the export button')
+    with patch.object(ob.subprocess, 'Popen') as start:
+        check(not ob.list_in_background(typed) and not start.called, 'a worktree starts no listing')
+        with patch.object(ob, 'config_repo', return_value=True):
+            given = []
+            start.side_effect = lambda cmd, **k: given.append((cmd, json.loads(k['stdin'].read()), k))
+            check(ob.list_in_background(typed) and given[0][0][-1] == 'typed' and given[0][1]['prompt'] == typed['prompt'] and given[0][2]['start_new_session'],
+                  f'the installed config hands his message to a process of its own: {given}')
+            check(not start.return_value.mock_calls, 'nobody waits for it')
+            check(not ob.list_in_background(dict(typed, transcript_path=str(root / 'none'))) and len(given) == 1, 'a chat that does not exist gets none')
+            start.side_effect = OSError('no process')
+            check(ob.list_in_background(typed) is False, 'a failed start never reaches his prompt')
+    with patch.object(ob, 'list_in_background') as began:
+        ob.capture_prompt(dict(typed, hook_event_name='UserPromptSubmit'))
+        check(began.call_count == 1, 'the prompt hook starts it')
+
+    # 2. one row first, then its parts in its place
+    root = fresh()
+    whole = ob.write_message(root, 's1', at, 'add the export button, merge #4100 and is the page live?', 't7', str(chat))
+    row = stored(root)[whole]
+    check((row['state'], row['owner'], row['part'], row['since']) == ('open', 't7', 0, at), f'the whole message is a row at once: {row}')
+    check(ob.write_parts(root, whole, [part('add the export button', prs=[4100]), part('merge #4100', prs=[4100]), part('is the page live?', 'question')]) == 3, 'three parts')
+    rows = stored(root)
+    check(rows[whole]['state'] == 'superseded' and [rows[f'{whole}-{n}']['item'] for n in (1, 2, 3)] == ['add the export button', 'merge #4100', 'is the page live?'],
+          'the parts replace the one row')
+    check([rows[f'{whole}-{n}']['pr'] for n in (1, 2, 3)] == ['', '4100', ''] and all(rows[f'{whole}-{n}']['owner'] == 't7' for n in (1, 2, 3)), 'only the bare order hangs on the merge')
+    check(ob.write_parts(root, whole, [part('again')]) == 0 and len(stored(root)) == 4, 'a second listing adds nothing')
+    check(ob.listed_when_typed(rows, 's1', at + 60, 'add the export button,') and not ob.listed_when_typed(rows, 's1', at + ob.LATE_S + 1, 'add the export button,')
+          and not ob.listed_when_typed(rows, 's2', at, 'add the export button,'), 'a reply writes no second row for it')
+
+    # 3. only a receipt closes one
+    one, two, three = (f'{whole}-{n}' for n in (1, 2, 3))
+    with patch.object(ob, 'pr_states', lambda _, prs: {p: 'MERGED' if p == '4200' else 'OPEN' for p in map(str, prs)}), \
+            patch.object(ob, 'on_main', lambda _, sha: sha == 'abcdef1234'), \
+            patch.object(ask_audit, 'PROJECTS', root / 'projects'), \
+            patch.object(ask_audit, 'read_chats', lambda *_: ([dict(t=at + 60, text='never mind the export button')], [])):
+        (root / 'projects/p').mkdir(parents=True)
+        says(root / 'projects/p/0a1b2c3d-1.jsonl', (at + 600, 'end_turn', 'The button is there.'))
+        clock = lambda t: time.strftime('%H:%M', time.localtime(t))  # noqa: E731
+        for claim in ('the vendor saw the button work in 12 of 12 tries', '#4100', 'commit 1234567abc', f'reply 0a1b2c3d {clock(at + 1200)}', 'his word: "drop it all"', 'withdrawn: not needed'):
+            check('only a receipt' in cli(root, 'close', one, '--evidence', claim) and stored(root)[one]['state'] == 'open', f'a claim closes nothing: {claim}')
+        for n, proof in enumerate(('#4200', 'abcdef1234 on main', f'reply 0a1b2c3d {clock(at + 600)}', 'his word: "never mind the export button"',
+                                   'https://team.slack.com/archives/C1/p1')):
+            ident = ob.write_message(root, f'r{n}', at, 'add the export button')
+            ob.write_parts(root, ident, [part('add the export button')])
+            cli(root, 'close', f'{ident}-1', '--evidence', proof)
+            check(stored(root)[f'{ident}-1']['state'] == 'closed', f'a receipt closes it: {proof}')
+
+    # 4. what he only wanted to know closes with the reply about it; work never does; an order closes with its merge
+    root = fresh()
+    says(chat, (at - 60, 'end_turn', 'The export page is live since noon.'), (at + 60, 'tool_use', 'The export page is live, I look.'),
+         (at + 300, 'end_turn', 'Nothing needed from you.\n\n- The invoice is sent.'), (at + 600, 'end_turn', 'Hello.\n\n- The export page is live since noon.'))
+    whole = ob.write_message(root, 's1', at, 'is the export page live? add the export page button. merge #4100', 't7', str(chat))
+    ob.write_parts(root, whole, [part('is the export page live?', 'question'), part('add the export page button'), part('merge #4100', prs=[4100])])
+    with patch.object(ob, 'pr_states', lambda _, prs: {p: 'MERGED' for p in map(str, prs)}):
+        check(ob.settle_parts(root, 's1') == 1 and ob.settle_parts(root, 's2') == 0, 'his chat closes its own answers')
+        check(ob.settle_parts(root, now=at + 700) == 1, 'the merge closes the order')
+    rows = stored(root)
+    check([rows[f'{whole}-{n}']['state'] for n in (1, 2, 3)] == ['closed', 'open', 'closed'], f'work stays open: {rows}')
+    check('(u3)' in rows[f'{whole}-1']['evidence'] and rows[f'{whole}-3']['evidence'] == '#4100 merged', 'each names its receipt')
+
+    # 5. the number: a day old, and nobody alive or nothing moved
+    root = fresh()
+    ident = {name: ob.write_message(root, name, at, 'add the button of ' + name, owner) for name, owner in
+             (('lives', 't1'), ('moved', 't1'), ('gone', 't9'), ('handed', 't1'), ('his', 't1'), ('waits', 't1'), ('young', 't1'))}
+    later = at + day + 60
+    for name, when, change, more in (('moved', 7200, {}, {}), ('gone', 7200, {}, {}), ('handed', 7200, dict(owner='orchestrator'), dict(handed=True)),
+                                     ('his', 1, dict(owner='simon'), {}), ('waits', 1, dict(after=dict(kind='merged', prs=['7'])), {})):
+        ob.store_add(root, dict(t='update', id=ident[name], ts=at + when, evidence='x', changes=change, **more))
+    ob.store_add(root, dict(t='open', ts=later - 60, id='young-1', source='request', session='y', owner='t1', item='young', next=ob.TYPED_NEXT, pr='', part=1,
+                            source_message=dict(session='y', at=later - 60, key='k', transcript='')))
+    with patch.object(ob, 'live_terminals', return_value=[]), patch.object(ob, 'owner_alive', lambda owner, _: owner != 't9'):
+        names = lambda now: {next(k for k, i in ident.items() if i == r['id']) for r in ob.dropped_parts(root, now)}  # noqa: E731
+        check(names(at + day - 1) == set(), 'nothing is dropped before a day')
+        check(names(later) == {'lives', 'gone', 'handed', 'young'}, f'no movement or no living owner; handing on is no movement: {names(later)}')
+        counts = ob.record_counts(root, 1, later)
+        check((counts['dropped'], counts['past deadline']) == (4, 2), f'the number stands beside the other goals of 0, and none counts twice: {counts}')
+        with patch.object(ob, 'dropped_parts', wraps=lambda r, now=None: real(r, later)):
+            out = cli(root, 'dropped')
+            check(out.startswith('4 dropped (goal 0)') and all(ident[n] in out for n in ('lives', 'gone', 'handed')), f'each is named: {out}')
+        sent = []
+        with patch.object(ob, 'TYPED_DAILY', True):
+            ob.typed_daily(root, lambda _, text: sent.append(text) or True, later)
+        check(len(sent) == 1 and 'Dropped: 4 parts' in sent[0] and all(ident[n] in sent[0] for n in ('lives', 'gone', 'handed')) and ident['moved'] not in sent[0],
+              f'the daily list has the number and the names: {sent}')
+
+
+real = ob.dropped_parts
+forward_list_contract()
 
 print("\n".join("FAIL " + f for f in FAILS) or f"obligations: PASS ({CHECKS} checks)")
 sys.exit(1 if FAILS else 0)

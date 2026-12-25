@@ -255,7 +255,8 @@ def watch(items, rows, prs, ts, alive, state, apply=False, ctx=None, terms=()):
     import obligations
     import work_queue
     ctx = ctx or {}
-    asks = sorted((i for i in items if is_ask(i)), key=lambda i: -(i.get('since') or 0))
+    # Orders first: every part of his messages has a row, and only SHOW_MAX lines are shown.
+    asks = sorted((i for i in items if is_ask(i)), key=lambda i: (not i.get('merge_order'), -(i.get('since') or 0)))
     seen, lines, launches, reclaims, older, repairs = set(), [], [], [], 0, 0
     for item in asks:
         pr = {}

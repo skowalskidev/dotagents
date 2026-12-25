@@ -60,6 +60,98 @@ def verdict(state, docs, kind="do", prs=(), named=None):
     return asks[0]["state"]
 
 
+class HisMessageIsWrittenDownWhenHeTypesIt(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        (self.root / ".context").mkdir()
+        self.addCleanup(__import__("shutil").rmtree, self.root)
+        for p in (patch.object(aa.obligations, "_root", lambda *_a, **_k: self.root), patch.object(aa, "sub_brief", return_value="YOUR JOB"),
+                  patch.object(aa, "worker_chats", return_value={"worker"}), patch.object(aa.quota_resume, "soft_stop", return_value=False),
+                  patch.object(aa.agent_sends, "noted", return_value=False), patch.dict(os.environ, HC_TERMINAL_ID="t7")):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def type(self, text, model, sid="chat"):
+        return aa.typed({"at": T, "session_id": sid, "transcript_path": "/x", "cwd": "/x", "prompt": text}, model)
+
+    def open_rows(self):
+        return [r["item"] for r in aa.obligations.store_state(self.root)[0].values() if r["state"] == "open"]
+
+    def test_the_whole_message_is_a_row_before_the_model_is_asked_and_its_parts_replace_it(self):
+        text, seen_first, calls = "add the calendar export button and is the page live?", [], []
+
+        def model(system, given, tier):
+            seen_first.append(self.open_rows())
+            calls.append(tier)
+            return {"asks": [ask(), ask("is the page live?", "question")]}, {}
+        self.type(text, model)
+        self.assertEqual((seen_first, calls), ([[text]], ["mechanic"]), "one call of the smallest tier, after the row")
+        self.assertEqual(self.open_rows(), ["add the calendar export button", "is the page live?"])
+
+    def test_a_listing_that_fails_leaves_the_whole_message(self):
+        text = "please add the calendar export button"
+        for answer in (None, {"asks": [ask("words he never wrote")]}, {"asks": [ask(), ask("words he never wrote")]}, {"asks": []}):
+            with self.subTest(answer=answer):
+                (self.root / ".context/obligations.jsonl").unlink(missing_ok=True)
+                self.type(text, lambda *_: (answer, {}))
+                self.assertEqual(self.open_rows(), [text])
+        (self.root / ".context/obligations.jsonl").unlink()
+        with self.assertRaises(OSError):
+            self.type(text, mock.Mock(side_effect=OSError("no model")))
+        self.assertEqual(self.open_rows(), [text])
+        long = "add the button " * (aa.BATCH_CHARS // 10)
+        self.assertIsNone(aa.list_parts(long, mock.Mock(side_effect=AssertionError("never asked")), T))
+
+    def test_a_message_that_asks_nothing_leaves_no_open_row_and_an_agent_gets_none(self):
+        nothing = lambda *_: ({"asks": []}, {})  # noqa: E731
+        self.type("the coffee here is great today", nothing)
+        self.assertEqual(self.open_rows(), [])
+        for text, sid in (("YOUR JOB add a button", "chat"), ("add a button", "worker"), ("REPORT: done. the button is there, please read", "chat")):
+            self.assertEqual(self.type(text, nothing, sid), "", text)
+
+    def test_a_fault_between_other_lines_that_nobody_listed_is_a_part_of_its_own(self):
+        text = "update the calendar sheet\n09:00 - 10:00\nthe export link doesn’t work\n11:00 - 12:00"
+        self.type(text, lambda *_: ({"asks": [ask("update the calendar sheet")]}, {}))
+        self.assertEqual(self.open_rows(), ["update the calendar sheet", "the export link doesn’t work"])
+
+    def test_the_next_read_brings_what_the_prompt_hook_missed(self):
+        late = lambda n, text, t: {"id": f"m{n}", "t": t, "sid": "chat", "text": text, "origin_root": self.root}  # noqa: E731
+        listed = {**ask("add the footer", at="m2"), "state": "missing"}
+        early, missed, fresh = late(1, "add the header", T - 60), late(2, "add the footer", T + 60), late(3, "add the menu", NOW - 60)
+        self.assertEqual(aa.missed_when_typed([early, missed], [listed], NOW), 0, "nothing before the list began")
+        self.type("add the calendar export button", lambda *_: ({"asks": [ask()]}, {}))
+        there = late(4, "add the calendar export button", T + 5)
+        self.assertEqual(aa.missed_when_typed([early, missed, fresh, there], [listed], NOW), 1)
+        self.assertEqual(self.open_rows(), ["add the calendar export button", "add the footer"])
+        self.assertEqual(aa.missed_when_typed([early, missed, fresh, there], [listed], NOW), 0, "once")
+
+
+class TwoWrongMarks(unittest.TestCase):
+    def test_the_sender_inside_a_paste_is_read_and_his_own_paste_stays_his(self):
+        def words(text):
+            with patch.object(aa.agent_sends, "noted", return_value=False):
+                return aa.his_words({"type": "user", "timestamp": "2026-12-24T10:00:00Z", "message": {"content": text}})
+        paste = '<pasted_content id="1">\n%s\n</pasted_content id="1">'
+        self.assertEqual(words(paste % "Orchestrator: the button is there, thank you."), "")
+        self.assertEqual(words(paste % "REPORT: done. The button is there."), "")
+        self.assertEqual(words(paste % "add the calendar export button"), "add the calendar export button")
+        beside = words("fix this " + paste % "Orchestrator: the button is broken.")
+        self.assertIn("fix this", beside, "his words beside a paste make it his")
+
+    def test_the_merge_he_ordered_ends_the_hold_and_any_other_breaks_it(self):
+        held = pr(7, "merged", "calendar export button #7")
+        his = lambda text, t: doc("his", text, t)  # noqa: E731
+        def state(*docs):
+            asks, _ = aa.audit(said("hold the calendar export button"), [held, *docs], NOW, fake([ask("hold the calendar export button", "hold", [7])], {1: ("kept", ["PR#7"])}))
+            return asks[0]["state"]
+        self.assertEqual(state(), "missing", "a merge during a hold he had not ended")
+        self.assertEqual(state(his("merge #7", T + 300)), "kept")
+        self.assertEqual(state(his("merge #7", T + 900)), "missing", "ordered after the merge")
+        self.assertEqual(state(his("merge #7", T - 300)), "missing", "ordered before the hold")
+        self.assertEqual(state(his("merge #8", T + 300)), "missing", "another pull request")
+        self.assertEqual(state(his("don't merge #7 yet", T + 300)), "missing", "no order")
+
+
 class OnlyProofChangesAnAsk(unittest.TestCase):
     def test_done_needs_something_that_landed(self):
         for docs, want in (([pr(1, "merged")], "done"), ([doc("commit")], "done"), ([doc("row", closed=True, evidence=True)], "done"),
