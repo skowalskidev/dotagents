@@ -2235,7 +2235,7 @@ class SSHTransport(unittest.TestCase):
             'agent_door.py': {'_elsewhere'}, 'agent_sends.py': {'_asked'}, 'claude_login.py': {'probe', 'sweep'}, 'config_land_queue.py': {'adopt'},
             'decision_ledger.py': {'_deliver'}, 'guarded_rollback.py': {'owner_elsewhere'},
             'machine_allocator.py': {'read_sleep_source', 'submit_sleep_reference', 'route_identity'},
-            'session_rotate.py': {'ack_text', 'clear_ack', 'process_table', 'file_exists', 'probe'},
+            'session_rotate.py': {'ack_text', 'clear_ack', 'process_table', 'file_exists'},   # its hc() itself refuses a left machine
             'subscription_switch.py': {'target_receipt', 'retry_absent_start', 'write_target_stamp', 'ack_file', 'owner_receipt',
                                        'file_exists', 'cancel_released_orders'},
             'work_queue.py': {'target_inventory'},

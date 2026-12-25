@@ -16,6 +16,14 @@ from herdr_fake import Herdr  # noqa: E402
 TWO = [{"address": "t1", "name": "lead", "labels": {"role": "orchestrator"}}, {"address": "box/t2", "name": "worker"}]
 
 
+def setUpModule():
+    """A restart recorded on the machine that runs this must not add a call to the ones counted here."""
+    import session_rotate
+    nobody = patch.object(session_rotate, "latest", return_value={})
+    nobody.start()
+    unittest.addModuleCleanup(nobody.stop)
+
+
 class Module(unittest.TestCase):
     def setUp(self):
         # The fake owns every target; native policy behavior has separate refusal controls.

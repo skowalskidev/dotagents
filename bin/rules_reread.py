@@ -13,6 +13,10 @@ state/prompt-hooks/rules holds the hash of every file it has loaded; the texts t
 changed lines need no git call. A session that started before this code gets its record from the commit the
 checkout held at its start. behind() feeds `machine_allocator.py status`. Every error is logged and says nothing:
 this never fails a prompt, a tool or a start. No network here: catch_up() starts a child for it, at most twice an hour. Test: bin/rules_reread.test.py.
+
+It also owns the answer to "what does this change need" (PARTS, SETTINGS): nothing, the changed lines, or a restart.
+effect() answers it for a landing, needs() for one running session, by content: what the session's process started
+with against what is there now. bin/session_rotate.py restarts the sessions behind() names.
 """
 import fcntl
 import hashlib
@@ -34,6 +38,36 @@ EVENTS = ('SessionStart', 'UserPromptSubmit', 'PostToolUse')
 PAGE = 'skills/sk/skills/%s/SKILL.md'
 ENTRY = 'dotfiles/global-AGENTS.md'  # the file Codex loads for itself, once per run
 STYLES = 'output-styles'  # Claude Code puts the chosen one in the system prompt at start
+HELPER_KEEP_S = 2 * 86400
+NO_TEXT = ('Explore', 'Plan', 'web-fetch')  # built-in helpers that load no CLAUDE.md (code.claude.com/docs/en/sub-agents)
+
+# What a changed part means for a session that is running. This is the one table: the page (references/agent-hosts.md
+# § What a running session reads fresh) keeps the sources and the measurements, not a second copy.
+# The first matching row counts; a file no row knows is reported once and restarts nothing.
+NOTHING, LINES, RESTART = 'nothing', 'lines', 'restart'
+PARTS = (  # part, files of this repository, Claude Code, Codex
+    ('always-loaded rules', r'CLAUDE\.md|rules/[^/]+\.md', LINES, LINES),
+    ('output style', r'output-styles/[^/]+\.md', LINES, NOTHING),
+    ("Codex's entry file", r'dotfiles/global-AGENTS\.md', NOTHING, LINES),
+    ("Codex's base config", r'dotfiles/codex/config\.toml', NOTHING, RESTART),
+    ('plugins', r'skills/[^/]+/\.claude-plugin/plugin\.json', RESTART, RESTART),
+    ('role page', None, LINES, LINES),  # the files roles() names
+    ('skill page', r'skills/.+', NOTHING, NOTHING),                                 # read at its next invocation
+    ('program', r'(?:bin|hooks|contracts|apps|\.githooks)/.+', NOTHING, NOTHING),   # each run is a new process
+    ('page read when needed', r'(?:references|connectors)/.+|[^/]+\.md|LICENSE|identity\.example\.json|\.gitignore',
+     NOTHING, NOTHING),
+    ('machine setup', r'dotfiles/.+', NOTHING, NOTHING),
+    ('database files', r'supabase/.+', NOTHING, NOTHING),   # config_db_setup.py setup runs them
+)
+SETTINGS = {  # a top-level key of settings.json: Claude Code, Codex. Codex takes only the hook EVENTS at its start.
+    'hooks': (NOTHING, RESTART), 'permissions': (NOTHING, NOTHING), 'env': (NOTHING, NOTHING),
+    'model': (RESTART, NOTHING), 'effortLevel': (RESTART, NOTHING), 'modelSettings': (RESTART, NOTHING),
+    'outputStyle': (RESTART, NOTHING), 'enabledPlugins': (RESTART, NOTHING), 'extraKnownMarketplaces': (RESTART, NOTHING),
+    'statusLine': (NOTHING, NOTHING), 'worktree': (NOTHING, NOTHING), 'cleanupPeriodDays': (NOTHING, NOTHING),
+    'skipWorkflowUsageWarning': (NOTHING, NOTHING), 'agentPushNotifEnabled': (NOTHING, NOTHING),
+}
+MCP_KEY = re.compile('mcp', re.I)  # every MCP setting: both hosts connect their servers when they start
+MODEL_KEYS = ('model', 'effortLevel', 'modelSettings')
 LEAD = ('CONFIG CHANGED on this machine since this session loaded it (~/.agents). Only the changed lines follow: '
         '"-" was removed, "+" was added. They replace what the session holds, from now on. No restart and no '
         'reread of whole files is needed.')
@@ -141,9 +175,8 @@ def host_of(payload):
 
 
 def skipped(payload, host):
-    """A helper loads fresh text and needs nothing: an in-process subagent, a headless Claude run, a judge."""
-    return bool(payload.get('agent_id')
-                or '/subagents/' in str(payload.get('transcript_path') or '').replace(os.sep, '/')
+    """Nothing is delivered to a headless Claude run or a judge: each is one short run."""
+    return bool(not payload.get('agent_id') and '/subagents/' in str(payload.get('transcript_path') or '').replace(os.sep, '/')
                 or (host == 'claude' and os.environ.get('CLAUDE_CODE_ENTRYPOINT', '').startswith('sdk'))
                 or os.environ.get('AGENT_ROLE') == 'judge')
 
@@ -303,19 +336,203 @@ def prune():
     mark.touch()
     named = set()
     for path in list(state().glob('*.json')):
-        if now - path.stat().st_mtime > KEEP_S:
+        record = load(path) or {}
+        if now - path.stat().st_mtime > (HELPER_KEEP_S if record.get('helper') else KEEP_S):
             for gone in (path, path.with_suffix('.lock'), path.with_suffix('.changes')):
                 gone.unlink(missing_ok=True)
         else:
-            named.update((load(path) or {}).get('files', {}).values())
+            named.update(record.get('files', {}).values(), record.get('loaded', {}).values())
     for path in (state() / 'text').glob('*'):
         if path.name not in named and now - path.stat().st_mtime > 86400:
             path.unlink(missing_ok=True)
 
 
-def fresh(sid, host, role, now_files, rels):
+def fresh(sid, host, role, now_files, rels, cwd=''):
     return {'session': sid, 'host': host, 'role': role, 'files': now_files, 'stamps': stamps(rels),
-            'since': time.time(), 'pid': agent_pid(host), 'terminal': os.environ.get('HC_TERMINAL_ID', '')}
+            'since': time.time(), 'pid': agent_pid(host), 'terminal': os.environ.get('HC_TERMINAL_ID', ''),
+            'worker': os.environ.get('AGENT_DELEGATED_WORKER') == '1', 'cwd': cwd,
+            'home': os.environ.get('CODEX_HOME' if host == 'codex' else 'CLAUDE_CONFIG_DIR', '')}
+
+
+# ---------- what needs a restart ----------
+def effect(files, before=None, after=None):
+    """{'claude': what a landing of these files means, 'codex': ..., 'restart': {host: [part]}, 'unknown': [name]}.
+    before and after are settings.json's two contents, read when it is among the files."""
+    pages, found = set(roles().values()), {'claude': NOTHING, 'codex': NOTHING, 'restart': {}, 'unknown': []}
+
+    def add(name, claude, codex):
+        for host, what in (('claude', claude), ('codex', codex)):
+            if (NOTHING, LINES, RESTART).index(what) > (NOTHING, LINES, RESTART).index(found[host]):
+                found[host] = what
+            if what == RESTART:
+                found['restart'].setdefault(host, []).append(name)
+    for rel in files:
+        if rel == 'settings.json':
+            old, new = before or {}, after or {}
+            for key in sorted(k for k in set(old) | set(new) if old.get(k) != new.get(k)):
+                if key == 'hooks' and hook_events(old) == hook_events(new):
+                    continue  # another matcher or command: both hosts read it at the next event
+                if key in SETTINGS or MCP_KEY.search(key):
+                    add('settings.json ' + key, *SETTINGS.get(key, (RESTART, RESTART)))
+                else:
+                    found['unknown'].append('settings.json ' + key)
+            continue
+        row = next((r for r in PARTS if (rel in pages if r[1] is None else re.fullmatch(r[1], rel))), None)
+        if row:
+            add(row[0], row[2], row[3])
+        else:
+            found['unknown'].append(rel)
+    return found
+
+
+def hook_events(settings):
+    """The hook events Codex is started with (agent_runtime.native_hooks): the events, never a matcher or a command."""
+    import agent_runtime
+    return sorted(set(settings.get('hooks') or {}) - agent_runtime.CLAUDE_ONLY_EVENTS)
+
+
+def installed_claude():
+    """The Claude Code version a start gets now, '' when no link names one. bin/session_rotate.py ships this text to
+    each machine: it uses only os and re."""
+    # The version names a link on the way: on a Mac versions/2.1.358 itself links into an app bundle since 2.1.356.
+    path = os.path.expanduser('~/.local/bin/claude')
+    for _ in range(8):
+        name = os.path.basename(path)
+        if re.fullmatch(r'[0-9]+([.][0-9]+)+', name) or not os.path.islink(path):
+            break
+        path = os.path.join(os.path.dirname(path), os.readlink(path))
+    return name if os.path.exists(path) and re.fullmatch(r'[0-9]+([.][0-9]+)+', name) else ''
+
+
+def running_claude(pid, home=''):
+    """The version the running process says it is (its own session file)."""
+    try:
+        base = Path(home or Path.home() / '.claude')
+        return json.loads((base / 'sessions' / ('%d.json' % pid)).read_text()).get('version') or ''
+    except (OSError, ValueError, AttributeError):
+        return ''
+
+
+def codex_build():
+    """The installed Codex: its path and the version its package names."""
+    import agent_runtime
+    path = Path(agent_runtime.executable())
+    package = next((p / 'package.json' for p in path.parents if (p / 'package.json').is_file()), None)
+    return [str(path), json.loads(package.read_text()).get('version') if package else '']
+
+
+def mcp_of_claude(home, cwd):
+    """The MCP servers this login gives a session in this folder. Hashed by the caller, never shown."""
+    held = json.loads(Path(os.path.join(home, '.claude.json') if home else Path.home() / '.claude.json').read_text())
+    return [held.get('mcpServers') or {}, ((held.get('projects') or {}).get(cwd) or {}).get('mcpServers') or {}]
+
+
+def mcp_of_codex(home, cwd):
+    import agent_runtime
+    import tomllib
+    passed = [arg for arg in agent_runtime.overrides(Path(cwd or Path.home()))[0] if arg.startswith('mcp_servers.')]
+    own = Path(home or Path.home() / '.codex') / 'config.toml'
+    return [passed, tomllib.loads(own.read_text()).get('mcp_servers') if own.exists() else {}]
+
+
+def plugins_of(home):
+    rows = Path(home or Path.home() / '.claude') / 'plugins' / 'installed_plugins.json'
+    held = json.loads(rows.read_text()).get('plugins') or {} if rows.exists() else {}
+    own = {str(p.relative_to(root())): p.read_text() for p in sorted((root() / 'skills').glob('*/.claude-plugin/plugin.json'))}
+    return [{name: [r.get('version') for r in rows] for name, rows in held.items()}, own]
+
+
+def digest_of(read):
+    """A short hash of what read() returns; None when it cannot be read here, which never counts as a change."""
+    try:
+        return hashlib.sha256(json.dumps(read(), sort_keys=True).encode()).hexdigest()[:16]
+    except Exception:  # noqa: BLE001 - an unreadable part is unknown, not different
+        return None
+
+
+def settings_now():
+    return json.loads((root() / 'settings.json').read_text())
+
+
+def from_settings(host, worker, settings):
+    """{part: digest} of what settings.json gives a process at its start. A worker keeps the tier it was sent with."""
+    if host == 'codex':
+        return {'hook events': digest_of(lambda: hook_events(settings))}
+    parts = {'output style choice': digest_of(lambda: settings.get('outputStyle')),
+             'plugin settings': digest_of(lambda: [settings.get('enabledPlugins'), settings.get('extraKnownMarketplaces')])}
+    if not worker:
+        parts['model and effort'] = digest_of(lambda: [settings.get(key) for key in MODEL_KEYS])
+    return parts
+
+
+def start_state(record, memo=None):
+    """{part: digest} of everything only a restart renews, as a process of this record would get it now."""
+    host, home, cwd = record.get('host'), record.get('home') or '', record.get('cwd') or ''
+    key = (host, home, cwd, bool(record.get('worker')))
+    if memo is not None and key in memo:
+        return memo[key]
+    try:
+        parts = from_settings(host, record.get('worker'), settings_now())
+    except (OSError, ValueError):
+        parts = {}
+    if host == 'codex':
+        parts["Codex's base config"] = digest_of(lambda: (root() / 'dotfiles/codex/config.toml').read_text())
+        parts['MCP servers'] = digest_of(lambda: mcp_of_codex(home, cwd))
+        parts['Codex version'] = digest_of(codex_build)
+    else:
+        parts['MCP servers'] = digest_of(lambda: mcp_of_claude(home, cwd))
+        parts['plugins'] = digest_of(lambda: plugins_of(home))
+    if memo is not None:
+        memo[key] = parts
+    return parts
+
+
+def process_started(pid):
+    """When this process started, 0 when ps cannot say."""
+    try:
+        text = subprocess.run(['ps', '-o', 'etime=', '-p', str(pid)], capture_output=True, text=True, timeout=2).stdout.strip()
+        days, _, clock = text.rpartition('-')
+        seconds = int(days or 0) * 86400
+        for place, part in enumerate(reversed(clock.split(':'))):
+            seconds += int(part) * 60 ** place
+        return time.time() - seconds
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return 0
+
+
+def started_with(record):
+    """start_state() of a session that ran before this code: from its process's start time and the checkout's history.
+    What history cannot tell (MCP servers, plugins, the Codex build) stays None: unknown, never a restart."""
+    parts = dict.fromkeys(start_state(record))
+    when = process_started(record.get('pid') or 0) if record.get('pid') else 0
+    held = held_at(when, ['settings.json', 'dotfiles/codex/config.toml']) if when else None
+    if held:
+        text = {rel: (state() / 'text' / digest).read_text() for rel, digest in held[0].items()
+                if rel in ('settings.json', 'dotfiles/codex/config.toml')}
+        if 'settings.json' in text:
+            parts.update(from_settings(record.get('host'), record.get('worker'), json.loads(text['settings.json'])))
+        if record.get('host') == 'codex':
+            parts["Codex's base config"] = digest_of(lambda: text['dotfiles/codex/config.toml'])
+    return parts
+
+
+def numbers(text):
+    return tuple(int(n) for n in re.findall(r'[0-9]+', text or ''))
+
+
+def needs(record, memo=None):
+    """(parts this session's process holds an older version of, parts nobody can tell, one hash of what is there now)."""
+    now, held = start_state(record, memo), record.get('start') or {}
+    differ = sorted(part for part, digest in now.items() if digest and held.get(part) and held[part] != digest)
+    unknown = sorted(part for part, digest in now.items() if not digest or not held.get(part))
+    installed = ''
+    if record.get('host') != 'codex':
+        running, installed = running_claude(record.get('pid') or 0, record.get('home') or ''), installed_claude()
+        if running and installed and numbers(running) < numbers(installed):
+            differ.append('Claude Code version')
+        elif not (running and installed):
+            unknown.append('Claude Code version')
+    return differ, unknown, hashlib.sha256(json.dumps([now, installed], sort_keys=True).encode()).hexdigest()[:12]
 
 
 def start(payload, sid, host, path, record):
@@ -334,7 +551,15 @@ def start(payload, sid, host, path, record):
         for rel in held + ([page] if role != 'worker' else []):
             if rel and rel in record['files']:
                 files[rel] = record['files'][rel]
-    made = fresh(sid, host, role, files, rels)
+    made = fresh(sid, host, role, files, rels, str(payload.get('cwd') or ''))
+    made['loaded'] = files  # what this process read; its helpers get the same text, later changes included
+    if source in ('clear', 'compact'):  # the same process goes on: what it started with stands
+        same = [record] if record and source == 'compact' else [r for r in map(load, state().glob('*.json'))
+                                                                 if r and made['pid'] and r.get('pid') == made['pid']]
+        older = next((r for r in same if r.get('start')), None)
+        made.update({k: older[k] for k in ('start', 'cwd', 'home', 'worker')} if older else {'start': started_with(made)})
+    else:
+        made['start'] = start_state(made)
     if files != current(rels):
         made['stamps'] = {}  # compare again at the next event: something here is still the old version
         made['since'] = record.get('since', made['since'])
@@ -349,7 +574,8 @@ def first_sight(payload, sid, host, path):
     rels = tracked(role, host)
     when = started_at(payload.get('transcript_path') or '')
     held = held_at(when, rels) if when else None
-    made = fresh(sid, host, role, held[0] if held else current(rels), rels)
+    made = fresh(sid, host, role, held[0] if held else current(rels), rels, str(payload.get('cwd') or ''))
+    made.update(loaded=made['files'], start=started_with(made))
     if held:
         made['since'], made['stamps'] = held[1], {}
     save(path, made)
@@ -367,9 +593,40 @@ def deliver(payload, sid, host, path, record, limit):
         record['stamps'].pop(page, None)
         record['role'] = role
     elif stamps(rels) == record['stamps'] and role == record.get('role'):
-        if time.time() - path.stat().st_mtime > 60:
+        if 'start' not in record:  # recorded before restarts were worked out
+            record.update({k: v for k, v in fresh(sid, host, role, {}, [], str(payload.get('cwd') or '')).items()
+                           if k in ('worker', 'cwd', 'home')})
+            record['start'] = started_with(record)
+            save(path, record)
+        elif time.time() - path.stat().st_mtime > 60:
             os.utime(path)  # seen: the status count tells a working agent from a quiet one by this
         return ''
+    # a page of a role the session no longer has is not compared
+    held = {rel: digest for rel, digest in record['files'].items() if rel in rels or rel.startswith(('rules/', STYLES + '/'))}
+    return hand_over(path, record, rels, limit, held, role=role, terminal=os.environ.get('HC_TERMINAL_ID', ''))
+
+
+def to_helper(payload, sid, host, limit):
+    """A subagent gets the text its parent's process loaded, also when it starts after the change (measured, see the
+    page), so it is told what changed since then: once, after its first tool call and after each later landing."""
+    parent = load(record_path(sid))
+    if host != 'claude' or not parent or payload.get('hook_event_name') != 'PostToolUse' or payload.get('agent_type') in NO_TEXT:
+        return ''
+    path = record_path('%s:%s' % (sid, payload['agent_id']))
+    record = load(path)
+    rels = [rel for rel in tracked('', 'claude') if not rel.startswith(STYLES + '/')]
+    if record and stamps(rels) == record['stamps']:
+        return ''
+    if not record:
+        loaded = parent.get('loaded') or parent['files']
+        record = {'helper': True, 'session': sid, 'stamps': {}, 'since': 0,
+                  'files': {rel: digest for rel, digest in loaded.items() if rel in rels or rel.startswith('rules/')}}
+    return hand_over(path, record, rels, limit, record['files'])
+
+
+def hand_over(path, record, rels, limit, held, **more):
+    """The changed lines between what is held and the files now, recorded as delivered; one hook at a time."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with path.with_suffix('.lock').open('a') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -379,13 +636,10 @@ def deliver(payload, sid, host, path, record, limit):
         if latest and latest['files'] != record['files'] and latest.get('since', 0) > record.get('since', 0):
             return ''
         now_files = current(rels)
-        # a page of a role the session no longer has is not compared
-        held = {rel: digest for rel, digest in record['files'].items()
-                if rel in rels or rel.startswith(('rules/', STYLES + '/'))}
         text = render(changed(held, now_files), path.with_suffix('.changes'), limit)
         if text or held != now_files:
             record.update(files=now_files, since=time.time())
-        record.update(stamps=stamps(rels), role=role, terminal=os.environ.get('HC_TERMINAL_ID', ''))
+        record.update(stamps=stamps(rels), **more)
         save(path, record)
         return text
 
@@ -423,6 +677,8 @@ def event(payload, room=LIMIT):
         host = (record or {}).get('host') or host_of(payload)  # a session keeps the host its start named
         if skipped(payload, host):
             return ''
+        if payload.get('agent_id'):
+            return to_helper(payload, sid, host, max(0, min(LIMIT, room)))
         if name != 'SessionStart':  # a start looks by itself (hooks/config-status.sh)
             try:
                 catch_up()
@@ -438,9 +694,11 @@ def event(payload, room=LIMIT):
         return ''
 
 
-def version():
-    """One hash of the text every session loads, to tell a checkout that lags from the home one."""
-    files = [(rel, hashlib.sha256((root() / rel).read_bytes()).hexdigest()) for rel in tracked('', 'claude')]
+def version(held=None):
+    """One hash of the text every session loads, to tell a checkout that lags from the home one; with `held`, of the
+    text a session holds."""
+    rels = tracked('', 'claude') if held is None else sorted(rel for rel in held if rel == 'CLAUDE.md' or rel.startswith(('rules/', STYLES + '/')))
+    files = [(rel, hashlib.sha256((root() / rel).read_bytes()).hexdigest() if held is None else held[rel]) for rel in rels]
     return hashlib.sha256(json.dumps(files).encode()).hexdigest()[:12]
 
 
@@ -455,13 +713,13 @@ def alive(pid):
 
 
 def behind():
-    """This machine's live agents: {version, agents: [{terminal, role, behind, since, seen}]}; None on an error.
+    """This machine's live agents: {version, agents: [{terminal, role, behind, since, seen, needs, ...}]}; None on an error.
     One agent process counts once, by its newest record (a /clear gives the same process a new session)."""
     try:
-        now, agents, digests = time.time(), {}, {}
+        now, agents, digests, memo = time.time(), {}, {}, {}
         for path in state().glob('*.json'):
             record = load(path)
-            if not record:
+            if not record or record.get('helper'):
                 continue
             seen = path.stat().st_mtime
             pid = record.get('pid') or 0
@@ -481,7 +739,10 @@ def behind():
             stale = any(held.get(rel) != digests[rel] for rel in rels) or any(
                 rel.startswith(('rules/', STYLES + '/')) and rel not in rels for rel in held)
             agents[key] = {'terminal': record.get('terminal') or '', 'role': record.get('role') or '',
-                           'behind': stale, 'since': record.get('since') or seen, 'seen': seen}
+                           'behind': stale, 'since': record.get('since') or seen, 'seen': seen,
+                           'session': record.get('session') or '', 'host': record.get('host') or 'claude', 'pid': pid,
+                           'holds': version(held) if record.get('host') != 'codex' else ''}
+            agents[key].update(zip(('needs', 'unknown', 'want'), needs(record, memo)))
         return {'version': version(), 'agents': list(agents.values())}
     except Exception as error:
         log(error)

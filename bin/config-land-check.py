@@ -2082,6 +2082,8 @@ def post_merge_pending(root, remote, lock_wait, from_marshal=False):
                 return 0
         result = verify_landings(root, remote, batch, lock_wait)
         clear_pending(root, [b["sha"] for b in batch])  # a crash keeps them pending for the next run
+        if result == 0:
+            start_restarts(root, batch[0]["before"], batch[-1]["sha"])
         return result
 
 
@@ -2092,7 +2094,24 @@ def post_merge(root, remote, sha, before, lock_wait):
     with landing_lock(os.path.join(common_dir(root), POST_LOCK), lock_wait, {"root": root, "branch": f"post-merge {sha[:12]}"}):
         result = verify_landings(root, remote, [{"sha": sha, "before": before}], lock_wait)
         clear_pending(root, [sha])
+        if result == 0:
+            start_restarts(root, before, sha)
         return result
+
+
+def start_restarts(root, before, sha):
+    """The landing is green: a detached child restarts the sessions that need it (bin/session_rotate.py after-landing).
+    Nobody waits for it, and nothing that goes wrong here fails or delays a landing."""
+    try:
+        live = os.path.dirname(os.path.realpath(common_dir(root)))
+        if live != os.path.realpath(os.path.expanduser("~/.agents")):
+            return
+        os.makedirs(os.path.join(live, "state", "quota"), exist_ok=True)
+        with open(os.path.join(live, "state", "quota", "rotate.log"), "a") as log:
+            subprocess.Popen([sys.executable, os.path.join(live, "bin", "session_rotate.py"), "after-landing", "--before", before,
+                              "--head", sha], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    except Exception as e:  # noqa: BLE001 - run-due compares by content and catches up
+        print(f"post-merge: the restarts were not started ({e}); the next fill starts them")
 
 
 def auto_revert(root, remote, sha, before, failing, lock_wait):

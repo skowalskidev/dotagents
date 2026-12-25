@@ -1569,8 +1569,26 @@ def run_hc(argv, run=None, **kw):
             raise subprocess.CalledProcessError(125, argv, '', refused)
         if refused:
             return subprocess.CompletedProcess(argv, 125, '', refused)
+    if words[:1] in (['send'], ['keys']) and not (kw.get('env') or os.environ).get('AGENT_RESTART_TYPES'):
+        held = restart_holds(words[1:])
+        if held:
+            if kw.get('check'):
+                raise subprocess.CalledProcessError(75, argv, '', held)
+            return subprocess.CompletedProcess(argv, 75, '', held)
     import herdr
     return herdr._execute(argv, run=run, **kw)
+
+
+def restart_holds(words) -> str:
+    """'' when this send may go now, else why not: a restart still holds that terminal at its shell, after the sender
+    waited at the door (session_rotate.restart_door)."""
+    rest = words[words.index('--') + 1:] if '--' in words else [
+        w for i, w in enumerate(words) if not w.startswith('-') and (not i or words[i - 1] not in ('--if', '--timeout'))]
+    try:
+        import session_rotate
+        return session_rotate.restart_door(rest[0] if rest else '')
+    except (Exception, SystemExit):  # noqa: BLE001 - a door that cannot be read never stops a message
+        return ''
 
 
 def allowed_boundaries(machine):
@@ -3825,7 +3843,8 @@ def old_rules(data, loads):
             continue
         lagging = bool(mine) and state['version'] != mine
         stale = [agent for agent in state['agents'] if agent['behind'] or lagging]
-        if stale and not seen_census:
+        due = [agent for agent in state['agents'] if agent.get('needs')]
+        if (stale or due) and not seen_census:
             seen_census = True
             local = next((m['name'] for m in data['machines'] if m.get('local')), None)
             for terminal in list_terminals() or []:
@@ -3845,19 +3864,36 @@ def old_rules(data, loads):
             else:
                 idle += 1
         result[machine['name']] = {'running': len(running), 'idle': idle, 'oldest': min(running)[1] if running else '',
-                                   'checkout_differs': lagging}
+                                   'checkout_differs': lagging, 'restart': needs_restart(machine, due, census)}
     return result
+
+
+def needs_restart(machine, due, census):
+    """The live agents that only a restart brings up to date, each with why it still waits (session_rotate.py)."""
+    if not due:
+        return []
+    import session_rotate
+    waits, named = session_rotate.waiting(), []
+    for agent in due:
+        terminal = census.get((machine['name'], agent['terminal'])) or {}
+        if terminal and terminal.get('state') != 'live':
+            continue
+        name = terminal.get('name') or agent['terminal'] or 'no terminal'
+        named.append('%s: %s' % (name, waits.get(terminal.get('address')) or ', '.join(agent['needs'])))
+    return named
 
 
 def old_rules_text(row):
     if row is None:
-        return 'old-rules=unknown'
+        return 'old-rules=unknown needs-restart=unknown'
     text = 'old-rules=%d' % row['running']
     if row['oldest']:
         text += ' (oldest %s)' % row['oldest']
     if row['idle']:
         text += ' +%d idle' % row['idle']
-    return text + (' [its config checkout differs]' if row['checkout_differs'] else '')
+    if row['checkout_differs']:
+        text += ' [its config checkout differs]'
+    return text + ' needs-restart=%d' % len(row['restart']) + (' (%s)' % '; '.join(row['restart'][:3]) if row['restart'] else '')
 
 
 def cmd_status(args):

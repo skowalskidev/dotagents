@@ -341,7 +341,7 @@ CRITERIA: list[tuple[str, str]] = [
      "The type match names a flat board's font weight and family from stroke thickness against candidate font files, and the design-source section points at it."),
     ("dashboard-runtime-preserves-completion",
      "The shared dashboard initializes one task record, rejects false completion and lost updates, "
-     "exports portable evidence, and stops only its receipt-verified viewer."),
+     "and exports portable evidence."),
     ("mockup-shell-preserves-reviewed-deep-links",
      "The mockup shell validates version, variant, persona and state routes; optional highlights use the selected state and start off."),
     # --- Structure: the shape config-repo.md promises ---------------------------------
@@ -4081,7 +4081,7 @@ def check_branch_cleanup_closes_owned_inventory() -> None:
           'restored tip and object integrity', 'never authorizes publishing history')),
           'Recovery migration lost existing authority, private preservation or restoration proof')
     check(all(text in cleanup for text in ('current, main, default, detached HEAD',
-          'backup/recovery refs', 'explicit keep-list', 'no process except',
+          'backup/recovery refs', 'explicit keep-list', "no process is cwd'd in the worktree",
           'OWN opt-in question',
           'repo-wide remote purge')),
           'Closure weakened protected refs, live work or remote-write safeguards')
@@ -5097,9 +5097,9 @@ def check_process_inspection_keeps_arguments_private() -> None:
         check(not unsafe_pgrep.search(guidance),
               f"Full-argument process listing in {path.relative_to(ROOT)}")
     cleanup = (ROOT / "skills/sk/skills/meta-cleanup-worktrees/SKILL.md").read_text()
-    check("matches `workflow-dashboard.py serve`" in cleanup
-          and "equal the receipt's plan" in cleanup and "never the captured arguments" in cleanup,
-          "Dashboard cleanup must retain argument matching without printing arguments")
+    check("no process is cwd'd in the worktree" in cleanup and "it never covers a process" in " ".join(cleanup.split())
+          and "workflow-dashboard.py\" stop" not in cleanup,
+          "Cleanup must block on every process in the folder: the viewer that had an exception is gone")
     # Exercise the documented command against our own harmless child, never another session.
     import shlex
     sentinel = "PROCESS_PRIVACY_TEST_SENTINEL"

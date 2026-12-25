@@ -172,6 +172,11 @@ TEST: no task runs `git remote set-url` or a `git config` write inside a worktre
 remote.origin.url` in the main checkout is unchanged after the task (the fix for a sandbox setup that
 repointed the shared origin of every checkout).
 
+**DO run the repo's hooks yourself in a worktree where `lefthook` is not found:** `npx --no-install lefthook run pre-commit` before the
+commit, `npx --no-install lefthook run pre-push` before the push. By default its hook script only prints a line and lets the commit through
+([lefthook, hook template](https://raw.githubusercontent.com/evilmartians/lefthook/master/internal/templates/hook.tmpl)).
+TEST: no commit or push output says lefthook was not found without that run beside it. Source: 2026-12-07, skipped in two worktrees.
+
 ### Main checkouts stay pulled
 
 Simon, 2026-12-08: "also herdr repo is behind update the config to keep repos updated ie main pulled".
@@ -778,6 +783,10 @@ declares for its monitoring bot merges without his merge word once it meets the 
   When a remote worker runs the stages and records the gate on its own machine, the overlay's
   `botPrs.gateOwners` names that machine and ledger path; the merging session runs step 3's merge only
   (Simon, 2026-12-07: "it can just ask this here machine to do the merges").
+- **DO merge main into a bot's PR that is behind it, and run its suites on that tree, before you merge it by hand.** Green checks on an
+  old base prove nothing about main
+  ([GitHub, protected branches](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches)).
+  TEST: the tested base equals the tip of main. Source: 2026-12-19, a bot PR 37 commits behind, all green, broke main.
 - **DO include session/worker-authored bot fixes under the verified standing SRE order only when**
   the project's overlay explicitly declares `monitoringOnly.workerPaths`. Every changed file must
   match both that narrower list and `monitoringOnly.paths`; keep application, database and function
@@ -1649,6 +1658,8 @@ A migration that seeds a switch row at 0 is allowed only when the same Deploy TL
 as a numbered step of the merge. A switch left at 0%, a dark launch, or "turn it on later" ships only
 on Simon's quoted ask, written on that step as `Keep-off: Simon, <date>: "<his words>"`. A teammate's
 PR keeps the rollout its author wrote.
+One exception: a new video or sound for the iPhone merges with its switch at 0 until it has played on a real one
+(`references/testing-strategy.md` § Pre-merge end-to-end on a local stack, step 2); its Deploy TLDR names that play, then the live share.
 **DO carry the risk with checks, never by shipping dark:** the tests at the change's tier, § Prod check
 after every production deploy, the live request path read (§ Shipping is not done until the deploy is
 verified) and the § Guarded rollout watcher with its scoped auto-rollback (§ Guarded rollback authority).
@@ -1833,12 +1844,17 @@ before reporting done.** "Merged" is not "live".
    for it to end. Expect `success` with the deploy jobs run. A green merge queue does not prove it:
    the run can fail, or skip every deploy job (the fix for a merge reported done while its deploy run
    skipped every deploy job).
+   DO follow the newer run when the next merge cancelled yours, once `git merge-base --is-ancestor <your sha> <its sha>` exits 0.
+   TEST: the report names the run that deployed your sha. Source: 2026-12-19, a deploy run cancelled by the next merge;
+   [GitHub, concurrency](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency).
 2. **New build live.** Read a build id, version endpoint or changed asset from production. Expect it
    to match the merge commit or the changed file.
 3. **Changed behaviour.** Run the PR's Deploy TLDR `Smoke:` line on production. Keep it read-only: no
    production write without Simon's per-write yes (`rules/connectors.md`), no paid call without a yes
    (`rules/spend-approval.md`), outside every shared vendor rate window (`references/testing-strategy.md`
    § Production source fidelity).
+   The window covers page loads and the run before the change too: read `date -u` before each, and wait it out.
+   TEST: each run names its UTC start. Source: 2026-12-23, a lesson from a payment fix.
    When the change launches or switches on a member-facing feature, the smoke also opens its entry
    point as a signed-in member on each landing screen (`references/user-journey-review.md`); a public
    endpoint answering is not that proof. A switch flipped after the deploy runs § Live request path

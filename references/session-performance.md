@@ -179,6 +179,8 @@ other session still learns once, at its end.
 
 **DO land one NOW change at a time:** affected tests, the saved cases, then the landing; the full run afterwards takes it back
 when something breaks. A postponed item that meets a NOW line moves up by itself.
+**DO land a repair for an outage that can come back in the next landing,** never in the batch it was built for.
+TEST: 0 other landings go before it. Source: 2026-12-25, a machine stalled a second time while its finished repair waited in a later batch.
 **DO keep lane, reason, evidence and result with the item in `.context/config-lessons.md`.**
 **DO stop changing the check on open asks after 2 of its changes were taken back on one day:** keep checking, tell the
 Orchestrator. `bin/ask_score.py` refuses the third.

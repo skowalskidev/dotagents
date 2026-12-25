@@ -613,6 +613,11 @@ line names a capability above.
   (Simon, 2026-12-17: local test stacks on a public VPS and a home-LAN box answered on every interface,
   Postgres included.)
 TEST: § 7 row 7d passes.
+- **DO run a stub that a local stack's containers call as a container on that stack's own network,** and call it by name. A host
+  firewall (ufw) can drop container-to-host traffic; DON'T open it for a stub. Containers on one user-defined network reach each other
+  by name on every port ([Docker, bridge networks](https://docs.docker.com/engine/network/drivers/bridge/)).
+  TEST: a request to the stub from inside a stack container answers before the walk starts.
+  Source: 2026-12-17, a model stub on the host was out of reach.
 - **DO restart the box's systemd user manager after a group change, in the same sudo pass:** a new
   ssh login gets `docker` and `kvm` at once, but Herdr terminals and `hc exec` run under the lingering
   user manager, which keeps the groups it started with (`hc machine update` restarts hc inside it and
