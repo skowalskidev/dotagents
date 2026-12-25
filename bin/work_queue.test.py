@@ -3540,6 +3540,17 @@ class ValueAndCap(unittest.TestCase):
         with patch.object(wq.alloc, 'read_parked', return_value=[dict(self.job('finish-504'), past_queue=wq.BREAKS[0])]):
             self.assertEqual(numbers(), ['504', '503', '502'])
 
+    def test_a_folder_is_tied_to_its_pull_request_by_branch_commit_or_number(self):
+        known = {'': {'prs': {'501': dict(headRefName='feat/page', headRefOid='c' * 40), '502': dict(headRefName='other', headRefOid='')}}}
+        about = lambda **place: wq.folder_work(dict(dict(repo='app', folder='/x/dev/walk'), **place), known)
+        self.assertEqual(about(branch='feat/page'), ('pr', '501'))
+        self.assertEqual(about(branch='', head='c' * 40), ('pr', '501'), 'a folder that stands on its commit without a branch')
+        self.assertEqual(about(branch='walk', head='c' * 40), ('pr', '501'), 'a branch of another name on its commit')
+        self.assertEqual(about(branch='walk', head='d' * 40), ('branch', 'walk'))
+        self.assertIsNone(about(branch='', head=''), 'nothing known matched the one without a commit')
+        self.assertEqual(about(branch='', folder='/x/dev/page-502'), ('pr', '502'))
+        self.assertIsNone(about(branch='', folder='/x/dev/walk-502'), 'a helper that only reads counts for nothing')
+
     def test_every_item_carries_its_number_or_says_it_has_none(self):
         self.pr(501, effect=3)
         self.pr(502, title='Fix the checkout page')
