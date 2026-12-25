@@ -45,6 +45,7 @@ No network, no cost, no API calls. It is safe to run on every session and in a p
 
 from __future__ import annotations
 
+import concurrent.futures
 import contextlib
 import difflib
 import inspect
@@ -245,6 +246,8 @@ CRITERIA: list[tuple[str, str]] = [
      "A landed SQL file of the config database never changes, the numbers have no gap and supabase/SCHEMA.md belongs to exactly these supabase/migrations files (bin/config_schema.py check --files)."),
     ("config-schema-rebuilds-clean",
      "An empty Postgres built from supabase/migrations gives exactly supabase/SCHEMA.md and keeps its claim, once-only and row rules (bin/config_schema.test.py); other machines print SKIP and the home machine runs it."),
+    ("config-schema-survives-faults",
+     "25 workers finish every task once through a server crash and an outage, no login touches another's rows, and a dump restores into a fresh server (bin/config_schema_faults.test.py); other machines print SKIP and the home machine runs it."),
     ("design-board-passes-its-own-test",
      "The design board builds, round-trips and is judged in a real browser; a machine without one prints SKIP and the home machine runs it."),
     ("visual-check-passes-its-own-test",
@@ -658,6 +661,7 @@ REQUIRES: dict[str, str] = {
     "design-type-match-names-weight-from-strokes": "macos",            # /System/Library/Fonts candidates
     "node24-shell-runtime": "zsh-login",                               # the zsh runtime snippet
     "config-schema-rebuilds-clean": "macos",                           # the home machine holds the Postgres image
+    "config-schema-survives-faults": "macos",
     "design-board-passes-its-own-test": "node-playwright",             # skips its browser half without it
     "visual-check-passes-its-own-test": "node-playwright",
     "mockup-shell-passes-its-own-test": "uv",                          # Python Playwright through uv
@@ -4300,6 +4304,15 @@ def check_config_schema_rebuilds_clean() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin/config_schema.test.py"), "Built"],
                  env={**os.environ, "CONFIG_DB_REQUIRED": "1"})
     check(result.returncode == 0, "supabase/migrations does not rebuild as supabase/SCHEMA.md says:\n" + result.stderr[-3000:])
+
+
+def check_config_schema_survives_faults() -> None:
+    def group(name: str) -> subprocess.CompletedProcess:
+        return run(["/usr/bin/python3", str(ROOT / "bin/config_schema_faults.test.py"), name],
+                   env={**os.environ, "CONFIG_DB_REQUIRED": "1"})
+    with concurrent.futures.ThreadPoolExecutor() as pool:
+        for result in pool.map(group, ("Rights", "Workers", "Restore")):
+            check(result.returncode == 0, "bin/config_schema_faults.test.py failed:\n" + result.stderr[-3000:])
 
 
 def check_mockup_shell_passes_its_own_test() -> None:

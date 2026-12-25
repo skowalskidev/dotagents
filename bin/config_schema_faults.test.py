@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+"""The config database under faults, on throwaway local containers: rights, a crash with 25 workers, dump and restore.
+
+Rights   every login against every table and function, read from the catalog, so a new table is covered by itself.
+Workers  25 logins share one queue while 5 of them die holding a task, the server process is killed once and
+         later ends every session and refuses new ones for a while. Every call is one short connection, as an agent makes it.
+Restore  a data dump goes into a second, fresh server built from the SQL files; both must hold the same rows.
+Not covered: the shared pooler (no pooler image on the machine). Needs Docker and the image, like Built in
+bin/config_schema.test.py: skipped with the reason, or failed when CONFIG_DB_REQUIRED=1.
+"""
+import collections
+import concurrent.futures
+import importlib.util
+import os
+from pathlib import Path
+import re
+import subprocess
+import threading
+import time
+import unittest
+import uuid
+
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("config_schema", HERE / "config_schema.py")
+cs = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(cs)
+
+WORKERS, DYING, TASKS = 25, 5, 150
+LEASE_S, OUTAGE_S, LIMIT_S = 4, 2.5, 90
+SHA = "a" * 40
+
+
+def fresh(case):
+    """An empty server with the SQL files applied, gone when the test class ends."""
+    server = cs.empty_database()
+    try:
+        run = server.__enter__()
+    except cs.CannotRun as why:
+        if os.environ.get("CONFIG_DB_REQUIRED") == "1":
+            raise
+        raise unittest.SkipTest(str(why))
+    case.addClassCleanup(server.__exit__, None, None, None)
+    cs.build(run, cs.files_in(cs.ROOT))
+    return run
+
+
+def must(run, sql, user="postgres"):
+    done = run(sql, "-At", user=user)
+    if done.returncode:
+        raise AssertionError(f"{user}: {sql[:200]}\n{done.stderr}")
+    return done.stdout.strip()
+
+
+def add_logins(run, rows):
+    must(run, "".join(f"select config.agent_add('{n}', '{g}', '{l}'); alter role {n} password 'throwaway';" for n, g, l in rows))
+
+
+def one_of_each(run):
+    """A row in every table, written by ann or the hook."""
+    must(run, "insert into config.ask (id, said_at, words, session, signature) "
+              "values ('00000000-0000-4000-8000-000000000001', now(), E'it''s \"this\"\\n\\tand ü', 's', 'sig')", "hook")
+    must(run, f"""
+      insert into config.evidence (id, commit_sha, check_name, result) values ('00000000-0000-4000-8000-000000000002', '{SHA}', 'suite', 'pass');
+      insert into config.decision (id, kind, context, choice, why, can_undo, certainty, evidence_id, commit_sha)
+        values ('00000000-0000-4000-8000-000000000003', 'merge', 'c', 'merge', 'w', true, 'sure', '00000000-0000-4000-8000-000000000002', '{SHA}');
+      insert into config.decision (context, choice, why, can_undo, certainty, replaces)
+        values ('c', 'not now', 'w', true, 'guess', '00000000-0000-4000-8000-000000000003');
+      insert into config.trial (slug, commit_sha, ends_at) values ('one-trial', '{SHA}', now() + interval '3 days');
+      insert into config.kpi_reading (kpi, value, cases, trial, variant, measured_at) values ('speed', 1.25, 4, 'one-trial', 'a', now());
+      select config.task_add('00000000-0000-4000-8000-000000000004', 'held', p_ask => '00000000-0000-4000-8000-000000000001');
+      select from config.task_claim('1 hour');
+      select config.message_send('00000000-0000-4000-8000-000000000005', 'bob', 'look now');
+      select config.message_send('00000000-0000-4000-8000-000000000006', 'bob', 'again', p_reply_to => '00000000-0000-4000-8000-000000000005');
+    """, "ann")
+
+
+PEOPLE = [("ann", "config_agent", "worker"), ("bob", "config_agent", "lead"), ("hook", "config_hook", "human"),
+          ("broom", "config_cleanup", "worker")]
+
+
+class Rights(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.run_sql = staticmethod(fresh(cls))
+        add_logins(cls.run_sql, PEOPLE)
+        must(cls.run_sql, "create role stranger login password 'throwaway'")
+        one_of_each(cls.run_sql)
+        cls.schema = cs.read_schema(cls.run_sql)
+        cls.tables = [t for t in cls.schema["tables"] if not t["view"]]
+
+    def states(self, user, statements):
+        """The error code of each statement ('' when it was allowed), over one connection."""
+        done = self.run_sql("\\set ON_ERROR_STOP off\n\\set VERBOSITY sqlstate\n" + "".join(
+            f"\\echo @\n{s};\n" for s in statements) + "\\echo @\n", "-At", user=user)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done
+
+    def denied(self, user, statements):
+        done = self.states(user, statements)
+        codes = re.findall(r"(?:ERROR|FATAL):\s+(\w{5})", done.stderr)
+        self.assertEqual(codes, ["42501"] * len(statements), f"{user} was not refused every time:\n{done.stdout}")
+
+    def test_no_login_changes_or_empties_a_table_directly(self):
+        for user, _, _ in PEOPLE:
+            self.denied(user, [f"update config.{t['name']} set {t['columns'][0]['name']} = {t['columns'][0]['name']}" for t in self.tables]
+                        + [f"truncate config.{t['name']} cascade" for t in self.tables]
+                        + [f"delete from config.{t['name']}" for t in self.tables
+                           if not (user == "broom" and t["name"] in ("task", "message"))])
+
+    def test_clean_up_sees_no_fresh_row_to_delete(self):
+        self.assertEqual(must(self.run_sql, "with a as (delete from config.task returning 1), b as (delete from config.message returning 1) "
+                                            "select (select count(*) from a) + (select count(*) from b)", "broom"), "0")
+
+    def test_nobody_signs_as_somebody_else_in_any_table(self):
+        for user, other in (("ann", "bob"), ("hook", "ann"), ("broom", "ann")):
+            self.denied(user, [f"insert into config.{t['name']} ({c['name']}) values ('{other}')" for t in self.tables
+                               for c in t["columns"] if c["name"] in ("author", "owner", "created_by", "from_agent", "login")])
+
+    def test_nobody_acts_on_what_another_login_holds(self):
+        done = self.states("bob", ["select config.task_finish('00000000-0000-4000-8000-000000000004', 1, 'x')",
+                                   "select config.task_renew('00000000-0000-4000-8000-000000000004', 1)",
+                                   "select config.task_release('00000000-0000-4000-8000-000000000004', 1)",
+                                   "select config.task_ask('00000000-0000-4000-8000-000000000004', 1, 'human', 'x')"])
+        self.assertEqual(re.findall(r"ERROR:\s+(\w{5})", done.stderr), ["CF001"] * 4)
+        self.assertEqual(must(self.run_sql, "select count(*) from config.message_take()", "ann"), "0")
+
+    def test_two_claims_at_the_same_moment_get_two_tasks(self):
+        ids = [str(uuid.UUID(int=n)) for n in (901, 902)]
+        must(self.run_sql, "".join(f"select config.task_add('{i}', 'pair', p_area => 'pair');" for i in ids), "ann")
+        claim = "select id from config.task_claim('1 minute', 'pair')"
+        with concurrent.futures.ThreadPoolExecutor() as pool:  # ann's claim is still uncommitted while bob asks
+            first = pool.submit(must, self.run_sql, f"begin; {claim}; select pg_sleep(2); commit", "ann")
+            time.sleep(1)
+            second = must(self.run_sql, f"set lock_timeout = '500ms'; {claim}", "bob")
+            self.assertFalse(first.done(), "the two claims did not overlap, so this proved nothing")
+        self.assertEqual([first.result(), second], ids)
+
+    def test_a_login_cannot_become_the_hook_or_the_owner(self):
+        for user in ("ann", "broom", "stranger"):
+            self.denied(user, ["set role config_hook", "set role postgres", "set session authorization hook",
+                               "grant config_hook to " + user, "create table config.mine (a int)",
+                               "alter table config.ask disable trigger only_added" if user == "stranger" else "create schema mine"])
+
+    def test_who_is_not_listed_reads_and_calls_nothing(self):
+        reads = [f"select from config.{t['name']}" for t in self.schema["tables"]]
+        self.denied("stranger", reads + ["select from config.task_claim()"])
+        public = must(self.run_sql, "select string_agg(rolname, ' ') from pg_roles where rolname in ('anon', 'authenticated', 'service_role')")
+        self.assertEqual(len(public.split()), 3, "the image no longer has Supabase's public roles")
+        for role in public.split():
+            done = self.states("postgres", [f"set role {role}"] + reads)
+            self.assertEqual(re.findall(r"ERROR:\s+(\w{5})", done.stderr), ["42501"] * len(reads), role)
+
+    def test_each_function_is_open_to_exactly_its_groups(self):
+        group = {u: g for u, g, _ in PEOPLE}
+        rows = must(self.run_sql, "select u.rolname, p.proname, has_function_privilege(u.oid, p.oid, 'execute') from pg_proc p, pg_roles u "
+                                  "where p.pronamespace = 'config'::regnamespace and u.rolname in ('ann', 'hook', 'broom', 'stranger')")
+        may = {f["name"]: set(f["who"] or []) for f in self.schema["functions"]}
+        for user, name, allowed in (r.split("|") for r in rows.splitlines()):
+            self.assertEqual(allowed == "t", group.get(user) in may[name], f"{user} {name}")
+        self.assertEqual({n for n, who in may.items() if "config_cleanup" in who}, {"my_level"})
+        self.assertEqual(may["task_claim"], {"config_agent"})
+
+
+class Workers(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.run_sql = staticmethod(fresh(cls))
+        add_logins(cls.run_sql, [(f"w{n:02}", "config_agent", "worker") for n in range(WORKERS)] + [("hub", "config_agent", "lead")])
+        must(cls.run_sql, "".join(f"select config.task_add('{uuid.UUID(int=n)}', 'task {n}');" for n in range(1, TASKS + 1)), "hub")
+
+    def call(self, user, sql):
+        """The answer; retries while the server is away. A refusal comes back as its CF code."""
+        while True:
+            done = self.run_sql("\\set VERBOSITY verbose\n" + sql, "-At", user=user)
+            if not done.returncode:
+                return done.stdout.strip()
+            code = re.search(r"ERROR:\s+(\w{5})", done.stderr)
+            if code and not code.group(1).startswith(("57", "08", "53")):
+                return code.group(1)
+            with self.lock:
+                self.lost += 1
+            if time.monotonic() > self.end:
+                raise AssertionError("the server stayed away: " + done.stderr[-300:])
+            time.sleep(0.2)
+
+    def work(self, n):
+        me, mine = f"w{n:02}", 0
+        while time.monotonic() < self.end:
+            got = self.call(me, f"select id, attempt from config.task_claim('{LEASE_S} seconds')")
+            if not got:
+                if self.call(me, "select count(*) from config.task where status <> 'done'") == "0":
+                    return
+                time.sleep(0.3)
+                continue
+            task, attempt = got.split("|")
+            finish = f"select config.task_finish('{task}', {attempt}, '{me} {attempt}')"
+            mine += 1
+            with self.lock:
+                self.claims.append((task, attempt))
+            if n < DYING and mine == 2:  # dies holding it, and comes back after somebody else could have it
+                time.sleep(LEASE_S + 1)
+                said = self.call(me, finish)
+                with self.lock:
+                    self.late.append(said)
+                continue
+            said = self.call(me, finish)
+            if said in ("t", "f"):
+                note = uuid.uuid5(uuid.UUID(task), "done")
+                for _ in range(2 if n % 5 == 0 else 1):  # some send twice, unsure whether the first arrived
+                    self.assertIn(self.call(me, f"select config.message_send('{note}', 'hub', '{task} {me} {attempt}')"), ("t", "f"))
+                with self.lock:
+                    self.finished.append((task, f"{me} {attempt}"))
+            else:
+                self.assertEqual(said, "CF001")
+                with self.lock:
+                    self.overtaken += 1
+
+    def faults(self):
+        """One crash of the server process, then one stretch without any answer."""
+        box = self.run_sql.container
+        self.wait_for_done(TASKS // 5)
+        killed = cs.docker("exec", "-u", "root", box, "bash", "-c",
+                           "kill -9 $(pgrep -f 'postgres: .*(checkpointer|background writer)' | head -1)")
+        self.assertEqual(killed.returncode, 0, killed.stderr)
+        self.wait_for_done(TASKS // 2)
+        cut = cs.docker("exec", "-i", "-e", "PGPASSWORD=throwaway", box, "psql", "-X", "-q", "-h", "127.0.0.1", "-U", "supabase_admin",
+                        "-d", "template1", "-v", "ON_ERROR_STOP=1", "-f", "-", data=f"""
+          alter database postgres allow_connections false;
+          select count(pg_terminate_backend(pid)) from pg_stat_activity where datname = 'postgres';
+          select pg_sleep({OUTAGE_S});
+          alter database postgres allow_connections true;""")
+        self.assertEqual(cut.returncode, 0, cut.stderr)
+
+    def wait_for_done(self, count):
+        while len(self.finished) < count and time.monotonic() < self.end:
+            time.sleep(0.05)
+
+    def test_every_task_is_done_once_through_a_crash_and_an_outage(self):
+        self.lock, self.lost, self.overtaken = threading.Lock(), 0, 0
+        self.claims, self.finished, self.late = [], [], []
+        began = time.monotonic()
+        self.end = began + LIMIT_S
+        with concurrent.futures.ThreadPoolExecutor(WORKERS + 1) as pool:
+            jobs = [pool.submit(self.faults)] + [pool.submit(self.work, n) for n in range(WORKERS)]
+            for job in jobs:
+                job.result()
+        took = time.monotonic() - began
+        rows = dict(r.split("|") for r in must(self.run_sql, "select id, outcome from config.task where status = 'done'").splitlines())
+        self.assertEqual(len(rows), TASKS)
+        self.assertEqual([t for t, n in collections.Counter(self.claims).items() if n > 1], [], "one claim went to two workers")
+        self.assertEqual(sorted(self.finished), sorted(rows.items()), "a worker was told yes for a result that is not the stored one")
+        self.assertEqual(self.late, ["CF001"] * DYING, "a late result was taken")
+        notes = must(self.run_sql, "select body from config.message where to_agent = 'hub'").splitlines()
+        self.assertEqual(sorted(notes), sorted(f"{t} {o}" for t, o in rows.items()), "a message is missing or was sent twice")
+        self.assertGreater(self.lost, 0, "no call met the crash or the outage, so this proved nothing")
+        log = subprocess.run(["docker", "logs", self.run_sql.container], capture_output=True, text=True, timeout=30)
+        self.assertIn("not properly shut down", log.stdout + log.stderr, "the server never crashed, so this proved nothing")
+        print(f"\n{TASKS} tasks, {WORKERS} workers, {took:.0f} s: {self.lost} calls met a server that was away, {len(self.claims)} claims, "
+              f"{DYING} late results refused, {self.overtaken} other claims overtaken")
+
+
+class Restore(unittest.TestCase):
+    def test_a_dump_restores_into_a_fresh_server(self):
+        first, second = fresh(type(self)), fresh(type(self))
+        add_logins(first, PEOPLE + [("gone", "config_agent", "worker")])
+        one_of_each(first)
+        must(first, "select config.agent_retire('gone')")
+        dump = cs.docker("exec", "-e", "PGPASSWORD=throwaway", first.container, "pg_dump", "-h", "127.0.0.1", "-U", "postgres",
+                         "-d", "postgres", "--schema=config", "--data-only", "--no-owner")
+        self.assertEqual(dump.returncode, 0, dump.stderr)
+        self.assertNotIn("throwaway", dump.stdout, "the dump carries a password")
+        done = second(dump.stdout, "--single-transaction")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(must(second, "select string_agg(l, ' ') from config.agent_logins() l"), "ann bob broom hook")
+        tables = [t["name"] for t in cs.read_schema(first)["tables"] if not t["view"]]
+        rows = " union all ".join(f"select '{t}', count(*), md5(string_agg(x::text, '' order by x::text)) from config.{t} x" for t in tables)
+        before = must(first, rows)
+        self.assertEqual(before, must(second, rows))
+        self.assertNotIn("|0|", before, "an empty table proves nothing")
+        self.assertEqual(cs.read_schema(first), cs.read_schema(second))
+        # Work goes on where it stopped: the claim, its owner's rights and the rules are all there.
+        must(second, "alter role ann password 'throwaway'; alter role bob password 'throwaway'")
+        self.assertEqual(must(second, "select config.task_finish('00000000-0000-4000-8000-000000000004', 1, 'after the restore')", "ann"), "t")
+        self.assertEqual(must(second, "select count(*) from config.message_take()", "bob"), "2")
+        self.assertIn("rows are only added", second("delete from config.ask").stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

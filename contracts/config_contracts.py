@@ -336,6 +336,10 @@ CONTRACTS: dict[str, dict] = {
             "On the built database a task is held by one login at a time, a result from a lease that ran out or an older claim is refused with CF001, and sending the same task, message or outcome again changes nothing (bin/config_schema.test.py Built).",
             "The human's words are written by the hook's login only; words, decisions, evidence and readings refuse update, delete and truncate, the owner included; nobody writes as another login or level; a merge needs a pass on its exact commit.",
             "The SQL files hold no project id, address, email or password.",
+            "25 workers finish 150 tasks once each, with one message each, while 5 die holding a claim, the server process is killed and all connections are cut for 2.5 s; every late result gets CF001 (bin/config_schema_faults.test.py Workers).",
+            "Every login is refused a direct update, delete, truncate or forged insert on every table in the catalog, clean-up's own deletes aside; an unlisted login and Supabase's public roles read nothing (Rights).",
+            "A data-only dump restores into a fresh server built from the files with equal rows; config.agent_logins() makes the missing logins and a claim held before the dump can be finished after it (Restore).",
+            "The rebuild container ends itself after 10 minutes when a killed run could not remove it.",
         ],
     },
     "bin/atomic_file.py": {
