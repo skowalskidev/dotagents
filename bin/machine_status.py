@@ -31,8 +31,11 @@ BLOCKS = "▁▂▃▄▅▆▇█"
 
 def run(argv, timeout=8, env=None, diagnostics=None):
     try:
-        p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=env,
-                           stdin=subprocess.DEVNULL)
+        call = subprocess.run
+        if argv[:1] == ["hc"]:   # one door to every other machine
+            import machine_allocator
+            call = machine_allocator.run_hc
+        p = call(argv, capture_output=True, text=True, timeout=timeout, env=env, stdin=subprocess.DEVNULL)
         if diagnostics is not None and p.returncode:
             diagnostics['failure'] = ('sandbox-denied' if 'sandbox' in p.stderr.lower() else
                                       'permission-denied' if re.search('permission|access denied', p.stderr, re.I) else 'exit-%d' % p.returncode)
@@ -593,7 +596,7 @@ def fleet(previous=None):
                 row = snapshot(since)
             else:
                 cmd = ["hc", "exec", "--on", name, "--timeout", "90", "-i", "python3", "-", "--probe", "--since", str(since)]
-                p = subprocess.run(cmd, input=source, capture_output=True, text=True, timeout=95)
+                p = machine_allocator.run_hc(cmd, input=source, capture_output=True, text=True, timeout=95)
                 row = json.loads(p.stdout) if p.returncode == 0 else {"unknown": "remote probe failed"}
             return name, dict(row, machine=name)
         except (OSError, ValueError, subprocess.TimeoutExpired, KeyError) as exc:

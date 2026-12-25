@@ -1109,6 +1109,12 @@ def looked_at():
 
 def cmd_sleep_handover(args):
     import machine_allocator as alloc
+    with alloc.for_his_order():
+        return hand_over(args)
+
+
+def hand_over(args):
+    import machine_allocator as alloc
     import worker_launch as wl
     import fcntl
     data = alloc.read_registry()
@@ -1133,6 +1139,15 @@ def cmd_sleep_handover(args):
         cancellation_pending = cancel_released_orders(data,order)
         if not alloc.quiet_active(order):
             return alloc.BUSY if finish_retirements(data) or cancellation_pending else 0
+        # 25 Dec 2026: three stopped workers kept a move open, so the machine he slept beside was asked 2,715 times in seven hours.
+        moves = sleep_rows(order).values()
+        since = time.time() - (order.get('ordered_at') or 0)
+        shut = since > alloc.ORDER_REACH_S   # the door is shut (alloc.closed): what is still open goes on when he is awake
+        if shut or not order.get('delivery_pending') and since > HANDOVER_S and not any(r['step'] in MOVING for r in moves):
+            stay = sorted(r['address'] for r in moves if r['step'] not in ('closed','source-completed'))
+            end_handover(order,remaining=stay)
+            print('Sleep handover over: '+(', '.join(stay) or 'nothing')+' stays there, stopped, until the machine wakes.')
+            return alloc.BUSY if not shut and finish_retirements(data) else 0
         try:
             _, native_source = wl.targets(source['name'],subprocess.run)
         except ValueError:
@@ -1143,14 +1158,6 @@ def cmd_sleep_handover(args):
                 _, destination = wl.targets(target['name'],subprocess.run)
             except ValueError:
                 target = None
-        # 25 Dec 2026: three stopped workers kept a move open, so the machine he slept beside was asked 2,715 times in seven hours.
-        moves = sleep_rows(order).values()
-        if (not order.get('delivery_pending') and time.time() - (order.get('ordered_at') or 0) > HANDOVER_S
-                and not any(r['step'] in MOVING for r in moves)):
-            stay = sorted(r['address'] for r in moves if r['step'] not in ('closed','source-completed'))
-            end_handover(order,remaining=stay)
-            print('Sleep handover over: '+(', '.join(stay) or 'nothing')+' stays there, stopped, until the machine wakes.')
-            return alloc.BUSY if finish_retirements(data) else 0
         looked_at().touch()
         listing = hc('exec','--on',native_source,'--','hc','ls','--all','--json')
         if listing.returncode:
@@ -1453,6 +1460,8 @@ def pending_sleep_handover(order=None):
     import machine_allocator as alloc
     if order is None:
         order = alloc.read_quiet(alloc.quiet_order_path())
+    if order and alloc.quiet_active(order) and time.time() - (order.get('ordered_at') or 0) > alloc.ORDER_REACH_S:
+        return bool(order.get('handover_pending'))   # one pass ends it; the rest waits until he is awake
     due = looked_at().stat().st_mtime + HANDOVER_GAP_S <= time.time() if looked_at().exists() else True
     return bool(order and ((order.get('handover_pending') and alloc.quiet_active(order) and due) or pending_retirements() or pending_cancellations(order)))
 
@@ -1464,7 +1473,8 @@ def pending_rebalance():
 def cmd_overlays(args) -> int:
     out = hc('machine', 'ls', '--json')
     try:
-        machines = [m['name'] for m in json.loads(out.stdout).get('machines', []) if m.get('state') == 'connected']
+        import machine_allocator
+        machines = [m['name'] for m in json.loads(out.stdout).get('machines', []) if m.get('state') == 'connected' and m['name'] not in machine_allocator.left_alone()]
     except (ValueError, AttributeError):
         machines = []
     for name in machines:

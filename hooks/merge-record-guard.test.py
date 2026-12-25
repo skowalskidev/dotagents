@@ -331,13 +331,48 @@ class HisMergeWordIsNotDelayed(Ordered):
 
     def test_money_access_and_data_still_hold_it(self):
         self.files.return_value = ["docs/a.md", "src/checkout/pay.ts"]
-        self.waits("src/checkout/pay.ts", "no check ran on this commit")
+        self.passes("ALERT: nobody can read what was checked on money, access or data: no check ran on this commit")
         self.gate("Prod data: it records FAIL", "Reuse: no table", seen=["Prod data: it records FAIL"])
         self.assertNotIn("Reuse", self.waits("Prod data: it records FAIL"))
         self.gate("Reuse: no table", at="2026-12-25T02:00:00Z")
         self.passes("Reuse: no table")
         mr.add({"at": "2026-12-25T03:00:00Z", "repo": REPO, "pr": 7, "head": H, "result": "FAIL", "missing": 2})
-        self.waits("names not kept")
+        self.passes("ALERT: nobody can read", "names not kept")
+
+    def test_on_money_only_what_ran_red_holds_and_missing_evidence_never(self):
+        self.files.return_value = ["src/checkout/pay.ts"]
+        walk, weak, reader = ("Deploy safety: an installed build was not walked (BLOCKED, no phone)", "Test matrix: a mutant survived",
+                              "Review: open blocking result from a reader")
+        for n, (rows, red, holds) in enumerate(([[walk], [], False], [["Verification runs: no comparison video"], [], False], [[weak, walk], [], False],
+                                                [[walk, "Regression check: a row records FAIL"], ["Regression check: a row records FAIL"], True],
+                                                [[reader], [reader], True], [[reader], [], True])):
+            self.gate(*rows, seen=[r for r in rows if "video" not in r], red=red, no_agent=rows, at=f"2026-12-25T0{n + 1}:00:00Z")
+            why, note = self.merge()
+            self.assertEqual(bool(why), holds, rows)
+            if holds:
+                self.assertNotIn("not walked", why)
+            else:
+                self.assertIn(rows[0][:50], note)
+        (self.dir / "landing-gates.jsonl").unlink()
+        self.gate(weak, "Reuse: no table", seen=[weak], red=[])
+        self.assertIn("ALERT: " + weak, self.passes())
+        (self.dir / "landing-gates.jsonl").unlink()
+        self.gate(walk, seen=[walk])  # a run from before the two were kept apart
+        self.waits(walk[:60])
+
+    def test_a_stage_that_has_not_run_never_holds_and_a_red_one_does(self):
+        self.files.return_value = ["src/checkout/pay.ts"]
+        self.gate()
+        for n, (text, holds) in enumerate((("Not run: sk:ship-review, sk:ship-pr", False), ("Nothing failed. Not run: sk:ship-review, security-review", False), ("Nothing failed.", False),
+                                           ("checkout returns 500, customers charged two times", True), ("Failed: the refund test", True), ("Unit tests: nothing failed. End to end: the refund scenario fails", True),
+                                           ("Nothing failed. Refund charged twice", True), ("Nothing failed. Reader: 1 high finding open. Not run: sk:ship-review", True), ("Nothing failed. CI is not green", True), ("It is not true: nothing failed. Refund is open", True), ("Nothing failed. FAILED refund test", True),
+                                           ("Nothing failed except the refund", True), ("Nothing failed. " + "x " * 600, True), ("Mac walk PASS, the server runs the rest", True))):
+            self.stages("FAIL", "standard", text, at=f"2026-12-25T10:{n:02}:01Z")
+            why, note = self.merge()
+            self.assertEqual(bool(why), holds, text)
+            self.assertIn(text[:40], why or note)
+            self.assertIn("ALERT", note or "ALERT")
+            self.assertEqual("If nothing failed, write the stage record again" in why, holds and not text.startswith("Failed:"), text)
 
     def test_the_name_of_a_row_alone_never_holds_and_is_an_alert(self):
         long = ("Test matrix: " + "x" * 200)[:200]
@@ -356,11 +391,12 @@ class HisMergeWordIsNotDelayed(Ordered):
 
     def test_every_hold_on_his_order_is_a_row_and_an_alert_to_the_config_lead(self):
         self.files.return_value = ["docs/a.md", "src/checkout/pay.ts"]
+        self.gate("Prod data: it records FAIL", seen=["Prod data: it records FAIL"])
         self.waits("src/checkout/pay.ts")
         self.waits("src/checkout/pay.ts")
         [first, again] = mr.events("merge-order-held")
         self.assertEqual({k: first[k] for k in ("repo", "pr", "commit", "order", "files")}, {"repo": REPO, "pr": "7", "commit": H, "order": "o7", "files": ["src/checkout/pay.ts"]})
-        self.assertIn("no check ran on this commit", first["reason"])
+        self.assertIn("Prod data: it records FAIL", first["reason"])
         self.assertTrue(0 <= again["seconds"] < 10)
         [row] = self.alerted()
         self.assertEqual((row["owner"], row["scope"], row["pr"], "src/checkout/pay.ts" in row["item"]), ("sub-orchestrator", "config", "7", True))
@@ -397,7 +433,7 @@ class HisMergeWordIsNotDelayed(Ordered):
         self.passes("cannot be read")
         self.assertEqual(len(obligations.store_state(self.shop.resolve())[0]), 1, "the open row stands though the note cannot be written")
         self.files.return_value = ["src/checkout/pay.ts"]
-        self.waits("src/checkout/pay.ts", "cannot be read")
+        self.passes("ALERT", "cannot be read")
         self.assertIn("cannot be read", self.merge(MERGE.replace("merge 7", "merge 8"))[0])
 
     def test_with_the_switch_off_his_order_is_never_held_and_the_area_is_alerted(self):
@@ -431,8 +467,10 @@ class HisMergeWordIsNotDelayed(Ordered):
 
     def test_files_that_cannot_be_read_hold_it_with_one_command(self):
         self.files.return_value = None
+        self.passes("ALERT: nobody can read", "no check ran on this commit")
+        self.gate("Prod data: it records FAIL", seen=["Prod data: it records FAIL"])
         self.waits("changed files cannot be read", f"pr-landing-gate.py --repo {REPO} --pr 7`")
-        self.gate("Reuse: no table")
+        self.gate("Reuse: no table", at="2026-12-25T02:00:00Z")
         self.passes("Reuse: no table")
 
     def test_without_his_order_for_this_pull_request_nothing_changes(self):
@@ -519,6 +557,7 @@ class WhatHisWordsSay(Ordered):
         self.order(pr="8", ident="a8", quote="merge #8", condition="when_done", ts="2020-01-01T00:00:00")
         self.assertNotIn("ALERT", self.merge(order)[1], "his plain order for it leaves no doubt")
         self.files.return_value = ["src/checkout/pay.ts"]
+        self.gate("Prod data: it records FAIL", pr=8, seen=["Prod data: it records FAIL"])
         self.assertIn("his order p8 stands, but it touches money", self.merge(order)[0])
 
     def test_the_other_pull_request_merged_is_read_from_the_records(self):
@@ -678,6 +717,7 @@ class OneDeadline(Ordered):
         self.assertEqual(len(mr.events("merge-record-late")), 2)
 
     def test_machines_and_files_share_the_one_end(self):
+        self.gate("Prod data: it records FAIL", seen=["Prod data: it records FAIL"])
         said, took = self.run_with("g.LIMIT = 1", 7)
         self.assertIn("cannot be read in time", said)
         self.assertLess(took, 4)
@@ -1054,7 +1094,8 @@ class WhoLeavesARowOpen(Case):
     def test_what_was_seen_to_fail_is_never_left_open(self):
         landing = mr.landing_gate()
         for n, row in enumerate(("Test matrix: the Real-environment walk records a FAIL", "Parity: " + "a long state name " * 20 + "is a gap")):
-            landing.record_result(REPO, 7, H, [landing.Seen(row), f"Reuse: no table {n}"])
+            landing.record_result(REPO, 7, H, [landing.Seen(row), landing.Unproven("Deploy safety: not walked"), f"Reuse: no table {n}"])
+            self.assertEqual([(len(r["seen"]), len(r["red"])) for r in mr.rows()[-1:]], [(2, 1)])
             self.refused("what was seen to fail", row.split(":")[0])
             self.assertEqual(self.waive("--why", "the table comes later", "--rows", "reuse")[0], 0)
             self.assertIn(row[:60], self.held())

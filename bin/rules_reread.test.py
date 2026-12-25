@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -21,11 +22,20 @@ OWN = ('AGENT_DELEGATED_WORKER', 'AGENT_ROLE', 'AGENT_HOOK_HOST', 'CLAUDE_CODE_E
        'CLAUDE_CONFIG_DIR', 'HC_TERMINAL_ID', 'CODEX_THREAD_ID', 'AGENT_WORKER_LAUNCH_ID')
 
 
+def remove(folder):
+    """The prompt hook leaves a detached monitor behind on purpose. It may still write here, so removing the folder takes a few tries."""
+    for _ in range(100):
+        shutil.rmtree(folder, ignore_errors=True)
+        if not os.path.exists(folder):
+            return
+        time.sleep(.1)
+    raise AssertionError(f'{folder} is still written to after 10 s')
+
+
 class Case(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.tmp = Path(tmp.name)
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(remove, self.tmp)
         self.root = self.tmp / 'config'
         for rel, text in (('CLAUDE.md', 'index\n'), ('rules/a.md', 'keep\nold line\n'), ('rules/b.md', 'other\n'),
                           ('dotfiles/global-AGENTS.md', 'entry\n'), ('contracts/agent_roles.json', json.dumps(ROLES)),

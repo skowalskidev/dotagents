@@ -939,6 +939,16 @@ def log_refusal(exc, wait_s):
         print("refusal log unavailable (%s)" % type(log_error).__name__, file=sys.stderr)
 
 
+def log_thread_safe_run(code):
+    """One row per run whose starter asked for a stop with its thread: `stopped` 1 when it still ended by SIGTERM."""
+    try:
+        import machine_allocator
+        machine_allocator.log_rows([{"t": "thread-safe-run", "at": machine_allocator.now(), "result": code,
+                                     "stopped": int(code == 128 + signal.SIGTERM)}])
+    except Exception as log_error:  # noqa: BLE001 - a lost row never changes the result
+        print("run log unavailable (%s)" % type(log_error).__name__, file=sys.stderr)
+
+
 def dedicated_memory_reason(memory):
     """The dedicated box's floor, from the allocator's one definition (PSI memory, available RAM), or None."""
     import machine_allocator
@@ -3113,6 +3123,30 @@ class CooperativeRun(OwnedGroup):
                 print("capacity resumed owned command after stable recovery", file=sys.stderr)
 
 
+PR_SET_PDEATHSIG, PR_GET_PDEATHSIG = 1, 2
+
+
+def outlive_starting_thread():
+    """The pid whose end still ends this run, or None when nobody asked for that.
+
+    Codex on Linux asks the kernel to stop a command when its parent dies, and for the kernel the parent is the THREAD that
+    started it (prctl PR_SET_PDEATHSIG(2const)): once Codex retires that idle thread, a healthy job gets SIGTERM at a random
+    moment (https://github.com/openai/codex/issues/46702; seven jobs in 45 minutes, 25 Dec 2026). Drop the request and watch the
+    parent program itself."""
+    if not sys.platform.startswith("linux"):
+        return None
+    import ctypes
+    libc, asked = ctypes.CDLL(None), ctypes.c_int(0)
+    parent = os.getppid()
+    if libc.prctl(PR_GET_PDEATHSIG, ctypes.byref(asked), 0, 0, 0) or not asked.value or libc.prctl(PR_SET_PDEATHSIG, 0, 0, 0, 0):
+        return None
+    return parent
+
+
+def starter_gone(starter):
+    return starter is not None and os.getppid() != starter
+
+
 def _run_command(root, owner, simulator, command, max_seconds, metrics, legacy_fds, second_slot_only=False,
                  pause_safe=False, resource="native", sample=None):
     if not command:
@@ -3181,6 +3215,9 @@ def _run_command(root, owner, simulator, command, max_seconds, metrics, legacy_f
         deadline = metrics["start"] + max_seconds
         next_priority_check = metrics["start"]
         while True:
+            if interrupted[0] is None and starter_gone(metrics.get("starter")):
+                print("the program that started this run has ended; stopping it", file=sys.stderr)
+                interrupted[0] = signal.SIGTERM
             if interrupted[0] is not None:
                 cooperative.terminate() if cooperative else terminate_group(child)
                 break
@@ -3267,11 +3304,14 @@ def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=
         raise GateError("compute resource cannot use a simulator")
     if pause_safe and (simulator or (resource != "compute" and bridge_paths(root))):
         raise GateError("pause-safe requires an isolated command without simulator or legacy locks")
-    metrics = {"requested": time.monotonic()}
+    metrics = {"requested": time.monotonic(), "starter": outlive_starting_thread()}
     deadline = metrics["requested"] + wait_seconds
     try:
         while True:
             try:
+                if starter_gone(metrics["starter"]):
+                    print("the program that started this run has ended; it no longer waits", file=sys.stderr)
+                    return 128 + signal.SIGTERM
                 sample = sample_host()  # before the legacy lock: a refused attempt holds it only briefly
                 metrics["sample"] = sample
                 bridge = nullcontext(((), False)) if resource == "compute" else legacy_bridge(root, owner)
@@ -3307,6 +3347,8 @@ def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=
                       hold_seconds=round(time.monotonic() - metrics["start"], 3) if "start" in metrics else 0)
         except GateError:
             print("capacity telemetry could not be written", file=sys.stderr)
+        if metrics["starter"] is not None:
+            log_thread_safe_run(code)
         return code
     except Busy as exc:
         try:

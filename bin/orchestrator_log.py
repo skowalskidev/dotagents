@@ -80,6 +80,14 @@ def _append(rows: list, path: str) -> None:
             return
 
 
+def signal(kind: str, **fields) -> None:
+    """One row a later check in real use reads (`Acceptance:` in a landing). Side work: it never raises and never stops its caller."""
+    try:
+        _append([dict(t=kind, at=_now(), epoch=dt.datetime.now().timestamp(), **fields)], log_path())
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def terminals(ls: dict) -> list:
     """(machine, space, status) for every agent terminal in a `herdr-app ls` answer; a space with no machine
     is local."""

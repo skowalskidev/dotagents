@@ -87,7 +87,7 @@ import hashlib
 import itertools
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import math
 import os
 from pathlib import Path
@@ -810,8 +810,12 @@ def retry_quiet_delivery(data):
         order = read_quiet(path)
         if not order.get('delivery_pending'):
             return []
+        if order.get('quiet') and now() < (order.get('delivery_again_at') or 0):   # a machine that says no is not asked on every pass
+            return ['sleep admission pending: '+order.get('delivery_reason','source unavailable')]
         source = machine_alias(data, order['machine'])
         if not source or not push_hold(source, order, quiet=True):
+            order['delivery_tries'] = order.get('delivery_tries', 0) + 1
+            order['delivery_again_at'] = now() + (60, 300, 1800)[min(order['delivery_tries'], 3) - 1]
             _write_rows(path,order)
             return ['sleep admission pending: '+order.get('delivery_reason','source unavailable')]
         order.pop('delivery_reason',None)
@@ -842,9 +846,10 @@ def read_sleep_source(args, data):
     argv.extend(['--zone', args.zone, '--quiet-sources', json.dumps(getattr(args,'quiet_sources',()))])
     if getattr(args, 'reference', None):
         argv.extend(['--reference', json.dumps(args.reference)])
-    probe = run_hc(['hc','exec','--on',source.get('herdr') or source['name'],'--',
-                    'python3','.agents/bin/machine_allocator.py',*argv],
-                   capture_output=True, text=True, timeout=45)
+    with for_his_order(math.inf):   # he typed there just now; only that machine can prove it
+        probe = run_hc(['hc','exec','--on',source.get('herdr') or source['name'],'--',
+                        'python3','.agents/bin/machine_allocator.py',*argv],
+                       capture_output=True, text=True, timeout=45)
     if probe.returncode:
         return None
     return json.loads(probe.stdout)
@@ -1071,10 +1076,57 @@ def _fixture(machine, key):
 
 
 SKIPPED = 'skipped: ruled out'
+ASLEEP = 'skipped: quiet on his order'
+ORDER_REACH_S = 2 * 3600  # how long after his sleep order the order itself and the move it asks for may still reach that machine
 
 
 class RuledOut(ValueError):
-    """No command, copy, job or cleanup goes to a machine Simon ruled out. A ValueError, which every ssh caller already handles."""
+    """No command, copy, job or cleanup goes to a machine Simon ruled out or put to sleep. A ValueError, which every ssh caller already handles."""
+
+
+_FOR_HIS_ORDER = 0
+
+
+@contextmanager
+def for_his_order(for_s=None):
+    """The one pass to a machine under his sleep order, for so many seconds after it (default two hours): the move of work it asks for.
+    Its delivery, and reading there the words he typed there, have no end: "I'm awake" typed beside the sleeping machine has to lift the
+    order. Nothing else may use it (bin/machine_allocator.test.py names the three places)."""
+    global _FOR_HIS_ORDER
+    before, _FOR_HIS_ORDER = _FOR_HIS_ORDER, ORDER_REACH_S if for_s is None else for_s
+    try:
+        yield
+    finally:
+        _FOR_HIS_ORDER = before
+
+
+def closed(machine):
+    """Why nothing may go to this machine now, or ''. The one rule behind both ways out, ssh_argv and run_hc: he ruled it out, or it is
+    quiet on his order. 25 Dec 2026: every landing logged in to the machine he slept beside, the third caller that did not ask."""
+    if is_ruled_out(machine):
+        return SKIPPED
+    order = machine.get('_quiet_order')
+    if order is None and not machine.get('local'):   # a row read straight from the file
+        order = read_quiet(quiet_order_path())
+        order = order if order and order.get('machine') in (machine.get('name'), machine.get('herdr')) else None
+    if machine.get('local') or not quiet_active(order):
+        return ''
+    since = time.time() - (order.get('ordered_at') or 0)
+    passes = since < _FOR_HIS_ORDER
+    note_door(machine.get('name') or machine.get('ssh'), passes, since)
+    return '' if passes else ASLEEP
+
+
+_AT_THE_DOOR = set()
+
+
+def note_door(name, passed, since):
+    """One `asleep-door` row per program run and outcome: what tried to reach a sleeping machine, and what went through."""
+    who = Path(sys.argv[0] or 'python').name
+    if (name, who, passed) not in _AT_THE_DOOR:
+        _AT_THE_DOOR.add((name, who, passed))
+        with suppress(Exception):   # a note never stops the refusal it describes
+            log_rows([dict(t='asleep-door', at=now(), machine=name, program=who, passed=passed, since_order_s=round(since))])
 
 
 def ssh_argv(machine, timeout=6):
@@ -1082,7 +1134,7 @@ def ssh_argv(machine, timeout=6):
 
     A string destination resolves its registry row so every caller shares the same trusted route.
     Options are deliberately limited to host-key identity, a private known-hosts file, identity and port.
-    Every ssh step of this config gets its command here, so a machine Simon ruled out is refused in this one place.
+    Every ssh step of this config gets its command here, so a machine Simon ruled out or put to sleep is refused in this one place.
     """
     if isinstance(machine, str):
         target = machine
@@ -1090,10 +1142,13 @@ def ssh_argv(machine, timeout=6):
                    if target in (m.get('name'), m.get('herdr'), m.get('ssh'))]
         if len(matches) > 1:
             raise ValueError('ambiguous registry SSH route')
+        if not matches:   # the same host under another user or letter case
+            host = lambda ssh: str(ssh or '').rpartition('@')[2].lower()
+            matches = [m for m in read_registry().get('machines', []) if m.get('ssh') and host(m['ssh']) == host(target) and closed(m)][:1]
         machine = matches[0] if matches else {'ssh': target}
         machine = dict(machine, ssh=machine.get('ssh') or target)
-    if is_ruled_out(machine):
-        raise RuledOut(SKIPPED)
+    if why := closed(machine):
+        raise RuledOut(why)
     target = machine.get('ssh')
     if not isinstance(target, str) or not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.@:\[\]-]*', target):
         raise ValueError('invalid registry SSH destination')
@@ -1496,23 +1551,24 @@ HC_LOCAL = {'ls', 'machine', 'events', 'templates', 'server', 'schema', 'update'
 
 
 def run_hc(argv, run=None, **kw):
-    """Run one `hc` command, unless it names a machine Simon ruled out or a terminal there: that one comes back as a failed
+    """Run one `hc` command, unless it names a machine Simon ruled out or put to sleep, or a terminal there: that one comes back as a failed
     result (exit 125, as a container that never started) and nothing is sent. hc's own core keeps a standing line to every
     added machine, so its reports still arrive here. A registry that cannot be read refuses every machine but this one."""
     words = [str(w) for w in argv[1:]]
     if words[:1] in (['exec'], ['run']):  # what follows `--` is the command's own
         words = list(itertools.takewhile(lambda w: w != '--', words))
-    if words[:1] and words[0] not in HC_LOCAL:
-        named = {w.split('=', 1)[1] for w in words if w.startswith('--on=')} | {b for a, b in zip(words, words[1:]) if a == '--on'}
+    named = {w.split('=', 1)[1] for w in words if w.startswith('--on=')} | {b for a, b in zip(words, words[1:]) if a == '--on'}
+    if named or words[:1] and words[0] not in HC_LOCAL:
         named |= {m[1] for m in (re.fullmatch(r'(?:--[a-z-]+=)?([^/\s=]+)/t[0-9a-z]+', w) for w in words[1:]) if m}
         try:
-            refused = bool(named) and bool(named & ruled_out())
+            refused = next(filter(None, (closed(m) for m in read_registry().get('machines', [])
+                                         if named & {str(m[k]) for k in ('herdr', 'name', 'ssh') if m.get(k)})), '') if named else ''
         except (OSError, ValueError, SystemExit):
-            refused = True
+            refused = SKIPPED
         if refused and kw.get('check'):
-            raise subprocess.CalledProcessError(125, argv, '', SKIPPED)
+            raise subprocess.CalledProcessError(125, argv, '', refused)
         if refused:
-            return subprocess.CompletedProcess(argv, 125, '', SKIPPED)
+            return subprocess.CompletedProcess(argv, 125, '', refused)
     if words[:1] in (['send'], ['keys']) and not (kw.get('env') or os.environ).get('AGENT_RESTART_TYPES'):
         held = restart_holds(words[1:])
         if held:
@@ -2900,10 +2956,13 @@ def start_order_guard(name, *, native_address=None):
                 if not source:
                     yield False
                     return
-                deadline = time.monotonic() + 6
+                # Herdr's own list names every server's id (the core id that ROUTE_PROBE reads there), so nobody asks the sleeping one.
                 route = native_address.rpartition('/')[0]
-                original = route_identity(source,None,subprocess.run,deadline)
-                actual = route_identity(source if route else {'local':True},route or None,subprocess.run,deadline)
+                if not route and not source.get('local'):
+                    continue   # a terminal of this machine
+                cores = {row.get('name'): row.get('id') for row in (herdr_machines() or [] if route else [])}
+                original = 'here' if source.get('local') else cores.get(source.get('herdr'))
+                actual = cores.get(route) if route else 'here'
                 if not original or not actual or original == actual:
                     yield False
                     return
@@ -2968,7 +3027,9 @@ def push_hold(machine, plan, run=subprocess.run, *, quiet=False):
         packet['until'] = plan.get('until')
         packet['sig'] = dl._relay_sig(packet)
         try:
-            out = run(ssh_argv(machine) + ['python3 ~/.agents/bin/machine_allocator.py receive-quiet'],
+            with for_his_order(math.inf):   # the order that lifts the old one always arrives
+                route = ssh_argv(machine)
+            out = run(route + ['python3 ~/.agents/bin/machine_allocator.py receive-quiet'],
                       input=json.dumps(packet), capture_output=True, text=True, timeout=20)
             if out.returncode:
                 plan['delivery_reason'] = ('source refused the signature; verify decision_ledger.py relay-key-sync on the home machine'
@@ -3224,6 +3285,24 @@ def read_samples():
 
 # ---------- CLI ----------
 
+def save_audits(data, names):
+    """Put the fresh audits of these machines into the registry as it stands now, and touch nothing else in it. The caller may
+    hold only some of the machines: written back whole, its list dropped both servers from the registry (26 Dec 2026)."""
+    fresh = {m['name']: m for m in data['machines'] if m['name'] in names}
+    kept = read_registry()
+    for machine in kept['machines']:
+        row = fresh.get(machine['name'])
+        if row:
+            for key in ('audit', 'audited_at', 'speed_override'):
+                if key in row:
+                    machine[key] = row[key]
+    if any(m['name'] in fresh for m in kept['machines']):
+        write_registry(kept)
+        import orchestrator_log
+        left = {m['name'] for m in read_registry()['machines']}
+        orchestrator_log.signal('registry-saved', lost=len({m['name'] for m in kept['machines']} - left), kept=len(left))
+
+
 def live_loads(data):
     loads, changed = {}, []
     census = worker_census(data)
@@ -3238,7 +3317,7 @@ def live_loads(data):
             if audit(machine):
                 changed.append(machine['name'])
     if changed:
-        write_registry(data)
+        save_audits(data, changed)
     apply_pacing(data['machines'], loads, time.time())
     return loads, changed
 
@@ -4789,7 +4868,7 @@ def submit_sleep_reference(root, sid, directory, path):
     cmd = ([sys.executable, str(Path(__file__).resolve())] if leads[0].get('local') else
            ['hc','exec','--on',leads[0].get('herdr') or leads[0]['name'],'--timeout','120','--','python3',
             '.agents/bin/machine_allocator.py'])
-    result = subprocess.run(cmd + flags, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=125)
+    result = run_hc(cmd + flags, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=125)
     _write_rows(directory / 'sleep-result.json', dict(at=now(), status=result.returncode,
                 outcome=result.stdout[-1200:], source=source['name']))
     # Once the gate is closed the order stands; the handover has its own retries (subscription_switch.pending_sleep_handover).

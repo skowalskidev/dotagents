@@ -111,6 +111,9 @@ checked against the diff (check_surface_claim), and a CI bot's footer image neve
 All three bind PRs opened after their landing and are notes for older ones; his merge order covers the two
 text lines, and the gate then opens a row to add them after the merge.
 
+A body with media carries one Phones checked: line (check_small_phones), for PRs opened after its landing; his merge order
+covers a missing line, never one that names a failing control.
+
 When Simon's merge order for the PR is logged (bin/decision_ledger.py, merge_ordered), the
 Verification runs and Screenshots rows are evidence only: each prints as WAIVED and none fails the gate
 (evidence_waiver), walked by him or not. A posted scenario that FAILED (failed_scenarios) is a finding, not missing
@@ -320,6 +323,16 @@ class Seen(str):
     says which it is, and record_result keeps that beside the row: no agent and no order leaves a seen failure open."""
 
 
+class Unproven(Seen):
+    """A Seen row for one of two things that were not done: an old build nobody walked, a test too weak to fail. No agent leaves it open
+    either, but his own merge order goes past it: record_result keeps every other Seen row apart, as `red`. A BLOCKED anywhere else may
+    stand beside a failure, so it is none of these (25 Dec 2026: three versions that weighed the words beside it each let a real failure through)."""
+
+
+NOT_WALKED = re.compile(r"\W*(?:(?:(?:because )?(?:it was|it is|this build was|the walk (?:on (?:a|the|this) (?:mac|phone|iphone|device|simulator) )?(?:is|was|has)) )?(?:queued(?: and has)? )?"
+                        r"(?:not(?: yet)? (?:walked|run|started|finished)|never walked|no (?:phone|device|simulator|mac)(?: here| free| attached)?))?\W*", re.I)
+
+
 FAIL_WORD = re.compile(r"\bFAIL(?:ED|S|URE)?\b")
 REGRESSION_BAD = re.compile(r"\b(?:FAIL|REGRESSED)\b")
 # A section's own verdict that something failed or was not proven. The last verdict of a row or line counts, not every word in it.
@@ -434,6 +447,14 @@ def closed_later(lines, name, alone, head=None, carry=None):
     return False
 
 
+def without_unwalked(text):
+    """The text without the lines that say one old build was not walked, and nothing else."""
+    def unwalked(line):
+        said = OLD_BUILD.fullmatch(line.strip().lstrip("-*+ ").strip("*_` "))
+        return said and said[1].upper() == "BLOCKED" and NOT_WALKED.fullmatch(said[2])
+    return "\n".join(ln for ln in text.splitlines() if not unwalked(ln))
+
+
 def check_own_verdicts(found, body, missing, head=None, carry=None):
     """A Seen row for each section that records its own failure, unless one of its rows says so already."""
     price = PRICE_HEADING.search(body or "")
@@ -445,7 +466,10 @@ def check_own_verdicts(found, body, missing, head=None, carry=None):
     out = []
     for row, text in texts.items():
         names = own_failures(text, head, carry, row in ("Value safety", "Security"))
-        if names and not any(isinstance(m, Seen) and m.startswith(row + ":") for m in missing):
+        if names and not any(isinstance(m, Seen) and not isinstance(m, Unproven) and m.startswith(row + ":") for m in missing):
+            if (any(isinstance(m, Unproven) and m.startswith(row + ":") for m in missing)
+                    and not own_failures(without_unwalked(text or ""), head, carry, row in ("Value safety", "Security"))):
+                continue  # the build nobody walked has its own row; the rest reads as it would without that line
             out.append(Seen(f"{row}: it records FAIL, BLOCKED or not verified itself ({'; '.join(n[:50] for n in names[:3])}); repair it, read it "
                             "again and write the PASS with this head behind it"))
     return out
@@ -841,9 +865,9 @@ def check_installed_builds(safety, light=False, contracts=()):
     if not lines and not NOT_REACHED.search(text):
         missing.append("Deploy safety: no 'Old build <version> against the new backend: PASS' line and no "
                        "'Installed builds: not reached, <why>' line")
-    for verdict, rest in lines:
+    for ln, verdict, rest in [(ln, *said) for ln in text.splitlines() for said in OLD_BUILD.findall(ln)]:
         if verdict.upper() == "BLOCKED":
-            missing.append(Seen("Deploy safety: an installed build was not walked (BLOCKED" + rest.rstrip()[:120]
+            missing.append((Seen if without_unwalked(ln) else Unproven)("Deploy safety: an installed build was not walked (BLOCKED" + rest.rstrip()[:120]
                                 + "); record the gate BLOCKED, never PASS"))
     if not WAITS.search(text):
         missing.append("Deploy safety: no 'Waits for the new build:' line (the behaviours gated on the new "
@@ -1382,7 +1406,7 @@ def check_fails_without(matrix):
             out.append(f"Test matrix: {len(empty)} COVERED row(s) with an empty 'Fails without the change' cell; "
                        "write 'base fails', 'mutant <break>: FAILED' or 'n/a: <why>'")
         if any(len(cells(r)) > column and SURVIVED.search(cells(r)[column]) for r in body):
-            out.append(Seen("Test matrix: a mutant survived (its test passed with the code broken); strengthen the "
+            out.append(Unproven("Test matrix: a mutant survived (its test passed with the code broken); strengthen the "
                             "test until the mutant fails and mark the row GAP until then"))
     return out
 
@@ -1621,6 +1645,7 @@ def monitoring_path(path):
 
 # Existing publication receipts determine which PR generations require the new result format.
 REVIEW_RESULT_SCHEMA = 1
+PHONES_LINE_SCHEMA = 1   # the small-phones line (25 Dec 2026)
 GATE_LINES_SCHEMA = 1   # the Money line, the after-deploy check and the checked no-surface line (24 Dec 2026)
 
 
@@ -1647,11 +1672,14 @@ def result_rollout(missing, created_at, review_epoch=None, completion_epoch=None
     completion = result_required(created_at, 'STAGE_RESULT_SCHEMA=1', 'hooks/intent-ledger.sh', completion_epoch)
     lines = (not any(map(new_line_row, missing))
              or result_required(created_at, 'GATE_LINES_SCHEMA' + ' = 1', epoch=lines_epoch))
+    phones = (not any(r.startswith('Small phones:') for r in missing)
+              or result_required(created_at, 'PHONES_LINE_SCHEMA' + ' = 1', epoch=lines_epoch))
     kept, notes = [], []
     for row in missing:
         new_review = row.startswith('Review:') and not row.startswith('Review: open blocking result')
         new_matrix = row.startswith('Test matrix: fixed form:')
         (notes if (new_review and not review) or (new_matrix and not completion) or (new_line_row(row) and not lines)
+         or (row.startswith('Small phones:') and not phones)
          else kept).append(row)
     return kept, notes
 
@@ -1968,6 +1996,7 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
     missing += check_after_deploy(body, changed)
     missing += check_images(body, body_html)
     missing += check_mobile(body)
+    missing += check_small_phones(body)
     missing += check_phone_images(body)
     missing += check_image_widths(body)
     if unresolved:
@@ -2108,6 +2137,39 @@ def check_mobile(body):
         rows.append("Mobile: no recording is at phone width (name it in its heading, e.g. \"### Checkout, phone\")")
     if rows:
         rows[-1] += "; or state `No mobile surface: <why>` when the change has none"
+    return rows
+
+
+PHONE_SIZES = ("320x568", "360x640", "375x667", "390x844", "402x874", "430x932")   # bin/visual-check.py --phones
+PHONES_LINE = re.compile(r"^\s*(?:[-*]\s*)?\**Phones checked\**\s*:\**(.*)$", re.I | re.M)
+PHONES_HELP = "run python3 ~/.agents/bin/visual-check.py <page> --phones --against <the page on main> and post its last line"
+
+
+def check_small_phones(body):
+    """A FAIL row when the body posts media and no line proves that every control of the changed screens takes a tap on small
+    phones, in both engines. 25 Dec 2026: a headline lay over a close button at 320 wide, and pictures, "it is in the page" and a
+    green Chromium run all missed it. A native screen names its two simulators, the smallest supported one first."""
+    mask = prose_mask(body)
+    if NO_MOBILE.search(mask) or not (posted_images(body) or VIDEO.search(mask)):
+        return []
+    lines = [m.group(1) for m in PHONES_LINE.finditer(mask)]
+    if not lines:
+        return ["Small phones: no 'Phones checked:' line; " + PHONES_HELP]
+    rows = []
+    for line in lines:
+        native = re.match(r"\s*native\b", line, re.I)
+        sizes = set(re.findall(r"\b\d{3}x\d{3,4}\b", line))
+        taps, failing = re.search(r"\b(\d+) taps\b", line), re.search(r"\b(\d+)(?: of \d+ rows)? failing\b", line)
+        why = ("two simulator sizes are owed" if native and len(sizes) < 2 else
+               "sizes missing: " + ", ".join(s for s in PHONE_SIZES if s not in sizes) if not native and set(PHONE_SIZES) - sizes else
+               "WebKit and Chromium are both owed" if not native and not re.search(r"\bWebKit\b.*\bChromium\b|\bChromium\b.*\bWebKit\b", line) else
+               "no control was tapped" if not taps or not int(taps[1]) else
+               "it does not say how many rows fail" if not failing else
+               f"{failing[1]} failing" if int(failing[1]) else
+               "a control moved and nobody named why" if "NOT NAMED" in line else
+               "the page was not compared with main; say 'moved: new screen' for one main does not have" if re.search(r"\bnot compared\b", line) or not re.search(r"\bmoved:", line) else "")
+        if why:
+            rows.append(f"Small phones: {why}; {PHONES_HELP}")
     return rows
 
 
@@ -2266,6 +2328,7 @@ def evidence_waiver(missing, body, ordered):
     waived = [m for m in missing if m.split(":", 1)[0] in EVIDENCE_ROWS and REGRESSED not in m and (seen or FOUND not in m)]
     waived += [m for m in missing if m == ROUNDS_OVER and not any(o.startswith("Review:") and o != m for o in missing)]
     waived += [m for m in missing if m.split(":", 1)[0] in TEXT_LINE_ROWS]
+    waived += [m for m in missing if m.startswith("Small phones: no 'Phones checked:' line")]   # missing, never a failing one
     return [m for m in missing if m not in waived], waived
 
 
@@ -2456,7 +2519,8 @@ def record_result(repo, pr, head, missing, branch="", body="", waived=(), ordere
         merge_record.add({"repo": repo, "pr": pr, "branch": branch, "head": head, "source": "gate", "result": "FAIL" if missing else "PASS",
                           "missing": len(missing), "rows": merge_record.short(missing),
                           # judged on the whole text, before the cut
-                          "seen": merge_record.short(m for m in missing if isinstance(m, Seen)), "no_agent": merge_record.short(no_agent_rows(missing)),
+                          "seen": merge_record.short(m for m in missing if isinstance(m, Seen)),
+                          "red": merge_record.short(m for m in missing if isinstance(m, Seen) and not isinstance(m, Unproven)), "no_agent": merge_record.short(no_agent_rows(missing)),
                           "readers": reader_verdicts(body),
                           **({"waiver": {"by": "owner", "order": order if isinstance(order, str) else "", "rows": merge_record.short(waived)}} if waived else {})})
     except Exception as exc:  # the verdict stands without its row

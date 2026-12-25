@@ -194,7 +194,8 @@ def arm_fleet(root, sid, directory):
         cmd = ['hc','run','--bg','--parent',parent,'--rm','--name','obs-'+state['watch'][:16],
                sys.executable, str(Path(__file__).resolve()), 'fleet-watch', str(root), sid]
         try:
-            result = subprocess.run(cmd,capture_output=True,timeout=5)
+            import machine_allocator
+            result = machine_allocator.run_hc(cmd,capture_output=True,timeout=5)
             code = result.returncode
         except (OSError,subprocess.TimeoutExpired):
             code = 'unknown'
