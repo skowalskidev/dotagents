@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Count agent messages by the shared report kinds; never refuse one in the count or save its text.
+"""Count agent messages by the shared report kinds; never refuse one in the count or save its text (bin/quiet_reports.py does).
 area_refusal() answers hooks/orchestrator-walk-guard.py: what the Orchestrator hands to an area instead of doing it.
 Orders and merge words come from the native parent; only native human input is Simon's.
 report --json exports aggregate counts only. --counts-only is an explicit safe fleet capability.
@@ -17,6 +17,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE))
 ROLES = HERE.parent/'contracts/agent_roles.json'
 LEADS = tuple(r['role'] for r in json.loads(ROLES.read_text())['roles'] if r['role'] != 'worker')
+NAMES = tuple(prefix+role for role in (*LEADS,'worker') for prefix in ('','config '))  # as name() writes them
 SHELLS = {'zsh','bash','sh','fish','dash','',None}
 CLIMB = 6
 # A read of the live system: one home for the count of the Orchestrator's day (bin/kpi.py) and the refusal below.
@@ -73,25 +74,42 @@ def name(agent) -> str:
     return ("config " if agent["scope"] == "config" else "") + agent["role"]
 
 
-def message_kind(text, definitions=None):
-    """Count explicit report labels; quotes/code do not create a kind, unknown never implies routine."""
+# A list mark, a heading, bold signs or an emoji before a label.
+DECORATION = re.compile(r'^(?:[-*+#_\s]|\d+[.)]\s|[^\w\s`>"\'\[(<$/~])+')
+
+
+def message_kind(text, definitions=None, opening=False):
+    """Count explicit report labels; quotes/code do not create a kind, unknown never implies routine. The first line needs only
+    the word ("READY #12", "done, preserved: ..."), a later one its colon. `opening` reads the first line alone."""
     from worker_liveness import NAMED
     try:
-        kinds=(table() if definitions is None else definitions)['kinds'];found=set();fence=None
+        kinds=(table() if definitions is None else definitions)['kinds'];found=set();fence=None;first=True
         for line in str(text).splitlines():
             line=line.strip()
             if line.startswith(('```','~~~')):
                 fence=None if fence == line[:3] else line[:3];continue
             if fence or line.startswith('>'):continue
             if line.startswith('[from ') and (tag:=NAMED.match(line)):line=line[tag.end():].strip()
+            line=DECORATION.sub('',line)
+            if not line:continue
             for kind,data in kinds.items():
+                if data.get('opening') and not first:continue
                 labels='|'.join(re.escape(v) for v in [kind,*data['labels']])
-                if re.match(r'(?i)^(?:REPORT:\s*)?(?:'+labels+r')(?:\s*:|\s*\||$)',line):found.add(kind)
+                if re.match(r'(?i)^(?:REPORT:\s*)?(?:'+labels+(r')\b' if first else r')[*_]*(?:\s*:|\s*\||$)'),line):found.add(kind)
+            first=False
+            if opening:break
         return max(found,key=lambda kind:kinds[kind]['priority']) if found else 'unknown'
     except (OSError,ValueError,KeyError,TypeError,AttributeError):return 'unknown'
 
 
-def check(address,text,sender=None,get=_get,now=None,source_at=None):
+def append(row):
+    """One text-free row of the message journal."""
+    folder=state_dir();folder.mkdir(mode=0o700,parents=True,exist_ok=True)
+    with open(os.open(folder/'messages.jsonl',os.O_WRONLY|os.O_CREAT|os.O_APPEND,0o600),'a',encoding='utf-8') as out:
+        out.write(json.dumps(row)+'\n')
+
+
+def check(address,text,sender=None,get=_get,now=None):
     """Count an observed outbound send. Identity/delivery uncertainty is not a refusal or a proved Top turn."""
     import agent_sends
     sender=sender or os.environ.get('HC_TERMINAL_ID','')
@@ -101,17 +119,9 @@ def check(address,text,sender=None,get=_get,now=None,source_at=None):
     try:rules=table()
     except (OSError,ValueError):rules={'kinds':{}}
     kind=message_kind(text,rules)
-    try:
-        from quiet_reports import audit
-        quiet=audit(kind,me,to,at,source_at,rules)
-    except Exception:
-        quiet=dict(decision='would_have_gone_through',minutes=None,actual_held=False,audit_unavailable=True)
     row=dict(at=at,sender=name(me) if me else '',recipient=name(to) if to else '',kind=kind,
-             verdict='counted',mode='count',identity_known=bool(me and to),hashes=agent_sends.digests(text),**quiet)
-    try:
-        folder=state_dir();folder.mkdir(mode=0o700,parents=True,exist_ok=True)
-        with open(os.open(folder/'messages.jsonl',os.O_WRONLY|os.O_CREAT|os.O_APPEND,0o600),'a',encoding='utf-8') as out:
-            out.write(json.dumps(row)+'\n')
+             verdict='counted',mode='count',identity_known=bool(me and to),hashes=agent_sends.digests(text))
+    try:append(row)
     except OSError:pass
     return ''
 
@@ -205,6 +215,7 @@ def counts(days,now=None):
     if data is None:return [dict(kind='unobserved-source',count=1,worker_to_top=0,sub_to_top=0,unknown_identity=1)]
     by={};known=set(table().get('kinds',{}))
     for row in data:
+        if row.get('verdict') in ('refused','note'):continue  # never sent, or a remark on a counted send; bin/quiet_reports.py report counts it
         kind=row.get('kind') or 'unknown'
         if kind not in known:kind='unknown'
         got=by.setdefault(kind,dict(kind=kind,count=0,worker_to_top=0,sub_to_top=0,unknown_identity=0))

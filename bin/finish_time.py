@@ -37,7 +37,9 @@ def kind_of(command):
     return next((kind for kind, pattern in KINDS if re.search(pattern, text)), 'other')
 
 
-NAMED_TEST = re.compile(r'\S+(?:\.test\.\w+|_test\.\w+|\.spec\.\w+|::\w+)')
+# A code file "x.sqlcheck.ts" is one test; "tsconfig.typecheck.json" and whatever follows -c or -p set up a whole run.
+NAMED_TEST = re.compile(r'\S+(?:\.test\.\w+|_test\.\w+|\.spec\.\w+|\.\w*check\.(?:tsx?|mjs|js|py)(?![\w.])|::\w+)')
+SETTING = re.compile(r'(?<!\S)(?:-c|-p|--config|--project)(?:=|\s+)\S+')
 
 
 def said_by(command, cwd):
@@ -70,7 +72,7 @@ def on_github(command, cwd):
     its 252 minutes on 24 and 25 Dec 2026, beside the pull request's own run of 8."""
     text = said_by(command, cwd)
     kinds = {kind for kind, pattern in KINDS if re.search(pattern, text)}
-    if not kinds or kinds - {'unit-test', 'build'} or 0 < len(NAMED_TEST.findall(text)) <= 3:
+    if not kinds or kinds - {'unit-test', 'build'} or 0 < len(NAMED_TEST.findall(SETTING.sub(' ', text))) <= 3:
         return ''
     try:
         import subprocess

@@ -99,6 +99,37 @@ class WhoWroteIt(Case):
         apostrophe = "cat > /x/m.txt <<'E'\nit's done, and it's all green on both machines now\nE\nhc send t1 \"$(cat /x/m.txt)\""
         self.assertEqual(sends.sends_in(apostrophe)[0], [('t1', "it's done, and it's all green on both machines now")])
 
+    def test_a_heredoc_in_the_text_is_read_and_what_the_shell_computes_is_named(self):
+        words = 'the walk of #7 is done, it costs $5 and `x` stays'
+        inline = "hc send t1 \"READY: $(cat <<'EOF'\n%s\nEOF\n)\"" % words
+        self.assertEqual(sends.sends_read(inline), ([('t1', 'READY: ' + words, False)], [words]))
+        self.assertEqual(sends.sends_in(inline)[0], [('t1', 'READY: ' + words)])
+        for command, computed in (("hc send t1 'costs $5'", False), ('hc send t1 "costs \\$5"', False), ('hc send t1 "a $ b"', False), ('hc send t1 "costs $5"', True),
+                                  ('hc send t1 "at $(date)"', True), ('N=$(x); hc send t1 "$N rows"', True), ('N=3; hc send t1 "$N rows"', False),
+                                  ('N=3; N+=4; hc send t1 "$N rows"', True), ('echo hi # don\'t\nhc send t1 "$N rows"', True),
+                                  ("cat > /q/m <<'E'\na $1\nE\nhc send t1 \"$(cat /q/m)\"", False), ("cat > /q/m <<'E'\na\nE\ndate >> /q/m; hc send t1 \"$(cat /q/m)\"", True)):
+            (row,), _ = sends.sends_read(command)
+            self.assertIs(row[2], computed, command)
+
+    def test_a_file_that_a_step_before_the_send_may_change_is_named(self):
+        """25 Dec 2026: `gen.py --out report.md && hc send t1 "$(cat report.md)"` kept what the file held before as the new words."""
+        with tempfile.TemporaryDirectory() as home:
+            for folder, words in (('', 'old words'), ('sub/', 'words of sub')):
+                Path(home, folder).mkdir(exist_ok=True)
+                Path(home, folder, 'r.md').write_text(words)
+            send = 'hc send t1 "$(cat r.md)"'
+            for command, text, computed in (
+                    (send, 'old words', False), ('python3 gen.py --out r.md && ' + send, 'old words', True), ('make report; ' + send, 'old words', True),
+                    ('make report\n' + send, 'old words', True), ('X=$(make r); ' + send, 'old words', True), ('X="$(make r)"; ' + send, 'old words', True),
+                    ('X="`make r`" && ' + send, 'old words', True), ('for f in a b; do make $f; done; ' + send, 'old words', True),
+                    ('cd "$(make r)" && hc send t1 "$(cat %s/r.md)"' % home, 'old words', True), ("cat <<'E' > r.md\nnew words\nE\n" + send, 'old words', True),
+                    ('make r | tail -1; X=1; T="$(cat r.md)"; hc send t1 "$T"', '$T', True), ('(cd sub); ' + send, 'words of sub', True),
+                    ('X=1; export Y=2\n# make r\n' + send, 'old words', False), ('T="$(cat r.md)"; make r; hc send t1 "$T"', 'old words', False),
+                    ('cd sub && ' + send, 'words of sub', False), ('D=sub; cd $D\n' + send, 'words of sub', False), ('cd $NOWHERE; ' + send, '$(cat r.md)', True),
+                    (send + '; make r', 'old words', False), ("cat > r.md <<'E'\nnew words\nE\n" + send, 'new words', False),
+                    ('hc send t1 \\\n  "$(cat r.md)"', 'old words', False)):
+                self.assertEqual(sends.sends_read(command, home)[0], [('t1', text, computed)], command)
+
     def test_a_send_noted_on_another_machine_is_found_there(self):
         machines = {'machines': [{'name': 'here', 'local': True}, {'name': 'a', 'herdr': 'box'},
                                  {'name': 'b', 'herdr': 'closed', 'runs': ['none']}]}

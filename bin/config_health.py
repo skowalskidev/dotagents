@@ -37,6 +37,7 @@ WHAT IT CHECKS (stdlib only, read-only apart from the event log, about 1 s; `dee
   behaviour  a config landing whose changed clauses, or the two working ones picked with it, no reader marked within 24 h,
              or a "not seen yet" whose date passed; session-line also tells the config lead each such result once
              (references/contracts-and-outcomes.md § Works in real use).
+  setting    `sleepPlacement.timeZone` missing on a machine where the quiet reports are on (bin/quiet_reports.py).
   deep       COMMANDS: a status command that no longer exits 0; an observation part that returned no pass or fail
              reading in 24 h; and `claude mcp get` on each server the event log names, because a server that failed
              some session starts but connects now is not broken (below MCP_FLAKY_SESSIONS a day).
@@ -431,6 +432,20 @@ def check_findings(now: float | None = None) -> list[dict]:
     return out
 
 
+def quiet_findings() -> list[dict]:
+    """Without the Orchestrator's timezone the summary windows cannot be judged: every SUMMARY passes and no reminder comes."""
+    try:
+        rules = json.loads((REPO / "contracts" / "agent_roles.json").read_text())["messages"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    import quiet_reports
+    if not quiet_reports.enabled(rules) or quiet_reports.zone():
+        return []
+    return [{"part": "sleepPlacement.timeZone in identity.local.json", "kind": "missing setting", "owner": "config",
+             "why": "not set, or no timezone name: here a SUMMARY passes at any hour and no sender is reminded of its kept reports; "
+                    "outcome: one summary per window. Set it to the Orchestrator's zone, for example Asia/Tokyo"}]
+
+
 def observation_findings(now: float | None = None) -> list[dict]:
     """Observation parts sampled all day that never returned a pass or fail: nobody is watching them."""
     now, seen = now or _now(), {}
@@ -634,7 +649,7 @@ def scan(hours: float = HOURS, budget_s: float | None = None, deep: bool = False
 
 def _quick_findings() -> list[dict]:
     """The checks that read only files and one job list: cheap and definitive, so fresh at every session start."""
-    return [{**f, "quick": True} for f in static_findings() + effort_findings() + outcome_findings() + check_findings() + job_findings() + adherence_findings() + behaviour_findings()]
+    return [{**f, "quick": True} for f in static_findings() + effort_findings() + outcome_findings() + check_findings() + quiet_findings() + job_findings() + adherence_findings() + behaviour_findings()]
 
 
 @contextlib.contextmanager

@@ -1949,6 +1949,20 @@ def test_a_suite_on_another_machine_keeps_its_lock_while_it_works():
             holder.wait()
             check(took != kept, f"lease: {kind}: a waiter {'took' if took else 'did not take'} the lock")
             check(not kept or info.get("remote"), f"lease: the record does not say that the other machine works: {info}")
+    # A second run under the same lock counts from the start again: its lower count is progress too, the same count is none.
+    counts, writes, stop = iter([160000, 160000, 50, 50, 90, None]), [], threading.Event()
+    def next_count():
+        count = next(counts)
+        if count is None:
+            stop.set()
+        return count
+    with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, AGENT_LAND_HEARTBEAT_S="0.01"), \
+         patch.object(mod, "remote_ticks", side_effect=next_count), patch.object(mod, "tree_cpu", return_value=1.0), \
+         patch.object(mod.os, "pwrite", side_effect=lambda fd, data, at: writes.append(data)):
+        lock = Path(tmp) / "lock"
+        with open(lock, "w") as held:
+            mod._heartbeat(held.fileno(), str(lock), {}, stop)
+    check(len(writes) == 3, f"remote: three of six reports were progress, {len(writes)} renewed the lock")
     # The run itself: the reports reach the log while it goes on, and never the output that is judged.
     import machine_allocator
     with tempfile.TemporaryDirectory() as tmp:
