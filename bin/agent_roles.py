@@ -72,6 +72,21 @@ def load(path=ROLES_FILE):
     return {r["role"]: r for r in data["roles"]}
 
 
+def decides(role="", path=ROLES_FILE):
+    """The lines of the one table of who decides what: all levels, or the role's own level and whom it asks. '' for an unknown role."""
+    levels = json.loads(Path(path).read_text())["decisions"]["levels"]
+    out = []
+    for at, row in enumerate(levels):
+        if role and role not in (row["level"], *row["roles"]):
+            continue
+        who = "Simon" if row["level"] == "human" else ", ".join(row["roles"])
+        out.append(f"{who} decides alone: {'; '.join(row['decides'])}.")
+        if row["asks"]:
+            up = levels[at + 1]
+            out.append(f"  asks {'Simon' if up['level'] == 'human' else 'the ' + ' or '.join(r for r in up['roles'] if r != 'reviewer')}: {'; '.join(row['asks'])}.")
+    return "\n".join(out)
+
+
 def _swapped(a, b):
     """True when a is b with two neighbouring letters swapped ("tset" -> "test")."""
     diff = [i for i in range(len(a)) if len(a) == len(b) and a[i] != b[i]]
@@ -680,6 +695,13 @@ def send(roles, role, cwd, message, argv=None, scope="project", area="", target_
             return 2,"WAITING: unknown profile Orchestrator route; the row stays open"
         profile,owner=target_profile,bool(profiles[target_profile].get("owner"))
     t = find(roles, role, profile=profile, owner=owner, cwd=cwd, scope=scope, area=area)
+    if role != "orchestrator" and scope != "config":
+        import agent_door
+        mine = agent_door.who(os.environ.get("HC_TERMINAL_ID", "")) if os.environ.get("HC_TERMINAL_ID") else {}
+        why = agent_door.across_profiles(t["address"]) if t else ""
+        if why or not t and mine.get("profile") and mine["profile"] != profile and mine["scope"] != "config":
+            return 2, "NOT SENT: " + (why or f"{agent_door.ACROSS} {profile} has no live {role}. Give it to the Orchestrator of {profile}: "
+                                             f"agent_roles.py send orchestrator --cwd {cwd} \"<message>\"")
     if not t and target_profile is not None:
         return 2,"WAITING: the originating profile Orchestrator is absent; the row stays open"
     if not t and not wake:
@@ -815,6 +837,10 @@ def migrate_config_rows(root,at=None):
 
 def main(argv):
     roles = load()
+    if argv[:1] == ["decides"]:
+        text = decides(*argv[1:2])
+        print(text or f"no role {argv[1]}; roles: {', '.join(roles)}")
+        return 0 if text else 2
     if argv[:1] == ["source-route"]:
         opts=dict(zip(argv[1::2],argv[2::2]))
         route=reply_route(source=opts.get("--from")) if opts.get("--from") else None

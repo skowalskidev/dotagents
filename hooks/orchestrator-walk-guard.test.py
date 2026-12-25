@@ -118,7 +118,32 @@ def area_contract():
         check(run(call('hc send w1 "x"'), state, **env, AGENT_DELEGATED_WORKER="1") == {}, "a lead is a delegated worker and passes")
 
 
+def across_contract():
+    """26 Dec 2026: between two profiles only the Orchestrators talk, whichever agent sends and with whichever tool."""
+    fleet = {"a-top": {"role": "orchestrator", "profile": "a"}, "a-rev": {"role": "reviewer", "profile": "a"},
+             "b-top": {"role": "orchestrator", "profile": "b"}, "b-rev": {"role": "reviewer", "profile": "b"}}
+    with tempfile.TemporaryDirectory() as state:
+        (Path(state) / "orch").write_text("orchestrator\n")
+        hc = Path(state) / "hc"
+        hc.write_text("#!/usr/bin/env python3\nimport json, sys\nF = json.loads(%r)\nT = [{'address': a, 'name': a + '-name', 'agent': 'claude-code', 'labels': l} for a, l in F.items()]\n"
+                      "a = sys.argv[1:]\nif a[0] == 'get': print(json.dumps(next((t for t in T if t['address'] == a[1]), {})))\n"
+                      "else: print(json.dumps({'terminals': [t for t in T if '--label' not in a or a[a.index('--label') + 1] in [k + '=' + v for k, v in t['labels'].items()]]}))\n" % json.dumps(fleet))
+        hc.chmod(0o755)
+
+        def ask(me, to, tool="Bash", session="any"):
+            given = {"command": f'hc send {to} "look at this"'} if tool == "Bash" else {"to": to + "-name", "message": "look at this"}
+            return run({"hook_event_name": "PreToolUse", "tool_name": tool, "session_id": session, "tool_input": given}, state,
+                       HC_TERMINAL_ID=me, PATH=f"{state}:{os.environ['PATH']}")
+        for me, to, session in (("a-top", "b-rev", "orch"), ("a-rev", "b-rev", "any"), ("a-rev", "b-top", "any")):
+            for tool in ("Bash", "SendMessage"):
+                out = ask(me, to, tool, session)
+                check(out.get("permissionDecision") == "deny" and "another profile" in out["permissionDecisionReason"], f"{me} to {to} by {tool}: {out}")
+        for me, to, session in (("a-top", "b-top", "orch"), ("a-rev", "a-top", "any"), ("a-top", "gone", "orch")):
+            check(ask(me, to, session=session) == {}, f"{me} to {to} passes")
+
+
 area_contract()
+across_contract()
 
 print("\n".join("FAIL " + f for f in FAILS) or "orchestrator-walk-guard: PASS")
 sys.exit(1 if FAILS else 0)
