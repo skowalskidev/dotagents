@@ -3991,7 +3991,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Showing a reply costs nothing extra unless there is a link to add.",
         "purpose": "MessageDisplay entry point: reads one batch of shown lines and hands it to hooks/link-display.py when it holds a reference or a code fence.",
         "criteria": [
-            "Only the shown text decides, never ids or paths beside it; a batch without a reference starts no Python and a delegated worker's reply is skipped (hooks/link-display.test.py).",
+            "Only the shown text decides, never ids or paths beside it; a batch without a reference starts no Python, and a chat with the worker marker gets its links too (hooks/link-display.test.py).",
         ],
     },
     "hooks/link-display.py": {
@@ -4003,7 +4003,7 @@ CONTRACTS: dict[str, dict] = {
             "\"PR 123\" and a commit that a remote branch holds are linked too; an unpushed or unknown commit and a number the repository has not reached stay bare (hooks/link-display.test.py).",
             "An existing link is never replaced, whatever it points at, and GitHub is asked for the newest number only apart from the reply (hooks/link-display.test.py).",
             "The hook refuses nothing, adds no turn and changes only what is shown; an unknown repository or tracker, broken input or a failure shows the original text (hooks/link-display.test.py).",
-            "A batch without a reference starts no Python, and a delegated worker's reply is skipped (hooks/link-display.test.py).",
+            "A batch without a reference starts no Python (hooks/link-display.test.py).",
             "Each batch notes time, chat and the items it linked, never the words, mode 600; a note that cannot be kept costs no link (hooks/link-display.test.py).",
         ],
     },

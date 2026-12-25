@@ -98,7 +98,7 @@ def main():
         check(show("```\n#1200 is next.\n", 2, True) == f"```\n[#1200]({PR}1200) is next.\n", "text after the fence was not linked")
         check(show("#1200\n", 0, True, message="m2") == f"[#1200]({PR}1200)\n", "another message inherited the fence")
         check(show("#1200\n", cwd=tmp) == "#1200\n", "a folder with no repository invented a link")
-        check(show("#1200\n", AGENT_DELEGATED_WORKER="1") == "#1200\n", "a worker's reply paid for it")
+        check(show("#1200\n", AGENT_DELEGATED_WORKER="1") == show("#1200\n") != "#1200\n", "a lead's chat, started as a worker, got no link")
         r = subprocess.run([str(HERE / "link-display.sh")], input="not json #1200", capture_output=True, text=True, env=env, timeout=20)
         check(r.returncode == 0 and not r.stdout, "broken input changed the reply")
         (Path(tmp) / "newest" / "acme_app.json").unlink()
