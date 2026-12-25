@@ -214,14 +214,20 @@ def account_readings(old: dict, windows: dict, address: str = '', sure: bool = F
     (38% and 69% alternating, the worker order flipping every few minutes, 2026-12-20/21). Ended weeks drop.
     A new week belongs to the address signed in when it is first seen, and keeps it: a session gets a new number only from a
     request, and a request uses the login of that moment. A week on file with no address gets one only from a `sure` read (asked with
-    that login just now): a session still on the old login writes higher numbers too."""
+    that login just now): a session still on the old login writes higher numbers too.
+    Use only rises until its reset, so a lower number for the same reset is a chat's older one: it changes neither the number nor
+    its time, unless the read is `sure` (25 Dec 2026: 95% was written over with 79%, and shown as just read)."""
     kept = {k: v for k, v in (old.get('accounts') or {}).items()
             if isinstance(v, dict) and int(k) > now()}
     key = week_key(kept, windows)
     if key:
         row = kept.get(key) or {}
         owner = address if sure or not row else row.get('account')
-        kept[key] = {'windows': windows, 'read_at': int(now()), **({'account': owner} if owner else {})}
+        on_file = {} if sure else row.get('windows') or {}
+        older = {k: w for k, w in on_file.items() if k in windows and (w['resets_at'] - windows[k]['resets_at'] > 1800 or (
+            abs(w['resets_at'] - windows[k]['resets_at']) <= 1800 and w['pct'] > windows[k]['pct']))}
+        kept[key] = {'windows': {**windows, **older}, 'read_at': row['read_at'] if older and row.get('read_at') else int(now()),
+                     **({'account': owner} if owner else {})}
     return kept
 
 
@@ -336,15 +342,18 @@ def parse_reset_text(text: str):
 
 def parse_usage_text(text: str) -> dict:
     """Windows from Claude Code's /usage text: 'Current session: 40% used · resets 3:45pm',
-    'Current week (all models): 85% used · resets Dec 12 at 6pm (Asia/Bangkok)'."""
+    'Current week (all models): 85% used · resets Dec 12 at 6pm (Asia/Bangkok)'. Other parts may stand between the dots
+    ('93% used · day 7 of 7 · resets …', Claude Code 2.1.358). Such a line nobody can read raises: no number is not zero."""
     windows = {}
     for line in (text or '').splitlines():
-        match = re.match(r'\s*Current (session|week \(all models\))\s*:\s*(\d+(?:\.\d+)?)% used\s*·\s*resets\s+(.+)$', line)
+        match = re.match(r'\s*Current (session|week \(all models\))\s*:\s*(\d+(?:\.\d+)?)% used\s*·\s*(?:[^·]*·\s*)*?resets\s+(.+)$', line)
         if match:
             resets = parse_reset_text(match.group(3))
             if resets:
                 windows['five_hour' if match.group(1) == 'session' else 'seven_day'] = {
                     'pct': float(match.group(2)), 'resets_at': int(resets)}
+    if not windows and re.search(r'(?m)^\s*Current week \(all models\)\s*:\s*[\d.]+% used\s*·', text or ''):
+        raise ValueError('the /usage line has a new wording')
     return windows
 
 
