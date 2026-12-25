@@ -14,6 +14,7 @@ from pathlib import Path
 
 ENGINE = Path(__file__).resolve().parent / 'subscription_balance.py'
 FAILURES: list = []
+os.environ.pop('CLAUDE_CONFIG_DIR', None)   # the cases name their own login: the suite passes whoever runs it
 NOW = 1796927400             # Fri 11 Dec 2026 01:30 +07
 CODEX_RESET = 1797419199     # Wed 16 Dec 2026 18:06 +07 (5 d 16 h later)
 
@@ -132,6 +133,9 @@ def test_a_machine_is_judged_by_its_own_account():
     with mock.patch.object(sb, 'load_subs', return_value=subs), mock.patch.dict(os.environ, {'QUOTA_NOW': str(wed - 30000)}):
         stop = sb.machine_stop('anthropic', week(94, wed))
         check(stop and '94% used and keeps 50% for the orchestrator only' in stop, 'spent account takes a worker: %s' % stop)
+        one_model = {**week(20, wed), 'week:Fable': {'pct': 100.0, 'resets_at': wed}}
+        check(sb.machine_stop('anthropic', one_model) is None, 'a full week of one model closed the whole account')
+        check(sb.machine_stop('anthropic', {**week(20, wed), 'spend_limit': {'pct': 97.0, 'resets_at': wed}}), 'a shared limit of another name was not seen')
         check(sb.machine_stop('anthropic', week(94, wed), 'orchestrator') is None, 'the reserve role lost its account')
         check(sb.machine_stop('anthropic', week(95, wed), 'orchestrator'), 'the reserve role passed the soft stop')
         check(sb.machine_stop('anthropic', week(35, sat)) is None, 'the other account was refused')

@@ -335,6 +335,33 @@ def judge(case: dict) -> dict:
     return out
 
 
+def inputs_gaps(case: dict) -> list[str]:
+    """What a verdict handed to Simon must say beside its numbers: which connectors could know them and were read, and that somebody
+    looked at each arm that dealt. An arm that lost its element in a redesign tests nothing, whatever its numbers say."""
+    dealt = [(f'{plat} {side}', arms[side]) for plat, arms in case['platforms'].items()
+             for side in ('control', 'challenger') if arms.get(side) and arms[side].get('dealt')]
+    if not dealt:
+        return []
+    sources = case.get('sources') or {}
+    gaps = [f'{name}: nobody looked at this arm; add "seen" with its phone-width screenshot, or why it cannot be shown'
+            for name, arm in dealt if not str(arm.get('seen') or '').strip()]
+    silent = sorted(n for n, said in sources.items() if not str(said or '').strip())
+    if sum(said == 'read' for said in sources.values()) < 2 or silent:
+        gaps.append('sources: name every connector that could know these numbers (connector_registry.py resolve <capability>) with "read" '
+                    'or why not; two must be read' + (f'; nothing said about {", ".join(silent)}' if silent else ''))
+    return gaps
+
+
+def checked(case: dict) -> dict:
+    """The verdict as it may be handed over: judge() plus inputs_gaps()."""
+    out, gaps = judge(case), inputs_gaps(case)
+    if gaps:
+        out['gaps'] += gaps
+        out['corroborated'] = False
+        out['hold'] = 'not deliverable as a verdict: close every gap and explain or fix every mismatch first'
+    return out
+
+
 def _lean(res: dict, kpi: str) -> float:
     """Challenger minus control on a per-dealt KPI, per unit of CAC when both arms carry one."""
     c, h = res['control'], res['challenger']
@@ -611,7 +638,7 @@ def _append(row: dict) -> None:
 
 def record(case: dict, today: dt.date | None = None) -> dict:
     today = today or dt.date.today()
-    result = judge(case)
+    result = checked(case)
     row = {'kind': 'verdict', 'test': case['test'], 'recorded': today.isoformat(), 'window': case.get('window'),
            'definitions': case.get('definitions'),
            'observe_after': (today + dt.timedelta(days=case.get('observe_days', 14))).isoformat(), 'result': result}
@@ -629,10 +656,12 @@ def prior(test: str) -> dict | None:
 
 
 def compare(case: dict) -> dict:
-    before, now = prior(case['test']), judge(case)
+    before, now = prior(case['test']), checked(case)
     out = {'test': case['test'], 'prior': before and before['id'], 'platforms': {}}
     if before and before.get('definitions') != case.get('definitions'):
         out['apples_to_apples'] = 'NO: metric definitions differ from the prior; align them before comparing'
+        out['platforms'] = dict.fromkeys(now['platforms'], 'held: other metric definitions than the prior, nothing to compare')
+        return out
     if not now['corroborated']:
         out['hold'] = now['hold']
     for plat, res in now['platforms'].items():
@@ -734,7 +763,7 @@ def main(argv=None) -> int:
     def load(p):
         return json.loads(Path(p).read_text())
 
-    run = {'judge': lambda: judge(load(a.case)), 'record': lambda: record(load(a.case)),
+    run = {'judge': lambda: checked(load(a.case)), 'record': lambda: record(load(a.case)),
            'compare': lambda: compare(load(a.case)), 'decompose': lambda: decompose(load(a.case)),
            'per_ad': lambda: per_ad(load(a.case)), 'budget': lambda: budget_steps(load(a.case)),
            'steps': lambda: steps(load(a.case)),

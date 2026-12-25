@@ -111,6 +111,47 @@ class AreaRefusal(unittest.TestCase):
             self.assertEqual(door.area_refusal('Bash', {'command': 'git status'}), '')
 
 
+class AcrossProfiles(unittest.TestCase):
+    """26 Dec 2026: one profile's Orchestrator gave work to another profile's Reviewer, past the Orchestrator that was live there."""
+    ROLES = dict([
+        terminal('a-top', role='orchestrator', profile='a'), terminal('a-rev', role='reviewer', profile='a'),
+        terminal('a-lead', 'a-top', role='sub-orchestrator', scope='project', area='pay', profile='a'), terminal('a-w', 'a-lead', profile=''),
+        terminal('b-top', role='orchestrator', profile='b'), terminal('b-rev', role='reviewer', profile='b'), terminal('b-w', 'b-top', profile=''),
+        terminal('cfg', 'a-top', role='sub-orchestrator', scope='config', profile='a'), terminal('cfg-w', 'cfg', profile=''),
+        terminal('chat', profile=''), terminal('b-child', 'a-w', profile='b'),
+    ])
+
+    def why(self, sender, to, tops=None):
+        tops = {'a': 'a-top', 'b': 'b-top'} if tops is None else tops
+        return door.across_profiles(to, sender, lambda a: self.ROLES.get(a, {}), lambda p: tops.get(p, ''))
+
+    def test_an_orchestrator_is_sent_to_the_other_orchestrator(self):
+        for to in ('b-rev', 'b-w'):
+            self.assertIn('Send it to b-top, the Orchestrator of b;', self.why('a-top', to), to)
+
+    def test_every_other_agent_is_sent_to_its_own_orchestrator(self):
+        for sender in ('a-rev', 'a-lead', 'a-w'):
+            for to in ('b-top', 'b-rev', 'b-w'):
+                self.assertIn('Send it to a-top, the Orchestrator of a;', self.why(sender, to), (sender, to))
+
+    def test_what_goes_on_as_before(self):
+        for sender, to in (('a-top', 'b-top'), ('b-top', 'a-top'), ('a-top', 'a-rev'), ('a-w', 'a-lead'), ('a-rev', 'a-top'),
+                           ('b-rev', 'cfg'), ('b-w', 'cfg'), ('cfg', 'b-top'), ('b-top', 'cfg-w'), ('a-w', 'b-child'), ('b-child', 'a-w'),
+                           ('chat', 'b-rev'), ('a-top', 'chat'), ('a-top', 'nobody'), ('nobody', 'b-rev')):
+            self.assertEqual(self.why(sender, to), '', (sender, to))
+
+    def test_the_config_area_also_goes_through_the_orchestrator(self):
+        self.assertIn('Send it to b-top', self.why('cfg', 'b-rev'))
+
+    def test_without_a_live_orchestrator_it_says_how_to_start_one(self):
+        self.assertIn('agent_roles.py start orchestrator', self.why('a-top', 'b-rev', {}))
+
+    def test_an_unreadable_terminal_refuses_nothing(self):
+        def broken(_):
+            raise ValueError('no answer')
+        self.assertEqual(door.across_profiles('b-rev', 'a-top', broken, lambda p: ''), '')
+
+
 class Door(unittest.TestCase):
     def setUp(self):
         tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup)

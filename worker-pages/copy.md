@@ -7,7 +7,7 @@ Generated from `CLAUDE.md`, `rules/*.md` and `contracts/rule_map.json` by `pytho
 ### Answer first: action line, issue bullets, one question block at the end
 
 **DO write a message for anyone but Simon, or a draft he sends as himself: line 1 is the ask, or the
-verdict on their report, then one fact per bullet; at most 5 lines, no preamble, the thread read first.** A sent ask owns its reply: `references/planning-and-tracking.md` § Reply watches.
+verdict on their report, then one fact per bullet; at most 5 lines, no preamble, the thread read first, in tldr § His voice.** A sent ask owns its reply: `references/planning-and-tracking.md` § Reply watches.
 
 ## From `rules/copy-quality.md`
 

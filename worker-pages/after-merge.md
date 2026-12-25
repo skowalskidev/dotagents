@@ -8,12 +8,12 @@ Generated from `CLAUDE.md`, `rules/*.md` and `contracts/rule_map.json` by `pytho
 
 **Work in fix → verify → fix loops.** Close every change only after real use proves its intended outcome.
 No reading is not a good reading.
-Register its metric and bounded observations in that file's § Runtime asks. [`references/planning-and-tracking.md § Runtime asks`]
+Register its metric and bounded observations in that file's § Runtime asks. [`rules/process.md`]
 
 ### How to work — orchestration & process / Prove every point of the ask was built, before handing back
 
 **DO hold a deployed system's runtime clause open until production shows it after deploy:**
-same file, § Runtime asks. [`references/planning-and-tracking.md § Runtime asks`]
+same file, § Runtime asks. [`rules/process.md`]
 
 ### How to work — orchestration & process / Commit when a task is finished (durable authorization)
 

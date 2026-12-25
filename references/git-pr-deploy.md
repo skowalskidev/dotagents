@@ -172,6 +172,11 @@ TEST: no task runs `git remote set-url` or a `git config` write inside a worktre
 remote.origin.url` in the main checkout is unchanged after the task (the fix for a sandbox setup that
 repointed the shared origin of every checkout).
 
+**DO run the repo's hooks yourself in a worktree where `lefthook` is not found:** `npx --no-install lefthook run pre-commit` before the
+commit, `npx --no-install lefthook run pre-push` before the push. By default its hook script only prints a line and lets the commit through
+([lefthook, hook template](https://raw.githubusercontent.com/evilmartians/lefthook/master/internal/templates/hook.tmpl)).
+TEST: no commit or push output says lefthook was not found without that run beside it. Source: 2026-12-07, skipped in two worktrees.
+
 ### Main checkouts stay pulled
 
 Simon, 2026-12-08: "also herdr repo is behind update the config to keep repos updated ie main pulled".
@@ -778,6 +783,10 @@ declares for its monitoring bot merges without his merge word once it meets the 
   When a remote worker runs the stages and records the gate on its own machine, the overlay's
   `botPrs.gateOwners` names that machine and ledger path; the merging session runs step 3's merge only
   (Simon, 2026-12-07: "it can just ask this here machine to do the merges").
+- **DO merge main into a bot's PR that is behind it, and run its suites on that tree, before you merge it by hand.** Green checks on an
+  old base prove nothing about main
+  ([GitHub, protected branches](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches)).
+  TEST: the tested base equals the tip of main. Source: 2026-12-19, a bot PR 37 commits behind, all green, broke main.
 - **DO include session/worker-authored bot fixes under the verified standing SRE order only when**
   the project's overlay explicitly declares `monitoringOnly.workerPaths`. Every changed file must
   match both that narrower list and `monitoringOnly.paths`; keep application, database and function
@@ -1040,6 +1049,21 @@ Simon, 2026-12-02: "add a versioning or simple pull-and-check system so that all
 up-to-date config, i.e. they keep pulling to stay up to date". The model is chezmoi's `update`, pull and
 apply as one step, run often, applied only as a fast-forward of a clean tree
 ([chezmoi](https://github.com/twpayne/chezmoi)); event-driven, no cron or daemon.
+**DO push at the landing, and pull slowly as the net under it.** Simon's words, 2026-12-26: "ensure the syncs ie updates to the config
+across machines and agents and sub agents etc are done in the best way" and "not too aggressive and resource consuming checks or not
+too lax". Argo CD and Flux do the same: an event brings the change, a slow pull catches what the event missed, and
+[Argo CD](https://argo-cd.readthedocs.io/en/stable/faq/) names 15 min to 1 h for the pull once events are on.
+
+| Who | How the change arrives | NUMBER |
+|---|---|---|
+| Registered machines | the lander pushes it over SSH | median 7 s (39 landings, 24 to 26 Dec 2026) |
+| A machine that was away, a copy nobody pushes to | an agent at work there starts one fetch in the background | every 30 to 40 min, spread by machine name |
+| A session that starts | fetch and fast-forward | at most once in 10 min per machine |
+| A running agent | the changed lines, once, at its next prompt or tool call | no network call; one look at file times |
+| A sub-agent, a headless helper | reads the files when it starts | nothing between: it is short |
+
+DON'T add a timer, a daemon or a shorter pull: a machine where no agent works needs no config. DON'T remove the slow pull because the
+push works: on 25 Dec one server got a landing 32 minutes late.
 DO keep both halves: every session start on every machine fetches (at most once per 10 min per machine,
 6 s cap, a stamp in the Git dir), fast-forwards a clean `main`, repairs links and prints one version line,
 `config <sha> (N behind origin/main)` (before and after when it moved); a dirty or diverged checkout is a
@@ -1048,6 +1072,10 @@ each remote machine in the allocator registry (`bin/machine_allocator.py registe
 `~/.agents` over ssh and repairs its links, one line per machine; a machine it cannot reach is named and
 catches up at its next session start. One Simon ruled out prints `skipped: ruled out` and gets no command and no copy;
 the first landing after he allows it brings it up to date. `bin/settings_split.py version` prints the line on demand.
+Simon, 2026-12-26: "ensure that the config keeps up to date eg if someone downloads it and i make an update or my separate server
+machines need to update their config instances." Someone else's clone runs the same session start. DO tell a fork's owner how many
+changes wait and the command, and merge nothing for them: the fork holds their choices, and hooks run by themselves
+([syncing a fork](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/working-with-forks/syncing-a-fork)).
 TEST: `bin/settings_split.test.py`: a behind clean checkout fast-forwards; a dirty one is not touched and
 is reported; a second fetch inside 10 min does not run; a remote that fails is named (the fix for a server
 29 commits behind with a clean tree, 2026-12-02).
@@ -1466,6 +1494,7 @@ names the missing key. No key, no error for a user.
 since);** that list is what the project's monitoring bot reads: it looks every hour and reminds the owner once a day, later once a week.
 **Only a project without such a list writes one line in the Deploy TLDR: `Missing key: <name> | <who adds it> | <where> | <what
 works once it is there>`,** and opens a reply watch for that person (`references/planning-and-tracking.md` § Reply watches).
+The merge check opens one row from that line, owned until the key works (`bin/obligations.py` tldr_steps).
 **DON'T hold the PR open for the key, and DON'T close the row when the PR merges:** it closes when the key works.
 **DO hold a PR whose merge would itself start using an existing key or access in a new place until Simon says yes:** that is a
 permission, not a missing key, and an earlier "merge when ready" does not cover it. EXAMPLE: a second job that would read a bot's
@@ -1629,6 +1658,8 @@ A migration that seeds a switch row at 0 is allowed only when the same Deploy TL
 as a numbered step of the merge. A switch left at 0%, a dark launch, or "turn it on later" ships only
 on Simon's quoted ask, written on that step as `Keep-off: Simon, <date>: "<his words>"`. A teammate's
 PR keeps the rollout its author wrote.
+One exception: a new video or sound for the iPhone merges with its switch at 0 until it has played on a real one
+(`references/testing-strategy.md` § Pre-merge end-to-end on a local stack, step 2); its Deploy TLDR names that play, then the live share.
 **DO carry the risk with checks, never by shipping dark:** the tests at the change's tier, § Prod check
 after every production deploy, the live request path read (§ Shipping is not done until the deploy is
 verified) and the § Guarded rollout watcher with its scoped auto-rollback (§ Guarded rollback authority).
@@ -1725,6 +1756,13 @@ Simon's words, 15 Dec 2026: "remember that the post deploy smoke and watch shoul
   the PR, or the Orchestrator when one of our sessions merged it, sets the switch to 0, else merges that revert at
   once through the normal queue under Simon's standing rollback order. No native proof of the merge: the row says
   so, and only the Orchestrator may act, after it reads `merged_by` on GitHub.
+Simon's words, 25 Dec 2026: "there should be regression protection after deployment eg if people cannot get past or click certain
+buttons compared with prior data".
+
+- **DO count at every check, for each button and step on the screens the change touched, how many of the people who saw it got
+  past it,** beside the same hours before the deploy. EXAMPLE: 200 people open the pay screen and 60 press Pay before the deploy; after
+  it 190 open it and 4 press Pay. That is a fail, though no error was logged. TEST: each check's evidence names the button, both
+  counts and both windows, or says that nothing on a screen changed.
 **DON'T count the smoke as the watch,** don't record a check nobody read, and don't revert on one reading.
 EXAMPLE: a PR deployed at 23:10 is due at 23:25, 00:10, 01:10, 03:10 and 07:10. Nobody reads 00:10: it is reported at 00:40.
 TEST: `bin/obligations.test.py` deploy_watch_contract.
@@ -1806,12 +1844,17 @@ before reporting done.** "Merged" is not "live".
    for it to end. Expect `success` with the deploy jobs run. A green merge queue does not prove it:
    the run can fail, or skip every deploy job (the fix for a merge reported done while its deploy run
    skipped every deploy job).
+   DO follow the newer run when the next merge cancelled yours, once `git merge-base --is-ancestor <your sha> <its sha>` exits 0.
+   TEST: the report names the run that deployed your sha. Source: 2026-12-19, a deploy run cancelled by the next merge;
+   [GitHub, concurrency](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency).
 2. **New build live.** Read a build id, version endpoint or changed asset from production. Expect it
    to match the merge commit or the changed file.
 3. **Changed behaviour.** Run the PR's Deploy TLDR `Smoke:` line on production. Keep it read-only: no
    production write without Simon's per-write yes (`rules/connectors.md`), no paid call without a yes
    (`rules/spend-approval.md`), outside every shared vendor rate window (`references/testing-strategy.md`
    § Production source fidelity).
+   The window covers page loads and the run before the change too: read `date -u` before each, and wait it out.
+   TEST: each run names its UTC start. Source: 2026-12-23, a lesson from a payment fix.
    When the change launches or switches on a member-facing feature, the smoke also opens its entry
    point as a signed-in member on each landing screen (`references/user-journey-review.md`); a public
    endpoint answering is not that proof. A switch flipped after the deploy runs § Live request path
@@ -1831,6 +1874,7 @@ before reporting done.** "Merged" is not "live".
    fault` or `not known yet`, with what was read. A logging fault gets its fix and the change goes back on
    by its own rollout; a real one keeps the change off until the fix is seen working in production.
    TEST: no report of a switched-off change names a cause without one of the three words and two signals.
+   `obligations.py product-smoke --result fail` refuses evidence without one of the three words.
 
 **DO hand Simon only the step that needs a device or account only he has** (e.g. a real phone), after
 running every mechanically checkable step, with that step's expected result.

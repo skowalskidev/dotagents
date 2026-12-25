@@ -9,20 +9,24 @@ DO read the page of a step before you start that step, several when the work is 
 - `~/.agents/worker-pages/build.md`: before the first edit (5.1 KB: index, proof, merge, plan, research, commits, worktree, machines, cleanup, project, learning)
 - `~/.agents/worker-pages/code.md`: before the first edit of code (5.7 KB: design, hardening)
 - `~/.agents/worker-pages/ui.md`: before the first edit of a screen, a style or a template (3.1 KB: ui)
-- `~/.agents/worker-pages/copy.md`: before the first text for a person: a page, words on a screen, an error text, a commit, a pull request, a message (5.4 KB: outside, copy)
+- `~/.agents/worker-pages/copy.md`: before the first text for a person: a page, words on a screen, an error text, a commit, a pull request, a message (5.5 KB: outside, copy)
 - `~/.agents/worker-pages/service.md`: before the first call to a service: a login, a database, a cloud, an API (4.2 KB: connectors)
 - `~/.agents/worker-pages/test.md`: before the first test, build or walk (5.5 KB: index, checks, proof, dispatch, visual)
 - `~/.agents/worker-pages/review.md`: before you open a pull request or hand work to a review (1.1 KB: merge, research)
 - `~/.agents/worker-pages/merge.md`: before a merge, a landing or a deploy (1.4 KB: design, merge, commits)
-- `~/.agents/worker-pages/after-merge.md`: before you check a merged change in real use (1.1 KB: proof, merge)
+- `~/.agents/worker-pages/after-merge.md`: before you check a merged change in real use (1.0 KB: proof, merge)
 - `~/.agents/worker-pages/end.md`: before your last report and the cleanup (2.7 KB: index, cleanup, learning)
-- `~/.agents/worker-pages/other.md`: rules for the other roles, when the task gives you such a duty (27.8 KB)
+- `~/.agents/worker-pages/other.md`: rules for the other roles, when the task gives you such a duty (27.6 KB)
 
 DO open `~/.agents/rules/<page>.md` at the section when a guard, a skill or a reference names it: those pages are complete and are not loaded here. A path without a folder in front, such as `references/x.md`, is under `~/.agents`.
 
 ## From `CLAUDE.md`
 
 - **What this config optimizes** → `~/.agents/KPIS.md`: ask coverage, quality and speed retain their priority; observability and maintained mainstream reuse govern the config and its products, as SLI/SLO rows. Accuracy, business result, preserving existing words and the config’s language govern them too. Every change states its `KPI:` effect; the end-of-session learning measures sessions with `bin/kpi.py` and repairs the SLO furthest from target.
+
+- **Always-on behavioral rules** → `~/.agents/rules/*.md` (auto-loaded every session, same priority as this file). One concern per file:
+
+- **Deep, task-only how-tos** → `~/.agents/references/*.md` (zero context until read):
 
   - `project-instructions.md` — per-project instruction boundary and the required policy check before loading repo guidance.
 
@@ -144,9 +148,9 @@ can give (a credential, a prod authorization, a decision where guessing wrong wa
 interrupt. On a blocker, do every other item first and stop with that one named.
 
 **DO run an evaluation skill as a stage of work I asked done, never its deliverable:**
-same file, § Asked-for work ends built. [`references/planning-and-tracking.md § Asked-for work ends built`]
+same file, § Asked-for work ends built. [`rules/process.md`]
 **DO run the do-it-better check (now, elsewhere, cheaper, parallel) before any BLOCKED, deferred or
-queued step or worker pause:** same file, § Do it better before deferring. [`references/planning-and-tracking.md § Do it better before deferring`]
+queued step or worker pause:** same file, § Do it better before deferring. [`rules/process.md`]
 TEST: each asked-for item ends done or blocked by a Simon-only reason above; a verdict alone is never
 done; every BLOCKED or deferred line names `tried: a/b/c/d/e`.
 

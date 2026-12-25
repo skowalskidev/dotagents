@@ -1002,8 +1002,10 @@ def stranded(last: dict, info: dict) -> bool:
 
 def restart_door(target: str, bound=None) -> str:
     """'' when a message to this terminal may go, else why not. While a restart holds it at its shell, zsh would run the
-    words as a command, so the sender waits here, at most DOOR_S."""
-    held = {a: row for a, row in latest().items() if row.get('step') in (*LEFT_AT_SHELL, 'compacted')}
+    words as a command, so the sender waits here, at most DOOR_S. A record older than a day holds nobody: one of 22 Dec 2026
+    that never got its end made every message on the Mac ask Herdr once more, four days on."""
+    held = {a: row for a, row in latest().items() if row.get('step') in (*LEFT_AT_SHELL, 'compacted')
+            and time.time() - (row.get('at') or 0) < 86400}
     if not held or not target:
         return ''
     first = detail(target)

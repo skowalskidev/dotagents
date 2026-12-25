@@ -378,6 +378,8 @@ bar, never over controls. Text tags carry meaning without relying on red/green c
 DO use `bin/pr-evidence.py compare`, the shared composer. It aligns corresponding step boundaries,
 keeps both sides real time, and holds the faster side's outcome while the slower completes. Preserve
 raw app waits and report their lengths; never independently speed up the two sides to fit a target.
+The held side's bar prints its own time and the hold (`7.7 s real, then held 5.0 s`), so a faster side never looks as slow as the other.
+Source: 2026-12-04, a side done in 7.7 s was shown for 12.7 s.
 The JSON step intervals cover each entire take without gaps, including arrival and final outcome.
 DON'T conceal app slowness. Speeding up recorder-only waits can help a long review, but fix unnecessary
 script waits first. Keep the default real-time video; any explicitly requested edited edition must
@@ -407,6 +409,10 @@ Each step has `caption`, `before: [start_seconds, end_seconds]`, `after: [start_
 Intervals start at zero, are contiguous and cover the whole raw clip. Record semantic boundaries
 from the driver's step log, never guess equal percentages. For taps supply `before_taps` and
 `after_taps` paths, or `no_taps` with the real reason (e.g. a static typography comparison).
+`compare` refuses a take in which nothing moves for more than 2 s. DO give that step `app_wait: "<what the app was doing>"` when the
+app itself waits; at the end of a take only the BEFORE side may have one.
+DON'T use it for a pause of the script: take the recording again. Read-backs and other calls run after the recording stops.
+TEST: `bin/pr-evidence.test.py` (`test_compare_refuses_script_stills`). Source: 2026-12-04, five videos ended on a pause of 2.5 to 3.5 s.
 
 ```sh
 python3 ~/.agents/bin/pr-evidence.py compare --manifest .context/verification-runs/scenarios.json \

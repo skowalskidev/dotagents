@@ -30,6 +30,7 @@
 # Only the *.example templates are tracked here.
 /connectors/*.json
 !/contracts/
+!/supabase/
 !/apps/
 /apps/*/node_modules/
 /apps/*/.next/

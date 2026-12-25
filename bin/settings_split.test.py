@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -108,6 +109,91 @@ def test_landed_pick_does_not_block_activation():
 
 
 test_landed_pick_does_not_block_activation()
+
+
+def test_new_sql_files_name_the_step_only_where_there_is_a_database():
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        repo, connection = d / "repo", d / "config-db"
+        name = ("git", "-c", "user.email=t@example.invalid", "-c", "user.name=t")
+        sh(d, "git", "init", "-q", "-b", "main", str(repo)); (repo / "supabase/migrations").mkdir(parents=True); connection.mkdir()
+        shas = []
+        for file in ("a.txt", "b.txt", "supabase/migrations/0009_new.sql"):
+            (repo / file).write_text("x\n"); sh(repo, "git", "add", file); sh(repo, *name, "commit", "-qm", file)
+            shas.append(ss.git(repo, "rev-parse", "HEAD").stdout.strip())
+        check(ss.database_waits(repo, shas[0], connection) == "", "a machine without a database hears nothing")
+        (connection / "pg_service.conf").write_text("")
+        check("1 changed SQL file" in ss.database_waits(repo, shas[0], connection), "new SQL files name the step")
+        check(ss.database_waits(repo, shas[2], connection) == "", "nothing new, nothing said")
+
+
+test_new_sql_files_name_the_step_only_where_there_is_a_database()
+
+
+def test_every_kind_of_copy_learns_of_an_update():
+    """A clone takes it by itself, a fork is told and keeps its own changes, a clone with own commits gets the command."""
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        name = ("git", "-c", "user.email=t@example.invalid", "-c", "user.name=t")
+        source, fork, work = d / "source.git", d / "fork.git", d / "work"
+
+        def change(repo, file):
+            (repo / file).write_text("x\n"); sh(repo, "git", "add", file); sh(repo, *name, "commit", "-qm", file)
+
+        def start(repo):
+            done = subprocess.run([sys.executable, str(HERE / "settings_split.py"), "session-start", "--repo", str(repo)], capture_output=True,
+                                  text=True, env={**os.environ, "HOME": str(d), "AGENT_MACHINE_SETTINGS": str(d / "machine.json")})
+            check(done.returncode == 0, f"session-start: {done.stderr[-300:]}")
+            return done.stdout
+        sh(d, "git", "init", "-q", "--bare", "-b", "main", str(source)); sh(d, "git", "clone", "-q", str(source), str(work))
+        (work / "settings.json").write_text("{}\n"); sh(work, "git", "add", "settings.json"); change(work, "one"); sh(work, "git", "push", "-q", "origin", "HEAD:main")
+        sh(d, "git", "clone", "-q", "--bare", str(source), str(fork))
+        for repo, home in (("clone", source), ("own", source), ("forked", fork), ("no-upstream", fork)):
+            sh(d, "git", "clone", "-q", str(home), str(d / repo))
+        sh(d / "forked", "git", "remote", "add", "upstream", str(source))
+        change(d / "own", "mine"); change(d / "forked", "mine"); sh(d / "forked", *name, "push", "-q", "origin", "HEAD:main")
+        change(work, "two"); sh(work, "git", "push", "-q", "origin", "HEAD:main")
+        out = start(d / "clone")
+        check((d / "clone/two").exists() and "0 behind" in out and "BLOCKER" not in out, f"a clone updates by itself: {out}")
+        missed = d / "missed"   # this copy was away when the landing was pushed
+        sh(d, "git", "clone", "-q", str(source), str(missed)); sh(missed, "git", "reset", "-q", "--hard", "HEAD~1")
+        look = lambda: subprocess.run([sys.executable, str(HERE / "settings_split.py"), "catch-up", "--repo", str(missed)], capture_output=True, text=True,  # noqa: E731
+                                      env={**os.environ, "HOME": str(d)}).stdout
+        (missed / ".git/.last-config-fetch").touch()
+        look()
+        check(not (missed / "two").exists(), "a copy that looked just now does not look again")
+        os.utime(missed / ".git/.last-config-fetch", (1, 1))
+        said = look()
+        check((missed / "two").exists() and "->" in said, f"catch-up brings a missed landing: {said}")
+        out = start(d / "own")
+        check("BLOCKER" in out and "1 commit(s) of its own" in out and "merge origin/main" in out and (d / "own/mine").exists(), f"own commits: {out}")
+        out = start(d / "forked")
+        check("1 new change(s) in the repo this fork came from" in out and "merge upstream/main" in out and "BLOCKER" not in out, f"a fork is told: {out}")
+        check(not (d / "forked/two").exists(), "nothing merges into a fork by itself")
+        sh(d / "forked", *name, "merge", "-q", "--no-edit", "upstream/main")
+        check((d / "forked/two").exists() and (d / "forked/mine").exists() and ss.from_upstream(d / "forked") == "", "the printed command takes it and keeps the owner's change")
+        check("this fork" not in start(d / "no-upstream"), "without an upstream remote nothing is said")
+
+
+def test_a_look_leaves_how_far_the_live_copy_is_behind():
+    with tempfile.TemporaryDirectory() as d:
+        d, log = Path(d), Path(d) / "log.jsonl"
+        sh(d, "git", "init", "-q", "--bare", "-b", "main", str(d / "origin")); sh(d, "git", "clone", "-q", str(d / "origin"), str(d / "live"))
+        name = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
+        for n in "ab":
+            sh(d / "live", "git", *name, "commit", "-q", "--allow-empty", "-m", n)
+        sh(d / "live", "git", "push", "-q", "-u", "origin", "HEAD:main"); sh(d / "live", "git", "reset", "-q", "--hard", "HEAD~1")
+        with mock.patch.dict(os.environ, AGENT_ORCHESTRATOR_LOG=str(log)):
+            ss.note_behind(d / "live", "start")
+            check(not log.exists(), "a copy that is not this machine's live one leaves no row")
+            with mock.patch.object(ss, "REPO", d / "live"):
+                ss.note_behind(d / "live", "catch-up")
+        row = json.loads(log.read_text())
+        check((row["t"], row["look"], row["behind"]) == ("config-behind", "catch-up", 1), f"the row says how far behind: {row}")
+
+
+test_every_kind_of_copy_learns_of_an_update()
+test_a_look_leaves_how_far_the_live_copy_is_behind()
 
 # The fetch runs at most once per FETCH_EVERY_S per machine; the version line names sha and lag;
 # remotes fast-forwards each registered remote over ssh and reports one that failed.

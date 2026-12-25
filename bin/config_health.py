@@ -98,7 +98,7 @@ TIMEOUTS_PER_DAY = 25  # over one an hour; machine-load peaks stayed at 21 or fe
 STALE_ROWS_MAX, STALE_ROW_S = 10, 24 * 3600
 MCP_FLAKY_SESSIONS = 10
 MIN_SAMPLES = 24
-CHECK_SILENT_S = 12 * 3600  # it runs every 2 hours while somebody works
+CHECK_SILENT_S = 12 * 3600  # a failed run is tried again after 2 hours while somebody works (ask_audit.RETRY_H)
 OBSERVER_SILENT_S = 900  # it ticks every 5 minutes; no gap over 6 minutes in 17-22 Dec 2026 before it stopped
 DEEP_KEEP_S = 36 * 3600  # a deep finding or probe holds until the next nightly run had its chance
 CLAIM_HOURS, REOPEN_DAYS = 48, 14
@@ -414,13 +414,14 @@ def check_findings(now: float | None = None) -> list[dict]:
         return out  # not the home machine, or never started
     if now - offered > CHECK_SILENT_S:
         return out  # nobody worked, so nothing was offered
+    import ask_audit
     runs = rows(state / "auditor" / "ask-runs.jsonl")
     good = max((r["at"] for r in runs if r.get("ok")), default=0)
     bad = [r for r in runs if r["at"] > good]
     why = ""
     if bad and offered - bad[0]["at"] >= CHECK_SILENT_S:
         why = f"no good run in {(offered - bad[0]['at']) / 3600:.0f} h: {str(bad[-1].get('error') or 'model calls failed')[:120]}"
-    elif not bad and offered - good > 3 * 3600 and now - offered > 1800:  # due, offered, and every run writes a row
+    elif not bad and offered - good > (ask_audit.EVERY_H + 1) * 3600 and now - offered > 1800:  # due, offered, and every run writes a row
         why = "it was started and left no record"
     if why:
         out.append({"part": "bin/ask_audit.py", "kind": "missed outcome", "owner": "config", "first": bad[0]["at"] if bad else offered, "last": now,
@@ -789,7 +790,7 @@ def main(argv=None) -> int:
     o.add_argument("part")
     o.add_argument("--owner", required=True)
     o.add_argument("--next", required=True, dest="step")
-    sub.add_parser("open")
+    sub.add_parser("open").add_argument("--json", action="store_true", help="the last scan as it was written")
     a = ap.parse_args(argv)
     if a.cmd == "own":
         print(own(a.part, a.owner, a.step))
@@ -800,6 +801,9 @@ def main(argv=None) -> int:
         except (OSError, ValueError):
             print("no scan yet: run config_health.py scan")
             return 1
+        if a.json:
+            print(json.dumps(state))
+            return 0
         print("\n".join(f"- {_line(p)}" for p in state["parts"].values()) or "no open repair items")
         return 1 if unowned(state) else 0
     if a.cmd == "scan":

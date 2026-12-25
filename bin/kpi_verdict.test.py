@@ -9,6 +9,7 @@ from those inputs. Where it says more than the original answer (per-platform spl
 mismatch, an inconsistent reported ratio, the sample still needed) the test pins that too.
 """
 import datetime as dt
+import json
 import os
 from pathlib import Path
 import sys
@@ -36,6 +37,7 @@ def plat(control, challenger, spend, arrivals, **extra):
 # one to one, so each arm's buyers and revenue have a second source; iPhone carries each buyer's payment.
 INV = 'payments provider invoices, matched one to one'
 GIFT = {'test': 'gift-price', 'state': 'split', 'days': 1, 'horizon_days': 14,
+        'sources': {'stripe.read': 'read', 'app-store.read': 'read', 'slack.read': 'no message names this test'},
         'renewal': {'rate': 0.27, 'price': 99.99},
         'second_total': {'buyers': 14, 'revenue': 719.86, 'source': 'payments provider live invoices'},
         'platforms': {
@@ -44,6 +46,9 @@ GIFT = {'test': 'gift-price', 'state': 'split', 'days': 1, 'horizon_days': 14,
             'iphone': plat(dict(arm(79, 2, 99.98, {'buyers': 2, 'revenue': 99.98, 'source': INV}), amounts=[49.99, 49.99]),
                            dict(arm(78, 3, 169.97, {'buyers': 3, 'revenue': 169.97, 'source': INV}),
                                 amounts=[69.99, 49.99, 49.99]), 2382, 283)}}
+for _arms in GIFT['platforms'].values():
+    for _side in ('control', 'challenger'):
+        _arms[_side]['seen'] = f'shots/{_side}.png'
 
 # Case 3: asking for email on the express pay sheet, web only, ran 50/50 for 9 days, switch now 0.
 # LTV per buyer as reported (net + 27% of the yearly share); CAC is the web spend over web viewers.
@@ -415,6 +420,27 @@ class Ledger(unittest.TestCase):
         env = patch.dict(os.environ, AGENT_VERDICT_STATE=str(Path(self.tmp.name) / 'v.jsonl'))
         env.start()
         self.addCleanup(env.stop)
+
+    def test_a_verdict_names_every_connector_and_shows_every_arm(self):
+        self.assertTrue(k.checked(GIFT)['corroborated'])
+        for sources in ({}, {'stripe.read': 'read'}, {'stripe.read': 'read', 'app-store.read': ''}):
+            out = k.checked(dict(GIFT, sources=sources))
+            self.assertFalse(out['corroborated'])
+            self.assertTrue(any(g.startswith('sources') for g in out['gaps']), out['gaps'])
+        unseen = json.loads(json.dumps(GIFT))
+        del unseen['platforms']['web']['challenger']['seen']
+        out = k.checked(unseen)
+        self.assertEqual([g[:14] for g in out['gaps']], ['web challenger'])
+        self.assertIn('hold', out)
+        self.assertEqual(k.checked(ZERO_DEALT)['gaps'], k.judge(ZERO_DEALT)['gaps'], 'nobody was dealt: no arm to look at')
+
+    def test_other_definitions_are_never_compared(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {'AGENT_VERDICT_STATE': str(Path(folder) / 'v.jsonl')}):
+            k.record(dict(GIFT, definitions='net per viewer'), today=dt.date(2026, 12, 18))
+            for other in ('gross per viewer', None):
+                out = k.compare(dict(GIFT, definitions=other))
+                self.assertIn('NO', out['apples_to_apples'])
+                self.assertEqual({v[:4] for v in out['platforms'].values()}, {'held'}, out)
 
     def test_record_prior_compare_outcome_and_score(self):
         day, defs = dt.date(2026, 12, 18), 'rev/dealt, LTV=net+27% x list renewal, CAC=spend/arrivals'

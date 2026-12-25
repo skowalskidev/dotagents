@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""bin/config_rooms.py: a machine takes a task only on its own fresh readings, and reading changes nothing on the machine.
+
+Real runs on a throwaway local Postgres: skipped without Docker or the image, failed when CONFIG_DB_REQUIRED=1.
+"""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+import uuid
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import config_rooms as rooms  # noqa: E402
+import machine_allocator as alloc  # noqa: E402
+
+AUDIT = {"os": "linux", "hardware": {"cores": 8, "physical_cores": 8, "ram_gib": 32}, "capabilities": {"docker": True, "ios-simulator": False}}
+REGISTRY = {"cpu_models": {}, "machines": [
+    {"name": n, "local": n == "Box-One", "boundary": "shared", "role": "worker", "state": "ready", "ssh": None if n == "Box-One" else n,
+     "audit": AUDIT, "audited_at": "2000-01-01T00:00:00Z", "subscriptions": []} for n in ("other", "Box-One", "third")]}
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.registry = self.tmp / "machines.json"
+        self.registry.write_text(json.dumps(REGISTRY))
+        for patch in (mock.patch.object(alloc, "registry_path", return_value=self.registry),
+                      mock.patch.object(alloc, "probe_load", return_value={"cores": 4, "ram_gib": 9}),   # differs from the audit
+                      mock.patch.object(alloc, "worker_census", return_value=None),
+                      mock.patch.object(alloc, "read_quiet", return_value={}),
+                      mock.patch.object(alloc, "agents_held", return_value=1), mock.patch.object(alloc, "agent_cap", return_value=4)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+
+class Machine(Case):
+    def test_reading_this_machine_leaves_every_row_of_the_registry(self):
+        """26 Dec 2026: a first version read through live_loads with only this machine in hand, and the servers' rows were gone."""
+        before = self.registry.read_bytes()
+        with mock.patch.object(alloc, "fill_reason", return_value=None), \
+                mock.patch.object(alloc, "write_registry", side_effect=AssertionError("wrote the registry")), \
+                mock.patch.object(alloc, "_write_pacing", side_effect=AssertionError("wrote the pacing state")):
+            room = rooms.machine_room()
+        self.assertEqual((room["name"], room["free"]), ("machine/box-one", True))
+        self.assertEqual(room["offers"], sorted({"docker", "macos" if sys.platform == "darwin" else "linux"}))
+        self.assertEqual(self.registry.read_bytes(), before)
+
+    def test_it_is_shut_with_the_allocators_reason_or_when_full(self):
+        with mock.patch.object(alloc, "fill_reason", return_value="machine quiet by verified sleep order"):
+            self.assertEqual((rooms.machine_room()["free"], rooms.machine_room()["why"]), (False, "machine quiet by verified sleep order"))
+        with mock.patch.object(alloc, "fill_reason", return_value=None), mock.patch.object(alloc, "agents_held", return_value=4):
+            self.assertFalse(rooms.machine_room()["free"])
+        self.registry.write_text('{"machines": []}')
+        self.assertIsNone(rooms.machine_room()["name"])
+
+
+class Login(Case):
+    def read(self, agent="claude", pct=10, who="me@example.com", at=None, windows=None):
+        import quota_resume as quota
+        windows = {"five_hour": {"pct": pct, "resets_at": time.time() + 900}} if windows is None else windows
+        meter = {"windows": windows, "read_at": at or 1000, "accounts": {"9999999999": {"account": who, "read_at": 2000, "windows": windows}}}
+        with mock.patch.object(quota, "read_json", return_value=meter), mock.patch.object(quota, "login_address", return_value=who), \
+                mock.patch.object(quota, "claude_windows", return_value=windows), mock.patch.object(quota, "threshold", return_value=95.0), \
+                mock.patch.object(rooms, "codex_account", return_value=who):
+            return rooms.login_room(agent)
+
+    def test_it_is_named_by_a_hash_and_shut_at_its_stop(self):
+        room = self.read()
+        self.assertEqual((room["free"], room["read_at"], room["offers"]), (True, 2000, ["claude"]))
+        self.assertNotIn("example", json.dumps(room))
+        self.assertNotEqual(room["name"], self.read(who="you@example.com")["name"])
+        full = self.read(pct=96)
+        self.assertEqual((full["free"], full["why"]), (False, "five_hour is at 96 %"))
+
+    def test_without_a_name_or_a_meter_it_is_unknown(self):
+        for case in (dict(who=""), dict(windows={}), dict(agent="codex", who="")):
+            room = self.read(**case)
+            self.assertEqual((room["name"], room["free"]), (None, False), case)
+
+
+class Take(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location("faults", HERE / "config_schema_faults.test.py")
+        cls.faults = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.faults)
+        cls.run_sql = staticmethod(cls.faults.fresh(cls))
+        cls.faults.add_logins(cls.run_sql, [("ann", "config_agent", "worker")])
+
+    def setUp(self):
+        self.faults.must(self.run_sql, "truncate config.room, config.task cascade")
+        self.machine = dict(name="machine/box", free=True, why="", offers=["linux"], read_at=time.time())
+        self.login = dict(name="login/abc", free=True, why="", offers=["claude"], read_at=time.time())
+        import config_db as db
+
+        def run(verb, what, values, cwd=None):
+            return 0, {"ok": True, "rows": json.loads(self.faults.must(self.run_sql, db.sql_for(verb, what, values), "ann"))}
+        for patch in (mock.patch.object(db, "run", run), mock.patch.object(rooms, "machine_room", lambda: dict(self.machine)),
+                      mock.patch.object(rooms, "login_room", lambda agent: dict(self.login))):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def add(self, n, needs="{}"):
+        self.faults.must(self.run_sql, f"select config.task_add('{uuid.UUID(int=n)}', 't{n}', p_needs => '{needs}')", "ann")
+
+    def fresh(self):
+        self.machine["read_at"] = self.login["read_at"] = time.time()
+
+    def test_each_take_reads_again_and_gets_the_next_task_until_a_room_shuts(self):
+        self.add(1, "{linux,claude}"), self.add(2, "{claude}"), self.add(3)
+        got = []
+        for _ in range(2):
+            self.fresh()
+            code, answer = rooms.take("claude")
+            got.append((code, answer["task"]["title"]))
+        self.assertEqual(got, [(0, "t1"), (0, "t2")])
+        self.fresh()
+        self.login.update(free=False, why="seven_day is at 99 %")
+        self.assertEqual(rooms.take("claude"), (3, {"ok": True, "task": None, "why": "seven_day is at 99 %"}))
+        self.assertEqual(self.faults.must(self.run_sql, "select places, taken, free, why from config.room_now where name = 'login/abc'"),
+                         "2|2|0|seven_day is at 99 %")
+
+    def test_an_old_meter_or_a_task_that_does_not_fit_gives_nothing(self):
+        self.add(1, "{macos}")
+        self.assertEqual(rooms.take("claude")[0], 3)
+        self.add(2)
+        self.machine["read_at"] = time.time()
+        self.login["read_at"] = time.time() - 700
+        self.login["name"] = "login/old"
+        self.assertEqual(rooms.take("claude")[0], 3)
+        self.fresh()
+        self.assertEqual(rooms.take("claude")[1]["task"]["title"], "t2")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

@@ -303,6 +303,8 @@ after a "resend"; "re-read at 13:00 UTC" kept only in chat).
   [--owner simon]`. A block resurfaces after 4 h; a merged or closed PR drops its rows; a new ledger line on the
   thread counts as progress. DO give a wait whose date you know that date: `--until <ISO time with its zone>`, at most 14 days
   ahead; put off three times, or 14 days after its first deadline, the row stays overdue. The next-input digest uses the per-item evidence below.
+- DO write into closing evidence only what you read this turn, "nothing ran after it" included. TEST: each `--evidence` names its read.
+  Source: 2026-12-24, a closing said that no test ran there afterwards, unchecked.
 - DO close the ask for a removal he made by hand with `obligations.py close <id> --gone <path>` (repeat `--gone` per path): it
   looks on every machine that runs work, and "absent on all N machines" is the proof; a machine nobody can read closes nothing.
 - DO put each question to him alone: one numbered step or table row, one choice, its own reply words. It stays a row of source
@@ -603,6 +605,15 @@ without reading how the last one succeeded).
 Owned by `rules/process.md` § Plan within the authorized scope. Simon, 2026-12-19, after a worker asked
 him the same backfill question for eight hours while he slept on an authorized merge: "I expected it to
 get done and you're still asking questions".
+
+**DO look up who decides in the one table: `python3 ~/.agents/bin/agent_roles.py decides [role]`** (`decisions` in
+`contracts/agent_roles.json`). Source: a lead assigns and its workers take free work themselves
+([agent teams](https://code.claude.com/docs/en/agent-teams)); a person decides what is irreversible or high-stakes
+([OpenAI's guide](https://openai.com/business/guides-and-resources/a-practical-guide-to-building-ai-agents/)).
+Decide at the lowest level that may; ask one level up when it can't be undone, touches somebody else's work, costs money or the
+goal is unclear. DON'T write a second list of who may decide: change the table. The table grants no approval.
+EXAMPLE: a worker picks its test order alone; it asks its lead before touching another task's file.
+TEST: `bin/agent_roles.test.py` test_one_table_says_who_decides.
 
 DO record the approach before large or multi-file work, then continue within explicit or standing
 scope. Reuse a recorded answer. DON'T offer to hold or hand back authorized work ("now, or hold?"); the

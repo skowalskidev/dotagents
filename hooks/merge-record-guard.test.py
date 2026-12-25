@@ -69,7 +69,7 @@ class Case(unittest.TestCase):
 
     def stages(self, result, tier, why="", at="2026-12-25T01:00:01Z", head=H, **more):
         return mr.add({"at": at, "repo": REPO, "branch": "feat", "head": head, "source": "stages", "tier": tier, "result": result,
-                       "rows": [f"Stages: {why}"] if why else [], **more})
+                       "rows": mr.short([f"Stages: {why}"], mr.STAGE_CUT) if why else [], **more})
 
     def held(self, command=MERGE):
         return "\n".join(guard.held(command, str(self.dir)))
@@ -365,7 +365,7 @@ class HisMergeWordIsNotDelayed(Ordered):
         self.gate()
         for n, (text, holds) in enumerate((("Not run: sk:ship-review, sk:ship-pr", False), ("Nothing failed. Not run: sk:ship-review, security-review", False), ("Nothing failed.", False),
                                            ("checkout returns 500, customers charged two times", True), ("Failed: the refund test", True), ("Unit tests: nothing failed. End to end: the refund scenario fails", True),
-                                           ("Nothing failed. Refund charged twice", True), ("Nothing failed. Reader: 1 high finding open. Not run: sk:ship-review", True), ("Nothing failed. CI is not green", True), ("It is not true: nothing failed. Refund is open", True), ("Nothing failed. FAILED refund test", True),
+                                           ("Nothing failed. Refund charged twice", True), ("Nothing failed. Reader: 1 high finding open. Not run: sk:ship-review", True), ("Nothing failed. CI is not green", True), ("Nothing failed. Not run: " + ", ".join(["security-review"] * 70) + "; the refund test failed", True), ("It is not true: nothing failed. Refund is open", True), ("Nothing failed. FAILED refund test", True),
                                            ("Nothing failed except the refund", True), ("Nothing failed. " + "x " * 600, True), ("Mac walk PASS, the server runs the rest", True))):
             self.stages("FAIL", "standard", text, at=f"2026-12-25T10:{n:02}:01Z")
             why, note = self.merge()
@@ -388,6 +388,26 @@ class HisMergeWordIsNotDelayed(Ordered):
         self.gate("Reuse: no table", at="2026-12-25T09:00:00Z")
         self.assertNotIn("ALERT", self.passes("Reuse: no table"))
         self.assertEqual((mr.events("merge-order-held"), self.alerted()), ([], []))
+
+    def test_a_recorded_fail_on_money_is_carried_and_looked_at_now(self):
+        walk, table = "Test matrix: the Real-environment walk records a FAIL", "Regression check: a row records FAIL"
+        duties = lambda: {r["pr"]: r["due"] for r in obligations.store_state(self.shop.resolve())[0].values()}
+        self.order(pr="8", ident="o8", quote="merge #8")
+        self.gate(walk, pr=8)
+        self.assertNotIn("ALERT", self.merge(MERGE.replace("merge 7", "merge 8"))[1], "outside money, access and data it is a note")
+        self.assertGreater(duties()["8"], time.time() + 3600)
+        self.files.return_value = ["docs/a.md", "src/checkout/pay.ts"]
+        for n, row in enumerate((walk, table)):
+            self.gate(row, at=f"2026-12-25T0{n + 1}:00:00Z")
+            self.passes("ALERT: " + row)
+            self.assertEqual(mr.events("merge-note")[-1]["alert"], row)
+        self.assertLessEqual(duties()["7"], time.time(), "due at once, as a Value safety row is")
+        self.gate("Screenshots: missing", at="2026-12-25T03:00:00Z")
+        self.assertNotIn("ALERT", self.passes("Screenshots: missing"), "a row that records no FAIL")
+        self.files.return_value = None
+        self.gate(walk, "Reuse: no table", at="2026-12-25T04:00:00Z")
+        self.passes("ALERT: " + walk)  # files nobody can read: somebody looks, and a recorded FAIL alone still holds nothing
+        self.assertEqual(mr.events("merge-order-held"), [])
 
     def test_every_hold_on_his_order_is_a_row_and_an_alert_to_the_config_lead(self):
         self.files.return_value = ["docs/a.md", "src/checkout/pay.ts"]
