@@ -133,13 +133,15 @@ def across_contract():
         def ask(me, to, tool="Bash", session="any"):
             given = {"command": f'hc send {to} "look at this"'} if tool == "Bash" else {"to": to + "-name", "message": "look at this"}
             return run({"hook_event_name": "PreToolUse", "tool_name": tool, "session_id": session, "tool_input": given}, state,
-                       HC_TERMINAL_ID=me, PATH=f"{state}:{os.environ['PATH']}")
+                       HC_TERMINAL_ID=me, PATH=f"{state}:{os.environ['PATH']}", AGENT_ORCHESTRATOR_LOG=state + "/log.jsonl")
         for me, to, session in (("a-top", "b-rev", "orch"), ("a-rev", "b-rev", "any"), ("a-rev", "b-top", "any")):
             for tool in ("Bash", "SendMessage"):
                 out = ask(me, to, tool, session)
                 check(out.get("permissionDecision") == "deny" and "another profile" in out["permissionDecisionReason"], f"{me} to {to} by {tool}: {out}")
         for me, to, session in (("a-top", "b-top", "orch"), ("a-rev", "a-top", "any"), ("a-top", "gone", "orch")):
             check(ask(me, to, session=session) == {}, f"{me} to {to} passes")
+        rows = [json.loads(line) for line in (Path(state) / "log.jsonl").read_text().splitlines()]
+        check([(r["t"], type(r["way"])) for r in rows] == [("profile-refusal", bool)] * 6, f"each refusal leaves its row, a message that passes none: {rows}")
 
 
 area_contract()

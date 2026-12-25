@@ -207,6 +207,14 @@ def version(repo=REPO):
     return f"config {sha} ({behind} behind origin/main) · role {role()}"
 
 
+def note_behind(repo, look):
+    """One row per look: how many landed changes this machine still lacks after it (`Acceptance:` of the sync net). Only the live copy counts."""
+    behind = git(repo, "rev-list", "--count", "HEAD..@{upstream}").stdout.strip()
+    if behind.isdigit() and Path(repo).resolve() == Path(REPO).resolve():
+        import orchestrator_log
+        orchestrator_log.signal("config-behind", look=look, behind=int(behind))
+
+
 def remotes(run=subprocess.run):
     """Fast-forward ~/.agents on each registered remote machine and repair its links; [(name, line)]. A machine Simon
     ruled out or put to sleep is not contacted; the first landing after he allows it brings it up to date and lifts its cleanup stop."""
@@ -324,6 +332,7 @@ def main(argv):
         if fetch_if_due(a.repo, every_s=CATCH_UP_EVERY_S, timeout_s=30) and git(a.repo, "rev-list", "--count", "HEAD..@{upstream}").stdout.strip() not in ("", "0"):
             before, problem = version(a.repo), activate(a.repo)   # what blocks it is said at the next session start, as ever
             print(problem or f"{before} -> {version(a.repo)}")
+        note_behind(a.repo, "catch-up")
         return 0
     if a.action == "fetch":
         fetch_if_due(a.repo)
@@ -344,6 +353,7 @@ def main(argv):
             print("BLOCKER (fix first): " + problem)
     after = version(a.repo)
     print(before if after == before else f"{before} -> {after}")
+    note_behind(a.repo, "start")
     if waiting := from_upstream(a.repo):
         print(waiting)
     behind = [m["name"] for m in machines_behind_on_settings()]

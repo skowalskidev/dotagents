@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -155,7 +156,25 @@ def test_every_kind_of_copy_learns_of_an_update():
         check("this fork" not in start(d / "no-upstream"), "without an upstream remote nothing is said")
 
 
+def test_a_look_leaves_how_far_the_live_copy_is_behind():
+    with tempfile.TemporaryDirectory() as d:
+        d, log = Path(d), Path(d) / "log.jsonl"
+        sh(d, "git", "init", "-q", "--bare", "-b", "main", str(d / "origin")); sh(d, "git", "clone", "-q", str(d / "origin"), str(d / "live"))
+        name = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
+        for n in "ab":
+            sh(d / "live", "git", *name, "commit", "-q", "--allow-empty", "-m", n)
+        sh(d / "live", "git", "push", "-q", "-u", "origin", "HEAD:main"); sh(d / "live", "git", "reset", "-q", "--hard", "HEAD~1")
+        with mock.patch.dict(os.environ, AGENT_ORCHESTRATOR_LOG=str(log)):
+            ss.note_behind(d / "live", "start")
+            check(not log.exists(), "a copy that is not this machine's live one leaves no row")
+            with mock.patch.object(ss, "REPO", d / "live"):
+                ss.note_behind(d / "live", "catch-up")
+        row = json.loads(log.read_text())
+        check((row["t"], row["look"], row["behind"]) == ("config-behind", "catch-up", 1), f"the row says how far behind: {row}")
+
+
 test_every_kind_of_copy_learns_of_an_update()
+test_a_look_leaves_how_far_the_live_copy_is_behind()
 
 # The fetch runs at most once per FETCH_EVERY_S per machine; the version line names sha and lag;
 # remotes fast-forwards each registered remote over ssh and reports one that failed.

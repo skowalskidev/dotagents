@@ -101,6 +101,8 @@ def across_refusal(payload):
     for to in dict.fromkeys(targets):
         why = agent_door.across_profiles(to)
         if why:
+            import orchestrator_log
+            orchestrator_log.signal("profile-refusal", way="Send it to" in why)
             return why
     return ""
 
