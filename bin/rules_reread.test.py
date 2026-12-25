@@ -37,6 +37,9 @@ class Case(unittest.TestCase):
         patch = mock.patch.dict(os.environ, env, clear=True)
         patch.start()
         self.addCleanup(patch.stop)
+        self.really_look, quiet = rr.catch_up, mock.patch.object(rr, 'catch_up')  # its own cases below: no other starts a child
+        quiet.start()
+        self.addCleanup(quiet.stop)
 
     def write(self, rel, text):
         path = self.root / rel
@@ -113,6 +116,46 @@ class Delivery(Case):
         with mock.patch.dict(os.environ, CLAUDE_CONFIG_DIR=str(self.tmp / 'other-profile')):
             self.assertIn('+ new line', self.prompt('two', transcript_path=str(other)))
             self.assertEqual(self.prompt('two', transcript_path=str(other)), '')
+
+
+class CatchUp(Case):
+    """26 Dec 2026: a landing is pushed to every machine within seconds, but one that was away got it at its next session start only."""
+    def setUp(self):
+        super().setUp()
+        self.git, self.started = self.root / '.git', []
+        self.git.mkdir()
+
+    def look(self, now):
+        return self.really_look(spawn=lambda command, **how: self.started.append((command, how)), now=now)
+
+    def test_it_looks_when_nobody_did_and_then_waits(self):
+        stamp = self.git / '.last-config-fetch'
+        self.assertTrue(self.look(1000.0), 'never looked')
+        stamp.touch()
+        os.utime(stamp, (10000, 10000))
+        for later, looks in ((60, False), (rr.CATCH_UP_S - 1, False), (rr.CATCH_UP_S + 600, True)):
+            self.assertEqual(self.look(10000.0 + later), looks, later)
+        command, how = self.started[-1]
+        self.assertEqual(command[1:3], [str(self.root / 'bin/settings_split.py'), 'catch-up'])
+        self.assertTrue(how['start_new_session'], 'the agent never waits for it')
+
+    def test_only_an_agent_at_work_in_the_live_copy_looks(self):
+        with mock.patch.object(rr, 'catch_up') as look:
+            self.start()
+            self.assertFalse(look.called, 'a start looks by itself')
+            self.send('PostToolUse')
+            self.assertEqual(look.call_count, 1)
+            self.send('PostToolUse', agent_id='helper')
+            self.assertEqual(look.call_count, 1, 'its helper adds none')
+        self.git.rmdir()
+        self.git.write_text('gitdir: elsewhere')
+        self.assertFalse(self.look(1000.0), 'a worktree is nobody\'s live copy')
+
+    def test_a_look_that_fails_costs_no_notice(self):
+        self.start()
+        self.write('rules/a.md', 'keep\nnew line\n')
+        with mock.patch.object(rr, 'catch_up', side_effect=OSError('no processes left')):
+            self.assertIn('+new line', self.send('PostToolUse').replace('+ ', '+'))
 
 
 class Compaction(Case):

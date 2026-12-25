@@ -135,6 +135,16 @@ def test_every_kind_of_copy_learns_of_an_update():
         change(work, "two"); sh(work, "git", "push", "-q", "origin", "HEAD:main")
         out = start(d / "clone")
         check((d / "clone/two").exists() and "0 behind" in out and "BLOCKER" not in out, f"a clone updates by itself: {out}")
+        missed = d / "missed"   # this copy was away when the landing was pushed
+        sh(d, "git", "clone", "-q", str(source), str(missed)); sh(missed, "git", "reset", "-q", "--hard", "HEAD~1")
+        look = lambda: subprocess.run([sys.executable, str(HERE / "settings_split.py"), "catch-up", "--repo", str(missed)], capture_output=True, text=True,  # noqa: E731
+                                      env={**os.environ, "HOME": str(d)}).stdout
+        (missed / ".git/.last-config-fetch").touch()
+        look()
+        check(not (missed / "two").exists(), "a copy that looked just now does not look again")
+        os.utime(missed / ".git/.last-config-fetch", (1, 1))
+        said = look()
+        check((missed / "two").exists() and "->" in said, f"catch-up brings a missed landing: {said}")
         out = start(d / "own")
         check("BLOCKER" in out and "1 commit(s) of its own" in out and "merge origin/main" in out and (d / "own/mine").exists(), f"own commits: {out}")
         out = start(d / "forked")

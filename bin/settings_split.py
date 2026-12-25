@@ -21,6 +21,8 @@ pattern).
   settings_split.py activate [--repo R]        fast-forward live main to its upstream and run
                                                agents-link.sh repair; exit 1 with the reason if it can't
                                                (bin/config-land-check.py runs it after every landing)
+  settings_split.py catch-up [--repo R]        fetch when nobody did for CATCH_UP_EVERY_S, then activate: started by an agent at
+                                               work (bin/rules_reread.py catch_up), for a landing whose push missed this machine
   settings_split.py version [--repo R]         "config <sha> (N behind origin/main)" for this machine
   settings_split.py stop-cleanup MACHINE      no cleanup there any more; run it before its registry row says runs none
   settings_split.py send-settings              send the private project settings to each machine that lacks the newest
@@ -46,6 +48,7 @@ import atomic_file  # noqa: E402
 REPO = Path(os.environ.get("AGENT_HOME", Path.home() / ".agents"))
 FETCH_EVERY_S = 600
 FETCH_TIMEOUT_S = 6
+CATCH_UP_EVERY_S = 1800
 MACHINE = Path(os.environ.get("AGENT_MACHINE_SETTINGS",
                               Path.home() / ".config/agents/claude-settings.local.json"))
 
@@ -289,7 +292,7 @@ def stop_cleanup(name, run=subprocess.run):
 
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("action", choices=("session-start", "fetch", "activate", "version", "remotes", "send-settings", "stop-cleanup"))
+    ap.add_argument("action", choices=("session-start", "catch-up", "fetch", "activate", "version", "remotes", "send-settings", "stop-cleanup"))
     ap.add_argument("machine", nargs="?", default="", help="stop-cleanup: the machine to tell")
     ap.add_argument("--repo", default=str(REPO))
     ap.add_argument("--no-fetch", action="store_true", help="session-start without the fetch (the caller runs `fetch` in the background)")
@@ -316,6 +319,11 @@ def main(argv):
         if problem:
             print("config not activated: " + problem, file=sys.stderr)
             return 1
+        return 0
+    if a.action == "catch-up":
+        if fetch_if_due(a.repo, every_s=CATCH_UP_EVERY_S, timeout_s=30) and git(a.repo, "rev-list", "--count", "HEAD..@{upstream}").stdout.strip() not in ("", "0"):
+            before, problem = version(a.repo), activate(a.repo)   # what blocks it is said at the next session start, as ever
+            print(problem or f"{before} -> {version(a.repo)}")
         return 0
     if a.action == "fetch":
         fetch_if_due(a.repo)

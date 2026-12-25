@@ -902,7 +902,8 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "A change of CLAUDE.md, rules/*.md or a session's role page is delivered once, as only its added and removed lines with their file, at the next prompt or after the next tool call; landings between two events arrive as one and a revert as its own change (bin/rules_reread.test.py Delivery).",
             "A compaction or resume takes CLAUDE.md and rules as read and keeps an invoked role page at the version it holds, except the worker page the start hook adds again (Compaction, Codex).",
-            "Past 6 KB, or the room the host has left, the notice lists the files and one command that prints every changed line (Size). An unchanged session gets nothing and no git or network call.",
+            "Past 6 KB, or the room the host has left, the notice lists the files and one command that prints every changed line (Size). An unchanged session gets nothing and no git or network call of its own.",
+            "While an agent works, a live checkout that nobody fetched for 30 to 40 minutes (spread by machine name) fetches and fast-forwards in a child of its own; no agent at work, a worktree, a session start and an in-process helper start none, and a failure costs no notice (CatchUp, bin/settings_split.test.py).",
             "An in-process subagent, a headless Claude helper and a judge get nothing; any error says nothing to the session and is logged (WhoNeedsNothing). `machine_allocator.py status` counts live agents behind per machine, idle ones apart (WhoIsBehind).",
         ],
     },
