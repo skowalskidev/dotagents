@@ -89,11 +89,18 @@
     "kinds": {
       "done": {
         "labels": [
-          "DONE",
+          "DONE"
+        ],
+        "description": "Finished with a proof link and nothing for the Top to do; it waits for the summary.",
+        "priority": 50,
+        "routine": true
+      },
+      "ready": {
+        "labels": [
           "READY"
         ],
-        "description": "Done with a proof link; the Top still opens and checks the proof.",
-        "priority": 50,
+        "description": "A result the Top must act on now: merge, put to Simon, or release something or someone that waits; it still opens and checks the proof.",
+        "priority": 55,
         "routine": false
       },
       "blocked": {
@@ -142,7 +149,7 @@
         "labels": [
           "ANSWER"
         ],
-        "description": "The reply to something the Orchestrator asked this sender since its last ANSWER.",
+        "description": "The fact, verdict or choice the Orchestrator asked this sender for since its last ANSWER, or a question back.",
         "priority": 60,
         "opening": true,
         "routine": false

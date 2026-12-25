@@ -38,7 +38,7 @@ COMPUTED = re.compile(r'\s*(?:\[from [^\]]*\]\s*)?(?:REPORT:\s*)?[$`]')
 OPENER = re.compile(r'\s*(?:\[from [^\]]*\]\s*)?(?:REPORT:\s*)?', re.I)
 HC = re.compile(r'<hc from="([^"\s]+)[^"]*"[^>]*>(.*?)</hc>', re.S)
 TAGGED = re.compile(r'\s*\[from ([^\]\s]+)[^\]]*\](.*)', re.S)
-# An order without a request is settled by DONE with its proof.
+# An order without a request is settled by READY, or by DONE in the summary.
 REQUEST = re.compile(r"\?|\b(?:please|reply|answer|confirm|report|tell me|send me|give me|show me|write me|let me know|to me|"
                      r"i need|one line|yes or no|name|which|status)\b", re.I)
 
@@ -102,7 +102,7 @@ def body(text, rules):
     """The words without sender tag, label and spacing: the same news under a label is the same news."""
     text = OPENER.sub('', str(text), count=1)
     labels = '|'.join(re.escape(v) for kind, data in rules['kinds'].items() for v in [*data['labels'], kind])
-    return ' '.join(re.sub(r'(?i)^(?:' + labels + r')\b[\s:|,.]*', '', text, count=1).split())
+    return ' '.join(re.sub(r'(?i)^(?:(?:' + labels + r')\b[\s:|,.]*)+', '', text, count=1).split())
 
 
 def asked(transcript, top, since):
@@ -150,8 +150,8 @@ def judge(text, at, state, rules, tz, asks):
 
 WHY = {
     'no-label': 'it opens with no label.',
-    'routine': 'progress is routine.',
-    'computed': 'its label is computed by the shell, so nobody can read it before the send. Write the label itself: "DONE: $(cat <file>)".',
+    'routine': 'it asks nothing of the Orchestrator now.',
+    'computed': 'its label is computed by the shell, so nobody can read it before the send. Write the label itself: "READY: $(cat <file>)".',
     'not-asked': 'the Orchestrator asked you nothing since your last ANSWER (if it did a moment ago, send this again).',
     'closed': 'a SUMMARY goes only in its window.',
     'used': 'your SUMMARY of this window is out.',
@@ -173,9 +173,11 @@ def explain(why, state, path, at, rules, tz):
         return REFUSED + WHY[why]
     labels = ', '.join('/'.join(data['labels']) for kind, data in rules['kinds'].items() if not data.get('routine') and kind != 'summary')
     when = f", {said(windows(at, rules, tz)[1])}" if tz else ''
-    return (f"{REFUSED}{WHY[why]} Open with one of {labels}. DONE brings the proof of an order carried out, ANSWER replies to the "
-            "Orchestrator's question, a step you need from it is BLOCKED, a correction of something it or Simon acts on is RISK; a mixed text "
-            f"takes its most urgent label. Everything else belongs in your next SUMMARY{when}. Your text is kept in {path} .")
+    return (f"{REFUSED}{WHY[why]} Open with one of {labels}. READY is a result it must act on now: merge, put to Simon, or release something "
+            "or someone that waits. ANSWER carries the fact, verdict or choice it asked for, or a question back; a \"seen\", \"started\" or "
+            "\"still running\" waits. A step you need from it is BLOCKED; a correction of something it or Simon acts on, or a warning inside a "
+            f"good result, is RISK. A mixed text takes its most urgent label. Everything else, DONE included, belongs in your next SUMMARY{when}. "
+            f"Your text is kept in {path} .")
 
 
 def upward(to, sender, get):

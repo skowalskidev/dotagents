@@ -261,6 +261,26 @@ def outcomes(check):
         text_log.write_text("".join(json.dumps(r) + "\n" for r in refused + [{"at": now - 60, "kind": "his", "id": "1"}]))
         check("a refused text that was his is named", len(held()) == 1 and "1 of 3 texts" in held()[0], str(held()))
         text_log.unlink()
+        roles, private = home / ".agents" / "contracts" / "agent_roles.json", home / "identity.json"
+        zone = lambda: [f["why"] for f in h.quiet_findings()]
+        check("a home without the quiet reports needs no timezone", not zone(), str(zone()))
+        roles.parent.mkdir()
+        before = {k: os.environ.get(k) for k in ("AGENT_IDENTITY_FILE", "HOME")}
+        os.environ.update(AGENT_IDENTITY_FILE=str(private), HOME=tmp)
+        try:
+            for name, on, text, want in (("no private file", True, None, 1), ("no timezone", True, "{}", 1),
+                                         ("a wrong timezone", True, '{"sleepPlacement": {"timeZone": "Nowhere/Town"}}', 1),
+                                         ("a timezone", True, '{"sleepPlacement": {"timeZone": "Asia/Tokyo"}}', 0), ("the reports off", False, "{}", 0)):
+                roles.write_text(json.dumps({"messages": {"quiet_reports": {"enabled": on}}}))
+                private.write_text(text) if text else None
+                check(f"the summary windows need a timezone: {name}", len(zone()) == want and all("passes at any hour" in w for w in zone()), str(zone()))
+            private.write_text("{}")
+            roles.write_text(json.dumps({"messages": {"quiet_reports": {"enabled": True}}}))
+            check("the session-start scan carries the missing timezone", any(f["part"].startswith("sleepPlacement.timeZone") for f in h._quick_findings()), "")
+        finally:
+            for k, v in before.items():
+                os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+            roles.unlink()
         pass_file, runs, looks = (home / ".agents" / "state" / p for p in ("supervisor/asks-pass.json", "auditor/ask-runs.jsonl", "auditor/log.jsonl"))
         broken = lambda: sorted(f["part"].split("/")[-1] for f in h.check_findings())
         check("a machine that never offers the checks is quiet", not broken())

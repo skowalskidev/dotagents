@@ -867,6 +867,7 @@ CONTRACTS: dict[str, dict] = {
             "state/config-health.md is rewritten only when its findings change and removed when none remain; bin/nightly_learning.py reads it as a lessons source and runs a scan before each run.",
             "session-line prints nothing when healthy and reports its own exception as a CONFIG BROKEN line instead of failing silently.",
             "Python 3.9+, standard library only; keep bin/config_health.test.py passing under /usr/bin/python3.",
+            "A machine where the quiet reports are on and `sleepPlacement.timeZone` is missing or no timezone name is one health line at session start (bin/config_health.test.py).",
             "A landing with a clause nobody marked 24 h after it, or a not-seen-yet date that passed, is one health line, told to the config lead once (bin/config_health.test.py).",
         ],
     },
@@ -2421,6 +2422,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "A message without a label of messages.kinds is refused before the send, for hc send, the report commands typed by an agent and SendMessage; the refusal names the labels and the private file (mode 600) that keeps the text (bin/quiet_reports.test.py).",
             "ANSWER passes once per question the Orchestrator put to this chat since the last ANSWER; SUMMARY passes once per window, and only when it says how many kept texts it covers; progress is refused (bin/quiet_reports.test.py).",
+            "READY, a result the Orchestrator must act on now, passes; DONE waits for the summary, and the refusal says which is which and that an acknowledgement is no ANSWER (bin/quiet_reports.test.py).",
             "Never refused: a program's own message, Simon's forwarded words, a receiver that is no labelled Orchestrator, and a role, chat or timezone this machine cannot read (bin/quiet_reports.test.py).",
             "In a window a sender with kept texts is reminded once, and the Orchestrator gets the file of a sender that ended (bin/quiet_reports.test.py).",
             "`off` stops the refusals on this machine at once and `on` brings them back; `report` counts per day by sender role, kind and refusal reason, without text (bin/quiet_reports.test.py).",

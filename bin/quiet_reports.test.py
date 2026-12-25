@@ -79,7 +79,7 @@ class Quiet(unittest.TestCase):
         for sender in ('t2', 't3', 't4'):
             why = self.try_('The table is built, all rows read.', sender=sender)
             self.assertTrue(why.startswith(qr.REFUSED), sender)
-            for part in ('one of DONE/READY, BLOCKED/BLOCKER, QUESTION FOR SIMON/NEEDS SIMON, RISK, CONFLICT, ANSWER.', '11:45 to 12:30 (JST)', str(qr.box_path(sender))):
+            for part in ('one of READY, BLOCKED/BLOCKER, QUESTION FOR SIMON/NEEDS SIMON, RISK, CONFLICT, ANSWER.', '11:45 to 12:30 (JST)', str(qr.box_path(sender))):
                 self.assertIn(part, why)
             self.assertNotIn('PROGRESS', why)
             self.assertEqual(self.kept(sender), ['The table is built, all rows read.'])
@@ -89,18 +89,30 @@ class Quiet(unittest.TestCase):
         self.assertEqual(len(self.kept()), 1, 'the same text is kept once')
 
     def test_each_label_opens_the_door(self):
-        for text in ('DONE: #12 is live', 'READY #12 at abc1234', 'done, preserved: abc1234, learned: x', 'REPORT: blocked | no key', 'BLOCKER: x',
+        for text in ('READY: #12 at abc1234', 'READY #12 at abc1234', 'ready, preserved: abc1234, learned: x', 'REPORT: blocked | no key', 'BLOCKER: x',
                      '[from lead] RISK, the queue stands still', 'QUESTION FOR SIMON: a or b', 'NEEDS SIMON: a word', 'CONFLICT: two orders',
-                     'PROGRESS: half\nRISK: the other half is lost', '\n\nRisk now: swap is full', 'DONE: x\nSUMMARY: the rest\nANSWER: y'):
+                     'PROGRESS: half\nRISK: the other half is lost', '\n\nRisk now: swap is full', 'READY: x\nSUMMARY: the rest\nANSWER: y', 'DONE: x\nREADY: y'):
             self.assertEqual(self.try_(text), '', text)
-        for text in ('t2: DONE it is', 'All fine.\nDONE: x', '> DONE: quoted', 'Undone: x', 'PROGRESS: half', 'REPORT: progress'):
+        for text in ('t2: DONE it is', 'All fine.\nREADY: x', '> READY: quoted', 'Undone: x', 'PROGRESS: half', 'REPORT: progress'):
             self.assertIn('NOT SENT', self.try_(text), text)
+
+    def test_done_waits_and_ready_goes(self):
+        for text in ('DONE: #12 is live', 'done, preserved: abc1234', 'REPORT: done', 'DONE: ready: merge #12'):
+            why = self.try_(text)
+            self.assertIn('it asks nothing of the Orchestrator now', why, text)
+            for line in ('READY is a result it must act on now: merge, put to Simon, or release something or someone that waits.',
+                         'ANSWER carries the fact, verdict or choice it asked for, or a question back; a "seen", "started" or "still running" waits.',
+                         'a correction of something it or Simon acts on, or a warning inside a good result, is RISK', 'Everything else, DONE included'):
+                self.assertIn(line, why)
+        self.assertEqual(len(self.kept()), 4)
+        self.assertEqual(self.send('READY: merge #12'), '')
+        self.assertNotIn('DONE: ready: merge #12', self.kept(), 'the same news under the right label leaves the file')
 
     def test_a_computed_label_is_named_and_not_kept(self):
         why = self.try_('$(cat /nowhere/x.md)')
         self.assertIn('computed by the shell', why)
         self.assertEqual(self.kept(), [])
-        self.assertEqual(self.try_('DONE: $(cat /nowhere/x.md)'), '')
+        self.assertEqual(self.try_('READY: $(cat /nowhere/x.md)'), '')
 
     def test_who_is_never_held_back(self):
         for to, sender in (('t5', 't2'), ('t2', 't4'), ('t4', 't2'), ('t1', 't5'), ('t1', 't6'), ('t6', 't7'), ('gone', 't2'), ('t1', 'gone'), ('t1', '')):
