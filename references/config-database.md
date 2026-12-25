@@ -53,6 +53,12 @@ Supabase [pauses a free project](https://supabase.com/docs/guides/platform/free-
 activity, and its own daily backups are for [paid plans](https://supabase.com/docs/guides/platform/backups). The daily backup
 covers the second; it lies on the same machine, so copy it to another one as well.
 
+## Bring an existing project's records in
+
+1. `python3 ~/.agents/bin/config_db_move.py run <project folder>`: the human's words, the decisions on them and the open work.
+2. For 3 days: the same command once a day, then `config_db_move.py compare <project folder>`. Exit 0 means both sides hold the same.
+3. Only then agents read the database alone. The files stay as an archive until a backup was restored once (`config_db_setup.py check`).
+
 ## What agents run
 
 `bin/config_db.py --help` has the words. The folder decides the profile. Examples:

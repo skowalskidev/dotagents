@@ -375,10 +375,10 @@ def backup(profile):
 def tidy(profile):
     """How many old rows left the database for a file: tasks finished 90 days ago that answer no ask, messages read 30 days ago.
     The clean-up login may delete nothing else (supabase/migrations/0004_row_rules.sql). Each row is on disk before it goes."""
-    gone = 0
+    gone, user = 0, db.login_for(profile, "cleanup")
     for table, old in (("task", "finished_at < now() - interval '90 days' and ask_id is null"), ("message", "read_at < now() - interval '30 days'")):
         while True:
-            rows = db.query(profile, "cleanup", f"select coalesce(json_agg(t), '[]') from (select * from config.{table} where {old} limit {TIDY_ROWS}) t;")
+            rows = db.query(profile, user, f"select coalesce(json_agg(t), '[]') from (select * from config.{table} where {old} limit {TIDY_ROWS}) t;")
             if not rows:
                 break
             path = db.private(db.waiting_room(profile), "archive") / time.strftime(f"{table}-%Y-%m.jsonl", time.gmtime())
@@ -387,7 +387,7 @@ def tidy(profile):
                 file.flush()
                 os.fsync(file.fileno())
             ids = ", ".join(f"'{row['id']}'" for row in rows)
-            left = db.query(profile, "cleanup", f"with gone as (delete from config.{table} where id in ({ids}) returning id) select count(*) from gone;")
+            left = db.query(profile, user, f"with gone as (delete from config.{table} where id in ({ids}) returning id) select count(*) from gone;")
             gone += left
             if left < len(rows) or len(rows) < TIDY_ROWS:
                 break

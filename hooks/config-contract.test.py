@@ -258,6 +258,8 @@ CRITERIA: list[tuple[str, str]] = [
      "Every script in bin/, hooks/ and contracts/ parses as Python 3.9, the version of /usr/bin/python3 on macOS that runs the hooks."),
     ("a-fresh-clone-sets-itself-up-and-stays-clean",
      "The README quickstart in an empty home puts every link in place, changes no tracked file (a changed clone takes no updates) and the config works without a database."),
+    ("config-db-move-brings-every-record-once",
+     "bin/config_db_move.py brings each word, decision and open row in once and names every difference (bin/config_db_move.test.py); other machines print SKIP and the home machine runs it."),
     ("config-db-setup-reaches-pass-from-nothing",
      "bin/config_db_setup.py takes an empty Postgres to PASS on every part, hides every password, spots a change made by hand and never locks another machine out (bin/config_db_setup.test.py); other machines print SKIP and the home machine runs it."),
     ("design-board-passes-its-own-test",
@@ -678,6 +680,7 @@ REQUIRES: dict[str, str] = {
     "config-checks-watch-and-never-guess": "macos",
     "config-rooms-take-only-what-fits": "macos",
     "config-db-setup-reaches-pass-from-nothing": "macos",
+    "config-db-move-brings-every-record-once": "macos",
     "design-board-passes-its-own-test": "node-playwright",             # skips its browser half without it
     "visual-check-passes-its-own-test": "node-playwright",
     "mockup-shell-passes-its-own-test": "uv",                          # Python Playwright through uv
@@ -4377,6 +4380,11 @@ def check_a_fresh_clone_sets_itself_up_and_stays_clean() -> None:
 def check_config_db_setup_reaches_pass_from_nothing() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin/config_db_setup.test.py")], env={**os.environ, "CONFIG_DB_REQUIRED": "1"})
     check(result.returncode == 0, "bin/config_db_setup.test.py failed:\n" + result.stderr[-3000:])
+
+
+def check_config_db_move_brings_every_record_once() -> None:
+    result = run(["/usr/bin/python3", str(ROOT / "bin/config_db_move.test.py")], env={**os.environ, "CONFIG_DB_REQUIRED": "1"})
+    check(result.returncode == 0, "bin/config_db_move.test.py failed:\n" + result.stderr[-3000:])
 
 
 def check_mockup_shell_passes_its_own_test() -> None:

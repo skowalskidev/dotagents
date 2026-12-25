@@ -186,6 +186,7 @@ class Real(unittest.TestCase):
         self.assertEqual(db.login_for("personal"), "ann.example")
         with mock.patch.dict(os.environ, CONFIG_DB_LOGIN="hook"):
             self.assertEqual(db.login_for("personal"), "hook.example")
+            self.assertEqual(db.login_for("personal", "cleanup"), "cleanup.example")
 
     def test_writes_wait_while_the_server_is_away_and_arrive_once_in_order(self):
         self.connect(port=1)
