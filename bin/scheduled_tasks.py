@@ -194,7 +194,8 @@ def arm_fleet(root, sid, directory):
         cmd = ['hc','run','--bg','--parent',parent,'--rm','--name','obs-'+state['watch'][:16],
                sys.executable, str(Path(__file__).resolve()), 'fleet-watch', str(root), sid]
         try:
-            result = subprocess.run(cmd,capture_output=True,timeout=5)
+            import machine_allocator
+            result = machine_allocator.run_hc(cmd,capture_output=True,timeout=5)
             code = result.returncode
         except (OSError,subprocess.TimeoutExpired):
             code = 'unknown'
@@ -309,14 +310,14 @@ def fleet_tick(root, sid, state, due, event=None):
     for part in state['parts']:
         if event and part in ('hooks','deploys','config-outcomes'):
             continue
-        reading = readings.get(part, dict(part=part,result='unknown',source=None,reason='native reading unavailable'))
+        reading = readings.get(part, dict(part=part,result='unknown',source=None,reason=UNREAD))
         record_fleet(dict(reading,policy_id='live-acceptance-v1',t='observation-event' if event else 'observation-sample',
                           event=event,watch=state.get('report_watch',state['watch']),due_at=due,
                           epoch=observed,at=dt.datetime.now(dt.timezone.utc).isoformat()))
         before = previous.get(part, {})
         incidents, note = fleet_incident(reading, before, observed)
         previous[part] = incidents
-        if note:
+        if note and (part == 'fleet' or reading.get('reason') != UNREAD or 'fleet' in readings):   # nothing read at all is one alert
             record_fleet(dict(note,t='observation-alert',part=part,watch=state['watch'],epoch=observed,
                               at=dt.datetime.now(dt.timezone.utc).isoformat()))
             notices.append(note['message'])
@@ -434,6 +435,9 @@ def request_queued_placement(root,sid,state,due):
         os.close(fd)
 
 
+UNREAD = 'native reading unavailable'
+
+
 def fleet_incident(row, previous, now):
     values = row.get('values', {})
     state = dict(last=now)
@@ -442,7 +446,12 @@ def fleet_incident(row, previous, now):
         reason = 'load exceeds 1.5 per vCPU'
         state['last_good'] = previous.get('last_good')
     elif row.get('result') == 'unknown':
-        return state, None
+        if row.get('reason') != UNREAD:
+            return state, None
+        state['unread_since'] = since = previous.get('unread_since', now)
+        if now-since <= 900:
+            return state, None
+        reason, failure = 'no reading for over 15 minutes', since
     elif (values.get('eligible_ids') and values.get('active_tasks') == 0
           and values.get('assigned_tasks') == 0 and values.get('available')):
         continuous = now-previous.get('last',0) <= FLEET_PERIOD+FLEET_GRACE
@@ -521,7 +530,8 @@ def deployed_reading():
             for pr in window['prs']:
                 candidates[pr['url']] = pr
     roots = set(obligations.registered_product_roots(limit)) | set(merged)
-    for root in sorted(roots):
+    first = int(time.time()//FLEET_PERIOD) % (len(roots) or 1)   # the budget often ends early: each repository is first in turn
+    for root in sorted(roots)[first:]+sorted(roots)[:first]:
         if time.monotonic() >= limit:
             return dict(part='deploys',result='unknown',source='product-observation',reason='read budget exhausted')
         try:
@@ -535,7 +545,7 @@ def deployed_reading():
             readings.append(obligations.observe_due_products(root,limit))
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
             readings.append(dict(result='unknown',values={'missing':1}))
-    values = {key:sum(r.get('values',{}).get(key,0) for r in readings) for key in ('due','observed','missing','real_use_verified','waiting','not_observed')}
+    values = {key:sum(r.get('values',{}).get(key,0) for r in readings) for key in ('due','observed','missing','real_use_verified','waiting','not_observed','planned','watched')}
     result = ('fail' if any(r.get('incidents') or r.get('result')=='fail' for r in readings) else
               'pass' if not refresh.get('unknown') and time.monotonic()<limit and all(r.get('result')=='pass' for r in readings) else 'unknown')
     # Failures first, then the newest PR: only the first six are named, and a new one must change the text to alert.
@@ -544,6 +554,24 @@ def deployed_reading():
     return dict(part='deploys',result=result,source='product-observation',**({'reason':'; '.join(whys[:6])} if whys else {}),heartbeat='unknown' if refresh.get('unknown') or any(r.get('result')=='unknown' for r in readings) else 'pass',
                 incidents=[incident for r in readings for incident in r.get('incidents',[])],values=dict(scopes=len(readings),**values),
                 failed_at=min((r['failed_at'] for r in readings if r.get('failed_at')),default=None))
+
+
+def health_pass(root, owner):
+    """Start the two-hourly health pass when it is due. It only reads, leaves a quiet machine alone and runs by itself.
+    Until 25 Dec 2026 only an Orchestrator's typed heartbeat started it, and none ran for seven hours."""
+    import machine_health
+    machine_health.start_due(str(root), owner, cleanup=False)
+    return ()
+
+
+def kept_reports(root, sid):
+    """Kept reports that no SUMMARY took in go out by themselves (bin/quiet_reports.py flush). An alert that holds comes back at each
+    look in the same words; the staged context hands it out once, and tries again when it could not be staged."""
+    import obligations
+    import quiet_reports
+    for text in quiet_reports.flush():  # a producer each: a later alert must not replace one that nobody has read yet
+        obligations.queue_context(root,sid,'kept-reports '+text,[text])
+    return ()
 
 
 def fleet_command(cmd, root, sid):
@@ -555,13 +583,18 @@ def fleet_command(cmd, root, sid):
     root, directory = binding
     state = fleet_state(directory)
     def subscribed():
+        # Read again each time: a restart in place ends the watch while this process lives on. It then has to go, so that a
+        # new one can start (25 Dec 2026: every reading was empty for over three hours, and on 22 Dec for 91 minutes).
         try:
-            return not state.get('ended') and (directory/'subscription').read_text() == str(root)
-        except OSError:
+            now = fleet_state(directory)
+            return (now.get('watch') == state['watch'] and not now.get('ended')
+                    and (directory/'subscription').read_text() == str(root))
+        except (OSError, ValueError, AttributeError):
             return False
     if not state or not subscribed() or not alloc.event_leader():
         return 1
-    if not observer_parent(root,sid):
+    parent = observer_parent(root,sid)
+    if not parent:
         return 1
     if cmd in ('fleet-sample','fleet-event-sample'):
         import outcome_verification
@@ -572,8 +605,10 @@ def fleet_command(cmd, root, sid):
             return ()
         collectors = [('fleet',sample_fleet)]
         if cmd=='fleet-sample':
+            # First: with nothing due it reads a few small files, and a slow fleet reading must not cost a kept report its turn.
+            collectors.insert(0,('kept-reports',lambda:kept_reports(root,sid)))
             collectors.extend([('hooks',lambda:[hook_reading(time.time())]),('deploys',lambda:[deployed_reading()]),
-                               ('config-outcomes',lambda:[outcome_verification.scan_acceptance()])])
+                               ('config-outcomes',lambda:[outcome_verification.scan_acceptance()]),('health',lambda:health_pass(root,parent))])
         for part, read in collectors:
             try:
                 for reading in read():

@@ -74,6 +74,12 @@ def sub_folder(sub: dict) -> str:
     return boundaries.login_home(sub['profile'], 'claude')
 
 
+def sub_address(sub: dict) -> str:
+    """The sub's login address, '' when the list holds only a label for it."""
+    account = str(sub.get('account') or '').casefold()
+    return account if '@' in account else ''
+
+
 def subs_of(provider: str, folder: str = '') -> list:
     """The subs that share one login folder. Another login's use never counts here."""
     real = lambda path: os.path.realpath(path) if path else ''  # noqa: E731
@@ -109,12 +115,13 @@ def reading(sub: dict) -> dict:
     runtime = RUNTIME[sub['provider']]
     if runtime == 'codex':
         windows = quota_resume.codex_windows()
-    elif len(subs_of(sub['provider'], sub_folder(sub))) > 1:
-        # Several Claude accounts share one status-line file: read only the account whose weekly reset matches.
+    elif sub_address(sub) or len(subs_of(sub['provider'], sub_folder(sub))) > 1:
+        # Several Claude accounts share one status-line file: read only this account, by its address or its weekly reset.
         weekly = next_weekly(sub.get('weekly_reset') or {}) or sub.get('resets_at')
-        windows = quota_resume.claude_account_windows(weekly, folder=sub_folder(sub)) if weekly else {}
+        windows = quota_resume.claude_account_windows(weekly, folder=sub_folder(sub), address=sub_address(sub))
     else:
         windows = quota_resume.claude_windows(sub_folder(sub))
+    windows = quota_resume.counting(windows)   # a full week of one model is not a full account
     live = [w for w in windows.values() if w.get('resets_at', 0) > quota_resume.now()]
     if live:
         fullest = max(live, key=lambda w: w['pct'])
@@ -136,7 +143,7 @@ def machine_stop(provider: str, windows: dict, role: str | None = None) -> str |
     its reserve role. The worker order is one answer for the whole fleet, so it cannot say this: 22 Dec 2026, "Claude
     first" was right for the servers' account (35% used) and put workers on the Mac's (94% used, floor 50). No reading
     or no matching account answers None."""
-    live = [w for w in (windows or {}).values() if isinstance(w, dict) and isinstance(w.get('pct'), (int, float))
+    live = [w for w in quota_resume.counting(windows or {}).values() if isinstance(w, dict) and isinstance(w.get('pct'), (int, float))
             and (w.get('resets_at') or 0) > quota_resume.now()]
     subs = subs_of(provider)  # the windows a machine reports are its default login's
     if not live or not subs:
@@ -149,7 +156,7 @@ def machine_stop(provider: str, windows: dict, role: str | None = None) -> str |
             reset = next_weekly(s.get('weekly_reset') or {}) or s.get('resets_at')
             return min((reset - weekly) % week, (weekly - reset) % week) if reset else week
         sub = min(subs, key=apart)
-        if apart(sub) > 3 * 3600:
+        if apart(sub) > 1800:
             return None
     used, floor = max(w['pct'] for w in live), float(sub.get('floor_pct_left', 5))
     if used < 100 - floor or (role and role == sub.get('reserve_role') and used < 95):
@@ -171,7 +178,8 @@ def decide() -> dict:
         rows.append({'provider': sub['provider'], 'plan': sub.get('plan'), 'used': r['used'], 'source': r['source'],
                      'floor_pct_left': floor, 'resets_at': r['resets_at'], 'headroom': headroom, 'urgency': urgency,
                      'reserve_role': sub.get('reserve_role'), 'needs': sub.get('needs'), 'reset_drift': drift,
-                     'own_login': bool(sub_folder(sub))})
+                     'own_login': bool(sub_folder(sub)), 'profile': sub.get('profile') or '', 'account': sub_address(sub),
+                     'signed_in': bool(sub_address(sub)) and sub_address(sub) == quota_resume.login_address(sub_folder(sub))})
     # The worker order is the fleet's, on default logins: a profile's own login is shown and never decides it.
     usable = [r for r in rows if r['headroom'] and not r['needs'] and not r['own_login']]
     order = list(dict.fromkeys(r['provider'] for r in sorted(usable, key=lambda r: -r['urgency'])))
@@ -198,7 +206,9 @@ def cmd_status(args) -> int:
             r['floor_pct_left'], quota_resume.clock(r['resets_at']) if r['resets_at'] else '?',
             '-' if r['urgency'] is None else '%.2f%%/h' % r['urgency'],
             '; below floor: %s only' % r['reserve_role'] if r['headroom'] == 0 and r['reserve_role'] else '',
-            '; reset differs from the stated one' if r['reset_drift'] else ''))
+            '; reset differs from the stated one' if r['reset_drift'] else '')
+            + ('; %s\'s own login, never room for others' % r['profile'] if r['own_login'] else '')
+            + ('; signed in here' if r['signed_in'] else '; not signed in on this machine' if r['account'] else ''))
     print('worker order: %s' % (' > '.join(decision['order']) or 'unchanged (all at floor)'))
     for ask in decision['asks']:
         print('needs Simon: ' + ask if 'soft stop' not in ask else 'note: ' + ask)

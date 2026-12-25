@@ -201,13 +201,18 @@ def state_file(message):
     return folder / re.sub(r"[^\w-]", "", message)[:64]
 
 
+def shown(text, cwd):
+    """A whole reply as he sees it: the text with every link the display adds."""
+    guard = load("bare_reference_guard", HERE / "bare-reference-guard.py")
+    slug = load("monitoring_only", HERE.parent / "bin" / "monitoring_only.py").origin_slug(cwd)
+    until = time.monotonic() + GIT_S
+    return outside_code(text, "", lambda part: linked(part, slug, tickets(), guard, cwd, until))[0]
+
+
 def check():
     """`--check` by hand: the text on stdin as he would see it, or `ok` when no link is added."""
     text = sys.stdin.read()
-    guard = load("bare_reference_guard", HERE / "bare-reference-guard.py")
-    slug = load("monitoring_only", HERE.parent / "bin" / "monitoring_only.py").origin_slug(os.getcwd())
-    until = time.monotonic() + GIT_S
-    new = outside_code(text, "", lambda part: linked(part, slug, tickets(), guard, os.getcwd(), until))[0]
+    new = shown(text, os.getcwd())
     print("ok" if new == text else new)
 
 

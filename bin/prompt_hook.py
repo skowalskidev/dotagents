@@ -423,6 +423,12 @@ def dispatch(payload):
     except Exception:  # an advisory line never costs the other contexts
         pass
     try:
+        import finish_time  # a priority order he typed gets a time from measured steps, not a guess
+        import typed_messages
+        contexts.extend(filter(None, [finish_time.priority_line(typed_messages.own_text(str(payload.get('prompt') or '')))]))
+    except Exception:  # an advisory line never costs the other contexts
+        pass
+    try:
         from reply_shape import context_for  # last, so it sits closest to the reply it shapes
         contexts.append(context_for(payload.get('prompt')))
     except Exception:  # an advisory line never costs the other contexts

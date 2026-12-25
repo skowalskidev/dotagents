@@ -71,6 +71,9 @@ No-regression block; its Deploy TLDR holds Check:, Smoke: and Rollback:. It need
 heading, no merge-train or rollback row and no Part verdicts. The safety rows stay when the diff touches
 them: a payment, entitlement or auth file (VALUE_PATH) needs Value safety, native app code or a payment
 path needs the Real-environment walk, and a file installed builds load needs the installed-build lines.
+Prod data, Value safety, Deploy safety, Price match, Regression check, Parity and the Security line of Review
+never pass on their own FAIL, BLOCKED or not verified as the last verdict of a row or line (check_own_verdicts): that is a seen failure, closed only by
+a repair and a PASS in the same section, on this or a carried head.
 `--feedback-count` prints the PR's reviews, review comments and non-bot comments, so the gate can tell
 a Light or Hotfix PR with nothing to resolve (hooks/intent-ledger.sh light_waivers).
 A posted Part verdicts section holds a table whose header names Verdict, Mainstream practice, Regression
@@ -108,6 +111,9 @@ checked against the diff (check_surface_claim), and a CI bot's footer image neve
 All three bind PRs opened after their landing and are notes for older ones; his merge order covers the two
 text lines, and the gate then opens a row to add them after the merge.
 
+A body with media carries one Phones checked: line (check_small_phones), for PRs opened after its landing; his merge order
+covers a missing line, never one that names a failing control.
+
 When Simon's merge order for the PR is logged (bin/decision_ledger.py, merge_ordered), the
 Verification runs and Screenshots rows are evidence only: each prints as WAIVED and none fails the gate
 (evidence_waiver), walked by him or not. A posted scenario that FAILED (failed_scenarios) is a finding, not missing
@@ -134,6 +140,7 @@ import subprocess
 import sys
 from collections import Counter
 from pathlib import Path
+from urllib.parse import quote
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -311,7 +318,161 @@ EVIDENCE_COLUMN = re.compile(r"base[- ]vs[- ]head", re.I)
 TLDR_HEADER = re.compile(r"^\s*\|[^\n]*\bBefore\b[^\n]*\|[^\n]*\bAfter\b[^\n]*\|[^\n]*\bWhy\b[^\n]*\|", re.M | re.I)
 # /sk:ship-pr § Rewrite the body when the PR changes: the Test matrix heading names the head it describes.
 HEAD_NAMED = re.compile(r"\bhead\W{0,3}([0-9a-f]{7,40})\b", re.I)
+class Seen(str):
+    """A missing-row string for something that was seen to fail, not for evidence that is absent. The code that builds the row
+    says which it is, and record_result keeps that beside the row: no agent and no order leaves a seen failure open."""
+
+
+class Unproven(Seen):
+    """A Seen row for one of two things that were not done: an old build nobody walked, a test too weak to fail. No agent leaves it open
+    either, but his own merge order goes past it: record_result keeps every other Seen row apart, as `red`. A BLOCKED anywhere else may
+    stand beside a failure, so it is none of these (25 Dec 2026: three versions that weighed the words beside it each let a real failure through)."""
+
+
+NOT_WALKED = re.compile(r"\W*(?:(?:(?:because )?(?:it was|it is|this build was|the walk (?:on (?:a|the|this) (?:mac|phone|iphone|device|simulator) )?(?:is|was|has)) )?(?:queued(?: and has)? )?"
+                        r"(?:not(?: yet)? (?:walked|run|started|finished)|never walked|no (?:phone|device|simulator|mac)(?: here| free| attached)?))?\W*", re.I)
+
+
+FAIL_WORD = re.compile(r"\bFAIL(?:ED|S|URE)?\b")
 REGRESSION_BAD = re.compile(r"\b(?:FAIL|REGRESSED)\b")
+# A section's own verdict that something failed or was not proven. The last verdict of a row or line counts, not every word in it.
+BAD_WORD = r"(?:FAIL(?:ED|S|URE)?|BLOCKED|REGRESSED|BROKEN|UNTESTED|(?:NOT |UN)VERIFIED|NOT (?:TESTED|CHECKED|PROVEN))"
+# In small letters it is a verdict only at the start, with nothing or a stop behind it.
+SAID_BAD = re.compile(r"\W*(?:[1-9]\d* )?(?i:" + BAD_WORD + r"|PARTIAL(?:LY)?|KO|DO(?:ES)?(?:N'T| NOT) WORK|DID(?:N'T| NOT) (?:PASS|WORK))\W*(?:$|[.,;(])"
+                      r"|\W*[\u274c\u2717]")
+# No failure: a count of none, one that was expected or is the state before the change, somebody who was kept out.
+NO_FAILURE = re.compile(r"\b(?i:0|no|zero|never|cannot|can't|would|should|could|expected(?: to)?) " + BAD_WORD + r"\b"
+                        r"|\b(?i:" + BAD_WORD + r"|FAILURES?)\W{0,3}(?i:0\b|none\b|zero\b)"
+                        r"|\b" + BAD_WORD + r"\W{1,3}(?i:(?:as )?expected|without|on (?:the )?(?:main|base|old)|40[0-9]|until the new)\b"
+                        r"|\bBLOCKED\W{1,3}(?i:with|by)\b|\b" + BAD_WORD + r"[/-]\w+")
+KEPT_OUT = re.compile(r"\W*(?!BLOCKED)(?i:blocked)\b(?!\W*(?::|(?i:until|on|waiting|because|needs?|no|not|missing)\b))")
+# Where a failure in capitals is a verdict inside a longer text: a count of them, or the start or the short end of a clause.
+BAD_PLACE = re.compile(r"(?:^\W*|[,.;:(]\W*|\b(?:but|however|except|then)\b\W*(?:\w+\W+){0,3}|\b[1-9]\d*(?: of \d+)?(?: [a-z]+){0,3} )(?:(?:and|but) )?(" + BAD_WORD + r")\b"
+                       r"|(?:^|[,.;:(])\W*(?:(?!(?:stays?|is|are|was|shows?|as|a|the) )[\w-]+ ){1,3}(" + BAD_WORD + r")\W*(?:$|[,.;)])")
+SOME_PASS = re.compile(r"PASS(?:ED|ES)? (?:for|on) (?!this\b|[0-9a-f]{7})")
+DECIDES = re.compile(r"\W*(?:overall |final )?(?:verdict|result|pass\W{0,3}fail)\W*", re.I)
+VERDICT_COLUMN = re.compile(r"verdict|result|status|outcome|pass\W{0,3}fail|^\W*(?:head|after|this pr)\b", re.I)
+# What was red before the change is the point of a fix, no verdict on it.
+BEFORE_NAME = re.compile(r"^\W*(?:base(?!.*head)|before(?!.*after)|main|old(?! build))\b|without|not covered|residual risk", re.I)
+PASS_WORD = re.compile(r"(?<!\d )(?<!not )(?<!no )(?<!to )(?<!would )(?<!should )(?<!must )(?<!until )\bPASS(?:ED|ES)?\b")
+REPAIRED = re.compile(r"before the (?:fix|change|repair)|\b(?:fixed|repaired)\b|\b(?:then|now)\W+PASS|(?:→|->)\W*PASS|"
+                      r"PASS(?:ED|ES)?\W+(?:after|now|again|since)\b|\bre-?(?:run|ran|read|walked|checked)\b|\b(?:read|run|walked) again\b", re.I)
+AT_COMMIT = re.compile(r"\b(?:on|at|head)\W{1,3}([0-9a-f]{7,40})\b", re.I)
+
+
+def names_head(text, head, carry):
+    """True: this head (or one its evidence carries from) is named; False: only another commit is; None: no commit is."""
+    named = [n.lower() for n in AT_COMMIT.findall(text)]
+    if re.search(r"\bthis head\b", text, re.I) or any(head and head.lower().startswith(n) or carry and carry(n) for n in named):
+        return True
+    return False if named else None
+
+
+def last_verdict(text, head=None, carry=None, guards=False, word=None):
+    """"FAIL", "PASS" or "": the last verdict of a cell or line. A PASS for some of them, or on another commit, ends no failure.
+    `guards`: the section tells who is kept out, so a plain "blocked" is what it wants. `word`: it is a failure wherever it stands."""
+    text = NO_FAILURE.sub(lambda m: "." * len(m[0]), text)
+    bad = [m.start() for m in word.finditer(text)] if word else [m.start(1) if m[1] else m.start(2) for m in BAD_PLACE.finditer(text)]
+    if not bad and not word and SAID_BAD.match(text) and not (guards and KEPT_OUT.match(text)):
+        bad = [0]
+    good = [m.start() for m in PASS_WORD.finditer(text)]
+    if not bad:
+        return "PASS" if good else ""
+    after = text[good[-1]:] if good and good[-1] > bad[-1] else ""
+    return "PASS" if after and names_head(after, head, carry) is not False and (REPAIRED.search(text) or not SOME_PASS.match(after)) else "FAIL"
+
+
+def row_fails(header, row, head, carry, guards):
+    """(does this table row end on a failure, is that only a small word in a column of states). A verdict column behind it decides."""
+    bad, soft = False, False
+    for i, cell in enumerate(row):
+        column = header[i] if i < len(header) else ""
+        if BEFORE_NAME.search(column) or i == 0 and not re.search(r"verdict|result", column, re.I):
+            continue  # the first cell names the row: a status FAILED counted there is data
+        said = last_verdict(cell, head, carry, guards)
+        if said == "FAIL" and (VERDICT_COLUMN.search(column) or re.match(r"\W*(?:" + BAD_WORD + r"|(?i:not verified))\b", cell)):
+            soft = not re.search(BAD_WORD, cell) and bool(re.search(r"stat(?:e|us)", column, re.I)) and (soft or not bad)
+            bad = True
+        elif said == "PASS" and DECIDES.fullmatch(column) and names_head(cell, head, carry) is not False:
+            bad = soft = False
+    return bad, soft
+
+
+def own_failures(text, head=None, carry=None, guards=False):
+    """What a section itself records as failed, blocked or not verified: [the row or line's name]. A quoted log, a code block and
+    a column or label for the state before the change do not count. One the section later shows repaired and read again on this
+    head is closed."""
+    lines = [("" if ln.lstrip().startswith(">") else ln) for ln in prose_mask(text or "", False).splitlines()]
+    cells = lambda row: [c.strip() for c in re.split(r"(?<!\\)\|", row.strip().strip("|"))]
+    found, header, passes = [], None, -1
+    for n, line in enumerate(lines):
+        if re.match(r"^\s*\|.*\|\s*$", line):
+            row = cells(line)
+            if header is None:
+                header = row
+                continue
+            bad, soft = row_fails(header, row, head, carry, guards)
+            if bad:
+                found.append((n, row[0], soft))
+            continue
+        header = None
+        plain = re.sub(r"[*_`]", "", line).strip(" -+\t")
+        label, colon, value = plain.partition(":")
+        if colon and len(label) <= 90 and BEFORE_NAME.search(label):
+            continue
+        stated = re.search(r"\bVerdict(?:\W{0,3}:|\W+(?=(?:FIX|FAIL|BLOCKED|PASS)\b))(.*)", plain, re.I)
+        if stated:
+            label, said = "Verdict", "FAIL" if re.match(r"\W*FIX\b", stated[1]) else last_verdict(stated[1], head, carry, guards)
+            passes = n if said == "PASS" else passes
+        elif colon and len(label) <= 90:
+            said = last_verdict(value, head, carry, guards)
+            if re.fullmatch(r"(?i:fail(?:ed|ures?)?|regressed|broken)", label) and re.match(r"\W*[1-9]", value) or re.search(r"\bdid(?:n't| not) pass$", label):
+                said = "FAIL"
+        else:
+            label, counted = "", re.match(r"(?:[1-9]\d*(?: of \d+)?(?: [a-z]+){0,3} )?(?:FAIL(?:ED)?|BLOCKED|NOT VERIFIED)\b(?![/-]\w)", plain)
+            said = last_verdict(plain, head, carry, guards) if counted else ""
+        if said == "FAIL":
+            found.append((n, label or plain[:60], False))
+    return [name for at, name, soft in found if not (soft and passes > at) and not closed_later(lines[at + 1:], name, len(found) == 1, head, carry)]
+
+
+def closed_later(lines, name, alone, head=None, carry=None):
+    """Does a later line of the section give this row or label its PASS on this head, or the only failure its repair?"""
+    key = re.sub(r"\W+", " ", name).strip().lower()
+    for ln in lines:
+        good = PASS_WORD.search(ln)
+        if (good and not re.search(r"\b" + BAD_WORD + r"\b", ln[good.end():]) and names_head(ln, head, carry)
+                and (key and key in re.sub(r"\W+", " ", ln).lower() or alone and REPAIRED.search(ln))):
+            return True
+    return False
+
+
+def without_unwalked(text):
+    """The text without the lines that say one old build was not walked, and nothing else."""
+    def unwalked(line):
+        said = OLD_BUILD.fullmatch(line.strip().lstrip("-*+ ").strip("*_` "))
+        return said and said[1].upper() == "BLOCKED" and NOT_WALKED.fullmatch(said[2])
+    return "\n".join(ln for ln in text.splitlines() if not unwalked(ln))
+
+
+def check_own_verdicts(found, body, missing, head=None, carry=None):
+    """A Seen row for each section that records its own failure, unless one of its rows says so already."""
+    price = PRICE_HEADING.search(body or "")
+    rest = body[price.end():] if price else ""
+    nxt = re.search(r"^#{1,6}\s", rest, re.M)
+    security = [ln for ln in prose_mask(found.get("Review") or "", False).splitlines() if re.match(r"[\s*_>#-]*Security\b[^:|]{0,80}:", ln)]
+    texts = {row: found.get(row) for row in ("Prod data", "Value safety", "Deploy safety", "Regression check", "Parity")}
+    texts.update({"Price match": rest[:nxt.start()] if nxt else rest, "Security": "\n".join(security)})
+    out = []
+    for row, text in texts.items():
+        names = own_failures(text, head, carry, row in ("Value safety", "Security"))
+        if names and not any(isinstance(m, Seen) and not isinstance(m, Unproven) and m.startswith(row + ":") for m in missing):
+            if (any(isinstance(m, Unproven) and m.startswith(row + ":") for m in missing)
+                    and not own_failures(without_unwalked(text or ""), head, carry, row in ("Value safety", "Security"))):
+                continue  # the build nobody walked has its own row; the rest reads as it would without that line
+            out.append(Seen(f"{row}: it records FAIL, BLOCKED or not verified itself ({'; '.join(n[:50] for n in names[:3])}); repair it, read it "
+                            "again and write the PASS with this head behind it"))
+    return out
 # references/testing-strategy.md § Prove each test fails without the change: on a Standard or Deep PR each
 # COVERED row of the Test matrix table names how its test was seen to fail; a mutant the test passed survived.
 FAILS_COLUMN = re.compile(r"fails without", re.I)
@@ -399,7 +560,33 @@ def reasoned_na(text):
     return False
 
 
-def check_regression(text, modified, light=False):
+def recorded(text, word, failed):
+    """The open row for a section whose text holds `word`: a seen failure when its last verdict failed. A failure the text explains
+    or shows repaired stays an open row; nothing it says takes the row away."""
+    return [(Seen if failed else str)(text)] if word or failed else []
+
+
+def failing_rows(text, head=None, carry=None):
+    """The table rows that end on a FAIL or REGRESSED, outside a base or before column and not repaired since."""
+    lines, header, out = prose_mask(text, False).splitlines(), None, []
+    for n, line in enumerate(lines):
+        if not re.match(r"^\s*\|.*\|\s*$", line):
+            header = None
+            continue
+        cells = line.strip().strip("|").split("|")
+        if header is None:
+            header = cells
+        else:
+            bad = False
+            for column, cell in zip(header + [""] * len(cells), cells):
+                said = "" if BEFORE_NAME.search(column) else last_verdict(cell, head, carry, word=REGRESSION_BAD)
+                bad = said == "FAIL" or bad and not (said == "PASS" and DECIDES.fullmatch(column))
+            if bad:
+                out.append((n, cells[0]))
+    return [name for n, name in out if not closed_later(lines[n + 1:], name, len(out) == 1, head, carry)]
+
+
+def check_regression(text, modified, light=False, head=None, carry=None):
     """Missing-row strings for the Regression check section; modified = pre-existing paths the PR changes.
 
     light: a Light PR, whose rows need PASS or INTENDED but no Base-vs-head evidence column.
@@ -408,8 +595,7 @@ def check_regression(text, modified, light=False):
         return [no_heading("Regression check")]
     rows = [ln for ln in text.splitlines() if re.match(r"^\s*\|.*\|\s*$", ln)]
     out = []
-    if any(REGRESSION_BAD.search(r) for r in rows):
-        out.append("Regression check: a row records FAIL")
+    out += recorded("Regression check: a row records FAIL", any(REGRESSION_BAD.search(r) for r in rows), failing_rows(text, head, carry))
     if not modified:
         if not has_table(text) and not reasoned_na(text) \
                 and not re.search(r"no pre-?existing file", text, re.I):
@@ -503,7 +689,7 @@ def check_part_verdicts(text):
     return out
 
 
-def check_value_safety(text, deep):
+def check_value_safety(text, deep, head=None, carry=None):
     """Missing-row strings for the Value safety section; required when the Test matrix names the deep tier."""
     if text is None:
         return [no_heading("Value safety")] if deep else []
@@ -519,8 +705,9 @@ def check_value_safety(text, deep):
     absent = [label for label in VALUE_LABELS if label not in lines]
     if absent:
         out.append("Value safety: no " + ", ".join(label + ":" for label in absent) + " line")
-    if any(re.search(r"\bFAIL(?:ED|S)?\b", line) for label, line in lines.items() if label != "Residual risk"):
-        out.append("Value safety: a line records a FAIL")
+    said = [line for label, line in lines.items() if label != "Residual risk"]
+    out += recorded("Value safety: a line records a FAIL", any(re.search(r"\bFAIL(?:ED|S)?\b", line) for line in said),
+                    any(last_verdict(line, head, carry, word=FAIL_WORD) == "FAIL" for line in said))
     replay = lines.get("Incident replay")
     if replay and not re.search(r"\b\d+\s*/\s*\d+\b", replay) and not reasoned_na(replay):
         out.append("Value safety: the Incident replay line has no N/N count and no doesn't-apply reason")
@@ -678,10 +865,10 @@ def check_installed_builds(safety, light=False, contracts=()):
     if not lines and not NOT_REACHED.search(text):
         missing.append("Deploy safety: no 'Old build <version> against the new backend: PASS' line and no "
                        "'Installed builds: not reached, <why>' line")
-    for verdict, rest in lines:
+    for ln, verdict, rest in [(ln, *said) for ln in text.splitlines() for said in OLD_BUILD.findall(ln)]:
         if verdict.upper() == "BLOCKED":
-            missing.append("Deploy safety: an installed build was not walked (BLOCKED" + rest.rstrip()[:120]
-                           + "); record the gate BLOCKED, never PASS")
+            missing.append((Seen if without_unwalked(ln) else Unproven)("Deploy safety: an installed build was not walked (BLOCKED" + rest.rstrip()[:120]
+                                + "); record the gate BLOCKED, never PASS"))
     if not WAITS.search(text):
         missing.append("Deploy safety: no 'Waits for the new build:' line (the behaviours gated on the new "
                        "build, or none)")
@@ -870,7 +1057,7 @@ def failed_scenarios(*texts):
             if len(cells) == len(columns) and re.match(r"(?:FAIL|BROKEN)", cells[columns.index("verdict")], re.I):
                 kind = cells[columns.index("kind")].upper() if "kind" in columns else ""
                 (broke if kind in COMPARISON_ORDER[1:] else names).append(cells[0])
-    return [f"Verification runs: {said}: {', '.join(found)[:200]}" for said, found in ((FOUND, names), (REGRESSED, broke)) if found]
+    return [Seen(f"Verification runs: {said}: {', '.join(found)[:200]}") for said, found in ((FOUND, names), (REGRESSED, broke)) if found]
 
 
 def check_comparison_video(body, runs, head=None, order=(), carry=None):
@@ -945,7 +1132,7 @@ PRICE_COLUMNS = (("cohort", r"cohort|arm|audience|account"), ("displayed", r"dis
                  ("submitted", r"submit|request|sent"), ("provider line item", r"line[- ]?item|unit_amount|provider|charged"))
 
 
-def check_price_match(body):
+def check_price_match(body, head=None, carry=None):
     """Missing-row strings for a deep or hotfix PR touching a payment path: a ### Price match table with a cohort,
     displayed, submitted and provider line-item column, one PASS row per cohort walked, or a reasoned
     does-not-apply (no price or charge on the changed path)."""
@@ -968,8 +1155,8 @@ def check_price_match(body):
         return ["Price match: the table has no " + ", ".join(absent) + " column"]
     out = []
     body_rows = rows[2:]
-    if any(re.search(r"\bFAIL", r) for r in body_rows):
-        out.append("Price match: a row records a FAIL")
+    out += recorded("Price match: a row records a FAIL", any(re.search(r"\bFAIL", r) for r in body_rows),
+                    any(last_verdict(c, head, carry, word=FAIL_WORD) == "FAIL" for r in body_rows for c in r.split("|")))
     if any(not re.search(r"\bPASS\b", r) for r in body_rows):
         out.append("Price match: a row has no PASS verdict")
     if any(len(re.findall(r"\d", r)) < 3 for r in body_rows):
@@ -1219,8 +1406,8 @@ def check_fails_without(matrix):
             out.append(f"Test matrix: {len(empty)} COVERED row(s) with an empty 'Fails without the change' cell; "
                        "write 'base fails', 'mutant <break>: FAILED' or 'n/a: <why>'")
         if any(len(cells(r)) > column and SURVIVED.search(cells(r)[column]) for r in body):
-            out.append("Test matrix: a mutant survived (its test passed with the code broken); strengthen the "
-                       "test until the mutant fails and mark the row GAP until then")
+            out.append(Unproven("Test matrix: a mutant survived (its test passed with the code broken); strengthen the "
+                            "test until the mutant fails and mark the row GAP until then"))
     return out
 
 
@@ -1330,10 +1517,12 @@ def check_design_match(text, boards=(), claimed=False):
         get = lambda name: r[col[name]] if len(r) > col[name] else ""
         board = get("Board") or "?"
         if not re.search(r"\bPASS\b", get("Verdict")) or re.search(r"\bFAIL", get("Verdict")):
-            out.append(f"Design match: {board} is not PASS; loop fix, re-render, re-measure until it is")
+            out.append((Seen if re.search(r"\bFAIL", get("Verdict")) else str)(
+                f"Design match: {board} is not PASS; loop fix, re-render, re-measure until it is"))
         nonzero = [n for n in DESIGN_ZERO if get(n).strip("* ") != "0"]
         if nonzero:
-            out.append(f"Design match: {board} has non-zero or blank " + ", ".join(nonzero) + " rows")
+            out.append((Seen if any(get(n).strip("* ").isdigit() for n in nonzero) else str)(
+                f"Design match: {board} has non-zero or blank " + ", ".join(nonzero) + " rows"))
         if ".report.md" not in get("Report"):
             out.append(f"Design match: {board} names no .report.md measurement report")
         if excepted is not None and len(r) > excepted and r[excepted].strip("* ").isdigit():
@@ -1386,8 +1575,9 @@ def check_parity(text, claimed=False):
             if not re.search(r"https?://", line):
                 out.append(f"Parity: {state} is CANT with no '### Can't match, why' line naming it and a policy link")
         elif not PARITY_MATCH.match(verdict):
-            out.append(f"Parity: {state} verdict '{verdict}' is an unexplained gap; build the source's behaviour "
-                       "(MATCH) or list it under '### Can't match, why' with a policy link (CANT)")
+            out.append((Seen if verdict else str)(
+                f"Parity: {state} verdict '{verdict}' is an unexplained gap; build the source's behaviour "
+                "(MATCH) or list it under '### Can't match, why' with a policy link (CANT)"))
     return out
 
 
@@ -1397,11 +1587,56 @@ DEEP_RECEIPT_PATH = re.search(r"^DEEP_PATH_RE='([^']+)'",
 
 DEEP_FALSE_PATTERN = re.search(r"^DEEP_FALSE_WORDS='([^']+)'", (HERE.parent/"hooks/intent-ledger.sh").read_text(), re.M).group(1)
 
-def deep_path(path):
-    """Keep existing substrings; remove only the explicitly named false path words."""
+def true_words(path):
+    """A path without the explicitly named false words (an author is no auth); every other substring stays."""
     norm = re.sub(r"([a-z0-9])([A-Z])", "\\1\1\\2", path)
     norm = re.sub(r"(?<![a-z0-9])(?:"+DEEP_FALSE_PATTERN+r")(?![a-z0-9])", '_', norm, flags=re.I)
-    return bool(re.search(DEEP_RECEIPT_PATH, norm.replace("\1", ""), re.I))  # the border marks go: webHook.ts still counts
+    return norm.replace("\1", "")  # the border marks go: webHook.ts still counts
+
+
+def deep_path(path):
+    return bool(re.search(DEEP_RECEIPT_PATH, true_words(path), re.I))
+
+
+# The words that make a file one of money, access or data. A whole word of its path counts, or two side by side: payouts/x.ts and
+# signIn.ts do, authors.ts and capricorn.ts do not.
+VALUE_WORDS = frozenset("""pay pays paid payer payers payment payments payout payouts paywall paywalls prepaid repay repayment paypal checkout
+checkouts billing bill bills invoice invoices invoicing price prices priced pricing coupon coupons discount discounts promocode refund refunds
+refunded charge charges charged chargeback chargebacks stripe revenuecat storekit iap purchase purchases purchased subscription subscriptions
+subscriber subscribers subscribe unsubscribe entitlement entitlements credit credits wallet wallets ledger ledgers payroll
+auth authn authz oauth oauth2 authenticate authenticated authentication authenticator authorize authorized authorization login logins logout
+signin signout sso mfa otp jwt password passwords credential credentials secret secrets permission permissions policy policies role roles rbac
+acl rls tenant tenants allowlist denylist whitelist middleware admin impersonate webhook webhooks
+cart carts total totals tax taxes fee fees balance balances
+authsession accesscontrol rowlevelsecurity userpermissions adminpanel deleteaccount accountdelete accountdeletion
+migration migrations backfill backfills reprocess resync reindex reimport bulkimport bulkupdate bulksync""".split())
+VALUE_START = re.compile(r"(?:payment|stripe|checkout)[a-z]{3}")  # paymentintent, stripeclient
+OTHER_SENSE = {"privacypolicy": "policy", "cookiepolicy": "policy", "photocredits": "credits", "ariarole": "role"}
+VIEW_WORDS = frozenset(("role", "policy", "credit", "charge"))  # alone in the name of a view they are mostly something else
+VALUE_FOLDER = re.compile(r"(?:^|/)(?:orders|guards)/|(?:^|/)accounts?/delet|(?:^|/)crypto/keys?\b"
+                          r"|(?:bank|payout)s?[-_/. ]?transfers?(?![a-z])|transfers?[-_/. ]?(?:bank|payout)", re.I)  # alone, a transfer is mostly one of points
+DATA_FILE = re.compile(r"\.(?:sql|prisma|rules)$|(?:^|/)db/|(?:^|/)schema\.(?!json|ya?ml)[a-z]+$|(?:^|/)\.env(?:\.(?!example|sample|template)[\w.-]+)?$", re.I)
+# Pictures, films, sounds, fonts, styles, articles and translated texts run nothing, whatever folder they lie in; a program among the texts does.
+NO_CODE = re.compile(r"\.(?:css|scss|sass|less|png|jpe?g|gif|webp|avif|ico|svg|mp4|mov|webm|mp3|wav|m4a|lottie|woff2?|ttf|otf|pdf|txt|mdx|vtt|srt|strings"
+                     r"|xcstrings|stringsdict|po|arb)$|(?:^|/)(?:locales?|i18n|l10n|translations?|ui-text)/(?!.*\.(?:[cm]?[jt]sx?|vue|svelte|py|rb|php|go|rs|java|kt|swift|dart|sh)$)|(?:^|/)res/values[^/]*/strings\.xml$", re.I)
+
+
+def value_words(path):
+    """The words of money, access and data in a path. A folder like admin-site names a whole app, so "admin" counts there only alone."""
+    out, parts = set(), path.split("/")
+    for i, part in enumerate(parts):
+        words = [w.lower() for w in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+\d*|\d+", part)]
+        pairs = {a + b for a, b in zip(words, words[1:])} | {a + b + c for a, b, c in zip(words, words[1:], words[2:])}
+        hit = (set(words) | pairs) & VALUE_WORDS | {w for w in words if VALUE_START.match(w)}
+        hit -= {word for pair, word in OTHER_SENSE.items() if pair in pairs}
+        out |= hit - {"admin"} if i < len(parts) - 1 and len(words) > 1 else hit
+    return set() if path.lower().endswith(".tsx") and out <= VIEW_WORDS else out
+
+
+def value_files(changed):
+    """The changed runtime files that touch money, access or data."""
+    return [name for name in changed or () if not NOT_SERVED.search(name) and not NATIVE_TEST.search(name) and not NO_CODE.search(name)
+            and (DATA_FILE.search(name) or VALUE_FOLDER.search(name) or value_words(name))]
 
 
 def monitoring_path(path):
@@ -1410,6 +1645,7 @@ def monitoring_path(path):
 
 # Existing publication receipts determine which PR generations require the new result format.
 REVIEW_RESULT_SCHEMA = 1
+PHONES_LINE_SCHEMA = 1   # the small-phones line (25 Dec 2026)
 GATE_LINES_SCHEMA = 1   # the Money line, the after-deploy check and the checked no-surface line (24 Dec 2026)
 
 
@@ -1436,11 +1672,14 @@ def result_rollout(missing, created_at, review_epoch=None, completion_epoch=None
     completion = result_required(created_at, 'STAGE_RESULT_SCHEMA=1', 'hooks/intent-ledger.sh', completion_epoch)
     lines = (not any(map(new_line_row, missing))
              or result_required(created_at, 'GATE_LINES_SCHEMA' + ' = 1', epoch=lines_epoch))
+    phones = (not any(r.startswith('Small phones:') for r in missing)
+              or result_required(created_at, 'PHONES_LINE_SCHEMA' + ' = 1', epoch=lines_epoch))
     kept, notes = [], []
     for row in missing:
         new_review = row.startswith('Review:') and not row.startswith('Review: open blocking result')
         new_matrix = row.startswith('Test matrix: fixed form:')
         (notes if (new_review and not review) or (new_matrix and not completion) or (new_line_row(row) and not lines)
+         or (row.startswith('Small phones:') and not phones)
          else kept).append(row)
     return kept, notes
 
@@ -1496,7 +1735,7 @@ def check_review(text, head=None, carry=None, dual=False):
             malformed[key]='Review: missing nonempty output path for '+key[0]+' reader: '+reader
     open_readers = [p+' reader: '+reader for (p,reader),bad in blocked.items() if bad]
     if open_readers:
-        return ['Review: open blocking result from '+', '.join(open_readers)] + list(malformed.values())
+        return [Seen('Review: open blocking result from '+', '.join(open_readers))] + list(malformed.values())
     if malformed:
         return list(malformed.values())
     visible = '\n'.join(lines)
@@ -1629,13 +1868,14 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
             if not light and not (hotfix and not trigger):
                 missing.append("Test matrix: no Real-environment walk line")
         elif any(re.search(r"\bFAIL", w) for w in walk):
-            missing.append("Test matrix: the Real-environment walk records a FAIL")
+            missing += recorded("Test matrix: the Real-environment walk records a FAIL", True,
+                                any(last_verdict(w, head, carry, word=FAIL_WORD) == "FAIL" for w in walk))
         elif not any(re.search(r"\bPASS\b", w) or reasoned_na(w) or TIER_SKIP.search(w) for w in walk):
             missing.append("Test matrix: the Real-environment walk has no PASS, doesn't-apply reason or skip line")
         elif (DEEP_TIER.search(matrix) or hotfix) and trigger:
             missing += check_walk_required(walk, trigger)
             if paid:
-                missing += check_price_match(body)
+                missing += check_price_match(body, head, carry)
         if hotfix or (not TIER_SKIP.search(matrix) and not light):
             missing += check_fails_without(matrix)
     if not light and not hotfix:
@@ -1652,7 +1892,7 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
     if matrix is not None and head:
         missing += check_matrix_head(order, head, carry)
 
-    missing += check_regression(found.get("Regression check"), list(modified or ()), light)
+    missing += check_regression(found.get("Regression check"), list(modified or ()), light, head, carry)
     missing += check_no_regression(found.get("Regression check"))
 
     prod = found.get("Prod data")
@@ -1660,6 +1900,9 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
         if not light and not hotfix:
             missing.append(no_heading("Prod data"))
     elif not TIER_SKIP.search(prod):
+        said = NO_FAILURE.sub("", re.sub(r"\b0 FAIL", "", prose_mask(prod, False)))
+        if re.search(r"\bFAIL\b", said) and not re.search(r"\bPASS\b", said) and not DOES_NOT_APPLY.search(said):
+            missing.append(Seen("Prod data: its only verdict is FAIL"))
         if not re.search(r"\b(PASS|FAIL)\b", prod) and not DOES_NOT_APPLY.search(prod):
             missing.append("Prod data: no verdict (PASS, FAIL or does not apply)")
         if not has_table(prod) and not reasoned_na(prod):
@@ -1668,7 +1911,7 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
     value_path = any(PAYMENT_PATH.search(f) or AUTH_PATH.search(f) for f in changed or ()
                      if not NOT_SERVED.search(f) and not NATIVE_TEST.search(f))
     missing += check_value_safety(found.get("Value safety"), matrix is not None and (
-        DEEP_TIER.search(matrix) is not None or (hotfix and value_path)))
+        DEEP_TIER.search(matrix) is not None or (hotfix and value_path)), head, carry)
 
     safety = found.get("Deploy safety")
     if safety is None:
@@ -1742,6 +1985,8 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
 
     missing += check_parity(found.get("Parity"), PORT_CLAIM.search(f"{title}\n{brief}") is not None)
 
+    missing += check_own_verdicts(found, body, missing, head, carry)
+
     collapsed = len(COLLAPSED.findall(body_html or ""))
     if collapsed:
         missing.append(f"Visible sections: {collapsed} collapsed <details> in body_html (add open)")
@@ -1751,6 +1996,7 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
     missing += check_after_deploy(body, changed)
     missing += check_images(body, body_html)
     missing += check_mobile(body)
+    missing += check_small_phones(body)
     missing += check_phone_images(body)
     missing += check_image_widths(body)
     if unresolved:
@@ -1894,6 +2140,39 @@ def check_mobile(body):
     return rows
 
 
+PHONE_SIZES = ("320x568", "360x640", "375x667", "390x844", "402x874", "430x932")   # bin/visual-check.py --phones
+PHONES_LINE = re.compile(r"^\s*(?:[-*]\s*)?\**Phones checked\**\s*:\**(.*)$", re.I | re.M)
+PHONES_HELP = "run python3 ~/.agents/bin/visual-check.py <page> --phones --against <the page on main> and post its last line"
+
+
+def check_small_phones(body):
+    """A FAIL row when the body posts media and no line proves that every control of the changed screens takes a tap on small
+    phones, in both engines. 25 Dec 2026: a headline lay over a close button at 320 wide, and pictures, "it is in the page" and a
+    green Chromium run all missed it. A native screen names its two simulators, the smallest supported one first."""
+    mask = prose_mask(body)
+    if NO_MOBILE.search(mask) or not (posted_images(body) or VIDEO.search(mask)):
+        return []
+    lines = [m.group(1) for m in PHONES_LINE.finditer(mask)]
+    if not lines:
+        return ["Small phones: no 'Phones checked:' line; " + PHONES_HELP]
+    rows = []
+    for line in lines:
+        native = re.match(r"\s*native\b", line, re.I)
+        sizes = set(re.findall(r"\b\d{3}x\d{3,4}\b", line))
+        taps, failing = re.search(r"\b(\d+) taps\b", line), re.search(r"\b(\d+)(?: of \d+ rows)? failing\b", line)
+        why = ("two simulator sizes are owed" if native and len(sizes) < 2 else
+               "sizes missing: " + ", ".join(s for s in PHONE_SIZES if s not in sizes) if not native and set(PHONE_SIZES) - sizes else
+               "WebKit and Chromium are both owed" if not native and not re.search(r"\bWebKit\b.*\bChromium\b|\bChromium\b.*\bWebKit\b", line) else
+               "no control was tapped" if not taps or not int(taps[1]) else
+               "it does not say how many rows fail" if not failing else
+               f"{failing[1]} failing" if int(failing[1]) else
+               "a control moved and nobody named why" if "NOT NAMED" in line else
+               "the page was not compared with main; say 'moved: new screen' for one main does not have" if re.search(r"\bnot compared\b", line) or not re.search(r"\bmoved:", line) else "")
+        if why:
+            rows.append(f"Small phones: {why}; {PHONES_HELP}")
+    return rows
+
+
 # Evidence carries across catch-up commits once Simon ordered the PR merged (2026-12-08: "after I tell you to merge
 # something ... you should [not] update the videos or screenshots in the PR. Like, that's just a waste of time").
 CATCH_UP_PATH = re.compile(r"(?:^|/)(?:tests?|__tests__|e2e|spec|fixtures|docs?|dev-docs|adr)/|[._-](?:test|spec)\.[a-z0-9]+$"
@@ -1993,23 +2272,15 @@ def finish_line_failures(repo,pr,head,root=None):
 
 
 def merge_ordered(repo, pr, root=None, head=None, classes=True):
-    """True when the project's decision ledger (bin/decision_ledger.py: signed lines logged only from Simon's typed
-    prompt) holds a pending, queued or executed merge decision bound to the PR, or a verified relay token for it."""
+    """The order's id (or the class order's row) when the project's decision ledger (bin/decision_ledger.py: signed lines logged only from Simon's typed
+    prompt) holds a pending, queued or executed merge decision bound to the PR, or a verified relay token for it; else False."""
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import decision_ledger
         root=decision_ledger.root_of(root or os.getcwd())
         standard=class_evidence_order(repo, pr, head, root) if classes and head else None
         if standard:return standard
-        import monitoring_only
-        if monitoring_only.origin_slug(root).lower() != repo.lower():
-            return bool(decision_ledger.relayed_for(str(pr), repo, head))
-        state = decision_ledger.replay(root)
-        if any(d["action"] == "merge" and d["pr"] == str(pr) and d["status"] in ("pending", "queued", "executed")
-               and decision_ledger.order_at_head(d, head) and not decision_ledger.orders_nothing(d.get("quote", "")) for d in state.values()):
-            return True
-        relay = decision_ledger.relayed_for(str(pr), repo, head)
-        return bool(relay and decision_ledger.order_at_head(state.get(relay["id"], relay), head))
+        return next((d["id"] for d in decision_ledger.merge_orders(root, repo, pr, head)), False)
     except Exception:
         return False
 
@@ -2021,6 +2292,22 @@ def merge_ordered(repo, pr, root=None, head=None, classes=True):
 EVIDENCE_ROWS = ("Verification runs", "Screenshots")
 # A missing text line his order also covers; the gate prints it and opens a row to add it after the merge.
 TEXT_LINE_ROWS = ("Money", "After-deploy check")
+# Money, access and data: no agent leaves one of these open, by row name and by the part a mixed row names (bin/merge_record.py waive).
+VALUE_ROWS = ("Money", "Price match", "Value safety", "Prod data", "Deploy safety", "Security")
+NO_AGENT_ROWS = VALUE_ROWS + ("His word",)
+# An open blocking result is a reader's "fix this": only that reader closes it, after reading again.
+VALUE_PARTS = ("Paid paths", "payment or entitlement path", "ship-verify-with-prod-data", "security-review")
+NO_AGENT_PARTS = VALUE_PARTS + ("open blocking result",)
+
+
+def value_rows(texts):
+    """The rows of money, access or data: the only ones his own merge order does not carry past a merge (bin/merge_record.py)."""
+    return [t for t in texts if t.split(":", 1)[0] in VALUE_ROWS or any(part in t for part in VALUE_PARTS)]
+
+def no_agent_rows(texts):
+    return [t for t in texts if t.split(":", 1)[0] in NO_AGENT_ROWS or any(part in t for part in NO_AGENT_PARTS)]
+
+
 FOUND, REGRESSED = "a posted scenario FAILED", "a posted regression check FAILED"
 SIMON_WALK = re.compile(r"^[ \t>*_-]*(?:walked by simon|simon(?:'|\u2019)s walk)\W{0,3}:\**\s*\S+(?:\s+\S+){2,}",
                         re.I | re.M)
@@ -2041,6 +2328,7 @@ def evidence_waiver(missing, body, ordered):
     waived = [m for m in missing if m.split(":", 1)[0] in EVIDENCE_ROWS and REGRESSED not in m and (seen or FOUND not in m)]
     waived += [m for m in missing if m == ROUNDS_OVER and not any(o.startswith("Review:") and o != m for o in missing)]
     waived += [m for m in missing if m.split(":", 1)[0] in TEXT_LINE_ROWS]
+    waived += [m for m in missing if m.startswith("Small phones: no 'Phones checked:' line")]   # missing, never a failing one
     return [m for m in missing if m not in waived], waived
 
 
@@ -2113,6 +2401,26 @@ def parse_patches(changed, lines):
     return patches
 
 
+COMPARE_FILES = 300  # GitHub lists at most this many files for a comparison, so a full list may be cut
+
+
+def own_files(repo, data, changed):
+    """The changed files a stacked PR brings itself. On a base that lags behind the default branch, GitHub also lists every file the
+    default branch brought in through a merge; those equal the default branch and are left out. A file the base branch changed itself
+    stays: the PR may take that change back, which also equals the default branch. Unread or cut off: nothing is left out."""
+    base = data.get("base") or {}
+    default, head = (base.get("repo") or {}).get("default_branch") or "", (data.get("head") or {}).get("sha") or ""
+    if not default or not head or base.get("ref") in (None, "", default):
+        return set(changed)
+    try:
+        ahead, below = (gh_lines("api", f"repos/{repo}/compare/{quote(default, safe='')}...{quote(end, safe='')}",
+                                 "--jq", ".files[] | .filename, (.previous_filename // empty)") for end in (head, base["ref"]))
+    except RuntimeError as exc:
+        print(f"pr-landing-gate: note {repo}: own files of the stacked PR not read ({exc}); every listed file counts", file=sys.stderr)
+        return set(changed)
+    return set(changed) if max(len(ahead), len(below)) >= COMPARE_FILES else set(changed) & (set(ahead) | set(below))
+
+
 def fetch(repo, pr):
     owner, name = repo.split("/", 1)
     data = gh("api", f"repos/{repo}/pulls/{pr}", "-H", "Accept: application/vnd.github.full+json")
@@ -2131,9 +2439,12 @@ def fetch(repo, pr):
     files = gh_lines("api", f"repos/{repo}/pulls/{pr}/files", "--paginate",
                      "--jq", f'.[] | select(.status | test("^({statuses})$")) | .filename')
     changed = gh_lines("api", f"repos/{repo}/pulls/{pr}/files", "--paginate", "--jq", ".[] | .filename, (.previous_filename // empty)")
+    own = own_files(repo, data, changed)
+    files, changed = [f for f in files if f in own], [f for f in changed if f in own]
     roots = gh_lines("api", f"repos/{repo}/contents", "--jq", '.[] | select(.type == "dir") | .name')
     patches = parse_patches(changed, gh_lines("api", f"repos/{repo}/pulls/{pr}/files", "--paginate",
                                               "--jq", ".[] | {filename, status, patch} | tojson"))
+    patches = {f: text for f, text in patches.items() if f in own}
     ignore, warning = installed_ignore(repo) if ships_native_app(roots) else ((), "")
     if warning:
         print(f"pr-landing-gate: note {repo}#{pr}: {warning}", file=sys.stderr)
@@ -2185,16 +2496,33 @@ def feedback_count(repo, pr):
     return len(reviews) + len(inline) + len(people)
 
 
-def record_result(repo, pr, head, missing):
-    """One row per run beside the event log: bin/pr_status.py shows the newest result at a head. Whoever runs the gate leaves it,
-    so a Sub-orchestrator's pass counts like the Orchestrator's (24 Dec 2026: two passed PRs read "no proof at this head")."""
+READER = re.compile(r"(Claude|OpenAI|Codex) reader: ([A-Za-z0-9_.-]+) head ([0-9a-f]{7,40}): "
+                    r"(SHIP|FIX|FAIL|BLOCKED|SKIPPED|TIMEOUT|EMPTY)(?:; output: ([^|\n]*))?", re.I)
+
+
+def reader_verdicts(body):
+    """Each reader's last line in the PR text: who, the verdict, on which commit, and where the report lies."""
+    last = {}
+    for who, ident, commit, verdict, where in READER.findall(re.sub(r"[*`]", "", prose_mask(body or "", strip_inline=False))):
+        last[who.casefold(), ident] = {"who": f"{who} {ident}", "verdict": verdict.upper(), "head": commit.lower(), "where": where.strip()}
+    return list(last.values())
+
+
+def record_result(repo, pr, head, missing, branch="", body="", waived=(), ordered=None):
+    """One row per run in the record bin/merge_record.py owns: bin/pr_status.py shows the newest result at a head and a merge
+    reads it. Whoever runs the gate leaves it, so a Sub-orchestrator's pass counts like the Orchestrator's (24 Dec 2026: two
+    passed PRs read "no proof at this head")."""
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
-        import json
-        import orchestrator_log
-        row = {"at": orchestrator_log._now(), "repo": repo, "pr": pr, "head": head, "result": "FAIL" if missing else "PASS", "missing": len(missing)}
-        with open(Path(orchestrator_log.log_path()).with_name("landing-gates.jsonl"), "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(row) + "\n")
+        import merge_record
+        order = ordered.get("id") if isinstance(ordered, dict) else ordered
+        merge_record.add({"repo": repo, "pr": pr, "branch": branch, "head": head, "source": "gate", "result": "FAIL" if missing else "PASS",
+                          "missing": len(missing), "rows": merge_record.short(missing),
+                          # judged on the whole text, before the cut
+                          "seen": merge_record.short(m for m in missing if isinstance(m, Seen)),
+                          "red": merge_record.short(m for m in missing if isinstance(m, Seen) and not isinstance(m, Unproven)), "no_agent": merge_record.short(no_agent_rows(missing)),
+                          "readers": reader_verdicts(body),
+                          **({"waiver": {"by": "owner", "order": order if isinstance(order, str) else "", "rows": merge_record.short(waived)}} if waived else {})})
     except Exception as exc:  # the verdict stands without its row
         print(f"pr-landing-gate: result not recorded ({type(exc).__name__})", file=sys.stderr)
 
@@ -2338,7 +2666,9 @@ def main():
             if not_applicable:
                 print(f"pr-landing-gate: N/A {args.repo}#{args.pr} Acceptance: {not_applicable}")
             else:
-                missing += obligations.product_gate(os.getcwd(), args.repo, args.pr, head, body, acceptance_checks)
+                # Only a successful step counts as executed there, so a failed test reads the same as one that never ran.
+                missing += [Seen(m) if "missing trusted executed" in m else m
+                            for m in obligations.product_gate(os.getcwd(), args.repo, args.pr, head, body, acceptance_checks)]
         except (OSError, KeyError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             missing.append("Acceptance: product observation could not be armed: "+str(exc))
     for row in waived:
@@ -2353,7 +2683,7 @@ def main():
         except (OSError, KeyError, ValueError, subprocess.SubprocessError) as exc:
             opened = f"NO row could be opened ({exc}); add the line yourself after the merge"
         print(f"pr-landing-gate: WAIVED {args.repo}#{args.pr} {row} ({why}; add it to the PR text after the merge: {opened})")
-    record_result(args.repo, args.pr, head, missing)
+    record_result(args.repo, args.pr, head, missing, branch, body, waived, ordered)
     for row in missing:
         print(f"pr-landing-gate: FAIL {args.repo}#{args.pr} {row}")
     if missing:

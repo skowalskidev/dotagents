@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
 """Tests for bin/finish_time.py: what it learns from the heavy steps of a machine and what it makes of it."""
+import contextlib
+import io
 import json
+import os
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import finish_time as ft
@@ -70,6 +76,126 @@ class Estimate(unittest.TestCase):
     def test_nothing_measured_gives_equal_machines(self):
         got = ft.estimate({'a': dict(cores=4), 'b': dict(cores=8)})
         self.assertEqual(got['a'], got['b'])
+
+
+class Timetable(unittest.TestCase):
+    TIMES = {'ci': (9, 480), 'deploy': (5, 300)}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        env = mock.patch.dict(os.environ, AGENT_STEP_TIMES=str(Path(self.tmp.name) / 'steps.jsonl'), AGENT_LOCAL_CAPACITY_STATE=self.tmp.name)
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_steps_in_a_row_add_up_and_steps_side_by_side_count_once(self):
+        self.assertEqual(ft.timetable(['ci', 'deploy'], times=self.TIMES)[1:], (780, []))
+        self.assertEqual(ft.timetable(['ci+review=20', 'deploy'], times=self.TIMES)[1], 1500)
+        lines, _, unknown = ft.timetable(['ci+film', 'review=20'], times=self.TIMES)
+        self.assertEqual((unknown, lines), (['film'], ['ci: 8 min (measured, 9 runs)', 'review: 20 min (guess)']))
+
+    def test_a_step_is_learned_once_and_only_from_enough_runs(self):
+        for i in range(2):
+            self.assertTrue(ft.note_step('ci', 'sha%d' % i, 400 + i, NOW))
+        self.assertEqual(ft.step_times(NOW), {})
+        self.assertFalse(ft.note_step('ci', 'sha1', 9999, NOW), 'the same head was counted twice')
+        self.assertFalse(ft.note_step('ci', 'odd', -5, NOW))
+        ft.note_step('ci', 'sha2', 900, NOW)
+        self.assertEqual(ft.step_times(NOW), {'ci': (3, 401)})
+        self.assertEqual(ft.step_times(NOW + 15 * 86400), {}, 'times of last month still counted')
+        with mock.patch.dict(os.environ, AGENT_STEP_TIMES='/dev/null/none'):
+            self.assertFalse(ft.note_step('ci', 'x', 5), 'a log that cannot be written stopped the caller')
+
+    def run_at(self, minutes, *more):
+        for i in range(3):
+            ft.note_step('ci', 's%d' % i, 480)
+        out = io.StringIO()
+        at = time.strftime('%H:%M', time.localtime(time.time() + minutes * 60))
+        with contextlib.redirect_stdout(out):
+            code = ft.main(['timetable', 'ci', 'review=12', '--at', at, *more])
+        return code, out.getvalue()
+
+    def test_a_promise_past_twice_the_sum_names_what_holds_it(self):
+        self.assertEqual(self.run_at(30)[0], 0)
+        code, text = self.run_at(300)
+        self.assertEqual(code, 1, text)
+        self.assertIn('times the sum', text)
+        code, text = self.run_at(300, '--held-by', 'store review: Apple decides')
+        self.assertEqual(code, 0, text)
+        self.assertIn('held by store review', text)
+
+    def test_a_promise_is_kept_and_a_second_slip_is_called_out(self):
+        self.assertFalse(ft.promised('501', NOW + 3600, NOW))
+        for i, minutes in enumerate((60, 120, 180)):
+            self.assertEqual(ft.note_promise('501', NOW + minutes * 60, 780, now=NOW + i), i == 2, minutes)
+        self.assertTrue(ft.promised('501', NOW + 181 * 60, NOW + 5))
+        self.assertFalse(ft.promised('501', NOW + 300 * 60, NOW + 5))
+        self.assertFalse(ft.promised('502', NOW + 180 * 60, NOW + 5))
+        self.assertFalse(ft.promised('501', NOW + 180 * 60, NOW + 7 * 3600), 'a promise of this morning still counted')
+        self.assertFalse(ft.note_promise('501', NOW + 100 * 60, 780, now=NOW + 9), 'an earlier time is no slip')
+        self.assertEqual(ft.far_promises(NOW - 60, NOW + 60), (4, 4))
+        self.assertNotIn('promise', ft.step_times(NOW + 60))
+        code, text = self.run_at(25, '--pr', '#601')
+        self.assertEqual((code, ft.far_promises(time.time() - 60)), (0, (0, 1)), text)
+
+    def test_tests_github_can_run_go_there(self):
+        top = Path(self.tmp.name) / 'app'
+        flow = top / '.github/workflows/deploy.yml'
+        flow.parent.mkdir(parents=True)
+        for argv in (['init', '-q', '-b', 'fix/a'], ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'x']):
+            subprocess.run(['git', '-C', str(top), *argv], check=True)
+        route = lambda *words: ft.on_github(words, str(top))
+        flow.write_text('on:\n  workflow_dispatch:\njobs:\n  a:\n    run: npm test\n')
+        self.assertEqual(route('npm', 'test'), '', 'an extra run nobody gets anyway was asked for')
+        flow.write_text('on:\n  pull_request:\njobs:\n  a:\n    run: node check-title.mjs\n')
+        self.assertEqual(route('npm', 'test'), '', 'its checks for a pull request hold no test')
+        flow.write_text('on:\n  pull_request:\njobs:\n  a:\n    run: npm test && npx tsc\n')
+        for words in (('npm', 'test'), ('--', 'npx', 'tsc', '--noEmit'), ('deno', 'test', '-A')):
+            self.assertIn('deploy.yml runs them for this pull request anyway', route(*words), words)
+            self.assertNotIn('workflow run', route(*words))
+        (top / 'all.sh').write_text('npx vitest run\n')
+        (top / 'walk.sh').write_text('npx vitest run\nnpx playwright test walk\n')
+        self.assertIn('deploy.yml', route('bash', 'all.sh'))
+        for words in (('bash', 'walk.sh'), ('npx', 'vitest', 'run', 'src/a.test.ts'), ('deno', 'test', '-A', 'jobs/paid.sqlcheck.ts'), ('npm', 'ci'), ('supabase', 'db', 'test'), ('bash', 'gone.sh')):
+            self.assertEqual(route(*words), '', words)
+        for words in (('npx', 'tsc', '-p', 'tsconfig.typecheck.json'), ('npx', 'tsc', '--noEmit', 'tsconfig.typecheck.json'), ('npx', 'vitest', '--config', 'vitest.typecheck.config.ts'),
+                      ('npx', 'vitest', 'run', 'vitest.typecheck.config.ts'), ('npx', 'vitest', '-c', 'all.check.ts'), ('npx', 'vitest', '--config=all.check.ts'),
+                      ('npx', 'vitest', '--project', 'all.check.ts'), ('npx', 'tsc', '-p', 'all.check.ts')):
+            self.assertIn('deploy.yml', route(*words), 'a whole run with its settings file: %s' % (words,))
+        for name in ('a.check.ts', 'a.sqlcheck.tsx', 'a.check.mjs', 'a.check.js', 'a.check.py'):
+            self.assertEqual(route('npx', 'vitest', '-c', 'vitest.config.ts', name), '', name)
+        self.assertEqual(ft.on_github(('npm', 'test'), self.tmp.name), '', 'a folder without a repository')
+
+    def test_a_web_build_there_never_stands_for_an_android_build(self):
+        top = Path(self.tmp.name) / 'app'
+        flow = top / '.github/workflows/deploy.yml'
+        flow.parent.mkdir(parents=True)
+        subprocess.run(['git', 'init', '-q', str(top)], check=True)
+        gradle = (('android/gradlew', '-p', 'android', ':app:assembleDebug'), ('./gradlew', 'testDebugUnitTest'), ('gradle', 'build'), ('pytest', '-q'))
+        web = 'on:\n  pull_request:\njobs:\n  a:\n    run: npm run build && npm test\n'
+        for said in (web, web + '    # gradle and pytest run elsewhere\n'):
+            flow.write_text(said)
+            for words in gradle:
+                self.assertEqual(ft.on_github(words, str(top)), '', words)
+            self.assertIn('deploy.yml', ft.on_github(('npm', 'run', 'build'), str(top)))
+        flow.write_text(web + '  b:\n    run: ./gradlew build && pytest\n')
+        for words in gradle:
+            self.assertIn('deploy.yml', ft.on_github(words, str(top)), words)
+
+    def test_the_first_items_are_counted_apart(self):
+        rows = [dict(time=NOW - 60, event='result', result=0, wait_seconds=w, hold_seconds=h, **p)
+                for w, h, p in ((90, 300, {'place': 0}), (500, 200, {'place': 2}), (700, 500, {}))]
+        log = Path(self.tmp.name) / 't.jsonl'
+        log.write_text(''.join(json.dumps(r) + '\n' for r in rows))
+        self.assertEqual(ft.summary(log, NOW)['first'], [90, 500, 1000])
+        log.write_text(json.dumps(rows[2]) + '\n')
+        self.assertNotIn('first', ft.summary(log, NOW))
+
+    def test_a_priority_order_gets_the_measured_times_and_other_prompts_nothing(self):
+        for words in ('prio the gift test please', 'this is no 1 priority above all else', 'put the banner first', 'it shouldn\u2019t take that long', 'fix it ASAP'):
+            self.assertIn('ci 8 min, deploy 5 min', ft.priority_line(words, self.TIMES), words)
+        for words in ('what is the first step?', 'show me all open pull requests', 'the first screen comes up slowly', '', None):
+            self.assertEqual(ft.priority_line(words, self.TIMES), '', words)
 
 
 if __name__ == '__main__':

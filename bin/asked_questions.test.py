@@ -209,7 +209,7 @@ class Keeping(unittest.TestCase):
         ob.store_add(self.root, dict(t="close", id=row["id"], ts=T0 + 3 * DAY + 200, evidence="withdrawn: the page was published by API"))
         self.list, self.replies = "", [dict(t=T0, sid="chat", text=Acts.SIGN_IN)]
         aq.keep(self.root, now=T0 + 3 * DAY + 300)
-        self.assertEqual(self.act()["state"], "closed", "withdrawn, so it leaves")
+        self.assertEqual(self.act()["state"], "withdrawn", "withdrawn, so it leaves")
         self.assertFalse([l for l in aq.daily(self.root, T0 + 5 * DAY) if row["id"] in l])
 
     def test_his_reply_words_end_an_act_and_a_workers_blocked_report_opens_one(self):

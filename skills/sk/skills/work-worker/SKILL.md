@@ -28,12 +28,16 @@ failure never makes a worker invisible. TEST: a remote worker's report reaches i
 parent without changing Remote Control, copying credentials or granting broad inbound access.
 DO use `references/tldr-report-formats.md` § PR status block's substantive-state rule in worker
 reports too; routine base refresh belongs only in the ending FYI, never the report's verdict.
-DO ask the parent for missing authority; perform merges or writes only within the task's existing authorization. Preserve other sessions' files, refs and processes.
+DO decide what the table gives your level alone, and ask the parent for the rest (`agent_roles.py decides worker`). DO ask the parent for missing authority; perform merges or writes only within the task's existing authorization. Preserve other sessions' files, refs and processes.
 DO stop and ask the parent when a safety check says STOP or refuses a value. DON'T carry the same value or action past it by another setting, tool or file. TEST: the parent's message about it comes before the next step, never first in the end report (the fix for a refused value passed through a second setting and named only at the end).
 
 ## File operations
 
 Worker file operations: inspect exact task-owned targets before cleanup. Use literal delete paths or quote EVERY variable expansion as "${VAR:?}" (for example, rm -f "${OUT:?}"/*.png). An unset or empty variable must abort. Follow references/code-best-practices.md, Agent-written shell. Keep native permissions active; never approve a prompt, widen permissions or retry a denied write/delete through another tool.
+
+DO delete your temporary files as soon as their data is safe, by exact path, in a command that does nothing else: `references/code-best-practices.md`, Agent-written shell.
+
+DO write a file whose text holds backticks with Edit or Write, and run its test as a command of its own. DON'T pass it through a heredoc: Claude Code's delete check can misread it, and the command is refused after two minutes.
 
 ## Finish
 
@@ -43,6 +47,6 @@ DO preserve the result on its authorized remote, or deliver a durable patch and 
 
 DO write the report to `~/.local/state/agents/worker-reports/<your name>.md`, or the parent's authorized fallback if native permissions deny it. Include open work, reasons, next steps and durable proof paths. Report `done, preserved: <sha | PR link | patch>, learned: <session id>` only when nothing remains. The parent verifies preservation and learning before ending the worker.
 
-## Quiet-report policy and audit
+## Quiet reports
 
-DO start a report with `REPORT: <kind>`, a kind from `contracts/agent_roles.json` `messages.kinds`, and keep the native reporting path while `messages.quiet_reports.enabled` is false: the audit only counts. The policy, its switch and its reversal: `references/parallelization.md` § Quiet-report comparison.
+DO start a report with `REPORT: <kind>`, a kind from `contracts/agent_roles.json` `messages.kinds`: the counter reads it, and your report goes out at once. Only an area lead's messages to its Orchestrator wait for a summary. The policy, its switch and its reversal: `references/parallelization.md` § Quiet reports.

@@ -38,12 +38,14 @@ class Flow(unittest.TestCase):
         self.login_status='idle'
         self.login_turn=0
         self.trusted=True
+        self.quiet={}
         for obj,name,opts in [
                 (login.quota_resume,'state',{'return_value':self.dir}),
                 (login.machine_allocator,'herdr_machines',{'return_value':[{'name':'box','state':'connected'}]}),
                 (login.subscription_balance,'load_subs',{'return_value':[{'provider':'anthropic','account':x} for x in (A,B)]}),
                 (login.boundaries,'identity',{'return_value':IDENT}),
                 (login,'call',{'side_effect':self.call}),
+                (login.machine_allocator,'left_alone',{'side_effect':lambda:self.quiet}),
                 (login.time,'sleep',{'return_value':None})]:
             mock=patch.object(obj,name,**opts)
             mock.start()
@@ -471,6 +473,59 @@ echo '{"loggedIn":true,"email":"new@example.test","authMethod":"claude.ai"}'
         with patch.object(login,'sign_in',return_value=0) as signed:
             self.assertEqual(login.main(['profile','mine']),0)
         signed.assert_called_once_with('mine')
+
+    def test_a_switch_moves_one_profile_and_says_who_still_has_to_follow(self):
+        qr=login.quota_resume
+        own=str(self.dir/'own')
+        ident={'profiles':{'shop':{'emails':[A,B],'class':'work'},'mine':{'emails':['me@home.test'],'logins':{'claude':own},'class':'personal'}}}
+        signed={'':A,own:'me@home.test'}
+        room=dict(seven_day=dict(pct=40.0,resets_at=2*10**9))
+        logged=[]
+        def go(name,address,lands=None,also=(),windows=room,ident=ident):
+            signed.update({'':A,own:'me@home.test'})
+            cmds=[]
+            def run(cmd,**kw):
+                cmds.append(cmd)
+                if cmd[2]=='login':
+                    signed['']=lands or address
+                    signed.update(also)
+                    return subprocess.CompletedProcess(cmd,0)
+                return subprocess.CompletedProcess(cmd,0,json.dumps(dict(loggedIn=True,email=signed[''])),'')
+            with patch.object(qr,'login_address',lambda folder=None:signed[folder or '']), patch.object(qr,'read_claude_meter',return_value=windows) as meter, \
+                    patch.object(qr,'soft_stop',return_value=None), patch.object(qr,'follow_login',return_value=[({},0)]) as follow, \
+                    patch.object(qr,'sessions_behind',return_value=[('s1','t1'),('s2','t9'),('s3','')]), \
+                    patch.object(qr,'log_login',lambda kind,**f:logged.append((kind,f))), \
+                    patch.object(login,'call',return_value=dict(terminals=[dict(address='t1',state='live'),dict(address='t9',state='ended')])), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                rc=login.switch(name,address,ident,run)
+            return rc,out.getvalue(),[c for c in cmds if c[2]=='login'],meter.call_count,[c.args for c in follow.call_args_list]
+        rc,out,logins,meters,followed=go('shop',B.upper())
+        self.assertEqual((rc,logins,meters,followed),(0,[['claude','auth','login','--email',B]],1,[('',)]))
+        self.assertIn('40% used',out)
+        self.assertEqual(logged,[('login-switch',dict(others_changed=0,moved=1,behind=1,meter=True))])
+        self.assertIn('1 waiting session(s) now go on at once',out)
+        self.assertIn('old login: t1;',out)
+        self.assertEqual(go('shop',A)[0::2][:2],(0,[]),'already there: no sign-in')
+        for name,address in (('shop','me@home.test'),('mine',B),('nobody',B),('shop',None)):
+            self.assertEqual(go(name,address)[0::2][:2],(2,[]),(name,address))
+        self.assertEqual((go('shop',B,lands=A)[0],go('shop',B,lands=A)[4]),(1,[]),'he picked the old one again')
+        rc,out,_,_,followed=go('shop',B,also={own:B})
+        self.assertEqual((rc,followed,logged[-1]),(1,[],('login-switch',dict(others_changed=1))))
+        self.assertIn('mine',out)
+        both={'profiles':dict(ident['profiles'],twin={'emails':['t@home.test'],'class':'work'})}
+        self.assertEqual(go('shop',B,ident=both)[0::2][:2],(2,[]),'one folder for two profiles')
+        self.assertEqual(go('shop',B,windows={})[0],0,'no number yet stops nothing')
+
+    def test_one_machine_only(self):
+        rc,out=self.invoke('open','--account',B,'--on','here')
+        self.assertEqual({c[3] if '--on' in c else '' for c in self.calls if c[:2]==['hc','exec']},{''},out)
+        self.calls.clear()
+        self.assertEqual(self.invoke('open','--account',B,'--on','nowhere')[0],2)
+        self.assertFalse([c for c in self.calls if c[:2]==['hc','exec']])
+        self.quiet={'box':'quiet on his order'}
+        rc,out=self.invoke('open','--account',B)
+        self.assertIn('box | left alone: quiet on his order',out)
+        self.assertNotIn('box',[c[3] for c in self.calls if '--on' in c])
 
     def test_remote_probe_redacts_and_requires_trust(self):
         home=self.dir.resolve()

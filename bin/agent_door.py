@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Count agent messages by the shared report kinds; never refuse one in the count or save its text.
+"""Count agent messages by the shared report kinds; never refuse one in the count or save its text (bin/quiet_reports.py does).
 area_refusal() answers hooks/orchestrator-walk-guard.py: what the Orchestrator hands to an area instead of doing it.
 Orders and merge words come from the native parent; only native human input is Simon's.
 report --json exports aggregate counts only. --counts-only is an explicit safe fleet capability.
@@ -17,6 +17,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE))
 ROLES = HERE.parent/'contracts/agent_roles.json'
 LEADS = tuple(r['role'] for r in json.loads(ROLES.read_text())['roles'] if r['role'] != 'worker')
+NAMES = tuple(prefix+role for role in (*LEADS,'worker') for prefix in ('','config '))  # as name() writes them
 SHELLS = {'zsh','bash','sh','fish','dash','',None}
 CLIMB = 6
 # A read of the live system: one home for the count of the Orchestrator's day (bin/kpi.py) and the refusal below.
@@ -73,25 +74,42 @@ def name(agent) -> str:
     return ("config " if agent["scope"] == "config" else "") + agent["role"]
 
 
-def message_kind(text, definitions=None):
-    """Count explicit report labels; quotes/code do not create a kind, unknown never implies routine."""
+# A list mark, a heading, bold signs or an emoji before a label.
+DECORATION = re.compile(r'^(?:[-*+#_\s]|\d+[.)]\s|[^\w\s`>"\'\[(<$/~])+')
+
+
+def message_kind(text, definitions=None, opening=False):
+    """Count explicit report labels; quotes/code do not create a kind, unknown never implies routine. The first line needs only
+    the word ("READY #12", "done, preserved: ..."), a later one its colon. `opening` reads the first line alone."""
     from worker_liveness import NAMED
     try:
-        kinds=(table() if definitions is None else definitions)['kinds'];found=set();fence=None
+        kinds=(table() if definitions is None else definitions)['kinds'];found=set();fence=None;first=True
         for line in str(text).splitlines():
             line=line.strip()
             if line.startswith(('```','~~~')):
                 fence=None if fence == line[:3] else line[:3];continue
             if fence or line.startswith('>'):continue
             if line.startswith('[from ') and (tag:=NAMED.match(line)):line=line[tag.end():].strip()
+            line=DECORATION.sub('',line)
+            if not line:continue
             for kind,data in kinds.items():
+                if data.get('opening') and not first:continue
                 labels='|'.join(re.escape(v) for v in [kind,*data['labels']])
-                if re.match(r'(?i)^(?:REPORT:\s*)?(?:'+labels+r')(?:\s*:|\s*\||$)',line):found.add(kind)
+                if re.match(r'(?i)^(?:REPORT:\s*)?(?:'+labels+(r')\b' if first else r')[*_]*(?:\s*:|\s*\||$)'),line):found.add(kind)
+            first=False
+            if opening:break
         return max(found,key=lambda kind:kinds[kind]['priority']) if found else 'unknown'
     except (OSError,ValueError,KeyError,TypeError,AttributeError):return 'unknown'
 
 
-def check(address,text,sender=None,get=_get,now=None,source_at=None):
+def append(row):
+    """One text-free row of the message journal."""
+    folder=state_dir();folder.mkdir(mode=0o700,parents=True,exist_ok=True)
+    with open(os.open(folder/'messages.jsonl',os.O_WRONLY|os.O_CREAT|os.O_APPEND,0o600),'a',encoding='utf-8') as out:
+        out.write(json.dumps(row)+'\n')
+
+
+def check(address,text,sender=None,get=_get,now=None):
     """Count an observed outbound send. Identity/delivery uncertainty is not a refusal or a proved Top turn."""
     import agent_sends
     sender=sender or os.environ.get('HC_TERMINAL_ID','')
@@ -101,17 +119,9 @@ def check(address,text,sender=None,get=_get,now=None,source_at=None):
     try:rules=table()
     except (OSError,ValueError):rules={'kinds':{}}
     kind=message_kind(text,rules)
-    try:
-        from quiet_reports import audit
-        quiet=audit(kind,me,to,at,source_at,rules)
-    except Exception:
-        quiet=dict(decision='would_have_gone_through',minutes=None,actual_held=False,audit_unavailable=True)
     row=dict(at=at,sender=name(me) if me else '',recipient=name(to) if to else '',kind=kind,
-             verdict='counted',mode='count',identity_known=bool(me and to),hashes=agent_sends.digests(text),**quiet)
-    try:
-        folder=state_dir();folder.mkdir(mode=0o700,parents=True,exist_ok=True)
-        with open(os.open(folder/'messages.jsonl',os.O_WRONLY|os.O_CREAT|os.O_APPEND,0o600),'a',encoding='utf-8') as out:
-            out.write(json.dumps(row)+'\n')
+             verdict='counted',mode='count',identity_known=bool(me and to),hashes=agent_sends.digests(text))
+    try:append(row)
     except OSError:pass
     return ''
 
@@ -136,13 +146,74 @@ def leads(live) -> str:
     return ', '.join(f"{address} ({lead['area'] or lead['scope']})" for address, lead in sorted(live['subs'].items()))
 
 
+ACROSS = "This message goes to another profile."  # opens each refusal below
+
+
+def across_profiles(address, sender=None, get=_get, orchestrator=None) -> str:
+    """Why this message goes through the Orchestrators instead, or ''. Between two profiles only their Orchestrators talk; the config
+    area serves every profile, a parent and its own agents always talk, and a terminal that cannot be read refuses nothing."""
+    sender = sender or os.environ.get('HC_TERMINAL_ID', '')
+
+    def place(start):
+        """(labels, profile, scope, every parent above): a worker without the labels has those of the nearest agent above it."""
+        labels, profile, scope, above, at = {}, '', '', [], start
+        for step in range(CLIMB):
+            t = get(at) if at else {}
+            if not t.get('address'):
+                break
+            here = t.get('labels') or {}
+            labels = labels if step else here
+            profile, scope = profile or here.get('profile') or '', scope or here.get('scope') or ''
+            at = t.get('parent') or ''
+            above.append(at)
+        return labels, profile, scope, above
+    try:
+        (mine, from_, my_scope, over_me), (theirs, to, scope, over_them) = place(sender), place(address)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+        return ''
+    if not from_ or not to or from_ == to or 'config' in (scope, my_scope) and (scope == 'config' or theirs.get('role') == 'orchestrator'):
+        return ''
+    if address in over_me or sender in over_them or mine.get('role') == theirs.get('role') == 'orchestrator':
+        return ''
+
+    def lead(profile):
+        if orchestrator:
+            return orchestrator(profile)
+        import agent_roles
+        import boundaries
+        t = agent_roles.find(agent_roles.load(), 'orchestrator', profile=profile, owner=bool(boundaries.profiles().get(profile, {}).get('owner')))
+        return t['address'] if t else ''
+    try:
+        first = to if mine.get('role') == 'orchestrator' or my_scope == 'config' else from_
+        found = lead(first)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+        found = ''
+    way = (f"Send it to {found}, the Orchestrator of {first}" if found else
+           f"No Orchestrator of {first} is live; start it with agent_roles.py start orchestrator --cwd <a repo of {first}> and give it the message")
+    return (f"{ACROSS} {address} belongs to {to}, you to {from_}. {way}"
+            + ("; it gives the work to its own agents." if first == to else f"; it talks to the Orchestrator of {to}."))
+
+
+START = re.compile(r'(?:^|[;&|(\n])\s*(?:[\w]+=\S*\s+)*(?:python3\s+)?(?:\S*/)?(worker_launch\.py\s(?=[^;&|\n]*--name)|hc\s+run\s(?=[^;&|\n]*\b(?:claude|codex)\b))([^;&|\n]*)')
+
+
+def starts_worker(command) -> bool:
+    """A command that starts an agent below its caller. A start for another parent, a dry look and a name in a quoted text or a
+    written file are none; a new lead has its own command (agent_roles.py start)."""
+    from agent_sends import HEREDOC
+    plain = QUOTED.sub("''", HEREDOC.sub(' ', str(command or '')).replace('\\\n', ' '))
+    return any(not re.search(r'--(?:parent|help|dry-run)\b', m[2]) for m in START.finditer(plain))
+
+
 def area_refusal(tool, tool_input, cwd='', live=None) -> str:
     """Why the Orchestrator hands this on instead of doing it, or ''. It talks to Simon, the area leads and the Reviewer:
-    a message to another lead's worker, or a read of the live system, goes to the area. '' when the terminals cannot be
-    read, for an agent under no lead, and for a read while no lead of project work is live."""
+    a message to another lead's worker, a worker's start, or a read of the live system, goes to the area. '' when the
+    terminals cannot be read, for an agent under no lead or its own helper, and for a read or a start while no lead of
+    project work in its own profile is live."""
     command = str((tool_input or {}).get('command') or '')
     production = reads_production(tool, tool_input)
-    if not production and not (tool == 'Bash' and 'hc send' in command):
+    start = tool == 'Bash' and starts_worker(command)
+    if not production and not start and tool != 'SendMessage' and not (tool == 'Bash' and 'hc send' in command):
         return ''
     if live is None:
         import agent_roles
@@ -150,14 +221,23 @@ def area_refusal(tool, tool_input, cwd='', live=None) -> str:
     if not live or not live['subs']:
         return ''
     import agent_roles
-    if 'hc send' in command:
+    sent = []
+    if tool == 'SendMessage':
+        named = re.sub(r'\s*\[[^\]]*\]$', '', str((tool_input or {}).get('to') or ''))
+        sent = [a for a, t in live['terms'].items() if named and named in (a, t.get('name'))]
+    elif 'hc send' in command:
         import agent_sends
-        for to, _ in agent_sends.sends_in(command, cwd)[0]:
+        sent = [to for to, _ in agent_sends.sends_in(command, cwd)[0]]
+    if sent:
+        for to in sent:
             lead = agent_roles.area_of(to, live)
             if lead and to not in live['subs'] and to not in live['tops'] | live['reviewers'] and live['terms'].get(to, {}).get('live'):
                 return (f"{to} works for {lead} ({live['subs'][lead]['area'] or live['subs'][lead]['scope']}). "
                         f"Tell {lead}: it answers for that work and gives its workers one order.")
-    project = {**live, 'subs': {a: s for a, s in live['subs'].items() if s['scope'] != 'config'}}
+    mine = live['me'].get('profile')
+    project = {**live, 'subs': {a: s for a, s in live['subs'].items() if s['scope'] != 'config' and s.get('profile') == mine}}
+    if start and project['subs']:
+        return f"a worker is started by the lead of its area, which then answers for it. Give the task to: {leads(project)}."
     if production and project['subs']:
         return f"a read of the live system belongs to the area that owns the change. Ask its lead for the answer: {leads(project)}."
     return ''
@@ -183,6 +263,7 @@ def counts(days,now=None):
     if data is None:return [dict(kind='unobserved-source',count=1,worker_to_top=0,sub_to_top=0,unknown_identity=1)]
     by={};known=set(table().get('kinds',{}))
     for row in data:
+        if row.get('verdict') in ('refused','note'):continue  # never sent, or a remark on a counted send; bin/quiet_reports.py report counts it
         kind=row.get('kind') or 'unknown'
         if kind not in known:kind='unknown'
         got=by.setdefault(kind,dict(kind=kind,count=0,worker_to_top=0,sub_to_top=0,unknown_identity=0))
@@ -195,11 +276,12 @@ def counts(days,now=None):
 
 def _elsewhere(days):
     """Request aggregates only; an old peer rejects --counts-only before it can export raw rows."""
+    import machine_allocator
     from agent_sends import _remotes
     out=[];silent=0;known=set(table()['kinds'])|{'unknown','unavailable-machines','unobserved-source'}
     for machine in _remotes():
         try:
-            result=subprocess.run(['hc','exec','--on',machine,'--timeout','20','bash','-lc',
+            result=machine_allocator.run_hc(['hc','exec','--on',machine,'--timeout','20','bash','-lc',
                                    f'python3 ~/.agents/bin/agent_door.py report --days {days:g} --counts-only --json'],capture_output=True,text=True,timeout=30)
             data=json.loads(result.stdout) if result.returncode==0 else None
             if not isinstance(data,list) or any(set(r)!={'kind','count','worker_to_top','sub_to_top','unknown_identity'} or r['kind'] not in known or any(type(r[k]) is not int or r[k]<0 for k in r if k!='kind') for r in data):raise ValueError('unknown aggregate schema')

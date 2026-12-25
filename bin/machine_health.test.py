@@ -16,6 +16,7 @@ class Health(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.env = patch.dict(os.environ, AGENT_MACHINE_HEALTH_STATE=self.tmp.name, AGENT_MACHINE_HEALTH='on',
+                              AGENT_ORCHESTRATOR_LOG=str(Path(self.tmp.name) / 'log.jsonl'),
                               AGENT_MACHINE_REGISTRY=str(Path(self.tmp.name) / 'machines.json'))
         self.env.start()
         self.addCleanup(self.env.stop)
@@ -65,6 +66,16 @@ class Health(unittest.TestCase):
         self.assertEqual(len(report['observed_findings']), 1)
         self.assertEqual(len(report['suppressed_findings']), 1)
         self.assertEqual(obligation.call_args.args[-1], [])
+
+    def test_each_pass_writes_the_hours_since_the_one_before(self):
+        # No pass ran for seven hours on 25 Dec 2026 and no number said so.
+        for at in (100000, 100000 + 7.25 * 3600):
+            with patch.object(h.status, 'fleet', return_value={}), patch.object(h.status, 'save'), \
+                    patch.object(h, 'admission_findings', return_value=[]), patch.object(h, 'obligation', return_value=None), \
+                    patch.object(h.time, 'time', return_value=at):
+                h.run_check(self.tmp.name)
+        rows = [json.loads(line) for line in Path(os.environ['AGENT_ORCHESTRATOR_LOG']).read_text().splitlines()]
+        self.assertEqual([r['gap_h'] for r in rows if r['t'] == 'health-pass'], [None, 7.25])
 
     def test_expired_changed_and_unmeasured_identities_alert_again(self):
         row = self.review_row()
@@ -120,6 +131,23 @@ class Health(unittest.TestCase):
         with patch.object(h.subprocess, 'Popen', return_value=Child()) as launch, patch.object(h.time, 'time', return_value=108000):
             h.start_due(self.tmp.name, 't2')
         self.assertEqual(launch.call_count, 1)
+
+    def test_a_read_only_pass_never_takes_the_cleanup_turn(self):
+        # 25 Dec 2026: the five-minute watch would have won the shared two hours nearly every time, and no cleanup would have run.
+        def due(at, **kw):
+            with patch.object(h.subprocess, 'Popen') as launch, patch.object(h.time, 'time', return_value=at):
+                launch.return_value.pid = 987654
+                h.start_due(self.tmp.name, 't2', **kw)
+            return [('--cleanup' in c.args[0]) for c in launch.call_args_list]
+        self.assertEqual(due(100000), [False])
+        self.assertEqual(due(100001, cleanup=True), [], 'never beside a running pass')
+        later = 100001 + h.RUN_BUDGET_S
+        self.assertEqual(due(later, cleanup=True), [True])
+        self.assertEqual(due(later + h.CADENCE_S), [False])
+        self.assertEqual(due(later + h.CADENCE_S + h.RUN_BUDGET_S, cleanup=True), [True], 'the read-only pass keeps the time of the last cleanup')
+        self.assertEqual(due(later + h.CADENCE_S + 2 * h.RUN_BUDGET_S, cleanup=True), [], 'once in two hours')
+        self.assertEqual(due(later + h.CADENCE_S + 3 * h.RUN_BUDGET_S, force=True), [False])
+        self.assertEqual(due(later + h.CADENCE_S + 4 * h.RUN_BUDGET_S, cleanup=True), [], 'a forced read-only pass does not forget the last cleanup')
 
     def test_forced_nightly_and_disabled_fixture(self):
         with patch.dict(os.environ, AGENT_MACHINE_HEALTH='off'), patch.object(h.subprocess, 'Popen') as launch:
@@ -229,6 +257,11 @@ class Health(unittest.TestCase):
             h.obligation(self.tmp.name, 't2', issues)
             self.assertEqual(h.obligation(self.tmp.name, 't2', []), 'machine-health')
         add.assert_not_called()
+        with patch.object(obligations, 'store_state', return_value=({'machine-health': dict(previous, state='withdrawn')}, {})), \
+                patch.object(obligations, 'store_add') as add:
+            self.assertIsNone(h.obligation(self.tmp.name, 't2', []))
+            h.obligation(self.tmp.name, 't2', issues)
+        self.assertEqual(add.call_count, 1, 'a withdrawn incident that comes back is a new one')
 
     def test_heartbeat_fires_only_for_driving_session(self):
         import obligations as ob

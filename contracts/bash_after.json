@@ -1,0 +1,54 @@
+{
+  "handlers": [
+    {
+      "type": "command",
+      "command": "$HOME/.agents/hooks/intent-ledger.sh push",
+      "timeout": 5
+    },
+    {
+      "type": "command",
+      "command": "$HOME/.agents/hooks/config-branch-gate.py",
+      "timeout": 5
+    },
+    {
+      "type": "command",
+      "command": "$HOME/.agents/hooks/check-cache-guard.py",
+      "timeout": 10
+    },
+    {
+      "type": "command",
+      "command": "$HOME/.agents/bin/decision_ledger.py hook",
+      "timeout": 5
+    },
+    {
+      "type": "command",
+      "command": "$HOME/.agents/bin/session-reaper.py hook",
+      "timeout": 5
+    },
+    {
+      "type": "command",
+      "command": "$HOME/.agents/bin/quota_resume.py hook",
+      "timeout": 5
+    },
+    {
+      "type": "command",
+      "command": "$HOME/.agents/bin/worker_liveness.py delivery-hook",
+      "timeout": 10
+    },
+    {
+      "type": "command",
+      "command": "$HOME/.agents/hooks/connector-first-guard.py",
+      "timeout": 10
+    },
+    {
+      "type": "command",
+      "command": "$HOME/.agents/bin/machine_allocator.py event",
+      "timeout": 5
+    },
+    {
+      "type": "command",
+      "command": "$HOME/.agents/bin/obligations.py hook",
+      "timeout": 5
+    }
+  ]
+}

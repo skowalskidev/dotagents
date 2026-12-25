@@ -92,7 +92,8 @@ with tempfile.TemporaryDirectory() as d:
             ("a timeout with a unit", "timeout 8s herdr-app do space.next"), ("a pane split where he is", "herdr-app do pane.split:right"),
             ("a terminal opened as a tab", """herdr-app do terminal.open '{"place":"tab"}'"""),
             ("through xargs", "ls out/*.png | xargs open"), ("through find", "find out -name '*.png' -exec open {} \\;"),
-            ("a PR page in his browser", "gh pr view 12 --web"),
+            ("a PR page in his browser", "gh pr view 12 --web"), ("the short flag", "gh pr view 12 -w"),
+            ("a run in his browser", "gh run view 5 -w"), ("a list in his browser", "gh run list --web"),
             ("a process made frontmost", """osascript -e 'tell application "System Events" to set frontmost of process "Safari" to true'"""),
             ("an osascript heredoc", "osascript <<'E'\ntell application \"Safari\" to activate\nE"),
             ("open in code", """python3 -c "import subprocess; subprocess.run(['open', 'a.pdf'])" """),
@@ -118,7 +119,8 @@ with tempfile.TemporaryDirectory() as d:
             ("a search over ssh", "ssh box 'grep -rn open src'"), ("an edit that names the call", """python3 - <<'E'\ns = s.replace('herdr-app do space.select', 'x')\nE"""),
             ("an exported throwaway window", "export HERDR_APP_HOME=/tmp/throwaway && herdr-app do space.next"),
             ("this test itself", f"python3 {Path(__file__).resolve()}"), ("a split of a named pane", "herdr-app do pane.split --direction right --pane p1"),
-            ("reading a PR", "gh pr view 12 --json title"), ("installing the theme", "herdr-app do layout.switch --name dark-night"),
+            ("reading a PR", "gh pr view 12 --json title"),
+            ("the runs of one workflow", "gh run list -w deploy.yml --limit 5"), ("installing the theme", "herdr-app do layout.switch --name dark-night"),
             ("code that only holds the word", """python3 - <<'E'\ns = s.replace("['open', 'closed']", "x")\nE"""),
             ("open behind, in code", """python3 -c "import subprocess; subprocess.run(['open', '-g', 'a.pdf'])" """),
             ("a script with no view call", "python3 plain.py"), ("the login tool behind", "python3 ~/.agents/bin/claude_login.py open"),
@@ -142,6 +144,11 @@ with tempfile.TemporaryDirectory() as d:
             ("a PR to open", [typed("open a pr in shopfront")], go, True),
             ("work on it", [typed("focus on the reviewer fix, and see if shopfront is green")], go, True),
             ("a login he asked for", [typed("log me in on every machine")], "python3 ~/.agents/bin/claude_login.py open --show", False),
+            ("a switch of subscription", [typed("switch the shop profile to the other sub")], "python3 ~/.agents/bin/claude_login.py open --show", False),
+            ("a switch to an address", [typed("ok switch shop to two@shop.test")], "python3 ~/.agents/bin/claude_login.py open --show", False),
+            ("a hand-over to an agent", [typed("switch this work to a sub-orchestrator")], "python3 ~/.agents/bin/claude_login.py open --show", True),
+            ("a button of that name", [typed("fix the switch account button")], "python3 ~/.agents/bin/claude_login.py open --show", True),
+            ("a switch of something else", [typed("switch the button to blue")], "python3 ~/.agents/bin/claude_login.py open --show", True),
             ("another one than he asked for", [typed("show me the orchestrator")], go, True),
             ("his complaint itself", [typed("Fix the herder layout such that it doesn't switch automatically between agents, "
                                             "so midway through me typing you switch me to a different view of the reviewer")], go, True),
@@ -174,6 +181,13 @@ def test_a_broken_guard_never_stops_a_command():
         check(p.returncode == 0 and not p.stdout, "passes: malformed payload " + raw[:40])
 
 
+def test_w_is_a_filter_only_when_gh_lists_runs():
+    # gh's own help: `run list -w` filters by workflow; -w opens the browser on every other command that has it.
+    check(not g.view_changes("gh run list -w deploy.yml --limit 5"), "passes: the runs of one workflow, read alone")
+    for command in ("gh run list -w deploy.yml --web", "gh run view 5 -w", "gh pr view 12 -w", "gh workflow view 3 -w"):
+        check(g.view_changes(command), "still denied: " + command)
+
+
 def test_code_that_only_quotes_the_call():
     quoted = "python3 - <<'E'\nfrom pathlib import Path\np = Path('x.py')\np.write_text(p.read_text().replace('a', \"\"\"subprocess.run(['open', url])\"\"\"))\nE"
     reads = "python3 - <<'E'\nrows = [l for l in open('notes.md')]\nprint(rows)\nE"
@@ -189,6 +203,7 @@ def test_code_that_only_quotes_the_call():
         check(g.view_changes(text), "still found: " + name)
 
 
+test_w_is_a_filter_only_when_gh_lists_runs()
 test_code_that_only_quotes_the_call()
 test_no_program_moves_his_view()
 test_a_broken_guard_never_stops_a_command()

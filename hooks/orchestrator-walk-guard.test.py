@@ -104,11 +104,12 @@ def area_contract():
 
         def call(command, session="orch", tool="Bash", **extra):
             return {"hook_event_name": "PreToolUse", "tool_name": tool, "session_id": session, "tool_input": {"command": command}, **extra}
-        for payload in (call('hc send w1 "go on"'), call("gcloud logging read x"), call("", tool="mcp__supabase__execute_sql")):
+        for payload in (call('hc send w1 "go on"'), call("gcloud logging read x"), call("", tool="mcp__supabase__execute_sql"),
+                        call('python3 ~/.agents/bin/worker_launch.py --name fix "go"'), dict(call("", tool="SendMessage"), tool_input={"to": "w1", "message": "go on"})):
             out = run(payload, state, **env)
             check(out.get("permissionDecision") == "deny" and "t4" in out["permissionDecisionReason"], f"handed to the lead: {payload} {out}")
         lines = log.read_text().splitlines()
-        check([json.loads(line)["kind"] for line in lines] == ["worker-message", "production-read", "production-read"],
+        check([json.loads(line)["kind"] for line in lines] == ["worker-message", "production-read", "production-read", "worker-start", "session-message"],
               f"each refusal is one row: {lines}")
         check(not any("go on" in line for line in lines), "a row holds no text")
         for payload in (call('hc send t4 "go on"'), call("git status"), call('hc send w1 "x"', session="other"),
@@ -117,7 +118,34 @@ def area_contract():
         check(run(call('hc send w1 "x"'), state, **env, AGENT_DELEGATED_WORKER="1") == {}, "a lead is a delegated worker and passes")
 
 
+def across_contract():
+    """26 Dec 2026: between two profiles only the Orchestrators talk, whichever agent sends and with whichever tool."""
+    fleet = {"a-top": {"role": "orchestrator", "profile": "a"}, "a-rev": {"role": "reviewer", "profile": "a"},
+             "b-top": {"role": "orchestrator", "profile": "b"}, "b-rev": {"role": "reviewer", "profile": "b"}}
+    with tempfile.TemporaryDirectory() as state:
+        (Path(state) / "orch").write_text("orchestrator\n")
+        hc = Path(state) / "hc"
+        hc.write_text("#!/usr/bin/env python3\nimport json, sys\nF = json.loads(%r)\nT = [{'address': a, 'name': a + '-name', 'agent': 'claude-code', 'labels': l} for a, l in F.items()]\n"
+                      "a = sys.argv[1:]\nif a[0] == 'get': print(json.dumps(next((t for t in T if t['address'] == a[1]), {})))\n"
+                      "else: print(json.dumps({'terminals': [t for t in T if '--label' not in a or a[a.index('--label') + 1] in [k + '=' + v for k, v in t['labels'].items()]]}))\n" % json.dumps(fleet))
+        hc.chmod(0o755)
+
+        def ask(me, to, tool="Bash", session="any"):
+            given = {"command": f'hc send {to} "look at this"'} if tool == "Bash" else {"to": to + "-name", "message": "look at this"}
+            return run({"hook_event_name": "PreToolUse", "tool_name": tool, "session_id": session, "tool_input": given}, state,
+                       HC_TERMINAL_ID=me, PATH=f"{state}:{os.environ['PATH']}", AGENT_ORCHESTRATOR_LOG=state + "/log.jsonl")
+        for me, to, session in (("a-top", "b-rev", "orch"), ("a-rev", "b-rev", "any"), ("a-rev", "b-top", "any")):
+            for tool in ("Bash", "SendMessage"):
+                out = ask(me, to, tool, session)
+                check(out.get("permissionDecision") == "deny" and "another profile" in out["permissionDecisionReason"], f"{me} to {to} by {tool}: {out}")
+        for me, to, session in (("a-top", "b-top", "orch"), ("a-rev", "a-top", "any"), ("a-top", "gone", "orch")):
+            check(ask(me, to, session=session) == {}, f"{me} to {to} passes")
+        rows = [json.loads(line) for line in (Path(state) / "log.jsonl").read_text().splitlines()]
+        check([(r["t"], type(r["way"])) for r in rows] == [("profile-refusal", bool)] * 6, f"each refusal leaves its row, a message that passes none: {rows}")
+
+
 area_contract()
+across_contract()
 
 print("\n".join("FAIL " + f for f in FAILS) or "orchestrator-walk-guard: PASS")
 sys.exit(1 if FAILS else 0)

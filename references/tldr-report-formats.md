@@ -299,6 +299,31 @@ DO write it as:
 3. A figure the reader needs gets its own bullet. DON'T pack figures into parentheses or chain two
    facts with "and"/"so" on one line.
 
+### His voice
+
+**DO write every message to a teammate, sent or drafted as Simon, in his voice: "friendly but not cringe and also informative".**
+- Casual and plain, the way a friendly colleague types: contractions, "so", "if you want".
+- Informative: what it is, why, the link, what happens next.
+- Not cringe: no emoji, no exclamation mark, no "happy to", no "whatever's easier", no praise or pep.
+- Not cold: DON'T send bare facts; say what they mean for the other person and leave them the choice.
+
+After he rewords a draft, show the new text and wait for his yes. Replies to him, PR texts, bot posts and customer
+texts keep their own rules.
+
+| Draft | His verdict |
+|---|---|
+| Someone asked for [feature] on Android. I have an Android phone, so I can complete it or hand it over to you. | too cold |
+| Hey! Someone asked for [feature] on Android :) I've got an Android phone, so I'm happy to finish it myself, or hand it over to you if you'd like to take it. Whatever's easier! | "that's cringe now" |
+
+```
+Hey, someone asked for [feature] on Android so I started a draft PR: [link]
+- The plan is to do it like the iPhone one and reuse your page code
+- I have an Android to test with so I can finish it, or you can take it over if you want
+```
+
+He approved the last one. TEST: `bin/outbound_message.py check` refuses the second and passes the last; a cold text passes it
+too, so read the draft for its tone yourself.
+
 **DO bind a relayed or bare send ask to Simon's own newest open ask first** (`bin/ask_binding.py bind`,
 `references/parallelization.md` § Agent roles): the draft answers only the asks it prints and cites one.
 **DO before drafting:** read the whole thread (every reply, file and image since the message you

@@ -480,8 +480,9 @@ def pending_path(address, text):
     return state_dir() / ('pending-' + hashlib.sha256((address + '\0' + text).encode()).hexdigest() + '.json')
 
 
-def dispatch(address, text, **kwargs):
-    """Pending receipts deduplicate retries. Recovery stays a normal native-reviewed command."""
+def dispatch(address, text, typed=False, **kwargs):
+    """Pending receipts deduplicate retries. Recovery stays a normal native-reviewed command. `typed`: an agent wrote this text
+    into a command, so the label rule of bin/quiet_reports.py holds; a program's own message always goes."""
     import atomic_file
     path = pending_path(address, text)
     try:
@@ -493,6 +494,11 @@ def dispatch(address, text, **kwargs):
     unnamed = [] if pending or kwargs.get('already_sent') else untagged_sender(text, to=address)
     if unnamed:
         return {'delivered': False, 'address': address, 'next': unnamed[0]}
+    if typed and not pending:
+        import quiet_reports
+        waits = quiet_reports.refusal(address, text)
+        if waits:
+            return {'delivered': False, 'refused': True, 'address': address, 'next': waits}
     import machine_allocator as alloc
     machine = alloc.machine_alias(alloc.read_registry(), address.rpartition('/')[0] or 'here')
     from contextlib import nullcontext
@@ -512,6 +518,10 @@ def dispatch(address, text, **kwargs):
             agent_door.check(address,text,get=metadata)
         except Exception:
             pass  # Counter failure cannot lose a send or its pending receipt.
+    if typed and not pending and (result.get('delivered') or result.get('pending')):
+        waiting = quiet_reports.settle(address, text, proved=bool(result.get('delivered') or result.get('receipt')))
+        if waiting:
+            result['kept_texts'] = waiting
     if result.get('pending'):
         at = pending.get('at', time.time())
         # Send age says nothing about progress. The shared observer owns WEDGED deadlines.
@@ -672,8 +682,9 @@ def lost_report(payload, run=subprocess.run, get=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_file.write_text(path, json.dumps({'to': lost[0][0], 'text': lost[0][1], 'at': time.time()}), mode=0o600)
     try:
-        marked = run(['hc', 'label', me, LOST + '=1', LOST_FILE + '=' + str(path)], capture_output=True, text=True,
-                     timeout=5).returncode == 0
+        import machine_allocator
+        marked = machine_allocator.run_hc(['hc', 'label', me, LOST + '=1', LOST_FILE + '=' + str(path)], run, capture_output=True, text=True,
+                                          timeout=5).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         marked = False
     return ('REPORT NOT DELIVERED to %s. %s Also write the whole report as your final message.' % (
@@ -702,12 +713,30 @@ def send_hook(payload):
         return lost_report(payload) if 'hc send' in command else ''
     if payload.get('hook_event_name') == 'PreToolUse' and 'hc send' in command:
         import agent_sends
-        sent, others = agent_sends.sends_in(command, payload.get('cwd') or '')
+        read, others = agent_sends.sends_read(command, payload.get('cwd') or '')
+        sent = [(to, text) for to, text, _ in read]
         unnamed = next((flag for to, text in sent for flag in untagged_sender(text, to=to)), '')
         if unnamed:
             return unnamed
+        import quiet_reports
+        waits = [why for to, text, computed in read for why in [quiet_reports.refusal(to, text, computed=computed)] if why]
+        if waits:  # before the note: a text that never left is no agent's message
+            return '\n'.join(waits) + ' Nothing of this command ran.'
         agent_sends.note(sent + [('', text) for text in others])  # first: it tells an agent's text from Simon's words
         count_sends(sent)
+    said, waiting = str(payload.get('tool_response') or ''), []
+    if payload.get('hook_event_name') == 'PostToolUse' and 'hc send' in command and not NOT_DELIVERED.search(said):
+        import agent_sends
+        import quiet_reports
+        sent = agent_sends.sends_in(command, payload.get('cwd') or '')[0]
+        # one receipt per send, or the kept texts stay kept: a background or silenced send proves nothing
+        waiting = [quiet_reports.settle(to, text, proved=len(re.findall(r'"turn"\s*:\s*\d', said)) >= len(sent),
+                                        transcript=str(payload.get('transcript_path') or '')) for to, text in sent]
+    return '\n'.join(filter(None, [*waiting[-1:], observed(payload, command)]))
+
+
+def observed(payload, command):
+    """What is known about the delivery of a standalone `hc send`."""
     try:
         tokens = shlex.split(command)
     except ValueError:
@@ -874,7 +903,7 @@ def main(argv: list) -> int:
             pass
         return 0
     if argv[:1] == ["send"] and len(argv) == 3:
-        result = dispatch(argv[1], argv[2])
+        result = dispatch(argv[1], argv[2], typed=True)
         print(json.dumps(result))
         return 0 if result["delivered"] else 1
     ap = argparse.ArgumentParser(prog="worker_liveness.py", description=__doc__.split("\n\n")[0])

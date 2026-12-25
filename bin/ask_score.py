@@ -149,9 +149,19 @@ def lists(case, asks):
     part = next((flat(p) for p in PART.split(case["text"]) if want in flat(p)), "")
     for a in asks:
         quote, about = flat(a["quote"]), set(flat(a["quote"] + " " + a["ask"]).split())
-        if want in quote or quote in want or quote in part and set(want.split()) <= about:
+        if want in quote or quote in want or quote in part and set(want.split()) <= about or covers(quote, want, part):
             return True
     return False
+
+
+def covers(quote, want, part):
+    """Whether this quote holds at least half of the wanted words at their own place in the same bullet or paragraph. 25 Dec 2026: a
+    request listed by the first half of its sentence in every run counted as lost, because the case kept the second half."""
+    def place(words):
+        found = re.search(rf"(?<!\S){re.escape(words)}(?!\S)", part) if words else None
+        return range(len(part[:found.start()].split()), len(part[:found.end()].split())) if found else range(0)
+    wanted = place(want)
+    return bool(wanted) and 2 * len(set(wanted) & set(place(quote))) >= len(wanted)
 
 
 def run_case(case, model):

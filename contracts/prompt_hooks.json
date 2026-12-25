@@ -86,7 +86,7 @@
     },
     {
       "type": "command",
-      "command": "$HOME/.agents/hooks/ready-claim-guard.py context",
+      "command": "$HOME/.agents/hooks/merge-record-guard.py context",
       "timeout": 8,
       "foreground": false
     },

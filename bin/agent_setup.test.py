@@ -1232,6 +1232,7 @@ class WorkerPageTests(unittest.TestCase):
                      'DO run end-of-session learning', 'DO write the report to', 'report `done, preserved:'):
             # The original permission and report wording stays in its one declared source.
             self.assertEqual(page.lower().count(rule.lower()), 1, rule)
+        self.assertEqual(page.count('by exact path, in a command that does nothing else'), 1)
         for relative, old in (
             ('bin/worker_launch.py', 'FILESYSTEM_BRIEF ='),
             ('references/parallelization.md', 'DO reply through the native Herdr reverse channel'),

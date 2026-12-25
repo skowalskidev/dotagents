@@ -180,9 +180,9 @@ CRITERIA: list[tuple[str, str]] = [
     ("capacity-timeout-guard-covers-background-queues-both-ways",
      "A capacity-gated task whose timeout ends before its summed queue and run budget, or a foreground call past 600 s, is rewritten to a background run with the needed timeout, a 2-hour budget is denied and sent detached, and foreground calls, adequate timeouts and named-only text pass."),
     ("orchestrator-never-waits-in-the-foreground",
-     "In an orchestrator session a foreground long wait (gh run watch, gh pr checks --watch, hc wait, a build, a test suite, a sleep over 10 s, a timeout over 60000 ms) is denied, the same call with run_in_background passes, and a delegated worker, a subagent and an unmarked session are unaffected."),
-    ("ready-claim-guard-holds-worker-ready-to-the-gate-record",
-     "A worker's hc send merge hand-back is denied unless its ledger holds a gate PASS at that exact head and the branch's tier, and the orchestrator's verify command gives the same verdict on a worker's ledger."),
+     "In an orchestrator session a foreground long wait (hc wait, a build, a test suite, a sleep over 10 s, a timeout over 60000 ms) is denied, the same call with run_in_background passes, and a delegated worker, a subagent and an unmarked session are unaffected; gh run watch, and gh pr checks --watch faster than every 60 s, are denied in every session and in the background too."),
+    ("a-merge-reads-the-record-of-its-check",
+     "A merge of a followed repository is refused unless the one record holds, for exactly the commit it names, a PASS at the branch's tier or a decision for every open row; his own waiver is checked against his logged order, and a worker's result is taken over by the same command."),
     ("long-running-routes-state-their-platform-limit",
      "A PR changing a backfill, replay or bulk route states its run time at production volume against the platform's limit, or chunking with bounded concurrency, in a Platform limit line the landing gate requires at every tier (Deploy safety check 5)."),
     ("formatter-scope-guard-denies-whole-tree-runs-both-ways",
@@ -330,6 +330,10 @@ CRITERIA: list[tuple[str, str]] = [
     ("structure-every-rule-is-indexed",
      "Every rules/*.md and references/*.md file on disk is named in CLAUDE.md, and every file "
      "CLAUDE.md names exists. A rule nobody is pointed at is a rule nobody follows."),
+    ("structure-every-rule-has-a-row",
+     "Every rule of CLAUDE.md, rules/ and the role skills, and every marked line of KPIS.md, has one row in "
+     "contracts/rule_map.json: its topic, owner page, enforcer, readers and step, each of them real. One "
+     "command brings the rows back after an edit."),
     ("structure-rules-stay-within-budget",
      "The always-on rules/ directory stays within a total byte budget. Instruction-following decays "
      "geometrically with instruction count, so unbounded rules make every rule weaker."),
@@ -477,7 +481,8 @@ CRITERIA: list[tuple[str, str]] = [
     ("bash-guards-run-from-one-start",
      "Before a Bash call the host starts hooks/bash-guards.sh and nothing else. It runs each guard of "
      "contracts/bash_guards.json in its own copy: a crash, a hang or a missing guard never takes another "
-     "guard's refusal away, and every failure is written down."),
+     "guard's refusal away, and every failure is written down. After a Bash call it starts hooks/bash-after.sh and "
+     "nothing else, which runs contracts/bash_after.json the same way."),
     ("routing-hooks-fire-for-the-tools-they-target",
      "Each settings.json matcher fires for the tool names it is meant to catch and stays off the ones "
      "it is not. This is the bug class that cost a whole session: a matcher that looks right and "
@@ -775,7 +780,8 @@ def hook_commands() -> list[str]:
 
     walk(settings().get("hooks", {}))
     walk(effective_hooks()["UserPromptSubmit"])
-    walk(json.loads(read("settings.json"))["hooks"]["PreToolUse"])  # the one Bash hook itself
+    for event in ("PreToolUse", "PostToolUse"):
+        walk(json.loads(read("settings.json"))["hooks"][event])  # the one Bash hook itself
     if "$HOME/.agents/hooks/bash-guards.sh" in out and '"$root/hooks/bash-guards.py"' in read("hooks/bash-guards.sh"):
         out.append("$HOME/.agents/hooks/bash-guards.py")  # started by it
     return out
@@ -832,6 +838,12 @@ def check_structure_every_rule_is_indexed() -> None:
         for m in re.finditer(rf"`{sub}/([a-z0-9-]+)\.md`", index):
             check(m.group(1) in on_disk,
                   f"CLAUDE.md points at {sub}/{m.group(1)}.md, which does not exist.")
+
+
+def check_structure_every_rule_has_a_row() -> None:
+    result = run(["/usr/bin/python3", str(ROOT / "bin" / "config_text.py"), "map", "--check", "--root", str(ROOT)])
+    check(result.returncode == 0, "contracts/rule_map.json does not fit the pages. Run "
+          f"`python3 bin/config_text.py map --refresh` in this checkout and commit the file.\n{result.stderr[-3000:]}")
 
 
 def check_structure_rules_stay_within_budget() -> None:
@@ -1156,7 +1168,7 @@ def check_runtime_asks_met_only_in_production() -> None:
     check("a merge" in process.split("### Prove every point", 1)[-1].split("###", 1)[0],
           "rules/process.md § Prove every point no longer rejects a merge as proof.")
     body = ref.split("## " + section, 1)[-1].split("\n## ", 1)[0] if ("## " + section) in ref else ""
-    for need in ("started AFTER the change", "live acceptance list", "runtime: open", "gh run watch",
+    for need in ("started AFTER the change", "live acceptance list", "runtime: open", "--any run:<id>",
                  "DON'T poll in a tight loop, install a cron", "2 consecutive failed production observations", "keep fixing authorized work", "TEST:"):
         check(need in body, f"planning-and-tracking.md § {section} lost: {need}")
     check("runtime clause still `open`" in ref.split("## Close the session", 1)[-1].split("\n## ", 1)[0],
@@ -1686,9 +1698,9 @@ def check_session_cleanup_learns_first() -> None:
     check(apps.returncode == 0, "bin/app_leftovers.test.py failed:\n" + apps.stdout[-2000:] + apps.stderr[-1000:])
     parking = run(["/usr/bin/python3", str(ROOT / "bin/session_park.test.py")])
     check(parking.returncode == 0, "bin/session_park.test.py failed:\n" + parking.stdout[-2000:] + parking.stderr[-1000:])
-    settings = json.loads((ROOT / "settings.json").read_text())
+    wired = settings()
     for event in ("SessionStart", "SessionEnd", "PostToolUse"):
-        cmds = [h.get("command", "") for g in settings["hooks"].get(event, []) for h in g.get("hooks", [])
+        cmds = [h.get("command", "") for g in wired["hooks"].get(event, []) for h in g.get("hooks", [])
                 if event != "PostToolUse" or g.get("matcher") == "Bash"]
         check(any(c.endswith("bin/session-reaper.py hook") for c in cmds), f"{event} does not start bin/session-reaper.py hook")
     for script in ("session-reaper.py", "session_learning.py"):
@@ -2326,10 +2338,12 @@ def check_routing_no_undeclared_trigger_collisions() -> None:
 
 
 def check_bash_guards_run_from_one_start() -> None:
-    for_bash = [h["command"] for g in json.loads(read("settings.json"))["hooks"]["PreToolUse"]
-                if re.search(g.get("matcher") or "Bash", "Bash") for h in g["hooks"]]
-    check(for_bash == ["$HOME/.agents/hooks/bash-guards.sh"],
-          f"PreToolUse starts more than hooks/bash-guards.sh for a Bash call: {for_bash}. Add a guard to contracts/bash_guards.json.")
+    for event, entry, catalog in (("PreToolUse", "hooks/bash-guards.sh", "contracts/bash_guards.json"),
+                                  ("PostToolUse", "hooks/bash-after.sh", "contracts/bash_after.json")):
+        for_bash = [h["command"] for g in json.loads(read("settings.json"))["hooks"][event]
+                    if re.search(g.get("matcher") or "Bash", "Bash") for h in g["hooks"]]
+        check(for_bash == ["$HOME/.agents/" + entry],
+              f"{event} starts more than {entry} for a Bash call: {for_bash}. Add a guard to {catalog}.")
     result = run(["python3", str(ROOT / "hooks/bash-guards.test.py")])
     check(result.returncode == 0, f"Bash guard runner regressions failed:\n{result.stdout[-2000:]}\n{result.stderr[-2000:]}")
 
@@ -2454,7 +2468,8 @@ def _declared_config_parts() -> set[str]:
     are excluded too: a per-user overlay (e.g. a real connectors/<project>.json created from the
     example) is not tracked config and carries no contract — only the tracked template does.
     """
-    parts: set[str] = {"CLAUDE.md", "settings.json", "KPIS.md", "contracts/prompt_hooks.json", "contracts/bash_guards.json"}
+    parts: set[str] = {"CLAUDE.md", "settings.json", "KPIS.md", "contracts/prompt_hooks.json", "contracts/bash_guards.json",
+                       "contracts/bash_after.json", "contracts/rule_map.json"}
     for pattern in ("rules/*.md", "references/*.md", "output-styles/*.md", "connectors/*.json",
                     "bin/*.sh", "bin/*.py", "bin/*.zsh", "bin/*.mjs", ".githooks/*",
                     "dotfiles/remote-box-*.sh", "dotfiles/herdr-*.sh", "dotfiles/agents-*.sh",
@@ -3276,21 +3291,21 @@ def check_orchestrator_never_waits_in_the_foreground() -> None:
     check(result.returncode == 0, f"Foreground-wait guard regressions failed:\n{result.stdout}\n{result.stderr}")
 
 
-def check_ready_claim_guard_holds_worker_ready_to_the_gate_record() -> None:
+def check_a_merge_reads_the_record_of_its_check() -> None:
     settings_cmds = [h.get("command", "") for g in settings().get("hooks", {}).get("PreToolUse", [])
                      if g.get("matcher") == "Bash" for h in g.get("hooks", [])]
-    check(any(c.endswith("hooks/ready-claim-guard.py") for c in settings_cmds),
-          "settings.json must wire hooks/ready-claim-guard.py on the Bash PreToolUse matcher.")
-    result = run(["python3", str(ROOT / "hooks/ready-claim-guard.test.py")])
+    check(any(c.endswith("hooks/merge-record-guard.py") for c in settings_cmds),
+          "settings.json must wire hooks/merge-record-guard.py on the Bash PreToolUse matcher.")
+    result = run(["python3", str(ROOT / "hooks/merge-record-guard.test.py")])
     check(result.returncode == 0,
-          f"Ready-claim guard regressions failed:\n{result.stdout}\n{result.stderr}")
+          f"Merge record regressions failed:\n{result.stdout}\n{result.stderr}")
     deploy = read("references/git-pr-deploy.md")
     check("approved or queued dependency's head" in deploy and "never wait for A to land" in deploy,
           "Available approved dependency code must be integrated before its PR lands.")
     par = read("references/parallelization.md")
     check("DO dispatch a dependent adaptation immediately" in par,
           "Worker briefs must dispatch approved dependency adaptations immediately.")
-    check("### Worker ready claims" in par and "ready-claim-guard.py verify" in par,
+    check("### Worker ready claims" in par and "merge_record.py take" in par and "merge_record.py waive" in par,
           "references/parallelization.md § Worker ready claims must hold the worker rule and the orchestrator's verify step.")
 
 
@@ -3460,7 +3475,7 @@ def check_allocator_sleep_quiet() -> None:
 
 def check_allocator_rebalance_measures_migration_cost() -> None:
     for test, args in (("machine_allocator.test.py", ["HardFilters", "PriorityPlacement", "LoadAndCapacity", "AgentCap",
-                                                      "RemoteFirstRefusals", "SoonestFinish"]),
+                                                      "RemoteFirstRefusals", "SoonestFinish", "PriorityHeavyHolds"]),
                        ("finish_time.test.py", []), ("work_queue.test.py", []), ("scheduled_tasks.test.py", []),
                        ("subscription_switch.test.py", [])):
         result = run(["/usr/bin/python3", str(ROOT / "bin" / test)] + args)
@@ -3476,7 +3491,7 @@ def check_allocator_one_priority_model_routes_live_work() -> None:
         return " ".join((ROOT / rel).read_text().split())
     for test, args in (("machine_allocator.test.py", ["OnePriorityModel", "LiveRouting", "InterleavedTiming", "MeasuredCpuPlacement"]),
                        ("orchestrator_log.test.py", []), ("kpi.test.py", []),
-                       ("local-capacity.test.py", ["StackTests"])):
+                       ("local-capacity.test.py", ["StackTests", "MisplacedTests", "HeavyHoldTests"])):
         result = run(["/usr/bin/python3", str(ROOT / "bin" / test)] + args)
         check(result.returncode == 0, f"bin/{test} {' '.join(args)} failed:\n" + result.stdout[-3000:] + result.stderr[-2000:])
     engine = (ROOT / "bin" / "machine_allocator.py").read_text()
@@ -4405,7 +4420,8 @@ def check_quota_soft_stop_and_resume_stay_wired() -> None:
     check("quota_resume.py statusline" in (cfg.get("statusLine") or {}).get("command", ""),
           "settings.json statusLine must run quota_resume.py statusline: it is the soft stop's only reading.")
     hooks_cfg = effective_hooks()
-    for event, matcher in (("PreToolUse", "Agent|Task"), ("PreToolUse", "Bash"), ("PostToolUse", None), ("UserPromptSubmit", None),
+    for event, matcher in (("PreToolUse", "Agent|Task"), ("PreToolUse", "Bash"), ("PostToolUse", "Bash"),
+                           ("PostToolUse", "^(?!Bash$).*$"), ("UserPromptSubmit", None),
                            ("SessionStart", None), ("StopFailure", "rate_limit")):
         wired = [g for g in hooks_cfg.get(event, []) if g.get("matcher") == matcher
                  and any("quota_resume.py hook" in h.get("command", "") for h in g.get("hooks", []))]
@@ -4485,6 +4501,32 @@ def verdicts(jobs):
     return sorted((c, bool(msgs), load) for c, msgs, load, _ in m.run_criteria(ids, checks, jobs, {"d-slow": 9}))
 print(json.dumps([verdicts(1), verdicts(2)]))
 """
+    way = r"""
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("suite", sys.argv[1])
+m = importlib.util.module_from_spec(spec); sys.modules["suite"] = m; spec.loader.exec_module(m)
+sys.path.insert(0, str(m.ROOT / "bin"))
+import machine_allocator as a
+a.read_hold = lambda: {}
+said = ["the first item is here"] * 3
+a.first_here = lambda hold, now: said.pop() if said else None
+a.held_here = lambda now: None
+out = [m.give_way(sleep=lambda s: None), m.give_way(sleep=lambda s: None)]
+a.first_here = lambda hold, now: "it never leaves"
+m._GAVE_WAY = m.shared_seconds()
+out += [m.give_way(2, sleep=lambda s: None), m.give_way(2, sleep=lambda s: None)]
+held = ["a step waits"] * 2
+a.first_here, a.held_here, m._GAVE_WAY = lambda hold, now: None, lambda now: held.pop() if held else None, None
+out += [m.give_way(sleep=lambda s: None)]
+def broken(): raise OSError
+a.read_hold, m._GAVE_WAY = broken, None
+print(json.dumps(out + [m.give_way(sleep=lambda s: None)]))
+"""
+    gave = run([sys.executable, "-c", way, str(ROOT / "hooks/config-contract.test.py")])
+    check(gave.stdout.strip().endswith("[45.0, 0.0, 3600.0, 0.0, 30.0, 0.0]"),
+          "a config check must wait between two criteria for the first item and for a held step, at most GIVE_WAY_S per run: " + gave.stdout[-300:] + gave.stderr[-600:])
+    check("give_way()" in inspect.getsource(run_criteria) and "give_way(_POOL_JOBS)" in inspect.getsource(_pool_worker), "a runner lost its safe point")
+    check(f"return {GIVE_WAY_S} if" in read("bin/config-land-check.py"), "the lander's extra time and GIVE_WAY_S differ")
     result = run([sys.executable, "-c", probe, str(ROOT / "hooks/config-contract.test.py")])
     try:
         one, two = json.loads(result.stdout.strip().splitlines()[-1])
@@ -5536,6 +5578,40 @@ def suite_jobs(count: int) -> int:
     return max(1, min(jobs, count))
 
 
+GIVE_WAY_S = 1800  # one run waits at most this long in all for the first item; bin/config-land-check.py adds it to its time limit
+_GAVE_WAY = None
+
+
+def shared_seconds():
+    """One number the forked workers share. No lock: two workers adding at once only makes the wait a little longer."""
+    import mmap
+    return memoryview(mmap.mmap(-1, 8)).cast("d")
+
+
+def give_way(jobs: int = 1, sleep=time.sleep, step: float = 15.0) -> float:
+    """Between two criteria is the safe point of a config check: wait there while the first item uses this machine
+    (bin/machine_allocator.py first_here) or a step of other work is held on it (held_here). Returns the seconds waited; an unreadable hold never holds the run."""
+    global _GAVE_WAY
+    waited = 0.0
+    if _GAVE_WAY is None:
+        _GAVE_WAY = shared_seconds()
+    try:
+        sys.path.insert(0, str(ROOT / "bin"))
+        import machine_allocator
+        while _GAVE_WAY[0] < GIVE_WAY_S:
+            why = machine_allocator.first_here(machine_allocator.read_hold(), time.time()) or machine_allocator.held_here(time.time())
+            if not why:
+                break
+            if not waited:
+                print(f"config check waits between two criteria: {why}", file=sys.stderr, flush=True)
+            sleep(step)
+            waited += step
+            _GAVE_WAY[0] += step / jobs  # the workers wait side by side
+    except Exception:  # noqa: BLE001
+        pass
+    return waited
+
+
 def run_criterion(cid: str, fn) -> tuple:
     """(cid, failure messages, timed out under load, seconds) for one criterion."""
     del FAILURES[:]
@@ -5552,9 +5628,11 @@ def run_criterion(cid: str, fn) -> tuple:
 
 
 _POOL_CHECKS: dict = {}
+_POOL_JOBS = 1
 
 
 def _pool_worker(cid: str) -> tuple:
+    give_way(_POOL_JOBS)
     return run_criterion(cid, _POOL_CHECKS[cid.replace("-", "_")])
 
 
@@ -5567,8 +5645,11 @@ SERIAL_CRITERIA = ("config-landing-serializes-concurrent-landers",)
 def run_criteria(runnable: list, checks: dict, jobs: int, durations: dict):
     """Yield run_criterion results: in order with one job, else from a fork pool, slowest recorded first
     (longest-processing-time scheduling) so the run ends near max(longest, total / jobs)."""
+    global _GAVE_WAY, _POOL_JOBS
+    _GAVE_WAY, _POOL_JOBS = shared_seconds(), max(1, jobs)
     if jobs <= 1:
         for cid in runnable:
+            give_way()
             yield run_criterion(cid, checks[cid.replace("-", "_")])
         return
     import multiprocessing

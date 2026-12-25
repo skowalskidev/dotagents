@@ -232,6 +232,8 @@ ready (`gh pr ready <n>`), which starts CI, at final merge prep under Simon’s 
 § Deep-tier discovery rounds, and the gate list passed locally in one pass on the head being marked
 (`references/testing-strategy.md` § Defects first). The same local pass on the final head precedes
 a merge-queue enqueue, a `gh pr merge` and a deploy.
+For whole test, type and build rows the pull request's own run on GitHub is that pass
+(`references/testing-strategy.md` § Defects first). Source: 25 Dec 2026, the same tests ran on both sides.
 **DON'T fix CI or mark a PR ready mid-development to see what CI says.** CI fixes belong to merge prep.
 TEST: a PR's first CI run starts at merge prep, on a head carrying a full local gate-list pass (or,
 for a base-merge-only head, the scoped pass of `references/testing-strategy.md` § Defects first).
@@ -373,6 +375,13 @@ exit 0 and one `PASSED <sha>: N checks (...)` line. Name for `--require` a requi
 **DON'T write an ad-hoc `gh pr checks` or `gh run list` loop, and DON'T `gh run rerun`, `gh run cancel`
 or push an empty commit at a conflicting PR:** "no checks reported" ends such a loop at once, and
 GitHub starts no `pull_request` run on a conflicting PR, so none of them starts CI.
+**DO wait on a deploy, a queue run or several runs and merges at once with one call:** `~/.agents/bin/pr-ci-wait.py --repo
+<owner/name> --any run:<run id> merge:<pr> ...`, in the background. It asks one question for all of them every 90 seconds (1 point of
+GitHub's GraphQL limit), ends when the first is over and prints what is left; start it again with those.
+**DON'T run `gh run watch`, nor `gh pr checks --watch` faster than every 60 seconds:** `hooks/foreground-wait-guard.py` refuses both.
+One round of `gh run watch` made 171 requests on a deploy, 141 of them for single jobs again, every 3 seconds by default, and all agents
+of the account share 5,000 an hour. TEST: 0 sessions stopped by GitHub's request limit in a week. Source: measured 25 Dec 2026, when nine watchers
+emptied that limit twice; the default interval is in the [gh manual](https://cli.github.com/manual/gh_run_watch).
 **DO confirm within 1 minute of marking a PR ready that a run for the head sha is `in_progress`**, and
 `gh run cancel <id>` an older run it is queued behind.
 TEST: every CI wait after a push is a `bin/pr-ci-wait.py` call with its exit code recorded, and no
@@ -806,7 +815,7 @@ the work queue under the same human holds and merge authority; a later reentry r
 Never retry a manual dequeue against a human hold. Follow the matching `merge_group` Actions run,
 not only the PR-head check or a merged-PR listener. Use
 `gh run list --event merge_group --json databaseId,headBranch,headSha,status,conclusion,createdAt`
-to identify the current `gh-readonly-queue/<base>/pr-<number>-...` run, then `gh run watch <databaseId>`
+to identify the current `gh-readonly-queue/<base>/pr-<number>-...` run, then `bin/pr-ci-wait.py --repo <owner/name> --any run:<databaseId>`
 in the background under the existing bounded-wait protocol. Reread queue/removal state afterwards;
 use this read path when an event listener is unavailable too. A failed current group run creates
 repair work; a newer in-progress attempt replaces an older failed run. Ordinary draft/base drift
@@ -1040,6 +1049,21 @@ Simon, 2026-12-02: "add a versioning or simple pull-and-check system so that all
 up-to-date config, i.e. they keep pulling to stay up to date". The model is chezmoi's `update`, pull and
 apply as one step, run often, applied only as a fast-forward of a clean tree
 ([chezmoi](https://github.com/twpayne/chezmoi)); event-driven, no cron or daemon.
+**DO push at the landing, and pull slowly as the net under it.** Simon's words, 2026-12-26: "ensure the syncs ie updates to the config
+across machines and agents and sub agents etc are done in the best way" and "not too aggressive and resource consuming checks or not
+too lax". Argo CD and Flux do the same: an event brings the change, a slow pull catches what the event missed, and
+[Argo CD](https://argo-cd.readthedocs.io/en/stable/faq/) names 15 min to 1 h for the pull once events are on.
+
+| Who | How the change arrives | NUMBER |
+|---|---|---|
+| Registered machines | the lander pushes it over SSH | median 7 s (39 landings, 24 to 26 Dec 2026) |
+| A machine that was away, a copy nobody pushes to | an agent at work there starts one fetch in the background | every 30 to 40 min, spread by machine name |
+| A session that starts | fetch and fast-forward | at most once in 10 min per machine |
+| A running agent | the changed lines, once, at its next prompt or tool call | no network call; one look at file times |
+| A sub-agent, a headless helper | reads the files when it starts | nothing between: it is short |
+
+DON'T add a timer, a daemon or a shorter pull: a machine where no agent works needs no config. DON'T remove the slow pull because the
+push works: on 25 Dec one server got a landing 32 minutes late.
 DO keep both halves: every session start on every machine fetches (at most once per 10 min per machine,
 6 s cap, a stamp in the Git dir), fast-forwards a clean `main`, repairs links and prints one version line,
 `config <sha> (N behind origin/main)` (before and after when it moved); a dirty or diverged checkout is a
@@ -1048,6 +1072,10 @@ each remote machine in the allocator registry (`bin/machine_allocator.py registe
 `~/.agents` over ssh and repairs its links, one line per machine; a machine it cannot reach is named and
 catches up at its next session start. One Simon ruled out prints `skipped: ruled out` and gets no command and no copy;
 the first landing after he allows it brings it up to date. `bin/settings_split.py version` prints the line on demand.
+Simon, 2026-12-26: "ensure that the config keeps up to date eg if someone downloads it and i make an update or my separate server
+machines need to update their config instances." Someone else's clone runs the same session start. DO tell a fork's owner how many
+changes wait and the command, and merge nothing for them: the fork holds their choices, and hooks run by themselves
+([syncing a fork](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/working-with-forks/syncing-a-fork)).
 TEST: `bin/settings_split.test.py`: a behind clean checkout fast-forwards; a dirty one is not touched and
 is reported; a second fetch inside 10 min does not run; a remote that fails is named (the fix for a server
 29 commits behind with a clean tree, 2026-12-02).

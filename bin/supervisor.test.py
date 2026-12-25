@@ -405,10 +405,12 @@ class OverdueRowsAcrossRoots(Base):
     def test_an_unchanged_row_is_told_once_and_a_changed_one_again(self):
         self.seed()
         self.assertEqual(self.passing(10100)['overdue_rows']['sent'],1)
-        self.assertEqual(self.passing(10100+7*86400)['overdue_rows']['sent'],0)
+        self.assertEqual(self.passing(10100+3*3600)['overdue_rows']['sent'],0)
+        self.assertEqual(self.passing(10100+7*86400)['overdue_rows']['sent'],1)  # past its deadline: named once more
+        self.assertEqual(self.passing(10100+7*86400+3*3600)['overdue_rows']['sent'],0)
         self.seed(next_check_at=10200)
         self.assertEqual(self.passing(10100+8*86400)['overdue_rows']['sent'],1)
-        self.assertEqual(len(self.sent),2)
+        self.assertEqual(len(self.sent),3)
 
     def test_rows_that_fall_due_one_by_one_share_a_summary_every_two_hours(self):
         self.seed()
@@ -1032,6 +1034,16 @@ class Landers(Base):
         self.assertEqual(self.run_landers(t - 16 * 60, cpu=5.0), [])
         out = self.run_landers(t, cpu=5.5)
         self.assertEqual([(o["target"], o["action"], o["pgid"]) for o in out], [("config-update/a", "proposed", 200)])
+
+    def test_a_suite_at_work_on_another_machine_is_not_stuck(self):
+        stamp = lambda s: time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(s))  # noqa: E731
+        t = time.time()
+        for age, proposed in ((5, 0), (20, 1), (None, 1)):
+            (sv.state_dir() / "landers.json").unlink(missing_ok=True)
+            row = {"pid": 201, "branch": "suite", "progress": stamp(t)}
+            (self.g / "agent-config-suite.lock").write_text(json.dumps(dict(row, **({"remote": stamp(t - age * 60)} if age else {}))))
+            self.run_landers(t - 16 * 60, cpu=5.0)
+            self.assertEqual(len(self.run_landers(t, cpu=5.5)), proposed, age)
 
     def test_a_holder_making_progress_is_kept(self):
         t = time.time()

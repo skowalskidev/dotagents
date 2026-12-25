@@ -61,6 +61,157 @@ def verdict(state, docs, kind="do", prs=(), named=None):
     return asks[0]["state"]
 
 
+class HisMessageIsWrittenDownWhenHeTypesIt(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        (self.root / ".context").mkdir()
+        self.addCleanup(__import__("shutil").rmtree, self.root)
+        for p in (patch.object(aa.obligations, "_root", lambda *_a, **_k: self.root), patch.object(aa, "sub_brief", return_value="YOUR JOB"),
+                  patch.object(aa, "worker_chats", return_value={"worker"}), patch.object(aa.quota_resume, "soft_stop", return_value=False),
+                  patch.object(aa.agent_sends, "noted", return_value=False), patch.dict(os.environ, HC_TERMINAL_ID="t7")):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def type(self, text, model, sid="chat"):
+        return aa.typed({"at": T, "session_id": sid, "transcript_path": "/x", "cwd": "/x", "prompt": text}, model)
+
+    def open_rows(self):
+        return [r["item"] for r in aa.obligations.store_state(self.root)[0].values() if r["state"] == "open"]
+
+    def test_the_whole_message_is_a_row_before_the_model_is_asked_and_its_parts_replace_it(self):
+        text, seen_first, calls = "add the calendar export button and is the page live?", [], []
+
+        def model(system, given, tier):
+            seen_first.append(self.open_rows())
+            calls.append(tier)
+            return {"asks": [ask(), ask("is the page live?", "question")]}, {}
+        self.type(text, model)
+        self.assertEqual((seen_first, calls), ([[text]], ["mechanic"]), "one call of the smallest tier, after the row")
+        self.assertEqual(self.open_rows(), ["add the calendar export button and", "is the page live?"])
+
+    def test_a_listing_that_fails_leaves_the_whole_message(self):
+        text = "please add the calendar export button"
+        for answer in (None, {"asks": [ask("words he never wrote")]}, {"asks": []}):
+            with self.subTest(answer=answer):
+                (self.root / ".context/obligations.jsonl").unlink(missing_ok=True)
+                self.type(text, lambda *_: (answer, {}))
+                self.assertEqual(self.open_rows(), [text])
+        (self.root / ".context/obligations.jsonl").unlink()
+        with self.assertRaises(OSError):
+            self.type(text, mock.Mock(side_effect=OSError("no model")))
+        self.assertEqual(self.open_rows(), [text])
+        long = "add the button " * (aa.BATCH_CHARS // 10)
+        self.assertEqual(aa.list_parts(long, mock.Mock(side_effect=AssertionError("never asked")), T), ([], True))
+
+    def test_no_list_of_words_decides_that_he_asked_for_nothing(self):
+        nothing = lambda *_: ({"asks": []}, {})  # noqa: E731
+        texts = ["change the label to Voice", "build the import page for the shop", "write the changelog for the release", "the export button should be blue",
+                 "the coffee here is great today", "go"]
+        for text in texts:
+            self.type(text, nothing)
+        self.assertEqual(self.open_rows(), texts)
+        self.assertTrue(all(r["unlisted"] for r in aa.obligations.store_state(self.root)[0].values()), "an agent may close it as no ask")
+        for text, sid in (("YOUR JOB add a button", "chat"), ("add a button", "worker"), ("REPORT: done. the button is there, please read", "chat")):
+            self.assertEqual(self.type(text, nothing, sid), "", text)
+
+    def test_every_sentence_the_model_left_out_is_a_part_of_its_own(self):
+        first = "Fix the export on the Android phone"
+        for left in ("change the second label to Voice everywhere", "Fix the export on the iPhone as well", "fix the import", "the export link doesn’t work", "Blue."):
+            with self.subTest(left=left):
+                (self.root / ".context/obligations.jsonl").unlink(missing_ok=True)
+                self.type(f"{first}\n{left}", lambda *_: ({"asks": [ask(first)]}, {}))
+                self.assertEqual([(r["item"], r.get("unlisted", False)) for r in aa.obligations.store_state(self.root)[0].values() if r["state"] == "open"],
+                                 [(first, False), (left, True)])
+
+    def test_neighbours_share_a_part_and_an_ask_or_a_fault_stands_alone(self):
+        text = "add the menu\nwhat a week. It rains.\n---\nWe had tea. please paint the page blue. The sun is back. the link doesn't work"
+        self.type(text, lambda *_: ({"asks": [ask("add the menu")]}, {}))
+        self.assertEqual(self.open_rows(), ["add the menu", "what a week.\nIt rains.\nWe had tea.", "please paint the page blue.", "The sun is back.", "the link doesn't work"])
+        parts, _ = aa.every_sentence("It rains. add the menu. We had tea.", [ask("add the menu")])
+        self.assertEqual([p["quote"] for p in parts], ["add the menu", "It rains.", "We had tea."], "a listed sentence between them parts them")
+
+    def test_what_he_types_into_a_workers_terminal_is_listed_by_the_run(self):
+        stamp = lambda t: aa.dt.datetime.fromtimestamp(t, aa.dt.timezone.utc).isoformat()  # noqa: E731
+        def line(t, text, **more):
+            return json.dumps({"type": "user", "timestamp": stamp(t), "message": {"role": "user", "content": text}, **more}, separators=(",", ":"))
+        queued = json.dumps({"type": "attachment", "timestamp": stamp(T + 180), "attachment": {"type": "queued_command", "prompt": "fix the import", "commandMode": "prompt",
+                                                                                              "origin": {"kind": "human"}}}, separators=(",", ":"))
+        plain, chats = "Build the export page. Work in your own folder.", self.root / "chats/-x-shop-worktree"
+        chats.mkdir(parents=True)
+        for brief, noted in ((plain, False), (f'<hc from="t1">{plain}</hc>', False), (plain, True)):
+            with self.subTest(brief=brief, noted=noted):
+                (self.root / ".context/obligations.jsonl").unlink(missing_ok=True)
+                self.type("add the calendar export button", lambda *_: ({"asks": [ask()]}, {}))
+                (chats / "worker.jsonl").write_text("\n".join([line(T + 1, "<local-command-stdout>ok</local-command-stdout>"), line(T + 61, brief),
+                    line(T + 120, "change the label to Voice", origin={"kind": "human"}), queued, line(T + 240, '<hc from="t1">ready?</hc>')]) + "\n")
+                os.utime(chats / "worker.jsonl", (NOW, NOW))
+                with patch.object(aa, "PROJECTS", self.root / "chats"), patch.object(aa, "CONFIG", self.root / "agents"), \
+                        patch.object(aa.agent_sends, "noted", lambda text, *_: noted and text == plain):
+                    said, _ = aa.read_chats(self.root / "shop", T, NOW)
+                said = [{**m, "origin_root": self.root} for m in said]
+                self.assertEqual(aa.missed_when_typed(said, [], NOW), 2)
+                self.assertEqual(self.open_rows()[1:], ["change the label to Voice", "fix the import"], "his words, never the brief")
+
+    def test_the_words_around_a_quote_are_not_lost(self):
+        def items(text, *quotes):
+            self.assertEqual(aa.every_sentence(text, []), ([], True))
+            parts, stays = aa.every_sentence(text, [ask(q) for q in quotes])
+            self.assertFalse(stays)
+            return [(p.get("said") or p["quote"], bool(p.get("unlisted"))) for p in parts]
+        self.assertEqual(items("add the menu, not blue", "add the menu"), [("add the menu, not blue", False)])
+        self.assertEqual(items("ok add the menu. And the footer", "add the menu. And the footer"), [("ok add the menu. And the footer", False)])
+        self.assertEqual(items("add the menu and later paint the whole page blue", "add the menu"),
+                         [("add the menu", False), ("add the menu and later paint the whole page blue", True)])
+        self.assertEqual(items("add the menu, add the footer now", "add the menu", "add the footer"), [("add the menu", False), ("add the footer now", False)])
+        self.assertEqual(items("don't merge #4100", "merge #4100"), [("don't merge #4100", False)])
+
+    def test_a_message_with_many_sentences_left_over_keeps_its_whole_row(self):
+        text = "add the menu\n" + "\n".join(f"line {n} of a long paste" for n in range(aa.LEFT_MAX + 1))
+        self.type(text, lambda *_: ({"asks": [ask("add the menu")]}, {}))
+        self.assertEqual(self.open_rows(), [text, "add the menu"])
+
+    def test_the_next_read_brings_what_the_prompt_hook_missed(self):
+        late = lambda n, text, t: {"id": f"m{n}", "t": t, "sid": "chat", "text": text, "origin_root": self.root}  # noqa: E731
+        listed = {**ask("add the footer", at="m2"), "state": "missing"}
+        early, missed, fresh = late(1, "add the header", T - 60), late(2, "add the footer", T + 60), late(3, "add the menu", NOW - 60)
+        self.assertEqual(aa.missed_when_typed([early, missed], [listed], NOW), 0, "nothing before the list began")
+        self.type("add the calendar export button", lambda *_: ({"asks": [ask()]}, {}))
+        there = late(4, "add the calendar export button", T + 5)
+        self.assertEqual(aa.missed_when_typed([early, missed, fresh, there], [listed], NOW), 1)
+        self.assertEqual(self.open_rows(), ["add the calendar export button", "add the footer"])
+        self.assertEqual(aa.missed_when_typed([early, missed, fresh, there], [listed], NOW), 0, "once")
+        with patch.object(aa.obligations, "STORE_LOCK_BACKOFF_S", 0), aa.obligations.store_lock(self.root):
+            aa.obligations.write_message(self.root, "chat", T + 90, "add the logo")
+        self.assertEqual(aa.missed_when_typed([late(5, "add the logo", T + 95)], [], NOW), 0, "it waited beside the store and is taken in, not written again")
+        self.assertEqual(self.open_rows()[2:], ["add the logo"])
+
+
+class TwoWrongMarks(unittest.TestCase):
+    def test_the_sender_inside_a_paste_is_read_and_his_own_paste_stays_his(self):
+        def words(text):
+            with patch.object(aa.agent_sends, "noted", return_value=False):
+                return aa.his_words({"type": "user", "timestamp": "2026-12-24T10:00:00Z", "message": {"content": text}})
+        paste = '<pasted_content id="1">\n%s\n</pasted_content id="1">'
+        self.assertEqual(words(paste % "Orchestrator: the button is there, thank you."), "")
+        self.assertEqual(words(paste % "REPORT: done. The button is there."), "")
+        self.assertEqual(words(paste % "add the calendar export button"), "add the calendar export button")
+        beside = words("fix this " + paste % "Orchestrator: the button is broken.")
+        self.assertIn("fix this", beside, "his words beside a paste make it his")
+
+    def test_the_merge_he_ordered_ends_the_hold_and_any_other_breaks_it(self):
+        held = pr(7, "merged", "calendar export button #7")
+        his = lambda text, t: doc("his", text, t)  # noqa: E731
+        def state(*docs):
+            asks, _ = aa.audit(said("hold the calendar export button"), [held, *docs], NOW, fake([ask("hold the calendar export button", "hold", [7])], {1: ("kept", ["PR#7"])}))
+            return asks[0]["state"]
+        self.assertEqual(state(), "missing", "a merge during a hold he had not ended")
+        self.assertEqual(state(his("merge #7", T + 300)), "kept")
+        self.assertEqual(state(his("merge #7", T + 900)), "missing", "ordered after the merge")
+        self.assertEqual(state(his("merge #7", T - 300)), "missing", "ordered before the hold")
+        self.assertEqual(state(his("merge #8", T + 300)), "missing", "another pull request")
+        self.assertEqual(state(his("don't merge #7 yet", T + 300)), "missing", "no order")
+
+
 class OnlyProofChangesAnAsk(unittest.TestCase):
     def test_done_needs_something_that_landed(self):
         for docs, want in (([pr(1, "merged")], "done"), ([doc("commit")], "done"), ([doc("row", closed=True, evidence=True)], "done"),
@@ -830,6 +981,13 @@ class EveryOpenAskHasAnOwner(unittest.TestCase):
     def one(self, state, about="project", docs=()):
         return aa.audit(said("add the calendar export button"), list(docs), NOW, fake([{**ask(), "about": about}], {1: (state, [d["id"] for d in docs])}))[0]
 
+    def test_a_withdrawn_row_is_closed_and_no_open_work(self):
+        ob = aa.obligations
+        ob.store_add(self.root, dict(t="open", id="w", source="handoff", item="read the export", next="read it", ts=NOW - 9))
+        ob.store_add(self.root, dict(t="close", id="w", ts=NOW - 5, evidence="withdrawn: the page is gone"))
+        row, = aa.rows(self.root, NOW)
+        self.assertEqual((ob.store_state(self.root)[0]["w"]["state"], row["closed"], row["state"].split(",")[0]), ("withdrawn", True, "closed"))
+
     def test_a_missing_ask_becomes_one_row_in_his_words_and_closes_on_proof(self):
         aa.put_down(self.root, self.one("missing"), NOW)
         self.assertEqual(aa.put_down(self.root, self.one("missing"), NOW + 1), ([], []))
@@ -1140,11 +1298,12 @@ class LoopsAndJudgesReallyRan(unittest.TestCase):
         self.assertIn("no result", self.why(self.ledger("````", self.ledger(line), "```", line, "````")))
         self.assertIn("no result", self.why(self.ledger(line, kind="note")))
 
-    def run_it(self, folder, prs, now=NOW, start=T, file=True, reached=True, logs=([], [])):
+    def run_it(self, folder, prs, now=NOW, start=T, file=True, reached=True):
         sent, home = [], Path(folder).resolve()
-        with patch.object(aa, "gate_logs", return_value=logs), patch.object(aa.obligations, "product_root", return_value=home), patch.object(aa.obligations, "registered", return_value=[]), \
+        with patch.object(aa.obligations, "product_root", return_value=home), patch.object(aa.obligations, "registered", return_value=[]), \
                 patch.object(aa.obligations, "product_rollout_epoch", return_value=start), \
-                patch.object(aa.obligations, "product_inventories", return_value=[{"root": str(home), "windows": [{"prs": prs}]}, {"root": "/other", "windows": [{"prs": [self.merged(99)]}]}]):
+                patch.dict(os.environ, {"AGENT_ORCHESTRATOR_LOG": folder + "/log.jsonl"}), \
+                patch.object(aa.obligations, "product_inventories", return_value=[{"root": str(home), "repo": "o/shop", "windows": [{"prs": prs}]}, {"root": "/other", "windows": [{"prs": [self.merged(99)]}]}]):
             got = aa.loops(home, now, file, lambda _root, scope, text: sent.append((scope, text)) or reached)
         rows = [r for r in aa.obligations.store_state(home)[0].values() if r.get("kind") == "loops"]
         return got, sent, rows
@@ -1165,39 +1324,50 @@ class LoopsAndJudgesReallyRan(unittest.TestCase):
             _, sent, rows = self.run_it(folder, [self.merged(9, "ef" * 20), self.merged(10, "12" * 20)])
             self.assertEqual((len(sent), [r["prs"] for r in rows if r["state"] == "open"]), (1, [[10]]))
 
-    def test_a_pass_in_the_gates_own_log_counts_and_a_later_miss_wins(self):
-        row = lambda at, result, head=self.HEAD: json.dumps({"at": at, "repo": "o/shop", "pr": 7, "head": head, "result": result, "missing": 0 if result == "PASS" else 2})
-        passed, missed = row("2027-01-15T10:00:00Z", "PASS"), row("2027-01-15T11:00:00Z", "FAIL")
-        judge = lambda text: aa.unchecked([self.merged()], aa.gate_log(text))
-        self.assertEqual(judge(passed + "\nnot json\n[1]\n{}\nend\n"), [])
-        self.assertIn("missed 2", judge(missed + "\n" + passed)[0][1])
-        self.assertIn("no result", judge(row("2027-01-15T10:00:00Z", "PASS", "cd" * 20))[0][1])
-        with tempfile.TemporaryDirectory() as folder:
-            self.assertEqual(self.run_it(folder, [self.merged()], logs=(aa.gate_log(passed), []))[0], {"merged": 1, "unchecked": 0})
-
-    def test_every_machine_is_asked_a_quiet_one_never_and_an_unread_one_raises_no_alarm(self):
-        import machine_allocator
-        asked = []
-
-        def run(argv, **kw):
-            asked.append(argv[3])
-            return subprocess.CompletedProcess(argv, 0 if argv[3] != "gone" else 1, json.dumps({"at": "2027-01-15T10:00:00Z", "head": self.HEAD, "result": "PASS", "missing": 0}) + "\nend\n", "")
-        fleet = [{"name": "home", "local": True}, {"name": "one", "ssh": "x", "herdr": "box"}, {"name": "gone", "ssh": "x"},
-                 {"name": "asleep", "ssh": "x", "_quiet_order": {"quiet": True, "until": None}}]
-        with tempfile.TemporaryDirectory() as folder, patch.object(machine_allocator, "read_registry", return_value={"machines": fleet}), \
-                patch.object(machine_allocator, "is_ruled_out", return_value=False), patch.dict(os.environ, {"AGENT_ORCHESTRATOR_LOG": str(Path(folder) / "log.jsonl")}):
-            rows, unread = aa.gate_logs(run)
-        self.assertEqual((asked, unread, [r[1:3] for r in rows]), (["box", "gone"], ["gone", "asleep"], [(self.HEAD, "PASS")]))
-        with tempfile.TemporaryDirectory() as folder:
-            got, sent, rows = self.run_it(folder, [self.merged()], logs=([], ["asleep"]))
-            self.assertEqual((got, sent, rows), ({"merged": 1, "unchecked": 1, "unread": ["asleep"]}, [], []))
-            self.assertIn("(not asked: asleep)", aa.loops_line(got))
-
     def test_before_results_reach_this_machine_nothing_is_judged(self):
         with tempfile.TemporaryDirectory() as folder:
-            self.assertEqual(self.run_it(folder, [self.merged()], start=NOW)[0], {"merged": 0, "unchecked": 0})
+            self.assertEqual(self.run_it(folder, [self.merged()], start=NOW)[0], {"merged": 0, "unchecked": 0, "numbers": []})
             got, sent, rows = self.run_it(folder, [self.merged()], file=False)
             self.assertEqual((got["unchecked"], sent, rows), (1, [], []), "read-only without --file")
+
+    def test_a_merge_since_then_counts_by_the_record_as_it_stood_when_it_merged(self):
+        import machine_allocator
+        import merge_record
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {"AGENT_ORCHESTRATOR_LOG": folder + "/log.jsonl", "AGENT_MACHINE_REGISTRY": folder + "/machines.json"}):
+            home, heads = Path(folder).resolve(), {n: f"{n:02d}" * 20 for n in range(10, 18)}
+            (home / "machines.json").write_text(json.dumps({"machines": [{"name": "box", "boundary": "shared"}, {"name": "far", "boundary": "shared"}]}))
+            (home / ".context").mkdir()
+            line = "\n".join(self.ledger(f"gate: feat {heads[n]} PASS deep All stages ran") for n in (10, 11))
+            (home / ".context" / "intent-ledger.md").write_text(line)
+            at = lambda s: aa.dt.datetime.fromtimestamp(NOW + s, aa.dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+            row = lambda n, result, s=-90, **more: merge_record.add({"at": at(s), "repo": "o/shop", "pr": n, "head": heads[n], "result": result, **more})  # noqa: E731
+            row(12, "PASS")
+            row(13, "FAIL", rows=["Money: missing"])
+            row(14, "FAIL", rows=["Reuse: no table"], seen=[])
+            row(14, "WAIVED", -80, source="waiver", rows=["Reuse: no table"])
+            row(15, "PASS", s=-10)  # written after the merge
+            for s, repo in ((-50, "o/shop"), (-40, "o/tool"), (-8 * 86400, "o/shop")):
+                merge_record.add({"at": at(s), "event": "merge-record-crash", "repo": repo, "pr": "16", "error": "KeyError"})
+            row(16, "FAIL", rows=["Reuse: no table"])  # the last run was on another machine; for 17 it ran there after the merge
+            there = "".join(json.dumps({"at": at(s), "repo": "o/shop", "pr": n, "head": heads[n], "result": "PASS"}) + "\n" for n, s in ((16, -70), (17, -20)))
+            for _ in range(2):
+                merge_record.add({"at": at(-50), "event": "merge-record-late", "repo": "o/shop", "pr": "15", "commit": heads[15], "unread": {"box": "no answer in 5 s"}})
+                merge_record.add({"at": at(-50), "event": "merge-note", "repo": "o/shop", "pr": "13", "commit": heads[13], "open": ["Money: missing"]})
+            def hc(argv, **_):
+                return argparse.Namespace(returncode=0, stdout=there, stderr="") if "box" in argv else argparse.Namespace(returncode=1, stdout="", stderr="no line")
+            prs = [{**self.merged(n, head), "mergedAt": at(-60)} for n, head in heads.items()]
+            prs[0]["mergedAt"] = at(-600)  # before a merge read the record: the gate line counts as it always did
+            epochs = lambda marker, **_: NOW - 300 if marker == aa.RECORD["marker"] else T  # noqa: E731
+            with patch.object(aa.obligations, "product_root", return_value=home), patch.object(aa.obligations, "registered", return_value=[]), \
+                    patch.object(aa.obligations, "product_rollout_epoch", side_effect=epochs), patch.object(machine_allocator, "run_hc", side_effect=hc) as asked, \
+                    patch.object(aa.obligations, "product_inventories", return_value=[{"root": str(home), "repo": "o/shop", "windows": [{"prs": prs}]}]):
+                got = aa.loops(home, NOW)
+                self.assertEqual(asked.call_count, 2, "each machine once for all of them")
+                [why] = [why for p, why in aa.without_record("o/shop", prs) if p["number"] == 13]
+        self.assertEqual(got, {"merged": 8, "unchecked": 4, "numbers": [11, 13, 15, 17], "crashed": ["#16 KeyError"], "not read in time": ["#15"], "on his order": ["#13"]})
+        self.assertIn("4 of 8 merged pull requests without a finished check on the merged commit, #11, #13, #15, #17; the merge guard crashed and let through: #16 KeyError; "
+                      "held while a record could not be read in time: #15; merged on his order with checks still open: #13", aa.loops_line(got))
+        self.assertEqual(why, "open: Money: missing; not read: far (no line)")
 
     def test_a_part_that_cannot_count_says_so_and_the_asks_still_count(self):
         a = argparse.Namespace(root="/work/shop", file=False)
@@ -1313,6 +1483,162 @@ class Works(unittest.TestCase):
         memory = aa.Memory(aa.auditor.STATE / "asks.json")
         memory.save()
         self.assertEqual(len(aa.clause_rows()), 5)
+
+
+BEHAVIOUR = """# A behaviour test
+| # | Behaviour | Verdict | What was seen | Repair |
+|---|---|---|---|---|
+| 1 | A queued job says why | FAILS | it said nothing | next unit |
+| 4b | His "wake up now" works | NOT SEEN | nothing yet | next real use |
+| 8 | A new part needs a looked-up name | not landed at test time | | later |
+| 9 | The list is short | WORKS since 12:00 | two lines | none |
+| 5 | His one word is enough | WORKS | merged | none |
+
+## Later
+| # | Behaviour | Verdict | What was seen | What shows it, by when |
+|---|---|---|---|---|
+| 1 | A queued job says why | NOT SEEN YET | dry run only | the next queued job, by 3 Feb |
+| 5 | A leaning counts | NOT SEEN YET | dry run only | his next leaning |
+"""
+LANDING = {"clauses": {"31": "the next table", "43": "the next walk"}, "builder": "aaaa1111-build"}
+
+
+class AfterALanding(unittest.TestCase):
+    """A landing reopens the clauses it changed and two that worked; only a reader closes them."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        for patcher in (patch.object(aa.auditor, "STATE", Path(self.dir.name)), patch.object(aa, "land_history", lambda root=None: [])):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        def row(result, at, **kw):
+            events = [{"result": result, "at": at, "evidence": f"app.log:{int(T - at)}", "reader": "audit"}] if result else []
+            return dict({"ask": "a", "words": [], "builder": "", "ref": "", "state": "live", "live_at": T - 900,
+                         "awaits": "", "events": events}, **kw)
+        with aa.clauses() as rows:
+            rows.update(A1=row("pass", T - 300), A2=row("fail", T - 500), A3=row("pass", T - 200), A4=row("pass", T - 100),
+                        B9=row("", 0, numbers=["31", "37"]))
+
+    def land(self, sha="f" * 40, at=T, plan=LANDING):
+        return aa.landed(sha, at, plan, records={})
+
+    def gaps(self, check, now, sha="f" * 40):
+        import outcome_verification as ov
+        got = ov.behaviour_gaps({"r": {"sha": sha, "real_use": check}}, aa.clause_rows(), now)
+        return {g["id"]: (g["why"], g["overdue"]) for g in got}
+
+    def mark(self, ident, result, *more, now=T + 100, by="reader-two"):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            with patch.object(aa.time, "time", lambda: now), patch.dict(os.environ, CLAUDE_CODE_SESSION_ID="", CLAUDE_SESSION_ID="",
+                                                                        AGENT_OUTCOME_STATE=str(Path(self.dir.name) / "o.json")):
+                aa.main(["works", "mark", ident, result, "--by", by, "--evidence", "app.log:7", *more])
+        return out.getvalue()
+
+    def iso(self, t):
+        return aa.dt.datetime.fromtimestamp(t).isoformat()
+
+    def test_the_named_clauses_wait_and_the_two_longest_unread_are_picked(self):
+        check = self.land()
+        self.assertEqual(check["clauses"], {"B9": "the next table", "C43": "the next walk"})
+        self.assertEqual(list(check["kept"]), ["A1", "A3"])  # A4 was read last, A2 did not work
+        rows = aa.clause_rows()
+        self.assertEqual((rows["C43"]["live_at"], rows["C43"]["awaits"], rows["B9"]["ref"]), (T, "the next walk", "f" * 40))
+        self.assertEqual([rows[i].get("barred") for i in ("A1", "A3", "B9", "C43", "A4")], [["aaaa1111-build"]] * 4 + [None])
+        self.land(at=T + 50)  # the same landing activated again
+        self.assertEqual(aa.clause_rows()["C43"]["live_at"], T)
+
+    def test_an_older_landing_recovered_late_takes_nothing_back(self):
+        self.land(at=T)
+        self.land(sha="e" * 40, at=T - 50)
+        self.assertEqual((aa.clause_rows()["C43"]["ref"], aa.clause_rows()["C43"]["check_at"]), ("f" * 40, T))
+
+    def test_the_builder_of_the_landing_cannot_read_what_it_listed(self):
+        self.land()
+        for ident in ("C43", "A1"):
+            with self.assertRaises(SystemExit) as refused:
+                self.mark(ident, "pass", "--at", self.iso(T + 10), by="aaaa1111-build")
+            self.assertIn("built this", str(refused.exception), ident)
+
+    def test_works_needs_the_time_of_an_event_after_the_landing(self):
+        check = self.land()
+        for more, why in (((), "when the event happened"), (("--at", self.iso(T - 10)), "between the landing"),
+                          (("--at", self.iso(T + 900)), "between the landing"), (("--at", "noonish"), "when the event happened")):
+            with self.assertRaises(SystemExit) as refused:
+                self.mark("A1", "pass", *more)
+            self.assertIn(why, str(refused.exception), more)
+        self.mark("A1", "pass", "--at", self.iso(T + 10))
+        self.assertNotIn("A1", self.gaps(check, T + 100))
+
+    def test_not_seen_yet_takes_a_date_and_opens_again_when_it_passes(self):
+        check = self.land()
+        for more in ((), ("--until", self.iso(T + 10)), ("--until", self.iso(T + 30 * 86400))):
+            with self.assertRaises(SystemExit) as refused:
+                self.mark("C43", "unseen", *more)
+            self.assertIn("--until", str(refused.exception), more)
+        self.mark("C43", "unseen", "--until", self.iso(T + 3600))
+        self.assertNotIn("C43", self.gaps(check, T + 200))
+        self.assertEqual(self.gaps(check, T + 7200)["C43"][1], True)
+        got = aa.score(aa.clause_rows(), T + 200)
+        self.assertNotIn("C43", got["failing"])  # neither works nor fails
+        self.assertIn("C43", got["waiting"])
+        self.assertIn("C43", aa.score(aa.clause_rows(), T + 3 * 86400)["waiting"])
+
+    def test_open_until_a_reader_marks_each_and_overdue_after_a_day(self):
+        check = self.land()
+        self.assertEqual(self.gaps(check, T + 3600), {i: ("no result", False) for i in ("B9", "C43", "A1", "A3")})
+        self.assertEqual(self.gaps(check, T + 25 * 3600), {i: ("no result", True) for i in ("B9", "C43", "A1", "A3")})
+        with aa.clauses() as rows:  # his own repeated words and the outcome store are no reader
+            rows["A1"]["events"].append({"result": "fail", "at": T + 9, "evidence": "typed again", "reader": "his message"})
+        self.assertIn("A1", self.gaps(check, T + 200))
+        for ident in ("B9", "C43", "A1", "A3"):
+            self.mark(ident, "pass", "--at", self.iso(T + 10))
+        self.assertEqual(self.gaps(check, T + 25 * 3600), {})
+
+    def test_a_later_landing_takes_over_the_clause(self):
+        first = self.land()
+        self.land(sha="d" * 40, at=T + 500, plan={"clauses": {"43": "again"}, "builder": ""})
+        self.assertNotIn("C43", self.gaps(first, T + 25 * 3600))
+        self.assertIn("B9", self.gaps(first, T + 25 * 3600))
+
+    def test_a_fail_on_a_row_that_worked_names_what_landed_between_newest_first(self):
+        history = [{"sha": c * 40, "landed_at": t} for c, t in (("1", T - 400), ("2", T - 250), ("3", T + 20), ("4", T + 500))]
+        with patch.object(aa, "land_history", lambda root=None: history):
+            self.land()
+            said = self.mark("A1", "fail", "--at", self.iso(T + 30))
+            self.assertEqual(aa.clause_rows()["A1"]["events"][-1]["suspects"], ["33333333", "22222222"])
+            self.assertIn("first suspect landed between: 33333333 (also 22222222)", said)
+            self.mark("A2", "fail")  # it did not work before: nothing to suspect
+            self.assertNotIn("suspects", aa.clause_rows()["A2"]["events"][-1])
+
+    def test_due_lists_the_open_check(self):
+        check = self.land()
+        store = Path(self.dir.name) / "o.json"
+        store.write_text(json.dumps({"r": {"sha": "f" * 40, "real_use": check}}))
+        with patch.dict(os.environ, AGENT_OUTCOME_STATE=str(store)), contextlib.redirect_stdout(io.StringIO()) as out:
+            aa.main(["works", "due"])
+        self.assertIn("ffffffff landed", out.getvalue())
+        self.assertIn("C43  no result; shows when: the next walk", out.getvalue())
+
+    def test_a_behaviour_test_seeds_rows_and_the_later_reading_wins(self):
+        table = Path(self.dir.name) / "smoke.md"
+        table.write_text(BEHAVIOUR)
+        self.assertEqual(aa.seed(table, T, timed=lambda ref: 0), 6)
+        rows = aa.clause_rows()
+        self.assertEqual((rows["S5"]["events"][0]["result"], rows["S5-2"]["awaits"]), ("pass", "his next leaning"))
+        self.assertEqual([rows[i]["state"] for i in ("S1", "S4b", "S8", "S9")], ["live", "live", "branch", "live"])
+        self.assertEqual((rows["S1"]["awaits"], rows["S1"]["events"]), ("the next queued job, by 3 Feb", []))
+        self.assertEqual((rows["S4b"]["awaits"], rows["S4b"]["words"]), ("next real use", ["wake up now"]))
+        self.assertEqual(rows["S9"]["events"][0]["result"], "pass")
+        self.assertEqual(aa.seed(table, T, timed=lambda ref: 0), 0)
+
+    def test_a_second_seed_adds_the_list_numbers_to_the_rows_it_has(self):
+        table = Path(self.dir.name) / "audit.md"
+        table.write_text("| A1 | 2 Feb; rows 31, 37, 38 | x | none | none | WORKS | none |\n"
+                         "| A3 | row 25, 22 Dec 18:20 | y | none | none | WORKS | none |\n")
+        aa.seed(table, T, timed=lambda ref: 0)
+        self.assertEqual([aa.clause_rows()[i]["numbers"] for i in ("A1", "A3")], [["31", "37", "38"], ["25"]])
+        self.assertEqual(aa.clause_rows()["A1"]["ask"], "a")  # only the numbers are added
 
 
 class TheTable(unittest.TestCase):

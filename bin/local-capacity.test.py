@@ -1392,6 +1392,81 @@ sys.exit(result.returncode)
                 runner.wait()
 
 
+class StartingThreadTests(unittest.TestCase):
+    """Codex on Linux asks for a stop when the THREAD that started a command ends (github.com/openai/codex/issues/46702)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve() / "capacity"
+        self.log = Path(self.tmp.name) / "log.jsonl"
+        for name, value in (("observe_booted", []), ("simulator_pressure", (0, 8)), ("cpu_idle_percent", 90)):
+            patch = mock.patch.object(gate, name, return_value=value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def runner(self, seconds):
+        """The real run, started the way Codex starts a command."""
+        code = ("import importlib.util,sys; from pathlib import Path; from unittest import mock; "
+                "sys.path.insert(0,str(Path(sys.argv[1]).parent)); s=importlib.util.spec_from_file_location('g',sys.argv[1]); "
+                "g=importlib.util.module_from_spec(s); s.loader.exec_module(g); "
+                "p=mock.patch.object(g,'observe_booted',return_value=[]); p.start(); " + CHILD_HOST_SAMPLE +
+                "sys.exit(g.run_command(Path(sys.argv[2]),'runner',None,[sys.executable,'-c','import time; time.sleep(%s)']))" % seconds)
+        import ctypes
+        libc = ctypes.CDLL(None)
+        return subprocess.Popen([sys.executable, "-c", code, str(SCRIPT), str(self.root)], stdout=subprocess.DEVNULL,
+                                stderr=subprocess.PIPE, text=True, env=dict(os.environ, AGENT_ORCHESTRATOR_LOG=str(self.log)),
+                                preexec_fn=lambda: libc.prctl(gate.PR_SET_PDEATHSIG, signal.SIGTERM, 0, 0, 0))
+
+    def recorded(self):
+        deadline = time.monotonic() + wait_s(8)
+        while time.monotonic() < deadline:
+            try:
+                lease = gate.read_state(self.root) if self.root.exists() else None
+            except gate.GateError:
+                lease = None
+            if lease and lease["child"] and "pgid" in lease["child"]:
+                return lease["child"]["pgid"]
+            time.sleep(0.03)
+        self.fail("runner did not record child")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the kernel request exists on Linux only")
+    def test_a_retired_thread_never_stops_a_job(self):
+        started = []
+
+        def start():
+            started.append(self.runner(3))
+            self.recorded()
+        thread = threading.Thread(target=start)
+        thread.start()
+        thread.join()
+        _, said = started[0].communicate(timeout=wait_s(20))
+        self.assertEqual(started[0].returncode, 0, said)
+        self.assertEqual([row["stopped"] for row in map(json.loads, self.log.read_text().splitlines())
+                          if row["t"] == "thread-safe-run"], [0])
+
+    def test_a_dead_starter_ends_the_job_and_the_wait(self):
+        job = [sys.executable, "-c", "import time; time.sleep(30)"]
+        with mock.patch.object(gate, "outlive_starting_thread", return_value=-1), mock.patch.object(gate, "_run_command") as ran:
+            self.assertEqual(gate.run_command(self.root, "mine", None, job), 143)
+            ran.assert_not_called()
+        # Gone only once the job runs: its lease names the child.
+        def gone(_starter):
+            lease = gate.read_state(self.root) if (self.root / "lease.json").exists() else None
+            return bool(lease and lease["child"] and "pgid" in lease["child"])
+        with mock.patch.object(gate, "outlive_starting_thread", return_value=os.getppid()), mock.patch.object(gate, "starter_gone", side_effect=gone):
+            began = time.monotonic()
+            self.assertEqual(gate.run_command(self.root, "mine", None, job), 143)
+            self.assertLess(time.monotonic() - began, wait_s(15))
+        self.assertIsNone(gate.read_state(self.root))
+
+    def test_nobody_else_is_watched(self):
+        self.assertIsNone(gate.outlive_starting_thread())
+        self.assertFalse(gate.starter_gone(None))
+        self.assertFalse(gate.starter_gone(os.getppid()))
+        self.assertTrue(gate.starter_gone(-1))
+
+
 class AutoReleaseTests(unittest.TestCase):
     """A provably dead lease frees its slot on admission; anything live, simulator-bound or unknown stays."""
 
@@ -2359,11 +2434,24 @@ class CooperativeTests(unittest.TestCase):
             with self.assertRaisesRegex(gate.GateError, "separate stage groups"):
                 gate.stage_command(self.root, 5, ["unused"])
 
+    @staticmethod
+    def limit_runs_from(ready):
+        """The command's clock stands still until ready(). Its limit then times the stop of a paused command, not how long a busy
+        machine takes to start one (25 Dec 2026: at a load of 18 the start alone used up the 0.8 seconds, on main too)."""
+        real, begin, since = time.monotonic, time.monotonic(), []
+
+        def clock():
+            if not since and ready():
+                since.append(real())
+            return begin + (real() - since[0] if since else 0)
+        return mock.patch.object(gate.time, "monotonic", side_effect=clock)
+
     def test_real_paused_command_timeout_cleans_owned_group_and_lease(self):
         gate.prioritize(self.root, "primary", 30, False)
-        with mock.patch.object(gate, "RETRY_SECONDS", 0.01), \
+        with mock.patch.object(gate, "RETRY_SECONDS", 0), \
              mock.patch.object(gate, "host_reading", side_effect=[("GO", None)] + [("DEFER", "CPU busy")] * 10), \
-             mock.patch.object(gate.os, "killpg", wraps=os.killpg) as signals:
+             mock.patch.object(gate.os, "killpg", wraps=os.killpg) as signals, \
+             self.limit_runs_from(lambda: signals.called):
             result = gate.run_command(self.root, "secondary", None, [sys.executable, "-c", "import time; time.sleep(30)"],
                                       max_seconds=0.6, pause_safe=True)
         self.assertEqual(result, gate.TIMEOUT)
@@ -2388,9 +2476,10 @@ class CooperativeTests(unittest.TestCase):
         def pressure_after_ready(**_kwargs):
             return ("DEFER", "CPU busy") if ready.exists() else ("GO", None)
 
-        with mock.patch.object(gate, "RETRY_SECONDS", 0.01), \
+        with mock.patch.object(gate, "RETRY_SECONDS", 0), \
              mock.patch.object(gate, "host_reading", side_effect=pressure_after_ready), \
-             mock.patch.object(gate.os, "killpg", wraps=os.killpg) as signals:
+             mock.patch.object(gate.os, "killpg", wraps=os.killpg) as signals, \
+             self.limit_runs_from(lambda: signals.called):
             result = gate.run_command(self.root, "secondary", None, [sys.executable, "-c", code],
                                       max_seconds=0.8, pause_safe=True)
         self.assertEqual(result, gate.TIMEOUT)
@@ -3377,6 +3466,24 @@ class StackTests(unittest.TestCase):
             ago = lambda folder: round((now - gate.last_command_in(folder, now, home)) / 60)
             self.assertEqual([ago("/w/work/shop-12"), ago("/w/work/shop-13"), ago("/w/work/shop-14")], [30, 20, 10])
             self.assertEqual(gate.last_command_in("/w/work/shop", now, home), 0)
+            # A command without its result still runs: a test of 80 minutes keeps its stack.
+            runs = lambda minutes, folder, call: json.dumps({"timestamp": stamp(minutes), "message": {"content": [{"type": "tool_use", "id": call, "input": {"command": "cd " + folder}}]}})
+            done = lambda minutes, call: json.dumps({"timestamp": stamp(minutes), "message": {"content": [{"type": "tool_result", "tool_use_id": call, "content": "ok"}]}})
+            cx = lambda minutes, kind, **row: json.dumps({"timestamp": stamp(minutes), "payload": dict(type=kind, call_id="c9", **row)})
+            Path(home, ".claude/projects/a/two.jsonl").write_text("\n".join([runs(80, "/w/work/shop-20", "a1"), runs(70, "/w/work/shop-21", "a2"), done(65, "a2")]) + "\n")
+            Path(home, ".codex/sessions/2027/01/02/s.jsonl").write_text("\n".join([cx(50, "function_call", arguments="cd /w/work/shop-22"), cx(40, "function_call_output", output="ok")]) + "\n")
+            self.assertEqual([ago("/w/work/shop-20"), ago("/w/work/shop-21"), ago("/w/work/shop-22")], [0, 70, 50])
+            # In the background the result comes at once; only the completion notice ends the command, and two hours end the wait.
+            went = lambda minutes, call: json.dumps({"timestamp": stamp(minutes), "message": {"content": [{"type": "tool_result", "tool_use_id": call, "content": "Command running in background with ID: b1"}]},
+                                                     "toolUseResult": {"stdout": "", "backgroundTaskId": "b1"}})
+            notice = lambda minutes, call: json.dumps({"timestamp": stamp(minutes), "type": "attachment", "attachment": {"type": "queued_command", "prompt":
+                                                       "<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>%s</tool-use-id>\n<status>completed</status>" % call}})
+            quoted = json.dumps({"timestamp": stamp(85), "message": {"content": [{"type": "tool_result", "tool_use_id": "a6", "content": '{"backgroundTaskId": "b7"}'}]}})
+            Path(home, ".claude/projects/a/three.jsonl").write_text("\n".join([
+                runs(130, "/w/work/shop-33", "a7"), went(130, "a7"), runs(90, "/w/work/shop-32", "a6"), quoted, runs(80, "/w/work/shop-30", "a4"), went(80, "a4"),
+                runs(75, "/w/work/shop-31", "a5"), went(75, "a5"), notice(5, "a5")]) + "\n")
+            self.assertEqual([ago("/w/work/shop-%d" % n) for n in (30, 31, 32)], [0, 75, 90])
+            self.assertEqual(gate.last_command_in("/w/work/shop-33", now, home), 0, "a lost notice holds a stack for two hours, not for ever")
             os.utime(Path(home, ".codex/sessions/2027/01/02/r.jsonl"), (now - 3 * 3600,) * 2)
             self.assertEqual(gate.last_command_in("/w/work/shop-13", now, home), 0, "a chat that wrote nothing for hours is not read")
 
@@ -4210,6 +4317,46 @@ esac
         self.assertIn("is tracked; refusing to overwrite", result.stderr)
         self.assertEqual(state.read_text(), '{"tracked": true}\n')
         self.assertFalse(self.claims.exists())
+
+
+class MisplacedTests(unittest.TestCase):
+    """KPIS.md 3, 25 Dec 2026: tests GitHub can run and steps over an hour kept the first item waiting."""
+
+    def test_a_step_that_belongs_elsewhere_is_refused_before_it_waits(self):
+        import finish_time
+        with tempfile.TemporaryDirectory(dir=os.path.realpath(tempfile.gettempdir())) as tmp, mock.patch.object(finish_time, "on_github", lambda c, cwd: "gh workflow run x.yml" if "npm" in c else ""):
+            def ran(*argv):
+                err = io.StringIO()
+                with mock.patch.object(gate, "run_command", lambda *a, **k: calls.append(a[-1]) or 0), mock.patch.object(gate, "heavy_hold_wait", lambda *a, **k: holds.append(k) or 0), \
+                        contextlib.redirect_stderr(err):
+                    return gate.main(["--root", tmp, "run", "--owner", "t", *argv]), err.getvalue()
+            calls, holds = [], []
+            for argv, words in ((("--", "npm", "test"), "gh workflow run x.yml"), (("--max-min", "90", "--", "true"), "--long"),
+                                (("--max-min", "90", "--here", "x", "--", "true"), "--long"), (("--here", " ", "--", "npm", "test"), "GitHub runs")):
+                code, said = ran(*argv)
+                self.assertNotEqual(code, 0, argv)
+                self.assertIn(words, said)
+            self.assertEqual((calls, holds), ([], []), "a refused step ran or waited")
+            for argv in (("--", "true"), ("--here", "the red case", "--", "npm", "test"), ("--max-min", "90", "--long", "one film", "--", "true"),
+                         ("--simulator", "u", "--max-min", "960", "--", "npm", "hold")):
+                self.assertEqual(ran(*argv)[0], 0, argv)
+            self.assertEqual(calls, [{}, {"here": "the red case"}, {"long": "one film"}, {}])
+            self.assertEqual(holds, [{}, {}, {"gap": 3600}, {}])
+            with mock.patch.object(finish_time, "on_github", side_effect=OSError):
+                self.assertEqual(ran("--", "npm", "test")[0], 0, "an unreadable workflow stopped a step")
+            import machine_allocator
+            film = ("--", "python3", "x/pr-evidence.py", "compare", "--out", "a.mp4")
+            with mock.patch.object(machine_allocator, "read_hold", lambda: {}), mock.patch.object(machine_allocator, "item_place", lambda hold, cwd: (1, item)):
+                item = {"pr": "7", "ordered": True}
+                self.assertIn("are waived", ran(*film)[1])
+                for argv in (("--here", "small screen", *film), ("--", "npx", "playwright", "test", "record.ts"), ("--", "node", "walk.mjs")):
+                    self.assertEqual(ran(*argv)[0], 0, argv)
+                item = {"pr": "7"}
+                self.assertEqual(ran(*film)[0], 0, "a film was refused without his merge word")
+            with mock.patch.object(finish_time, "only_shows", side_effect=OSError):
+                self.assertEqual(ran(*film)[0], 0, "an unreadable order stopped a step")
+            rows = [json.loads(line) for line in (Path(tmp) / "telemetry.jsonl").read_text().splitlines()]
+            self.assertEqual([r["reason"] for r in rows], ["github", "long", "long", "github", "shown"])
 
 
 class HeavyHoldTests(unittest.TestCase):

@@ -21,6 +21,8 @@ WHAT (PreToolUse Bash, orchestrator only, run_in_background not true): DENY a ca
   a build, a --watch flag, a sleep over 10 s, a while/until loop that sleeps, or any call asking for a
   timeout over 60000 ms. The reason tells the agent to rerun the same call with run_in_background: true
   and end the turn, or hand it to a worker. No override: backgrounding is always available.
+  In EVERY session, in the background too: DENY gh run watch, and gh pr checks --watch without an interval of 60 s or more. They
+  empty the GitHub request limit that all agents of the account share; bin/pr-ci-wait.py --any asks once for everything.
 
 Fails OPEN on anything malformed: a guard that breaks the session gets switched off.
 """
@@ -71,6 +73,10 @@ WAITS = (
     ("a --watch flag", _at_start(r"\S+" + SEG + r"\s--watch\b|watch\s+-n\b")),
     ("a loop that sleeps", _at_start(r"(?:while|until)\b[\s\S]*?\bdo\b[\s\S]*?\bsleep\b")),
 )
+# 25 Dec 2026: nine `gh run watch` emptied the 5,000 requests an hour that every agent of the account shares, twice. One round asks
+# for every job again (171 requests on one deploy run), every 3 seconds by default; `gh pr checks --watch` makes 4, every 10.
+RUN_WATCH, CHECKS_WATCH = WAITS[0][1], WAITS[1][1]
+SLOW_ENOUGH = re.compile(r"(?:\s-i[= ]?|\s--interval[= ])(?:[6-9]\d|\d{3,})\b")
 SLEEP = _at_start(r"sleep\s+(\d+(?:\.\d+)?)([smhd]?)\b")
 UNIT_S = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
 
@@ -116,17 +122,32 @@ def is_orchestrator(payload):
     return bool(path) and path.is_file() and path.read_text().strip() == ROLE
 
 
-def long_wait(tool_input):
-    """The first reason this Bash call is a long wait, or ''."""
-    timeout = tool_input.get("timeout")
-    if isinstance(timeout, (int, float)) and timeout > MAX_TIMEOUT_MS:
-        return f"a timeout of {int(timeout)} ms (over {MAX_TIMEOUT_MS})"
-    cmd = str(tool_input.get("command") or "")
+def run_code(cmd):
+    """The command without what is only text in it."""
     if "<<" in cmd:  # a wait named in a note or a brief being written is text (39 of 91 refusals held a heredoc)
         spec = importlib.util.spec_from_file_location("_kpi", ROOT / "bin" / "kpi.py")
         kpi = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(kpi)
         cmd = kpi.executed(cmd)
+    return cmd
+
+
+def costly_watch(cmd):
+    """The GitHub watcher that would empty the account's shared request limit, or ''. In the background it costs the same."""
+    cmd = run_code(cmd)
+    if RUN_WATCH.search(cmd):
+        return "gh run watch"
+    if any(not SLOW_ENOUGH.search(m.group(0) + re.match(SEG, cmd[m.end():]).group(0)) for m in CHECKS_WATCH.finditer(cmd)):
+        return "gh pr checks --watch"
+    return ""
+
+
+def long_wait(tool_input):
+    """The first reason this Bash call is a long wait, or ''."""
+    timeout = tool_input.get("timeout")
+    if isinstance(timeout, (int, float)) and timeout > MAX_TIMEOUT_MS:
+        return f"a timeout of {int(timeout)} ms (over {MAX_TIMEOUT_MS})"
+    cmd = run_code(str(tool_input.get("command") or ""))
     for name, pattern in WAITS:
         if pattern.search(cmd):
             return name
@@ -161,6 +182,12 @@ def main():
     if event != "PreToolUse" or payload.get("tool_name") != "Bash":
         return 0
     tool_input = payload.get("tool_input") or {}
+    watcher = costly_watch(str(tool_input.get("command") or ""))
+    if watcher:
+        deny(f"{watcher} empties the 5,000 GitHub requests an hour that all agents of this account share. Wait with one question for "
+             "everything instead, in the background: `python3 ~/.agents/bin/pr-ci-wait.py --repo <owner/name> --any run:<run id> "
+             "merge:<pr>` (it ends when the first is over and names what is left), or `--pr <n> --sha <head>` for a pull request's checks.")
+        return 0
     if tool_input.get("run_in_background") is True or not is_orchestrator(payload):
         return 0
     what = long_wait(tool_input)

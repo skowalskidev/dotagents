@@ -147,7 +147,7 @@ def executed(cmd):
 def is_poll(cmd):
     """A wait done by re-reading: a loop on a background task's output file, or a sleep loop around a status
     read. The event-driven waits replace it: the harness notification, `hc wait --children any|all`,
-    `hc wait <t>`, `gh run watch`, `gh pr checks --watch`, `gh pr merge --auto`. Judged on
+    `hc wait <t>`, `pr-ci-wait.py --any run:<id>` or `--pr <n>`, `gh pr merge --auto`. Judged on
     shell_code, so a heredoc a program reads as data never counts."""
     cmd = shell_code(cmd)
     return bool((TASK_OUTPUT.search(cmd) and WAIT_LOOP.search(cmd))
@@ -453,18 +453,29 @@ def _reading(number, value=None, unread="", none=""):
     return {"value": value, "miss": value < worst if higher else value > worst}
 
 
-def checks_read(records, start, end):
-    """(read by their deadline, due) over the outcome rows whose first deadline fell on that day."""
-    due = read = 0
+def due_checks(records, start, end):
+    """(row, deadline, whether real use was read by then) for each outcome row whose first deadline fell on that day. Only what
+    outcome_verification.is_reading names counts; a check put off counted as read until 25 Dec 2026."""
+    from outcome_verification import is_reading
     for row in records.values():
         deadline = row.get("first_due_at") or row.get("due_at") if isinstance(row, dict) else None
         if not deadline or not start <= float(deadline) < end or row.get("staged"):
             continue
-        times = [h.get("at") for h in row.get("history") or []] + [row.get("observed_at")]
-        times += [h.get("checked_at") or h.get("at") for c in row.get("criteria") or [] for h in c.get("checks") or []]
-        due += 1
-        read += any(t and float(t) <= float(deadline) for t in times)
-    return read, due
+        entries = [*(row.get("history") or []), *(h for c in row.get("criteria") or [] for h in c.get("checks") or [])]
+        times = [h.get("checked_at") or h.get("at") for h in entries if is_reading(h)]
+        yield row, deadline, row.get("state") != "unnamed" and any(t and float(t) <= float(deadline) for t in times)
+
+
+def checks_read(records, start, end):
+    """(read by their deadline, due) over the outcome rows whose first deadline fell on that day."""
+    got = [read for _, _, read in due_checks(records, start, end)]
+    return sum(got), len(got)
+
+
+def checks_judged(records, start, end):
+    """How many of that day's checks nobody read in time and somebody closed by judgement, at any time."""
+    from outcome_verification import JUDGED
+    return sum(not read and any(h.get("result") in JUDGED for h in row.get("history") or []) for row, _, read in due_checks(records, start, end))
 
 
 def landed_lines(root, history, start, end):
@@ -486,8 +497,12 @@ def shared_readings(start, end, root=CONFIG, state=None):
     state = Path(state or root / "state")
     out = {}
     try:
-        read, due = checks_read(json.loads((state / "outcomes.json").read_text()), start, end)
+        records = json.loads((state / "outcomes.json").read_text())
+        read, due = checks_read(records, start, end)
         out[4] = _reading(4, round(100 * read / due) if due else None, none="no check was due")
+        judged = checks_judged(records, start, end)
+        if judged:
+            out[4]["judged"] = judged
     except (OSError, ValueError) as e:
         out[4] = _reading(4, unread=f"outcome store: {type(e).__name__}")
 
@@ -647,7 +662,7 @@ def ten_text(row):
         if v.get("value") is None:
             return f"{number} none"
         shown = f"{v['value']:g}{'%' if DAY_TARGETS[number][2] else ''}"
-        return f"{number} {shown}{'!' if v['miss'] else ''}"
+        return f"{number} {shown}{'!' if v['miss'] else ''}" + (f" (+{v['judged']} judged)" if v.get("judged") else "")
     return ", ".join(one(int(k), v) for k, v in sorted(row["ten"].items(), key=lambda kv: int(kv[0])))
 
 
@@ -662,7 +677,42 @@ def day_line(chat="", now=None):
         works = ask_audit.works_line(ask_audit.score_now(now))
     except (OSError, ValueError, KeyError) as e:
         works = f"works in real use: unread ({type(e).__name__})"
-    return f"KPIs yesterday: {ten}; {works}."
+    return f"KPIs yesterday: {ten}; {works}; {first_item_line(now)}; {task_line(now)}."
+
+
+def first_item_line(now=None):
+    """KPIS.md 3 and 7: how long the first item waited for a machine, the top three's share of machine time, and promises past
+    twice their measured sum, over the last day. What no machine reported is called unread."""
+    import finish_time
+    import noticed
+    now = now or time.time()
+    try:
+        last = {r["machine"]: r["first"] for r in noticed.machine_reads(1, now) if r.get("first")}
+        waited, top, every = (sum(v[i] for v in last.values()) for i in range(3))
+        said = f"first item waited {round(waited / 60)} min, top 3 used {round(100 * top / every)}% of machine time" if every else "first item: no step seen"
+    except Exception as e:  # noqa: BLE001 - one unreadable log never hides the other numbers
+        said = f"first item: unread ({type(e).__name__})"
+    try:
+        kept = [r["kept_here"] for r in {r["machine"]: r for r in noticed.machine_reads(1, now) if r.get("kept_here")}.values()]
+        here, long = (sum(v[i] for v in kept) for i in range(2))
+        said += "".join(f", {n} {words}" for n, words in ((here, "test runs kept off GitHub"), (long, "steps over an hour")) if n)
+    except Exception:  # noqa: BLE001 - the part above already says what is unread
+        pass
+    far, promises = finish_time.far_promises(now - DAY, now)
+    return said + (f", {far} of {promises} promised times over twice the sum" if promises else "")
+
+
+def task_line(now=None):
+    """The totals of the last day from work_queue.py `starts --tasks`. What cannot be read is called unread, what no log holds is left out."""
+    try:
+        import work_queue
+        got = work_queue.task_report(ts=now or time.time())
+        t = work_queue.task_totals(got)
+    except Exception as e:  # noqa: BLE001 - one unreadable log never hides the other numbers
+        return f"tasks: unread ({type(e).__name__})"
+    said = "tasks: unread" if "unread" in got else f"{t['starts']} starts, {t['false_starts']} false, {t['stopped']} stopped, {t['rework']} redone"
+    said += f", {t['over_min']} min over" if t["over_min"] is not None else ""
+    return said + (f", {t['slow_replies']} of {t['messages']} messages over 30 min without a logged step" if t["messages"] else "")
 
 
 def _leads(payload):
