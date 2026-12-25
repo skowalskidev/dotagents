@@ -673,6 +673,24 @@ def test_a_message_to_another_profiles_reviewer_is_not_sent():
     check("agent_roles.py send orchestrator --cwd /repo" in line, f"with no Reviewer there it names the command: {line}")
 
 
+def test_one_table_says_who_decides():
+    levels = json.loads(ar.ROLES_FILE.read_text())["decisions"]["levels"]
+    check([r["level"] for r in levels] == ["worker", "lead", "orchestrator", "human"], "four levels, lowest first")
+    check(sorted(r for row in levels for r in row["roles"]) == sorted(roles), "every role has exactly one level")
+    sql = ROOT / "supabase/migrations/0001_roles.sql"
+    if sql.exists():
+        names = re.search(r"create type config\.level as enum \(([^)]*)\)", sql.read_text())
+        check(names and re.findall(r"'(\w+)'", names[1]) == [r["level"] for r in levels], "the database has other levels")
+    check("asks the sub-orchestrator:" in ar.decides("worker") and "asks Simon:" in ar.decides("orchestrator"), "each level knows whom it asks")
+    check(ar.decides("human").startswith("Simon decides alone") and "asks" not in ar.decides("human"), "Simon asks nobody")
+    check(len(ar.decides().splitlines()) == 7 and ar.decides("nobody") == "", "all levels, and none for an unknown role")
+    asks = (ROOT / "references/planning-and-tracking.md").read_text().split("**DO keep asking Simon only for these:**", 1)[1].split("Each ask", 1)[0]
+    asks = " ".join(asks.split())
+    for item in levels[-1]["decides"][:-1]:
+        check(item in asks, f"the table and references/planning-and-tracking.md differ on what is Simon's: {item}")
+
+
+test_one_table_says_who_decides()
 test_a_message_to_another_profiles_reviewer_is_not_sent()
 test_sub_orchestrator_native_parent_and_single_layer()
 test_sub_role_row_migration_keeps_evidence_and_deadline()

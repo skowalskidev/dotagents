@@ -604,6 +604,15 @@ Owned by `rules/process.md` § Plan within the authorized scope. Simon, 2026-12-
 him the same backfill question for eight hours while he slept on an authorized merge: "I expected it to
 get done and you're still asking questions".
 
+**DO look up who decides in the one table: `python3 ~/.agents/bin/agent_roles.py decides [role]`** (`decisions` in
+`contracts/agent_roles.json`). Source: a lead assigns and its workers take free work themselves
+([agent teams](https://code.claude.com/docs/en/agent-teams)); a person decides what is irreversible or high-stakes
+([OpenAI's guide](https://openai.com/business/guides-and-resources/a-practical-guide-to-building-ai-agents/)).
+Decide at the lowest level that may; ask one level up when it can't be undone, touches somebody else's work, costs money or the
+goal is unclear. DON'T write a second list of who may decide: change the table. The table grants no approval.
+EXAMPLE: a worker picks its test order alone; it asks its lead before touching another task's file.
+TEST: `bin/agent_roles.test.py` test_one_table_says_who_decides.
+
 DO record the approach before large or multi-file work, then continue within explicit or standing
 scope. Reuse a recorded answer. DON'T offer to hold or hand back authorized work ("now, or hold?"); the
 asks kept are in `references/tldr-report-formats.md` § Answer-first TEST.

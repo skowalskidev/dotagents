@@ -72,6 +72,21 @@ def load(path=ROLES_FILE):
     return {r["role"]: r for r in data["roles"]}
 
 
+def decides(role="", path=ROLES_FILE):
+    """The lines of the one table of who decides what: all levels, or the role's own level and whom it asks. '' for an unknown role."""
+    levels = json.loads(Path(path).read_text())["decisions"]["levels"]
+    out = []
+    for at, row in enumerate(levels):
+        if role and role not in (row["level"], *row["roles"]):
+            continue
+        who = "Simon" if row["level"] == "human" else ", ".join(row["roles"])
+        out.append(f"{who} decides alone: {'; '.join(row['decides'])}.")
+        if row["asks"]:
+            up = levels[at + 1]
+            out.append(f"  asks {'Simon' if up['level'] == 'human' else 'the ' + ' or '.join(r for r in up['roles'] if r != 'reviewer')}: {'; '.join(row['asks'])}.")
+    return "\n".join(out)
+
+
 def _swapped(a, b):
     """True when a is b with two neighbouring letters swapped ("tset" -> "test")."""
     diff = [i for i in range(len(a)) if len(a) == len(b) and a[i] != b[i]]
@@ -822,6 +837,10 @@ def migrate_config_rows(root,at=None):
 
 def main(argv):
     roles = load()
+    if argv[:1] == ["decides"]:
+        text = decides(*argv[1:2])
+        print(text or f"no role {argv[1]}; roles: {', '.join(roles)}")
+        return 0 if text else 2
     if argv[:1] == ["source-route"]:
         opts=dict(zip(argv[1::2],argv[2::2]))
         route=reply_route(source=opts.get("--from")) if opts.get("--from") else None
