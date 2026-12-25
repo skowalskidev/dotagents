@@ -58,6 +58,20 @@ class Alone(unittest.TestCase):
         for profile in ("personal", "acme"):
             self.assertIn(f"SKIP  {profile}: no database set up here", said)
 
+    def test_the_nightly_backup_covers_each_database_and_one_fault_costs_the_other_nothing(self):
+        log = self.tmp / "orchestrator-log.jsonl"
+        def backup(profile):
+            if profile == "personal":
+                raise st.Stop("no backup made: the server is away")
+        with mock.patch.dict(os.environ, AGENT_ORCHESTRATOR_LOG=str(log)):
+            self.assertEqual(st.nightly(), "no database on this machine")
+            self.assertFalse(log.exists())
+            with mock.patch.object(st, "services", return_value={"personal": {}, "acme": {}}), mock.patch.object(st, "backup", side_effect=backup):
+                said = st.nightly()
+        self.assertEqual(said, "1 made; FAILED personal: no backup made: the server is away")
+        row = json.loads(log.read_text())
+        self.assertEqual((row["t"], row["made"], row["failed"]), ("config-backup", 1, 1))
+
     def test_a_bad_address_level_profile_or_no_terminal_stops_before_anything_runs(self):
         with mock.patch.object(st.subprocess, "run", side_effect=AssertionError("ran a program")), mock.patch.object(db, "psql_path"):
             for words, why in ((("setup", "nobody", *SETUP[2:]), "no profile"), ((*SETUP, "--login", "ann:boss"), "name:level"),

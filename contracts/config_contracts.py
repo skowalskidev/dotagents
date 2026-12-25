@@ -373,6 +373,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Anybody who clones the repo gets a working config database per profile, and learns in one command what is broken.",
         "purpose": "Sets up a profile's database and this machine's connection files, checks every part and backs the rows up.",
         "criteria": [
+            "The nightly job makes one backup of each database on the machine and keeps the newest 7; one database that fails costs the other nothing, and a `config-backup` row counts both (bin/config_db_setup.test.py Alone).",
             "The owner's password comes from a hidden prompt only, reaches the Supabase CLI and psql through their environment, and is stored, printed or passed as an argument nowhere; without a terminal it stops (bin/config_db_setup.test.py).",
             "Agent passwords are random, kept in pgpass at mode 600 and never printed; the database receives a SCRAM verifier.",
             "A second run changes nothing that is there; on a second machine it names the logins that have a password elsewhere and changes none without --new-passwords.",
@@ -2335,6 +2336,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Workers always spend the subscription whose quota would expire unused first, and a sub at its floor keeps only its reserve role.",
         "purpose": "Decides and writes workerProviderOrder from subscriptions.local.json and the live readings.",
         "criteria": [
+            "`\"switch_orders\": \"off\"` in the local list stops the order to move the running agents, written or shown, and leaves the worker order alone (bin/subscription_balance.test.py test_the_off_switch_stops_the_order_to_move_and_not_the_worker_order, bin/quota_resume.test.py).",
             "Urgency is usable headroom (100 - used - floor) per hour to reset; the live reading beats Simon's stated figure; a reset since the stated time counts as 0% used.",
             "machine_stop judges a machine by the account it is signed in to (told apart by its weekly reset), so a fleet-wide order never puts a worker on a machine whose own account is at its floor; the reserve role passes until 95%; an unknown or ended reading refuses nothing (test_a_machine_is_judged_by_its_own_account).",
             "A sub at its floor leaves the order and keeps its reserve role; with every sub at its floor the order is kept and the next reset is named.",
