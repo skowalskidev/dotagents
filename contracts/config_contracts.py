@@ -4907,6 +4907,12 @@ CONTRACTS: dict[str, dict] = {
             "Passes, without a word, a PASS or a fully waived FAIL at that commit, a merge of a repository nobody follows here, and "
             "text that only mentions a merge; a command that is no merge costs one text search and reaches no service.",
             "A clause accepted after the PASS holds the merge where the branch is checked out here at that commit.",
+            "With his signed order for that pull request, a missing or open record, a lower tier or a failure outside money, access and data lets "
+            "the merge through with one line, one merge-note row and one open row of the pr-checks area; without that order nothing changes.",
+            "The order does not carry a failure seen in money, access or data, nor, when the changed files touch one of them (value_files in "
+            "bin/pr-landing-gate.py), a missing result or an open row of that kind; files nobody can read hold it with one command.",
+            "Without a PASS here it reads the other machines' records at once, 5 s at most, none at rest on his order; the newest result wins, "
+            "a machine that was not read is named and proves nothing, and a PASS here reads nobody.",
             "Reads `ssh`, `hc run`, `hc exec`, `bash -c`, `-Ro/n` and a GraphQL query file like the command itself; a `$` in the "
             "repository or number is refused with the words to write it out. A merge in a script, an alias, a program or a heredoc fed to a shell is not seen, and the file says so.",
             "A crash lets the merge through and leaves one merge-record-crash row (time, repository, number, error class); the daily count names it.",

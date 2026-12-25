@@ -7,7 +7,8 @@
                                           the live Orchestrator of the profile leaves missing evidence open, never a
                                           seen failure or a row of money, access or data
   merge_record.py waive --repo o/n --pr N --head SHA --owner --order ID    his own waiver: his logged merge order, checked,
-                                          and only for the rows such an order covers
+                                          and only for the rows such an order covers. A merge needs no such waiver: his order
+                                          for the pull request carries it, but for money, access and data (with_his_order)
   merge_record.py take  --on MACHINE --repo o/n --pr N --head SHA          copy the results a worker's machine holds for it
 
 One line per event in state/landing-gates.jsonl. Who writes: bin/pr-landing-gate.py (each run: the missing rows by name, both
@@ -86,15 +87,27 @@ def short(texts, cut=CUT):
     return [" ".join(str(t).split())[:cut] for t in texts]
 
 
-def crashes(repo, since, until):
-    """The merges hooks/merge-record-guard.py let through because it crashed, between two times written as in the rows."""
+def events(name):
+    """The rows of one event: `merge-record-crash`, a merge let through because the guard broke, or `merge-note`, one his order carried."""
+    out = []
     try:
         lines = path().read_text(encoding="utf-8", errors="replace").splitlines()
     except FileNotFoundError:
-        return []
-    found = [json.loads(line) for line in lines if '"merge-record-crash"' in line and line.endswith("}")]
-    return [r for r in found if r.get("event") == "merge-record-crash" and since <= str(r.get("at") or "") <= until
-            and (not r.get("repo") or r["repo"].casefold() == repo.casefold())]
+        return out
+    for line in lines:
+        if f'"{name}"' in line:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and row.get("event") == name:
+                out.append(row)
+    return out
+
+
+def between(name, repo, since, until):
+    """Those of a repository between two times written as in the rows; a crash may not know its repository."""
+    return [r for r in events(name) if since <= str(r.get("at") or "") <= until and (not r.get("repo") or r["repo"].casefold() == repo.casefold())]
 
 
 def about(found, repo, pr, head):
@@ -318,7 +331,137 @@ def waive(a):
     return 0
 
 
+# --- a merge on his own order --------------------------------------------------------------------------------------
+def his_order(gate, repo, pr, head, folders):
+    """The id of his signed merge order that names this pull request, or "". An order for a class of changes is not read here."""
+    return next((str(got) for f in folders for got in [gate.merge_ordered(repo, pr, root=f, head=head, classes=False)] if got), "") if pr else ""
+
+
+def changed_files(gate, repo, pr, head, folders):
+    """The changed files of the pull request at this commit, or None when they cannot be read. The commit answers alone where it
+    lies here and touches nothing of value; before it may hold a merge GitHub's own list is read once, because a checkout with an
+    old main also counts what main brought in. The limits stay, with the read of the other machines, inside the 15 s of the guard:
+    one that is stopped lets the merge through."""
+    import monitoring_only
+    import obligations
+    import subprocess
+    local = None
+    for folder in folders:
+        try:
+            if (monitoring_only.origin_slug(folder) or "").casefold() == repo.casefold():
+                got = subprocess.run(["git", "-C", folder, "diff", "--name-only", "--no-renames", f"{obligations.product_main(folder)}...{head}"],
+                                     capture_output=True, text=True, timeout=2)
+                local = got.stdout.splitlines() if got.returncode == 0 else None
+                break
+        except (OSError, ValueError, subprocess.SubprocessError):
+            continue  # no main to compare with here
+    if local and not gate.value_files(local):
+        return local
+    try:
+        got = subprocess.run(["gh", "api", f"repos/{repo}/pulls/{pr}/files", "--paginate", "--jq", ".[] | .filename, (.previous_filename // empty)"],
+                             capture_output=True, text=True, timeout=4)
+        listed = got.stdout.split("\n")[:-1] if got.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        listed = None
+    return listed or local or None
+
+
+def with_his_order(found, repo, pr, head, open_, folders):
+    """(his order's id or "", why the merge waits all the same or "", what to note, seen failures first)."""
+    gate = landing_gate()
+    ident = his_order(gate, repo, pr, head, folders)
+    if not ident:
+        return "", "", []
+    mine = about(found, repo, pr, head)
+    seen, marked, _ = marks(mine)
+    ran = any(r["result"] in ("PASS", "FAIL") and r.get("source") != "stages" for r in mine)
+    unnamed = [t for t in open_ if "names not kept" in t or t == UNREADABLE]
+    value = set(gate.value_rows(open_)) | {t for t in open_ if t in marked and "open blocking result" not in t and not t.startswith("His word:")}
+    note = sorted(open_ or ["no check ran on this commit"], key=lambda t: t not in seen and " FAIL" not in t)
+    failed = [t for t in open_ if t in value and t in seen]
+    if failed:
+        return ident, "it was seen to fail in money, access or data: " + "; ".join(t[:110] for t in failed[:4]), note
+    if ran and not unnamed and not value:
+        return ident, "", note
+    files = changed_files(gate, repo, pr, head, folders)
+    what = "; ".join(t[:110] for t in open_ if t in value or t in unnamed) or "no check ran on this commit"
+    if files is None:
+        return ident, (f"its changed files cannot be read, so nobody can say whether it touches money, access or data ({what}). "
+                       f"One command settles it: `python3 ~/.agents/bin/pr-landing-gate.py --repo {repo} --pr {pr}`"), note
+    touched = gate.value_files(files)
+    return ident, f"it touches money, access or data ({', '.join(touched[:3])}) and {what}" if touched else "", note
+
+
+def leave_note(repo, pr, head, order, note, unread, folders):
+    """One row merge-note, and one open row of the area that runs the checks, once for the same gaps. "commit", not "head": a note
+    is no result. No failure in here holds the merge."""
+    import obligations
+    row = {"event": "merge-note", "repo": repo, "pr": pr, "commit": head, "order": order, "open": short(note), "unread": unread}
+    if any(all(r.get(k) == row[k] for k in ("repo", "pr", "commit", "open")) for r in events("merge-note")):
+        return
+    add(row)
+    for folder in folders:
+        try:
+            obligations.open_left_checks(folder, repo, pr, head, [t[:110] for t in note])
+            return
+        except (Exception, SystemExit):  # no checkout of this repository, or a store that is busy: the note itself stands
+            continue
+
+
 # --- results that lie elsewhere ------------------------------------------------------------------------------------
+def machines(repo):
+    """{name: why it may not be read, or ""} of the other machines that may run a check of this repository; one he ruled out runs none."""
+    import connector_registry
+    import machine_allocator
+    kind = connector_registry.session_boundary("https://github.com/" + repo, connector_registry.read_identity())
+    asleep = machine_allocator.left_alone()
+    return {m.get("herdr") or m["name"]: asleep.get(m.get("herdr") or m["name"], "") for m in machine_allocator.read_registry().get("machines", [])
+            if not m.get("local") and kind in machine_allocator.allowed_boundaries(m)}
+
+
+def fetched(name, limit):
+    """(the text of the record on that machine, "") or ("", why it could not be read)."""
+    import machine_allocator
+    import subprocess
+    try:
+        got = machine_allocator.run_hc(["hc", "file", "read", "--on", name, ".agents/state/landing-gates.jsonl"],
+                                       capture_output=True, text=True, timeout=limit)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return "", f"no answer in {limit} s" if isinstance(exc, subprocess.TimeoutExpired) else type(exc).__name__
+    return (got.stdout, "") if got.returncode == 0 else ("", " ".join((got.stderr or "it did not give its record").split())[:120])
+
+
+def keep(text, name, repo, pr, head):
+    """Copy the results in another machine's record that are about this commit, with that machine's name. How many were new."""
+    known = {(r.get("at"), r.get("source") or "gate", r["result"]) for r in about(rows(), repo, pr, head)}
+    new = [row for row in about(parsed(text), repo, pr, head) if row["result"] in ("PASS", "FAIL") and "from" not in row
+           and (row.get("repo") or row.get("rows") == [UNREADABLE]) and (row.get("at"), row.get("source") or "gate", row["result"]) not in known]
+    for row in new:
+        add({**row, "from": name})
+    return len(new)
+
+
+def elsewhere(repo, commits, limit=5):
+    """Keep what the other machines recorded for these [(number, commit)], all read at once. {machine: why it was not read}."""
+    from concurrent.futures import ThreadPoolExecutor
+    try:
+        there = machines(repo)
+    except (OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
+        return {"the other machines": f"their list cannot be read ({type(exc).__name__})"}
+    awake = [name for name, why in there.items() if not why]
+    with ThreadPoolExecutor(max(1, len(awake))) as pool:
+        texts = dict(zip(awake, pool.map(lambda name: fetched(name, limit), awake)))
+    for name, (text, why) in texts.items():
+        there[name] = why
+        for pr, head in commits if not why else ():
+            keep(text, name, repo, pr, head)
+    return {name: why for name, why in there.items() if why}
+
+
+def not_read(unread):
+    return "; not read: " + ", ".join(f"{name} ({why})" for name, why in unread.items()) if unread else ""
+
+
 def take(a):
     """Read the same record on a worker's machine with `hc file read`. A machine he put to rest is not contacted."""
     import machine_allocator
@@ -329,18 +472,11 @@ def take(a):
     if resting:
         print(f"merge_record: {a.on} was not contacted ({resting}). Run the check here, or wait until it is back", file=sys.stderr)
         return 3
-    got = machine_allocator.run_hc(["hc", "file", "read", "--on", a.on, ".agents/state/landing-gates.jsonl"], capture_output=True, text=True, timeout=30)
-    if got.returncode:
-        print(f"merge_record: {a.on} did not give its record: {(got.stderr or '').strip()[:200]}", file=sys.stderr)
+    text, why = fetched(a.on, 30)
+    if why:
+        print(f"merge_record: {a.on} did not give its record: {why}", file=sys.stderr)
         return 3
-    here, new = about(rows(), a.repo, a.pr, a.head), 0
-    known = {(r.get("at"), r.get("source") or "gate", r["result"]) for r in here}
-    for row in about(parsed(got.stdout), a.repo, a.pr, a.head):
-        if row["result"] in ("PASS", "FAIL") and (row.get("repo") or row.get("rows") == [UNREADABLE]) \
-                and (row.get("at"), row.get("source") or "gate", row["result"]) not in known:
-            add({**row, "from": a.on})
-            new += 1
-    print(f"{new} results taken from {a.on}")
+    print(f"{keep(text, a.on, a.repo, a.pr, a.head)} results taken from {a.on}")
     return show(a)
 
 

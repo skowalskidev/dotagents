@@ -1516,11 +1516,27 @@ DEEP_RECEIPT_PATH = re.search(r"^DEEP_PATH_RE='([^']+)'",
 
 DEEP_FALSE_PATTERN = re.search(r"^DEEP_FALSE_WORDS='([^']+)'", (HERE.parent/"hooks/intent-ledger.sh").read_text(), re.M).group(1)
 
-def deep_path(path):
-    """Keep existing substrings; remove only the explicitly named false path words."""
+def true_words(path):
+    """A path without the explicitly named false words (an author is no auth); every other substring stays."""
     norm = re.sub(r"([a-z0-9])([A-Z])", "\\1\1\\2", path)
     norm = re.sub(r"(?<![a-z0-9])(?:"+DEEP_FALSE_PATTERN+r")(?![a-z0-9])", '_', norm, flags=re.I)
-    return bool(re.search(DEEP_RECEIPT_PATH, norm.replace("\1", ""), re.I))  # the border marks go: webHook.ts still counts
+    return norm.replace("\1", "")  # the border marks go: webHook.ts still counts
+
+
+def deep_path(path):
+    return bool(re.search(DEEP_RECEIPT_PATH, true_words(path), re.I))
+
+
+def value_files(changed):
+    """The changed runtime files that touch money, access or data, by the path rules above. The folder of a native app alone is
+    none of the three."""
+    out = []
+    for name in changed or ():
+        inner = re.sub(r"(^|/)(?:ios|android)/", r"\1", name)
+        if not NOT_SERVED.search(name) and not NATIVE_TEST.search(name) and (deep_path(inner) or any(
+                rule.search(true_words(inner)) for rule in (PAYMENT_PATH, AUTH_PATH, MIGRATION_PATH, LONG_RUN_PATH))):
+            out.append(name)
+    return out
 
 
 def monitoring_path(path):
@@ -2147,11 +2163,16 @@ EVIDENCE_ROWS = ("Verification runs", "Screenshots")
 # A missing text line his order also covers; the gate prints it and opens a row to add it after the merge.
 TEXT_LINE_ROWS = ("Money", "After-deploy check")
 # Money, access and data: no agent leaves one of these open, by row name and by the part a mixed row names (bin/merge_record.py waive).
-NO_AGENT_ROWS = ("Money", "Price match", "Value safety", "Prod data", "Deploy safety", "His word")
+VALUE_ROWS = ("Money", "Price match", "Value safety", "Prod data", "Deploy safety", "Security")
+NO_AGENT_ROWS = VALUE_ROWS + ("His word",)
 # An open blocking result is a reader's "fix this": only that reader closes it, after reading again.
-NO_AGENT_PARTS = ("Paid paths", "payment or entitlement path", "ship-verify-with-prod-data", "security-review", "open blocking result")
+VALUE_PARTS = ("Paid paths", "payment or entitlement path", "ship-verify-with-prod-data", "security-review")
+NO_AGENT_PARTS = VALUE_PARTS + ("open blocking result",)
 
 
+def value_rows(texts):
+    """The rows of money, access or data: the only ones his own merge order does not carry past a merge (bin/merge_record.py)."""
+    return [t for t in texts if t.split(":", 1)[0] in VALUE_ROWS or any(part in t for part in VALUE_PARTS)]
 
 def no_agent_rows(texts):
     return [t for t in texts if t.split(":", 1)[0] in NO_AGENT_ROWS or any(part in t for part in NO_AGENT_PARTS)]

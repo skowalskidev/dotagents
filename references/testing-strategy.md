@@ -346,8 +346,15 @@ session's, or a verified relay), refuses while any other stage of the tier lacks
 the landing gate and CI. `bin/pr-landing-gate.py` prints those rows as WAIVED, never FAIL, once the
 order is logged.
 **DO merge an ordered PR whose last reads are all SHIP on the current head, however many review rounds it took:** the
-round-count row prints WAIVED and nobody asks him again. An open, missing or outdated read still holds it (the fix for an
+round-count row prints WAIVED and nobody asks him again. An open, missing or outdated read still fails that gate (the fix for an
 ordered PR that waited for his second word because a third pass had brought the missing second provider's SHIP, 2026-12-24).
+**DO run the merge at once on his order for that pull request, whatever the record lacks:** `hooks/merge-record-guard.py` lets it
+through with one line and one `merge-note` row when no check ran, it ran on another commit, rows are open, the tier is too low or
+a check outside money, access and data failed. The line names a failure first, and the open rows become a row of the area that
+runs the checks. Only this still holds it: a failure seen in money, access or data, or changed files that touch one of them with
+no result or an open row of that kind. Run the command it names at once. An order for a class of changes, or none, changes nothing.
+TEST: the daily count names each such merge, and its row closes on the checks, never on the merge.
+Source: his order of 25 Dec 2026: a missing record is a note, never a stop, but for money, access and data.
 **DON'T start a film or a picture set for an ordered merge:** go on with the next step to live. Money, access, the way to pay and small
 screens keep their proof (`--here "<which>"`). TEST: 0 films started after his merge word without that reason.
 Source: his order of 25 Dec 2026, "no redundant day long tasks".
@@ -356,7 +363,7 @@ findings, prod-data checks, value and deploy safety still need their own result.
 is a finding: fix it, or disclose it to him, before the merge. BLOCKED means not proven and is waived. A FAIL on an AFFECTED or UNCHANGED scenario is a
 regression: his own walk of the change does not cover it.
 EXAMPLE: he types "merge [PR]" for a new banner he never opened. The missing video prints WAIVED and the PR merges; a red
-regression row still stops it.
+regression row is named first in the note and repaired next, and a red price row still stops it.
 TEST: no hand-back asks Simon to waive evidence for a PR he ordered merged; every such waiver
 names `[order <id>]`; a missing safety receipt refuses it (`hooks/config-contract.test.py --only
 ship-gate-blocks-unproven-pushed-branches`, `bin/pr-landing-gate.test.py`).
