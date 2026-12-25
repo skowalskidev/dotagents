@@ -344,6 +344,18 @@ CONTRACTS: dict[str, dict] = {
             "The rebuild container ends itself after 10 minutes when a killed run could not remove it.",
         ],
     },
+    "bin/config_checks.py": {
+        "mission": "One look tells whether the config itself is healthy on this machine, and what nobody could read is never taken for healthy.",
+        "purpose": "Runs the readings the config's watchers already have side by side, by script, and keeps what turned up and what went away.",
+        "criteria": [
+            "An empty, broken, late or failed answer of any check is unknown: it is shown with its reason, clears nothing, adds nothing and sends no count (bin/config_checks.test.py Readers, Runs, Counts).",
+            "It repairs nothing, starts no model and installs no timer: the list of commands it can start is pinned in a test, and a run with writes to the home folder and the repo forbidden by macOS still ends with exit 0 (WatchOnly).",
+            "Each check has 25 s and the whole run 50 s; two runs never overlap.",
+            "A thing that turned up or went away is noted once; `status` shows since when.",
+            "A check that belongs to the profile runs on the one machine that holds the turn. Of 8 callers at one moment 1 gets it; a holder that wakes up after its end gets CF001 on every write, also before anybody took over (Turns).",
+            "Without a config database, or while it is away, every other check runs.",
+        ],
+    },
     "bin/config_db_setup.py": {
         "mission": "Anybody who clones the repo gets a working config database per profile, and learns in one command what is broken.",
         "purpose": "Sets up a profile's database and this machine's connection files, checks every part and backs the rows up.",

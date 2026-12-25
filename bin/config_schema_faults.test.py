@@ -69,6 +69,7 @@ def one_of_each(run):
       insert into config.kpi_reading (kpi, value, cases, trial, variant, measured_at) values ('speed', 1.25, 4, 'one-trial', 'a', now());
       select config.task_add('00000000-0000-4000-8000-000000000004', 'held', p_ask => '00000000-0000-4000-8000-000000000001');
       select from config.task_claim('1 hour');
+      select config.turn_take('one-turn', 'mac', '1 hour');
       select config.message_send('00000000-0000-4000-8000-000000000005', 'bob', 'look now');
       select config.message_send('00000000-0000-4000-8000-000000000006', 'bob', 'again', p_reply_to => '00000000-0000-4000-8000-000000000005');
     """, "ann")

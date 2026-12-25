@@ -250,6 +250,8 @@ CRITERIA: list[tuple[str, str]] = [
      "25 workers finish every task once through a server crash and an outage, no login touches another's rows, and a dump restores into a fresh server (bin/config_schema_faults.test.py); other machines print SKIP and the home machine runs it."),
     ("config-db-keeps-profiles-apart-and-loses-no-write",
      "bin/config_db.py reaches only the database of the folder's profile, passes text through unchanged and keeps writes while the server is away (bin/config_db.test.py); other machines print SKIP and the home machine runs it."),
+    ("config-checks-watch-and-never-guess",
+     "bin/config_checks.py counts no failed or empty reading as healthy, can start only its pinned read-only commands, and one machine at a time holds the turn in the database (bin/config_checks.test.py); other machines print SKIP and the home machine runs it."),
     ("config-db-setup-reaches-pass-from-nothing",
      "bin/config_db_setup.py takes an empty Postgres to PASS on every part, hides every password, spots a change made by hand and never locks another machine out (bin/config_db_setup.test.py); other machines print SKIP and the home machine runs it."),
     ("design-board-passes-its-own-test",
@@ -667,6 +669,7 @@ REQUIRES: dict[str, str] = {
     "config-schema-rebuilds-clean": "macos",                           # the home machine holds the Postgres image
     "config-schema-survives-faults": "macos",
     "config-db-keeps-profiles-apart-and-loses-no-write": "macos",
+    "config-checks-watch-and-never-guess": "macos",
     "config-db-setup-reaches-pass-from-nothing": "macos",
     "design-board-passes-its-own-test": "node-playwright",             # skips its browser half without it
     "visual-check-passes-its-own-test": "node-playwright",
@@ -4324,6 +4327,11 @@ def check_config_schema_survives_faults() -> None:
 def check_config_db_keeps_profiles_apart_and_loses_no_write() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin/config_db.test.py")], env={**os.environ, "CONFIG_DB_REQUIRED": "1"})
     check(result.returncode == 0, "bin/config_db.test.py failed:\n" + result.stderr[-3000:])
+
+
+def check_config_checks_watch_and_never_guess() -> None:
+    result = run(["/usr/bin/python3", str(ROOT / "bin/config_checks.test.py")], env={**os.environ, "CONFIG_DB_REQUIRED": "1"})
+    check(result.returncode == 0, "bin/config_checks.test.py failed:\n" + result.stderr[-3000:])
 
 
 def check_config_db_setup_reaches_pass_from_nothing() -> None:
