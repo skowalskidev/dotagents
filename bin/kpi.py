@@ -453,6 +453,10 @@ def _reading(number, value=None, unread="", none=""):
     return {"value": value, "miss": value < worst if higher else value > worst}
 
 
+# Entries bin/outcome_verification.py writes about a row itself: a new owner, a new name, a row that named no result.
+NO_READING = frozenset(("owner", "named", "no result was named"))
+
+
 def checks_read(records, start, end):
     """(read by their deadline, due) over the outcome rows whose first deadline fell on that day."""
     due = read = 0
@@ -460,10 +464,10 @@ def checks_read(records, start, end):
         deadline = row.get("first_due_at") or row.get("due_at") if isinstance(row, dict) else None
         if not deadline or not start <= float(deadline) < end or row.get("staged"):
             continue
-        times = [h.get("at") for h in row.get("history") or []] + [row.get("observed_at")]
+        times = [h.get("at") for h in row.get("history") or [] if h.get("result") not in NO_READING] + [row.get("observed_at")]
         times += [h.get("checked_at") or h.get("at") for c in row.get("criteria") or [] for h in c.get("checks") or []]
         due += 1
-        read += any(t and float(t) <= float(deadline) for t in times)
+        read += row.get("state") != "unnamed" and any(t and float(t) <= float(deadline) for t in times)
     return read, due
 
 

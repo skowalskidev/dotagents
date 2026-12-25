@@ -2206,7 +2206,9 @@ def observe_due_products(root, deadline):
             route=guarded_rollback.github(root,'github.read',deadline=deadline)
         return route(list(args))
     now=time.time()
-    values=dict(due=0,observed=0,missing=0,real_use_verified=0,deferred=0,superseded=0,overflow=0,waiting=0,not_observed=0)
+    # real_use_verified counts only merges with a frozen plan. `planned` says how many there are: with 0, as since its first day,
+    # it can only be 0. `watched` is the merges of 14 days whose deploy, smoke and watch on production all ended well.
+    values=dict(due=0,observed=0,missing=0,real_use_verified=0,deferred=0,superseded=0,overflow=0,waiting=0,not_observed=0,planned=0,watched=0)
     deliveries=[]
     incidents=[]
     unknown=False
@@ -2220,6 +2222,7 @@ def observe_due_products(root, deadline):
             elif item['state']=='open' or now-item['landed_at']<14*86400:
                 deliveries.append(item)
             continue
+        values['planned']+=1
         if item.get('state')!='open':
             continue
         for c in item.get('criteria',[]):
@@ -2243,6 +2246,7 @@ def observe_due_products(root, deadline):
             state,incident,unknown='waiting',None,True
         values['waiting' if state=='waiting' else 'due']+=1
         values['observed']+=state=='observed'
+        values['watched']+=state=='observed' and any(r['result']=='pass' for r in (item.get('delivery') or {}).get('watched') or [])
         values['missing']+=state=='open'
         if incident:
             incidents.append(incident)
@@ -2886,11 +2890,20 @@ def alert_overdue(root, send, now=None):
     live = agent_roles.area_seats(me='')  # for every area, whichever session's pass this is
     if live and rehome(root, rows, live, now):
         rows = list(store_state(root)[0].values())
+    listed, on_list = set(), set()  # results past their date: one list a day for each lead, never a message per row
+    if config_repo(root):
+        import outcome_verification
+        try:
+            lists, listed = outcome_verification.daily_list(root, send, now, live)
+            out['sent'] += lists; out['messages'] += lists
+        except (OSError, RuntimeError, ValueError, KeyError, SystemExit, subprocess.SubprocessError):  # tried again on the next pass
+            out['unknown'] += 1
+        on_list = {'outcome-' + r['id'] for r in outcome_verification.read().values() if outcome_verification.past_date(r, now)}
     waits = [r for r in rows if r.get('after') and r['state'] == 'open']
     evts, merged = events(now=now), pr_states(root, {n for r in waits for n in r['after'].get('prs') or []}) if waits else {}
     late = None  # the live checks that are overdue: an area is reminded of them, the Orchestrator sees them in its rows
     for row in rows:
-        if (row['state'] not in ('open','blocked') or owner_kind(row.get('owner')) == 'simon'
+        if (row['state'] not in ('open','blocked') or owner_kind(row.get('owner')) == 'simon' or row['id'] in on_list
                 or row.get('source') in ('symptom','reply-watch',AFTER_MERGE) or row.get('source') == 'product' and not (live and live['subs'])
                 or row.get('source') == 'product' and watch_state(row.get('delivery') or {})[0]  # after_merge_tell names its watch checks
                 or TYPED_DAILY and only_typed(row) and now - (row.get('since') or row.get('ts') or now) >= 86400): continue  # the daily list has it
@@ -2952,7 +2965,7 @@ def alert_overdue(root, send, now=None):
         if r.get('t') == 'overdue-alert': attempted[r.get('to','')] = max(attempted.get(r.get('to',''),0),r.get('ts',0))
     told = _confirm_alerts(root,send,now,out)
     # Whoever got a message in this pass gets the rest in the next one.
-    busy = {t for t in groups if t == '' and out['typed'] or steps and t.endswith(':' + AFTER_MERGE_AREA)}
+    busy = {t for t in groups if t in listed or t == '' and out['typed'] or steps and t.endswith(':' + AFTER_MERGE_AREA)}
     groups = {target:kept for target,items in groups.items() if (kept := [i for i in items if told.get(i[0]['id']) != i[1]])}
     for target, items in sorted(groups.items()):
         if target in busy or 0 <= now-attempted.get(target,float('-inf')) < ALERT_GAP_S:

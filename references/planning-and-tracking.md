@@ -1046,7 +1046,7 @@ step with a tool; send no filler status to satisfy a Stop hook.
 DO forward an ask with a delivered `hc send <owner>` that says "forward" and quotes Simon's words: the
 Stop check then registers it owned by that terminal and parks it on its report. A live background task
 started after the ask, or a silent worker launched for it or named in the reply, holds it for that Stop
-only. For any other wait, ONE call: `register ... --park --owner <owner> --trigger <event>
+only. For any other wait, ONE call: `register ... --park --owner <owner> --by <date> --trigger <event>
 --next-observation <check> --reason <evidence>`; `park <ask-id>` parks an existing record.
 The live owner receives the pending count or reopened follow-up on the next input; questions,
 progress, explicit drops and supersedes retain their existing paths. Per-ask close timestamps and
@@ -1073,7 +1073,7 @@ learning to repair first. No new daemon is installed. A deadline miss names the 
 becomes an observed verdict.
 
 DO park an observation that waits only on a human decision, a held merge or a future external event:
-`park <id> --owner <owner> --trigger '<event>' --next-observation '<check after event>'
+`park <id> --owner <owner> --by <date> --trigger '<event>' --next-observation '<check after event>'
 --reason '<actual dependency evidence>'`. Keep its ask open and unobserved. The existing context carries
 that owner, trigger and next check; its observation deadline pauses while the dependency waits.
 Complete pending wait records leave the Stop debt immediately, including the first post-park turn;
@@ -1084,6 +1084,17 @@ success. A recorded real failure reopens even during a wait. DON'T park agent-do
 or treat an unmerged PR as observed. NUMBER: one Stop correction for unchanged debt, zero filler replies.
 TEST: `bin/outcome_verification.test.py` replays 36 missing asks and 120 status turns, a held dependency,
 its resume and fresh proof, plus new failures and the unchanged restate-the-ask check.
+
+DO name what somebody will see when the result holds: a sentence such as "the intended result holds" is refused.
+DO give each wait the date it is looked at again (`--by`) and a role or area as owner (`orchestrator`, `reviewer`,
+`sub-orchestrator:<area>`, or `sub-orchestrator` for the config); a live terminal is stored as its area. The person who asked
+and an agent that ended are refused as owner, and an ended owner's rows move to the lead of its area by themselves.
+DO close or date every row of the daily list the day it comes. Each lead gets one list a day of its results past their date
+(`outcome_verification.daily_list`): `judge <id> holds|superseded --evidence '<file, link or commit>'`, `park <id> --by <date> ...`,
+or `reset <id>` for a landing with a check of its own. `due` prints all of them.
+An old row that names no result closes on its date as `no result was named`, counted apart (`outcomesNoResultNamed`), never as a pass.
+A check without enough readings at its date says why: no real case came, or its log holds no such event or field, and then the
+check is wrong and goes to the config lead. NUMBER: 0 rows past their date on no list. TEST: `bin/outcome_verification.test.py` PastTheirDate.
 
 The placement pilot observes the next 10 real Linux worker starts in the private orchestrator
 log, with a 24-hour bound. A reservation without confirmed native liveness does not count. Register `--placement-events 10 --machine <strong-worker> --min-share .6`:

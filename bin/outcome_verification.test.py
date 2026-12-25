@@ -13,6 +13,13 @@ sys.path.insert(0,str(Path(__file__).resolve().parent))
 import outcome_verification as outcome
 import obligations
 
+SEATS=[dict(address='t1',agent='claude-code',state='live',labels=dict(role='orchestrator',profile='personal')),
+       dict(address='t5',agent='claude-code',state='live',parent='t1',labels=dict(role='sub-orchestrator',scope='project',profile='personal',area='exports')),
+       dict(address='t6',agent='claude-code',state='live',parent='t5'),
+       dict(address='t7',agent='claude-code',state='live',parent='t1',labels=dict(role='sub-orchestrator',scope='config',profile='personal',area='config')),
+       dict(address='t8',agent='zsh',state='live',parent='t5')]
+os.environ['AGENT_SEATS']=json.dumps(SEATS)  # no test reads the machine's terminals
+
 class Outcomes(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
@@ -21,7 +28,7 @@ class Outcomes(unittest.TestCase):
         self.env.start();self.addCleanup(self.env.stop)
         self.log=self.root/'live.jsonl';self.log.write_text('old use\n')
     def register(self,**kwargs):
-        return outcome.register('session','ask','requested result holds','next 3 uses within 24 h',
+        return outcome.register('session','ask','the export opens','next 3 uses within 24 h',
                                 str(self.log),now=100,**kwargs)
     def append(self,words):
         offset=self.log.stat().st_size
@@ -121,19 +128,19 @@ class Outcomes(unittest.TestCase):
 
     def test_future_dependency_parks_without_proof_then_resumes_on_event(self):
         row=self.register(within_h=1,required=1);ident=row['id']
-        wait=dict(owner='parent',trigger='human merge decision',next_observation='inspect next deployed real use',
+        wait=dict(owner='t6',by=90000,trigger='human merge decision',next_observation='inspect next deployed real use',
                   reason='requested change is held for human review')
         for key in wait:
             with self.assertRaises(ValueError):outcome.park(ident,**dict(wait,**{key:''}))
         parked=outcome.park(ident,**wait,now=101)
-        self.assertEqual(parked['owner'],'parent')
+        self.assertEqual((parked['owner'],parked['waiting']['terminal']),('sub-orchestrator:exports','t6'),'a terminal ends, its area stays')
         self.assertEqual(parked['state'],'pending')
         self.assertFalse(outcome.verdict('session','ask'))
         self.assertEqual(outcome.scan(8000)[0]['state'],'pending')
         context=outcome.pending_context('session','')[0][1]
-        for word in ('parked, unobserved','parent','human merge decision','next deployed real use'):
+        for word in ('parked, unobserved','sub-orchestrator:exports','human merge decision','next deployed real use'):
             self.assertIn(word,context)
-        self.assertEqual(outcome.pending_context('other-session','parent')[0][1],context)
+        self.assertEqual(outcome.pending_context('other-session','t6')[0][1],context)
         pos=self.append('customer journey succeeded')
         with self.assertRaisesRegex(ValueError,'resume'):outcome.observe(ident,pos,'succeeded','pass',8001)
         with self.assertRaisesRegex(ValueError,'resume'):outcome.reset(ident,8001)
@@ -148,12 +155,12 @@ class Outcomes(unittest.TestCase):
 
     def test_failure_while_parked_reopens_instead_of_hiding_the_miss(self):
         row=self.register()
-        outcome.park(row['id'],'parent','merge decision','next real use','held by human',101)
+        outcome.park(row['id'],'t6','merge decision','next real use','held by human',101,by=90000)
         pos=self.append('customer use failed')
         failed=outcome.observe(row['id'],pos,'failed','fail',102)
         self.assertEqual(failed['state'],'reopened')
         self.assertNotIn('waiting',failed)
-        with self.assertRaisesRegex(ValueError,'pending'):outcome.park(row['id'],'parent','merge','next use','held')
+        with self.assertRaisesRegex(ValueError,'pending'):outcome.park(row['id'],'t6','merge','next use','held',101,by=90000)
 
     def test_orchestrator_stop_pattern_36_asks_120_status_turns_never_loops(self):
         # Shape and status lines recovered from the actual long-running parent session.
@@ -217,7 +224,7 @@ class Outcomes(unittest.TestCase):
             sid='parked-session-'+str(prior_notice)
             asks=[dict(id='ask-'+str(i),session=sid,verdict='done',closed_at=100,
                        ask='deliver requested change') for i in range(36)]
-            records=[outcome.register(sid,a['id'],'the requested real-use result holds','next real use after deploy',
+            records=[outcome.register(sid,a['id'],'the first export opens','next real use after deploy',
                                       live_log=str(self.log),owner='parent',now=100) for a in asks]
             payload=dict(hook_event_name='Stop',session_id=sid,cwd=str(self.root))
             with self.subTest(prior_notice=prior_notice), \
@@ -227,8 +234,8 @@ class Outcomes(unittest.TestCase):
                 if prior_notice:
                     self.assertEqual(json.loads(obligations.hook(dict(payload,last_assistant_message='Landed. Tests green.')))['decision'],'block')
                 for row in records:
-                    outcome.park(row['id'],'parent','human merge followed by deploy','inspect first production run',
-                                 'parent confirmed current human merge hold',101)
+                    outcome.park(row['id'],'t6','human merge followed by deploy','inspect first production run',
+                                 'parent confirmed current human merge hold',101,by=90000)
                 # The real incident mentioned another landed fix while all historical proof was parked.
                 claims=('A preview config fix landed. Its phone-login check waits for the next actual phone test.',
                         'Landed. Tests green.','Done.')
@@ -250,7 +257,7 @@ class Outcomes(unittest.TestCase):
         with mock.patch.object(obligations,'_ledger_text',return_value='ledger'), \
              mock.patch.object(obligations,'ledger_asks',return_value=[]), \
              mock.patch.object(obligations,'ask_verdicts',return_value=[ask]):
-            outcome.park(row['id'],'parent','merge and deploy','next actual use','actual human hold',101)
+            outcome.park(row['id'],'t6','merge and deploy','next actual use','actual human hold',101,by=90000)
             self.assertEqual(outcome.completion_problem(self.root,'session','Done.'),'')
             for wait in ({}, {'trigger':'merge','next':'check','reason':''}, ['not valid metadata']):
                 with outcome.transaction() as data:data[row['id']]['waiting']=wait
@@ -260,7 +267,7 @@ class Outcomes(unittest.TestCase):
             self.assertTrue(outcome.completion_problem(self.root,'session','Done.'))
 
     def test_record_without_live_log_names_reset_then_observes_once_bound(self):
-        ident=outcome.register('session','ask','requested result holds','next 3 uses within 24 h',now=100)['id']
+        ident=outcome.register('session','ask','the export opens','next 3 uses within 24 h',now=100)['id']
         with self.assertRaisesRegex(ValueError,'reset <id> --live-log'):outcome.observe(ident,0,'ok','pass',101)
         outcome.reset(ident,now=102,live_log=str(self.log))
         pos=self.append('customer journey succeeded')
@@ -605,10 +612,12 @@ class RecordedDependencies(unittest.TestCase):
                   '{"started":true,"status":"working","turn":3393}')
         self.assertEqual(self.problem(),'')
         row=outcome.read()[outcome.record_id('session','ask-fwd')]
-        self.assertEqual((row['owner'],row['state']),('t1','pending'))
+        self.assertEqual((row['owner'],row['waiting']['terminal'],row['state']),('orchestrator','t1','pending'))
         self.assertIn('reports back',row['waiting']['trigger'])
         self.assertIn('turn 3393',row['waiting']['reason'])
         self.assertFalse(outcome.verdict('session','ask-fwd'))  # parked is never proof
+        self.assertEqual(self.problem(),'')
+        self.assertEqual(outcome.read()[row['id']],row,'a later Stop never moves the date')
 
     def test_status_ping_undelivered_or_failed_forward_keeps_the_ask_here(self):
         quote="'also reply to the client and investigate the two DMs'"
@@ -667,7 +676,7 @@ class OneCallParking(unittest.TestCase):
         return subprocess.run([sys.executable,self.script,*args],capture_output=True,text=True,env=self.env)
 
     def test_register_park_and_park_by_ask_id(self):
-        wait=['--owner','t1','--trigger','t1 reports back','--next-observation','t1 report','--reason','forwarded, delivered']
+        wait=['--owner','t1','--by','2099-01-01','--trigger','t1 reports back','--next-observation','t1 report','--reason','forwarded, delivered']
         missing=self.run_cli('register','--session','s','--ask','ask-a','--outcome','o','--observe','b','--park','--owner','t1')
         self.assertNotEqual(missing.returncode,0);self.assertIn('--trigger',missing.stderr)
         done=self.run_cli('register','--session','s','--ask','ask-a','--outcome','o','--observe','b','--park',*wait)
@@ -677,8 +686,179 @@ class OneCallParking(unittest.TestCase):
         self.assertEqual(self.run_cli('park','ask-b',*wait).returncode,0)
         self.run_cli('register','--session','s3','--ask','ask-b','--outcome','o','--observe','b')
         self.assertIn('several sessions',self.run_cli('park','--ask','ask-b',*wait).stderr)
-        self.assertEqual(json.loads(self.run_cli('park','--ask','ask-b','--session','s3',*wait).stdout)['owner'],'t1')
+        self.assertEqual(json.loads(self.run_cli('park','--ask','ask-b','--session','s3',*wait).stdout)['owner'],'orchestrator')
         self.assertIn('register --session',self.run_cli('park','ask-none',*wait).stderr)
+
+
+class PastTheirDate(unittest.TestCase):
+    """25 Dec 2026: 128 records were past their date in silence, 48 of them as a wait nobody had to look at again."""
+    GENERIC="the ask's intended result holds in real use"
+    WAIT=dict(trigger='the next export',next_observation='read the export page',reason='no export ran yet')
+
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
+        self.home=Path(self.tmp.name).resolve()/'config';(self.home/'state').mkdir(parents=True);(self.home/'.git').mkdir()
+        (self.home/'.context').mkdir()
+        self.shop=self.home.parent/'shop';(self.shop/'.git').mkdir(parents=True)
+        env=mock.patch.dict(os.environ,AGENT_OUTCOME_STATE=str(self.home/'state/outcomes.json'),AGENT_HOME=str(self.home),AGENT_SEATS=json.dumps(SEATS))
+        env.start();self.addCleanup(env.stop)
+        self.sent=[]
+
+    def add(self,ask,outcome_text='the export opens',root=None,**kw):
+        return outcome.register(kw.pop('session','chat'),ask,outcome_text,'read the export page',now=100,root=str(root or self.shop),**kw)['id']
+
+    def old(self,ident,**fields):
+        """A record as it was written before 25 Dec: a wait without a date, a person or an ended terminal as owner."""
+        with outcome.transaction() as data:data[ident].update(fields)
+
+    def lists(self,now,send=None,seats=SEATS):
+        import agent_roles
+        with mock.patch.dict(os.environ,AGENT_SEATS=json.dumps(seats)):
+            live=agent_roles.area_seats(me='')
+        send=send or (lambda root,text,target=None:self.sent.append((Path(root),target,text)) or True)
+        return outcome.daily_list(self.home,send,now,live,profile_here=lambda root:('personal',True))
+
+    def test_a_record_must_name_its_result(self):
+        for text in (self.GENERIC,'Requested result holds.','the intended outcome works as asked','Delivered as asked: '):
+            with self.assertRaisesRegex(ValueError,'names no result'):self.add('a',text)
+        self.assertEqual(outcome.read(),{})
+        for text in ('the export opens in 2 s','all work of the night is on main','the result page shows 3 rows','Delivered as asked: the blue button'):
+            self.assertTrue(outcome.names_result(text),text)
+        with self.assertRaisesRegex(ValueError,'names no result'):
+            outcome.arm_config_observation(str(self.home),'a'*40,'Outcome: '+self.GENERIC+'\nObserve: within 1 hour',now=1)
+
+    def test_an_unnamed_result_closes_apart_and_never_as_a_pass(self):
+        ident=self.add('a');self.old(ident,outcome=self.GENERIC,waiting=dict(trigger='x',next='y',reason='z'))
+        outcome.scan(200);self.assertEqual(outcome.read()[ident]['state'],'pending','its date has not passed')
+        outcome.scan(100+90000)
+        row=outcome.read()[ident]
+        self.assertEqual((row['state'],row['history'][-1]['result']),('unnamed','no result was named'))
+        self.assertFalse(outcome.verdict('chat','a'))
+        stats=outcome.metrics([dict(verdict='done',session='chat',id='a',closed_at=10**10)])
+        self.assertEqual((stats['asksObservedBeforeClose'],stats['outcomesNoResultNamed']),(0,1))
+        self.assertEqual(outcome.pending_context('chat',''),[])
+        import kpi
+        self.old(ident,history=[dict(result='parked',at=150)]+row['history'])
+        self.assertEqual(kpi.checks_read(outcome.read(),0,10**6),(0,1),'neither the wait nor the closing is a reading')
+        named=outcome.register('chat','a','the export opens','read the export page',now=100000)
+        self.assertEqual((named['state'],named['first_due_at'],named['history'][-1]['was']),('pending',100+86400,self.GENERIC))
+
+    def test_a_wait_has_a_date_and_an_owner_that_lives(self):
+        ident=self.add('a');bad=lambda words,owner='orchestrator',by=90000:self.assertRaisesRegex(ValueError,words,outcome.park,ident,owner,now=200,by=by,**self.WAIT)
+        for by in (None,'','soon',150,'1970-01-01'):bad('date to look again',by=by)
+        for owner in ('Simon','you'):bad('never owns',owner)
+        bad('has ended','t8');bad('has ended','t99');bad('no lead of area prices','sub-orchestrator:prices');bad('no agent role','my worker')
+        self.assertNotIn('waiting',outcome.read()[ident])
+        with self.assertRaisesRegex(ValueError,'never owns'):self.add('b',owner='Simon')
+        for owner,role in (('t6','sub-orchestrator:exports'),('t5 exports','sub-orchestrator:exports'),('t7','sub-orchestrator'),('t1','orchestrator'),
+                           ('box/t3','orchestrator'),('reviewer','reviewer'),('sub-orchestrator:exports','sub-orchestrator:exports')):
+            self.assertEqual(outcome.park(ident[:10],owner,now=200,by=90000,**self.WAIT)['owner'],role)
+        outcome.scan(10**6)
+        self.assertEqual(outcome.past_date(outcome.read()[ident],10**6),90000,'the wait ends on its date')
+
+    def test_each_lead_gets_one_list_a_day_with_the_rows_of_ended_owners(self):
+        kept=self.add('kept');self.old(kept,owner='t6')
+        person=self.add('person');self.old(person,owner='Simon',waiting=dict(trigger='x',next='his answer',reason='z'))
+        landed=self.add('landed',session='config');self.old(landed,owner='t18')
+        lost=self.add('lost',root='');self.old(lost,owner='t44',root='')
+        self.add('young',within_h=1000)
+        self.assertEqual(self.lists(200),(0,set()))
+        self.assertEqual({outcome.read()[i]['owner'] for i in (person,lost)},{'orchestrator'})
+        self.assertEqual((outcome.read()[landed]['owner'],outcome.read()[kept]['area']),('sub-orchestrator','exports'))
+        gone=[s for s in SEATS if s['address']!='t6']
+        now=100+90000
+        self.assertEqual(self.lists(now,seats=gone)[0],3)
+        self.assertEqual(outcome.read()[kept]['owner'],'sub-orchestrator:exports')
+        by={target:(root,text) for root,target,text in self.sent}
+        self.assertEqual(set(by),{None,'area:personal:exports','sub-orchestrator'})
+        named={t:[i for i in (kept,person,landed,lost) if i[:12] in text] for t,(_,text) in by.items()}
+        self.assertEqual(named,{None:[person,lost],'area:personal:exports':[kept],'sub-orchestrator':[landed]})
+        self.assertEqual(by[None][0],self.shop,'sent from the project, where its lead stands')
+        self.assertTrue(all(outcome.read()[i].get('listed') for i in (kept,person,landed,lost)))
+        counted=[json.loads(l) for l in (self.home/'state/orchestrator-log.jsonl').read_text().splitlines()]
+        self.assertEqual([(r['t'],r['lists'],r['past'],r['on_no_list']) for r in counted],[('outcome-list',3,4,0)])
+        self.assertEqual(self.lists(now+3600,seats=gone),(0,set()),'once a day')
+        outcome.judge(person[:12],'holds','report.md:3')
+        outcome.park(lost,'orchestrator',now=now,by=now+10**6,**self.WAIT)
+        self.sent.clear()
+        self.assertEqual(self.lists(now+86400,seats=gone)[0],2,'closed and dated rows left the list')
+
+    def test_a_lead_that_was_not_reached_is_counted_and_a_failing_count_stops_no_list(self):
+        import orchestrator_log
+        self.add('one');self.add('two',session='config');now=100+3*86400
+        self.lists(now,lambda root,text,target=None:target is None)
+        self.assertEqual(json.loads((self.home/'state/orchestrator-log.jsonl').read_text())['on_no_list'],1)
+        with mock.patch.object(orchestrator_log,'_append',side_effect=OSError('full disk')):
+            self.assertEqual(self.lists(now+300)[0],1)
+
+    def test_a_list_that_is_not_confirmed_is_never_typed_twice_and_an_unread_fleet_waits(self):
+        ident=self.add('a');now,answers,typed=100+90000,['pending',False,'pending',True],[]
+        send=lambda root,text,target=None:typed.append(text) or answers.pop(0)
+        self.assertEqual(outcome.daily_list(self.home,send,now,None),(0,set()))
+        self.assertEqual(typed,[])
+        for step in range(4):self.lists(now+300*step,send)
+        self.assertEqual((len(typed),len(set(typed)),answers),(4,1,[]),'the same text again only looks at its receipt')
+        self.assertIn('listed',outcome.read()[ident])
+        self.assertEqual(self.lists(now+2000,send),(0,set()))
+
+    def test_the_overdue_pass_sends_the_list_and_no_message_for_each_row(self):
+        for n in range(3):
+            ident=self.add('landed'+str(n),session='config')
+            self.old(ident,sha=str(n)*40)
+        outcome.scan(100+90000)
+        store=obligations.store_state(self.home)[0]
+        self.assertEqual(sum(r['state']=='open' for r in store.values()),3)
+        self.assertTrue(all('was not seen in real use' in r['item'] for r in store.values()))
+        send=lambda root,text,target=None:self.sent.append(text) or True
+        with mock.patch('agent_roles.profile_here',return_value=('personal',True)):
+            for step in range(3):obligations.alert_overdue(self.home,send,100+90000+7300*step)
+        self.assertEqual([t.count('\n- ') for t in self.sent],[3])
+
+    def landing(self,*checks,sha='a'*40):
+        log=self.home/'state/orchestrator-log.jsonl'
+        with log.open('a') as f:f.write(json.dumps(dict(t='seed',epoch=1))+'\n')
+        rows=[dict(id='c'+str(n),source='orchestrator-log.jsonl',cadence_seconds=300,deadline_seconds=3600,required_observations=2,
+                   check=dict(where=where,field=field,op='ge',value=1)) for n,(where,field) in enumerate(checks)]
+        body='Outcome: exports are counted\nObserve: within 1 hour\nAcceptance: '+json.dumps(rows)
+        with mock.patch.object(outcome,'plan_behaviour'),mock.patch.object(outcome,'activate_behaviour'):
+            return outcome.config_landed(str(self.home),sha,body,now=1000)['id']
+
+    def test_a_check_without_a_reading_says_which_kind_of_nothing_it_was(self):
+        log=self.home/'state/orchestrator-log.jsonl'
+        log.write_text(''.join(json.dumps(r)+'\n' for r in (dict(t='export',epoch=500,rows=4),dict(t='bare',epoch=500),dict(t='wordy',epoch=500,rows='4'))))
+        ident=self.landing(({'t':'export'},'rows'),({'t':'nowhere'},'rows'),({'t':'bare'},'rows'),({'t':'wordy'},'rows'),({'t':'seen'},'rows'))
+        with log.open('a') as f:f.write(json.dumps(dict(t='seen',epoch=1200,rows=2))+'\n')
+        with mock.patch.object(outcome,'recover_config_landings'):
+            outcome.scan(1300);self.assertNotIn('unseen',outcome.read()[ident]['criteria'][0])
+            outcome.scan(5000)
+        row=outcome.read()[ident]
+        self.assertEqual([c['unseen']['kind'] for c in row['criteria']],['none','row','field','field','few'])
+        self.assertIn('only 1 of 2',row['criteria'][4]['unseen']['why'])
+        self.assertIn('correct the check c1, c2, c3',row['next'])
+        lead=obligations.store_state(self.home)[0]['outcome-'+ident]
+        self.assertEqual(lead['owner'],'sub-orchestrator')
+        self.assertIn('its check is wrong',lead['item']);self.assertIn('correct the check',lead['next'])
+        self.assertIn('no real case came',self.lists(5000) and self.sent[0][2])
+        with mock.patch.object(outcome,'recover_config_landings'),mock.patch.object(outcome,'unseen',side_effect=AssertionError('searched again')):
+            outcome.scan(5400)
+            outcome.reset(ident,now=6000);self.assertIsNone(outcome.past_date(outcome.read()[ident],9000))
+
+    def test_a_name_across_two_search_steps_is_found_and_a_slow_search_says_so(self):
+        log=self.home/'state/orchestrator-log.jsonl'
+        ident=self.landing(({'t':'export'},'rows'))
+        line=json.dumps(dict(t='export',epoch=500,rows=4))
+        log.write_text(line+'\n'+' '*(16*1024*1024-len(line)+8)+'\n')
+        check=outcome.read()[ident]['criteria'][0]
+        import time
+        self.assertEqual(outcome.unseen(check,2,time.monotonic()+30)[0],'none')
+        self.assertEqual(outcome.unseen(check,2,0)[0],'unknown')
+
+    def test_a_wait_that_ends_gives_its_own_checks_a_new_date(self):
+        ident=self.landing(({'t':'export'},'rows'))
+        outcome.park(ident,'orchestrator',now=1100,by=90000,**self.WAIT)
+        outcome.resume(ident,'the export ran',now=80000)
+        with mock.patch.object(outcome,'recover_config_landings'):outcome.scan(80100)
+        self.assertEqual(outcome.read()[ident]['state'],'pending')
 
 
 if __name__=='__main__':unittest.main()

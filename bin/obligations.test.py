@@ -225,6 +225,7 @@ def product_observation_contract(*, unread_rotation=False):
             emit('smoke',now+10)
             emit('real-use',now+20)
             resolved=tick(now+21)
+            check(resolved['values']['planned']==1,'a merge with a frozen plan is not counted as one')
             result=ob.store_state(root)[0][ident]
             check(resolved['values']['real_use_verified']==1 and result['state']=='closed',
                   'fresh passing smoke and real use on the rotated source did not recover the obligation')
@@ -3154,6 +3155,20 @@ def after_merge_contract():
             check('#5 has a further step without a row or a proof' in whys(merged+3600),'a step without a row was not caught')
             check('#5 has a further step without a row or a proof' not in whys(merged+ob.CALLED_DONE_S+3600),'the check reaches further back than three days')
         check(whys(merged+3600)==[] and 'Step after the merge of #5: post the note' in steps(),'an order logged after the merge got no row')
+        # Watched in real use: no sample ever counted one, since that count needs a frozen plan and no merge had one (25 Dec 2026).
+        seen=lambda: {k:tick(live+482*60)['values'][k] for k in ('watched','planned','real_use_verified')}  # noqa: E731
+        check(seen()['watched']==0,'a merge whose watch still runs counted as watched')
+        read=dict(t='product-watch',id=watched['id'],kind='',reader='m/t5 s5',source='log',window='c/d',evidence='no new errors at the end')
+        ob.store_add(root,dict(read,result='pass',at=live+481*60))
+        check(seen()==dict(watched=1,planned=0,real_use_verified=0),f'one merge was read on production to the end of its watch: {seen()}')
+        blind=[dict(r,result='not-enough-data') for r in ob.store_state(root)[0][watched['id']]['delivery']['watched']]
+        real=ob.store_state
+        def unread(where):
+            items,rest=real(where)
+            items[watched['id']]['delivery']['watched']=blind
+            return items,rest
+        with patch.object(ob,'store_state',unread):
+            check(seen()['watched']==0,'a watch that never had enough data counted as watched')
 
 
 after_merge_contract()
