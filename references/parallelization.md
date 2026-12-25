@@ -934,6 +934,7 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   by hand: a new row starts behind such a hold. While it is paused no automatic start happens, `check --apply` only looks,
   and no hook asks for it; workers that already run go on. A pause never stops a launch an agent asked for by name: one that
   found no room starts at the next fleet event with room, quota, quiet machine, boundary and live owner still checked.
+  `next --machine <m> --dry-run` shows the pause and what would start without it; it exits 1 and claims nothing.
   TEST: 0 automatic starts between a pause and its end; a named launch starts inside it.
 - **DO start a worker only on a job that nobody has.** No automatic path starts one on his typed words without a written next step
   (the chat he typed them in answers, or the Orchestrator once it ended), on a report whose worker is live or was already answered,

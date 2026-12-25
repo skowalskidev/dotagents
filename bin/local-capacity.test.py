@@ -3398,6 +3398,17 @@ class StackTests(unittest.TestCase):
             Path(home, ".claude/projects/a/two.jsonl").write_text("\n".join([runs(80, "/w/work/shop-20", "a1"), runs(70, "/w/work/shop-21", "a2"), done(65, "a2")]) + "\n")
             Path(home, ".codex/sessions/2027/01/02/s.jsonl").write_text("\n".join([cx(50, "function_call", arguments="cd /w/work/shop-22"), cx(40, "function_call_output", output="ok")]) + "\n")
             self.assertEqual([ago("/w/work/shop-20"), ago("/w/work/shop-21"), ago("/w/work/shop-22")], [0, 70, 50])
+            # In the background the result comes at once; only the completion notice ends the command, and two hours end the wait.
+            went = lambda minutes, call: json.dumps({"timestamp": stamp(minutes), "message": {"content": [{"type": "tool_result", "tool_use_id": call, "content": "Command running in background with ID: b1"}]},
+                                                     "toolUseResult": {"stdout": "", "backgroundTaskId": "b1"}})
+            notice = lambda minutes, call: json.dumps({"timestamp": stamp(minutes), "type": "attachment", "attachment": {"type": "queued_command", "prompt":
+                                                       "<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>%s</tool-use-id>\n<status>completed</status>" % call}})
+            quoted = json.dumps({"timestamp": stamp(85), "message": {"content": [{"type": "tool_result", "tool_use_id": "a6", "content": '{"backgroundTaskId": "b7"}'}]}})
+            Path(home, ".claude/projects/a/three.jsonl").write_text("\n".join([
+                runs(130, "/w/work/shop-33", "a7"), went(130, "a7"), runs(90, "/w/work/shop-32", "a6"), quoted, runs(80, "/w/work/shop-30", "a4"), went(80, "a4"),
+                runs(75, "/w/work/shop-31", "a5"), went(75, "a5"), notice(5, "a5")]) + "\n")
+            self.assertEqual([ago("/w/work/shop-%d" % n) for n in (30, 31, 32)], [0, 75, 90])
+            self.assertEqual(gate.last_command_in("/w/work/shop-33", now, home), 0, "a lost notice holds a stack for two hours, not for ever")
             os.utime(Path(home, ".codex/sessions/2027/01/02/r.jsonl"), (now - 3 * 3600,) * 2)
             self.assertEqual(gate.last_command_in("/w/work/shop-13", now, home), 0, "a chat that wrote nothing for hours is not read")
 

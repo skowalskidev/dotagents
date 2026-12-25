@@ -1852,12 +1852,15 @@ def stack_lease_holds(lease, workspace, now=None, at_cap=False):
 
 CHATS = (".claude*/projects/*/*.jsonl", ".claude*/projects/*/*/subagents/*.jsonl", ".codex*/sessions/*/*/*/*.jsonl")
 RESULT_OF = re.compile(rb'"(?:tool_use_id|call_id)":\s*"([^"]+)"')
+IN_BACKGROUND = re.compile(rb'"backgroundTaskId":\s*"[^"]')  # the result of a command that goes on in the background comes at once
+BACKGROUND_END = re.compile(rb'<tool-use-id>([\w-]+)</tool-use-id>.*?<status>')  # its completion notice names the command's id
 CHAT_TAIL = 4_000_000  # bytes of a chat's end, enough for its last two hours
 
 
 def last_command_in(workspace, now=None, home=None):
     """When a chat on this machine last ran a command naming the folder (its last two parts), 0 when none did in the last
-    STACK_HELD_QUIET_MIN; a command without its result yet counts as now, so a long test keeps its stack.
+    STACK_HELD_QUIET_MIN; a command without its result yet counts as now, so a long test keeps its stack. So does one that
+    runs in the background until its completion notice stands in the chat.
     A test changes no file and its chat may stand in another folder, so neither says a stack is in use.
     (the fix for two stacks stopped under a running test: "no live session, quiet 1298 min", 24 and 25 Dec 2026)"""
     fixture = host_fixture("commands", {})
@@ -1880,7 +1883,8 @@ def last_command_in(workspace, now=None, home=None):
                 continue
             ended = set()  # ids of the commands whose result stands further down
             for line in reversed(lines):
-                if b'"tool_result"' in line or b'_call_output"' in line:
+                ended.update(BACKGROUND_END.findall(line))
+                if (b'"tool_result"' in line or b'_call_output"' in line) and not IN_BACKGROUND.search(line):
                     ended.update(RESULT_OF.findall(line))
                 if b'"tool_use"' not in line and b'_call"' not in line:
                     continue

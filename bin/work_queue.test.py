@@ -96,6 +96,35 @@ class Pause(unittest.TestCase):
             self.assertEqual(self.run_cmd('resume')[0], 0)
             self.assertIn('check --apply', prompt('hello once more'))
 
+    def test_a_dry_run_shows_the_pause_and_what_would_start_without_it(self):
+        wq.write([dict(row('ship the export'), boundary='work', where='any')], {})
+        seen = lambda: [p.read_bytes() for p in (wq.alloc.parked_path(), wq.workers_path())]  # noqa: E731
+        with patch.object(wq, 'machines_by_name', return_value=MACHINES), patch.object(wq, 'fleet_loads', side_effect=lambda *a: {'mac': dict(LOAD), 'box': dict(LOAD)}), \
+                patch.object(wq, 'agent_terminals', return_value=[]), patch.object(wq, 'cap_reader', return_value=None), patch('session_rotate.restart_running', return_value=False), \
+                patch('subscription_balance.load_subs', return_value=[]), patch('quota_resume.soft_stop', return_value=False) as limit, \
+                patch.object(wq.alloc, 'log_queued_placement') as claimed, patch.object(wq.alloc, 'reserve') as reserved:
+            code, plain = self.run_cmd('next', '--machine', 'mac', '--dry-run')
+            self.assertEqual(code, 0)
+            self.assertNotIn('pause', plain)
+            self.run_cmd('pause', 'the clock repair', '--hours', '1')
+            before = seen()
+            code, said = self.run_cmd('next', '--machine', 'mac', '--dry-run')
+            self.assertEqual(code, 1, 'nothing can start now')
+            self.assertTrue(said.startswith('The queue is paused until '), said)
+            self.assertTrue(said.endswith('without the pause: ' + plain), said)
+            told = json.loads(self.run_cmd('next', '--machine', 'mac', '--dry-run', '--json')[1])
+            self.assertEqual((told['row']['label'], 'the clock repair' in told['paused']), ('ship the export', True))
+            limit.return_value = True
+            code, said = self.run_cmd('next', '--machine', 'mac', '--dry-run')
+            self.assertEqual((code, said.strip().split('without the pause: ')[1]), (1, 'held: subscription quota holds queued work'))
+            limit.return_value = False
+            self.assertEqual(seen(), before)
+            claimed.assert_not_called()
+            reserved.assert_not_called()
+            code, said = self.run_cmd('next', '--machine', 'mac')
+            self.assertEqual((code, said.startswith('held: paused until ')), (1, True), 'the command itself starts nothing')
+            self.assertEqual(json.loads(before[0]), json.loads(seen()[0]))
+
     def test_no_line_asks_for_a_start_while_the_queue_is_paused(self):
         import ask_watch
         rows = [row('ship the export')]
