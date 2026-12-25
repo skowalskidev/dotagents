@@ -239,6 +239,12 @@ names the step and exits non-zero.
 path to `/*.log` or `/build`. List the target before deleting it. TEST: zero `rm`, `rm -rf` or
 `find … -delete` lines whose path holds a bare `$VAR` or `"$VAR"` (the fix for a scratch cleanup
 declined for `rm -f $S/*.md` with an unguarded `$S`).
+**DO delete temporary files as soon as their data is safe, by exact path, as a plain command of their own.**
+Simon, 22 Dec 2026: "if the temporary files are no longer needed, then they should also be deleted". On another
+machine the removal is its own `hc exec` call. DON'T put it inside `sh -c '…'` or behind a merge, test or copy
+step: one part that needs approval stops the whole command, so an unattended worker waits and the files stay.
+TEST: each removal of temporary files is a tool call that does nothing else (the fix for three stops in under
+an hour by two workers).
 **DON'T end a tool command inside a subdirectory** (`cd site/web && npx vitest …`): the harness keeps
 that directory for the next command, so a later relative path resolves under it. Run a subproject tool
 with `npm --prefix <dir> …` or inside a subshell `(cd <dir> && …)`, and start every multi-step command
