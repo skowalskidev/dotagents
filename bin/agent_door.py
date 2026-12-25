@@ -136,13 +136,26 @@ def leads(live) -> str:
     return ', '.join(f"{address} ({lead['area'] or lead['scope']})" for address, lead in sorted(live['subs'].items()))
 
 
+START = re.compile(r'(?:^|[;&|(\n])\s*(?:[\w]+=\S*\s+)*(?:python3\s+)?(?:\S*/)?(worker_launch\.py\s(?=[^;&|\n]*--name)|hc\s+run\s(?=[^;&|\n]*\b(?:claude|codex)\b))([^;&|\n]*)')
+
+
+def starts_worker(command) -> bool:
+    """A command that starts an agent below its caller. A start for another parent, a dry look and a name in a quoted text or a
+    written file are none; a new lead has its own command (agent_roles.py start)."""
+    from agent_sends import HEREDOC
+    plain = QUOTED.sub("''", HEREDOC.sub(' ', str(command or '')).replace('\\\n', ' '))
+    return any(not re.search(r'--(?:parent|help|dry-run)\b', m[2]) for m in START.finditer(plain))
+
+
 def area_refusal(tool, tool_input, cwd='', live=None) -> str:
     """Why the Orchestrator hands this on instead of doing it, or ''. It talks to Simon, the area leads and the Reviewer:
-    a message to another lead's worker, or a read of the live system, goes to the area. '' when the terminals cannot be
-    read, for an agent under no lead, and for a read while no lead of project work is live."""
+    a message to another lead's worker, a worker's start, or a read of the live system, goes to the area. '' when the
+    terminals cannot be read, for an agent under no lead or its own helper, and for a read or a start while no lead of
+    project work in its own profile is live."""
     command = str((tool_input or {}).get('command') or '')
     production = reads_production(tool, tool_input)
-    if not production and not (tool == 'Bash' and 'hc send' in command):
+    start = tool == 'Bash' and starts_worker(command)
+    if not production and not start and tool != 'SendMessage' and not (tool == 'Bash' and 'hc send' in command):
         return ''
     if live is None:
         import agent_roles
@@ -150,14 +163,23 @@ def area_refusal(tool, tool_input, cwd='', live=None) -> str:
     if not live or not live['subs']:
         return ''
     import agent_roles
-    if 'hc send' in command:
+    sent = []
+    if tool == 'SendMessage':
+        named = re.sub(r'\s*\[[^\]]*\]$', '', str((tool_input or {}).get('to') or ''))
+        sent = [a for a, t in live['terms'].items() if named and named in (a, t.get('name'))]
+    elif 'hc send' in command:
         import agent_sends
-        for to, _ in agent_sends.sends_in(command, cwd)[0]:
+        sent = [to for to, _ in agent_sends.sends_in(command, cwd)[0]]
+    if sent:
+        for to in sent:
             lead = agent_roles.area_of(to, live)
             if lead and to not in live['subs'] and to not in live['tops'] | live['reviewers'] and live['terms'].get(to, {}).get('live'):
                 return (f"{to} works for {lead} ({live['subs'][lead]['area'] or live['subs'][lead]['scope']}). "
                         f"Tell {lead}: it answers for that work and gives its workers one order.")
-    project = {**live, 'subs': {a: s for a, s in live['subs'].items() if s['scope'] != 'config'}}
+    mine = live['me'].get('profile')
+    project = {**live, 'subs': {a: s for a, s in live['subs'].items() if s['scope'] != 'config' and s.get('profile') == mine}}
+    if start and project['subs']:
+        return f"a worker is started by the lead of its area, which then answers for it. Give the task to: {leads(project)}."
     if production and project['subs']:
         return f"a read of the live system belongs to the area that owns the change. Ask its lead for the answer: {leads(project)}."
     return ''

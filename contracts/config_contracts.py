@@ -2411,7 +2411,7 @@ CONTRACTS: dict[str, dict] = {
             "messages.kinds defines each report kind once. The message check reads those labels, keeps unrecognised prose unknown, ignores quoted/code labels and prefers an urgent kind over progress (bin/agent_door.test.py).",
             "The raw hc-send hook and agent_roles.send count through the same owner without a message-table refusal; native sender provenance and permission dialogs remain unchanged (bin/agent_door.test.py).",
             "New logs store metadata and existing message hashes without text. report exports numeric aggregates only, including unknown identity counts (bin/agent_door.test.py).",
-            "area_refusal names the lead for the Orchestrator's message to that lead's worker and for a read of a live system; it answers nothing for a lead, the Reviewer, an agent under no lead, a quoted command, a documentation tool, unreadable terminals or when no lead is live (bin/agent_door.test.py AreaRefusal).",
+            "area_refusal names the lead for the Orchestrator's message to that lead's worker (hc send or SendMessage), for the start of a worker and for a read of a live system, each only to leads of its own profile; it answers nothing for a lead, its own helper, the start of a lead (agent_roles.py start), the Reviewer, an agent under no lead, a quoted command, a documentation tool, unreadable terminals or when no lead is live (bin/agent_door.test.py AreaRefusal).",
             "Fleet counts require --counts-only; an old or unavailable peer is counted as unavailable and never retried for raw rows (bin/agent_door.test.py).",
         ],
     },
