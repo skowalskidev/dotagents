@@ -2169,6 +2169,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every data verdict uses the same statistics, rule table and double check, and its accuracy is scored against the real outcome.",
         "purpose": "Stdlib engine: KPI table, Fisher exact p, CI, sample needed, per-platform verdict, second-derivation check, and a private verdict ledger with prior, compare, outcome, due and score.",
         "criteria": [
+            "judge, record and compare hold a verdict until its case names every connector that could know the numbers, two of them read, and what somebody saw of each arm that dealt; a prior with other metric definitions is never compared (bin/kpi_verdict.test.py test_a_verdict_names_every_connector_and_shows_every_arm, test_other_definitions_are_never_compared).",
             "Replays the four 18-19 Dec 2026 verdicts and every row of the eleven-test review to the same per-platform verdicts, and re-derives the reported p-values and LTV to CAC (bin/kpi_verdict.test.py).",
             "Matches scipy.stats.fisher_exact two-sided p-values on reference tables (bin/kpi_verdict.test.py).",
             "Holds the verdict (corroborated false) while a headline cell lacks a second derivation, a mismatch beyond 5% or 1 buyer is unexplained, or payer revenue differs without a revenue-per-dealt test (bin/kpi_verdict.test.py).",
@@ -2568,6 +2569,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Nothing Simon asked waits for him to repeat it: a delegated or deferred ask resurfaces by itself when its trigger fires, when it has no owner, or when it is overdue.",
         "purpose": "Replays ledger clauses, merge orders, scheduled runs and worker handoffs into one open view; reconciles source facts at input and checks the current human turn for a final reply.",
         "criteria": [
+            "A failed smoke says real, logging fault or not known yet, and a Missing key line of a Deploy TLDR opens one reminder row (bin/obligations.test.py after_merge_contract).",
             "A text line his merge order let the landing gate pass without becomes one open ledger row of the after-merge role (open_missing_line), once; a merge he ordered is read into the ledger whoever wrote the PR, so its after-deploy check can be recorded.",
             "New journal rows carry explicit evidence and next_check_at. A message source pointer is not proof; empty evidence means no proof yet, old missing fields are unknown, progress renews its check time and completed proof remains linked. Alert deduplication is an event in this same journal.",
             "A text that opens as a worker's report (REPORT, READY, BLOCKED, DONE, EVIDENCE or STATUS in capitals) is never his ask, also when it came from a machine that keeps no note here (bin/obligations.test.py).",
@@ -4009,6 +4011,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A teammate's answer to a question sent for Simon reaches the Orchestrator within one wake, and Simon never confirms twice a choice he already delegated.",
         "purpose": "Reply watch for Slack messages sent as Simon that ask or offer a choice: capture on send or relayed worker report, an Orchestrator obligation row, reply ingestion from Slack reads, and the delegated-choice authority.",
         "criteria": [
+            "A pick the background reader saw proves nothing and asks for one read of ours; that read makes it the word Simon delegated, with no second question to him (bin/reply_watch.test.py step 2b).",
             "A native observed thread read hydrates an unknown original message: a known statement closes the watch with evidence, and a known asking message retains its text. Agent-fed reads and missing text never close it; delegated-reply authorization remains unchanged (reply_watch.test.py test_unknown_original_text_is_hydrated_only_from_an_observed_read).",
             "A Slack MCP send whose text asks (a question mark, quoted reply words, or a can-you ask) opens one watch; a statement opens none; a relayed <hc> worker report naming a sent permalink opens one; the same channel/ts never opens two; a worker session's send waits in state/reply-watch-inbox.jsonl until the same repository's Orchestrator adopts it.",
             "The watch is a bin/obligations.py row (source reply-watch, owner t1, no pr field so a merge never drops it): waiting, then OVERDUE 20 min after its last check naming the exact Slack reads, and after 72 h with no reply it goes to Simon.",
@@ -4262,6 +4265,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every session's speed and quality are measured the same way, so the config improves in the KPIs' direction.",
         "purpose": "Computes the KPIS.md SLIs per request from session transcripts, judges them against their SLOs, records a session and compares 14-day windows.",
         "criteria": [
+            "KPI 6 counts the points somebody other than the builder saw working and KPI 9 the rules with two owners; what cannot be read is a miss with its reason (bin/kpi.test.py).",
             "day records one line of the ten KPI numbers per long chat for one day, the Orchestrator first, reading each chat from that day's first byte; a number no log holds is unread with its reason, never 0; the line and `works in real use` reach the Orchestrator's chat once a day; a number missed two days running with no landed repair naming it is one health item (bin/kpi.test.py, bin/config_health.test.py).",
             "A heredoc counts as text only when nothing can run it: a shell, ssh or another reader, a pipe, a substitution in an unquoted body, or a written file the same command starts keep it as code (bin/kpi.test.py).",
             "Join independent native landings to actual criterion observations. Registrations alone never count. Distinguish not-due, missing, unknown and late checks; measure active-part cadence and failure-detection delay.",
