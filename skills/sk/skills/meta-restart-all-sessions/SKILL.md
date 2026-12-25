@@ -13,28 +13,32 @@ Changed rules reach running sessions and their subagents as lines, without a res
 
 ## What happens by itself
 
-Nobody has to ask for it. After a landing's full check is green:
+Off until it is switched on once: `python3 ~/.agents/bin/session_rotate.py by-itself --on`. While off, a landing only writes
+whom it would restart and why to `~/.agents/state/quota/restart-reports/by-itself.md`. Once on, after a landing's full check
+is green:
 
 1. It waits 10 minutes for the next landing, 60 at most, so several landings are one restart.
 2. It compares what each Claude and Codex session on every connected machine started with against what is there now, and picks
    those that differ.
 3. One at a time: workers, then leads and the Reviewer, then the Orchestrator, the session that landed last.
 4. Before each stop it looks at that session. An open dialog, typed text in the prompt box, a message typed in the last 10
-   minutes, a build, simulator or test run, a program in its background shell, a subagent at work: that one waits with its
-   reason and the next one goes. After an hour it is asked once to save its work and may decline.
+   minutes, a build, simulator or test run, a background shell or monitor, an unfinished subagent: that one waits with its
+   reason and the next one goes. It may be asked once, after an hour, to save its work and may decline. A session with words
+   in its box is never restarted, and a machine under a sleep order is not even looked at.
 5. The subagents it had, with id, task and folder, are named in its first message after the restart. Continue each with SendMessage.
-6. After each start it checks version, model, effort, the config it holds, its timers and its parent.
+6. After each start it checks version, model, effort, the config it holds, its timers and its parent, then that the
+   five-minute observer reads it again. A failed check stops the pass until `by-itself --on`.
 
-What waited, and a machine that was away, is tried again by itself at a later turn of the Orchestrator. After a day the
-session's lead gets one line.
+What waited, and a machine that was away, is tried again by itself at a later turn of the Orchestrator. The session's lead
+gets one line: at once for typed text, a dialog, a background shell or a subagent, after a day for the rest.
 
 - **See it:** `python3 ~/.agents/bin/machine_allocator.py status` prints `needs-restart=<n>` per machine with the reasons (goal
   0). `python3 ~/.agents/bin/session_rotate.py by-itself --dry-run` lists every session; the last pass is
   `~/.agents/state/quota/restart-reports/by-itself.md`.
-- **Pause it:** `python3 ~/.agents/bin/session_rotate.py by-itself --off "<why>"`; back on with `--on`. While it is off a landing
-  only reports who needs one, and the command below keeps working.
-- **When one fails:** it is tried once more, then its lead gets the reason, and no other session is started while one is down. Do step
-  4 below for it.
+- **Pause it:** `python3 ~/.agents/bin/session_rotate.py by-itself --off "<why>"`; back on with `--on`. While it is off the
+  command below keeps working.
+- **When one fails a check:** its lead gets the reason and nothing else is started; a session left at its shell is still
+  tried once more. Do step 4 below for it, then `by-itself --on`.
 - **Undo a config that broke sessions:** `--off`, take the landing back (`/sk:agent-config-sync`), then `--on`: the sessions that
   took the bad config differ again and restart onto the good one.
 

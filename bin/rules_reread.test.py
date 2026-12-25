@@ -326,6 +326,10 @@ class WhatNeedsARestart(Case):
         self.start('two', source='clear')
         self.assertEqual([a['needs'] for a in rr.behind()['agents']], [['model and effort']])
 
+    def test_a_compaction_with_no_record_of_the_start_claims_nothing(self):
+        self.start(source='compact')  # the process is older than the record: today's parts are not what it holds
+        self.assertIn('MCP servers', self.needed()[1])
+
     def test_a_session_older_than_this_record_is_worked_out_from_history_else_unknown(self):
         git = RunningBeforeTheCode.git
         git(self, 'init', '-q')

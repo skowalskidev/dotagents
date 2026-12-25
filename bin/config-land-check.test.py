@@ -984,7 +984,7 @@ def test_a_green_landing_starts_the_restarts_and_never_waits_or_fails_for_them()
             with patch.dict(os.environ, env, clear=True), patch.object(mod, "subprocess", Shim()), patch.object(mod, "verify_landings", return_value=verdict):
                 code = mod.post_merge(str(repo.config), "origin", "a" * 40, "b" * 40, 5)
                 (Path(mod.common_dir(str(repo.config))) / "agent-config-postmerge-pending.json").write_text(
-                    json.dumps([{"sha": "c" * 40, "before": "b" * 40}, {"sha": "d" * 40, "before": "c" * 40}]))
+                    json.dumps({"pending": [{"sha": "c" * 40, "before": "b" * 40}, {"sha": "d" * 40, "before": "c" * 40}]}))
                 pending = mod.post_merge_pending(str(repo.config), "origin", 5, from_marshal=True)
             check((code, pending) == (verdict, verdict), f"restarts, {name}: the landing's own result changed: {code}, {pending}")
             check(len(seen) == 2 * started, f"restarts, {name}: started {len(seen)} times")

@@ -387,6 +387,8 @@ Simon's words, 2026-12-22: "so let's pause everything so i can restart all sessi
 DO run `/sk:meta-restart-all-sessions` (`bin/session_rotate.py restart-all`) when a Claude update or a model change must
 reach running sessions: an installed update applies at the next start (https://code.claude.com/docs/en/setup), and a
 resumed session keeps the model it was saved on unless `--model` is passed (https://code.claude.com/docs/en/model-config).
+- **Off until switched on** (`session_rotate.py by-itself --on`). While off, a landing's pass is a dry run: who it would
+  restart and why, in `state/quota/restart-reports/by-itself.md`.
 - **By itself** (Simon, 2026-12-25): a green landing starts `session_rotate.py after-landing`, detached; it waits 10 minutes
   after the last landing, 60 at most, then restarts one at a time only the sessions that need it. `machine_allocator.py fill`
   tries again at most every 10 minutes: what waited, and the machines that came back. The pattern is the checksum annotation
@@ -394,11 +396,17 @@ resumed session keeps the model it was saved on unless `--model` is passed (http
   after all changes (https://docs.ansible.com/ansible/latest/playbook_guide/playbooks_handlers.html).
 - **A safe moment, or it waits.** Right before each stop: an open dialog, typed text in the prompt box (Claude Code draws its own
   suggestion dim, so a box that is not dim from end to end is typed text), a message typed in the last 10 minutes, a heavy
-  lease, a simulator, a dev stack, a program still running in its background shell, a subagent at work or with uncommitted
-  files. Unreadable counts as not safe. It never interrupts; after an hour it asks the session once to save its work, and the
-  session may decline. After a day its lead gets one line.
-- **No restart loop.** Once per config version and session, twice a day, a failed one repeated once; while a session is down no
-  other is started. `state/quota/restart-by-itself.json` holds what waits and what was tried.
+  lease, a simulator, a dev stack, a background shell or monitor, an unfinished subagent. Unreadable counts as not safe. It
+  never interrupts. A monitor, subagent or dev stack is cleared only by the session's own READY, asked for once after an hour,
+  which it may decline; a program still working in a background shell is never cleared. Its lead gets one line: at once
+  for typed text, a dialog, a background shell or a subagent, after a day for the rest. No report is typed into a box that
+  holds words or into a dialog. The age rotation and `restart-all` leave typed text alone too.
+- **A quiet machine is left alone:** ruled out or under Simon's sleep order, it gets no restart, no look and no config
+  push (`session_rotate.left_alone`, inside its `hc()`), and its sessions are picked up once he is awake.
+- **Two checks after each restart,** else the pass stops until `by-itself --on`: the session's own transcript, config,
+  timers and parent; and a new reading of the five-minute observer whose listing shows the terminal live (on a machine with
+  an Orchestrator).
+- **No restart loop.** Once per config version and session, twice a day, a failed one repeated once, also after a stop. `state/quota/restart-by-itself.json` holds what waits and what was tried.
 - **Subagents are written down first:** id, task and folder go into `rotations.jsonl` and into the resumed session's first
   message.
 - **In place, both kinds.** A shell-hosted agent is signalled and its shell takes the relaunch. An `hc run` worker is

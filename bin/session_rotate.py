@@ -23,7 +23,7 @@ the fresh process reads first. The terminal address stays, so workers keep repor
                                                  configured model and effort (/sk:meta-restart-all-sessions)
 
   session_rotate.py by-itself [--dry-run] [--off [WHY] | --on]
-                                                 one pass of the automatic start; --off pauses it with one file
+                                                 one pass of the automatic start, which is off until --on
   session_rotate.py after-landing --before SHA --head SHA
                                                  bin/config-land-check.py starts it, detached, once a landing is green
   session_rotate.py here <json>                  one machine's own readings for the pass, run there over `hc exec`
@@ -33,10 +33,12 @@ sessions whose process holds an older version of a part only a start renews (bin
 one at a time, workers first, then leads and the Reviewer, the Orchestrator and the caller last. It waits 10 minutes
 after the last landing, 60 at most, and `run-due` tries again what waited and the machines that came back. Before each
 stop it checks that session (unsafe()): an open dialog, typed text in its prompt box, a message typed in the last
-minutes, a lease, running work, a helper at work. Not safe, or not readable, means that one waits with its reason and
-the next one goes. It never interrupts: after an hour it asks the session once to save its work, and the session may
-decline. One restart per config version, two a day; a failed one is repeated once, and while a session is down no other
-is started. state/quota/restart-by-itself.json holds what waits and what was tried.
+minutes, a lease, running work, a background shell or monitor, an unfinished helper. Not safe, or not readable, means
+that one waits with its reason and the next one goes. It never interrupts: after an hour it asks the session once to
+save its work, and the session may decline. After each restart two checks (the session's own, and a new reading of the
+five-minute observer), else no other is started until --on. One restart per config version, two a day; a failed one is
+repeated once. A machine ruled out or under his sleep order is left alone. state/quota/restart-by-itself.json holds
+what waits and what was tried.
 
 restart-all (Simon, 2026-12-22: "make a skill, so that next time it happens immediately without any mistakes"):
 one detached driver updates Claude on each machine, then restarts all terminals in parallel, the caller and the
@@ -136,9 +138,34 @@ LEFT_AT_SHELL = ('exited', 'stopping', 'stopped')  # with the relaunch command r
 TERMINAL_STEPS = ('confirmed', 'checked', 'refused', 'deferred', 'stopped')
 
 
+def left_alone(machine=None) -> str:
+    """Why nothing may look at or act on this machine now ('' when it may): ruled out, or under his sleep order
+    (machine_allocator.left_alone). None is this machine."""
+    import machine_allocator as alloc
+    try:
+        registry = alloc.read_registry()
+        out = alloc.left_alone(registry)
+        names = [machine] if machine else [m.get('name') for m in registry.get('machines', []) if m.get('local')]
+        return next((out[n] for n in names if n in out), '')
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, SystemExit):
+        return 'the machine registry cannot be read' if machine else ''
+
+
+def other_machine(words: list):
+    """The other machine an hc command goes to, None for one that stays here (`ls`, `machine ls`)."""
+    if '--on' in words:
+        return words[words.index('--on') + 1]
+    return None if words[0] == 'exec' else machine_of(next((w for w in words[1:] if not w.startswith('-')), ''))
+
+
 def hc(*args, timeout=60, raw=False, stdin=None):
-    """Run hc. raw drops HC_TERMINAL_ID: hc wraps a send from inside a terminal in `<hc from=...>`, so a slash
+    """Run hc; a command to a machine that is left alone is not sent and comes back failed (exit 125).
+    raw drops HC_TERMINAL_ID: hc wraps a send from inside a terminal in `<hc from=...>`, so a slash
     command arrives as message text ("I can't run /exit myself") and a shell command breaks zsh (2026-12-22)."""
+    on = other_machine([str(a) for a in args])
+    why = left_alone(on) if on else ''
+    if why:
+        return subprocess.CompletedProcess(args, 125, '', 'skipped: ' + why)
     env = quota_resume.child_env()
     if raw:
         env.pop('HC_TERMINAL_ID', None)
@@ -263,6 +290,8 @@ def due(now=None, terms=None) -> list:
         if term.get('agent') not in LAUNCHER or term.get('state', 'live') != 'live':
             continue
         address = term['address']
+        if left_alone(machine_of(address)):
+            continue
         last = rows.get(address) or {}
         age = now - last.get('at', 0)
         if last and last.get('step') not in TERMINAL_STEPS and age < STALE_S:
@@ -532,7 +561,14 @@ def rotate(address: str, dry=False, compact=True, ack_wait=1800, step_wait=900, 
         return stop(address, 'error: %s' % exc)
 
 
+UNSENT = 'text in its prompt box that was not sent'
+
+
 def _rotate(address, dry, compact, ack_wait, step_wait, pickup_wait, guard=None) -> int:
+    away = left_alone(machine_of(address))
+    if away:
+        print('rotate %s: its machine is %s; not looked at' % (address, away))
+        return 1
     info = detail(address)
     agent = next((t.get('agent') for t in terminals() if t.get('address') == address), '')
     if agent not in LAUNCHER or not info:
@@ -556,6 +592,8 @@ def _rotate(address, dry, compact, ack_wait, step_wait, pickup_wait, guard=None)
     row = latest().get(address) or {}
     if row.get('step') in TERMINAL_STEPS or row.get('birth') != birth or not row.get('nonce'):
         row = {}
+    if row.get('step') in (None, 'asked', 'ready', 'compacted') and typed_text(address, agent) == 'text':
+        return stop(address, UNSENT + '; agent left running', birth=birth)  # his words are in no transcript
     nonce = row.get('nonce') or secrets.token_hex(4)
     note, session = row.get('note'), row.get('session')
     base = dict(birth=birth, agent=agent, nonce=nonce)
@@ -589,6 +627,8 @@ def _rotate(address, dry, compact, ack_wait, step_wait, pickup_wait, guard=None)
         if not wait_until(lambda: idle(address), step_wait, address):
             return stop(address, 'the agent stayed busy after its ack; agent left running', **facts)
         if compact:
+            if typed_text(address, agent) == 'text':
+                return stop(address, UNSENT + '; agent left running', **facts)
             sent_ms = int(time.time() * 1000)
             hc('send', address, compact_focus(note), raw=True)
             if not wait_until(lambda: settled_after(address, sent_ms), step_wait, address):
@@ -603,7 +643,7 @@ def _rotate(address, dry, compact, ack_wait, step_wait, pickup_wait, guard=None)
             return stop(address, 'Simon typed to it in the last %d minutes; retry later' % (QUIET_S // 60), **facts)
         if not guard and migration_running():  # the automatic start holds that lock itself
             return stop(address, 'a subscription migration holds switch.lock; it goes first', **facts)
-        unready = guard(current) if guard else ''
+        unready = guard(current) if guard else UNSENT if typed_text(address, agent) == 'text' else ''
         if unready:
             return stop(address, unready + '; agent left running', **facts)
         watched = observer_root(session, current.get('cwd') or '')
@@ -873,6 +913,9 @@ print(json.dumps(out))
 
 def probe(machine, timeout=90, **query) -> dict:
     """PROBE's answer on one machine ({'error': why} when it could not be read)."""
+    away = left_alone(machine)
+    if away:
+        return {'error': 'skipped: ' + away}
     fixture = os.environ.get('SESSION_ROTATE_PROBE')
     query = dict(query, homes=login_homes())
     try:
@@ -1105,7 +1148,7 @@ def back_to_work(address: str, why: str, unkeep: bool, disturbed: bool) -> bool:
         running = bool(now) and not foreground_is_shell(now)
         if running and unkeep:
             hc('keep', address, '--off')
-        if running and disturbed and state_of(now) != 'blocked':
+        if running and disturbed and state_of(now) != 'blocked' and typed_text(address) != 'text':
             hc('send', address, '[from session-rotate] The restart did not happen (%s). You are the same process as '
                'before: start what you held back and continue where you were.' % why)
         return running
@@ -1134,7 +1177,7 @@ def restart_one(target: dict, wanted='', grace=GRACE_S, ask=True, report='', wai
             info = readable(address)
             disturbed = bool(auto['note']) if auto else bool(info) and state_of(info) in ('working', '') or bool(target['busy'] and ask and state_of(info) in ('idle', 'done'))
             if not auto and typed_text(address) == 'text':  # his words are in no transcript: a stop would lose them
-                return dict(row, verdict='WAITS', why='text in its prompt box that was not sent; left running')
+                return dict(row, verdict='WAITS', why=UNSENT + '; left running')
             note = auto['note'] if auto else quiesce(address, info, grace, ask, target['busy']) if info else ''
             info = readable(address)
             if not info:
@@ -1146,7 +1189,7 @@ def restart_one(target: dict, wanted='', grace=GRACE_S, ask=True, report='', wai
                             'may be busy; left running. Once its work is done: restart-all --only %s from another terminal' % address)
             plan = restart_plan(info, last, wanted, target.get('home'))
             before = here_on(machine, mode='moment', **known(target))
-            why = auto['guard'](info, before) if auto else ''
+            why = auto['guard'](info, before) if auto else UNSENT if typed_text(address) == 'text' else ''
             if why:
                 back_to_work(address, why, False, disturbed)
                 return dict(row, verdict='WAITS', why=why)
@@ -1268,6 +1311,11 @@ def fleet(only=None, update=False, everyone=None) -> tuple:
     rows, terms = latest(), []
     live = [t for t in terminals() if t.get('state', 'live') == 'live'
             and (not only or {t['address'], t.get('name')} & set(only))]
+    away = {m: left_alone(m) for m in machines | {machine_of(t['address']) for t in live}}
+    for m, why in sorted((m or '', why) for m, why in away.items() if why):
+        notes.append('%s: %s, its terminals were NOT restarted' % (m or 'this machine', why))
+    machines = {m for m in machines if not away[m]}
+    live = [t for t in live if not away[machine_of(t['address'])]]
     unlabelled = [t['address'] for t in live if t.get('agent') not in LAUNCHER]
     with ThreadPoolExecutor(16) as pool:
         hidden = {a for a, found in zip(unlabelled, pool.map(lambda a: claude_inside(detail(a)), unlabelled)) if found}
@@ -1497,10 +1545,13 @@ def restart_all(only=None, wanted='', grace=GRACE_S, caller='', report=None, wai
     return 0 if rows and all(r['verdict'] == 'OK' for r in rows) and 'NOT restarted' not in ' '.join(notes) else 1
 
 
-def tell(address: str, text: str) -> bool:
+def tell(address: str, text: str, agent=None) -> bool:
+    """Send one report into a terminal; True when it went. Never into a shell, a dialog or a box that holds typed words.
+    agent, from the automatic start: the box then has to be read and empty, or the report waits for the next pass."""
     try:
         now = detail(address)
-        if now and not foreground_is_shell(now):  # a shell would run the line as a command
+        box = typed_text(address, agent or 'claude-code') if now else None
+        if now and state_of(now) != 'blocked' and box != 'text' and not (agent and box is None) and not foreground_is_shell(now):
             return hc('send', address, '[from session-rotate] ' + text, raw=True, timeout=120).returncode == 0
     except (subprocess.SubprocessError, OSError) as exc:
         print('%s: result not delivered: %s' % (address, exc))
@@ -1560,13 +1611,15 @@ BUNDLE_MAX_S = 3600        # and none waits longer than this for the next landin
 ASK_AFTER_S = 3600         # a session that never rests is asked once to save its work
 TELL_AFTER_S = 86400       # then its lead hears it, once
 PER_DAY = 2                # restarts of one session in 24 hours
-HELPER_QUIET_S = 3600      # an unfinished helper that wrote nothing for an hour is not at work
 OBSERVE_S = float(os.environ.get('SESSION_ROTATE_OBSERVE_S') or 3)  # `attach --observe` repaints at once and stays open
 LEADS = ('reviewer', 'sub-orchestrator')
 DOWN = '%s did not come back from its restart; no other is started until it runs'
+CHECKED = 'stopped after %s: %s; no other is started until somebody looked (session_rotate.py by-itself --on)'
 RULE = re.compile(r'^\s*[─━]{20,}')
-# Below a shell that a session runs in the background, these only wait or pass text on: its brief tells it to start them
-# again. Any other program is work.
+# Below a shell that a session runs in the background, these only wait or pass text on (a monitor): the session starts
+# them again once it said READY. Any other program is work.
+# A session held back for one of these is reported at once, not after a day: only Simon or the session itself can clear it.
+HELD = (UNSENT, 'a question or dialog is open', 'its prompt box cannot be read', 'its background shell', 'its helper')
 WAITERS = SHELLS | {'sleep', 'tail', 'cat', 'tee', 'grep', 'ugrep', 'rg', 'sed', 'awk', 'jq', 'gh', 'hc', 'caffeinate', 'timeout'}
 
 
@@ -1677,26 +1730,37 @@ def below(table: dict, root: int) -> list:
     return out[1:]
 
 
-def running_work(table: dict, pid: int) -> list:
-    """Names of the programs a session's own shells still run, waits left out. A shell as old as the session itself is one
-    of its MCP servers, which every start brings back."""
+def running_work(table: dict, pid: int) -> tuple:
+    """(names of the programs a session's background shells and monitors run, names of those that only wait). A shell
+    as old as the session that runs more than waits is one of its MCP servers, which every start brings back."""
     import wait_beacon
-    found, age = set(), table[pid][2] if pid in table else 0
-    for shell in [p for p, row in table.items() if row[0] == pid and row[1] in SHELLS and age - row[2] > 60]:
+    work, waits, age = set(), set(), table[pid][2] if pid in table else 0
+    for shell in [p for p, row in table.items() if row[0] == pid and row[1] in SHELLS]:
+        busy = set()
         for p in below(table, shell):
-            name = table[p][1]
             beacon = wait_beacon.waits_dir() / ('%d.json' % p)
-            if name not in WAITERS and not (beacon.exists() and time.time() - beacon.stat().st_mtime < 600):
-                found.add(name)
-    return sorted(found)
+            if table[p][1] not in WAITERS and not (beacon.exists() and time.time() - beacon.stat().st_mtime < 600):
+                busy.add(table[p][1])
+        if busy and age - table[shell][2] <= 60:
+            continue
+        work |= busy
+        if not busy:
+            waits |= {table[p][1] for p in below(table, shell)} or {table[shell][1]}
+    return sorted(work), sorted(waits)
+
+
+def script(name: str):
+    """A bin/ script whose file name is no module name, loaded as one."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(name[:-3].replace('-', '_'), Path(__file__).resolve().parent / name)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def capacity_of(session: str, tree: set) -> tuple:
     """(what this session holds that a restart would break, its dev stacks, which outlive it) from local-capacity."""
-    import importlib.util
-    spec = importlib.util.spec_from_file_location('local_capacity', HERE / 'local-capacity.py')
-    gate = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(gate)
+    gate = script('local-capacity.py')
     root = gate.root_path(os.environ.get('LOCAL_CAPACITY_ROOT'))
     if not root.exists():
         return [], []
@@ -1715,8 +1779,8 @@ def git_out(folder: str, *args) -> str:
 
 
 def open_helpers(path, began: float, cwd: str) -> list:
-    """[{id, task, folder, state}] of the subagents this process started that have not finished. state: 'saved' (own
-    folder, clean, committed since it began), 'uncommitted', 'running', or 'quiet' when it wrote nothing for an hour."""
+    """[{id, task, folder, state}] of the subagents this process started that have not finished. state: 'uncommitted'
+    (its own folder holds changes) or 'running'."""
     out = []
     for meta in sorted(path.with_suffix('').glob('subagents/agent-*.meta.json')) if path else []:
         try:
@@ -1727,10 +1791,7 @@ def open_helpers(path, began: float, cwd: str) -> list:
         if facts.get('finished') or wrote < began:
             continue
         own = facts.get('worktreePath') or ''
-        dirty = bool(git_out(own, 'status', '--porcelain')) if own else False
-        committed = git_out(own, 'log', '-1', '--format=%ct') if own else ''
-        state = ('quiet' if time.time() - wrote > HELPER_QUIET_S else 'uncommitted' if dirty else
-                 'saved' if committed.isdigit() and int(committed) > meta.stat().st_mtime else 'running')
+        state = 'uncommitted' if own and git_out(own, 'status', '--porcelain') not in ('', '?') else 'running'
         out.append(dict(id=meta.name[len('agent-'):-len('.meta.json')], folder=own or cwd, state=state,
                         task=' '.join(re.sub(r'[^\w .,:/#-]', ' ', str(facts.get('description') or 'no title')).split())[:60]))
     return out
@@ -1785,9 +1846,10 @@ def here(q: dict) -> dict:
         except (OSError, ValueError):
             continue
     typed = last_typed(session)
+    work, waits = running_work(table, pid)
     import session_park
     return dict(status=status.get('status') or '', typed_s=None if typed is None else time.time() - typed, held=held, stacks=stacks,
-                work=running_work(table, pid), helpers=open_helpers(path, began, status.get('cwd') or ''),
+                work=work, waits=waits, helpers=open_helpers(path, began, status.get('cwd') or ''),
                 timers=session_park.pending_timers([path]) if path else [],
                 carried=carried(path, q['since']) if path and q.get('since') else None)
 
@@ -1797,7 +1859,10 @@ def one_line(text: str) -> str:
 
 
 def here_on(machine, **query) -> dict:
-    """here() on that machine, from its own config checkout; {'error': why} when it does not answer."""
+    """here() on that machine, from its own config checkout; {'error': why} when it does not answer or is left alone."""
+    away = left_alone(machine)
+    if away:
+        return {'error': 'skipped: ' + away}
     if os.environ.get('SESSION_ROTATE_PROBE'):
         return probe(machine, **query)
     try:
@@ -1830,7 +1895,7 @@ def unsafe(target: dict, info: dict, now: dict, ready=False) -> tuple:
     if typed is None:
         return 'its prompt box cannot be read (a dialog may be open)', False
     if typed:
-        return 'text in its prompt box that was not sent', False
+        return UNSENT, False
     if target['agent'] != 'codex' and (now.get('typed_s') is None or now['typed_s'] < QUIET_S):
         return ('it cannot be told when he last typed in it' if now.get('typed_s') is None else
                 'typed in it in the last %d minutes' % (QUIET_S // 60)), False
@@ -1840,12 +1905,13 @@ def unsafe(target: dict, info: dict, now: dict, ready=False) -> tuple:
         return 'it is working' if state == 'working' else 'Herdr shows no state for it', True
     if now['work']:
         return 'its background shell still runs %s' % ', '.join(now['work'][:4]), False
-    open_now = [h for h in now['helpers'] if h['state'] in ('uncommitted', 'running')]
-    dirty = [h for h in open_now if h['state'] == 'uncommitted']
+    if now['waits'] and not ready:
+        return 'its background shell or monitor still waits (%s)' % ', '.join(now['waits'][:4]), True
+    dirty = [h for h in now['helpers'] if h['state'] == 'uncommitted']
     if dirty:
         return 'its helper %s has uncommitted work' % dirty[0]['id'], not ready
-    if open_now and not ready:
-        return 'its helper %s is still at work' % open_now[0]['id'], True
+    if now['helpers'] and not ready:
+        return 'its helper %s is still at work' % now['helpers'][0]['id'], True
     if now['stacks'] and not ready:
         return 'it holds a dev stack', True
     return '', False
@@ -1903,15 +1969,28 @@ def prove(target: dict, info: dict, before: dict, since: float) -> str:
 
 
 # ---- the pass
-def off_file() -> Path:
-    return by_itself_file('restart-by-itself.off')
+def switch_file() -> Path:
+    return by_itself_file('restart-by-itself.switch')
+
+
+def stopped_file() -> Path:
+    return by_itself_file('restart-by-itself.stopped')
+
+
+def switched_off() -> str:
+    """'' once switched on (`by-itself --on`), else why nothing is restarted by itself. It is off until somebody says on."""
+    try:
+        text = switch_file().read_text().strip()
+    except OSError:
+        text = 'never switched on'
+    return '' if text == 'on' else text or 'switched off'
 
 
 def landings_unchecked() -> bool:
     """A landing whose full check has not ended: its own green step starts the pass, a red one is taken back first."""
     try:
-        return bool(json.loads((HERE.parent / '.git' / 'agent-config-postmerge-pending.json').read_text()))
-    except (OSError, ValueError):
+        return bool(script('config-land-check.py').read_pending(str(HERE.parent)))
+    except (Exception, SystemExit):  # noqa: BLE001 - no record to read pauses nothing
         return False
 
 
@@ -1922,8 +2001,8 @@ def bundle_left(note: dict, now=None) -> float:
 
 
 def paused(note: dict) -> str:
-    if off_file().exists():
-        return 'the automatic start is off (%s)' % off_file()
+    if switched_off():
+        return 'the automatic start is off (%s); on: session_rotate.py by-itself --on' % switched_off()
     if restart_running():
         return 'a restart of every session is running'
     if bundle_left(note):
@@ -1953,8 +2032,9 @@ def survey(caller: str, note: dict, dry=False) -> tuple:
         read = {m: f.result() for m, f in asks.items()}
     head = (read.get(None) or {}).get('commit') or git_out(str(HERE.parent), 'rev-parse', 'HEAD')
     lagging = {m for m, got in read.items() if m and (got.get('error') or got.get('commit') != head)}
-    if lagging and not dry and note.get('sent') != head and not os.environ.get('SESSION_ROTATE_HC'):
-        note['sent'] = head  # once per version: a checkout that stays behind is a repair, not a loop
+    unsent = {m for m in lagging if (note.get('sent') or {}).get(m) != head}
+    if unsent and not dry and not os.environ.get('SESSION_ROTATE_HC'):
+        note['sent'] = {**(note.get('sent') or {}), **dict.fromkeys(unsent, head)}  # once: one that stays behind is a repair
         import settings_split
         settings_split.remotes()
         for m in lagging:
@@ -2006,6 +2086,10 @@ def lead_of(row: dict, rows: list) -> str:
     return row['info'].get('parent') or boss
 
 
+def agent_of(address: str, rows: list) -> str:
+    return next((r['agent'] for r in rows if r['address'] == address), 'claude-code')
+
+
 def restart_codex(row: dict, guard) -> dict:
     """A Codex terminal goes through the rotation: it writes its note, may decline, and resumes its thread."""
     begun = int(quota_resume.now())
@@ -2018,6 +2102,22 @@ def restart_codex(row: dict, guard) -> dict:
     if step == 'deferred' or 'left running' in why or 'retry' in why or 'goes first' in why:
         return dict(verdict='WAITS', why=why)
     return dict(verdict='FAILED', why=why, command=last.get('command'))
+
+
+def boss_of(rows: list) -> dict:
+    """This machine's Orchestrator, whose five-minute observer reads the fleet; {} with none."""
+    return next((r for r in rows if r['role'] == 'orchestrator' and not r['machine'] and r.get('session')), {})
+
+
+def observed_again(address: str, boss: dict, root: str) -> str:
+    """The second check after a restart, '' when it holds: the five-minute observer (scheduled_tasks.py fleet-watch) writes
+    a new reading, and the listing it reads shows this terminal live."""
+    missing = rearm_observer(boss['address'], boss['session'], root)
+    if missing:
+        return missing
+    if not any(t.get('address') == address and t.get('state', 'live') == 'live' for t in terminals()):
+        return 'the listing the five-minute observer reads does not show it'
+    return ''
 
 
 def attempt(row: dict, note: dict, rows: list, wait: float) -> None:
@@ -2053,14 +2153,14 @@ def attempt(row: dict, note: dict, rows: list, wait: float) -> None:
     keep_notebook(note)  # before the stop: a pass that dies still counts
     try:
         restart_hold().write_text(json.dumps({'until': time.time() + RESTART_HOLD_S, 'pid': os.getpid()}))
-        boss = row['role'] == 'orchestrator' and not row['machine'] and not isolated()
-        root = observer_root(row['session'], row['info'].get('cwd') or '') if boss else ''
+        boss = {} if isolated() else boss_of(rows)
+        root = observer_root(boss['session'], boss['info'].get('cwd') or '') if boss else ''  # before the stop can end it
         if row['agent'] == 'codex':
             done = restart_codex(row, guard)
         else:
             done = restart_one(row, wait=wait, auto=dict(note=saved, parts=row['needs'], guard=guard))
         if boss and done['verdict'] in ('OK', 'CHECK'):
-            missing = rearm_observer(row['address'], row['session'], root)
+            missing = observed_again(row['address'], boss, root)
             done.update(verdict='CHECK' if missing else done['verdict'], why='; '.join(x for x in (done.get('why'), missing) if x))
     finally:
         restart_hold().unlink(missing_ok=True)
@@ -2073,16 +2173,18 @@ def attempt(row: dict, note: dict, rows: list, wait: float) -> None:
     row.update({k: done.get(k) for k in ('version', 'model', 'effort', 'command')}, verdict='restarted', why='')
     if done['verdict'] != 'OK':
         row.update(verdict='CHECK' if tries[-1]['ok'] else 'FAILED', why=done['why'])
-        tell(lead_of(row, rows), '%s (%s) restarted by itself for %s: %s: %s' % (
-            row['name'], row['address'], ', '.join(row['needs']), row['verdict'], row['why']))
+        note.setdefault('owed', []).append([lead_of(row, rows) or row['address'], '%s (%s) restarted by itself for %s: %s: %s. No other '
+                                            'restart starts until somebody looked: session_rotate.py by-itself --on'
+                                            % (row['name'], row['address'], ', '.join(row['needs']), row['verdict'], row['why'])])
 
 
 def by_itself(caller='', dry=False, landing=False, wait=RELAUNCH_WAIT_S) -> int:
-    """One pass; the caller holds rotate.lock. Never raises for one session: that one waits and the next one goes."""
+    """One pass; the caller holds rotate.lock. Never raises for one session: that one waits and the next one goes. While it
+    is off, a landing's pass is a dry run: it writes what it would restart and why, and restarts nothing."""
     if not dry and not at_home():
         print('by itself: only the home machine starts restarts')
         return 0
-    note, off = notebook(), off_file().exists()
+    note, off = notebook(), switched_off()
     why = paused(note)
     if why and not dry and not (off and landing):
         print('by itself: nothing started, %s' % why)
@@ -2090,16 +2192,20 @@ def by_itself(caller='', dry=False, landing=False, wait=RELAUNCH_WAIT_S) -> int:
     if not dry:
         note['landing'] = {}
         keep_notebook(note, landing=True)
+    dry = dry or bool(off)
     rows, notes = survey(caller, note, dry)
-    held = why if off else ''
+    stopped = stopped_file().read_text().strip() if stopped_file().exists() else ''
+    held = ''
     for row in rows:
         if row['verdict'] != 'due':
             continue
-        stop_now = held or spent(note, row) or ('' if dry else paused(notebook()))  # a landing or --off since the last one
+        # A landing or --off since the last one, his sleep order, or a stop after a failed check. One that is down still comes back.
+        stop_now = (held or (stopped if row['method'] != 'finish' else '') or left_alone(row['machine']) or spent(note, row)
+                    or ('' if dry else paused(notebook())))
         if stop_now:
             row.update(verdict='waiting', why=stop_now)
-            if row['method'] == 'finish' and not held:
-                held = DOWN % row['name']
+            if row['method'] == 'finish':
+                held = held or DOWN % row['name']
         elif dry:
             reason = '' if row['method'] == 'finish' else unsafe(row, row['info'], here_on(row['machine'], mode='moment', **known(row)))[0]
             row.update(verdict='waiting' if reason else 'would restart', why=reason)
@@ -2108,33 +2214,46 @@ def by_itself(caller='', dry=False, landing=False, wait=RELAUNCH_WAIT_S) -> int:
                 attempt(row, note, rows, wait)
             except Exception as exc:  # noqa: BLE001 - one unreadable session never stops the others
                 row.update(verdict='waiting', why='an error in the pass: %r' % exc)
-            now = detail(row['address'])
-            if row['verdict'] == 'FAILED' and (not now or foreground_is_shell(now)):
-                held = DOWN % row['name']
+                if foreground_is_shell(detail(row['address'])):
+                    row['verdict'] = 'FAILED'
+            if row['verdict'] in ('CHECK', 'FAILED'):
+                now = detail(row['address'])
+                down = row['verdict'] == 'FAILED' and (not now or foreground_is_shell(now))
+                held = DOWN % row['name'] if down else CHECKED % (row['name'], row['why'])
+                stopped_file().write_text(held + '\n')
     if not dry:
         remember(note, rows)
+    if any(r['verdict'] == 'restarted' for r in rows) and not boss_of(rows):
+        notes.append('no Orchestrator is live here: the five-minute observer was not asked to read what restarted')
     text = by_itself_report(rows, notes)
-    if not dry:
+    if off:
+        text = 'The automatic start is off (%s): a dry run, nothing was restarted. On: session_rotate.py by-itself --on\n\n%s' % (off, text)
+    if not dry or off:
         (report_path().parent / 'by-itself.md').write_text(text)
-        if any(r['verdict'] in ('restarted', 'CHECK', 'FAILED') for r in rows):
-            report_path().write_text(text)
+    if any(r['verdict'] in ('restarted', 'CHECK', 'FAILED') for r in rows):
+        report_path().write_text(text)
     print(text)
     return 1 if any(r['verdict'] in ('CHECK', 'FAILED') for r in rows) else 0
 
 
 def remember(note: dict, rows: list) -> None:
-    """Keep who waits, since when and why, and tell its lead once after a day."""
+    """Keep who waits, since when and why, and tell its lead once: at once for what only Simon or the session can clear
+    (HELD), after a day for the rest."""
     now, waits = time.time(), {}
     for row in [r for r in rows if r['verdict'] in ('waiting', 'FAILED') and r['needs']]:
         key = row['session']
         held = note['waiting'].get(key) or {}
         waits[key] = dict(address=row['address'], reason=row['why'], since=held.get('since', now), asked=held.get('asked'),
                           asked_at=held.get('asked_at', 0), told=held.get('told'))
-        lead = lead_of(row, rows)
-        if now - waits[key]['since'] >= TELL_AFTER_S and not held.get('told') and lead:
-            waits[key]['told'] = tell(lead, '%s (%s) has waited a day for its restart onto the new config (%s): %s. It restarts by itself once '
-                                            'that is gone.' % (row['name'], row['address'], ', '.join(row['needs']), row['why']))
+        day = now - waits[key]['since'] >= TELL_AFTER_S
+        lead = lead_of(row, rows) or row['address']
+        if (day or row['why'].startswith(HELD)) and not held.get('told'):
+            waits[key]['told'] = tell(lead, '%s (%s) %s its restart onto the new config (%s): %s. It restarts by itself once that '
+                                            'is gone.' % (row['name'], row['address'], 'has waited a day for' if day else 'is held back from',
+                                                          ', '.join(row['needs']), row['why']), agent_of(lead, rows))
     note['waiting'] = waits
+    # What a failed check has to say waits until its lead can take it.
+    note['owed'] = [[lead, text] for lead, text in note.get('owed', []) if not tell(lead, text, agent_of(lead, rows))]
     keep_notebook(note)
 
 
@@ -2195,10 +2314,9 @@ def after_landing(before: str, head: str, caller: str) -> int:
 
 def cmd_by_itself(args) -> int:
     if args.on or args.off is not None:
+        switch_file().write_text(('on' if args.on else args.off or 'switched off') + '\n')
         if args.on:
-            off_file().unlink(missing_ok=True)
-        else:
-            off_file().write_text((args.off or 'switched off') + '\n')
+            stopped_file().unlink(missing_ok=True)
         print('by itself: %s' % ('on' if args.on else 'off; restart-all by hand keeps working. Back on: session_rotate.py by-itself --on'))
         return 0
     if isolated():
