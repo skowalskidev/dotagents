@@ -131,11 +131,13 @@ def diff_text(root, base, *extra):
 
 
 def review_digest(root, base):
-    """sha256 of the reviewed change itself: its file headers and +/- lines, with no context lines,
-    blob ids or hunk positions. A clean merge of main work elsewhere in a touched file keeps the
-    review; any change to an added or removed line, or a new file, needs a new one."""
-    raw = diff_text(root, base, "--unified=0")
-    kept = [ln for ln in raw.splitlines(keepends=True) if not ln.startswith((b"index ", b"@@"))]
+    """sha256 of the reviewed change itself: its file headers, its +/- lines and the unchanged line right above each group
+    of them, with no blob ids or hunk positions. A clean merge of main work elsewhere in a touched file keeps the
+    review; any change to an added or removed line, a new file, or a line moved to another place, needs a new one (on 23 Dec
+    2026 a moved line changed what a page did and kept its review; of 40 landings after a merge of main none would have lost it)."""
+    raw = diff_text(root, base, "--unified=1").splitlines(keepends=True)
+    kept = [ln for ln, after in zip(raw, [*raw[1:], b""]) if not ln.startswith((b"index ", b"@@"))
+            and (not ln.startswith(b" ") or after.startswith((b"+", b"-")))]
     return hashlib.sha256(b"".join(kept)).hexdigest()
 
 
@@ -541,6 +543,43 @@ def give_way_s():
         return 0
 
 
+STEAL_MAX = 30   # percent of processor time a host gives to others
+
+
+def stolen(ssh, run=subprocess.run):
+    """Percent of its processor time that machine lost to its host in the last second, None when it does not say."""
+    import machine_allocator
+    try:
+        got = run(machine_allocator.ssh_argv(ssh, timeout=8) + ["head -1 /proc/stat; sleep 1; head -1 /proc/stat"],
+                  capture_output=True, text=True, timeout=20)
+        first, last = ([int(n) for n in line.split()[1:9]] for line in got.stdout.splitlines()[:2])
+        spent = [b - a for a, b in zip(first, last)]
+        return 100 * spent[7] / sum(spent)
+    except (OSError, ValueError, IndexError, ZeroDivisionError, subprocess.SubprocessError):
+        return None
+
+
+def calm_host(first):
+    """FIRST, or the next registered machine when FIRST gets too little of its processor: there each check with a time limit
+    goes red and runs again on the Mac (24 Dec 2026, a host that got 30%). When every one is like that, FIRST, never the Mac."""
+    if not first or os.environ.get("AGENT_LAND_SUITE_HOST"):
+        return first
+    for ssh in [first, *(m for m in remote_machines() if m != first)]:
+        lost = stolen(ssh)
+        if lost is not None and lost <= STEAL_MAX:
+            return ssh
+        note(f"remote suite: {ssh} " + ("does not say how much processor time it gets" if lost is None else f"loses {lost:.0f}% of its processor time"))
+    return first
+
+
+def remote_machines():
+    """The registered Linux machines a suite may run on, in registry order."""
+    import machine_allocator
+    return [m["ssh"] for m in machine_allocator.read_registry().get("machines", [])
+            if not machine_allocator.quiet_active(m.get('_quiet_order')) and not machine_allocator.is_ruled_out(m)
+            and not m.get("local") and m.get("ssh") and (m.get("audit") or {}).get("os", "linux") == "linux"]
+
+
 def suite_host():
     """The machine config suites run on: AGENT_LAND_SUITE_HOST names one ("local" runs here); otherwise the first
     registered remote Linux machine with ssh (bin/machine_allocator.py registry), so suites leave the Mac's CPU and
@@ -563,11 +602,7 @@ def suite_host():
                     and not machine_allocator.quiet_active(preferred.get('_quiet_order'))
                     or not preferred and not any_quiet):
                 return chosen
-        for m in registry.get("machines", []):
-            if machine_allocator.quiet_active(m.get('_quiet_order')) or machine_allocator.is_ruled_out(m):
-                continue
-            if not m.get("local") and m.get("ssh") and (m.get("audit") or {}).get("os", "linux") == "linux":
-                return m["ssh"]
+        return next(iter(remote_machines()), None)
     except Exception:  # noqa: BLE001 - no registry: run here
         pass
     return None
@@ -768,7 +803,7 @@ def _suite_under_lock(root, extra, timeout):
     """The suite run itself, with the suite lock held by run_suite. The criteria the host handed back last time
     start here at the same moment as the host run, so this machine's share overlaps the host's instead of
     following it (2026-12-12: 5 hand-backs ran here after a 532 s host run, under a Mac load near 180)."""
-    host = suite_host()
+    host = calm_host(suite_host())
     if not supports_exact_ids(root):
         return legacy_suite(root, host, extra, timeout)
 

@@ -24,6 +24,7 @@ Commands:
 No command text, prompt text or tool input is ever printed or stored: only counts and categories.
 """
 import argparse
+import gzip
 import hashlib
 import importlib.util
 import json
@@ -1562,12 +1563,26 @@ def _typed_correction(event, text):
                and bool(DEFECT.search(text) or INCOMPLETE.search(text)))
 
 
+def _open(path):
+    """A transcript, or the packed copy bin/state_retention.py pack_evidence keeps of one from another machine."""
+    return (gzip.open if path.suffix == ".gz" else open)(path, "rt", encoding="utf-8", errors="replace")
+
+
+def _plain_size(path, info):
+    """Its size unpacked (a gzip file ends with it), so packing a transcript never makes it look new."""
+    if path.suffix != ".gz":
+        return info.st_size
+    with open(path, "rb") as packed:
+        packed.seek(-4, os.SEEK_END)
+        return int.from_bytes(packed.read(4), "little")
+
+
 def worker_run(path):
     """One worker transcript as counts: its first message, model and effort by turn, supervisor defects, tokens."""
     setup, turns, seen = _agent_setup(), {}, set()
     out = {"startText": None, "startTokens": None, "firstReplyS": None, "refusals": 0, "typed": 0, "brief": None, "turns": 0, "outTokens": 0, "units": 0.0, "defects": 0, "misses": 0, "start": None, "end": None}
     last_text, briefed = "", None
-    with open(path, encoding="utf-8", errors="replace") as lines:
+    with _open(path) as lines:
         for line in lines:
             if ('"type":"assistant"' not in line and '"type":"user"' not in line and '"queued_command"' not in line
                     and '"type":"instructions"' not in line):
@@ -1622,13 +1637,13 @@ def worker_run(path):
 def _first_message(path):
     """The first user text, without reading the rest of the transcript."""
     try:
-        with open(path, encoding="utf-8", errors="replace") as lines:
+        with _open(path) as lines:
             for n, line in enumerate(lines):
                 if n > 80:
                     return ""
                 if '"type":"user"' in line:
                     return (_text((json.loads(line).get("message") or {}).get("content")) or "").strip()
-    except (OSError, ValueError):
+    except (OSError, EOFError, ValueError):
         pass
     return ""
 
@@ -1667,22 +1682,23 @@ def model_runs(state=STATE, projects=PROJECTS, now=None, days=MODEL_WINDOW_DAYS)
                       machine=r.get("on") or "here")
         launches.append(launch)
         receipts[_digest(r["brief"])] = launch
-    files = list(Path(projects).glob("*/*.jsonl")) + list((state / "remote-evidence").glob("*/claude/projects/*/*.jsonl"))
+    files = list(Path(projects).glob("*/*.jsonl")) + list((state / "remote-evidence").glob("*/claude/projects/*/*.jsonl*"))
     for path in files:
         try:
             info = path.stat()
+            size = _plain_size(path, info)
         except OSError:
             continue
         if info.st_mtime < since:
             continue
         launch = receipts.get(_digest(_first_message(path)))
         known = rows.get(launch["id"]) or {} if launch else {}
-        if not launch or known.get("bytes") == info.st_size and "startTokens" in known:
+        if not launch or known.get("bytes") == size and "startTokens" in known:
             continue
         run = worker_run(path)
         if run:
             run.pop("brief")
-            rows[launch["id"]] = {**launch, **run, "bytes": info.st_size}
+            rows[launch["id"]] = {**launch, **run, "bytes": size}
     for row in rows.values():  # a later launch on the same PR says how this one ended
         later = [x["name"] for x in launches if row.get("pr") and x["pr"] == row["pr"] and x["id"] != row["id"]
                  and 0 < x["at"] - row["at"] < 7 * DAY]

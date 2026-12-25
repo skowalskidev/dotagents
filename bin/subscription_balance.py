@@ -12,7 +12,8 @@ SUBSCRIPTIONS (local, never committed): ~/.config/agents/subscriptions.local.jso
                       "reserve_role": "orchestrator"|"reviews", "floor_pct_left": 5,
                       "weekly_reset": {"weekday": "Sat", "time": "18:00", "tz": "Asia/Bangkok"} | null,
                       "resets_at": <epoch Simon stated, optional>, "stated": {"used_pct": 82, "at": <epoch>},
-                      "needs": "what Simon must do to use it, e.g. a login, when it is not usable yet"}]}
+                      "needs": "what Simon must do to use it, e.g. a login, when it is not usable yet"}],
+   "switch_orders": "off" | absent (off: no order to move the running agents is written or shown)}
 
 POLICY (one decision, recomputed on every reading):
   usable headroom = 100 - used% - floor_pct_left (live reading first, else Simon's stated figure)
@@ -251,14 +252,21 @@ def record_order(changed: bool) -> None:
         pass  # side work never stops the order
 
 
+def switch_orders() -> bool:
+    """False while the local subscription list says `"switch_orders": "off"`: no order to move the agents is written or shown.
+    The order of the workers still follows the limits; that word stops only the message and the move."""
+    return (quota_resume.read_json(subs_path(), {}) or {}).get('switch_orders', 'on') != 'off'
+
+
 def announce_switch(provider: str) -> None:
     """The leading provider changed: flip every machine's overlay now and hand the agent migration to the
     orchestrator as a queued switch it runs with `subscription_switch.py migrate` (state/quota/switch-pending.json,
     shown at its next prompt). The migration closes terminals, so an agent starts it, never a meter by itself."""
     if quota_resume.no_scheduler() or quota_resume.machine() != 'mac':
         return
-    quota_resume.write_json(quota_resume.state() / 'switch-pending.json',
-                            {'to': provider, 'at': int(quota_resume.now())})
+    if switch_orders():
+        quota_resume.write_json(quota_resume.state() / 'switch-pending.json',
+                                {'to': provider, 'at': int(quota_resume.now())})
     script = str(Path(__file__).resolve().parent / 'subscription_switch.py')
     subprocess.run([sys.executable, script, 'overlays'], capture_output=True, timeout=600,
                    env=quota_resume.child_env())

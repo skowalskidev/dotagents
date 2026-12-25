@@ -111,6 +111,24 @@ def test_each_real_run_records_how_often_the_order_changed_in_a_day():
           'each run records the changes of the last day: %s' % rows)
 
 
+def test_the_off_switch_stops_the_order_to_move_and_not_the_worker_order():
+    """Simon's chats were told to move to ChatGPT on 25 Dec although he had not asked for it."""
+    from unittest import mock
+    sys.path.insert(0, str(ENGINE.parent))
+    import subscription_balance as sb
+    tmp = setup()
+    subs, pending = tmp / 'subs.json', tmp / 'agents' / 'state' / 'quota' / 'switch-pending.json'
+    with mock.patch.dict(os.environ, AGENT_HOME=str(tmp / 'agents'), AGENT_SUBSCRIPTIONS_FILE=str(subs)), \
+            mock.patch.object(sb.quota_resume, 'no_scheduler', return_value=False), \
+            mock.patch.object(sb.quota_resume, 'machine', return_value='mac'), mock.patch.object(sb.subprocess, 'run') as overlays:
+        subs.write_text(json.dumps({**json.loads(subs.read_text()), 'switch_orders': 'off'}))
+        sb.announce_switch('openai')
+        check(not pending.exists() and overlays.call_count == 1, 'off: no order, and the other machines still get the worker order')
+        subs.write_text(json.dumps({**json.loads(subs.read_text()), 'switch_orders': 'on'}))
+        sb.announce_switch('openai')
+        check(pending.exists(), 'on: the order is written as before')
+
+
 def test_sub_needing_simon():
     tmp = setup(extra_sub={'provider': 'openai', 'plan': 'Plus (second account)', 'floor_pct_left': 10,
                            'resets_at': NOW + 86400, 'stated': {'used_pct': 0, 'at': NOW},
@@ -202,7 +220,8 @@ if __name__ == '__main__':
     for fn in (test_simons_numbers, test_codex_floor_then_reviews_only, test_all_at_floor_then_reset,
                test_sub_needing_simon, test_two_claude_accounts_read_their_own_meter,
                test_a_machine_is_judged_by_its_own_account, test_each_real_run_records_how_often_the_order_changed_in_a_day,
-               test_a_profiles_own_login_is_read_apart_and_never_moves_the_worker_order):
+               test_a_profiles_own_login_is_read_apart_and_never_moves_the_worker_order,
+               test_the_off_switch_stops_the_order_to_move_and_not_the_worker_order):
         fn()
     print('subscription_balance.test.py: %s' % ('FAIL (%d)' % len(FAILURES) if FAILURES else 'ok'))
     sys.exit(1 if FAILURES else 0)

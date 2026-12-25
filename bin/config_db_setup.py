@@ -41,6 +41,7 @@ import atomic_file  # noqa: E402
 import boundaries  # noqa: E402
 import config_db as db  # noqa: E402
 import config_schema as cs  # noqa: E402
+import orchestrator_log  # noqa: E402
 
 LOGINS = ["hook:human", "cleanup:cleanup", "orchestrator:orchestrator", "lead:lead", "worker:worker"]
 GROUPS = {"worker": "config_agent", "lead": "config_agent", "orchestrator": "config_agent",
@@ -48,7 +49,9 @@ GROUPS = {"worker": "config_agent", "lead": "config_agent", "orchestrator": "con
 HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]*")
 USER = re.compile(r"[a-z][a-z0-9_]*(\.[a-z0-9]+)?")
 LOCAL = {"localhost", "127.0.0.1"}
-BACKUPS_KEPT, BACKUP_FRESH_S = 14, 26 * 3600
+BACKUPS_KEPT, BACKUP_FRESH_S = 7, 26 * 3600
+SIZE_ALARM = 300_000_000  # bytes, of the 500 MB of the free plan
+TIDY_ROWS = 500
 
 
 class Stop(Exception):
@@ -284,6 +287,16 @@ def part_waiting(profile):
     expect(not any(left.values()), f"{left['waiting']} writes wait and {left['refused']} were refused: config_db.py waiting")
 
 
+def part_size(profile):
+    """The alarm comes while there is still room to decide (Supabase's free plan holds 500 MB)."""
+    user = everyone(profile)[0]["user"]
+    got = db.query(profile, user, "select json_build_object('bytes', pg_database_size(current_database()), 'largest', (select json_agg(t) from "
+                                  "(select c.relname as name, pg_total_relation_size(c.oid) as bytes from pg_class c join pg_namespace n on n.oid = "
+                                  "c.relnamespace where n.nspname = 'config' and c.relkind = 'r' order by 2 desc limit 2) t));")
+    largest = ", ".join(f"{t['name']} {t['bytes'] / 1e6:.0f} MB" for t in got["largest"] or [])
+    expect(got["bytes"] < SIZE_ALARM, f"it holds {got['bytes'] / 1e6:.0f} MB, most of it in {largest}: shorten the time old rows stay (tidy), or take a larger plan")
+
+
 def backups(profile):
     return sorted((db.waiting_room(profile) / "backup").glob("*.sql"))
 
@@ -332,7 +345,7 @@ def check(names=()):
         parts = [("connection files are private and encrypted", part_private), ("each login connects", part_logins),
                  ("the database is what the SQL files make", part_same), ("agents cannot change rows directly", part_rights),
                  ("public roles reach nothing", part_public), ("no write is waiting or refused", part_waiting),
-                 ("backup is under 26 h old", part_backup), ("the backup loads into an empty database", part_restore)]
+                 ("it has room", part_size), ("backup is under 26 h old", part_backup), ("the backup loads into an empty database", part_restore)]
         failed += sum(line(f"{profile}: {part}", test, profile) for part, test in parts)
     if bases:
         import orchestrator_log
@@ -357,6 +370,49 @@ def backup(profile):
     for old in backups(profile)[:-BACKUPS_KEPT]:
         old.unlink()
     print(f"config-db: {profile} backed up to {path}")
+
+
+def tidy(profile):
+    """How many old rows left the database for a file: tasks finished 90 days ago that answer no ask, messages read 30 days ago.
+    The clean-up login may delete nothing else (supabase/migrations/0004_row_rules.sql). Each row is on disk before it goes."""
+    gone, user = 0, db.login_for(profile, "cleanup")
+    for table, old in (("task", "finished_at < now() - interval '90 days' and ask_id is null"), ("message", "read_at < now() - interval '30 days'")):
+        while True:
+            rows = db.query(profile, user, f"select coalesce(json_agg(t), '[]') from (select * from config.{table} where {old} limit {TIDY_ROWS}) t;")
+            if not rows:
+                break
+            path = db.private(db.waiting_room(profile), "archive") / time.strftime(f"{table}-%Y-%m.jsonl", time.gmtime())
+            with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "w", encoding="utf-8") as file:
+                file.write("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows))
+                file.flush()
+                os.fsync(file.fileno())
+            ids = ", ".join(f"'{row['id']}'" for row in rows)
+            left = db.query(profile, user, f"with gone as (delete from config.{table} where id in ({ids}) returning id) select count(*) from gone;")
+            gone += left
+            if left < len(rows) or len(rows) < TIDY_ROWS:
+                break
+    return gone
+
+
+def nightly():
+    """One dump of each database this machine has, then its old rows go to a file, for the nightly job: a line for its log and one
+    `config-backup` row."""
+    made, tidied, failed = 0, 0, []
+    for profile in [p for p in boundaries.profiles() if p in services()]:
+        try:
+            backup(profile)
+            made += 1
+            tidied += tidy(profile)
+        except Exception as why:  # one profile's fault never costs the other its backup
+            failed.append(f"{profile}: {' '.join(str(why).split())[:200] or type(why).__name__}")
+    if not made and not failed:
+        return "no database on this machine"
+    try:
+        orchestrator_log._append([{"t": "config-backup", "epoch": time.time(), "made": made, "tidied": tidied, "failed": len(failed)}],
+                                 os.environ.get("AGENT_ORCHESTRATOR_LOG") or orchestrator_log.log_path())
+    except OSError:
+        pass  # the row is a count, the files are the backup
+    return f"{made} made, {tidied} old rows moved to a file" + ("; FAILED " + "; ".join(failed) if failed else "")
 
 
 def main(argv=None):

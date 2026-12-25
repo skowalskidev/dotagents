@@ -681,6 +681,12 @@ class Fleet(unittest.TestCase):
         self.assertEqual(again["kicked"], [])
         self.assertEqual(sorted(again["skipped"]), ["box", "mac"])
 
+    def test_the_nightly_run_gives_the_other_machines_their_yes_and_starts_nothing_here(self):
+        started = []
+        with patch.multiple(r, relay_handoffs=lambda *_: {}, relay_ended=lambda *_: {}, relay_lost=lambda *_: {}):
+            out = r.fleet("Nightly", now=1_000_000, popen=lambda argv, **kw: started.append(argv), others=True)
+        self.assertEqual((out["kicked"], len(started)), (["box"], 1))
+
     def test_the_hand_off_reaches_the_parent_once(self):
         info = {"address": "box/t11w", "name": "preview-worker", "parent": "t14j", "status": {"state": "done"},
                 "status_ms": 1000, "labels": {"cleanup.handoff": "5000", "cleanup.stack": "/w/preview"}}
@@ -701,6 +707,33 @@ class Fleet(unittest.TestCase):
             calls.clear()
             self.assertEqual(r.relay_handoffs(9500)["sent"], [])
             self.assertFalse(any(a[0] == "send" for a in calls))
+
+    def test_a_report_that_arrived_after_all_is_not_sent_again(self):
+        text = 'PR 1757 is done:\n"PASS" on every check, nothing left for you to do'
+        entry = lambda kind, stamp: json.dumps({"type": kind, "timestamp": stamp, "message": {"content": "[from box/t9] " + text}}) + "\n"  # noqa: E731
+        at = 1766534400.0  # 2025-12-24T00:00:00Z
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "s.jsonl"
+            with patch.object(r, "hc", return_value=(0, {"state": "live", "agent": "claude-code"})), \
+                    patch.object(r, "worker_transcripts", return_value=[path]):
+                for lines, want, why in ((entry("user", "2025-12-23T23:58:00.000Z"), True, "read 2 minutes before the refusal"),
+                                         (entry("assistant", "2025-12-23T23:58:00.000Z"), False, "only quoted by the reader"),
+                                         (entry("user", "2025-12-23T20:00:00.000Z"), False, "an older message with the same words"),
+                                         ('{"type": "user"}\n', False, "absent")):
+                    path.write_text(lines)
+                    self.assertEqual(r.arrived("t1", text, at - r.ARRIVED_EARLY_S), want, why)
+                path.write_text(entry("user", "2025-12-23T23:58:00.000Z"))
+                self.assertFalse(r.arrived("t1", "PASS", at - 600), "a short text proves nothing")
+                self.assertFalse(r.arrived("box/t1", text, at - 600), "another machine's transcript is not here")
+        labels, kept = {"report.lost": "1", "report.file": "/h/.agents/state/worker-liveness/lost-reports/t9.json"}, []
+        info = {"address": "t9", "name": "pr-1757", "parent": "t1", "state": "live", "cwd": "/r"}
+        def hc(*a, **kw):
+            kept.append(a[0])
+            return (0, {"to": "t1", "text": text, "at": at}) if a[0] == "file" else (0, {})
+        with patch.object(r, "labelled", return_value=[("t9", info, labels)]), patch.object(r, "hc", side_effect=hc), \
+                patch.object(r, "arrived", return_value=True):
+            self.assertEqual(r.relay_lost(at)["sent"], ["t9 -> sent before"])
+        self.assertEqual(kept, ["file", "label"], "it was sent a second time")
 
     def test_a_lost_report_reaches_whoever_leads_now(self):
         kept = "/h/.agents/state/worker-liveness/lost-reports/t9.json"

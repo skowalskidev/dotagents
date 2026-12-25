@@ -43,14 +43,21 @@ Running set-up there with `--new-passwords` instead makes new passwords and lock
 | When | Command |
 |---|---|
 | New SQL files landed, or a login is missing | set-up again with the same words; it changes only what is missing |
-| Every day | `config_db_setup.py backup`; the newest 14 stay on this machine |
+| Every day | nothing: the nightly job (`bin/nightly_learning.py`) makes one backup and keeps the newest 7 on this machine; without that job, `config_db_setup.py backup` |
 | Something looks wrong | `config_db_setup.py check`; each FAIL names its fix |
+| It grows | nothing: after the backup the nightly job moves messages read 30 days ago, and tasks finished 90 days ago that answer no ask, to `archive/` beside the backups. Words, decisions and proofs stay. The check fails from 300 MB on (the [free plan](https://supabase.com/pricing) holds 500 MB) and names the two largest tables |
 | A write was kept back or refused | `config_db.py waiting` |
 | The project is gone | new project, set-up, load the newest backup with `psql` as the owner before anything is written, set-up again with `--new-passwords` |
 
 Supabase [pauses a free project](https://supabase.com/docs/guides/platform/free-project-pausing) after a week with little
 activity, and its own daily backups are for [paid plans](https://supabase.com/docs/guides/platform/backups). The daily backup
 covers the second; it lies on the same machine, so copy it to another one as well.
+
+## Bring an existing project's records in
+
+1. `python3 ~/.agents/bin/config_db_move.py run <project folder>`: the human's words, the decisions on them and the open work.
+2. For 3 days: the same command once a day, then `config_db_move.py compare <project folder>`. Exit 0 means both sides hold the same.
+3. Only then agents read the database alone. The files stay as an archive until a backup was restored once (`config_db_setup.py check`).
 
 ## What agents run
 

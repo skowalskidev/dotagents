@@ -488,6 +488,16 @@ def test_model_runs_join_measure_and_apply():
         check("please" not in (state / "model-runs.jsonl").read_text(), "no brief text is stored")
         log.unlink()
         check(kpi.models(state, projects, now)["runsJoined"] == 1, "a recorded run outlives its transcript")
+        import gzip
+        import unittest.mock
+        packed = state / "remote-evidence/box/claude/projects/p/s.jsonl.gz"
+        packed.parent.mkdir(parents=True)
+        packed.write_bytes(gzip.compress("".join(json.dumps(e, separators=(",", ":")) + "\n" for e in entries).encode()))
+        with unittest.mock.patch.object(kpi, "worker_run", side_effect=AssertionError("parsed again")):
+            check(kpi.models(state, projects, now)["runsJoined"] == 1, "packing a transcript never makes it look new")
+        (state / "model-runs.jsonl").unlink()
+        got = kpi.models(state, projects, now)
+        check(got["runsJoined"] == 1 and json.loads((state / "model-runs.jsonl").read_text())["outTokens"] == 200, "a packed transcript nobody read yet is read")
         os.environ["AGENT_ORCHESTRATOR_LOG"] = str(state / "orch.jsonl")
         try:
             kpi.record_models(got)

@@ -77,7 +77,9 @@ echo
 
 # 3) Safe wiring — idempotent, reversible, done for you.
 echo "3. Wiring"
-chmod +x "$ROOT"/hooks/*.sh "$ROOT"/hooks/*.py "$ROOT"/bin/*.py "$ROOT"/.githooks/* 2>/dev/null && did "hooks + launchers + git-hooks made executable"
+# Only what git itself marks as a program: one more file with that bit is a changed file, and a changed clone takes no updates.
+git -C "$ROOT" ls-files -s -- hooks bin .githooks | grep ^100755 | cut -f2 | (cd "$ROOT" && tr '\n' '\0' | xargs -0 chmod +x) 2>/dev/null \
+  && did "hooks + launchers + git-hooks made executable"
 git -C "$ROOT" config core.hooksPath .githooks 2>/dev/null && did "secret-scan + commit-msg gate enabled (core.hooksPath)"
 git config --global fetch.prune true 2>/dev/null && did "every repo's git fetch prunes remote branches deleted upstream (global fetch.prune)"
 # Codex reads ~/.agents/skills. With the repo AT ~/.agents the sk plugin is already there.
@@ -149,7 +151,8 @@ echo
 echo "5. Connectors (optional, one registry root per boundary)"
 roots="$(python3 "$ROOT/bin/connector_registry.py" roots 2>/dev/null || true)"
 if [ -n "$roots" ]; then
-  printf '%s\n' "$roots" | while IFS="$(printf '\t')" read -r b p state n rest; do ok "$b registry: $p ($state, $n)"; done
+  printf '%s\n' "$roots" | while IFS="$(printf '\t')" read -r b p state n rest; do
+    case "$state" in ok) ok "$b registry: $p ($n)";; *) warn "$b registry: $p is not there yet (optional)";; esac; done
 else
   ok "none yet: set connectorRoots in identity.local.json, copy connectors/*.example into each root, or run /sk:setup-connectors in a project"
 fi

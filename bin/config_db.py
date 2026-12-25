@@ -82,15 +82,15 @@ def profile_here(cwd=None):
     return boundaries.profile_of(boundaries.origin(cwd), cwd)
 
 
-def login_for(profile):
-    """The user name to connect with. A pooler wants <login>.<project>, so CONFIG_DB_LOGIN replaces the part before the dot."""
+def login_for(profile, wanted=None):
+    """The user name to connect with. A pooler wants <login>.<project>, so WANTED or CONFIG_DB_LOGIN replaces the part before the dot."""
     parser = configparser.ConfigParser(interpolation=None)
     try:
         parser.read_string((files() / "pg_service.conf").read_text(encoding="utf-8"))
         user = parser[profile]["user"]
     except (OSError, KeyError, configparser.Error):
         raise Away(f"profile {profile} has no database set up in {files() / 'pg_service.conf'}")
-    wanted = os.environ.get("CONFIG_DB_LOGIN")
+    wanted = wanted or os.environ.get("CONFIG_DB_LOGIN")
     if not wanted:
         return user
     if not NAME.fullmatch(wanted):

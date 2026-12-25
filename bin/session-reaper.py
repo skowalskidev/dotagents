@@ -90,6 +90,7 @@ import argparse
 import contextlib
 import fcntl
 import filecmp
+import datetime
 import hashlib
 import importlib.util
 import json
@@ -2615,13 +2616,14 @@ def sweep_names(now: float) -> str:
         return ""
 
 
-def fleet(event: str = "Wake", now: float = None, popen=subprocess.Popen) -> dict:
+def fleet(event: str = "Wake", now: float = None, popen=subprocess.Popen, others: bool = False) -> dict:
     """The orchestrator's periodic trigger, started detached by every `machine_allocator.py rebalance --event wake`
     and `work_queue.py check --apply` (kick_cleanup): relay open stack hand-off checks to their parents, then start one
     detached `tick` on each registry machine whose last fleet kick is over FLEET_DEBOUNCE_S old: locally, and over
     `hc exec --on` on a remote. The nightly job and the Linux hourly timer stay; this adds the wake cadence, so a
     machine is swept within 30 min of an orchestrator wake instead of once a night (2026-12-21: the Mac swept only
-    nightly while stale workers and shells sat for hours). No daemon: it returns once the ticks are started."""
+    nightly while stale workers and shells sat for hours). No daemon: it returns once the ticks are started.
+    others: only the other machines, for the nightly run, which sweeps this one itself."""
     now = time.time() if now is None else now
     out = {"kicked": [], "skipped": {}, "handoffs": relay_handoffs(now), "ended": relay_ended(now), "lost": relay_lost(now)}
     try:
@@ -2636,6 +2638,8 @@ def fleet(event: str = "Wake", now: float = None, popen=subprocess.Popen) -> dic
     STATE.mkdir(parents=True, exist_ok=True)
     for m in machines:
         name = str(m.get("name") or "")
+        if others and m.get("local"):
+            continue
         if name in out_of_bounds:
             out["skipped"][name] = "ruled out in the registry"
             continue
@@ -2755,6 +2759,33 @@ def labelled(name: str, value: str):
 LOST_KEEP_S = 30 * 86400  # as long as bin/state_retention.py keeps the saved report
 
 
+ARRIVED_BYTES, SURE_LENGTH, ARRIVED_EARLY_S = 32 << 20, 40, 600
+
+
+def arrived(addr: str, text: str, since: float) -> bool:
+    """True when the terminal ADDR of this machine was given TEXT after SINCE: its own transcript holds it as input.
+    WHY (24 Dec 2026): hc called a report refused that had been read and answered 2 minutes earlier. A short text proves nothing."""
+    import transcript_index
+    words = json.dumps(text.strip(), ensure_ascii=False)[1:-1].encode()
+    if "/" in addr or len(words) < SURE_LENGTH:
+        return False
+    rc, info = hc("get", addr)
+    if rc or not isinstance(info, dict) or info.get("state") != "live":
+        return False
+    for path in worker_transcripts(info, str(info.get("agent") or "")):
+        for line in transcript_index.reverse_lines(str(path), max_bytes=ARRIVED_BYTES):
+            if words not in line:
+                continue
+            try:
+                entry = json.loads(line)
+                at = datetime.datetime.fromisoformat(str(entry["timestamp"]).replace("Z", "+00:00")).timestamp()
+            except (ValueError, KeyError, TypeError):
+                continue
+            if entry.get("type") in ("user", "queue-operation", "attachment") and at >= since:
+                return True
+    return False
+
+
 def relay_lost(now: float) -> dict:
     """Hand over each worker message hc refused (bin/worker_liveness.py lost_report), live worker or ended. Its starter gets
     it, else the project's Orchestrator. Unread or unsent, it stays marked and the next pass tries again. What was sent is
@@ -2777,6 +2808,8 @@ def relay_lost(now: float) -> dict:
                 key = "%s %s" % (addr, float(row["at"]))
                 text = "[from lost-report] %s (%s) could not deliver this to %s at %s. Answer it there with `hc send %s`:\n\n%s" % (
                     addr, info.get("name") or "unnamed", row["to"], time.strftime("%H:%M %Z", time.localtime(row["at"])), addr, row["text"])
+                if key not in told and arrived(str(row["to"]), str(row["text"]), float(row["at"]) - ARRIVED_EARLY_S):
+                    told[key] = now  # it got there after all: only the label is left to put right
                 to = "sent before" if key in told else live_parent(info) or lead(str(info.get("cwd") or ""))
         except (ValueError, KeyError, TypeError):
             to = ""
@@ -2940,6 +2973,7 @@ def main(argv=None) -> int:
     t.add_argument("--event", default="Timer")
     f = sub.add_parser("fleet")
     f.add_argument("--event", default="Wake")
+    f.add_argument("--others", action="store_true", help="not this machine: its own sweep runs anyway")
     k = sub.add_parser("kick")
     k.add_argument("--repo", required=True)
     k.add_argument("--pr", default="0")
@@ -2986,7 +3020,7 @@ def main(argv=None) -> int:
         tick(a.event)
         return 0
     if a.cmd == "fleet":
-        print(json.dumps(fleet(a.event), indent=2))
+        print(json.dumps(fleet(a.event, others=a.others), indent=2))
         return 0
     fh, _ = lock(os.path.realpath(a.repo))
     if fh is None:

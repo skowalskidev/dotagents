@@ -2009,7 +2009,8 @@ def hold_waiting(rows, root, prs, waits=None):
         after = waits_after(r, own)
         if after and not r.get('discovery_hold'):
             r['discovery_hold'] = AFTER_PULL + ', '.join(f'#{n}' for n in after)
-        if why and not r.get('discovery_hold'):
+        # A hold a later step of the same pass takes off again would leave the row free although his question is open.
+        if why and (not r.get('discovery_hold') or str(r['discovery_hold']).startswith(REDONE_HOLDS)):
             r['discovery_hold'] = why
         elif own_pick(r) and str(row_about(r)) in fresh and not r.get('discovery_hold'):
             r['discovery_hold'] = YOUNG_PULL
@@ -3968,6 +3969,7 @@ CHAT_HOLD = 'a chat message that names no task on its own; answer it in your rep
 ITEM_HOLDS = (BLOCKED_HOLD, CHAT_HOLD, SENDER_HOLD, TYPED_HOLD, SAID_HOLD, CHECK_HOLD, READER_HOLD, ANSWERED_HOLD, ASKER_HOLD, CONFIG_HOLD, CUT_HOLD,
               NAMELESS_HOLD, TRIAGE_HOLD, UNLISTED_HOLD)  # item_hold()'s, and the row without an ask
 LOOK_HOLDS = (CHAT_HOLD, CUT_HOLD, NAMELESS_HOLD, UNLISTED_HOLD, TRIAGE_HOLD, RESULT_HOLD, PR_DONE_HOLD, LIMIT_HOLD, SENDER_HOLD)
+REDONE_HOLDS = (*ITEM_HOLDS, PR_DONE_HOLD, PR_UNREAD, UNLISTED_HOLD, WATCH_HOLD, WATCH_UNREAD)   # each pass sets these anew where they still hold
 NAMES_PR = re.compile(r'#\d+|/pull/\d+|\b(?:PR|pull request)\s+\d+|^ob\s', re.I)
 MERGE_ROW = re.compile(r'(?:merge|finish|catch-?up)-(\d{3,5})')   # the whole label: nothing is left once that PR ends
 HAND_PR = re.compile(r'(?:#|pr[- ]?#?)(\d{3,5})(?!\d)', re.I)

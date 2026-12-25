@@ -3375,11 +3375,16 @@ def observed_eligible(name, pending, machines, loads, ts, project, root, deadlin
     paths = [work_queue.checkout_paths(r, machine, machines, translate) for r in candidates]
     destinations = work_queue.checkout_origins((cwd for group in paths for cwd, _ in group), ssh_on, bounded, deadline)
     keys, here = set(), set()
-    missing = set()
+    missing, no_checkout = set(), []
     for row, group in zip(candidates, paths):
         expected = sources.get(source_root(row))
         if not expected:
-            missing.add('source origin')
+            # A row that names no checkout can start nowhere: named, it hides no other (25 Dec 2026, one hid a whole machine).
+            folder = source_root(row) and Path(source_root(row)).expanduser()
+            if folder and any((p / '.git').exists() for p in (folder, *folder.parents)):
+                missing.add('source origin')
+            else:
+                no_checkout.append(str(row.get('label'))[:80])
             continue
         if work_queue.verified_checkout(group, expected, destinations.get):
             key = observed_task_key(row)
@@ -3392,6 +3397,8 @@ def observed_eligible(name, pending, machines, loads, ts, project, root, deadlin
     values = dict(eligible=None if missing else len(keys), eligible_ids=sorted(keys), eligible_here=len(here))
     if missing:
         values['eligibility_reason'] = 'unreadable ' + ', '.join(sorted(missing))
+    if no_checkout:
+        values['no_checkout'] = sorted(no_checkout)
     return values
 
 
@@ -3417,8 +3424,9 @@ def observation_readings(root, publish=None):
         rows = json.loads(parked_path().read_text())
         if not isinstance(rows,list) or not all(isinstance(r,dict) for r in rows):
             raise ValueError('invalid queue')
-        # A held row is never eligible, so one with no project (its worker ended) only counts as queued.
-        if any(r.get('state','queued') == 'queued' and not observed_task_key(r) and not r.get('discovery_hold') for r in rows):
+        # A held row is never eligible, so one with no project (its worker ended) only counts as queued; without a hold it can
+        # start nowhere either, and observed_eligible names it. A row with no label says nothing at all.
+        if any(r.get('state','queued') == 'queued' and not r.get('label') and not r.get('discovery_hold') for r in rows):
             raise ValueError('queued identity unavailable')
         assigned = {observed_task_key(r) for r in rows if r.get('state','queued') != 'queued' or
                     any(r.get(k) for k in ('worker','to','decision_id','launch_attempted'))}

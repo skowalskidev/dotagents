@@ -793,6 +793,30 @@ ASKS_EVERY_S = 30 * 60  # how often this pass offers the check a run; the check 
 QUEUE_AUTO_START = False  # Enable only in a later reviewed commit after the first ten launches are checked manually.
 
 
+WATCH_EVERY_S = 55 * 60  # the server's tick comes once an hour
+
+
+def watch_pass(t: float, dry: bool, start=subprocess.Popen) -> str:
+    """Start the config's own checks in a child of its own, once an hour, on every machine (bin/config_checks.py: watch only).
+    It rides on this pass, so it needs no timer; the runner's own lock keeps two runs apart."""
+    try:
+        import config_checks
+        if dry or not (HOME / ".agents" / ".git").exists():
+            return "not here"
+        kept = config_checks.state() / "started"
+        with contextlib.suppress(OSError):
+            if 0 <= t - kept.stat().st_mtime < WATCH_EVERY_S:
+                return "not due"
+        kept.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        kept.touch()
+        os.utime(kept, (t, t))
+        start(['nice', '-n', '15', sys.executable, str(HERE / 'config_checks.py'), 'run'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+              stderr=subprocess.DEVNULL, start_new_session=True, env={k: v for k, v in os.environ.items() if k not in CHAT_IDENTITY}, cwd=str(HOME / ".agents"))
+    except Exception as error:  # noqa: BLE001 - a watch that can't start never stops the pass
+        return type(error).__name__
+    return "started"
+
+
 def asks_pass(t: float, cwd: str, dry: bool, start=subprocess.Popen, kind='asks') -> str:
     """Offer an existing detached project check after the machine-wide pass lock is released; home only.
     kind 'config' is the read-only ask and plan check of the config repo itself, which needs no project folder."""
@@ -1042,9 +1066,12 @@ def run_pass(session: str = "", cwd: str = "", event: str = "tick", dry: bool = 
         result["kept_reports"] = failure(error)
     try:
         import orchestrator_log
-        orchestrator_log._append([dict(t='supervisor-pass',at=now(),checked_at=checked_at,overdue_rows=result["overdue_rows"])],orchestrator_log.log_path())
+        # Another pass holds the alerts: it writes the row. One pass in 27 did, and a check that waits for "checked" failed on it.
+        if result["overdue_rows"].get("status") != "alerts in flight":
+            orchestrator_log._append([dict(t='supervisor-pass',at=now(),checked_at=checked_at,overdue_rows=result["overdue_rows"])],orchestrator_log.log_path())
     except OSError:
         pass  # Missing telemetry never blocks the existing pass or makes an unknown period look verified.
+    result["watch"] = watch_pass(t, dry)
     result["asks"] = asks_pass(t, cwd, dry)
     result["config_asks"] = asks_pass(t, cwd, dry, kind="config")
     result["queue_check"] = asks_pass(t, cwd, dry, kind="queue")

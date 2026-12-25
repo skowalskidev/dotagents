@@ -254,6 +254,12 @@ CRITERIA: list[tuple[str, str]] = [
      "bin/config_checks.py counts no failed or empty reading as healthy, can start only its pinned read-only commands, and one machine at a time holds the turn in the database (bin/config_checks.test.py); other machines print SKIP and the home machine runs it."),
     ("config-rooms-take-only-what-fits",
      "bin/config_rooms.py takes a task only on fresh readings of this machine and its login, both places in one step, and its reading changes nothing on the machine (bin/config_rooms.test.py); other machines print SKIP and the home machine runs it."),
+    ("every-script-reads-under-the-macs-own-python",
+     "Every script in bin/, hooks/ and contracts/ parses as Python 3.9, the version of /usr/bin/python3 on macOS that runs the hooks."),
+    ("a-fresh-clone-sets-itself-up-and-stays-clean",
+     "The README quickstart in an empty home puts every link in place, changes no tracked file (a changed clone takes no updates) and the config works without a database."),
+    ("config-db-move-brings-every-record-once",
+     "bin/config_db_move.py brings each word, decision and open row in once and names every difference (bin/config_db_move.test.py); other machines print SKIP and the home machine runs it."),
     ("config-db-setup-reaches-pass-from-nothing",
      "bin/config_db_setup.py takes an empty Postgres to PASS on every part, hides every password, spots a change made by hand and never locks another machine out (bin/config_db_setup.test.py); other machines print SKIP and the home machine runs it."),
     ("design-board-passes-its-own-test",
@@ -335,7 +341,7 @@ CRITERIA: list[tuple[str, str]] = [
      "The type match names a flat board's font weight and family from stroke thickness against candidate font files, and the design-source section points at it."),
     ("dashboard-runtime-preserves-completion",
      "The shared dashboard initializes one task record, rejects false completion and lost updates, "
-     "exports portable evidence, and stops only its receipt-verified viewer."),
+     "and exports portable evidence."),
     ("mockup-shell-preserves-reviewed-deep-links",
      "The mockup shell validates version, variant, persona and state routes; optional highlights use the selected state and start off."),
     # --- Structure: the shape config-repo.md promises ---------------------------------
@@ -674,6 +680,7 @@ REQUIRES: dict[str, str] = {
     "config-checks-watch-and-never-guess": "macos",
     "config-rooms-take-only-what-fits": "macos",
     "config-db-setup-reaches-pass-from-nothing": "macos",
+    "config-db-move-brings-every-record-once": "macos",
     "design-board-passes-its-own-test": "node-playwright",             # skips its browser half without it
     "visual-check-passes-its-own-test": "node-playwright",
     "mockup-shell-passes-its-own-test": "uv",                          # Python Playwright through uv
@@ -4074,7 +4081,7 @@ def check_branch_cleanup_closes_owned_inventory() -> None:
           'restored tip and object integrity', 'never authorizes publishing history')),
           'Recovery migration lost existing authority, private preservation or restoration proof')
     check(all(text in cleanup for text in ('current, main, default, detached HEAD',
-          'backup/recovery refs', 'explicit keep-list', 'no process except',
+          'backup/recovery refs', 'explicit keep-list', "no process is cwd'd in the worktree",
           'OWN opt-in question',
           'repo-wide remote purge')),
           'Closure weakened protected refs, live work or remote-write safeguards')
@@ -4342,9 +4349,42 @@ def check_config_rooms_take_only_what_fits() -> None:
     check(result.returncode == 0, "bin/config_rooms.test.py failed:\n" + result.stderr[-3000:])
 
 
+def check_every_script_reads_under_the_macs_own_python() -> None:
+    """Hooks run under /usr/bin/python3, 3.9 on macOS: newer syntax there stops a hook with no word (23 Dec 2026)."""
+    read = ("import ast,sys\nfor f in sys.argv[1:]:\n try: ast.parse(open(f,encoding='utf-8').read(),f,feature_version=(3,9))\n"
+            " except SyntaxError as e: print(f'{f}:{e.lineno} {e.msg}')")
+    files = sorted(str(p) for d in ("bin", "hooks", "contracts") for p in (ROOT / d).glob("*.py"))
+    check(len(files) > 100, "the scripts were not found")
+    said = run(["/usr/bin/python3", "-c", read, *files])
+    check(said.returncode == 0 and not said.stdout.strip(), "not readable by Python 3.9: " + (said.stdout + said.stderr)[:800])
+def check_a_fresh_clone_sets_itself_up_and_stays_clean() -> None:
+    """README's quickstart in an empty home: every link in place, nothing in the clone changed (a changed clone takes no updates),
+    the database check says SKIP and a second run repeats nothing."""
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp).resolve()
+        clone = home / ".agents"
+        env = {"HOME": str(home), "PATH": os.environ["PATH"], "TERM": "dumb", "USER": "fresh"}
+        done = run(["git", "clone", "-q", "--no-hardlinks", str(ROOT), str(clone)], env=env)
+        check(done.returncode == 0, "the clone failed: " + done.stderr[-300:])
+        for turn in ("first", "second"):
+            said = run(["bash", str(clone / "dotfiles/bootstrap.sh")], env=env)
+            changed = run(["git", "-C", str(clone), "-c", "core.fileMode=true", "status", "--short"], env=env).stdout
+            check(not changed.strip(), f"the {turn} set-up run changed tracked files, so this clone never updates again:\n" + changed[:600])
+            check("identity.local.json" in said.stdout, "the set-up no longer says what is left to do: " + said.stdout[-600:])
+        links = run(["bash", str(clone / "bin/agents-link.sh"), "check"], env=env)
+        check(links.returncode == 0, "links missing after the set-up: " + (links.stdout + links.stderr)[-500:])
+        base = run([sys.executable, str(clone / "bin/config_db_setup.py"), "check"], env=env)
+        check("SKIP  personal: no database set up here" in base.stdout, "a copy without a database is not told that it works: " + (base.stdout + base.stderr)[-500:])
+
+
 def check_config_db_setup_reaches_pass_from_nothing() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin/config_db_setup.test.py")], env={**os.environ, "CONFIG_DB_REQUIRED": "1"})
     check(result.returncode == 0, "bin/config_db_setup.test.py failed:\n" + result.stderr[-3000:])
+
+
+def check_config_db_move_brings_every_record_once() -> None:
+    result = run(["/usr/bin/python3", str(ROOT / "bin/config_db_move.test.py")], env={**os.environ, "CONFIG_DB_REQUIRED": "1"})
+    check(result.returncode == 0, "bin/config_db_move.test.py failed:\n" + result.stderr[-3000:])
 
 
 def check_mockup_shell_passes_its_own_test() -> None:
@@ -5057,9 +5097,9 @@ def check_process_inspection_keeps_arguments_private() -> None:
         check(not unsafe_pgrep.search(guidance),
               f"Full-argument process listing in {path.relative_to(ROOT)}")
     cleanup = (ROOT / "skills/sk/skills/meta-cleanup-worktrees/SKILL.md").read_text()
-    check("matches `workflow-dashboard.py serve`" in cleanup
-          and "equal the receipt's plan" in cleanup and "never the captured arguments" in cleanup,
-          "Dashboard cleanup must retain argument matching without printing arguments")
+    check("no process is cwd'd in the worktree" in cleanup and "it never covers a process" in " ".join(cleanup.split())
+          and "workflow-dashboard.py\" stop" not in cleanup,
+          "Cleanup must block on every process in the folder: the viewer that had an exception is gone")
     # Exercise the documented command against our own harmless child, never another session.
     import shlex
     sentinel = "PROCESS_PRIVACY_TEST_SENTINEL"

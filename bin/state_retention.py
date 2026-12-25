@@ -38,7 +38,7 @@ WHAT `compact` DOES for one repo root (each step skips a file another writer hol
   bin/typed_messages.py own_text() is empty) is a note, not an ask: it moves after 3 days once a later reconcile
   exists, even in a session that has no learning record yet (a multi-day orchestrator). His typed asks stay.
 Machine-wide (`compact --machine`, one sweep at a time under a machine flock): expired haiku-judge cache files
-(past their own TTL), logs over LOG_CAP rotated to gzip (4 kept), remote-evidence copies and saved undelivered reports past 30 days,
+(past their own TTL), logs over LOG_CAP rotated to gzip (4 kept), remote-evidence copies packed after 8 days, they and saved undelivered reports gone after 30,
 the orphan-sweep hook's left-over temp files after a day, the journal rows of state/orchestrator-log.jsonl older than
 EVENT_LOG_WINDOW_D (cut_event_log: to the archive, once a day, and the byte positions the observation records hold in the
 log move with the rows), and the proof texts state/auditor/shown.jsonl keeps of each verdict on an open ask (cut_shown:
@@ -485,6 +485,7 @@ SHA256 = re.compile(r"\b[0-9a-f]{64}\b")
 # The PR body proves a video posted only on its verified playback line (references/screenshot-review.md § Post
 # under Verification runs: "Playback: PASS ... video SHA-256"); a hash anywhere else (a failed upload note) is not proof.
 PLAYBACK_PASS = re.compile(r"^.*\bplayback:\s*pass\b.*$", re.I | re.M)
+EVIDENCE_PACK_D, EVIDENCE_PACK_BYTES = 8, 1 << 30  # a pull takes the last 7 days, so nothing packed is copied again
 EVIDENCE_IDLE_S = 3600  # a file written in the last hour may still be uploading or composing
 
 
@@ -817,7 +818,8 @@ def record_sweep(swept: bool, evidence: dict = None, blocked: int = 0) -> None:
             "t": "disk-retention", "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
             "host": socket.gethostname(), "free_fraction": round(frac, 4), "below_floor": bool(low),
             "swept": bool(swept), "unswept_below_floor": int(bool(low) and not swept),
-            "evidence_bytes": int((evidence or {}).get("bytes", 0) or 0), "classification_blocked": int(blocked)}],
+            "evidence_bytes": int((evidence or {}).get("bytes", 0) or 0), "classification_blocked": int(blocked),
+            "apps_left": sum(1 for _ in (Path(__file__).resolve().parents[1] / "apps").glob("*"))}],  # the config has no app of its own
             orchestrator_log.log_path())
     except Exception:  # noqa: BLE001 - side telemetry never fails the sweep
         pass
@@ -871,6 +873,16 @@ def prune_hook_temps(dry: bool = False) -> list:
     return [f.name for f in old]
 
 
+def prune_half_written(dry: bool = False) -> int:
+    """What bin/atomic_file.py leaves when its program is killed between writing and moving, a day on (26 Dec 2026: 45 beside one
+    reading on a server). Only its own names: `<file>.<8 letters>.tmp`."""
+    old = [f for part in ("*.tmp", "*/*.tmp", "*/*/*.tmp") for f in (AGENTS / "state").glob(part)
+           if re.search(r"\.[a-z0-9_]{8}\.tmp$", f.name) and f.is_file() and not f.is_symlink() and not _recent(f, DAY)]
+    for f in old if not dry else []:
+        f.unlink(missing_ok=True)
+    return len(old)
+
+
 def _machine(cwds, dry: bool = False) -> dict:
     out = {}
     try:
@@ -903,6 +915,7 @@ def _machine(cwds, dry: bool = False) -> dict:
             old.unlink()
     out["logs_rotated"] = rotated
     ev = AGENTS / "state" / "remote-evidence"
+    out["remote_evidence"] = pack_evidence(ev, dry)
     old_ev = [d for d in ev.glob("*") if d.is_dir() and not _recent(d, 30 * DAY)] if ev.is_dir() else []
     if not dry:
         for d in old_ev:
@@ -910,6 +923,7 @@ def _machine(cwds, dry: bool = False) -> dict:
     out["remote_evidence_removed"] = [d.name for d in old_ev]
     out["lost_reports_removed"] = prune_reports(dry)
     out["hook_temps_removed"] = prune_hook_temps(dry)
+    out["half_written_removed"] = prune_half_written(dry)
     out["scratch"] = prune_scratch(cwds, dry)
     out["transcript_indexes"] = compact_transcript_indexes(dry)
     for name, fn in (("node_cache", lambda: cap_node_cache(dry=dry)), ("temp", lambda: prune_temp(cwds, dry)),
@@ -919,6 +933,39 @@ def _machine(cwds, dry: bool = False) -> dict:
         except Exception as e:  # noqa: BLE001 - one step never stops the others
             out[name] = {"error": f"{type(e).__name__}: {str(e)[:160]}"}
     return out
+
+
+def pack_evidence(folder: Path, dry: bool) -> dict:
+    """Each transcript copied from another machine (bin/config_home.py pull): packed once it is EVIDENCE_PACK_D days old,
+    gone after 30. The nightly job and the KPIs read the newest week; bin/config_evidence.py searches packed ones too. A host
+    that still works never counted as old, so its copies stood at 7 GB on 26 Dec 2026. One sweep packs at most EVIDENCE_PACK_BYTES."""
+    done, room = {"packed": 0, "removed": 0, "freed": 0}, EVIDENCE_PACK_BYTES
+    for f in sorted(p for pattern in ("*/claude/projects/**/*.jsonl*", "*/codex/sessions/**/*.jsonl*") for p in folder.glob(pattern)):
+        if f.suffix not in (".jsonl", ".gz") or f.is_symlink():
+            continue
+        seen = f.stat()
+        packed = f.with_name(f.name + ".gz")
+        if now() - seen.st_mtime > 30 * DAY or f.suffix == ".gz" and f.with_suffix("").exists():  # a newer copy came back
+            done["removed"] += 1
+            done["freed"] += seen.st_size
+            if not dry:
+                f.unlink()
+        elif f.suffix == ".jsonl" and now() - seen.st_mtime > EVIDENCE_PACK_D * DAY and room > 0:
+            room -= seen.st_size
+            done["packed"] += 1
+            if dry:
+                continue
+            half = f.with_name("." + f.name + ".packing")
+            with open(f, "rb") as src, gzip.open(half, "wb", 6) as dst:
+                shutil.copyfileobj(src, dst, 1 << 20)
+            if (f.stat().st_mtime, f.stat().st_size) != (seen.st_mtime, seen.st_size):
+                half.unlink()  # a pull wrote it meanwhile: the next sweep looks again
+                continue
+            os.utime(half, (seen.st_mtime, seen.st_mtime))
+            os.replace(half, packed)
+            f.unlink()
+            done["freed"] += seen.st_size - packed.stat().st_size
+    return done
 
 
 def scratch_roots() -> list:

@@ -36,6 +36,7 @@ TREE = procs((1, 0, 1, 0, "launchd"), (100, 1, 100, 0, "claude"), (200, 100, 200
 
 
 ASKS_PASS = sv.asks_pass
+WATCH_PASS = getattr(sv, "watch_pass", None)
 OVERDUE_PASS = getattr(sv,'overdue_pass',None)
 
 
@@ -44,6 +45,8 @@ class Base(unittest.TestCase):
         alerts = mock.patch.object(sv, "overdue_pass", return_value={"status":"isolated fixture"}, create=True)
         alerts.start(); self.addCleanup(alerts.stop)
         asks = mock.patch.object(sv, "asks_pass", return_value="isolated fixture")
+        watch = mock.patch.object(sv, "watch_pass", return_value="isolated fixture", create=True)
+        watch.start(); self.addCleanup(watch.stop)
         asks.start()
         self.addCleanup(asks.stop)
         self.tmp = Path(tempfile.mkdtemp(prefix="sup-")).resolve()
@@ -402,6 +405,30 @@ class OverdueRowsAcrossRoots(Base):
         self.assertEqual(got['overdue_rows']['status'],'failed')
         self.assertEqual(got['queue_check'],'isolated fixture')
         self.assertIn('supervisor-pass',(self.tmp/'pass-events.jsonl').read_text())
+
+    def test_a_pass_that_finds_the_alerts_taken_leaves_the_row_to_the_one_that_holds_them(self):
+        with mock.patch.object(sv,'pass_lock',side_effect=[contextlib.nullcontext(True),contextlib.nullcontext(False)]):
+            got=self.passing(10100)
+        self.assertEqual((got['overdue_rows']['status'],got['queue_check']),('alerts in flight','isolated fixture'))
+        log=self.tmp/'pass-events.jsonl'
+        self.assertNotIn('supervisor-pass',log.read_text() if log.exists() else '')
+
+    def test_the_configs_own_checks_start_once_an_hour_on_any_machine_and_never_stop_the_pass(self):
+        calls, home, checks = [], self.tmp/'watch-home', self.tmp/'checks'
+        def begin(at, dry=False, start=lambda argv,**kw:calls.append((argv,kw))):
+            with mock.patch.object(sv,'HOME',home),mock.patch.object(self.config_home,'is_home',return_value=(False,'a server')), \
+                 mock.patch.dict(os.environ,{'AGENT_CHECKS_STATE':str(checks),'CLAUDE_CODE_SESSION_ID':'x'}):
+                return WATCH_PASS(at,dry,start=start)
+        self.assertEqual(begin(1e6),'not here')  # no config on this machine
+        (home/'.agents/.git').mkdir(parents=True)
+        self.assertEqual([begin(1e6,dry=True),begin(1e6),begin(1e6+3000),begin(1e6+3600)],['not here','started','not due','started'])
+        argv,given=calls[0]
+        self.assertEqual((argv[-2:],given['start_new_session'],given['stdout']),([str(sv.HERE/'config_checks.py'),'run'],True,subprocess.DEVNULL))
+        self.assertNotIn('CLAUDE_CODE_SESSION_ID',given['env'])
+        def broken(*_,**__): raise OSError('fixture')
+        self.assertEqual(begin(2e6,start=broken),'OSError')
+        with mock.patch.object(sv,'watch_pass',return_value='OSError'):
+            self.assertEqual(self.passing(10100)['queue_check'],'isolated fixture')
 
     def test_an_unchanged_row_is_told_once_and_a_changed_one_again(self):
         self.seed()

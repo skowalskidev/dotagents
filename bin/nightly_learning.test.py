@@ -38,6 +38,7 @@ with mock.patch.object(nl.subprocess, "run", return_value=subprocess.CompletedPr
     day_said = nl.orchestrator_kpi()
 nl.orchestrator_kpi = lambda: "stub"
 nl.day_kpi = lambda: "stub"
+nl.database_backup = lambda: "stub"  # the real one reaches the live databases
 FAILS = []
 
 
@@ -221,6 +222,7 @@ spec.loader.exec_module(nl)
 nl.noticed_kpi = lambda: "stub"
 nl.orchestrator_kpi = lambda: "stub"
 nl.day_kpi = lambda: "stub"
+nl.database_backup = lambda: "stub"  # the real one reaches the live databases
 sl = nl._session_learning()
 sl.STORE = R / ".agents/state/session-learning"
 sl.PROJECTS = R / ".claude/projects"
@@ -403,6 +405,19 @@ with patch.object(machine_allocator,'read_registry',side_effect=OSError), \
      patch.object(nl.subprocess,'run',return_value=subprocess.CompletedProcess([],255,'','')):
     nl.writeback()
 check(nl.WRITEBACK.exists(), 'an unreadable registry retired a row')
+
+# The other machines sweep only on this machine's yes, so the nightly run gives it, and a failure there never stops the sweep here.
+for broken in (None, OSError("no hc")):
+    ran = []
+
+    def fake_run(argv, **kw):
+        ran.append(argv[2:])
+        if broken and argv[2] == "fleet":
+            raise broken
+        return subprocess.CompletedProcess(argv, 0, "", "")
+    with patch.object(nl.subprocess, "run", side_effect=fake_run):
+        said = nl.cleanup()
+    check(said == "ok" and ran == [["fleet", "--event", "Nightly", "--others"], ["tick", "--event", "Nightly"]], f"nightly cleanup ran {ran}: {said}")
 
 shutil.rmtree(TMP, ignore_errors=True)
 if FAILS:

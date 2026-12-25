@@ -897,7 +897,14 @@ def cleanup() -> str:
     """After the learning (its records are what the learn-first cleanup gates wait for), one gated sweep of every
     repo of this machine: merged worktrees and refs, finished worker terminals, stale Herdr spaces
     (bin/session-reaper.py tick). A days-long session never reaches its own hand-back sweep (Simon, 2026-12-10:
-    "I asked you to do it automatically but you haven't"). Linux boxes run the same tick from a systemd timer."""
+    "I asked you to do it automatically but you haven't"). Linux boxes run the same tick from a systemd timer, and may only
+    move anything on this machine's yes of the last day. That yes came with an Orchestrator's pass alone: with those passes held
+    back to lower the load, no yes went out for 37 h on 24 Dec 2026 and the clean-up that lowers load waited. So it goes out here too."""
+    try:
+        subprocess.run([sys.executable, str(CODE / "bin" / "session-reaper.py"), "fleet", "--event", "Nightly", "--others"],
+                       capture_output=True, text=True, timeout=300, env={**os.environ, "PATH": PATH})
+    except (OSError, subprocess.TimeoutExpired):
+        pass  # the sweep here goes on
     try:
         p = subprocess.run([sys.executable, str(CODE / "bin" / "session-reaper.py"), "tick", "--event", "Nightly"],
                            capture_output=True, text=True, timeout=3600,  # up to 30 min of it waits for another pass
@@ -930,6 +937,15 @@ def noticed_kpi() -> str:
             return f"exit {p.returncode}: {(p.stderr or p.stdout).strip()[-200:]}"
         return "; ".join(x[6:] for x in p.stdout.splitlines() if x.startswith("MISS")) or "nothing"
     except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"failed: {type(exc).__name__}"
+
+
+def database_backup() -> str:
+    """Tonight's dump of each config database, before the learning can end the run (references/config-database.md)."""
+    try:
+        import config_db_setup
+        return config_db_setup.nightly()
+    except Exception as exc:  # noqa: BLE001 - side work never stops the learning run
         return f"failed: {type(exc).__name__}"
 
 
@@ -1013,6 +1029,8 @@ def run(trigger: str = "manual", catch_up: bool = False, dry_run: bool = False, 
             print(usage_history.nightly())
         except Exception as exc:  # noqa: BLE001 - side work never stops the learning run
             print("usage history: nightly summary failed (" + type(exc).__name__ + ")")
+    if trigger == "launchd" and not dry_run:
+        print(f"config database backup: {database_backup()}")
     code = learn(trigger, catch_up, dry_run, max_batches)
     if trigger == "launchd" and not dry_run:
         print(f"nightly cleanup: {cleanup()}")

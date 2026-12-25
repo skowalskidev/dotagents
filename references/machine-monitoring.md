@@ -122,6 +122,8 @@ zombie state never prove an owner ended. Keep zombies under a live owner until i
 `bin/config_checks.py run` reads what the config's watchers already know (broken parts, stale background tasks, the night run,
 outcomes past their date, the machines, branches waiting to land, commits behind, disk, the database) in about 2 seconds, by
 script. It only watches. `status` shows the last run without a new one, `list` the commands.
+Every machine runs it once an hour by itself: the supervisor's pass (`bin/supervisor.py`, `watch_pass`) starts it in the background,
+on a server from the hourly tick that is there already. No timer of its own.
 
 DO read `unknown` as "nobody knows": look at its reason, repair the reading, and take no other step on it.
 DO let a job that must run once per profile take its turn first (`turn_take` in `supabase/SCHEMA.md`) and write its result with

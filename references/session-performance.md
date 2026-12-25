@@ -494,7 +494,7 @@ machine, so no session prunes by hand and nothing runs on a timer.
 - Deleted, never archived: generated caches under `.context` (Xcode derived data, `node_modules`,
   `.next`) with nothing under them changed for 24 h and no process cwd in their top `.context` folder,
   Claude Code scratch of sessions idle 7 days, expired haiku-judge cache files,
-  `state/remote-evidence/<host>` copies older than 30 days. Archives themselves are kept.
+  `state/remote-evidence/<host>` copies older than 30 days; from day 8 each transcript there is packed (`.jsonl.gz`, `rg -z` reads it). Archives themselves are kept.
 - PR evidence media (videos, screenshots, frames) under a task worktree's `.context`, judged by the PR its
   own branch backs, before the reaper judges the worktree: MERGED, all of it goes; OPEN or CLOSED, a video
   goes once its SHA-256 sits on the body's `Playback: PASS` line, with the AFTER captures its `<video>.json`

@@ -38,11 +38,12 @@ WHAT IT DOES (no daemon; Slack has no push into a CLI session, so the session re
 
 CLI: sent <permalink> [--text-file F] [--pr N] | poll [--force] | ingest --channel C [--thread T] [FILE] | checked <id> | list | hook
 Env: REPLY_WATCH_STATE (state dir), REPLY_WATCH_NOW (epoch seconds, tests), REPLY_WATCH_READER (a reader command
-     that takes the prompt file path last and prints the marked JSON: tests), REPLY_WATCH_SPAWN=off (no auto poll).
+     that takes the prompt file path last and prints the marked JSON: tests), REPLY_WATCH_READER_2 (the same for the second reader), REPLY_WATCH_SPAWN=off (no auto poll).
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -62,6 +63,16 @@ POLL_TIMEOUT_S = 600    # one codex-app read of every due thread; a 53-thread ex
 BEGIN, END = "REPLY_WATCH_BEGIN", "REPLY_WATCH_END"
 CODEX_READ = ["timeout", str(POLL_TIMEOUT_S), str(Path.home() / ".agents/bin/codex-launch.py"), "exec",
               "--skip-git-repo-check", "-C", "/tmp", "-s", "read-only"]  # slack/codex-app readRecipe
+# The second reader, on this session's own Claude login. dontAsk refuses every tool that is not listed; his settings stay on,
+# because without them the account's connectors are not there (tried 26 Dec 2026), so what writes is denied by name too.
+_SLACK = "mcp__claude_ai_Slack__slack_"
+CLAUDE_READ = ["timeout", str(POLL_TIMEOUT_S), str(Path.home() / ".agents/bin/claude-launch.py"), "-p", "--model", "haiku",
+               "--tools", "", "--no-session-persistence", "--permission-mode", "dontAsk",
+               "--allowedTools", ",".join(_SLACK + t for t in ("read_thread", "read_channel")),
+               "--disallowedTools", ",".join(_SLACK + t for t in (
+                   "send_message", "send_message_draft", "schedule_message", "add_reaction", "create_conversation", "create_canvas",
+                   "update_canvas", "create_list", "update_list", "add_list_record", "update_list_record", "add_list_comment",
+                   "update_list_comment", "get_file_upload_url", "complete_file_upload"))]
 
 LINK_RE = re.compile(r"https://[\w.-]+\.slack\.com/archives/(?P<channel>[CDG][A-Z0-9]+)/p(?P<sec>\d{10})(?P<frac>\d{6})"
                      r"(?:\?\S*?thread_ts=(?P<thread>\d+\.\d+))?")
@@ -364,6 +375,18 @@ def _record_route(cwd, ok, reason):
         pass
 
 
+def _read(cmd, typed=""):
+    """({key: [message]} or None, why it failed) from one reader run; `typed` goes to its standard input."""
+    try:
+        run = subprocess.run(cmd, cwd="/tmp", input=typed, capture_output=True, text=True, timeout=POLL_TIMEOUT_S + 30,
+                             env={**os.environ, "AGENT_ALLOW_CROSS_PROVIDER": "1", "AGENT_DELEGATED_WORKER": "1"})
+        raw, code = (run.stdout or "") + "\n" + (run.stderr or ""), run.returncode
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raw, code = str(exc), -1
+    refused = re.search(r"REFUSED:[^\n]*", raw)
+    return parse_reader(raw), refused.group(0) if refused else f"reader exit {code}, no {BEGIN} block"
+
+
 def poll(root, sid, cwd, force=False):
     """Read every due watch's thread through one reader run and ingest it; returns INBOUND or failure lines."""
     watches = due(root, _now(), force)
@@ -372,25 +395,19 @@ def poll(root, sid, cwd, force=False):
         return []
     prompt = _state() / "reply-watch-poll-prompt.txt"
     prompt.write_text(read_prompt(targets), encoding="utf-8")
-    custom = os.environ.get("REPLY_WATCH_READER")
-    cmd = (custom.split() if custom else CODEX_READ) + [str(prompt) if custom else prompt.read_text(encoding="utf-8")]
-    try:
-        run = subprocess.run(cmd, cwd="/tmp", stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                             timeout=POLL_TIMEOUT_S + 30,
-                             env={**os.environ, "AGENT_ALLOW_CROSS_PROVIDER": "1"})
-        raw, code = (run.stdout or "") + "\n" + (run.stderr or ""), run.returncode
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raw, code = str(exc), -1
-    found = parse_reader(raw)
+    custom, second = os.environ.get("REPLY_WATCH_READER"), os.environ.get("REPLY_WATCH_READER_2")
+    found, reason = _read(custom.split() + [str(prompt)] if custom else CODEX_READ + [prompt.read_text(encoding="utf-8")])
+    if not custom:
+        _record_route(cwd, found is not None, f"reply_watch poll read {len(targets)} thread(s)" if found is not None else f"reply_watch poll: {reason}")
+    if found is None and (second or not custom):  # a full ChatGPT limit or a signed-out app: the Claude login reads it
+        with contextlib.suppress(OSError):
+            os.utime(_state() / "reply-watch-poll.lock")  # still one poll in flight
+        first = reason
+        found, reason = _read(second.split() + [str(prompt)] if second else CLAUDE_READ, "" if second else prompt.read_text(encoding="utf-8"))
+        reason = f"{first}; then the Claude reader: {reason}"
     if found is None:
-        refused = re.search(r"REFUSED:[^\n]*", raw)
-        reason = refused.group(0) if refused else f"reader exit {code}, no {BEGIN} block"
-        if not custom:
-            _record_route(cwd, False, f"reply_watch poll: {reason}")
         return [f"REPLY WATCH READ FAILED ({reason}): read the threads on the next slack.read route "
                 "(connector_registry.py resolve slack.read), then reply_watch.py ingest"]
-    if not custom:
-        _record_route(cwd, True, f"reply_watch poll read {len(targets)} thread(s)")
     lines = []
     for channel, anchor in targets:
         messages = found.get(f"{channel} {anchor}")

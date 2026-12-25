@@ -1235,6 +1235,12 @@ class ProactiveReconciliation(unittest.TestCase):
             asks.write_text('o/r\n- #4100: `design yes` / `changes`\n')
             wq.hold_waiting(rows, root, [dict(number=4100), dict(number=4200)])
             self.assertEqual([r.get('discovery_hold') for r in rows], ['waits for his answer: design yes / changes'] * 2 + [None])
+            for older, want in ((wq.WATCH_HOLD + ' (t9)', 'waits for his answer: design yes / changes'), (wq.PR_UNREAD, 'waits for his answer: design yes / changes'),
+                                ('may have started: look first', 'may have started: look first')):
+                rows[0]['discovery_hold'] = older
+                wq.hold_waiting(rows, root, [dict(number=4100), dict(number=4200)])
+                self.assertEqual(rows[0]['discovery_hold'], want, 'a hold taken off later in the pass must not leave his question unheld')
+            rows[0].pop('discovery_hold')
             asks.write_text('o/r\n')
             wq.hold_waiting(rows, root, [dict(number=4100), dict(number=4200)])
             self.assertEqual([r.get('discovery_hold') for r in rows], [None] * 3)

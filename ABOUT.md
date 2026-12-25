@@ -72,10 +72,7 @@ message reminds the agent to update the plan. The finish hook requires a reconci
 the latest ask, plan or pivot. These hooks check capture and freshness; the agent checks meaning and
 completion evidence. On hosts without working hooks, the written per-message protocol still applies. Ask for
 the dashboard link from any later session, or run
-`python3 "$HOME/.agents/bin/workflow-dashboard.py" link`; it regenerates the offline export and prints
-the live `http://127.0.0.1:4747/p?plan=…` URL when the gauntlet app is running and the plan is
-registered, else the canonical absolute HTML path. The exported file stays for sharing outside this
-machine, not as the primary view.
+`python3 "$HOME/.agents/bin/workflow-dashboard.py" link`; it regenerates the page and prints its absolute path.
 
 The Session record inside the dashboard derives narrative sections from the plan and computes its
 artifact and remaining-work indexes from dashboard state. The Markdown plan remains the only task
@@ -162,9 +159,8 @@ Entry skills: `skills/sk/skills/work-full-detailed-workflow/` and `skills/sk/ski
 Shared runtime: `bin/workflow-dashboard.*`. Protocol and attribution:
 `references/workflow-loops.md`. Validation: `python3 hooks/config-contract.test.py`.
 Runtime plan/evidence files stay in the task workspace and must be preserved before deleting it.
-The cleanup skill promotes durable outcomes first, uses the runtime helper to stop only a viewer whose
-receipt, output and command match the worktree, then verifies its dashboard, PID, worktree and local
-branch are gone. Worktree folder cleanup follows `skills/sk/skills/meta-cleanup-worktrees/SKILL.md`,
+The cleanup skill promotes durable outcomes first, then verifies the dashboard, worktree and local branch
+are gone. Worktree folder cleanup follows `skills/sk/skills/meta-cleanup-worktrees/SKILL.md`,
 including verification of reclaimed workspace storage.
 
 ## Production-data preview
