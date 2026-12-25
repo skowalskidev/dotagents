@@ -352,7 +352,11 @@ ordered PR that waited for his second word because a third pass had brought the 
 through with one line and one `merge-note` row when no check ran, it ran on another commit, rows are open, the tier is too low or
 a check outside money, access and data failed. The line names a failure first, and the open rows become a row of the area that
 runs the checks. Only this still holds it: a failure seen in money, access or data, or changed files that touch one of them with
-no result or an open row of that kind. Run the command it names at once. An order for a class of changes, or none, changes nothing.
+no result, an open row of that kind, or any failure or open finding, whatever its row is called. Run the command it names at once.
+An order for a class of changes, or none, changes nothing. An order with a condition counts once a record shows it is met: the
+checks by the PASS on this commit, another pull request by its merge. Until then the merge needs its PASS like any other. An order
+counts only for the repository its link names, else the project he typed it in. `HIS_ORDER_HOLDS` in `bin/merge_record.py` turned to
+False makes every such hold a note plus an alert.
 TEST: the daily count names each such merge, and its row closes on the checks, never on the merge.
 Source: his order of 25 Dec 2026: a missing record is a note, never a stop, but for money, access and data.
 **DON'T start a film or a picture set for an ordered merge:** go on with the next step to live. Money, access, the way to pay and small
@@ -1360,7 +1364,8 @@ new place. A diff modifying no pre-existing file states that with its reason.
 needs none: its Screenshots pair is the comparison), a modified pre-existing file has no row, its row has
 an empty evidence cell, a row holds neither PASS nor INTENDED, or a row records FAIL.
 It also fails when Prod data, Value safety, Deploy safety, Price match, Parity, this section or the Security line of Review
-gives its own verdict as FAIL, BLOCKED or not verified, and no agent leaves that open. After the repair, write
+gives its own verdict as FAIL, BLOCKED or not verified, and no agent leaves that open. The last verdict of a row or line counts;
+a count of none, an expected failure and somebody who was kept out are no failure. After the repair, write
 `FAIL before the fix, PASS after` in that row or line; outside the Price match and file tables a later line with the
 row's name, PASS and this head's sha closes it too. A FAIL in a Base or Before column, a code block or a quoted log is no verdict.
 **DO run `/sk:work-verify-regressions-against-original` for the flow-level half when the diff

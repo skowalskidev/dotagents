@@ -22,13 +22,25 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
+HIS_ORDER_HOLDS = True  # False: what still holds a merge he ordered becomes a note and an alert to the area that runs the checks
 MERGE_RECORD_SCHEMA = 1  # bin/ask_audit.py counts by this record from the push that brought this line
 CUT, STAGE_CUT = 200, 1000
+FRESH_S = 600  # a PASS this young is not compared with the other machines
+
+
+class Until:
+    """One end for everything a merge waits for outside this program, all its pull requests and machines together."""
+    def __init__(self, seconds):
+        self.end = time.monotonic() + seconds
+
+    def left(self, most):
+        return max(0, min(most, self.end - time.monotonic()))
 
 
 def path():
@@ -172,6 +184,21 @@ def judge(found, repo, pr, head, before=""):
     return bool(gate) and not open_, open_
 
 
+def settled(found, repo, pr, head, now=None):
+    """Does the PASS on this commit need no look at the other machines: it is young, or this very chat wrote it on this machine?"""
+    import datetime
+    runs = [r for r in about(found, repo, pr, head) if r["result"] in ("PASS", "FAIL") and r.get("source") != "stages"]
+    if not runs or runs[-1]["result"] != "PASS":
+        return False
+    if "from" not in runs[-1] and runs[-1].get("session") and runs[-1]["session"] == os.environ.get("CLAUDE_CODE_SESSION_ID"):
+        return True
+    try:
+        at = datetime.datetime.fromisoformat(str(runs[-1].get("at")).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return False
+    return abs((time.time() if now is None else now) - at) < FRESH_S
+
+
 def names(texts):
     return list(dict.fromkeys(t.split(":", 1)[0] for t in texts))
 
@@ -220,11 +247,10 @@ def i_recorded(found, repo, pr, head):
 def order_for(root, ident, repo, pr, head):
     """His logged merge order for exactly this pull request, or SystemExit with what is wrong. `root` holds the project's ledger."""
     import decision_ledger
-    import monitoring_only
     order = decision_ledger.waiver_order(root, ident)
     if not order:
         raise SystemExit(f"merge_record: {ident} is no live merge order of his here (bin/decision_ledger.py list shows them)")
-    where = order.get("repo") or monitoring_only.origin_slug(root)
+    where = decision_ledger.repo_of(root, order)
     if str(order.get("pr")) != str(pr) or str(where).casefold() != repo.casefold():
         raise SystemExit(f"merge_record: order {ident} is for {where}#{order.get('pr')}, not {repo}#{pr}")
     if not decision_ledger.order_at_head(order, head):
@@ -286,8 +312,9 @@ def waive(a):
     (role, decides, profile), found = read, rows()
     here, session = os.environ.get("HC_TERMINAL_ID", ""), os.environ.get("CLAUDE_CODE_SESSION_ID", "")
     runs = terminal_session(here) if here and session else ""
-    if runs and runs != session:
-        print(f"merge_record: terminal {here} runs another session than this one, so its role is not yours and no waiver is written", file=sys.stderr)
+    if not runs or runs != session:
+        print(f"merge_record: terminal {here or '(none named)'} " + ("runs another session than this one" if runs else "gives no session to compare with this one")
+              + ", so its role is not proven yours and no waiver is written", file=sys.stderr)
         return 2
     own = i_recorded(found, a.repo, a.pr, a.head)
     if not decides and (role == "worker" or own or not a.owner):
@@ -332,16 +359,32 @@ def waive(a):
 
 
 # --- a merge on his own order --------------------------------------------------------------------------------------
-def his_order(gate, repo, pr, head, folders):
-    """The id of his signed merge order that names this pull request, or "". An order for a class of changes is not read here."""
-    return next((str(got) for f in folders for got in [gate.merge_ordered(repo, pr, root=f, head=head, classes=False)] if got), "") if pr else ""
+def his_order(repo, pr, head, folders, passed=False):
+    """(the id of his signed merge order that names this pull request of this repository and counts now, or ""; what a conditional one
+    still waits for). An order for a class of changes is not read here."""
+    import decision_ledger
+    import obligations
+    waits = ""
+    for folder in folders if pr else ():
+        try:
+            root = decision_ledger.root_of(folder)
+            state = decision_ledger.replay(root)
+            for order in decision_ledger.merge_orders(root, repo, pr, head, state):
+                merged = {str(p["number"]) for d in obligations.product_inventories(path().parent) if d["repo"].casefold() == repo.casefold()
+                          for w in d["windows"] for p in w["prs"]}
+                why = decision_ledger.order_waits(order, state, passed, merged)
+                if not why:
+                    return str(order["id"]), ""
+                waits = waits or f"his order {order['id']} counts once a record shows: {why}"
+        except (Exception, SystemExit):  # a ledger that cannot be read holds no order
+            continue
+    return "", waits
 
 
-def changed_files(gate, repo, pr, head, folders):
+def changed_files(gate, repo, pr, head, folders, until):
     """The changed files of the pull request at this commit, or None when they cannot be read. The commit answers alone where it
     lies here and touches nothing of value; before it may hold a merge GitHub's own list is read once, because a checkout with an
-    old main also counts what main brought in. The limits stay, with the read of the other machines, inside the 15 s of the guard:
-    one that is stopped lets the merge through."""
+    old main also counts what main brought in."""
     import monitoring_only
     import obligations
     import subprocess
@@ -350,7 +393,7 @@ def changed_files(gate, repo, pr, head, folders):
         try:
             if (monitoring_only.origin_slug(folder) or "").casefold() == repo.casefold():
                 got = subprocess.run(["git", "-C", folder, "diff", "--name-only", "--no-renames", f"{obligations.product_main(folder)}...{head}"],
-                                     capture_output=True, text=True, timeout=2)
+                                     capture_output=True, text=True, timeout=until.left(2))
                 local = got.stdout.splitlines() if got.returncode == 0 else None
                 break
         except (OSError, ValueError, subprocess.SubprocessError):
@@ -359,52 +402,64 @@ def changed_files(gate, repo, pr, head, folders):
         return local
     try:
         got = subprocess.run(["gh", "api", f"repos/{repo}/pulls/{pr}/files", "--paginate", "--jq", ".[] | .filename, (.previous_filename // empty)"],
-                             capture_output=True, text=True, timeout=4)
-        listed = got.stdout.split("\n")[:-1] if got.returncode == 0 else None
+                             capture_output=True, text=True, timeout=until.left(4)) if until.left(4) else None
+        listed = got.stdout.split("\n")[:-1] if got and got.returncode == 0 else None
     except (OSError, subprocess.SubprocessError):
         listed = None
     return listed or local or None
 
 
-def with_his_order(found, repo, pr, head, open_, folders):
-    """(his order's id or "", why the merge waits all the same or "", what to note, seen failures first)."""
-    gate = landing_gate()
-    ident = his_order(gate, repo, pr, head, folders)
+def trouble(gate, mine, texts):
+    """The open rows that say something is wrong, whatever they are called: seen to fail, a reader's open finding, a failed scenario,
+    a stage that reports more than what did not run, a failure in an old row without marks."""
+    seen, _, bare = marks(mine)
+    return [t for t in texts if t in seen or "open blocking result" in t or gate.FOUND in t or gate.REGRESSED in t or t in bare and re.search(r"FAIL|fail", t)
+            or t.startswith("Stages:") and not only_not_run({"rows": [t]})]
+
+
+def with_his_order(found, repo, pr, head, open_, folders, passed=False, until=None):
+    """(his order's id or "", why the merge waits all the same or "", what to note, failures first). Without an order that counts, the
+    second one says what a conditional order waits for."""
+    ident, waits = his_order(repo, pr, head, folders, passed)
     if not ident:
-        return "", "", []
-    mine = about(found, repo, pr, head)
+        return "", waits, []
+    gate, mine, until = landing_gate(), about(found, repo, pr, head), until or Until(10)
     seen, marked, _ = marks(mine)
     ran = any(r["result"] in ("PASS", "FAIL") and r.get("source") != "stages" for r in mine)
+    wrong = trouble(gate, mine, open_)
     unnamed = [t for t in open_ if "names not kept" in t or t == UNREADABLE]
     value = set(gate.value_rows(open_)) | {t for t in open_ if t in marked and "open blocking result" not in t and not t.startswith("His word:")}
-    note = sorted(open_ or ["no check ran on this commit"], key=lambda t: t not in seen and " FAIL" not in t)
+    note = sorted(open_ or ["no check ran on this commit"], key=lambda t: t not in wrong and " FAIL" not in t)
     failed = [t for t in open_ if t in value and t in seen]
     if failed:
         return ident, "it was seen to fail in money, access or data: " + "; ".join(t[:110] for t in failed[:4]), note
-    if ran and not unnamed and not value:
+    if ran and not (unnamed or value or wrong):
         return ident, "", note
-    files = changed_files(gate, repo, pr, head, folders)
-    what = "; ".join(t[:110] for t in open_ if t in value or t in unnamed) or "no check ran on this commit"
+    files = changed_files(gate, repo, pr, head, folders, until)
+    what = "; ".join(t[:110] for t in note if t in value or t in unnamed or t in wrong) or note[0]
     if files is None:
-        return ident, (f"its changed files cannot be read, so nobody can say whether it touches money, access or data ({what}). "
+        return ident, (f"its changed files cannot be read{'' if until.left(1) else ' in time'}, so nobody can say whether it touches money, access or data ({what}). "
                        f"One command settles it: `python3 ~/.agents/bin/pr-landing-gate.py --repo {repo} --pr {pr}`"), note
     touched = gate.value_files(files)
     return ident, f"it touches money, access or data ({', '.join(touched[:3])}) and {what}" if touched else "", note
 
 
-def leave_note(repo, pr, head, order, note, unread, folders):
+def leave_note(repo, pr, head, order, note, unread, folders, alert=""):
     """One row merge-note, and one open row of the area that runs the checks, once for the same gaps. "commit", not "head": a note
-    is no result. No failure in here holds the merge."""
+    is no result. `alert`: what would have held the merge; its open row is due at once. No failure in here holds the merge."""
     import obligations
-    row = {"event": "merge-note", "repo": repo, "pr": pr, "commit": head, "order": order, "open": short(note), "unread": unread}
-    if any(all(r.get(k) == row[k] for k in ("repo", "pr", "commit", "open")) for r in events("merge-note")):
-        return
-    add(row)
+    row = {"event": "merge-note", "repo": repo, "pr": pr, "commit": head, "order": order, "open": short(note), "unread": unread, **({"alert": alert[:300]} if alert else {})}
+    try:
+        if any(all(r.get(k) == row.get(k) for k in ("repo", "pr", "commit", "open", "alert")) for r in events("merge-note")):
+            return
+        add(row)
+    except OSError:  # the record itself cannot be read or written: the open row still names it
+        pass
     for folder in folders:
         try:
-            obligations.open_left_checks(folder, repo, pr, head, [t[:110] for t in note])
+            obligations.open_left_checks(folder, repo, pr, head, [t[:110] for t in ([alert] if alert else []) + note], alert=bool(alert))
             return
-        except (Exception, SystemExit):  # no checkout of this repository, or a store that is busy: the note itself stands
+        except (Exception, SystemExit):  # no checkout of this repository: the note itself stands
             continue
 
 
@@ -427,7 +482,7 @@ def fetched(name, limit):
         got = machine_allocator.run_hc(["hc", "file", "read", "--on", name, ".agents/state/landing-gates.jsonl"],
                                        capture_output=True, text=True, timeout=limit)
     except (OSError, subprocess.SubprocessError) as exc:
-        return "", f"no answer in {limit} s" if isinstance(exc, subprocess.TimeoutExpired) else type(exc).__name__
+        return "", f"no answer in {round(limit, 1):g} s" if isinstance(exc, subprocess.TimeoutExpired) else type(exc).__name__
     return (got.stdout, "") if got.returncode == 0 else ("", " ".join((got.stderr or "it did not give its record").split())[:120])
 
 
@@ -441,21 +496,28 @@ def keep(text, name, repo, pr, head):
     return len(new)
 
 
-def elsewhere(repo, commits, limit=5):
-    """Keep what the other machines recorded for these [(number, commit)], all read at once. {machine: why it was not read}."""
+def elsewhere(wanted, limit=5):
+    """Keep what the other machines recorded for these commits, {repository: [(number, commit)]}; every machine is read once and all at
+    the same time. {repository: {machine: why it was not read}}."""
     from concurrent.futures import ThreadPoolExecutor
+    there = {}
+    for repo in wanted:
+        try:
+            there[repo] = machines(repo)
+        except (OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
+            there[repo] = {"the other machines": f"their list cannot be read ({type(exc).__name__})"}
+    awake = sorted({name for of in there.values() for name, why in of.items() if not why})
+    pool = ThreadPoolExecutor(max(1, len(awake)))
     try:
-        there = machines(repo)
-    except (OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
-        return {"the other machines": f"their list cannot be read ({type(exc).__name__})"}
-    awake = [name for name, why in there.items() if not why]
-    with ThreadPoolExecutor(max(1, len(awake))) as pool:
         texts = dict(zip(awake, pool.map(lambda name: fetched(name, limit), awake)))
-    for name, (text, why) in texts.items():
-        there[name] = why
-        for pr, head in commits if not why else ():
-            keep(text, name, repo, pr, head)
-    return {name: why for name, why in there.items() if why}
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    for repo, of in there.items():
+        for name in [n for n, why in of.items() if not why]:
+            text, of[name] = texts[name]
+            for pr, head in wanted[repo] if not of[name] else ():
+                keep(text, name, repo, pr, head)
+    return {repo: {name: why for name, why in of.items() if why} for repo, of in there.items()}
 
 
 def not_read(unread):

@@ -96,6 +96,28 @@ for own_name, own_text in {"a later PASS on another commit": f"Verdict: FAIL\n\n
                            "a failure after the repair": "Verdict: FAIL before the fix, PASS after, FAIL on the last read",
                            "a PASS for somebody else": "Verdict: FAIL for guests, PASS for members", "a PASS still to come": "Verdict: FAIL, fixed later, would PASS", "one repair for two failures": "Members: FAIL\nGuests: FAIL\nRepaired and read again: PASS on this head"}.items():
     check("Prod data" in own_rows(f"## Prod data\n\n{own_text}\n"), f"{own_name} closed a failure")
+# The last verdict of a row or line counts, not every word in it.
+OWN_ENDS = {
+    "FAIL": ("Rollback: UNTESTED", "Merge train: PASS, but rollback FAILED", "Happy path: broken, double charge", "Happy path: does not work", "Happy path: PASS on iOS, FAIL on Android",
+             "Wrong recipient: PARTIAL, not checked", "3 of 40 accounts FAIL the new rule.", "The replay did not pass: 3 accounts lose access", "Failed: 3 of 40",
+             "| Cohort | Result |\n|---|---|\n| old | \u274c |", "| Cohort | Result |\n|---|---|\n| old | KO, 3 FAIL of 40 |", "| Cohort | Count | Notes |\n|---|---|---|\n| old | 3 | FAIL: loses access |",
+             "| State | iOS | Android |\n|---|---|---|\n| empty | FAIL | PASS |", "| Case | Verdict | Notes |\n|---|---|---|\n| old | PASS | FAIL: loses access |",
+             "| State | Verdict |\n|---|---|\n| empty | MATCH, FAIL on Android |", "| Check | Status |\n|---|---|\n| replay | failed |", "Wrong recipient: BLOCKED, no second account"),
+    "PASS": ("FAIL: 0 of 40 accounts", "Failed: 0", "Failed: none", "Unverified: none", "Failure re-enacted: FAIL without the change, PASS with it",
+             "Failure re-enacted: FAILED charge is refunded once, PASS", "Failure re-enacted: Failed. The card is declined and the person is told; PASS",
+             "Wrong recipient: blocked, a stranger gets 403. PASS", "Wrong recipient: BLOCKED with 403, PASS", "Wrong recipient: BLOCKED (403) for a stranger",
+             "| Case | Outcome | Verdict |\n|---|---|---|\n| card declined | FAILED (expected) | PASS |", "| Case | Status in the shop | Verdict |\n|---|---|---|\n| card declined | failed | PASS |",
+             "| Payment | Status |\n|---|---|\n| one | failed |\n\nVerdict: PASS, failed payments stay failed", "| Abuse | Result | Verdict |\n|---|---|---|\n| another reads it | BLOCKED by the rule | PASS |"),
+}
+for own_end, own_texts in OWN_ENDS.items():
+    for own_text in own_texts:
+        for own_heading in ("Value safety", "Prod data"):
+            check((own_heading in own_rows(f"## {own_heading}\n\n{own_text}\n")) == (own_end == "FAIL"), f"{own_heading} did not read {own_end} from {own_text!r}")
+for own_text, own_held in (("| Abuse | Result |\n|---|---|\n| another reads it | Blocked |", False), ("Wrong recipient: blocked for a stranger", False), ("Wrong recipient: Blocked, no test account", True)):
+    check(("Value safety" in own_rows(f"## Value safety\n\n{own_text}\n")) == own_held, f"Value safety misread {own_text!r}")
+check(own_rows("## Review\n\nSecurity reader: verdict FIX\n") == ["Security"], "a security reader's FIX passed")
+check([gate.failing_rows(f"| File | Evidence | Verdict |\n|---|---|---|\n| a.py | {own_a} | {own_b} |") for own_a, own_b in (("FAILED (expected)", "PASS"), ("the first run ended in FAIL", "PASS"), ("same", "FAIL"), ("REGRESSED on x", ""))]
+      == [[], [], [" a.py "], [" a.py "]], "a row of the Regression check is not read by its verdict")
 check(own_rows(f"## Prod data\n\nVerdict: FAIL before the fix, PASS on {OWN_OLD[:9]}\n", carry=lambda named: True) == [], "a carried head did not close a failure")
 check([r for r in gate.check_installed_builds("Old build 1.4.1 against the new backend: BLOCKED, no phone", False, ()) if isinstance(r, gate.Seen)], "a blocked old build is no seen failure")
 

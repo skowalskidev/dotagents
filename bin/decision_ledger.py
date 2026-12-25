@@ -596,6 +596,8 @@ def _append_many_locked(root: Path, entries: list) -> None:
         if entry.get("t") in ("standing", "standing-end") and any(sensitive(str(entry.get(k) or "")) for k in ("message", "quote")):
             continue
         entry = {**entry, 'ts': entry.get('ts') or now()}
+        if entry.get("t") == "decision" and entry.get("action") in ("merge", "approve") and "repo" not in entry:
+            entry["repo"] = repo_of(root, entry)
         entry['sig'] = _sig(entry)
         signed.append(json.dumps(entry, ensure_ascii=False) + '\n')
     if not signed:
@@ -622,6 +624,79 @@ def replay(root: Path, *, source_root=None, lost_notices=None) -> dict:
     if key not in _HOOK_READS:
         _HOOK_READS[key] = _replay(root, source_root=source_root)
     return copy.deepcopy(_HOOK_READS[key])
+
+
+def named_repo(number, *texts):
+    """The repository the first of these texts names for this pull request (a link, or owner/name#N): "" for none, None for two."""
+    number = number or r"\d+"
+    for text in texts:
+        found = {(a or b).casefold() for a, b in re.findall(rf"github\.com/([\w.-]+/[\w.-]+)/pull/{number}\b|(?<![\w/.-])([\w.-]+/[\w.-]+)#{number}\b", text)}
+        if found:
+            return found.pop() if len(found) == 1 else None
+    return ""
+
+
+OTHER_REPO = re.compile(r"\b(?:in|on|of|from|for)\s+(?:the\s+|my\s+)?([\w./-]+)\s+(?:repo|repository|project)\b", re.I)
+
+
+def repo_of(root, order):
+    """The repository of the pull request an order names: the one on its row, else its link, else the project he typed it in. ""
+    when his words name two, or another one without its address: such an order carries no merge."""
+    if order.get("repo") or "sig" in order and "repo" in order:
+        return order["repo"]
+    import monitoring_only
+    quote = str(order.get("quote") or "")
+    named = named_repo(str(order.get("target") or ""), quote)
+    if named or named is None:
+        return named or ""
+    home, other = monitoring_only.origin_slug(root), OTHER_REPO.search(quote)
+    return "" if other and other[1].lower() not in ("this", "same", "our", "current") and other[1].lower() not in home.lower() else home
+
+
+# In an order: what he wants told, done or finished around the merge is no condition on it.
+TELL_ME = re.compile(r"\b(?:(?:tell|ping|message|notify|show|send|report to) (?:me|us|him|her|them)|let (?:me|us|him|her|them) know)\b[^,.;!?\n]*", re.I)
+AFTERWARDS = re.compile(r"(?:before\b(?!.*\bmerg)|ensure\b|make sure\b|(?:after|once|when) (?:that|this)\b\W*\w+ \w+"
+                        r"|(?:after|once|when|as soon as)\s+(?:(?:it|that|this|they)(?:'s|'re)?\s+)?(?:(?:is|are|has|have|been)\s+)*(?:merged|merges|landed|lands|live|deployed)\b)", re.I)
+BUT_FIRST = re.compile(r"\bbut (?:please |first )?(?:ensure|make sure|check|verify)\b", re.I)  # "merge #8 but ensure nothing regresses": its checks
+AFTER_PR = re.compile(r"\b(?:after|once|when|if|as soon as)\s+(?:prs?\s*)?(?:https?://\S+/pull/|#)(\d+)\b", re.I)
+
+
+def only_awaited(number, quote):
+    """Is this pull request named only as what the merge of another one waits for ("merge #8 after #6")?"""
+    return number in AFTER_PR.findall(quote) and len(re.findall(rf"(?:#|/pull/|\bprs?\s*){number}\b", quote, re.I)) == 1
+
+
+def order_waits(order, state, passed=False, merged=()):
+    """What his merge order still waits for, or "" when it counts now. A condition counts as met when a record shows it: the checks by
+    their PASS on this commit (`passed`), another pull request by its merge (`merged`, or in this ledger). Any other one only he can say is met."""
+    t, condition = _typed(), str(order.get("condition") or "now")
+    quote = TELL_ME.sub(" ", re.sub(r"(?<!\S)/[\w-]+:[\w-]+", " ", str(order.get("quote") or "").translate(t.APOSTROPHES)))  # a skill he calls is no condition
+    number = str(order.get("target") or order.get("pr") or "")
+    if only_awaited(number, quote):
+        return f"an order for #{number} itself"
+    for other in AFTER_PR.findall(quote):
+        if other != number and other not in merged and not any(d.get("pr") == other and d.get("action") == "merge" and d.get("status") == "executed" for d in state.values()):
+            return f"#{other} is merged"
+    at = re.search(r"\bmerg", quote, re.I)
+    open_ = [c for c in t.order_conditions(quote) if not (AFTERWARDS.match(c) and at and quote.find(c) > at.start())]
+    if condition not in ("now", "when_ready", "when_done", FINISH_LINE):  # the model step's own words for it
+        open_ += t.order_conditions(condition) or ([] if t.CONDITIONAL_RE.search(condition) else [condition])
+    if open_:
+        return open_[0][:120]
+    checks = t.CONDITIONAL_RE.search(quote) or BUT_FIRST.search(quote) or condition in ("when_done", FINISH_LINE) or condition not in ("now", "when_ready")
+    return "its checks pass on this commit" if checks and not passed else ""
+
+
+def merge_orders(root, repo, pr, head, state=None):
+    """His live signed merge orders for this pull request of this repository, the ones of this ledger first, then a relayed one. A row
+    about another repository, or one nobody knows, is none."""
+    import monitoring_only
+    state = replay(root) if state is None else state
+    mine = [d for d in state.values() if d["action"] == "merge" and d["pr"] == str(pr) and d["status"] in ("pending", "queued", "executed")
+            and order_at_head(d, head) and not orders_nothing(d.get("quote", "")) and repo_of(root, d).casefold() == repo.casefold()]
+    relay = relayed_for(str(pr), repo, head)
+    here = relay and monitoring_only.origin_slug(root).casefold() == repo.casefold()
+    return mine + ([relay] if relay and (not here or order_at_head(state.get(relay["id"], relay), head)) else [])
 
 
 def finite_veto_covers(control, order):
@@ -1004,9 +1079,12 @@ def forward(root: Path, decision_id: str, repo: str, ttl_h: float = RELAY_TTL_H,
         raise SystemExit("order does not name this PR in his own words; parent-session authority only")
     if not ending and d["action"] in ("merge", "approve") and (d["status"] != "pending" or class_merge_quote(d.get("quote", ""))):
         raise SystemExit(f"decision {decision_id} is {d['status']}, not pending")
+    where = repo_of(root, d) if d["action"] in ("merge", "approve") else ""
+    if where and where.casefold() != repo.casefold():
+        raise SystemExit(f"decision {decision_id} is about {where}, not {repo}")
     stamp = dt.datetime.now(dt.timezone.utc)
     token = {"t": "relay", "id": decision_id, "action": "release" if release_only else "hold" if ending or d["action"] in ("hold", "cancel") else "merge",
-             "pr": str(d["pr"]), "repo": repo, "quote": d.get("quote", ""), "ts": stamp.isoformat(timespec="seconds"),
+             "pr": str(d["pr"]), "repo": repo, "quote": d.get("quote", ""), "condition": d.get("condition") or "now", "ts": stamp.isoformat(timespec="seconds"),
              "expires": (stamp + dt.timedelta(hours=ttl_h)).isoformat(timespec="seconds")}
     if not ending and d.get("carried_from") and d["action"] in ("merge", "approve"):
         if not current_order(root, d):
@@ -1426,12 +1504,15 @@ def finish_line_order(prompt: str) -> tuple:
     return numbers, " ".join(text.split())[:300]
 
 
+FINISH_LINE = "every finish-line check passes"
+
+
 def _record_finish_line(root: Path, payload: dict, prompt: str) -> None:
     numbers, quote = finish_line_order(prompt)
     for n in numbers if quote else ():
         append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": payload.get("session_id", ""),
                       "action": "merge", "kind": "finish-line", "target": n, "target_text": "", "exclude": [],
-                      "condition": "every finish-line check passes", "quote": quote, "supersedes": [],
+                      "condition": FINISH_LINE, "quote": quote, "supersedes": [],
                       "followups": FOLLOWUP_MAX, "open_before": []})
 
 
@@ -1680,7 +1761,7 @@ def explicit_orders(prompt: str) -> list:
         n = (a or b).lstrip("0")
         if n and n not in [x[0] for x in out]:
             sentence = g.explicit_order(prompt, n)
-            if sentence:
+            if sentence and not only_awaited(n, sentence):
                 out.append((n, sentence, bool(g.CONDITIONAL_RE.search(sentence) or g.order_conditions(sentence))))
     return out
 
@@ -1867,8 +1948,8 @@ def pair_orders(root: Path, payload: dict, open_numbers: set = frozenset()) -> l
                 new.append({"t": "decision", "id": uuid.uuid4().hex[:8], "session": sid, "action": "merge",
                             "kind": "finish-line" if finish else "explicit", "target": n, "target_text": "", "exclude": [],
                             "pair_of": uid, "quote": quote[:300], "supersedes": [], "open_before": [], "head": "",
-                            "condition": "every finish-line check passes" if finish else
-                            "when_ready" if typed.CONDITIONAL_RE.search(quote if missed else text) else "now",
+                            "condition": FINISH_LINE if finish else
+                            "when_ready" if typed.CONDITIONAL_RE.search(quote if missed else text) or typed.order_conditions(quote) else "now",
                             **({"followups": FOLLOWUP_MAX} if finish else {})})
                 logged.append((n, quote))
             if new:
@@ -2862,6 +2943,9 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False) -
     retract(root, prompt)
     reaffirm(root, prompt, str(payload.get("session_id") or ""))
     explicit = explicit_orders(prompt)
+    def linked(n, sentence):  # a link elsewhere in the same message names the repository too
+        named = named_repo(n, sentence, prompt)
+        return {} if named == "" else {"repo": named or ""}
     prs = open_prs(root) if prs is None else prs  # one `gh pr list` per hook run, not one per step
     if explicit:  # no model step: the guard's own rule reads these, so they are logged exactly as he typed them
         heads = {p["number"]: p.get("head", "") for p in prs}
@@ -2869,7 +2953,7 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False) -
             append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": payload.get("session_id", ""),
                           "action": "merge", "kind": "explicit", "target": n, "target_text": "", "exclude": [],
                           "condition": "when_ready" if conditional else "now", "quote": sentence[:300],
-                          "supersedes": [], "open_before": list(heads), "head": heads.get(n, "")})
+                          **linked(n, sentence), "supersedes": [], "open_before": list(heads), "head": heads.get(n, "")})
         _set_prev(root, True)
     heads = {p["number"]: p.get("head", "") for p in prs}
     last = {d["pr"]: d["action"] for d in replay(root).values() if d.get("pr") and d.get("kind") != "standing"}
@@ -2889,7 +2973,7 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False) -
         append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": payload.get("session_id", ""),
                       "action": "merge", "kind": "explicit", "target": n, "target_text": "", "exclude": [],
                       "condition": ANSWER_FIRST if asked else "now", "quote": sentence[:300],
-                      "supersedes": [], "open_before": list(heads), "head": heads.get(n, "")})
+                      **linked(n, sentence), "supersedes": [], "open_before": list(heads), "head": heads.get(n, "")})
     explicit = explicit + leans
     for n, sentence in held:
         mine = [d["id"] for d in replay(root).values() if d["status"] in ("pending", "queued") and d["action"] == "merge"
