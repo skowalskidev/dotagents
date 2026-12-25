@@ -254,6 +254,8 @@ CRITERIA: list[tuple[str, str]] = [
      "bin/config_checks.py counts no failed or empty reading as healthy, can start only its pinned read-only commands, and one machine at a time holds the turn in the database (bin/config_checks.test.py); other machines print SKIP and the home machine runs it."),
     ("config-rooms-take-only-what-fits",
      "bin/config_rooms.py takes a task only on fresh readings of this machine and its login, both places in one step, and its reading changes nothing on the machine (bin/config_rooms.test.py); other machines print SKIP and the home machine runs it."),
+    ("a-fresh-clone-sets-itself-up-and-stays-clean",
+     "The README quickstart in an empty home puts every link in place, changes no tracked file (a changed clone takes no updates) and the config works without a database."),
     ("config-db-setup-reaches-pass-from-nothing",
      "bin/config_db_setup.py takes an empty Postgres to PASS on every part, hides every password, spots a change made by hand and never locks another machine out (bin/config_db_setup.test.py); other machines print SKIP and the home machine runs it."),
     ("design-board-passes-its-own-test",
@@ -4340,6 +4342,26 @@ def check_config_checks_watch_and_never_guess() -> None:
 def check_config_rooms_take_only_what_fits() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin/config_rooms.test.py")], env={**os.environ, "CONFIG_DB_REQUIRED": "1"})
     check(result.returncode == 0, "bin/config_rooms.test.py failed:\n" + result.stderr[-3000:])
+
+
+def check_a_fresh_clone_sets_itself_up_and_stays_clean() -> None:
+    """README's quickstart in an empty home: every link in place, nothing in the clone changed (a changed clone takes no updates),
+    the database check says SKIP and a second run repeats nothing."""
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp).resolve()
+        clone = home / ".agents"
+        env = {"HOME": str(home), "PATH": os.environ["PATH"], "TERM": "dumb", "USER": "fresh"}
+        done = run(["git", "clone", "-q", "--no-hardlinks", str(ROOT), str(clone)], env=env)
+        check(done.returncode == 0, "the clone failed: " + done.stderr[-300:])
+        for turn in ("first", "second"):
+            said = run(["bash", str(clone / "dotfiles/bootstrap.sh")], env=env)
+            changed = run(["git", "-C", str(clone), "-c", "core.fileMode=true", "status", "--short"], env=env).stdout
+            check(not changed.strip(), f"the {turn} set-up run changed tracked files, so this clone never updates again:\n" + changed[:600])
+            check("identity.local.json" in said.stdout, "the set-up no longer says what is left to do: " + said.stdout[-600:])
+        links = run(["bash", str(clone / "bin/agents-link.sh"), "check"], env=env)
+        check(links.returncode == 0, "links missing after the set-up: " + (links.stdout + links.stderr)[-500:])
+        base = run([sys.executable, str(clone / "bin/config_db_setup.py"), "check"], env=env)
+        check("SKIP  personal: no database set up here" in base.stdout, "a copy without a database is not told that it works: " + (base.stdout + base.stderr)[-500:])
 
 
 def check_config_db_setup_reaches_pass_from_nothing() -> None:
