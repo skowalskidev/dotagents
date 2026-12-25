@@ -342,6 +342,26 @@ CONTRACTS: dict[str, dict] = {
             "The rebuild container ends itself after 10 minutes when a killed run could not remove it.",
         ],
     },
+    "bin/config_db_setup.py": {
+        "mission": "Anybody who clones the repo gets a working config database per profile, and learns in one command what is broken.",
+        "purpose": "Sets up a profile's database and this machine's connection files, checks every part and backs the rows up.",
+        "criteria": [
+            "The owner's password comes from a hidden prompt only, reaches the Supabase CLI and psql through their environment, and is stored, printed or passed as an argument nowhere; without a terminal it stops (bin/config_db_setup.test.py).",
+            "Agent passwords are random, kept in pgpass at mode 600 and never printed; the database receives a SCRAM verifier.",
+            "A second run changes nothing that is there; on a second machine it names the logins that have a password elsewhere and changes none without --new-passwords.",
+            "check prints PASS, FAIL with the fix, or SKIP with the reason per part: files, psql, private and encrypted connection files, logins, live schema against supabase/SCHEMA.md, direct changes refused, public roles, waiting writes, backup age and a trial restore; a profile without a database is SKIP and exit 0.",
+            "backup keeps the newest 14 dumps at mode 600 and saves none that is incomplete.",
+        ],
+    },
+    "references/config-database.md": {
+        "mission": "A person who has only this repo sets up the database without help and knows what it does not protect.",
+        "purpose": "The set-up guide for one or more profiles on Mac and Linux, the second machine, upkeep and the agents' command.",
+        "criteria": [
+            "Holds no real project, account, address or password.",
+            "Every command in it exists, with these options (bin/config_db_setup.test.py Guide).",
+            "Says that the config works without a database and that logins are no wall between agents of one machine.",
+        ],
+    },
     "bin/config_db.py": {
         "mission": "Every agent reads and writes the shared records of its own profile, and an outage loses no write.",
         "purpose": "One command with read, do and add over the config database, through psql and Postgres' own connection "

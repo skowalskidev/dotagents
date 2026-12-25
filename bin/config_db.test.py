@@ -35,6 +35,29 @@ def call(*words):
     return code, json.loads(out.getvalue()), err.getvalue()
 
 
+def check_passwords(box):
+    """The image trusts its own address; a password that is never checked would prove nothing."""
+    done = cs.docker("exec", "-u", "root", box, "bash", "-c",
+                     "f=$(psql -X -At -h 127.0.0.1 -U postgres -c 'show hba_file') && sed -i 's/trust$/scram-sha-256/' $f && "
+                     "psql -X -At -h 127.0.0.1 -U postgres -c 'select 1' >/dev/null; kill -HUP $(pgrep -o postgres)")
+    assert done.returncode == 0, done.stderr
+
+
+def image_client(folder, box):
+    """psql and pg_dump on PATH that run the image's own. They see the connection files at the same place inside it."""
+    folder.mkdir()
+    client = folder / "psql"
+    client.write_text(f"""#!/bin/bash
+for f in pg_service.conf pgpass; do
+  [ ! -f "$CONFIG_DB_HOME/$f" ] || docker exec -i {box} bash -c "umask 077; mkdir -p $CONFIG_DB_HOME; cat > $CONFIG_DB_HOME/$f" < "$CONFIG_DB_HOME/$f"
+done
+[ -z "$PGHOST" ] && [ "$PGPASSWORD" != leaked ] || {{ echo "a foreign PG setting got through" >&2; exit 9; }}
+exec docker exec -i -e PGSERVICEFILE -e PGPASSFILE -e PGCONNECT_TIMEOUT -e PGAPPNAME -e PGPASSWORD {box} "$(basename "$0")" "$@"
+""")
+    client.chmod(0o755)
+    (folder / "pg_dump").symlink_to(client)
+
+
 class Words(unittest.TestCase):
     def test_a_name_that_is_no_name_never_reaches_sql(self):
         for bad in ("task; drop table config.task", "Task", "", "a b", 'x"', "p=>1"):
@@ -81,25 +104,11 @@ class Real(unittest.TestCase):
         dump = cs.docker("exec", "-e", "PGPASSWORD=throwaway", box, "bash", "-c",
                          "pg_dump -h 127.0.0.1 -U postgres -d postgres --schema=config | psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d other")
         assert dump.returncode == 0, dump.stderr
-        # The image trusts its own address; a password that is never checked would prove nothing.
-        done = cs.docker("exec", "-u", "root", box, "bash", "-c",
-                         "f=$(psql -X -At -h 127.0.0.1 -U postgres -c 'show hba_file') && sed -i 's/trust$/scram-sha-256/' $f && "
-                         "psql -X -At -h 127.0.0.1 -U postgres -c 'select 1' >/dev/null; kill -HUP $(pgrep -o postgres)")
-        assert done.returncode == 0, done.stderr
+        check_passwords(box)
         tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(tmp.cleanup)
         cls.tmp = Path(tmp.name)
-        # A psql on PATH that runs the image's client. It sees the two files at the same place inside the container.
-        (cls.tmp / "bin").mkdir()
-        client = cls.tmp / "bin/psql"
-        client.write_text(f"""#!/bin/bash
-for f in pg_service.conf pgpass; do
-  docker exec -i {box} bash -c "umask 077; mkdir -p $CONFIG_DB_HOME; cat > $CONFIG_DB_HOME/$f" < "$CONFIG_DB_HOME/$f"
-done
-[ -z "$PGHOST$PGPASSWORD" ] || {{ echo "a foreign PG setting got through" >&2; exit 9; }}
-exec docker exec -i -e PGSERVICEFILE -e PGPASSFILE -e PGCONNECT_TIMEOUT -e PGAPPNAME {box} psql "$@"
-""")
-        client.chmod(0o755)
+        image_client(cls.tmp / "bin", box)
         for repo, origin in (("mine", "git@example.com:me/thing.git"), ("theirs", "git@example.com:Acme-Inc/thing.git")):
             subprocess.run(["git", "init", "-q", str(cls.tmp / repo)], check=True)
             subprocess.run(["git", "-C", str(cls.tmp / repo), "remote", "add", "origin", origin], check=True)
