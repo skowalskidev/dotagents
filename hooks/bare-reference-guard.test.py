@@ -70,7 +70,7 @@ class AdvisoryTests(unittest.TestCase):
         self.assertEqual(len(guard.bare_references(bare)), 40)
         self.assertEqual(guard.bare_references(linked), [])
         self.assertEqual(guard.bare_references('#2393,#2400'), ['#2393','#2400'])
-        with tempfile.TemporaryDirectory() as root, mock.patch('outcome_verification.stop_problem',return_value=None):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as root, mock.patch('outcome_verification.stop_problem',return_value=None):
             def stop(text, role, **extra):
                 payload=dict(hook_event_name='Stop',session_id='fixture',cwd=root,last_assistant_message=text,**extra)
                 with mock.patch.dict(os.environ,AGENT_ROLE=role,AGENT_DELEGATED_WORKER='0',AGENT_QUIET_CONTEXT_STATE=root,AGENT_PROMPT_STATE=root,AGENT_ORCHESTRATOR_LOG=str(Path(root)/'observations.jsonl')), \
