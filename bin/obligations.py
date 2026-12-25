@@ -1422,6 +1422,27 @@ def open_missing_line(root, repo, pr, what, now=None):
     return ident
 
 
+CHECKS_OWNER = 'sub-orchestrator:pr-checks'  # the area that runs the checks of a pull request
+
+
+def open_left_checks(root, repo, pr, head, rows, now=None):
+    """What his merge order carried past the merge becomes one row of the area that runs the checks, once per commit."""
+    import monitoring_only
+    common=product_root(root)
+    if (monitoring_only.origin_slug(root) or '').lower()!=repo.lower():
+        raise ValueError('this checkout is not '+repo)
+    now=time.time() if now is None else now
+    ident=step_id(str(pr),'checks left open at '+head)
+    with store_lock(common):
+        if ident not in store_state(common)[0]:
+            append_locked(common,dict(
+                t='open',id=ident,source=AFTER_MERGE,session='',repo=repo,pr=str(pr),owner=CHECKS_OWNER,
+                item=f'Finish the checks of #{pr} that were open at its merge: '+'; '.join(rows)[:400],due=now+STEP_DUE_S,ts=now,
+                proof='each named check run on the merged code, a failure fixed in a new pull request',evidence='',next_check_at=now+STEP_DUE_S,
+                next=(f'Run each one on {head[:12]}, fix what fails, then: obligations.py close {ident} --evidence "...". The merge is no proof.')))
+    return ident
+
+
 ON_THE_PR = re.compile(r'/pull/\d+\S*#(?:issuecomment|discussion_r|pullrequestreview)')  # a sent comment, read back
 
 

@@ -1473,16 +1473,21 @@ def without_record(repo, merged):
     """[(pull request, why)]: merged since a merge reads the record, with nothing there that let it through by then. A result
     written after the merge does not count: the merge never read it."""
     import merge_record
-    found = merge_record.rows()
-    said = ((p, *merge_record.judge(found, repo, p["number"], p["headRefOid"], before=p["mergedAt"])) for p in merged)
-    return [(p, "open: " + "; ".join(open_)[:160] if open_ else "no result on the merged commit") for p, passed, open_ in said if not passed]
+    def left():
+        found = merge_record.rows()
+        said = ((p, *merge_record.judge(found, repo, p["number"], p["headRefOid"], before=p["mergedAt"])) for p in merged)
+        return [(p, open_) for p, passed, open_ in said if not passed]
+    missing = left()
+    unread = merge_record.elsewhere(repo, [(p["number"], p["headRefOid"]) for p, _ in missing]) if missing else {}
+    return [(p, ("open: " + "; ".join(open_)[:160] if open_ else "no result on the merged commit") + merge_record.not_read(unread))
+            for p, open_ in (left() if missing else [])]
 
 
-def guard_crashes(repo, until):
-    """["#7 KeyError"]: merges of the last 7 days the merge guard could not judge and let through."""
+def let_through(event, repo, until):
+    """The merges of the last 7 days the merge guard let through because it broke, or on his order with something open."""
     import merge_record
     since, end = (dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") for t in (until - 7 * 86400, until))
-    return [f"#{r.get('pr') or '?'} {r.get('error')}" for r in merge_record.crashes(repo, since, end)]
+    return merge_record.between(event, repo, since, end)
 
 
 def of_project(ledger, home):
@@ -1507,8 +1512,10 @@ def loops(root, until, file=False, send=None):
     before = [p for p in merged.values() if epoch(p["mergedAt"]) < reads]  # counted as ever; none is left a week after `reads`
     missing = unchecked(before, results) + without_record(mine[0]["repo"] if mine else "", [p for p in merged.values() if p not in before])
     out = {"merged": len(merged), "unchecked": len(missing), "numbers": sorted(p["number"] for p, _ in missing)}
-    if mine and (crashes := guard_crashes(mine[0]["repo"], until)):
-        out["crashed"] = crashes
+    if mine and (crashes := let_through("merge-record-crash", mine[0]["repo"], until)):
+        out["crashed"] = [f"#{r.get('pr') or '?'} {r.get('error')}" for r in crashes]
+    if mine and (notes := let_through("merge-note", mine[0]["repo"], until)):
+        out["on his order"] = list(dict.fromkeys(f"#{r.get('pr')}" for r in notes))
     if not file:
         return out
     mine = {i: r for i, r in obligations.store_state(home)[0].items() if r.get("kind") == "loops"}
@@ -1629,7 +1636,7 @@ def one_run(a, until):
 
 
 def loops_line(got):
-    return "" if not got else f"loops and judges NOT COUNTED: {got['error']}" if "error" in got else f"{got['unchecked']} of {got['merged']} merged pull requests without a finished check on the merged commit" + "".join(f", #{n}" for n in got.get("numbers", [])) + (f"; the merge guard crashed and let through: {', '.join(got['crashed'])}" if got.get("crashed") else "")
+    return "" if not got else f"loops and judges NOT COUNTED: {got['error']}" if "error" in got else f"{got['unchecked']} of {got['merged']} merged pull requests without a finished check on the merged commit" + "".join(f", #{n}" for n in got.get("numbers", [])) + (f"; the merge guard crashed and let through: {', '.join(got['crashed'])}" if got.get("crashed") else "") + (f"; merged on his order with checks still open: {', '.join(got['on his order'])}" if got.get("on his order") else "")
 
 
 def main(argv=None):

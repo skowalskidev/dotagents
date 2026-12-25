@@ -5,8 +5,13 @@ A merge reads the record of its check: a PASS on exactly this commit goes throug
 PreToolUse (Bash). `gh pr merge` (also --auto and the merge queue), the pull request merge call of `gh api` or curl, and the
 GraphQL merge and queue calls pass only when bin/merge_record.py holds, for exactly the commit the command names, a PASS or
 a FAIL whose every open row was left open on purpose. Otherwise one short text names the open rows and the one command that
-records the result or the decision. Only repositories whose pull requests are followed or checked here are judged
-(obligations.product_inventories, or a row in the record). Nothing is asked of GitHub.
+records the result or the decision. A record without a PASS is first completed with what the other machines hold for the commit
+(at most 5 s, never one he put to rest); the newest result of all of them counts, and one that was not read is named.
+His own signed order for the pull request carries the merge past a missing or open record: one row `merge-note`, one line, and
+an open row for the area that runs the checks. Money, access and data still hold it: a seen failure there, or, when the changed
+files touch them, no result or an open row of that kind. Only repositories whose pull requests are followed or checked here are judged
+(obligations.product_inventories, or a row in the record). GitHub is asked one thing at most, the changed files of a pull request
+he ordered merged, before money, access or data may hold it.
 It replaces the check of a worker's "ready: merge #N" message (10 Dec 2026), which read one wording in one place: its cases,
 a BLOCKED record, a PASS below the branch's tier, no record because CI was red, no commit named, are held at the merge now.
 WHY: 25 Dec 2026, 27 of 34 merges carried no check on the merged commit; no guard of a command asked for one.
@@ -209,8 +214,24 @@ def feature_gap(found, merge):
     return ""
 
 
-def problem(merge, found):
-    """Why this merge waits, in one short text, or ""."""
+def on_his_order(found, repo, pr, head, open_, unread, cwd):
+    """(why it waits all the same, the note) of a merge he ordered himself; (None, "") without such an order."""
+    import merge_record
+    import obligations
+    followed = [d["root"] for d in obligations.product_inventories(merge_record.path().parent) if d["repo"].casefold() == repo.casefold()]
+    folders = list(dict.fromkeys(f for f in [cwd, *followed] if f and os.path.isdir(f)))
+    order, why, note = merge_record.with_his_order(found, repo, pr, head, open_, folders)
+    if not order:
+        return None, ""
+    if why:
+        return f"#{pr} at {head[:12]}: his order {order} stands, but {why}{merge_record.not_read(unread)}", ""
+    merge_record.leave_note(repo, pr, head, order, note, unread, folders)
+    return "", (f"#{pr} merges on his order {order}. Still open: {'; '.join(t[:110] for t in note[:6])}{merge_record.not_read(unread)}. "
+                "Noted; the area that runs the checks finishes them after the merge")
+
+
+def problem(merge, found, notes):
+    """Why this merge waits, in one short text, or "". What his order carries past the merge goes into `notes`."""
     import merge_record
     import monitoring_only
     repo, pr, head = merge["repo"], merge["pr"], merge["head"]
@@ -233,22 +254,37 @@ def problem(merge, found):
         last = next((r["head"] for r in reversed(found) if str(r.get("pr")) == pr and (r.get("repo") or "").casefold() == repo.casefold()), "<full commit>")
         return (f"#{pr}: the command names no commit, so no check can be read for it. Merge with "
                 f"`gh pr merge {pr} -R {repo} --match-head-commit {last}` (newest commit checked here)")
-    passed, open_ = merge_record.judge(found, repo, pr if pr.isdecimal() else "", head)
+    number, unread = pr if pr.isdecimal() else "", {}
+    passed, open_ = merge_record.judge(found, repo, number, head)
+    if not passed and "/" in repo:  # the last run may have been on another machine
+        unread = merge_record.elsewhere(repo, [(number, head)])
+        found = merge_record.rows()
+        mine = merge_record.about(found, repo, number, head)
+        passed, open_ = merge_record.judge(found, repo, number, head)
     record = "python3 ~/.agents/bin/merge_record.py"
     where = f"--repo {repo} --pr {pr} --head {head}"
     if passed:
         gap = feature_gap(mine, merge) if here else ""
-        return f"#{pr} at {head[:12]}: {gap}. Prove it on this commit, then run its gate again" if gap else ""
+        if not gap:
+            return ""
+        open_ = [gap]
+    waits, note = on_his_order(found, repo, number, head, open_, unread, merge["cwd"])
+    if waits is not None:
+        notes += [note] if note else []
+        return waits
+    if passed:
+        return f"#{pr} at {head[:12]}: {gap}. Prove it on this commit, then run its gate again"
     if not open_:
         return (f"#{pr} at {head[:12]} has no check result. Record one: `python3 ~/.agents/bin/pr-landing-gate.py --repo {repo} --pr {pr}`"
-                f" (a worker checked it on another machine: `{record} take --on <machine> {where}`)")
+                + merge_record.not_read(unread))
     return (f"#{pr} at {head[:12]}, open: {'; '.join(t[:110] for t in open_[:6])}{f' and {len(open_) - 6} more' if len(open_) > 6 else ''}. "
             f"Finish them and run the check again, or the Orchestrator records the decision to leave them (never money, access, data or what failed): "
-            f"`{record} waive {where} --why \"<reason>\"`")
+            f"`{record} waive {where} --why \"<reason>\"`{merge_record.not_read(unread)}")
 
 
-def held(command, cwd):
-    """The reasons this command may not merge yet."""
+def held(command, cwd, notes=None):
+    """The reasons this command may not merge yet. `notes` takes what his order carries past the merge."""
+    notes = [] if notes is None else notes
     if not MAYBE.search(command) or not re.search(r"\bgh\b|\bcurl\b", command):
         return []
     P = load("secret_echo_guard", HERE / "secret-echo-guard.py")
@@ -261,7 +297,7 @@ def held(command, cwd):
         found = merge_record.rows()
     except OSError as exc:
         return [f"the record of checks cannot be read ({type(exc).__name__}): {merge_record.path()}"]
-    return [why for why in (problem(m, found) for m in todo) if why]
+    return [why for why in (problem(m, found, notes) for m in todo) if why]
 
 
 def crashed(command, cwd, exc):
@@ -306,11 +342,11 @@ def hook() -> int:
         command = str(data.get("command") or data.get("cmd") or "")
     except Exception:
         return 0
-    texts = []
+    texts, notes = [], []
     if tool in {"Bash", "exec_command"}:
         cwd = str(payload.get("cwd") or os.getcwd())
         try:
-            why = held(command, cwd)
+            why = held(command, cwd, notes)
         except Exception as exc:
             crashed(command, cwd, exc)
             raise
@@ -320,7 +356,7 @@ def hook() -> int:
         texts = hc_texts(command) if "hc" in command else []
     elif tool in {"Agent", "Task", "spawn_agent"}:
         texts = [str(data.get("prompt") or data.get("message") or "")]
-    advice = dependency_wait_advice("\n".join(texts))
+    advice = "\n".join(notes + [dependency_wait_advice("\n".join(texts))]).strip()
     if advice:
         answer("PreToolUse", additionalContext=advice)
     return 0

@@ -25,6 +25,7 @@ import boundaries
 import decision_ledger
 import machine_allocator
 import merge_record as mr
+import obligations
 
 GUARD = ROOT / "hooks/merge-record-guard.py"
 spec = importlib.util.spec_from_file_location("merge_record_guard", GUARD)
@@ -47,6 +48,7 @@ class Case(unittest.TestCase):
         (self.dir / "product-merged-inventory/a.json").write_text(json.dumps(
             {"source": "github.graphql.paginated-merged-author", "root": "/x", "viewer": "me", "repo": REPO, "windows": []}))
         env = {"AGENT_ORCHESTRATOR_LOG": str(self.dir / "log.jsonl"), "PATH": f"{self.dir}/bin:{os.environ['PATH']}", "HC_TERMINAL_ID": "t1", "CLAUDE_CODE_SESSION_ID": "s1",
+               "AGENT_MACHINE_REGISTRY": str(self.dir / "machines.json"), "DECISION_LEDGER_HOME": str(self.dir / "keys"),
                "AGENT_SEATS": json.dumps([{"address": "t1", "labels": {"role": "orchestrator"}}]), "AGENT_DELEGATED_WORKER": "0"}
         patcher = patch.dict(os.environ, env)
         patcher.start()
@@ -98,7 +100,6 @@ class TheMergeReadsTheRecord(Case):
             decision_ledger.append(repo, {"t": "decision", "id": "o7", "session": "s1", "action": "merge", "kind": "explicit", "target": "7", "target_text": "",
                                           "exclude": [], "condition": "now", "quote": "merge #7", "supersedes": [], "open_before": ["7"], "head": H})
             self.gate("Screenshots: missing")
-            self.assertIn("Screenshots", self.held(f"cd shop && {MERGE}"))
             forged = str(self.run_cli("waive", "--owner", "--order", "o8", "--root", str(repo))[0])
             self.assertIn("no live merge order", forged)
             self.assertEqual(self.run_cli("waive", "--owner", "--order", "o7", "--root", str(repo))[0], 0)
@@ -234,6 +235,241 @@ class TheMergeReadsTheRecord(Case):
             for _ in range(200):
                 self.assertEqual(guard.held("gh pr view 7 --json state && ls -la && rg -n 'merged' src | head", str(self.dir)), [])
             self.assertLess((time.perf_counter() - began) / 200, 0.005)
+
+
+class Ordered(Case):
+    """His signed order for #7 stands in the project's own ledger; the project is followed from there."""
+    def setUp(self):
+        super().setUp()
+        self.shop = self.dir / "shop"
+        self.git("init", "-q", "-b", "main", str(self.shop), at=self.dir)
+        self.git("remote", "add", "origin", f"https://github.com/{REPO}.git")
+        (self.dir / "product-merged-inventory/a.json").write_text(json.dumps(
+            {"source": "github.graphql.paginated-merged-author", "root": str(self.shop), "viewer": "me", "repo": REPO, "windows": []}))
+        self.order()
+        self.real_files = mr.changed_files
+        files = patch.object(mr, "changed_files", return_value=["src/button.css"])
+        self.files = files.start()
+        self.addCleanup(files.stop)
+
+    def git(self, *args, at=None):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(at or self.shop), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+    def order(self, pr="7", ident="o7", action="merge", quote="merge #7"):
+        decision_ledger.append(self.shop, {"t": "decision", "id": ident, "session": "s1", "action": action, "kind": "explicit", "target": pr, "target_text": "",
+                                           "exclude": [], "condition": "now", "quote": quote, "supersedes": [], "open_before": [pr], "head": H})
+
+    def merge(self, command=MERGE):
+        """(why it waits, what is noted)"""
+        notes = []
+        return "\n".join(guard.held(command, str(self.dir), notes)), "\n".join(notes)
+
+    def passes(self, *said):
+        why, note = self.merge()
+        self.assertEqual(why, "")
+        for part in said:
+            self.assertIn(part, note)
+        return note
+
+    def waits(self, *said):
+        why, note = self.merge()
+        self.assertEqual(note, "")
+        for part in ("his order o7 stands", *said):
+            self.assertIn(part, why)
+        return why
+
+
+class HisMergeWordIsNotDelayed(Ordered):
+    def test_no_result_or_one_on_another_commit_is_a_note_a_row_and_an_open_duty(self):
+        self.gate(head=H2)
+        self.passes("#7 merges on his order o7", "no check ran on this commit")
+        [row] = mr.events("merge-note")
+        self.assertEqual({k: row[k] for k in ("repo", "pr", "commit", "order", "open", "unread")},
+                         {"repo": REPO, "pr": "7", "commit": H, "order": "o7", "open": ["no check ran on this commit"], "unread": {}})
+        [duty] = [r for r in obligations.store_state(self.shop.resolve())[0].values()]
+        self.assertEqual((duty["owner"], duty["state"], "no check ran" in duty["item"]), ("sub-orchestrator:pr-checks", "open", True))
+        self.passes()
+        self.assertEqual((len(mr.events("merge-note")), len(mr.rows())), (1, 1), "the same gaps are written once, and a note is no result")
+
+    def test_open_rows_a_lower_tier_and_missing_names_are_a_note(self):
+        self.gate("Reuse: no table", "Review: one reader")
+        self.passes("Reuse: no table", "Review: one reader")
+        self.stages("FAIL", "standard", "x", head=H2)
+        self.stages("PASS", "light")
+        self.gate(at="2026-12-25T02:00:00Z")
+        self.passes("below standard")
+        mr.add({"at": "2026-12-25T03:00:00Z", "repo": REPO, "pr": 7, "head": H, "result": "FAIL", "missing": 2})
+        self.passes("names not kept")
+
+    def test_a_failure_outside_money_access_and_data_is_named_first(self):
+        found = "Review: open blocking result from a reader"
+        self.gate("Reuse: no table", found, seen=[found], no_agent=[found])
+        note = self.passes(found)
+        self.assertLess(note.index(found), note.index("Reuse"))
+
+    def test_the_agent_reads_the_note_in_one_line(self):
+        with patch.object(sys, "stdin", io.StringIO(json.dumps({"tool_name": "Bash", "tool_input": {"command": MERGE}, "cwd": str(self.dir)}))), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(guard.hook(), 0)
+        said = json.loads(out.getvalue())["hookSpecificOutput"]
+        self.assertNotIn("permissionDecision", said)
+        self.assertRegex(said["additionalContext"], r"^#7 merges on his order o7\. Still open: [^\n]*$")
+
+    def test_money_access_and_data_still_hold_it(self):
+        self.files.return_value = ["docs/a.md", "src/checkout/pay.ts"]
+        self.waits("src/checkout/pay.ts", "no check ran on this commit")
+        self.gate("Money: missing", "Reuse: no table")
+        self.assertNotIn("Reuse", self.waits("Money: missing"))
+        self.gate("Reuse: no table", at="2026-12-25T02:00:00Z")
+        self.passes("Reuse: no table")
+        mr.add({"at": "2026-12-25T03:00:00Z", "repo": REPO, "pr": 7, "head": H, "result": "FAIL", "missing": 2})
+        self.waits("names not kept")
+        long = "Test matrix: " + "x" * 200
+        self.gate(long[:200], no_agent=[long[:200]], at="2026-12-25T04:00:00Z")
+        self.waits("Test matrix")
+
+    def test_an_open_row_of_money_on_files_that_touch_none_is_a_note(self):
+        self.gate("Money: missing")
+        self.passes("Money: missing")
+
+    def test_a_failure_seen_in_money_access_or_data_holds_whatever_the_files_say(self):
+        self.gate("Prod data: it records FAIL", seen=["Prod data: it records FAIL"])
+        self.waits("seen to fail", "Prod data: it records FAIL")
+        self.files.assert_not_called()
+
+    def test_files_that_cannot_be_read_hold_it_with_one_command(self):
+        self.files.return_value = None
+        self.waits("changed files cannot be read", f"pr-landing-gate.py --repo {REPO} --pr 7`")
+        self.gate("Reuse: no table")
+        self.passes("Reuse: no table")
+
+    def test_without_his_order_for_this_pull_request_nothing_changes(self):
+        why, note = self.merge(MERGE.replace("merge 7", "merge 8"))
+        self.assertEqual(("has no check result" in why, note), (True, ""))
+        self.gate("Reuse: no table", pr=8)
+        self.assertIn("open: Reuse: no table", self.merge(MERGE.replace("merge 7", "merge 8"))[0])
+        self.order(ident="o9", action="hold", quote="do not merge #7")
+        self.assertIn("has no check result", self.merge(MERGE.replace(H, H2))[0])
+        self.assertEqual(mr.events("merge-note"), [])
+
+    def test_a_pass_with_his_order_asks_nothing_more(self):
+        self.gate()
+        with patch.object(mr, "with_his_order", side_effect=AssertionError("asked")), patch.object(mr, "elsewhere", side_effect=AssertionError("asked")):
+            self.assertEqual(self.merge(), ("", ""))
+
+
+class WhatThePullRequestTouches(Ordered):
+    def test_the_path_rules_of_the_landing_gate_decide(self):
+        gate = mr.landing_gate()
+        for name in ("src/checkout/pay.ts", "db/migrations/1.sql", "app/login.tsx", "ios/App/Paywall.swift", "server/permissions.ts", "jobs/backfill-users.ts"):
+            self.assertEqual(gate.value_files([name]), [name])
+        self.assertEqual(gate.value_files(["ios/App/Button.swift", "src/author.ts", "tests/checkout_test.ts", "docs/billing.md", "src/button.css"]), [])
+
+    def test_the_commit_answers_here_and_github_is_read_once_before_a_hold(self):
+        shop, git = self.shop, self.git
+        def commit(name):
+            (shop / name).write_text(name)
+            git("add", "-A")
+            git("commit", "-qm", name)
+            return git("rev-parse", "HEAD")
+        base = commit("a.css")
+        git("update-ref", "refs/remotes/origin/main", base)
+        git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        plain, sold = commit("b.css"), commit("checkout.ts")
+        read, gate, asked = self.real_files, mr.landing_gate(), []
+        real = subprocess.run
+        def run(argv, **kw):
+            if argv[0] != "gh":
+                return real(argv, **kw)
+            asked.append(argv[2])
+            return self.answer
+        with patch.object(subprocess, "run", run):
+            self.answer = types.SimpleNamespace(returncode=1, stdout="")
+            self.assertEqual((read(gate, REPO, "7", plain, [str(shop)]), asked), (["b.css"], []))
+            self.assertEqual(read(gate, REPO, "7", sold, [str(shop)]), ["b.css", "checkout.ts"])
+            self.assertEqual(asked, [f"repos/{REPO}/pulls/7/files"])
+            self.assertIsNone(read(gate, REPO, "7", H, [str(shop)]), "neither here nor there")
+            self.answer = types.SimpleNamespace(returncode=0, stdout="b.css\n")
+            self.assertEqual(read(gate, REPO, "7", sold, [str(shop)]), ["b.css"], "an old main here added the other one")
+            self.assertEqual(read(gate, REPO, "7", H, []), ["b.css"])
+            git("symbolic-ref", "-d", "refs/remotes/origin/HEAD")
+            git("update-ref", "-d", "refs/remotes/origin/main")
+            with patch("obligations.product_main", side_effect=subprocess.CalledProcessError(1, "git")):
+                self.assertEqual(read(gate, REPO, "7", sold, [str(self.dir), str(shop)]), ["b.css"], "a checkout without main is no crash")
+
+
+class TheOtherMachines(Case):
+    def setUp(self):
+        super().setUp()
+        self.fleet("box", "far")
+        self.there, self.read = {"box": "", "far": ""}, []
+        def run(argv, **kw):
+            name = argv[argv.index("--on") + 1]
+            self.read.append((name, kw["timeout"]))
+            if isinstance(self.there[name], Exception):
+                raise self.there[name]
+            return types.SimpleNamespace(returncode=0, stdout=self.there[name], stderr="")
+        hc = patch.object(machine_allocator, "run_hc", side_effect=run)
+        hc.start()
+        self.addCleanup(hc.stop)
+
+    def fleet(self, *names, **more):
+        (self.dir / "machines.json").write_text(json.dumps({"machines": [{"name": "here", "local": True, "boundary": "shared"}] + [
+            {"name": n + "-long", "herdr": n, "boundary": "shared", **more.get(n, {})} for n in names]}))
+
+    def row(self, result, at, *rows, head=H):
+        return json.dumps({"at": at, "head": head, "repo": REPO, "pr": 7, "result": result, "missing": len(rows), "rows": list(rows)}) + "\n"
+
+    def test_the_newest_result_of_all_machines_counts_and_stays_here(self):
+        self.gate("Money: missing")
+        self.there["box"] = self.row("PASS", "2026-12-25T01:02:00Z") + self.row("PASS", "2026-12-25T09:00:00Z", head=H2)
+        self.assertEqual(self.held(), "")
+        self.assertEqual([(r["result"], r.get("from")) for r in mr.rows()], [("FAIL", None), ("PASS", "box")])
+        self.assertEqual(sorted(self.read), [("box", 5), ("far", 5)])
+        self.assertEqual((self.held(), len(self.read)), ("", 2), "the next look is local")
+
+    def test_a_newer_failure_wins_over_an_older_pass(self):
+        self.there = {"box": self.row("PASS", "2026-12-25T01:00:00Z"), "far": self.row("FAIL", "2026-12-25T02:00:00Z", "Reuse: no table")}
+        self.assertIn("Reuse: no table", self.held())
+        self.gate(at="2026-12-25T03:00:00Z")
+        self.assertEqual(self.held(), "")
+        self.gate("Review: one reader", at="2026-12-25T04:00:00Z")
+        self.assertIn("Review: one reader", self.held())
+
+    def test_an_older_pass_from_elsewhere_changes_no_newer_failure(self):
+        self.gate("Money: missing", at="2026-12-25T02:00:00Z")
+        self.there["box"] = self.row("PASS", "2026-12-25T01:00:00Z")
+        self.assertIn("Money: missing", self.held())
+
+    def test_a_pass_here_reads_nobody(self):
+        self.gate()
+        self.assertEqual((self.held(), self.read), ("", []))
+
+    def test_a_machine_that_was_not_read_is_named_and_proves_nothing(self):
+        self.gate("Reuse: no table")
+        self.there["far"] = subprocess.TimeoutExpired("hc", 5)
+        self.assertIn("not read: far (no answer in 5 s)", self.held())
+        self.assertIn("Reuse: no table", self.held())
+
+    def test_a_machine_at_rest_or_of_another_boundary_is_not_contacted(self):
+        self.fleet("box", "far", "off", off={"runs": ["none"]}, box={"boundary": "personal"})
+        with patch.object(machine_allocator, "left_alone", return_value={"far": "quiet on his order"}), \
+                patch("connector_registry.session_boundary", return_value="work"):
+            self.assertIn("not read: far (quiet on his order)", self.held())
+        self.assertEqual([name for name, _ in self.read], ["box"], "a personal machine also runs work")
+        self.fleet("box", box={"boundary": "work"})
+        with patch("connector_registry.session_boundary", return_value="personal"):
+            self.held()
+        self.assertEqual(len(self.read), 1)
+
+    def test_all_are_read_at_once(self):
+        def slow(name, limit):
+            time.sleep(0.3)
+            return "", ""
+        with patch.object(mr, "fetched", side_effect=slow):
+            began = time.perf_counter()
+            mr.elsewhere(REPO, [("7", H)])
+            self.assertLess(time.perf_counter() - began, 0.55)
 
 
 class WhoLeavesARowOpen(Case):
@@ -505,7 +741,7 @@ class ACrashIsNamed(Case):
             row = self.lines()[-1]
             self.assertEqual((row["event"], row["repo"], row["pr"], row["error"]), ("merge-record-crash", REPO, "7", "TypeError"))
         self.assertEqual(len(mr.rows()), 1, "a crash is no result")
-        self.assertEqual([len(mr.crashes(r, "2026", "2999")) for r in (REPO, "o/tool")], [3, 0])
+        self.assertEqual([len(mr.between("merge-record-crash", r, "2026", "2999")) for r in (REPO, "o/tool")], [3, 0])
 
     def test_a_merge_that_is_judged_leaves_none(self):
         self.hook(MERGE)
