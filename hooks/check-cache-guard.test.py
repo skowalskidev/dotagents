@@ -12,6 +12,9 @@ FAILS = []
 COUNTER = [0]
 
 
+SAID = [""]
+
+
 def check(cond, msg):
     print(("ok    " if cond else "FAIL  ") + msg)
     if not cond:
@@ -23,6 +26,7 @@ def hook(event, cmd, cwd, state, session, call, **extra):
                "tool_use_id": call, "tool_input": {"command": cmd, **extra.pop("tin", {})}, **extra}
     r = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(payload), text=True, capture_output=True,
                        env={**os.environ, "AGENT_CHECK_CACHE_DIR": str(state)})
+    SAID[:] = [r.stdout]
     return "deny" if '"deny"' in r.stdout else "allow"
 
 
@@ -107,6 +111,7 @@ with tempfile.TemporaryDirectory() as tmp:
     sub.mkdir()
     check(run("cd pkg && npx vitest run", repo, state) == "allow", "a check behind cd passes once")
     check(run("cd pkg && npx vitest run", repo, state) == "deny", "and is keyed to its cd target")
+    check(f"Read in: {repo}" in SAID[0] and "cd <worktree> &&" in SAID[0], "the refusal names the folder it read and how to name another")
 
     for text in ("hc file write --on box /x/bin/a.test.py < bin/a.test.py", "cat > notes.md <<'E'\nnpx vitest run src/a.test.ts\nE"):
         check(run(text, repo, state) == "allow" and run(text, repo, state) == "allow", f"a check only named is no check: {text!r}")

@@ -176,7 +176,8 @@ def main():
                     "tree, same untracked contents): its result still stands, so reuse it (KPIS.md: repeated "
                     "identical checks = 0). Read that run's saved output; a run piped through grep or tail lost the "
                     "rest, so send a check's full output to a file first and filter the file. Change a file first, "
-                    "or prefix AGENT_RERUN_OK=1 only for a check that is actually flaky.")
+                    "or prefix AGENT_RERUN_OK=1 only for a check that is actually flaky. Read in: "
+                    f"{payload.get('cwd') or os.getcwd()}; is your change in another worktree, put `cd <worktree> &&` in front.")
     try:
         shared = shared_keys(cmd, str(payload.get("cwd") or os.getcwd()))
     except (OSError, subprocess.SubprocessError):
