@@ -204,6 +204,19 @@ observe and where to record it, each owned worktree, branch or lease to clean up
 set, and the known risk. Then this session holds nothing for it. TEST: after the handoff, the sender's
 ledger lists no item without a new owner (the fix for a PR handoff that sent status but left cleanup
 and the post-deploy check unowned).
+### Point to it, never copy it
+
+Simon's words, 2026-12-26: "such that communications are cheaper and faster, so that you just pass around references instead of
+writing out complete instructions and files, especially now with the database"
+DO send the place, the ask and what is new: "LIST.md part A, rows A1 to A3 are yours; A2 changed at 02:00". The place is a file and
+its section, a branch and commit, a ticket, or a task id once the profile has a config database (`config_db.py read task`).
+DO look for the plan yourself before asking its owner: `.context/`, `~/.local/state/agents/`, then one line, "where is your plan?".
+DO write text that stands nowhere yet into the file it belongs in, once, and send its path. DON'T write it a second time in a message.
+DON'T point across machines to a file the reader cannot open: name the machine, or use a pushed branch.
+NUMBER: a message holds at most 1,000 characters; a longer one that names no place gets a note (`hooks/orchestrator-walk-guard.py`).
+In 3 days up to 26 Dec 2026, 799 of 4,742 messages between agents were longer. They held 41 % of all the text, and 13 % of them
+named a file. TEST: after 7 days fewer than 5 % of the messages are longer and name no place.
+
 A dormant or ended session cannot receive. Put what it needs where its resume reads: the shared
 report store for learnings (`references/session-performance.md`), its plan's PR or ticket for work
 state. TEST: every message names one change and one action, and none is a status poll.
