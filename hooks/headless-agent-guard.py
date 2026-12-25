@@ -261,24 +261,33 @@ def hc_exec_without_stdin(command):
 
 
 HC_REACH = re.compile(r"(?:^|[;&|(`]\s*|\s)hc\s+(exec|put|file)\b([^;&|`]*)")
+# A machine under his sleep order gets no message, read or login either.
+SLEEP_REACH = re.compile(r"(?:^|[;&|(`]\s*|\s)hc\s+(send|get|read|run|keys|kill|wait|label)\b([^;&|`]*)")
+SSH_REACH = r"(?:^|[;&|(`]\s*|\s)(?:ssh\s+(?:-[A-Za-z]+(?:\s+\S+=\S+)?\s+)*(?:\S+@)?%s(?=\s|$)|(?:scp|rsync)\s[^;&|`]*(?<![\w.-])%s:)"
 
 
-def reaches_ruled_out(command):
-    """The ruled-out machine an `hc exec`, `hc put` or `hc file` in this command would reach, else "". A target held in
+def reaches_left_alone(command):
+    """(machine, why) when an `hc exec`, `hc put` or `hc file` in this command would reach a machine Simon ruled out or put to
+    sleep, else ("", ""): the same rule as machine_allocator.closed, for a command an agent types itself. A target held in
     a shell variable counts when the command names the machine (23 Dec 2026: `for m in <vps> <box>; do hc exec --on
     $m` ran on a machine Simon had ruled out, because the switch covered only placement)."""
     flat = unquoted(command)
+    if not re.search(r"\b(?:hc|ssh|scp|rsync)\s", flat):
+        return "", ""
     calls = [m.group(2).split(" -- ")[0] for m in HC_REACH.finditer(flat)]
-    if not calls:
-        return ""
+    quiet = [m.group(2).split(" -- ")[0] for m in SLEEP_REACH.finditer(flat)]
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "bin"))
     import machine_allocator
-    for name in sorted(machine_allocator.ruled_out()):
+    for name, why in sorted(machine_allocator.left_alone().items()):
+        asleep, exact = why == "quiet on his order", re.escape(name)
+        if asleep and (re.search(SSH_REACH % (exact, exact), flat) or any(
+                re.search(r"--on[= ]\s*['\"]?" + exact + r"(?![\w.-])|(?:^|\s)['\"]?" + exact + r"/t\w+", c) for c in quiet)):
+            return name, why
         word = re.compile(r"(?<![\w.-])" + re.escape(name) + r"(?![\w.-])")
         if any(re.search(r"--on[= ]\s*['\"]?" + re.escape(name) + r"(?![\w.-])|(?:^|\s)['\"]?" + re.escape(name) + r"/t\w+", c)
                or ("$" in c and word.search(command)) for c in calls):
-            return name
-    return ""
+            return name, why
+    return "", ""
 
 
 def deny(reason):
@@ -301,7 +310,11 @@ def main() -> int:
                 "redirect delivers nothing (a staged file lands empty, exit 0). Add `-i` (`... | hc exec -i --on <m> "
                 "-- <cmd>`), or copy the file with `hc file write --on <machine> <absolute path>` "
                 "(references/parallelization.md § Herdr spaces).")
-        machine = reaches_ruled_out(command)
+        machine, why = reaches_left_alone(command)
+        if machine and why == "quiet on his order":
+            return deny(
+                f"Blocked: Simon sleeps beside {machine} and ordered it quiet, so nothing runs there and nothing asks it anything, a "
+                "read included. Use another machine, or report the step as waiting. His word that he is awake lifts this.")
         if machine:
             return deny(
                 f"Blocked: Simon ruled out {machine} (\"runs\": [\"none\"] in ~/.config/agents/machines.json), so nothing "

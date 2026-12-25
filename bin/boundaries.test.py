@@ -106,6 +106,25 @@ check(b.prepare('client', ident) == [], 'prepare is idempotent')
 rows = {c: ok for c, ok, _ in b.doctor('client', ident, run=login('me@client.test'))}
 check(rows['claude login'] and rows['claude config'], f'doctor passes a signed-in, linked home: {rows}')
 
+# A start on a profile's login and on no other: keys and tokens would replace the folder's login, so they are dropped.
+keys = [a for v in ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK',
+                    'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY') for a in ('-u', v)]
+check(b.start_env('client', 'claude', ident) == keys + ['CLAUDE_CONFIG_DIR=%s' % client_home],
+      f'a declared home is named and no key passes: {b.start_env("client", "claude", ident)}')
+check(b.start_env(b.owner(ident), 'claude', ident) == keys + ['-u', 'CLAUDE_CONFIG_DIR'],
+      'a profile with no home drops an inherited one, so it lands on the default login')
+check(b.own_login_here('client', ident) and not b.own_login_here(b.owner(ident), ident),
+      'only a profile with a folder of its own has a login of its own here')
+check(b.own_login_classes(ident) == [b.profiles(ident)['client']['class']],
+      f'the classes with a login of their own here: {b.own_login_classes(ident)}')
+check(b.claude_homes(ident) == ['~/' + client_home.name], f'every declared Claude home: {b.claude_homes(ident)}')
+_far = {'profiles': {'far': {'logins': {'claude': '/elsewhere/claude'}}}}
+check(b.claude_homes(_far) == ['/elsewhere/claude'], f'a home outside this user keeps its path: {b.claude_homes(_far)}')
+_under = {'profiles': {'side': {'logins': {'claude': '~/.claude-side'}}, 'same': {'logins': {'claude': '~/.claude-side'}},
+                       'plain': {}}}
+check(b.claude_homes(_under) == ['~/.claude-side'],
+      f'a home under this user is written from ~ once, for another machine to expand: {b.claude_homes(_under)}')
+
 # add and edit: one owner of profile names and labels; a rename carries to the role spaces in Herdr.
 import json as _json, tempfile as _tf
 with _tf.TemporaryDirectory() as td:

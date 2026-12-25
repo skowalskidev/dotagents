@@ -1029,8 +1029,14 @@ class RuntimeTests(unittest.TestCase):
         configured = json.loads((Path(__file__).resolve().parents[1] / 'settings.json').read_text())
         groups = [g for g in configured['hooks']['PostToolUse'] if any(
             h.get('command') == '$HOME/.agents/bin/obligations.py hook' for h in g['hooks'])]
-        self.assertEqual(len(groups), 1)
-        self.assertNotIn('matcher', groups[0])
+        self.assertEqual([g['matcher'] for g in groups], ['^(?!Bash$).*$'])  # every tool but Bash, which has hooks/bash-after.sh
+        catalog = json.loads((Path(__file__).resolve().parents[1] / 'contracts/bash_after.json').read_text())
+        self.write('contracts/bash_after.json', catalog)
+        groups.append({'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': '$HOME/.agents/hooks/bash-after.sh'}]})
+        after = self.home / '.agents/hooks/bash-after.sh'
+        after.parent.mkdir(parents=True, exist_ok=True)
+        after.write_text('#!/bin/bash\necho "$AGENT_BASH_AFTER_DONE" >> "$HOME/left-out"\n')
+        after.chmod(0o755)
         marker = self.base / 'sibling'
         groups.append({'hooks': [self.stub_hook(marker=marker)]})
         self.write('settings.json', {'hooks': {'PostToolUse': groups}})
@@ -1044,6 +1050,9 @@ class RuntimeTests(unittest.TestCase):
                                                                additionalContext='Changed footer'))
             self.assertEqual(notice.call_count, 1)
             self.assertEqual(notice.call_args.args[0]['tool_name'], 'Bash')
+        self.assertEqual((self.home / 'left-out').read_text(), 'bin/obligations.py bin/quota_resume.py\n')
+        self.assertEqual({c for c in runtime.IN_PROCESS}, {h['command'] for h in catalog['handlers']
+                          if h['command'].split('/.agents/')[1].split()[0] in ('bin/obligations.py', 'bin/quota_resume.py')})
         marker.unlink()
         with patch('obligations.hook', side_effect=OSError), patch('syslog.syslog') as local_log:
             self.assertEqual(runtime.hook('PostToolUse', payload), ({}, 0))

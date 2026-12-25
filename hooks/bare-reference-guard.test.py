@@ -70,7 +70,7 @@ class AdvisoryTests(unittest.TestCase):
         self.assertEqual(len(guard.bare_references(bare)), 40)
         self.assertEqual(guard.bare_references(linked), [])
         self.assertEqual(guard.bare_references('#2393,#2400'), ['#2393','#2400'])
-        with tempfile.TemporaryDirectory() as root, mock.patch('outcome_verification.stop_problem',return_value=None):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as root, mock.patch('outcome_verification.stop_problem',return_value=None):
             def stop(text, role, **extra):
                 payload=dict(hook_event_name='Stop',session_id='fixture',cwd=root,last_assistant_message=text,**extra)
                 with mock.patch.dict(os.environ,AGENT_ROLE=role,AGENT_DELEGATED_WORKER='0',AGENT_QUIET_CONTEXT_STATE=root,AGENT_PROMPT_STATE=root,AGENT_ORCHESTRATOR_LOG=str(Path(root)/'observations.jsonl')), \
@@ -108,7 +108,8 @@ class AdvisoryTests(unittest.TestCase):
     def test_observation_failure_keeps_stop_and_next_prompt_working(self):
         sys.path.insert(0,str(HOOK.parent.parent/'bin'))
         import obligations,prompt_hook
-        with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ,AGENT_ROLE='orchestrator',AGENT_DELEGATED_WORKER='0',AGENT_PROMPT_STATE=root), \
+        # The dispatch forks a background writer into this folder; it may still write while the folder goes.
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as root, mock.patch.dict(os.environ,AGENT_ROLE='orchestrator',AGENT_DELEGATED_WORKER='0',AGENT_PROMPT_STATE=root), \
              mock.patch('outcome_verification.stop_problem',return_value=None), mock.patch.object(obligations,'_root',return_value=root):
             payload=dict(hook_event_name='Stop',session_id='observation-failure',cwd=root,last_assistant_message='See #7.')
             with mock.patch.object(prompt_hook,'deferred_context',side_effect=RuntimeError('telemetry unavailable')):

@@ -84,7 +84,8 @@
 #                                 (exit 2 otherwise); an N/A reason "waived by Simon: <quote>" records
 #                                 only when the quote is in an ask of this ledger, or, written
 #                                 "waived by Simon: <quote> [order <id>]", in that logged merge order
-#                                 (bin/decision_ledger.py quote <id>), and it also covers
+#                                 (bin/decision_ledger.py quote <id>; a merge reads no other
+#                                 waiver, hooks/merge-record-guard.py), and it also covers
 #                                 the branch's later heads whose delta touches no Deep path;
 #                                 PASS for a branch with an open PR records only when
 #                                 bin/pr-landing-gate.py passes on the fetched PR and
@@ -1985,6 +1986,10 @@ Use \"Not run: $miss\"." >&2; exit 2
     printf '\n## %s · session %s · gate\n\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$SID"
     printf 'gate: %s %s %s %s\n' "$branch" "$sha" "$status" "$reason"
   } >> "$LEDGER"
+  # The same result in the one record a merge reads (bin/merge_record.py); the line above stands without it.
+  AGENT_ORCHESTRATOR_LOG="${AGENT_ORCHESTRATOR_LOG:-$HOME/.agents/state/orchestrator-log.jsonl}" python3 "$CFG_ROOT/bin/merge_record.py" \
+    stages --branch="$branch" --head="$sha" --status="$status" --tier="$tier" --reason="$reason" ||
+    echo "gate: not in the merge record; the merge will ask for it again" >&2
   echo "Recorded $status gate for $branch at ${sha:0:7} in $LEDGER"
   exit 0
   ;;

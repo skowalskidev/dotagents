@@ -3,13 +3,14 @@
 
   noticed.py [--days N] [--record]    print each result with its count, its limit and whether it holds
                                       (--record: also one row per result in orchestrator-log.jsonl, t=noticed,
-                                      and which replies they were, without words, in noticed-replies.jsonl beside it)
+                                      and which replies and orders they were, without words, in noticed-replies.jsonl beside it)
   noticed.py line                     the misses of the last recorded day in one line; nothing when all hold
 
 A check that a script ran says nothing about its outcome (24 Dec 2026: about three of four real-use checks counted only
 that). Each number here is read from what reached him, through the parser that already owns it: reply length and his part
 (reply_shape.py), links (hooks/bare-reference-guard.py), asks he typed again (kpi.py), merges he ordered
-(decision_ledger.py) and the machine a worker started on (the placement rows). Only counts are stored, never his words.
+and merge orders that got no row (decision_ledger.py, over the chats ask_audit.py lists) and the machine a worker started
+on (the placement rows). Only counts are stored, never his words.
 
 mainstream: Google SRE workbook, https://sre.google/workbook/implementing-slos/ (measure what the user sees as good events
 over all events); Python stdlib. No package reads these local chats.
@@ -26,15 +27,19 @@ sys.path.insert(0, str(HERE))
 DAY = 86400
 KEEP_DAYS = 14
 ORDER_LATE_S = 2 * 3600  # a merge he ordered and still waits for; the slowest of 26 took 3 h 21 min
+ORDER_SETTLE_S = 600  # a message this fresh may still wait for its hook's worker to write the row
 # result -> (its name for a reader, the share or count that may miss it)
 LIMITS = {"long-replies": ("replies over the length he set", 0.05), "long-answers": ("answers to him over 120 words", 0.10), "part-missing": ("replies that do not open with what he has to do", 0.02), "missing-links": ("replies with an item that has no link", 0.02),
           "asked-again": ("asks he had to type again", 0.02), "late-merges": ("merges he ordered, repeated or open over 2 h", 0),
+          "lost-orders": ("merge orders he typed that left no row", 0),
+          "open-records": ("open asks, follow-ups and promises without an owner, without a deadline or past it, or closed without proof", 0),
           "wrong-machine": ("workers started where the work ends clearly later than on another machine with room, or on one that does not fit", 0),
           "calm-beside-work": ("minutes a calm machine stood beside work that only waited for room", 0.007),
           "misjudged-runs": ("heavy steps that took over twice what the load balancer expected", 0.25)}
 # A miss here is a fault of the load balancer: it opens one item for the config lead by itself (Simon, 24 Dec 2026).
 BALANCER = ("wrong-machine", "calm-beside-work", "misjudged-runs")
 ANSWER_MEDIAN = 60  # words; the target for a direct answer (references/tldr-report-formats.md § Reply shape)
+SHOWN_S = 600  # the first lines of a reply can be on his screen this long before it is saved
 LATER, FEW = 1.25, 8  # an estimate a quarter later is clear; under eight judged runs say nothing
 
 
@@ -45,13 +50,57 @@ def guard():
     return module
 
 
+def epoch(at):
+    import ask_audit
+    try:
+        return ask_audit.epoch(at) or 0
+    except (ValueError, TypeError):
+        return 0
+
+
+def shown_links(since=0):
+    """{chat: [(time, {items})]}: the links added while a reply was shown (hooks/link-display.py). The saved text of a reply
+    never holds them. No file or a broken row counts as nothing shown, so the item stays counted as bare."""
+    import orchestrator_log
+    found = {}
+    try:
+        lines = Path(orchestrator_log.log_path()).with_name("links-shown.jsonl").read_text().splitlines()
+    except OSError:
+        return found
+    for line in lines:
+        try:
+            row = json.loads(line)
+            if row["at"] >= since:
+                found.setdefault(row["chat"], []).append((row["at"], set(row["linked"])))
+        except (ValueError, KeyError, TypeError):
+            continue
+    return found
+
+
+def still_bare(refs, chat, at, shown):
+    """The items of a reply that had no link on his screen either. A reply is saved when its last line is out, so its
+    batches were shown up to SHOWN_S before that."""
+    seen = set().union(*(items for when, items in shown.get(chat, ()) if at - SHOWN_S <= when <= at + 60)) if shown else set()
+    return sorted(set(refs) - seen)
+
+
+def trim_shown(now):
+    """Drop the rows older than the list of replies is kept."""
+    import atomic_file
+    import orchestrator_log
+    path = Path(orchestrator_log.log_path()).with_name("links-shown.jsonl")
+    rows = [dict(at=when, chat=chat, linked=sorted(items)) for chat, all_ in shown_links(now - KEEP_DAYS * DAY).items() for when, items in all_]
+    if path.is_file() and len(rows) < len(path.read_text().splitlines()):
+        atomic_file.write_text(path, "".join(json.dumps(row) + "\n" for row in sorted(rows, key=lambda r: r["at"])), mode=0o600)
+
+
 def replies(days, now, kept=None):
     """(long, with a missing link, without his part first, all): the replies to prompts he typed. `kept` collects which ones, without any words."""
     import reply_shape
     since = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now - days * DAY))
     rows = [row for found in reply_shape.replay(days, since)[2].values() for row in found]
-    refs = guard().bare_references
-    found = [dict(at=at, chat=chat, long=wrong.get("long", ""), part="part" in wrong, unlinked=sorted(set(refs(reply))))
+    refs, shown = guard().bare_references, shown_links(now - days * DAY - SHOWN_S)
+    found = [dict(at=at, chat=chat, long=wrong.get("long", ""), part="part" in wrong, unlinked=still_bare(refs(reply), chat, epoch(at), shown))
              for at, reply, prompt, chat in rows for wrong in [reply_shape.problems(reply, prompt)]]
     if kept is not None:
         kept += sorted((row for row in found if row["long"] or row["unlinked"] or row["part"]), key=lambda row: row["at"])
@@ -65,6 +114,7 @@ def save_list(kept, now):
     path.touch(mode=0o600)
     old = [line for line in path.read_text().splitlines() if json.loads(line)["read"] > now - KEEP_DAYS * DAY]
     path.write_text("\n".join(old + [json.dumps(dict(row, read=now)) for row in kept]) + "\n")
+    trim_shown(now)
 
 
 def list_path():
@@ -79,14 +129,52 @@ def asked_again(days, now):
     return round((current.get("coverage") or {}).get("reAskRate", 0) * count), count
 
 
-def late_merges(days, now):
-    """Orders he typed twice, and orders that name a PR and still wait: (missed, all orders of the window)."""
+def order_roots():
     import decision_ledger
     import obligations
     roots = {decision_ledger.root_of(Path(p).resolve().parent.parent) for p in obligations.registered()}
     if not roots:
         raise LookupError("no repository with orders is registered")
-    states = [decision_ledger.replay(root) for root in sorted(roots)]
+    return sorted(roots)
+
+
+def own_words(said):
+    """said rows with `own`: the words he typed himself in that message, as the shared reader keeps them (no pasted block,
+    no reply pasted back, no agent's send)."""
+    import ask_audit
+    import decision_ledger
+    import typed_messages
+    chats = {}
+    for m in said:
+        if not decision_ledger.order_numbers(m["text"]):
+            continue  # no order even with the pasted words, so the chat is not opened
+        if m["sid"] not in chats:
+            chats[m["sid"]] = {}
+            for path in ask_audit.PROJECTS.glob(f"*/{m['sid']}.jsonl"):
+                typed = typed_messages.typed_messages(str(path))[0]
+                chats[m["sid"]].update({ask_audit.epoch(at): text for (text, *_), at in zip(typed, typed.times)})
+        yield dict(m, own=chats[m["sid"]].get(m["t"], ""))
+
+
+def lost_orders(days, now, kept=None):
+    """Messages he typed that order a PR merged and left no row: (PRs lost, messages that order one). Read from the chats
+    themselves, so an order no hook saw is counted too; no model is asked."""
+    import ask_audit
+    import decision_ledger
+    roots = order_roots()
+    said = {}
+    for root in roots:  # the config chats are read with every project
+        said.update({(m["t"], m["text"]): m for m in ask_audit.read_chats(root, now - days * DAY, now - ORDER_SETTLE_S)[0]})
+    missed, total = decision_ledger.missing_orders([decision_ledger.replay(root) for root in roots], list(own_words(said.values())))
+    if kept is not None:
+        kept += [dict(at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at)), chat=chat, lost=numbers) for at, chat, numbers in missed]
+    return sum(len(numbers) for *_, numbers in missed), total
+
+
+def late_merges(days, now):
+    """Orders he typed twice, and orders that name a PR and still wait: (missed, all orders of the window)."""
+    import decision_ledger
+    states = [decision_ledger.replay(root) for root in order_roots()]
     done = decision_ledger.order_metrics(states, now - days * DAY)
     waiting = 0
     for row in (d for state in states for d in state.values()):
@@ -143,6 +231,15 @@ def long_answers(days, now):
     return sum(w > reply_shape.BODY_WORDS for w in words), len(words), {"median": words[len(words) // 2] if words else 0}
 
 
+def open_records(days, now):
+    """What the obligation stores hold against the goals of 0 (bin/obligations.py record_counts), over every project."""
+    import obligations
+    counts = [obligations.record_counts(root, days, now) for root in obligations.store_roots()]
+    total = sum(c.pop("records") for c in counts)
+    parts = {k: sum(c[k] for c in counts) for k in (counts[0] if counts else ())}
+    return sum(parts.values()), total, {"parts": parts}
+
+
 def measure(days=1, now=None, kept=None):
     """[row per result]; a source that cannot be read is said so and never counts as good."""
     import orchestrator_log
@@ -158,7 +255,7 @@ def measure(days=1, now=None, kept=None):
         value = missed if not limit else round(missed / total, 3) if total else 0
         row = dict(result=result, name=name, missed=missed, total=total, value=value, limit=limit, holds=value <= limit)
         for extra in more:
-            row.update(extra, holds=row["holds"] and extra["median"] <= ANSWER_MEDIAN)
+            row.update(extra, holds=row["holds"] and extra.get("median", 0) <= ANSWER_MEDIAN)
         out.append(row)
     shown = []
 
@@ -172,6 +269,8 @@ def measure(days=1, now=None, kept=None):
     add("part-missing", lambda: read_replies(2))
     add("asked-again", lambda: asked_again(days, now))
     add("late-merges", lambda: late_merges(days, now))
+    add("lost-orders", lambda: lost_orders(days, now, kept))
+    add("open-records", lambda: open_records(days, now))
     add("wrong-machine", lambda: wrong_machine(days, now, orchestrator_log.log_path()))
     add("calm-beside-work", lambda: calm_beside_work(days, now))
     add("misjudged-runs", lambda: misjudged_runs(days, now))
@@ -218,7 +317,8 @@ def text(row):
     if row.get("unread"):
         return f"{LIMITS[row['result']][0]}: not readable ({row['unread']})"
     median = f", median {row['median']} words" if "median" in row else ""
-    return f"{LIMITS[row['result']][0]}: {row['missed']} of {row['total']}{median}"
+    parts = "".join(f", {n} {k}" for k, n in row.get("parts", {}).items() if n)
+    return f"{LIMITS[row['result']][0]}: {row['missed']} of {row['total']}{median}{parts}"
 
 
 def last_day(now):

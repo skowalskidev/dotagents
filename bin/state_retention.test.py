@@ -16,7 +16,7 @@ import time
 from unittest.mock import patch
 from pathlib import Path
 
-TMP = Path(tempfile.mkdtemp(prefix="state-retention-"))
+TMP = Path(tempfile.mkdtemp(prefix="state-retention-")).resolve()  # macOS hands out a link; the records name the file itself
 os.environ.update({"AGENT_STATE_ARCHIVE": str(TMP / "archive"), "DECISION_LEDGER_HOME": str(TMP / "keys"),
                    "AGENT_CLAUDE_PROJECTS": str(TMP / "projects"),
                    "AGENT_SESSION_LEARNING_DIR": str(TMP / "learning"), "AGENT_HOME": str(TMP / "agents")})

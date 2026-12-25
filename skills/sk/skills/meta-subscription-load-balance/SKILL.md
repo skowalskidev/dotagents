@@ -14,7 +14,7 @@ DO write what Simon says into `~/.config/agents/subscriptions.local.json` (local
 schema is in the engine's docstring): provider, plan, reset (`weekly_reset` weekday/time/tz or an exact
 `resets_at`), `floor_pct_left` (default 5; Codex 10 when it is kept for reviews), `reserve_role` and his
 stated `used_pct` with the time he said it. A sub that needs a login or plan change before use gets a
-`needs` line. Copy the file to every Herdr machine with `hc file write --on <machine> <absolute path>`
+`needs` line. A Claude sub signed in on a profile's own login folder names it (`profile`). Copy the file to every Herdr machine with `hc file write --on <machine> <absolute path>`
 (an absolute path: `hc file write` takes `~` literally) and `chmod 600` it there.
 TEST: `python3 ~/.agents/bin/subscription_balance.py status` lists every sub he named.
 

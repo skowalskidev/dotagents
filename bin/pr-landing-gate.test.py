@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -44,6 +45,139 @@ check('Markdown tables' in {r.split(':')[0] for r in gate.check_body(TABLE_BODY,
       'missing rendered PR table was accepted')
 check(not gate.rendered_table_problems(TABLE_BODY, '<p>Intro</p><table><tr><td>1</td><td>2</td></tr></table><p>Counts: fine</p>'),
       'a GitHub-rendered table was rejected for adjacent prose')
+# A section that records its own failure never passes, and no agent leaves it open; what prose tells of a failure is no verdict.
+OWN_HEAD, OWN_OLD = "ab12cd3" + "0" * 33, "9f8e7d6" + "1" * 33
+
+
+def own_rows(body, **more):
+    rows = gate.check_body(body, '<table></table>' * markdown_table_count(body), 0, head=OWN_HEAD, **more)
+    return [r.split(":")[0] for r in rows if isinstance(r, gate.Seen)]
+
+
+OWN_SECTIONS = {
+    "Prod data": "## Prod data\n\n| Cohort | Count | Result |\n|---|---|---|\n| members | 12 | {} |\n\nVerdict: PASS\n",
+    "Value safety": "## Value safety\n\nHappy path: PASS, walked\nWrong recipient: {}\n",
+    "Deploy safety": "## Deploy safety\n\nMerge-train: {}\nRollback: revert the commit\n",
+    "Regression check": "## Regression check\n\n| File | Base-vs-head evidence | Verdict |\n|---|---|---|\n| a.py | same tests | {} |\n",
+    "Parity": "## Parity\n\n| State | Source | Port | Test | Verdict |\n|---|---|---|---|---|\n| empty | a:1 | b:1 | {} | MATCH |\n",
+    "Price match": "## Test matrix\n\n### Price match\n\n| Cohort | Displayed | Submitted | Provider line item | Verdict |\n|---|---|---|---|---|\n| new | 10 | 10 | 10 | {} |\n",
+    "Security": "## Review\n\nSecurity: {}\n",
+}
+for own_row, own_text in OWN_SECTIONS.items():
+    for own_bad in ("FAIL", "**BLOCKED**, no access to the box", "not verified"):
+        check(own_rows(own_text.format(own_bad)).count(own_row) == 1, f"{own_row} passed with its own verdict {own_bad}")
+    check(own_row not in own_rows(own_text.format("PASS")), f"{own_row} refused a PASS")
+    check(own_row not in own_rows(own_text.format("FAIL before the fix, PASS after")), f"{own_row} refused a repaired failure")
+check(own_rows("## Prod data\n\nThe read of 12 rows ended in a FAIL for two of them.\n") == ["Prod data"], "a FAIL as the only verdict of Prod data passed")
+check(own_rows("## Prod data\n\nRead-only: 9 of 12 PASS. Verdict: FAIL, 3 members lose access\n") == ["Prod data"], "a verdict behind another sentence was not read")
+check(own_rows("## Prod data\n\n| Check | Result |\n|---|---|\n| rows | 3 FAILED, the other 9 PASS |\n") == ["Prod data"], "a PASS of the others closed a failure")
+OWN_CLEAN = {
+    "a count of none": "Verdict: PASS, 0 failures and 0 FAILED in 40 rows",
+    "prose on failures": "Errors: a failed read keeps the last plan\nVerdict: PASS. A failed ask goes straight on.",
+    "a cell that tells of a failure": "| Cohort | Result |\n|---|---|\n| provider errors | Failed reads keep the last plan |\n\nVerdict: PASS",
+    "a log in a code block": "Verdict: PASS\n\n```\nVerdict: FAIL\nFAIL src/a.test.ts\n```",
+    "a quoted log": "Verdict: PASS\n\n> Verdict: FAIL",
+    "a Pass/Fail heading": "| Check | Pass/Fail |\n|---|---|\n| rows | PASS |",
+    "a status counted as data": "| Status | Count |\n|---|---|\n| FAILED | 12 |\n| DONE | 900 |\n\nVerdict: PASS",
+    "columns that count": "| Check | PASS | FAIL |\n|---|---|---|\n| rows | 9 | 0 |",
+    "red on base": "| Case | Base | Head |\n|---|---|---|\n| lost reply | FAIL | PASS |",
+    "a mutant": "| Case | Result | Fails without the change |\n|---|---|---|\n| lost reply | PASS | FAILED on base |",
+    "a list of what was not covered": "Verdict: PASS\nNot covered: BLOCKED cards, none in the data",
+    "a label that names blocked steps": "Blocked steps: PASS, no step is added",
+    "an arrow": "Verdict: FAIL -> PASS",
+    "a later row on this head": f"| Read | Result |\n|---|---|\n| members | FAIL |\n\nThe members read, repaired: PASS on head {OWN_HEAD[:9]}",
+    "a later verdict on this head": "Verdict: FAIL, two rows\n\nVerdict: PASS on this head, read again after the fix",
+}
+for own_name, own_text in OWN_CLEAN.items():
+    for own_heading in ("Prod data", "Regression check"):
+        check(own_heading not in own_rows(f"## {own_heading}\n\n{own_text}\n"), f"{own_heading} refused {own_name}")
+for own_name, own_text in {"a later PASS on another commit": f"Verdict: FAIL\n\nVerdict: PASS on {OWN_OLD[:9]}, read again", "a later PASS that names no commit": "Verdict: FAIL\n\nVerdict: PASS",
+                           "a repair on another commit": f"Verdict: FAIL before the fix, PASS on {OWN_OLD[:9]}", "a PASS before the failure": "Verdict: PASS on this head\n\nVerdict: FAIL",
+                           "a failure after the repair": "Verdict: FAIL before the fix, PASS after, FAIL on the last read",
+                           "a PASS for somebody else": "Verdict: FAIL for guests, PASS for members", "a PASS still to come": "Verdict: FAIL, fixed later, would PASS", "one repair for two failures": "Members: FAIL\nGuests: FAIL\nRepaired and read again: PASS on this head"}.items():
+    check("Prod data" in own_rows(f"## Prod data\n\n{own_text}\n"), f"{own_name} closed a failure")
+# The last verdict of a row or line counts, not every word in it.
+OWN_ENDS = {
+    "FAIL": ("Rollback: UNTESTED", "Merge train: PASS, but rollback FAILED", "Happy path: broken, double charge", "Happy path: does not work", "Happy path: PASS on iOS, FAIL on Android",
+             "Wrong recipient: PARTIAL, not checked", "3 of 40 accounts FAIL the new rule.", "The replay did not pass: 3 accounts lose access", "Failed: 3 of 40",
+             "| Cohort | Result |\n|---|---|\n| old | \u274c |", "| Cohort | Result |\n|---|---|\n| old | KO, 3 FAIL of 40 |", "| Cohort | Count | Notes |\n|---|---|---|\n| old | 3 | FAIL: loses access |",
+             "| State | iOS | Android |\n|---|---|---|\n| empty | FAIL | PASS |", "| Case | Verdict | Notes |\n|---|---|---|\n| old | PASS | FAIL: loses access |",
+             "| State | Verdict |\n|---|---|\n| empty | MATCH, FAIL on Android |", "| Check | Status |\n|---|---|\n| replay | failed |", "Wrong recipient: BLOCKED, no second account"),
+    "PASS": ("FAIL: 0 of 40 accounts", "Failed: 0", "Failed: none", "Unverified: none", "Failure re-enacted: FAIL without the change, PASS with it",
+             "Failure re-enacted: FAILED charge is refunded once, PASS", "Failure re-enacted: Failed. The card is declined and the person is told; PASS",
+             "Wrong recipient: blocked, a stranger gets 403. PASS", "Wrong recipient: BLOCKED with 403, PASS", "Wrong recipient: BLOCKED (403) for a stranger",
+             "| Case | Outcome | Verdict |\n|---|---|---|\n| card declined | FAILED (expected) | PASS |", "| Case | Status in the shop | Verdict |\n|---|---|---|\n| card declined | failed | PASS |",
+             "| Payment | Status |\n|---|---|\n| one | failed |\n\nVerdict: PASS, failed payments stay failed", "| Abuse | Result | Verdict |\n|---|---|---|\n| another reads it | BLOCKED by the rule | PASS |"),
+}
+for own_end, own_texts in OWN_ENDS.items():
+    for own_text in own_texts:
+        for own_heading in ("Value safety", "Prod data"):
+            check((own_heading in own_rows(f"## {own_heading}\n\n{own_text}\n")) == (own_end == "FAIL"), f"{own_heading} did not read {own_end} from {own_text!r}")
+for own_text, own_held in (("| Abuse | Result |\n|---|---|\n| another reads it | Blocked |", False), ("Wrong recipient: blocked for a stranger", False), ("Wrong recipient: Blocked, no test account", True)):
+    check(("Value safety" in own_rows(f"## Value safety\n\n{own_text}\n")) == own_held, f"Value safety misread {own_text!r}")
+check(own_rows("## Review\n\nSecurity reader: verdict FIX\n") == ["Security"], "a security reader's FIX passed")
+check([gate.failing_rows(f"| File | Evidence | Verdict |\n|---|---|---|\n| a.py | {own_a} | {own_b} |") for own_a, own_b in (("FAILED (expected)", "PASS"), ("the first run ended in FAIL", "PASS"), ("same", "FAIL"), ("REGRESSED on x", ""))]
+      == [[], [], [" a.py "], [" a.py "]], "a row of the Regression check is not read by its verdict")
+check(own_rows(f"## Prod data\n\nVerdict: FAIL before the fix, PASS on {OWN_OLD[:9]}\n", carry=lambda named: True) == [], "a carried head did not close a failure")
+check([r for r in gate.check_installed_builds("Old build 1.4.1 against the new backend: BLOCKED, no phone", False, ()) if isinstance(r, gate.Seen)], "a blocked old build is no seen failure")
+# Seen to fail, or only not proven: his own merge order goes past the second (bin/merge_record.py trouble), an agent past neither.
+check([type(r).__name__ for r in gate.check_installed_builds("Old build 1.4.1 against the new backend: BLOCKED, no phone", False, ()) if isinstance(r, gate.Seen)] == ["Unproven"],
+      "an old build nobody walked reads as one that failed")
+for own_said in ("BLOCKED", "NOT VERIFIED", "FAIL", "BLOCKED: the refund test failed", "3 members charged twice | BLOCKED", "FAIL |\n| refund | 1 | PASS on ab12cd3 | BLOCKED"):
+    own_got = [type(r).__name__ for r in gate.check_own_verdicts({"Prod data": f"| Cohort | Count | Result |\n|---|---|---|\n| members | 12 | {own_said} |\n"}, "", [], OWN_HEAD)]
+    check(own_got == ["Seen"], f"Prod data {own_said!r} is {own_got}")
+for own_said, own_kind in ((", not walked.", "Unproven"), (", the walk on a Mac is queued and has not run.", "Unproven"), (", the walk on the Mac is not finished", "Unproven"), ("", "Unproven"),
+                           (", the old app crashes at checkout", "Seen"), (", not walked: it crashed at checkout", "Seen"), (", no phone, and the refund fails", "Seen")):
+    own_got = [type(r).__name__ for r in gate.check_installed_builds(f"Old build 1.4.1 against the new backend: BLOCKED{own_said}", False, ()) if isinstance(r, gate.Seen)]
+    check(own_got == [own_kind], f"an old build BLOCKED{own_said!r} is {own_got}, not {own_kind}")
+own_deploy = "Old build 1.4.1 against the new backend: BLOCKED, no phone\n"
+own_blocked = [gate.Unproven("Deploy safety: an installed build was not walked (BLOCKED, no phone)")]
+check(gate.check_own_verdicts({"Deploy safety": own_deploy}, "", own_blocked, OWN_HEAD) == [], "one old build nobody walked opens two rows")
+check([type(r).__name__ for r in gate.check_own_verdicts({"Deploy safety": own_deploy + "\n| Step | Result |\n|---|---|\n| rollback of the migration | FAIL |\n"}, "", own_blocked, OWN_HEAD)] == ["Seen"],
+      "an old build nobody walked hides the FAIL beside it")
+# What stands beside it reads as it would without the line of the old build: the same rows, whatever its words.
+for own_beside in ("Rollback: revert the commit if errors rise.\n", "Waits for the new build: none\n", "Refund: PASS\n"):
+    check(gate.check_own_verdicts({"Deploy safety": own_deploy + own_beside}, "", own_blocked, OWN_HEAD) == [], f"{own_beside!r} holds beside a build nobody walked")
+for own_beside in ("Old build 1.5.0 against the new backend: PASS, renewal FAILED\n", "Refund: BLOCKED, wrong total\n", "Migration on a copy: BLOCKED\n",
+                   "Migration on a copy: BLOCKED, 3 rows vanished\n", "\n| Flow | Result |\n|---|---|\n| sign-in | BLOCKED, old members cannot sign in |\n\n",
+                   "Renewal: NOT VERIFIED, total 12 instead of 10\n", "Rollback: PARTIAL, 40 of 90 orders restored\n"):
+    check(gate.check_own_verdicts({"Deploy safety": own_beside}, "", [], OWN_HEAD) != [], f"{own_beside!r} alone opens no row")
+    for own_text in (own_beside + own_deploy, own_deploy + own_beside):
+        own_got = [type(r).__name__ for r in gate.check_own_verdicts({"Deploy safety": own_text}, "", own_blocked, OWN_HEAD)]
+        check(own_got == ["Seen"], f"an old build nobody walked hides {own_beside!r}: {own_got}")
+for own_line in ("Rollback FAILED. Old build 1.4.1 against the new backend: BLOCKED, no phone", "| Old build 1.4.1 against the new backend: BLOCKED, no phone | refund FAILED |"):
+    check([type(r).__name__ for r in gate.check_installed_builds(own_line, False, ()) if isinstance(r, gate.Seen)] == ["Seen"], f"{own_line!r} reads as a walk nobody did")
+check([type(r).__name__ for r in gate.check_installed_builds("Old build 1.4.1 against the new backend: BLOCKED, the walk on refund charged twice was not finished", False, ()) if isinstance(r, gate.Seen)] == ["Seen"],
+      "a failure inside the reason reads as a walk nobody did")
+
+OWN_PRICE = "### Price match\n\n| Cohort | Displayed | Submitted | Provider line item | Verdict |\n|---|---|---|---|---|\n| new | 10 | 10 | 10 | {} |\n"
+# At these four places one word opens the row, as it always did. The reading of the sentence only says whether it is a seen failure.
+FAIL_TEXTS = {
+    "str": ("FAIL: 403 for the owner", "FAIL 403 for the owner", "FAILED with a declined card, PASS with a good card", "FAIL with a real card. Typecheck PASS",
+            "FAIL, rerun PASS on a simulator", "FAIL on base and head", "would FAIL for guests", "should FAIL when the card is declined, PASS", "FAILED without the flag",
+            "FAIL as expected, PASS", "FAIL on the old build, PASS on the new", "FAIL without a coupon", "cannot FAIL", "no FAIL, one timeout", "0 FAIL",
+            "FAIL: 0 of 40 accounts", "FAILED-over once, PASS", "FAIL then PASS after the fix", "FAIL -> PASS", "FAIL on main too", "PASS, never FAILED"),
+    "Seen": ("FAIL", "PASS on iOS, FAIL on Android", "FAIL for guests, PASS for members",
+             "2 of 5 FAIL, 3 PASS on iOS", "FAILED for 3 of 9 accounts, PASS for the rest", "PASS, but the refund FAILS"),
+    None: ("PASS", "a failed read keeps the last plan, PASS", "PASS 3/3"),
+}
+FAIL_PLACES = {
+    "Regression check: a row records FAIL": (re.compile(r"\b(?:FAIL|REGRESSED)\b"), lambda said: gate.check_regression(
+        f"| File | Base-vs-head evidence | Verdict |\n|---|---|---|\n| a.py | same | {said} |\n", ["a.py"], False, OWN_HEAD)),
+    "Value safety: a line records a FAIL": (re.compile(r"\bFAIL(?:ED|S)?\b"), lambda said: gate.check_value_safety(f"Happy path: PASS\nWrong recipient: {said}\n", True, OWN_HEAD)),
+    "Price match: a row records a FAIL": (re.compile(r"\bFAIL"), lambda said: gate.check_price_match(OWN_PRICE.format(said), OWN_HEAD)),
+    "Test matrix: the Real-environment walk records a FAIL": (re.compile(r"\bFAIL"), lambda said: gate.check_body(
+        f"## Test matrix\n\nTier: Standard\n\nReal-environment walk: {said}\n", "", 0, head=OWN_HEAD)),
+}
+for fail_place, (fail_word, fail_read) in FAIL_PLACES.items():
+    for fail_kind, fail_texts in FAIL_TEXTS.items():
+        for fail_text in fail_texts:
+            fail_got = [type(r).__name__ for r in fail_read(fail_text) if r == fail_place]
+            check(bool(fail_got) >= bool(fail_word.search(fail_text)), f"{fail_place}: passed {fail_text!r}")
+            check(fail_got in ([], [fail_kind]), f"{fail_place}: {fail_text!r} is {fail_got}, not {fail_kind}")
+check([type(r).__name__ for r in gate.check_regression("| File | Base | Verdict |\n|---|---|---|\n| a.py | FAIL | PASS |\n", ["a.py"], False) if "records FAIL" in r] == ["str"],
+      "a FAIL in a base column is no open row")
+
 # Existing fixtures below model HTML only for media/image rows. Supply their successfully rendered
 # table tags; the negative renderer controls above intentionally use the original gate unchanged.
 check_body_with_real_html = gate.check_body
@@ -51,7 +185,7 @@ def fixture_body(body, body_html, *args, **kwargs):
     kwargs.setdefault('sensitive', False)  # Existing fixtures model pre-publication PRs.
     from outbound_message import markdown_table_count
     rows=check_body_with_real_html(body, body_html + '<table></table>' * markdown_table_count(body), *args, **kwargs)
-    return rows if kwargs['sensitive'] else gate.result_rollout(rows,'2000-01-01T00:00:00Z',1700000000,1700000000)[0]
+    return rows if kwargs['sensitive'] else gate.result_rollout(rows,'2000-01-01T00:00:00Z',1700000000,1700000000,1700000000)[0]
 gate.check_body = fixture_body
 
 
@@ -243,7 +377,8 @@ RUNS = ("## Verification runs (head abc1234)\n\n"
         "Playback: PASS; browser Chrome 142; control PASS; currentTime 0 to 1; sha256 0000000000000000000000000000000000000000000000000000000000000000; base abc1234; head abc1234; https://github.com/user-attachments/assets/11111111-1111-1111-1111-111111111111\n\nFindings: none\n"
         "Fixed during review: none\nNot covered: AFFECTED: isolated static fixture only. UNCHANGED: isolated static fixture only.\n"
         "Sources: https://playwright.dev/docs/videos\n\nMobile 390x844 comparison.\n\n" + ATTACH + "\n")
-PASSING = PASSING.replace("## Screenshots\n", RUNS + "\n## Screenshots\n", 1)
+PHONES_OK = "Phones checked: 320x568, 360x640, 375x667, 390x844, 402x874, 430x932 in WebKit and Chromium; 2 states; 96 taps; 0 of 24 rows failing; moved: none"
+PASSING = PASSING.replace("## Screenshots\n", RUNS + "\n## Screenshots\n" + PHONES_OK + "\n\n", 1)
 HTML = ('<h2>TLDR</h2><video controls src="review.mp4"></video><details open=""><summary>video</summary></details><a href="#"><img '
         'src="https://private-user-images.githubusercontent.com/1/settings.png" width="800" alt="Settings"></a>')
 
@@ -1154,7 +1289,7 @@ def fixture_product_plan(repo, stub, git):
         'guarded_rollback.github=fixture\n'
         'import obligations\n_original_epoch=obligations.product_rollout_epoch\n'
         'def fixture_epoch(*args,**kwargs):\n'
-        ' return 4102444800 if str(kwargs.get("marker","")).startswith(("REVIEW_RESULT_SCHEMA","STAGE_RESULT_SCHEMA")) else _original_epoch(*args,**kwargs)\n'
+        ' return 4102444800 if str(kwargs.get("marker","")).startswith(("REVIEW_RESULT_SCHEMA","STAGE_RESULT_SCHEMA","GATE_LINES_SCHEMA","PHONES_LINE_SCHEMA")) else _original_epoch(*args,**kwargs)\n'
         'obligations.product_rollout_epoch=fixture_epoch\n')
     git('commit','-q','--allow-empty','-m','feature')
     (stub/'first').write_text(git('rev-parse','HEAD'))
@@ -1660,6 +1795,21 @@ check(gate.check_mobile("## Screenshots\n" + DESK.replace("before and after", "b
       "phone-named media must pass the mobile check")
 check(gate.check_mobile("No mobile surface: a desktop Chrome extension does not run in mobile Chrome.\n" + DESK + "\n" + CLIP) == [],
       "a stated reason must pass the mobile check")
+for name, line, said in (("the whole line", PHONES_OK, ""), ("a named shift", PHONES_OK.replace("moved: none", "moved: Pay moved 84px down (taller headline)"), ""),
+                         ("a new screen", PHONES_OK.replace("moved: none", "moved: new screen"), ""), ("no line", "", "no 'Phones checked:' line"),
+                         ("a size left out", PHONES_OK.replace("320x568, ", ""), "sizes missing: 320x568"), ("one engine", PHONES_OK.replace("WebKit and ", ""), "both owed"),
+                         ("no tap", PHONES_OK.replace("96 taps", "0 taps"), "no control was tapped"), ("a failing row", PHONES_OK.replace("0 of 24", "2 of 24"), "2 failing"),
+                         ("no result", PHONES_OK.replace("0 of 24 rows failing; ", ""), "how many rows fail"), ("a shift nobody named", PHONES_OK.replace("moved: none", "moved: Pay moved 84px down (NOT NAMED)"), "nobody named why"),
+                         ("no comparison", PHONES_OK.replace("moved: none", "moved: not compared"), "not compared with main"),
+                         ("two simulators", "Phones checked: native 375x667, 402x874; 31 taps; 0 failing; moved: none", ""), ("bold words", "**Phones checked:** native 375x667, 402x874; 31 taps; 0 failing; moved: none", ""),
+                         ("a text fault main has too", PHONES_OK.replace("moved: none", 'text faults from before: text on 2 lines inside its tag or button: "Save 50%"; moved: none'), ""), ("one simulator", "Phones checked: native 402x874; 31 taps; 0 failing; moved: none", "two simulator sizes")):
+    _phone_rows = gate.check_small_phones("## Screenshots\n" + DESK + "\n" + line + "\n")
+    check((_phone_rows == []) if not said else len(_phone_rows) == 1 and said in _phone_rows[0], f"small phones, {name}: {_phone_rows}")
+check(gate.check_small_phones("No mobile surface: an extension.\n" + DESK) == [] and gate.check_small_phones("No visible change.") == [], "a body with no phone surface owes no phone line")
+_owed = ["Small phones: no 'Phones checked:' line; run it", "Small phones: 2 failing; run it"]
+check(gate.evidence_waiver(_owed, "", True) == (_owed[1:], _owed[:1]), "his merge order covers a missing line, never a failing control")
+check(gate.result_rollout(_owed, "2026-12-01T00:00:00Z", 1, 1, 1900000000) == ([], _owed) and gate.result_rollout(_owed, "2026-12-01T00:00:00Z", 1, 1, 1) == (_owed, []),
+      "the small-phones line binds PRs opened after its landing")
 check(gate.check_mobile("## Summary\nNo visible change.") == [], "a body with no media needs no mobile evidence")
 
 # Phone images at phone width, sized by pr-evidence.py (2026-12-03: "the mobile ones are too wide").
@@ -2541,7 +2691,7 @@ def test_main_cannot_pass_an_unjudged_or_flagged_head():
     from contextlib import redirect_stdout
     for state,want in [('clear',0),('hold',1),('review',1)]:
         with patch.object(sys,'argv',['pr-landing-gate.py','--repo','fixture/project','--pr','42']), \
-             patch.object(gate,'fetch',return_value=(PASSING,HTML,0,(),False,'a'*40,False,(),'change','2026-12-01T00:00:00Z')), \
+             patch.object(gate,'fetch',return_value=(PASSING,HTML,0,(),False,'a'*40,False,(),'change','2026-12-01T00:00:00Z',{})), \
              patch.object(gate,'fetch_comments',return_value=('author',[])),patch.object(gate,'gh_lines',return_value=[]), \
              patch.object(gate,'viewer',return_value='author'),patch.object(gate,'check_body',return_value=[]), \
              patch.object(gate,'check_evidence_comments',return_value=[]),patch.object(gate,'check_before_base',return_value=[]), \
@@ -2556,6 +2706,201 @@ def test_main_cannot_pass_an_unjudged_or_flagged_head():
                 gate.record_result('fixture/project',42,'a'*40,[])  # a place it cannot write changes no verdict
         check(result==want,'main passed finish-line state '+state)
         check([(r['repo'],r['pr'],r['head'],r['result']) for r in left]==[('fixture/project',42,'a'*40,'FAIL' if want else 'PASS')],f'the run left {left}')
+
+
+def test_a_member_suggestion_waits_for_his_word():
+    asked = []
+    def ordered(repo, pr, root=None, head=None, classes=True):
+        asked.append(classes)
+        return word
+    for branch, marked, listed, word, want in [
+            ("sre-wish/12-map", False, 1, False, 1), ("fix/map", True, 3, False, 1),  # the trailer under another branch name
+            ("sre-wish/12-map", True, 1, True, 0), ("fix/map", False, 3, False, 0), ("fix/sre-wish/x", False, 3, False, 0),
+            ("fix/map", False, 250, False, 1)]:
+        with patch.object(gate, "merge_ordered", ordered):
+            got = gate.his_word_failures("fixture/project", 42, "a" * 40, branch, marked, listed)
+        check(len(got) == want, f"{branch} marked={marked} commits={listed} word={word}: {got}")
+        check(not gate.evidence_waiver(got, PASSING, True)[1], "a merge order for evidence waived the need for his own word")
+    check(asked and not any(asked), "a standing class of change was asked for a member's suggestion")
+    if shutil.which("jq"):
+        rows = [dict(sha=str(n), commit=dict(message=m)) for n, m in enumerate((
+            "feat: map\n\nSRE-Wish: 12", "feat: map\n\n  sre-wish : 12", "docs: about the SRE-Wish: line", "fix: map"))]
+        out = subprocess.run(["jq", "-r", gate.COMMITS_JQ], input=json.dumps(rows), text=True, capture_output=True)
+        check(out.stdout.split("\n")[:4] == ["0 wish", "1 wish", "2", "3"], f"the commit marks read {out.stdout!r} {out.stderr}")
+
+
+def check_money_and_gate_lines():
+    """The Money line, the armed after-deploy check, the checked no-surface line and the bot footer (24 Dec 2026)."""
+    def patch_of(*added, removed=()):
+        return "@@ -1 +1 @@\n" + "".join("-" + x + "\n" for x in removed) + "".join("+" + x + "\n" for x in added)
+
+    copy = {"web/app/paywall/card.tsx": patch_of('<p>Cancel any time you like</p>', removed=['<p>Cancel anytime</p>'])}
+    money = lambda body, patches: gate.check_money(body, patches)  # noqa: E731
+    check(money("Effect on nobody.", copy) and money("", copy)[0].startswith("Money: the diff changes price"),
+          "a copy fix on a paywall page asked for no Money line")
+    for name, patches in (("a price amount", {"api/first-offer.ts": patch_of("const GIFT_AMOUNT = 4999;")}),
+                          ("a price in a sent text", {"api/mail.ts": patch_of('subject: "Now $99 a year for everyone",')}),
+                          ("an upgrade label", {"web/app/you.tsx": patch_of('<Button>Upgrade your plan</Button>')}),
+                          ("copy of an upgrade prompt", {"api/ui-text/en/you.ts": patch_of('"you.kind": "Upgrade",')}),
+                          ("a link drawn on an offer screen", {"web/app/pay/plus-offer.tsx": patch_of("<CloseLayer web={web}>")}),
+                          ("an unreadable paywall diff", {"web/app/paywall/big.tsx": None})):
+        check(money("", patches), "no Money line was asked for " + name)
+    quiet = {"a test": {"web/app/paywall/card.test.tsx": patch_of('<p>Pay $99 a year</p>')},
+             "a doc": {"docs/paywall.md": patch_of("Pay $99 a year")},
+             "CI": {".github/workflows/paywall.yml": patch_of("name: paywall $99 a year")},
+             "a fixture": {"api/checkout-fixture.json": patch_of('"amount": 100.0,')},
+             "a migration": {"db/1_price.sql": patch_of("unit_amount = 4999")},
+             "a team admin page": {"admin-site/web/Upgrade.tsx": patch_of('<p>Upgrade prompts seen today</p>')},
+             "another firm's offers": {"web/app/card-offers/list.tsx": patch_of('<p>Your bank offers</p>')},
+             "a moved line": {"web/app/paywall/a.tsx": patch_of(removed=['<p>Cancel anytime today</p>']),
+                              "web/app/paywall/b.tsx": patch_of('<p>Cancel anytime today</p>')},
+             "plumbing on a selling screen": {"web/app/paywall/card.tsx": patch_of("const seen = saw(id);")},
+             "a webhook's plumbing": {"api/stripe-webhook/index.ts": patch_of("const id = event.id;")},
+             "a reworded line that keeps its upgrade": {"web/app/you.tsx": patch_of('<p>Upgrade to see every seat</p>',
+                                                        removed=['<p>Upgrade to see all seats</p>'])}}
+    for name, patches in quiet.items():
+        check(not money("", patches), f"a Money line was asked for {name}: {money('', patches)}")
+    read = "Money: LTV:CAC 3.1 https://example.com/ltv; revenue per user 12.40 [query](https://example.com/q)"
+    later = "Money: not yet, because the page is new; read on 2 Jan (paywall buyers a week)"
+    bare = "Money: not yet, because the page is new; read on 2027-01-02"
+    effect = "Effect: +2 buyers a week (40 a week x 5% x 10% lift)"
+    for name, line in (("the measured form", read), ("the bold form", read.replace("Money:", "**Money:**")),
+                       ("the not-yet form", later), ("not yet beside an Effect line", bare + "\n" + effect)):
+        check(not money(line, copy), f"{name} was refused: {money(line, copy)}")
+    for name, line in (("no link", "Money: LTV:CAC 3.1; revenue per user 12.40"),
+                       ("no number but the link's", "Money: LTV:CAC good https://example.com/q1; revenue per user up https://example.com/q2"),
+                       ("one of the two", "Money: LTV:CAC 3.1 https://example.com/ltv"),
+                       ("not yet with no date", "Money: not yet, because the page is new (paywall buyers)"),
+                       ("not yet with no number it moves", bare), ("a line in a code block", "```\n" + later + "\n```")):
+        check(money(line, copy) != [], "a Money line with " + name + " passed")
+
+    armed = lambda deploy, changed=("src/a.ts",), more="": gate.check_after_deploy(  # noqa: E731
+        "## Deploy TLDR\n\n1. Merge.\n" + deploy + "\n" + more, changed)
+    check(armed("") and armed("")[0].startswith("After-deploy check:"), "a runtime change with nothing checked passed")
+    check(armed("2. Smoke: none") and armed("2. Smoke: not needed for this one"), "'Smoke: none' counted as a check")
+    check(armed("2. No smoke: small"), "a one-word reason counted")
+    check(not armed("2. Smoke: open Settings and read the new limit"), "a Smoke step was not read")
+    check(not armed("2. No smoke: the job runs once a year and logs nothing"), "a written reason was refused")
+    check(not armed("", more="Acceptance plan: product-" + "a" * 32), "a frozen plan was not an armed check")
+    check(not armed("", ("docs/a.md", "src/a.test.ts", ".github/workflows/ci.yml", ".claude/settings.json")),
+          "a PR with no runtime effect was asked for a check")
+
+    claim = "## Screenshots\nNo visible surface: refactor only. Checked outputs: the settings page, identical\n"
+    surface = lambda patches, body=claim: gate.check_surface_claim(body, patches)  # noqa: E731
+    for name, patches in (("a template", {"mail/templates/a.html": patch_of("<b>Hi</b>")}),
+                          ("a style", {"web/a.css": patch_of("color: red;")}),
+                          ("UI words", {"web/a.tsx": patch_of('<p>Saved for later</p>')}),
+                          ("a server-sent answer", {"api/answer.py": patch_of('return "No seats left on that day"')}),
+                          ("a picture", {"web/public/hero.png": None})):
+        check(surface(patches) and gate.FALSE_SURFACE in surface(patches)[0], "a false no-surface line passed for " + name)
+    for name, patches in (("a rename in code", {"web/a.tsx": patch_of('const next = load(id);', removed=['const row = load(id);'])}),
+                          ("moved words", {"web/a.tsx": patch_of(removed=['<p>Saved for later</p>']),
+                                           "web/b.tsx": patch_of('<p>Saved for later</p>')}),
+                          ("metric math", {"api/rate.py": patch_of("rate = sales / max(walls, 1)")}),
+                          ("a log line", {"api/a.ts": patch_of('console.log("read all the rows now");')}),
+                          ("a lower-case query", {"api/a.py": patch_of('q = "select case when seen then the row from seats"')}),
+                          ("a check of a query", {"ops/a.sqlcheck.ts": patch_of('it("members who were seen stay quiet", run);')}),
+                          ("a test only", {"web/a.test.tsx": patch_of('<p>Saved for later</p>')})):
+        check(not surface(patches), f"a true no-surface line failed for {name}: {surface(patches)}")
+    answer = {"api/answer.ts": patch_of('return "No seats left on that day";')}
+    named = claim + "Not shown to anyone: api/answer.ts (only the retry queue reads it)\n"
+    check(not surface(answer, named), "a named server string still failed")
+    check(surface(answer, claim + "Not shown to anyone: other.ts (only the retry queue reads it)\n"), "naming another file cleared it")
+    check(surface({"web/a.tsx": patch_of('<p>Saved for later</p>')},
+                  claim + "Not shown to anyone: web/a.tsx (only the retry queue reads it)\n"), "a UI file was named away")
+    check(not surface(answer, "## Screenshots\n<img src=\"https://example.com/a.png\">\n"), "posted pictures were judged a claim")
+    check(surface(answer, "## Screenshots\nsee runs\n\n## Verification runs\nDoes not apply: no journey of a person changed\n")[0]
+          .startswith("Verification runs:"), "the claim under Verification runs was not read")
+
+    # A CI bot's footer at the end of the last section is no picture of the change.
+    bare_claim = PASSING.split("## Screenshots")[0].split("## Verification runs")[0] + "## Screenshots\nNo visible surface: refactor.\n"
+    rows = check_body_with_real_html(bare_claim + "\n" + BADGE, HTML, 0, sensitive=False)
+    check(any(r.startswith("Screenshots: a no-surface") for r in rows), f"the bot footer counted as a picture: {rows}")
+    check(not any(r.startswith("Verification runs: no scenario") for r in rows), "the bot footer made the change visible")
+
+    whole = lambda **kw: check_body_with_real_html(  # noqa: E731
+        PASSING, HTML, 0, changed=("web/app/paywall/card.tsx",), **kw)
+    rows = whole(patches=copy)
+    check(any(r.startswith("Money:") for r in rows), "the body check does not ask for the Money line")
+    check(not any(r.startswith("Money:") for r in whole()), "a caller with no diff was asked for a Money line")
+    rows = check_body_with_real_html(bare_claim + "Checked outputs: the settings page, identical\n", HTML, 0,
+                                     sensitive=False, patches={"web/a.tsx": patch_of('<p>Saved for later</p>')})
+    check(any(gate.FALSE_SURFACE in r for r in rows), f"the body check does not read a no-surface line against the diff: {rows}")
+
+    new = ["Money: x", "After-deploy check: y", "Screenshots: " + gate.FALSE_SURFACE + ": z"]
+    old_kept, old_notes = gate.result_rollout(new, "2026-12-01T00:00:00Z", 1, 1, 1900000000)
+    check(old_kept == [] and old_notes == new, "an older PR is bound by the new rows")
+    fresh_kept, fresh_notes = gate.result_rollout(new, "2026-12-01T00:00:00Z", 1, 1, 1)
+    check(fresh_kept == new and fresh_notes == [], "a PR opened after the landing is not bound")
+
+    rows = ["Money: x", "After-deploy check: y", "Deploy safety: z"]
+    kept, waived = gate.evidence_waiver(rows, PASSING, True)
+    check(waived == rows[:2] and kept == rows[2:], f"his merge order did not cover the two text lines: {kept} {waived}")
+    check(gate.evidence_waiver(rows, PASSING, False) == (rows, []), "a text line was waived with no order")
+
+    check(gate.parse_patches(["a", "b", "c"], ['{"filename":"a","patch":"@@ x"}', '{"filename":"b","status":"renamed"}', "c"])
+          == {"a": "@@ x", "b": "", "c": None}, "the patches were not read")
+
+    # main prints the waived text line and opens its row; the evidence line is printed as before.
+    import io
+    from contextlib import redirect_stdout
+    import obligations
+    out, opened = io.StringIO(), []
+    with patch.object(sys, "argv", ["pr-landing-gate.py", "--repo", "fixture/project", "--pr", "42"]), \
+         patch.object(gate, "fetch", return_value=(PASSING, HTML, 0, (), False, "a" * 40, False, (), "change",
+                                                   "2026-12-01T00:00:00Z", {})), \
+         patch.object(gate, "fetch_comments", return_value=("author", [])), patch.object(gate, "gh_lines", return_value=[]), \
+         patch.object(gate, "viewer", return_value="author"), patch.object(gate, "check_body", return_value=["Money: none"]), \
+         patch.object(gate, "check_evidence_comments", return_value=[]), patch.object(gate, "check_before_base", return_value=[]), \
+         patch.object(gate, "merge_ordered", return_value=True), patch.object(gate, "carry_for", return_value=None), \
+         patch.object(gate, "result_rollout", side_effect=lambda m, c: (m, [])), \
+         patch.object(gate, "finish_line_failures", return_value=[]), \
+         patch.object(obligations, "product_gate_not_applicable", return_value="fixture"), \
+         patch.object(obligations, "open_missing_line", side_effect=lambda *a: opened.append(a[1:]) or "after-merge-42-x"), \
+         redirect_stdout(out):
+        code = gate.main()
+    check(code == 0 and opened == [("fixture/project", 42, "Money")] and "WAIVED fixture/project#42 Money: none" in out.getvalue()
+          and "row after-merge-42-x" in out.getvalue(), f"the waived Money line opened no row: {code} {opened} {out.getvalue()}")
+
+
+check_money_and_gate_lines()
+
+test_a_member_suggestion_waits_for_his_word()
+
+def test_a_stacked_pr_is_judged_on_its_own_files():
+    listed = ["bot/wishes.py", "web/pay.tsx", "web/old.tsx", "web/new.tsx"]
+    def files_of(base="feature/base", ahead=("bot/wishes.py", "server/base.py"), error=None, default="main", below=("server/base.py",)):
+        asked = []
+        def lines(*args):
+            asked.append(args[1])
+            if "/compare/" in args[1]:
+                if error:
+                    raise error
+                return [f for f in (ahead if args[1].endswith("b" * 40) else below) if f != "web/old.tsx" or "previous_filename" in args[-1]]  # GitHub names the old file only there
+            if "/files" in args[1]:
+                return [json.dumps(dict(filename=f, status="modified", patch="+x")) for f in listed] if "tojson" in args[-1] else list(listed)
+            return []
+        data = dict(body="", head=dict(sha="b" * 40), base=dict(ref=base, repo=dict(default_branch=default)))
+        threads = dict(data=dict(repository=dict(pullRequest=dict(reviewThreads=dict(nodes=[], pageInfo=dict(hasNextPage=False))))))
+        with patch.object(gate, "gh", side_effect=lambda *a: threads if a[1] == "graphql" else data), \
+             patch.object(gate, "gh_lines", side_effect=lines), patch.object(gate, "ships_native_app", return_value=False), \
+             patch.object(gate, "reaches_installed_builds", side_effect=lambda changed, *a: sorted(changed)):
+            got = gate.fetch("fixture/project", 42)
+        return got[3], got[7], got[4], sorted(got[10]), [a for a in asked if "/compare/" in a]
+    own = ["bot/wishes.py"]
+    check(files_of() == (own, own, own, own, ["repos/fixture/project/compare/main..." + end for end in ("b" * 40, "feature%2Fbase")]), f"a stacked PR kept its base's files: {files_of()}")
+    everything = (listed, listed, sorted(listed), sorted(listed))
+    check(files_of(base="main") == (*everything, []), "a PR on the default branch keeps every file and asks nothing")
+    check(files_of(error=RuntimeError("HTTP 502"))[:4] == everything, "an unread comparison leaves nothing out")
+    check(files_of(ahead=["bot/wishes.py"] * 300)[:4] == everything, "a comparison at GitHub's limit may be cut and leaves nothing out")
+    check(files_of(below=["server/base.py"] * 300)[:4] == everything, "the base's comparison may be cut too")
+    check(files_of(below=("web/pay.tsx",))[1] == ["bot/wishes.py", "web/pay.tsx"], "a PR that takes back its base's own change is judged on that file")
+    check(files_of(default="")[:4] == everything, "an unknown default branch leaves nothing out")
+    check(files_of(ahead=("web/old.tsx", "web/new.tsx"))[1] == ["web/old.tsx", "web/new.tsx"], "both names of a renamed file stay")
+    check(files_of(default="release/next")[4][0].startswith("repos/fixture/project/compare/release%2Fnext..."), "a branch name with a slash is one part")
+
+
+test_a_stacked_pr_is_judged_on_its_own_files()
 
 test_main_cannot_pass_an_unjudged_or_flagged_head()
 

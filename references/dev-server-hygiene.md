@@ -603,6 +603,11 @@ slot on its owner's next `run`. Keep shut-down simulators, derived data and cach
 If an older lease schema is reported, run `python3 ~/.agents/bin/local-capacity.py migrate` to
 upgrade that receipt under lock before any new admission; the owner and child identity remain held.
 
+DO start every command over a minute from a Codex session on Linux as the one command of its call, under
+`python3 ~/.agents/bin/local-capacity.py run --owner <session-id> -- <cmd>`:
+Codex stops a bare command when it retires the thread that started it ([issue 46702](https://github.com/openai/codex/issues/46702)),
+at a random moment and with exit 143. `run` drops that and ends with Codex itself. TEST: `thread-safe-run` rows show `stopped` 0.
+
 DO stop a native run by sending SIGTERM to its `run` supervisor, the `pid=` on `status`'s `holder=` line:
 it terminates its own command group. DON'T kill only the wrapper scripts or the parent of `xcodebuild`;
 the build process reparents, keeps running with no parent and keeps the lease. When the holder reads
@@ -678,6 +683,17 @@ python3 ~/.agents/bin/local-capacity.py stack-acquire --owner <session-id> --wor
 python3 ~/.agents/bin/local-capacity.py stack-release --workspace "$(git rev-parse --show-toplevel)"
 ```
 
+DO start a stack Simon will test on with `stack-start`: it takes the lease with its keep marker (4 hours,
+`STACK_TEST_KEEP_HOURS`; `--keep-hours <n>` for longer) BEFORE the start command runs, so no sweep can stop it while he
+tests, and gives a new lease back when the start fails:
+
+```sh
+python3 ~/.agents/bin/local-capacity.py stack-start --owner <session-id> --workspace "$(git rev-parse --show-toplevel)" -- <the project's start command>
+```
+
+A project whose own start script takes no lease gets this call inside that script, as a change in its repository. TEST:
+`bin/local-capacity.test.py` `test_stack_start_keeps_the_stack_before_its_start_command_runs` reads the marker from inside the start command.
+
 DEFAULT: `max_stacks()` derives the cap from measured Docker VM memory. With at least one running stack
 measured (`docker stats`, summed per stack's containers), it admits the running and starting stacks plus
 as many more as fit in the VM memory every container leaves free, each sized as the largest running stack
@@ -706,6 +722,10 @@ index or changed file for 60 minutes (`STACK_IDLE_MIN`). It runs what `supabase 
 SessionStart applies it (`hooks/port-registry-sweep.sh`) and prints what it stopped. A compose stack without that label is reported, never stopped. WHY: Docker
 Desktop's Resource Saver stops the VM only "when no containers are running for a period of time". TEST: a stack with a
 live session or a change in the last 60 minutes is never stopped, and no data volume is removed.
+DO count a stack's start and every handed test step (`.context/scenario-walks/`) as a change of its workspace: 60 quiet
+minutes begin after the newest of them, lease or not (the fix for a test stack with no lease that a sweep stopped 10 minutes
+after its start, because nobody had edited its checkout, 2026-12-24). TEST: `test_a_stack_that_started_minutes_ago_is_not_idle`,
+`test_a_handed_test_step_counts_as_use_of_its_stack`.
 DO never sweep a stack whose lease is held by a live owner or carries a keep-until marker. A lease whose owner label appears in a live session's working directory protects its stack; set the marker with `stack-acquire --keep-hours <n>` or `local-capacity.py stack-keep --workspace <path> --hours <n>` (at most 24, `STACK_KEEP_MAX_HOURS`) whenever you leave a stack running for Simon's walk-through, because your own session's cwd may be elsewhere. Only an unleased stack, or a lease whose owner is gone and whose marker expired, is swept. WHY: a preview stack left for Simon was stopped by another session's `stack-acquire` sweep an hour before his walk. TEST: a leased stack with a live owner or a future `keep_until` is kept; an unleased idle stack with no live session is stopped. **At the cap the keep marker protects a live owner only:** when `stack-acquire` would refuse a new stack (N of N in use), it first stops each kept stack whose owner is proven ended (transcript unchanged for `STACK_HELD_QUIET_MIN`, 120 min, and no live session in the workspace) and whose workspace is quiet as long, keeping its volumes, then admits the new one. Below the cap the marker holds to its end. TEST (`bin/local-capacity.test.py` `test_at_the_cap_a_kept_preview_of_an_ended_owner_gives_its_slot_back`): 2 of 2 with an ended owner's kept preview admits the new stack; a live owner's kept preview still refuses it (the fix for a preview kept for hours by an ended owner that blocked a new preview, 2026-12-09).
 DO treat a failed session or ownership probe as every stack active: the sweep prints `idle stacks unknown (...); nothing stopped` and the asking command continues. TEST: a probe failure stops no stack and never fails `stack-acquire`.
 

@@ -58,6 +58,10 @@ from pathlib import Path
 
 IDENTITY = Path.home() / '.agents' / 'identity.local.json'
 LOGIN_ENV = {'claude': 'CLAUDE_CONFIG_DIR', 'codex': 'CODEX_HOME'}
+# A key, token or cloud switch in the environment outranks the folder's own login, so a start on a profile's login drops
+# them (https://code.claude.com/docs/en/authentication § Authentication precedence).
+KEY_ENV = {'claude': ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK',
+                      'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'), 'codex': ()}
 DEFAULT_HOME = {'claude': '~/.claude', 'codex': '~/.codex'}
 # The Claude config every home shares: a non-default CLAUDE_CONFIG_DIR starts with none of it, so an agent there would
 # run without the rules, hooks and skills (seen 2026-12-13: ~/.claude-personal held only a May settings.json).
@@ -151,6 +155,34 @@ def login_env(name, agent, ident=None):
     """['VAR=home'] for an `env` prefix, [] when the profile uses the default home."""
     home = login_home(name, agent, ident)
     return ['%s=%s' % (LOGIN_ENV[agent], home)] if home else []
+
+
+def own_login_classes(ident=None):
+    """The work|personal classes with a profile's own Claude login folder on this machine."""
+    return sorted({p['class'] for name, p in profiles(ident).items() if own_login_here(name, ident)})
+
+
+def claude_homes(ident=None):
+    """Every profile's own Claude login folder, written from '~' when under this home, so another machine expands its
+    own. A session's records live only in the folder of the login it runs on."""
+    homes = [login_home(name, 'claude', ident) for name in profiles(ident)]
+    base = str(Path.home()) + os.sep
+    return list(dict.fromkeys('~/' + h[len(base):] if h.startswith(base) else h for h in homes if h))
+
+
+def start_env(name, agent, ident=None):
+    """The `env` arguments that start `agent` on profile `name`'s login and on no other: its own home, else the default
+    home with any inherited one removed, and no key or token that would replace either."""
+    pairs = login_env(name, agent, ident)
+    drop = KEY_ENV[agent] + (() if pairs else (LOGIN_ENV[agent],))
+    return [arg for variable in drop for arg in ('-u', variable)] + pairs
+
+
+def own_login_here(name, ident=None):
+    """True when the profile has its own Claude login folder on this machine. The machine's registry entry need not list
+    that login: worker_launch.login_problem reads its account before every start."""
+    home = login_home(name, 'claude', ident)
+    return bool(home) and os.path.isdir(home)
 
 
 def keychain_service(home):

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Tests for bin/noticed.py: what reached Simon is counted, never that a script ran."""
+import importlib.util
 import json
 import os
 import sys
@@ -24,6 +25,40 @@ class Noticed(unittest.TestCase):
         env = mock.patch.dict(os.environ, {"AGENT_ORCHESTRATOR_LOG": str(self.log)})
         env.start()
         self.addCleanup(env.stop)
+
+    def test_a_link_added_on_his_screen_is_no_missing_link(self):
+        """The saved text of a reply never holds a link the display hook added (24 Dec 2026: fine replies counted as misses)."""
+        import reply_shape
+        said, at = "Nothing needed from you. #4100 and #4101 are live.", int(NOW) - 900
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))
+        shown = self.log.with_name("links-shown.jsonl")
+        def missing(*rows):
+            shown.write_text("".join(json.dumps(r) + "\n" if isinstance(r, dict) else r for r in rows))
+            kept = []
+            with mock.patch.object(reply_shape, "replay", return_value=("", {}, {"claude": [(stamp, said, "is it live?", "a")]})):
+                noticed.replies(1, NOW, kept)
+            return [r["unlinked"] for r in kept]
+        both = dict(at=at - 5, chat="a", linked=["#4100", "#4101"])
+        self.assertEqual(missing(both), [])
+        self.assertEqual(missing(dict(both, linked=["#4100"])), [["#4101"]], "the one that stayed bare is named")
+        self.assertEqual(missing(dict(both, linked=["#4100"]), dict(both, linked=["#4101"])), [], "two batches of one reply")
+        for other in (dict(both, chat="b"), dict(both, at=at - 700), dict(both, at=at + 90)):
+            self.assertEqual(missing(other), [["#4100", "#4101"]], f"another chat or time proves nothing: {other}")
+        self.assertEqual(missing("broken\n", both), [], "a broken row hides no other")
+        shown.unlink()
+        self.assertEqual(noticed.shown_links(), {}, "no file is nothing shown")
+        with mock.patch.dict(os.environ):  # the hook writes where the count reads, also on this machine's own log
+            del os.environ["AGENT_ORCHESTRATOR_LOG"]
+            import orchestrator_log
+            spec = importlib.util.spec_from_file_location("_display", Path(__file__).resolve().parent.parent / "hooks/link-display.py")
+            display = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(display)
+            with mock.patch.object(orchestrator_log, "LOG", str(Path(__file__).resolve().parent.parent / "state/orchestrator-log.jsonl")):
+                self.assertEqual(display.shown_path().resolve(), Path(orchestrator_log.log_path()).with_name("links-shown.jsonl").resolve())
+        old = dict(both, at=int(NOW) - 15 * 86400)
+        shown.write_text(json.dumps(old) + "\n" + json.dumps(both) + "\n")
+        noticed.save_list([], NOW)
+        self.assertEqual([json.loads(x) for x in shown.read_text().splitlines()], [both])
 
     def test_long_replies_and_missing_links_are_read_from_the_replies(self):
         import reply_shape
@@ -71,6 +106,36 @@ class Noticed(unittest.TestCase):
         with mock.patch.object(obligations, "registered", return_value=[]):
             self.assertRaises(LookupError, noticed.late_merges, 1, NOW)
 
+    def test_an_order_no_hook_saw_is_counted_with_its_time_and_no_words(self):
+        import ask_audit
+        import decision_ledger
+        folder = Path(self.tmp.name) / "chats" / "shop"
+        folder.mkdir(parents=True)
+        stamp = lambda at: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))  # noqa: E731
+        handed = "Waiting on the walk: merge #4107 once it is green, then merge #4108 after that one."
+        texts = ["merge #4100", "merge #4101 and #4103 please", "don't merge #4102", "why was 4104 merged",
+                 'look at this <pasted_content id="1">merge #4105 now</pasted_content id="1">', handed]
+        lines, said = [], []
+        for i, text in enumerate(texts):
+            at = int(NOW) - 3600 + i * 10
+            if text == handed:
+                lines.append({"type": "assistant", "timestamp": stamp(at - 5), "message": {"content": [{"type": "text", "text": handed}]}})
+            lines.append({"type": "user", "timestamp": stamp(at), "origin": {"kind": "human"}, "message": {"role": "user", "content": text}})
+            said.append(dict(id=f"m{i}", t=float(at), sid="chat-1", text=text))
+        (folder / "chat-1.jsonl").write_text("".join(json.dumps(row) + "\n" for row in lines))
+        rows = {"a": dict(action="merge", pr="4100", status="pending", ts="")}
+        kept = []
+        with mock.patch.object(noticed, "order_roots", return_value=["/r", "/s"]), \
+                mock.patch.object(ask_audit, "PROJECTS", folder.parent), \
+                mock.patch.object(ask_audit, "read_chats", return_value=(said, [])) as chats, \
+                mock.patch.object(decision_ledger, "replay", return_value=rows):
+            self.assertEqual(noticed.lost_orders(1, NOW, kept), (2, 2), "one message in two projects counts once")
+        self.assertEqual(chats.call_args.args[2], NOW - noticed.ORDER_SETTLE_S, "a message just typed still waits for its row")
+        self.assertEqual([(r["chat"], r["lost"]) for r in kept], [("chat-1", ["4101", "4103"])])
+        noticed.save_list(kept, NOW)
+        self.assertNotIn("please", noticed.list_path().read_text())
+        self.assertTrue(kept[0]["at"].endswith("Z"))
+
     def test_a_start_is_wrong_where_another_machine_ends_the_work_clearly_sooner(self):
         start = lambda **kw: json.dumps(dict(dict(t="placement", phase="started", epoch=NOW - 60, os="linux", placement_needs="any",
                                                   platform_receipt_matches=True), **kw))
@@ -108,7 +173,7 @@ class Noticed(unittest.TestCase):
         self.assertEqual(state(), {"balancer-calm-beside-work": "closed"})
 
     def measured(self, **over):
-        reads = dict(replies=(1, 0, 0, 10), long_answers=(0, 20, {"median": 40}), asked_again=(0, 50), late_merges=(0, 3), wrong_machine=(0, 9), calm_beside_work=(3, 1440), misjudged_runs=(1, 40), **over)
+        reads = dict(replies=(1, 0, 0, 10), long_answers=(0, 20, {"median": 40}), asked_again=(0, 50), late_merges=(0, 3), lost_orders=(0, 3), open_records=(0, 9, {"parts": {"no owner": 0}}), wrong_machine=(0, 9), calm_beside_work=(3, 1440), misjudged_runs=(1, 40), **over)
         patches = [mock.patch.object(noticed, k, side_effect=v if isinstance(v, Exception) else None, return_value=v)
                    for k, v in reads.items()]
         for p in patches:
@@ -119,7 +184,7 @@ class Noticed(unittest.TestCase):
     def test_each_result_has_its_own_row_and_the_day_line_names_only_misses(self):
         rows = self.measured()
         self.assertEqual({r["result"]: r["holds"] for r in rows}, {"long-replies": False, "long-answers": True, "missing-links": True, "part-missing": True, "asked-again": True,
-                                                                  "late-merges": True, "wrong-machine": True, "calm-beside-work": True, "misjudged-runs": True})
+                                                                  "late-merges": True, "lost-orders": True, "open-records": True, "wrong-machine": True, "calm-beside-work": True, "misjudged-runs": True})
         noticed.record(rows, NOW)
         kept = [json.loads(x) for x in self.log.read_text().splitlines()]
         self.assertEqual([r["t"] for r in kept], ["noticed"] * len(noticed.LIMITS))
@@ -129,14 +194,30 @@ class Noticed(unittest.TestCase):
     def test_a_source_that_cannot_be_read_never_counts_as_good(self):
         with mock.patch.object(noticed, "replies", side_effect=OSError("gone")), \
                 mock.patch.object(noticed, "asked_again", return_value=(0, 0)), mock.patch.object(noticed, "late_merges", return_value=(0, 0)), \
+                mock.patch.object(noticed, "lost_orders", return_value=(0, 0)), \
                 mock.patch.object(noticed, "wrong_machine", return_value=(0, 0)), mock.patch.object(noticed, "long_answers", side_effect=OSError("gone")):
             rows = {r["result"]: r for r in noticed.measure(1, NOW)}
         self.assertEqual((rows["long-replies"]["holds"], rows["long-replies"]["unread"]), (False, "OSError"))
         self.assertIn("not readable", noticed.text(rows["missing-links"]))
 
+    def test_the_records_of_every_store_are_one_line(self):
+        import obligations
+        a, b = Path(self.tmp.name) / "a", Path(self.tmp.name) / "b"
+        for root, row in ((a, dict(owner="")), (b, dict(owner="t1", due=NOW - 5))):
+            (root / ".context").mkdir(parents=True)
+            (root / obligations.STORE).write_text(json.dumps(dict(t="open", id="x", source="handoff", item="x", next="y", ts=NOW - 60, **row)) + "\n")
+        with mock.patch.object(obligations, "store_roots", return_value=[a, b]):
+            missed, total, more = noticed.open_records(1, NOW)
+        self.assertEqual((missed, total, more["parts"]), (3, 2, {"no owner": 1, "no deadline": 1, "past deadline": 1, "dropped": 0, "closed without proof": 0}))
+        line = noticed.text(dict(result="open-records", missed=missed, total=total, **more))
+        self.assertTrue(line.endswith("3 of 2, 1 no owner, 1 no deadline, 1 past deadline"), line)
+        obligations.write_message(a, "s", NOW - 86400, "add the export button", "orchestrator")
+        with mock.patch.object(obligations, "store_roots", return_value=[a, b]):
+            self.assertEqual(noticed.open_records(1, NOW)[2]["parts"]["dropped"], 1, "a part of his message a day old that nobody moved")
+
     def test_no_words_of_his_are_stored(self):
         kept = noticed.record(self.measured(), NOW)
-        self.assertTrue(all(set(r) <= {"t", "at", "epoch", "result", "missed", "total", "value", "limit", "holds", "unread", "median"} for r in kept))
+        self.assertTrue(all(set(r) <= {"t", "at", "epoch", "result", "missed", "total", "value", "limit", "holds", "unread", "median", "parts"} for r in kept))
 
     def test_a_miss_or_a_missing_count_is_a_breach_until_a_clean_day(self):
         rows = [dict(result=r, name=n, missed=0, total=9, value=0, limit=limit, holds=True) for r, (n, limit) in noticed.LIMITS.items()]

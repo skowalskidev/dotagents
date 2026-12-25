@@ -12,7 +12,7 @@ session start and after each tool call, bin/agent_runtime.py after a Codex tool 
 state/prompt-hooks/rules holds the hash of every file it has loaded; the texts themselves are kept by hash, so the
 changed lines need no git call. A session that started before this code gets its record from the commit the
 checkout held at its start. behind() feeds `machine_allocator.py status`. Every error is logged and says nothing:
-this never fails a prompt, a tool or a start. No network. Test: bin/rules_reread.test.py.
+this never fails a prompt, a tool or a start. No network here: catch_up() starts a child for it, at most twice an hour. Test: bin/rules_reread.test.py.
 """
 import fcntl
 import hashlib
@@ -28,6 +28,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 LIMIT = 6 * 1024        # the most changed lines one notice carries
 KEEP_S = 14 * 86400     # a record untouched this long is pruned
+CATCH_UP_S = 1800       # an agent at work lets this machine look for a missed landing this often, plus up to 10 min by machine name
 QUIET_S = 600           # an agent with no terminal status counts as idle after this long without a hook
 EVENTS = ('SessionStart', 'UserPromptSubmit', 'PostToolUse')
 PAGE = 'skills/sk/skills/%s/SKILL.md'
@@ -389,6 +390,27 @@ def deliver(payload, sid, host, path, record, limit):
         return text
 
 
+def catch_up(spawn=subprocess.Popen, now=None):
+    """Fetch and fast-forward in a child of its own when this machine has not looked for CATCH_UP_S. A landing reaches every registered
+    machine within seconds; this is for one that was away then, and for a copy nobody pushes to. No agent at work, no look. True when
+    a child started. bin/settings_split.py sets the same stamp, so a session start and this never look twice."""
+    git_dir = root() / '.git'
+    if not git_dir.is_dir():
+        return False  # a worktree is nobody's live copy
+    now, stamp = time.time() if now is None else now, git_dir / '.last-config-fetch'
+    spread = int(hashlib.sha256(os.uname().nodename.encode()).hexdigest(), 16) % 600
+    try:
+        if now - stamp.stat().st_mtime < CATCH_UP_S + spread:
+            return False
+    except OSError:
+        pass
+    state().mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (state().parent / 'catch-up.log').open('w') as out:
+        spawn(['python3', str(root() / 'bin/settings_split.py'), 'catch-up', '--repo', str(root())], stdin=subprocess.DEVNULL,
+              stdout=out, stderr=out, start_new_session=True, close_fds=True)
+    return True
+
+
 def event(payload, room=LIMIT):
     """The text to add to this hook event, or ''. `room` is what the host still has for context in this event."""
     try:
@@ -401,6 +423,11 @@ def event(payload, room=LIMIT):
         host = (record or {}).get('host') or host_of(payload)  # a session keeps the host its start named
         if skipped(payload, host):
             return ''
+        if name != 'SessionStart':  # a start looks by itself (hooks/config-status.sh)
+            try:
+                catch_up()
+            except Exception as error:  # the look never costs the notice below it
+                log(error)
         if name == 'SessionStart':
             start(payload, sid, host, path, record)
             return ''

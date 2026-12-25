@@ -45,6 +45,18 @@ counted from the first reconcile that listed it. A delegated clause closes only 
                                 (a `deployed` trigger: merged, or a `deployed` event), then OVERDUE until closed with
                                 evidence. Its PR merging never drops it. Conditional wording in the item sets this
                                 itself.
+                                --after landed waits for the next config landing; --due <ISO time> and --proof "<what>" set
+                                the deadline and the proof, else both follow from the kind (shaped)
+  obligations.py dropped [--root DIR]
+                                each part of a message Simon typed that is over a day old with no living owner or no movement;
+                                goal 0. Its parts are written down when he types it (bin/ask_audit.py typed); only a receipt closes one
+                                (close <id> --evidence "<receipt>" --shows "<what it shows for this part>"); block --question <row id>
+                                counts it as waiting for him while that question to him is open. A block moves it only with a new
+                                next step and --owner <living terminal>, and never twice in a row
+  obligations.py split <id> "<sentence>"   takes that sentence out of a part the model did not list, as a part of its own
+  obligations.py records [--root DIR] [--days N] [--fill [--dry-run]]
+                                per store: open without an owner, without a deadline, past it, closed without proof.
+                                --fill gives old open rows their missing parts, once; --dry-run only counts
   obligations.py relayed "<Simon's ask as relayed>" [--session SID]
                                 a relayed "Simon asked X": matched against his typed messages (this session, its
                                 subagents, sibling sessions of the last 48 h); found -> an obligation owned by t1,
@@ -65,6 +77,8 @@ records each workflow step in an event history so a workflow runs to completion
 (https://docs.temporal.io/temporal). Here the ledger is that history and this sweep re-reads it on every prompt.
 """
 import argparse
+import contextlib
+import functools
 import hashlib
 import importlib.util
 import json
@@ -260,6 +274,7 @@ OVERDUE_MIN = 30
 ALERT_AGAIN_S = 24 * 3600  # bin/ask_audit.py hands an open ask over again
 ALERT_GAP_S = 2 * 3600  # rows fall due one by one all day: at most 12 summaries a day for one project
 ALERT_HIS = ('request', 'simon', 'ask-audit')  # rows that hold an ask Simon typed
+HIS_ASKS = (*ALERT_HIS, 'ask', 'relayed', 'subagent-typed')  # and the other ways his words get a row
 HIS_WORDS_RE = re.compile(r"\bSimon\b[^\n]{0,40}\b(?:verbatim|typed|said|dictated|ordered|asked|wants)\b|\bSimon's (?:words|order)\b", re.I)
 LEDGER_NEXT = 'give the ask a verdict and its next actor'  # the same for an ask that only the intent ledger holds
 TYPED_NEXT = 'Complete the requested action and verify its outcome'  # the recorder's standard step: nobody has read it yet
@@ -288,8 +303,10 @@ def parse_after(spec="", text=""):
     if spec:
         kind, _, refs = spec.partition(":")
         kind = kind.strip().lower()
+        if kind == "landed":
+            return {"kind": kind, "prs": [], "since": _now()}
         if kind not in ("merged", "deployed"):
-            raise SystemExit("--after is merged:#N[,#M] or deployed:#N[,#M]")
+            raise SystemExit("--after is merged:#N[,#M], deployed:#N[,#M] or landed")
         prs = list(dict.fromkeys(re.findall(r"\d{2,6}", refs)))
         if not prs:
             raise SystemExit("--after names at least one PR: merged:#2425")
@@ -306,6 +323,9 @@ def after_fired(after, prs, evts):
     """(fired, why) for a conditional obligation: every named PR MERGED on GitHub or in a `merged` event; a
     `deployed` trigger also fires on a `deployed` event, and on merge it asks to confirm the deploy first."""
     done, live = [], []
+    if after.get("kind") == "landed":
+        hit = any(e.get("kind") == "landed" and e.get("t", 0) > after["since"] for e in evts)
+        return hit, "FIRED: a config landing; now" if hit else "waits for the next config landing"
     for n in after.get("prs") or []:
         said = [e for e in evts if re.search(r"#%s\b" % re.escape(str(n)), str(e.get("text", "")))]
         if any(e.get("kind") == "deployed" for e in said):
@@ -367,6 +387,53 @@ def _now(now=None):
         return now
     fixed = os.environ.get("OBLIGATIONS_NOW")
     return _stamp(fixed) if fixed else time.time()
+
+
+def _iso(text):
+    if text and not _local(text):
+        raise SystemExit(f"--due is an ISO time, not {text!r}")
+    return _local(text) if text else None
+
+
+def until_time(text, now):
+    """`block --until` as an epoch: a date with its own zone, ahead, and no further than any other wait may be put off."""
+    import datetime as dt
+    import outcome_verification
+    try:
+        at = dt.datetime.fromisoformat(text.strip().replace('Z', '+00:00'))
+    except ValueError:
+        at = None
+    if at is None or not at.tzinfo:
+        raise SystemExit(f'block: --until is an ISO time with its zone, like 2026-12-26T09:00+07:00, not {text!r}')
+    try:
+        return outcome_verification.look_again(at.timestamp(), now, '--until')
+    except ValueError as wrong:
+        raise SystemExit(f'block: {wrong}') from None
+
+
+def wait_dates(row, r):
+    """Keep on `row` each date it was put off to, and set `quiet_until`, when it is overdue again. The outcome list's own rule decides:
+    that date, or earlier once it was put off three times or 14 days are over since its first deadline (list_date). A close starts anew."""
+    row.pop('quiet_until', None)
+    if r['t'] == 'close':
+        row['held'] = [*row.get('held', []), dict(at=r['ts'], result='holds')]
+    elif r.get('until'):
+        import outcome_verification
+        first = row.get('first_due') or row.get('due') or r['ts'] + DEFAULT_WITHIN_H * 3600
+        row['held'] = [*row.get('held', []), dict(at=r['ts'], result='parked')]
+        row['first_due'], row['quiet_until'] = first, outcome_verification.list_date(
+            dict(state='pending', due_at=first, first_due_at=first, waiting=dict(until=r['until']), history=row['held']), float('inf'))
+
+
+def holder(row, now):
+    """Who has this row now. One given to him until a date is, once that is over, its last holder's again, so that the lead of that area hears of it."""
+    until = row.get('quiet_until')
+    return (row.get('held_by') or 'orchestrator') if until and now > until and owner_kind(row.get('owner')) == 'simon' else row.get('owner')
+
+
+def held_rows(root, now):
+    """Every row with who has it now."""
+    return [{**r, 'owner': holder(r, now)} if 'quiet_until' in r else r for r in store_state(root)[0].values()]
 
 
 def _local(text):
@@ -484,9 +551,35 @@ class store_lock:
         self.f.close()
 
 
+# One shape for every open record, whoever writes it: owner, next check (a time, or the event in `after`), deadline and
+# what proves it. Hours to the deadline by kind; a kind that is not named here is a free label somebody gave `add --source`.
+DUE_H = {'handoff': DEFAULT_WITHIN_H, 'promise': 24, 'request': 24, 'simon': 24, 'ask-audit': 24, 'relayed': 24, 'subagent-typed': 24,
+         'symptom': 24, 'machine-health': 24, 'product-inventory': 24, 'real-use': 72, 'his-question': 72, 'pr-question': 72,
+         'reply-watch': 72, 'product': 14 * 24}
+EVENT_DUE_H = 7 * 24   # it waits for a merge, a deploy or a landing
+PROOF = 'a link, a commit, a file, or a command with its result'
+SENDS = re.compile(r'(?i)(?:tell|reply|respond|answer|send|message|dm|email|notify|post|announce)\b')
+OWN_CLOCK = ('symptom', 'product')   # their own watch times each check
+
+
+def proof_for(text, other=PROOF):
+    return ('the share read back where it is set' if '%' in text else
+            'the link of the sent message, read back' if SENDS.match(text) else other)
+
+
+def shaped(row, owner=''):
+    """An open row with every part. What its writer left out is filled by kind; a missing part never loses the record."""
+    kind, at = row.get('source') or 'handoff', row.get('ts') or _now()
+    row = {**({} if kind in OWN_CLOCK else {'evidence': '', 'next_check_at': at + OVERDUE_MIN * 60}), **row}
+    row['owner'] = str(row.get('owner') or '').strip() or owner or (
+        CONFIG_CONTACT if row.get('scope') == 'config' else os.environ.get('HC_TERMINAL_ID') or 'orchestrator')
+    row['due'] = row.get('due') or max(at, row.get('next_check_at') or 0) + 3600 * (
+        EVENT_DUE_H if row.get('after') else DUE_H.get(kind, DUE_H['promise']))
+    row['proof'] = row.get('proof') or proof_for(str(row.get('next') or ''))
+    return row
+
+
 def store_add(root, row, blocking=True):
-    if row.get('t') == 'open':
-        row = {'evidence': '', 'next_check_at': row.get('ts', _now()) + OVERDUE_MIN * 60, **row}
     with store_lock(root, blocking):
         if row.get('report_key'):
             for old in store_rows(root):
@@ -575,6 +668,8 @@ def capture_cancellation(root, sid, path, prompt):
 
 def append_locked(root, row):
     row = {'ts': _now(), **row}
+    if row.get('t') == 'open':
+        row = shaped(row)
     with (Path(root) / STORE).open('a', encoding='utf-8') as stream:
         stream.write(json.dumps(row) + '\n')
     return row
@@ -1300,9 +1395,7 @@ def expected_steps(quotes, listed):
     found={}
     for quote in quotes:
         for text in further_steps(quote):
-            proof=('the share read back where it is set' if '%' in text else
-                   'the link of the sent message, read back' if re.match(r'(?i)(?:tell|reply|respond|answer|send|message|dm|email|notify|post|announce)',text)
-                   else 'a link or a read that shows this step itself')
+            proof=proof_for(text,'a link or a read that shows this step itself')
             found.setdefault(' '.join(re.findall(r'\w+',text.lower())),(text,proof))
     for step in listed or []:
         found.setdefault(' '.join(re.findall(r'\w+',step['text'].lower())),
@@ -1353,11 +1446,91 @@ def open_after_merge(root, now):
                           'The merge is no proof. Nothing goes out in his name without its own yes.')))
 
 
-def merge_only(evidence):
+def open_missing_line(root, repo, pr, what, now=None):
+    """A line his merge order let the gate pass without becomes a row of its own, once: add it after the merge."""
+    import monitoring_only
+    common=product_root(root)
+    if (monitoring_only.origin_slug(root) or '').lower()!=repo.lower():
+        raise ValueError('this checkout is not '+repo)
+    now=time.time() if now is None else now
+    ident=step_id(str(pr),'missing line '+what)
+    with store_lock(common):
+        if ident not in store_state(common)[0]:
+            append_locked(common,dict(
+                t='open',id=ident,source=AFTER_MERGE,session='',repo=repo,pr=str(pr),owner=AFTER_MERGE_OWNER,
+                item=f'Add the missing "{what}" line to the PR text of #{pr}',due=now+STEP_DUE_S,ts=now,proof='the line in the PR body',
+                evidence='',next_check_at=now+STEP_DUE_S,
+                next=(f'Skill ship-pr, section The Money line: write it in the body of #{pr}, then: obligations.py close {ident} '
+                      '--evidence "...". The merge is no proof.')))
+    return ident
+
+
+CHECKS_OWNER = 'sub-orchestrator:pr-checks'  # the area that runs the checks of a pull request
+
+
+def open_left_checks(root, repo, pr, head, rows, now=None, alert=False):
+    """What his merge order carried past the merge becomes one row of the area that runs the checks, once per commit. A busy store is
+    waited for half a second. `alert`: due at once, so the five-minute pass tells its owner."""
+    import monitoring_only
+    common=product_root(root)
+    if (monitoring_only.origin_slug(root) or '').lower()!=repo.lower():
+        raise ValueError('this checkout is not '+repo)
+    now=time.time() if now is None else now
+    ident=step_id(str(pr),'checks left open at '+head)
+    due=now if alert else now+STEP_DUE_S
+    set_down(common,shaped(dict(
+        t='open',id=ident,source=AFTER_MERGE,session='',repo=repo,pr=str(pr),owner=CHECKS_OWNER,
+        item=f'Finish the checks of #{pr} that were open at its merge: '+'; '.join(rows)[:400],due=due,ts=now,
+        proof='each named check run on the merged code, a failure fixed in a new pull request',evidence='',next_check_at=due,
+        next=(f'Run each one on {head[:12]}, fix what fails, then: obligations.py close {ident} --evidence "...". The merge is no proof.'))),attempts=2)
+    return ident
+
+
+ON_THE_PR = re.compile(r'/pull/\d+\S*#(?:issuecomment|discussion_r|pullrequestreview)')  # a sent comment, read back
+
+
+def merge_only(evidence, also=()):
     """Whether a proof says no more than that the PR was merged or deployed."""
+    if ON_THE_PR.search(str(evidence or '')):
+        return False
     words=re.sub(r'https?://github\.com/\S+/pull/\d+\S*|#\d+|\b[0-9a-f]{7,40}\b',' ',str(evidence or '').lower())
     return not set(re.findall(r'[a-z]{2,}',words))-set(
-        'merged merge landed pr sha commit in on to main master ci green at was is it the done closed deployed deploy live queue'.split())
+        'merged merge landed pr sha commit in on to main master ci green at was is it the done closed deployed deploy live queue'.split())-set(also)
+
+
+DONE_WORDS = ('finished finish completed complete resolved fixed handled shipped works working everything all now already successfully ok okay yes '
+              'task ask step this that and has have been be are were we my fully told sent posted did checked verified tested looked them him her with by').split()
+WITHDRAWN = re.compile(r'\s*withdrawn\b[\s:,.-]*(.*)', re.I | re.S)
+WHEN_SAID = re.compile(r'\b\d{4}-\d\d-\d\d\b|\b\d{1,2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\w*(?: \d{4})?\b|\b\d{1,2}:\d{2}\b')
+NAMES_FILE = re.compile(r'(?:^|[\s`(])(?:~|\.{1,2})?/[\w.-]+|\b[\w-]+\.(?:md|py|sh|json\w?|tsx?|jsx?|sql|html|csv|txt|log|png|jpe?g|mp4|pdf)\b')
+
+
+def outlives_merge(row):
+    """Whether something of this row is left once its pull request merged: the merge closes only what the merge itself was."""
+    text = str(row.get('item') or '') + ' ' + str(row.get('next') or '')
+    said = row.get('source') in ('promise', 'request', 'relayed', 'simon', 'subagent-typed') and (
+        [row.get('next') or ''] if row.get('said') else []) + further_steps(row.get('item'))
+    return bool(row.get('source') == AFTER_MERGE or row.get('after') or row.get('said') and (not MERGES.match(row.get('next') or '') or MORE_ACTS.search(row['next'])) or 'DATA REQUEST' in text.upper() or LONG_RUNNING.search(text)
+                or said and any(SENDS.match(x) for x in said)
+                or row.get('source') == 'handoff' and OUTLIVES_MERGE.search(f"{row.get('report') or ''} {row.get('item') or ''}"))
+
+
+def unproven(evidence, row=None):
+    """Why this closes nothing, or ''. A commit, a link, a file, a number that was read or a fact counts; "done" does not, nor
+    the same words as the ask."""
+    text, row = str(evidence or ''), row or {}
+    gone = WITHDRAWN.match(text)
+    if gone:
+        return '' if len(gone[1].split()) > 1 else 'withdrawn needs its reason: "withdrawn: <why>"'
+    if merge_only(WHEN_SAID.sub(' ', text), DONE_WORDS):
+        if not EVIDENCE.search(text):
+            return 'it only says that it is done'
+        return 'the merge or deploy is no proof of what comes after it' if outlives_merge(row) else ''
+    if EVIDENCE.search(text) or NAMES_FILE.search(text) or re.search(r'\d', WHEN_SAID.sub(' ', text)):
+        return ''
+    asked = {w[:4] for w in re.findall(r'[a-z]{2,}', str(row.get('item') or '').lower())}
+    left = ' '.join(w for w in re.findall(r'[a-z]{2,}', text.lower()) if w[:4] not in asked)
+    return 'it only says that the ask is done' if merge_only(left, DONE_WORDS) else ''
 
 
 def after_merge_incidents(root, now):
@@ -1407,6 +1580,15 @@ def after_merge_tell(root, send, now):
         return 0  # nothing was typed: the next pass tries again
     store_add(root,dict(t='after-merge-told',ts=now,keys=[k for k,_ in due]))
     return len(due)
+
+
+def local_install(root,sha):
+    """The deploy of a repo that no workflow deploys: this computer runs it, and its own check passed at a commit that holds
+    the merge (bin/repo_freshness.py `after`)."""
+    import repo_freshness
+    main=repo_freshness.main_root(Path(root))
+    live=repo_freshness.installed(main,sha) if main else {}
+    return dict(state='success',run='local install',sha=live['sha'],at=live['at']) if live else None
 
 
 def merge_deploy(route,repo,sha,merged_at,branch):
@@ -1654,6 +1836,10 @@ def observe_delivery(root,item,route,now,read):
         found=delivery.get('deploy') or {}
         if found.get('state')!='success':
             found=merge_deploy(route,repo,item['merge_sha'],item['landed_at'],pull['base']['ref'])
+            if found['state']=='success' and found.get('at'):  # merge to live, for the times we promise
+                _sibling('finish_time','finish_time.py').note_step('deploy',item['merge_sha'],found['at']-item['landed_at'],now)
+        if found['state'] in ('none','no-workflow'):
+            found=local_install(root,item['merge_sha']) or found
         author=str((pull.get('user') or {}).get('login') or '').casefold()
         # Another author's steps are theirs, unless he ordered that merge himself.
         ours=bool(merge_orders(root).get(item['pr'])) or bool(author and author==str(getattr(route,'login','') or '').casefold())
@@ -1825,7 +2011,8 @@ def product_smoke(root,number,result,evidence,now=None):
         item=next((r for r in store_state(common)[0].values() if r.get('source')=='product' and r.get('pr')==str(number)
                    and r.get('landed_at')),None)
         if not item:
-            raise ValueError(f'#{number} is not a recorded merge of this repository')
+            raise ValueError(f'#{number} is not a recorded merge of this repository: a row is made for our own merged PRs and '
+                             "for merges he ordered; another author's PR is checked by its author")
         deploy=(item.get('delivery') or {}).get('deploy') or {}
         if result=='pass' and deploy.get('state')!='success':
             raise ValueError(f'#{number} has no successful deploy on record, so a smoke cannot pass yet')
@@ -2001,7 +2188,11 @@ def refresh_product_inventories(deadline,now=None):
             continue
         try:
             start=max(now-14*86400,min(latest.get(root,0)-600,now-3600))
-            extra=set(tracked.get(root,()))|{int(r['pr']) for r in store_state(root)[0].values() if r.get('source')=='product' and str(r.get('pr','')).isdigit() and not r.get('landed_at')}
+            rows_=[r for r in store_state(root)[0].values() if r.get('source')=='product' and str(r.get('pr','')).isdigit()]
+            extra=set(tracked.get(root,()))|{int(r['pr']) for r in rows_ if not r.get('landed_at')}
+            # A merge he ordered is ours to check, whoever wrote the PR: it gets its row once GitHub shows it merged.
+            fresh=lambda d:now-(_local(d.get('ts')) or 0)<=14*86400  # an older one never merged
+            extra|={int(n) for n,orders in merge_orders(root).items() if n.isdigit() and any(map(fresh,orders))}-{int(r['pr']) for r in rows_ if r.get('landed_at')}
             rows=pr_status.refresh_merged(root,start,now,deadline,sorted(extra))
             summary['updated']+=1
             if rows:
@@ -2086,7 +2277,9 @@ def observe_due_products(root, deadline):
             route=guarded_rollback.github(root,'github.read',deadline=deadline)
         return route(list(args))
     now=time.time()
-    values=dict(due=0,observed=0,missing=0,real_use_verified=0,deferred=0,superseded=0,overflow=0,waiting=0,not_observed=0)
+    # real_use_verified counts only merges with a frozen plan. `planned` says how many there are: with 0, as since its first day,
+    # it can only be 0. `watched` is the merges of 14 days whose deploy, smoke and watch on production all ended well.
+    values=dict(due=0,observed=0,missing=0,real_use_verified=0,deferred=0,superseded=0,overflow=0,waiting=0,not_observed=0,planned=0,watched=0)
     deliveries=[]
     incidents=[]
     unknown=False
@@ -2100,6 +2293,7 @@ def observe_due_products(root, deadline):
             elif item['state']=='open' or now-item['landed_at']<14*86400:
                 deliveries.append(item)
             continue
+        values['planned']+=1
         if item.get('state')!='open':
             continue
         for c in item.get('criteria',[]):
@@ -2123,6 +2317,7 @@ def observe_due_products(root, deadline):
             state,incident,unknown='waiting',None,True
         values['waiting' if state=='waiting' else 'due']+=1
         values['observed']+=state=='observed'
+        values['watched']+=state=='observed' and any(r['result']=='pass' for r in (item.get('delivery') or {}).get('watched') or [])
         values['missing']+=state=='open'
         if incident:
             incidents.append(incident)
@@ -2300,7 +2495,21 @@ def store_state(root):
                 if previous and previous["state"] in ("open", "blocked") and pr_delivery_report(previous):
                     previous["state"] = "superseded"
                 report_threads[key] = r["id"]
+            before = items.get(r["id"]) or {}
             items[r["id"]] = {**r, "state": "open", "since": r["ts"]}
+            if before and before["state"] not in SETTLED:  # new words for the same id: its first deadline and how often it was put off stay
+                items[r["id"]].update({k: v for k, v in (("first_due", before.get("first_due") or before.get("due")), ("held", before.get("held"))) if v})
+        elif t == 'parts':  # his message has a row for each of its parts now
+            if r['id'] in items:
+                items[r['id']].update({'state': 'superseded'} if not r.get('stays') else {'listed': True, 'unlisted': not r['parts'], 'unread': ''}
+                                      if r['parts'] or r.get('read') else
+                                      {'unlisted': True, 'unread': r.get('unread') or NO_ANSWER, 'tried_at': r.get('ts') or 0, 'again': r.get('again', 0)})
+        elif t == 'perhaps':  # a reply that perhaps answers this part: no progress, it stays open
+            if r['id'] in items:
+                items[r['id']]['perhaps'] = r['reply']
+        elif t == 'shape':  # parts written down later: no progress, so its age and its alerts stay
+            if r['id'] in items:
+                items[r['id']].update(r['parts'])
         elif t in ('recurrence', 'reowner', 'cancel') and items.get(r['id'], {}).get('source') == 'symptom':
             item = items[r['id']]
             if t == 'reowner':
@@ -2308,7 +2517,7 @@ def store_state(root):
             elif t == 'cancel':
                 item.update(state='cancelled', cancellation=r, since=r['ts'])
             else:
-                item.update(state='open', successes=0, since=r['ts'], recurrence=r['ts'], offset=r.get('offset'))
+                item.update(state='open', successes=0, since=r['ts'], recurrence=r['ts'], offset=r.get('offset'), due=r['ts'] + 3600 * DUE_H['symptom'])
                 if r.get('offset') is None:
                     item.pop('diagnosis', None)
         elif t in ('diagnose', 'observe'):
@@ -2354,7 +2563,7 @@ def store_state(root):
                 item.setdefault('verified',{})[criterion]=r.get('verified')
                 item['state']='closed' if all(item['verified'].get(c['id']) for c in item['criteria']) else 'open'
             elif t=='product-landed':
-                item.update(landed_at=r['landed_at'],merge_sha=r.get('merge_sha'))
+                item.update(landed_at=r['landed_at'],merge_sha=r.get('merge_sha'),due=r['landed_at']+3600*DUE_H['product'])
             elif t=='product-recovery':
                 item.update(criteria=r['criteria'],owner=r['owner'],recovered_at=r['ts'])
             elif t=='product-arm':
@@ -2374,14 +2583,21 @@ def store_state(root):
         elif t in ("close", "block", "update"):
             target = str(r.get("id", ""))
             old=overrides.get(target)
-            if t=='block' and old and old['t']=='block' and all(
-                    (old.get(k) or '')==(r.get(k) or '') for k in ('owner','next','reason','session')):
+            if t=='block' and old and old['t']=='block' and old['ts'] >= items.get(target, {}).get('ts', 0) and all(
+                    (old.get(k) or '')==(r.get(k) or '') for k in ('owner','next','reason','session','question','until')):
                 continue  # Repeating the same waiting note is no progress or state transition.
+            if t != 'update':
+                r = {**{k: old[k] for k in ('held', 'first_due') if old and k in old}, **r}
+                wait_dates(r, r)  # a ledger thread, an order or a scheduled task has no item of its own
             hits = ([o for o in items.values() if target == "#" + str(o.get("pr", ""))]
                     if target.startswith("#") else [items[target]] if target in items else [])
             for o in hits:
                 if o.get('source')==AFTER_MERGE and target.startswith('#'):
                     continue  # a note about the whole PR is no proof of one of its steps
+                if r.get('merge') and outlives_merge(o):
+                    continue  # its merge closes the merge, and leaves this
+                if t == 'close' and 'part' in o and not r.get('shows'):
+                    continue  # whoever wrote it: a part of his message closes only with what its receipt shows (no_receipt)
                 if o.get('source') in ('symptom','product'):
                     if o['source']=='product' and t=='block' and r.get('owner'):
                         o['owner']=r['owner']  # who watches it; its state still follows its deploy, smoke and watch
@@ -2390,20 +2606,32 @@ def store_state(root):
                     continue  # A waiting-state note cannot revive an older delivery report.
                 if r.get("session"):
                     o["touched_session"] = r["session"]
+                still = r.get('handed') or 'part' in o and t == 'block' and (o.get('noted') or not r.get('moves'))
+                o['moved'] = o.get('moved', o['since']) if still else r['ts']
+                o['noted'] = t == 'block' or bool(r.get('handed') and o.get('noted'))  # a second block in a row moves nothing
+                o.setdefault('first_due', o.get('due'))  # no later block or new time moves it
+                if owner_kind(r.get('owner') or r.get('changes', {}).get('owner')) == 'simon' != owner_kind(o.get('owner')):
+                    o['held_by'] = o.get('owner')
                 if t == "update":
                     o.update(r.get("changes", {}))
+                    if 'due' in r.get('changes', {}): o.pop('quiet_until', None)  # a new time was named
                     o["since"] = r["ts"]
                     if o.get('next_check_at') is not None and 'next_check_at' not in r.get('changes', {}):
                         o['next_check_at'] = r['ts'] + OVERDUE_MIN * 60
                     continue
-                if t == 'close' and o.get('state') != 'closed':
+                if t == 'close' and o.get('state') not in SETTLED:
                     o['pre_close_since'] = o.get('since', 0)
-                o["state"] = "closed" if t == "close" else "blocked"
+                o["state"] = ("withdrawn" if WITHDRAWN.match(r.get("evidence") or "") else "closed") if t == "close" else "blocked"
                 o["since"], o["reason"] = r["ts"], r.get("evidence") or r.get("reason", "")
-                if t == 'close': o['evidence'] = r.get('evidence') or ''
+                if t == 'close': o['evidence'], o['shows'] = r.get('evidence') or '', r.get('shows') or ''
                 elif o.get('next_check_at') is not None: o['next_check_at'] = r['ts'] + DEFAULT_WITHIN_H * 3600
+                wait_dates(o, r)
                 if t=='block':
                     o['next']=o['reason']
+                    o['question']=r.get('question') or ''
+                    o['due']=r.get('due') or o.get('due')
+                    if o.get('quiet_until'):  # its own deadline waits as long
+                        o['next_check_at'], o['due'] = o['quiet_until'], max(o['due'] or 0, o['quiet_until'])
                 if r.get("owner"):
                     o["owner"] = r["owner"]
             if t == "update" and target in overrides and overrides[target]["t"] == "update":
@@ -2421,7 +2649,7 @@ def store_state(root):
     return items, overrides
 
 
-SETTLED = ('closed', 'superseded', 'cancelled', 'done', 'not-observed')   # the last is no work, never a pass
+SETTLED = ('closed', 'withdrawn', 'superseded', 'cancelled', 'done', 'not-observed')   # the last is no work, never a pass
 
 
 def settled(root):
@@ -2433,7 +2661,7 @@ def settled(root):
     ended.update({i: 'obligation closed' for i, o in overrides.items()
                   if o.get('t') == 'close' and i not in items and not i.startswith('#')})
     reports = {i: str(o['pr']) for i, o in items.items() if i not in ended and o.get('source', 'handoff') == 'handoff'
-               and o.get('pr') and not o.get('worker_request') and not o.get('after')}
+               and o.get('pr') and not o.get('worker_request') and not outlives_merge(o)}
     return ended, reports
 
 
@@ -2677,8 +2905,8 @@ def gone_everywhere(paths, run=None):
             raise SystemExit(f'{name} is told to be quiet, so nobody can look there now')
         shell = ['bash', '-c', look, 'look', *rel]
         try:
-            got = run(shell if m.get('local') else ['hc', 'exec', '--on', name, '--timeout', '20', '--', *shell],
-                      capture_output=True, text=True, timeout=40)
+            got = alloc.run_hc(shell if m.get('local') else ['hc', 'exec', '--on', name, '--timeout', '20', '--', *shell], run,
+                               capture_output=True, text=True, timeout=40)
         except (OSError, subprocess.TimeoutExpired):
             raise SystemExit(f'{name} could not be read') from None
         lines = got.stdout.split('\n')
@@ -2706,6 +2934,33 @@ def alert_version(row):
     return hashlib.sha256(json.dumps(seen,sort_keys=True).encode()).hexdigest()
 
 
+def rehome(root, rows, live, now):
+    """Note the area of each record's owner while that owner lives, and hand the record of an owner that is gone to the lead of
+    that area, else to the Orchestrator (agent_roles.home). Returns whether anything was written."""
+    import agent_roles
+    terms, wrote, mine = None, False, ''
+    for row in rows:
+        address = agent_roles.terminal_of(row.get('owner'))
+        if not address or row['state'] not in ('open', 'blocked') or row.get('source') in OWN_CLOCK:
+            continue
+        lead = live['subs'].get(agent_roles.area_of(address, live)) or {}
+        if (live['terms'].get(address) or {}).get('live'):
+            if lead.get('area') and lead['area'] != row.get('area'):
+                store_add(root, dict(t='shape', ts=now, id=row['id'], parts=dict(area=lead['area'])), blocking=False)
+                wrote = True
+            continue
+        terms = live_terminals(fresh=True) if terms is None else terms
+        if owner_alive(row['owner'], terms) is not False:
+            continue
+        mine = mine or agent_roles.profile_here(str(root))[0]
+        lead = live['subs'].get(agent_roles.home(row, live, mine, config_root=config_repo(root))[0])
+        owner = 'orchestrator' if not lead else CONFIG_CONTACT if lead['scope'] == 'config' else f"{CONFIG_CONTACT}:{lead['area']}"
+        store_add(root, dict(t='update', ts=now, id=row['id'], evidence=f"its owner {row['owner']} is gone", handed=True,
+                             changes=dict(owner=owner, next_check_at=now)), blocking=False)
+        wrote = True
+    return wrote
+
+
 def alert_overdue(root, send, now=None):
     """One summary for each session a project's rows go to: the Sub-orchestrator whose area holds a row, else the
     Orchestrator of the profile of the chat it came from, else the root's own (bin/agent_roles.py home). A row an area
@@ -2714,7 +2969,11 @@ def alert_overdue(root, send, now=None):
     send(root, text[, profile]) answers True (delivered), False (nothing was typed) or anything else (it may have gone out)."""
     now = _now(now)
     out = dict(due=0,sent=0,waiting=0,unknown=0,messages=0,attempts=0,held=0,settled=0,typed=0)
-    selected = []
+    selected, steps = [], 0
+    try:
+        take_in(root)
+    except OSError:  # its files stay for the next pass
+        out['unknown'] += 1
     try:
         out['settled'] = settle_reports(root, now)
     except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError):  # the alert still goes out
@@ -2723,29 +2982,56 @@ def alert_overdue(root, send, now=None):
         out['typed'] = typed_daily(root, send, now) if TYPED_DAILY else 0
     except (OSError, RuntimeError, ValueError, SystemExit, subprocess.SubprocessError):  # tried again on the next pass
         out['typed'] = 0
+    with contextlib.suppress(OSError, ValueError, KeyError, subprocess.SubprocessError):  # side work: the next pass tries it
+        read_again_in_background(root, now)
+    if config_repo(root):  # before anything is told: a held merge that is done since needs nobody
+        import merge_record
+        with contextlib.suppress(OSError, RuntimeError, ValueError, KeyError, TypeError):
+            merge_record.close_held(root, now)
     try:
-        due = after_merge_tell(root, send, now)
-        out['sent'] += due; out['messages'] += bool(due)
+        steps = after_merge_tell(root, send, now)
+        out['sent'] += steps; out['messages'] += bool(steps)
     except (OSError, RuntimeError, ValueError, KeyError, SystemExit, subprocess.SubprocessError):  # tried again on the next pass
         out['unknown'] += 1
-    rows = list(store_state(root)[0].values())
+    rows = held_rows(root, now)
     import agent_roles
     live = agent_roles.area_seats(me='')  # for every area, whichever session's pass this is
+    if live and rehome(root, rows, live, now):
+        rows = held_rows(root, now)
+    # Results past their date: one list a day for each lead, never a message per row. A row whose lead got no list is told by itself.
+    listed, on_list = set(), set()
+    if config_repo(root):
+        import outcome_verification
+        try:
+            lists, listed, on_list = outcome_verification.daily_list(root, send, now, live)
+            out['sent'] += lists; out['messages'] += lists
+        except (OSError, RuntimeError, ValueError, KeyError, SystemExit, subprocess.SubprocessError):  # tried again on the next pass
+            out['unknown'] += 1
+            on_list = outcome_verification.told_rows(now)
+            outcome_verification.log_lists(now, 0)
+        on_list = {'outcome-' + ident for ident in on_list}
+    waits = [r for r in rows if r.get('after') and r['state'] == 'open']
+    evts, merged = events(now=now), pr_states(root, {n for r in waits for n in r['after'].get('prs') or []}) if waits else {}
     late = None  # the live checks that are overdue: an area is reminded of them, the Orchestrator sees them in its rows
     for row in rows:
-        if (row['state'] not in ('open','blocked') or owner_kind(row.get('owner')) == 'simon'
+        if (row['state'] not in ('open','blocked') or owner_kind(row.get('owner')) == 'simon' or row['id'] in on_list
                 or row.get('source') in ('symptom','reply-watch',AFTER_MERGE) or row.get('source') == 'product' and not (live and live['subs'])
                 or row.get('source') == 'product' and watch_state(row.get('delivery') or {})[0]  # after_merge_tell names its watch checks
                 or TYPED_DAILY and only_typed(row) and now - (row.get('since') or row.get('ts') or now) >= 86400): continue  # the daily list has it
         check = row.get('next_check_at')
         known = isinstance(check,(int,float)) and 0 < check < float('inf') and row.get('evidence') is not None
-        if known and check > now: continue
+        fired = row.get('after') and row['state'] == 'open' and after_fired(row['after'], merged, evts)[0]
+        # Its owner hears of the deadline first, from its own hook; whoever leads it hears once, half an hour later.
+        past = bool(row.get('due')) and now >= row['due'] + agent_roles.SILENT_S
+        quiet = row.get('quiet_until')
+        if not past and not fired and (quiet > now if quiet else known and check > now or row.get('after')): continue
         if row.get('source') == 'product':
             if late is None:
                 late = {r['id'] for r in collect(root, '', '', now, include_old=True, complete=True, facts={})[0]
                         if r.get('source') == 'product' and r['status'] == 'overdue'}
             if row['id'] not in late: continue
-        version = alert_version(row)
+        row['note'] = 'past its deadline' if past else 'what it waited for has happened' if fired else ''
+        version = alert_version(row) + row['note']
         last = row.get('last_overdue_alert') or {}
         if last.get('version') == version:
             if not (str(last.get('to','')).startswith(AREA_TARGET) and now - last.get('at',now) >= agent_roles.SILENT_S
@@ -2775,7 +3061,8 @@ def alert_overdue(root, send, now=None):
             if own is None:
                 own = agent_roles.profile_here(str(root))[0]
             profile = own if target in ('',CONFIG_CONTACT) else target
-            area, why = agent_roles.home(item[0], live, profile, prs, config_repo(root))
+            # a row from another profile's chat is config work only when it says so itself
+            area, why = agent_roles.home(item[0], live, profile, prs, config_repo(root) and profile == own)
             if why:
                 item[0]['up'] = why
                 target = '' if target == CONFIG_CONTACT else target
@@ -2789,9 +3076,11 @@ def alert_overdue(root, send, now=None):
     for r in store_rows(root):  # every attempt starts that Orchestrator's gap, confirmed or not
         if r.get('t') == 'overdue-alert': attempted[r.get('to','')] = max(attempted.get(r.get('to',''),0),r.get('ts',0))
     told = _confirm_alerts(root,send,now,out)
+    # Whoever got a message in this pass gets the rest in the next one.
+    busy = {t for t in groups if t in listed or t == '' and out['typed'] or steps and t.endswith(':' + AFTER_MERGE_AREA)}
     groups = {target:kept for target,items in groups.items() if (kept := [i for i in items if told.get(i[0]['id']) != i[1]])}
     for target, items in sorted(groups.items()):
-        if 0 <= now-attempted.get(target,float('-inf')) < ALERT_GAP_S:
+        if target in busy or 0 <= now-attempted.get(target,float('-inf')) < ALERT_GAP_S:
             out['held'] = 1  # the rows stay due and go into the next summary
         else:
             _alert(root,send,now,target,items,out)
@@ -2819,17 +3108,29 @@ def typed_daily(root, send, now=None):
         from config_events import scrub
         from shlex import quote
         since = lambda r: r.get('since') or r.get('ts') or now  # noqa: E731
-        rows = sorted((r for r in store_state(root)[0].values() if r['state'] == 'open' and only_typed(r) and now - since(r) >= 86400),
+        take_in(root)
+        settle_parts(root, now=now)
+        dropped = [r for kind in ('dropped', 'perhaps', 'waits') for r in dropped_parts(root, now, kind)] + closed_parts(root, now, last and last['ts'])
+        rows = sorted((r for r in store_state(root)[0].values() if r['state'] == 'open' and only_typed(r) and 'part' not in r and now - since(r) >= 86400),
                       key=since, reverse=True)
         asked = asked_questions.daily(root, now)
-        if not rows and not asked: return 0
-        at, count = now, len(rows) + len(asked)
+        named = {r['id'] for r in dropped}
+        waits = sorted((r for r in held_rows(root, now) if r['state'] == 'blocked' and (r.get('quiet_until') or 0) >= now and r['id'] not in named
+                        and (owner_kind(r.get('owner')) == 'simon' or r.get('source') in HIS_ASKS and now - r['ts'] >= 86400)), key=lambda r: r['quiet_until'])
+        for_him = [r for r in waits if owner_kind(r.get('owner')) == 'simon']
+        if not rows and not asked and not dropped and not waits: return 0
+        at, count = now, len(rows) + len(asked) + len(dropped) + len(waits)
         text = '\n'.join([f'[from obligation safety net] Daily list: {len(rows)} asks he typed are open for over 24 hours and nobody wrote a next step. '
                           f'No worker is started on them. Close each with its proof, or name its owner and next step: '
                           f"python3 ~/.agents/bin/obligations.py close <id> --evidence ... | block <id> \"<next step>\" --owner <terminal>, both with --root {quote(str(root))}"]
                          + [f"- {r['id']} | {time.strftime('%d %b %H:%M', time.localtime(since(r)))} | {scrub(' '.join(str(r.get('item') or '').split()), limit=100)}"
                             for r in rows[:TYPED_NAMED]]
                          + ([f'- and {len(rows) - TYPED_NAMED} older ones, named once these are done'] if len(rows) > TYPED_NAMED else [])
+                         + ([f'Put off to a date: {len(waits)}, each with its cause. {len(for_him)} of them wait for him; after the date their area has them again.'] if waits else [])
+                         + [f"- {r['id']} | {time.strftime('%d %b %H:%M', time.localtime(r['quiet_until']))} | {scrub(' '.join(str(r.get('item') or '').split()), limit=100)} | {scrub(' '.join(str(r.get('next') or '').split()), limit=100)}{' | waits for him' if r in for_him else ''}"
+                            for r in waits[:TYPED_NAMED]]
+                         + ([f'- and {len(waits) - TYPED_NAMED} with a later date'] if len(waits) > TYPED_NAMED else [])
+                         + dropped_text(root, now, TYPED_NAMED, last and last['ts'])
                          + ([f'Questions put to him: {len(asked)} to put again, each alone with its reply words, or to close with --evidence "withdrawn: <why>":', *asked] if asked else []))
     got = send(root, text)
     if got is not False:
@@ -2859,11 +3160,24 @@ def _confirm_alerts(root, send, now, out):
 
 
 def _log_alert(now, delivered, due, unknown):
-    """delivered None: typed, and the receiver has not taken it yet; no verdict for the acceptance reader."""
+    """delivered None: typed, and the receiver has not taken it yet, or not typed and tried again at the next pass; no verdict
+    for the acceptance reader. False: a whole gap went by and it still has nothing."""
     try:
         import orchestrator_log
         orchestrator_log._append([dict(t='obligation-alert',at=now,delivered=delivered,due=due,unknown=unknown)],orchestrator_log.log_path())
     except OSError: pass
+
+
+def _missed_alert(root, now, target):
+    """True once per gap in which a summary for this target could not be typed: a dialog or his own text stood in the box. 31
+    tries in one hour each read as a lost delivery, and the next try arrived (24 Dec 2026)."""
+    first = None
+    for r in store_rows(root):
+        if r.get('to','') == target and r.get('t') in ('overdue-alert','alert-refused'):
+            first = r if r['t'] == 'alert-refused' else None
+    if first and now-first['ts'] < ALERT_GAP_S: return False
+    store_add(root,dict(t='alert-refused',ts=now,**({'to':target} if target else {})))
+    return bool(first)
 
 
 def _alert(root, send, now, target, items, out):
@@ -2884,13 +3198,15 @@ def _alert(root, send, now, target, items, out):
              + f"; {len(his)} of the {due} are asks he typed; {unknown} with unknown fields."]
     for row,_,known in shown:
         ask = ' '.join(scrub(str(row.get('item') or 'unknown ask'),limit=100).split()[:12])
-        missing = 'unknown evidence or next check' if not known else 'no proof yet; check overdue' if not row.get('evidence') else 'check overdue'
+        missing = row['note'] if row.get('note') else 'unknown evidence or next check' if not known else 'no proof yet; check overdue' if not row.get('evidence') else 'check overdue'
         if row['id'] in lost: missing += '; no record of who asked: find out before you answer'
         if row.get('up'): missing += ' | up: ' + row['up']
         lines.append('- '+scrub(str(row['id']),limit=60)+' | owner '+scrub(str(row.get('owner') or 'unknown'),limit=60)+' | '+ask+' | '+missing)
     lines.append('List every open row: python3 ~/.agents/bin/obligations.py open --all --root '+quote(str(root)))
     text = '\n'.join(lines)
     named = {row['id']:version for row,version,_ in his[:ALERT_NAMED[0]] + rest}  # the rest of his asks wait for the next one
+    last = next((r for r in reversed(store_rows(root)) if r.get('t') == 'overdue-alert' and r.get('to','') == target),{})
+    if last.get('unconfirmed'): _log_alert(now,False,len(last['waiting']),0)  # typed a whole gap ago, and never taken
     reached = False; out['attempts'] += 1
     try:
         got = None
@@ -2904,6 +3220,7 @@ def _alert(root, send, now, target, items, out):
         if reached: out['sent'] += len(named); out['messages'] += 1
         else: out['waiting'] += due
     except (OSError,RuntimeError,ValueError,subprocess.SubprocessError): out['waiting'] += due
+    if got is False and not _missed_alert(root,now,target): reached = None
     _log_alert(now,reached,due,unknown)
 
 
@@ -2928,6 +3245,8 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
     waiting, worker, simon or blocked."""
     now = _now(now)
     items, overrides = store_state(root)
+    for o in items.values():
+        if 'quiet_until' in o: o['owner'] = holder(o, now)
     rows, old = ledger_items(ledger_text, now, include_old, session) if ledger_text else ([], 0)
     orders = _decisions(root, session, facts=facts, verify=facts is None)
     items = {k: o for k, o in items.items() if o.get('source') in ('product', 'pr-question') or not session or not o.get("session") or o["session"] == session
@@ -2950,7 +3269,7 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
 
     def push(d, status):
         """A close or block naming the row's id or its #PR thread, written after the row's last progress, wins: a
-        close drops it, a block lists it as blocked until DEFAULT_WITHIN_H later, then it is overdue again."""
+        close drops it, a block lists it as blocked until DEFAULT_WITHIN_H later or its --until, then it is overdue again."""
         o = overrides.get(d["id"]) or (overrides.get("#" + d["pr"]) if d.get("pr") and d.get("source") != AFTER_MERGE else None)
         if d.get("source") not in ("symptom","product") and o and o["t"] != "answer" and o["ts"] >= (d.get("since") or 0):
             if o["t"] == "close":
@@ -2960,18 +3279,23 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
             if o["t"] == "update":
                 d.update(o.get("changes", {}))
                 d["since"] = o["ts"]
+                d['owner'] = holder(d, now)
                 if owner_kind(d.get('owner')) == 'simon':
                     status = 'simon'
             else:
+                had = '' if owner_kind(d.get('owner')) == 'simon' else d.get('owner')
                 d.update(since=o["ts"], reason=o.get("reason", ""), owner=o.get("owner") or d.get("owner", ""))
+                d.update(owner=holder({'held_by': had, **o, **d}, now) or '')
                 if o['t']=='block':
                     d['next']=o.get('evidence') or o.get('reason') or d.get('next','')
                 status = "simon" if owner_kind(d["owner"]) == "simon" else (
-                    "overdue" if now - o["ts"] > DEFAULT_WITHIN_H * 3600 else "blocked")
+                    "overdue" if now > (d.get('quiet_until') or o.get('quiet_until') or o["ts"] + DEFAULT_WITHIN_H * 3600) else "blocked")
         d["age_min"] = int((now - d["since"]) / 60) if d.get("since") else 0
         d.setdefault('evidence', None)
         d.setdefault('next_check_at', None)
         d['check_state'] = 'unknown' if d['evidence'] is None or d['next_check_at'] is None else 'no proof yet' if not d['evidence'] else 'proof linked'
+        if d.get('due') and now >= d['due'] and d['source'] not in (*OWN_CLOCK, 'reply-watch') and owner_kind(d.get('owner')) != 'simon':
+            status, d['late'] = 'overdue', 'past its deadline of ' + time.strftime('%d %b %H:%M', time.localtime(d['due']))
         d["status"], d["kind"] = status, owner_kind(d.get("owner"))
         out.append(d)
         return d
@@ -3025,7 +3349,7 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
     for o in items.values():
         if o["state"] not in ("open", "blocked"):
             continue
-        if o.get("source") not in ("symptom","product",AFTER_MERGE) and not complete and o.get("pr") and prs.get(o["pr"]) in ("MERGED", "CLOSED"):
+        if o.get("source") not in ("symptom","product") and not complete and o.get("pr") and prs.get(o["pr"]) in ("MERGED", "CLOSED") and not outlives_merge(o):
             continue
         d = {**o, "id": o["id"], "source": o.get("source", "handoff"), "owner": o.get("owner", "t1"), "item": o["item"].replace(merge_commit(o), "") + merge_commit(o),
              "next": o.get("next", ""), "since": o["since"], "pr": o.get("pr", ""), "reason": o.get("reason", "")}
@@ -3098,7 +3422,8 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
         elif o.get("source") == AFTER_MERGE and o["state"] == "open":
             push(d, "overdue" if now >= o["due"] else "waiting")
         elif o["state"] == "open":
-            push(d, "overdue" if now - o["since"] > OVERDUE_MIN * 60 else ("waiting" if kind == "self" else "worker"))
+            check = max(o["since"] + OVERDUE_MIN * 60, o.get("next_check_at") or 0)
+            push(d, "overdue" if now > check else ("waiting" if kind == "self" else "worker"))
         else:
             push(d, "blocked")  # push() re-dates it from the block and resurfaces it after DEFAULT_WITHIN_H
 
@@ -3332,8 +3657,7 @@ def reconcile_obligations(snapshot, prompt=""):
         fact = snapshot.prs.get(str(r.get("pr")), {})
         if fact.get("state") in ("MERGED", "CLOSED"):
             # A merge completes a PR task; it only triggers a post-deploy check, never proves its result.
-            if ("DATA REQUEST" not in (r["item"] + r.get("next", "")).upper()
-                    and not LONG_RUNNING.search(r["item"] + r.get("next", ""))):
+            if not outlives_merge(r):
                 evidence = f"PR #{r['pr']} {fact['state']} {fact.get('url', '')} {fact.get('headRefOid', '')}".strip()
                 changed.append(store_add(root, {"t": "close", "id": r["id"], "ts": now,
                                                 "session": sid, "evidence": evidence}, blocking=False))
@@ -3586,6 +3910,17 @@ def quiet_session_wake(snapshot, prompt):
     return previous == digest
 
 
+def zone_of(text):
+    """"UTC", "Z" or "+07:00" as a time zone; None for this machine's own."""
+    import datetime as dt
+    if not text:
+        return None
+    if text.upper() in ('UTC','Z'):
+        return dt.timezone.utc
+    bits=text[1:].replace(':','')
+    return dt.timezone((1 if text[0]=='+' else -1)*dt.timedelta(hours=int(bits[:2]),minutes=int(bits[2:] or 0)))
+
+
 def eta_deadline(text, reference):
     """Interpret a named clock on its recorded day, never roll an expired ETA into tomorrow."""
     import datetime as dt
@@ -3595,14 +3930,7 @@ def eta_deadline(text, reference):
     hit=re.search(r'\bETA\s*[:=]?\s*~?\s*(\d{1,2}):(\d{2})(?:\s*(UTC|Z|[+-]\d{2}(?::?\d{2})?))?',str(text or ''),re.I)
     if not hit:
         return None
-    zone=hit[3]
-    tz=None
-    if zone:
-        if zone.upper() in ('UTC','Z'):
-            tz=dt.timezone.utc
-        else:
-            bits=zone[1:].replace(':','')
-            tz=dt.timezone((1 if zone[0]=='+' else -1)*dt.timedelta(hours=int(bits[:2]),minutes=int(bits[2:] or 0)))
+    tz=zone_of(hit[3])
     try:
         base=dt.datetime.fromtimestamp(reference,tz).astimezone() if tz is None else dt.datetime.fromtimestamp(reference,tz)
         return base.replace(hour=int(hit[1]),minute=int(hit[2]),second=0,microsecond=0).timestamp()
@@ -3942,14 +4270,19 @@ ASK_KIND = re.compile(
     r"|another owner|their pr|deploy tldr|deploy|staging|shared|testflight|merg\w*|releas\w*|upload\w*|play (?:console|internal)|app store)\b|\$\d", re.I)
 
 
+@functools.lru_cache(maxsize=1)
+def _quote_guard():
+    """hooks/bare-reference-guard.py, loaded once: a reply is read sentence by sentence."""
+    spec = importlib.util.spec_from_file_location("_bare_reference_guard", Path(__file__).resolve().parent.parent / "hooks" / "bare-reference-guard.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def _strip_quoted(text):
     """Quoted tool output, code fences, code spans and blockquoted drafts removed (hooks/bare-reference-guard.py)."""
     try:
-        path = Path(__file__).resolve().parent.parent / "hooks" / "bare-reference-guard.py"
-        spec = importlib.util.spec_from_file_location("_bare_reference_guard", path)
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        return mod.strip_quoted_code(text or "")
+        return _quote_guard().strip_quoted_code(text or "")
     except Exception:
         return re.sub(r"```.*?(?:```|\Z)|^\s*>.*$", " ", text or "", flags=re.S | re.M)
 
@@ -4313,10 +4646,228 @@ def promises(text):
     return out
 
 
+# "I'll check it once it's live": the speaker, the act, and a time or an event. Read on 25 Dec 2026 over the closing replies of
+# three days; every other shape is still asked about.
+I_WILL = re.compile(r"\b(?:I|we)(?:['’]ll| will|['’](?:m|re) going to| am going to| are going to)\s+(?:(?:also|then|just|still|now|first|only|both)\s+)*"
+                    r"(?!(?:be|avoid|keep|need|have to|know|never|not|stay|get|see|want|like|assume|remember)\b)([a-z][\w-]*\b.*)", re.I)
+ON_EVENT = re.compile(r"\b(?:once|when|as soon as|the moment|after)\b[^.?!\n]{0,90}?\b(?:live|deploy(?:s|ed)?|shipp?(?:s|ed)|releas(?:e|es|ed)|merg(?:e|es|ed|ing)|"
+                      r"land(?:s|ed|ing)?|done|finish(?:es|ed)?|ends?|ended|back|green|pass(?:es|ed)?|reports?|ready|arrives?|that|this)\b"
+                      r"(?:(?:,| and)? #\d+)*", re.I)
+HIS_MOVE = re.compile(r"\b(?:when|once|if|after|until|unless|as soon as) you\b|\b(?:reply|say|answer|tell me)\b.*\b(?:and|if) |\byour (?:merge )?(?:word|yes|ok|okay|go|answer|reply|choice|pick)\b", re.I)
+DAY_PART = {'tonight': 22, 'this evening': 20, 'this afternoon': 16, 'later today': 18}
+VAGUE = {'both', 'again', 'they', 'those', 'these', 'any', 'all', 'one', 'each', 'result', 'results', 'back', 'here', 'too', 'if', 'by', 'from', 'only'}
+LOOKS = re.compile(r"(?:re-?)?(?:check|read|look|verify|compare|run|confirm|count|watch)\b", re.I)
+
+
+def said_time(text, now):
+    """(epoch, whether a clock was named) of "at 13:00 UTC", "3:07am", "in 20 min", "tomorrow", "on 26 Dec at 05:41"; (None, False)
+    without a time. A clock that has passed today is tomorrow's."""
+    import datetime as dt
+    soon = re.search(r"\bin (\d+)\s*(min|h)", text, re.I)
+    if soon:
+        return now + int(soon[1]) * (60 if soon[2].lower() == 'min' else 3600), False
+    zoned = r"\s*(am|pm)?\b\s*\(?(UTC\b|Z\b|\+\d{2}(?::?\d{2})?|(?<=[\s(])-\d{2}(?::?\d{2})?)?"  # 13:00-14:00 is a span, not a zone
+    clock = re.search(r"\b(\d{1,2}):(\d{2})" + zoned, text, re.I) or re.search(r"\b(\d{1,2})()(?=\s*[ap]m\b)" + zoned, text, re.I)
+    date = re.search(r"\b(\d{1,2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)", text)
+    day = re.search(r"\b(tomorrow|tonight|this evening|this afternoon|later today|in the morning)\b", text, re.I)
+    if not (clock or date or day):
+        return None, False
+    hour, minute = (int(clock[1]), int(clock[2] or 0)) if clock else (DAY_PART.get(day[1].lower(), 9) if day else 9, 0)
+    if clock and clock[3]:
+        hour = hour % 12 + (12 if clock[3].lower() == 'pm' else 0)
+    try:
+        zone = zone_of(clock[4]) if clock else None
+        here = dt.datetime.fromtimestamp(now, zone or dt.timezone.utc).astimezone(zone)
+        at = here.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if date:
+            at = at.replace(month=dt.datetime.strptime(date[2], '%b').month, day=int(date[1]))
+            at = at.replace(year=at.year + 1) if at.timestamp() < now - 180 * 86400 else at
+        elif day and day[1].lower() in ('tomorrow', 'in the morning') or clock and at.timestamp() <= now:
+            at += dt.timedelta(days=1)
+        return max(at.timestamp(), now if date else now + 3600 if not clock else 0), bool(clock)
+    except ValueError:
+        return None, False
+
+
+FAR_S = 6 * 3600
+TO_HIM = re.compile(r"(?:\w+ )?(?:tell|send|ask|show|bring|message|give|let|update|draft|report|confirm)\b(?:.{0,12}\byou|\b[^.]{0,4}$)", re.I)
+TO_NAMED = re.compile(r"\b(?i:tell|send|message|reply|respond|post|dm|email|notify|update|report)\b[^.]{0,60}?(?:\b(?!Simon|Orchestrator|Reviewer)[A-Z][a-z]{2,}\b|\b(?:thread|channel)\b)")
+
+
+def to_another(row):
+    """Whether the promised act is a message to somebody else."""
+    return bool(TO_NAMED.search(row['next']) or SENDS.match(row['next']) and not TO_HIM.match(row['next']) and re.search(r'\bSlack\b|\bthread\b', row['item']))
+
+
+def worth_a_record(row, wait):
+    """Whether this chat can lose the promise. Three days of replies held 233 of them, 78 a day; most were news for Simon within the
+    hour, and a list of those is read by nobody. A time six hours away, a named pull request and a message to a person are worth
+    one; another agent's terminal waits for its own report."""
+    return (wait or 0) >= FAR_S or not TO_HIM.match(row['next']) and bool(row['pr'] or (row.get('after') or {}).get('prs') or to_another(row))
+
+
+def _named_repo(text, root):
+    """This checkout's repository, read once for a whole reply, and only when the reply holds a link."""
+    return _repo_url(root) if 'github.com/' in (text or '') else ''
+
+
+def read_promises(text, now, root, repo=None):
+    """[(sentence, the parts of its record, {} when this chat cannot lose it, None when the act cannot be read)] for each "I'll ..."
+    with a time or an event. A quote, a heading, a question and what waits for Simon's own word are no promise."""
+    out, before, repo = [], '', _named_repo(text, root) if repo is None else repo
+    for line in _strip_quoted(text or '').split('\n'):
+        if re.match(r'\s*#+\s', line):
+            continue
+        for part in line.split('|') if line.lstrip().startswith('|') else [line]:
+            for s in re.split(r'(?<=[.!?])\s+', ' '.join(part.strip(' \t-*>').replace('**', '').split())):
+                said, prior = re.sub(r'“[^”]*”|"[^"]*"', ' ', s), before
+                before = s or before
+                act, event = I_WILL.search(said), ON_EVENT.search(said)
+                at, clock = said_time(said, now)
+                if not act or said.endswith('?') or not (at or event):
+                    continue
+                happens = event[0] if event else ''
+                kind = '' if re.search(r'\b(?:can|could|may|ready to)\b', happens) else (
+                    'deployed' if re.search('live|deploy|ship|releas', happens, re.I) else 'merged' if re.search('merg|land', happens, re.I) else '')
+                if HIS_MOVE.search(said) and not (kind and user_pr_refs(happens, root, repo)):  # his merge of a named PR is an event
+                    continue
+                verb, rest = act[1].split()[0], ON_EVENT.sub(' ', act[1])
+                object_ = {w for w in _content_words(PROMISE_TIME.sub(' ', rest)) if not re.search(r'\d', w)} - _content_words(verb) - VAGUE
+                readable = object_ or user_pr_refs(rest, root, repo) or to_another(dict(next=act[1], item=s))
+                item = s if readable else f'{prior[-200:]} {s}' if prior else ''
+                if not item:
+                    out.append((s, {} if TO_HIM.match(act[1]) else None))
+                    continue
+                merges = re.match(r'(?:merge|land|queue)\b', verb, re.I)
+                refs = sorted(map(str, user_pr_refs(happens, root, repo) or (() if merges else user_pr_refs(item, root, repo))))
+                row = dict(item=item[:300], next=act[1][:200], next_check_at=at or now + DEFAULT_WITHIN_H * 3600, clock=clock, pr='')
+                if kind and refs and not at:
+                    row['after'] = dict(kind=kind, prs=refs)
+                elif kind and not at and re.search(r'\bland', happens, re.I):
+                    row['after'] = dict(kind='landed', prs=[], since=now)
+                else:
+                    named = sorted(map(str, user_pr_refs(item, root, repo)))
+                    row['pr'] = named[0] if len(named) == 1 else ''
+                out.append((s, row if worth_a_record(row, at and at - now) else {}))
+    return out
+
+
+MORE_ACTS = re.compile(r"\bthen\b|[,;] (?:and )?(?=(?:re)?(?:build|check|run|remove|prepare|start|restart|open|turn|fill|file|write|upgrade|do|send|tell|report|merge|test)\b)", re.I)
+
+
+def target_of(row, said=''):
+    """(the PRs, the words) that say what a promise is about: its times, its event and its verb are not it, nor what follows a comma."""
+    said = said or re.split(r'[,;:]\s', row['next'])[0]
+    words = _content_words(WHEN_SAID.sub(' ', PROMISE_TIME.sub(' ', ON_EVENT.sub(' ', said)))) - _content_words(said.split()[0]) - VAGUE
+    return set((row.get('after') or {}).get('prs') or ([row['pr']] if row.get('pr') else [])), {w for w in words if not re.search(r'\d', w)}
+
+
+def same_promise(new, old, now):
+    """Whether an open promise of this chat already is this one: said again in other words, with another time, or added by hand this
+    hour."""
+    if not old.get('said'):
+        a, b = _content_words(new['next']), _content_words(f"{old.get('next')} {old.get('item')}")
+        return bool(a and b) and len(a & b) / min(len(a), len(b)) >= (RELAY_MATCH / 2 if now - old['ts'] < 3600 else RELAY_MATCH)
+    (prs, a), (others, b) = target_of(new), target_of(old)
+    if prs != others:
+        return False
+    kind = next((k for k in (LOOKS, MERGES) if k.match(new['next']) and k.match(old['next'])), None)
+    if kind and (prs and (kind is MERGES or not a and not b) or new['clock'] and old.get('clock') and new['next_check_at'] == old['next_check_at']):
+        return True
+    return len(a & b) > 1 and len(a & b) / min(len(a), len(b)) >= RELAY_MATCH
+
+
+# A sentence that says how it went holds none of the words of a plan, an ask, a quote or another's claim.
+TO_COME = re.compile(r"n['’]t\b|['’](?:ll|re)\b|\b(?:not|never|yet|still|waits?|waiting|pending|once|when|until|if|unless|should|will|going to|next|planned|scheduled|queued?|"
+                     r"running|runs|starts?|puts?|nearly|almost|only|mostly|expect|guess|probably|before|after|blocked|but|except|tonight|tomorrow|recommend(?:ed)?|reply|would|could|says?|"
+                     r"according|worker|draft|test|local|so far|GitHub['’]s)\b", re.I)
+VERDICT = re.compile(r"\bpass(?:es|ed)?\b|\bno (?:\w+ ){0,2}(?:errors?|regressions?|failures?)\b|\bhealthy\b|\bworks\b(?! out\b)", re.I)
+IN_USE = re.compile(r"\b(?:is|are|and|now) (?:now )?live\b|: live\b|\blive (?:site|checks?)\b|\bproduction\b", re.I)
+DEPLOYED = re.compile(r"\bdeploy\w*\s+(?:checks?\s+|run\s+)?(?:pass(?:es|ed)|went through|succeeded|works)\b", re.I)
+ENDED = re.compile(r"\b(?:is|are|now|and|has|have) (?:both |all |now )?(?:merged|live)\b(?! (?:in|into|with)\b)|:\s*(?:merged|live)\b(?! (?:in|into|with)\b)|\)\s*merged\b(?! (?:in|into|with)\b)", re.I)
+MERGES = re.compile(r"(?:merge|land|queue)\b", re.I)
+
+
+def kept_by(row, sentence, now, root, repo=None):
+    """Whether this sentence of a later reply proves the promise: the same target, its time has come, and what it read. A wrong close
+    loses the promise, so anything less leaves it open; so do a second act and a message to somebody, which only its link proves."""
+    early = now < row['next_check_at'] and (row.get('clock') or row['next_check_at'] - row['ts'] > DEFAULT_WITHIN_H * 3600)
+    merges, sentence = MERGES.match(row['next']), re.sub(r'“[^”]*”|"[^"]*"', ' ', sentence)
+    if (TO_COME.search(sentence) or sentence.endswith(('?', ':')) or early and not merges or MORE_ACTS.search(row['next'])
+            or unproven(sentence, row)):
+        return False
+    prs, target = target_of(row)
+    if not prs or not prs <= user_pr_refs(sentence, root, repo):
+        return False  # three of six closes on shared words alone were wrong: without a pull request it closes by hand
+    if merges:
+        return bool(ENDED.search(sentence))
+    about = not target or len(target & _content_words(sentence)) / len(target) >= RELAY_MATCH
+    said = sentence if re.search(r'\bdeploy', row['item'], re.I) else DEPLOYED.sub(' ', sentence)
+    return bool(about and LOOKS.match(row['next']) and IN_USE.search(sentence) and VERDICT.search(said))
+
+
+def follow_promises(said, mine, now, root):
+    """What this reply does to the promises of its chat: ([new], [(record, its new time, sentence)], [(record, proof)]). A proof that
+    fits two records closes neither."""
+    repo = _named_repo(said, root)
+    found, moves, opens = [(s, p) for s, p in read_promises(said, now, root, repo) if p], [], []
+    for sentence, p in found:
+        old = next((r for r in mine if same_promise(p, r, now)), None)
+        if not old:
+            if not any(same_promise(p, r, now) for _, r in opens):
+                opens.append((sentence, dict(p, ts=now, said=True)))
+        elif p['clock'] and old.get('said') and p['next_check_at'] != old.get('next_check_at') and p['next_check_at'] > now:
+            moves.append((old, p, sentence))
+    moved = {id(m[0]) for m in moves}
+    lines = [s for line in _strip_quoted(said or '').split('\n') for s in re.split(r'(?<=[.!?])\s+', ' '.join(line.strip(' \t-*>').replace('**', '').split())) if s]
+    waits, closes = [r for r in mine if r.get('said') and r['ts'] < now and id(r) not in moved], {}
+    for sentence in lines:
+        fits = [r for r in waits if kept_by(r, sentence, now, root, repo)]
+        if len(fits) == 1:
+            closes.setdefault(fits[0]['id'], (fits[0], f'"{sentence[:300]}"'))
+    return opens, moves, list(closes.values())
+
+
+def promise_note(root, sid, said, at=None):
+    """Write down what this reply promises, once, move what got another time, close what it proves, and return the line that says so.
+    A delegated worker's report is its parent's record. One that a pending scheduled task of this chat already covers gets none."""
+    if not sid or os.environ.get('AGENT_DELEGATED_WORKER') == '1':
+        return ''
+    now, notes = _now(at), []
+    clock = lambda t: time.strftime('%d %b %H:%M', time.localtime(t))  # noqa: E731
+    try:
+        with store_lock(root, blocking=False, attempts=2):
+            items = store_state(root)[0]
+            mine = [r for r in items.values() if r.get('source') == 'promise' and r.get('session') == sid and r['state'] in ('open', 'blocked')]
+            opens, moves, closes = follow_promises(said, mine, now, root)
+            armed = [when.timestamp() for t, kind, when in (_scheduled(root) if opens else ()) if kind == 'pending' and when and sid in (t.get('session'), t.get('armed_session'))]
+            for _, p in opens:
+                day = time.strftime('%Y-%m-%d', time.gmtime(p['next_check_at'])) if p['clock'] else ''
+                ident = 'p' + hashlib.sha256(f"{sid}|{key(p['item'])}|{day}".encode()).hexdigest()[:10]
+                if ident in items or p['clock'] and any(abs(t - p['next_check_at']) < 600 for t in armed):
+                    continue
+                row = append_locked(root, dict(p, t='open', id=ident, source='promise', session=sid))
+                notes.append(f"written down as open: {ident} ({p['next'][:80]}), due {clock(row['due'])}")
+            for old, p, sentence in moves:
+                due = p['next_check_at'] + max(0, (old.get('due') or 0) - (old.get('next_check_at') or 0))
+                append_locked(root, dict(t='update', ts=now, id=old['id'], session=sid, changes=dict(
+                    next_check_at=p['next_check_at'], due=due, clock=True, moved=f"{clock(old['next_check_at'])} -> {clock(p['next_check_at'])}: \"{sentence[:200]}\"")))
+                notes.append(f"moved to {clock(p['next_check_at'])}: {old['id']}")
+            for old, proof in closes:
+                append_locked(root, dict(t='close', ts=now, id=old['id'], session=sid, by='reply', evidence=f"{proof} (reply of {clock(now)})"))
+                notes.append(f"closed: {old['id']} by {proof[:120]}")
+    except (OSError, ValueError, StoreContention):
+        pass  # the next prompt reads the same reply again
+    return ('Promises of this chat: ' + '; '.join(notes) + '. An open one closes with: obligations.py close <id> --evidence "<proof>".') if notes else ''
+
+
 def unregistered_promises(root, text, turn_start):
-    """The promises in this turn's reply when nothing was registered this turn: no scheduled task created and no
-    `obligations.py add` item since the turn began."""
-    found = promises(text)
+    """The promises of this turn's reply that promise_note() could not read, when nothing was registered by hand this turn: no
+    scheduled task created and no `obligations.py add` item since the turn began."""
+    now = turn_start or _now()
+    read = read_promises(text, now, root)
+    known = [key(s) for s, row in read if row is not None]
+    found = [s for s, row in read if row is None] + [p for p in promises(text) if not any(k and k in key(p.replace('**', '')) for k in known)]
     if not found:
         return []
     since = (turn_start or _now() - 3600) - 5
@@ -4326,7 +4877,7 @@ def unregistered_promises(root, text, turn_start):
             return []
     if any(k == "pending" for _t, k, _w in tasks):  # "the 18:07 recheck is scheduled" names a task already armed
         found = [p for p in found if not SAID_SCHEDULED.search(p)]
-    if any(r.get("t") == "open" and r.get("source") == "promise" and r.get("ts", 0) >= since for r in store_rows(root)):
+    if any(r.get("t") == "open" and r.get("source") == "promise" and not r.get("said") and r.get("ts", 0) >= since for r in store_rows(root)):
         return []
     return found
 
@@ -4702,6 +5253,7 @@ def capture_prompt(payload):
         reply_watch.capture_prompt(payload)
     except Exception:  # noqa: BLE001 - advisory capture never blocks prompt intake
         pass
+    list_in_background(payload)
     reports = handoffs(prompt)
     cancel = sid and CANCEL_SYMPTOM.fullmatch(prompt.strip())
     symptom = reported_symptom(prompt) if sid and not cancel else ""
@@ -4716,6 +5268,17 @@ def capture_prompt(payload):
         capture_cancellation(root, sid, payload.get("transcript_path"), prompt)
 
 
+def _as_shown(said, payload):
+    """The reply as it stood on his screen. Claude Code's display hook adds the missing links there and never in the saved
+    text, so judging the saved text sent a second message for a link he had (24 Dec 2026). Codex has no such hook."""
+    if "/.claude" not in str(payload.get("transcript_path") or ""):
+        return said
+    try:
+        return _sibling('link_display', '../hooks/link-display.py').shown(said, payload.get("cwd") or os.getcwd())
+    except Exception:  # noqa: BLE001 - what the screen showed is unknown, so the saved text is judged
+        return said
+
+
 def bare_option_reason(said, payload):
     """One Stop block when a final reply points at an ask's options without spelling them out (once per turn)."""
     if payload.get("stop_hook_active") or os.environ.get("AGENT_DELEGATED_WORKER") == "1" or not said:
@@ -4723,7 +5286,7 @@ def bare_option_reason(said, payload):
     from outbound_message import bare_option_problems
     found = bare_option_problems(_strip_quoted(said))
     try:
-        found += _sibling('status_links', '../hooks/bare-reference-guard.py').bare_reply_words(said)
+        found += _sibling('status_links', '../hooks/bare-reference-guard.py').bare_reply_words(_as_shown(said, payload))
     except Exception:  # noqa: BLE001 - a broken link check never holds a reply
         pass
     if not found:
@@ -4892,6 +5455,8 @@ def hook(payload):
         payload = dict(payload, question_input_at=_now())
     if ev == "PostToolUse":
         return needs_post_tool(payload)
+    if ev == "Stop" and os.environ.get("AGENT_ROLE") == "judge":
+        return ""  # a judge's last message IS its verdict: a held stop replaced a DO NOT SHIP with "Nothing needed from you."
     if ev == "Stop":
         import outcome_verification
         said = payload.get('last_assistant_message') or ''
@@ -4909,8 +5474,8 @@ def hook(payload):
         # He has read the reply: a second message helps only when he is missing something. The rest goes to the
         # agent with its next prompt (references/tldr-report-formats.md § Reply shape).
         unverified = answer_verification.verdict(said, payload)
-        quiet_note([too_long, repeated_ask_reason(said, payload)], payload)
         root = _root(payload.get('cwd'))
+        quiet_note([too_long, repeated_ask_reason(said, payload), promise_note(root, sid, said)], payload)
         problem = outcome_verification.stop_problem(root,sid,said,payload.get('stop_hook_active',False),
                                                      payload.get('transcript_path') or '')
         if problem:
@@ -5096,6 +5661,11 @@ def prompt_context(payload):
     capture_prior_pr_question(root, payload)
     reconcile_replies(root, _ledger_text(root), payload)
     try:
+        take_in(root, attempts=1)
+        settle_parts(root, sid, max_bytes=4 * 1024 * 1024)
+    except (OSError, StoreContention):
+        pass  # the daily list reads it again
+    try:
         capture_subagent_asks(root, sid, str(payload.get("transcript_path") or ""))
     except (OSError, ValueError, StoreContention):
         pass  # the next prompt retries; the capture is idempotent
@@ -5126,11 +5696,15 @@ def prompt_context(payload):
                 if _named(row, said):
                     worker_eta(snapshot, row, said)
     findings = [(r["id"], f"[{r['id']}] {r['item']} | {r['owner']} | {r['status']} | {r['next']}"
-                 + (f" | up: {r['up']}" if r.get('up') else '')) for r in handed_rows(snapshot)]
+                 + (f" | {r['late']}" if r.get('late') else '') + (f" | up: {r['up']}" if r.get('up') else '')) for r in handed_rows(snapshot)]
     inbox_note = ('WORKER INBOX: incomplete native history reads for ' + ', '.join(snapshot.inbox_missed)
                   + '; read their full available history and serve unanswered asks.') if getattr(snapshot, 'inbox_missed', None) else ''
+    findings.extend(perhaps_note(root, sid))
     findings.extend(outcome_verification.pending_context(sid,os.environ.get("HC_TERMINAL_ID","")))
     if prior:
+        missed = promise_note(root, sid, said, at)  # by a busy store at Stop; a second read of the same reply writes nothing
+        if missed:
+            findings.append(('said:' + hashlib.sha256(missed.encode()).hexdigest()[:10], missed))
         for row in snapshot.rows:
             if row.get("source") == "symptom" and symptom_claim(row, said, snapshot, at):
                 findings.append(("proof:" + row["id"], f"{row['id']} landed, unverified. "
@@ -5185,6 +5759,55 @@ def bar(done, total):
         return "-"
     filled = round(BAR_CELLS * done / total)
     return "▓" * filled + "░" * (BAR_CELLS - filled) + f" {round(100 * done / total)}%"
+
+
+def named_roots():
+    """Every project whose ledger registered here. The config itself is not in it: a pass that writes names its own home, so a
+    test with its own home never reaches the real one."""
+    return {Path(p).parent.parent for p in REGISTRY.read_text().splitlines() if p} if REGISTRY.is_file() else set()
+
+
+def store_roots():
+    """The stores of this machine: every registered project and the config itself."""
+    return sorted(r for r in named_roots() | {Path(os.environ.get('AGENT_HOME', Path.home()/'.agents'))} if (r / STORE).is_file())
+
+
+def record_counts(root, days=1, now=None):
+    """The goals of 0 for one store: open without an owner, without a deadline, past it (one that waits on Simon is on his
+    own lists), dropped (dropped_parts), and closed in the window by a claim instead of a proof."""
+    now = _now(now)
+    items = store_state(root)[0]
+    rows = [r for r in held_rows(root, now) if r['state'] in ('open', 'blocked')]
+    shut = [r for r in store_rows(root) if r.get('t') == 'close' and r['ts'] >= now - days * 86400]
+    dropped = {r['id'] for r in dropped_parts(root, now)}  # counted once, not as late too
+    return {'no owner': sum(not str(r.get('owner') or '').strip() for r in rows), 'no deadline': sum(not r.get('due') for r in rows),
+            'past deadline': sum(bool(r.get('due')) and now > r['due'] and owner_kind(r.get('owner')) != 'simon' and r['id'] not in dropped for r in rows),
+            'dropped': len(dropped), 'closed without proof': sum(bool(unproven(r.get('evidence'), items.get(r.get('id')))) for r in shut), 'records': len(rows) + len(shut)}
+
+
+def fill_records(root, now=None, dry=False):
+    """Once, at the landing of 25 Dec 2026: old open rows get the parts they lack. The deadlines start at the landing and spread
+    over a week, the newest first, so they do not all fall due together. A label nobody defined is left and counted."""
+    now, out, n = _now(now), {'open': 0, 'owner': 0, 'deadline': 0, 'proof': 0, 'left': 0}, 0
+    rows = [r for r in store_state(root)[0].values() if r['state'] in ('open', 'blocked')]
+    for row in sorted(rows, key=lambda r: -r['ts']):
+        out['open'] += 1
+        kind = row.get('source') or 'handoff'
+        kind = kind if kind in DUE_H else 'promise' if str(row['id']).startswith('p') else ''  # `add --source` took any label
+        lacks = [k for k in ('owner', 'due', 'proof') if not str(row.get(k) or '').strip()]
+        if not kind or not lacks:
+            out['left'] += bool(lacks)
+            continue
+        full = shaped({**row, 'source': kind, 'ts': now, 'next_check_at': now},
+                      CONFIG_CONTACT if config_repo(root) or row.get('scope') == 'config' else 'orchestrator')
+        if 'due' in lacks:
+            full['due'] += 0 if kind == 'product' else n % 7 * 86400
+            n += 1
+        for k in lacks:
+            out['deadline' if k == 'due' else k] += 1
+        if not dry:
+            store_add(root, dict(t='shape', ts=now, id=row['id'], parts={k: full[k] for k in lacks}))
+    return out
 
 
 def _sibling(name, filename):
@@ -5357,12 +5980,17 @@ STOP = set("the and for that this with you your are was but not have has had its
 
 def own_words(text):
     """The part of a prompt Simon typed: harness blocks, relays and pasted blocks removed; '' when nothing is his."""
-    from typed_messages import AGENT_NAME_RE, CUT_RELAY_RE
+    from typed_messages import AGENT_NAME_RE, CUT_RELAY_RE, WORKER_REPORT_RE
     s = re.sub(r"(?m)^\s*>[^\n]*$", "", CUT_RELAY_RE.sub("", NOT_SIMON.sub("", text or ""))).strip()
-    if not s or s.startswith("SESSION WAKE [") or PEER_OPENER.search(s) or AGENT_NAME_RE.match(s) or ACK.match(s):
+    if not s or s.startswith("SESSION WAKE [") or PEER_OPENER.search(s) or AGENT_NAME_RE.match(s) or WORKER_REPORT_RE.match(s) or ACK.match(s):
         return ""
     import agent_sends  # an agent's send that lost its label is never his ask
     return "" if agent_sends.noted(s) else s
+
+
+def his_typing(text):
+    """Whether these are his words, a bare "go" or "continue" too: a list of words says who wrote it, never that it asks for nothing."""
+    return bool(own_words(text) or ACK.match((text or "").strip()))
 
 
 DICTATED = "[dictated or pasted] "  # opens the row of an ask that arrived whole inside a paste block
@@ -5623,6 +6251,7 @@ def reconcile_replies(root, ledger, payload):
             repo_url = _repo_url(root) if any('/pull/' in q for q in actions) else ''
             decision_work = [dict(id='o-' + d['id'], item=d['quote'], pr=d['pr']) for d in decisions]
             scheduled_work = [dict(id='task-' + str(t['id']), item=t.get('prompt', '')) for t in tasks]
+            typed_at = {ident: t for t, _, _, ident in asks}
             with store_lock(root, blocking=False):
                 items, overrides = store_state(root)
                 ledger_work = ledger_items(ledger, session=sid, include_old=True)[0]
@@ -5635,7 +6264,7 @@ def reconcile_replies(root, ledger, payload):
                         ask = questions[ident]
                         named_ask = (re.sub(re.escape(repo_url) + r'/pull/(\d+)\b', r'#\1', ask, flags=re.I)
                                      if repo_url else ask)
-                        if not question_only(ask) and not any(
+                        if not question_only(ask) and not listed_when_typed(items, sid, typed_at[ident], ask) and not any(
                                 row.get('item') == ask or _named(row, named_ask) for row in work):
                             # A conversational answer is never a completion receipt for an untracked action.
                             action_id = 'work-' + ident
@@ -5644,11 +6273,416 @@ def reconcile_replies(root, ledger, payload):
                                 action = dict(t='open', ts=_now(), id=action_id, source='request', session=sid,
                                               owner='orchestrator', item=ask, next=TYPED_NEXT,
                                               pr=pr[1] if pr else '')
-                                stream.write(json.dumps(action) + '\n')
+                                stream.write(json.dumps(shaped(action)) + '\n')
                         row = dict(t='answer', ts=_now(), id=ident, session=sid, evidence=proof)
                         stream.write(json.dumps(row) + '\n')
                         overrides[prefix + ident] = row
     return eligible and all(prefix + x[3] in overrides for x in pending)
+
+
+# ------------------------------------------------------------------ his message, part by part, when he types it (2026-12-25)
+# The record starts when the request comes in, as above. Looking back days later was wrong on 28 of 40 marks (bin/ask_audit.py).
+DROPPED_S = 86400
+RECEIPT = ('younger than his message: a merged pull request (#N), a commit on main, the link of the sent Slack message or GitHub comment, '
+           '"reply <session> <HH:MM>" of the chat he asked or of its owner, or \'his word: "<3 words or more he typed later>"\'; and with '
+           '--shows "<one sentence: what it shows for this part>", one per id')
+PASTE_MARK = re.compile(r"</?pasted_content\b[^>]*>", re.I)
+PARAGRAPH = re.compile(r"\n\s*\n|\n(?=\s*(?:[-*|]|\d+[.)])\s)")
+REPLY_AT = re.compile(r"\breply\W+([0-9a-f]{8}[0-9a-f-]*)\W+(\d{1,2}:\d{2})\b", re.I)
+HIS_WORD = re.compile(r"\bhis word\W+[\"“](.+?)[\"”]", re.I | re.S)
+
+
+def list_in_background(payload):
+    """Start the listing of a message he typed (bin/ask_audit.py typed) and return at once. It gets his text from here: the file of a new chat
+    is not there yet. Only the installed config does it, never for a chat in a temporary folder: a test starts no model."""
+    try:
+        import tempfile
+        prompt, path = payload.get('prompt') or '', str(payload.get('transcript_path') or '')
+        if not (payload.get('session_id') and config_repo(Path(__file__).resolve().parent.parent) and his_typing(PASTE_MARK.sub(' ', prompt))
+                and not (path and Path(path).resolve().is_relative_to(Path(tempfile.gettempdir()).resolve()))):
+            return False
+        with tempfile.TemporaryFile() as given:  # never a pipe: a long message would wait for its reader
+            given.write(json.dumps(dict({k: payload.get(k) for k in ('session_id', 'transcript_path', 'cwd', 'prompt')}, at=_now())).encode())
+            given.seek(0)
+            subprocess.Popen(['nice', '-n', '10', sys.executable, str(Path(__file__).resolve().parent / 'ask_audit.py'), 'typed'], stdin=given,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        return True
+    except Exception:  # noqa: BLE001 - his prompt goes on; the next read of his chats brings the message
+        return False
+
+
+def message_key(sid, text):
+    return hashlib.sha256((sid + '\0' + ' '.join(text.split())).encode()).hexdigest()
+
+
+def listed_messages(root):
+    """{message key: [when typed]} of every message of his that has a row."""
+    out = {}
+    for r in store_rows(root):
+        if r.get('t') == 'open' and r.get('part') == 0:
+            out.setdefault(r['source_message']['key'], []).append(r['source_message']['at'])
+    return out
+
+
+def listed_when_typed(items, sid, at, ask):
+    ask = ' '.join(ask.split())
+    return any(r.get('part') == 0 and r.get('session') == sid and abs(r['source_message']['at'] - at) <= LATE_S
+               and ask in ' '.join(r['item'].split()) for r in items.values())
+
+
+def write_message(root, sid, at, text, owner='', transcript=''):
+    """One row for his whole message, before anybody knows its parts: when they cannot be listed, this row stays. It is a small file beside the
+    store first, so a store that is busy, or a process that dies, loses nothing: the next prompt or pass takes it in."""
+    from config_events import scrub
+    key = message_key(sid, text)
+    ident = 'work-ask-' + hashlib.sha256(f'{key} {at}'.encode()).hexdigest()[:12]
+    row = shaped(dict(t='open', ts=at, id=ident, source='request', session=sid, owner=owner, item=scrub(text, limit=len(text)), next=TYPED_NEXT, pr='', part=0,
+                         source_message=dict(session=sid, at=at, key=key, transcript=transcript),
+                         next_check_at=at + DROPPED_S, due=at + DROPPED_S, proof=RECEIPT))
+    set_down(root, row)
+    return ident
+
+
+def set_down(root, row, attempts=None):
+    """One open row, in a small file beside the store first and then in the store. A store that stays busy takes it in on the next pass."""
+    path = (Path(root) / STORE).parent / f"{WAITING}{row['id']}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    half = path.with_suffix('.half')
+    half.write_text(json.dumps(row), encoding='utf-8')
+    os.replace(half, path)
+    take_in(root, attempts)
+
+
+WAITING = 'obligations.waiting-'
+
+
+def take_in(root, attempts=None):
+    """Move the messages that wait beside the store into it, each once. Returns how many; a busy store leaves them for the next time."""
+    count = 0
+    if not any((Path(root) / STORE).parent.glob(WAITING + '*.json')):
+        return count
+    try:
+        with store_lock(root, blocking=False, attempts=attempts):
+            have = {r.get('id') for r in store_rows(root) if r.get('t') == 'open'}
+            for path in sorted((Path(root) / STORE).parent.glob(WAITING + '*.json')):
+                try:
+                    row = json.loads(path.read_text(encoding='utf-8'))
+                except ValueError:
+                    continue  # never delete what cannot be read
+                if row['id'] not in have:
+                    append_locked(root, row)
+                    count += 1
+                path.unlink()
+    except StoreContention:
+        pass
+    return count
+
+
+NO_ANSWER, NEVER_ASKED, READ_AGAIN = 'the model gave no answer', 'the model was never asked', 3
+
+
+def unread(row):
+    """Why nobody read this whole message for its asks, '' when the model answered for it. Such a message is no "not listed by the model"."""
+    return '' if row.get('part') != 0 or row.get('listed') else row.get('unread') or NEVER_ASKED
+
+
+def date_over(row, now):
+    """Whether nothing holds this row back: open, or blocked and past its --until, else past the four hours of a block."""
+    return row.get('state') == 'open' or row.get('state') == 'blocked' and now > (row.get('quiet_until') or row['since'] + DEFAULT_WITHIN_H * 3600)
+
+
+def to_read_again(root, now=None):
+    """The messages to put to the model again: a day after the last try, at most three times. One that is too long never gets shorter, and one
+    that is blocked comes back when its date is over."""
+    now = _now(now)
+    return [r for r in store_state(root)[0].values() if date_over(r, now) and unread(r) and not str(r.get('unread')).startswith('longer') and r.get('again', 0) < READ_AGAIN
+            and now - max(r.get('tried_at', 0), r['source_message']['at']) >= DROPPED_S]
+
+
+def read_again(root, now=None, model=None):
+    """Ask the smallest model once more for the parts of each such message. Returns how many it answered for."""
+    import ask_audit
+    import quota_resume
+    if quota_resume.soft_stop('claude'):
+        return 0
+    count = 0
+    for row in to_read_again(root, now):
+        heard = []
+
+        def asked(*args):
+            heard.append((model or ask_audit.auditor.model)(*args))
+            return heard[-1]
+        try:
+            parts, stays = ask_audit.list_parts(row['item'], asked, row['source_message']['at'])
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            parts, stays = [], True
+        got = heard[-1][0] if heard else None
+        nothing = isinstance(got, dict) and got.get('asks') == []
+        write_parts(root, row['id'], parts, stays, read=nothing, again=row.get('again', 0) + 1, now=now)
+        count += bool(parts) or nothing
+    return count
+
+
+def read_again_in_background(root, now=None):
+    """Start read_again() when a message is due for it; nobody waits for the model. Only the installed config does it, never for a temporary
+    folder: a test starts no model."""
+    import tempfile
+    if not config_repo(Path(__file__).resolve().parent.parent) or Path(root).resolve().is_relative_to(Path(tempfile.gettempdir()).resolve()) or not to_read_again(root, now):
+        return False
+    subprocess.Popen(['nice', '-n', '10', sys.executable, str(Path(__file__).resolve()), 'reread', '--root', str(root)], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    return True
+
+
+def write_parts(root, ident, parts, stays=False, read=False, again=0, now=None):
+    """The parts of a message take the place of its one row, in one step, or stand beside it (`stays`). `pr` stands only on a bare merge
+    order: anywhere else the merge of the pull request he names is not what he asked for. No parts: the message is unread, unless the
+    model answered that it asks for nothing (`read`)."""
+    from ask_audit import BATCH_CHARS
+    from config_events import scrub
+    with store_lock(root, blocking=False, attempts=40):  # nobody waits for it
+        whole, stays = store_state(root)[0].get(ident) or {}, stays or not parts
+        if not date_over(whole, _now(now)) or whole.get('listed'):
+            return 0
+        kept = {k: whole[k] for k in ('source', 'session', 'owner', 'next', 'source_message', 'next_check_at', 'due', 'proof')}
+        if whole['state'] == 'blocked':  # what the whole message waited for is over, and is no next step of a part
+            kept.update(owner=holder(whole, _now(now)), next=TYPED_NEXT)
+        for n, p in enumerate(parts, 1):
+            said = p.get('said') or p['quote']
+            bare = p['type'] == 'do' and len(p['prs']) == 1 and MERGES.match(said.strip()) and not further_steps(said)
+            append_locked(root, dict(kept, t='open', ts=whole['ts'], id=f'{ident}-{n}', part=n, item=scrub(said, limit=len(said)), kind_of=p['type'],
+                                     tells=p['type'] == 'question' or bool(p.get('tells')), pr=str(p['prs'][0]) if bare else '',
+                                     **({'unlisted': True} if p.get('unlisted') else {})))
+        why = {'read': True} if read else {'unread': 'longer than the model reads at once' if len(whole['item']) > BATCH_CHARS else NO_ANSWER}
+        append_locked(root, dict(t='parts', id=ident, parts=len(parts), ts=_now(now), **({'stays': True} if stays else {}), **({} if parts else why),
+                                 **({'again': again} if again else {})))
+    return len(parts)
+
+
+def split_part(root, ident, sentence):
+    """Take one sentence out of a part the model did not list and make it a part of its own, an ask from now on: it closes only on a
+    receipt. The other sentences stay where they are."""
+    from ask_audit import flat
+    with store_lock(root):
+        items = store_state(root)[0]
+        part = items.get(ident) or {}
+        lines = str(part.get('item') or '').split('\n')
+        at = next((n for n, line in enumerate(lines) if flat(line) == flat(sentence)), None)
+        if not part.get('unlisted') or not part.get('part') or part['state'] not in ('open', 'blocked') or len(lines) < 2 or at is None:
+            raise SystemExit(f'split: give one whole sentence of an open part of several that the model did not list: {ident}')
+        whole = ident.rpartition('-')[0]
+        number = 1 + max(r['part'] for i, r in items.items() if 'part' in r and i.startswith(whole + '-'))
+        kept = {k: part[k] for k in ('source', 'session', 'owner', 'source_message', 'next_check_at', 'due', 'proof', 'kind_of', 'tells', 'pr')}
+        row = append_locked(root, dict(kept, t='open', ts=part['ts'], id=f'{whole}-{number}', part=number, item=lines.pop(at), next=TYPED_NEXT))
+        append_locked(root, dict(t='shape', id=ident, parts=dict(item='\n'.join(lines))))
+    return row
+
+
+def final_replies(path, since, max_bytes=None):
+    """[(when, id, text)] of the replies that ended a turn in this chat after `since`, oldest first."""
+    out, index = [], _transcript_index()
+    for raw in index.reverse_lines(path, max_bytes=max_bytes) if Path(path).is_file() else ():
+        try:
+            e = json.loads(raw)
+        except ValueError:
+            continue
+        at = _local(e.get('timestamp', '')) if isinstance(e, dict) else None
+        if at and at <= since:
+            break
+        if at and e.get('type') == 'assistant' and not e.get('isSidechain') and (e.get('message') or {}).get('stop_reason') == 'end_turn':
+            out.append((at, e.get('uuid') or '', index.content_text(e['message'].get('content'))))
+    return out[::-1]
+
+
+def answers(text, part):
+    """Whether one paragraph of this reply holds at least half of the words of what he wanted to know. It points at a reply and closes
+    nothing: on 25 Dec 2026 it would have closed 4 of 8 questions that nobody had answered."""
+    stems = lambda t: {w[:6] for w in _tokens(t)}  # noqa: E731
+    want = stems(part['item'])
+    return bool(want) and any(len(want & stems(p)) >= max(min(2, len(want)), (len(want) + 1) // 2) for p in PARAGRAPH.split(text))
+
+
+def settle_parts(root, sid='', now=None, max_bytes=None):
+    """Close a bare merge order by its merge, and mark a question whose words stand in a later reply as perhaps answered: it stays open,
+    and its owner is shown that reply. Returns how many it closed."""
+    if sid and not any(r.get('tells') and r['session'] == sid for r in store_rows(root)):
+        return 0  # most prompts: no second fold of the store
+    parts = [r for r in store_state(root)[0].values() if 'part' in r and r['state'] in ('open', 'blocked') and (not sid or r['session'] == sid)]
+    ends, chats, done, rows = pr_ends(root, {r['pr'] for r in parts if r['pr']}) if not sid else {}, {}, 0, []
+    for r in parts:
+        state, ended = ends.get(r['pr'], ('', 0))
+        if state == 'MERGED' and ended > r['source_message']['at']:
+            rows.append(dict(t='close', id=r['id'], ts=_now(now), evidence=f"#{r['pr']} merged", shows='the pull request he ordered merged is merged'))
+            done += 1
+        elif r.get('tells') and not r.get('perhaps') and r['source_message'].get('transcript'):
+            chats.setdefault(r['source_message']['transcript'], []).append(r)
+    for path, asked in chats.items():
+        replies = final_replies(path, min(r['source_message']['at'] for r in asked), max_bytes)
+        for r in asked:
+            hit = next(((at, i) for at, i, text in replies if at > r['source_message']['at'] and answers(text, r)), None)
+            if hit:
+                rows.append(dict(t='perhaps', id=r['id'], ts=_now(now), reply=reply_link(r['session'], *hit)))
+    for row in rows:
+        store_add(root, row, blocking=False)
+    return done
+
+
+def reply_link(sid, at, uuid):
+    return f"reply {sid[:8]} {time.strftime('%H:%M', time.localtime(at))} ({uuid})"
+
+
+def perhaps_note(root, sid):
+    """[(key, line)] for the chat he asked: the questions a reply of its own perhaps answered, with the one command that closes them."""
+    if not any(r.get('t') == 'perhaps' for r in store_rows(root)):
+        return []  # most prompts: no second fold of the store
+    rows = [r for r in store_state(root)[0].values() if r.get('perhaps') and r['state'] in ('open', 'blocked') and r['session'] == sid]
+    return [('perhaps:' + r['id'], f"[{r['id']}] perhaps answered, still open: \"{' '.join(r['item'].split())[:100]}\" | {r['perhaps']}. Read that reply. Did it answer? "
+             f"obligations.py close {r['id']} --evidence \"{r['perhaps']}\" --shows \"<what it answers>\". If not, answer him now") for r in rows[:5]]
+
+
+def dropped_parts(root, now=None, kind='dropped'):
+    """The parts of his messages older than a day with no owner that lives, or that nobody moved for a day. Goal 0. What waits for a named
+    event stands on its own list. Counted apart: 'perhaps', what a reply perhaps answered, and 'waits', what waits for him: only while the
+    question put to him that the part names is open. "later --owner simon" moves nothing (25 Dec 2026)."""
+    now, items = _now(now), store_state(root)[0]
+    rows = [r for r in held_rows(root, now) if 'part' in r and r['state'] in ('open', 'blocked') and not r.get('after')]
+    terms = live_terminals() if any(owner_kind(r['owner']) == 'worker' for r in rows) else None
+
+    def kind_of(r):
+        his, old = owner_kind(r['owner']) == 'simon', now - r['source_message']['at'] >= DROPPED_S
+        if his and asks_him(items, r):
+            return 'waits'
+        still = his or now - r.get('moved', r['since']) >= DROPPED_S or owner_kind(r['owner']) == 'worker' and owner_alive(r['owner'], terms) is False
+        return '' if not (old and still) else 'perhaps' if r.get('perhaps') and not his else 'dropped'
+    return sorted((r for r in rows if kind_of(r) == kind), key=lambda r: r['source_message']['at'])
+
+
+def asks_him(items, part, question=''):
+    """The open question to him that this part waits for, put to him after he typed the part; {} without one."""
+    row = items.get(question or part.get('question') or '') or {}
+    return row if row.get('source') in ('his-question', 'pr-question') and row['state'] in ('open', 'blocked') and row['ts'] > part['source_message']['at'] else {}
+
+
+def closed_parts(root, now=None, since=0):
+    """The parts closed since the last list, else in the last day, those called no ask first: each is read beside his words, so that a wrong
+    close shows the same day."""
+    since = since or _now(now) - DROPPED_S
+    ends = {r['id']: r['ts'] for r in store_rows(root) if r.get('t') == 'close' and r.get('shows')}
+    return sorted((r for i, r in store_state(root)[0].items() if 'part' in r and r['state'] in ('closed', 'withdrawn') and ends.get(i, 0) >= since),
+                  key=lambda r: (r['shows'] != NO_ASK, r['source_message']['at']))
+
+
+def older_asks(root):
+    """How many asks he typed before the first message that was written down part by part are still open: the dropped number starts with
+    that message, and these are read by hand."""
+    rows = store_state(root)[0].values()
+    start = min((r['source_message']['at'] for r in rows if 'part' in r), default=0)
+    return sum(r['state'] in ('open', 'blocked') and 'part' not in r and only_typed(r) and r['ts'] < start for r in rows)
+
+
+def dropped_text(root, now=None, limit=None, since=0):
+    """The number, then what is counted apart from it, each by name. `limit` never shortens what was closed: nothing else shows a wrong close."""
+    from shlex import quote
+    dropped, perhaps, waits, shut, older = dropped_parts(root, now), dropped_parts(root, now, 'perhaps'), dropped_parts(root, now, 'waits'), closed_parts(root, now, since), older_asks(root)
+    items = store_state(root)[0] if waits else {}
+    blind = [r for r in dropped if unread(r)]
+    unlisted = sum(bool(r.get('unlisted')) for r in dropped) - sum(bool(r.get('unlisted')) for r in blind)
+    return ([f'Dropped: {len(dropped)} parts of his messages are over 24 hours old with no living owner or no movement (goal 0).'
+             + (f' {unlisted} of them the model did not list: one that asks for nothing closes with --evidence "{NO_ASK}"; an ask between others comes out with split <id> "<sentence>".' if unlisted else '')
+             + (f' Close each with a receipt: {RECEIPT}. Or name its living owner and a new next step: block <id> "<next>" --owner <terminal>.' if dropped else '')] + dropped_lines([r for r in dropped if r not in blind][:limit])
+            + ([f'Not read for his asks: {len(blind)} of them. The model is asked again once a day, {READ_AGAIN} times at most; after that read it yourself. "{NO_ASK}" closes none of them.'] if blind else [])
+            + [f"{line} | {unread(r)}, asked again {r.get('again', 0)} of {READ_AGAIN} times" for r, line in zip(blind[:limit], dropped_lines(blind[:limit]))]
+            + ([f'Perhaps answered, still open: {len(perhaps)}. Read the reply; close it with that link, or answer him.'] if perhaps else [])
+            + [f"{line} | {r['perhaps']}" for r, line in zip(perhaps[:limit], dropped_lines(perhaps[:limit]))]
+            + ([f'Waits for him: {len(waits)}, each with the open question to him it names.'] if waits else [])
+            + [f"{line} | {r['question']}: {' '.join(items[r['question']]['item'].split())[:100]}" for r, line in zip(waits[:limit], dropped_lines(waits[:limit]))]
+            + ([f'Closed since the last list: {len(shut)}. Read each beside his words; a wrong one opens again with block <id> "<next step>".'] if shut else [])
+            + [f"- {r['id']} | {one_line(r) if r['shows'] == NO_ASK else one_line(r)[:300]} | " + (NO_ASK if r['shows'] == NO_ASK else f"{r['evidence'][:120]} | {r['shows'][:200]}") for r in shut]
+            + ([f'Older, being read by hand: {older}'] if older else [])
+            + ([f'Every one: python3 ~/.agents/bin/obligations.py dropped --root {quote(str(root))}'] if limit and max(map(len, (dropped, perhaps, waits))) > limit else []))
+
+
+def one_line(row):
+    """His words of this row on one line, its sentences apart."""
+    return ' / '.join(' '.join(line.split()) for line in row['item'].split('\n'))
+
+
+def dropped_lines(rows):
+    return [f"- {r['id']} | {time.strftime('%d %b %H:%M', time.localtime(r['source_message']['at']))} | {r['owner']} | {one_line(r)[:None if r.get('unlisted') and r['part'] else 100]}" for r in rows]
+
+
+def on_main(root, sha, since=0):
+    """Whether this commit is on the main branch of the project or of the config, and was made after `since`."""
+    for repo in (root, Path(os.environ.get('AGENT_HOME', Path.home() / '.agents'))):
+        for branch in ('origin/HEAD', 'origin/main', 'origin/master'):
+            if subprocess.run(['git', '-C', str(repo), 'merge-base', '--is-ancestor', sha, branch], capture_output=True, timeout=30).returncode == 0:
+                made = subprocess.run(['git', '-C', str(repo), 'show', '-s', '--format=%ct', sha], capture_output=True, text=True, timeout=30).stdout.strip()
+                return made.isdigit() and int(made) > since
+    return False
+
+
+NO_ASK = 'no ask'
+COMMENT = re.compile(r'https://github\.com/([\w.-]+/[\w.-]+)/(?:pull|issues)/\d+\S*#(?:(issuecomment)-|discussion_r|(pullrequestreview)-)(\d+)')
+
+
+def sent_at(url):
+    """When the message behind this link was sent, or None: a Slack link holds the second, GitHub is asked for a comment."""
+    import ask_audit
+    slack, comment = ask_audit.MESSAGE_LINK.match(url), COMMENT.match(url)
+    if slack:
+        return int(slack[1]) if int(slack[1]) <= time.time() else None
+    if not comment or comment[3]:  # a review has no address of its own without its pull request
+        return None
+    path = f"repos/{comment[1]}/{'issues' if comment[2] else 'pulls'}/comments/{comment[4]}"
+    try:
+        got = subprocess.run(['gh', 'api', path, '--jq', '.created_at'], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return _local(got.stdout.strip()) if got.returncode == 0 else None
+
+
+def no_receipt(root, evidence, row, closer=('', '')):
+    """Why this closes no part of his message, or ''. Each receipt is looked up and must be younger than his message; `closer` is (terminal,
+    chat) of who closes. A link whose time cannot be read is none: the reply that tells him about it is one."""
+    import ask_audit
+    asked, now = row['source_message']['at'], _now()
+    if any((sent_at(u.rstrip('.,;)')) or 0) > asked for u in URL_RE.findall(evidence)):
+        return ''
+    if any(state == 'MERGED' and at > asked for state, at in pr_ends(root, PR_REF_RE.findall(evidence)).values()):
+        return ''
+    if any(on_main(root, s, asked) for s in SHA_RE.findall(URL_RE.sub(' ', evidence))):
+        return ''
+    named, word = REPLY_AT.search(evidence), HIS_WORD.search(evidence)
+    chats = [row.get('session') or ''] + ([closer[1]] if closer[0] and closer[0] == row.get('owner') else [])
+    if named and any(chat.startswith(named[1]) and time.strftime('%H:%M', time.localtime(at)) == named[2].zfill(5) for chat in chats if chat
+                     for path in ask_audit.PROJECTS.glob(f'*/{chat}.jsonl') for at, _, _ in final_replies(path, asked)):
+        return ''
+    said = ask_audit.flat(word[1]) if word else ''
+    if said and any(m['t'] > asked and (said == ask_audit.flat(m['text']) or len(said.split()) > 2 and f' {said} ' in f" {ask_audit.flat(m['text'])} ")
+                    for m in ask_audit.read_chats(root, asked, now)[0]):
+        return ''
+    return 'only a receipt closes a part of his message, ' + RECEIPT
+
+
+def shown_by(root, evidence, parts, shows, closer=('', '')):
+    """{id: what the receipt shows for this part}; stops when one part has no receipt or no sentence of its own."""
+    if evidence.strip().lower() == NO_ASK:
+        blind = next((p for p in parts if unread(p)), None)
+        if blind:
+            raise SystemExit(f'close: "{NO_ASK}" closes no message that was never read for its asks, and {blind["id"]} was not ({unread(blind)}): {RECEIPT}')
+        listed = [p['id'] for p in parts if not p.get('unlisted')]
+        if listed:
+            raise SystemExit(f'close: "{NO_ASK}" closes only what the model did not list, not {listed[0]}: {RECEIPT}')
+        return {p['id']: NO_ASK for p in parts}
+    for part in parts:
+        missing = no_receipt(root, evidence, part, closer)
+        if missing:
+            raise SystemExit('close: ' + missing)
+    flat = [' '.join(re.findall(r'\w+', s.lower())) for s in shows]
+    if len(shows) != len(parts) or len(set(flat)) != len(flat) or any(
+            len(f.split()) < 4 or f == ' '.join(re.findall(r'\w+', p['item'].lower())) or unproven(s, p) == 'it only says that it is done' for f, s, p in zip(flat, shows, parts)):
+        raise SystemExit(f'close: give --shows "<one sentence of its own: what the receipt shows for this part>" for each of the {len(parts)} parts, in their order')
+    return {p['id']: s for p, s in zip(parts, shows)}
 
 
 def ask_verdicts(asks, ledger_text, now=None, overrides=None):
@@ -5740,10 +6774,10 @@ def index(remote=(), now=None):
     for machine in remote:
         try:
             import machine_allocator
-            if machine in machine_allocator.ruled_out():
+            if machine in machine_allocator.left_alone():
                 continue
-            p = subprocess.run(["hc", "exec", "--on", machine, "python3", "~/.agents/bin/obligations.py", "index",
-                                "--json"], capture_output=True, text=True, timeout=30)
+            p = machine_allocator.run_hc(["hc", "exec", "--on", machine, "python3", "~/.agents/bin/obligations.py", "index",
+                                          "--json"], capture_output=True, text=True, timeout=30)
             out += [{**r, "root": f"{machine}:{r.get('root', '')}"} for r in json.loads(p.stdout or "[]")]
         except Exception:
             out.append({"id": "remote", "source": "remote", "owner": "t1", "item": f"{machine} index unreadable",
@@ -5762,7 +6796,6 @@ def needs_candidates(root, sid, *, historical=False):
     ledger = _ledger_text(root)
     asks = list(numbered_asks(ledger_asks(ledger)))
     items, overrides = store_state(root)
-    guards = _sibling('needs_ready_claim', '../hooks/ready-claim-guard.py')
     gates = ship_evidence._gate_records(ledger) or []
     rows = []
     for item in items.values():
@@ -5782,7 +6815,7 @@ def needs_candidates(root, sid, *, historical=False):
                 or (proof.get('comment_url') and not mentions_feedback_url(ask[2], proof['comment_url']))):
             continue
         if proof.get('kind') in ('merge', 'close'):
-            verified, _ = guards.verdict(gates, proof.get('head', ''), ship_evidence.TIER_RANK) if gates and re.fullmatch(r'[0-9a-f]{40}', proof.get('head') or '') else (False, '')
+            verified, _ = ship_evidence.verdict(gates, proof.get('head', ''), ship_evidence.TIER_RANK) if gates and re.fullmatch(r'[0-9a-f]{40}', proof.get('head') or '') else (False, '')
             if not verified:
                 continue
         rows.append(dict(item, root=str(root), needs_you=proof))
@@ -5800,7 +6833,8 @@ def needs_source_matches(row, ask, root):
     work_id = 'work-' + ask_id_
     native_work = (row.get('id') == work_id and row.get('source') == 'request' and
                    row.get('session') == session and row.get('item') == text)
-    return (native_work or ask_id_ == row['id'] or
+    listed = 'part' in row and row.get('session') == session and ' '.join(row['item'].split()) in ' '.join(text.split())
+    return (native_work or listed or ask_id_ == row['id'] or
             bool(re.search(r'(?<![\w-])' + re.escape(row['id']) + r'(?![\w-])', _strip_quoted(text), re.I)))
 
 
@@ -6481,12 +7515,14 @@ def main(argv):
     ad = sub.add_parser("add")
     ad.add_argument("item")
     ad.add_argument("--next", required=True)
-    ad.add_argument("--owner", default="t1")
+    ad.add_argument("--owner", default="", help="default: this terminal")
     ad.add_argument("--source", default="promise")
     ad.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID", ""))
     ad.add_argument("--task", default="", help="the scheduled task id that resumes this item")
     ad.add_argument("--eta-seconds", type=float, help="expected worker progress interval; silence past twice this is WEDGED")
-    ad.add_argument("--after", default="", help="merged:#N[,#M] or deployed:#N: wait for it, then due at once")
+    ad.add_argument("--after", default="", help="merged:#N[,#M], deployed:#N or landed (the next config landing): wait for it, then due at once")
+    ad.add_argument("--due", default="", help="ISO time of the deadline; default: by kind")
+    ad.add_argument("--proof", default="", help="what will prove it")
     ad.add_argument("--root")
     rl = sub.add_parser("relayed", help="register a relayed 'Simon asked X', verified against his typed messages")
     rl.add_argument("ask")
@@ -6549,10 +7585,18 @@ def main(argv):
     wk.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID", ""))
     wk.add_argument("--root")
     for name in ("close", "block"):
-        c = sub.add_parser(name)
+        c = sub.add_parser(name, description=None if name == "close" else "Say what a row waits for and its next step. It is overdue again after "
+                           f"{DEFAULT_WITHIN_H} hours, or with --until at that time.")
         c.add_argument("ids", nargs="+", help="ids or #N threads; for block, the last word is the reason")
         c.add_argument("--evidence", default="")
+        if name == "block":
+            c.add_argument("--due", default="", help="ISO time of the new deadline")
+            c.add_argument("--until", default="", help="ISO time with its zone, at most 14 days ahead: quiet until then, overdue one minute later. "
+                           "Put off three times, or 14 days after its first deadline, it stays overdue. An ask he typed stays on his daily list, and so does "
+                           "what waits for him (--owner simon); after the date that is overdue for the lead of its area")
+            c.add_argument("--question", default="", help="the open question to Simon (its row id) that a part of his message waits for")
         if name == "close":
+            c.add_argument("--shows", action="append", help="for a part of his message: what the receipt shows for it; one per id, in order")
             c.add_argument("--gone", action="append", metavar="PATH", help="what he removed by hand: looked up on every machine, the result is the proof")
         c.add_argument("--owner", default="")
         c.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID", ""))
@@ -6601,6 +7645,19 @@ def main(argv):
     hand.add_argument('--option', action='append', default=[], metavar='REPLY=MEANING')
     hand.add_argument('--recommend')
     hand.add_argument('--question', help='decision: the self-contained question, with one line of context')
+    rc = sub.add_parser("records", help="open records without an owner, a deadline or in time, and closes without proof")
+    rc.add_argument("--root", help="default: every registered store")
+    rc.add_argument("--days", type=float, default=1, help="how far back closes are read")
+    rc.add_argument("--fill", action="store_true", help="once: write the missing parts of old open rows, deadlines from today on")
+    rc.add_argument("--dry-run", action="store_true", help="with --fill: only count")
+    dp = sub.add_parser("dropped", help="each part of his messages over a day old with no living owner or no movement")
+    dp.add_argument("--root")
+    sp = sub.add_parser("split", help="take one sentence out of a part the model did not list, as a part of its own")
+    sp.add_argument("id")
+    sp.add_argument("sentence")
+    sp.add_argument("--root")
+    rr = sub.add_parser("reread", help="put the messages the model never answered for to it again: once a day, three times at most")
+    rr.add_argument("--root")
     ss = sub.add_parser("status", help="the explicit full inventory check: one markdown row per pending task by priority")
     ss.add_argument("--root")
     ss.add_argument("--plan", help="default: the workspace's active dashboard plan")
@@ -6740,6 +7797,29 @@ def main(argv):
                 print(f"- {dt.datetime.fromtimestamp(r['ts']).strftime('%d %b %H:%M')} [{r['verdict']}] {r['ask']}")
             print(f"{len(rows)} ask(s)" + (" with no closing verdict" if a.open else ""))
         return 1 if a.open and rows else 0
+    if a.cmd == "split":
+        print(json.dumps(split_part(_root(a.root, explicit=True), a.id, a.sentence)))
+        return 0
+    if a.cmd == "reread":
+        import fcntl
+        root = _root(a.root, explicit=True)
+        with (Path(root) / '.context/obligations.reread.lock').open('a') as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return 0  # one is running
+            print(read_again(root))
+        return 0
+    if a.cmd == "dropped":
+        print("\n".join(dropped_text(_root(a.root, explicit=True))))
+        return 0
+    if a.cmd == "records":
+        for root in [_root(a.root, explicit=True)] if a.root else store_roots():
+            if a.fill:
+                print(root, json.dumps(fill_records(root, dry=a.dry_run)))
+            else:
+                print(root, json.dumps(record_counts(root, a.days)))
+        return 0
     if a.cmd == 'handback':
         try:
             root = _root(a.root, explicit=True)
@@ -6790,6 +7870,7 @@ def main(argv):
                    "session": a.session, "task_id": a.task, "eta_seconds": a.eta_seconds,
                    "owner": a.owner, "item": a.item, "next": a.next, "pr": (
                        "" if after else PR_RE.search(a.item).group(1) if PR_RE.search(a.item) else "")}
+            row.update({k: v for k, v in (("due", _iso(a.due)), ("proof", a.proof)) if v})
             if after:
                 row["after"] = after  # its PR merging fires it; a pr field would drop it on that merge
             print(json.dumps(store_add(root, row)))
@@ -6801,6 +7882,13 @@ def main(argv):
             raise SystemExit(f"{a.cmd} needs " + ("--evidence <sha|#PR|link|what proves it>" if a.cmd == "close"
                                                    else "a reason after the ids"))
         items = store_state(root)[0]
+        weak = next((w for i in ids if a.cmd == 'close' and why.strip().lower() != NO_ASK and (w := unproven(why, items.get(i)))), '')
+        if weak:
+            raise SystemExit(f'close: {weak}. Give what shows it: {PROOF}')
+        parts = [o for i in ids for o in items.values() if 'part' in o and i in (o['id'], '#' + (o['pr'] or '-'))]
+        shows = shown_by(root, why, parts, a.shows or [], (os.environ.get('HC_TERMINAL_ID', ''), a.session)) if a.cmd == 'close' and parts else {}
+        if a.cmd == 'block' and a.question and not all(asks_him(items, p, a.question) for p in parts):
+            raise SystemExit(f'block: {a.question} is no open question to him that was asked after this part')
         if any(items.get(i, {}).get('source') == 'symptom' for i in ids):
             raise SystemExit('symptom closure requires consecutive live observations via observe')
         if a.cmd == 'close' and any(items.get(i, {}).get('source') == 'product' for i in ids):
@@ -6810,11 +7898,33 @@ def main(argv):
         if a.cmd == 'block' and not a.owner and any(
                 (hits := named(i)) and all(o.get('source') == 'product' for o in hits) for i in ids):
             raise SystemExit('a PR check is held only by who watches it: add --owner <terminal>')
-        for i in ids:
+        until = until_time(a.until, _now()) if a.cmd == 'block' and a.until else None
+        if until and any((hits := named(i)) and all(o.get('source') == 'product' for o in hits) for i in ids):
+            raise SystemExit('block: a PR check follows its own deploy, smoke and watch, so --until holds nothing there')
+        for i in ids + [p for p in shows if p not in ids]:  # "#N" closes its other rows, and each part of his by its own id
             row = {"t": a.cmd, "id": i, "evidence": why, "reason": why, "session": a.session}
-            if a.owner:
-                row["owner"] = a.owner
+            if a.owner or a.cmd == "block" and a.question:
+                row["owner"] = a.owner or "simon"
+            if a.cmd == "close" and i.startswith("#") and merge_only(why):
+                row["merge"] = True  # a merge closes what the merge was: its promises and follow-ups stay
+            if a.cmd == "block" and a.question:
+                row["question"] = a.question
+            if i in shows:
+                row["shows"] = shows[i]
+            if a.cmd == "block" and a.owner and parts and owner_alive(a.owner, live_terminals()) is True and all(
+                    ' '.join(why.lower().split()) != ' '.join(str(p.get('next') or '').lower().split()) for p in parts if i in (p['id'], '#' + (p['pr'] or '-'))):
+                row["moves"] = True  # only a named owner that lives and a new next step move a part of his message
+            if a.cmd == "block" and a.due:
+                row["due"] = _iso(a.due)
+            if until:
+                row["until"] = until
             print(json.dumps(store_add(root, row)))
+        if until:
+            items, notes = store_state(root)
+            for row in [o for i in ids for o in ([x for x in items.values() if i in (x['id'], '#' + str(x.get('pr') or '-'))] or [{**notes.get(i, {}), 'id': i}])]:
+                if row.get('quiet_until') and row['quiet_until'] < until:
+                    print(f"{row['id']} is overdue from {time.strftime('%d %b %H:%M', time.localtime(row['quiet_until']))}, not from that date: it was put off three times, "
+                          'or its first deadline is 14 days past. Do it, or close it on a proof.', file=sys.stderr)
         return 0
     if a.cmd == "stats":
         paths = [Path(p) for p in (a.ledgers or registered()) if Path(p).exists()]

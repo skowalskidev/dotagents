@@ -113,7 +113,8 @@ def _part_name_for_usage(path: str) -> str:
 # ---------------------------------------------------------------------------- reachability (static)
 def _reachability(parts: list[str]) -> dict[str, bool]:
     reach: dict[str, bool] = {}
-    settings = _read(os.path.join(_ROOT, "settings.json")) + _read(os.path.join(_ROOT, "contracts", "bash_guards.json"))
+    settings = _read(os.path.join(_ROOT, "settings.json")) + "".join(
+        _read(os.path.join(_ROOT, "contracts", name)) for name in ("bash_guards.json", "bash_after.json"))
     routing = _read(os.path.join(_ROOT, "contracts", "routing_scenarios.py"))
     # index of reference citations across skills + rules + references
     cite_blob = _grep_blob(["skills", "rules", "references"])

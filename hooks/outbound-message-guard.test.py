@@ -260,6 +260,21 @@ def main() -> int:
            decide(slack, {"message": "Run this, please:\n```" + " ".join(["word"] * 120) + "```"}), "allow")
     expect("tilde fence is a block too",
            decide(slack, {"message": AGENT_PROMPT_DM.replace("```", "~~~")}), "allow")
+    voice = {   # his three drafts of one message, 25 Dec 2026: too cold, "that's cringe now", approved
+        "the draft he called cringe": ("Hey! Someone asked for export on Android :) I've got an Android phone, so I'm happy to finish it myself.\n"
+                                       "- Or you take it. Whatever's easier!", "deny"),
+        "the draft he approved": ("Hey, someone asked for export on Android so I started a draft PR: https://example.test/pull/7\n"
+                                  "- The plan is to do it like the iPhone one and reuse your page code\n"
+                                  "- I have an Android to test with so I can finish it, or you can take it over if you want", "allow"),
+        "a cold draft needs the writer's eye": ("Someone asked for export on Android. I can complete it or hand it over to you.", "allow"),
+        "one exclamation mark": ("The PR is ready for you!", "deny"), "an emoji": ("The PR is ready for you \U0001F389", "deny"),
+        "a Slack emoji name": ("The PR is ready for you :tada:", "deny"), "happy to": ("I'm happy to take it from here.", "deny"),
+        "marks that are no cheer": ("<!here> `ready!` fails when a!=b at 10:30:45, see https://example.test/a!b (step 2: done)", "allow"),
+        "words he uses": ("She's happy with it, so you can merge it if you want.", "allow"),
+        "cheer in a quote or a code block is not his": ("Can you fix this text?\n> Welcome!\n```\nWelcome! :)\n```", "allow"),
+    }
+    for label, (text, want) in voice.items():
+        expect("voice: " + label, decide(slack, {"message": text}), want)
     expect("one 30-word line denied", decide(slack, {"message": " ".join(["word"] * 30)}), "deny")
     expect("html list email keeps its bullets",
            decide("mcp__claude_ai_Gmail__send_message",

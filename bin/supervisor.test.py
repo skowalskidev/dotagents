@@ -281,6 +281,21 @@ class OverdueRowsAcrossRoots(Base):
         state=self.ob.store_state(self.root)[0]
         self.assertEqual(sorted(i for i,row in state.items() if row.get('last_overdue_alert')),['ask-acme','ask-mine','fault-own'])
 
+    def test_a_row_from_another_profiles_chat_is_not_config_work_for_being_in_this_repository(self):
+        import agent_roles
+        term=lambda a,parent,**labels:dict(address=a,parent=parent,name='',state='live',agent='codex',status=dict(state='idle'),labels=labels)
+        fleet=json.dumps([term('t1',None,role='orchestrator',profile='personal'),
+            term('t30','t1',role='sub-orchestrator',scope='config',profile='personal',area='config')])
+        self.seed(id='ask-acme',reply_to={'role':'orchestrator','profile':'acme'})
+        self.seed(id='loose')
+        sent=[]
+        send=lambda root,text,target='':sent.append((target,[l.split(' |')[0][2:] for l in text.splitlines() if l.startswith('- ')])) or True
+        with mock.patch.dict(os.environ,{'AGENT_SEATS':fleet,'AGENT_HOME':str(self.root)}), \
+             mock.patch.object(agent_roles.boundaries,'profiles',return_value={'personal':{'owner':True},'acme':{}}), \
+             mock.patch.object(agent_roles,'profile_here',return_value=('personal',True)):
+            self.passing(10100,send=send)
+        self.assertEqual(dict(sent),{'acme':['ask-acme'],self.ob.CONFIG_CONTACT:['loose']})
+
     def fleet(self, worker='idle'):
         term=lambda a,parent,state,**labels:dict(address=a,parent=parent,name='',state='live',agent='codex',status=dict(state=state),labels=labels)
         return json.dumps([term('t1',None,'idle',role='orchestrator',profile='fixture'),
@@ -390,10 +405,12 @@ class OverdueRowsAcrossRoots(Base):
     def test_an_unchanged_row_is_told_once_and_a_changed_one_again(self):
         self.seed()
         self.assertEqual(self.passing(10100)['overdue_rows']['sent'],1)
-        self.assertEqual(self.passing(10100+7*86400)['overdue_rows']['sent'],0)
+        self.assertEqual(self.passing(10100+3*3600)['overdue_rows']['sent'],0)
+        self.assertEqual(self.passing(10100+7*86400)['overdue_rows']['sent'],1)  # past its deadline: named once more
+        self.assertEqual(self.passing(10100+7*86400+3*3600)['overdue_rows']['sent'],0)
         self.seed(next_check_at=10200)
         self.assertEqual(self.passing(10100+8*86400)['overdue_rows']['sent'],1)
-        self.assertEqual(len(self.sent),2)
+        self.assertEqual(len(self.sent),3)
 
     def test_rows_that_fall_due_one_by_one_share_a_summary_every_two_hours(self):
         self.seed()
@@ -1017,6 +1034,16 @@ class Landers(Base):
         self.assertEqual(self.run_landers(t - 16 * 60, cpu=5.0), [])
         out = self.run_landers(t, cpu=5.5)
         self.assertEqual([(o["target"], o["action"], o["pgid"]) for o in out], [("config-update/a", "proposed", 200)])
+
+    def test_a_suite_at_work_on_another_machine_is_not_stuck(self):
+        stamp = lambda s: time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(s))  # noqa: E731
+        t = time.time()
+        for age, proposed in ((5, 0), (20, 1), (None, 1)):
+            (sv.state_dir() / "landers.json").unlink(missing_ok=True)
+            row = {"pid": 201, "branch": "suite", "progress": stamp(t)}
+            (self.g / "agent-config-suite.lock").write_text(json.dumps(dict(row, **({"remote": stamp(t - age * 60)} if age else {}))))
+            self.run_landers(t - 16 * 60, cpu=5.0)
+            self.assertEqual(len(self.run_landers(t, cpu=5.5)), proposed, age)
 
     def test_a_holder_making_progress_is_kept(self):
         t = time.time()

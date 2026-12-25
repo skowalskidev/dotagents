@@ -18,6 +18,8 @@ from pathlib import Path
 
 ENGINE = Path(__file__).resolve().parent / 'quota_resume.py'
 FAILURES: list = []
+for name in ('CLAUDE_CONFIG_DIR', 'HC_TERMINAL_ID'):
+    os.environ.pop(name, None)   # the cases name their own login: the suite passes whoever runs it
 T0 = 1797000000            # a fixed "now"
 RESET = T0 + 3600          # the 5h window resets an hour later
 
@@ -43,12 +45,14 @@ class Env:
         subprocess.run(['git', '-C', str(self.repo), 'commit', '-qm', 'a'], check=True)
 
     def run(self, *args, stdin=None, now=T0, extra=None):
-        env = {k: v for k, v in os.environ.items() if k not in ('AGENT_CODEX_BOUNDARY', 'HC_TERMINAL_ID')}
-        env.update(AGENT_HOME=str(self.home), QUOTA_NOW=str(now), AGENT_QUOTA_NO_SCHEDULER='1',
+        env = {k: v for k, v in os.environ.items()
+               if k not in ('AGENT_CODEX_BOUNDARY', 'HC_TERMINAL_ID', 'CLAUDE_CONFIG_DIR')}
+        env.update({**dict(AGENT_HOME=str(self.home), QUOTA_NOW=str(now), AGENT_QUOTA_NO_SCHEDULER='1',
                    AGENT_PROMPT_STATE=str(self.tmp / 'prompt-state'),
                    QUOTA_CODEX_SESSIONS=str(self.tmp / 'codex'), QUOTA_CLAUDE_PROJECTS=str(self.tmp / 'projects'),
                    CLAUDE_CODE_SESSION_ID='sess-orchestrator',
-                   AGENT_SUBSCRIPTIONS_FILE=str(self.tmp / 'subscriptions.local.json'), **(extra or {}))
+                   AGENT_SUBSCRIPTIONS_FILE=str(self.tmp / 'subscriptions.local.json'),
+                   QUOTA_LOGIN_FILE=str(self.tmp / 'no-login.json')), **(extra or {})})
         r = subprocess.run([sys.executable, str(ENGINE), *args], input=stdin, capture_output=True, text=True,
                            env=env, cwd=str(self.repo), timeout=60)
         return r
@@ -234,6 +238,17 @@ def test_reset_message_codex_and_no_paid_env():
     utc = qr.parse_usage_text('Current week (all models): 93% used · resets Dec 12, 11am (UTC)')
     check(utc.get('seven_day', {}).get('resets_at') == 1797073200,
           'the UTC machine form "Dec 12, 11am (UTC)" is the same Sat 12 Dec 11:00 UTC: %r' % (utc,))
+    day = qr.parse_usage_text('Current session: 12% used · hour 2 of 5 · resets 3:45am\n'
+                              'Current week (all models): 93% used · day 7 of 7 · resets Dec 12 at 6pm (Asia/Bangkok)\n'
+                              'Current week (Fable): 2% used · resets Dec 12 at 6pm (Asia/Bangkok)')
+    check(day.get('seven_day') == {'pct': 93.0, 'resets_at': 1797073200} and day.get('five_hour', {}).get('pct') == 12.0,
+          'a part between the number and the reset does not hide either: %r' % (day,))
+    try:
+        new = qr.parse_usage_text('Current week (all models): 93% used · renews Dec 12 at 6pm (Asia/Bangkok)')
+    except ValueError:
+        new = 'unreadable'
+    check(new == 'unreadable', 'a weekly line in new words is an unreadable meter, never an empty one: %r' % (new,))
+    check(qr.parse_usage_text('You are using an API key') == {} == qr.parse_usage_text(''), 'a text without a weekly line is no fault')
     os.environ['QUOTA_NOW'] = str(T0)
     os.environ['ANTHROPIC_API_KEY'] = 'x'
     os.environ['OPENAI_API_KEY'] = 'x'
@@ -315,6 +330,7 @@ def test_post_only_submits_identity():
     from unittest.mock import patch
     import quota_resume as qr
     import prompt_hook
+    import rules_reread
 
     payload = dict(hook_event_name='PostToolUse',session_id='only-id',cwd='/tmp',
                    tool_input={'command':'private command'},tool_response={'text':'private result'})
@@ -322,6 +338,7 @@ def test_post_only_submits_identity():
     with patch.object(qr,'now',return_value=qr.now()+600):
         check(qr.current_notice(ready)=='','expired deferred instructions do not appear after reset')
     with patch.object(prompt_hook,'deferred_context',return_value=ready) as worker, \
+            patch.object(rules_reread,'event',return_value=''), \
             patch.object(qr,'soft_stop',side_effect=AssertionError('slow meter on foreground')), \
             patch.object(qr,'refresh_meters_in_background',side_effect=AssertionError('foreground refresh')), \
             patch.object(sys,'stdin',io.StringIO(json.dumps(payload))), redirect_stdout(io.StringIO()) as output:
@@ -400,12 +417,285 @@ def test_a_pending_switch_is_named_every_half_hour_until_it_is_done():
         check('PENDING to anthropic' in prompt(91), 'the next switch is new')
 
 
+def test_a_meter_log_that_cannot_be_written_never_stops_the_reading():
+    e = Env()
+    own = str(e.tmp / 'own-login')
+    r = e.run('statusline', stdin=json.dumps({'rate_limits': {'five_hour': {'used_percentage': 30.0, 'resets_at': RESET}}}),
+              extra={'CLAUDE_CONFIG_DIR': own, 'AGENT_ORCHESTRATOR_LOG': str(e.tmp)})  # a folder: no row can be added
+    check(r.returncode == 0 and r.stdout.startswith('5h 30%'), 'the status line still prints: ' + r.stdout + r.stderr[-300:])
+    check(len(list((e.home / 'state' / 'quota').glob('reading-*.json'))) == 1, 'and the reading is still written')
+
+
+def test_each_login_keeps_its_own_meter():
+    from unittest.mock import patch
+    import quota_resume as qr
+    import prompt_hook
+    e = Env()
+    own = str(e.tmp / 'own-login')
+    log = e.tmp / 'events.jsonl'
+    mine = {'CLAUDE_CONFIG_DIR': own, 'AGENT_ORCHESTRATOR_LOG': str(log)}
+    heavy = json.dumps({'hook_event_name': 'PreToolUse', 'tool_name': 'Agent', 'session_id': 'sess-orchestrator',
+                        'cwd': str(e.repo)})
+
+    def meter(pct5, extra, pct7=10.0):
+        e.run('statusline', extra=extra, stdin=json.dumps({'session_id': 'sess-orchestrator', 'rate_limits': {
+            'five_hour': {'used_percentage': pct5, 'resets_at': RESET},
+            'seven_day': {'used_percentage': pct7, 'resets_at': T0 + 5 * 86400}}}))
+
+    def launch(extra):
+        r = e.run('hook', stdin=heavy, extra=extra)
+        return decision(json.loads(r.stdout) if r.stdout.strip() else {})
+
+    meter(20.0, {})
+    meter(96.0, mine)
+    check(launch({}) == 'allow' and launch(mine) == 'deny', 'use on one login never stops work on the other')
+    meter(97.0, mine)
+    rows = [json.loads(line) for line in log.read_text().splitlines()]
+    check([(r['t'], r['apart']) for r in rows if r['t'] == 'login-meter'] == [('login-meter', True)],
+          "a profile login's first meter is counted once: %s" % rows)
+    e.run('checkpoint', '--next', 'x', extra=mine)
+    row = e.checkpoints()[0]
+    check(row.get('login') == own, 'the checkpoint keeps the login it was made on: %s' % row)
+    command = qr.resume_command(row)
+    check('CLAUDE_CONFIG_DIR=' + own in command and command[:3] == ['env', '-u', 'ANTHROPIC_API_KEY'],
+          'the resume starts on that login with no key: %s' % command)
+    plain = qr.resume_command({k: v for k, v in row.items() if k != 'login'})
+    check('-u' not in plain and not any(a.startswith('CLAUDE_CONFIG_DIR=') for a in plain),
+          'a default-login checkpoint resumes as before: %s' % plain)
+    check(row['resets_at'] == RESET, 'only its five hour window is full when it stops: %s' % row)
+    meter(97.0, mine, pct7=98.0)
+    e.run('resume', now=RESET + 200)
+    check(e.checkpoints()[0]['resets_at'] == T0 + 5 * 86400, 'its own weekly meter decides when it resumes')
+    meter(96.0, {})
+    meter(20.0, mine)
+    check(launch({}) == 'deny' and launch(mine) == 'allow', 'and the other way round')
+
+    with patch.dict(os.environ, {'AGENT_HOME': str(e.home), 'AGENT_PROMPT_STATE': str(e.tmp / 'prompt-state'),
+                                 'QUOTA_NOW': str(T0), 'CLAUDE_CONFIG_DIR': own}), \
+            patch.object(qr, 'runtime_of', return_value='claude'), patch.object(qr, 'threshold', return_value=95), \
+            patch.object(prompt_hook, 'deferred_context', return_value='') as worker:
+        stamp = qr.state() / qr.folder_name('meters-read-at', own)
+        stamp.touch()
+        qr.write_json(qr.reading_file(own), dict(read_at=T0, windows={'five_hour': dict(pct=20, resets_at=RESET)}))
+        qr.post_notice(dict(cwd=str(e.repo), session_id='sess-orchestrator', hook_event_name='PostToolUse'))
+        check(worker.call_count == 0, 'a fresh meter of this login starts no reader')
+
+
+def test_an_older_chat_never_lowers_the_number():
+    import quota_resume as qr
+    week, five = T0 + 5 * 86400, T0 + 3600
+    old = {'accounts': {str(week): {'windows': {'five_hour': dict(pct=60, resets_at=five), 'seven_day': dict(pct=95, resets_at=week)},
+                                    'read_at': T0 - 900, 'account': 'one@shop.test'}}}
+    os.environ['QUOTA_NOW'] = str(T0)
+
+    def read(pct5, reset5, pct7, sure=False):
+        row = qr.account_readings(old, {'five_hour': dict(pct=pct5, resets_at=reset5), 'seven_day': dict(pct=pct7, resets_at=week)},
+                                  'one@shop.test', sure)[str(week)]
+        return row['windows']['five_hour']['pct'], row['windows']['seven_day']['pct'], T0 - row['read_at']
+    check(read(20, five, 79) == (60, 95, 900), 'an older chat changes neither the number nor its time: %r' % (read(20, five, 79),))
+    check(read(20, five - 18000, 79) == (60, 95, 900), 'a five hours that ended earlier is older too')
+    check(read(61, five, 96) == (61, 96, 0), 'a higher number is the newer one')
+    check(read(3, five + 18000, 95) == (3, 95, 0), 'the next five hours start low')
+    check(read(20, five, 79, sure=True) == (20, 79, 0), 'a number asked for just now counts as it is')
+
+
+def test_a_switch_of_login_takes_the_meter_the_stop_and_the_timers_along():
+    """25 Dec 2026: after a switch idle sessions kept the old login's 95% stop and its reset, and another profile's login that reset
+    two hours earlier was read as this one's room."""
+    e = Env()
+    signed = e.tmp / 'login.json'
+    old, new, wed, sat = 'one@shop.test', 'two@shop.test', T0 + 5 * 86400, T0 + 2 * 86400
+    (e.tmp / 'identity.json').write_text(json.dumps({'profiles': {'shop': {'emails': [old, new], 'class': 'work'}, 'mine': {'emails': ['me@home.test'], 'class': 'personal'}}}))
+    week = lambda day, hour: {'weekday': day, 'time': hour, 'tz': 'UTC'}
+    day = lambda at: dt.datetime.fromtimestamp(at, dt.timezone.utc)
+    subs = [dict(provider='anthropic', plan=p, account=a, floor_pct_left=5, weekly_reset=week(day(at).strftime('%a'), day(at).strftime('%H:%M')))
+            for p, a, at in (('first', old, wed), ('second', new, sat))]
+    (e.tmp / 'subscriptions.local.json').write_text(json.dumps({'subscriptions': subs}))
+    extra = {'QUOTA_LOGIN_FILE': str(signed), 'AGENT_IDENTITY_FILE': str(e.tmp / 'identity.json')}
+    sign = lambda a: signed.write_text(json.dumps({'oauthAccount': {'emailAddress': a.upper()}}))
+
+    def meter(session, pct, reset, now=T0, terminal='t1'):
+        return e.run('statusline', now=now, extra=dict(extra, HC_TERMINAL_ID=terminal), stdin=json.dumps({'session_id': session, 'rate_limits': {
+            'seven_day': {'used_percentage': pct, 'resets_at': reset}}})).stdout.strip()
+
+    def launch(command=None):
+        tool = {'tool_name': 'Bash', 'tool_input': {'command': command}} if command else {'tool_name': 'Agent'}
+        r = e.run('hook', stdin=json.dumps(dict(tool, hook_event_name='PreToolUse', session_id='s1', cwd=str(e.repo))), extra=extra)
+        return decision(json.loads(r.stdout) if r.stdout.strip() else {})
+
+    def table():
+        env = dict(os.environ, AGENT_HOME=str(e.home), QUOTA_NOW=str(T0), AGENT_SUBSCRIPTIONS_FILE=str(e.tmp / 'subscriptions.local.json'), **extra)
+        r = subprocess.run([sys.executable, str(ENGINE.with_name('subscription_balance.py')), 'status', '--json'], capture_output=True, text=True, env=env)
+        return {row['plan']: row for row in json.loads(r.stdout)['rows']}
+
+    def with_engine(work):
+        from unittest.mock import patch
+        import quota_resume as qr
+        env = dict(extra, AGENT_HOME=str(e.home), QUOTA_NOW=str(T0), AGENT_QUOTA_NO_SCHEDULER='1', AGENT_SUBSCRIPTIONS_FILE=str(e.tmp / 'subscriptions.local.json'))
+        with patch.dict(os.environ, env):
+            return work(qr)
+
+    sign('me@home.test')                      # another profile's login wrote here once, two hours before the second login's reset
+    meter('s0', 40, sat - 7200)
+    sign(old)
+    meter('s1', 88, wed)
+    rows = table()
+    check(rows['first']['used'] == 88 and rows['second']['used'] is None, 'a login of another profile is never this one\'s room: %s' % rows)
+    check(rows['first']['signed_in'] and not rows['second']['signed_in'], 'the table says which login is signed in: %s' % rows)
+    meter('s1', 96, wed)
+    e.run('checkpoint', '--next', 'x', extra=extra)
+    check(launch() == 'deny' and launch('claude -p "/usage" --output-format json') == 'allow' and
+          all(launch(c) == 'deny' for c in ('claude -p "build it"', 'claude -p "/usage then build it"', 'claude -p "/usage" && claude -p "build it"', 'claude -p /usage-all')),
+          'the stop holds new work and lets the meter be read')
+    sign(new)
+    check(launch() == 'allow', 'the old login\'s number stops nothing after the switch')
+    check(with_engine(lambda qr: qr.follow_login('')) == [], 'no number yet: the timers stay')
+    check('96' not in meter('s2', 70, sat, terminal='t2') and launch() == 'allow', 'the new login\'s own number')
+    check(meter('s1', 96, wed) == '7d 70%', 'a session that made no request yet shows the login signed in now')
+    check(with_engine(lambda qr: (qr.sessions_behind(''), [d for _, d in qr.follow_login('')])) == ([('s0', 't1'), ('s1', 't1')], [T0 - 120]),
+          'who still has to follow, and waiting sessions go on at once where there is room')
+    check(e.checkpoints()[0]['account'] == new and e.checkpoints()[0]['waited_for'] == wed and e.checkpoints()[0]['resets_at'] == T0 - 120,
+          'the checkpoint names its new login and its new time: %s' % e.checkpoints()[0])
+    check(with_engine(lambda qr: qr.follow_login('')) == [], 'moved once')
+    for name, pct, reset in (('near its stop', 88, sat), ('over its stop', 97, sat)):
+        row = dict(e.checkpoints()[0], account=old, resets_at=wed)
+        with_engine(lambda qr: qr.save_checkpoint(row))
+        meter('s2', pct, sat)
+        check([d for _, d in with_engine(lambda qr: qr.follow_login(''))] == [reset], 'a login %s keeps them until its own reset' % name)
+    row = dict(e.checkpoints()[0], account=old, resets_at=wed)
+    def short(qr):
+        saved = qr.read_json(qr.reading_file(''), {})
+        qr.save_checkpoint(row)
+        qr.record_reading('', {'five_hour': dict(pct=86, resets_at=T0 + 3600), 'seven_day': dict(pct=10, resets_at=sat)}, 's2', sure=True)
+        out = [at for _, at in qr.follow_login('')]
+        qr.write_json(qr.reading_file(''), saved)
+        return out
+    check(with_engine(short) == [T0 + 3600], 'a full five hours waits for the five hours, not for the week')
+    rows = table()
+    check((rows['first']['used'], rows['second']['used']) == (96, 97), 'each login keeps its own number: %s' % rows)
+
+    # the warning: before the stop, once, with the login that has room
+    def stale(qr):                            # what is on file when this lands has no address, and idle sessions write on
+        saved, week_of = qr.read_json(qr.reading_file(''), {}), lambda pct, at: {'seven_day': dict(pct=pct, resets_at=at)}
+        out = []
+        try:
+            sign(new)
+            plain = dict(windows=week_of(90, wed), accounts={str(wed): dict(windows=week_of(90, wed), read_at=T0)}, read_at=T0)
+            qr.write_json(qr.reading_file(''), plain)
+            qr.record_reading('', week_of(95, wed), 's1')
+            out.append(qr.read_json(qr.reading_file(''), {})['accounts'][str(wed)].get('account'))   # a higher number names nobody
+            qr.record_reading('', week_of(12, sat), 's2')
+            out.append(qr.claude_windows('')['seven_day']['pct'])
+            qr.write_json(qr.reading_file(''), dict(windows={}, accounts={str(wed): dict(windows=week_of(90, wed), read_at=T0, account=old)}))
+            qr.record_reading('', {'five_hour': dict(pct=97, resets_at=RESET)}, 's1')
+            out.append(qr.claude_windows(''))                                                       # a line with no week says not whose it is
+            qr.record_reading('', week_of(96, wed + 300), 's2')
+            out.append(qr.claude_windows('')['seven_day']['pct'])                                   # two logins five minutes apart
+            qr.write_json(qr.reading_file(''), dict(windows={'five_hour': dict(pct=97, resets_at=RESET)},
+                                                       accounts={str(wed): dict(windows=week_of(90, wed), read_at=T0), str(sat): dict(windows=week_of(80, sat), read_at=T0, account=old)}))
+            out.append(qr.own_windows(''))                                                          # nothing of an unknown login is merged
+            return out
+        finally:
+            qr.write_json(qr.reading_file(''), saved)
+            sign(new)
+    check(with_engine(stale) == [None, 12, {}, 96, {}], 'whose number a stale line is: %s' % with_engine(stale))
+
+    def nearest(qr):                          # by time only within half an hour, and never the number of another address
+        saved = qr.read_json(qr.reading_file(''), {})
+        reading = lambda pct, **owner: dict(windows={'seven_day': dict(pct=pct, resets_at=sat)}, read_at=T0, **owner)
+        try:
+            qr.write_json(qr.reading_file(''), dict(accounts={str(sat - 7200): reading(40), str(wed): reading(50, account=old)}))
+            return [bool(qr.claude_account_windows(at, address=a)) for at, a in ((sat, ''), (sat - 7000, ''), (sat - 7000, new), (wed, new), (wed, old), (sat, old))]
+        finally:
+            qr.write_json(qr.reading_file(''), saved)
+    check(with_engine(nearest) == [False, True, True, False, True, True], 'whose number counts: %s' % with_engine(nearest))
+    drifted = json.loads((e.tmp / 'subscriptions.local.json').read_text())
+    drifted['subscriptions'][0]['weekly_reset'] = week('Mon', '03:00')
+    (e.tmp / 'subscriptions.local.json').write_text(json.dumps(drifted))
+    check(table()['first']['used'] == 96, 'an address finds its number when the listed reset is wrong: %s' % table()['first'])
+    drifted['subscriptions'].append(dict(provider='anthropic', plan='home', account='me@home.test', floor_pct_left=5, weekly_reset=week(day(sat - 7200).strftime('%a'), day(sat - 7200).strftime('%H:%M'))))
+    (e.tmp / 'subscriptions.local.json').write_text(json.dumps(drifted))
+
+    e2 = Env()
+    e2_state = {'AGENT_HOME': str(e2.home)}
+    sign('me@home.test')                      # the emptiest login of all belongs to another profile
+    e2.run('statusline', extra=dict(extra, **e2_state), stdin=json.dumps({'session_id': 'z', 'rate_limits': {'seven_day': {'used_percentage': 3, 'resets_at': sat - 7200}}}))
+    sign(new)
+    e2.run('statusline', extra=dict(extra, **e2_state), stdin=json.dumps({'session_id': 'a', 'rate_limits': {'seven_day': {'used_percentage': 30, 'resets_at': sat}}}))
+    sign(old)
+    for pct, warned in ((84, False), (86, True), (87, False)):
+        e2.run('statusline', extra=dict(extra, **e2_state), stdin=json.dumps({'session_id': 'b', 'rate_limits': {'seven_day': {'used_percentage': pct, 'resets_at': wed}}}))
+        extra2 = dict(extra, **e2_state)
+        from unittest.mock import patch
+        import quota_resume as qr
+        with patch.dict(os.environ, dict(extra2, QUOTA_NOW=str(T0), AGENT_SUBSCRIPTIONS_FILE=str(e.tmp / 'subscriptions.local.json'))):
+            text = qr.login_warning('')
+        check(bool(text) == warned, 'one warning ten points before the stop: %d%% %r' % (pct, text))
+        check(not warned or 'switch shop to ' + new in text and '30% used' in text and 'me@home' not in text, 'it names the login with room: %s' % text)
+
+
+def every_limit_of_an_account():
+    """26 Dec 2026: one login reports two limits, another a week per model, a spend limit or more Codex limits. The rest was dropped."""
+    e, bins = Env(), None
+    bins = e.tmp / 'bins'
+    bins.mkdir()
+    week = (T0 + 5 * 86400) // 3600 * 3600   # resets fall on a full hour, and /usage names no minutes
+
+    def meters(fable, session=20, extra=''):
+        stamp = dt.datetime.fromtimestamp(week, dt.timezone.utc).strftime('%b %d at %I%p (UTC)').replace(' 0', ' ').replace('AM', 'am').replace('PM', 'pm')
+        text = ('Current session: %d%% used · 1h of 5h · resets 11:59pm (UTC)\nCurrent week (all models): 46%% used · day 2 of 7 · resets %s\n'
+                'Current week (%s): %d%% used · resets %s\n%s' % (session, stamp, 'Fable', fable, stamp, extra))
+        (bins / 'claude').write_text('#!/bin/sh\ncat <<\'X\'\n%s\nX\n' % json.dumps({'num_turns': 0, 'total_cost_usd': 0, 'result': text}))
+        win = lambda pct: {'usedPercent': pct, 'windowDurationMins': 10080, 'resetsAt': week}  # noqa: E731
+        reply = {'id': 2, 'result': {'rateLimits': {'limitId': 'codex', 'primary': win(30), 'secondary': None, 'planType': 'pro',
+                 'individualLimit': {'limit': '10', 'used': '4', 'remainingPercent': 60, 'resetsAt': week}},
+                 'rateLimitsByLimitId': {'codex': {'primary': win(30)}, 'x': {'limitName': 'x', 'normalModelSlug': 'gpt-mini', 'primary': win(99)}}}}
+        (bins / 'codex').write_text("#!/bin/sh\nread a; read b; read c\necho '%s'\n" % json.dumps(reply))
+        for name in ('claude', 'codex'):
+            (bins / name).chmod(0o755)
+        return e.run('read', extra={'AGENT_DELEGATED_WORKER': '1', 'PATH': '%s:%s' % (bins, os.environ['PATH'])}).stdout
+
+    def line(model, pct5=20.0, **more):
+        return e.run('statusline', stdin=json.dumps({'session_id': 'sess-orchestrator', 'model': {'id': model}, 'rate_limits': {
+            'five_hour': {'used_percentage': pct5, 'resets_at': RESET}, 'seven_day': {'used_percentage': 46.0, 'resets_at': week}, **more}})).stdout
+
+    def start(**tool_input):
+        return decision(e.hook({'hook_event_name': 'PreToolUse', 'tool_name': 'Agent' if 'command' not in tool_input else 'Bash', 'tool_input': tool_input}))
+    out = meters(97)
+    for said in ('5h 20%', '7d 46%', '7d Fable 97%', 'codex 30%', 'codex spend limit 40%', 'gpt-mini 99%'):
+        check(said in out, 'read names every limit, missing %s: %s' % (said, out))
+    out = line('claude-opus-5-6')
+    check('7d Fable 97%' in out and 'soft stop' not in out, 'the status line keeps what only /usage names, and Opus goes on: ' + out)
+    check(start() == 'allow' and start(model='fable') == 'deny' and start(model='opus') == 'allow', 'a launch is judged on the model it names')
+    check(start(command='claude -p --model claude-fable-5-2 "x"') == 'deny' and start(command='claude -p --model opus "x"') == 'allow', 'also in a command')
+    check(start(command='codex exec "x"') == 'allow' or start(command='codex exec -m gpt-5 "x"') == 'allow', 'a full limit of one Codex model leaves the others')
+    warned = e.hook({'hook_event_name': 'UserPromptSubmit', 'prompt': 'hi'})
+    check('SOFT STOP' not in json.dumps(warned), 'an Opus session is not stopped by a full Fable week')
+    check('soft stop' in line('claude-fable-5-2') and start() == 'deny' and start(model='opus') == 'allow', 'a Fable session stops, and may still start Opus')
+    text = json.dumps(e.hook({'hook_event_name': 'UserPromptSubmit', 'prompt': 'hi'}))
+    check('7d Fable at 97%' in text, 'the stop names the limit: ' + text)
+    e.run('checkpoint', '--next', 'go on')
+    check(e.checkpoints() and e.checkpoints()[0]['window'] == 'week:Fable' and abs(e.checkpoints()[0]['resets_at'] - week) < 3600, 'its checkpoint waits for that limit')
+    check('soft stop' in line('claude-opus-5-6', spend_limit={'used_percentage': 96.0, 'resets_at': week}) and start(model='opus') == 'deny', 'a spend limit holds for every model')
+    e = Env()
+    out = meters(10, extra='Current month: 12% used, renews soon\n')
+    check('nobody here can read: Current month: 12% used' in out, 'a limit in new words is named: ' + out)
+    meters(99)
+    meters(5)
+    check('7d Fable 5%' in line('claude-fable-5-2'), 'a sure read replaces the number of one model')
+    check('soft stop' in line('claude-opus-5-6', pct5=96.0), 'the 5-hour limit stops as before')
+
+
 def main():
+    every_limit_of_an_account()
     for fn in (test_soft_stop_then_resume_once, test_hard_limit_mid_turn_and_native_continue,
                test_a_live_chat_gets_its_prompt_and_a_lost_one_is_tried_again,
                test_weekly_still_limited_reschedules, test_reset_message_codex_and_no_paid_env, test_pretool_meter_eligibility,
                test_a_codex_run_is_judged_on_the_codex_meter, test_post_only_submits_identity, test_warm_post_avoids_worker_and_drains_once,
-               test_a_pending_switch_is_named_every_half_hour_until_it_is_done):
+               test_a_pending_switch_is_named_every_half_hour_until_it_is_done, test_each_login_keeps_its_own_meter,
+               test_a_meter_log_that_cannot_be_written_never_stops_the_reading,
+               test_an_older_chat_never_lowers_the_number,
+               test_a_switch_of_login_takes_the_meter_the_stop_and_the_timers_along):
         fn()
     print('quota_resume.test.py: %s' % ('FAIL (%d)' % len(FAILURES) if FAILURES else 'ok'))
     return 1 if FAILURES else 0

@@ -47,6 +47,7 @@ CONFIG = HOME / ".agents"
 APPROVALS = ("nightly_learning", "decision_ledger", "guarded_rollback", "data_broker", "pr-landing-gate")
 LANDING = ("bin/nightly_landing.py", "bin/config_land_queue.py", "bin/config-land-check.py")
 RULES = {"settings.json", "contracts/bash_guards.json", "hooks/bash-guards.sh", "hooks/bash-guards.py", "hooks/config-contract.test.py",
+         "contracts/bash_after.json", "hooks/bash-after.sh",
          "rules/security.md", "rules/spend-approval.md", "rules/connectors.md", "rules/self-healing-config.md"}
 PARTS = ("bin", "hooks", "contracts", "dotfiles")
 NIGHTLY = re.compile(r"^\S*[Pp]ython\S*(\s+-\S+)*\s+\S*nightly_learning\.py(\s|$)")

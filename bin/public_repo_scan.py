@@ -21,7 +21,6 @@ only once this scan has passed on its exact head sha. It runs, in a clone of the
       require private policy, an own PR, no native hold, the existing exact-head gate and a fresh scan, then pinned merge
 """
 import argparse
-import importlib.util
 import json
 import os
 import pwd
@@ -376,11 +375,8 @@ def local_gate(clone, head, branch):
         records += [r for r in found if r[0] == branch]
     if not any(r[1] == head for r in records):
         raise RuntimeError("local gate record missing for this exact head")
-    spec = importlib.util.spec_from_file_location("_public_scan_readiness", CODE / "hooks" / "ready-claim-guard.py")
-    reader = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(reader)
     records.sort(key=lambda r: r[5])
-    ok, reason = reader.verdict(records, head, ship_evidence.TIER_RANK)
+    ok, reason = ship_evidence.verdict(records, head, ship_evidence.TIER_RANK)
     if not ok:
         raise RuntimeError("local gate refused: " + reason)
     return next(r[4] for r in reversed(records) if r[1] == head)

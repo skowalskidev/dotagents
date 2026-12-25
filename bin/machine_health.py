@@ -46,6 +46,8 @@ def findings(rows):
     for name, row in rows.items():
         def add(kind, evidence):
             out.append({'machine': name, 'kind': kind, 'evidence': evidence})
+        if row.get('left_alone'):
+            continue  # not contacted on his word: that is no fault of the machine
         if row.get('unknown'):
             add('unknown', row['unknown'])
             continue
@@ -197,10 +199,10 @@ def obligation(root, owner, issues):
     items, _ = obligations.store_state(root)
     previous = items.get(OBLIGATION_ID)
     if not issues:
-        return previous['id'] if previous and previous.get('state') != 'closed' else None
+        return previous['id'] if previous and previous.get('state') not in obligations.SETTLED else None
     summary = '; '.join('%s %s' % (r['machine'], r['kind']) for r in issues[:6])
     item = 'Machine health: ' + summary
-    if previous and previous.get('state') != 'closed' and previous.get('item') == item:
+    if previous and previous.get('state') not in obligations.SETTLED and previous.get('item') == item:
         return OBLIGATION_ID
     stalls = [r['evidence'] for r in issues if r['kind'] == 'setup-stalled']
     obligations.store_add(root, {'t': 'open', 'id': OBLIGATION_ID, 'source': 'machine-health',
@@ -214,10 +216,10 @@ def obligation(root, owner, issues):
 def cleanup_machines(rows):
     """Only delegate to the reaper's existing gates. No name/age matching or direct signals."""
     import machine_allocator
-    results, out_of_bounds = {}, machine_allocator.ruled_out()
+    results, out_of_bounds = {}, machine_allocator.left_alone()
     for name, row in rows.items():
         if name in out_of_bounds:
-            results[name] = 'skipped: ruled out in the registry'
+            results[name] = 'skipped: ' + out_of_bounds[name]
             continue
         if row.get('unknown'):
             results[name] = 'skipped: machine not measured'
@@ -248,6 +250,16 @@ def record_docker_firewall(rows):
             return
         orchestrator_log._append([{'t': 'docker-firewall', 'at': orchestrator_log._now(), 'docker_machines': len(boxes),
                                    'unprotected': sum(map(unprotected, boxes))}], orchestrator_log.log_path())
+    except Exception:  # noqa: BLE001 - side telemetry never fails the health pass
+        pass
+
+
+def record_pass(before, report):
+    """One row per finished pass with the hours since the one before, so a silent stretch can be counted."""
+    try:
+        import orchestrator_log
+        orchestrator_log._append([{'t': 'health-pass', 'at': report['at'], 'findings': len(report['findings']),
+                                   'gap_h': round((report['at'] - before) / 3600, 2) if before else None}], orchestrator_log.log_path())
     except Exception:  # noqa: BLE001 - side telemetry never fails the health pass
         pass
 
@@ -287,7 +299,9 @@ def run_check(root, owner='', cleanup=False):
                   'observed_findings': observed, 'suppressed_findings': suppressed,
                   'cleanup': cleanup_result, 'memory_change': deltas,
                   'obligation': obligation(root, owner, issues)}
+        before = read_json(store / 'health.json', {}).get('at')
         status.atomic_json(store / 'health.json', report)
+        record_pass(before, report)
         return report
 
 
@@ -304,8 +318,12 @@ def start_due(root, owner='', force=False, cleanup=False):
             return {'skipped': 'another trigger is scheduling'}
         now = time.time()
         mark = read_json(store / 'schedule.json', {})
-        if now - mark.get('at', 0) < CADENCE_S and not force:
-            return {'skipped': 'not due', 'next_at': mark['at'] + CADENCE_S}
+        # Cleanup keeps its own rhythm: the watch's read-only pass comes first nearly every time and would end it for good.
+        last = mark.get('cleanup_at', 0) if cleanup else mark.get('at', 0)
+        if now - last < CADENCE_S and not force:
+            return {'skipped': 'not due', 'next_at': last + CADENCE_S}
+        if cleanup and now < mark.get('deadline', 0) and not force:
+            return {'skipped': 'another pass is running', 'next_at': mark['deadline']}
         # Native run.lock prevents a forced nightly and a heartbeat pass from overlapping.
         args = [sys.executable, str(Path(__file__).resolve()), 'run', '--root', str(Path(root).resolve()), '--owner', owner]
         if cleanup:
@@ -313,7 +331,8 @@ def start_due(root, owner='', force=False, cleanup=False):
         with (store / 'run.log').open('w') as output:
             child = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=output, stderr=output,
                                      start_new_session=True, close_fds=True)
-        mark = {'at': now, 'pid': child.pid, 'deadline': now + RUN_BUDGET_S, 'root': str(root)}
+        mark = {'at': now, 'cleanup_at': now if cleanup else mark.get('cleanup_at', 0), 'pid': child.pid,
+                'deadline': now + RUN_BUDGET_S, 'root': str(root)}
         status.atomic_json(store / 'schedule.json', mark)
         return mark
 

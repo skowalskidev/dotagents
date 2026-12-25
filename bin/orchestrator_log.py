@@ -63,16 +63,29 @@ def _iso_at(value) -> str:
 
 def _append(rows: list, path: str) -> None:
     """Under a shared lock: bin/state_retention.py puts a shorter file in this one's place while it holds the lock alone,
-    so a writer that opened the old file opens again and no row is lost."""
+    so a writer that opened the old file opens again and no row is lost. A line an ended writer left half written is closed
+    first, and everything goes out in one write, so neither row swallows the other."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    data = "".join(json.dumps(row) + "\n" for row in rows).encode()
     while True:
-        with open(path, "a") as fh:
+        with open(path, "ab+", buffering=0) as fh:
             fcntl.flock(fh, fcntl.LOCK_SH)
             if not os.path.samestat(os.fstat(fh.fileno()), os.stat(path)):
                 continue
-            for row in rows:
-                fh.write(json.dumps(row) + "\n")
+            size = os.fstat(fh.fileno()).st_size
+            if data and size and os.pread(fh.fileno(), 1, size - 1) != b"\n":
+                data = b"\n" + data
+            while data:
+                data = data[fh.write(data):]
             return
+
+
+def signal(kind: str, **fields) -> None:
+    """One row a later check in real use reads (`Acceptance:` in a landing). Side work: it never raises and never stops its caller."""
+    try:
+        _append([dict(t=kind, at=_now(), epoch=dt.datetime.now().timestamp(), **fields)], log_path())
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def terminals(ls: dict) -> list:

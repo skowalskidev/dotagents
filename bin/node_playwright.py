@@ -151,14 +151,14 @@ def not_found_message(groups: list) -> str:
 
 # Node side: try each found package dir until Chromium launches. Expects `createRequire` imported from node:module.
 LAUNCH_JS = r"""
-async function launchChromium(dirs) {
+async function launchChromium(dirs, engine = "chromium") {
   const load = createRequire(import.meta.url), tried = [];
   for (const dir of dirs) {
-    try { return await load(dir).chromium.launch(); }
+    try { return await load(dir)[engine].launch(); }
     catch (e) { tried.push(dir + ": " + String(e.message).split("\n")[0]); }
   }
-  console.error("SETUP: Node Playwright found, but Chromium did not launch from any copy:\n  " + tried.join("\n  ")
-    + "\nFix: run `npx playwright install chromium` in that checkout, or set MOCKUP_SHOTS_NODE_MODULES to another node_modules dir.");
+  console.error("SETUP: Node Playwright found, but " + engine + " did not launch from any copy:\n  " + tried.join("\n  ")
+    + "\nFix: run `npx playwright install " + engine + "` in that checkout, or set MOCKUP_SHOTS_NODE_MODULES to another node_modules dir.");
   process.exit(2);
 }
 """
