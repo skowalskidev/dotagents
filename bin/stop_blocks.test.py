@@ -200,6 +200,40 @@ def test_controls_still_stop(tmp):
             os.environ['AGENT_DELEGATED_WORKER'] = keep
 
 
+def test_a_link_he_saw_on_screen_is_no_stop(tmp):
+    """24 Dec 2026: `merge 2841 now` was stopped for a missing link that Claude Code's display hook had put on his screen."""
+    base = Path(tmp)
+    repo = base / 'repo'
+    subprocess.run(['git', 'init', '-q', str(repo)], check=True)
+    subprocess.run(['git', '-C', str(repo), 'remote', 'add', 'origin', 'git@github.com:acme/app.git'], check=True)
+    (base / 'newest').mkdir()
+    (base / 'newest' / 'acme_app.json').write_text('1300')
+    said = 'Reply `merge 1200 now`: the search answers in half the time.'
+    claude = dict(session_id='s', cwd=str(repo), transcript_path=str(base / '.claude' / 'projects' / 't.jsonl'))
+    personal = dict(claude, transcript_path=str(base / '.claude-personal' / 'projects' / 't.jsonl'))
+    keep = {k: os.environ.pop(k, None) for k in ('AGENT_DELEGATED_WORKER', 'AGENT_LINK_STATE', 'AGENT_LINK_OFFLINE')}
+    os.environ.update(AGENT_LINK_STATE=str(base / 'newest'), AGENT_LINK_OFFLINE='1')
+    try:
+        for name, payload in (('Claude', claude), ('a second Claude login', personal)):
+            check(obligations.bare_option_reason(said, payload) == '', f'{name}: a link he saw was asked for again')
+        codex = dict(claude, transcript_path=str(base / '.codex' / 'sessions' / 't.jsonl'))
+        check('has no link for #1200' in obligations.bare_option_reason(said, codex), 'Codex shows no added link: still held')
+        check('has no link for #2043' in obligations.bare_option_reason(said.replace('1200', '2043'), claude),
+              'a number the screen leaves bare is still held')
+        check('does not say what it does' in obligations.bare_option_reason('Still open: `merge 1200`.', claude),
+              'an added link does not say what the item does')
+        real, obligations._sibling = obligations._sibling, lambda name, path: (
+            (_ for _ in ()).throw(OSError('gone')) if name == 'link_display' else real(name, path))
+        try:
+            check('has no link for #1200' in obligations.bare_option_reason(said, claude), 'a broken display hook: the saved text is judged')
+        finally:
+            obligations._sibling = real
+    finally:
+        for k in ('AGENT_LINK_STATE', 'AGENT_LINK_OFFLINE'):
+            os.environ.pop(k)
+        os.environ.update({k: v for k, v in keep.items() if v is not None})
+
+
 def test_hook_is_quiet_in_a_worker_and_paced():
     calls = []
     keep, sb.check, update, ce.update = sb.check, lambda *a, **k: calls.append(1) or {}, ce.update, lambda **k: None
@@ -240,6 +274,7 @@ def main():
     test_only_his_own_paste_is_a_report(folder())
     test_repair_is_queued_once(folder())
     test_controls_still_stop(folder())
+    test_a_link_he_saw_on_screen_is_no_stop(folder())
     test_hook_is_quiet_in_a_worker_and_paced()
     test_a_broken_pass_never_holds_a_prompt()
     print('\n'.join('FAIL ' + f for f in FAILS) or 'stop_blocks.test: ok')

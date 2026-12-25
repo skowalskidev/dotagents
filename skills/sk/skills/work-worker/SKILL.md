@@ -35,6 +35,8 @@ DO stop and ask the parent when a safety check says STOP or refuses a value. DON
 
 Worker file operations: inspect exact task-owned targets before cleanup. Use literal delete paths or quote EVERY variable expansion as "${VAR:?}" (for example, rm -f "${OUT:?}"/*.png). An unset or empty variable must abort. Follow references/code-best-practices.md, Agent-written shell. Keep native permissions active; never approve a prompt, widen permissions or retry a denied write/delete through another tool.
 
+DO delete your temporary files as soon as their data is safe, by exact path, in a command that does nothing else: `references/code-best-practices.md`, Agent-written shell.
+
 ## Finish
 
 DO run end-of-session learning using `references/session-performance.md` § End-of-session learning. Intake records a supervisor-written brief as `empty`; never write the supervisor's learning note. Verify `session_learning.py covered <session id>` before cleanup.
@@ -43,6 +45,6 @@ DO preserve the result on its authorized remote, or deliver a durable patch and 
 
 DO write the report to `~/.local/state/agents/worker-reports/<your name>.md`, or the parent's authorized fallback if native permissions deny it. Include open work, reasons, next steps and durable proof paths. Report `done, preserved: <sha | PR link | patch>, learned: <session id>` only when nothing remains. The parent verifies preservation and learning before ending the worker.
 
-## Quiet-report policy and audit
+## Quiet reports
 
-DO start a report with `REPORT: <kind>`, a kind from `contracts/agent_roles.json` `messages.kinds`, and keep the native reporting path while `messages.quiet_reports.enabled` is false: the audit only counts. The policy, its switch and its reversal: `references/parallelization.md` § Quiet-report comparison.
+DO start a report with `REPORT: <kind>`, a kind from `contracts/agent_roles.json` `messages.kinds`: the counter reads it, and your report goes out at once. Only an area lead's messages to its Orchestrator wait for a summary. The policy, its switch and its reversal: `references/parallelization.md` § Quiet reports.

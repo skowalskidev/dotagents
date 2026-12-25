@@ -134,6 +134,7 @@ import subprocess
 import sys
 from collections import Counter
 from pathlib import Path
+from urllib.parse import quote
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -1965,6 +1966,26 @@ def class_evidence_order(repo, pr, head, root=None):
         return None
 
 
+# The marks of a pull request a bot built from a member's suggestion: its branch, or a trailer in any commit. Labels, title and
+# body are not read, because anyone can edit those. A person reads and merges it, so no standing class of change covers it.
+WISH_BRANCH = "sre-wish/"
+WISH_MARK = "wish"
+COMMITS_LISTED = 250  # GitHub lists no more commits of one pull request
+COMMITS_JQ = ('.[] | .sha + (if (.commit.message | ascii_downcase | test("(^|\\n)[ \\t]*sre-wish[ \\t]*:")) then " %s" else "" end)'
+              % WISH_MARK)
+
+
+def his_word_failures(repo, pr, head, branch, marked, listed):
+    """Refuse a pull request built from a member's suggestion until his own logged merge word names it."""
+    if not (branch.startswith(WISH_BRANCH) or marked or listed >= COMMITS_LISTED):
+        return []
+    if merge_ordered(repo, pr, head=head, classes=False):
+        return []
+    why = ("it builds a member's suggestion" if branch.startswith(WISH_BRANCH) or marked else
+           "it has more commits than GitHub lists, so one may build a member's suggestion")
+    return [f"His word: {why}; it merges only on Simon's own logged merge word for #{pr}"]
+
+
 def finish_line_failures(repo,pr,head,root=None):
     import finish_line_ledger
     import decision_ledger
@@ -2093,6 +2114,26 @@ def parse_patches(changed, lines):
     return patches
 
 
+COMPARE_FILES = 300  # GitHub lists at most this many files for a comparison, so a full list may be cut
+
+
+def own_files(repo, data, changed):
+    """The changed files a stacked PR brings itself. On a base that lags behind the default branch, GitHub also lists every file the
+    default branch brought in through a merge; those equal the default branch and are left out. A file the base branch changed itself
+    stays: the PR may take that change back, which also equals the default branch. Unread or cut off: nothing is left out."""
+    base = data.get("base") or {}
+    default, head = (base.get("repo") or {}).get("default_branch") or "", (data.get("head") or {}).get("sha") or ""
+    if not default or not head or base.get("ref") in (None, "", default):
+        return set(changed)
+    try:
+        ahead, below = (gh_lines("api", f"repos/{repo}/compare/{quote(default, safe='')}...{quote(end, safe='')}",
+                                 "--jq", ".files[] | .filename, (.previous_filename // empty)") for end in (head, base["ref"]))
+    except RuntimeError as exc:
+        print(f"pr-landing-gate: note {repo}: own files of the stacked PR not read ({exc}); every listed file counts", file=sys.stderr)
+        return set(changed)
+    return set(changed) if max(len(ahead), len(below)) >= COMPARE_FILES else set(changed) & (set(ahead) | set(below))
+
+
 def fetch(repo, pr):
     owner, name = repo.split("/", 1)
     data = gh("api", f"repos/{repo}/pulls/{pr}", "-H", "Accept: application/vnd.github.full+json")
@@ -2111,9 +2152,12 @@ def fetch(repo, pr):
     files = gh_lines("api", f"repos/{repo}/pulls/{pr}/files", "--paginate",
                      "--jq", f'.[] | select(.status | test("^({statuses})$")) | .filename')
     changed = gh_lines("api", f"repos/{repo}/pulls/{pr}/files", "--paginate", "--jq", ".[] | .filename, (.previous_filename // empty)")
+    own = own_files(repo, data, changed)
+    files, changed = [f for f in files if f in own], [f for f in changed if f in own]
     roots = gh_lines("api", f"repos/{repo}/contents", "--jq", '.[] | select(.type == "dir") | .name')
     patches = parse_patches(changed, gh_lines("api", f"repos/{repo}/pulls/{pr}/files", "--paginate",
                                               "--jq", ".[] | {filename, status, patch} | tojson"))
+    patches = {f: text for f, text in patches.items() if f in own}
     ignore, warning = installed_ignore(repo) if ships_native_app(roots) else ((), "")
     if warning:
         print(f"pr-landing-gate: note {repo}#{pr}: {warning}", file=sys.stderr)
@@ -2264,7 +2308,9 @@ def main():
         (body, body_html, unresolved, modified, installed, head, native, changed, title, created_at,
          patches) = fetch(args.repo, args.pr)
         author, comments = fetch_comments(args.repo, args.pr)
-        pr_commits = gh_lines("api", f"repos/{args.repo}/pulls/{args.pr}/commits", "--paginate", "--jq", ".[].sha")
+        listed = [c.split() for c in gh_lines("api", f"repos/{args.repo}/pulls/{args.pr}/commits", "--paginate", "--jq", COMMITS_JQ)]
+        pr_commits = [c[0] for c in listed if c]
+        branch = "".join(gh_lines("api", f"repos/{args.repo}/pulls/{args.pr}", "--jq", ".head.ref"))
         ours = viewer() or author
         brief = "\n".join(Path(f).read_text(encoding="utf-8", errors="replace") for f in args.brief)
     except (RuntimeError, KeyError, TypeError, ValueError, OSError) as err:
@@ -2288,6 +2334,7 @@ def main():
     for note in format_notes:
         print(f'pr-landing-gate: note {args.repo}#{args.pr}: existing PR, migrate result format: {note}')
     missing += finish_line_failures(args.repo,args.pr,head)
+    missing += his_word_failures(args.repo, args.pr, head, branch, any(WISH_MARK in c[1:] for c in listed), len(listed))
     missing += check_evidence_comments(comments, ours, body)
     missing += check_before_base(body, pr_commits)
     ordered = bool(missing) and merge_ordered(args.repo, args.pr, head=head)

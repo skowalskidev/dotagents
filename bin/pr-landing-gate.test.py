@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -2558,6 +2559,27 @@ def test_main_cannot_pass_an_unjudged_or_flagged_head():
         check([(r['repo'],r['pr'],r['head'],r['result']) for r in left]==[('fixture/project',42,'a'*40,'FAIL' if want else 'PASS')],f'the run left {left}')
 
 
+def test_a_member_suggestion_waits_for_his_word():
+    asked = []
+    def ordered(repo, pr, root=None, head=None, classes=True):
+        asked.append(classes)
+        return word
+    for branch, marked, listed, word, want in [
+            ("sre-wish/12-map", False, 1, False, 1), ("fix/map", True, 3, False, 1),  # the trailer under another branch name
+            ("sre-wish/12-map", True, 1, True, 0), ("fix/map", False, 3, False, 0), ("fix/sre-wish/x", False, 3, False, 0),
+            ("fix/map", False, 250, False, 1)]:
+        with patch.object(gate, "merge_ordered", ordered):
+            got = gate.his_word_failures("fixture/project", 42, "a" * 40, branch, marked, listed)
+        check(len(got) == want, f"{branch} marked={marked} commits={listed} word={word}: {got}")
+        check(not gate.evidence_waiver(got, PASSING, True)[1], "a merge order for evidence waived the need for his own word")
+    check(asked and not any(asked), "a standing class of change was asked for a member's suggestion")
+    if shutil.which("jq"):
+        rows = [dict(sha=str(n), commit=dict(message=m)) for n, m in enumerate((
+            "feat: map\n\nSRE-Wish: 12", "feat: map\n\n  sre-wish : 12", "docs: about the SRE-Wish: line", "fix: map"))]
+        out = subprocess.run(["jq", "-r", gate.COMMITS_JQ], input=json.dumps(rows), text=True, capture_output=True)
+        check(out.stdout.split("\n")[:4] == ["0 wish", "1 wish", "2", "3"], f"the commit marks read {out.stdout!r} {out.stderr}")
+
+
 def check_money_and_gate_lines():
     """The Money line, the armed after-deploy check, the checked no-surface line and the bot footer (24 Dec 2026)."""
     def patch_of(*added, removed=()):
@@ -2693,6 +2715,43 @@ def check_money_and_gate_lines():
 
 
 check_money_and_gate_lines()
+
+test_a_member_suggestion_waits_for_his_word()
+
+def test_a_stacked_pr_is_judged_on_its_own_files():
+    listed = ["bot/wishes.py", "web/pay.tsx", "web/old.tsx", "web/new.tsx"]
+    def files_of(base="feature/base", ahead=("bot/wishes.py", "server/base.py"), error=None, default="main", below=("server/base.py",)):
+        asked = []
+        def lines(*args):
+            asked.append(args[1])
+            if "/compare/" in args[1]:
+                if error:
+                    raise error
+                return [f for f in (ahead if args[1].endswith("b" * 40) else below) if f != "web/old.tsx" or "previous_filename" in args[-1]]  # GitHub names the old file only there
+            if "/files" in args[1]:
+                return [json.dumps(dict(filename=f, status="modified", patch="+x")) for f in listed] if "tojson" in args[-1] else list(listed)
+            return []
+        data = dict(body="", head=dict(sha="b" * 40), base=dict(ref=base, repo=dict(default_branch=default)))
+        threads = dict(data=dict(repository=dict(pullRequest=dict(reviewThreads=dict(nodes=[], pageInfo=dict(hasNextPage=False))))))
+        with patch.object(gate, "gh", side_effect=lambda *a: threads if a[1] == "graphql" else data), \
+             patch.object(gate, "gh_lines", side_effect=lines), patch.object(gate, "ships_native_app", return_value=False), \
+             patch.object(gate, "reaches_installed_builds", side_effect=lambda changed, *a: sorted(changed)):
+            got = gate.fetch("fixture/project", 42)
+        return got[3], got[7], got[4], sorted(got[10]), [a for a in asked if "/compare/" in a]
+    own = ["bot/wishes.py"]
+    check(files_of() == (own, own, own, own, ["repos/fixture/project/compare/main..." + end for end in ("b" * 40, "feature%2Fbase")]), f"a stacked PR kept its base's files: {files_of()}")
+    everything = (listed, listed, sorted(listed), sorted(listed))
+    check(files_of(base="main") == (*everything, []), "a PR on the default branch keeps every file and asks nothing")
+    check(files_of(error=RuntimeError("HTTP 502"))[:4] == everything, "an unread comparison leaves nothing out")
+    check(files_of(ahead=["bot/wishes.py"] * 300)[:4] == everything, "a comparison at GitHub's limit may be cut and leaves nothing out")
+    check(files_of(below=["server/base.py"] * 300)[:4] == everything, "the base's comparison may be cut too")
+    check(files_of(below=("web/pay.tsx",))[1] == ["bot/wishes.py", "web/pay.tsx"], "a PR that takes back its base's own change is judged on that file")
+    check(files_of(default="")[:4] == everything, "an unknown default branch leaves nothing out")
+    check(files_of(ahead=("web/old.tsx", "web/new.tsx"))[1] == ["web/old.tsx", "web/new.tsx"], "both names of a renamed file stay")
+    check(files_of(default="release/next")[4][0].startswith("repos/fixture/project/compare/release%2Fnext..."), "a branch name with a slash is one part")
+
+
+test_a_stacked_pr_is_judged_on_its_own_files()
 
 test_main_cannot_pass_an_unjudged_or_flagged_head()
 

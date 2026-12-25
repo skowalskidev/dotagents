@@ -52,6 +52,8 @@ Checks, all on the exact HEAD that will be pushed:
     for a config change);
   - each bin/, hooks/, skill, reference or agent role name the landing ADDS has a row in contracts/glossary.json
     (references/code-best-practices.md § Use the industry's name);
+  - each DO / DON'T line the landing ADDS or CHANGES in rules/, references/, KPIS.md or a skill has the owner's dated
+    words or a `Source:` line (references/config-writing-standard.md § Simon's raw words stand beside the rule);
   - dotfiles/secret-scan.sh --range passes (gitleaks + the identity guard) on the landing commits.
 
 The push goes to <remote> main for that sha only and is verified on the remote. The landing record
@@ -71,6 +73,7 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 # Criteria that read many files at once, so two landings that touch disjoint files can still break them
@@ -183,6 +186,8 @@ HEARTBEAT_S = 30
 _HELD = 0
 _WAITING = 0
 _LOST = []
+_REMOTE_LOG = None  # what a suite on another machine writes, while it runs
+REMOTE_TICK = re.compile(rb'^\x1ecpu (\d+)$', re.M)
 
 
 def stale_after_s(lock_dir):
@@ -306,9 +311,23 @@ def install_sigterm():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(EXIT_LOCK_TIMEOUT if _LOST else 143))
 
 
+def remote_ticks():
+    """The processor time a suite on another machine last reported, or None. It is invisible here: on 24 and 25 Dec 2026 a
+    working suite looked idle, lost its lock after 25 minutes once and was proposed for a stop once."""
+    if _REMOTE_LOG is None:
+        return None
+    try:
+        with open(_REMOTE_LOG, "rb") as f:
+            f.seek(max(0, os.fstat(f.fileno()).st_size - 65536))
+            seen = REMOTE_TICK.findall(f.read())
+    except OSError:
+        return None
+    return int(seen[-1]) if seen else None
+
+
 def _heartbeat(fd, path, owner_row, stop):
     pid = os.getpid()
-    last_cpu = tree_cpu(pid)
+    last_cpu, last_tick = tree_cpu(pid), None
     while not stop.wait(float(os.environ.get("AGENT_LAND_HEARTBEAT_S", HEARTBEAT_S))):
         try:
             mine = os.stat(path).st_ino == os.fstat(fd).st_ino
@@ -318,7 +337,11 @@ def _heartbeat(fd, path, owner_row, stop):
             _lose_lock(path)
             return
         cpu = tree_cpu(pid)
-        if _WAITING or (cpu is not None and last_cpu is not None and cpu > last_cpu + 0.05):
+        tick = remote_ticks()
+        moved = tick is not None and tick != last_tick  # a lower count is the next run under the same lock
+        if moved:
+            last_tick, owner_row["remote"] = tick, now_iso()
+        if moved or _WAITING or (cpu is not None and last_cpu is not None and cpu > last_cpu + 0.05):
             owner_row["progress"] = now_iso()
             data = json.dumps(owner_row).encode()
             with contextlib.suppress(OSError):
@@ -508,6 +531,16 @@ SKIP_LINE = re.compile(r"^SKIP\s+([a-z0-9-]+):", re.M)
 FAIL_LINE = re.compile(r"^FAIL  ([a-z0-9-]+)$", re.M)
 
 
+def give_way_s():
+    """Extra time for a suite that may wait for the first item between two criteria (hooks/config-contract.test.py give_way)."""
+    try:
+        import machine_allocator
+        hold = machine_allocator.read_hold() or {}
+        return 1800 if (hold.get("first_until") or 0) > time.time() else 0
+    except Exception:  # noqa: BLE001 - no hold to read: the usual limit
+        return 0
+
+
 def suite_host():
     """The machine config suites run on: AGENT_LAND_SUITE_HOST names one ("local" runs here); otherwise the first
     registered remote Linux machine with ssh (bin/machine_allocator.py registry), so suites leave the Mac's CPU and
@@ -542,6 +575,7 @@ def suite_host():
 
 def remote_suite(root, host, extra, timeout):
     """Run the pinned head remotely: reuse its existing object, otherwise transfer a checked bundle."""
+    global _REMOTE_LOG
     try:
         import machine_allocator
         target = git(root, 'rev-parse', 'HEAD')
@@ -585,10 +619,19 @@ def remote_suite(root, host, extra, timeout):
                   'cleanup() { rc=$?; trap - EXIT; [ -z "$w" ] || { git worktree remove --force "$w" 2>/dev/null || rmdir "$w"; }; '
                   '[ -z "$b" ] || rm -f "$b"; rm -rf "${t:?}"; exit "$rc"; }; trap cleanup EXIT; '
                   + transfer + f'w=$(mktemp -d) && git worktree add -q --detach "$w" {target} '
-                  f"&& /usr/bin/python3 \"$w/hooks/config-contract.test.py\" {args}; rc=$?; "
+                  '|| exit "$?"; '
+                  # Its processor time goes back once a minute, so the lock here is kept only while the suite really works.
+                  f"/usr/bin/python3 \"$w/hooks/config-contract.test.py\" {args} & s=$!; "
+                  '( while [ -r "/proc/$s/stat" ]; do awk \'{printf "\\036cpu %d\\n", $14+$15+$16+$17}\' "/proc/$s/stat" >&2; '
+                  'sleep 60 >/dev/null 2>&1; done ) & k=$!; '
+                  'wait "$s"; rc=$?; kill "$k" 2>/dev/null; wait "$k" 2>/dev/null; '
                   'exit "$rc"')
-        r = subprocess.run(machine_allocator.ssh_argv(host, timeout=8) + [script], input=bundle,
-                           capture_output=True, timeout=timeout)
+        with tempfile.NamedTemporaryFile(prefix="config-remote-suite-") as log:
+            _REMOTE_LOG = log.name
+            r = subprocess.run(machine_allocator.ssh_argv(host, timeout=8) + [script], input=bundle,
+                               stdout=subprocess.PIPE, stderr=log, timeout=timeout + give_way_s())
+            log.seek(0)
+            r.stderr = re.sub(rb"^\x1ecpu \d+\n", b"", log.read(), flags=re.M)
         if r.returncode == 255:
             note(f'remote suite on {host}: SSH execution failed')
             return None
@@ -886,7 +929,7 @@ def local_suite(root, *extra, timeout):
     child = subprocess.Popen(cmd, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True, start_new_session=True)
     try:
-        out, err = child.communicate(timeout=timeout)
+        out, err = child.communicate(timeout=timeout + give_way_s())
     except BaseException:  # a timeout, or the lander itself stopped (SIGTERM/SIGINT): never orphan the suite
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(child.pid, signal.SIGKILL)
@@ -895,8 +938,12 @@ def local_suite(root, *extra, timeout):
     return subprocess.CompletedProcess(cmd, child.returncode, out, err)
 
 
+NAMES_FAULT = re.compile(r'(?:ERROR|FAIL): |[\w.]*(?:Error|Exception|Expired)\b')
+
+
 def first_failure(suite, wanted, room=12):
-    """The lines a failed criterion printed after its name and its statement, at most room for each."""
+    """The lines a failed criterion printed after its name and its statement, at most room for each. Of a longer text the first line
+    and the lines that name a fault: on 25 Dec 2026 a failed test was cut off after 12 lines of its normal output."""
     lines = ((suite.stdout or "") + "\n" + (suite.stderr or "")).splitlines()
     out = []
     for n, line in enumerate(lines):
@@ -904,11 +951,13 @@ def first_failure(suite, wanted, room=12):
         if named and named[1] in wanted:
             said = []
             for text in lines[n + 2:]:
-                if FAIL_LINE.match(text) or PASS_LINE.match(text) or len(said) == room:
+                if FAIL_LINE.match(text) or PASS_LINE.match(text):
                     break
                 if text.strip():
-                    said.append(f"{named[1]}: {text.strip()[:300]}")
-            out += said
+                    said.append(text.strip())
+            faults = [text for text in said[1:] if NAMES_FAULT.match(text)] if len(said) > room else []
+            said = said[:1] + faults[:room - 1] if faults else said[:room]
+            out += [f"{named[1]}: {text[:300]}" for text in said]
     return out
 
 
@@ -1021,6 +1070,33 @@ def check_branch(root, remote, base):
     return 0
 
 
+QUICK_S, QUICK_RUN_S = 2.0, 120
+
+
+def quick_first(root, *extra):
+    """The selected criteria that took at most QUICK_S last time run here first, and a real red ends the check. 91 of 135 are that
+    short, 32 s together; 11 of 43 red landings had one of them red and still waited for the long run, 11 minutes at the median
+    (2026-12-25), one of them 30 minutes for a text one byte too long. A slow or unreadable quick run decides nothing."""
+    try:
+        with open(os.path.join(common_dir(root), "agent-config-contract-durations.json"), encoding="utf-8") as kept:
+            quick = sorted(cid for cid, seconds in json.load(kept).items() if 0 <= float(seconds) <= QUICK_S)
+    except (OSError, ValueError, TypeError, AttributeError, SystemExit):  # common_dir ends the program outside a repository
+        return
+    if not quick or not supports_exact_ids(root):
+        return
+    try:
+        first = local_suite(root, *extra, *criterion_args(quick, True), timeout=QUICK_RUN_S)
+        red = [cid for cid in failed_criteria(first, root) if cid in quick] if first.returncode else []
+        again = local_suite(root, *criterion_args(red, True), timeout=QUICK_RUN_S) if red else None
+        red = [cid for cid in failed_criteria(again, root) if cid in red] if again is not None and again.returncode else []
+    except subprocess.TimeoutExpired:
+        note("the quick checks took too long here; the full run decides")
+        return
+    if red:
+        sys.stderr.write(again.stdout[-4000:] + again.stderr[-2000:])
+        fail(f"a quick check is red, so the long run was not started: {', '.join(red)}")
+
+
 def contract_suite(root, tree, affected=None, required=None):
     """Pass the contract suite on tree, with one retry under load. With `affected` (repo-relative paths) only
     the criteria those files can break run: the pre-land run; the full suite then runs after the landing
@@ -1038,6 +1114,8 @@ def contract_suite(root, tree, affected=None, required=None):
             note(f"contract suite already passed on tree {tree[:12]} ({seen.get('by', 'unknown')} at "
                  f"{seen.get('at', 'an unknown time')}); not run again")
             return
+    if affected:
+        quick_first(root, *extra)
     load1, cpus = host_load()
     budget = suite_timeout(load1, cpus)
     try:
@@ -1228,6 +1306,149 @@ def mainstream_errors(bodies, root=None, base=None, head=None):
     return names,records,errors
 
 
+def holds_check(root, sha, name):
+    """True when the commit's own tree already holds this check, so its author could meet it."""
+    return not subprocess.run(["git", "-C", root, "grep", "-q", f"def {name}(", sha, "--", "bin/config-land-check.py"],
+                              capture_output=True).returncode
+
+
+RULE_FILE = re.compile(r"KPIS\.md|(?:rules|references|skills)/.+\.md")
+# An instruction: DO or DON'T in capitals before what to do. "a DO line" and "DO / DON'T" speak about rules.
+RULE_LINE = re.compile(r"(?<![\w\"'`/])(?<!/ )(?:DO NOT|DO|DON['’]T)\b[*_:]*\s+(?!(?:lines?|and|or|half|rules?)\b)[a-z`\"“\[(*]")
+WORDS_DATE = re.compile(r"\b20\d\d-\d\d-\d\d\b|\b\d{1,2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\b")
+HIS = (r"\b(?:his|the owner's)\s+(?:[\w-]+\s+){0,2}(?:words?|orders?|asks?|requests?|messages?)\b"
+       r"|\b(?:he|Simon|the owner)\s+(?:typed|said|wrote|asked|ordered|dictated|wanted)\b")
+HIS_WORDS = re.compile(rf"(?:{HIS}|\bSimon\b)" r"(?:(?![.!?]\s)[^\"“”]){0,160}(?:\"([^\"]{12,}?)\"|“([^”]{12,}?)”)", re.I)
+HIS_ORDER = re.compile(rf"(?:\S+\.md\W+)?(?:an?\s+|the\s+)?(?:{HIS})", re.I)
+SOURCE_LINE = re.compile(r"(?:[-*]\s+)?Source:\s*(.*)")
+BODY_RECORD = re.compile(r"(?:Reworded|Acceptance|mainstream|Capabilities):|\|")  # quoted text there is no speech
+BODY_HEAD = re.compile(r"(?:Before|After|Clause|KPI|Evidence|Practice|Source|Outcome|Observe|Reuse|Reworded|Acceptance"
+                       r"|mainstream|Capabilities|Safeguard changes|Co-Authored-By|Simon's words)\b[^:]*:|[-*]\s|\d+[.)]\s|#|\|")
+
+
+def written_items(text):
+    """Paragraphs, bullets and receipt lines with their wrapping joined; a bullet keeps the "Simon's words:" above it."""
+    items, lead, fresh = [], "", True
+    for line in map(str.strip, text.splitlines()):
+        if not line:
+            fresh = True
+        elif fresh or BODY_HEAD.match(line):
+            bullet = re.match(r"[-*]\s", line)
+            if items and items[-1].endswith(":"):
+                lead = items[-1] + " "
+            elif not bullet:
+                lead = ""
+            items.append((lead if bullet else "") + line)
+            fresh = False
+        else:
+            items[-1] += " " + line
+    return items
+
+
+def his_words(item):
+    """The owner's quoted words in one item that also names their date."""
+    if BODY_RECORD.match(item) or not WORDS_DATE.search(item):
+        return []
+    return [a or b for a, b in HIS_WORDS.findall(item)]
+
+
+def other_source(item):
+    """A usable `Source:` line. "his order" is no other source: a rule from him needs his words."""
+    found = SOURCE_LINE.match(item)
+    return bool(found) and len(found[1].split()) > 1 and "<" not in found[1] and not HIS_ORDER.match(found[1])
+
+
+def plain_rule(sentence):
+    return re.sub(r"[*_`]", "", sentence).rstrip(" .:;")
+
+
+def section_words(text, plain, sentences):
+    """The owner's dated words in the section of text that holds this sentence."""
+    for part in re.split(r"(?m)^(?=#{1,6} )", text):
+        if plain in {plain_rule(s) for s in sentences(part)}:
+            return [w for item in written_items(part) for w in his_words(item)]
+    return []
+
+
+def restored_texts(root, start, body, paths):
+    """What a revert brings back: these files as they stood on main in, or just before, a commit the body names."""
+    if not re.match(r"(?:revert|reapply|re-land)", body, re.I):
+        return []
+    named = [sha for sha in EVIDENCE_SHA.findall(body)
+             if not subprocess.run(["git", "-C", root, "merge-base", "--is-ancestor", sha, start], capture_output=True).returncode]
+    return [text_at(root, rev, path) for sha in named for rev in (sha, sha + "^") for path in paths]
+
+
+def text_at(root, rev, path):
+    return subprocess.run(["git", "-C", root, "show", f"{rev}:{path}"], capture_output=True, text=True).stdout
+
+
+def rule_words_missing(root, base, head, judged=None, reader=None):
+    """Problems of DO / DON'T lines that base..head adds or changes with neither the owner's dated words nor another
+    source (references/config-writing-standard.md § Simon's raw words stand beside the rule). The words stand in the body
+    of the commit that writes the rule, in any body of the landing that names the rule's file, or new beside the rule. A
+    moved line is not new, nor is one a revert brings back; a changed line keeps the words that stood beside it. Only a
+    commit whose own tree holds this check is judged, like kpi_line_problems."""
+    import functools
+    from difflib import SequenceMatcher
+    import config_text
+    judged = judged or (lambda sha: holds_check(root, sha, "rule_words_missing"))
+    sentences = functools.lru_cache(None)(config_text.sentences)
+    start = git(root, "merge-base", base, head)
+    try:
+        old, new = config_text.snapshot(root, start), config_text.snapshot(root, head)
+    except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
+        return [f"the rule lines are unreadable: {exc}"]
+    known = {plain_rule(s) for text in old.values() for s in sentences(text)}
+    added = {}
+    for path, text in new.items():
+        if RULE_FILE.fullmatch(path) and text != old.get(path):
+            added.update({plain_rule(s): (path, s) for s in sentences(text) if RULE_LINE.search(s) and plain_rule(s) not in known})
+    if not added:
+        return []
+    old_words = {w for text in old.values() for item in written_items(text) for w in his_words(item)}
+    settled = {p for p, (path, _) in added.items() if set(section_words(new[path], p, sentences)) - old_words}
+    named, quoted = set(), []
+    for sha in git(root, "rev-list", "--reverse", "--topo-order", f"{start}..{head}").split():
+        paths = [p for p in git(root, "diff-tree", "--no-commit-id", "--name-only", "-r", "-c", sha).splitlines() if config_text.protected(p)]
+        before = [text_at(root, parent, p) for parent in git(root, "log", "-1", "--format=%P", sha).split() for p in paths]
+        gone = {plain_rule(s): text for text in before for s in sentences(text)}
+        now = {plain_rule(s) for p in paths for s in sentences(text_at(root, sha, p))}
+        fresh = {p for p in now - set(gone) if p in added or RULE_LINE.search(p)}
+        body = git(root, "log", "-1", "--format=%B", sha)
+        settled |= {plain_rule(s) for text in restored_texts(root, start, body, paths) for s in sentences(text)}
+        items = written_items(body)
+        backing = [item for item in items if his_words(item) or other_source(item)]
+        named |= {p for p, (path, _) in added.items() if any(path in item for item in backing)}
+        if backing or not judged(sha):
+            settled |= fresh
+        if fresh & set(added) or any(path in item for item in backing for path, _ in added.values()):
+            quoted += [w for item in backing for w in his_words(item)]
+        for rule in fresh - settled:  # a changed line keeps the words of the line it was
+            likely = [(SequenceMatcher(None, rule, p).ratio(), p) for p in set(gone) - now
+                      if SequenceMatcher(None, rule, p).quick_ratio() > 0.6]
+            ratio, was = max(likely, default=(0, ""))
+            if ratio > 0.6 and (was in settled or section_words(gone[was], was, sentences)):
+                settled.add(rule)
+    problems = [f'{path}: the new or changed rule "{text[:90]}" names no origin'
+                for p, (path, text) in added.items() if p not in settled | named]
+    if problems:
+        path = next(path for p, (path, _) in added.items() if p not in settled | named)
+        problems.append(f"add one line per file to a commit body of this landing, his exact words when the rule comes from him: "
+                        f"`Simon's words, <date>, for {path}: \"<what he typed>\"`, else `Source: {path}: <research page, measured "
+                        f"defect, or the existing rule it repeats>`; a private name in the quote is cut or written {config_text.PRIVATE}")
+    patterns = config_text.private_patterns(root)
+    if any(pattern.search(w) for w in quoted for pattern in patterns):  # never print the name
+        problems.append(f"his words in a commit body hold a known private name: cut it or write {config_text.PRIVATE}")
+    elif quoted and not problems:
+        in_text = {q for text in new.values() for q in config_text.quotes(text)}
+        unread = [w for w in dict.fromkeys(map(config_text.norm, quoted)) if w not in in_text]
+        said = (reader or config_text.quote_reader)(unread) if unread else ""
+        if said:
+            problems.append("his words in a commit body may hold a private detail, or the second reader gave no verdict: " + said[:300])
+    return problems
+
+
 def kpi_line_problems(root, base, head):
     """Each KPI line names all ten, `=` allowed (KPIS.md 10). Only a commit whose own tree already holds this check is
     judged by it: one written before the rule landed, and waiting since, keeps the old rule."""
@@ -1235,8 +1456,7 @@ def kpi_line_problems(root, base, head):
     problems = []
     for sha in git(root, "rev-list", "--no-merges", f"{base}..{head}").split():
         lines = [x.strip() for x in git(root, "log", "-1", "--format=%B", sha).splitlines() if x.strip().startswith("KPI:")]
-        if not lines or subprocess.run(["git", "-C", root, "grep", "-q", "def kpi_line_problems", sha, "--",
-                                        "bin/config-land-check.py"], capture_output=True).returncode:
+        if not lines or not holds_check(root, sha, "kpi_line_problems"):
             continue
         problems += [f"the `KPI:` line of {sha[:8]} does not name {', '.join(gone)}"
                      for gone in (kpi.kpi_names_missing(line) for line in lines) if gone]
@@ -1283,6 +1503,7 @@ def receipt_problems(bodies, root, files=(), base=None, head=None):
         unnamed = glossary_missing(root, base, head or "HEAD")
         if unnamed:
             problems.append(unnamed)
+        problems += rule_words_missing(root, base, head or "HEAD")
     return problems
 
 
@@ -1349,7 +1570,7 @@ def post_observation(root, head, before, at):
     """One bounded background attempt; native landing history recovers missed activation."""
     import signal
     signal.signal(signal.SIGALRM, lambda *_: sys.exit(1))
-    signal.alarm(5)
+    signal.alarm(20)  # detached, so nobody waits; loading the behaviour check alone took 1.5 s on a loaded machine
     import outcome_verification
     subprocess.run([sys.executable,os.path.join(os.path.dirname(os.path.abspath(__file__)),'obligations.py'),
                     'event','landed','--text',head],capture_output=True,timeout=2)
@@ -1401,6 +1622,9 @@ def validate(root, remote, reviewed, base):
     unnamed = glossary_missing(root, base, head)
     if unnamed:
         fail(unnamed)
+    wordless = rule_words_missing(root, base, head)
+    if wordless:
+        fail("; ".join(wordless))
     unproven = saved_cases_problem(root, changed_files(root, base, head))
     if unproven:
         fail("saved cases: " + unproven)
@@ -1480,6 +1704,7 @@ def land(root, remote, head, digest, base):
     import outcome_verification
     bodies = git(root,'log','--no-merges','--format=%B',f'{before}..{head}')
     arm_observation(root,head,bodies,before)
+    outcome_verification.plan_behaviour(root,head,before,bodies)  # which clauses a reader must see (KPIS.md 4)
     pushed = subprocess.run(["git", "-C", root, "push", "--quiet", remote, f"{head}:refs/heads/main"],
                             capture_output=True, text=True)
     if pushed.returncode:

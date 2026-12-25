@@ -96,6 +96,35 @@ class Pause(unittest.TestCase):
             self.assertEqual(self.run_cmd('resume')[0], 0)
             self.assertIn('check --apply', prompt('hello once more'))
 
+    def test_a_dry_run_shows_the_pause_and_what_would_start_without_it(self):
+        wq.write([dict(row('ship the export'), boundary='work', where='any')], {})
+        seen = lambda: [p.read_bytes() for p in (wq.alloc.parked_path(), wq.workers_path())]  # noqa: E731
+        with patch.object(wq, 'machines_by_name', return_value=MACHINES), patch.object(wq, 'fleet_loads', side_effect=lambda *a: {'mac': dict(LOAD), 'box': dict(LOAD)}), \
+                patch.object(wq, 'agent_terminals', return_value=[]), patch.object(wq, 'cap_reader', return_value=None), patch('session_rotate.restart_running', return_value=False), \
+                patch('subscription_balance.load_subs', return_value=[]), patch('quota_resume.soft_stop', return_value=False) as limit, \
+                patch.object(wq.alloc, 'log_queued_placement') as claimed, patch.object(wq.alloc, 'reserve') as reserved:
+            code, plain = self.run_cmd('next', '--machine', 'mac', '--dry-run')
+            self.assertEqual(code, 0)
+            self.assertNotIn('pause', plain)
+            self.run_cmd('pause', 'the clock repair', '--hours', '1')
+            before = seen()
+            code, said = self.run_cmd('next', '--machine', 'mac', '--dry-run')
+            self.assertEqual(code, 1, 'nothing can start now')
+            self.assertTrue(said.startswith('The queue is paused until '), said)
+            self.assertTrue(said.endswith('without the pause: ' + plain), said)
+            told = json.loads(self.run_cmd('next', '--machine', 'mac', '--dry-run', '--json')[1])
+            self.assertEqual((told['row']['label'], 'the clock repair' in told['paused']), ('ship the export', True))
+            limit.return_value = True
+            code, said = self.run_cmd('next', '--machine', 'mac', '--dry-run')
+            self.assertEqual((code, said.strip().split('without the pause: ')[1]), (1, 'held: subscription quota holds queued work'))
+            limit.return_value = False
+            self.assertEqual(seen(), before)
+            claimed.assert_not_called()
+            reserved.assert_not_called()
+            code, said = self.run_cmd('next', '--machine', 'mac')
+            self.assertEqual((code, said.startswith('held: paused until ')), (1, True), 'the command itself starts nothing')
+            self.assertEqual(json.loads(before[0]), json.loads(seen()[0]))
+
     def test_no_line_asks_for_a_start_while_the_queue_is_paused(self):
         import ask_watch
         rows = [row('ship the export')]
@@ -466,6 +495,11 @@ class DurablePlatform(unittest.TestCase):
 class PriorityResume(unittest.TestCase):
     """Priority triage retains authorized work; READY and wakes resume it without a human word."""
 
+    def setUp(self):  # a session that owns the queue, also when a worker runs this file
+        env = patch.dict(os.environ, AGENT_DELEGATED_WORKER='0')
+        env.start()
+        self.addCleanup(env.stop)
+
     def test_high_ready_resumes_low_paused_while_human_item_stays_waiting(self):
         high = dict(row('urgent fix', 'high', state='running'), worker='box/t1', to='box')
         low = dict(row('background fix', 'low', state='paused'), worker='box/t2', machine='box')
@@ -512,6 +546,27 @@ class PriorityResume(unittest.TestCase):
                 patch('obligations.quiet_context', return_value=''):
             self.assertNotIn('QUEUE NEXT', wq.hook(payload))
         self.assertEqual(wq.queue_reminder(rows), '')
+
+    def test_a_terminal_without_a_name_leaves_the_list_readable(self):
+        """25 Dec 2026: 4 of 17 terminals on his machine had none, so a claim whose launch died could never be given back there."""
+        claimed = row('next fix')
+        def listed(*terms):
+            answer = subprocess.CompletedProcess([], 0, json.dumps({'terminals': list(terms)}), '')
+            with patch.object(wq.alloc, 'run_hc', return_value=answer):
+                return wq.target_inventory({'local': True})
+        his, claim = dict(address='t1', state='live'), dict(address='t2', state='live', name=wq.worker_name('next fix', 'c' * 40))
+        self.assertFalse(wq.claim_present(claimed, 'c' * 40, listed(his)))
+        self.assertTrue(wq.claim_present(claimed, 'c' * 40, listed(his, claim)), 'a live launch was called gone')
+        self.assertIsNone(listed(his, dict(state='live')), 'a cut-off list was taken as whole')
+
+    def test_a_worker_without_a_seat_is_handed_no_queue_row(self):
+        rows, lead = [dict(row('next fix'))], {'me': {'role': 'worker', 'address': 't9'}, 'subs': {}}
+        for seat in (None, lead):
+            with patch('agent_roles.area_seats', return_value=seat), patch.dict(os.environ, HC_TERMINAL_ID='t9'):
+                with patch.dict(os.environ, AGENT_DELEGATED_WORKER='1'):
+                    self.assertEqual(wq.handed_queue(rows)[0], [], 'a worker was told to work the queue')
+                with patch.dict(os.environ, AGENT_DELEGATED_WORKER='0'):
+                    self.assertEqual(wq.handed_queue(rows)[0], rows, 'a session of his lost the queue')
 
     def test_queue_rows_and_the_wake_belong_to_the_standing_area_while_it_is_live(self):
         def term(address, parent, **labels):
@@ -1061,6 +1116,21 @@ class ProactiveReconciliation(unittest.TestCase):
         self.assertEqual(self.draft_start(other, event='q9')[0], ['box/t90'], 'only named beside another question')
         listed = '## Our open PRs with no question for you yet\n| [#4100](https://github.com/o/r/pull/4100) new table | Checks. Owner t7 |\n'
         self.assertEqual(self.draft_start(listed, event='q10')[0], [], 'its owner has it')
+        broken = dict(isDraft=False, statusCheckRollup=[dict(name='unit', conclusion='FAILURE')])
+        self.assertEqual(self.draft_start(event='q11', **broken)[0], ['box/t90'], 'a repair nobody waits for goes on')
+        self.assertEqual(self.draft_start(asks, event='q12', **broken)[0], [], 'a repair is a start too')
+        real, looks = wq.pr_waits, []
+        def later(*args, strict=False, **kw):   # the question came after the pass had chosen it: only the look at the start sees it
+            looks.append(strict)
+            return real(*args, strict=strict, **kw) if strict else {}
+        with patch.object(wq, 'human_pr_actions', side_effect=lambda items: {'4100': 'repair'}):   # this one gives a row its repair label
+            self.assertEqual(self.draft_start(event='q14', **broken)[0], ['box/t90'], 'a repair nobody waits for goes on')
+            self.assertTrue(any(r['label'].startswith('Repair prerequisites') for r in wq.alloc.read_parked()))
+            with patch.object(wq, 'pr_waits', side_effect=later):
+                self.assertEqual(self.draft_start(asks, event='q15', **broken)[0], [], 'a repair is asked about again at the start')
+                self.assertIn(True, looks, 'the pass itself chose it')
+        with patch.object(wq, 'pr_waits', side_effect=later):
+            self.assertEqual(self.draft_start(asks, event='q13', **broken)[0], [], 'and so is any other row')
 
     def test_a_live_agent_keeps_its_own_pull_request(self):
         # 24 Dec 2026, #2838: one minute after its own agent opened it, the queue sent a second worker to it.
@@ -1145,25 +1215,30 @@ class ProactiveReconciliation(unittest.TestCase):
                 patch('worker_liveness.hc_json', return_value={'terminals': []}):
             asks.write_text('o/r\n- #4100: `design yes` / `changes`\n')
             wq.hold_waiting(rows, root, [dict(number=4100), dict(number=4200)])
-            self.assertEqual([r.get('discovery_hold') for r in rows], ['waits for his answer: design yes / changes', None, None])
+            self.assertEqual([r.get('discovery_hold') for r in rows], ['waits for his answer: design yes / changes'] * 2 + [None])
             asks.write_text('o/r\n')
             wq.hold_waiting(rows, root, [dict(number=4100), dict(number=4200)])
             self.assertEqual([r.get('discovery_hold') for r in rows], [None] * 3)
 
-    def test_a_pull_request_that_waits_for_him_gets_a_worker_for_a_repair_only(self):
+    def test_a_pull_request_that_waits_for_him_gets_no_worker_not_even_for_a_repair(self):
+        # 25 Dec 2026: a dry run would have sent a worker to repair one that waits for his yes or no to the whole feature.
         import finish_line_ledger
-        wait = {'4200': ('repair', 'waits for his answer: merge 4200 / hold 4200')}
+        wait = {'4200': 'waits for his answer: merge 4200 / hold 4200'}
+        broken = dict(statusCheckRollup=[dict(name='unit', conclusion='FAILURE')])
         with patch('monitoring_only.origin_slug', return_value='o/r'), \
-                patch.object(finish_line_ledger, 'merge_status', return_value=dict(state='review', reason='no verdict for this head')):
-            for waits, more, want in ((wait, {}, None), (wait, dict(statusCheckRollup=[dict(name='unit', conclusion='FAILURE')]), 'failing check unit'),
-                                      ({}, {}, 'Judge this current head')):
+                patch.object(finish_line_ledger, 'merge_status', return_value=dict(state='review', reason='no verdict for this head')) as status:
+            for waits, more, state, want in ((wait, {}, 'review', None), (wait, broken, 'review', None), (wait, broken, 'clear', None),
+                                             ({}, {}, 'review', 'Judge this current head'), ({}, broken, 'clear', 'failing check unit')):
+                status.return_value = dict(state=state, reason='no verdict for this head')
                 pr = dict(number=4200, state='OPEN', headRefOid='a' * 40, isDraft=False, title='change', mergeStateStatus='CLEAN', **more)
                 got = wq.pr_assignment(pr, wq.finish_line_holds(Path('/fixture'), [pr], [], waits))
                 self.assertEqual(got and got[2][:len(want or got[2])], want)
             root = self.row['cwd']
-            rows = [dict(row('Repair prerequisites for #4200'), cwd=root, brief=brief) for brief in ('Repair PR #4200: Judge this current head through the finish-line flow and record its verdict; x', 'Repair PR #4200: failing check unit')]
+            rows = [dict(row(label), cwd=root, brief='Repair PR #4200: failing check unit') for label in ('Repair prerequisites for #4200', '#4200 change')]
             wq.hold_waiting(rows, root, [dict(number=4200)], wait)
-            self.assertEqual([r.get('discovery_hold') for r in rows], [wait['4200'][1], None])
+            self.assertEqual([r.get('discovery_hold') for r in rows], [wait['4200']] * 2)
+            wq.hold_waiting(rows, root, [dict(number=4200)], {})
+            self.assertEqual([r.get('discovery_hold') for r in rows], [None] * 2, 'his answer frees it')
 
     def test_a_paused_session_still_owns_its_branch(self):
         self.assertEqual(self.draft_start(paused={'cleanup.ended': 'parked'}, event='p1')[0], [])
@@ -3469,7 +3544,7 @@ class ValueAndCap(unittest.TestCase):
         self.assertEqual(self.order(*rows), ['finish-501', 'finish-502', 'finish-503', 'finish-504'])
         self.assertIn('loses 40 buyers a week', self.why(rows[3]))
         self.assertIn('expects +30 buyers a week', self.why(rows[2]))
-        for r, step in ((rows[1], 'no number, payment step'), (rows[0], 'no number, open')):
+        for r, step in ((rows[1], 'estimate: payment step, no number'), (rows[0], 'no sales effect, open')):
             self.assertIn(step, self.why(r))
         self.assertNotIn('buyers', self.why(rows[1]), 'a guess is never shown as measured')
         self.pr(506, effect=6)
@@ -3522,6 +3597,71 @@ class ValueAndCap(unittest.TestCase):
         self.assertEqual(self.order(dict(rows[1], cwd='/x/dev/other'), rows[0])[0], 'finish-501', 'numbers of another repository')
         self.ts += 24 * 3600 + 1
         self.assertEqual(self.order(*rows)[1], 'finish-501', 'it ends by itself')
+
+    def test_the_first_items_are_the_break_the_order_and_the_known_effect(self):
+        self.pr(501, effect=-900, headRefName='pay-fix', headRefOid='a' * 40)
+        self.pr(502)
+        self.pr(503, headRefName='page-test')
+        self.pr(504, title='Fix the checkout page')
+        numbers = lambda: [x['pr'] for x in wq.first_items(self.ts)]
+        self.assertEqual(numbers(), ['501'], 'one without a number came first by itself')
+        with patch('monitoring_only.origin_slug', return_value='O/App'), patch('sys.stdout', io.StringIO()), patch.object(wq, 'tell_machines') as told:
+            wq.main(['order', '503', '999', '502', '--reason', 'his words', '--root', APP])
+        told.assert_called_once()
+        self.assertEqual(numbers(), ['503', '502', '501'], 'a merged one stayed in line')
+        self.assertEqual(wq.first_items(self.ts)[0], dict(pr='503', branch='page-test', head='a', why='the written order'))
+        with patch.object(wq.alloc, 'merge_order_prs', side_effect=lambda root: {'503'} if root == wq.lead_order(self.ts)['root'] else set()):
+            self.assertEqual([x.get('ordered') for x in wq.first_items(self.ts)], [True, None, None], 'his merge word did not travel with its item')
+        with patch.object(wq.alloc, 'read_parked', return_value=[dict(self.job('finish-504'), past_queue=wq.BREAKS[0])]):
+            self.assertEqual(numbers(), ['504', '503', '502'])
+
+    def test_a_folder_is_tied_to_its_pull_request_by_branch_commit_or_number(self):
+        known = {'': {'prs': {'501': dict(headRefName='feat/page', headRefOid='c' * 40), '502': dict(headRefName='other', headRefOid='')}}}
+        about = lambda **place: wq.folder_work(dict(dict(repo='app', folder='/x/dev/walk'), **place), known)
+        self.assertEqual(about(branch='feat/page'), ('pr', '501'))
+        self.assertEqual(about(branch='', head='c' * 40), ('pr', '501'), 'a folder that stands on its commit without a branch')
+        self.assertEqual(about(branch='walk', head='c' * 40), ('pr', '501'), 'a branch of another name on its commit')
+        self.assertEqual(about(branch='walk', head='d' * 40), ('branch', 'walk'))
+        self.assertIsNone(about(branch='', head=''), 'nothing known matched the one without a commit')
+        self.assertEqual(about(branch='', folder='/x/dev/page-502'), ('pr', '502'))
+        self.assertIsNone(about(branch='', folder='/x/dev/walk-502'), 'a helper that only reads counts for nothing')
+
+    def test_every_item_carries_its_number_or_says_it_has_none(self):
+        self.pr(501, effect=3)
+        self.pr(502, title='Fix the checkout page')
+        self.pr(503, title='Fix the welcome email')
+        self.pr(504, title='Rename a helper')
+        names = lambda: self.order(*[self.job('finish-%d' % n, at=self.ts - 9 * 86400 if n == 504 else self.ts) for n in (504, 503, 502, 501)])
+        self.assertEqual(names(), ['finish-501', 'finish-502', 'finish-503', 'finish-504'], 'waiting lifted one without an effect over a number')
+        self.pr(505, effect=900)
+        old = self.job('finish-502', at=self.ts - 30 * 86400, priority='high')
+        self.assertEqual(self.order(old, self.job('finish-501')), ['finish-501', 'finish-502'], 'a sales step without a number passed one with')
+        self.assertEqual(self.order(self.job('finish-505'), self.job('finish-504', merge_lane=True))[0], 'finish-504', 'a number passed his merge word')
+        del self.prs['505']
+        self.keep()
+        said = lambda *argv: (wq.main(['value', *argv, '--root', APP]))
+        with patch('monitoring_only.origin_slug', return_value='O/App'), patch('sys.stdout', io.StringIO()) as out:
+            for bad in (['503'], ['503', '+6'], ['503', 'x', '--why', 'y'], ['503', 'nan', '--why', 'y'], ['payment', '-4', '--step', '--why', 'y'], ['shoes', '9', '--step', '--why', 'y']):
+                self.assertEqual(said(*bad), 2, bad)
+            with patch.dict(os.environ, AGENT_DELEGATED_WORKER='1'), patch('agent_roles.area_seats', return_value=None):
+                self.assertEqual(said('503', '+6', '--why', 'y'), 2)
+            self.assertEqual(wq.written_values(), {})
+            self.assertEqual((said('#503', '+6', '--why', 'the funnel of last week'), said('payment', '120', '--step', '--why', 'the same')), (0, 0))
+            self.assertEqual(names(), ['finish-503', 'finish-501', 'finish-502', 'finish-504'])
+            self.assertIn('estimate: expects +6 buyers a week', self.why(self.job('finish-503')))
+            self.assertIn('estimate: payment step, 120 people pass it a week', self.why(self.job('finish-502')), 'a reach was shown as a gain')
+            self.assertEqual([x['pr'] for x in wq.first_items(self.ts)], ['503', '501'])
+            self.assertEqual(said('502', 'none', '--why', 'only its colour'), 0)
+            self.assertIn('no sales effect', self.why(self.job('finish-502')))
+            with patch.object(wq.alloc, 'read_parked', return_value=[self.job('finish-501')]):
+                self.assertEqual(wq.main(['value']), 0)
+        self.assertIn('4 open: 1 measured, 1 estimated, 0 on a sales step without a number, 2 no sales effect', out.getvalue())
+        self.assertIn('no sales effect', self.why(self.job('config-update/pay-words', cwd='/x/.agents')), 'config work took a word for a sales step')
+
+    def test_a_test_never_tells_the_real_machines(self):
+        with patch.object(wq.subprocess, 'Popen') as started:
+            wq.tell_machines()
+        started.assert_not_called()
 
     def test_only_the_lead_writes_the_order(self):
         with patch('monitoring_only.origin_slug', return_value='O/App'), patch('sys.stdout', io.StringIO()):
@@ -3587,6 +3727,205 @@ class ValueAndCap(unittest.TestCase):
         self.assertFalse(self.capped(wanted, crew, [dict(starting, started_at=self.ts - 3600)]))
         wq.alloc._write_rows(wq.alloc.reservations_path(), [dict(name='box', expires=self.ts + 60, label=None, task={'worker_name': 'finish-504'})])
         self.assertTrue(self.capped(wanted, crew), 'a start by name under way')
+
+    # --- which folder a worker works in
+    def places(self, _age=0, **rows):
+        """What the machines answered: {address: (folder, branch, minutes since its last command, role)}."""
+        kept = {}
+        for address, (folder, branch, idle, *role) in rows.items():
+            kept[address.replace('_', '/')] = dict(at=self.ts - idle * 60, folder=folder and '/home/me/work/' + folder, repo='app', branch=branch,
+                                                   head='' if branch else 'f00', role=role[0] if role else 'worker')
+        wq.atomic_file.write_text(self.state / 'worker-folders.json', json.dumps(dict(box=dict(at=self.ts - _age, tried=self.ts, rows=kept))))
+
+    def seen(self, terms):
+        return {number: who for (_, number), who in wq.work_now(terms, [], self.ts, APP, wq.known_prs())['prs'].items()}
+
+    def test_the_folder_says_what_a_worker_works_on_not_its_old_name(self):
+        """25 Dec 2026: three were counted, two of them wrong; six were in work."""
+        self.pr(501, headRefName='feat/page')
+        self.pr(502)
+        self.pr(503, headRefOid='f00')
+        old = [self.worker('box/t%d' % n, 'finish-502') for n in range(1, 6)]
+        self.places(box_t1=('any', 'feat/page', 0), box_t2=('checks-503-join', '', 0), box_t3=('new-page', 'new-page', 0),
+                    box_t4=('verify-502', 'x', 0), box_t5=(None, None, 0))
+        self.assertEqual(self.seen(old), {'501': 'box/t1', '503': 'box/t2', 'new-page': 'box/t3', '502': 'box/t5'})
+        self.assertIn('#501 box/t1', wq.work_line(wq.work_now(old, [], self.ts, APP, wq.known_prs())))
+        self.assertIn(' new-page box/t3', wq.work_line(wq.work_now(old, [], self.ts, APP, wq.known_prs())))
+        self.places(601, box_t1=('any', 'feat/page', 0))
+        self.assertEqual(self.seen(old[:1]), {'502': 'box/t1'}, 'an old answer counts for nothing, the name does')
+
+    def test_a_number_in_the_folder_counts_and_a_worker_between_two_turns_is_at_work(self):
+        self.pr(501)
+        idle = [self.worker('box/t1', 'old-task', status='done')]
+        self.places(box_t1=('fix-501', '', 14))
+        self.assertEqual(self.seen(idle), {'501': 'box/t1'})
+        self.places(box_t1=('fix-501', '', 16))
+        self.assertEqual(self.seen(idle), {})
+        self.places(box_t1=('fix-9501', '', 0))
+        self.assertEqual(self.seen(idle), {}, 'another number')
+        self.pr(501, landing='queued')
+        self.places(box_t1=('fix-501', '', 0))
+        self.assertEqual(self.seen(idle), {}, "it only waits in GitHub's merge queue")
+
+    def test_a_live_chat_the_terminal_list_leaves_out_counts_and_a_lead_never_does(self):
+        self.pr(501)
+        self.places(box_t9=('fix-501', '', 1))
+        self.assertEqual(self.seen([]), {'501': 'box/t9'})
+        self.assertEqual(wq.pr_holder(['501'], [self.worker('box/t1', 'x')], APP), ('box/t9', '501'))
+        for seat in wq.SEATS:
+            self.places(box_t9=('fix-501', '', 1, seat))
+            self.assertEqual(self.seen([]), {})
+            self.assertIsNone(wq.pr_holder(['501'], [self.worker('box/t1', 'x')], APP))
+
+    def test_work_on_the_config_never_takes_a_place(self):
+        self.pr(502)
+        self.places(box_t1=('rules', 'config-update/rules', 0))
+        kept = json.loads((self.state / 'worker-folders.json').read_text())
+        kept['box']['rows']['box/t1']['repo'] = '.agents'
+        wq.atomic_file.write_text(self.state / 'worker-folders.json', json.dumps(kept))
+        self.assertEqual(self.seen([self.worker('box/t1', 'finish-502')]), {})
+
+    def test_no_second_worker_on_a_pull_request_or_branch_a_live_one_works_on(self):
+        self.pr(501, headRefName='feat/page')
+        owner = self.worker('box/t1', 'an-older-task', status='done')
+        self.places(box_t1=('a-folder', 'feat/page', 170))
+        self.assertIn('live worker box/t1 holds the branch of PR #501', wq.writer_conflict(['501'], 'finish-501', None, [owner], APP))
+        self.assertIn('live worker box/t1 works in', wq.writer_conflict([], 'new', 'Branch: feat/page', [owner], APP))
+        self.assertIsNone(wq.writer_conflict(['501'], 'verify-501-page', None, [owner], APP))
+        self.assertIsNone(wq.writer_conflict(['502'], 'finish-502', None, [owner], APP))
+        self.assertIsNone(wq.writer_conflict(['501'], 'finish-501', None, [owner], APP, skip=('box/t1',)), 'its own parent')
+        self.places(box_t1=('a-folder', 'feat/page', 181))
+        self.assertIsNone(wq.writer_conflict(['501'], 'finish-501', None, [owner], APP), 'idle for over three hours')
+        self.assertIsNone(wq.writer_conflict([], 'new', 'Branch: feat/page', [owner], APP))
+        self.places(box_t1=('a-folder', 'feat/page', 1))
+        rc, said, asked = self.launch([owner], label='finish-501')
+        self.assertEqual((rc, asked), (1, []))
+        self.assertIn('Branch held', said)
+
+    def test_the_machines_are_asked_at_most_every_five_minutes_and_one_that_is_silent_keeps_its_answer(self):
+        from types import SimpleNamespace
+        asked, answer = [], {'box': json.dumps({'t1': dict(at=self.ts, folder='/w/fix-501', repo='app', branch='', head='')})}
+        def machine(on, command, run):
+            asked.append(on)
+            self.assertIn('work_queue.py working-on', command)
+            return on in answer and SimpleNamespace(returncode=0, stdout=answer[on]) or None
+        terms = [self.worker('box/t1', 'x'), self.worker('t2', 'y')]
+        with patch('worker_launch.on_machine', side_effect=machine), patch.object(wq, 'log_line') as said:
+            wq.read_folders(terms, self.ts, run=object())
+            self.assertEqual(set(asked), {'box', None})
+            self.assertEqual(wq.folders(self.ts)['box/t1']['folder'], '/w/fix-501')
+            self.assertEqual(said.call_count, 1, 'the silent one is named')
+            wq.read_folders(terms, self.ts + 299, run=object())
+            self.assertEqual(len(asked), 2)
+            answer.clear()
+            wq.read_folders(terms, self.ts + 301, run=object())
+            self.assertEqual(len(asked), 4)
+        self.assertIn('box/t1', wq.folders(self.ts + 301), 'its last answer stays')
+        self.assertEqual(wq.folders(self.ts + 601), {}, 'for ten minutes')
+
+    def test_a_pull_request_a_lead_sent_a_live_worker_is_never_the_queue_s_pick(self):
+        # 25 Dec 2026: a dry run would have sent a second worker to a pull request whose worker sat between two turns, and a
+        # worker held three at once while its folder names one.
+        prs = [dict(number=n, headRefName='feat/%d' % n, headRefOid='a%d' % n, title='page %d' % n, isDraft=True, createdAt='2026-01-01T00:00:00Z') for n in (501, 502, 503, 504)]
+        for pr in prs:
+            self.pr(pr['number'], headRefName=pr['headRefName'])
+        root = APP
+        def places(age=1, **rows):
+            kept = {a.replace('_', '/'): dict(at=self.ts - idle, folder=folder and '/w/' + folder, repo=Path(root).name, branch=branch, head='', role=role, **({'told': told} if told else {}))
+                    for a, (role, folder, branch, idle, told) in rows.items()}
+            wq.atomic_file.write_text(self.state / 'worker-folders.json', json.dumps(dict(box=dict(at=self.ts - age, tried=self.ts, rows=kept))))
+        lead = lambda told: ('sub-orchestrator', None, '', 0, told)
+        known = wq.known_prs()
+        known = {k: dict(v, folder=Path(root).name) for k, v in known.items()}
+        who = lambda: wq.holders(self.ts, known, root)
+        places(box_t1=('worker', 'x', 'feat/501', 170 * 60, None), box_t2=('worker', None, '', 0, None),
+               box_t9=lead({'box/t2': {'502': 3, '503': 1, '501': 9}, 't1': {'502': 1, '504': 1}, 'box/gone': {'504': 5}, 'box/t9': {'504': 2}}))
+        self.assertEqual(who(), {'501': 'box/t1', '502': 'box/t2', '503': 'box/t2', '504': 'box/t1'}, 'a folder beats messages, more messages beat fewer, an ended or leading chat holds none')
+        # Silence frees nothing: one that waits for his word can be quiet for days.
+        quiet = dict(box_t1=('worker', None, '', 5 * 86400, None), box_t2=('worker', None, '', 5 * 86400, None), box_t9=lead(None))
+        places(**quiet)
+        self.assertEqual(who(), {'501': 'box/t1', '502': 'box/t2', '503': 'box/t2', '504': 'box/t1'}, 'silent for days')
+        places(age=601, box_t9=lead(None))
+        self.assertEqual(who(), {'501': 'box/t1', '502': 'box/t2', '503': 'box/t2', '504': 'box/t1'}, 'a machine that gives no answer frees nothing')
+        places(**dict(quiet, box_t9=lead({'box/t1': {'502': 1}})))
+        self.assertEqual(who(), {'501': 'box/t1', '502': 'box/t1', '503': 'box/t2', '504': 'box/t1'}, 'its lead gave it to another')
+        known[next(iter(known))]['prs'].pop('503')
+        self.assertEqual(who(), {'501': 'box/t1', '502': 'box/t1', '504': 'box/t1'}, 'merged or closed')
+        places(box_t2=quiet['box_t2'], box_t9=lead(None))
+        self.assertEqual(who(), {}, 'its worker ended')
+        places(box_t1=('worker', 'x', 'feat/501', 190 * 60, None))
+        self.assertEqual(who(), {}, 'a folder left over three hours ago starts no hold')
+        with patch.object(wq, 'holders', return_value={'501': 'box/t1', '502': 'box/t2'}), patch.object(wq, 'pr_waits', return_value={}):
+            rows = [dict(row('#502 page'), cwd=root, source_id='p/pr/502'), dict(row('finish #502'), cwd=root)]
+            wq.hold_waiting(rows, root, prs)
+            self.assertEqual([r.get('discovery_hold') for r in rows], [wq.HELD_PULL + 'box/t2', None], "a lead's own row is its word")
+            with patch.object(wq, 'finish_line_holds', return_value={}):
+                fresh = []
+                eligible, added = wq.discover_event_work(fresh, root, 'p', 'work', prs, [], [], self.ts, (), [], {})
+                self.assertEqual(sorted(a[:4] for a in added), ['#503', '#504'])
+                old = [dict(row('#501 page 501'), cwd=root, project_root=root, project_key='p', source_id='p/pr/501', refilled=True)]
+                wq.discover_event_work(old, root, 'p', 'work', prs, [], [], self.ts, (), [], {})
+                self.assertEqual(old[0]['discovery_hold'], wq.HELD_PULL + 'box/t1')
+        with patch.object(wq, 'pr_waits', return_value={}), patch.object(wq, 'holders', return_value={}):
+            rows = rows[:1]
+            wq.hold_waiting(rows, root, prs)
+            self.assertIsNone(rows[0].get('discovery_hold'), 'it goes when the worker does')
+
+    def test_a_lead_s_messages_name_the_pull_requests_of_a_worker(self):
+        from datetime import datetime, timezone
+        chat, now = self.state / 'lead.jsonl', 1798160000
+        def line(text, ago=60, tool='command'):
+            return json.dumps(dict(timestamp=datetime.fromtimestamp(now - ago, timezone.utc).isoformat().replace('+00:00', 'Z'), cwd='/w',
+                                   message=dict(content=[dict(type='tool_use', input={tool: text})])))
+        chat.write_text('\n'.join([
+            line('hc send box/t1 "#501 is yours, #502 too; test 12345678 and #42"'), line("hc send box/t1 'go on with #501'"),
+            line('hc send box/t2 "#503"', ago=86500), line('grep "hc send box/t3 #504" log'), '{torn "tool_use" hc send', line('hc send box/t4 #505', tool='description'),
+            line('hc send t5 "$(cat <<\'E\'\nplease take #506\nE\n)"')]) + '\n')
+        self.assertEqual({k: v for k, v in wq.told_in(chat, now).items() if v}, {'box/t1': {'501': 2, '502': 1}, 't5': {'506': 1}})
+
+    def test_a_check_after_a_merge_is_the_lead_s_while_one_lives(self):
+        check = dict(id='c', source='product', pr='41', state='open', item='production check of #41', next='read it')
+        for lead, hold in (([dict(address='t9', name='after-merge')], wq.AFTER_MERGE_HOLD), ([dict(address='t9', name='x', labels=dict(area='after-merge'))], wq.AFTER_MERGE_HOLD),
+                           ([dict(address='t9', name='after-merge', state='ended')], None), ([dict(address='t9', name='pr-checks', labels=dict(area='pr-checks'))], None), ([], None)):
+            self.assertEqual(wq.starts_nobody(check, lead), hold, lead)
+        self.assertIsNone(wq.starts_nobody(dict(check, source='request'), [dict(address='t9', name='after-merge')]))
+
+    def test_a_chat_s_last_commands_say_its_folder(self):
+        home, stamp = self.state / 'home', lambda s: '2026-12-25T00:%02d:00.000Z' % s
+        main, linked, clone = home / 'dev/app', home / 'work/fix-501', home / 'work/checks'
+        for path in (main / '.git/worktrees/fix-501', linked, clone / '.git/refs', home / '.claude/projects/p', home / 'rules'):
+            path.mkdir(parents=True)
+        origin = '[core]\n\tbare = false\n[remote "origin"]\n\tfetch = +x\n\turl = git@example.com:o/%s.git\n'
+        (main / '.git/config').write_text(origin % 'app')
+        (main / '.git/HEAD').write_text('ref: refs/heads/main\n')
+        (linked / '.git').write_text('gitdir: %s\n' % (main / '.git/worktrees/fix-501'))
+        (main / '.git/worktrees/fix-501/HEAD').write_text('abc123\n')
+        (clone / '.git/config').write_text(origin % 'app')
+        (clone / '.git/HEAD').write_text('ref: refs/heads/feat/page\n')
+        def chat(session, terminal, *calls, pid=os.getpid()):
+            (home / 'rules' / (session + '.json')).write_text(json.dumps(dict(session=session, terminal=terminal, pid=pid, role='worker', files={})))
+            (home / '.claude/projects/p' / (session + '.jsonl')).write_text('{}\n' + ''.join(json.dumps(dict(
+                type='assistant', timestamp=stamp(at), cwd=str(main), message=dict(content=[dict(type='tool_use', input=given)]))) + '\n'
+                for at, given in calls))
+        run = lambda text: dict(command=text)
+        chat('a', 't1', *[(1, run('cd %s && make' % clone))] * 9, (50, run('git -C "%s" log' % linked)), (51, run('ls')),
+             (52, dict(file_path=str(linked / 'src/x.py'))), (53, run('cd %s' % clone)))
+        chat('b', 't2', (5, run('cd %s && ls' % clone)))
+        chat('c', 't3', (5, run('cd %s && ls' % main)))
+        chat('gone', 't4', (5, run('cd %s && ls' % clone)), pid=2 ** 22 + 1)
+        (home / 'rules/lead.json').write_text(json.dumps(dict(session='b', terminal='t8', pid=os.getpid(), role='worker', files={})))
+        with patch('rules_reread.state', return_value=home / 'rules'), patch.object(wq, 'told_in', return_value={'t1': {'501': 2}}) as told:
+            got = wq.working_on(home, {'t8': 'sub-orchestrator'})
+        self.assertEqual((got['t8']['role'], got['t1']['role']), ('sub-orchestrator', 'worker'), 'a label given later beats the chat s own record')
+        with patch('agent_roles._terminals', side_effect=lambda label: [dict(address=a) for a in {'role=reviewer': ['t3', 'box/t4']}.get(label, [])]):
+            self.assertEqual(wq.seats_here(), {'t3': 'reviewer'})
+        with patch('agent_roles._terminals', side_effect=SystemExit('no answer')):
+            self.assertEqual(wq.seats_here(), {})
+        self.assertEqual((got.pop('t8')['told'], told.call_count, 'told' in got['t1']), ({'t1': {'501': 2}}, 1, False), "only a lead's chat is read for it")
+        self.assertEqual(sorted(got), ['t1', 't2', 't3'])
+        self.assertEqual([got['t1'][k] for k in ('folder', 'repo', 'branch', 'head')], [str(linked), 'app', '', 'abc123'])
+        self.assertEqual([got['t2'][k] for k in ('folder', 'repo', 'branch', 'head')], [str(clone), 'app', 'feat/page', ''])
+        self.assertNotIn('folder', got['t3'], 'the main checkout is nobody\'s own folder')
 
     def test_what_the_cap_never_holds(self):
         crew = self.crew(501, 502, 503, 504)
@@ -3775,6 +4114,142 @@ class ValueAndCap(unittest.TestCase):
         with patch.object(wq.alloc, 'run_hc', return_value=subprocess.CompletedProcess([], 0, json.dumps(dict(term, labels={}, records=[{'state': 'working'}])))):
             wq.terminal_labels(term)
         self.assertTrue(wq.at_work(dict(term, status='done')))
+
+
+class TaskCounts(unittest.TestCase):
+    """Each count has a case that raises it and a control that does not; what no log holds is never a 0."""
+
+    def setUp(self):
+        self.ts = 1_798_000_000
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.log, self.ledger = self.dir / 'log.jsonl', self.dir / 'obligations.jsonl'
+        self.log.write_text('')
+        self.ledger.write_text('')
+        p = patch.dict(os.environ, AGENT_ORCHESTRATOR_LOG=str(self.log), AGENT_ROLE_STATE_DIR=str(self.dir / 'marks'))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def at(self, minutes_ago):
+        return wq.time.strftime('%Y-%m-%dT%H:%M:%SZ', wq.time.gmtime(self.ts - minutes_ago * 60))
+
+    def write(self, *events):
+        self.log.write_text('not json "cap"\n' + ''.join(json.dumps(dict(t=t, at=self.at(ago), **more)) + '\n' for t, ago, more in events))
+
+    def counts(self, *events, **more):
+        self.write(*events)
+        return wq.task_counts(ts=self.ts, **dict(dict(launched={}, promises=[]), **more))
+
+    def run_of(self, label, claim, start, end=None, kind='queue-requeued', **more):
+        out = [('queue-started', start, dict(label=label, decision_id=claim, worker='box/' + claim))]
+        return out + ([(kind, end, dict(label=label, decision_id=claim, worker='box/' + claim, **more))] if end is not None else [])
+
+    def test_a_start_without_a_report_is_false_and_its_stop_has_the_logged_reason(self):
+        got = self.counts(*self.run_of('fix-501', 'aa', 90, 60, reason='no live worker (box/aa ended)'),
+                          *self.run_of('fix-502', 'bb', 90, 60, 'queue-report', status='done', actual_s=60),
+                          *self.run_of('fix-503', 'cc', 90, 60, 'queue-retired', reason='PR #503 merged'),
+                          *self.run_of('fix-504', 'dd', 90, 60, 'queue-retired', reason='replaced by another plan'),
+                          *self.run_of('fix-505', 'ee', 90, 60, 'queue-report', status='blocked', actual_s=60),
+                          *self.run_of('fix-506', 'ff', 3000, 2000, reason='no live worker'),
+                          ('queue-requeued', 50, dict(label='fix-507', decision_id='gg', reason='held: no room')),
+                          *self.run_of('fix-508', 'hh', 90))['tasks']
+        self.assertEqual({k: (t['false_starts'], t['stopped']) for k, t in got.items() if t['false_starts'] or t['stopped']},
+                         {'#501': (1, ['no live worker (box/aa ended)']), '#504': (1, ['replaced by another plan']),
+                          '#505': (0, ['its worker reported it blocked'])})
+        self.assertNotIn('#506', got, 'an event before the window counted')
+
+    def test_a_late_report_makes_no_false_start(self):
+        got = self.counts(*self.run_of('fix-501', 'aa', 90, 60, reason='no live worker'),
+                          ('queue-report', 55, dict(label='fix-501', decision_id='aa', worker='box/aa', status='done', actual_s=60)))['tasks']['#501']
+        self.assertEqual((got['false_starts'], got['stopped']), (0, []))
+
+    def test_work_started_again_after_done_or_ready_is_rework(self):
+        got = self.counts(*self.run_of('Repair prerequisites for #501', 'aa', 90, 60, 'queue-report', status='ready', actual_s=60),
+                          *self.run_of('finish-501', 'bb', 30),
+                          *self.run_of('fix-502', 'cc', 90, 60, reason='no live worker'), *self.run_of('fix-502', 'dd', 30),
+                          *self.run_of('fix-503', 'ee', 90, 60, 'queue-report', status='done', actual_s=60),
+                          *self.run_of('fix-504', 'ff', 90, 60, 'queue-report', status='blocked', actual_s=60), *self.run_of('fix-504', 'gg', 30))['tasks']
+        self.assertEqual({k: t['rework'] for k, t in got.items()}, {'#501': 1, '#502': 0, '#503': 0, '#504': 0})
+
+    def test_minutes_over_need_an_expected_finish(self):
+        def launch(n):
+            return ('placement', 90, dict(phase='started', launch_id=str(n), finish_s=600))
+        claims = {n: '%d' % n * 32 for n in (1, 2, 3)}
+        got = self.counts(*[e for n, s in ((1, 1500), (2, 300), (3, 900)) for e in self.run_of('fix-50%d' % n, claims[n], 90, 60, 'queue-report', status='done', actual_s=s)],
+                          launch(1), launch(2), launched={str(n): ('fix-50%d-%s' % (n, claims[n][:10]), None) for n in (1, 2)})
+        self.assertEqual({k: t['over_min'] for k, t in got['tasks'].items()}, {'#501': 15, '#502': 0, '#503': None})
+        self.assertEqual({t['starts'] for t in got['tasks'].values()}, {1}, 'one launch counted twice')
+        self.assertIn('the expected finish of 1 reported tasks', got['missing'])
+        promise = lambda pr, due: dict(step='promise', key=str(pr), time=self.ts - 9000, due=self.ts - due * 60)
+        got = self.counts(promises=[promise(601, 100), promise(601, 70), promise(602, 50), promise(603, 40)], landed={'601': self.ts - 3600, '602': self.ts - 3600})
+        self.assertEqual({k: t['over_min'] for k, t in got['tasks'].items()}, {'#601': 40, '#602': 0}, 'the first promise counts')
+        self.assertIn('when 1 promised pull requests landed', got['missing'])
+
+    def test_minutes_waited_run_from_the_queue_to_the_start(self):
+        pick = lambda label, ago: ('rebalance-decision', ago, dict(label=label, to=None))
+        self.assertTrue(json.dumps(dict(t='rebalance-decision', at='x')).startswith('{"t": "rebalance-decision", "at": "'))
+        got = self.counts(pick('fix-505', 3000), ('queue-reconcile-result', 90, dict(added=['fix-501'])), pick('fix-502', 80), pick('fix-502', 50),
+                          *self.run_of('fix-501', 'aa', 60), *self.run_of('fix-503', 'bb', 60), pick('fix-504', 40),
+                          ('queue-retired', 30, dict(label='fix-504', decision_id=None, reason='obligation closed')), pick('fix-505', 5))
+        self.assertEqual({k: t['waited_min'] for k, t in got['tasks'].items()}, {'#501': 30, '#502': 30, '#503': None, '#505': 0})
+        self.assertIn('when 1 started tasks joined the queue', got['missing'])
+
+    def test_a_start_by_hand_counts_and_its_end_is_not_logged(self):
+        got = self.counts(('placement', 60, dict(phase='started', launch_id='x', finish_s=60)), ('placement', 50, {}), launched={'x': ('merge-501', 'box/t9')})
+        self.assertEqual((got['tasks']['#501']['starts'], got['tasks']['#501']['over_min']), (1, None))
+        self.assertIn('how 1 starts by hand ended', got['missing'])
+
+    def test_a_machine_over_its_cap_counts_and_one_at_its_cap_does_not(self):
+        cap = lambda name, agents, ago=60: ('cap', ago, dict(machine=name, agents=agents, agent_cap=4))
+        got = self.counts(cap('a', 5), cap('a', 2), cap('b', 4), cap('c', 9, 3000))
+        self.assertEqual(got['machines'], {'a': (5, 4), 'b': (4, 4)})
+        self.assertEqual(wq.task_totals(got)['overloaded'], 1)
+        self.assertIsNone(wq.task_totals(self.counts())['overloaded'], 'no reading was shown as 0')
+
+    def test_a_role_shows_its_open_work_and_its_answer_times(self):
+        def r(t, i, ago, **more):
+            return dict(t=t, id=i, ts=self.ts - ago * 60, **more)
+        sent = lambda i, ago, owner='t2': r('open', i, ago, source='handoff', owner=owner, session='s2', **{'from': 't3 checks'})
+        rows = [sent('old', 5000), sent('a', 100), sent('a', 99), sent('b', 95), r('block', 'b', 90, owner='t3'), r('close', 'a', 60), r('close', 'b', 50), r('close', 'old', 49),
+                sent('c', 80, 't3'), r('close', 'c', 79, evidence='settled by its pull request since it was written: x'),
+                sent('d', 45, 't3'), sent('e', 10, 't3'), r('open', 'f', 5, source='after-merge', owner='t3', pr='501', landed_at=7.0)]
+        self.ledger.write_text('not json\n' + ''.join(json.dumps(x) + '\n' for x in rows))
+        (self.dir / 'marks').mkdir()
+        (self.dir / 'marks' / 's2').write_text('orchestrator')
+        roles, landed, missing = wq.role_counts(ts=self.ts, ledgers=[str(self.ledger)])
+        self.assertEqual(roles['t2 orchestrator'], dict(most_open=2, messages=2, unanswered=0, median_min=22.5, slowest_min=40.0, slow=1))
+        self.assertEqual(roles['t3 checks'], dict(most_open=3, messages=2, unanswered=2, median_min=None, slowest_min=None, slow=1))
+        self.assertEqual((landed, missing), ({'501': 7.0}, []))
+        self.assertEqual(len(wq.role_counts(ts=self.ts, ledgers=[])[2]), 1)
+
+    def shown(self, *argv, ledgers=None):
+        import obligations
+        with patch.dict(os.environ, WORK_QUEUE_NOW=str(self.ts)), patch.object(obligations, 'registered', return_value=ledgers or []), \
+                patch.object(wq, 'launch_names', return_value={}), patch('finish_time.step_rows', return_value=[]), patch('sys.stdout', io.StringIO()) as out:
+            self.assertEqual(wq.main(['starts', *argv]), 0)
+        return out.getvalue()
+
+    def test_the_worst_task_comes_first_and_the_totals_join_the_trial(self):
+        self.write(*self.run_of('fix-502', 'bb', 90), ('queue-reconcile-result', 90, dict(added=['fix-503'])), ('rebalance-decision', 10, dict(label='fix-503', to=None)),
+                   *self.run_of('fix-501', 'aa', 90, 60, reason='no live worker'))
+        text = self.shown('--tasks')
+        self.assertTrue(text.startswith('#501: 1 started, 1 false start, 0 min waited; stopped: no live worker\n#503: 80 min waited\n#502: 1 started'), text)
+        for words in ('2 starts, 1 false starts, 1 stopped, 0 started again', 'over the expected finish: not logged; waited before the start: 80 min',
+                      'agents: not logged; messages that waited over 30 min for an answer: not logged', 'not logged: messages between agents'):
+            self.assertIn(words, text)
+        self.assertIn('in value order', self.shown('--counts'))
+        self.assertIn('2 starts, 1 false starts', self.shown('--counts'))
+        self.assertEqual(json.loads(self.shown('--counts', '--json'))['tasks']['false_starts'], 1)
+        self.assertEqual(json.loads(self.shown('--tasks', '--json', '--hours', '0.1'))['totals']['false_starts'], 0)
+
+    def test_an_unreadable_log_is_unread_and_never_0(self):
+        self.log.unlink()
+        for flag in ('--tasks', '--counts'):
+            text = self.shown(flag, ledgers=[str(self.dir / 'gone' / 'obligations.jsonl')])
+            self.assertIn('unread starts, unread false starts, unread stopped', text)
+            self.assertIn('for an answer: unread', text)
+            self.assertNotRegex(text, r'\b0 ')
+        self.assertIsNone(json.loads(self.shown('--tasks', '--json'))['totals']['false_starts'])
 
 
 if __name__ == '__main__':

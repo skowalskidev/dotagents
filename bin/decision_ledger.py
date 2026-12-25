@@ -1058,13 +1058,16 @@ def relay_machines(root: Path) -> list:
     """The names `hc` knows the registered remote machines of this repo's boundary by (its own or shared)."""
     import connector_registry
     try:
+        import machine_allocator
         registry = json.loads((Path.home() / ".config" / "agents" / "machines.json").read_text())
+        asleep = set(machine_allocator.left_alone())  # it gets the order with the first run after he is awake
         mine = connector_registry.session_boundary(connector_registry.origin(str(root)),
                                                    connector_registry.read_identity(), str(root))
     except Exception:
         return []
     return [m.get("herdr") or m["name"] for m in registry.get("machines", []) if not m.get("local") and m.get("ssh")
-            and m.get("boundary") in (mine, "shared") and "none" not in (m.get("runs") or [])]
+            and m.get("boundary") in (mine, "shared") and "none" not in (m.get("runs") or [])
+            and not {m.get("herdr"), m["name"]} & asleep]
 
 
 def _deliver(machine: str, token: dict) -> bool:
@@ -3130,7 +3133,9 @@ def binding_words(quote):
         return []
     if re.match(r"it\b|(?:this|that)\b(?!(?:\W+\w+){0,4}?\W+(?:prs?|pull|fix|change|feature|one)\b)", match[1], re.I):
         return []  # The object is a referent; its action/destination tail is not a PR description.
-    filler = typed.BAR_WORDS | set("a an the pr pull request change fix feature it this that one ones thing my our your of for to other new current latest existing earlier latter former same we discussed mentioned above below here".split())
+    filler = typed.BAR_WORDS | set("a an the pr pull request change fix feature it this that one ones thing my our your of for to other new current latest existing earlier latter former same we discussed mentioned above below here"
+                                  # his verb and where it goes, never the name of the work ("merge and deploy if ...", "deploy to completion")
+                                  " merge automerge auto land ship deploy approve release then also please completion live prod production staging main master".split())
     return [word for word in re.findall(r"[a-z0-9]+", match[1].casefold()) if word not in filler and len(word) > 1]
 
 
@@ -3222,7 +3227,9 @@ def bind(root: Path, candidates: list) -> None:
     for d in replay(root).values():
         if d["status"] != "pending" or d["action"] != "merge" or d["pr"] or orders_nothing(d.get("quote", "")):
             continue
-        cands = [c for c in candidates if c["number"] not in d.get("exclude", [])]
+        cands = [c for c in candidates if c["number"] not in d.get("exclude", [])
+                 # what the bot opened after he spoke is not the work he spoke of
+                 and (c["number"] in d.get("open_before", []) or not str(c.get("branch") or "").startswith("sre-agent/"))]
         asked, clock = _instant(str(d.get("asked_at") or d.get("ts") or "")), _instant(now())
         if asked and clock and (clock - asked).total_seconds() > UNNAMED_TTL_S:
             cands = [c for c in cands if c["number"] not in d.get("open_before", [])]

@@ -103,6 +103,23 @@ CONTRACTS: dict[str, dict] = {
         "criteria": ["Readers of the wiring get these guards through config_events.expand, so the contract test, bin/config_health.py and bin/nightly_landing.py see each one under its own command.",
                      "It is sealed at night like settings.json (bin/nightly_landing.py RULES)."],
     },
+    "hooks/bash-after.sh": {
+        "mission": "The checks after a Bash command cost one start, on a busy machine too.",
+        "purpose": "The one PostToolUse hook for Bash: hands the call to hooks/bash-guards.sh after, which runs contracts/bash_after.json from one start.",
+        "criteria": [
+            "It is the only hook settings.json starts after a Bash call; every other tool keeps its own hooks.",
+            "Each check gets the input, arguments, folder and environment it had as its own program; every text it gives reaches the agent word for word, in catalog order (hooks/bash-guards.test.py).",
+            "A check that crashes, hangs or is missing never stops another one and is one row in state/config-events/bash-guards.jsonl with hook_event PostToolUse.",
+            "`touch ~/.config/agents/bash-after-apart`, or a broken runner, runs each check as its own program with the same answer.",
+            "On Codex a failed check still ends the turn, and bin/agent_runtime.py runs the attention and quota checks itself, once per native call.",
+        ],
+    },
+    "contracts/bash_after.json": {
+        "mission": "One list of the checks that see a finished Bash call.",
+        "purpose": "Command and time limit of each check hooks/bash-after.sh runs, in the order their texts are shown.",
+        "criteria": ["Readers of the wiring get these checks through config_events.expand.",
+                     "It is sealed at night like settings.json (bin/nightly_landing.py RULES)."],
+    },
     "bin/claude_login.py": {
         "mission": "Simon signs in once per machine in visible trusted login tabs.",
         "purpose": "Open fleet login spaces and verify native accounts with private ownership receipts.",
@@ -191,6 +208,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon's simultaneous sessions share heavy local capacity without stealing devices or silently overlapping abandoned work.",
         "purpose": "Bounded foreground scheduling for heavy work, simulators and Docker dev stacks, with ownership checks and a read-only watchdog.",
         "criteria": [
+            "A whole test or build run that GitHub does for the pull request anyway is refused, and no extra run is started; a diagnosis passes with its reason, one that names at most three test files too, but a settings file is no test file (bin/finish_time.test.py), and a step over 60 minutes names why it cannot be cut (bin/local-capacity.test.py MisplacedTests).",
             "run waits before admission while this machine's heavy-step hold (machine_allocator.py hold-wait) applies to the step's priority (--priority, AGENT_TASK_PRIORITY, the worker's hold row by terminal or checkout), exits 75 when the hold outlasts its max wait, and admits as before with no hold file (bin/local-capacity.test.py HeavyHoldTests).",
             "Hands off at acquire time: claim-sim shuts down and unclaims the same owner's other unleased simulator, stack-acquire stops the same owner's other leased Supabase stack without a future keep marker (volumes kept), `handoff` does both before an untracked runtime boots, and --keep-previous skips it; a leased simulator and another owner's runtime are never touched (bin/local-capacity.test.py hands_off, stops_the_previous).",
             "At the stack cap, stack-acquire first stops each kept stack whose owner is proven ended for STACK_HELD_QUIET_MIN with a quiet workspace (volumes kept) and admits the new stack; a live owner's kept stack still refuses it and below the cap a keep marker holds to its end (bin/local-capacity.test.py at_the_cap, below_the_cap).",
@@ -346,6 +364,7 @@ CONTRACTS: dict[str, dict] = {
             "After the push it activates the live checkout (bin/settings_split.py activate: fast-forward plus agents-link repair) and fails loudly when it cannot, so a landing is live at once.",
             "Refuses a checkout outside the ~/.agents repository, uncommitted tracked changes, a merge of the fetched remote main that conflicts, and a reviewed hash that differs from the diff after that merge. The hash covers file headers and +/- lines, never context, blob ids or hunk positions, so main work elsewhere in a touched file keeps the review.",
             "Refuses a landing that adds a bin/, hooks/, skill, reference or agent role name that no contracts/glossary.json row with a source covers, and --diff and --check say so first; only added names are judged, so a landing with no new part is never refused, and the check reads Git alone (bin/config-land-check.test.py test_a_landing_that_adds_a_part_needs_a_glossary_row, test_every_kind_of_new_name_is_judged_and_only_new_ones).",
+            "Refuses a landing whose new or changed DO / DON'T line in rules/, references/, KPIS.md or a skill has neither the owner's dated words nor a Source: line, and prints the line to add; old, moved and restored lines pass (test_a_new_rule_line_needs_his_words_or_a_source).",
             "Records the head sha in the shared Git directory and pushes it to the remote main only after the contract suite and dotfiles/secret-scan.sh --range both pass on that exact head; a new commit needs a new run, and a rejected push exits 1, never forces.",
             "Validates without the landing lock (merge queue) and holds the flock on agent-config-land.lock in the shared Git directory only for the re-check against main as it is now and the push; parallel landers validate at once and push one at a time.",
             "Runs at most one config suite at a time per machine (agent-config-suite.lock), on a registered remote Linux machine through an already-present object or a checked Git bundle and a temporary worktree, with the criteria it skips or fails re-run locally, whose result decides; a protocol-aware run collects the selection once, checks every requested outer verdict, and runs each cached or newly required reference ID once, including on local fallback. Missing, foreign or conflicting evidence cannot pass or assign rollback blame. The landing_reference_criteria receipt counts selected, requested, observed and unresolved work (bin/config-land-check.test.py).",
@@ -849,6 +868,8 @@ CONTRACTS: dict[str, dict] = {
             "state/config-health.md is rewritten only when its findings change and removed when none remain; bin/nightly_learning.py reads it as a lessons source and runs a scan before each run.",
             "session-line prints nothing when healthy and reports its own exception as a CONFIG BROKEN line instead of failing silently.",
             "Python 3.9+, standard library only; keep bin/config_health.test.py passing under /usr/bin/python3.",
+            "A machine where the quiet reports are on and `sleepPlacement.timeZone` is missing or no timezone name is one health line at session start (bin/config_health.test.py).",
+            "A landing with a clause nobody marked 24 h after it, or a not-seen-yet date that passed, is one health line, told to the config lead once (bin/config_health.test.py).",
         ],
     },
     "bin/config_events.py": {
@@ -932,6 +953,7 @@ CONTRACTS: dict[str, dict] = {
             "A refused prompt logs no merge order; its words are surfaced once per ledger, and a hold in it is logged (bin/agent_sends.test.py).",
             "A machine whose registry row runs none is never contacted (bin/agent_sends.test.py).",
             "The note store holds digests only, mode 600, 14 days; a failed write never stops a send.",
+            "sends_read reads the words of a heredoc, a plain variable and a file, and names a text the shell still has to compute or a file that an earlier step of the same command may still change (bin/agent_sends.test.py).",
             "Its docstring and references/git-pr-deploy.md § Native typed orders state that it does not prove Simon typed something.",
             "Python 3.9+, standard library only; keep bin/agent_sends.test.py passing under /usr/bin/python3.",
         ],
@@ -945,6 +967,7 @@ CONTRACTS: dict[str, dict] = {
             "DONE when the worker's transcript holds a SubagentHandback tool call; else, when its meta says finished, WAITING if it started more background Bash jobs than task notifications reached it, else STALLED at once; else STALLED when its last entry is --quiet-min (default 20) minutes old or older; else RUNNING.",
             "Each line names the last entry's age and words and, for STALLED, the checkout from its newest absolute `cd`/`git -C` (else the entry cwd) with its uncommitted count and HEAD.",
             "`check` exits 1 when a worker is STALLED, 0 otherwise, 2 when the session has no worker transcripts.",
+            "The same refusal holds when hc reports the RECEIVING terminal as `reported: false`: hc then leaves the sender tag out whoever sends. A receiver nobody could look up is not called unknown (bin/worker_liveness.test.py).",
             "The send hook refuses an `hc send` from a session with no HC_TERMINAL_ID, or one hc reports as `reported: false`, until its text opens with `[from <name>]`, because the receiver would read it as typed by Simon; it notes every other send for bin/agent_sends.py (bin/worker_liveness.test.py, bin/agent_sends.test.py).",
             "The prompt hook reports newly stalled workers once for the session. A changed finding returns as next-input context.",
             "inspect_terminal requires live agent status plus a fresh non-idle Herdr screen; a stale working status at an idle prompt is STALLED, while Codex's input remaining visible during Working is RUNNING.",
@@ -988,6 +1011,8 @@ CONTRACTS: dict[str, dict] = {
             "The run time is the machine's own median for that kind of step, else the fleet's median corrected for CPU speed; load over the core count, stolen CPU and a big job stretch it (Estimate).",
             "A run over twice its estimate and at least 60 seconds late counts as misjudged; a file that cannot be read says nothing and never stops a run or a placement (test_a_missing_or_broken_file_says_nothing).",
             "Only the kind of a command is stored, never its arguments (test_only_the_kind_of_a_command_is_named).",
+            "A promised time is the sum of measured steps, side by side counted once; past twice the sum it is refused until the step that holds it is named, and the second slip in a row is called out (Timetable).",
+            "CI and deploy times are kept once per commit; a priority order he types brings the measured times into the chat, any other prompt nothing.",
         ],
     },
     "bin/admission_pacing.py": {
@@ -1543,6 +1568,7 @@ CONTRACTS: dict[str, dict] = {
             "Carries the banned hedge-word list that config-contract.test.py enforces. Each banned "
             "word hides a missing number; the fix is the number, never a narrower check.",
             "Orders each rule that came from Simon: the rule, his raw words with the date, DO, DON'T, EXAMPLE, TEST, pointer; private parts become a generic word in square brackets and media becomes a description in words.",
+            "Has the commit that writes a DO / DON'T line name its origin: Simon's words with the date, or a source; 'his order' is no source.",
             "Defines a mission as an OUTCOME that can decide a diff, distinct from `purpose` which "
             "states what the part is.",
             "Bans re-explaining a config part the file already references or that self-describes: name "
@@ -2264,6 +2290,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "migrate: checkpoint every running agent of the other provider, relaunch each from its resume note one at a time, close the old one after its successor confirms; overlays: apply the worker order on every machine.",
         "criteria": [
             "For sleep handover, check live destination Git, note, native birth and local receipt before retiring the source. Retry a proven absent start with its admitted identity. An exact completed source claim ends the transfer. Preserve uncertain owners and use native conditional sends (bin/machine_allocator.test.py SleepQuiet).",
+            "A sleep handover looks at the quiet machine at most once a minute and ends 30 minutes after the order once nothing is on its way; what is left stays there, stopped, and the sleep order stands (machine_allocator.test.py SleepQuiet).",
             "Recover pending checkpoint/relaunch handoffs with provider, worktree, pickup and native-owner checks intact. Pressure previews require a saved any or linux platform and respect the other placement pins. New pressure-only migrations require allocator cost admission. A missing acknowledgement or failed pickup retains the original (subscription_switch.test.py).",
             "Checkpoints every running agent of the other provider at once; skips the caller, finished agents and agents already on the target; moves the orchestrator only with --include-orchestrator, through agent_roles.py start.",
             "Relaunches one agent at a time on its own machine from its resume note, and closes the old terminal only after the successor creates <note>.picked-up; no ack or no pickup leaves the old agent running and is reported.",
@@ -2396,16 +2423,20 @@ CONTRACTS: dict[str, dict] = {
             "A rule about the replies to him is kept only with the daily count that covers it. A text he asked for is answered by the reply that holds it, 'close it' is proven by the closed PR, and the second look replaces a paragraph with the fuller reply (bin/ask_audit.test.py).",
             "With --file, once FILES is on, each open ask goes to the live Orchestrator of its scope in his words, once per 24 hours until it is settled, repeated ones first, 8 per message with a count of the rest. Holds, waiting and settled asks are never sent; with nobody live the row waits and no agent is started (bin/ask_audit.test.py OpenAsksGoToTheirOwner).",
             "It merges, spends and answers nothing and writes to no person. His words stay in state/auditor on this machine, never in the repo.",
+            "A config landing reopens each clause its commits name and picks the two working rows read longest ago; only a marked reading after it closes one, a pass or fail names the event time, not seen yet names a date within 14 days, the session that drafted the landing is refused, and a fail on a worked row names the landings between the two looks (bin/ask_audit.test.py AfterALanding).",
         ],
     },
     "bin/quiet_reports.py": {
-        "mission": "Prove what quiet reports would hold before any real report can be lost.",
-        "purpose": "Adds count-only decision/timing metadata to the existing message counter and replays local native observations without exporting text.",
+        "mission": "The Orchestrator is woken only for what it or Simon must act on, and nothing its leads wrote is lost.",
+        "purpose": "Keeps a message from a lead of the named areas to its own Orchestrator back when it opens with no report label that needs it now, and gets every kept text to the Orchestrator at the next window: in the lead's SUMMARY, or by itself.",
         "criteria": [
-            "messages.quiet_reports.enabled is false. Audit records would-held or would-through, kind and known elapsed minutes; no message is actually held, even if a future flag is planted true (bin/quiet_reports.test.py).",
-            "The shared messages.kinds routine field drives the proposed policy. Non-routine and unknown items go through; peer facts are retained and only native/logical upstream routine reports would be held (bin/quiet_reports.test.py).",
-            "Missing, invalid or incomparable source time stays unknown, never zero. Local replay retains every input and reports unknown timing/truth separately; a manually judged must-know item proposed for holding is counted (bin/quiet_reports.test.py).",
-            "Replay writes only kind/decision/timing/hashes to an exclusive mode-600 artifact; stdout contains aggregates, no text or private identifiers. Empty input and an occupied output fail without overwriting (bin/quiet_reports.test.py).",
+            "Such a message is refused before the send, for hc send, the report commands typed by an agent and SendMessage; the refusal names the labels and the private file (mode 600) that keeps the text with its id, sender and time; words the shell still has to compute are refused and not kept (a file counts as such when anything but `cd`, an assignment or its heredoc runs before the send), and the refusal says so (bin/quiet_reports.test.py).",
+            "ANSWER always passes, and one without an open message of the Orchestrator is counted; a warning label anywhere in the text passes unless it says there is nothing (`BLOCKED: none`, `No RISK:`); SUMMARY passes once per window, and only when it names the id of every kept text; those ids alone are marked as taken in by it, and only on a receipt (bin/quiet_reports.test.py).",
+            "READY, a result the Orchestrator must act on now, passes; DONE waits for the summary, and the refusal says which is which and that an acknowledgement is no ANSWER (bin/quiet_reports.test.py).",
+            "Never refused: a worker's message, one between leads or to a Reviewer, a lead of another area or profile, a program's own message, Simon's forwarded words, a role or timezone this machine cannot read, and any message while the five-minute watch has not looked here for 15 minutes or the Orchestrator is on another machine; the last two are counted and while the watch stands still the sender hears the ids that still wait (bin/quiet_reports.test.py).",
+            "What is still kept 15 minutes into a window goes out from the five-minute watch as one message per lead, up to 300 characters of each text and the path; without a receipt or its mark in the receiver's chat it stays kept and goes again, three times a window, then or past 5 hours it is one alert in words that do not change when another text joins; a failed look into the chat is no fault (bin/quiet_reports.test.py, bin/scheduled_tasks.test.py).",
+            "A lead with kept texts hears once that its window is open. A file that is broken, or that cannot be read or written, is named and costs no other lead its turn (bin/quiet_reports.test.py).",
+            "`off` stops the refusals on this machine at once and lets every kept text go; `on` brings them back; `report` counts per day by sender role, kind, refusal reason and note, without text (bin/quiet_reports.test.py).",
         ],
     },
     "bin/agent_door.py": {
@@ -2416,7 +2447,7 @@ CONTRACTS: dict[str, dict] = {
             "messages.kinds defines each report kind once. The message check reads those labels, keeps unrecognised prose unknown, ignores quoted/code labels and prefers an urgent kind over progress (bin/agent_door.test.py).",
             "The raw hc-send hook and agent_roles.send count through the same owner without a message-table refusal; native sender provenance and permission dialogs remain unchanged (bin/agent_door.test.py).",
             "New logs store metadata and existing message hashes without text. report exports numeric aggregates only, including unknown identity counts (bin/agent_door.test.py).",
-            "area_refusal names the lead for the Orchestrator's message to that lead's worker and for a read of a live system; it answers nothing for a lead, the Reviewer, an agent under no lead, a quoted command, a documentation tool, unreadable terminals or when no lead is live (bin/agent_door.test.py AreaRefusal).",
+            "area_refusal names the lead for the Orchestrator's message to that lead's worker (hc send or SendMessage), for the start of a worker and for a read of a live system, each only to leads of its own profile; it answers nothing for a lead, its own helper, the start of a lead (agent_roles.py start), the Reviewer, an agent under no lead, a quoted command, a documentation tool, unreadable terminals or when no lead is live (bin/agent_door.test.py AreaRefusal).",
             "Fleet counts require --counts-only; an old or unavailable peer is counted as unavailable and never retried for raw rows (bin/agent_door.test.py).",
         ],
     },
@@ -2528,6 +2559,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "A text line his merge order let the landing gate pass without becomes one open ledger row of the after-merge role (open_missing_line), once; a merge he ordered is read into the ledger whoever wrote the PR, so its after-deploy check can be recorded.",
             "New journal rows carry explicit evidence and next_check_at. A message source pointer is not proof; empty evidence means no proof yet, old missing fields are unknown, progress renews its check time and completed proof remains linked. Alert deduplication is an event in this same journal.",
+            "A text that opens as a worker's report (REPORT, READY, BLOCKED, DONE, EVIDENCE or STATUS in capitals) is never his ask, also when it came from a machine that keeps no note here (bin/obligations.test.py).",
             "An agent's text is never his ask: the second half of a cut message (words, then a closing tag nothing opened) and a text that opens with a worker's own name, with its terminal or state, are dropped by the ask list and by typed_messages.own_text alike; `pr-2706: merge` and `sign-in: ...` stay his (bin/obligations.test.py cut_message_contract).",
             "A worker message is stored as a request unless it has a known status shape and asks nothing: a status line, a READY report naming its PR and sha, and a subagent hand-back open no request; a PR of another repository is never matched to this one; the READY report keeps its PR so the merge drops it (bin/obligations.test.py).",
             "A worker's report closes on the end of its PRs only when nothing in it outlives the merge: a promise for after it, a ticket to file, a choice of his, unpushed work, a report that was cut and a row with an owner's next step stay open (bin/supervisor.test.py).",
@@ -2595,11 +2627,14 @@ CONTRACTS: dict[str, dict] = {
         "mission": "No machine sits idle while work it can do is queued: when a worker finishes, the next fitting item goes out at once, and Simon hears every ready or blocked result in the next reply.",
         "purpose": "Moves machine_allocator.py's parked store (the one work queue) through running and waiting-human: next hands the freed machine its item, report records a worker's done, ready or blocked, check finds idle slots, unlaunched hand-outs and unnamed waits; its hook reads worker reports and injects QUEUE NEXT lines.",
         "criteria": [
+            "starts --tasks counts, per task and per role, false starts, stops with their logged reason, minutes over and waited, work started again, open work and answer times from logs that exist; its totals end starts --counts, and a figure no log holds reads not logged or unread, never 0 (bin/work_queue.test.py TaskCounts).",
+            "Every open item carries buyers a week (measured, or an estimate with its source), a sales step, or no sales effect; one with a number goes before every one without, however long that waited (bin/work_queue.test.py test_every_item_carries_its_number_or_says_it_has_none).",
             "One order (by_value) serves select, the reminder, fill, the check and the launcher: level live, then the lead agent's written order (work_queue.py order, 24 h, lead agents only), then (effect on buyers from pr_status.effect_rank + time pressure + risk + waiting) over the work left. A PR without its number reads \"no number\" and ranks under any with one; each row prints why it stands there (bin/work_queue.test.py ValueAndCap).",
+            "What a worker works on is the checkout its last commands ran in, read on each machine at most every 5 minutes; its name decides only where no folder can be read. A branch without a PR counts as one, a live chat the terminal list leaves out counts too, and no second writer starts on a PR or branch a live worker worked on in the last 3 hours.",
             "At most prs_in_work (4) open PRs have a busy worker over all machines. The cap holds queue starts and starts by name, a start by name also waits behind a row of its project worth more that can start now, and both are queued with one line naming the PRs in work and what goes first. A worker or reviewer for a PR in work, a restart, level live from the queue, config work and a job without PR or branch pass (bin/work_queue.test.py ValueAndCap).",
             "An unreadable worker or PR list never counts as free: the last reading of at most 10 minutes stands in, then one start per 10 minutes goes on and is logged as start-let-through. Every refusal is one start-refused row; starts --counts reads the three measures (bin/work_queue.test.py ValueAndCap).",
-            "A pause (work_queue.py pause, at most 24 h, lifted by resume or its end) stops every automatic start through the one quota gate, a claimed launch too, never a launch an agent asked for by name that found no room (that one says NOT STARTED, keeps the other gates and tells its caller once when late); check --apply then only looks and says so, and no hook orders it. A pause file that cannot be read still holds (bin/work_queue.test.py).",
-            "No start by itself (clock, worker event, check --apply) goes to a PR with an open question in the newest questions-*.md of the week or an owner listed there, a session parked on its branch, or another person as its author, nor to a machine whose load, the higher of one and five minutes, is not below the cores its host leaves; a failing check on a PR with an open question may still be repaired (bin/work_queue.test.py test_the_clock_starts_nobody_on_a_draft_that_waits_for_his_answer, test_a_paused_session_still_owns_its_branch, test_nobody_starts_on_a_pull_request_of_another_person_on_any_path, test_room_is_the_load_of_the_last_minutes_below_the_cores_the_host_leaves).",
+            "A pause (work_queue.py pause, at most 24 h, lifted by resume or its end) stops every automatic start through the one quota gate, a claimed launch too, never a launch an agent asked for by name that found no room (that one says NOT STARTED, keeps the other gates and tells its caller once when late); check --apply then only looks and says so, and no hook orders it. A pause file that cannot be read still holds. next --dry-run names the pause and what would start without it, claims nothing and exits 1 (bin/work_queue.test.py).",
+            "No start by itself (clock, worker event, check --apply) goes to a PR with an open question in the newest questions-*.md of the week or an owner listed there, a session parked on its branch, or another person as its author, nor to a machine whose load, the higher of one and five minutes, is not below the cores its host leaves; a repair is a start too, a lead sends it by name (bin/work_queue.test.py test_the_clock_starts_nobody_on_a_draft_that_waits_for_his_answer, test_a_paused_session_still_owns_its_branch, test_nobody_starts_on_a_pull_request_of_another_person_on_any_path, test_room_is_the_load_of_the_last_minutes_below_the_cores_the_host_leaves).",
             "A PR the queue picks by itself starts nobody within 24 h of its opening, while a live chat on any machine works on its branch (branch-users), or while the agent list or a machine cannot be read. A cut-off or nameless item, config work and an unread fault report start nobody and show why; merge orders start (bin/work_queue.test.py).",
             "Merge removal repair accepts only failed_checks or merge_conflict from actor Bot; manual or unknown removals are reported without suppressing independent PR-head failures. The merge-group Actions read receives the remaining caller budget and is skipped with a log when less than one second remains (work_queue.test.py MergeQueueWaits).",
             "A merge wait reads queue-removal events and the matching merge_group run separately from head checks; a current removal or queued DIRTY returns repair work, a reentry or newer run retires old failures, and human holds win. Ordinary draft/base drift stays deferred (bin/work_queue.test.py MergeQueueWaits).",
@@ -3967,7 +4002,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Showing a reply costs nothing extra unless there is a link to add.",
         "purpose": "MessageDisplay entry point: reads one batch of shown lines and hands it to hooks/link-display.py when it holds a reference or a code fence.",
         "criteria": [
-            "Only the shown text decides, never ids or paths beside it; a batch without a reference starts no Python and a delegated worker's reply is skipped (hooks/link-display.test.py).",
+            "Only the shown text decides, never ids or paths beside it; a batch without a reference starts no Python, and a chat with the worker marker gets its links too (hooks/link-display.test.py).",
         ],
     },
     "hooks/link-display.py": {
@@ -3979,7 +4014,7 @@ CONTRACTS: dict[str, dict] = {
             "\"PR 123\" and a commit that a remote branch holds are linked too; an unpushed or unknown commit and a number the repository has not reached stay bare (hooks/link-display.test.py).",
             "An existing link is never replaced, whatever it points at, and GitHub is asked for the newest number only apart from the reply (hooks/link-display.test.py).",
             "The hook refuses nothing, adds no turn and changes only what is shown; an unknown repository or tracker, broken input or a failure shows the original text (hooks/link-display.test.py).",
-            "A batch without a reference starts no Python, and a delegated worker's reply is skipped (hooks/link-display.test.py).",
+            "A batch without a reference starts no Python (hooks/link-display.test.py).",
             "Each batch notes time, chat and the items it linked, never the words, mode 600; a note that cannot be kept costs no link (hooks/link-display.test.py).",
         ],
     },
@@ -4086,6 +4121,7 @@ CONTRACTS: dict[str, dict] = {
             "A version look-up (`xcodebuild -version`) is no build. A wait named in a note, a brief or a script being written passes; the same text on its way into a shell is refused (hooks/foreground-wait-guard.test.py).",
             "Marks a session orchestrator when a prompt line starts with the role's slash command or a Skill call loads the role's skill (the skill name is read from contracts/agent_roles.json), or when AGENT_ROLE=orchestrator is in the starting environment; the mark lives at state/agent-role/<session_id>, pruned after 14 days.",
             "Denies gh run watch, gh pr checks --watch, hc wait, wait_beacon.py run, pr-ci-wait.py without --once, a capacity-queued run, config-land-check.py, a full config suite, a test suite, a build, a --watch flag, a sleep over 10 s, a loop that sleeps and a timeout over 60000 ms, matched only at a command start so a command named in data passes.",
+            "Denies gh run watch, and gh pr checks --watch without an interval of 60 s or more, in EVERY session, worker and subagent and in the background too: they empty the GitHub request limit all agents of the account share. The refusal names bin/pr-ci-wait.py --any and --pr.",
             "The deny reason names the wait and tells the agent to rerun it with run_in_background: true and end the turn, or hand it to a worker; there is no override.",
             "A delegated worker (AGENT_DELEGATED_WORKER=1), an Agent-tool subagent (agent_id or agent_type) and an unmarked session pass; fails open on a malformed payload.",
             "hooks/foreground-wait-guard.test.py and a HOOK_ROUTING case in contracts/routing_scenarios.py pin both directions.",
@@ -4100,6 +4136,7 @@ CONTRACTS: dict[str, dict] = {
             "The 2026-12-10 prompt \"i wqant to test it quickly to verify the happy path\" gets the Reviewer context; \"run the tests on main\" and \"do you need me to test?\" get none.",
             "Reads only words Simon typed (typed_messages.own_text): an agent's report, a job notice, a wake, a skill's text and a paste get no context.",
             "PreToolUse Bash and the MCP tools of live systems: denies the Orchestrator's message to another lead's worker and its read of a live system, names the lead to ask (bin/agent_door.py area_refusal), and writes one text-free area-refusal row; a lead, a worker, a subagent and an unmarked session pass.",
+            "PreToolUse SendMessage: a lead's message to its Orchestrator without a report label that needs it now is denied by bin/quiet_reports.py; one with such a label is counted and sent, and takes no kept text out, because no receipt is seen; every other chat pays one read (bin/quiet_reports.test.py).",
             "hooks/orchestrator-walk-guard.test.py and HOOK_ROUTING cases in contracts/routing_scenarios.py pin both directions; fails open on a malformed payload.",
         ],
     },
@@ -4196,6 +4233,7 @@ CONTRACTS: dict[str, dict] = {
             "Park human or external dependencies with owner, trigger, next observation and evidence; pause their deadline without granting proof or approval. Resume on event evidence with a fresh baseline; real failures reopen during waits (outcome_verification.test.py).",
             "Exclude complete pending parked records from missing-proof Stop debt on the first post-park turn. Keep unobserved KPIs unchanged; incomplete waits, resumed work and reopened failures remain actionable. Replay all 36 parked asks (outcome_verification.test.py).",
             "Count recorded dependencies at Stop from the session transcript: a delivered hc send that says forward and quotes the ask registers it owned by the target and parks it on that report; a live background task started after the ask, or a silent worker launched for it or named in the reply, holds it for that Stop only. Status pings, undelivered sends, ended tasks and reported workers keep it flagged; park and register --park take an ask id in one call (outcome_verification.test.py).",
+            "A live config landing writes its behaviour check on its own outcome row: the clause ids of its Clause: lines, each with the event its Observe: line waits for, and the drafting session; reading it never stops a landing and a failure to write it is a finding (bin/outcome_verification.test.py LandingBehaviourCheck).",
         ],
     },
     "bin/kpi.py": {
@@ -4265,6 +4303,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every reply Simon reads opens with his part and holds only what he needs to act or decide, in every chat, role and host.",
         "purpose": "Measures a reply's shape once for four users: the per-prompt line, the Stop backstop called from bin/obligations.py, the replay that reports the share over the cap, and the words per day by what woke the turn.",
         "criteria": [
+            "In the Orchestrator's chat a time for the first item is held until finish_time.py timetable added it up from its steps; every other reply passes unread (test_a_time_for_the_first_item_needs_its_sum).",
             "The 22 Dec verify-before-publishing reply (335 words, 10 steps, no part) is held for his missing part and noted as too long, and the 64-word reply Simon accepted passes (bin/reply_shape.test.py).",
             "Notes to the agent, never to Simon, a reply above 150 words, above 125 in the ask block (50 per decision when that is more, so no option is cut to fit), or past 5 bullets or steps in a reply over 120 words; fenced blocks, quotes, tables, link URLs and one-line PR rows are not counted.",
             "A reply over 60 words whose first two lines hold no part statement is held for that one line, never for a second copy. It passes when a yes or no answers his message, a step for him starts in the first four lines, his part stands under its own label, or a reply inside the cap speaks to him at all near its top; the false stops of 22 Dec, an independent reader's 140 probes and the real catches are tests.",
@@ -4302,6 +4341,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "No turn is spent polling a background task or rerunning a check whose answer cannot have changed.",
         "purpose": "Bash PreToolUse and PostToolUse: denies a loop polling a background task's output file and a check rerun on identical inputs after a completed run in the same session.",
         "criteria": [
+            "A check that passed in any chat or folder of the machine on the same content, base and settings is refused for a day, a money or access check never; an end that proves no pass (a pipe, a list, a failure) is never shared (hooks/check-cache-guard.test.py).",
             "A run the machine refused for load is no finished check, and a test file named by `hc file` or in a written text is no check (hooks/check-cache-guard.test.py).",
             "Keys a check by command segment, cd target, repo HEAD and the hash of the working-tree diff plus untracked file contents; any edit makes a new key.",
             "Records a key as done only in PostToolUse for an uninterrupted foreground run, so an interrupted, killed, refused or background run never blocks its rerun; stateful checks (browser, simulator, e2e) are never cached.",
@@ -4335,6 +4375,7 @@ CONTRACTS: dict[str, dict] = {
                      "Lists each branch bin/config_branches.py reports adoptable (no live owner, idle past ADOPT_AFTER_HOURS) under an ADOPTABLE heading with the adopt, merge-main, land or supersede-with-evidence steps, so an ownerless draft is never left as a note a later session skips.",
                      "Refreshes bin/agent_runtime.py subscriptions in the background on every session and machine and adds a SUBSCRIPTION LOGIN LOST block from the last finished check when Claude Code or Codex lost its subscription login; silent when both are signed in.",
                      "Runs the look, health, landable, waiting and adoptable reads side by side under ONE budget counted from its first line (6 s, AGENT_START_BUDGET_S); a read still running shows its last finished result, marked with its time and without branches landed since, so 50 unlanded branches never push the start past the 10 s hook cap (bin/config_health.test.py startup).",
+                     "Runs the link repair and bin/settings_split.py session-start under that same budget, as one read, and the supervisor line as another; with commits to bring in, the other reads start only after it ended or the budget is spent.",
                      "Prints every alert before the out-of-sync and branch lists, because Claude Code keeps only the first 2,000 characters of a hook text over 10,000.",
                      "Runs no network or CLI status read in line: the fetch and the subscription check run in the background, so a hung read never holds the start to the 10 s hook cap.",
                      "Runs bin/nightly_learning.py session-line and adds its line (the newest morning summary once, a LEARNING LAG alarm past the lag SLO, or a NIGHTLY LEARNING STALE warning) for the first reply; silent otherwise.",
@@ -4601,7 +4642,9 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every connector reader sees the same registry, and an agent reaches a capability through the first working route without asking Simon while one remains.",
         "purpose": "The one connector loader, route resolver, health recorder and legacy migration.",
         "criteria": [
-            "In quiet minutes `docker exec <container> psql` against the container's own database and a read of the local registry pass; any host, address, service or unread value beside psql is refused (bin/connector_registry.test.py).",
+            "In quiet minutes `docker exec <container> psql` against the container's own database and a read of the local registry pass; any remote host, address, service or unread value beside psql is refused (bin/connector_registry.test.py).",
+            "In quiet minutes a psql that names a loopback server itself (-h/--host or a postgres:// URL) passes; no -h, a variable, a second or remote host, a service, PGHOSTADDR, \\connect or an ssh tunnel in the command is refused (bin/connector_registry.test.py).",
+            "A written file or proven Python file edit is data only while nothing else in the command can run a file (syntax checks, mkdir/rm/chmod, GitHub views and /dev/null redirects run none); a `sh -c` string is judged on every path; a `git ... --` path or an imported name is no call; a global flag does not make a supabase subcommand local; the refusal names the allowed way in one line (bin/connector_registry.test.py).",
             'Recording an exact same-boundary catalog route updates only existing private health metadata; it stays catalog-only and route_env still refuses local execution, while unknown and foreign routes fail (connector_registry.test.py).',
             "Generate a complete mode-600 boundary capability catalog; refresh from registry metadata, omit secret/auth values and recipes, export only work metadata, and expose imported home-only routes without granting local execution.",
             "Read only the roots named by connectorRoots (or AGENT_CONNECTOR_ROOTS), keyed work, personal, common or a profile name the overlay declares; any other key is ignored; a route's boundary always equals its root's.",
@@ -4716,6 +4759,9 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every task lands on a machine that can run it, on the right work/personal boundary and billing, with room for it, without Simon picking.",
         "purpose": "Machine registry (local data), capability audit, live load over ssh, filter-then-score placement and the whole-vs-split timing log.",
         "criteria": [
+            "His newest sleep or wake words are read first. An input whose words are in no message of his is dropped and logged as sleep-reference-dropped after 10 minutes, and an input ends once the heavy gate is confirmed closed; the handover keeps its own retries (bin/machine_allocator.test.py SleepQuiet).",
+            "Where the first item's worker lives no lower heavy step starts, and a long step starts an hour after its last one (test_no_second_heavy_step_where_its_worker_lives, test_a_long_step_keeps_an_hour_away_from_the_first_item).",
+            "The first item (work_queue.py first_items: a break, the written order, the largest known effect) goes before all other work on every awake machine: lower heavy steps wait while its step waits or runs there and 10 minutes after, and a machine it does not use stays open (bin/machine_allocator.test.py PriorityHeavyHolds).",
             "Native work/capacity events for registered orchestrator sessions start bounded coalesced background reconciliation; the foreground performs no network probe or launch. Delegated, unrelated and malformed events cannot schedule work; session end removes its subscription.",
             "Read fleet load at every wake and dispatch through rebalance; record task, reason, source/target, load before and projected after. Queue placement retains capability, boundary and subscription filters (allocator regression tests).",
             "A merged PR's check given to a live worker with obligations.py block --owner starts nobody whatever labels that worker has, and returns to the queue when it ends; a recorded pass or fail takes its row out, and a fail stays open for the Orchestrator (bin/work_queue.test.py test_a_pr_check_given_to_a_live_worker_waits_for_it_without_any_label and test_a_recorded_smoke_takes_its_row_out_of_the_queue).",
@@ -5024,6 +5070,8 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "An explicit CLI --root wins for another Git common directory or a non-Git folder. A worktree of the chat repository keeps the chat project journal; ordinary cwd lookup retains the native project fallback. Scheduled-task completion and obligation journal writes stay in the selected project and never change the chat project (scheduled_tasks.test.py test_explicit_root_cli_does_not_mutate_another_project; obligations.test.py test_explicit_root_add_stays_in_its_own_journal).",
             "Observe active fleet and system parts on owner-bound five-minute ticks, including quiet intervals. Preserve unknown hosts and expired coverage; avoid persistent OS registrations and detached unbounded watchers.",
+            "Each five-minute look first sends the kept reports that are due (bin/quiet_reports.py flush); a fault there costs no other reading (scheduled_tasks.test.py).",
+            "An observer whose watch ended or was replaced stops at its next look, so a new one can start; a reader that returns nothing for over 15 minutes raises one alert with the time the readings stopped (scheduled_tasks.test.py).",
             "Include allocator rebalance --event wake in the durable session wake prompt before dispatch; retain its stable infrastructure marker and delegated-worker exemption (scheduled_tasks.test.py).",
             "PostToolUse CronCreate records cron, prompt, recurring, job id and creating session; re-creating the same cron and prompt in that session re-links its record. A different session cannot rearm, fire, cancel, unarm or list-proof its tasks.",
             "CronList mirrors live job ids and clears missing-job proof; a firing remains an open obligation until its own turn posts a result, recorded with result_at after last_fired.",
@@ -5357,6 +5405,34 @@ KPI_HOMES = {
         'EXAMPLE: a new text colour is one edit, one check, one commit.': (
             {'home': 'KPIS.md', 'reason': 'definition'},
         ),
+        'DO let the first item go before everything else on every machine: lower heavy steps and config checks wait while it uses one.': (
+            {'home': '`references/parallelization.md` § Place tasks across machines', 'phrase': 'and a config check waits between two criteria'},
+        ),
+        'DO work out a promised time from measured steps, side by side where they can be. A time past twice the sum names the step that holds it.': (
+            {'home': '`references/parallelization.md` § Place tasks across machines', 'phrase': 'DO work out a time before you promise it'},
+        ),
+        'DO make a proof a condition only when a named risk of this change needs it. Money, access, the pay path and small screens keep theirs.': (
+            {'home': '`references/testing-strategy.md` § A merge order waives evidence-only rows', 'phrase': "DON'T start a film or a picture set for an ordered merge"},
+        ),
+        'DO run tests on GitHub when it can run them. Ours are for a diagnosis, a walk, a simulator or a database.': (
+            {'home': '`references/testing-strategy.md` § Defects first', 'phrase': "DO let the pull request's own run on GitHub be the pass"},
+            {'home': '`references/parallelization.md` § Place tasks across machines', 'phrase': "DON'T run on our machines what GitHub can run."},
+        ),
+        "DON'T run a check again on content that passed it, in any chat or folder.": (
+            {'home': '`references/testing-strategy.md` § Double tap', 'phrase': "DON'T rerun a suite that already passed on the same tree"},
+        ),
+        "DO cut a step over 60 minutes into parts. One that cannot be cut says why and starts an hour after the first item's last step.": (
+            {'home': '`references/parallelization.md` § Place tasks across machines', 'phrase': 'DO cut a step over 60 minutes into parts.'},
+        ),
+        'EXAMPLE: tests take 8 minutes and a deploy 3 to 7, so "ready around 13:00" at 04:00 was wrong.': (
+            {'home': 'KPIS.md', 'reason': 'definition'},
+        ),
+        'TEST: minutes the first item waited for a machine = 0; promised times over twice their sum without a named step = 0.': (
+            {'home': 'KPIS.md', 'reason': 'number'},
+        ),
+        'TEST: checks repeated on content that passed = 0.': (
+            {'home': 'KPIS.md', 'reason': 'number'},
+        ),
     },
     'Observability and monitoring': {
         'DO watch production after every deploy, and every machine: processor, memory, idle or overloaded.': (
@@ -5461,6 +5537,18 @@ KPI_HOMES = {
         ),
         'EXAMPLE: turning off an A/B test arm.': (
             {'home': 'KPIS.md', 'reason': 'definition'},
+        ),
+        'DO work in this order: production broken or money wrong; what he named first; the largest expected gain in LTV:CAC and revenue per user for the work left; the rest.': (
+            {'home': '`references/parallelization.md` § Place tasks across machines', 'phrase': 'Order: a break, his words, a number, a sales step without one, no sales effect.'},
+        ),
+        "DON'T let an item without a number go first by itself. It ranks last and is called that.": (
+            {'home': '`references/parallelization.md` § Place tasks across machines', 'phrase': 'one without a number never is.'},
+        ),
+        'DO give every open item buyers a week: measured, or an estimate with its source, or "no sales effect". Never an invented lift.': (
+            {'home': '`references/parallelization.md` § Place tasks across machines', 'phrase': 'DO give every open item its number'},
+        ),
+        "TEST: the first three items' share of machine time goes up; it stands in the line he sees each day.": (
+            {'home': 'KPIS.md', 'reason': 'number'},
         ),
     },
     "Don't water down the config": {

@@ -700,6 +700,106 @@ def judge(ident, result, evidence, now=None):
         return dict(row)
 
 
+# A landing's behaviour check (KPIS.md 4; references/contracts-and-outcomes.md § Works in real use). The landing's own row
+# holds which clauses changed and two that worked before; the rows of bin/ask_audit.py hold what a reader then saw. So the
+# check is open or closed by those readings alone and nothing here has to be kept in step.
+READ_WITHIN_S = 24 * 3600
+
+
+def clause_numbers(body):
+    """The clauses on a commit's `Clause:` lines, `43` or `B12`; a remark in brackets or words names none."""
+    out = []
+    for line in re.findall(r'^Clause:[ \t]*(\S.*)$', body, re.M):
+        for part in re.split(r'[,;&]|\band\b', re.sub(r'\([^)]*\)', ' ', line)):
+            hit = re.match(r'\s*([A-Z]?\d{1,3})\b', part)
+            if hit:
+                out.append(hit[1])
+    return out
+
+
+def behaviour_plan(root, sha, base, bodies):
+    """What a landing changes in behaviour: each clause it names with what that commit's `Observe:` line waits for, and
+    the session that drafted the branch."""
+    def git(*args):
+        return subprocess.run(['git', '-C', str(root), *args], capture_output=True, text=True, timeout=1).stdout
+    try:
+        commits = git('log', '--no-merges', '--format=%B%x00', f'{base}..{sha}').split('\0') if base else [bodies]
+        events = {}
+        for body in commits:
+            fields = metadata(body)
+            for number in clause_numbers(body):
+                events.setdefault(number, []).append(fields.get('observe') or fields.get('outcome') or '')
+        import config_branches
+        builder = config_branches.load(root, git('rev-parse', '--abbrev-ref', 'HEAD').strip()).get('session', '')
+        return dict(clauses={n: '; '.join(dict.fromkeys(filter(None, e)))[:300] for n, e in events.items()}, builder=builder)
+    except Exception as exc:  # said on the health list once live; a landing never waits on this
+        return dict(clauses={}, builder='', error=f'{type(exc).__name__}: {exc}'[:150])
+
+
+def plan_behaviour(root, sha, base, bodies):
+    """Kept on the armed row by the lander before its push, while the worktree is surely there. Never stops a landing."""
+    with contextlib.suppress(Exception):
+        ident = record_id('config', sha)
+        if ident not in read():
+            return
+        plan = behaviour_plan(root, sha, base, bodies)
+        with transaction(skip_busy=True) as data:
+            if data is not None and data.get(ident, {}).get('staged'):
+                data[ident]['real_use_plan'] = plan
+
+
+def activate_behaviour(row, at):
+    """A landing that is live writes its behaviour check on its own row."""
+    if 'real_use' in row:
+        return
+    if 'AGENT_OUTCOME_STATE' in os.environ and 'AGENT_AUDITOR_STATE' not in os.environ:
+        return  # a test store never writes into the live rows
+    try:
+        plan = row.get('real_use_plan') or behaviour_plan(row['root'], row['sha'], row.get('range_base'), '')
+        if plan.get('error'):
+            raise RuntimeError(plan['error'])
+        import ask_audit
+        row['real_use'] = ask_audit.landed(row['sha'], at, plan)
+    except Exception as exc:
+        row['real_use'] = dict(at=at, clauses={}, kept={}, error=f'{type(exc).__name__}: {exc}'[:150])
+    with contextlib.suppress(Exception):  # the count is side work: the check stands without it
+        import orchestrator_log
+        check = row['real_use']
+        orchestrator_log._append([dict(t='behaviour-check', epoch=time.time(), sha=row['sha'], failed=int('error' in check),
+                                       listed=len(check['clauses']) + len(check['kept']))],
+                                 str(source_path('orchestrator-log.jsonl')))
+
+
+def reading(row, since):
+    """The newest result a reader marked on a clause row at or after `since`, else None."""
+    return max((e for e in row.get('events', []) if e.get('marked') and e['at'] >= since), key=lambda e: e['at'], default=None)
+
+
+def behaviour_gaps(records, rows, now):
+    """Each clause of a live landing that no reader has settled: no result yet, or a "not seen yet" whose date passed.
+    `overdue` is the ones for the health list. A clause a later landing changed again is that landing's to read."""
+    out = []
+    for ident, record in sorted(records.items(), key=lambda i: (i[1].get('real_use') or {}).get('at', 0)):
+        check = record.get('real_use')
+        if not check:
+            continue
+        at, base = check['at'], dict(record=ident, sha=record.get('sha', ''), at=check['at'], told=check.get('told', []))
+        if check.get('error') and now - at < 7 * READ_WITHIN_S:
+            out.append(dict(base, id='', why='its check was not written: ' + check['error'], event='', overdue=True,
+                            key='error'))
+        for clause, event in [*check['clauses'].items(), *check['kept'].items()]:
+            row = rows.get(clause) or {}
+            if row.get('state') == 'dropped' or row.get('live_at', 0) > at:
+                continue
+            got = reading(row, at)
+            if got and not (got['result'] == 'unseen' and got['until'] < now):
+                continue
+            why = (f"not seen by {time.strftime('%d %b %H:%M', time.localtime(got['until']))}" if got else 'no result')
+            out.append(dict(base, id=clause, why=why, event=event, overdue=bool(got) or now - at > READ_WITHIN_S,
+                            key=f"{clause}:{got['until'] if got else ''}"))
+    return out
+
+
 def arm_config_observation(root, sha, bodies, now=None, base=None):
     fields = metadata(bodies)
     if set(fields) != {'outcome','observe'}:
@@ -725,6 +825,8 @@ def config_landed(root, sha, bodies, now=None):
     ident = record_id('config',sha)
     if ident not in read():
         arm_config_observation(root,sha,bodies,at)
+    with contextlib.suppress(Exception):
+        import ask_audit  # read before the store is locked: a loaded machine takes seconds
     with transaction(skip_busy=True) as data:
         if data is None:
             raise BlockingIOError('observation activation busy; native landing recovery will retry')
@@ -733,6 +835,7 @@ def config_landed(root, sha, bodies, now=None):
             row.update(staged=False,landed_at=at,due_at=at+row['within_h']*3600,first_due_at=at+row['within_h']*3600)
             for c in row.get('criteria',[]):
                 c.update(cycle_at=at, due_at=at+c['deadline_seconds'],next_read_at=at)
+            activate_behaviour(row, at)
         return dict(row)
 
 
@@ -757,6 +860,7 @@ def recover_config_landings(now=None):
                     row.update(staged=False,landed_at=at,due_at=at+row['within_h']*3600,first_due_at=at+row['within_h']*3600)
                     for c in row.get('criteria',[]):
                         c.update(cycle_at=at,due_at=at+c['deadline_seconds'],next_read_at=at)
+                    activate_behaviour(row, at)
         for row in pending:
             if row['root']!=root or row['sha'] not in witnessed or not row.get('range_base') or row.get('mainstream_published'):
                 continue

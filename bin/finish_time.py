@@ -37,6 +37,58 @@ def kind_of(command):
     return next((kind for kind, pattern in KINDS if re.search(pattern, text)), 'other')
 
 
+# A code file "x.sqlcheck.ts" is one test; "tsconfig.typecheck.json" and whatever follows -c or -p set up a whole run.
+NAMED_TEST = re.compile(r'\S+(?:\.test\.\w+|_test\.\w+|\.spec\.\w+|\.\w*check\.(?:tsx?|mjs|js|py)(?![\w.])|::\w+)')
+SETTING = re.compile(r'(?<!\S)(?:-c|-p|--config|--project)(?:=|\s+)\S+')
+
+
+def said_by(command, cwd):
+    """The words of a command and, one level down, of the shell script it starts."""
+    words = [str(w) for w in command if w != '--']
+    text = ' '.join(words)
+    for word in words[:4]:
+        if word.endswith('.sh'):
+            try:
+                text += '\n' + Path(cwd, os.path.expanduser(word)).read_text(errors='replace')[:20000]
+            except OSError:
+                pass
+    return text
+
+
+# Films and picture sets show a change to a person; they prove nothing a test or a walk does not.
+SHOWS = re.compile(r'\bpr-evidence\.py\s+(?:shots|video|run|compare)\b|(?:^|[\s/])(?:record|film|screenshots?)(?:-[\w-]+)?\.(?:mjs|js|ts|sh|py)\b')
+
+
+def only_shows(command, cwd):
+    """Whether a step makes nothing but a film or pictures: it starts a recorder and no test."""
+    text = said_by(command, cwd)
+    return bool(SHOWS.search(text)) and kind_of([text]) == 'other'
+
+
+def on_github(command, cwd):
+    """How this pull request gets these tests or this build from GitHub anyway, or '' when they stay here: no workflow runs any for
+    a pull request, the step is a walk, a simulator or a database, or it names at most three test files (a diagnosis). A shell
+    script counts by what it starts. No extra run is started: GitHub's machines may be paid. The first item's tests waited 87 of
+    its 252 minutes on 24 and 25 Dec 2026, beside the pull request's own run of 8."""
+    text = said_by(command, cwd)
+    kinds = {kind for kind, pattern in KINDS if re.search(pattern, text)}
+    if not kinds or kinds - {'unit-test', 'build'} or 0 < len(NAMED_TEST.findall(SETTING.sub(' ', text))) <= 3:
+        return ''
+    try:
+        import subprocess
+        top = subprocess.run(['git', '-C', str(cwd), 'rev-parse', '--show-toplevel'], capture_output=True, text=True, timeout=5, check=True).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ''
+    for flow in sorted(Path(top, '.github/workflows').glob('*.y*ml')):
+        said = flow.read_text(errors='replace')
+        if re.search(r'^\s+pull_request:|^on:.*\bpull_request\b', said, re.M) and any(
+                kind in kinds and re.search(pattern, said) for kind, pattern in KINDS):
+            return (f'{flow.name} runs them for this pull request anyway: finish the work, commit, push once, mark it ready when it is a draft '
+                    '(`gh pr ready <PR>`), and wait in the background with `python3 ~/.agents/bin/pr-ci-wait.py --repo <owner/name> --pr <PR> '
+                    '--sha <pushed head>`. Start no extra run')
+    return ''
+
+
 def rows(path):
     try:
         with open(path, 'rb') as log:
@@ -77,6 +129,12 @@ def summary(path=None, now=None):
     out = {'wait_s': round(statistics.median(waits), 1) if waits else 0.0,
            'kinds': {k: [len(v), round(statistics.median(v), 1)] for k, v in kinds.items()},
            'slow': [sum(late(r['expected_seconds'], r['hold_seconds']) for r in judged), len(judged)]}
+    day = [r for r in every if r['event'] == 'result' and r['time'] >= now - 86400]
+    if any(r.get('place') is not None for r in day):  # the first items (machine_allocator.item_place): waited, used, all seconds
+        out['first'] = [round(sum(r.get('wait_seconds') or 0 for r in day if r.get('place') == 0)),
+                        round(sum(r.get('hold_seconds') or 0 for r in day if r.get('place') is not None)),
+                        round(sum(r.get('hold_seconds') or 0 for r in day))]
+    out['day'] = [sum(bool(r.get(k)) for r in day) for k in ('here', 'long')]  # tests kept off GitHub, steps over an hour
     if good:
         out.update(run_s=round(statistics.median(r['hold_seconds'] for r in good), 1), runs=len(good),
                    steps=statistics.median(owners.values()))
@@ -124,5 +182,158 @@ def estimate(machines, work='general', size=None):
     return out
 
 
+# ---------- a priority order: a time from measured steps ----------
+# 25 Dec 2026: "live around 13:00" for work whose tests take 8 minutes and whose deploy takes 3 to 7. Nobody had added the
+# steps up, extra evidence stood among the conditions, and steps that need nothing from each other ran one after another.
+FAR = 2.0                      # a promise past twice the measured sum names the step that holds it
+PROMISE_SLACK_S = 15 * 60      # a time this close to the worked-out one is the same promise
+PROMISE_KEPT_S = 6 * 3600
+MIN_STEPS = 3                  # fewer past runs than this say nothing about a step
+PRIORITY = re.compile(r"\bprio(?:rit(?:y|i[sz]e\w*))?\b|\b(?:above|before) (?:all|every)(?:thing)?(?: else)?\b|\b(?:come|goe|put)s?\b[^.?!\n]{0,40}\bfirst\b"
+                      r"|\bshould(?:n['\u2019]?t| not) take (?:that|so|this) long\b|\basap\b|\burgent(?:ly)?\b", re.I)
+
+
+def step_log():
+    return Path(os.environ.get('AGENT_STEP_TIMES') or Path.home() / '.agents/state/step-times.jsonl')
+
+
+def note_step(step, key, seconds, now=None):
+    """One finished step of a pull request ('ci', 'deploy'), once per key. A failed write never costs the caller anything."""
+    try:
+        path = step_log()
+        if not 0 < seconds < 86400 or any(r.get('key') == key and r.get('step') == step for r in step_rows(path)):
+            return False
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, 'a') as log:
+            log.write(json.dumps({'time': now or time.time(), 'step': step, 'key': key, 'seconds': round(seconds)}) + '\n')
+        return True
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def note_promise(pr, due, total, held='', now=None):
+    """The time about to be promised for a pull request, with its measured sum. True when it is the second time in a row that it
+    moved to later: then the lead agent looks at the item itself instead of passing on a third guess."""
+    now, before = now or time.time(), [r for r in step_rows() if r.get('step') == 'promise' and r.get('key') == str(pr)]
+    row = {'time': now, 'step': 'promise', 'key': str(pr), 'seconds': round(due - now), 'sum': round(total), 'due': due, 'held': held[:200]}
+    try:
+        step_log().parent.mkdir(parents=True, exist_ok=True)
+        with open(step_log(), 'a') as log:
+            log.write(json.dumps(row) + '\n')
+    except OSError:
+        pass
+    dues = [r['due'] for r in before if now - (r.get('time') or 0) <= 2 * 86400][-2:] + [due]
+    return len(dues) == 3 and all(b - a > PROMISE_SLACK_S for a, b in zip(dues, dues[1:]))
+
+
+def promised(pr, due, now=None):
+    """Was this time worked out from steps within the last hours (note_promise)?"""
+    now = now or time.time()
+    return any(r.get('step') == 'promise' and r.get('key') == str(pr) and now - (r.get('time') or 0) <= PROMISE_KEPT_S
+               and abs(r.get('due', 0) - due) <= PROMISE_SLACK_S for r in step_rows())
+
+
+def far_promises(since, now=None):
+    """(promises past twice their sum, all promises) since then."""
+    rows = [r for r in step_rows() if r.get('step') == 'promise' and since <= (r.get('time') or 0) <= (now or time.time())]
+    return sum(r['seconds'] > FAR * max(1, r.get('sum') or 0) for r in rows), len(rows)
+
+
+def step_rows(path=None):
+    try:
+        lines = Path(path or step_log()).read_text().splitlines()[-2000:]
+    except OSError:
+        return []
+    out = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and isinstance(row.get('seconds'), (int, float)):
+            out.append(row)
+    return out
+
+
+def step_times(now=None):
+    """{step: (runs, median seconds)} of the last 14 days: CI and deploys of pull requests, and this machine's heavy steps."""
+    now, found = now or time.time(), {}
+    for r in step_rows():
+        if now - KEEP_S <= (r.get('time') or 0) <= now and r['step'] != 'promise':
+            found.setdefault(r['step'], []).append(r['seconds'])
+    out = {k: (len(v), statistics.median(v)) for k, v in found.items()}
+    out.update({k: tuple(v) for k, v in summary(now=now).get('kinds', {}).items() if k != 'other' and k not in out})
+    return {k: v for k, v in out.items() if v[0] >= MIN_STEPS}
+
+
+def timetable(stages, now=None, times=None):
+    """(lines, total seconds, steps without a time). `stages` run one after another; the steps joined by + in one run at
+    the same time, so the longest counts. `name=20` gives minutes for a step nothing has measured: a guess, and said so."""
+    times, lines, total, unknown = step_times(now) if times is None else times, [], 0, []
+    for stage in stages:
+        longest = 0
+        for part in stage.split('+'):
+            name, _, minutes = part.partition('=')
+            if minutes:
+                seconds, basis = float(minutes) * 60, 'guess'
+            elif name in times:
+                seconds, basis = times[name][1], 'measured, %d runs' % times[name][0]
+            else:
+                unknown.append(name)
+                continue
+            longest = max(longest, seconds)
+            lines.append('%s: %d min (%s)' % (name, max(1, round(seconds / 60)), basis))
+        total += longest
+    return lines, total, unknown
+
+
+def priority_line(prompt, times=None):
+    """What the agent reads beside a priority order he typed; '' for any other prompt."""
+    if not PRIORITY.search(prompt or ''):
+        return ''
+    times = step_times() if times is None else times
+    known = ', '.join('%s %d min' % (k, max(1, round(v[1] / 60))) for k, v in sorted(times.items())) or 'nothing yet'
+    return ('PRIORITY ORDER: if it names what goes first, write it now: `python3 ~/.agents/bin/work_queue.py order <PR> ... --reason "<his words>"`; every '
+            'machine then lets it go before lower work. Give him a time from added-up steps: `python3 ~/.agents/bin/finish_time.py timetable '
+            'ci+review=20 deploy --pr <PR> --at HH:MM` (+ joins steps that run at the same time). Measured: ' + known + '. Only what the landing gate asks at its tier holds the merge; '
+            'every other proof runs beside it or after. A time past twice the sum names the step that holds it.')
+
+
+def main(argv=None):
+    import argparse
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = ap.add_subparsers(dest='cmd')
+    t = sub.add_parser('timetable', help='the measured time of the steps a promise rests on')
+    t.add_argument('stages', nargs='+', help='in order; join steps that run at the same time with +; name=20 for a guess in minutes')
+    t.add_argument('--at', help='the time you want to promise, HH:MM on this machine')
+    t.add_argument('--pr', help='the pull request the promise is about')
+    t.add_argument('--held-by', default='', help='the step that holds it, when the promise is past twice the sum')
+    a = ap.parse_args(argv)
+    if a.cmd != 'timetable':
+        print(json.dumps(summary()))
+        return 0
+    now = time.time()
+    lines, total, unknown = timetable(a.stages, now)
+    print('\n'.join(lines))
+    if unknown:
+        print('no measured time for: ' + ', '.join(unknown) + '. Give a guess in minutes, such as %s=20' % unknown[0])
+        return 2
+    print('sum: %d min, so about %s' % (round(total / 60), time.strftime('%H:%M %Z', time.localtime(now + total))))
+    if a.at:
+        hour, minute = (int(x) for x in a.at.split(':'))
+        day = time.localtime(now)
+        due = time.mktime((day.tm_year, day.tm_mon, day.tm_mday, hour, minute, 0, 0, 0, -1))
+        due += 86400 if due < now else 0
+        if due - now > FAR * total and not a.held_by.strip():
+            print('%s is %.1f times the sum: name the step that holds it (--held-by "<step>: <why>"), or promise earlier' % (a.at, (due - now) / max(1, total)))
+            return 1
+        if a.held_by.strip():
+            print('held by ' + a.held_by.strip())
+        if a.pr and note_promise(a.pr.lstrip('#'), due, total, a.held_by.strip(), now):
+            print('SLIPPED TWICE: look at #%s yourself now: which step holds it, which condition no named risk needs, what can run at the '
+                  'same time or on another machine' % a.pr.lstrip('#'))
+    return 0
+
+
 if __name__ == '__main__':
-    print(json.dumps(summary()))
+    raise SystemExit(main())
