@@ -1915,6 +1915,9 @@ def test_nothing_reaches_the_shell_of_a_terminal_being_restarted():
         (tmp / 'state.json').write_text(json.dumps(state))
         rot.record(address='t17n', step='compacted', birth=12, session='w1')
         check('NOT SENT' in rot.restart_door('t17n', 0.2), 'between /exit and the record of it, too')
+        with patch.object(rot, 'detail', side_effect=AssertionError('asked')), \
+                patch.object(rot.time, 'time', return_value=time.time() + 90000):
+            check(rot.restart_door('t17n', 0.2) == '', 'a record a day old holds nobody and asks nothing')
 
         def back():
             now = json.loads((tmp / 'state.json').read_text())
