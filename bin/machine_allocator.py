@@ -3267,6 +3267,21 @@ def read_samples():
 
 # ---------- CLI ----------
 
+def save_audits(data, names):
+    """Put the fresh audits of these machines into the registry as it stands now, and touch nothing else in it. The caller may
+    hold only some of the machines: written back whole, its list dropped both servers from the registry (26 Dec 2026)."""
+    fresh = {m['name']: m for m in data['machines'] if m['name'] in names}
+    kept = read_registry()
+    for machine in kept['machines']:
+        row = fresh.get(machine['name'])
+        if row:
+            for key in ('audit', 'audited_at', 'speed_override'):
+                if key in row:
+                    machine[key] = row[key]
+    if any(m['name'] in fresh for m in kept['machines']):
+        write_registry(kept)
+
+
 def live_loads(data):
     loads, changed = {}, []
     census = worker_census(data)
@@ -3281,7 +3296,7 @@ def live_loads(data):
             if audit(machine):
                 changed.append(machine['name'])
     if changed:
-        write_registry(data)
+        save_audits(data, changed)
     apply_pacing(data['machines'], loads, time.time())
     return loads, changed
 
