@@ -50,6 +50,7 @@ def path():
 
 KNOWN = ("PASS", "FAIL", "N/A", "WAIVED")
 UNREADABLE = "Unreadable line in the record of this commit: run the check again"
+RECORDS_FAIL = re.compile(r"\brecords (?:a )?FAIL\b")  # the words bin/pr-landing-gate.py gives a section that holds a FAIL
 
 
 def sound(row):
@@ -431,9 +432,14 @@ def with_his_order(found, repo, pr, head, open_, folders, passed=False, until=No
     said.note = sorted(open_ or blank, key=lambda t: t not in wrong and " FAIL" not in t)
     serious = [t for t in said.note if t in wrong or t in named]
     said.alert = "; ".join(([f"his words may name a condition: \"{order.doubt}\""] if order.doubt else []) + [t[:110] for t in serious[:4]])
-    if not wrong and not blank:
+    failed = [t for t in said.note if t not in serious and RECORDS_FAIL.search(t)]  # a walk or a table that no check marked as seen
+    if not wrong and not blank and not failed:
         return said
     files = changed_files(gate, repo, pr, head, folders, until)
+    if failed and (files is None or gate.value_files(files)):  # it holds nothing, and on money, access or data it is looked at now
+        said.alert = "; ".join(filter(None, [said.alert, *(t[:110] for t in failed[:4])]))
+    if not wrong and not blank:
+        return said
     what = "; ".join(t[:110] for t in said.note if t in wrong or t in blank)[:500]
     if files is None:
         said.why = (f"its changed files cannot be read{'' if until.left(1) else ' in time'}, so nobody can say whether it touches money, access or data ({what}). "
