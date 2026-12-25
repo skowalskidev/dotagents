@@ -681,6 +681,12 @@ class Fleet(unittest.TestCase):
         self.assertEqual(again["kicked"], [])
         self.assertEqual(sorted(again["skipped"]), ["box", "mac"])
 
+    def test_the_nightly_run_gives_the_other_machines_their_yes_and_starts_nothing_here(self):
+        started = []
+        with patch.multiple(r, relay_handoffs=lambda *_: {}, relay_ended=lambda *_: {}, relay_lost=lambda *_: {}):
+            out = r.fleet("Nightly", now=1_000_000, popen=lambda argv, **kw: started.append(argv), others=True)
+        self.assertEqual((out["kicked"], len(started)), (["box"], 1))
+
     def test_the_hand_off_reaches_the_parent_once(self):
         info = {"address": "box/t11w", "name": "preview-worker", "parent": "t14j", "status": {"state": "done"},
                 "status_ms": 1000, "labels": {"cleanup.handoff": "5000", "cleanup.stack": "/w/preview"}}

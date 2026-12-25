@@ -2615,13 +2615,14 @@ def sweep_names(now: float) -> str:
         return ""
 
 
-def fleet(event: str = "Wake", now: float = None, popen=subprocess.Popen) -> dict:
+def fleet(event: str = "Wake", now: float = None, popen=subprocess.Popen, others: bool = False) -> dict:
     """The orchestrator's periodic trigger, started detached by every `machine_allocator.py rebalance --event wake`
     and `work_queue.py check --apply` (kick_cleanup): relay open stack hand-off checks to their parents, then start one
     detached `tick` on each registry machine whose last fleet kick is over FLEET_DEBOUNCE_S old: locally, and over
     `hc exec --on` on a remote. The nightly job and the Linux hourly timer stay; this adds the wake cadence, so a
     machine is swept within 30 min of an orchestrator wake instead of once a night (2026-12-21: the Mac swept only
-    nightly while stale workers and shells sat for hours). No daemon: it returns once the ticks are started."""
+    nightly while stale workers and shells sat for hours). No daemon: it returns once the ticks are started.
+    others: only the other machines, for the nightly run, which sweeps this one itself."""
     now = time.time() if now is None else now
     out = {"kicked": [], "skipped": {}, "handoffs": relay_handoffs(now), "ended": relay_ended(now), "lost": relay_lost(now)}
     try:
@@ -2636,6 +2637,8 @@ def fleet(event: str = "Wake", now: float = None, popen=subprocess.Popen) -> dic
     STATE.mkdir(parents=True, exist_ok=True)
     for m in machines:
         name = str(m.get("name") or "")
+        if others and m.get("local"):
+            continue
         if name in out_of_bounds:
             out["skipped"][name] = "ruled out in the registry"
             continue
@@ -2940,6 +2943,7 @@ def main(argv=None) -> int:
     t.add_argument("--event", default="Timer")
     f = sub.add_parser("fleet")
     f.add_argument("--event", default="Wake")
+    f.add_argument("--others", action="store_true", help="not this machine: its own sweep runs anyway")
     k = sub.add_parser("kick")
     k.add_argument("--repo", required=True)
     k.add_argument("--pr", default="0")
@@ -2986,7 +2990,7 @@ def main(argv=None) -> int:
         tick(a.event)
         return 0
     if a.cmd == "fleet":
-        print(json.dumps(fleet(a.event), indent=2))
+        print(json.dumps(fleet(a.event, others=a.others), indent=2))
         return 0
     fh, _ = lock(os.path.realpath(a.repo))
     if fh is None:

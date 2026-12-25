@@ -817,6 +817,44 @@ def test_native_runner_separates_diagnostics_and_platform_skips_from_full_passes
               f"mixed native output lost the timeout identity: {err.getvalue()}")
 
 
+def test_a_server_that_gets_too_little_processor_time_hands_the_suite_to_the_next():
+    lost = {}
+    with patch.dict(os.environ), patch.object(mod, "stolen", side_effect=lambda ssh: lost[ssh]), \
+            patch.object(mod, "remote_machines", return_value=["a", "b"]), patch.object(mod, "note"):
+        os.environ.pop("AGENT_LAND_SUITE_HOST", None)
+        for a, b, want in ((5, 5, "a"), (70, 5, "b"), (None, 5, "b"), (70, 80, "a"), (70, None, "a")):
+            lost.update(a=a, b=b)
+            check(mod.calm_host("a") == want, f"stolen {a} and {b}: ran on {mod.calm_host('a')}, not {want}")
+        check(mod.calm_host(None) is None, "a run here was sent away")
+        os.environ["AGENT_LAND_SUITE_HOST"] = "a"
+        lost.update(a=90, b=1)
+        check(mod.calm_host("a") == "a", "a machine named by hand was changed")
+    said = lambda *lines: (lambda argv, **kw: subprocess.CompletedProcess(argv, 0, "\n".join(lines), ""))  # noqa: E731
+    check(mod.stolen("x", said("cpu 100 0 0 100 0 0 0 0 0 0", "cpu 130 0 0 130 0 0 0 40 0 0")) == 40, "stolen time is misread")
+    check(mod.stolen("x", said("")) is None, "an empty answer counted as a reading")
+
+
+def test_a_moved_line_needs_a_new_review_and_a_merge_elsewhere_does_not():
+    with tempfile.TemporaryDirectory() as tmp:
+        def git(*a):
+            return subprocess.run(["git", "-C", tmp, "-c", "user.name=t", "-c", "user.email=t@example.com", *a], check=True, capture_output=True, text=True).stdout.strip()
+        page, lines = Path(tmp) / "page.py", [f"line {n}" for n in range(30)]
+        def commit(text, branch=None):
+            if branch:
+                git("checkout", "-q", *branch)
+            page.write_text("\n".join(text) + "\n")
+            git("add", "."), git("commit", "-qm", "x")
+            return mod.review_digest(tmp, "main")
+        git("init", "-q", "-b", "main")
+        commit(lines)
+        first = commit(lines[:5] + ["new"] + lines[5:], ["-b", "one"])
+        moved = commit(lines[:20] + ["new"] + lines[20:], ["-b", "two", "main"])
+        check(first != moved, "an added line that stands elsewhere kept its review")
+        commit(lines[:-1] + ["main's own"], ["main"])
+        git("checkout", "-q", "one"), git("merge", "-q", "--no-edit", "main")
+        check(mod.review_digest(tmp, "main") == first, "a merge of work elsewhere in the file lost the review")
+
+
 def test_suites_run_on_a_remote_linux_machine_unless_local():
     """suite_host: AGENT_LAND_SUITE_HOST=local runs here; a named host wins; otherwise the first registered remote
     Linux machine with ssh."""
@@ -2582,6 +2620,8 @@ def main():
              test_post_merge_checks_pass_with_a_marshal_parent,
              test_killed_holder_releases_the_lock, test_main_change_to_the_reviewed_lines_needs_a_new_review,
              test_main_change_elsewhere_in_a_touched_file_keeps_the_review,
+             test_a_moved_line_needs_a_new_review_and_a_merge_elsewhere_does_not,
+             test_a_server_that_gets_too_little_processor_time_hands_the_suite_to_the_next,
              test_two_branches_editing_one_file_both_survive_and_a_clash_stops,
              test_a_recorded_pass_on_the_same_tree_is_reused, test_a_pass_on_another_tree_or_a_stale_one_runs_the_suite,
              test_a_landing_records_its_own_pass, test_a_branch_checked_before_queuing_is_not_checked_again, test_a_timeout_under_load_retries_once,

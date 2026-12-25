@@ -404,6 +404,19 @@ with patch.object(machine_allocator,'read_registry',side_effect=OSError), \
     nl.writeback()
 check(nl.WRITEBACK.exists(), 'an unreadable registry retired a row')
 
+# The other machines sweep only on this machine's yes, so the nightly run gives it, and a failure there never stops the sweep here.
+for broken in (None, OSError("no hc")):
+    ran = []
+
+    def fake_run(argv, **kw):
+        ran.append(argv[2:])
+        if broken and argv[2] == "fleet":
+            raise broken
+        return subprocess.CompletedProcess(argv, 0, "", "")
+    with patch.object(nl.subprocess, "run", side_effect=fake_run):
+        said = nl.cleanup()
+    check(said == "ok" and ran == [["fleet", "--event", "Nightly", "--others"], ["tick", "--event", "Nightly"]], f"nightly cleanup ran {ran}: {said}")
+
 shutil.rmtree(TMP, ignore_errors=True)
 if FAILS:
     print("FAIL\n" + "\n".join(FAILS))

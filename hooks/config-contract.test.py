@@ -254,6 +254,8 @@ CRITERIA: list[tuple[str, str]] = [
      "bin/config_checks.py counts no failed or empty reading as healthy, can start only its pinned read-only commands, and one machine at a time holds the turn in the database (bin/config_checks.test.py); other machines print SKIP and the home machine runs it."),
     ("config-rooms-take-only-what-fits",
      "bin/config_rooms.py takes a task only on fresh readings of this machine and its login, both places in one step, and its reading changes nothing on the machine (bin/config_rooms.test.py); other machines print SKIP and the home machine runs it."),
+    ("every-script-reads-under-the-macs-own-python",
+     "Every script in bin/, hooks/ and contracts/ parses as Python 3.9, the version of /usr/bin/python3 on macOS that runs the hooks."),
     ("config-db-setup-reaches-pass-from-nothing",
      "bin/config_db_setup.py takes an empty Postgres to PASS on every part, hides every password, spots a change made by hand and never locks another machine out (bin/config_db_setup.test.py); other machines print SKIP and the home machine runs it."),
     ("design-board-passes-its-own-test",
@@ -4340,6 +4342,16 @@ def check_config_checks_watch_and_never_guess() -> None:
 def check_config_rooms_take_only_what_fits() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin/config_rooms.test.py")], env={**os.environ, "CONFIG_DB_REQUIRED": "1"})
     check(result.returncode == 0, "bin/config_rooms.test.py failed:\n" + result.stderr[-3000:])
+
+
+def check_every_script_reads_under_the_macs_own_python() -> None:
+    """Hooks run under /usr/bin/python3, 3.9 on macOS: newer syntax there stops a hook with no word (23 Dec 2026)."""
+    read = ("import ast,sys\nfor f in sys.argv[1:]:\n try: ast.parse(open(f,encoding='utf-8').read(),f,feature_version=(3,9))\n"
+            " except SyntaxError as e: print(f'{f}:{e.lineno} {e.msg}')")
+    files = sorted(str(p) for d in ("bin", "hooks", "contracts") for p in (ROOT / d).glob("*.py"))
+    check(len(files) > 100, "the scripts were not found")
+    said = run(["/usr/bin/python3", "-c", read, *files])
+    check(said.returncode == 0 and not said.stdout.strip(), "not readable by Python 3.9: " + (said.stdout + said.stderr)[:800])
 
 
 def check_config_db_setup_reaches_pass_from_nothing() -> None:
