@@ -2984,6 +2984,10 @@ def alert_overdue(root, send, now=None):
         out['typed'] = 0
     with contextlib.suppress(OSError, ValueError, KeyError, subprocess.SubprocessError):  # side work: the next pass tries it
         read_again_in_background(root, now)
+    if config_repo(root):  # before anything is told: a held merge that is done since needs nobody
+        import merge_record
+        with contextlib.suppress(OSError, RuntimeError, ValueError, KeyError, TypeError):
+            merge_record.close_held(root, now)
     try:
         steps = after_merge_tell(root, send, now)
         out['sent'] += steps; out['messages'] += bool(steps)

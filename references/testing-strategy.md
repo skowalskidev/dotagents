@@ -353,12 +353,13 @@ through with one line and one `merge-note` row when no check ran, it ran on anot
 a check outside money, access and data failed. The line names a failure first, and the open rows become a row of the area that
 runs the checks. Only this still holds it: changed files that touch money, access or data, with no result, a seen failure or an open
 finding. The name of a row alone never holds; it goes out as an alert. Run the command it names at once.
-An order for a class of changes, or none, changes nothing. An order waits only for what a record says: the condition the intake wrote
-down, met by the PASS on this commit whatever he names, or another pull request he names by number, met by its merge. A closed list of
-phrases is no condition ("as soon as possible", "when you can", "if possible", "once and for all", "and after deploy <next step>":
-`IDIOM` in `bin/decision_ledger.py`) unless something else beside it reads like one. An order
+An order for a class of changes, or none, changes nothing. His newest order for the pull request decides. It waits only for what a
+record says: the condition the intake wrote down, met by the PASS on this commit whatever he names, or every other pull request he
+puts before this one by number, met by its merge; numbers in an order nobody can read wait for the PASS, with an alert. A closed list of
+phrases is no condition ("as soon as possible", "when you can", "if possible", "even if the checks fail", "before #N", "and make sure
+it is live", "and after deploy <next step>": `IDIOM` in `bin/decision_ledger.py`) when nothing but plain words of the order stands beside it. An order
 counts only for the repository its link names, else the project he typed it in, from whichever folder the merge runs. Each hold on his
-order leaves a `merge-order-held` row and tells the config lead at once. `HIS_ORDER_HOLDS` in `bin/merge_record.py` turned to
+order leaves a `merge-order-held` row and tells the config lead at once; that open row closes by itself once the merge is seen. `HIS_ORDER_HOLDS` in `bin/merge_record.py` turned to
 False makes every such hold a note plus an alert.
 TEST: the daily count names each such merge, and its row closes on the checks, never on the merge; no held order names a word of his
 as its only reason (`hooks/merge-record-guard.test.py` `WhatHisWordsSay`).
@@ -1370,8 +1371,9 @@ an empty evidence cell, a row holds neither PASS nor INTENDED, or a row records 
 It also fails when Prod data, Value safety, Deploy safety, Price match, Parity, this section or the Security line of Review
 gives its own verdict as FAIL, BLOCKED or not verified, and no agent leaves that open. The last verdict of a row or line counts;
 a count of none, an expected failure and somebody who was kept out are no failure. After the repair, write
-`FAIL before the fix, PASS after` in that row or line; outside the Price match and file tables a later line with the
-row's name, PASS and this head's sha closes it too. A FAIL in a Base or Before column, a code block or a quoted log is no verdict.
+`FAIL before the fix, PASS after` in that row or line, or a later line with the row's name, PASS and this head's sha.
+A FAIL in a Base or Before column, a code block or a quoted log is no verdict. In the file table, a Value safety line, a price row
+and the Real-environment walk the word FAIL alone keeps the row open, whatever the text explains: after the repair write the PASS there without it.
 **DO run `/sk:work-verify-regressions-against-original` for the flow-level half when the diff
 touches an existing user flow:** it records each vanilla flow on base and head on one local stack and
 posts its `### Flow walk` table under the same heading.

@@ -1136,6 +1136,7 @@ CONTRACTS: dict[str, dict] = {
             "A Hotfix PR fails on more than HOTFIX_MAX_FILES product file or any migration, schema or SQL file; it needs the Root cause, Mainstream practice (link or departs) and Judge lines, the Fails without the change column, the No-regression block, Check/Smoke/Rollback in its Deploy TLDR, and Value safety or the walk when it touches a payment, auth or native file; no Prod data, merge train or Part verdicts.",
             "On a deep-tier PR whose changed files (tests, docs and CI excluded) touch ios/ or android/ code or a PAYMENT_PATH file, fail a Real-environment walk that names no simulator or device walk (native) or no simulator, device, browser or local-stack walk (payment) with PASS, that rests on unit tests, or whose does-not-apply does not say why no user journey changed; a 'cannot run locally' N/A fails.",
             "Fail Prod data, Value safety, Deploy safety, Price match, Regression check, Parity or the Security line of Review when it gives its own verdict as FAIL, BLOCKED or not verified, as a seen failure no agent leaves open; the same section closes it with a repair and a PASS on this or a carried head. The last verdict of a row or line counts. A count of 0 failures, an expected failure, somebody kept out, a code block, a quoted log, a Pass/Fail heading, a base column and prose that tells of a failure are no verdict (bin/pr-landing-gate.test.py OWN_SECTIONS, OWN_CLEAN, OWN_ENDS).",
+            "In a Regression check, Value safety or Price match row and in the Real-environment walk the word FAIL alone opens the row; the reading of the sentence only says whether it is a seen failure, and never takes a row away (FAIL_PLACES in the same test).",
             "Money, access and data files are read by whole words of a path (value_files); pictures, films, styles, articles and translated texts are none, a program among the texts is one (hooks/merge-record-guard.test.py).",
             "Fail Prod data without PASS, FAIL or a doesn't-apply verdict, or without a table or reasoned doesn't-apply; fail Deploy safety without merge train and rollback or a reasoned doesn't-apply.",
             "Fail Screenshots without an image or a stated no-visible-surface reason, any <details> lacking open in body_html, and any unresolved review thread.",
@@ -4921,12 +4922,14 @@ CONTRACTS: dict[str, dict] = {
             "nobody can read hold it with one command. HIS_ORDER_HOLDS in bin/merge_record.py set to False makes each of these holds a note, "
             "an alert in it and a row due at once.",
             "His order waits only for what a record says: the condition the intake wrote on its row (the checks, met by the PASS on the commit, "
-            "or free words) and another pull request named by number, met by its merge. A phrase of the closed list in bin/decision_ledger.py "
-            "(as soon as possible, when you can, a next step after the deploy) is none; behind a row that says now, a condition only a pattern finds is an alert.",
+            "or free words) and every other pull request he puts before this one by number, met by its merge; numbers in an order nobody can read wait for the PASS, with an alert. "
+            "A phrase of the closed list in bin/decision_ledger.py (as soon as possible, even if the checks fail, a next step after the deploy) is none when only plain "
+            "words of the order stand beside it; behind a row that says now, a condition only a pattern finds is an alert.",
+            "His newest order for the pull request decides, whatever an older one says; a relayed copy is no newer one.",
             "An order counts for the repository its link names, else a followed one he calls by name, else the project of the message, and from "
             "whichever folder the merge runs: the ledgers of all followed projects are read.",
             "Each hold on his order leaves one merge-order-held row (number, commit, order, reason, files, seconds) and, once per commit and reason, a row "
-            "of the config lead that is due at once.",
+            "of the config lead that is due at once; the merge, once GitHub shows it, closes that open row and is its reason.",
             "With or without a PASS here it reads the other machines' records at once, 5 s at most, none at rest on his order; the newest result "
             "wins, a machine that gave no answer is named, also when the PASS lets the merge through, and proves nothing.",
             "One deadline of 10 s covers every pull request and machine of the command, and what has no limit of its own is cut off at 12 s: the "

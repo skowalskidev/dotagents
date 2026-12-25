@@ -347,12 +347,13 @@ def waive(a):
 def his_order(repo, pr, head, folders, passed=False):
     """His signed merge order that names this pull request of this repository: its id, what it still waits for ("" when it counts now)
     and the words that may name a condition nobody wrote down. id "" without one. Read in the ledger of the folder and of every
-    followed project, since an order with a link may be typed in any of them. An order for a class of changes is not read here."""
+    followed project, since an order with a link may be typed in any of them. The newest of them decides, whatever an older one says.
+    An order for a class of changes is not read here."""
     import decision_ledger
     import obligations
     followed = list(obligations.product_inventories(path().parent))
     merged = {str(p["number"]) for d in followed if d["repo"].casefold() == repo.casefold() for w in d["windows"] for p in w["prs"]}
-    waiting, doubted, read = None, None, set()
+    said, read = {}, set()
     for folder in [*folders, *(d["root"] for d in followed)] if pr else ():
         try:
             root = decision_ledger.root_of(folder)
@@ -361,16 +362,17 @@ def his_order(repo, pr, head, folders, passed=False):
             read.add(root)
             state = decision_ledger.replay(root)
             for order in decision_ledger.merge_orders(root, repo, pr, head, state):
-                why, doubt = decision_ledger.order_waits(order, state, passed, merged), decision_ledger.order_doubt(order)
-                if not why and not doubt:
-                    return SimpleNamespace(id=str(order["id"]), waits="", doubt="")
-                if why:
-                    waiting = waiting or SimpleNamespace(id=str(order["id"]), waits=why, doubt="")
-                else:
-                    doubted = doubted or SimpleNamespace(id=str(order["id"]), waits="", doubt=doubt)
+                if order.get("t") != "relay" or order["id"] not in said:  # a relayed copy carries the time it was sent, not the time he said it
+                    at = decision_ledger._instant(order.get("ts"))
+                    said[order["id"]] = (at.timestamp() if at else 0, len(said), order, state)
         except (Exception, SystemExit):  # a ledger that cannot be read holds no order
             continue
-    return doubted or waiting or SimpleNamespace(id="", waits="", doubt="")
+    try:
+        *_, order, state = max(said.values(), key=lambda s: s[:2])
+        why = decision_ledger.order_waits(order, state, passed, merged)
+        return SimpleNamespace(id=str(order["id"]), waits=why, doubt="" if why else decision_ledger.order_doubt(order))
+    except ValueError:  # none
+        return SimpleNamespace(id="", waits="", doubt="")
 
 
 def changed_files(gate, repo, pr, head, folders, until):
@@ -463,6 +465,20 @@ def leave_held(repo, pr, head, order, reason, files, seconds):
             next=f"Read whether the hold is right. A wrong one: repair bin/merge_record.py. Then: python3 ~/.agents/bin/obligations.py close {ident} --root ~/.agents --evidence \"...\"")), attempts=2)
     except (Exception, SystemExit):
         pass
+
+
+def close_held(home, now=None):
+    """Close the open rows about a held order whose pull request is merged since, with the merge as the reason. How many. The merge is
+    read from what GitHub gave the five-minute reader, never from a command that was let through."""
+    import obligations
+    held = [r for r in obligations.store_state(home)[0].values() if r["state"] in ("open", "blocked") and str(r["id"]).startswith("order-held-")]
+    merged = {(d["repo"].casefold(), str(p["number"])): p.get("mergedAt") for d in obligations.product_inventories(path().parent)
+              for w in d["windows"] for p in w["prs"]} if held else {}
+    gone = [(r, (str(r.get("repo")).casefold(), str(r.get("pr")))) for r in held]
+    for row, key in [g for g in gone if g[1] in merged]:
+        obligations.store_add(home, dict(t="close", id=row["id"], ts=time.time() if now is None else now, evidence=f"{row['repo']}#{row['pr']} merged {merged[key] or ''}".strip(),
+                                         shows="the merge he ordered is done"), blocking=False)
+    return sum(key in merged for _, key in gone)
 
 
 def leave_note(repo, pr, head, order, note, unread, folders, alert=""):

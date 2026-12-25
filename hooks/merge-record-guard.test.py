@@ -470,11 +470,15 @@ class WhatHisWordsSay(Ordered):
     def test_whatever_else_reads_like_a_condition_waits_for_the_pass(self):
         order = MERGE.replace("merge 7", "merge 8")
         for words in ("merge it #8 after Anna approved", "merge #8 as soon as possible after Anna approved", "merge #8 once Alex approves", "merge #8 but ensure nothing regresses",
-                      "merge #8 when readt", "merge #8 if that's the correct call", "merge #8 even if the checks fail", "merge #8 when you can confirm that Anna agreed",
+                      "merge #8 when readt", "merge #8 if that's the correct call", "merge #8 when you can confirm that Anna agreed",
                       "merge #8 if possible regressions are ruled out", "merge #8 if you have not already heard from Anna", "merge #8 when you get a chance to test it",
                       "merge #8 when you can, once Anna approved", "merge #8 as soon as possible but not until Anna agrees", "after that merge #8", "merge #8 after deploy",
-                      "merge #8, after that is done", "merge #8 and after deploy finishes", "merge #8 after that start of the sale", "merge #7, after that start #8",
-                      "merge #8 and after deploy smoke it if it is green", "merge #8 asap when all checks pass"):
+                      "merge #8, after that is done", "merge #8 and after deploy finishes", "merge #8 after that start of the sale",
+                      "merge #8 and after deploy smoke it if it is green", "merge #8 asap when all checks pass", "merge #8 as soon as possible, wait for the review",
+                      "merge #8 if possible, the checks must be green", "merge #8 when you can, with the checks green", "merge #8 as soon as possible, Anna looks at it",
+                      "merge #8 even if the checks fail on the phone only", "make sure it is live and merge #8", "merge #8 and make sure it is live for everybody first",
+                      "merge #8 before #9 but review it", "merge #8 unless Anna objects", "merge #8 if it isn't merged yet and Anna agrees", "merge #8 and after deploy review it",
+                      "merge #8 and after deploy smoke it once Anna is back", "please go ahead and make sure it is live, then merge #8"):
             for d in self.typed(words):
                 if d["pr"] == "8":
                     self.assertEqual(d["condition"], "when_ready", words)
@@ -490,7 +494,10 @@ class WhatHisWordsSay(Ordered):
         plain = ("merge #8", "merge #8 for the design project", "merge #8, the last one of the onboarding project")
         idioms = ("merge #8 as soon as possible", "merge #8 ASAP", "merge #8 when you can", "merge #8 whenever you can, thanks", "merge #8 when you get a chance", "merge #8 if possible",
                   "merge #8 if you have not already", "merge #8 if you haven\u2019t already.", "merge #8 once and for all", "merge #8 and after deploy smoke it",
-                  "merge #8, after that start #9", "merge #8 and afterwards tell Alex", "as soon as possible merge #8 and after the deploy open the page")
+                  "merge #8, after that start #9", "merge #8 and afterwards tell Alex", "as soon as possible merge #8 and after the deploy open the page",
+                  "merge #8 even if the checks fail", "merge #8 even if CI is red", "merge #8 before #9", "merge #8 before PR 9 is merged", "merge #8 and make sure it is live",
+                  "merge #8 and make sure that it's deployed.", "merge #8 if it isn't merged yet", "merge #8 if you haven\u2019t merged it yet", "merge #8 unless you already did",
+                  "merge #8 in the design project as soon as possible")
         for words in plain + idioms:
             for d in self.typed(words):
                 if d["pr"] == "8":
@@ -509,6 +516,7 @@ class WhatHisWordsSay(Ordered):
         self.assertIn('his words may name a condition: "when all checks pass"', self.merge(order)[1], "the row says now")
         self.assertEqual((mr.events("merge-order-held"), self.alerted()), ([], []))
         self.order(pr="8", ident="p8", quote="merge #8 once and for all")
+        self.order(pr="8", ident="a8", quote="merge #8", condition="when_done", ts="2020-01-01T00:00:00")
         self.assertNotIn("ALERT", self.merge(order)[1], "his plain order for it leaves no doubt")
         self.files.return_value = ["src/checkout/pay.ts"]
         self.assertIn("his order p8 stands, but it touches money", self.merge(order)[0])
@@ -520,6 +528,67 @@ class WhatHisWordsSay(Ordered):
         inventory = self.dir / "product-merged-inventory/a.json"
         inventory.write_text(json.dumps({**json.loads(inventory.read_text()), "windows": [{"prs": [{"number": 6}]}]}))
         self.assertEqual(self.merge(order)[0], "")
+
+    def test_every_pull_request_he_names_first_is_waited_for(self):
+        inventory = self.dir / "product-merged-inventory/a.json"
+        kept, order = json.loads(inventory.read_text()), MERGE.replace("merge 7", "merge 8")
+        merged = lambda *numbers: inventory.write_text(json.dumps({**kept, "windows": [{"prs": [{"number": n} for n in numbers]}]}))  # noqa: E731
+        for words, several in (("merge #6, after that start #8", False), ("merge #8 after #6 and #5", True), ("merge #6 and #5, then #8", True), ("merge #6 first, then #8", False), ("merge #8 but first merge #6", False),
+                               ("merge #8 after you merge #6", False), ("merge #8 as soon as you merged #6", False)):
+            with self.subTest(words):
+                merged()
+                [d] = [d for d in self.typed(words) if d["pr"] == "8"]
+                self.assertIn("shows: #5 and #6 are merged" if several else "shows: #6 is merged", self.merge(order)[0])
+                merged(6)
+                self.assertEqual("shows: #5 is merged" in self.merge(order)[0], several)
+                merged(5, 6)
+                decision_ledger.append(self.shop, {"t": "cancel", "id": d["id"], "reason": "x"})
+                self.order(pr="8", ident="n" + d["id"], quote=words)
+                self.assertEqual(self.merge(order)[0], "")
+                decision_ledger.append(self.shop, {"t": "cancel", "id": "n" + d["id"], "reason": "x"})
+
+    def test_numbers_in_an_order_nobody_can_read_wait_for_the_pass_with_an_alert(self):
+        self.order(pr="8", ident="u8", quote="merge #8 and #6, the small one first")
+        order = MERGE.replace("merge 7", "merge 8")
+        self.assertIn("shows: its checks pass on this commit, since the order of the pull requests he names cannot be read", self.merge(order)[0])
+        [row] = self.alerted()
+        self.assertIn("cannot be read", row["item"])
+        self.gate(pr=8)
+        with patch.object(guard, "feature_gap", return_value="Feature criteria: one was added"):
+            self.assertIn("the order of the pull requests in: merge #8 and #6, the small one first", self.merge(order)[1])
+
+    def test_his_newest_order_decides(self):
+        for n, (condition, counts) in enumerate((("when_done", False), ("now", True), ("when_ready", False))):
+            self.order(ident=f"n{n}", condition=condition, ts=f"2026-12-2{n}T10:00:00")
+            decision_ledger.append(self.shop, {"t": "cancel", "id": "o7", "reason": "x"})
+            why, note = self.merge()
+            self.assertEqual((f"n{n}" in (note if counts else why), bool(note)), (True, counts), condition)
+        self.order(ident="old", ts="2026-12-01T10:00:00")
+        self.assertIn("order n2 counts once", self.merge()[0], "an older plain order written later")
+        relayed = {"t": "relay", "id": "n1", "action": "merge", "pr": "7", "repo": REPO, "quote": "merge #7", "condition": "now", "ts": "2026-12-29T10:00:00+00:00"}
+        with patch.object(decision_ledger, "relayed_for", return_value=relayed):
+            self.assertIn("order n2 counts once", self.merge()[0], "a relayed copy is as old as his order")
+            relayed["id"] = "far"
+            self.assertIn("merges on his order far", self.merge()[1], "an order only another machine has")
+
+    def test_the_merge_closes_the_open_rows_about_its_hold(self):
+        self.order(ident="w7", condition="when_ready")
+        self.order(pr="8", ident="w8", condition="when_ready", quote="merge #8")
+        self.merge()
+        self.merge(MERGE.replace("merge 7", "merge 8"))
+        home, inventory = self.dir / "home", self.dir / "product-merged-inventory/a.json"
+        self.assertEqual((sorted(r["pr"] for r in self.alerted()), mr.close_held(home)), (["7", "8"], 0))
+        self.gate()
+        self.assertEqual(self.merge(), ("", ""))
+        self.assertEqual(len(self.alerted()), 2, "a merge that was let through is no merge yet")
+        inventory.write_text(json.dumps({**json.loads(inventory.read_text()), "windows": [{"prs": [{"number": 7, "mergedAt": "2026-12-25T10:00:00Z"}]}]}))
+        with patch.object(obligations, "read_again_in_background"), patch.object(obligations, "live_terminals", return_value=[]):
+            told = []
+            obligations.alert_overdue(home, lambda root, text, *more: told.append(text) or True)
+        self.assertEqual([r["pr"] for r in self.alerted()], ["8"])
+        self.assertNotIn("shop#7", "".join(told))
+        [shut] = [r for r in obligations.store_state(home)[0].values() if r["state"] != "open"]
+        self.assertEqual((shut["evidence"], shut["shows"]), (f"{REPO}#7 merged 2026-12-25T10:00:00Z", "the merge he ordered is done"))
 
     def test_a_condition_on_the_checks_is_met_by_the_pass(self):
         self.typed("merge #8 when all checks pass")

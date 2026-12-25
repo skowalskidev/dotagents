@@ -664,7 +664,76 @@ def repo_of(root, order):
 
 # In an order: what he wants told around the merge names no pull request the merge waits for.
 TELL_ME = re.compile(r"\b(?:(?:tell|ping|message|notify|show|send|report to) (?:me|us|him|her|them)|let (?:me|us|him|her|them) know)\b[^,.;!?\n]*", re.I)
-AFTER_PR = re.compile(r"\b(?:after|once|when|if|as soon as)\s+(?:prs?\s*)?(?:https?://\S+/pull/|#)(\d+)\b", re.I)
+# The order he gives several pull requests in. Every way he writes one reads as #N first (numbered).
+PR_REF = re.compile(r"https?://\S+?/pulls?/(\d+)[^\s,;)]*|(?<![\w/.-])[\w.-]+/[\w.-]+#(\d+)\b|(?:\b(?:prs?|pull requests?)\s*#?\s*|#)(\d+)\b"
+                    r"|(?<![\w.#/:%$-])(\d{3,6})(?![\w:%]|\.\d)", re.I)
+_LIST = r"((?:both\s+)?#\d+\b(?:(?:\s*[,&+/]\s*|\s+)(?:and\s+|or\s+|also\s+)?#\d+\b(?!\s+(?:after|once|when|first|before|then|last)\b))*)"
+_FIRST = _LIST.replace("|first", "")  # "#6 and #5 first" is one list
+_DONE = (r"(?:(?:(?:you|we|i|they|he|she)(?:'ve|'re|\s+have|\s+has|\s+are)?\s+)?(?:also\s+|already\s+)?(?:merg(?:e[ds]?|ing)|land(?:ed|ing)?|ship(?:ped|ping)?"
+         r"|deploy(?:ed|ing)?|(?:done|finished)\s+with)\s+|the\s+merge\s+of\s+)?")
+_NEXT = r"(?:(?!(?:after|once|when|if|before|until|first)\b)[a-z']+\s+){0,3}"
+NOT_AWAITED = re.compile(rf"(?:\beven\s+(?:if|when|before)|(?:n't|\b(?:not|no need to|never|without))\s+wait(?:ing)?\s+(?:for|on)|\bregardless\s+of)\s+{_DONE}{_LIST}", re.I)
+AFTER_PR = re.compile(rf"\b(?:after|once|when(?:ever)?|if|as\s+soon\s+as|until|till|following|wait(?:s|ing)?\s+(?:for|on))\s+{_DONE}{_LIST}", re.I)
+FIRST_PR = re.compile(rf"\bfirst\s+(?:please\s+)?{_DONE}{_LIST}|{_FIRST}\s+(?:(?:goes|comes|is|(?:has|needs)\s+to\s+go)\s+)?(?:first|beforehand)\b", re.I)
+BEFORE_PR = re.compile(rf"\bbefore\s+{_DONE}{_LIST}", re.I)
+THEN_PR = re.compile(rf"\b(?:then|after\s+that|afterwards|next|followed\s+by)\b,?\s+{_NEXT}{_LIST}", re.I)
+IN_ORDER = re.compile(r"\bin\s+(?:that|this|the\s+(?:given|same))\s+(?:order|sequence)\b|\bone\s+after\s+(?:the\s+other|another)\b", re.I)
+ORDER_WORD = re.compile(r"\b(?:after|once|until|till|before|then|following|followed|next|behind)\b", re.I)  # says an order when a number stands on both sides
+ORDER_SAID = re.compile(r"\b(?:first|last|depends|needs|waits?|waiting)\b", re.I)
+OWN_STATE = re.compile(r"^[^.!?;]*?\b(?:ready|green|done|finish\w*|pass\w*|safe|clean|complete\w*|good|works?)\b[^.!?;]*?\bmerge\b", re.I)
+
+
+def numbered(quote):
+    """The sentence with every pull request written as #N."""
+    return PR_REF.sub(lambda m: " #" + str(int(next(g for g in m.groups() if g))) + " ", quote)
+
+
+def merge_order(number, quote):
+    """(the pull requests that must be merged before this one, is it named only as what another one waits for, can the order of the
+    several numbers not be read?). The numbers are the fact: each one that stands before or after a word of order is read."""
+    text, awaited, only, unclear = numbered(quote), set(), [], False
+    numbers = lambda part: {n for n in re.findall(r"#(\d+)", part or "")}  # noqa: E731
+    everyone = numbers(text)
+
+    def read(pattern, keep=False):
+        """Each hit, with its word taken out of the sentence and its numbers left in."""
+        nonlocal text
+        hits = [(m.start(), next(g for g in m.groups() if g), m.end()) for m in pattern.finditer(text)]
+        for at, named, end in hits:
+            where = text.index(named, at)
+            text = text[:at] + "~" * (where - at) + named + "~" * (end - where - len(named)) + text[end:]
+        return [(at, numbers(named), end) for at, named, end in hits]
+
+    read(NOT_AWAITED)
+    for at, named, end in read(AFTER_PR):
+        if named == everyone and OWN_STATE.search(text[end:]):
+            continue  # "when #7 is green, merge it": its own state, no order
+        only += named
+        if number not in named:
+            awaited |= named
+        elif len(named) > 1:
+            unclear = True
+    for at, named, end in read(FIRST_PR):
+        if number not in named:
+            awaited |= named
+        elif named == everyone and len(named) > 1:
+            unclear = True
+    for at, named, end in read(BEFORE_PR):
+        only += named
+        ahead = numbers(re.split(r"[,;]", text[:at])[-1]) - named
+        if number in named and len(re.findall(rf"#{number}\b", text)) > 1:
+            awaited |= ahead
+            unclear = unclear or not ahead
+    for at, named, end in read(THEN_PR):
+        if number in named:
+            awaited |= numbers(text[:at]) - named
+    for m in IN_ORDER.finditer(text):
+        awaited |= numbers(text[:text.find(f"#{number}")])
+    text = IN_ORDER.sub(" ", text)
+    if len(everyone) > 1:
+        unclear = unclear or bool(ORDER_SAID.search(text)) or any(numbers(text[:m.start()]) and numbers(text[m.end():]) for m in ORDER_WORD.finditer(text))
+    alone = 0 < only.count(number) == len(re.findall(rf"#{number}\b", text))
+    return awaited - {number}, alone, unclear and not alone
 
 
 def order_words(order):
@@ -674,47 +743,61 @@ def order_words(order):
 
 def only_awaited(number, quote):
     """Is this pull request named only as what the merge of another one waits for ("merge #8 after #6")?"""
-    return number in AFTER_PR.findall(quote) and len(re.findall(rf"(?:#|/pull/|\bprs?\s*){number}\b", quote, re.I)) == 1
+    return merge_order(number, quote)[1]
 
 
 # The closed list of phrases that read like a condition and are none. The ones that go on ("when you can confirm it") count only at the
-# end of their clause; "after that ..." only as a next step behind the merge of this pull request, never before it.
-IDIOM = re.compile(r"\b(?:as soon as possible|asap|once and for all|(?:when(?:ever)? you (?:can|get a chance)|if possible|if you (?:have not|haven't) already)"
-                   r"(?=\s*(?:$|[,.;:!)]|https?:|#\d|/|please\b|thanks\b)))", re.I)
-NEXT_STEP = re.compile(r"(?:,|\band\b|\bthen\b)\s*(?:and\s+|then\s+)?(?:after (?:the )?deploy|after that|afterwards)\b,?(?=\s+[a-z]+)"
-                       r"(?!\s+(?:is|are|was|were|has|have|had|goes|went|comes|works?|succeed\w*|finish\w*|pass\w*|complete\w*|land\w*|merg\w*)\b)", re.I)
-BESIDE = re.compile(r"\b(?:until|till|only|first)\b", re.I)
+# end of their clause; a next step ("after that ...", "and make sure it is live") only behind the merge of this pull request, never before it.
+_ENDS = r"(?=\s*(?:$|[,.;:!)]|https?:|#\d|/|please\b|thanks\b))"
+IDIOM = re.compile(r"\b(?:as soon as possible|asap|once and for all|(?:when(?:ever)? you (?:can|get a chance)|if possible|if you (?:have not|haven't) already"
+                   r"|if (?:it is not|it isn't|it's not|not|you (?:have not|haven't)) (?:merged(?: it)?(?: yet| already)?|already merged(?: it)?)"
+                   r"|unless (?:you (?:already (?:did|have|merged it)|have already|did already)|(?:it is |it's )?already merged)"
+                   r"|even if (?:(?:the |some |its )?(?:checks?|ci|tests?|gate|it) )?(?:still )?(?:(?:is |are )?failing|fails?|failed|(?:is|are) (?:red|not green))"
+                   r"|before (?:https?://\S+/pull/|prs? ?#?|#)\d+(?: (?:is merged|merges|lands|goes live))?)" + _ENDS + ")", re.I)
+NEXT_STEP = re.compile(r"(?:,|\band\b|\bthen\b)\s*(?:and\s+|then\s+)?(?:(?:after (?:the )?deploy|after that|afterwards)\b,?(?=\s+[a-z]+)"
+                       r"(?!\s+(?:is|are|was|were|has|have|had|goes|went|comes|works?|succeed\w*|finish\w*|pass\w*|complete\w*|land\w*|merg\w*)\b)"
+                       r"|make sure (?:that )?(?:it is|it's|it goes|it gets) (?:live|deployed|shipped|in production)\b" + _ENDS + ")", re.I)
+# Beside a phrase of that list, each of these is something he waits for.
+BESIDE = re.compile(r"\b(?:until|till|only|first|wait\w*|must|needs?|has to|have to|with|without|reviews?|reviewed|green|red|checks?|tests?|ci|approv\w*|agree\w*)\b", re.I)
+PLAIN_WORDS = frozenset("""merge merging automerge please pr prs pull request requests this that it them these those both all now go ahead just and also the yes yep yeah ok okay
+thanks thank you can could do so then too as well in into to main master hey hi""".split())
 
 
 def without_idioms(order, quote):
-    """(his sentence without the phrases of the closed list, was one there?)."""
+    """(his sentence without the phrases of the closed list, was one there?, where the first next step behind the merge begins)."""
     named = re.search(rf"(?:#|/pull/|\b){re.escape(str(order.get('target') or order.get('pr') or ''))}\b", quote)
     verb = re.search(r"\bmerg", quote, re.I)
     behind = max(verb.start() if verb else len(quote), named.start() if named else 0)
     rest = IDIOM.sub(lambda m: " " * len(m[0]), quote)
+    steps = [m.start() for m in NEXT_STEP.finditer(rest) if m.start() > behind]
     rest = NEXT_STEP.sub(lambda m: " " * len(m[0]) if m.start() > behind else m[0], rest)
-    return rest, rest != quote
+    return rest, rest != quote, min(steps, default=len(quote))
 
 
 def only_idioms(order):
-    """Does `when_ready` stand on this row for a phrase of the closed list alone? Anything else that reads like a condition beside it waits."""
+    """Does `when_ready` stand on this row for a phrase of the closed list alone? Nothing but plain words of the order may be left
+    before a next step, and nothing that reads like a condition behind it; else it waits."""
     t = _typed()
-    rest, found = without_idioms(order, str(order.get("quote") or "").translate(t.APOSTROPHES))
-    return found and not (t.order_conditions(rest) or t.CONDITIONAL_RE.search(rest) or BESIDE.search(rest))
+    rest, found, step = without_idioms(order, str(order.get("quote") or "").translate(t.APOSTROPHES))
+    words = re.findall(r"[a-z']+", OTHER_REPO.sub(" ", numbered(rest[:step])).lower())
+    return found and set(words) <= PLAIN_WORDS and not (t.order_conditions(rest) or t.CONDITIONAL_RE.search(rest) or BESIDE.search(rest[step:]))
 
 
 def order_waits(order, state, passed=False, merged=()):
     """What his merge order still waits for, or "" when it counts now. Only a record makes it wait: another pull request he names by
-    number, until it is merged (`merged`, or in this ledger), and the `condition` the intake wrote on the row. The checks are met by
+    number, until it is merged (`merged`, or in this ledger; every one of several, and the checks where their order cannot be read), and the `condition` the intake wrote on the row. The checks are met by
     their PASS on this commit (`passed`); a condition in free words only he can say is met. `when_ready` waits whatever his sentence
     names, but for the closed list (only_idioms). What a pattern finds behind a `now` holds nothing (order_doubt)."""
     t, condition = _typed(), str(order.get("condition") or "now")
     quote, number = order_words(order), str(order.get("target") or order.get("pr") or "")
-    if only_awaited(number, quote):
+    awaited, alone, unclear = merge_order(number, quote)
+    if alone:
         return f"an order for #{number} itself"
-    for other in AFTER_PR.findall(quote):
-        if other != number and other not in merged and not any(d.get("pr") == other and d.get("action") == "merge" and d.get("status") == "executed" for d in state.values()):
-            return f"#{other} is merged"
+    done = {str(n) for n in merged} | {d.get("pr") for d in state.values() if d.get("action") == "merge" and d.get("status") == "executed"}
+    if left := sorted(awaited - done, key=int):
+        return " and ".join("#" + n for n in left) + (" is merged" if len(left) == 1 else " are merged")
+    if unclear and not passed:
+        return "its checks pass on this commit, since the order of the pull requests he names cannot be read"
     if condition == "now" or condition == "when_ready" and only_idioms(order):
         return ""
     if condition not in ("when_ready", "when_done", FINISH_LINE):  # the model step's own words for it
@@ -725,7 +808,9 @@ def order_waits(order, state, passed=False, merged=()):
 
 
 def order_doubt(order):
-    """The words of an order whose row says `now`, but that may name a condition; "" for none."""
+    """The words of an order whose row says `now`, but that may name a condition, or numbers in an order nobody can read; "" for none."""
+    if merge_order(str(order.get("target") or order.get("pr") or ""), order_words(order))[2]:
+        return "the order of the pull requests in: " + " ".join(str(order.get("quote") or "").split())[:80]
     if str(order.get("condition") or "now") != "now":
         return ""
     t, quote = _typed(), without_idioms(order, order_words(order))[0]
