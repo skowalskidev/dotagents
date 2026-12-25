@@ -26,7 +26,7 @@ EXPECTED = {
     "machine_allocator.py", "task-intake.sh", "intent-ledger.sh", "scheduled_tasks.py", "decision_ledger.py",
     "obligations.py", "stop_blocks.py", "work_queue.py", "supervisor.py", "repo_freshness.py",
     "foreground-wait-guard.py", "orchestrator-walk-guard.py", "quota_resume.py",
-    "scenario-handoff-guard.py", "ready-claim-guard.py", "config-branch-gate.py",
+    "scenario-handoff-guard.py", "merge-record-guard.py", "config-branch-gate.py",
     "worker_liveness.py", "routing_check.py",
 }
 MIB = 1024 * 1024

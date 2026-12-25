@@ -921,8 +921,8 @@ CONTRACTS: dict[str, dict] = {
     },
     "bin/ship_evidence.py": {
         "mission": "Readiness reports read recorded ship evidence consistently without a Git command gate.",
-        "purpose": "Bounded session evidence reads and fence-aware parsing for the existing ready-claim hook.",
-        "criteria": ["Retains head, tier, timestamp and fence semantics; hooks/ready-claim-guard.test.py covers missing, blocked and passing records."],
+        "purpose": "Bounded session evidence reads and fence-aware parsing and the readiness verdict on a ledger's gate records.",
+        "criteria": ["Retains head, tier, timestamp and fence semantics; hooks/merge-record-guard.test.py covers missing, blocked, too low and passing records."],
     },
     "bin/pr-ci-wait.py": {
         "mission": "Simon hears CI is ready only after validation executed on its head, and learns immediately when conflict or a missing run prevents it.",
@@ -4874,22 +4874,36 @@ CONTRACTS: dict[str, dict] = {
             "Denies a parentless agent launch (herdr-app do space.new or tab.new whose argv starts claude or codex, and hc run --no-parent of one) and points to worker_launch.py, so every agent-launched terminal nests under its launcher in Herdr; passes hc run without --no-parent, worker_launch.py, shell-only spaces and HERDR_TOP_LEVEL=simon-asked.",
         ],
     },
-    "hooks/ready-claim-guard.py": {
-        "mission": "Simon hears a PR is ready only when its ship evidence covers that head and tier.",
-        "purpose": "PreToolUse Bash guard: a `hc send` merge hand-back (`ready: merge #N at <sha>`, `queue #N at <sha>`) "
-                   "passes only when this session's ledger holds a newest gate PASS at that exact head, at or above the "
-                   "highest tier the branch's records name; `verify <sha> --ledger <file|->` gives the orchestrator the "
-                   "same verdict on a worker's ledger before it relays a ready.",
+    "hooks/merge-record-guard.py": {
+        "mission": "Nothing merges on memory: the merge itself reads what was checked on exactly its commit.",
+        "purpose": "PreToolUse Bash guard: `gh pr merge`, the API merge and the GraphQL merge and queue calls of a followed "
+                   "repository pass only when bin/merge_record.py holds a PASS, or a decision for every open row, at the commit "
+                   "the command names; on worker briefs, hc send and the next prompt it advises on waits for another merge.",
         "criteria": [
-            "Denies a hand-back whose head has no gate record, a newest record that is BLOCKED or N/A, a PASS below "
-            "the tier the branch's records set, or no sha, naming the head, the record and its reason.",
-            "Passes a hand-back with a PASS at the branch's tier on that head, a ready line naming no PR, merge, gate "
-            "or PASS, and any command that is not hc send.",
-            "Reads readiness records through bin/ship_evidence.py (_session_gates, _gate_records, TIER_RANK), "
-            "the shared reader for readiness reports.",
-            "Advises on wait-for-merge text in Agent/Task/native worker briefs, hc send hand-backs and next-input context; approved or queued dependency code is integrated immediately, while undecided design waits name the decision. Readiness denials remain unchanged.",
-            "Replays the 2026-12-10 hand-backs (#2076 BLOCKED standard, #2036 PASS light, #2057 CI red) in "
-            "hooks/ready-claim-guard.test.py.",
+            "Holds a merge with no result, an open row, a newest stage record that is BLOCKED, a PASS below the tier the branch's "
+            "records set, or no full commit, with one short text: what is open and the one command that records it.",
+            "Passes, without a word, a PASS or a fully waived FAIL at that commit, a merge of a repository nobody follows here, and "
+            "text that only mentions a merge; a command that is no merge costs one text search and reaches no service.",
+            "A clause accepted after the PASS holds the merge where the branch is checked out here at that commit.",
+            "Advises on wait-for-merge text in Agent/Task/native worker briefs, hc send hand-backs and next-input context; approved or queued dependency code is integrated immediately, while undecided design waits name the decision. The advice never denies.",
+            "Replays the 2026-12-10 hand-backs (#2076 BLOCKED standard, #2036 PASS light, #2057 CI red) as merges in "
+            "hooks/merge-record-guard.test.py.",
+        ],
+    },
+    "bin/merge_record.py": {
+        "mission": "What was checked and what was left open on purpose stand in one place, so nobody has to remember either.",
+        "purpose": "The one owner of state/landing-gates.jsonl: rows per pull request and exact commit from bin/pr-landing-gate.py "
+                   "(missing rows by name, both readers' verdicts, what his order waived) and hooks/intent-ledger.sh gate (tier, stages); "
+                   "the judgement a merge and the daily count read; `show`, `waive` and `take`.",
+        "criteria": [
+            "The newest landing-gate run and the newest stage result each have to pass; a waiver covers only the row texts it names, "
+            "at its own commit, so a new finding is open again.",
+            "`waive --owner` needs his logged merge order for that pull request and commit and covers only what such an order covers; "
+            "any other decision is written down under the role read from the terminal, and a worker may not take one.",
+            "`take` copies PASS and FAIL rows of that commit from a worker's machine over `hc file read`; a machine at rest on his "
+            "order or ruled out is not contacted, and the text says so.",
+            "bin/ask_audit.py counts merges by this record from the push that brought it, by what stood there when they merged, and "
+            "names the ones without it; earlier merges keep their count (bin/ask_audit.test.py).",
         ],
     },
     "bin/agents-link.sh": {

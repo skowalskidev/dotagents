@@ -67,7 +67,7 @@ answering a test or review question holds no test steps and issues the hand-off,
    it, clear its blocker, update the plan. Simon, 2026-12-03: "just tell me when things are finished and
    ready for me to look at". Write to him only when:
    - an item is finished and READY for him to look at: its link, what to look at, how to try it; a
-     worker's merge ready only after `ready-claim-guard.py verify` printed PASS on its ledger
+     worker's merge ready only after `merge_record.py take` (or `show`) printed PASS for its commit
      (`references/parallelization.md` § Worker ready claims);
    - or it needs his decision or a human-only step.
 
