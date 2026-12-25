@@ -32,6 +32,7 @@ ORDER_SETTLE_S = 600  # a message this fresh may still wait for its hook's worke
 LIMITS = {"long-replies": ("replies over the length he set", 0.05), "long-answers": ("answers to him over 120 words", 0.10), "part-missing": ("replies that do not open with what he has to do", 0.02), "missing-links": ("replies with an item that has no link", 0.02),
           "asked-again": ("asks he had to type again", 0.02), "late-merges": ("merges he ordered, repeated or open over 2 h", 0),
           "lost-orders": ("merge orders he typed that left no row", 0),
+          "open-records": ("open asks, follow-ups and promises without an owner, without a deadline or past it, or closed without proof", 0),
           "wrong-machine": ("workers started where the work ends clearly later than on another machine with room, or on one that does not fit", 0),
           "calm-beside-work": ("minutes a calm machine stood beside work that only waited for room", 0.007),
           "misjudged-runs": ("heavy steps that took over twice what the load balancer expected", 0.25)}
@@ -230,6 +231,15 @@ def long_answers(days, now):
     return sum(w > reply_shape.BODY_WORDS for w in words), len(words), {"median": words[len(words) // 2] if words else 0}
 
 
+def open_records(days, now):
+    """What the obligation stores hold against the goals of 0 (bin/obligations.py record_counts), over every project."""
+    import obligations
+    counts = [obligations.record_counts(root, days, now) for root in obligations.store_roots()]
+    total = sum(c.pop("records") for c in counts)
+    parts = {k: sum(c[k] for c in counts) for k in (counts[0] if counts else ())}
+    return sum(parts.values()), total, {"parts": parts}
+
+
 def measure(days=1, now=None, kept=None):
     """[row per result]; a source that cannot be read is said so and never counts as good."""
     import orchestrator_log
@@ -245,7 +255,7 @@ def measure(days=1, now=None, kept=None):
         value = missed if not limit else round(missed / total, 3) if total else 0
         row = dict(result=result, name=name, missed=missed, total=total, value=value, limit=limit, holds=value <= limit)
         for extra in more:
-            row.update(extra, holds=row["holds"] and extra["median"] <= ANSWER_MEDIAN)
+            row.update(extra, holds=row["holds"] and extra.get("median", 0) <= ANSWER_MEDIAN)
         out.append(row)
     shown = []
 
@@ -260,6 +270,7 @@ def measure(days=1, now=None, kept=None):
     add("asked-again", lambda: asked_again(days, now))
     add("late-merges", lambda: late_merges(days, now))
     add("lost-orders", lambda: lost_orders(days, now, kept))
+    add("open-records", lambda: open_records(days, now))
     add("wrong-machine", lambda: wrong_machine(days, now, orchestrator_log.log_path()))
     add("calm-beside-work", lambda: calm_beside_work(days, now))
     add("misjudged-runs", lambda: misjudged_runs(days, now))
@@ -306,7 +317,8 @@ def text(row):
     if row.get("unread"):
         return f"{LIMITS[row['result']][0]}: not readable ({row['unread']})"
     median = f", median {row['median']} words" if "median" in row else ""
-    return f"{LIMITS[row['result']][0]}: {row['missed']} of {row['total']}{median}"
+    parts = "".join(f", {n} {k}" for k, n in row.get("parts", {}).items() if n)
+    return f"{LIMITS[row['result']][0]}: {row['missed']} of {row['total']}{median}{parts}"
 
 
 def last_day(now):

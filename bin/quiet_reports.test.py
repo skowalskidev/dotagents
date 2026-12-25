@@ -170,7 +170,7 @@ class Quiet(unittest.TestCase):
             self.assertIn('NOT SENT', self.try_(text, '18:00'), text)
             if 'DONE' in text:
                 self.assertEqual(self.kept()[-1], text, 'the whole text is kept')
-        for text in ('BLOCKED: none of the servers answers', 'RISK: 0.5% of the payments fail', 'BLOCKED: no key', 'RISK: none, but one person paid twice', 'RISK: nothing works',
+        for text in ('BLOCKED: none of the servers answers', 'RISK: 0.5% of the payments fail', 'BLOCKED: no key', 'BLOCKED: no, the key is missing', 'RISK: 0, all payments fail', 'QUESTION FOR SIMON: No. 12 or No. 13?', 'RISK: none, but one person paid twice', 'RISK: nothing works',
                      'BLOCKED: none\nRISK: money lost', 'No BLOCKER: x. RISK: money lost', 'Read? No. RISK: money lost', 'RISK: none\nREADY: #12'):
             self.assertEqual(self.try_(text, '18:00'), '', text)
         self.assertEqual(self.send('RISK: none\nSUMMARY: a ' + self.ids(), '19:50'), '')

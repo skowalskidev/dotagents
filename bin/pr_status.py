@@ -1745,7 +1745,7 @@ def gate_passes(repo):
     for line in lines:
         try:
             row = json.loads(line)
-            if row['repo'].casefold() == repo.casefold():
+            if row.get('source', 'gate') == 'gate' and row['repo'].casefold() == repo.casefold():
                 newest[str(row['pr']), row['head'].lower()] = row['result']
         except (ValueError, KeyError, TypeError, AttributeError):
             continue

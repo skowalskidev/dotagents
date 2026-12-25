@@ -103,6 +103,13 @@ CONTRACTS: dict[str, dict] = {
         "criteria": ["Readers of the wiring get these guards through config_events.expand, so the contract test, bin/config_health.py and bin/nightly_landing.py see each one under its own command.",
                      "It is sealed at night like settings.json (bin/nightly_landing.py RULES)."],
     },
+    "contracts/rule_map.json": {
+        "mission": "No rule is lost, doubled or loaded by an agent that never needs it.",
+        "purpose": "One row per rule of the start pages: topic, owner page, what enforces it, which roles need it and at which step.",
+        "criteria": ["Every rule has exactly one row and every page, section, check and role a row names is there (hooks/config-contract.test.py structure-every-rule-has-a-row).",
+                     "Safety, spend, credentials, production writes and the work/personal boundary stay in every role's start text (bin/config-land-check.test.py).",
+                     "enforced_by names a check only when it acts on the rule's behaviour; part: true says it covers some of it; a new rule claims none until somebody reads it."],
+    },
     "hooks/bash-after.sh": {
         "mission": "The checks after a Bash command cost one start, on a busy machine too.",
         "purpose": "The one PostToolUse hook for Bash: hands the call to hooks/bash-guards.sh after, which runs contracts/bash_after.json from one start.",
@@ -334,6 +341,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "Records apply oldest first; unreadable records only hint beside uncovered sentences. records --root DIR --base REV suggests exact JSON strings with a refused REASON placeholder (bin/config-land-check.test.py).",
             "Whole-range removed sentences name exact Reworded reasons; verbatim moves, wrapping and added sentences pass, in KPIS.md too, with no further approval step (bin/config-land-check.test.py).",
+            "map shows every rule by topic, owner, enforcer, reader and step, with the bytes a role loads and never needs; map --check fails on a rule without a row; map --refresh repairs changed words, moved lines, renamed sections and merge conflicts in one command and keeps each rule's class (bin/config-land-check.test.py).",
             "Each new quote lands as text: a privateNames match, an added binary or media file, embedded media, or no affirmative second reader refuses the landing, and a refusal never prints the name (bin/config-land-check.test.py).",
             "A Reworded record writes [private name] for a word of the private list, and dotfiles/secret-scan.sh refuses every listed name in an added line or a commit text (dotfiles/secret-scan.test.sh).",
         ],
@@ -926,8 +934,8 @@ CONTRACTS: dict[str, dict] = {
     },
     "bin/ship_evidence.py": {
         "mission": "Readiness reports read recorded ship evidence consistently without a Git command gate.",
-        "purpose": "Bounded session evidence reads and fence-aware parsing for the existing ready-claim hook.",
-        "criteria": ["Retains head, tier, timestamp and fence semantics; hooks/ready-claim-guard.test.py covers missing, blocked and passing records."],
+        "purpose": "Bounded session evidence reads and fence-aware parsing and the readiness verdict on a ledger's gate records.",
+        "criteria": ["Retains head, tier, timestamp and fence semantics; hooks/merge-record-guard.test.py covers missing, blocked, too low and passing records."],
     },
     "bin/pr-ci-wait.py": {
         "mission": "Simon hears CI is ready only after validation executed on its head, and learns immediately when conflict or a missing run prevents it.",
@@ -1131,6 +1139,9 @@ CONTRACTS: dict[str, dict] = {
             "--feedback-count prints the PR's reviews plus review comments plus non-bot issue comments, exiting 2 on a failed read.",
             "A Hotfix PR fails on more than HOTFIX_MAX_FILES product file or any migration, schema or SQL file; it needs the Root cause, Mainstream practice (link or departs) and Judge lines, the Fails without the change column, the No-regression block, Check/Smoke/Rollback in its Deploy TLDR, and Value safety or the walk when it touches a payment, auth or native file; no Prod data, merge train or Part verdicts.",
             "On a deep-tier PR whose changed files (tests, docs and CI excluded) touch ios/ or android/ code or a PAYMENT_PATH file, fail a Real-environment walk that names no simulator or device walk (native) or no simulator, device, browser or local-stack walk (payment) with PASS, that rests on unit tests, or whose does-not-apply does not say why no user journey changed; a 'cannot run locally' N/A fails.",
+            "Fail Prod data, Value safety, Deploy safety, Price match, Regression check, Parity or the Security line of Review when it gives its own verdict as FAIL, BLOCKED or not verified, as a seen failure no agent leaves open; the same section closes it with a repair and a PASS on this or a carried head. The last verdict of a row or line counts. A count of 0 failures, an expected failure, somebody kept out, a code block, a quoted log, a Pass/Fail heading, a base column and prose that tells of a failure are no verdict (bin/pr-landing-gate.test.py OWN_SECTIONS, OWN_CLEAN, OWN_ENDS).",
+            "In a Regression check, Value safety or Price match row and in the Real-environment walk the word FAIL alone opens the row; the reading of the sentence only says whether it is a seen failure, and never takes a row away (FAIL_PLACES in the same test).",
+            "Money, access and data files are read by whole words of a path (value_files); pictures, films, styles, articles and translated texts are none, a program among the texts is one (hooks/merge-record-guard.test.py).",
             "Fail Prod data without PASS, FAIL or a doesn't-apply verdict, or without a table or reasoned doesn't-apply; fail Deploy safety without merge train and rollback or a reasoned doesn't-apply.",
             "Fail Screenshots without an image or a stated no-visible-surface reason, any <details> lacking open in body_html, and any unresolved review thread.",
             "Fail when body_html renders fewer <img> than the body posts (Markdown images with alt text plus <img> tags, outside code and comments), naming the tags shown as text and the size-images fix; MD_IMAGE and prose_mask are the one home of what counts as a posted image.",
@@ -2426,6 +2437,8 @@ CONTRACTS: dict[str, dict] = {
             "The background pass of bin/supervisor.py offers a run of this check and of bin/auditor.py at most every 30 minutes per project, plus both for the config repo, with or without a project folder, on the home machine only, detached and at low priority; near the subscription limit the run waits and the report says so (bin/supervisor.test.py AsksCadence, test_near_the_subscription_limit_it_waits_and_says_so). No ask gets a row in two projects.",
             "A rule about the replies to him is kept only with the daily count that covers it. A text he asked for is answered by the reply that holds it, 'close it' is proven by the closed PR, and the second look replaces a paragraph with the fuller reply (bin/ask_audit.test.py).",
             "With --file, once FILES is on, each open ask goes to the live Orchestrator of its scope in his words, once per 24 hours until it is settled, repeated ones first, 8 per message with a count of the rest. Holds, waiting and settled asks are never sent; with nobody live the row waits and no agent is started (bin/ask_audit.test.py OpenAsksGoToTheirOwner).",
+            "typed writes one message he typed as one row at once and puts a row per part in its place after one call of the smallest model; a failed call, an empty answer or a message too long to read leaves the one row open, and so do more than 20 sentences left over, beside the parts. Each sentence of his is quoted by a part or is a part of its own, marked as not listed by the model; no list of words decides that it asks for nothing. Neighbours that read like no ask or fault share one part, a line for each. The next run writes down what the prompt hook missed, once, and what he typed into a worker's terminal, whose first prompt alone is its brief, also when an agent's label or note made it no words of his (bin/ask_audit.test.py HisMessageIsWrittenDownWhenHeTypesIt).",
+            "The sender of a message that is one whole paste is read inside the paste, and his own text in a paste stays his. A merge he ordered himself, with the hold or after it, ends the hold; any other merge of the held pull request breaks it (bin/ask_audit.test.py TwoWrongMarks).",
             "It merges, spends and answers nothing and writes to no person. His words stay in state/auditor on this machine, never in the repo.",
             "A config landing reopens each clause its commits name and picks the two working rows read longest ago; only a marked reading after it closes one, a pass or fail names the event time, not seen yet names a date within 14 days, the session that drafted the landing is refused, and a fail on a worked row names the landings between the two looks (bin/ask_audit.test.py AfterALanding).",
         ],
@@ -2600,6 +2613,14 @@ CONTRACTS: dict[str, dict] = {
             "Reconcile agent status never mints work: project only unreconciled typed asks by stable ask ids; a recorded verdict adds no second obligation. Keep explicit timed clauses and unlinked human blockers. Project referenced ids onto existing items. Fold reports into one PR next step; later blocks cannot revive superseded reports. Retain post-deploy work (bin/observed_progress.test.py).",
             "Infrastructure session wakes create no ask debt, including old recorded wake entries. Genuine unreconciled asks keep identical IDs in open and prompt context (bin/observed_progress.test.py).",
             "Cron wakes require matching task id, armed_session and CronList inventory; event listeners require a live process birth fingerprint and expiry; quota wakes require this session's pending checkpoint and native armed timer.",
+            "Every open row has an owner, a next check, a deadline and what proves it: whoever writes it, shaped() fills what is missing by kind and keeps what was given (bin/obligations.test.py promise_records_contract).",
+            "A later reply of the same chat closes a promised merge when it states that this pull request is merged or live, and a promised look when it states a result of it in use; its sentence is the proof. A plan, an ask, a quote, another pull request, a bare number, a claim, a proof that fits two and a promise with a second act close nothing; without a pull request it closes by hand. Another time for the same promise moves its check and deadline and is kept in the record (promise_records_contract).",
+            "A reply's \"I'll <act>\" with a time or an event becomes one record of that chat at Stop, said in one line, when it names a pull request, a message to a person or a time six hours away; nearer news is neither recorded nor asked about; the same promise in other words, one added by hand or one a scheduled task has makes no second. An act that cannot be read is asked about; a question, a quote, a heading, a past read and what waits for Simon's own word are no promise. A delegated worker writes none (promise_records_contract).",
+            "close refuses a claim that it is done, for every kind, and a merge as proof of what comes after it; \"withdrawn: <why>\" is its own state. A merge closes only what the merge itself was, in the reconcile, the view and a close by #N alike (promise_records_contract).",
+            "The record of an owner that is proven gone moves to the lead of the area it worked in, else to the Orchestrator; an inventory that cannot be read moves nothing. One past its deadline shows to its owner, and 30 min later once to its lead, in the one summary a lead gets per pass (promise_records_contract).",
+            "His prompt starts the listing of its parts in a process of its own and waits for nothing; only the installed config starts it, with his text, so the file of a new chat need not be there. A message that meets a busy store waits in a file beside it and the next prompt or pass takes it in, once. A part closes only on a receipt younger than his message: a merged pull request, a commit on main, the link of a sent Slack message or GitHub comment, a reply of the chat he asked or of the row's owner, or his own later word (3 words or his whole message), each with one sentence of its own on what it shows for this part; the store ignores any other close. Only what the model did not list closes as no ask, with all its sentences shown; split takes one of them out as a part of its own that needs a receipt. The next daily list shows each close beside his words. A bare merge order closes with its merge. A reply that holds the words of a question closes nothing: the question is marked perhaps answered, stays open and is shown to its chat with the link of that reply (bin/obligations.test.py forward_list_contract).",
+            "dropped counts and names the parts of his messages over 24 hours old with no living owner or no movement; handing a row on is no movement, a block is one only with a named owner that lives and a new next step and never twice in a row, and what waits for a named event is left out. What waits for him has its own number, only while the question put to him that it names is open; --owner simon alone stays dropped. What a reply perhaps answered, and how many asks from before the first listed message are read by hand, stand in lines of their own. The daily list and records carry the number, goal 0 (bin/obligations.test.py forward_list_contract).",
+            "records counts open rows without an owner, without a deadline or past it, and closes without proof; --fill gives old rows their parts from the day it runs, spread over a week, is no progress for them, and --dry-run writes nothing (promise_records_contract).",
             "A conditional promise (add --after merged:#N or deployed:#N, or conditional wording naming a PR) waits until every named PR merged or a matching merged/deployed event, then is OVERDUE until closed with evidence; its PRs merging never drop it. event accepts --pr, --sha and --root. Every message Simon typed that Claude Code routed into a running subagent becomes a t1 obligation of the parent session once, with its trigger; relayed records a relayed ask as confirmed from his typed words in the session, its subagents or sibling sessions of the last 48 h, else marked to confirm (bin/obligations.test.py conditional_promise_contract, the 17 Dec replay).",
         ],
     },
@@ -2611,6 +2632,7 @@ CONTRACTS: dict[str, dict] = {
             "A merge order whose claim was handed out and never launched for 10+ minutes, with no movement for 30 minutes, is relaunched (work_queue.py launch --claim) and printed first as ORDER NOT MOVING #N (age) -> action; an uncertain launch gets a verified-absence reclaim (bin/ask_watch.test.py MergeOrder, the 21 Dec #2561 replay).",
             "An open ask whose queue row vanished, finished or was marked done without the obligation closing on evidence is re-opened or recreated at high priority in the merge lane; a held queued row is promoted and its hold cleared (bin/ask_watch.test.py MergeOrder, NonPrAsk).",
             "A typed non-PR ask with no live owner past 60 minutes (2x its ETA when set) is queued as ob <id> and printed as ASK NOT MOVING; a chat question, a 4-word ask or a reply naming no task of its own is surfaced for the orchestrator's reply, never handed to a worker, and every ask brief names its source session, owner and time; human-only (simon/blocked) asks are never relaunched (bin/ask_watch.test.py NonPrAsk).",
+            "Merge orders are read before all other asks, so the parts of his messages never push one off the 8 lines (bin/ask_watch.test.py test_the_parts_of_his_messages_never_push_an_order_off_the_list_and_start_no_worker).",
             "A live worker, an armed auto-merge or merge-queue entry, a merged PR, or any change in the ask's fingerprint means no line; at most 3 repairs per check, newest first, 8 lines shown, and asks over 24 h old are counted for triage instead of relaunched (bin/ask_watch.test.py).",
             "An unreadable terminal inventory never reads as a dead owner, and a held subscription quota repairs nothing (work_queue.py cmd_check).",
             "The advice fits the ask: a row that names what it waits for is told and never started again, a remark that explains a word of his is for the reply, only a merge order gets a bare fix command, and a row on hold in the merge lane is printed as held, never as stuck (bin/ask_watch.test.py NonPrAsk, bin/work_queue.test.py test_a_held_row_in_the_merge_lane_is_no_stuck_work).",
@@ -4234,9 +4256,10 @@ CONTRACTS: dict[str, dict] = {
             "Reject missing outcome/observe, old or duplicate log offsets, incomplete records and test/replay receipts; close only after declared consecutive real observations. A failure resets the count and reopens, including after success; preserve observation history for per-ask before-close and recurrence SLIs.",
             "Config landing requires Outcome and Observe fields and creates a private activation record; confirmed live worker starts advance real Linux windows; reservations alone do not count. Event-driven scans and nightly deadline checks write reopened lessons to the existing learning input, without new daemons or supervisor-ledger edits.",
             "Issue one actionable Stop correction for unchanged missing proof; skip native continuations, negated completion and explicit pending verification. Preserve unobserved verdicts and closure KPIs; new missing asks or failures surface again (outcome_verification.test.py).",
-            "Park human or external dependencies with owner, trigger, next observation and evidence; pause their deadline without granting proof or approval. Resume on event evidence with a fresh baseline; real failures reopen during waits (outcome_verification.test.py).",
+            "Park human or external dependencies with an agent role or area as owner, a date to look again, trigger, next observation and evidence; pause their deadline without granting proof or approval. Resume on event evidence with a fresh baseline; real failures reopen during waits (outcome_verification.test.py).",
             "Exclude complete pending parked records from missing-proof Stop debt on the first post-park turn. Keep unobserved KPIs unchanged; incomplete waits, resumed work and reopened failures remain actionable. Replay all 36 parked asks (outcome_verification.test.py).",
             "Count recorded dependencies at Stop from the session transcript: a delivered hc send that says forward and quotes the ask registers it owned by the target and parks it on that report; a live background task started after the ask, or a silent worker launched for it or named in the reply, holds it for that Stop only. Status pings, undelivered sends, ended tasks and reported workers keep it flagged; park and register --park take an ask id in one call (outcome_verification.test.py).",
+            "No row stays past its date in silence: each lead gets its own once a day in one list, with the rows of ended owners; a row that names no result can't be registered, and an old one closes as unnamed, counted apart and never as a pass; a check without enough readings says whether no real case came or its log holds no such event (bin/outcome_verification.test.py PastTheirDate).",
             "A live config landing writes its behaviour check on its own outcome row: the clause ids of its Clause: lines, each with the event its Observe: line waits for, and the drafting session; reading it never stops a landing and a failure to write it is a finding (bin/outcome_verification.test.py LandingBehaviourCheck).",
         ],
     },
@@ -4295,6 +4318,7 @@ CONTRACTS: dict[str, dict] = {
             "Each number comes from what reached him through the parser that owns it: reply_shape, bare-reference-guard, kpi, decision_ledger and the placement rows (bin/noticed.test.py).",
             "Which replies missed is kept for 14 days beside the log, mode 600: time, chat, length and items, never his words or the reply (bin/noticed.test.py). The first prompt of a chat that another chat started is not his, what he types there later is (bin/reply_shape.test.py).",
             "Answers to him hold only with at most one in ten over 120 words and a median of 60 or less; reports he asked for and replies to agents are not counted (test_answers_to_him_are_held_to_their_length_and_their_median).",
+            "The open records of every store are one line with its four parts (test_the_records_of_every_store_are_one_line).",
             "A source that cannot be read is said so and is a miss, never a zero (test_a_source_that_cannot_be_read_never_counts_as_good).",
             "breaches names the misses and holding the results within their limit on a day not older than two, so a rule about the replies is proven by a count or not at all (bin/noticed.test.py).",
             "An item is missing its link only when it had none on his screen: the saved text never holds a link the display hook added (test_a_link_added_on_his_screen_is_no_missing_link).",
@@ -4893,22 +4917,66 @@ CONTRACTS: dict[str, dict] = {
             "Denies a parentless agent launch (herdr-app do space.new or tab.new whose argv starts claude or codex, and hc run --no-parent of one) and points to worker_launch.py, so every agent-launched terminal nests under its launcher in Herdr; passes hc run without --no-parent, worker_launch.py, shell-only spaces and HERDR_TOP_LEVEL=simon-asked.",
         ],
     },
-    "hooks/ready-claim-guard.py": {
-        "mission": "Simon hears a PR is ready only when its ship evidence covers that head and tier.",
-        "purpose": "PreToolUse Bash guard: a `hc send` merge hand-back (`ready: merge #N at <sha>`, `queue #N at <sha>`) "
-                   "passes only when this session's ledger holds a newest gate PASS at that exact head, at or above the "
-                   "highest tier the branch's records name; `verify <sha> --ledger <file|->` gives the orchestrator the "
-                   "same verdict on a worker's ledger before it relays a ready.",
+    "hooks/merge-record-guard.py": {
+        "mission": "Nothing merges on memory: the merge itself reads what was checked on exactly its commit.",
+        "purpose": "PreToolUse Bash guard: `gh pr merge`, the API merge and the GraphQL merge and queue calls of a followed "
+                   "repository pass only when bin/merge_record.py holds a PASS, or a decision for every open row, at the commit "
+                   "the command names; on worker briefs, hc send and the next prompt it advises on waits for another merge.",
         "criteria": [
-            "Denies a hand-back whose head has no gate record, a newest record that is BLOCKED or N/A, a PASS below "
-            "the tier the branch's records set, or no sha, naming the head, the record and its reason.",
-            "Passes a hand-back with a PASS at the branch's tier on that head, a ready line naming no PR, merge, gate "
-            "or PASS, and any command that is not hc send.",
-            "Reads readiness records through bin/ship_evidence.py (_session_gates, _gate_records, TIER_RANK), "
-            "the shared reader for readiness reports.",
-            "Advises on wait-for-merge text in Agent/Task/native worker briefs, hc send hand-backs and next-input context; approved or queued dependency code is integrated immediately, while undecided design waits name the decision. Readiness denials remain unchanged.",
-            "Replays the 2026-12-10 hand-backs (#2076 BLOCKED standard, #2036 PASS light, #2057 CI red) in "
-            "hooks/ready-claim-guard.test.py.",
+            "Holds a merge with no landing-gate result, an open row, a newest stage record that is BLOCKED, a PASS below the tier the branch's "
+            "records set, or no full commit, with one short text: what is open and the one command that records it.",
+            "Passes, without a word, a PASS or a fully waived FAIL at that commit, a merge of a repository nobody follows here, and "
+            "text that only mentions a merge; a command that is no merge costs one text search and reaches no service.",
+            "A clause accepted after the PASS holds the merge where the branch is checked out here at that commit.",
+            "With his signed order for that pull request, a missing, unreadable or open record, a lower tier or a failure on files outside money, "
+            "access and data lets the merge through with one line, one merge-note row and one open row of the pr-checks area; without that order nothing changes.",
+            "The changed files decide first: only where they touch money, access or data (value_files in bin/pr-landing-gate.py) does a seen "
+            "failure, an open finding or a missing result hold his order; the name of a row alone never does and goes out as an alert. Files "
+            "nobody can read hold it with one command. HIS_ORDER_HOLDS in bin/merge_record.py set to False makes each of these holds a note, "
+            "an alert in it and a row due at once.",
+            "His order waits only for what a record says: the condition the intake wrote on its row (the checks, met by the PASS on the commit, "
+            "or free words) and every other pull request he puts before this one by number, met by its merge; numbers in an order nobody can read wait for the PASS, with an alert. "
+            "A phrase of the closed list in bin/decision_ledger.py (as soon as possible, even if the checks fail, a next step after the deploy) is none when only plain "
+            "words of the order stand beside it; behind a row that says now, a condition only a pattern finds is an alert.",
+            "His newest order for the pull request decides, whatever an older one says; a relayed copy is no newer one.",
+            "An order counts for the repository its link names, else a followed one he calls by name, else the project of the message, and from "
+            "whichever folder the merge runs: the ledgers of all followed projects are read.",
+            "Each hold on his order leaves one merge-order-held row (number, commit, order, reason, files, seconds) and, once per commit and reason, a row "
+            "of the config lead that is due at once; the merge, once GitHub shows it, closes that open row and is its reason.",
+            "With or without a PASS here it reads the other machines' records at once, 5 s at most, none at rest on his order; the newest result "
+            "wins, a machine that gave no answer is named, also when the PASS lets the merge through, and proves nothing.",
+            "One deadline of 10 s covers every pull request and machine of the command, and what has no limit of its own is cut off at 12 s: the "
+            "answer is always a decision, with a merge-record-late row where a machine gave none in time.",
+            "Reads `ssh`, `hc run`, `hc exec`, `bash -c`, `-Ro/n` and a GraphQL query file like the command itself; a `$` in the "
+            "repository or number is refused with the words to write it out. The API merge of a branch into main is one too. A merge in a script, an alias, a program or a heredoc fed to a shell is not seen, and the file says so.",
+            "A crash, an exit of a part included, lets the merge through and leaves one merge-record-crash row (time, repository, number, error class); the daily count names it.",
+            "Advises on wait-for-merge text in Agent/Task/native worker briefs, hc send hand-backs and next-input context; approved or queued dependency code is integrated immediately, while undecided design waits name the decision. The advice never denies.",
+            "Replays the 2026-12-10 hand-backs (#2076 BLOCKED standard, #2036 PASS light, #2057 CI red) as merges in "
+            "hooks/merge-record-guard.test.py.",
+        ],
+    },
+    "bin/merge_record.py": {
+        "mission": "What was checked and what was left open on purpose stand in one place, so nobody has to remember either.",
+        "purpose": "The one owner of state/landing-gates.jsonl: rows per pull request and exact commit from bin/pr-landing-gate.py "
+                   "(missing rows by name, both readers' verdicts, what his order waived) and hooks/intent-ledger.sh gate (tier, stages); "
+                   "the judgement a merge and the daily count read; `show`, `waive` and `take`.",
+        "criteria": [
+            "The newest landing-gate run on the commit has to pass, and an open stage result beside it stays open; no stage row replaces "
+            "that run or hides its FAIL, and a plain N/A takes nothing away. A waiver covers only the row texts it names, at its own commit.",
+            "A waiver of his counts only with the id of his signed order for that pull request, read in the decision ledger when the merge "
+            "comes; a sentence in a reason is none.",
+            "What was seen to fail is never left open: the gate marks such rows where it builds them (Seen) on the whole text, before the "
+            "cut; a row without marks, or a stage reason that says more than `Not run: <stages>`, counts the same.",
+            "A line torn or misshapen on this commit is an open row until a newer landing-gate run; it crashes nothing.",
+            "`waive --owner` needs his logged merge order for that pull request and commit and covers only what such an order covers; "
+            "any other decision is the live Orchestrator's of the repository's profile, read from the live terminals, and never covers a row "
+            "of money, access or data (NO_AGENT_ROWS in bin/pr-landing-gate.py).",
+            "An area lead, a reviewer, a worker, a chat without a role and the session that recorded the FAIL are refused with who can "
+            "decide; roles that cannot be read write no waiver, and neither does a terminal id whose live session is another one or cannot be read.",
+            "`take` copies PASS and FAIL rows of that commit from a worker's machine over `hc file read`; a machine at rest on his "
+            "order or ruled out is not contacted, and the text says so.",
+            "bin/ask_audit.py counts merges by this record from the push that brought it, by what stood there when they merged, and "
+            "names the ones without it; earlier merges keep their count (bin/ask_audit.test.py).",
         ],
     },
     "bin/agents-link.sh": {
@@ -5032,6 +5100,7 @@ CONTRACTS: dict[str, dict] = {
             "A PR close-replaced cannot close stays open with one note naming the reason and is tried again at the next merge; the merge result never waits for it or fails with it (bin/decision_ledger.test.py test_a_failed_closure_never_reaches_the_merge).",
             "A bound unsuperseded merge decision is surfaced on each prompt with the merge-with-pinned-head instruction; running the merge on that PR marks it queued, never executed, and it remains pending until GitHub reports MERGED; prompt intake follows each queued merge: GitHub MERGED marks it executed, CLOSED carries it to its replacement or else cancels it, and an open PR with no merge-queue entry (ejected) puts it back to pending and blocks once asking for the re-queue (bin/decision_ledger.test.py case 6).",
             "An explicit typed order naming PRs (bin/typed_messages.py explicit_order) is logged with no model step, one decision per PR, condition when_ready for 'if ready' / 'when you're done' and now otherwise, with the PR's head at that moment; questions (a clean repeat such as 'i said merge #N what's stopping you?' excepted), negations and non-orders ('make #N merge ready', 'merge main into #N') log nothing (bin/decision_ledger.test.py case 7b).",
+            "Every merge order carries its repository: the one its link or owner/name#N names, else a followed one he calls by name, else the project of the message, empty when his links name two; a pull request named only as what another one waits for is no order (hooks/merge-record-guard.test.py WhatHisWordsSay).",
             "A typed leaning to merge a PR (bin/typed_messages.py leaning, from a closed word list) with no explicit order is logged with no model step, condition 'once his question is answered in favour' when the message asks something, which the surfaced order spells out, else now; another person's view, a condition, a delay, a negation, a later sentence taking it back and a hold log no merge (bin/decision_ledger.test.py test_a_leaning_is_his_word_and_his_question_the_only_condition).",
             "A merge word naming no PR ('merge v', binds_nothing) is never logged or bound; a typed retraction ('i didn't tell you to merge ...') cancels the orders for each PR it names, or with none named every decision from the newest inferred merge prompt, never an explicit 'merge #N'; an armed auto-merge counts as queued and a run whose timeline shows no queue entry since it ran goes back to pending with no re-queue demand (bin/decision_ledger.test.py order_binding, the 8 Dec 'merge v' sequence).",
             "A decision-extract that timed out or failed on a message holding a merge verb (no explicit order, not a "

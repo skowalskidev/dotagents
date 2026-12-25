@@ -142,6 +142,7 @@ class Repo:
                    AGENT_LAND_POST_MERGE="off", AGENT_LAND_QOS="off", AGENT_LAND_SUITE_HOST="local",
                    AGENT_LAND_PRELAND="full")
         env.pop("HC_TERMINAL_ID", None)
+        env["PYTHONDONTWRITEBYTECODE"] = "1"  # the detached observation outlives a case: its cache files met the clean-up of this home
         env.update(extra)
         return env
 
@@ -1597,6 +1598,32 @@ def test_his_words_in_a_commit_body_hold_no_private_name():
         check(len(said("light the lamps of the baker", "a customer")) == 1, "rule words: a refusal of the second reader passed")
 
 
+def test_a_quote_of_a_rule_is_no_private_detail():
+    with tempfile.TemporaryDirectory() as tmp:
+        repo, root, base, commit = rule_repo(tmp)
+        overlay = Path(tmp) / "identity.json"
+        overlay.write_text(json.dumps({"privateNames": ["Moon-Bakery"]}))
+        new = OLD_RULES.replace("before nine", "before ten") + NEW_RULE
+        lines = {'the new rule': 'Source: rules/a.md: read 2026-01-03, he wrote no word for "DO light every lamp at dusk"',
+                 'the rule before': 'Source: rules/a.md: read 2026-01-03, he wrote "DO empty the bins on Monday before nine."',
+                 'another file': 'Source: rules/a.md: read 2026-01-03, he wrote "DO sweep the yard on Friday morning."',
+                 'his own words': 'Simon\'s words, 2026-01-03, for rules/a.md: "DO light every lamp at dusk"',
+                 'a word more': 'Source: rules/a.md: read 2026-01-03, he wrote "DO light every lamp at dusk for the baker"',
+                 'a name': 'Source: rules/a.md: read 2026-01-03, he wrote "DO light every lamp of moon bakery at dusk"'}
+        for name, line in lines.items():
+            git(root, "reset", "-q", "--hard", base)
+            commit(line, {"rules/a.md": new.replace("every lamp at dusk", "every lamp of moon bakery at dusk") if name == 'a name' else new})
+            asked = []
+            with patch.dict(os.environ, AGENT_IDENTITY_FILE=str(overlay)):
+                found = mod.rule_words_missing(root, base, "HEAD", reader=lambda quotes: asked.extend(quotes) or "a private detail")
+            if name.startswith('the '):
+                check(not found and not asked, f"rule quote, {name}: {found} {asked}")
+            elif name == 'a name':
+                check(len(found) == 1 and "known private name" in found[0] and not asked, f"rule quote, {name}: {found} {asked}")
+            else:
+                check(len(asked) == 1 and len(found) == 1, f"rule quote, {name}: it was not read: {found} {asked}")
+
+
 def test_a_landing_with_a_wordless_rule_is_refused():
     with tempfile.TemporaryDirectory() as tmp:
         repo, root, base, commit = rule_repo(tmp)
@@ -2193,6 +2220,12 @@ def test_quotes_land_as_text_without_private_details():
             check(len(errors) == 1 and 'known private name' in errors[0] and name not in errors[0] and not asked,
                   f'a known private name is refused without printing it: {errors}')
         check(land('\nSimon: "the button of [product] sits in the wrong place"\n')[0] == [], 'the generic word passes')
+        short = '\nClose it with "no ask". DO answer him in the same reply, "ok" never does. Simon: "make the button blue on every page"\n'
+        check(land(short) == ([], [('config-quote-private', {'quotes': ['make the button blue on every page']})]),
+              f'a short quote hides no long one, and the rule between two quotes is no quote: {land(short)}')
+        errors, asked = land('\nClose it with "no ask". DO show the page of moon bakery in the reply, "ok" never does.\n')
+        check(len(errors) == 1 and 'known private name' in errors[0] and not asked, f'a known name between two quotes is still refused: {errors}')
+        check('make it 5 inches wide on every page' in str(land('\nA 5" part. Simon: "make it 5 inches wide on every page"\n')[1]), 'a mark without a partner hides nothing')
         run('reset', '-q', '--hard', base)
         rule.write_text(old_words.replace('Moon Bakery', 'a customer'))
         masked = 'Reworded: rules/a.md | wrong: it named a customer | "about %s that" -> "about a customer that"'
@@ -2288,6 +2321,162 @@ def test_instruction_sentences_preserve_whole_obligations():
         check(bool(ct.line_problems({'rules/a.md':'Merge a green PR yourself.'}, {'rules/a.md':prefix+'Merge a green PR yourself.'}, '')), 'a prefix turning meaning around is a changed whole sentence: '+prefix)
     check(ct.line_problems({'rules/a.md':'- Keep this sentence.'}, {'references/a.md':'Keep this sentence.'}, '') == [], 'list marks do not prevent a whole-sentence move')
     check(ct.sentences('Run ``one.` two.`` now. Stop.') == ['Run ``one.` two.`` now.', 'Stop.'], 'matching code-mark width protects inner punctuation')
+
+
+def rule_map_repo(tmp):
+    """A small invented config with a map that fits it."""
+    sys.path.insert(0, str(SCRIPT.parent))
+    import config_text as ct
+    root = Path(tmp)
+    roles = {'orchestrator': 'lead', 'worker': 'hand'}
+    pages = {
+        'CLAUDE.md': '# Index\n\nRead the rules.\n',
+        'rules/a.md': '# A\n\n## Boats\n\n**DO** tie the boat to the north pier. TEST: the rope\nholds.\n\n- DON\'T sail in fog.\n'
+                      '\nPack these:\n- a lamp\n- a map\n',
+        'rules/b.md': '# B\n\nDO ask before paying for a ticket.\n',
+        'KPIS.md': '# K\n\nA plain sentence about speed.\n\n- DO measure the wait.\n',
+        'references/boats.md': '# Boats\n\n## Tie a boat\n\nWith a rope.\n',
+        'hooks/fog.py': '',
+        'contracts/agent_roles.json': json.dumps({'roles': [{'role': r, 'skill': s} for r, s in roles.items()]}),
+        **{f'skills/sk/skills/{s}/SKILL.md': f'---\nname: {s}\n---\n# {s}\n\nDO the work of the {s}.\n' for s in roles.values()},
+    }
+    for name, text in pages.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text)
+    classes = {'**DO** tie': dict(topic='boats', owner=['references/boats.md § Tie a boat'], needed_by=['worker'], step='build'),
+               '- DON\'T sail': dict(topic='boats', owner=['rules/a.md'], enforced_by='hooks/fog.py', needed_by=['worker'], step='build', part=True)}
+    rows = []
+    for line in ct.rule_lines(root):
+        given = next((c for start, c in classes.items() if line['text'].startswith(start)), {})
+        rows.append({**{k: line[k] for k in ('file', 'text', 'hash')}, 'topic': 'money' if line['file'] == 'rules/b.md' else 'rest',
+                     'owner': [line['file']], 'enforced_by': 'nothing', 'needed_by': ['all'], 'step': 'start', **given})
+    ct.write_rule_map(root, {'rest': 'r', 'boats': 'b', 'money': 'm'}, ['money'], rows)
+    return ct, root
+
+
+def test_the_rule_cutter_covers_every_byte_of_a_page():
+    sys.path.insert(0, str(SCRIPT.parent))
+    import config_text as ct
+    page = ('---\nname: x\n---\n# Title\n\n## Part\n\n**DO** one thing. DON\'T do\nthe other. TEST: both hold.\n\n'
+            'Say `DO nothing` and "stop. DO it" here. DO-led too.\n\nTake:\n- a\n- b\n\nLong list:\n- DO c\n- d\n\n```\n- DO not cut\n\ncode\n```\n')
+    rows = ct.rule_units(page)
+    check(sum(r[3] for r in rows) + len('---\nname: x\n---\n') == len(page.encode()), f'bytes got lost: {rows}')
+    check([(r[1], r[2]) for r in rows] == [
+        ('do', '**DO** one thing.'), ('dont', "DON'T do the other."), ('test', 'TEST: both hold.'),
+        ('text', 'Say `DO nothing` and "stop. DO it" here. DO-led too.'), ('text', 'Take: - a - b'), ('text', 'Long list:'),
+        ('do', '- DO c'), ('text', '- d ``` - DO not cut code ```')], f'rules cut wrongly: {rows}')
+    check([r[0] for r in rows] == [8, 8, 9, 11, 13, 17, 18, 19], f'line numbers: {rows}')
+
+
+def test_a_rule_without_a_row_is_refused_and_one_command_repairs_the_map():
+    row = lambda ct, root, start: next((r for r in ct.read_rule_map(root)[2] if r['text'].startswith(start)), None)
+    kind = lambda r: {k: v for k, v in r.items() if k not in ('file', 'text', 'hash')}
+
+    def case(change, name='rules/a.md'):
+        """(problems before, what the refresh says, problems after, the reader) of one edit to a page."""
+        path = root / name
+        path.write_text(change(path.read_text()))
+        before = ct.rule_map_problems(root)
+        return before, ct.refresh_rule_map(root), ct.rule_map_problems(root)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        ct, root = rule_map_repo(tmp)
+        check(ct.rule_map_problems(root) == [] and ct.refresh_rule_map(root) == [], 'a map that fits its pages has nothing to say')
+        check(not any('plain sentence' in r['text'] for r in ct.read_rule_map(root)[2]), 'an unmarked line of KPIS.md is no rule')
+        tie, fog = kind(row(ct, root, '**DO** tie')), kind(row(ct, root, "- DON'T sail"))
+
+        before, said, after = case(lambda t: t.replace('pier. TEST: the rope\nholds.', 'pier. TEST:\nthe rope holds.'))
+        check(before == [] and said == [], f'new wrapping is no change: {before} {said}')
+
+        before, said, after = case(lambda t: t.replace('the north pier', 'the south pier, twice'))
+        check(any('rules/a.md:5: no row for' in e for e in before) and any('gone' in e for e in before), f'a changed line went unseen: {before}')
+        check(after == [] and kind(row(ct, root, '**DO** tie the boat to the south')) == tie and len(said) == 1 and 'new words' in said[0],
+              f'changed words keep their class: {said} {after}')
+
+        before, said, after = case(lambda t: t.replace('sail in fog', 'sail in thick fog'))
+        check(kind(row(ct, root, "- DON'T sail in thick")) == fog and 'check that hooks/fog.py still acts on it' in said[0], f'{said}')
+
+        before, said, after = case(lambda t: t + '\nDO count the passengers.\n')
+        new = row(ct, root, 'DO count')
+        check(len(before) == 1 and after == [] and new['read'] is False and new['needed_by'] == ['all'] and new['enforced_by'] == 'nothing'
+              and new['owner'] == ['rules/a.md'], f'a new rule goes to everybody and claims no check: {new} {before}')
+        check(ct.show_rule_map(root, 'unread')[0].startswith('1 '), 'a row nobody read is counted')
+
+        words = "- DON'T sail in thick fog.\n"
+        (root / 'rules/b.md').write_text((root / 'rules/b.md').read_text() + '\n' + words)
+        before, said, after = case(lambda t: t.replace(words, ''))
+        moved = row(ct, root, "- DON'T sail")
+        check(before and after == [] and moved['file'] == 'rules/b.md' and kind(moved) == {**fog, 'owner': ['rules/b.md']} and 'moved' in said[0],
+              f'a moved line keeps its class: {moved} {said}')
+
+        before, said, after = case(lambda t: t.replace('DO count the passengers.\n', ''))
+        check(len(before) == 1 and after == [] and row(ct, root, 'DO count') is None, f'a removed line leaves no row: {before}')
+
+        path = root / ct.RULE_MAP
+        mine = path.read_text()
+        line = next(x for x in mine.splitlines() if '**DO** tie' in x)
+        other = line.replace('south pier', 'west pier').replace(row(ct, root, '**DO** tie')['hash'], '0' * 12)
+        path.write_text(mine.replace(line, '<<<<<<< HEAD\n' + line + '\n=======\n' + other + '\n' + line + '\n>>>>>>> theirs'))
+        said = ct.refresh_rule_map(root)
+        check(ct.rule_map_problems(root) == [] and path.read_text() == mine and len(said) == 1, f'a merge conflict is one command: {said}')
+
+        before, said, after = case(lambda t: t.replace('## Tie a boat', '## Tie up a boat'), 'references/boats.md')
+        tied = row(ct, root, '**DO** tie')
+        check('no section "Tie a boat"' in before[0] and after == [] and tied['owner'] == ['references/boats.md § Tie up a boat'] and tied['read'] is False,
+              f'a renamed section: {before} {tied}')
+        (root / 'references/boats.md').write_text('# Boats\n')
+        (root / 'references/ropes.md').write_text('# Ropes\n\n## Tie up a boat\n')
+        ct.refresh_rule_map(root)
+        check(row(ct, root, '**DO** tie')['owner'] == ['references/ropes.md § Tie up a boat'], 'a section moved to another page')
+        (root / 'hooks/fog.py').unlink()
+        check('no file hooks/fog.py' in ct.rule_map_problems(root)[0], 'a check that is gone enforces nothing')
+        ct.refresh_rule_map(root)
+        gone = row(ct, root, "- DON'T sail")
+        check(ct.rule_map_problems(root) == [] and gone['enforced_by'] == 'nothing' and 'part' not in gone and gone['read'] is False, f'{gone}')
+
+
+def test_the_rule_map_shows_owners_and_what_a_role_never_needs():
+    with tempfile.TemporaryDirectory() as tmp:
+        ct, root = rule_map_repo(tmp)
+        topics, always, rows = ct.read_rule_map(root)
+        lead, hand = (ct.never_needed(root, ct.mapped_rules(root), r) for r in ('orchestrator', 'worker'))
+        check([r['text'][:10] for r in lead] == ['**DO** tie', "- DON'T sa"] and hand == [], f'{lead} {hand}')
+        check(ct.show_rule_map(root, role='orchestrator')[0].startswith('2 rules, '), 'the bytes a role never needs')
+        rows[0]['owner'], rows[1]['owner'] = [], ['rules/a.md', 'rules/b.md']
+        ct.write_rule_map(root, topics, always, rows)
+        check([ct.show_rule_map(root, k)[0].split()[0] for k in ('without-owner', 'two-owners', 'unenforced', 'part')]
+              == ['1', '1', str(len(rows) - 1), '1'], 'the counts of the reader')
+        for key, value, why in (('topic', 'cats', 'unknown topic'), ('step', 'lunch', 'unknown step'), ('needed_by', ['cook'], 'unknown role'),
+                                ('needed_by', [], 'unknown role'), ('owner', ['references/none.md'], 'no page'), ('enforced_by', 'hooks/none.py', 'no file')):
+            broken = [dict(r) for r in rows]
+            broken[1][key] = value
+            ct.write_rule_map(root, topics, always, broken)
+            problems = ct.rule_map_problems(root)
+            check(len(problems) == 1 and why in problems[0], f'{key}={value}: {problems}')
+        broken = [dict(r, needed_by=['worker']) if r['topic'] == 'money' else r for r in rows]
+        ct.write_rule_map(root, topics, always, broken)
+        check(any("belongs in every role's start text" in e for e in ct.rule_map_problems(root)), 'a money rule left a start text')
+        ct.write_rule_map(root, topics, always, rows[1:])
+        result = subprocess.run([sys.executable, str(SCRIPT.parent / 'config_text.py'), 'map', '--check', '--root', str(root)], capture_output=True, text=True)
+        check(result.returncode == 1 and 'config_text.py map --refresh' in result.stderr, f'the refusal names the one command: {result}')
+        log = Path(tmp) / 'log.jsonl'
+        refresh = lambda to: subprocess.run([sys.executable, str(SCRIPT.parent / 'config_text.py'), 'map', '--refresh', '--root', str(root)],
+                                            capture_output=True, text=True, env={**os.environ, 'AGENT_ORCHESTRATOR_LOG': str(to)})
+        result = refresh(log)
+        check(result.returncode == 0 and ct.rule_map_problems(root) == [], f'the command repairs it: {result}')
+        row = json.loads(log.read_text())
+        check((row['t'], row['problems'], row['new'], row['unread'], row['rules']) == ('rule-map', 0, 1, 1, len(rows)), f'the counts of a refresh: {row}')
+        size = log.stat().st_size
+        check(refresh(log).returncode == 0 and log.stat().st_size == size, 'a refresh that changed nothing logs nothing')
+
+
+def test_a_log_that_cannot_be_written_never_stops_the_refresh():
+    with tempfile.TemporaryDirectory() as tmp:
+        ct, root = rule_map_repo(tmp)
+        (root / 'rules/a.md').write_text((root / 'rules/a.md').read_text() + '\nDO count the passengers.\n')
+        result = subprocess.run([sys.executable, str(SCRIPT.parent / 'config_text.py'), 'map', '--refresh', '--root', str(root)],
+                                capture_output=True, text=True, env={**os.environ, 'AGENT_ORCHESTRATOR_LOG': str(root)})
+        check(result.returncode == 0 and ct.rule_map_problems(root) == [], f'a log that is a folder stopped the command: {result}')
 
 
 def test_reworded_records_ignore_unprotected_files():
@@ -2414,11 +2603,13 @@ def in_parts(cases):
 
 def main():
     tests = [test_a_kpi_line_names_all_ten_only_on_work_written_under_the_rule, test_a_change_to_the_open_asks_check_needs_its_saved_cases, test_the_preview_runs_the_added_package_gate_too, test_quotes_land_as_text_without_private_details, test_config_text_preserves_words_over_the_whole_landing_range, test_instruction_sentences_preserve_whole_obligations, test_reworded_records_ignore_unprotected_files, test_record_suggestions_are_exact_complete_and_unapproved,
-             test_diff_preflight_names_missing_receipts, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_mainstream_landing_logging_failure_is_isolated, test_acceptance_requires_named_pass_not_only_suite_exit_zero, test_mainstream_receipt_and_upfront_inventory_are_required, test_landing_requires_bounded_outcome_and_observe_fields, test_a_first_failure_keeps_what_it_said_when_the_rerun_passes, test_a_suite_on_another_machine_keeps_its_lock_while_it_works, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_that_adds_a_part_needs_a_glossary_row, test_every_kind_of_new_name_is_judged_and_only_new_ones, test_the_shipped_glossary_has_a_term_a_meaning_and_a_source_per_row, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_a_code_landing_without_a_reuse_table_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_a_green_landing_starts_the_restarts_and_never_waits_or_fails_for_them, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks, test_a_new_rule_line_needs_his_words_or_a_source, test_rule_words_are_judged_over_the_whole_landing, test_his_words_in_a_commit_body_hold_no_private_name, test_a_landing_with_a_wordless_rule_is_refused, test_a_landing_keeps_the_clauses_a_reader_must_see,
+             test_diff_preflight_names_missing_receipts, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_mainstream_landing_logging_failure_is_isolated, test_acceptance_requires_named_pass_not_only_suite_exit_zero, test_mainstream_receipt_and_upfront_inventory_are_required, test_landing_requires_bounded_outcome_and_observe_fields, test_a_first_failure_keeps_what_it_said_when_the_rerun_passes, test_a_suite_on_another_machine_keeps_its_lock_while_it_works, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_that_adds_a_part_needs_a_glossary_row, test_every_kind_of_new_name_is_judged_and_only_new_ones, test_the_shipped_glossary_has_a_term_a_meaning_and_a_source_per_row, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_a_code_landing_without_a_reuse_table_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_a_green_landing_starts_the_restarts_and_never_waits_or_fails_for_them, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks, test_a_new_rule_line_needs_his_words_or_a_source, test_rule_words_are_judged_over_the_whole_landing, test_his_words_in_a_commit_body_hold_no_private_name, test_a_quote_of_a_rule_is_no_private_detail, test_a_landing_with_a_wordless_rule_is_refused, test_a_landing_keeps_the_clauses_a_reader_must_see,
              test_protocol_attempts_require_complete_current_verdicts, test_reference_scope_fallback_and_foreign_outer_verdict,
              test_required_reference_expiry_retries_exact_scope_and_optional_expiry_is_observed,
              test_mixed_reference_timeout_cannot_revert_a_landing,
              test_timeout_then_one_assertion_has_no_rollback_confirmation, test_post_merge_expiry_retry_uses_original_budget,
+             test_the_rule_cutter_covers_every_byte_of_a_page, test_a_rule_without_a_row_is_refused_and_one_command_repairs_the_map,
+             test_the_rule_map_shows_owners_and_what_a_role_never_needs, test_a_log_that_cannot_be_written_never_stops_the_refresh,
              test_native_runner_separates_diagnostics_and_platform_skips_from_full_passes,
              test_post_merge_checks_pass_with_a_marshal_parent,
              test_killed_holder_releases_the_lock, test_main_change_to_the_reviewed_lines_needs_a_new_review,

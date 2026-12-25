@@ -142,6 +142,15 @@ class Scores(unittest.TestCase):
         self.assertFalse(sc.lists(case, ask("hide all limits", "Hide the limits of the 129 plan")), "another bullet")
         self.assertFalse(sc.lists(case, []))
 
+    def test_an_ask_counts_as_listed_when_its_quote_holds_half_of_the_wanted_words_at_their_place(self):
+        case = {"text": "- when they open the app the first time, read their orders and show them how much money they'd save if they buy it in one box."
+                        " i think that can be done now, show it\n- show them how much money they'd pay\n", "must_list": "show them how much money they'd save if they buy it in one box"}
+        ask = lambda quote: [{"quote": quote, "ask": "x"}]
+        self.assertTrue(sc.lists(case, ask("when they open the app the first time, read their orders and show them how much money they'd save")))
+        self.assertFalse(sc.lists(case, ask("read their orders and show them")), "two of the wanted words")
+        self.assertFalse(sc.lists(case, ask("i think that can be done now, show it")), "the next ask of the same bullet")
+        self.assertFalse(sc.lists(case, ask("show them how much money they'd pay")), "the same opening in another bullet")
+
     def test_cases_can_be_added_but_not_changed_or_removed(self):
         self.judged("missing")
         self.mark("done")

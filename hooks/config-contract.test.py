@@ -181,8 +181,8 @@ CRITERIA: list[tuple[str, str]] = [
      "A capacity-gated task whose timeout ends before its summed queue and run budget, or a foreground call past 600 s, is rewritten to a background run with the needed timeout, a 2-hour budget is denied and sent detached, and foreground calls, adequate timeouts and named-only text pass."),
     ("orchestrator-never-waits-in-the-foreground",
      "In an orchestrator session a foreground long wait (hc wait, a build, a test suite, a sleep over 10 s, a timeout over 60000 ms) is denied, the same call with run_in_background passes, and a delegated worker, a subagent and an unmarked session are unaffected; gh run watch, and gh pr checks --watch faster than every 60 s, are denied in every session and in the background too."),
-    ("ready-claim-guard-holds-worker-ready-to-the-gate-record",
-     "A worker's hc send merge hand-back is denied unless its ledger holds a gate PASS at that exact head and the branch's tier, and the orchestrator's verify command gives the same verdict on a worker's ledger."),
+    ("a-merge-reads-the-record-of-its-check",
+     "A merge of a followed repository is refused unless the one record holds, for exactly the commit it names, a PASS at the branch's tier or a decision for every open row; his own waiver is checked against his logged order, and a worker's result is taken over by the same command."),
     ("long-running-routes-state-their-platform-limit",
      "A PR changing a backfill, replay or bulk route states its run time at production volume against the platform's limit, or chunking with bounded concurrency, in a Platform limit line the landing gate requires at every tier (Deploy safety check 5)."),
     ("formatter-scope-guard-denies-whole-tree-runs-both-ways",
@@ -330,6 +330,10 @@ CRITERIA: list[tuple[str, str]] = [
     ("structure-every-rule-is-indexed",
      "Every rules/*.md and references/*.md file on disk is named in CLAUDE.md, and every file "
      "CLAUDE.md names exists. A rule nobody is pointed at is a rule nobody follows."),
+    ("structure-every-rule-has-a-row",
+     "Every rule of CLAUDE.md, rules/ and the role skills, and every marked line of KPIS.md, has one row in "
+     "contracts/rule_map.json: its topic, owner page, enforcer, readers and step, each of them real. One "
+     "command brings the rows back after an edit."),
     ("structure-rules-stay-within-budget",
      "The always-on rules/ directory stays within a total byte budget. Instruction-following decays "
      "geometrically with instruction count, so unbounded rules make every rule weaker."),
@@ -834,6 +838,12 @@ def check_structure_every_rule_is_indexed() -> None:
         for m in re.finditer(rf"`{sub}/([a-z0-9-]+)\.md`", index):
             check(m.group(1) in on_disk,
                   f"CLAUDE.md points at {sub}/{m.group(1)}.md, which does not exist.")
+
+
+def check_structure_every_rule_has_a_row() -> None:
+    result = run(["/usr/bin/python3", str(ROOT / "bin" / "config_text.py"), "map", "--check", "--root", str(ROOT)])
+    check(result.returncode == 0, "contracts/rule_map.json does not fit the pages. Run "
+          f"`python3 bin/config_text.py map --refresh` in this checkout and commit the file.\n{result.stderr[-3000:]}")
 
 
 def check_structure_rules_stay_within_budget() -> None:
@@ -2459,7 +2469,7 @@ def _declared_config_parts() -> set[str]:
     example) is not tracked config and carries no contract — only the tracked template does.
     """
     parts: set[str] = {"CLAUDE.md", "settings.json", "KPIS.md", "contracts/prompt_hooks.json", "contracts/bash_guards.json",
-                       "contracts/bash_after.json"}
+                       "contracts/bash_after.json", "contracts/rule_map.json"}
     for pattern in ("rules/*.md", "references/*.md", "output-styles/*.md", "connectors/*.json",
                     "bin/*.sh", "bin/*.py", "bin/*.zsh", "bin/*.mjs", ".githooks/*",
                     "dotfiles/remote-box-*.sh", "dotfiles/herdr-*.sh", "dotfiles/agents-*.sh",
@@ -3281,21 +3291,21 @@ def check_orchestrator_never_waits_in_the_foreground() -> None:
     check(result.returncode == 0, f"Foreground-wait guard regressions failed:\n{result.stdout}\n{result.stderr}")
 
 
-def check_ready_claim_guard_holds_worker_ready_to_the_gate_record() -> None:
+def check_a_merge_reads_the_record_of_its_check() -> None:
     settings_cmds = [h.get("command", "") for g in settings().get("hooks", {}).get("PreToolUse", [])
                      if g.get("matcher") == "Bash" for h in g.get("hooks", [])]
-    check(any(c.endswith("hooks/ready-claim-guard.py") for c in settings_cmds),
-          "settings.json must wire hooks/ready-claim-guard.py on the Bash PreToolUse matcher.")
-    result = run(["python3", str(ROOT / "hooks/ready-claim-guard.test.py")])
+    check(any(c.endswith("hooks/merge-record-guard.py") for c in settings_cmds),
+          "settings.json must wire hooks/merge-record-guard.py on the Bash PreToolUse matcher.")
+    result = run(["python3", str(ROOT / "hooks/merge-record-guard.test.py")])
     check(result.returncode == 0,
-          f"Ready-claim guard regressions failed:\n{result.stdout}\n{result.stderr}")
+          f"Merge record regressions failed:\n{result.stdout}\n{result.stderr}")
     deploy = read("references/git-pr-deploy.md")
     check("approved or queued dependency's head" in deploy and "never wait for A to land" in deploy,
           "Available approved dependency code must be integrated before its PR lands.")
     par = read("references/parallelization.md")
     check("DO dispatch a dependent adaptation immediately" in par,
           "Worker briefs must dispatch approved dependency adaptations immediately.")
-    check("### Worker ready claims" in par and "ready-claim-guard.py verify" in par,
+    check("### Worker ready claims" in par and "merge_record.py take" in par and "merge_record.py waive" in par,
           "references/parallelization.md § Worker ready claims must hold the worker rule and the orchestrator's verify step.")
 
 

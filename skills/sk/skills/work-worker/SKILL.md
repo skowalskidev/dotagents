@@ -37,6 +37,8 @@ Worker file operations: inspect exact task-owned targets before cleanup. Use lit
 
 DO delete your temporary files as soon as their data is safe, by exact path, in a command that does nothing else: `references/code-best-practices.md`, Agent-written shell.
 
+DO write a file whose text holds backticks with Edit or Write, and run its test as a command of its own. DON'T pass it through a heredoc: Claude Code's delete check can misread it, and the command is refused after two minutes.
+
 ## Finish
 
 DO run end-of-session learning using `references/session-performance.md` § End-of-session learning. Intake records a supervisor-written brief as `empty`; never write the supervisor's learning note. Verify `session_learning.py covered <session id>` before cleanup.

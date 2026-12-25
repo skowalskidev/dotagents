@@ -257,6 +257,11 @@ class Health(unittest.TestCase):
             h.obligation(self.tmp.name, 't2', issues)
             self.assertEqual(h.obligation(self.tmp.name, 't2', []), 'machine-health')
         add.assert_not_called()
+        with patch.object(obligations, 'store_state', return_value=({'machine-health': dict(previous, state='withdrawn')}, {})), \
+                patch.object(obligations, 'store_add') as add:
+            self.assertIsNone(h.obligation(self.tmp.name, 't2', []))
+            h.obligation(self.tmp.name, 't2', issues)
+        self.assertEqual(add.call_count, 1, 'a withdrawn incident that comes back is a new one')
 
     def test_heartbeat_fires_only_for_driving_session(self):
         import obligations as ob

@@ -1299,6 +1299,22 @@ Cases are added, never changed or removed.
 EXAMPLE: he asked for "more pro+" in an overnight list; an agent dropped it on its own numbers and he found out by asking again.
 TEST: `bin/ask_audit.test.py`; 40 of his asks drawn at random and judged by hand agree on at least 38, and no open one is called done.
 
+**DO close each part of his message with a receipt:** it has a row, with the chat that got it as owner, from the moment he types it
+(`ask_audit.py typed`, started by the prompt hook). A receipt is younger than his message: a merged pull request, a commit on main, the
+link of the sent Slack message or GitHub comment, `reply <session> <HH:MM>` of the chat he asked or of the row's owner, or `his word: "<3
+words or more>"`. Add `--shows "<one sentence: what it shows for this part>"`, one per id; `obligations.py close` refuses anything else.
+The next daily list shows each close beside his words: read it, and reopen a wrong one with `block`.
+**DO read a part marked "not listed by the model" as his ask first.** Each sentence of his has a row, whatever its words. One that asks for
+nothing closes with `--evidence "no ask"`; a listed part never does. Neighbours that read like no ask share one part: take an ask out of it
+with `obligations.py split <id> "<sentence>"`.
+**DO close his questions yourself when you answer them,** all of one reply in one command: `obligations.py close <id> <id> --evidence
+"reply <session> <HH:MM>" --shows "<first>" --shows "<second>"`. A reply that only shares its words is marked `perhaps answered`: it stays open until you read it.
+**DO bring "dropped" to 0:** `obligations.py dropped` names each part over 24 hours old with no living owner or no movement; the daily
+list carries it. Do it, close it, or give it an owner and a next step: `block <id> "<next>" --owner <terminal>`.
+It moves only with an owner that lives and a new next step, and a second block in a row moves nothing. One that waits for him names the open question put to
+him: `block <id> "<next>" --question <row id>`; `--owner simon` without one stays dropped.
+TEST: `bin/obligations.test.py` forward_list_contract, `bin/ask_audit.test.py` HisMessageIsWrittenDownWhenHeTypesIt.
+
 ### The plan check: one look at a plan before it starts, one at the end
 
 A check, not a role (`contracts/agent_roles.json` `checks.plan`), run by `bin/auditor.py`: a strong model with a fresh context that sees only
@@ -1358,16 +1374,28 @@ pass hands it to the live starter, else the Orchestrator (`session-reaper.py rel
 at the highest tier any record names for the branch.** A PASS records only once every CI check is green on
 that sha, so "CI green" and "gate 16/16" are never the evidence. Otherwise send
 `blocked: #N at <sha>: <what is missing>` naming the tier, the head and the failing check.
-`hooks/ready-claim-guard.py` enforces it on both channels (PreToolUse on `hc send`, Stop on the report line)
-and prints what is missing.
-**DO verify a worker's ready before relaying it to Simon,** on the worker's own ledger:
+`hooks/merge-record-guard.py` enforces it at the merge: the command passes only on a PASS, or a decision for
+every open row, at exactly the commit it names, and otherwise prints what is open. With or without a PASS here it first reads the records
+of the other machines itself (5 s at most, none that he put to rest); the newest result counts, and an unread machine is named.
+His own order for the pull request: `references/testing-strategy.md` § A merge order waives evidence-only rows.
+**DO verify a worker's ready before relaying it to Simon,** on its own machine's record (`show`, without `--on`,
+when it worked here):
 
 ```bash
-hc file read --on <machine> <worker checkout>/.context/intent-ledger.md | python3 ~/.agents/hooks/ready-claim-guard.py verify <sha> --ledger -
+python3 ~/.agents/bin/merge_record.py take --on <machine> --repo <owner/name> --pr <N> --head <full sha>
 ```
 
-Expect `PASS <tier> at <head> on <branch>` (exit 0); `NOT READY: <cause>` (exit 1) goes back to the worker,
+Expect `PASS <owner/name>#<N> at <head>` (exit 0); `NOT READY ...: <cause>` (exit 1) goes back to the worker,
 never to Simon. A Codex worker runs no Claude hooks, so this check is its only gate.
+**DO record a decision to merge with rows open where the merge reads it:** `merge_record.py waive --repo <owner/name>
+--pr <N> --head <full sha> --why "<reason>"`, with `--order <id>` when it rests on his order. Only the live
+Orchestrator of the repository's profile decides so; every other session, the one that recorded the FAIL included, is
+refused, and no agent leaves a row of money, access or data open, nor anything that was seen to fail: missing evidence can be
+decided, a failure is fixed. A terminal whose session cannot be read writes no waiver. A stage row counts as missing only when it reads `Not run: <stage>, <stage>` and nothing else.
+The landing gate has to have run on the commit; a stage PASS or N/A stands beside its result and never in its place.
+**DO write the number, the repository and the full commit out in the merge command,** also behind `ssh` or `hc run`. A merge
+inside a script, an alias or a program is not seen, so never put one there. `--owner --order <id>` is his own waiver and covers evidence rows only. TEST: the daily count
+(`ask_audit.py run`) names no merge without a record.
 TEST: every ready Simon hears names a head whose verify printed PASS that turn (the fix for 10 Dec 2026:
 "ready" for #2076 over a BLOCKED standard record, #2057 with CI red, #2036/#2065 at PASS light where standard
 was required, each a merge round trip).

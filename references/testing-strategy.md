@@ -325,6 +325,8 @@ and stop running the waived stages on that PR. The gate refuses a quote that is 
 the record covers the branch's later heads until one touches a money, auth, stored-data or native path.
 CI, required hooks, spend approval and read-only production still hold.
 TEST: every waiver record quotes words from the ledger's asks.
+**DO end the reason with `[order <id>]` when he ordered the merge:** the merge itself reads no waiver without his signed order
+for that pull request, and the landing gate still has to pass (`references/parallelization.md` § Worker ready claims).
 
 ### A merge order waives evidence-only rows
 
@@ -344,8 +346,24 @@ session's, or a verified relay), refuses while any other stage of the tier lacks
 the landing gate and CI. `bin/pr-landing-gate.py` prints those rows as WAIVED, never FAIL, once the
 order is logged.
 **DO merge an ordered PR whose last reads are all SHIP on the current head, however many review rounds it took:** the
-round-count row prints WAIVED and nobody asks him again. An open, missing or outdated read still holds it (the fix for an
+round-count row prints WAIVED and nobody asks him again. An open, missing or outdated read still fails that gate (the fix for an
 ordered PR that waited for his second word because a third pass had brought the missing second provider's SHIP, 2026-12-24).
+**DO run the merge at once on his order for that pull request, whatever the record lacks:** `hooks/merge-record-guard.py` lets it
+through with one line and one `merge-note` row when no check ran, it ran on another commit, rows are open, the tier is too low or
+a check outside money, access and data failed. The line names a failure first, and the open rows become a row of the area that
+runs the checks. Only this still holds it: changed files that touch money, access or data, with no result, a seen failure or an open
+finding. The name of a row alone never holds; it goes out as an alert. Run the command it names at once.
+An order for a class of changes, or none, changes nothing. His newest order for the pull request decides. It waits only for what a
+record says: the condition the intake wrote down, met by the PASS on this commit whatever he names, or every other pull request he
+puts before this one by number, met by its merge; numbers in an order nobody can read wait for the PASS, with an alert. A closed list of
+phrases is no condition ("as soon as possible", "when you can", "if possible", "even if the checks fail", "before #N", "and make sure
+it is live", "and after deploy <next step>": `IDIOM` in `bin/decision_ledger.py`) when nothing but plain words of the order stands beside it. An order
+counts only for the repository its link names, else the project he typed it in, from whichever folder the merge runs. Each hold on his
+order leaves a `merge-order-held` row and tells the config lead at once; that open row closes by itself once the merge is seen. `HIS_ORDER_HOLDS` in `bin/merge_record.py` turned to
+False makes every such hold a note plus an alert.
+TEST: the daily count names each such merge, and its row closes on the checks, never on the merge; no held order names a word of his
+as its only reason (`hooks/merge-record-guard.test.py` `WhatHisWordsSay`).
+Source: his order of 25 Dec 2026: a missing record is a note, never a stop, but for money, access and data.
 **DON'T start a film or a picture set for an ordered merge:** go on with the next step to live. Money, access, the way to pay and small
 screens keep their proof (`--here "<which>"`). TEST: 0 films started after his merge word without that reason.
 Source: his order of 25 Dec 2026, "no redundant day long tasks".
@@ -354,7 +372,7 @@ findings, prod-data checks, value and deploy safety still need their own result.
 is a finding: fix it, or disclose it to him, before the merge. BLOCKED means not proven and is waived. A FAIL on an AFFECTED or UNCHANGED scenario is a
 regression: his own walk of the change does not cover it.
 EXAMPLE: he types "merge [PR]" for a new banner he never opened. The missing video prints WAIVED and the PR merges; a red
-regression row still stops it.
+regression row is named first in the note and repaired next, and a red price row still stops it.
 TEST: no hand-back asks Simon to waive evidence for a PR he ordered merged; every such waiver
 names `[order <id>]`; a missing safety receipt refuses it (`hooks/config-contract.test.py --only
 ship-gate-blocks-unproven-pushed-branches`, `bin/pr-landing-gate.test.py`).
@@ -1350,6 +1368,12 @@ new place. A diff modifying no pre-existing file states that with its reason.
 `bin/pr-landing-gate.py` fails the gate when the table has no Base-vs-head evidence column (a Light PR
 needs none: its Screenshots pair is the comparison), a modified pre-existing file has no row, its row has
 an empty evidence cell, a row holds neither PASS nor INTENDED, or a row records FAIL.
+It also fails when Prod data, Value safety, Deploy safety, Price match, Parity, this section or the Security line of Review
+gives its own verdict as FAIL, BLOCKED or not verified, and no agent leaves that open. The last verdict of a row or line counts;
+a count of none, an expected failure and somebody who was kept out are no failure. After the repair, write
+`FAIL before the fix, PASS after` in that row or line, or a later line with the row's name, PASS and this head's sha.
+A FAIL in a Base or Before column, a code block or a quoted log is no verdict. In the file table, a Value safety line, a price row
+and the Real-environment walk the word FAIL alone keeps the row open, whatever the text explains: after the repair write the PASS there without it.
 **DO run `/sk:work-verify-regressions-against-original` for the flow-level half when the diff
 touches an existing user flow:** it records each vanilla flow on base and head on one local stack and
 posts its `### Flow walk` table under the same heading.

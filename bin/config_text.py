@@ -4,12 +4,14 @@ import io
 import argparse
 import difflib
 import functools
+import hashlib
 import tarfile
 import datetime as dt
 import json
 import os
 import re
 import subprocess
+from collections import Counter
 from pathlib import Path
 
 
@@ -282,13 +284,301 @@ def record_suggestions(old, new, bodies=''):
         records.append('Reworded: '+path+' | REASON: | '+json.dumps(before, ensure_ascii=False)+' -> '+json.dumps(after or 'removed', ensure_ascii=False))
 
 
+RULE_MAP = 'contracts/rule_map.json'
+MARKED = r"(?:DO(?!-)|DON['’]T|TEST|DEFAULT|NUMBER)\b"
+CUT = re.compile(r"(?m)(?:^[ \t]*(?:[-*+>]\s+|\d+[a-z]?[.)]\s+)?|(?<=[.!?:;)*\"'`])[ \t]+)(?=(?:\*\*)?" + MARKED + ")")
+ITEM = re.compile(r'\s*(?:[-*+]|\d+[a-z]?[.)])\s')
+LIST_BYTES = 1500  # a lead line and its short list are one rule; a longer list is one rule per item
+SAME_WORDS = 0.5   # how alike two opening texts are for the same rule with changed words
+STEPS = ('start', 'plan', 'build', 'test', 'review', 'merge', 'after merge', 'end')
+ROW_KEYS = ('file', 'text', 'hash', 'topic', 'owner', 'enforced_by', 'needed_by', 'step')
+
+
+def rule_units(text):
+    """(line, kind, words, bytes) of every rule of a page; the bytes of all of them add up to the whole page."""
+    front = re.match(r'---\n.*?\n---\n', text, re.S)
+    at = begin = front.end() if front else 0
+    blocks, fence, blank, filled = [], '', True, False
+    for line in text[at:].splitlines(True):
+        bare = line.strip()
+        fresh = False
+        if fence:
+            fence = '' if bare.startswith(fence) else fence
+        elif re.match(r'`{3}|~{3}', bare):
+            fence = bare[:3]
+        elif bare:
+            fresh = blank or bool(ITEM.match(line)) or bare[0] in '#|'
+        if fresh and filled:
+            blocks.append(text[begin:at])
+            begin, filled = at, False
+        filled = filled or bool(bare) and not re.match(r'#{1,6}\s', bare)  # a heading belongs to the rule below it
+        at, blank = at + len(line), not bare
+    if filled or not blocks:
+        blocks.append(text[begin:at])
+    else:
+        blocks[-1] += text[begin:at]
+    groups, number = [], 0
+    while number < len(blocks):
+        block, number = blocks[number], number + 1
+        last = number
+        while last < len(blocks) and ITEM.match(blocks[last]):
+            last += 1
+        whole = ''.join([block] + blocks[number:last])
+        if (last > number and block.rstrip(' \n*').endswith(':') and len(whole.encode()) <= LIST_BYTES
+                and not any(CUT.search(item) for item in blocks[number:last])):
+            block, number = whole, last
+        groups.append(block)
+    rows, at = [], len(front[0]) if front else 0
+    for block in groups:
+        literal = [m.span() for m in re.finditer(r'```.*?```|`[^`]*`|"[^"]*"', block, re.S)]
+        words = re.search(r'(?m)^(?!#{1,6}\s)[ \t]*\S', block)
+        cuts = [m.start() for m in CUT.finditer(block) if words and not any(a < m.end() < b for a, b in literal)
+                and re.search(r'[^\s\-*+>\d.)]', block[words.start():max(m.start(), words.start())])]
+        for a, b in zip([0] + cuts, cuts + [len(block)]):
+            piece = block[a:b]
+            said = norm(re.sub(r'(?m)^#{1,6}\s.*$', '', piece))
+            start = re.match(r'(?:\s*(?:#{1,6}\s[^\n]*\n|\n))*\s*', piece).end()  # past the heading, to the rule's own words
+            mark = re.match(r'\W*(?:\d+\W+)?(' + MARKED + ')', said)
+            kind = 'text' if not mark else 'test' if mark[1] == 'TEST' else 'dont' if mark[1].startswith('DON') else 'do'
+            rows.append((text.count('\n', 0, at + a + start) + 1, kind, said, len(piece.encode())))
+        at += len(block)
+    return rows
+
+
+def role_pages(root):
+    """{role: the page it reads at its start}, from the one list of roles."""
+    roles = json.loads((Path(root) / 'contracts/agent_roles.json').read_text())['roles']
+    return {r['role']: 'skills/sk/skills/' + r['skill'] + '/SKILL.md' for r in roles}
+
+
+def rule_lines(root):
+    """[{file, text, hash, line, kind, bytes}] of every rule, in page order. KPIS.md loads at no start: its marked lines only."""
+    root = Path(root)
+    pages = ['CLAUDE.md', *sorted('rules/' + p.name for p in (root / 'rules').glob('*.md')), 'KPIS.md', *role_pages(root).values()]
+    return [{'file': page, 'text': said[:80], 'hash': hashlib.sha256(said.encode()).hexdigest()[:12], 'line': line, 'kind': kind, 'bytes': size}
+            for page in pages for line, kind, said, size in rule_units((root / page).read_text())
+            if page != 'KPIS.md' or kind != 'text']
+
+
+def read_rule_map(root):
+    """(topics, always, rows). Rows are read one per line, so a file with merge conflict marks still gives every row."""
+    text = (Path(root) / RULE_MAP).read_text()
+    rows = [json.loads(line.rstrip().rstrip(',')) for line in text.splitlines() if line.startswith('{"file"')]
+    try:
+        whole = json.loads(text)
+    except ValueError:
+        kept = re.sub(r'(?m)^(?:<{7}|\|{7}|={7}|>{7}).*\n', '', text.split('"rows": [')[0])
+        whole = json.loads(kept + '"rows": []}')
+    return whole['topics'], whole['always'], rows
+
+
+def write_rule_map(root, topics, always, rows):
+    import atomic_file
+    head = {'_doc': 'One row per rule of the pages every agent or one role reads at its start, and per marked line of KPIS.md. '
+                    'After a change to one of those pages: python3 bin/config_text.py map --refresh. "read": false marks a row nobody has read yet.',
+            'always': always, 'topics': topics}
+    order = ROW_KEYS + ('part', 'read')
+    lines = [json.dumps({k: row[k] for k in order if k in row}, ensure_ascii=False) for row in rows]
+    atomic_file.write_text(Path(root) / RULE_MAP, json.dumps(head, ensure_ascii=False, indent=1)[:-2] + ',\n "rows": [\n' + ',\n'.join(lines) + '\n]}\n')
+
+
+@functools.lru_cache(maxsize=None)
+def _headings_at(path, stamp):
+    return [norm(re.sub(r'[`*"“”]', '', re.sub(r'^#+\s+', '', line)))
+            for line in path.read_text().splitlines() if re.match(r'#{1,6}\s', line)]
+
+
+def _headings(root, page):
+    path = Path(root) / page
+    return _headings_at(path, path.stat().st_mtime_ns) if path.is_file() else None
+
+
+def owner_problem(root, owner):
+    """'' when the owner page and its section are there. An owner is `<page>`, `<page> § <section>` or `/sk:<skill>`."""
+    page, _, section = owner.partition(' § ')
+    if page.startswith('/sk:'):
+        page = 'skills/sk/skills/' + page[4:] + '/SKILL.md'
+    found = _headings(root, page)
+    if found is None:
+        return 'no page ' + page
+    wanted = norm(re.sub(r'[`*"“”]', '', section)).lower()
+    return '' if any(h.lower().startswith(wanted) for h in found) or not wanted else f'no section "{section}" in {page}'
+
+
+def rule_map_problems(root):
+    """Every reason the map does not say what the pages say; [] when it does."""
+    topics, always, rows = read_rule_map(root)
+    lines, roles = rule_lines(root), set(role_pages(root))
+    have = Counter((r['file'], r['hash']) for r in rows)
+    want = Counter((r['file'], r['hash']) for r in lines)
+    errors = [f"{r['file']}:{r['line']}: no row for \"{r['text']}\"" for r in lines if have[r['file'], r['hash']] < want[r['file'], r['hash']]]
+    errors += [f"{r['file']}: a row for a line that is gone: \"{r['text']}\"" for r in rows if have[r['file'], r['hash']] > want[r['file'], r['hash']]]
+    for row in rows:
+        wrong = ['no ' + k for k in ROW_KEYS if k not in row]
+        if not wrong:
+            wrong += [] if row['topic'] in topics else ['unknown topic ' + row['topic']]
+            wrong += [] if row['step'] in STEPS else ['unknown step ' + row['step']]
+            wrong += [] if row['needed_by'] and set(row['needed_by']) <= roles | {'all'} else ['unknown role in ' + str(row['needed_by'])]
+            wrong += [p for p in (owner_problem(root, o) for o in row['owner']) if p]
+            wrong += [] if row['enforced_by'] == 'nothing' or (Path(root) / row['enforced_by']).is_file() else ['no file ' + row['enforced_by']]
+            if row['topic'] in always and row['file'].startswith('rules/') and row['needed_by'] != ['all']:
+                wrong.append(f"topic {row['topic']} belongs in every role's start text")
+        errors += [f"{row.get('file')}: \"{row.get('text')}\": {w}" for w in wrong]
+    return errors
+
+
+def _mend(root, row):
+    """A heading that was renamed or moved, or a check that is gone, never needs a hand edit."""
+    owners = []
+    for owner in row['owner']:
+        page, _, section = owner.partition(' § ')
+        if owner_problem(root, owner):
+            row['read'] = False
+            near = difflib.get_close_matches(section, _headings(root, page) or [], 1, SAME_WORDS)
+            others = [str(p.relative_to(root)) for p in sorted(Path(root).glob('references/*.md'))
+                      if section and not owner_problem(root, f'{p.relative_to(root)} § {section}')]
+            owner = (page + ' § ' + near[0] if near else others[0] + ' § ' + section if len(others) == 1
+                     else page if _headings(root, page) is not None else '')
+        owners += [owner] if owner and owner not in owners else []
+    row['owner'] = owners
+    if row['enforced_by'] != 'nothing' and not (Path(root) / row['enforced_by']).is_file():
+        row.update(enforced_by='nothing', read=False)
+        row.pop('part', None)
+
+
+def refresh_rule_map(root):
+    """Bring the rows to the pages as they are now; returns what changed. The class of a rule stays when it moved
+    or only its words changed; a new rule starts as needed by all and enforced by nothing until somebody reads it."""
+    root = Path(root)
+    topics, always, old = read_rule_map(root)
+    lines, said = rule_lines(root), []
+    left = list(old)
+    took = [None] * len(lines)
+    for same_page in (True, False):  # the same words on the same page first, then a line that moved
+        for i, line in enumerate(lines):
+            if took[i] is None:
+                took[i] = next((r for r in left if r['hash'] == line['hash'] and (not same_page or r['file'] == line['file'])), None)
+                if took[i]:
+                    left.remove(took[i])
+                    if not same_page:
+                        said.append(f"moved: {took[i]['file']} -> {line['file']}: \"{line['text']}\"")
+    known = {(r['file'], r['hash']) for r in took if r}
+    left = [r for r in left if (r['file'], r['hash']) not in known]  # a merge conflict holds a kept row twice
+    pairs = sorted(((difflib.SequenceMatcher(None, r['text'], line['text'], autojunk=False).ratio(), i, n)
+                    for i, line in enumerate(lines) if took[i] is None
+                    for n, r in enumerate(left) if r['file'] == line['file']), key=lambda p: (-p[0], p[1], p[2]))
+    used = set()
+    for ratio, i, n in pairs:
+        if ratio >= SAME_WORDS and took[i] is None and n not in used:
+            took[i] = left[n]
+            used.add(n)
+            said.append(f"new words: {lines[i]['file']}:{lines[i]['line']}: \"{left[n]['text']}\" -> \"{lines[i]['text']}\""
+                        + ('' if left[n]['enforced_by'] == 'nothing' else f"; check that {left[n]['enforced_by']} still acts on it"))
+    said += [f"gone: {r['file']}: \"{r['text']}\"" for n, r in enumerate(left) if n not in used]
+    rows = []
+    for i, line in enumerate(lines):
+        row = dict(took[i] or {})
+        if not row:
+            near = next((r for r in reversed(rows) if r['file'] == line['file']), None) or \
+                next((r for r in took[i:] if r and r['file'] == line['file']), None) or {'topic': next(iter(topics)), 'step': 'start'}
+            row = {'topic': near['topic'], 'owner': [line['file']], 'enforced_by': 'nothing', 'needed_by': ['all'], 'step': near['step'], 'read': False}
+            said.append(f"new: {line['file']}:{line['line']}: \"{line['text']}\" (topic {row['topic']} from its neighbour, nobody has read it yet)")
+        row['owner'] = [line['file'] if o == row.get('file') else o for o in row['owner']]
+        row.update({k: line[k] for k in ('file', 'text', 'hash')})
+        _mend(root, row)
+        rows.append(row)
+    write_rule_map(root, topics, always, rows)
+    return said
+
+
+def log_refresh(said, problems, rows):
+    """Counts only, for the readings after a landing; a log that cannot be written never stops the command."""
+    try:
+        import orchestrator_log
+        kinds = Counter(line.split(':')[0] for line in said)
+        orchestrator_log._append([dict(t='rule-map', at=dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'), rules=len(rows), problems=len(problems),
+                                       unread=sum(r.get('read') is False for r in rows), new=kinds['new'], new_words=kinds['new words'],
+                                       moved=kinds['moved'], gone=kinds['gone'])], orchestrator_log.log_path())
+    except Exception:  # noqa: BLE001 - side work
+        return
+
+
+def mapped_rules(root):
+    """The rows with what only the page knows now: line, kind and bytes."""
+    lines = {}
+    for line in rule_lines(root):
+        lines.setdefault((line['file'], line['hash']), []).append(line)
+    return [{**row, **lines[row['file'], row['hash']].pop(0)} for row in read_rule_map(root)[2]]
+
+
+def always_loaded(page):
+    return page == 'CLAUDE.md' or page.startswith('rules/')
+
+
+RULE_LISTS = {
+    'without-owner': ('rules without an owner', lambda r: not r['owner']),
+    'start-only': ('rules whose only home is a page every agent loads', lambda r: r['owner'] and all(map(always_loaded, r['owner']))),
+    'two-owners': ('rules with two owners', lambda r: len(r['owner']) > 1),
+    'unenforced': ('rules nobody enforces', lambda r: r['enforced_by'] == 'nothing'),
+    'part': ('rules enforced in part', lambda r: r.get('part')),
+    'unread': ('rows nobody has read yet', lambda r: r.get('read') is False),
+}
+
+
+def never_needed(root, rows, role):
+    """The rules of the role's start text that the role never needs."""
+    own = role_pages(root)[role]
+    return [r for r in rows if (always_loaded(r['file']) or r['file'] == own)
+            and not {'all', role} & set(r['needed_by'])]
+
+
+def show_rule_map(root, wanted='', role=''):
+    rows = mapped_rules(root)
+    show = lambda r: f"  {r['file']}:{r['line']} [{r['topic']}] {r['text']}"
+    if role:
+        wasted = never_needed(root, rows, role)
+        return [f"{len(wasted)} rules, {sum(r['bytes'] for r in wasted):,} bytes a {role} loads and never needs"] + [show(r) for r in wasted]
+    if wanted:
+        title, test = RULE_LISTS[wanted]
+        picked = [r for r in rows if test(r)]
+        return [f'{len(picked)} {title}'] + [show(r) + (' <- ' + '; '.join(r['owner']) if wanted == 'two-owners' else '') for r in picked]
+    out = [f'{len(rows)} rules'] + [f'{sum(1 for r in rows if test(r))} {title} (--list {name})' for name, (title, test) in RULE_LISTS.items()]
+    for name in role_pages(root):
+        wasted = never_needed(root, rows, name)
+        out.append(f"{len(wasted)} rules, {sum(r['bytes'] for r in wasted):,} bytes a {name} loads and never needs (--role {name})")
+    out.append('topic: rules, bytes every agent loads at its start')
+    size = lambda t: sum(r['bytes'] for r in rows if r['topic'] == t and always_loaded(r['file']))
+    out += [f"  {t}: {sum(r['topic'] == t for r in rows)}, {size(t):,}" for t in sorted({r['topic'] for r in rows}, key=lambda t: (-size(t), t))]
+    return out
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
     records = commands.add_parser('records', help='suggest exact records; replace REASON: with a named reason')
     records.add_argument('--root', type=Path, required=True)
     records.add_argument('--base', required=True)
+    rule_map = commands.add_parser('map', help='every rule with its topic, owner, enforcer, readers and step')
+    rule_map.add_argument('--root', type=Path, default=Path(__file__).resolve().parent.parent)
+    rule_map.add_argument('--refresh', action='store_true', help='bring the rows to the pages as they are now')
+    rule_map.add_argument('--check', action='store_true', help='exit 1 when a rule has no row')
+    rule_map.add_argument('--list', choices=RULE_LISTS, default='')
+    rule_map.add_argument('--role', default='', help='the rules this role loads and never needs')
     args = parser.parse_args(argv)
+    if args.command == 'map':
+        if args.role and args.role not in role_pages(args.root):
+            parser.error('--role is one of ' + ', '.join(role_pages(args.root)))
+        if args.refresh:
+            said = refresh_rule_map(args.root)
+            print('\n'.join(said or ['the map was up to date']))
+        problems = rule_map_problems(args.root)
+        if args.refresh and said:
+            log_refresh(said, problems, read_rule_map(args.root)[2])
+        if problems:
+            parser.exit(1, '\n'.join(problems) + '\nRun: python3 bin/config_text.py map --refresh\n')
+        if not args.refresh and not args.check:
+            print('\n'.join(show_rule_map(args.root, args.list, args.role)))
+        return 0
     try:
         start = git(args.root, 'merge-base', args.base, 'HEAD').strip()
         old, new = snapshot(args.root, start), snapshot(args.root, 'HEAD')
@@ -301,16 +591,18 @@ def main(argv=None):
 
 MEDIA = re.compile(r'\.(?:png|jpe?g|gif|webp|heic|bmp|tiff?|mp4|mov|m4v|webm|mp3|m4a|wav|aac|ogg|flac|pdf)$', re.I)
 EMBEDDED = re.compile(r'data:(?:image|video|audio)/[\w.+-]+;base64,[A-Za-z0-9+/=]{200,}')
-QUOTE = re.compile(r'"([^"]{12,}?)"|“([^”]{12,}?)”', re.S)
+PAIRED = re.compile(r'"([^"]*)"|“([^”]*)”')  # a short quote uses up its two marks; else what stands between two quotes reads as one
 QUOTES_PER_READ = 25
 
 
-def quotes(text):
-    """Quoted words of each paragraph or list item, with wrapping joined; code blocks are no speech."""
+def quotes(text, wide=False):
+    """Quoted words of each paragraph or list item, with wrapping joined; code blocks are no speech. Where a mark has no partner, and with
+    `wide` everywhere, whatever stands between any two marks counts too."""
     text = re.sub(r'^```.*?^```', '', text, flags=re.M | re.S)
     found = []
     for part in re.split(r'\n\s*\n|\n(?=\s*(?:[-*]|\d+\.)\s)', text):
-        found += [norm(a or b) for a, b in QUOTE.findall(part) if len((a or b).split()) > 3]
+        pairs = PAIRED.findall(part) + ([(w, '') for w in part.split('"')[1:-1]] if wide or part.count('"') % 2 else [])
+        found += [norm(a or b) for a, b in dict.fromkeys(pairs) if len(a or b) >= 12 and len((a or b).split()) > 3]
     return found
 
 
@@ -333,16 +625,17 @@ def quote_problems(root, start, head, old, new, reader=quote_reader):
         added, _, path = (row.split('\t', 2) + ['', ''])[:3]
         if path and (added == '-' or MEDIA.search(path)):
             errors.append(path + ': a picture, video, sound or other binary file never enters the config; describe it in words')
-    known = {quote for text in old.values() for quote in quotes(text)}
-    rows = []
+    known = {quote for text in old.values() for quote in quotes(text, wide=True)}
+    rows, between = [], []
     for path, text in new.items():
         if text == old.get(path):
             continue
         if EMBEDDED.search(text) and not EMBEDDED.search(old.get(path, '')):
             errors.append(path + ': embedded media never enters the config; describe it in words')
         rows += [(path, quote) for quote in quotes(text) if quote not in known]
+        between += [(path, quote) for quote in dict.fromkeys(quotes(text, wide=True)) if quote not in known]
     patterns = private_patterns(root)
-    for path, quote in rows:
+    for path, quote in between:
         if any(pattern.search(quote) for pattern in patterns):  # never print the name: the refusal is logged
             errors.append(path + ': a quote holds a known private name; put a generic word in square brackets: "' + quote[:20] + '..."')
     if rows and not errors:

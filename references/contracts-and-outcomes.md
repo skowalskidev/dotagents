@@ -73,6 +73,9 @@ DO expect `N/A` with its reason, too, for a PR nobody made a plan for: no frozen
 the branch holds no accepted criteria (`obligations.product_unplanned`). A plan that exists keeps the full row, and a store
 or branch that cannot be read fails. TEST: `bin/obligations.test.py` product_unplanned_contract (the fix for a row that
 failed every merged PR and so told nobody anything, 24 Dec 2026).
+DO read `values.watched` in the `deploys` samples for merges that were watched in real use: the merges of the last 14 days whose
+deploy and smoke passed and whose watch on production ended with at least one passing read. `real_use_verified` counts only merges
+with a frozen plan, and `planned` says how many have one: with 0 plans it stays 0 whatever was watched (25 Dec 2026: never above 0 since 17 Dec).
 
 The observation object has an agent `owner` and one entry per accepted criterion in `criteria`. Each names
 `id`, original `criterion` text, `capabilities`, `workflow` (a trusted GitHub Actions workflow file),

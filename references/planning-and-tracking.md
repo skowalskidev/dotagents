@@ -301,7 +301,8 @@ after a "resend"; "re-read at 13:00 UTC" kept only in chat).
 - DO act on every OVERDUE line before anything else in the turn, or mark it:
   `obligations.py close <id|#N>... --evidence <sha|#PR|link>` or `obligations.py block <id|#N>... "<reason>"
   [--owner simon]`. A block resurfaces after 4 h; a merged or closed PR drops its rows; a new ledger line on the
-  thread counts as progress. The next-input digest uses the per-item evidence below.
+  thread counts as progress. DO give a wait whose date you know that date: `--until <ISO time with its zone>`, at most 14 days
+  ahead; put off three times, or 14 days after its first deadline, the row stays overdue. The next-input digest uses the per-item evidence below.
 - DO close the ask for a removal he made by hand with `obligations.py close <id> --gone <path>` (repeat `--gone` per path): it
   looks on every machine that runs work, and "absent on all N machines" is the proof; a machine nobody can read closes nothing.
 - DO put each question to him alone: one numbered step or table row, one choice, its own reply words. It stays a row of source
@@ -324,6 +325,15 @@ after a "resend"; "re-read at 13:00 UTC" kept only in chat).
   TEST: `bin/ask_watch.test.py` (the 21 Dec #2561 replay: claimed 11:15, never launched, unnoticed 2 h).
 - DO register a promised later check the moment you promise it: CronCreate for a time ("13:00 UTC",
   "tomorrow"), `obligations.py add "<item>" --next "<action>"` for an event ("after deploy"). The next input reports an unregistered promise.
+- **Every open record has an owner, a next check (a time, or the event in `--after`), a deadline and what proves it.** Simon, 2026-12-24:
+  "Ensure that the config will not drop tasks and will carry on." `add` and every hook fill what is left out by kind (`DUE_H` in
+  `bin/obligations.py`); `--due` and `--proof` set it. "I'll check the export once #N is live" in a reply is written down by the Stop hook,
+  which names the row at the next prompt; one whose act cannot be read is asked about. It keeps what a chat can lose: a named pull request,
+  a message to a person, a time six hours away. A later reply "#N is live and works" closes it, another time moves it. Closed only with a commit, a link, a file, a number
+  that was read or a stated fact: "done" and "merged" are refused, and a merge closes the merge, never the message or the check after it.
+  `--evidence "withdrawn: <why>"` ends one nobody will do. The record of an owner that is gone moves to the lead of its area; one past its
+  deadline shows to its owner, half an hour later to that lead. `obligations.py records` counts what lacks a part (goal 0; daily in
+  `bin/noticed.py`). TEST: `promise_records_contract` in `bin/obligations.test.py`.
 - DO register a conditional ask ("tell X once #N is live", "after #N merges, do Y") the moment it is seen, Simon's
   or relayed: `obligations.py add "<item>" --next "<action>" --after merged:#N[,#M]|deployed:#N`. It waits, then
   each check reads the PR states and turns it OVERDUE once every named PR merged (a `deployed` trigger asks you to
@@ -1037,7 +1047,7 @@ step with a tool; send no filler status to satisfy a Stop hook.
 DO forward an ask with a delivered `hc send <owner>` that says "forward" and quotes Simon's words: the
 Stop check then registers it owned by that terminal and parks it on its report. A live background task
 started after the ask, or a silent worker launched for it or named in the reply, holds it for that Stop
-only. For any other wait, ONE call: `register ... --park --owner <owner> --trigger <event>
+only. For any other wait, ONE call: `register ... --park --owner <owner> --by <date> --trigger <event>
 --next-observation <check> --reason <evidence>`; `park <ask-id>` parks an existing record.
 The live owner receives the pending count or reopened follow-up on the next input; questions,
 progress, explicit drops and supersedes retain their existing paths. Per-ask close timestamps and
@@ -1064,7 +1074,7 @@ learning to repair first. No new daemon is installed. A deadline miss names the 
 becomes an observed verdict.
 
 DO park an observation that waits only on a human decision, a held merge or a future external event:
-`park <id> --owner <owner> --trigger '<event>' --next-observation '<check after event>'
+`park <id> --owner <owner> --by <date> --trigger '<event>' --next-observation '<check after event>'
 --reason '<actual dependency evidence>'`. Keep its ask open and unobserved. The existing context carries
 that owner, trigger and next check; its observation deadline pauses while the dependency waits.
 Complete pending wait records leave the Stop debt immediately, including the first post-park turn;
@@ -1075,6 +1085,17 @@ success. A recorded real failure reopens even during a wait. DON'T park agent-do
 or treat an unmerged PR as observed. NUMBER: one Stop correction for unchanged debt, zero filler replies.
 TEST: `bin/outcome_verification.test.py` replays 36 missing asks and 120 status turns, a held dependency,
 its resume and fresh proof, plus new failures and the unchanged restate-the-ask check.
+
+DO name what somebody will see when the result holds: a sentence such as "the intended result holds" is refused.
+DO give each wait the date it is looked at again (`--by`, at most 14 days ahead; put off three times, it stays on the daily list) and a role or area as owner (`orchestrator`, `reviewer`,
+`sub-orchestrator:<area>`, or `sub-orchestrator` for the config); a live terminal is stored as its area. The person who asked
+and an agent that ended are refused as owner, and an ended owner's rows move to the lead of its area by themselves.
+DO close or date every row of the daily list the day it comes. Each lead gets one list a day of its results past their date
+(`outcome_verification.daily_list`): `judge <id> holds|superseded --evidence '<file:line, commit on main, or log.jsonl and row id>'`, `park <id> --by <date> ...`,
+or `reset <id>` for a landing with a check of its own. `due` prints all of them.
+An old row that names no result closes on its date as `no result was named`, counted apart (`outcomesNoResultNamed`), never as a pass.
+A check without enough readings at its date says why: no real case came, or its log holds no such event or field, and then the
+check is wrong and goes to the config lead. NUMBER: 0 rows past their date on no list. TEST: `bin/outcome_verification.test.py` PastTheirDate.
 
 The placement pilot observes the next 10 real Linux worker starts in the private orchestrator
 log, with a 24-hour bound. A reservation without confirmed native liveness does not count. Register `--placement-events 10 --machine <strong-worker> --min-share .6`:

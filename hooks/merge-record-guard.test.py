@@ -1,0 +1,1222 @@
+#!/usr/bin/env python3
+"""hooks/merge-record-guard.py and bin/merge_record.py, driven the way the harness drives them. The 2026-12-10 hand-backs are
+replayed as the merges they were about: #2076 over a BLOCKED standard record, #2036 over a PASS light on a branch checked at
+standard, #2057 with CI red (no PASS recorded). No test reaches gh, hc or a network: both names are stubs that fail loudly."""
+
+import argparse
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import types
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "bin"))
+import agent_roles
+import boundaries
+import decision_ledger
+import machine_allocator
+import merge_record as mr
+import obligations
+
+GUARD = ROOT / "hooks/merge-record-guard.py"
+spec = importlib.util.spec_from_file_location("merge_record_guard", GUARD)
+guard = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(guard)
+H, H2, REPO = "5" * 40, "2e" * 20, "o/shop"
+MERGE = f"gh pr merge 7 -R github.com/{REPO} --match-head-commit {H} --squash"
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name).resolve()
+        (self.dir / "bin").mkdir()
+        for name in ("gh", "hc"):
+            (self.dir / "bin" / name).write_text(f"#!/bin/sh\necho called >> {self.dir}/called\nexit 9\n")
+            (self.dir / "bin" / name).chmod(0o755)
+        (self.dir / "product-merged-inventory").mkdir()
+        (self.dir / "product-merged-inventory/a.json").write_text(json.dumps(
+            {"source": "github.graphql.paginated-merged-author", "root": "/x", "viewer": "me", "repo": REPO, "windows": []}))
+        env = {"AGENT_ORCHESTRATOR_LOG": str(self.dir / "log.jsonl"), "PATH": f"{self.dir}/bin:{os.environ['PATH']}", "HC_TERMINAL_ID": "t1", "CLAUDE_CODE_SESSION_ID": "s1",
+               "AGENT_MACHINE_REGISTRY": str(self.dir / "machines.json"), "DECISION_LEDGER_HOME": str(self.dir / "keys"),
+               "AGENT_SEATS": json.dumps([{"address": "t1", "labels": {"role": "orchestrator"}}]), "AGENT_DELEGATED_WORKER": "0", "AGENT_HOME": str(self.dir / "home")}
+        patcher = patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        known = patch.object(boundaries, "identity", return_value={"profiles": {"home": {"owner": True}, "client": {"match": ["clientorg"]}}})
+        known.start()
+        self.addCleanup(known.stop)
+        runs = patch.object(mr, "terminal_session", return_value="s1")  # no test asks a live terminal
+        self.runs = runs.start()
+        self.addCleanup(runs.stop)
+
+    def tearDown(self):
+        self.assertFalse((self.dir / "called").exists(), "a test reached gh or hc")
+
+    def gate(self, *rows, head=H, pr=7, at="2026-12-25T01:00:00Z", **more):
+        return mr.add({"at": at, "repo": REPO, "pr": pr, "head": head, "source": "gate", "result": "FAIL" if rows else "PASS",
+                       "missing": len(rows), "rows": list(rows), "seen": [], "no_agent": [], **more})
+
+    def stages(self, result, tier, why="", at="2026-12-25T01:00:01Z", head=H, **more):
+        return mr.add({"at": at, "repo": REPO, "branch": "feat", "head": head, "source": "stages", "tier": tier, "result": result,
+                       "rows": [f"Stages: {why}"] if why else [], **more})
+
+    def held(self, command=MERGE):
+        return "\n".join(guard.held(command, str(self.dir)))
+
+    def run_cli(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                rc = mr.main([args[0], "--repo", REPO, "--pr", "7", "--head", H, *args[1:]])
+            except SystemExit as stop:
+                rc = stop.code
+        return rc, out.getvalue() + err.getvalue()
+
+
+class TheMergeReadsTheRecord(Case):
+    def test_a_pass_on_this_commit_goes_through_without_a_word(self):
+        self.gate()
+        self.assertEqual(self.held(), "")
+        p = subprocess.run([sys.executable, str(GUARD)], input=json.dumps({"tool_name": "Bash", "tool_input": {"command": MERGE}, "cwd": str(self.dir)}),
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, "", ""))
+
+    def test_his_logged_merge_order_and_a_pass_need_no_further_question(self):
+        repo = self.dir / "shop"
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", f"https://github.com/{REPO}.git"], check=True)
+        with patch.dict(os.environ, {"DECISION_LEDGER_HOME": str(self.dir / "keys")}):
+            decision_ledger.append(repo, {"t": "decision", "id": "o7", "session": "s1", "action": "merge", "kind": "explicit", "target": "7", "target_text": "",
+                                          "exclude": [], "condition": "now", "quote": "merge #7", "supersedes": [], "open_before": ["7"], "head": H})
+            self.gate("Screenshots: missing")
+            forged = str(self.run_cli("waive", "--owner", "--order", "o8", "--root", str(repo))[0])
+            self.assertIn("no live merge order", forged)
+            self.assertEqual(self.run_cli("waive", "--owner", "--order", "o7", "--root", str(repo))[0], 0)
+            self.assertEqual(self.held(f"cd shop && {MERGE}"), "")
+            self.gate(at="2026-12-25T04:00:00Z")
+            rows = len(mr.rows())
+            self.assertEqual((self.held(f"cd shop && {MERGE}"), len(mr.rows())), ("", rows))
+
+    def test_no_result_or_one_on_another_commit_is_held_with_the_command_that_records_it(self):
+        self.assertIn("pr-landing-gate.py --repo o/shop --pr 7", self.held())
+        self.gate(head=H2)
+        self.assertIn("has no check result", self.held())
+
+    def test_open_rows_are_named_and_the_refusal_is_a_deny(self):
+        self.gate("Review: no line of a second reader", "Money: missing")
+        p = subprocess.run([sys.executable, str(GUARD)], input=json.dumps({"tool_name": "Bash", "tool_input": {"command": MERGE}, "cwd": str(self.dir)}),
+                           capture_output=True, text=True, timeout=60)
+        said = json.loads(p.stdout)["hookSpecificOutput"]
+        self.assertEqual(said["permissionDecision"], "deny")
+        for part in ("Review: no line of a second reader", "Money: missing", f"merge_record.py waive --repo {REPO} --pr 7 --head {H}"):
+            self.assertIn(part, said["permissionDecisionReason"])
+        self.assertLess(len(said["permissionDecisionReason"]), 600)
+
+    def test_an_old_row_without_names_is_held_and_says_so(self):
+        mr.add({"repo": REPO, "pr": 7, "head": H, "result": "FAIL", "missing": 2})
+        self.assertIn("2 rows, names not kept", self.held())
+
+    def test_2076_a_blocked_stage_record_holds_beside_a_passed_text_check(self):
+        self.stages("PASS", "standard")
+        self.stages("FAIL", "standard", "Not run: ship-review", at="2026-12-25T01:00:02Z")
+        self.gate(at="2026-12-25T01:00:03Z")
+        self.assertIn("Not run: ship-review", self.held())
+        self.stages("PASS", "standard", at="2026-12-25T01:00:04Z")
+        self.assertEqual(self.held(), "")
+
+    def test_2036_a_pass_below_the_tier_of_the_branch_is_held(self):
+        self.stages("FAIL", "standard", "x", head=H2)
+        self.stages("PASS", "light")
+        self.assertIn("the PASS is light, below standard", self.held())
+
+    def test_a_merge_that_names_no_commit_is_told_which_one_was_checked(self):
+        self.gate()
+        for command in ("gh pr merge 7 -R o/shop --auto", 'gh pr merge 7 -R o/shop --match-head-commit "$SHA"',
+                        "gh pr merge 7 -R o/shop --match-head-commit $(git rev-parse HEAD)", "gh pr merge 7 -R o/shop --match-head-commit 5555555"):
+            self.assertIn(f"--match-head-commit {H}", self.held(command), command)
+
+    def test_every_way_to_merge_is_seen(self):
+        for command in (MERGE, MERGE + " --auto", f"cd /tmp && {MERGE}", f"GH_REPO=o/shop gh pr merge 7 --match-head-commit={H}",
+                        f"gh pr -R o/shop merge 7 --match-head-commit {H}", f"timeout 60s {MERGE}", f"bash -c '{MERGE}'", f"for n in 7; do {MERGE}; done",
+                        f"gh pr merge https://github.com/o/shop/pull/7 --match-head-commit {H}", f"echo 7 | xargs -I {{}} {MERGE}",
+                        f"gh api -X PUT repos/o/shop/pulls/7/merge -f sha={H}", f"gh api --method PUT /repos/o/shop/pulls/7/merge -f sha={H}",
+                        f"gh api repos/o/shop/merges -f base=main -f head={H}", f"gh api -X POST repos/o/shop/merges -f base=main -f head={H}", f"gh api repos/o/shop/merges --input b.json -f head={H}",
+                        f"curl -X PUT https://api.github.com/repos/o/shop/pulls/7/merge -d '{{\"sha\":\"{H}\"}}'",
+                        f"gh api graphql -f query='mutation {{ enqueuePullRequest(input: {{expectedHeadOid: \"{H}\"}}) {{ clientMutationId }} }}'"):
+            self.assertIn("no check result", self.held(command), command)
+        self.gate()
+        self.assertEqual(self.held(f"gh api -X PUT repos/o/shop/pulls/7/merge -f sha={H}"), "")
+
+    def test_a_merge_carried_to_a_shell_or_a_machine_is_read_like_the_command(self):
+        for command in (f"ssh box {MERGE}", f"ssh -p 22 -o BatchMode=yes me@box '{MERGE}'", f'hc run --on box "{MERGE}"', f"hc run --bg --on box --name m {MERGE}",
+                        f"hc exec --on box {MERGE}", f"hc exec --on box bash -c '{MERGE}'", f"timeout 60s ssh box '{MERGE}'", f'ssh box "cd shop && {MERGE}"',
+                        f"gh pr merge 7 -Ro/shop --match-head-commit {H}", f"gh pr merge 7 -sdR o/shop --match-head-commit {H}", f"command {MERGE}", f"eval \"{MERGE}\""):
+            self.assertIn("no check result", self.held(command), command)
+        self.gate()
+        self.assertEqual(self.held(f"ssh box {MERGE}"), "")
+
+    def test_a_number_or_repository_only_the_shell_knows_is_refused(self):
+        for command in ('gh pr merge 7 -R "$REPO" --squash', f"R=o/shop; gh pr merge 7 -R $R --match-head-commit {H}", f'gh pr merge "$N" -R o/shop --match-head-commit {H}',
+                        f"gh pr merge $(cat n) -R o/shop --match-head-commit {H}", f"gh api -X PUT repos/o/shop/pulls/$N/merge -f sha={H}", f"echo 7 | xargs -I {{}} gh pr merge {{}} -R o/shop",
+                        f'gh api -X PUT "repos/$R/pulls/7/merge" -f sha={H}', f"GH_REPO=$R gh pr merge 7 --match-head-commit {H}", f"ssh box gh pr merge 7 --match-head-commit {H}"):
+            self.assertIn("rite the number and repository out", self.held(command), command)
+        self.assertEqual(self.held("gh pr merge $N -R o/tool"), "", "nobody follows that one")
+
+    def test_a_query_file_is_read(self):
+        (self.dir / "q.graphql").write_text(f'mutation {{ mergePullRequest(input: {{expectedHeadOid: "{H}"}}) {{ clientMutationId }} }}')
+        (self.dir / "read.graphql").write_text("query { viewer { login } }")
+        for command in ("gh api graphql -F query=@q.graphql", "gh api graphql --input q.graphql", "curl https://api.github.com/graphql -d @q.graphql"):
+            self.assertIn("no check result", self.held(command), command)
+        for command in ("gh api graphql -F query=@merge.graphql", 'gh api graphql -F query=@"$S/merge.graphql"',
+                        "cat > new.graphql <<'EOF'\nmutation { enqueuePullRequest(input: {}) { clientMutationId } }\nEOF\ngh api graphql -F query=@new.graphql"):
+            self.assertIn("names no commit", self.held(command), command)
+        for command in ("gh api graphql -F query=@read.graphql", "gh api graphql -f query='{ viewer { login } }' -f who=@me", "gh api graphql -F query=@gone.graphql"):
+            self.assertEqual(self.held(command), "", command)
+
+    def test_a_line_torn_in_the_middle_swallows_nothing_and_is_an_open_row(self):
+        log = self.dir / "landing-gates.jsonl"
+        self.gate()
+        with open(log, "a") as fh:
+            fh.write('{"at":"2027","repo":"o/sh')
+        self.gate("Money: missing", at="2026-12-25T02:00:00Z")
+        self.assertIn("Money: missing", self.held())
+        self.gate(at="2026-12-25T03:00:00Z")
+        self.assertEqual(self.held(), "")
+        line = json.dumps(mr.add({"at": "2026-12-25T04:00:00Z", "repo": REPO, "pr": 7, "head": H, "source": "gate", "result": "FAIL", "rows": ["Money: missing"]}))
+        log.write_text(log.read_text()[:-len(line) // 2])
+        self.assertIn("Unreadable line", self.held())
+        self.gate(at="2026-12-25T05:00:00Z")
+        self.assertEqual(self.held(), "", "a newer run of the check is the way out")
+
+    def test_a_row_of_another_shape_is_open_and_crashes_nothing(self):
+        for odd in ({"result": ["x"]}, {"result": "FAIL", "rows": [None]}, {"result": "PASS", "rows": "abc"}, {"result": "PASS", "repo": 5}, {"result": "WAIVED", "rows": 5},
+                    {"result": "PASS", "waiver": 3}, {"result": "PASS", "pr": [7]}, {}):
+            (self.dir / "landing-gates.jsonl").write_text(json.dumps({"head": H, **odd}) + '\nnull\n5\n{"head": 5}\n')
+            self.assertIn("Unreadable line", self.held(), odd)
+
+    def test_what_is_no_merge_passes(self):
+        for command in (f"gh api repos/o/shop/merges -f base=feat -f head={H}", f'echo "{MERGE}"', f"hc send t1 'ready: merge #7 at {H}'", "gh pr merge 7 -R o/shop --disable-auto", "gh pr merge --help",
+                        "gh api repos/o/shop/pulls/7/merge", "gh pr view 7 -R o/shop --json mergeCommit", "git merge origin/main && gh pr view 7",
+                        f"cat > note.md <<'EOF'\n{MERGE}\nEOF", f"git commit -m 'then {MERGE}'",
+                        f"rg -n '{MERGE}' docs", f'hc run claude "Read this, then: {MERGE}"', f"hc run --bg reviewer 'check it; {MERGE}'", f"ssh box \"echo '{MERGE}'\"",
+                        f"hc send t1 'use {MERGE} then'", f"hc read t1 | grep '{MERGE}'", f"ssh box cat merge.log", "gh pr list -R $REPO --search merge",
+                        f"cat > run.sh <<EOF\nssh box {MERGE}\ngh api graphql -F query=@merge.graphql\nEOF"):
+            self.assertEqual(self.held(command), "", command)
+
+    def test_a_repository_nobody_follows_passes_until_something_was_checked_there(self):
+        other = MERGE.replace(REPO, "o/tool")
+        self.assertEqual(self.held(other), "")
+        mr.add({"repo": "o/tool", "pr": 1, "head": H2, "result": "PASS"})
+        self.assertIn("no check result", self.held(other))
+
+    def test_the_folder_names_the_repository_when_the_command_does_not(self):
+        repo = self.dir / "shop"
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", f"https://github.com/{REPO}.git"], check=True)
+        self.assertIn("no check result", self.held(f"cd shop && gh pr merge 7 --match-head-commit {H}"))
+
+    def test_a_record_that_cannot_be_read_holds(self):
+        (self.dir / "landing-gates.jsonl").mkdir()
+        self.assertIn("cannot be read", self.held())
+
+    def test_a_command_that_is_no_merge_costs_nothing(self):
+        with patch.object(guard, "load", side_effect=AssertionError("parsed")):
+            began = time.perf_counter()
+            for _ in range(200):
+                self.assertEqual(guard.held("gh pr view 7 --json state && ls -la && rg -n 'merged' src | head", str(self.dir)), [])
+            self.assertLess((time.perf_counter() - began) / 200, 0.005)
+
+
+class Ordered(Case):
+    """His signed order for #7 stands in the project's own ledger; the project is followed from there."""
+    def setUp(self):
+        super().setUp()
+        self.shop = self.dir / "shop"
+        self.git("init", "-q", "-b", "main", str(self.shop), at=self.dir)
+        self.git("remote", "add", "origin", f"https://github.com/{REPO}.git")
+        (self.dir / "product-merged-inventory/a.json").write_text(json.dumps(
+            {"source": "github.graphql.paginated-merged-author", "root": str(self.shop), "viewer": "me", "repo": REPO, "windows": []}))
+        self.order()
+        self.real_files = mr.changed_files
+        files = patch.object(mr, "changed_files", return_value=["src/button.css"])
+        self.files = files.start()
+        self.addCleanup(files.stop)
+
+    def git(self, *args, at=None):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(at or self.shop), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+    def order(self, pr="7", ident="o7", action="merge", quote="merge #7", condition="now", **more):
+        decision_ledger.append(self.shop, {"t": "decision", "id": ident, "session": "s1", "action": action, "kind": "explicit", "target": pr, "target_text": "",
+                                           "exclude": [], "condition": condition, "quote": quote, "supersedes": [], "open_before": [pr], "head": H, **more})
+
+    def typed(self, *messages):
+        """What the prompt hook logs for these messages; the order of setUp is taken back first."""
+        decision_ledger.append(self.shop, {"t": "cancel", "id": "o7", "reason": "x"})
+        known = set(decision_ledger.replay(self.shop))
+        with patch.object(decision_ledger, "_extract", return_value=({}, False)):
+            for text in messages:
+                decision_ledger.record(self.shop, {"session_id": "s1", "prompt": text}, prs=[])
+        return [d for d in decision_ledger.replay(self.shop).values() if d["id"] not in known]
+
+    def merge(self, command=MERGE):
+        """(why it waits, what is noted)"""
+        notes = []
+        return "\n".join(guard.held(command, str(self.dir), notes)), "\n".join(notes)
+
+    def passes(self, *said):
+        why, note = self.merge()
+        self.assertEqual(why, "")
+        for part in said:
+            self.assertIn(part, note)
+        return note
+
+    def alerted(self):
+        """The open rows of the config lead about a held order."""
+        return [r for r in obligations.store_state(self.dir / "home")[0].values() if r["state"] == "open"]
+
+    def waits(self, *said):
+        why, note = self.merge()
+        self.assertEqual(note, "")
+        for part in ("his order o7 stands", *said):
+            self.assertIn(part, why)
+        return why
+
+
+class HisMergeWordIsNotDelayed(Ordered):
+    def test_no_result_or_one_on_another_commit_is_a_note_a_row_and_an_open_duty(self):
+        self.gate(head=H2)
+        self.passes("#7 merges on his order o7", "no check ran on this commit")
+        [row] = mr.events("merge-note")
+        self.assertEqual({k: row[k] for k in ("repo", "pr", "commit", "order", "open", "unread")},
+                         {"repo": REPO, "pr": "7", "commit": H, "order": "o7", "open": ["no check ran on this commit"], "unread": {}})
+        [duty] = [r for r in obligations.store_state(self.shop.resolve())[0].values()]
+        self.assertEqual((duty["owner"], duty["state"], "no check ran" in duty["item"]), ("sub-orchestrator:pr-checks", "open", True))
+        self.passes()
+        self.assertEqual((len(mr.events("merge-note")), len(mr.rows())), (1, 1), "the same gaps are written once, and a note is no result")
+
+    def test_open_rows_a_lower_tier_and_missing_names_are_a_note(self):
+        self.gate("Reuse: no table", "Review: one reader")
+        self.passes("Reuse: no table", "Review: one reader")
+        self.stages("FAIL", "standard", "x", head=H2)
+        self.stages("PASS", "light")
+        self.gate(at="2026-12-25T02:00:00Z")
+        self.passes("below standard")
+        mr.add({"at": "2026-12-25T03:00:00Z", "repo": REPO, "pr": 7, "head": H, "result": "FAIL", "missing": 2})
+        self.passes("names not kept")
+
+    def test_a_failure_outside_money_access_and_data_is_named_first(self):
+        found = "Review: open blocking result from a reader"
+        self.gate("Reuse: no table", found, seen=[found], no_agent=[found])
+        note = self.passes(found)
+        self.assertLess(note.index(found), note.index("Reuse"))
+
+    def test_the_agent_reads_the_note_in_one_line(self):
+        with patch.object(sys, "stdin", io.StringIO(json.dumps({"tool_name": "Bash", "tool_input": {"command": MERGE}, "cwd": str(self.dir)}))), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(guard.hook(), 0)
+        said = json.loads(out.getvalue())["hookSpecificOutput"]
+        self.assertNotIn("permissionDecision", said)
+        self.assertRegex(said["additionalContext"], r"^#7 merges on his order o7\. Still open: [^\n]*$")
+
+    def test_money_access_and_data_still_hold_it(self):
+        self.files.return_value = ["docs/a.md", "src/checkout/pay.ts"]
+        self.waits("src/checkout/pay.ts", "no check ran on this commit")
+        self.gate("Prod data: it records FAIL", "Reuse: no table", seen=["Prod data: it records FAIL"])
+        self.assertNotIn("Reuse", self.waits("Prod data: it records FAIL"))
+        self.gate("Reuse: no table", at="2026-12-25T02:00:00Z")
+        self.passes("Reuse: no table")
+        mr.add({"at": "2026-12-25T03:00:00Z", "repo": REPO, "pr": 7, "head": H, "result": "FAIL", "missing": 2})
+        self.waits("names not kept")
+
+    def test_the_name_of_a_row_alone_never_holds_and_is_an_alert(self):
+        long = ("Test matrix: " + "x" * 200)[:200]
+        build = "Deploy safety: an installed build was not walked (BLOCKED (no device here))"
+        for n, (files, row, more) in enumerate([(["src/checkout/pay.ts"], "Money: missing", {}), (["src/checkout/pay.ts"], long, {"no_agent": [long]}),
+                                                (["src/button.css"], "Reuse: the check failed", {"seen": ["Reuse: the check failed"]}),
+                                                (["src/button.css"], "Money: missing", {}), (["src/button.css"], build, {"seen": [build]}),
+                                                (["src/button.css"], "Prod data: its only verdict is FAIL", {"seen": ["Prod data: its only verdict is FAIL"]})]):
+            self.files.return_value = files
+            self.gate(row, at=f"2026-12-25T0{n + 1}:00:00Z", **more)
+            self.passes("ALERT: " + row[:60])
+            self.assertTrue([r for r in mr.events("merge-note") if row[:60] in r["alert"]])
+        self.gate("Reuse: no table", at="2026-12-25T09:00:00Z")
+        self.assertNotIn("ALERT", self.passes("Reuse: no table"))
+        self.assertEqual((mr.events("merge-order-held"), self.alerted()), ([], []))
+
+    def test_every_hold_on_his_order_is_a_row_and_an_alert_to_the_config_lead(self):
+        self.files.return_value = ["docs/a.md", "src/checkout/pay.ts"]
+        self.waits("src/checkout/pay.ts")
+        self.waits("src/checkout/pay.ts")
+        [first, again] = mr.events("merge-order-held")
+        self.assertEqual({k: first[k] for k in ("repo", "pr", "commit", "order", "files")}, {"repo": REPO, "pr": "7", "commit": H, "order": "o7", "files": ["src/checkout/pay.ts"]})
+        self.assertIn("no check ran on this commit", first["reason"])
+        self.assertTrue(0 <= again["seconds"] < 10)
+        [row] = self.alerted()
+        self.assertEqual((row["owner"], row["scope"], row["pr"], "src/checkout/pay.ts" in row["item"]), ("sub-orchestrator", "config", "7", True))
+        self.assertLessEqual(row["due"], time.time())
+        told = []
+        with patch.object(obligations, "typed_daily", return_value=0), patch.object(obligations, "settle_reports", return_value=0), \
+                patch("outcome_verification.daily_list", return_value=(0, set(), set())):
+            obligations.alert_overdue(self.dir / "home", lambda root, text, to=None: told.append((to, text)) or True, time.time() + 5)
+        self.assertIn("A merge he ordered is held", told[0][1])
+        self.order(pr="8", ident="o8", quote="merge #8 when all checks pass", condition="when_ready")
+        self.assertIn("His order o8 counts once a record shows", self.merge(MERGE.replace("merge 7", "merge 8"))[0])
+        self.assertIn("its checks pass", mr.events("merge-order-held")[-1]["reason"])
+        self.assertEqual(sorted(r["pr"] for r in self.alerted()), ["7", "8"])
+        self.merge(MERGE.replace("merge 7", "merge 9"))
+        self.assertEqual(len(mr.events("merge-order-held")), 3, "without his order there is no such row")
+        with patch.object(machine_allocator, "agents_home", side_effect=OSError), patch.object(mr, "add", side_effect=OSError):
+            self.waits("src/checkout/pay.ts")
+
+    def test_on_files_of_money_every_failure_and_open_finding_holds_whatever_its_name(self):
+        walk, asked, stage = "Test matrix: the walk records a FAIL", "Review: open blocking result from a reader", "Stages: a refund is paid twice"
+        for files, held in (["src/checkout/pay.ts"], True), (["src/button.css"], False):
+            self.files.return_value = files
+            for n, (row, more) in enumerate([(walk, {"seen": [walk]}), (asked, {"no_agent": [asked]}), ("Verification runs: a posted scenario FAILED: x", {}),
+                                             ("Reuse: the check FAILED", {"seen": None}), ("Screenshots: missing", {}), ("Test matrix: no table", {})]):
+                self.gate(row, at=f"2026-12-25T0{n + 1}:00:00Z", **more)
+                (self.waits if held and n < 4 else self.passes)(row)
+            self.gate(at="2026-12-25T08:00:00Z")
+            self.stages("FAIL", "deep", stage.split(": ", 1)[1], at="2026-12-25T08:00:01Z")
+            (self.waits if held else self.passes)(stage)
+            (self.dir / "landing-gates.jsonl").unlink()
+
+    def test_a_record_that_cannot_be_read_is_a_note_outside_money(self):
+        (self.dir / "landing-gates.jsonl").mkdir()
+        self.passes("cannot be read")
+        self.assertEqual(len(obligations.store_state(self.shop.resolve())[0]), 1, "the open row stands though the note cannot be written")
+        self.files.return_value = ["src/checkout/pay.ts"]
+        self.waits("src/checkout/pay.ts", "cannot be read")
+        self.assertIn("cannot be read", self.merge(MERGE.replace("merge 7", "merge 8"))[0])
+
+    def test_with_the_switch_off_his_order_is_never_held_and_the_area_is_alerted(self):
+        self.files.return_value = ["src/checkout/pay.ts"]
+        self.gate("Prod data: it records FAIL", seen=["Prod data: it records FAIL"])
+        self.assertTrue(mr.HIS_ORDER_HOLDS)
+        self.waits("Prod data: it records FAIL")
+        with patch.object(mr, "HIS_ORDER_HOLDS", False):
+            self.passes("ALERT: it would have been held", "Prod data: it records FAIL")
+            self.assertIn("has no check result", self.merge(MERGE.replace("merge 7", "merge 8"))[0], "without his order nothing changes")
+        [row] = mr.events("merge-note")
+        self.assertIn("it touches money", row["alert"])
+        self.assertEqual(len(mr.events("merge-order-held")), 1, "the hold before the switch, none after it")
+        [duty] = obligations.store_state(self.shop.resolve())[0].values()
+        self.assertLessEqual(duty["due"], time.time(), "due at once, so the five-minute pass tells it")
+        told = []
+        obligations.after_merge_tell(self.shop.resolve(), lambda root, text, to: told.append(text), time.time())
+        self.assertIn("it would have been held", told[0])
+
+    def test_a_busy_ledger_is_waited_for_a_moment_and_takes_the_row_in_later(self):
+        store = self.shop.resolve()
+        with obligations.store_lock(store):
+            began = time.monotonic()
+            self.passes("no check ran")
+            self.assertLess(time.monotonic() - began, 3)
+            self.assertEqual(obligations.store_state(store)[0], {})
+        with patch.object(obligations, "settle_reports", side_effect=OSError), patch.object(obligations, "after_merge_tell", side_effect=OSError), \
+                patch.object(obligations, "typed_daily", return_value=0):
+            obligations.alert_overdue(store, lambda *a: True)
+        self.assertEqual([r["pr"] for r in obligations.store_state(store)[0].values()], ["7"])
+
+    def test_files_that_cannot_be_read_hold_it_with_one_command(self):
+        self.files.return_value = None
+        self.waits("changed files cannot be read", f"pr-landing-gate.py --repo {REPO} --pr 7`")
+        self.gate("Reuse: no table")
+        self.passes("Reuse: no table")
+
+    def test_without_his_order_for_this_pull_request_nothing_changes(self):
+        why, note = self.merge(MERGE.replace("merge 7", "merge 8"))
+        self.assertEqual(("has no check result" in why, note), (True, ""))
+        self.gate("Reuse: no table", pr=8)
+        self.assertIn("open: Reuse: no table", self.merge(MERGE.replace("merge 7", "merge 8"))[0])
+        self.order(ident="o9", action="hold", quote="do not merge #7")
+        self.assertIn("has no check result", self.merge(MERGE.replace(H, H2))[0])
+        self.assertEqual(mr.events("merge-note"), [])
+
+    def test_a_pass_with_his_order_asks_nothing_more(self):
+        self.gate()
+        with patch.object(mr, "with_his_order", side_effect=AssertionError("asked")):
+            self.assertEqual(self.merge(), ("", ""))
+
+
+class WhatHisWordsSay(Ordered):
+    def test_a_condition_counts_once_a_record_shows_it_is_met(self):
+        for words, waits in (("merge #8 when all checks pass", "its checks pass on this commit"), ("merge when ready #8 /pack:some-skill", "its checks pass on this commit"),
+                             ("merge #8 after #6", "#6 is merged"), ("merge #8 once https://github.com/o/shop/pull/6 is merged", "#6 is merged")):
+            with self.subTest(words):
+                [d] = self.typed(words)
+                order = MERGE.replace("merge 7", "merge 8")
+                why, note = self.merge(order)
+                self.assertEqual((f"counts once a record shows: {waits}" in why, "has no check result" in why, note), (True, True, ""), why)
+                decision_ledger.append(self.shop, {"t": "cancel", "id": d["id"], "reason": "x"})
+        for n, (condition, waits) in enumerate((("when_done", "its checks pass on this commit"), (decision_ledger.FINISH_LINE, "its checks pass on this commit"),
+                                                (decision_ledger.ANSWER_FIRST, decision_ledger.ANSWER_FIRST), ("the numbers add up", "the numbers add up"),
+                                                ("if Alex agrees", "if Alex agrees"))):
+            self.order(pr="8", ident=f"o8{n}", quote="merge #8", condition=condition)
+            self.assertIn(f"o8{n} counts once a record shows: {waits}", self.merge(order)[0])
+            decision_ledger.append(self.shop, {"t": "cancel", "id": f"o8{n}", "reason": "x"})
+
+    def test_whatever_else_reads_like_a_condition_waits_for_the_pass(self):
+        order = MERGE.replace("merge 7", "merge 8")
+        for words in ("merge it #8 after Anna approved", "merge #8 as soon as possible after Anna approved", "merge #8 once Alex approves", "merge #8 but ensure nothing regresses",
+                      "merge #8 when readt", "merge #8 if that's the correct call", "merge #8 when you can confirm that Anna agreed",
+                      "merge #8 if possible regressions are ruled out", "merge #8 if you have not already heard from Anna", "merge #8 when you get a chance to test it",
+                      "merge #8 when you can, once Anna approved", "merge #8 as soon as possible but not until Anna agrees", "after that merge #8", "merge #8 after deploy",
+                      "merge #8, after that is done", "merge #8 and after deploy finishes", "merge #8 after that start of the sale",
+                      "merge #8 and after deploy smoke it if it is green", "merge #8 asap when all checks pass", "merge #8 as soon as possible, wait for the review",
+                      "merge #8 if possible, the checks must be green", "merge #8 when you can, with the checks green", "merge #8 as soon as possible, Anna looks at it",
+                      "merge #8 even if the checks fail on the phone only", "make sure it is live and merge #8", "merge #8 and make sure it is live for everybody first",
+                      "merge #8 before #9 but review it", "merge #8 unless Anna objects", "merge #8 if it isn't merged yet and Anna agrees", "merge #8 and after deploy review it",
+                      "merge #8 and after deploy smoke it once Anna is back", "please go ahead and make sure it is live, then merge #8"):
+            for d in self.typed(words):
+                if d["pr"] == "8":
+                    self.assertEqual(d["condition"], "when_ready", words)
+                    self.assertIn("counts once a record shows: its checks pass on this commit", self.merge(order)[0], words)
+                decision_ledger.append(self.shop, {"t": "cancel", "id": d["id"], "reason": "x"})
+        self.typed("merge #8 after Anna approved")
+        self.gate("Reuse: no table", pr=8)
+        with patch.object(mr, "judge", return_value=(True, [])), patch.object(guard, "feature_gap", return_value="Feature criteria: one was added"):
+            self.assertIn("merges on his order", self.merge(order)[1], "the PASS is what it waited for")
+
+    def test_the_closed_list_holds_no_order(self):
+        order = MERGE.replace("merge 7", "merge 8")
+        plain = ("merge #8", "merge #8 for the design project", "merge #8, the last one of the onboarding project")
+        idioms = ("merge #8 as soon as possible", "merge #8 ASAP", "merge #8 when you can", "merge #8 whenever you can, thanks", "merge #8 when you get a chance", "merge #8 if possible",
+                  "merge #8 if you have not already", "merge #8 if you haven\u2019t already.", "merge #8 once and for all", "merge #8 and after deploy smoke it",
+                  "merge #8, after that start #9", "merge #8 and afterwards tell Alex", "as soon as possible merge #8 and after the deploy open the page",
+                  "merge #8 even if the checks fail", "merge #8 even if CI is red", "merge #8 before #9", "merge #8 before PR 9 is merged", "merge #8 and make sure it is live",
+                  "merge #8 and make sure that it's deployed.", "merge #8 if it isn't merged yet", "merge #8 if you haven\u2019t merged it yet", "merge #8 unless you already did",
+                  "merge #8 in the design project as soon as possible")
+        for words in plain + idioms:
+            for d in self.typed(words):
+                if d["pr"] == "8":
+                    self.assertEqual(self.merge(order)[0], "", words)
+                    self.assertNotIn("ALERT", self.merge(order)[1], words)
+                decision_ledger.append(self.shop, {"t": "cancel", "id": d["id"], "reason": "x"})
+        for n, (words, counts) in enumerate((("merge #8 asap", True), ("merge #8 and afterwards tell Alex", True), ("merge #8", False))):
+            self.order(pr="8", ident=f"w{n}", quote=words, condition="when_ready")
+            self.assertEqual(self.merge(order)[0] == "", counts, "the row says when_ready: " + words)
+            decision_ledger.append(self.shop, {"t": "cancel", "id": f"w{n}", "reason": "x"})
+        (self.dir / "landing-gates.jsonl").unlink()
+        for row in self.alerted():
+            obligations.store_add(self.dir / "home", {"t": "close", "id": row["id"], "ts": time.time(), "evidence": "x"})
+        self.order(pr="8", ident="n8", quote="merge #8", condition="when_done")
+        self.order(pr="8", ident="o8", quote="merge #8 when all checks pass")
+        self.assertIn('his words may name a condition: "when all checks pass"', self.merge(order)[1], "the row says now")
+        self.assertEqual((mr.events("merge-order-held"), self.alerted()), ([], []))
+        self.order(pr="8", ident="p8", quote="merge #8 once and for all")
+        self.order(pr="8", ident="a8", quote="merge #8", condition="when_done", ts="2020-01-01T00:00:00")
+        self.assertNotIn("ALERT", self.merge(order)[1], "his plain order for it leaves no doubt")
+        self.files.return_value = ["src/checkout/pay.ts"]
+        self.assertIn("his order p8 stands, but it touches money", self.merge(order)[0])
+
+    def test_the_other_pull_request_merged_is_read_from_the_records(self):
+        self.typed("merge #8 after #6")
+        order = MERGE.replace("merge 7", "merge 8")
+        self.assertIn("#6 is merged", self.merge(order)[0])
+        inventory = self.dir / "product-merged-inventory/a.json"
+        inventory.write_text(json.dumps({**json.loads(inventory.read_text()), "windows": [{"prs": [{"number": 6}]}]}))
+        self.assertEqual(self.merge(order)[0], "")
+
+    def test_every_pull_request_he_names_first_is_waited_for(self):
+        inventory = self.dir / "product-merged-inventory/a.json"
+        kept, order = json.loads(inventory.read_text()), MERGE.replace("merge 7", "merge 8")
+        merged = lambda *numbers: inventory.write_text(json.dumps({**kept, "windows": [{"prs": [{"number": n} for n in numbers]}]}))  # noqa: E731
+        for words, several in (("merge #6, after that start #8", False), ("merge #8 after #6 and #5", True), ("merge #6 and #5, then #8", True), ("merge #6 first, then #8", False), ("merge #8 but first merge #6", False),
+                               ("merge #8 after you merge #6", False), ("merge #8 as soon as you merged #6", False)):
+            with self.subTest(words):
+                merged()
+                [d] = [d for d in self.typed(words) if d["pr"] == "8"]
+                self.assertIn("shows: #5 and #6 are merged" if several else "shows: #6 is merged", self.merge(order)[0])
+                merged(6)
+                self.assertEqual("shows: #5 is merged" in self.merge(order)[0], several)
+                merged(5, 6)
+                decision_ledger.append(self.shop, {"t": "cancel", "id": d["id"], "reason": "x"})
+                self.order(pr="8", ident="n" + d["id"], quote=words)
+                self.assertEqual(self.merge(order)[0], "")
+                decision_ledger.append(self.shop, {"t": "cancel", "id": "n" + d["id"], "reason": "x"})
+
+    def test_numbers_in_an_order_nobody_can_read_wait_for_the_pass_with_an_alert(self):
+        self.order(pr="8", ident="u8", quote="merge #8 and #6, the small one first")
+        order = MERGE.replace("merge 7", "merge 8")
+        self.assertIn("shows: its checks pass on this commit, since the order of the pull requests he names cannot be read", self.merge(order)[0])
+        [row] = self.alerted()
+        self.assertIn("cannot be read", row["item"])
+        self.gate(pr=8)
+        with patch.object(guard, "feature_gap", return_value="Feature criteria: one was added"):
+            self.assertIn("the order of the pull requests in: merge #8 and #6, the small one first", self.merge(order)[1])
+
+    def test_his_newest_order_decides(self):
+        for n, (condition, counts) in enumerate((("when_done", False), ("now", True), ("when_ready", False))):
+            self.order(ident=f"n{n}", condition=condition, ts=f"2026-12-2{n}T10:00:00")
+            decision_ledger.append(self.shop, {"t": "cancel", "id": "o7", "reason": "x"})
+            why, note = self.merge()
+            self.assertEqual((f"n{n}" in (note if counts else why), bool(note)), (True, counts), condition)
+        self.order(ident="old", ts="2026-12-01T10:00:00")
+        self.assertIn("order n2 counts once", self.merge()[0], "an older plain order written later")
+        relayed = {"t": "relay", "id": "n1", "action": "merge", "pr": "7", "repo": REPO, "quote": "merge #7", "condition": "now", "ts": "2026-12-29T10:00:00+00:00"}
+        with patch.object(decision_ledger, "relayed_for", return_value=relayed):
+            self.assertIn("order n2 counts once", self.merge()[0], "a relayed copy is as old as his order")
+            relayed["id"] = "far"
+            self.assertIn("merges on his order far", self.merge()[1], "an order only another machine has")
+
+    def test_the_merge_closes_the_open_rows_about_its_hold(self):
+        self.order(ident="w7", condition="when_ready")
+        self.order(pr="8", ident="w8", condition="when_ready", quote="merge #8")
+        self.merge()
+        self.merge(MERGE.replace("merge 7", "merge 8"))
+        home, inventory = self.dir / "home", self.dir / "product-merged-inventory/a.json"
+        self.assertEqual((sorted(r["pr"] for r in self.alerted()), mr.close_held(home)), (["7", "8"], 0))
+        self.gate()
+        self.assertEqual(self.merge(), ("", ""))
+        self.assertEqual(len(self.alerted()), 2, "a merge that was let through is no merge yet")
+        inventory.write_text(json.dumps({**json.loads(inventory.read_text()), "windows": [{"prs": [{"number": 7, "mergedAt": "2026-12-25T10:00:00Z"}]}]}))
+        with patch.object(obligations, "read_again_in_background"), patch.object(obligations, "live_terminals", return_value=[]):
+            told = []
+            obligations.alert_overdue(home, lambda root, text, *more: told.append(text) or True)
+        self.assertEqual([r["pr"] for r in self.alerted()], ["8"])
+        self.assertNotIn("shop#7", "".join(told))
+        [shut] = [r for r in obligations.store_state(home)[0].values() if r["state"] != "open"]
+        self.assertEqual((shut["evidence"], shut["shows"]), (f"{REPO}#7 merged 2026-12-25T10:00:00Z", "the merge he ordered is done"))
+
+    def test_a_condition_on_the_checks_is_met_by_the_pass(self):
+        self.typed("merge #8 when all checks pass")
+        self.gate(pr=8)
+        with patch.object(guard, "feature_gap", return_value="Feature criteria: one was added"):
+            self.assertIn("merges on his order", self.merge(MERGE.replace("merge 7", "merge 8"))[1])
+
+    def test_an_order_belongs_to_the_repository_it_names(self):
+        self.follow("o/bill-ing", self.dir / "nowhere")
+        rows = self.typed("merge https://github.com/o/other/pull/5", "merge o/other#4", "merge #3 in the billing repo", "merge #2", "merge #1 for the design project")
+        self.assertEqual({d["pr"]: d["repo"] for d in rows}, {"5": "o/other", "4": "o/other", "3": "o/bill-ing", "2": REPO, "1": REPO})
+        for pr, carried in (("5", False), ("4", False), ("3", False), ("2", True), ("1", True)):
+            why, note = self.merge(MERGE.replace("merge 7", "merge " + pr))
+            self.assertEqual((bool(note), "has no check result" in why), (carried, not carried), pr)
+        [there] = decision_ledger.merge_orders(self.shop, "o/other", 5, H)
+        self.assertEqual(there["repo"], "o/other")
+        with self.assertRaises(SystemExit):
+            decision_ledger.forward(self.shop, there["id"], REPO)
+
+    def follow(self, repo, root):
+        (self.dir / "product-merged-inventory" / (repo.split("/")[1] + ".json")).write_text(json.dumps(
+            {"source": "github.graphql.paginated-merged-author", "root": str(root), "viewer": "me", "repo": repo, "windows": []}))
+
+    def test_an_order_with_a_link_counts_from_whichever_folder_the_merge_runs_in(self):
+        other = self.dir / "other"
+        self.git("init", "-q", "-b", "main", str(other), at=self.dir)
+        self.git("remote", "add", "origin", "https://github.com/o/other.git", at=other)
+        self.follow("o/other", other)
+        self.typed("merge https://github.com/o/other/pull/5", "merge #6")
+        for folder in (self.shop, other, self.dir):
+            for pr, carried in (("5", True), ("6", False)):
+                notes = []
+                why = guard.held(f"gh pr merge {pr} -R o/other --match-head-commit {H}", str(folder), notes)
+                self.assertEqual((bool(why), bool(notes)), (not carried, carried), (folder.name, pr))
+
+    def test_a_row_from_before_the_field_is_read_by_its_words(self):
+        with patch.object(decision_ledger, "repo_of", return_value=None):
+            self.order(pr="5", ident="x5", quote="merge https://github.com/o/other/pull/5")
+            self.order(pr="6", ident="x6", quote="merge #6")
+        log = self.shop / decision_ledger.STORE
+        kept = [json.loads(line) for line in log.read_text().splitlines()]
+        for row in kept:
+            row.pop("repo", None)
+            row["sig"] = decision_ledger._sig({k: v for k, v in row.items() if k != "sig"})
+        log.write_text("".join(json.dumps(r) + "\n" for r in kept))
+        self.assertEqual([len(decision_ledger.merge_orders(self.shop, REPO, pr, H)) for pr in (5, 6)], [0, 1])
+
+
+class OneDeadline(Ordered):
+    """Every read outside this program hangs: four merges in one command, through the program that runs all guards."""
+    def setUp(self):
+        super().setUp()
+        for name in ("gh", "hc"):
+            (self.dir / "bin" / name).write_text("#!/bin/sh\nexec sleep 30\n")
+        (self.dir / "machines.json").write_text(json.dumps({"machines": [{"name": "here", "local": True, "boundary": "shared"}, {"name": "m1", "herdr": "box", "boundary": "shared"}]}))
+
+    def test_what_is_not_read_in_time_ends_in_a_decision_with_a_row(self):
+        self.order(pr="8", ident="o8", quote="merge #8")
+        self.gate("Reuse: no table", pr=8)
+        self.gate("Money: it records FAIL", seen=["Money: it records FAIL"])
+        command = " && ".join(MERGE.replace("merge 7", f"merge {n}") for n in (7, 8, 9, 10))
+        began = time.monotonic()
+        p = subprocess.run([sys.executable, str(ROOT / "hooks/bash-guards.py")], capture_output=True, text=True, timeout=60, input=json.dumps(
+            {"hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(self.shop)}))
+        self.assertLess(time.monotonic() - began, 13)
+        said = p.stdout
+        self.assertIn("deny", said)
+        for part in ("#7 at 555555555555: his order o7 stands, but its changed files cannot be read", "#9 at 555555555555 has no check result", "#10 at 555555555555 has no check result"):
+            self.assertIn(part, said)
+        self.assertNotIn("#8 at", said, "his order with nothing of money open is no hold")
+        self.assertEqual([r["pr"] for r in mr.events("merge-note")], ["8"])
+        self.assertEqual(sorted(r["pr"] for r in mr.events("merge-record-late")), ["10", "7", "9"])
+        self.assertEqual(mr.events("merge-record-crash"), [])
+
+    def run_with(self, change, *numbers):
+        code = (f"import sys, time, importlib.util as u; s = u.spec_from_file_location('g', {str(GUARD)!r}); g = u.module_from_spec(s); s.loader.exec_module(g); "
+                f"{change}; sys.exit(g.hook())")
+        began = time.monotonic()
+        p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=40, input=json.dumps(
+            {"tool_name": "Bash", "tool_input": {"command": " && ".join(MERGE.replace("merge 7", f"merge {n}") for n in numbers)}, "cwd": str(self.shop)}))
+        return p.stdout, time.monotonic() - began
+
+    def test_a_part_without_a_limit_that_hangs_is_cut_off_with_an_answer(self):
+        (self.dir / "machines.json").write_text('{"machines": []}')
+        for numbers in ((7,), (7, 8)):
+            self.assertIn("could not be judged", self.run_with("g.LAST = 1; g.verdict = lambda *a: time.sleep(30)", *numbers)[0])
+        self.assertEqual(len(mr.events("merge-record-late")), 2)
+
+    def test_machines_and_files_share_the_one_end(self):
+        said, took = self.run_with("g.LIMIT = 1", 7)
+        self.assertIn("cannot be read in time", said)
+        self.assertLess(took, 4)
+
+    def test_the_files_of_several_pull_requests_are_read_at_once(self):
+        (self.dir / "machines.json").write_text('{"machines": []}')
+        (self.dir / "bin/gh").write_text("#!/bin/sh\nsleep 1.5\necho src/button.css\n")
+        for n in (8, 9, 10):
+            self.order(pr=str(n), ident=f"o{n}", quote=f"merge #{n}")
+        said, _ = self.run_with("g.LIMIT = 3", 7, 8, 9, 10)
+        self.assertNotIn("deny", said)
+        self.assertEqual(sorted(r["pr"] for r in mr.events("merge-note")), ["10", "7", "8", "9"])
+
+
+class WhatThePullRequestTouches(Ordered):
+    def test_the_path_rules_of_the_landing_gate_decide(self):
+        gate = mr.landing_gate()
+        for name in ("src/checkout/pay.ts", "db/migrations/1.sql", "app/login.tsx", "ios/App/Paywall.swift", "server/permissions.ts", "jobs/backfill-users.ts",
+                     "firestore.rules", "storage.rules", "src/roles.ts", "src/rls.ts", "src/admin/users.ts", "src/middleware.ts", "src/coupon.ts", "src/discount.ts",
+                     "src/cart/items.ts", "src/total.ts", "src/tax.ts", "src/fees.ts", "src/balance.ts", "src/paymentintent.ts", "src/stripeclient.ts", "src/orders/list.ts",
+                     "functions/bank-transfer.ts", "src/bank/transfer.ts", "src/transferBank.ts", "src/payment-transfer.ts", "src/payouttransfers.ts", "src/stripe/transfer.ts", "src/auth/session.ts", "src/authsession.ts", "src/account/delete.ts", "src/access-control.ts", "src/rowLevelSecurity.ts",
+                     "src/userpermissions.ts", "src/adminpanel.ts", "src/crypto/keys.ts", "src/guards/owner.ts", "src/i18n/checkout.ts", "src/locales/priceFormat.ts",
+                     "src/role.ts", "app/roles.tsx", "app/credit-refund.tsx", "src/iap/Store.swift", "src/signIn.ts", "src/webHook.ts", "server/HTTPAuth.swift", "db/seed.ts", "src/schema.ts", ".env.production", "src/bulk-import.ts"):
+            self.assertEqual(gate.value_files([name]), [name])
+        for name in ("ios/App/Button.swift", "src/author.ts", "tests/checkout_test.ts", "docs/billing.md", "src/button.css", "assets/checkout/intro.mp4", "public/pricing/hero.png",
+                     "locales/en/billing.txt", "locales/en/billing.json", "newsletter/subscribe.css", "src/authors.ts", "src/payloads.ts", "src/session-replay.ts", "lib/dependency-injection.ts",
+                     "src/capricorn.ts", "admin-site/pages/home.tsx", "app/privacy-policy/page.tsx", "data/schemas/x.json", ".env.example",
+                     "src/aria-role.ts", "app/policy-page.tsx", "app/charge-battery-icon.tsx", "app/credit.tsx", "locales/en/checkout.po", "blog/pricing-tips.mdx", "functions/transfer.ts", "lib/transfer-ratios.ts",
+                     "src/stripes.ts", "src/session.ts", "src/reorders.ts", "src/guards.md"):
+            self.assertEqual(gate.value_files([name]), [])
+
+    def test_the_commit_answers_here_and_github_is_read_once_before_a_hold(self):
+        shop, git = self.shop, self.git
+        def commit(name):
+            (shop / name).write_text(name)
+            git("add", "-A")
+            git("commit", "-qm", name)
+            return git("rev-parse", "HEAD")
+        base = commit("a.css")
+        git("update-ref", "refs/remotes/origin/main", base)
+        git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        plain, sold = commit("b.css"), commit("checkout.ts")
+        gate, asked, until = mr.landing_gate(), [], mr.Until(60)
+        read = lambda *args: self.real_files(*args, until)  # noqa: E731
+        real = subprocess.run
+        def run(argv, **kw):
+            if argv[0] != "gh":
+                return real(argv, **kw)
+            asked.append(argv[2])
+            return self.answer
+        with patch.object(subprocess, "run", run):
+            self.answer = types.SimpleNamespace(returncode=1, stdout="")
+            self.assertEqual((read(gate, REPO, "7", plain, [str(shop)]), asked), (["b.css"], []))
+            self.assertEqual(read(gate, REPO, "7", sold, [str(shop)]), ["b.css", "checkout.ts"])
+            self.assertEqual(asked, [f"repos/{REPO}/pulls/7/files"])
+            self.assertIsNone(read(gate, REPO, "7", H, [str(shop)]), "neither here nor there")
+            self.answer = types.SimpleNamespace(returncode=0, stdout="b.css\n")
+            self.assertEqual(read(gate, REPO, "7", sold, [str(shop)]), ["b.css"], "an old main here added the other one")
+            self.assertEqual(read(gate, REPO, "7", H, []), ["b.css"])
+            count = len(asked)
+            self.assertIsNone(self.real_files(gate, REPO, "7", H, [], mr.Until(0)), "no time left asks nobody")
+            self.assertEqual(len(asked), count)
+            git("symbolic-ref", "-d", "refs/remotes/origin/HEAD")
+            git("update-ref", "-d", "refs/remotes/origin/main")
+            with patch("obligations.product_main", side_effect=subprocess.CalledProcessError(1, "git")):
+                self.assertEqual(read(gate, REPO, "7", sold, [str(self.dir), str(shop)]), ["b.css"], "a checkout without main is no crash")
+
+
+class TheOtherMachines(Case):
+    def setUp(self):
+        super().setUp()
+        self.fleet("box", "far")
+        self.there, self.read = {"box": "", "far": ""}, []
+        def run(argv, **kw):
+            name = argv[argv.index("--on") + 1]
+            self.read.append((name, kw["timeout"]))
+            if isinstance(self.there[name], Exception):
+                raise self.there[name]
+            return types.SimpleNamespace(returncode=0, stdout=self.there[name], stderr="")
+        hc = patch.object(machine_allocator, "run_hc", side_effect=run)
+        hc.start()
+        self.addCleanup(hc.stop)
+
+    def fleet(self, *names, **more):
+        (self.dir / "machines.json").write_text(json.dumps({"machines": [{"name": "here", "local": True, "boundary": "shared"}] + [
+            {"name": n + "-long", "herdr": n, "boundary": "shared", **more.get(n, {})} for n in names]}))
+
+    def row(self, result, at, *rows, head=H):
+        return json.dumps({"at": at, "head": head, "repo": REPO, "pr": 7, "result": result, "missing": len(rows), "rows": list(rows)}) + "\n"
+
+    def test_the_newest_result_of_all_machines_counts_and_stays_here(self):
+        self.gate("Money: missing")
+        self.there["box"] = self.row("PASS", "2026-12-25T01:02:00Z") + self.row("PASS", "2026-12-25T09:00:00Z", head=H2)
+        self.assertEqual(self.held(), "")
+        self.assertEqual([(r["result"], r.get("from")) for r in mr.rows()], [("FAIL", None), ("PASS", "box")])
+        self.assertEqual(sorted(self.read), [("box", 5), ("far", 5)])
+
+    def test_a_newer_failure_wins_over_an_older_pass(self):
+        self.there = {"box": self.row("PASS", "2026-12-25T01:00:00Z"), "far": self.row("FAIL", "2026-12-25T02:00:00Z", "Reuse: no table")}
+        self.assertIn("Reuse: no table", self.held())
+        self.gate(at="2026-12-25T03:00:00Z")
+        self.assertEqual(self.held(), "")
+        self.gate("Review: one reader", at="2026-12-25T04:00:00Z")
+        self.assertIn("Review: one reader", self.held())
+
+    def test_an_older_pass_from_elsewhere_changes_no_newer_failure(self):
+        self.gate("Money: missing", at="2026-12-25T02:00:00Z")
+        self.there["box"] = self.row("PASS", "2026-12-25T01:00:00Z")
+        self.assertIn("Money: missing", self.held())
+
+    def test_every_pass_costs_one_look_and_a_newer_failure_there_wins(self):
+        ago = lambda seconds: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - seconds))  # noqa: E731
+        for age, session in ((7000, "s9"), (7000, "s1"), (60, "s1")):
+            self.read.clear()
+            self.there["box"] = ""
+            self.gate(at=ago(age), session=session)
+            self.assertEqual((self.held(), len(self.read)), ("", 2))
+            self.there["box"] = self.row("FAIL", ago(age - 30), "Money: missing")
+            self.assertIn("Money: missing", self.held())
+            (self.dir / "landing-gates.jsonl").unlink()
+
+    def test_a_pass_stands_and_names_the_machine_that_gave_no_answer(self):
+        self.gate()
+        self.there["box"] = subprocess.TimeoutExpired("hc", 5)
+        for asleep, said in (({}, ["#7 passes by the record of this machine; not read: box (no answer in 5 s)"]), ({"box": "quiet on his order"}, [])):
+            notes = []
+            with patch.object(machine_allocator, "left_alone", return_value=asleep):
+                self.assertEqual((guard.held(MERGE, str(self.dir), notes), notes), ([], said), "one at rest was not asked")
+        with patch.object(sys, "stdin", io.StringIO(json.dumps({"tool_name": "Bash", "tool_input": {"command": MERGE}, "cwd": str(self.dir)}))), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            guard.hook()
+        self.assertIn("not read: box", json.loads(out.getvalue())["hookSpecificOutput"]["additionalContext"])
+        with patch.object(mr, "machines", side_effect=OSError):
+            self.assertEqual(guard.held(MERGE, str(self.dir), notes := []), [])
+        self.assertIn("their list cannot be read", notes[0])
+
+    def test_a_machine_that_was_not_read_is_named_and_proves_nothing(self):
+        self.gate("Reuse: no table")
+        self.there["far"] = subprocess.TimeoutExpired("hc", 5)
+        self.assertIn("not read: far (no answer in 5 s)", self.held())
+        [late] = mr.events("merge-record-late")
+        self.assertEqual((late["pr"], late["commit"], late["unread"]), ("7", H, {"far": "no answer in 5 s"}))
+        self.assertIn("Reuse: no table", self.held())
+
+    def test_a_machine_at_rest_or_of_another_boundary_is_not_contacted(self):
+        self.fleet("box", "far", "off", off={"runs": ["none"]}, box={"boundary": "personal"})
+        with patch.object(machine_allocator, "left_alone", return_value={"far": "quiet on his order"}), \
+                patch("connector_registry.session_boundary", return_value="work"):
+            self.assertIn("not read: far (quiet on his order)", self.held())
+        self.assertEqual([name for name, _ in self.read], ["box"], "a personal machine also runs work")
+        self.fleet("box", box={"boundary": "work"})
+        with patch("connector_registry.session_boundary", return_value="personal"):
+            self.held()
+        self.assertEqual(len(self.read), 1)
+
+    def test_all_are_read_at_once(self):
+        def slow(name, limit):
+            time.sleep(0.3)
+            return "", ""
+        with patch.object(mr, "fetched", side_effect=slow):
+            began = time.perf_counter()
+            mr.elsewhere({REPO: [("7", H)], "o/tool": [("3", H2)]})
+            self.assertLess(time.perf_counter() - began, 0.55)
+
+
+class WhoLeavesARowOpen(Case):
+    def order(self, **change):
+        return {"id": "o1", "action": "merge", "pr": "7", "status": "pending", "quote": "merge 7 now", "repo": REPO, **change}
+
+    def waive(self, *args, order=None):
+        with patch.object(decision_ledger, "waiver_order", return_value=self.order() if order is None else order) as read, \
+                patch.object(decision_ledger, "root_of", return_value=self.dir):
+            got = self.run_cli("waive", *args)
+        self.asked = read.call_args
+        return got
+
+    def seat(self, *terminals, **env):
+        return patch.dict(os.environ, {"AGENT_SEATS": json.dumps(list(terminals)), **env})
+
+    def refused(self, *said, args=("--why", "I think it is fine"), **more):
+        rows = len(mr.rows())
+        rc, text = self.waive(*args, **more)
+        self.assertEqual((rc, len(mr.rows())), (2, rows), text)
+        for part in said:
+            self.assertIn(part, text)
+
+    def test_the_orchestrators_decision_is_written_as_its_own_and_lets_the_merge_through(self):
+        self.gate("Review: one reader", "Reuse: missing")
+        self.assertEqual(self.waive("--why", "both rows are about text", "--order", "o1", "--rows", "review")[0], 0)
+        self.assertIn("Reuse: missing", self.held())
+        self.assertNotIn("Review: one reader", self.held())
+        self.assertEqual(self.waive("--why", "both rows are about text")[0], 0)
+        self.assertEqual(self.held(), "")
+        first = [r for r in mr.rows() if r["result"] == "WAIVED"][0]
+        self.assertEqual((first["rows"], first["waiver"]["by"], first["waiver"]["terminal"], first["waiver"]["order"]),
+                         (["Review: one reader"], "orchestrator", "t1", "o1"))
+
+    def test_a_new_finding_is_open_again(self):
+        self.gate("Review: one reader")
+        self.waive("--why", "the second is on its way")
+        self.gate("Review: a blocking result", at="2026-12-25T02:00:00Z")
+        self.assertIn("a blocking result", self.held())
+
+    def test_his_waiver_needs_his_order_for_this_pull_request_and_commit(self):
+        self.gate("Screenshots: missing")
+        self.assertIn("names his logged order", self.waive("--owner")[1])
+        self.assertIn("no live merge order", str(self.waive("--owner", "--order", "o9", order={})[0]))
+        self.assertIn("is for o/shop#8", str(self.waive("--owner", "--order", "o1", order=self.order(pr="8"))[0]))
+        self.assertIn("is for o/tool#7", str(self.waive("--owner", "--order", "o1", order=self.order(repo="o/tool"))[0]))
+        self.assertIn("does not hold at", str(self.waive("--owner", "--order", "o1", order=self.order(consolidation_head=H2))[0]))
+        self.assertIn("Screenshots", self.held())
+        self.assertEqual(self.waive("--owner", "--order", "o1")[0], 0)
+        self.assertEqual(self.asked.args[1], "o1")
+        self.assertEqual(self.merge_with(self.order()), "")
+        self.assertEqual({k: v for k, v in mr.rows()[-1]["waiver"].items() if k != "terminal"},
+                         {"by": "owner", "order": "o1", "root": str(self.dir), "why": "merge 7 now"})
+
+    def test_his_merge_order_is_no_word_on_a_review_or_a_failed_scenario(self):
+        for row in ("Review: one reader", "Verification runs: a posted scenario FAILED"):
+            self.gate(row, at=f"2026-12-25T0{len(row) % 9}:00:00Z")
+            rc, said = self.waive("--owner", "--order", "o1")
+            self.assertEqual((rc, "does not cover" in said), (2, True), said)
+
+    def test_only_the_live_orchestrator_decides_and_the_text_names_it(self):
+        self.gate("Review: one reader", terminal="t9", session="")
+        top = {"address": "t0", "labels": {"role": "orchestrator"}}
+        who = "Who can: the live Orchestrator of the home profile, or his logged order for o/shop#7"
+        for role in ("sub-orchestrator", "reviewer"):
+            with self.seat(top, {"address": "t1", "labels": {"role": role}}):
+                self.refused(f"this {role} may not", who)
+        with self.seat(top, {"address": "t1"}):
+            self.refused("this session may not", who)
+        with self.seat(top, {"address": "t1", "parent": "t0"}):
+            self.refused("this worker may not", who)
+            self.refused("this worker may not", args=("--owner", "--order", "o1"))
+        with patch.dict(os.environ, {"AGENT_DELEGATED_WORKER": "1"}):
+            self.refused("this worker may not", who)
+
+    def test_an_orchestrator_that_ended_or_is_of_another_profile_is_refused(self):
+        self.gate("Review: one reader")
+        mine = {"role": "orchestrator"}
+        for seat in ({"address": "t1", "labels": mine, "state": "ended"}, {"address": "t1", "labels": {**mine, "profile": "client"}},
+                     {"address": "t1", "labels": {**mine, "scope": "config"}}):
+            with self.seat(seat):
+                self.refused("of the home profile")
+        with patch.object(boundaries, "profile_of", return_value="client"):
+            self.refused("of the client profile")
+        with self.seat({"address": "t1", "labels": {**mine, "profile": "home"}}):
+            self.assertEqual(self.waive("--why", "the second is on its way")[0], 0)
+
+    def test_roles_that_cannot_be_read_write_no_waiver(self):
+        self.gate("Screenshots: missing")
+        with patch.dict(os.environ, {"AGENT_SEATS": "not json"}):
+            self.refused("roles of the live agents cannot be read, so no waiver is written")
+            self.refused("roles of the live agents cannot be read", args=("--owner", "--order", "o1"))
+
+    def test_who_recorded_the_fail_does_not_wave_it_through(self):
+        self.gate("Screenshots: missing")
+        self.assertEqual(mr.rows()[-1]["terminal"], "t1")
+        lead = {"address": "t1", "labels": {"role": "sub-orchestrator"}}
+        with self.seat(lead):
+            self.refused("it recorded the FAIL itself")
+            self.refused("it recorded the FAIL itself", args=("--owner", "--order", "o1"))
+        with self.seat({**lead, "address": "t2"}, HC_TERMINAL_ID="t2"):
+            self.refused("it recorded the FAIL itself")
+        self.runs.return_value = "s2"
+        with self.seat({**lead, "address": "t2"}, HC_TERMINAL_ID="t2", CLAUDE_CODE_SESSION_ID="s2"):
+            self.assertEqual((self.waive("--owner", "--order", "o1")[0], mr.rows()[-1]["waiver"]["by"]), (0, "owner"))
+
+    def test_the_orchestrator_may_decide_on_a_fail_it_recorded_itself(self):
+        self.gate("Review: one reader")
+        self.assertEqual(self.waive("--why", "the second is on its way")[0], 0)
+
+    def test_no_agent_leaves_money_access_or_data_open(self):
+        for n, row in enumerate(("Money: missing", "Price match: the table has no row", "Value safety: missing", "Prod data: no verdict", "Deploy safety: no rollback",
+                                 "His word: it builds a suggestion", "Regression check: no 'No-regression:' block (Happy paths, Paid paths)",
+                                 "Test matrix: names no browser walk for a deep PR touching a payment or entitlement path",
+                                 "Stages: Not run: sk:ship-verify-with-prod-data", "Stages: Not run: security-review")):
+            self.gate(f"Review: finding {n}", row, at=f"2026-12-25T02:{n:02d}:00Z")
+            self.refused("a reader's open finding: " + row.split(":")[0])
+            self.assertEqual(self.waive("--why", "the second is on its way", "--rows", "review")[0], 0)
+            self.assertIn(row[:60], self.held())
+
+    def test_a_reader_who_said_fix_reads_again_and_no_agent_waives_it(self):
+        gate = mr.landing_gate()
+        fix, missing = (gate.check_review(line, head=H)[0] for line in (f"Claude reader: r1 head {H}: FIX; output: r1.md", "no reader yet"))
+        self.gate(fix)
+        self.refused("a reader's open finding: Review")
+        self.assertIn("open blocking result", self.held())
+        self.gate(missing, at="2026-12-26T00:00:00Z")
+        self.assertEqual(self.waive("--why", "the second is on its way")[0], 0, "a reader still to come is the Orchestrator's to decide")
+
+    def test_a_check_that_never_looked_at_them_is_not_waived_either(self):
+        mr.add({"repo": REPO, "pr": 7, "head": H, "result": "FAIL", "missing": 2})
+        self.refused("names not kept")
+        self.gate(at="2026-12-26T00:00:00Z")
+        self.stages("N/A", "deep", "a small change")
+        self.stages("PASS", "light", at="2026-12-26T00:00:01Z")
+        self.refused("Tier")
+
+    def test_a_long_list_of_stages_keeps_the_one_about_data(self):
+        why = "Not run: " + ", ".join(f"sk:stage-number-{n}" for n in range(20)) + ", sk:ship-verify-with-prod-data"
+        self.gate()
+        mr.stages(argparse.Namespace(branch="feat", head=H, status="BLOCKED", tier="deep", reason=why, root=str(self.dir)))
+        self.refused("a reader's open finding: Stages")
+
+    def test_a_waiver_needs_a_reason_an_open_row_and_a_result(self):
+        self.assertIn("no check ran", self.waive("--why", "it is a small one")[1])
+        self.gate("Review: one reader")
+        self.assertIn("say why", self.waive("--why", "fine")[1])
+        self.assertIn("not open: parity", self.waive("--why", "it is a small one", "--rows", "Parity")[1])
+
+    def record_stages(self, status, reason, tier="deep"):
+        with contextlib.redirect_stderr(io.StringIO()) as said, patch.object(decision_ledger, "root_of", return_value=self.dir):
+            mr.stages(argparse.Namespace(branch="feat", head=H, status=status, tier=tier, reason=reason, root=str(self.dir)))
+        return said.getvalue()
+
+    def merge_with(self, order):
+        with patch.object(decision_ledger, "waiver_order", return_value=order):
+            return self.held()
+
+    def test_a_sentence_in_a_reason_is_no_waiver_of_his(self):
+        self.gate("Money: missing")
+        self.assertIn("without his signed order", self.record_stages("N/A", "waived by Simon: ship it all please"))
+        self.assertIn("Money: missing", self.held())
+        self.stages("N/A", "deep", "waived", at="2026-12-25T00:00:00Z", waiver={"by": "owner", "order": "", "why": "look at the page"})
+        self.assertIn("Money: missing", self.held())
+
+    def test_no_stage_result_hides_what_the_landing_gate_found(self):
+        for at in ("2026-12-25T00:00:00Z", "2026-12-26T00:00:00Z"):
+            (self.dir / "landing-gates.jsonl").unlink(missing_ok=True)
+            self.gate("Money: missing")
+            self.stages("PASS", "deep", at=at)
+            self.stages("N/A", "deep", "x", at=at, waiver={"by": "owner", "order": "o1", "root": str(self.dir)})
+            self.assertIn("Money: missing", self.merge_with(self.order()))
+
+    def test_a_stage_pass_counts_only_beside_a_landing_gate_pass(self):
+        self.stages("PASS", "deep")
+        self.assertIn("has no check result", self.held())
+        self.stages("N/A", "deep", "x", waiver={"by": "owner", "order": "o1", "root": str(self.dir)})
+        self.assertIn("has no check result", self.merge_with(self.order()))
+        self.gate()
+        self.assertEqual(self.held(), "")
+
+    def test_his_order_is_read_in_the_ledger_when_the_merge_comes(self):
+        self.gate()
+        self.record_stages("BLOCKED", "Not run: sk:ship-screenshot-changes")
+        self.assertIn("Not run", self.held())
+        self.record_stages("N/A", "waived by Simon: merge 7 now [order o1]")
+        self.assertEqual(self.merge_with(self.order()), "")
+        for no_longer in ({}, self.order(pr="8"), self.order(repo="o/tool"), self.order(consolidation_head=H2)):
+            self.assertIn("Not run", self.merge_with(no_longer))
+
+    def test_his_order_ends_no_failure_somebody_saw(self):
+        self.gate()
+        self.record_stages("BLOCKED", "Not run: sk:ship-review; the refund path double charges")
+        self.record_stages("N/A", "waived by Simon: merge 7 now [order o1]")
+        self.assertIn("double charges", self.merge_with(self.order()))
+
+    def test_his_waived_row_opens_again_when_the_order_is_gone(self):
+        self.gate("Screenshots: missing")
+        self.assertEqual(self.waive("--owner", "--order", "o1")[0], 0)
+        self.assertEqual(self.merge_with(self.order()), "")
+        self.assertIn("Screenshots", self.merge_with({}))
+
+    def test_a_landing_gate_pass_stands_beside_a_plain_not_applicable(self):
+        self.gate()
+        self.record_stages("N/A", "docs only change, harness does not apply", "")
+        self.assertEqual(self.held(), "")
+        self.record_stages("BLOCKED", "Not run: sk:ship-review")
+        self.record_stages("N/A", "docs only change, harness does not apply", "")
+        self.assertIn("Not run: sk:ship-review", self.held(), "it takes nothing away, and hides nothing")
+
+    def test_what_was_seen_to_fail_is_never_left_open(self):
+        landing = mr.landing_gate()
+        for n, row in enumerate(("Test matrix: the Real-environment walk records a FAIL", "Parity: " + "a long state name " * 20 + "is a gap")):
+            landing.record_result(REPO, 7, H, [landing.Seen(row), f"Reuse: no table {n}"])
+            self.refused("what was seen to fail", row.split(":")[0])
+            self.assertEqual(self.waive("--why", "the table comes later", "--rows", "reuse")[0], 0)
+            self.assertIn(row[:60], self.held())
+
+    def test_a_waiver_written_for_such_a_row_opens_nothing_at_the_merge(self):
+        self.gate("Review: one reader", "Money: missing", "Reuse: no table", seen=["Review: one reader"])
+        mr.add({"repo": REPO, "pr": 7, "head": H, "source": "waiver", "result": "WAIVED", "rows": ["Review: one reader", "Money: missing", "Reuse: no table"],
+                "waiver": {"by": "orchestrator"}})
+        held = self.held()
+        self.assertEqual([part in held for part in ("Review: one reader", "Money: missing", "Reuse: no table")], [True, True, False])
+
+    def test_the_gate_marks_what_it_saw_fail_and_what_no_agent_leaves_open_on_the_whole_text(self):
+        landing = mr.landing_gate()
+        self.assertIsInstance(landing.failed_scenarios("| Scenario | Kind | Verdict |\n|---|---|---|\n| pay | CHANGED | FAIL |")[0], landing.Seen)
+        self.assertIsInstance(landing.check_review(f"- Claude reader: a1 head {H}: FIX; output: /tmp/a.md", H)[0], landing.Seen)
+        self.assertIsInstance(landing.check_regression("| File | Result |\n|---|---|\n| a.py | FAIL |", ["a.py"])[0], landing.Seen)
+        self.assertNotIsInstance(landing.check_regression(None, ["a.py"])[0], landing.Seen)
+        landing.record_result(REPO, 7, H, ["Review: " + "x" * 195 + " open blocking result", "Reuse: none"])
+        self.assertEqual([t[:9] for t in mr.rows()[-1]["no_agent"]], ["Review: x"])
+        self.refused("no agent leaves open", args=("--why", "I think it is fine", "--rows", "review"))
+
+    def test_a_row_without_its_marks_is_not_waived(self):
+        mr.add({"repo": REPO, "pr": 7, "head": H, "source": "gate", "result": "FAIL", "missing": 1, "rows": ["Reuse: no table"]})
+        self.refused("no agent leaves open")
+
+    def test_a_stage_row_is_missing_evidence_only_when_it_says_nothing_else(self):
+        self.gate()
+        for said, waivable in (("Not run: sk:ship-review, sk:ship-pr", True), ("Not run: ship-review; stood in for by the open PR: sk:ship-screenshot-changes", True),
+                               ("Not run: sk:ship-review; the refund path double charges", False), ("entitlement check failed", False),
+                               ("All stages ran; a reader said FIX", False), ("Not run: sk:ship-verify-with-prod-data", False)):
+            self.record_stages("BLOCKED", said)
+            self.assertEqual(self.waive("--why", "the second is on its way")[0], 0 if waivable else 2, said)
+
+    def test_a_role_taken_from_another_terminal_is_refused(self):
+        self.gate("Reuse: no table")
+        self.runs.return_value = "s-of-the-orchestrator"
+        self.refused("terminal t1 runs another session than this one")
+        self.assertEqual(self.runs.call_args.args, ("t1",))
+        self.runs.return_value = ""
+        self.refused("terminal t1 gives no session")
+        with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": ""}):
+            self.refused("gives no session")
+        self.runs.return_value = "s1"
+        self.assertEqual(self.waive("--why", "the table comes later")[0], 0)
+
+
+class ACrashIsNamed(Case):
+    def hook(self, command):
+        return subprocess.run([sys.executable, str(GUARD)], input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(self.dir)}),
+                              capture_output=True, text=True, timeout=60)
+
+    def test_a_crash_lets_the_merge_through_and_leaves_one_row(self):
+        self.gate()
+        for command in (MERGE, f"gh api -X PUT repos/{REPO}/pulls/7/merge -f sha={H}", f"gh pr merge https://github.com/{REPO}/pull/7 --match-head-commit {H}"):
+            before = len(self.lines())
+            said = io.StringIO(json.dumps({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(self.dir)}))
+            with patch.object(guard, "verdict", side_effect=TypeError("x")), patch.object(sys, "stdin", said), self.assertRaises(TypeError):
+                guard.hook()
+            self.assertEqual(len(self.lines()), before + 1)
+            row = self.lines()[-1]
+            self.assertEqual((row["event"], row["repo"], row["pr"], row["error"]), ("merge-record-crash", REPO, "7", "TypeError"))
+        self.assertEqual(len(mr.rows()), 1, "a crash is no result")
+        self.assertEqual([len(mr.between("merge-record-crash", r, "2026", "2999")) for r in (REPO, "o/tool")], [3, 0])
+
+    def test_a_part_that_exits_is_a_crash_with_its_row_too(self):
+        said = io.StringIO(json.dumps({"tool_name": "Bash", "tool_input": {"command": MERGE}, "cwd": str(self.dir)}))
+        with patch.object(guard, "verdict", side_effect=SystemExit("store broken")), patch.object(sys, "stdin", said), self.assertRaises(RuntimeError):
+            guard.hook()
+        self.assertEqual([r["error"] for r in self.lines()], ["SystemExit"])
+
+    def test_a_merge_that_is_judged_leaves_none(self):
+        self.hook(MERGE)
+        self.assertFalse((self.dir / "landing-gates.jsonl").exists())
+
+    def lines(self):
+        return [json.loads(line) for line in (self.dir / "landing-gates.jsonl").read_text().splitlines()]
+
+
+class WhoWritesTheRecord(Case):
+    def test_the_landing_gate_leaves_rows_readers_and_what_his_order_waived(self):
+        spec = importlib.util.spec_from_file_location("landing_gate", ROOT / "bin/pr-landing-gate.py")
+        gate = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gate)
+        body = (f"## Review\n\n- **Claude reader: a1 head {H}: SHIP; output: /tmp/a.md**\n| OpenAI reader: b2 head {H2}: FIX; output: /tmp/b.md |\n"
+                f"```\nClaude reader: pasted head {H}: SHIP; output: x\n```\n")
+        gate.record_result(REPO, 7, H, ["Review: open  blocking\nresult"], "feat", body, ["Screenshots: missing"], "o1")
+        row = mr.rows()[-1]
+        self.assertEqual((row["result"], row["missing"], row["rows"], row["branch"]), ("FAIL", 1, ["Review: open blocking result"], "feat"))
+        self.assertEqual(row["readers"], [{"who": "Claude a1", "verdict": "SHIP", "head": H, "where": "/tmp/a.md"},
+                                          {"who": "OpenAI b2", "verdict": "FIX", "head": H2, "where": "/tmp/b.md"}])
+        self.assertEqual(row["waiver"], {"by": "owner", "order": "o1", "rows": ["Screenshots: missing"]})
+
+    def test_the_stage_gate_writes_the_same_record(self):
+        repo = self.dir / "shop"
+        subprocess.run(["git", "init", "-q", "-b", "feat", str(repo)], check=True)
+        for args in (["remote", "add", "origin", f"https://github.com/{REPO}.git"],
+                     ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "x"]):
+            subprocess.run(["git", "-C", str(repo), *args], check=True)
+        (repo / ".gitignore").write_text(".context/\n")
+        (self.dir / "home/.agents").mkdir(parents=True)
+        (self.dir / "home/.agents/bin").symlink_to(ROOT / "bin")
+        env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_PROJECT_DIR", "AGENT_HOME", "AGENT_INTENT_LEDGER", "AGENT_ORCHESTRATOR_LOG")}
+        for said in (["BLOCKED", "a reader said FIX"], ["N/A", "deep", "a small change"]):
+            p = subprocess.run(["bash", str(ROOT / "hooks/intent-ledger.sh"), "gate", "feat", "HEAD", *said], cwd=repo, capture_output=True, text=True,
+                               timeout=60, env={**env, "HOME": str(self.dir / "home"), "CLAUDE_CODE_SESSION_ID": "s1"})
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        rows = [json.loads(line) for line in (self.dir / "home/.agents/state/landing-gates.jsonl").read_text().splitlines()]
+        self.assertEqual([(r["repo"], r["branch"], r["head"], r["tier"], r["result"]) for r in rows], [(REPO, "feat", head, "", "FAIL"), (REPO, "feat", head, "deep", "N/A")])
+        self.assertEqual(rows[0]["rows"], ["Stages: a reader said FIX"])
+
+    def test_his_waiver_in_a_gate_line_keeps_his_order(self):
+        for reason, order in (('deep waived by Simon: merge it now [order d-12]; stood in for by the open PR: x', "d-12"), ('waived by Simon: just merge it', "")):
+            mr.stages(argparse.Namespace(branch="feat", head=H, status="N/A", tier="deep", reason=reason, root=str(self.dir)))
+            self.assertEqual((mr.rows()[-1]["waiver"]["by"], mr.rows()[-1]["waiver"]["order"]), ("owner", order))
+        mr.stages(argparse.Namespace(branch="feat", head=H, status="N/A", tier="deep", reason="a small change", root=str(self.dir)))
+        self.assertNotIn("waiver", mr.rows()[-1])
+
+    def test_a_workers_result_is_taken_over_once_and_never_its_waiver(self):
+        there = "\n".join(json.dumps(r) for r in (
+            {"at": "2026-12-25T01:00:00Z", "repo": REPO, "pr": 7, "head": H, "result": "PASS"}, {"at": "2026-12-25T01:00:00Z", "repo": REPO, "pr": 8, "head": H2, "result": "PASS"},
+            {"at": "2026-12-25T01:00:09Z", "repo": REPO, "pr": 7, "head": H, "source": "waiver", "result": "WAIVED", "rows": ["Money: missing"]}))
+        got = types.SimpleNamespace(returncode=0, stdout=there + "\nnot json\n", stderr="")
+        with patch.object(machine_allocator, "left_alone", return_value={}), patch.object(machine_allocator, "run_hc", return_value=got) as run:
+            self.assertEqual(self.run_cli("take", "--on", "box")[0], 0)
+            self.assertEqual(self.run_cli("take", "--on", "box")[0], 0)
+        self.assertEqual(run.call_args.args[0], ["hc", "file", "read", "--on", "box", ".agents/state/landing-gates.jsonl"])
+        self.assertEqual([(r["result"], r["from"]) for r in mr.rows()], [("PASS", "box")])
+        self.assertEqual(self.held(), "")
+
+    def test_a_machine_at_rest_is_not_contacted(self):
+        with patch.object(machine_allocator, "left_alone", return_value={"box": "quiet on his order"}), patch.object(machine_allocator, "run_hc") as run:
+            rc, said = self.run_cli("take", "--on", "box")
+        self.assertEqual((rc, run.called), (3, False))
+        self.assertIn("box was not contacted (quiet on his order)", said)
+
+
+class WaitingForAnotherMerge(Case):
+    def advice(self, tool, data, mode=(), **payload):
+        p = subprocess.run([sys.executable, str(GUARD), *mode], input=json.dumps({"tool_name": tool, "tool_input": data, "cwd": str(self.dir), "session_id": "s1", **payload}),
+                           text=True, capture_output=True, timeout=60, env={**os.environ, "AGENT_QUIET_CONTEXT_STATE": str(self.dir / "quiet")})
+        self.assertEqual(p.returncode, 0, p.stderr)
+        said = json.loads(p.stdout)["hookSpecificOutput"] if p.stdout.strip() else {}
+        self.assertNotIn("permissionDecision", said)
+        return said.get("additionalContext", "")
+
+    def test_a_brief_or_a_message_that_waits_gets_the_advice(self):
+        wait = "Dependency #42 is queued. Wait for #42 to merge, then adapt #99."
+        for tool, field in (("Agent", "prompt"), ("Task", "prompt"), ("spawn_agent", "message")):
+            self.assertIn("adapt, test and push", self.advice(tool, {field: wait}))
+        for tool, field in (("Bash", "command"), ("exec_command", "cmd")):
+            self.assertIn("#42", self.advice(tool, {field: f'hc send --if idle t1 "{wait}"'}))
+        for quiet in ("#42 is approved. Merge its head into #99, adapt, test and push.", "Never wait for #42 to merge. Integrate its head.",
+                      "Wait for #42 CI to finish.", "Wait for #42's undecided design: choose the storage model."):
+            self.assertEqual(self.advice("Agent", {"prompt": quiet}), "")
+        self.assertEqual(self.advice("Bash", {"command": 'echo "wait for #42 to merge"'}), "")
+
+    def test_the_next_prompt_gets_it_too(self):
+        said = {"last_assistant_message": "#42 is approved. Wait for #42 to merge."}
+        self.assertIn("Dependency wait advisory", self.advice("", {}, ("context",), hook_event_name="UserPromptSubmit", **said))
+        self.assertEqual(self.advice("", {}, ("context",), hook_event_name="Stop", **said), "")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)
