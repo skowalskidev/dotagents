@@ -111,6 +111,9 @@ checked against the diff (check_surface_claim), and a CI bot's footer image neve
 All three bind PRs opened after their landing and are notes for older ones; his merge order covers the two
 text lines, and the gate then opens a row to add them after the merge.
 
+A body with media carries one Phones checked: line (check_small_phones), for PRs opened after its landing; his merge order
+covers a missing line, never one that names a failing control.
+
 When Simon's merge order for the PR is logged (bin/decision_ledger.py, merge_ordered), the
 Verification runs and Screenshots rows are evidence only: each prints as WAIVED and none fails the gate
 (evidence_waiver), walked by him or not. A posted scenario that FAILED (failed_scenarios) is a finding, not missing
@@ -1642,6 +1645,7 @@ def monitoring_path(path):
 
 # Existing publication receipts determine which PR generations require the new result format.
 REVIEW_RESULT_SCHEMA = 1
+PHONES_LINE_SCHEMA = 1   # the small-phones line (25 Dec 2026)
 GATE_LINES_SCHEMA = 1   # the Money line, the after-deploy check and the checked no-surface line (24 Dec 2026)
 
 
@@ -1668,11 +1672,14 @@ def result_rollout(missing, created_at, review_epoch=None, completion_epoch=None
     completion = result_required(created_at, 'STAGE_RESULT_SCHEMA=1', 'hooks/intent-ledger.sh', completion_epoch)
     lines = (not any(map(new_line_row, missing))
              or result_required(created_at, 'GATE_LINES_SCHEMA' + ' = 1', epoch=lines_epoch))
+    phones = (not any(r.startswith('Small phones:') for r in missing)
+              or result_required(created_at, 'PHONES_LINE_SCHEMA' + ' = 1', epoch=lines_epoch))
     kept, notes = [], []
     for row in missing:
         new_review = row.startswith('Review:') and not row.startswith('Review: open blocking result')
         new_matrix = row.startswith('Test matrix: fixed form:')
         (notes if (new_review and not review) or (new_matrix and not completion) or (new_line_row(row) and not lines)
+         or (row.startswith('Small phones:') and not phones)
          else kept).append(row)
     return kept, notes
 
@@ -1989,6 +1996,7 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
     missing += check_after_deploy(body, changed)
     missing += check_images(body, body_html)
     missing += check_mobile(body)
+    missing += check_small_phones(body)
     missing += check_phone_images(body)
     missing += check_image_widths(body)
     if unresolved:
@@ -2129,6 +2137,39 @@ def check_mobile(body):
         rows.append("Mobile: no recording is at phone width (name it in its heading, e.g. \"### Checkout, phone\")")
     if rows:
         rows[-1] += "; or state `No mobile surface: <why>` when the change has none"
+    return rows
+
+
+PHONE_SIZES = ("320x568", "360x640", "375x667", "390x844", "402x874", "430x932")   # bin/visual-check.py --phones
+PHONES_LINE = re.compile(r"^\s*(?:[-*]\s*)?\**Phones checked\**\s*:\**(.*)$", re.I | re.M)
+PHONES_HELP = "run python3 ~/.agents/bin/visual-check.py <page> --phones --against <the page on main> and post its last line"
+
+
+def check_small_phones(body):
+    """A FAIL row when the body posts media and no line proves that every control of the changed screens takes a tap on small
+    phones, in both engines. 25 Dec 2026: a headline lay over a close button at 320 wide, and pictures, "it is in the page" and a
+    green Chromium run all missed it. A native screen names its two simulators, the smallest supported one first."""
+    mask = prose_mask(body)
+    if NO_MOBILE.search(mask) or not (posted_images(body) or VIDEO.search(mask)):
+        return []
+    lines = [m.group(1) for m in PHONES_LINE.finditer(mask)]
+    if not lines:
+        return ["Small phones: no 'Phones checked:' line; " + PHONES_HELP]
+    rows = []
+    for line in lines:
+        native = re.match(r"\s*native\b", line, re.I)
+        sizes = set(re.findall(r"\b\d{3}x\d{3,4}\b", line))
+        taps, failing = re.search(r"\b(\d+) taps\b", line), re.search(r"\b(\d+)(?: of \d+ rows)? failing\b", line)
+        why = ("two simulator sizes are owed" if native and len(sizes) < 2 else
+               "sizes missing: " + ", ".join(s for s in PHONE_SIZES if s not in sizes) if not native and set(PHONE_SIZES) - sizes else
+               "WebKit and Chromium are both owed" if not native and not re.search(r"\bWebKit\b.*\bChromium\b|\bChromium\b.*\bWebKit\b", line) else
+               "no control was tapped" if not taps or not int(taps[1]) else
+               "it does not say how many rows fail" if not failing else
+               f"{failing[1]} failing" if int(failing[1]) else
+               "a control moved and nobody named why" if "NOT NAMED" in line else
+               "the page was not compared with main; say 'moved: new screen' for one main does not have" if re.search(r"\bnot compared\b", line) or not re.search(r"\bmoved:", line) else "")
+        if why:
+            rows.append(f"Small phones: {why}; {PHONES_HELP}")
     return rows
 
 
@@ -2287,6 +2328,7 @@ def evidence_waiver(missing, body, ordered):
     waived = [m for m in missing if m.split(":", 1)[0] in EVIDENCE_ROWS and REGRESSED not in m and (seen or FOUND not in m)]
     waived += [m for m in missing if m == ROUNDS_OVER and not any(o.startswith("Review:") and o != m for o in missing)]
     waived += [m for m in missing if m.split(":", 1)[0] in TEXT_LINE_ROWS]
+    waived += [m for m in missing if m.startswith("Small phones: no 'Phones checked:' line")]   # missing, never a failing one
     return [m for m in missing if m not in waived], waived
 
 
