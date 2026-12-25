@@ -1577,12 +1577,17 @@ subscriber subscribers subscribe unsubscribe entitlement entitlements credit cre
 auth authn authz oauth oauth2 authenticate authenticated authentication authenticator authorize authorized authorization login logins logout
 signin signout sso mfa otp jwt password passwords credential credentials secret secrets permission permissions policy policies role roles rbac
 acl rls tenant tenants allowlist denylist whitelist middleware admin impersonate webhook webhooks
+cart carts total totals tax taxes fee fees balance balances transfer transfers
+authsession accesscontrol rowlevelsecurity userpermissions adminpanel deleteaccount accountdelete accountdeletion
 migration migrations backfill backfills reprocess resync reindex reimport bulkimport bulkupdate bulksync""".split())
-OTHER_SENSE = frozenset(("privacypolicy", "cookiepolicy", "photocredits"))
+VALUE_START = re.compile(r"(?:payment|stripe|checkout)[a-z]{3}")  # paymentintent, stripeclient
+OTHER_SENSE = {"privacypolicy": "policy", "cookiepolicy": "policy", "photocredits": "credits", "ariarole": "role"}
+VIEW_WORDS = frozenset(("role", "policy", "credit", "charge"))  # alone in the name of a view they are mostly something else
+VALUE_FOLDER = re.compile(r"(?:^|/)(?:orders|guards)/|(?:^|/)accounts?/delet|(?:^|/)crypto/keys?\b", re.I)
 DATA_FILE = re.compile(r"\.(?:sql|prisma|rules)$|(?:^|/)db/|(?:^|/)schema\.(?!json|ya?ml)[a-z]+$|(?:^|/)\.env(?:\.(?!example|sample|template)[\w.-]+)?$", re.I)
-# Pictures, films, sounds, fonts, styles and translated texts run nothing, whatever folder they lie in.
-NO_CODE = re.compile(r"\.(?:css|scss|sass|less|png|jpe?g|gif|webp|avif|ico|svg|mp4|mov|webm|mp3|wav|m4a|lottie|woff2?|ttf|otf|pdf|txt|vtt|srt|strings"
-                     r"|xcstrings|stringsdict|po|arb)$|(?:^|/)(?:locales?|i18n|l10n|translations?|ui-text)/|(?:^|/)res/values[^/]*/strings\.xml$", re.I)
+# Pictures, films, sounds, fonts, styles, articles and translated texts run nothing, whatever folder they lie in; a program among the texts does.
+NO_CODE = re.compile(r"\.(?:css|scss|sass|less|png|jpe?g|gif|webp|avif|ico|svg|mp4|mov|webm|mp3|wav|m4a|lottie|woff2?|ttf|otf|pdf|txt|mdx|vtt|srt|strings"
+                     r"|xcstrings|stringsdict|po|arb)$|(?:^|/)(?:locales?|i18n|l10n|translations?|ui-text)/(?!.*\.(?:[cm]?[jt]sx?|vue|svelte|py|rb|php|go|rs|java|kt|swift|dart|sh)$)|(?:^|/)res/values[^/]*/strings\.xml$", re.I)
 
 
 def value_words(path):
@@ -1590,18 +1595,17 @@ def value_words(path):
     out, parts = set(), path.split("/")
     for i, part in enumerate(parts):
         words = [w.lower() for w in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+\d*|\d+", part)]
-        pairs = {a + b for a, b in zip(words, words[1:])}
-        hit = (set(words) | pairs) & VALUE_WORDS
-        if pairs & OTHER_SENSE:
-            hit -= {"policy", "credits"}
+        pairs = {a + b for a, b in zip(words, words[1:])} | {a + b + c for a, b, c in zip(words, words[1:], words[2:])}
+        hit = (set(words) | pairs) & VALUE_WORDS | {w for w in words if VALUE_START.match(w)}
+        hit -= {word for pair, word in OTHER_SENSE.items() if pair in pairs}
         out |= hit - {"admin"} if i < len(parts) - 1 and len(words) > 1 else hit
-    return out
+    return set() if path.lower().endswith(".tsx") and out <= VIEW_WORDS else out
 
 
 def value_files(changed):
     """The changed runtime files that touch money, access or data."""
     return [name for name in changed or () if not NOT_SERVED.search(name) and not NATIVE_TEST.search(name) and not NO_CODE.search(name)
-            and (DATA_FILE.search(name) or value_words(name))]
+            and (DATA_FILE.search(name) or VALUE_FOLDER.search(name) or value_words(name))]
 
 
 def monitoring_path(path):

@@ -639,9 +639,18 @@ def named_repo(number, *texts):
 OTHER_REPO = re.compile(r"\b(?:in|on|of|from|for)\s+(?:the\s+|my\s+)?([\w./-]+)\s+(?:repo|repository|project)\b", re.I)
 
 
+def known_repo(name, home):
+    """The followed repository he calls by this name, when it is another one than the project he typed in; else ""."""
+    import merge_record
+    import obligations
+    plain = lambda text: re.sub(r"[-_]", "", text).casefold()  # noqa: E731
+    return next((d["repo"] for d in obligations.product_inventories(merge_record.path().parent)
+                 if d["repo"].casefold() != home.casefold() and plain(name) in (plain(d["repo"]), plain(d["repo"].split("/")[-1]))), "")
+
+
 def repo_of(root, order):
-    """The repository of the pull request an order names: the one on its row, else its link, else the project he typed it in. ""
-    when his words name two, or another one without its address: such an order carries no merge."""
+    """The repository of the pull request an order names: the one on its row, else its link, else a followed one he calls by name, else
+    the project he typed it in. "" when his links name two: such an order carries no merge."""
     if order.get("repo") or "sig" in order and "repo" in order:
         return order["repo"]
     import monitoring_only
@@ -650,15 +659,17 @@ def repo_of(root, order):
     if named or named is None:
         return named or ""
     home, other = monitoring_only.origin_slug(root), OTHER_REPO.search(quote)
-    return "" if other and other[1].lower() not in ("this", "same", "our", "current") and other[1].lower() not in home.lower() else home
+    return other and known_repo(other[1], home) or home
 
 
-# In an order: what he wants told, done or finished around the merge is no condition on it.
+# In an order: what he wants told around the merge names no pull request the merge waits for.
 TELL_ME = re.compile(r"\b(?:(?:tell|ping|message|notify|show|send|report to) (?:me|us|him|her|them)|let (?:me|us|him|her|them) know)\b[^,.;!?\n]*", re.I)
-AFTERWARDS = re.compile(r"(?:before\b(?!.*\bmerg)|ensure\b|make sure\b|(?:after|once|when) (?:that|this)\b\W*\w+ \w+"
-                        r"|(?:after|once|when|as soon as)\s+(?:(?:it|that|this|they)(?:'s|'re)?\s+)?(?:(?:is|are|has|have|been)\s+)*(?:merged|merges|landed|lands|live|deployed)\b)", re.I)
-BUT_FIRST = re.compile(r"\bbut (?:please |first )?(?:ensure|make sure|check|verify)\b", re.I)  # "merge #8 but ensure nothing regresses": its checks
 AFTER_PR = re.compile(r"\b(?:after|once|when|if|as soon as)\s+(?:prs?\s*)?(?:https?://\S+/pull/|#)(\d+)\b", re.I)
+
+
+def order_words(order):
+    """His sentence without what he wants told and without the skills he calls."""
+    return TELL_ME.sub(" ", re.sub(r"(?<!\S)/[\w-]+:[\w-]+", " ", str(order.get("quote") or "").translate(_typed().APOSTROPHES)))
 
 
 def only_awaited(number, quote):
@@ -666,25 +677,41 @@ def only_awaited(number, quote):
     return number in AFTER_PR.findall(quote) and len(re.findall(rf"(?:#|/pull/|\bprs?\s*){number}\b", quote, re.I)) == 1
 
 
+def by_words_alone(order):
+    """Does this order count at once by its row? `now` does. `when_ready` does too where the intake wrote it for any if, when or after
+    in his sentence and not for the checks: "as soon as possible" and "after Anna approved" look the same to it."""
+    condition = str(order.get("condition") or "now")
+    return condition == "now" or condition == "when_ready" and not _typed().CONDITIONAL_RE.search(order_words(order))
+
+
 def order_waits(order, state, passed=False, merged=()):
-    """What his merge order still waits for, or "" when it counts now. A condition counts as met when a record shows it: the checks by
-    their PASS on this commit (`passed`), another pull request by its merge (`merged`, or in this ledger). Any other one only he can say is met."""
+    """What his merge order still waits for, or "" when it counts now. Only a record makes it wait: another pull request he names by
+    number, until it is merged (`merged`, or in this ledger), and the `condition` the intake wrote on the row. The checks are met by
+    their PASS on this commit (`passed`); a condition in free words only he can say is met. What a pattern alone finds in his
+    sentence holds nothing (order_doubt)."""
     t, condition = _typed(), str(order.get("condition") or "now")
-    quote = TELL_ME.sub(" ", re.sub(r"(?<!\S)/[\w-]+:[\w-]+", " ", str(order.get("quote") or "").translate(t.APOSTROPHES)))  # a skill he calls is no condition
-    number = str(order.get("target") or order.get("pr") or "")
+    quote, number = order_words(order), str(order.get("target") or order.get("pr") or "")
     if only_awaited(number, quote):
         return f"an order for #{number} itself"
     for other in AFTER_PR.findall(quote):
         if other != number and other not in merged and not any(d.get("pr") == other and d.get("action") == "merge" and d.get("status") == "executed" for d in state.values()):
             return f"#{other} is merged"
-    at = re.search(r"\bmerg", quote, re.I)
-    open_ = [c for c in t.order_conditions(quote) if not (AFTERWARDS.match(c) and at and quote.find(c) > at.start())]
-    if condition not in ("now", "when_ready", "when_done", FINISH_LINE):  # the model step's own words for it
-        open_ += t.order_conditions(condition) or ([] if t.CONDITIONAL_RE.search(condition) else [condition])
-    if open_:
-        return open_[0][:120]
-    checks = t.CONDITIONAL_RE.search(quote) or BUT_FIRST.search(quote) or condition in ("when_done", FINISH_LINE) or condition not in ("now", "when_ready")
-    return "its checks pass on this commit" if checks and not passed else ""
+    if by_words_alone(order):
+        return ""
+    if condition not in ("when_ready", "when_done", FINISH_LINE):  # the model step's own words for it
+        named = t.order_conditions(condition) or ([] if t.CONDITIONAL_RE.search(condition) else [condition])
+        if named:
+            return named[0][:120]
+    return "" if passed else "its checks pass on this commit"
+
+
+def order_doubt(order):
+    """The words of an order that counts at once, but may name a condition no record can show; "" for none."""
+    if not by_words_alone(order):
+        return ""
+    t, quote = _typed(), order_words(order)
+    found = t.order_conditions(quote) or [m[0] for m in [t.CONDITIONAL_RE.search(quote)] if m]
+    return found[0][:100] if found else ""
 
 
 def merge_orders(root, repo, pr, head, state=None):

@@ -5,12 +5,14 @@ A merge reads the record of its check: a PASS on exactly this commit goes throug
 PreToolUse (Bash). `gh pr merge` (also --auto and the merge queue), the pull request merge call of `gh api` or curl, the API merge
 of a branch into main, and the GraphQL merge and queue calls pass only when bin/merge_record.py holds, for exactly the commit the command names, a PASS or
 a FAIL whose every open row was left open on purpose. Otherwise one short text names the open rows and the one command that
-records the result or the decision. A record without a PASS, or with one older than 10 minutes that this chat did not record here,
-is first completed with what the other machines hold for the commit (at most 5 s, never one he put to rest); the newest result of all of them counts, and one that was not read is named.
+records the result or the decision. The record is first completed with what the
+other machines hold for the commit (at most 5 s, never one he put to rest), beside a PASS here too; the newest result of all of
+them counts, and one that gave no answer is named.
 His own signed order for the pull request carries the merge past a missing or open record: one row `merge-note`, one line, and
-an open row for the area that runs the checks. Money, access and data still hold it: a seen failure there, or, when the changed
-files touch them, no result, an open row of that kind, or any seen failure or open finding. An order counts for the repository it
-names and once its condition is met by a record (decision_ledger.merge_orders). merge_record.HIS_ORDER_HOLDS set to False makes
+an open row for the area that runs the checks. Only changed files of money, access or data still hold it, with a seen failure, an
+open finding or no result; the name of a row alone never does, it is an alert. An order counts for the repository it names,
+from whichever project he typed it in, and waits only for what a record says (decision_ledger.order_waits). Each hold on his
+order leaves a row `merge-order-held` and a row due now for the config lead. merge_record.HIS_ORDER_HOLDS set to False makes
 each of these holds a note and an alert. Only repositories whose pull requests are followed or checked here are judged
 (obligations.product_inventories, or a row in the record). GitHub is asked one thing at most, the changed files of a pull request
 he ordered merged, before money, access or data may hold it.
@@ -36,6 +38,7 @@ import re
 import shlex
 import signal
 import sys
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -252,7 +255,7 @@ def named(merge, found, broken):
 
 
 def verdict(merge, found, repo, pr, head, unread, until, broken):
-    """(why this merge waits or "", what his order carries past it or None), from what was read."""
+    """(why this merge waits or "", what his order carries past it or None, what his order did not carry or None), from what was read."""
     import merge_record
     import obligations
     number, short = pr if pr.isdecimal() else "", f"#{pr} at {head[:12]}"
@@ -260,25 +263,28 @@ def verdict(merge, found, repo, pr, head, unread, until, broken):
     passed, open_ = (False, [broken]) if broken else merge_record.judge(found, repo, number, head)
     gap = feature_gap(merge_record.about(found, repo, number, head), merge) if passed and merge["cwd"] is not None else ""
     if passed and not gap:
-        return "", None
+        quiet = merge_record.silent(repo, unread) if unread else {}
+        return "", dict(pr=number, passed=quiet) if quiet else None, None
     open_ = [gap] if gap else open_
     followed = [d["root"] for d in obligations.product_inventories(merge_record.path().parent) if d["repo"].casefold() == repo.casefold()]
     folders = list(dict.fromkeys(f for f in [merge["cwd"], *followed] if f and os.path.isdir(f)))
-    order, why, note = merge_record.with_his_order(found, repo, number, head, open_, folders, passed, until)
-    if order and why and merge_record.HIS_ORDER_HOLDS:
-        return f"{short}: his order {order} stands, but {why}{late}", None
-    if order:
-        return "", dict(repo=repo, pr=number, head=head, order=order, note=note, unread=unread, folders=folders, alert=why)
-    waits = f". {why[0].upper()}{why[1:]}" if why else ""
+    his = merge_record.with_his_order(found, repo, number, head, open_, folders, passed, until)
+    kept = dict(repo=repo, pr=number, head=head, order=his.order, reason=his.why or f"it waits until a record shows: {his.waits}", files=his.files) if his.order else None
+    if his.why and merge_record.HIS_ORDER_HOLDS:
+        return f"{short}: his order {his.order} stands, but {his.why}{late}", None, kept
+    if his.order and not his.waits:
+        return "", dict(repo=repo, pr=number, head=head, order=his.order, note=his.note, unread=unread, folders=folders,
+                        alert="; ".join(filter(None, (his.why and "it would have been held, " + his.why, his.alert)))), None
+    waits = f". His order {his.order} counts once a record shows: {his.waits}" if his.waits else ""
     if broken:
-        return f"{short}: {broken}{waits}", None
+        return f"{short}: {broken}{waits}", None, kept
     if gap:
-        return f"{short}: {gap}. Prove it on this commit, then run its gate again{waits}", None
+        return f"{short}: {gap}. Prove it on this commit, then run its gate again{waits}", None, kept
     if not open_:
-        return f"{short} has no check result. Record one: `python3 ~/.agents/bin/pr-landing-gate.py --repo {repo} --pr {pr}`{late}{waits}", None
+        return f"{short} has no check result. Record one: `python3 ~/.agents/bin/pr-landing-gate.py --repo {repo} --pr {pr}`{late}{waits}", None, kept
     return (f"{short}, open: {'; '.join(t[:110] for t in open_[:6])}{f' and {len(open_) - 6} more' if len(open_) > 6 else ''}. "
             f"Finish them and run the check again, or the Orchestrator records the decision to leave them (never money, access, data or what failed): "
-            f"`python3 ~/.agents/bin/merge_record.py waive --repo {repo} --pr {pr} --head {head} --why \"<reason>\"`{late}{waits}"), None
+            f"`python3 ~/.agents/bin/merge_record.py waive --repo {repo} --pr {pr} --head {head} --why \"<reason>\"`{late}{waits}"), None, kept
 
 
 def held(command, cwd, notes=None, said=None):
@@ -293,7 +299,7 @@ def held(command, cwd, notes=None, said=None):
         return []
     sys.path.insert(0, str(BIN))
     import merge_record
-    until, broken = merge_record.Until(LIMIT), ""
+    until, broken, began = merge_record.Until(LIMIT), "", time.monotonic()
     try:
         found = merge_record.rows()
     except OSError as exc:
@@ -302,14 +308,12 @@ def held(command, cwd, notes=None, said=None):
     look = {}
     for one in asked if not broken else ():
         if not isinstance(one, str) and "/" in one[0] and not one[0].startswith("<"):
-            repo, pr, head = one[0], one[1] if one[1].isdecimal() else "", one[2]
-            if not merge_record.judge(found, repo, pr, head)[0] or not merge_record.settled(found, repo, pr, head):
-                look.setdefault(repo, []).append((pr, head))  # the last run may have been on another machine
+            look.setdefault(one[0], []).append((one[1] if one[1].isdecimal() else "", one[2]))  # the last run may have been on another machine
     unread = merge_record.elsewhere(look, until.left(5)) if look else {}
     found = merge_record.rows() if look else found
     def judged(pair):
         merge, one = pair
-        return (one, None) if isinstance(one, str) else verdict(merge, found, *one, unread.get(one[0], {}), until, broken)
+        return (one, None, None) if isinstance(one, str) else verdict(merge, found, *one, unread.get(one[0], {}), until, broken)
     if len(todo) == 1:
         answers = [judged((todo[0], asked[0]))]
     else:  # each may read its changed files, so all at the same time
@@ -319,15 +323,18 @@ def held(command, cwd, notes=None, said=None):
             answers = list(pool.map(judged, zip(todo, asked)))
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
-    why, carried_on = [w for w, _ in answers if w], [c for _, c in answers if c]
-    notes += [f"#{c['pr']} merges on his order {c['order']}. " + (f"ALERT, this would have held it: {c['alert'][:300]}. " if c["alert"] else "")
+    why, carried_on, kept = [w for w, _, _ in answers if w], [c for _, c, _ in answers if c and "order" in c], [k for _, _, k in answers if k]
+    notes += [f"#{c['pr']} passes by the record of this machine{merge_record.not_read(c['passed'])}" for _, c, _ in answers if c and "passed" in c]
+    notes += [f"#{c['pr']} merges on his order {c['order']}. " + (f"ALERT: {c['alert'][:300]}. " if c["alert"] else "")
               + f"Still open: {'; '.join(t[:110] for t in c['note'][:6])}{merge_record.not_read(c['unread'])}. "
               "Noted; the area that runs the checks finishes them after the merge" for c in carried_on]
     if said is not None:
         said[:] = [why]
     for c in carried_on:
-        merge_record.leave_note(**{k: v for k, v in c.items()})
-    slow = [(one, unread[one[0]]) for (w, _), one in zip(answers, asked) if w and not isinstance(one, str) and unread.get(one[0])]
+        merge_record.leave_note(**c)
+    for k in kept:
+        merge_record.leave_held(**k, seconds=time.monotonic() - began)
+    slow = [(one, unread[one[0]]) for (w, _, _), one in zip(answers, asked) if w and not isinstance(one, str) and unread.get(one[0])]
     for (repo, pr, head), names in slow:
         if any("no answer in" in reason for reason in names.values()):
             left_behind(merge_record, repo, pr, head, names)
