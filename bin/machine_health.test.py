@@ -65,7 +65,7 @@ class Health(unittest.TestCase):
         # Increasing idle age alone does not create a new owner.
         row['terminals'][0]['idle_s'] += 8000
         self.assertEqual(len(h.reviewed_findings({'box': row}, issues, records, 100003)[1]), 1)
-        row['zombies'] = 0
+        row.update(zombies=0, zombie_processes=[])
         with patch.object(h.status, 'fleet', return_value={'box': row}), patch.object(h.status, 'save'), \
                 patch.object(h.time, 'time', return_value=100004), patch.object(h, 'obligation', return_value=None) as obligation:
             report = h.run_check(self.tmp.name)

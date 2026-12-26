@@ -3705,13 +3705,16 @@ def forward_list_contract():
                       'https://example.com/', 'see http://localhost:3000', 'https://team.slack.com/archives/C1/p1766570000000000', 'https://team.slack.com/archives/C1/p9999999999000000',
                       github + '11', 'withdrawn: not needed'):
             check('only a receipt' in cli(root, 'close', one, '--evidence', claim, *says_so) and stored(root)[one]['state'] == 'open', f'a claim closes nothing: {claim}')
-        with patch.dict(os.environ, HC_TERMINAL_ID='t8'):
+        import outcome_verification
+        with patch.dict(os.environ, HC_TERMINAL_ID='t7'), patch.object(outcome_verification, 'running_session', lambda: 'eeeeeeee-1'):
+            check('only a receipt' in cli(root, 'close', one, '--evidence', f'reply ffffffff {clock(at + 600)}', '--session', 'ffffffff-1', *says_so), 'a session named on the command line proves nothing')
+        with patch.dict(os.environ, HC_TERMINAL_ID='t8'), patch.object(outcome_verification, 'running_session', lambda: 'ffffffff-1'):
             check('only a receipt' in cli(root, 'close', one, '--evidence', f'reply ffffffff {clock(at + 600)}', '--session', 'ffffffff-1', *says_so), 'the reply of an agent it was not handed to')
         for shows in ((), ('--shows', 'done'), ('--shows', 'button there'), ('--shows', 'add the export button'), ('--shows', 'it is done now')):
             check('one sentence of its own' in cli(root, 'close', one, '--evidence', '#4200', *shows) and stored(root)[one]['state'] == 'open', f'a receipt says what it shows: {shows}')
         ob.store_add(root, dict(t='close', id=one, evidence='#4200 merged', ts=at + 700))
         check(stored(root)[one]['state'] == 'open', 'no other writer closes a part without that sentence')
-        with patch.dict(os.environ, HC_TERMINAL_ID='t7'):
+        with patch.dict(os.environ, HC_TERMINAL_ID='t7'), patch.object(outcome_verification, 'running_session', lambda: 'ffffffff-1'):
             cli(root, 'close', one, '--evidence', f'reply ffffffff {clock(at + 600)}', '--session', 'ffffffff-1', *says_so)
         check(stored(root)[one]['state'] == 'closed' and stored(root)[one]['shows'] == says_so[1], 'a reply of the agent it was handed to closes it')
         listed = ob.dropped_text(root, None, 1)
