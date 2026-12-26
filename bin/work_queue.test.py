@@ -4152,7 +4152,8 @@ class TaskCounts(unittest.TestCase):
         self.ts = 1_798_000_000
         self.dir = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.dir)
-        self.log, self.ledger = self.dir / 'log.jsonl', self.dir / 'obligations.jsonl'
+        self.log, self.ledger = self.dir / 'log.jsonl', self.dir / '.context/obligations.jsonl'
+        self.ledger.parent.mkdir()
         self.log.write_text('')
         self.ledger.write_text('')
         p = patch.dict(os.environ, AGENT_ORCHESTRATOR_LOG=str(self.log), AGENT_ROLE_STATE_DIR=str(self.dir / 'marks'))
