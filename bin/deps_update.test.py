@@ -225,6 +225,15 @@ def test_each_night_leaves_one_count():
     check((row["t"], row["upgraded"], row["repairs"]) == ("deps-nightly", 1, 0), f"row: {row}")
 
 
+def test_an_upgrade_done_by_hand_ends_its_notice():
+    row = {"name": "codex", "old": "0.171.0", "new": "0.180.0", "status": "held", "reason": "release notes"}
+    with tempfile.TemporaryDirectory() as td, mock.patch.object(mod, "sh", return_value=(0, td + "\n")):
+        check(len(mod.repairs({"brew": [row]})) == 1, "a held upgrade must be named")
+        (Path(td) / "Caskroom/codex/0.180.0").mkdir(parents=True)
+        check(mod.repairs({"brew": [row]}) == [], "the notice stayed after the upgrade")
+        check(len(mod.repairs({"brew": [{**row, "tests": ["bin/x.test.py"]}]})) == 1, "tests that fail after it must stay named")
+
+
 def test_nightly_failure_is_isolated():
     with mock.patch.object(mod, "run", side_effect=RuntimeError("boom")), mock.patch.object(mod, "fetch_schedule"):
         check(mod.nightly() == "failed: RuntimeError", "a crash escaped the nightly entry")
@@ -236,7 +245,8 @@ def main():
                  test_keep_skips_one_release_and_a_hand_pin_stays,
                  test_a_test_red_before_the_upgrade_does_not_blame_it, test_a_failed_brew_upgrade_names_brews_own_error,
                  test_pins_report_newer_releases_and_check_changes_nothing,
-                 test_codex_cask_upgrades_by_itself_and_waits_while_running, test_each_night_leaves_one_count, test_nightly_failure_is_isolated):
+                 test_codex_cask_upgrades_by_itself_and_waits_while_running, test_each_night_leaves_one_count,
+                 test_an_upgrade_done_by_hand_ends_its_notice, test_nightly_failure_is_isolated):
         try:
             test()
         except Exception as e:  # noqa: BLE001

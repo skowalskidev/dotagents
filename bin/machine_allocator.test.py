@@ -1752,7 +1752,7 @@ class MeasuredCpuPlacement(unittest.TestCase):
                 self.assertIs(work_queue.quota_hold.call_args[0][0], True)
             parked.write_text(whole)
             # A requeued row whose worker ended can name no project: held, it counts as queued and hides nothing else.
-            unplaced = dict(label='ended worker', boundary='work', state='queued', discovery_hold='no done report')
+            unplaced = dict(label='ended worker', agent='claude', boundary='work', state='queued', discovery_hold='no done report')
             parked.write_text(json.dumps(ready + [unplaced]))
             readings = sample()
             self.assertEqual((readings['queue']['values']['queued'], readings['balancer/box']['values']['eligible']), (151,150))
