@@ -149,7 +149,8 @@ def foreign_names(profile):
         if name != profile:
             words |= {name, p['label'], *p['match'], *p['emails'], *p['cloudProjects']}
     if mine['class'] == 'personal':
-        words |= {*(ident.get('privateNames') or []), *_other_repos(profile, ident)}
+        words |= {*(ident.get('privateNames') or [])}
+    words |= _other_repos(profile, ident)
     words = {w for w in words if len(w) > 2} - {mine['label'], *mine['match'], *mine['emails']}
     tickets = '|'.join(map(re.escape, ident.get('ticketUrls') or {})) if mine['class'] == 'personal' else ''
     parts = [r'(?<![A-Za-z0-9])(?:%s)(?![A-Za-z0-9])' % '|'.join(sorted(map(re.escape, words), key=len, reverse=True))] if words else []
@@ -158,12 +159,15 @@ def foreign_names(profile):
 
 
 def _other_repos(profile, ident):
-    """The folder and repository names of the clones under ~/dev that belong to another profile."""
-    names = set()
+    """The folder and repository names of the clones under ~/dev that belong to another profile. For a work profile that is also what stands
+    under the owner's own account, which no profile has to name; a stranger's public code is nobody's secret."""
+    names, own = set(), re.search(r'[:/]([^/:]+)/[^/]+$', origin(Path(__file__).resolve().parent.parent) or '')
     for place in [*Path.home().glob('dev/*'), *Path.home().glob('dev/*/*')]:
         if (place / '.git').exists():
             remote = origin(place)
-            if profile not in (hits := matching(remote, str(place), ident, fold=True)) and hits:
+            hits = matching(remote, str(place), ident, fold=True)
+            his = not hits and own and profiles(ident)[profile]['class'] == 'work' and re.search(r'[:/]%s/' % re.escape(own[1]), remote, re.I)
+            if profile not in hits and (hits or his):
                 names |= {place.name, re.sub(r'\.git$', '', remote.rsplit('/', 1)[-1])}
     return names
 
@@ -220,7 +224,7 @@ def side(text, folder):
     if folder:
         return None
     hits = [n for n, p in profiles().items() if p['class'] == 'work' and p['match'] and re.search('|'.join(map(re.escape, p['match'])), text, re.I)]
-    return hits[0] if len(hits) == 1 else None
+    return hits[0] if len(hits) == 1 and not names_other(text, hits[0]) else None
 
 
 def foreign_projects(name, ident=None):
