@@ -1238,6 +1238,20 @@ def never_read(row, now):
     return True
 
 
+def names_unread_line(log, offset, found):
+    """Whether `found` is a line of this log that no reader has read yet."""
+    name, number = re.fullmatch(r'(.*?):(\d+)', found).groups() if re.fullmatch(r'(.*?):(\d+)', found) else (found.partition(' ')[0], '')
+    if Path(name).name != log.name:
+        return False
+    ident, at = found.partition(' ')[2], 0
+    with log.open('rb') as stream:
+        for n, line in enumerate(stream, 1):
+            if at >= offset and (n == int(number) if number else ident and ident.encode() in line):
+                return True
+            at += len(line)
+    return False
+
+
 def shows_use(row, evidence, found, session):
     """Why this evidence can't stand in for a reader that never read, or ''. The look is another session's, it is younger than the row, and
     where the row names a log with lines nobody read, it names the line in that log."""
@@ -1245,7 +1259,7 @@ def shows_use(row, evidence, found, session):
         return 'the session that promised this does not close it when its reader never read'
     log = Path(row.get('live_log') or os.devnull)
     with contextlib.suppress(OSError):
-        if row.get('live_log') and log.stat().st_size > row.get('offset', 0) and Path(re.split(r':\d+$| ', found)[0]).name != log.name:
+        if row.get('live_log') and log.stat().st_size > row.get('offset', 0) and not names_unread_line(log, row.get('offset', 0), found):
             return f'{log.name} holds lines nobody read: look there and name the line that shows the result ({log.name}:<line>)'
     root, (sha, _, ref) = repo_of(row), found.partition(' on ')
     def git(*args):
@@ -1254,7 +1268,11 @@ def shows_use(row, evidence, found, session):
         made = git('show', '-s', '--format=%ct', sha).stdout.strip()
         return '' if made.isdigit() and int(made) > row.get('first_registered_at', row['registered_at']) else f'{sha} is older than this row'
     name = found.rpartition(':')[0]
-    if name and not git('ls-files', '--error-unmatch', '--', name).returncode:
+    path = Path(name).expanduser()
+    tracked = name and any(not subprocess.run(['git', '-C', str(at), 'ls-files', '--error-unmatch', '--', str(file)], capture_output=True, timeout=5).returncode
+                           for at, file in ([(path.parent, path.resolve())] if path.is_absolute() else
+                                            [(at, path) for at in (root, os.environ.get('AGENT_HOME') or Path.home()/'.agents') if at]))
+    if tracked:
         return f'{name} belongs to the code: name what was seen in use'
     return ''
 
@@ -1287,7 +1305,7 @@ def judge(ident, result, evidence, now=None):
         if result not in ('holds','superseded') or not found:
             raise ValueError('needs holds or superseded, and evidence that exists: a file with its line (report.md:12) that this session '
                              'did not just write, a commit on main other than the landing itself, a log and the id of its row (name.jsonl <id>) or a line of a chat')
-        amiss = shows_use(row, evidence, found, session) if unread and not read_again else ''
+        amiss = shows_use(row, evidence, found, session) if ended and not read_again else ''
         if amiss:
             raise ValueError(amiss)
         row['history'].append(dict(result=result, at=now, evidence=evidence, found=found, judged=True, by=by, session=session,

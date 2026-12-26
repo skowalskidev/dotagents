@@ -122,7 +122,7 @@ through `load()` and writes through `save()` in that file; `bin/record_sync.test
 
 Another project of the profile needs only step 1. A folder that is not in `shared` works from its own files, as before.
 
-The way back is `record_sync.py off <folder>`: the files are complete on every machine. `record_sync.py restore <folder> <empty folder>` proves the way back.
+The way back is `record_sync.py off <folder>`: the file of each machine holds every line it wrote; what others closed is not in it. A folder that is off keeps its lines, archived ones too, and the next `on` sends them. `record_sync.py restore <folder> <empty folder>` proves the way back.
 An order of the human keeps its signature, so it counts only on the machine that heard him; others can read it (`decision_ledger.py list`).
 
 ## What agents run

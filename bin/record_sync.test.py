@@ -343,6 +343,95 @@ class Sync(base.Real):
             self.assertEqual(rs.fetch(root), "")
             self.assertEqual({k: r["state"] for k, r in ob.store_state(root)[0].items()}, {"stays": "open"})
 
+    def test_a_torn_line_takes_no_other_with_it_and_archives_nothing_open(self):
+        old = time.time() - 20 * 86400
+        self.write("two", "obligations", json.dumps(dict(t="open", id="mine", ts=old, item="mine", owner="t1", source="handoff", session="s", pr="")))
+        self.opened("one", "theirs")
+        path = rs.path_of(self.sides["one"], "obligations")
+        path.write_text(path.read_text() + '{"t": "close", "id": "th')  # a writer that was cut off
+        with self.on("one"), mock.patch.object(rs, "poke"):
+            rs.save(self.sides["one"], "obligations", ['{"t": "note", "id": "next"}'])
+        self.assertEqual(self.lines("one", "obligations")[1:], ['{"t": "close", "id": "th', '{"t": "note", "id": "next"}'])
+        self.assertEqual((self.run_on("one")["obligations"], self.check("one")["obligations"]), ((2, 0), (2, 1, 0)), "never sent, and the check names it")
+        self.assertEqual(set(self.state("one")), {"theirs"})
+        # One that an older version sent does no harm either.
+        rs.db.query("personal", "hook", f"select to_json(config.record_add({rs.db.literal(rs.project(self.sides['one']))}, 'obligations', 'one', "
+                    f"{rs.db.literal(json.dumps([dict(id=rs.made('{torn'), line='{torn')]))}::jsonb));")
+        self.run_on("two")
+        self.filled("two")
+        self.assertEqual({k: r["state"] for k, r in self.state("two").items()}, {"mine": "open", "theirs": "open"})
+        with self.reading("two"), mock.patch.object(keep, "log", create=True):
+            keep.compact_obligations(self.sides["two"])
+            with mock.patch.object(ob, "store_state", return_value=({}, {})), mock.patch.object(keep, "_load", return_value=ob):
+                self.assertEqual(keep.compact_obligations(self.sides["two"])["archived"], 0, "an empty reading archives nothing")
+        self.assertIn("mine", self.lines("two", "obligations")[0])
+
+    def test_a_line_archived_before_it_went_out_is_sent_and_missed_until_then(self):
+        self.write("one", "obligations", '{"id": "a"}', '{"id": "b"}')
+        keep.archive_append(self.sides["one"], "obligations", '{"id": "a"}\n{"note": "password: hunter2"}\n')
+        rs.path_of(self.sides["one"], "obligations").write_text('{"id": "b"}\n')
+        self.assertEqual(self.check("one")["obligations"], (0, 2, 0))
+        self.assertEqual((self.run_on("one")["obligations"], self.check("one")["obligations"]), ((2, 0), (2, 0, 0)))
+        with mock.patch.object(rs, "packed", side_effect=AssertionError("read again")):
+            self.assertEqual(self.run_on("one")["obligations"], (0, 0))
+        keep.archive_append(self.sides["one"], "obligations", '{"id": "c"}\n')
+        self.assertEqual(self.run_on("one")["obligations"], (1, 0))
+
+    def test_a_cut_or_lost_cache_is_noticed_and_loaded_whole(self):
+        for ident in "abc":
+            self.opened("one", ident)
+        self.run_on("one")
+        self.filled("two")
+        with self.reading("two"):
+            root = self.sides["two"]
+            cache = rs.others_file(*rs.known(str(root)), "obligations")
+            for harm in (lambda: cache.write_text(cache.read_text().splitlines(True)[0]), cache.unlink, lambda: cache.write_text("x\n")):
+                harm()
+                self.assertLess(len(rs.held(root, "obligations")), 3)
+                self.assertIn("not here yet", rs.old(root))
+                self.assertEqual((rs.fetch(root), len(rs.held(root, "obligations")), rs.old(root)), ("", 3, ""))
+
+    def test_a_close_of_a_row_in_this_file_survives_a_new_cache(self):
+        old = time.time() - 20 * 86400
+        self.write("one", "obligations", json.dumps(dict(t="open", id="p1", ts=old, item="p1", owner="t1", source="handoff", session="s", pr="")))
+        self.write("two", "obligations", json.dumps(dict(t="close", id="p1", ts=old + 60, evidence="#1 merged")))
+        self.run_on("one")
+        self.run_on("two")
+        self.filled("one")
+        self.assertEqual(self.state("one")["p1"]["state"], "closed")
+
+    def test_a_refused_line_holds_back_no_other_and_is_told(self):
+        self.write("one", "decisions", '{"id": "d"}')
+        self.write("one", "obligations", '{"id": "a"}', '{"id": "bad"}', '{"id": "b"}')
+        real = rs.db.query
+
+        def query(profile, login, sql, *more):
+            if "record_add" in sql and '"bad' in sql.replace("\\", ""):
+                raise rs.db.Refused("not this one")
+            return real(profile, login, sql, *more)
+        with self.reading("one"), mock.patch.object(rs.db, "query", query):
+            with self.assertRaisesRegex(ValueError, "1 lines of obligations were refused"):
+                rs.run(self.sides["one"], "personal")
+            self.assertIn("do not reach the config database", rs.old(self.sides["one"]))
+        self.assertEqual((self.check("one")["decisions"], self.check("one")["obligations"]), ((1, 0, 0), (2, 1, 0)))
+        self.run_on("one")
+        self.filled("one")
+        with self.reading("one"):
+            self.assertEqual(rs.old(self.sides["one"]), "")
+
+    def test_the_close_of_another_machines_own_row_of_the_same_id_closes_no_row_here(self):
+        for first, second in (("one", "two"), ("two", "one")):
+            ident = f"health-{first}"
+            self.opened(first, ident)
+            self.opened(second, ident)
+            self.write("two", "obligations", json.dumps(dict(t="close", id=ident, ts=time.time() + 1, evidence="#1 merged")))
+        self.run_on("one")
+        self.run_on("two")
+        self.filled("one")
+        self.filled("two")
+        self.assertEqual({r["state"] for r in self.state("one").values()}, {"open"})
+        self.assertEqual({r["state"] for r in self.state("two").values()}, {"closed"})
+
     def test_a_row_written_seconds_out_of_time_keeps_its_place_and_an_old_one_sent_late_its_time(self):
         line = lambda ident, ts: json.dumps(dict(id=ident, ts=ts))  # noqa: E731
         rows = [("one", 1, line("open", 1000)), ("one", 2, line("shape", 997)), ("two", 3, line("two", 998)), ("one", 4, line("late", 100))]

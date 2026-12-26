@@ -15,7 +15,7 @@ the cache answers, and old() says since when it is old, on stderr and in the not
   record_sync.py compare <project folder>  every open row, by kind and id, as programs here see it and as it follows from the database alone;
                                           ten at random by name; exit 0 when all are the same
   record_sync.py on <project folder>      share this folder: it sends, fetches and compares, and stays on only when all open rows are the same
-  record_sync.py off <project folder>     this machine works from its own files again, which are complete; nothing in the database changes
+  record_sync.py off <project folder>     this machine works from its own files again: they hold every line it wrote, not what others closed
   record_sync.py restore <project folder> <empty folder>   write both files as the database has them into another folder
 
 Into its two files a machine gets back only its own lines: a row names its owner by terminal (`t17`), and that is somebody else on another
@@ -162,6 +162,15 @@ def private(line):
     return bool(TOLD.search(line)) or decision_ledger.sensitive(WORD.sub("word", COMMIT.sub("commit", line)))
 
 
+def row_of(line):
+    """The row a line holds, None for one that was torn while it was written: that one is skipped, counted and never sent."""
+    try:
+        row = json.loads(line)
+    except ValueError:
+        return None
+    return row if isinstance(row, dict) else None
+
+
 def kept(root):
     """{store: how many lines stay on this machine because they look like a password or key}."""
     return {store: sum(map(private, whole_lines(path_of(root, store)))) for store in STORES}
@@ -194,16 +203,25 @@ def own(path, held=None):
     return got if held in (None, len(got)) else None
 
 
+def packs(root, store):
+    """The files the compaction of this machine moved old lines of that store to."""
+    import state_retention
+    return sorted((state_retention.ARCHIVE / state_retention.slug(root)).glob(f"{store}-*.gz"))
+
+
+def packed(pack):
+    try:
+        with gzip.open(pack, "rt", encoding="utf-8", newline="\n") as stream:
+            return [line.rstrip("\n") for line in stream if line.strip()]
+    except (OSError, EOFError, zlib.error, ValueError) as why:
+        raise ValueError(f"the archive {pack.name} cannot be read ({type(why).__name__}): its lines can neither be sent nor told from lost ones until it is repaired") from why
+
+
 def missing(root, store, places):
     """The ids of this machine's lines that are neither in the file nor in the archive the compaction moves old lines to."""
-    import state_retention
     gone = places.keys() - {made(line) for line in whole_lines(path_of(root, store))}
-    for pack in sorted((state_retention.ARCHIVE / state_retention.slug(root)).glob(f"{store}-*.gz")) if gone else ():
-        try:
-            with gzip.open(pack, "rt", encoding="utf-8", newline="\n") as stream:
-                gone -= {made(line.rstrip("\n")) for line in stream}
-        except (OSError, EOFError, zlib.error, ValueError) as why:
-            raise ValueError(f"the archive {pack.name} cannot be read ({type(why).__name__}): no lost line of {store} can come back until it is repaired") from why
+    for pack in packs(root, store) if gone else ():
+        gone -= set(map(made, packed(pack)))
     return gone
 
 
@@ -255,6 +273,9 @@ def save(root, store, lines):
     """Adds lines to this machine's file, each once and exactly as given, and sends them on. The caller holds the lock of that store."""
     path = path_of(root, store)
     path.parent.mkdir(parents=True, exist_ok=True)
+    with contextlib.suppress(FileNotFoundError), path.open("rb") as stream:  # a line that was cut off never takes the next one with it
+        if stream.seek(0, os.SEEK_END) and stream.seek(-1, os.SEEK_END) is not None and stream.read(1) != b"\n":
+            lines = ["", *lines]
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644), "a", encoding="utf-8") as stream:
         stream.write("".join(line + "\n" for line in lines))
     poke(root)
@@ -267,9 +288,10 @@ def lines(root, store, offset=0, errors="strict"):
         return [x for x in stream.read().decode("utf-8", errors).split("\n") if x.strip()]
 
 
-def load(root, store, others=None):
+def load(root, store, others=None, strict=True):
     """[(machine, row)] of every machine in the order they were written; the machine is "" for a line of this one. A line in this machine's
-    file that cannot be read raises ValueError, a project without any line FileNotFoundError. `others` replaces the cache of the others."""
+    file that cannot be read raises ValueError, or is skipped without `strict`; one of another machine is always skipped. A project without any
+    line raises FileNotFoundError. `others` replaces the cache of the others."""
     others = from_others(root, store) if others is None else others
     try:
         mine = lines(root, store)
@@ -277,10 +299,12 @@ def load(root, store, others=None):
         if not others:
             raise
         mine = []
+    if not strict:
+        mine = [line for line in mine if row_of(line)]
     if not others:
         return [("", json.loads(line)) for line in mine]
     here, out = set(mine), []
-    theirs = [(m, json.loads(line)) for m, _, line in others if line not in here][::-1]
+    theirs = [(m, row) for m, _, line in others if line not in here and (row := row_of(line))][::-1]
     first = stamp(theirs[-1][1]) if theirs else float("inf")
     for row in map(json.loads, mine):  # each side keeps its own order
         at = stamp(row) if theirs else 0
@@ -296,13 +320,32 @@ def from_others(root, store):
     if str(Path(root).resolve()) not in shared():
         return []
     fresh(root)
+    rows = held(root, store)
     if (why := old(root)) and str(root) not in _said:
         _said.add(str(root))
         print("record-sync: " + why, file=sys.stderr)
+    return rows
+
+
+def held(root, store):
+    """The cache, when it holds as many lines as were put into it. Else it is forgotten: old() says so, and the next call loads all of it."""
     try:
-        return cached(others_file(*known(str(root)), store))
+        profile, name = known(str(root))
+        path = others_file(profile, name, store)
+        rows = cached(path)
+        if len(rows) == (told(profile, name).get(store) or {}).get("held"):
+            return rows
+        with _cache_lock(profile, name) as seen:  # a writer may stand between the two files
+            rows = cached(path)
+            if store in seen and len(rows) != seen[store].get("held"):
+                seen.pop(store)
+                seen.pop("ok", None)
+        return rows
     except (OSError, ValueError):
-        return []  # old() has said it
+        with contextlib.suppress(OSError, ValueError, KeyError), _cache_lock(*known(str(root))) as seen:
+            seen.pop(store, None)
+            seen.pop("ok", None)
+        return []
 
 
 _said = set()
@@ -364,11 +407,15 @@ def fresh(root):
 
 
 def old(root):
-    """One sentence when the others' lines here are not of now, else ""."""
+    """One sentence when the others' lines here are not of now, or this machine's lines do not go out, else ""."""
     try:
         if str(Path(root).resolve()) not in shared():
             return ""
         seen = told(*known(str(root)))
+        with contextlib.suppress(OSError, ValueError):
+            fault = json.loads(notes(*known(str(root))).with_suffix(".fault").read_text(encoding="utf-8"))
+            return (f"lines of this machine do not reach the config database since {time.strftime('%d %b %H:%M', time.localtime(fault['since']))}: "
+                    f"{' '.join(fault['why'].split())[:200]}")
     except (OSError, ValueError, KeyError) as why:
         seen = dict(why=str(why))
     ok, why = seen.get("ok"), seen.get("why")
@@ -385,7 +432,7 @@ def fetch(root, limit_s=None):
     notes(profile, name).with_suffix(".asked").touch()
     try:
         login = db.login_for(profile, "hook")
-        while _next(profile, login, name, limit_s):
+        while _next(root, profile, login, name, limit_s):
             if limit_s:
                 return "more"
         return ""
@@ -406,7 +453,7 @@ def _cache_lock(profile, name):
         atomic_file.write_text(place.with_suffix(".load"), json.dumps(seen), mode=0o600)
 
 
-def _next(profile, login, name, limit_s):
+def _next(root, profile, login, name, limit_s):
     """One call for both files. True while more waits."""
     was, here, part = told(profile, name), db.literal(me()), []
     for store in STORES:
@@ -420,7 +467,7 @@ def _next(profile, login, name, limit_s):
     whole = {}
     for store in STORES:
         # Never loaded, or the database went back to a backup: what is here is not a part of what is there.
-        if store not in was or got[store]["last"] != was[store]["id"]:
+        if store not in was or "held" not in was[store] or got[store]["last"] != was[store]["id"]:
             if limit_s:
                 with _cache_lock(profile, name) as seen:
                     seen.pop(store, None)
@@ -430,31 +477,34 @@ def _next(profile, login, name, limit_s):
         for store in STORES:
             path, rows, top = others_file(profile, name, store), got[store]["rows"], got[store]["top"] or dict(n=0, id=None)
             if store in whole:
-                lines_, top = _first(store, whole[store]), whole[store][-1] if whole[store] else dict(n=0, id=None)
+                lines_, top = _first(root, store, whole[store]), whole[store][-1] if whole[store] else dict(n=0, id=None)
             elif seen.get(store) != was[store]:
                 continue  # another call was faster, and has these lines
             else:
                 full = len(rows) == PAGE
                 more, top, lines_ = more or full, rows[-1] if full else top, cached(path) + [(r["machine"], r["n"], r["line"]) for r in rows] if rows else None
-            if lines_ is not None:
-                write_cache(path, lines_)
-            seen[store] = dict(n=top["n"], id=top["id"])
+            count = (was.get(store) or {}).get("held", 0) if lines_ is None else write_cache(path, lines_)
+            seen[store] = dict(n=top["n"], id=top["id"], held=count)
         seen.update(ok=time.time(), why="")
     return more
 
 
-def _first(store, rows):
-    """The others' lines of a whole record, without what the retention of this machine would have archived by now."""
+def _first(root, store, rows):
+    """The others' lines of a whole record, without what the retention of this machine would have archived by now. What is about a row that
+    still stands in this machine's own file stays: a close of it that was left out would open that row again."""
     rows = seen_from_here(rows)
     if store == "obligations" and any(row[0] for row in rows):
         import state_retention
-        rows = state_retention.obligations_kept(rows)
+        stays = {id(row) for row in state_retention.obligations_kept(rows)}
+        here = {str(row.get("id")) for row in map(row_of, whole_lines(path_of(root, store))) if row and row.get("id")}
+        rows = [row for row in rows if id(row) in stays or str(row_of(row[2]).get("id")) in here]
     return [row for row in rows if row[0]]
 
 
 def seen_from_here(rows):
+    """Every line that can be read, as this machine sees it."""
     here = me()
-    return in_order([("" if row["machine"] == here else row["machine"], row["n"], row["line"]) for row in rows])
+    return in_order([("" if row["machine"] == here else row["machine"], row["n"], row["line"]) for row in rows if row_of(row["line"])])
 
 
 @contextlib.contextmanager
@@ -464,17 +514,21 @@ def others_held(root, store="obligations"):
         yield []
         return
     profile, name = known(str(root))
-    with _cache_lock(profile, name):
+    with _cache_lock(profile, name) as seen:
         path = others_file(profile, name, store)
         rows = cached(path)
         was = list(rows)
         yield rows
         if rows != was:
-            write_cache(path, rows)
+            count = write_cache(path, rows)
+            if (seen.get(store) or {}).get("held") == len(was):
+                seen[store]["held"] = count
 
 
 def write_cache(path, rows):
+    """How many lines it holds now."""
     atomic_file.write_text(path, "".join(f"{m}\t{n}\t{line}\n" for m, n, line in in_order(rows)), mode=0o600)
+    return len(rows)
 
 
 @contextlib.contextmanager
@@ -495,9 +549,26 @@ def run(root, profile=None, started=lambda: None):
     """{store: (sent, fetched)}. One run at a time for each project; a second caller waits for its turn, so its own line goes too.
     It compares every line of the file with this machine's list of what the database holds, so nothing depends on how the file was changed.
     A damaged list, or a database that was set back to an older backup, has the list made again from there. A fault of one record file never
-    stops the other; it is raised at the end."""
+    stops the other; it is raised at the end, and old() tells it until a run goes through."""
+    marks = []
+    try:
+        out = _run(root, profile, started, marks)
+    except (db.Away, db.Refused, db.Wrong, ValueError, KeyError, OSError) as why:
+        for mark in marks:
+            with contextlib.suppress(OSError, ValueError):
+                since = json.loads(mark.read_text(encoding="utf-8"))["since"] if mark.exists() else time.time()
+                atomic_file.write_text(mark, json.dumps(dict(since=since, why=f"{type(why).__name__}: {why}"[:400])), mode=0o600)
+        raise
+    for mark in marks:
+        mark.unlink(missing_ok=True)
+    return out
+
+
+def _run(root, profile, started, marks):
     profile, name, out, faults = profile or db.profile_here(root), project(root), {}, []
-    place, hook, here = notes(profile, name), db.login_for(profile, "hook"), str(Path(root).resolve())
+    place = notes(profile, name)
+    marks.append(place.with_suffix(".fault"))
+    hook, here = db.login_for(profile, "hook"), str(Path(root).resolve())
     machine = me()
     with open(place.with_suffix(".lock"), "a") as turn:
         fcntl.flock(turn, fcntl.LOCK_EX)
@@ -512,7 +583,7 @@ def run(root, profile=None, started=lambda: None):
         for store in STORES:
             try:
                 out[store] = _one(root, store, profile, name, hook, machine, seen)
-            except ValueError as why:
+            except (ValueError, db.Refused) as why:
                 faults.append(str(why))
             # Written after each file: a stop between the two repeats work, it never loses a line.
             atomic_file.write_text(place, json.dumps(seen), mode=0o600)
@@ -534,20 +605,48 @@ def _one(root, store, profile, name, hook, machine, seen):
                 if row["machine"] == machine:
                     places[row["id"]], got[row["id"]] = n, row["line"]
                     stream.write(f"{n} {row['id']}\n")
-        seen[store] = dict(n=n, last=last, held=len(places))
+        seen[store] = dict(told, n=n, last=last, held=len(places))
     if places is not None and n:  # the last row this machine saw must still stand there
         same = ask(profile, hook, f"config.record_after({db.literal(name)}, {db.literal(store)}, {n - 1}, 1)")
         places = places if same and (same[0]["n"], same[0]["id"]) == (n, last) else None
     if places is None:  # the list is new here, was lost with the disk or damaged, or the database went back to a backup
         places, n, last = {}, 0, None
+        told.pop("packs", None)
         listed.unlink(missing_ok=True)
         learn()
     with lock_of(root, store):
         lines = whole_lines(path_of(root, store))
-    lines = [line for line in lines if made(line) not in places and not private(line)]
+        marks = {pack: [pack.stat().st_size, pack.stat().st_mtime_ns] for pack in packs(root, store)}
+    # The compaction does not ask whether a line went out, so an archive that is new here or has grown is looked through as well.
+    read, fault = {}, ""
+    for pack, mark in marks.items():
+        if (told.get("packs") or {}).get(pack.name) != mark:
+            try:
+                lines += packed(pack)
+            except ValueError as why:
+                fault = str(why)
+                continue
+        read[pack.name] = mark
+    lines = [line for line in dict.fromkeys(lines) if made(line) not in places and row_of(line) and not private(line)]
+
+    def add(some):
+        rows = json.dumps([dict(id=made(line), line=line) for line in some], ensure_ascii=False)
+        return db.query(profile, hook, f"select to_json(config.record_add({db.literal(name)}, {db.literal(store)}, {db.literal(machine)}, {db.literal(rows)}::jsonb));")
     for at in range(0, len(lines), BATCH):
-        rows = json.dumps([dict(id=made(line), line=line) for line in lines[at:at + BATCH]], ensure_ascii=False)
-        sent += db.query(profile, hook, f"select to_json(config.record_add({db.literal(name)}, {db.literal(store)}, {db.literal(machine)}, {db.literal(rows)}::jsonb));")
+        try:
+            sent += add(lines[at:at + BATCH])
+        except db.Refused as why:  # one line the database does not take never holds the others back
+            no = 0
+            for line in lines[at:at + BATCH]:
+                try:
+                    sent += add([line])
+                except db.Refused:
+                    no += 1
+                    if no == 3:
+                        raise
+            fault = f"{no} lines of {store} were refused: {why}"
+    if not fault:
+        told["packs"] = read
     learn()
     with lock_of(root, store):
         lost = missing(root, store, places)
@@ -558,18 +657,22 @@ def _one(root, store, profile, name, hook, machine, seen):
             back = {k: got[k] for k in missing(root, store, places) & lost if k in got and not private(got[k])}
             if back:
                 bring_back(root, store, back, places)
+    if fault:
+        raise ValueError(fault)
     return sent, len(back)
 
 
 def check(root, profile=None):
-    """{store: (lines on both sides, only here, this machine's only there)}. Old closed lines that the compaction archived count as here."""
+    """{store: (lines on both sides, only here, this machine's only there)}. A line that the compaction archived counts as here: one that never
+    went out, or cannot be read, is `only here`."""
     profile, name, out = profile or db.profile_here(root), project(root), {}
     login = db.login_for(profile, "hook")
     for store in STORES:
         here = {made(line) for line in whole_lines(path_of(root, store)) if not private(line)}
         there = {row["id"]: row for row in after(profile, login, name, store, 0)}
         late = missing(root, store, {k: row["n"] for k, row in there.items() if row["machine"] == me() and not private(row["line"])})
-        out[store] = (len(here & there.keys()), len(here - there.keys()), len(late))
+        away = {made(line) for pack in packs(root, store) for line in packed(pack) if not private(line)} - there.keys() - here
+        out[store] = (len(here & there.keys()), len(here - there.keys()) + len(away), len(late))
     return out
 
 
@@ -655,13 +758,17 @@ def main(argv=None):
             return 0
         if args.command == "off":
             share(args.root, False)
-            print("off: this folder works from its own files")
+            print("off: this folder works from its own files. They hold every line this machine wrote; what other machines added or closed is not in them")
             return 0
         if args.command == "on":
+            with _cache_lock(*known(args.root)) as seen:  # what was here before the folder was off is not trusted
+                for store in STORES:
+                    seen.pop(store, None)
+                    others_file(*known(args.root), store).unlink(missing_ok=True)
             share(args.root, True)
             code = 1
             try:
-                code = main(["run", args.root]) or main(["load", args.root]) or main(["compare", args.root])
+                code = main(["run", args.root]) or main(["load", args.root]) or main(["compare", args.root]) or main(["check", args.root])
             finally:
                 if code:
                     share(args.root, False)

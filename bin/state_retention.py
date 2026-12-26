@@ -1342,6 +1342,8 @@ def compact_obligations(root: Path, dry: bool = False) -> dict:
     with ob.store_lock(root), record_sync.others_held(root) as others:  # the lock store_add appends under, so no row lands mid-rewrite
         lines = record_sync.lines(root, "obligations")
         items, overrides = ob.store_state(root, others)
+        if not items and any(record_sync.row_of(line) for line in lines):
+            return {"bytes": before, "archived": 0, "skipped": "the record gave no row"}  # an empty reading would archive what is open
         open_before = {k: o["state"] for k, o in items.items() if o["state"] in ("open", "blocked")}
         out, gone = _split(lines, items, overrides, now())
         # Both files by one rule at one time: an open row of another machine whose close here went to the archive would open again.

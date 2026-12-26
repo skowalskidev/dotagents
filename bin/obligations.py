@@ -518,7 +518,7 @@ def ledger_items(ledger_text, now=None, include_old=False, session=""):
 def store_rows(root, others=None):
     """The rows of every machine (bin/record_sync.py load), a row of another one with its owner placed()."""
     try:
-        return placed(record_sync.load(root, "obligations", others))
+        return placed(record_sync.load(root, "obligations", others, strict=False))
     except (OSError, ValueError):
         return []
 
@@ -2583,7 +2583,7 @@ def store_state(root, others=None):
 
 
 def state_of(rows):
-    items, overrides, report_threads = {}, {}, {}
+    items, overrides, report_threads, opened = {}, {}, {}, set()
     for r in rows:
         t = r.get("t")
         if t == "open":
@@ -2594,6 +2594,7 @@ def state_of(rows):
                     previous["state"] = "superseded"
                 report_threads[key] = r["id"]
             before = items.get(r["id"]) or {}
+            opened.add((r.get('on_machine') or '', r["id"]))
             if r.get('on_machine') and before and not before.get('on_machine') and before['state'] in ('open', 'blocked'):
                 continue  # another machine opened the same id: ours stays, with its alerts here
             items[r["id"]] = {**r, "state": "open", "since": r["ts"]}
@@ -2687,6 +2688,8 @@ def state_of(rows):
                 overrides['native-' + prefix + r['evidence']['native_ask']] = r
         elif t in ("close", "block", "update"):
             target = str(r.get("id", ""))
+            if r.get('on_machine') and (r['on_machine'], target) in opened and not (items.get(target) or r).get('on_machine'):
+                continue  # that machine opened a row of its own under this id: its close or block is about that one
             old=overrides.get(target)
             if t=='block' and old and old['t']=='block' and old['ts'] >= items.get(target, {}).get('ts', 0) and all(
                     (old.get(k) or '')==(r.get(k) or '') for k in ('owner','next','reason','session','question','until')):
