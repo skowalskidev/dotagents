@@ -75,7 +75,7 @@ def full(path):
 def indexed(path):
     guard._TYPED_CACHE.clear()
     msgs, handbacks = guard.typed_messages(str(path))
-    return [json.dumps([t, sorted(m), m.fresh, h, s]) for (t, m, h), s in zip(msgs, msgs.times)], handbacks
+    return [json.dumps([t, sorted(m), m.fresh, h, s, False]) for (t, m, h), s in zip(msgs, msgs.times)], handbacks
 
 
 def incremental_case():

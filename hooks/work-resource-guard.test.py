@@ -333,6 +333,13 @@ def main() -> int:
         for name, boundary, cmd in MUST_NOT_FIRE:
             if fires(dirs[boundary], identity_file, cmd):
                 failures.append(f"FALSE POSITIVE ({name}): {cmd}")
+        for field in ("workEmail", "personalEmail", "personalCloudProject", "workCloudProjects"):  # a line break in one moves no other
+            value = [p + "\n" for p in WORK_PROJECTS] if field == "workCloudProjects" else IDENTITY[field] + "\n"
+            odd = root / "identity-line-break.json"
+            odd.write_text(json.dumps({**IDENTITY, field: value}))
+            for boundary, cmd in (("personal", f"gcloud config set project {WORK_PROJECTS[0]}"), ("work", f"cat ~/dev/{PERSONAL_PROJECT}/x")):
+                if not fires(dirs[boundary], odd, cmd):
+                    failures.append(f"SHOULD HAVE BLOCKED (a line break in {field}, {boundary} repo): {cmd}")
         for i, (name, manifests, work_fires, personal_fires) in enumerate(PAL_SCENARIOS):
             identity = _home_with(root, f"pal-{i}", manifests)
             for boundary, expected in (("work", work_fires), ("personal", personal_fires)):

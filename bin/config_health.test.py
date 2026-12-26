@@ -383,6 +383,23 @@ def outcomes(check):
         check("an item that returns is marked and needs a new owner", back.get("recurred") == 1 and not h.owned(back), str(back))
 
 
+def compiled_once(check):
+    """26 Dec 2026: 62 unchanged files were compiled at every session start, 1.4 s. The result is kept per file version."""
+    spec = importlib.util.spec_from_file_location("health_compiled", TOOL)
+    health = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(health)
+    with tempfile.TemporaryDirectory() as tmp:
+        health.REPO = Path(tmp) / "repo"
+        hook = Path(tmp) / "hook.py"
+        hook.write_text("x = 1\n")
+        check("a good file passes", health.check_command(f"python3 {hook}") is None)
+        with mock.patch("importlib.machinery.SourceFileLoader.source_to_code", side_effect=AssertionError("compiled again")):
+            check("an unchanged file is not compiled again", health.check_command(f"python3 {hook}") is None)
+        check("nothing is written beside the checked file", not (Path(tmp) / "__pycache__").exists())
+        hook.write_text("x = = 1\n")
+        check("a file that broke since is found", "does not compile (line 1)" in str(health.check_command(f"python3 {hook}")))
+
+
 def startup(check):
     """hooks/config-status.sh prints this report. Recorded 2026-12-23: killed at its 10 s cap in 35 starts, because its
     branch and health reads ran one after another; each start then lost every line."""
@@ -400,9 +417,10 @@ def startup(check):
         def stub(name, body):
             (repo / "bin" / name).write_text("import sys, time\n" + body)
 
-        def start():
+        def start(**budget):
+            """`calm`: a budget that a busy test machine cannot use up."""
             began = time.monotonic()
-            text = subprocess.run(["bash", str(TOOL.parent.parent / "hooks" / "config-status.sh")], env=env, text=True,
+            text = subprocess.run(["bash", str(TOOL.parent.parent / "hooks" / "config-status.sh")], env={**env, **budget}, text=True,
                                   capture_output=True, stdin=subprocess.DEVNULL, timeout=60).stdout
             return text, time.monotonic() - began
 
@@ -423,18 +441,29 @@ def startup(check):
             stub("config_branches.py", f"time.sleep({wait})\nprint(sys.argv[-1] + '-read')\nprint('{branches.format(age)}')\n")
             stub("config_land_queue.py", f"time.sleep({wait})\nprint('config-update/open\\twaiting {age} min\\tnot queued')\n")
             stub("config_health.py", f"time.sleep({wait})\nprint('CONFIG BROKEN fixture {age}')\n")
+        calm = {"AGENT_START_BUDGET_S": "30"}
         stubs(11, 0)
-        text, _ = start()
+        text, _ = start(**calm)
         check("a quick start shows each branch report and the health report", all(
             x in text for x in ("LANDABLE (", "ADOPTABLE (", "LANDING LAG", "idle 11 min", "waiting 11 min", "CONFIG BROKEN fixture 11")), text)
         check("alerts come before the branch lists, which can pass the host's 10,000 character cap",
               0 < text.find("CONFIG BROKEN fixture") < text.find("NOT on main yet"), text)
         check("a quick start marks nothing as old", "still running" not in text, text)
+        shutil.copy(TOOL.parent / "orchestrator_log.py", repo / "bin")
+        env["AGENT_ORCHESTRATOR_LOG"] = str(Path(tmp) / "log.jsonl")
+        start()
+        for _ in range(100):
+            if Path(env["AGENT_ORCHESTRATOR_LOG"]).exists():
+                break
+            time.sleep(0.05)
+        rows = [json.loads(line) for line in Path(env["AGENT_ORCHESTRATOR_LOG"]).read_text().splitlines()] \
+            if Path(env["AGENT_ORCHESTRATOR_LOG"]).exists() else []
+        check("a start leaves one row with its seconds", [(r["t"], r["seconds"] <= 8) for r in rows] == [("session-start", True)], str(rows))
         settle()
         git("update-ref", "refs/remotes/origin/main", "config-update/landed")
         stubs(22, 9)
         text, took = start()
-        check("slow reads share one budget, under the 10 s cap", took < 8.5, f"{took:.1f} s")
+        check("reads that only inform hold a start for 3 s, never the whole budget", took < 6, f"{took:.1f} s")
         check("a slow start shows the last finished reports, marked", all(
             x in text for x in ("LANDABLE (", "waiting 11 min", "CONFIG BROKEN fixture 11", "this start's read is still running")), text)
         check("a branch that landed since the read is dropped", "config-update/open\\tidle" in text
@@ -443,14 +472,14 @@ def startup(check):
         stubs(33, 0)
         check("a slow read still finishes for the next start", (reads / "health.txt").exists() and "fixture 22" in (reads / "health.txt").read_text())
         check("a finished read leaves no lock", not list(reads.glob("*.lock")))
-        check("the next quick start is fresh again", "CONFIG BROKEN fixture 33" in start()[0])
+        check("the next quick start is fresh again", "CONFIG BROKEN fixture 33" in start(**calm)[0])
         # Recorded 2026-12-24: 23 more starts killed at 10 s, "ran 10271 ms". The link repair and the settings step still ran in line.
         def activation(age, wait):
             stub("settings_split.py", f"if sys.argv[1] == 'session-start':\n    time.sleep({wait})\n    print('config fixture {age}')\n")
             (repo / "bin" / "agents-link.sh").write_text(f'[ "$1" = repair ] || exit 0\nsleep {wait}\necho "relinked {age}"\n')
         settle()
         activation(44, 0)
-        text, _ = start()
+        text, _ = start(**calm)
         check("a quick start shows the link repair and the activation", "LINKS REPAIRED (bin/agents-link.sh):\nrelinked 44" in text.replace("\\n", "\n")
               and "CONFIG ACTIVATION" in text and "config fixture 44" in text and "still running" not in text, text)
         settle()
@@ -468,7 +497,7 @@ def startup(check):
         git("config", "branch.main.merge", "refs/heads/main")
         stub("config_health.py", "import pathlib\nprint('CONFIG BROKEN fixture', 'after' if 'fixture 66' in "
              "pathlib.Path(sys.argv[0]).parents[1].joinpath('state/session-start/activate.txt').read_text() else 'before')\n")
-        check("with commits to bring in, no read starts before the fast-forward ended", "CONFIG BROKEN fixture after" in start()[0])
+        check("with commits to bring in, no read starts before the fast-forward ended", "CONFIG BROKEN fixture after" in start(**calm)[0])
         settle()
 
 
@@ -487,6 +516,7 @@ def main():
     replay(check)
     outcomes(check)
     startup(check)
+    compiled_once(check)
     with tempfile.TemporaryDirectory() as tmp:
         home = make_home(tmp)
         rc, out = run(home, "scan")

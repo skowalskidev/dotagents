@@ -116,6 +116,9 @@ class NativeStandingTest(unittest.TestCase):
                               "humanTurn":True,"commandMode":"prompt","prompt":"hold #42","timestamp":queued["timestamp"]})
                 queue_raw = (json.dumps(queued)+"\n").encode()
                 self.assertTrue(hr.source_tail_pending(queue_raw))
+                for entrypoint, his in (("cli", True), ("sdk-cli", False)):  # a headless chat grants no standing order
+                    self.assertEqual(hr._standing_frame(json.dumps({**queued, "entrypoint": entrypoint}).encode(),
+                                                        path, sid, project, 0, {}) is not None, his, entrypoint)
                 peer = {**queued, "attachment": {**queued["attachment"],"humanTurn":False,"origin":{"kind":"peer"}}}
                 self.assertFalse(hr.source_tail_pending((json.dumps(peer)+"\n").encode()))
                 self.assertTrue(hr.source_tail_pending(json.dumps(peer).encode()))

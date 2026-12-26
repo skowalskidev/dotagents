@@ -275,6 +275,8 @@ def launch():
         trust_own_claude_project(cwd, manifest_path)
         args = sys.argv[1:]
         os.environ.update(worker_environment(args, provider='anthropic'))
+        if sys.stdin.isatty() and not print_mode(args):
+            os.environ.pop('CLAUDE_CODE_ENTRYPOINT', None)  # inherited from a program's shell, it would mark his own words as the program's
         lower_worker_priority()
         binary = executable()
         # This machine's untracked settings (tool-written keys such as autoMode, moved out of the tracked

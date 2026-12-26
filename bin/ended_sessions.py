@@ -383,10 +383,10 @@ def git(cwd, *args, timeout=60):
 
 
 def checkouts(path) -> list:
-    """Every git checkout at or under PATH, dependency folders aside."""
+    """Every git repository at or under PATH, a bare one too, dependency folders aside."""
     found = []
     for base, dirs, files in os.walk(path):
-        if ".git" in dirs or ".git" in files:
+        if ".git" in dirs or ".git" in files or ("HEAD" in files and "objects" in dirs and "refs" in dirs):
             found.append(base)
         dirs[:] = [d for d in dirs if d not in (".git", "node_modules")]
     return found
@@ -395,25 +395,34 @@ def checkouts(path) -> list:
 def unsaved(repo) -> str:
     """'' when everything in this checkout is committed and on its remote, else why not. A pull request's head on the
     remote counts, so the clone of a merged PR whose branch was deleted is not kept for ever."""
-    rc, changes = git(repo, "--no-optional-locks", "status", "--porcelain", timeout=120)
-    if rc:
+    rc, facts = git(repo, "rev-parse", "--path-format=absolute", "--is-bare-repository", "--git-dir", "--git-common-dir")
+    if rc or len(facts.splitlines()) != 3:
         return "its git state is unreadable"
-    if changes:
-        return "uncommitted changes"
-    if (Path(repo) / ".git").is_dir() and git(repo, "stash", "list")[1]:  # a linked worktree shares its repo's list
+    bare, own, common = facts.splitlines()
+    linked = own != common  # a linked worktree: branches and stashes belong to its repository. A submodule has its own.
+    if bare != "true":
+        rc, changes = git(repo, "--no-optional-locks", "status", "--porcelain", timeout=120)
+        if rc:
+            return "its git state is unreadable"
+        if changes:
+            return "uncommitted changes"
+    if not linked and git(repo, "stash", "list")[1]:
         return "a stash"
     if any(files for _, _, files in os.walk(Path(repo) / ".context")):
         return "notes in .context"  # git ignores the folder, so its plans and evidence show in no status
-    if not git(repo, "rev-parse", "-q", "--verify", "HEAD")[1]:
+    head = git(repo, "rev-parse", "-q", "--verify", "HEAD")[1]
+    rc, tips = (0, "") if linked else git(repo, "for-each-ref", "--format=%(objectname) %(*objectname)", "refs/heads", "refs/tags")  # a tag with a message, and its commit
+    if rc:
+        return "its commits are unreadable"
+    refs = [*(["HEAD"] if head else []), *(["--branches", "--tags"] if tips else [])]
+    if not refs:
         return ""  # a repo with no commit and no file
-    refs = ("HEAD",) if (Path(repo) / ".git").is_file() else ("HEAD", "--branches", "--tags")
     rc, ahead = git(repo, "rev-list", *refs, "--not", "--remotes", timeout=120)
     if rc:
         return "its commits are unreadable"
     if not ahead:
         return ""
-    rc, tips = git(repo, "for-each-ref", "--format=%(objectname)", "refs/heads", "refs/tags")
-    wanted = {git(repo, "rev-parse", "HEAD")[1], *(tips.split() if len(refs) > 1 else ())} & set(ahead.split())
+    wanted = {head, *tips.split()} & set(ahead.split())
     rc, remote = git(repo, "ls-remote", "origin", timeout=60)
     known = {line.split()[0] for line in remote.splitlines()} if rc == 0 else set()
     return "" if wanted and wanted <= known else "unpushed commits"

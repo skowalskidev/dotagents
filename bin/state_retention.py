@@ -301,7 +301,7 @@ def compact_decisions(root: Path, dry: bool = False) -> dict:
 
 
 def _compact_decisions(root: Path, path: Path, dl, before: int, dry: bool) -> dict:
-    lines = path.read_text(encoding="utf-8").splitlines()
+    lines = [x for x in path.read_text(encoding="utf-8").split("\n") if x]
     state = dl.replay(root)
     t = now()
     keep_ids = set()
@@ -727,10 +727,38 @@ def temp_roots() -> list:
     return sorted({Path(os.path.realpath(p)) for p in (tempfile.gettempdir(), "/tmp", "/var/tmp") if Path(p).is_dir()})
 
 
+def _own_fixture(es, repo, folder) -> bool:
+    rc, store = es.git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if rc or not Path(store).resolve().is_relative_to(Path(folder).resolve()):  # unreadable, or a worktree of a repository elsewhere
+        return False
+    for name in es.git(repo, "remote")[1].splitlines():
+        url = es.git(repo, "ls-remote", "--get-url", name)[1].removeprefix("file://")  # with the short forms of git's settings written out
+        if re.match(r"[^/]*:", url):  # another machine: https:, ssh: or a host name
+            return False
+        place = Path(repo, url).resolve()
+        if place.exists() and not place.is_relative_to(Path(folder).resolve()):
+            return False
+    return True
+
+
+def holds_work(folder, throwaway=False) -> str:
+    """Why this folder stays: a repository in it that holds something no remote has, else ''. What cannot be read stays. THROWAWAY: a
+    folder with the made-up name of one of our own tests. A repository there without a remote, or with one that is itself in that
+    folder or gone, is the test's own fixture."""
+    import ended_sessions as es
+    for repo in es.checkouts(folder):
+        if throwaway and _own_fixture(es, repo, folder):
+            continue
+        if why := es.unsaved(repo):
+            return f"{repo}: {why}"
+    return ""
+
+
 def prune_temp(cwds, dry: bool = False) -> dict:
     """Temp entries our own tools and tests created (TEMP_DEFAULT or a prefix from temp_prefixes()), owned by
-    this user, untouched TEMP_IDLE_D days and with no process cwd inside. Never a foreign name or user."""
-    out = {"removed": 0, "bytes": 0}
+    this user, untouched TEMP_IDLE_D days and with no process cwd inside. Never a foreign name or user, and never a
+    checkout with work no remote has."""
+    out = {"removed": 0, "bytes": 0, "unsaved": 0}
     if cwds is None:
         return out
     prefixes = tuple(sorted(temp_prefixes()))
@@ -761,6 +789,10 @@ def prune_temp(cwds, dry: bool = False) -> dict:
                 elif not e.is_dir(follow_symlinks=False) or any(path.iterdir()):
                     continue
                 out["removed"] += 1
+                continue
+            made_up = any(re.fullmatch(re.escape(p) + r"[.-]?[A-Za-z0-9_]{6,12}", name) for p in prefixes)
+            if e.is_dir(follow_symlinks=False) and holds_work(path, throwaway=made_up):
+                out["unsaved"] += 1
                 continue
             size = _du(path) if e.is_dir(follow_symlinks=False) else st.st_size
             out["removed"] += 1
@@ -989,8 +1021,8 @@ def named_folders():
 def prune_scratch(cwds, dry: bool = False) -> dict:
     """Claude Code's per-session temp dirs (<tmp>/claude-<uid>/<project>/<session>/ and s/<n>/) of sessions idle
     SCRATCH_IDLE_D days with no process inside (Claude Code runs from the project folder, so idleness decides). The session's transcript, not the temp dir, decides idleness when it exists. One that a
-    session, plan, brief or report still names stays."""
-    out, named = {"removed": 0, "bytes": 0, "named": 0}, None
+    session, plan, brief or report still names stays, and so does one with a checkout that holds unsaved work."""
+    out, named = {"removed": 0, "bytes": 0, "named": 0, "unsaved": 0}, None
     from ended_sessions import mention_of
     projects = HOME / ".claude" / "projects"
     for base in scratch_roots():
@@ -1014,6 +1046,9 @@ def prune_scratch(cwds, dry: bool = False) -> dict:
                         return {**out, "skipped": "a session, plan or report is unreadable"}
                 if mention_of(d) in named:
                     out["named"] += 1
+                    continue
+                if holds_work(d):
+                    out["unsaved"] += 1
                     continue
                 out["bytes"] += _du(d)
                 out["removed"] += 1
@@ -1303,7 +1338,7 @@ def compact_obligations(root: Path, dry: bool = False) -> dict:
     ob = _load("_obligations", "obligations.py")
     before = path.stat().st_size
     with ob.store_lock(root):  # the lock store_add appends under, so no row lands mid-rewrite
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = [x for x in path.read_text(encoding="utf-8").split("\n") if x]
         items, overrides = ob.store_state(root)
         t, out, gone = now(), [], []
         open_before = {k: o["state"] for k, o in items.items() if o["state"] in ("open", "blocked")}

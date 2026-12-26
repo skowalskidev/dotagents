@@ -12,6 +12,8 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 # These cases pin the keyword rules, which are also the fallback when the Haiku step gives no verdict; bin/haiku_judge.test.py
@@ -140,6 +142,69 @@ def run(command: str, env=None) -> str:
     return json.loads(p.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
 
 
+# A made-up fleet: "quietbox" is under a sleep order, "outbox" is ruled out, "other" is neither.
+FLEET = [{"name": "here", "local": True}, {"name": "quietbox", "herdr": "quietbox", "ssh": "u@quiet-host"},
+         {"name": "outbox", "herdr": "outbox", "ssh": "u@out-host", "runs": ["none"]},
+         {"name": "other", "herdr": "other", "ssh": "u@other-host"}]
+
+REACHES_QUIET = [
+    "ssh u@quiet-host uptime", "ssh quietbox", "ssh -o BatchMode=yes u@quiet-host uptime", "ssh -p 22 -i key U@QUIET-HOST ls",
+    "ssh -J u@quiet-host u@other-host true", "ssh -o ProxyJump=quiet-host u@other-host true", "ssh ssh://u@quiet-host:22",
+    "scp a.txt u@quiet-host:/tmp/", "rsync -a ./x quiet-host:/tmp/x", "cd /tmp && timeout 8s ssh quietbox true",
+    "bash -c 'ssh u@quiet-host uptime'", "echo $(ssh quietbox date)", "ssh u@other-host ssh u@quiet-host uptime",
+    "AGENT_ALLOW_PATTERN_KILL=1 ssh quietbox true", "FOO=1 nohup ssh quietbox true &",
+    "hc exec --on quietbox -- uptime", "hc exec --on=quietbox -- ls", "hc file read --on quietbox /etc/hosts",
+    "hc send quietbox/t3 'next step'", "hc get quietbox/t3 --json", "hc run --bg --on quietbox --name w1 npm test",
+    "for m in quietbox other; do hc exec --on $m -- ls; done", "hc exec --on other -- ssh u@quiet-host true",
+    "for h in quietbox; do ssh $h ls; done", "for h in other quietbox; do scp a u@${h}:/tmp/; done", "HOST=quietbox; ssh $HOST uptime",
+    "hosts=(other quietbox); for h in \"${hosts[@]}\"; do ssh $h ls; done", "cat list | while read h; do echo quietbox; ssh $h ls; done", "ssh $(echo quietbox) ls",
+    "caffeinate -i ssh quietbox true", "find . -name x -exec scp {} u@quiet-host:/tmp ;",
+    "python3 bin/local-capacity.py run --owner s -- ssh quietbox true", "hc run --name w1 -- ssh quietbox true",
+]
+REACHES_OUT = ["ssh u@out-host uptime", "ssh outbox", "scp u@out-host:/a .", "rsync -e 'ssh -p 2' outbox:/a ./b",
+               "hc exec --on outbox -- ls", "hc get outbox/t3", "for m in outbox other; do hc exec --on \"$m\" -- ls; done"]
+STAYS_HERE = [
+    "hc exec --on other -- ls", "ssh u@other-host uptime", "ssh here uptime", "hc ls", "hc ls --all", "hc machine list",
+    "hc send t5 'quietbox/t3 sleeps, leave quietbox and outbox alone'",
+    "for t in t1 t2; do hc read $t; done; grep quietbox notes.md", "ssh u@other-host grep quiet-host /etc/hosts",
+    "rsync -a quietbox/ u@other-host:/x", "scp u@other-host:/x ./outbox", "git commit -m 'ssh quietbox is refused'",
+    "grep -r 'ssh u@quiet-host' notes/", "echo 'do not ssh outbox'", "cat <<'EOF'\nssh quietbox uptime\nEOF",
+    "ls ~/.ssh/quietbox", "hc exec --on other -- grep outbox hosts.txt", "cat quietbox-notes.md",
+    "for m in here other; do hc exec --on $m -- grep quietbox hosts; done", "H=other; ssh $H grep quietbox /etc/hosts",
+    "python3 notes.py 'ssh quietbox is refused'", "find notes -name '*ssh*' -newer quietbox",
+]
+
+
+def machine_cases(env):
+    """(passes, failures) of the one check on where a command goes: the sleep order and the registry's ruled-out rows."""
+    failures, passes = [], 0
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "machines.json").write_text(json.dumps({"machines": FLEET}))
+        env = {**env, "AGENT_MACHINE_REGISTRY": str(root / "machines.json"), "AGENT_HEAVY_HOLD_FILE": str(root / "hold"),
+               "AGENT_ORCHESTRATOR_LOG": str(root / "log.jsonl")}
+        order = {"machine": "quietbox", "quiet": True, "until": None, "ordered_at": time.time() - 3 * 3600, "event_id": "e"}
+        for quiet in (True, False):
+            (root / "sleep-order.json").write_text(json.dumps({**order, "quiet": quiet}))
+            for cmds, word in ((REACHES_QUIET, "sleep order" if quiet else ""), (REACHES_OUT, "ruled out"), (STAYS_HERE, "")):
+                for cmd in cmds:
+                    reason = run(cmd, env)
+                    if (word in reason and reason.startswith("Blocked: ")) if word else not reason:
+                        passes += 1
+                    else:
+                        failures.append(f"MACHINE (quiet={quiet}, want {word or 'pass'}): {cmd!r} -> {reason[:120]!r}")
+        if "ruled out" in run("ssh outbox true", {**env, "AGENT_ALLOW_PATTERN_KILL": "1"}):
+            passes += 1
+        else:
+            failures.append("MACHINE: the kill override opened a ruled-out machine")
+        (root / "machines.json").write_text("not json")
+        if not run("ssh outbox true", env) and run("pkill node", env):
+            passes += 1
+        else:
+            failures.append("MACHINE: an unreadable registry must fail open and keep the kill check")
+    return passes, failures
+
+
 def main() -> int:
     env = {k: v for k, v in os.environ.items() if k != "AGENT_ALLOW_PATTERN_KILL"}
     failures, passes = [], 0
@@ -170,6 +235,8 @@ def main() -> int:
             passes += 1
         else:
             failures.append(f"MUST FAIL OPEN: {raw[:40]!r} -> rc={p.returncode} out={p.stdout[:80]!r}")
+    more, failed = machine_cases(env)
+    passes, failures = passes + more, failures + failed
     for f in failures:
         print(f)
     print(f"{passes} pass, {len(failures)} fail")

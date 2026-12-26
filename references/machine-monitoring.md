@@ -122,6 +122,8 @@ zombie state never prove an owner ended. Keep zombies under a live owner until i
 `bin/config_checks.py run` reads what the config's watchers already know (broken parts, stale background tasks, the night run,
 outcomes past their date, the machines, branches waiting to land, commits behind, disk, the database) in about 2 seconds, by
 script. It only watches. `status` shows the last run without a new one, `list` the commands.
+Its `timers` check is red when the hourly cleanup timer of that machine is enabled and not running
+(`references/dev-server-hygiene.md`); a Mac, a machine under a sleep order and one without the timer are skipped.
 Every machine runs it once an hour by itself: the supervisor's pass (`bin/supervisor.py`, `watch_pass`) starts it in the background,
 on a server from the hourly tick that is there already. No timer of its own.
 

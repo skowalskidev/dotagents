@@ -7,10 +7,13 @@ the reason, and fails instead when CONFIG_DB_REQUIRED=1 (the contract check on t
 import contextlib
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -93,6 +96,58 @@ class Files(unittest.TestCase):
         self.page()
         self.write("0003_c.sql", "select 3;\n")
         self.assertIn("edited by hand or is older", self.check("--files")[1])
+
+    def test_a_machine_holds_only_so_many_test_databases_and_an_ended_holder_frees_its_place(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, CONFIG_SCHEMA_PLACES=folder, AGENT_ORCHESTRATOR_LOG=f"{folder}/log.jsonl"), \
+                mock.patch.multiple(cs, WAIT_S=0, SERVER_PLACES=2), mock.patch.object(cs.sys, "platform", "linux"), mock.patch.object(cs, "HELD", []) as held, mock.patch.object(cs, "REFUSED", []) as refused:
+            calls = []
+
+            def docker(*words, **_):
+                calls.append(words)
+                return subprocess.CompletedProcess(words, 0, "left-over\n" if words[0] == "ps" and words[-1].endswith("0.lock") else "{}" if words[0] == "image" else "", "")
+
+            def other(n):
+                got = subprocess.Popen([sys.executable, "-c", "import fcntl, sys, time; f = open(sys.argv[1], 'w'); fcntl.flock(f, 2); print(1, flush=True); time.sleep(60)",
+                                        f"{folder}/{n}.lock"], stdout=subprocess.PIPE)
+                self.addCleanup(got.wait)
+                self.addCleanup(got.kill)
+                self.addCleanup(got.stdout.close)
+                got.stdout.readline()
+                return got
+            with mock.patch.object(cs, "docker", side_effect=docker):
+                first, second = other(0), other(1)
+                with self.assertRaisesRegex(cs.CannotRun, "no place"), cs.empty_database():
+                    self.fail("a third one got in")
+                self.assertFalse([w for w in calls if w[0] == "run"], "a database started without a place")
+                second.kill()
+                second.wait()
+                with cs.empty_database(), cs.empty_database(wait_s=0):  # a test that needs two holds one place, and never waits for itself
+                    started = [w for w in calls if w[0] == "run"]
+                    with open(f"{folder}/1.lock", "w") as again, self.assertRaises(OSError):  # held for as long as the database is in use
+                        cs.fcntl.flock(again, cs.fcntl.LOCK_EX | cs.fcntl.LOCK_NB)
+                self.assertEqual([w[w.index("--label") + 1] for w in started], [f"{cs.LABEL}={folder}/1.lock"] * 2)
+                self.assertNotIn(("rm", "-f", "left-over"), calls)
+                held.pop().close()  # as the end of that process does
+                first.kill()
+                first.wait()
+                self.assertEqual(cs.place(), f"{folder}/0.lock")
+                self.assertIn(("rm", "-f", "left-over"), calls)  # a killed holder's database goes before the next one starts
+                held.pop().close()
+                other(0)
+                with mock.patch.object(cs.sys, "platform", "darwin"), self.assertRaises(cs.CannotRun):
+                    cs.place()  # a Mac has one
+                self.assertEqual(refused, [])  # it did not wait, so the next one may try
+                other(1)
+                start = time.monotonic()
+                for _ in range(20):  # a file of many tests waits once, then each says why
+                    with self.assertRaisesRegex(cs.CannotRun, "no place for a test database in 1 s"):
+                        cs.place(wait_s=1)
+                self.assertLess(time.monotonic() - start, 5)
+                refused.clear()
+                Path(folder, "shut").mkdir(mode=0o500)
+                with mock.patch.dict(os.environ, CONFIG_SCHEMA_PLACES=f"{folder}/shut/in"), self.assertRaisesRegex(cs.CannotRun, "can be kept"):
+                    cs.place()
+            self.assertEqual([json.loads(line)["place"] for line in Path(folder, "log.jsonl").read_text().splitlines()], [None, 1, 0, None, None])
 
     def test_no_docker_and_no_image_say_so_and_never_pass(self):
         self.page()

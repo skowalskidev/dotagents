@@ -64,7 +64,6 @@ TEST: `list_pages` shows one page per persona, each in its own named isolated co
 **DO open a new walk with `python3 ~/.agents/bin/test-browser-tabs.py open --url <URL> --task <TASK> [--persona <PERSONA>]`: it creates a labelled signed-out window and closes only earlier windows carrying your exact owner label.**
 **DO get the label script from `python3 ~/.agents/bin/test-browser-tabs.py label --task "PR 1272" [--persona "SENDER 0107"] [--out <file>]`, then:** run it with `evaluate_script` (`format: "script"`, or `sourcePath` of the `--out` file) right after every `new_page`, and pass it as `initScript` on EVERY `navigate_page`, reload, back and forward included. Re-run `label` with the new persona to relabel a tab in place.
 **DON'T set `document.title` once.** The app rewrites its title on render and navigation, so the label vanishes (a walk window read just the app's name); the script's `MutationObserver` re-applies it on every title change, and `initScript` re-installs it on every new document.
-`hooks/test-browser-label-guard.py` denies a `navigate_page` without the label script and records the owner's heartbeat on each labelled one.
 **DO run `python3 ~/.agents/bin/test-browser-tabs.py sweep --task "<task>"` before step 1 and before every later step message, then `list_pages`.** It closes every `stale` tab, whichever session opened it:
 - `stale`: a blank tab (`about:blank`, new-tab page), an unlabelled tab, a tab whose `@owner` has no live session, a tab whose owner's last heartbeat is over 30 min old (`IDLE_MIN`), or your own tab of another task.
 - kept: `own` (your task), `live` (another owner's session is live and drove its walk in the last 30 min), `unknown` (the session probe failed).
@@ -75,7 +74,7 @@ WHY: four test-browser windows open at once, three from earlier walks and the cu
 TEST: at every step message, `sweep` ran in the same turn, every page in `list_pages` carries a `▶ … · @owner` label, none is `stale`, and the step names its tab by that label; after each `navigate_page` or reload the label is still on the title.
 
 **Fit the window: an emulated phone viewport must fit the test window's visible content area.** Launch with `--size 1280x900` (or taller), and emulate a viewport no taller than the window height minus 150 px for the browser chrome. Default: `402x750` inside `1280x900`. DON'T emulate 402x874 or 390x844 in a 1280x900 window: the page bottom falls below the visible area and the tester cannot reach it (hit three times in one project's walks).
-`hooks/emulate-viewport-guard.py` denies a taller `emulate` viewport; its `MAX_VIEWPORT_H` owns the cap. For a taller window, relaunch with `--size` and set `AGENT_TEST_VIEWPORT_MAX_H` (window height minus the hook's `CHROME_PX`).
+For a taller viewport, relaunch with a taller `--size`.
 TEST: a screenshot of the window shows the whole emulated viewport, bottom edge included, with no cut-off; `window.innerHeight` from `evaluate_script` is at most the content height.
 **DO set emulation, viewport, storage and network conditions only on a tab you opened for your own walk.** Open a new tab (`new_page`) for an automated pass or recording.
 **DON'T call `emulate`, `resize_page`, a storage reset or a throttle on a tab a human is driving**, yours or another session's: his screen changes under him mid-step.

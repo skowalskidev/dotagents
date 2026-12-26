@@ -153,6 +153,7 @@ CONTRACTS: dict[str, dict] = {
             "A cask that a live process runs from is deferred to the next night, never replaced under it and never a repair; an unreadable process list counts as in use.",
             "After an upgrade, a config test naming the tool that passed before and fails after marks the upgrade failed, and it stays listed every night until that test passes; a test already red before the upgrade never blames it.",
             "check never upgrades, pins or writes state; nightly never raises; keep pins an entry for one release and the next one goes in by itself; upgrade unpins, upgrades and reruns its tests.",
+            "An upgrade done by hand ends the notice about it; one whose tests fail stays named (bin/deps_update.test.py test_an_upgrade_done_by_hand_ends_its_notice).",
             "project-line suggests a newer Node to Simon once per project and version, only when Node's own schedule ends that version's support within half a year, and changes nothing (bin/deps_update.test.py test_a_project_is_suggested_a_newer_node_once_and_only_near_the_end).",
             "bin/deps_update.test.py runs offline with a fake brew, gh and git; bin/nightly_learning.test.py sets AGENT_DEPS_UPDATE=off so no fixture upgrades the host.",
         ],
@@ -349,12 +350,14 @@ CONTRACTS: dict[str, dict] = {
             "Every login is refused a direct update, delete, truncate or forged insert on every table in the catalog, clean-up's own deletes aside; an unlisted login and Supabase's public roles read nothing (Rights).",
             "A data-only dump restores into a fresh server built from the files with equal rows; config.agent_logins() makes the missing logins and a claim held before the dump can be finished after it (Restore).",
             "The rebuild container ends itself after 10 minutes when a killed run could not remove it.",
+            "All sessions of a machine together hold at most one place for test databases on a Mac and one per two cores, at least two, elsewhere. A process holds one, for all its databases, until it ends; the others wait up to 25 minutes, once per process, then fail and name the reason; the next holder removes what a killed one left (Files).",
         ],
     },
     "bin/config_checks.py": {
         "mission": "One look tells whether the config itself is healthy on this machine, and what nobody could read is never taken for healthy.",
         "purpose": "Runs the readings the config's watchers already have side by side, by script, and keeps what turned up and what went away.",
         "criteria": [
+            "An enabled cleanup timer that is not running is red; a Mac, a sleep order or no timer is skip; it only reads (bin/config_checks.test.py Timers).",
             "An empty, broken, late or failed answer of any check is unknown: it is shown with its reason, clears nothing, adds nothing and sends no count (bin/config_checks.test.py Readers, Runs, Counts).",
             "It repairs nothing, starts no model and installs no timer: the list of commands it can start is pinned in a test, and a run with writes to the home folder and the repo forbidden by macOS still ends with exit 0 (WatchOnly).",
             "Each check has 25 s and the whole run 50 s; two runs never overlap.",
@@ -410,8 +413,8 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Sends each new line of a shared project's record files to its profile's database and brings a lost file back.",
         "criteria": [
             "Each machine's lines go in once and exactly as written, and none stands in another machine's files; a compaction brings no old line back (bin/record_sync.test.py).",
-            "A commit id or signature is no key; `check` names how many lines stay on the machine and fails when they are too many to be keys.",
-            "A lost file is fetched whole, and `restore` writes both files into an empty folder.",
+            "A commit id or signature is no key, and a password in an address or beside its name is one; `check` names how many lines stay on the machine and fails when they are too many to be keys.",
+            "A lost file is fetched whole, lines cut out of one come back in the order they were written, and `check` fails while one is missing unless it holds a key; a line that the retention put into its archive counts as here. `restore` writes both files into an empty folder.",
             "Lines written at the same time get numbers without a gap, and only the hook's login adds decisions.",
             "It runs in the background after a write, one waiting run for a burst; a database that is away loses nothing and never holds a caller.",
             "Off for every folder that is not named in the private file `shared`; a line with a password or key is never sent.",
@@ -1058,6 +1061,10 @@ CONTRACTS: dict[str, dict] = {
         "criteria": ["Preserves native provenance, queued prompts, echo removal, incremental reads and explicit-order parsing; bin/transcript_index.test.py and bin/decision_ledger.test.py cover its consumers.",
                      "launched_opener names the first message of a chat as a launcher's when it came within 30 s of the chat's first stamped row, faster than 5 characters a second and with no pasted block; typed_messages itself returns the same as before (bin/ask_audit.test.py BriefsAreNotHisWords, bin/kpi.test.py).",
                      "holds() reads `you didn't <other work> after merging` as a report, never a hold; every other hold wording, unclear ones included, still holds (bin/decision_ledger.test.py test_a_report_on_merged_work_holds_nothing_and_unclear_wording_still_holds).",
+                     "A headless chat's prompts (entrypoint sdk*, headless()) are never his: they log no order, no standing "
+                     "order, no mode or cancellation word and answer no ask, and a hold written there still holds "
+                     "(bin/decision_ledger.test.py test_a_headless_chat_orders_nothing; the draft_mode, human_record, ask_audit, "
+                     "obligations, prompt_hook, monitoring_only and public_repo_scan tests).",
                      "subagent_typed returns the human-origin queued prompts Claude Code delivered into the session's subagent transcripts, excluding coordinator, peer and task-notification deliveries (bin/obligations.test.py conditional_promise_contract)."],
     },
     "bin/ci_checks.py": {
@@ -2784,6 +2791,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "No machine sits idle while work it can do is queued: when a worker finishes, the next fitting item goes out at once, and Simon hears every ready or blocked result in the next reply.",
         "purpose": "Moves machine_allocator.py's parked store (the one work queue) through running and waiting-human: next hands the freed machine its item, report records a worker's done, ready or blocked, check finds idle slots, unlaunched hand-outs and unnamed waits; its hook reads worker reports and injects QUEUE NEXT lines.",
         "criteria": [
+            "A pause holds the queue's starts, never the fleet cleanup pass of a check --apply (bin/work_queue.test.py Pause).",
             "starts --tasks counts, per task and per role, false starts, stops with their logged reason, minutes over and waited, work started again, open work and answer times from logs that exist; its totals end starts --counts, and a figure no log holds reads not logged or unread, never 0 (bin/work_queue.test.py TaskCounts).",
             "Every open item carries buyers a week (measured, or an estimate with its source), a sales step, or no sales effect; one with a number goes before every one without, however long that waited (bin/work_queue.test.py test_every_item_carries_its_number_or_says_it_has_none).",
             "One order (by_value) serves select, the reminder, fill, the check and the launcher: level live, then the lead agent's written order (work_queue.py order, 24 h, lead agents only), then (effect on buyers from pr_status.effect_rank + time pressure + risk + waiting) over the work left. A PR without its number reads \"no number\" and ranks under any with one; each row prints why it stands there (bin/work_queue.test.py ValueAndCap).",
@@ -4035,18 +4043,6 @@ CONTRACTS: dict[str, dict] = {
             "Fails open on a malformed payload.",
         ],
     },
-    "hooks/emulate-viewport-guard.py": {
-        "mission": "An emulated phone viewport always fits the test window, so the tester can reach the page bottom.",
-        "purpose": "PreToolUse: denies mcp__chrome-devtools__emulate with a viewport taller than the test window shows.",
-        "criteria": [
-            "Denies a viewport whose height (width when `landscape`) exceeds MAX_VIEWPORT_H, the one "
-            "source of the cap (default window height minus browser chrome); the reason names the "
-            "fitting viewport, the taller-relaunch route and references/browser-debugging.md § Fit the window.",
-            "AGENT_TEST_VIEWPORT_MAX_H raises the cap for a taller launched window.",
-            "Allows an absent viewport (clearing the override); fails open on a malformed payload.",
-            "HOOK_ROUTING cases in contracts/routing_scenarios.py pin deny and allow decisions.",
-        ],
-    },
     "hooks/test-browser-background.py": {
         "mission": "A test-browser tab an agent opens never jumps in front of what Simon is working on.",
         "purpose": "PreToolUse fixer: mcp__chrome-devtools__new_page with no background field gets background true through updatedInput.",
@@ -4054,15 +4050,6 @@ CONTRACTS: dict[str, dict] = {
             "Adds background: true to a new_page call that has no background field, copies every other field, and returns no permissionDecision, so the normal permission flow still decides.",
             "Leaves an explicit background true or false unchanged (false is how a tab Simon is about to use comes to the front); passes other tools and a malformed or unparseable payload (fail open).",
             "hooks/test-browser-background.test.py pins each case.",
-        ],
-    },
-    "hooks/test-browser-label-guard.py": {
-        "mission": "Every test-browser tab keeps its walk label after every navigation, so Simon can tell which window is the walk's.",
-        "purpose": "PreToolUse: denies mcp__chrome-devtools__navigate_page without the bin/test-browser-tabs.py label script as initScript, and records the label owner's heartbeat.",
-        "criteria": [
-            "Denies a url, reload, back or forward navigate_page whose initScript is missing or lacks the keeper's GLOBAL marker; the reason names the label command and references/browser-debugging.md § Tab labels and stale tabs.",
-            "Allows a labelled navigation and touches its owner's heartbeat; allows about:blank, other tools and a malformed payload (fail open).",
-            "hooks/test-browser-label-guard.test.py and HOOK_ROUTING cases in contracts/routing_scenarios.py pin both directions.",
         ],
     },
     "hooks/connector-first-guard.py": {
@@ -4236,16 +4223,20 @@ CONTRACTS: dict[str, dict] = {
             "Only a path-free pkill -f pattern goes to the Haiku step (kind pattern-kill), whose ok clears a pattern unique to "
             "this agent (a UUID, its own temp path); every other hit is definite, and no verdict keeps the deny (fail closed).",
             "hooks/process-kill-guard.test.py and HOOK_ROUTING cases in contracts/routing_scenarios.py pin both directions.",
+            "Denies an ssh, scp, rsync or hc call to a machine under his sleep order or ruled out in the registry, through "
+            "machine_allocator.closed(), wrapped, nested, jumped through or looped over in a variable; a name that only the shell can work out counts as every word of the command; a name in a text, a grep "
+            "or a commit message passes, as does hc ls, and the pattern-kill override never opens a machine; "
+            "hooks/process-kill-guard.test.py pins both directions.",
         ],
     },
     "hooks/capacity-timeout-guard.py": {
         "mission": "A capacity-queued background command is never killed by its own task timeout while it still waits or runs.",
-        "purpose": "PreToolUse: rewrites a Bash capacity run (local-capacity.py run or native-slot.sh run) whose timeout ends before its summed --wait-min plus --max-min plus cleanup, or that runs in the foreground past 600 s, to run_in_background true with the needed timeout; denies a budget at the 2-hour cap and non-literal minutes.",
+        "purpose": "PreToolUse: gives a Bash capacity run (local-capacity.py run or native-slot.sh run) whose timeout ends before its summed --wait-min plus --max-min plus cleanup, or that runs in the foreground past 600 s, run_in_background true and the timeout it needs; it refuses nothing.",
         "criteria": [
-            "Sums each run's literal --wait-min (default 5) and --max-min (default 60) across a chain, sh/bash -c, eval and $(...); denies a sum of 120 minutes or more (launch detached); a timeout, 30 minutes when absent, below the sum plus 2 minutes, or a foreground call past 600 s, returns updatedInput, with no permission decision, holding the same input plus run_in_background true and that needed timeout.",
-            "A non-literal --wait-min or --max-min passes only with the 2-hour timeout and is otherwise denied, never rewritten.",
+            "Sums each run's literal --wait-min (default 5) and --max-min (default 60) across a chain, sh/bash -c, eval and $(...); a timeout, 30 minutes when absent, below the sum plus 2 minutes, or a foreground call past 600 s, returns updatedInput, with no permission decision, holding the same input plus run_in_background true and that needed timeout.",
+            "A sum of 120 minutes or more, or a non-literal --wait-min or --max-min, gets the 2-hour timeout and a note that names the detached start (start_new_session); no call is denied.",
             "Allows foreground calls, other local-capacity verbs, the detached start_new_session launcher and text that merely names the command (echo, grep, a quoted string); parsing is shared with hooks/secret-echo-guard.py.",
-            "The deny reason names the needed timeout in ms or the detached launch, and references/dev-server-hygiene.md § Waiting on a background job; fails open on a malformed payload.",
+            "Fails open on a malformed payload.",
             "hooks/capacity-timeout-guard.test.py and HOOK_ROUTING cases in contracts/routing_scenarios.py pin both directions.",
         ],
     },
@@ -4469,6 +4460,8 @@ CONTRACTS: dict[str, dict] = {
                      "so the active session can reconcile ownership and resume authorized work without a generic land-or-drop question.",
             "Lists every landable branch (bin/config_branches.py landable) under LANDABLE with its land command, to land at that turn boundary, oldest first, one at a time.",
             "Prints bin/config_health.py session-line (a CONFIG BROKEN block naming each broken hook, MCP server or launchd job), empty when healthy; a checker crash shows as its own CONFIG BROKEN line.",
+            "Holds a start for the reads that only inform for 3 s, half of that budget; the update of this checkout keeps all of it (bin/config_health.test.py startup).",
+            "Compiles a hook's file again only when it changed (Python's own .pyc rule, kept under state/pycache, never beside the file), and repairs the links once per start (settings_split.py --links-done), again only when commits came in.",
             "Warns under LANDING LAG with each finished branch waiting over 1 h (bin/config_land_queue.py waiting --minutes 60) and its queued, blocked or not-queued state, with the status, enqueue and kick steps.",
                      "Lists each branch bin/config_branches.py reports adoptable (no live owner, idle past ADOPT_AFTER_HOURS) under an ADOPTABLE heading with the adopt, merge-main, land or supersede-with-evidence steps, so an ownerless draft is never left as a note a later session skips.",
                      "Refreshes bin/agent_runtime.py subscriptions in the background on every session and machine and adds a SUBSCRIPTION LOGIN LOST block from the last finished check when Claude Code or Codex lost its subscription login; silent when both are signed in.",
@@ -4498,6 +4491,7 @@ CONTRACTS: dict[str, dict] = {
             "Surfaces every watchdog and idle-stack line from capacity status in any project; clear watchdog, zero-simulator and dev-stack count lines stay silent.",
             "On a host where bin/host_platform.py has ios-simulator fails, a native project gets one note that iOS simulator and Xcode builds are not available here and go to a Mac host as named remaining steps, instead of the simulator lease protocol.",
             "Reconciles port claims on session start but never auto-reaps a heavy lease or simulator claim.",
+            "local-capacity.py status asks simctl, ps, docker ps and docker info together and each once; admission reads each one fresh (bin/local-capacity.test.py test_status_asks_the_slow_programs_together_and_each_once).",
             "Waits at most 6 s (AGENT_CAPACITY_WAIT_TENTHS) for its background capacity read, else shows the last finished read marked with its time, so a slow docker or simctl read never holds the start to the 10 s hook cap.",
             "Spends ONE budget on the clock from its first line (4 s by default), with the port report and the capacity read side by side; a port read still running then is named with the command to run, so two slow reads never add up past the hook cap (bin/port-registry.test.sh).",
         ],
@@ -4877,6 +4871,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every task lands on a machine that can run it, on the right work/personal boundary and billing, with room for it, without Simon picking.",
         "purpose": "Machine registry (local data), capability audit, live load over ssh, filter-then-score placement and the whole-vs-split timing log.",
         "criteria": [
+            "A sleep order that ends, once its machine knows, starts the fleet cleanup pass (bin/machine_allocator.test.py test_the_end_of_an_order_runs_the_cleanup_pass_once_the_machine_knows).",
             "A load reading refreshes the audit of the machines it read inside the registry as it stands, and never drops or changes another row (test_a_fresh_audit_of_one_machine_leaves_the_others_in_the_registry).",
             "His newest sleep or wake words are read first. An input whose words are in no message of his is dropped and logged as sleep-reference-dropped after 10 minutes, and an input ends once the heavy gate is confirmed closed; the handover keeps its own retries (bin/machine_allocator.test.py SleepQuiet).",
             "Where the first item's worker lives no lower heavy step starts, and a long step starts an hour after its last one (test_no_second_heavy_step_where_its_worker_lives, test_a_long_step_keeps_an_hour_away_from_the_first_item).",
@@ -5307,6 +5302,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "SessionStart/SessionEnd safety net: one detached one-shot run removes gated leftovers of "
                    "ended sessions, learn-first.",
         "criteria": [
+            "Every run and tick starts an enabled, stopped cleanup timer equal to timer_units(); never under a sleep order, when ruled out, switched off or changed; a failed start is tried again (bin/session-reaper-workers.test.py CleanupTimer).",
             "relay_lost hands each marked report once to the worker's live starter, else the project's Orchestrator; an unread or unsent one stays marked for the next pass (bin/session-reaper-workers.test.py test_a_lost_report_reaches_whoever_leads_now).",
             "On Linux every tick runs this checkout's dotfiles/agents-docker-firewall.sh ensure through sudo -n, writes STATE/docker-firewall.json (rule, public_binds) and warns on stderr when a container port binds 0.0.0.0 or :: with no rule; it never installs a unit and never fails the tick (session-reaper.test.py docker firewall).",
             "The hook returns at once and starts one detached run; the repo sweep runs at most hourly per repo under a lock, Docker at most every 6 h; a merge/close command, `kick` (decision_ledger.py on a followed PR reading MERGED or CLOSED, obligations.py event merged) and `tick` skip that debounce.",
@@ -5365,6 +5361,7 @@ CONTRACTS: dict[str, dict] = {
                    "state/ledger-archive/, deletes idle generated caches under .context and idle session scratch, "
                    "and rotates oversized config logs; bin/session-reaper.py sweep runs it on every machine.",
         "criteria": [
+            "A temp or session folder with a checkout that holds a commit, a change, a stash or notes no remote has is never deleted; a repository that a test made is (bin/state_retention.test.py scratch_case, temp_case).",
             "Each sweep row says how many app folders the checkout still holds; the config has none of its own (bin/state_retention.test.py telemetry_case).",
             "Removes `state/orphan-sweep.json.<pid>` files a day old, left by a killed hook refresh; the hook removes its own on exit (bin/state_retention.test.py).",
             "Moves closed records to a monthly gzip archive instead of deleting them; never archives an ask made after its session's learning record (or with none), a design note, the newest entry of each kind, the newest receipt per (skill, branch) or gate per branch, the oldest reconcile listing a still-open clause, or a decision still pending or queued.",

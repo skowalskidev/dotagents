@@ -204,9 +204,12 @@ def host_of(payload):
 
 def skipped(payload, host):
     """Nothing is delivered to a headless Claude run or a judge: each is one short run."""
+    one_run = host == 'claude' and os.environ.get('CLAUDE_CODE_ENTRYPOINT', 'cli') != 'cli'
+    if one_run:  # a terminal chat loads nothing more on this path, which every prompt and tool call takes
+        import typed_messages
+        one_run = typed_messages.headless()
     return bool(not payload.get('agent_id') and '/subagents/' in str(payload.get('transcript_path') or '').replace(os.sep, '/')
-                or (host == 'claude' and os.environ.get('CLAUDE_CODE_ENTRYPOINT', '').startswith('sdk'))
-                or os.environ.get('AGENT_ROLE') == 'judge')
+                or one_run or os.environ.get('AGENT_ROLE') == 'judge')
 
 
 def invoked(payload):

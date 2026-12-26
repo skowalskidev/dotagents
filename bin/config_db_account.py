@@ -63,7 +63,8 @@ def sign_in(profile):
     """The CLI's own browser sign-in, in a folder of its own, so another account's sign-in on this machine stays."""
     if not sys.stdin.isatty():
         raise Stop(f"no key for {profile} yet: run this once in a terminal, it opens a browser page to sign in")
-    print(f"config-db: a browser page opens. Sign in to the Supabase account of {profile}, then type here the code it shows.", flush=True)
+    print(f"config-db: a browser page opens. Sign in to the Supabase account of {profile}, then type here the code it shows. If that account lives in "
+          "another Chrome profile, copy the link below into a window of that profile.", flush=True)
     with tempfile.TemporaryDirectory() as tmp:
         env = {**os.environ, "SUPABASE_NO_KEYRING": "1", "SUPABASE_HOME": tmp, "DO_NOT_TRACK": "1"}
         env.pop("SUPABASE_ACCESS_TOKEN", None)

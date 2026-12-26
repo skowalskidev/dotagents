@@ -947,6 +947,7 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   found no room starts at the next fleet event with room, quota, quiet machine, boundary and live owner still checked.
   `next --machine <m> --dry-run` shows the pause and what would start without it; it exits 1 and claims nothing.
   TEST: 0 automatic starts between a pause and its end; a named launch starts inside it.
+  A paused `check --apply` still starts the fleet cleanup pass: a pause holds the queue's starts, never the cleanup of the machines.
 - **DO start a worker only on a job that nobody has.** No automatic path starts one on his typed words without a written next step
   (the chat he typed them in answers, or the Orchestrator once it ended), on a report whose worker is live or was already answered,
   on a production check with a named owner (`obligations.py block <row id> "<event it waits for>" --owner <terminal>`) or on a

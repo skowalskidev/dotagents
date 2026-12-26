@@ -1971,7 +1971,8 @@ def exchange(path: str) -> list:
         except ValueError:
             continue
         if (not isinstance(e, dict) or e.get("isSidechain") or e.get("isCompactSummary")  # a summary quotes orders
-                or e.get("turnOrigin") not in (None, "human")):
+                or e.get("turnOrigin") not in (None, "human")
+                or e.get("type") != "assistant" and typed.headless(e)):
             continue
         att, message = e.get("attachment") or {}, e.get("message") or {}
         if e.get("type") == "assistant":
@@ -3047,8 +3048,9 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False) -
         return
     prompt = _typed().strip_echoes(typed_only(str(payload.get("prompt") or "")).strip(),
                                    _typed().said_corpus(str(payload.get("transcript_path") or "")))
-    unproven = not_his(prompt, str(payload.get("transcript_path") or ""), str(payload.get("ts") or ""), root,
-                       payload.get("session_id", ""))
+    program = payload.get("headless")  # a headless chat's words order nothing (capture_intake)
+    unproven = program or not_his(prompt, str(payload.get("transcript_path") or ""), str(payload.get("ts") or ""), root,
+                                  payload.get("session_id", ""))
     if unproven:
         # Orders nothing, but a hold in it still holds, and a retraction still retracts: both are the safe side.
         retract(root, prompt)
@@ -3057,7 +3059,11 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False) -
                           "action": "hold", "kind": "typed-hold", "target": n, "target_text": "" if n else sentence[:300],
                           "exclude": [], "condition": "until the developer says so", "quote": sentence[:300],
                           "supersedes": [], "open_before": [], "head": ""})
-        refuse(root, payload.get("session_id", ""), unproven, prompt)
+        if not program:  # no program's probe is put to him as a question
+            refuse(root, payload.get("session_id", ""), unproven, prompt)
+        else:
+            import orchestrator_log
+            orchestrator_log.signal("program-words", orders=sum(d["action"] != "hold" and d.get("session") == payload.get("session_id") for d in replay(root).values()))
         return
     if not captured:
         capture_standing(root,payload)
@@ -3741,6 +3747,8 @@ def capture_intake(root, payload):
             or re.search(r"\b(?:password|api[_-]?key|access[_-]?token|secret)\s*[:=]\s*\S+",words,re.I)):
         return
     receipt = dict(id=ident,ts=now(),root=str(root.resolve()),session_id=sid,transcript_path=path,end=end)
+    if _typed().headless():  # known only now, in the chat's own hook: the drain may run in any chat
+        receipt["headless"] = True
     if len(words)>32768 and end:
         receipt["prompt_digest"] = hashlib.sha256(words.encode()).hexdigest()
     else:

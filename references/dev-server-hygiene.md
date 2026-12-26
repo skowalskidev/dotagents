@@ -895,6 +895,16 @@ newest tag per Supabase stack repository, and per-worktree stack volumes whose f
 removes a session's leftovers only once `bin/session_learning.py covered <sid>` holds
 (`references/session-performance.md` § End-of-session learning). `sweep --repo <root> --dry-run` prints
 each verdict; its log is `~/.agents/state/session-reaper/log.jsonl`.
+**An approved timer that something stopped is started again by the config, never by Simon.**
+Simon's words, 2026-12-26: "you should be doing this all by yourself automatically, without my intervention. So fix it so that
+you do it automatically all by yourself."
+DO leave it to `heal_timer`: every `tick` and session event of a Linux box starts the enabled, stopped
+`agents-session-reaper.timer` when its units equal `session-reaper.py timer-units`, and the end of a sleep order runs the fleet
+pass that reaches the box. `session-reaper.py timer-state` reads it; `config_checks.py` check `timers` is red until it runs.
+DON'T type the start yourself, and DON'T stop it to keep it off: `systemctl --user disable` is what nothing undoes.
+EXAMPLE: it was stopped by hand for a sleep order, the order ended that afternoon and nothing started it.
+TEST: `bin/session-reaper-workers.test.py` `CleanupTimer`; machines awake and not ruled out whose enabled timer stays stopped
+past their next tick or session event = 0.
 **Each `tick` also handles what has no live owner.** It closes the test-browser tabs of a session proven ended, 48 h
 after its last walk, and then stops the browser it launched; an unlabelled tab, a label with no walk record or a
 browser with no launch record is listed, never touched (`bin/test-browser-tabs.py ended --dry-run` previews it). It retires a temporary ref
@@ -1101,14 +1111,14 @@ simulator hold killed at the same cap while Simon was mid-sign-up.)
 **DO set every shorter `run_in_background` task's `timeout` to at least its summed `--wait-min` plus
 `--max-min` plus 2 minutes of cleanup, in milliseconds, at most 7200000.** The tool default is 30
 minutes, and a lower timeout kills the run while it still waits for admission, so it never starts.
-`hooks/capacity-timeout-guard.py` denies a background capacity `run` (through
-`local-capacity.py` or `native-slot.sh`) that breaks this and names the timeout it needs. (the fix for a simulator test run started with a
+`hooks/capacity-timeout-guard.py` sets the timeout of a background capacity `run` (through
+`local-capacity.py` or `native-slot.sh`) that breaks this, and refuses nothing. (the fix for a simulator test run started with a
 60-minute timeout and `--wait-min 60 --max-min 30`, killed unrun in the queue, and for default-timeout
 native runs killed while queued, whose leases then blocked the owner's next run.)
 **DON'T run a capacity `run` in the foreground with a `timeout` above 600000:** the tool moves it to
 the background at 600 s with the 30-minute default, which kills it while it still queues. Start it as
 `run_in_background` with the timeout above (the fix for a preview build queued in the foreground with a
-1-hour timeout, killed unstarted at 30 minutes under machine load); the same guard denies it.
+1-hour timeout, killed unstarted at 30 minutes under machine load); the same guard moves it.
 TEST: no `run_in_background` task wraps a capacity-gated command or chain whose summed `--wait-min`
 plus `--max-min` reaches 120, and none sets a `timeout` below that sum.
 

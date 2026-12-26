@@ -31,6 +31,7 @@ import sys
 from pathlib import Path
 
 from decision_ledger import explicit_orders, typed_only
+from typed_messages import headless
 
 WORK = re.compile(
     r"(#\d+|\bpr\b|pull request|\bpreview|screenshot|mock-?up|on my phone|\blooks?\b(?!\s+(?:through|into|at|for|over|around|back|up)\b)|"
@@ -202,7 +203,8 @@ def hook(payload, host=""):
     transcript = human_record.transcript_for(session, str(payload.get("transcript_path") or "")) if out else ""
     # No transcript: a line no reader could verify. A launch brief another agent passed as this terminal's first
     # prompt is recorded by the host as a user message, but it is never Simon's.
-    if session and own and transcript and not human_record.is_brief(own, os.environ.get("HC_TERMINAL_ID") or "-"):
+    if (session and own and transcript and not headless()  # a program's words sign nothing
+            and not human_record.is_brief(own, os.environ.get("HC_TERMINAL_ID") or "-")):
         _record(session, own, out, transcript, host)
     if out or not session or not _in_draft(session, str(payload.get("cwd") or "")):
         return out

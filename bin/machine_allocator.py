@@ -770,6 +770,13 @@ def sleep_order(session, transcript, cwd, reference=None, zone=None, machines=()
     return {'ignored': True} if acknowledge else None
 
 
+def woken(record):
+    """A sleep order just ended where it was in force: run the fleet cleanup pass now. Its tick on that machine starts
+    again the enabled cleanup timer the order left stopped (session-reaper.py heal_timer)."""
+    if not record.get('quiet') and not record.get('delivery_pending'):
+        kick_cleanup('Wake')
+
+
 def apply_sleep_order(order, data, aliases, push=None):
     if not isinstance(aliases, dict) or not all(isinstance(aliases.get(k), str) and aliases[k]
                                                for k in ('source', 'destination')):
@@ -798,6 +805,7 @@ def apply_sleep_order(order, data, aliases, push=None):
             record['delivery_pending'] = False
             record.pop('delivery_reason',None)
         _write_rows(path, record)
+    woken(record)
     return record, delivered
 
 
@@ -822,6 +830,7 @@ def retry_quiet_delivery(data):
         order['delivery_pending'] = False
         _write_rows(path, order)
         log_rows([dict(t='sleep-gate-delivery',at=now(),order=order['event_id'],quiet=order['quiet'],delivered=True)])
+        woken(order)
         return ['sleep admission delivered to ' + source['name']]
 
 
@@ -890,6 +899,7 @@ def cmd_sleep_reread(args):
         if source and push_hold(source, record, quiet=True):
             record['delivery_pending'] = False
         _write_rows(path, record)
+    woken(record)
     log_rows([dict(t='sleep-reread', at=now(), order=record['event_id'], quiet=False, delivered=not record['delivery_pending'],
                    reason=record['reread'])])
     print('Lifted on %s: read again, those words are no sleep order. %s' % (
@@ -1550,25 +1560,41 @@ def left_alone(registry=None):
 HC_LOCAL = {'ls', 'machine', 'events', 'templates', 'server', 'schema', 'update'}
 
 
-def run_hc(argv, run=None, **kw):
-    """Run one `hc` command, unless it names a machine Simon ruled out or put to sleep, or a terminal there: that one comes back as a failed
-    result (exit 125, as a container that never started) and nothing is sent. hc's own core keeps a standing line to every
-    added machine, so its reports still arrive here. A registry that cannot be read refuses every machine but this one."""
-    words = [str(w) for w in argv[1:]]
+def hc_named(words):
+    """The machines the words after `hc` name: each --on value, and the machine of each terminal address."""
     if words[:1] in (['exec'], ['run']):  # what follows `--` is the command's own
         words = list(itertools.takewhile(lambda w: w != '--', words))
     named = {w.split('=', 1)[1] for w in words if w.startswith('--on=')} | {b for a, b in zip(words, words[1:]) if a == '--on'}
     if named or words[:1] and words[0] not in HC_LOCAL:
         named |= {m[1] for m in (re.fullmatch(r'(?:--[a-z-]+=)?([^/\s=]+)/t[0-9a-z]+', w) for w in words[1:]) if m}
-        try:
-            refused = next(filter(None, (closed(m) for m in read_registry().get('machines', [])
-                                         if named & {str(m[k]) for k in ('herdr', 'name', 'ssh') if m.get(k)})), '') if named else ''
-        except (OSError, ValueError, SystemExit):
-            refused = SKIPPED
-        if refused and kw.get('check'):
-            raise subprocess.CalledProcessError(125, argv, '', refused)
-        if refused:
-            return subprocess.CompletedProcess(argv, 125, '', refused)
+    return named
+
+
+def closed_among(named):
+    """(machine, why) for the first of these names, hosts included, that nothing may go to now (closed()), else ('', '')."""
+    if not named:
+        return '', ''
+    wanted = {str(n).lower() for n in named}
+    for m in read_registry().get('machines', []):
+        own = [str(m[k]).lower() for k in ('name', 'herdr', 'ssh') if m.get(k)]
+        if wanted & set(own + [o.rpartition('@')[2] for o in own]) and (why := closed(m)):
+            return m.get('name') or m.get('ssh'), why
+    return '', ''
+
+
+def run_hc(argv, run=None, **kw):
+    """Run one `hc` command, unless it names a machine Simon ruled out or put to sleep, or a terminal there: that one comes back as a failed
+    result (exit 125, as a container that never started) and nothing is sent. hc's own core keeps a standing line to every
+    added machine, so its reports still arrive here. A registry that cannot be read refuses every machine but this one."""
+    words = [str(w) for w in argv[1:]]
+    try:
+        refused = closed_among(hc_named(words))[1]
+    except (OSError, ValueError, SystemExit):
+        refused = SKIPPED
+    if refused and kw.get('check'):
+        raise subprocess.CalledProcessError(125, argv, '', refused)
+    if refused:
+        return subprocess.CompletedProcess(argv, 125, '', refused)
     if words[:1] in (['send'], ['keys']) and not (kw.get('env') or os.environ).get('AGENT_RESTART_TYPES'):
         held = restart_holds(words[1:])
         if held:

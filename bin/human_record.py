@@ -143,11 +143,11 @@ def _is_codex(path: str) -> bool:
     return '"session_meta"' in head or '"response_item"' in head
 
 
-def _typed_stamped(path: str) -> list:
+def _typed_stamped(path: str, programs: bool = False) -> list:
     """[(text, ISO time)] for each message Simon typed in a native transcript, oldest first."""
     if _is_codex(path):
         return _codex_typed(path, stamped=True)
-    msgs, _ = dl._typed().typed_messages(path)
+    msgs, _ = dl._typed().typed_messages(path, programs)
     return [(m[0], msgs.times[i] if i < len(msgs.times) else "") for i, m in enumerate(msgs)]
 
 
@@ -297,7 +297,8 @@ def source_tail_pending(raw):
 def _standing_frame(raw, path, session, project, offset, cache, *, native_text=False, same_project=True):
     row = json.loads(raw)
     if (not isinstance(row, dict) or row.get("isSidechain") is not False or row.get("isMeta")
-            or row.get("via") or row.get("sessionId") != session or not isinstance(row.get("cwd"), str)):
+            or row.get("via") or row.get("sessionId") != session or not isinstance(row.get("cwd"), str)
+            or dl._typed().headless(row)):
         return None
     if row.get("type") == "attachment":
         a = row.get("attachment")

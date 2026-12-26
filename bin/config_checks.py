@@ -49,6 +49,10 @@ class Unknown(Exception):
     """The reading says nothing. Its text is the reason."""
 
 
+class Skip(Exception):
+    """The reading says the check does not belong here now. Its text is the reason."""
+
+
 def now():
     return float(os.environ.get("AGENT_CHECKS_NOW") or time.time())
 
@@ -156,6 +160,15 @@ def logins(text):
     return out
 
 
+def stopped_timer(text):
+    state, why = need(data(text, dict), "state", "why")
+    if state == "skip":
+        raise Skip(why)
+    if state == "unknown":
+        raise Unknown(why)
+    return [] if state == "running" else [("cleanup-timer", f"the hourly cleanup timer is enabled but not running: {why}"[:200])]
+
+
 def disk():
     here = Path.home()
     use = shutil.disk_usage(here)
@@ -171,6 +184,7 @@ CHECKS = {
     "stale-tasks": ("each", ["supervisor.py", "kpi", "--json"], stale_tasks, (0, 1)),
     "disk": ("each", None, disk, ()),
     "logins": ("each", ["login_ends.py", "list", "--json"], logins, (0, 1)),
+    "timers": ("each", ["session-reaper.py", "timer-state"], stopped_timer, (0,)),
     "current": ("each", ["settings_split.py", "version"], current, (0,)),
     "night-run": ("home", ["nightly_learning.py", "status"], night_run, (0,)),
     "outcomes": ("home", ["outcome_verification.py", "due"], past_outcomes, (0, 1)),
@@ -198,6 +212,8 @@ def look(name):
         return "unknown", [], f"no answer in {EACH_S} s"
     except Unknown as why:
         return "unknown", [], str(why)
+    except Skip as why:
+        return "skip", [], str(why)
     except Exception as why:  # noqa: BLE001 - one broken reader never hides the other checks
         return "unknown", [], f"{type(why).__name__}: {str(why)[:160]}"
 

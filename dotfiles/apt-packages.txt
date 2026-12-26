@@ -8,3 +8,21 @@ ffmpeg        # PR evidence videos
 zsh           # the zsh snippet contracts (node24-shell-runtime, agent-setups-preserve-provider-choice)
 bubblewrap    # the Codex sandbox on Ubuntu 24.04+ (AppArmor userns restriction)
 libatomic1    # Playwright 1.65+ bundles Node 26 for Python; install once before browser verification
+# Playwright's WebKit engine (visual-check-passes-its-own-test). A server without these hands that test to the Mac,
+# where each start shows and hides a "Playwright" icon in the Dock. Names from `npx playwright install-deps --dry-run webkit`.
+libavif16
+libenchant-2-2
+libevent-2.1-7t64
+libgles2
+libgraphene-1.0-0
+libgstreamer-gl1.0-0
+libgstreamer-plugins-bad1.0-0
+libgstreamer-plugins-base1.0-0
+libgtk-4-1
+libharfbuzz-icu0
+libhyphen0
+libmanette-0.2-0
+libsecret-1-0
+libsoup-3.0-0
+libwayland-server0
+libxslt1.1

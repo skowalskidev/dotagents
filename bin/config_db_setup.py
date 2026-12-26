@@ -598,7 +598,7 @@ def part_restore(profile):
     if not backups(profile):
         raise Skip("no backup to try")
     try:
-        with cs.empty_database() as run:
+        with cs.empty_database(wait_s=0) as run:  # a check never waits for a test
             cs.build(run, cs.files_in(cs.ROOT))
             done = run(backups(profile)[-1].read_text(encoding="utf-8"), "--single-transaction")
             expect(done.returncode == 0, "the newest backup does not load: " + " ".join(done.stderr.split())[-300:])
