@@ -410,7 +410,7 @@ def rows(missing):
 
 
 # The full body passes, and without its phones line it does not.
-check("Small phones" in rows(gate.check_body(PASSING.replace(PHONES_OK, ""), HTML, 0)), "the gate never asked for the phones line")
+check("Small phones" in rows(check_body_with_real_html(re.sub(r"(?i)no mobile.*", "", PASSING).replace(PHONES_OK, ""), HTML, 0)), "the gate never asked for the phones line")
 check(gate.check_body(PASSING, HTML, 0) == [], f"Passing body failed: {gate.check_body(PASSING, HTML, 0)}")
 
 # The comparison video's section sits directly above ## Screenshots; below it, or another section between, fails.
