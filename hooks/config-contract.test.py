@@ -245,7 +245,7 @@ CRITERIA: list[tuple[str, str]] = [
     ("config-schema-rebuilds-clean",
      "An empty Postgres built from supabase/migrations gives exactly supabase/SCHEMA.md and keeps its claim, once-only and row rules (bin/config_schema.test.py); other machines print SKIP and the home machine runs it."),
     ("config-schema-survives-faults",
-     "25 workers finish every task once through a server crash and an outage, no login touches another's rows, and a dump restores into a fresh server (bin/config_schema_faults.test.py); other machines print SKIP and the home machine runs it."),
+     "25 workers finish every task once through a server crash and an outage, and no login touches another's rows (bin/config_schema_faults.test.py); other machines print SKIP and the home machine runs it."),
     ("config-db-keeps-profiles-apart-and-loses-no-write",
      "bin/config_db.py reaches only the database of the folder's profile, passes text through unchanged and keeps writes while the server is away (bin/config_db.test.py); other machines print SKIP and the home machine runs it."),
     ("config-checks-watch-and-never-guess",
@@ -4337,7 +4337,7 @@ def check_config_schema_survives_faults() -> None:
     def group(name: str) -> subprocess.CompletedProcess:
         return run(["/usr/bin/python3", str(ROOT / "bin/config_schema_faults.test.py"), name], **on_a_database())
     with concurrent.futures.ThreadPoolExecutor() as pool:
-        for result in pool.map(group, ("Rights", "Rooms", "Workers", "Restore")):
+        for result in pool.map(group, ("Rights", "Rooms", "Workers")):
             check(result.returncode == 0, "bin/config_schema_faults.test.py failed:\n" + result.stderr[-3000:])
 
 

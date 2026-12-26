@@ -294,7 +294,7 @@ def merged(root, mine, sent):
     here, high, profile = set(mine), {}, known(str(root))[0] if sent else ""
     out = [(placed_at(high, machine, written(line)), machine, line) for machine, _, line in sent if line not in here]
     for line in mine:
-        out.append((written(line) if sent and private(line, profile) else placed_at(high, "", written(line)), "", line))
+        out.append((written(line) if sent and written(line) and private(line, profile) else placed_at(high, "", written(line)), "", line))
     return [row[1:] for row in (sorted(out, key=lambda row: row[0]) if sent else out)]
 
 
@@ -795,7 +795,11 @@ def too_many_stay(root):
         print(f"kept here, they name the work of another profile: {named}")
     if any(stay.values()):
         print("kept here, they look like a password or key: " + ", ".join(f"{n} {store}" for store, n in stay.items() if n))
-    if sum(stay.values()) <= max(20, sum(count(root, store) for store in STORES) / 100):
+    wrote = 0
+    for store in STORES:
+        with contextlib.suppress(OSError):  # not read yet: then 20 is the measure
+            wrote += tip(root, store)[0]
+    if sum(stay.values()) <= max(20, wrote / 100):
         return False
     print("too many to be keys: the rule in private() takes ordinary lines for keys")
     return True

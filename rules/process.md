@@ -10,12 +10,11 @@ design discovery, mockups and visual judgement to the Fable tier; route every im
 UI included, to the mid tier resolved live at dispatch. The top tier orchestrates; Fable designs.
 Reconcile stale plans. Do not re-ask a known provider or switch on a model/auth failure. Switch
 only for a named-host ask, GPT design or judges (below). Use subscriptions:
-`references/agent-hosts.md`. Routing and tiers: `references/parallelization.md`.
+`references/agent-hosts.md`. Order of work, routing and tiers: `references/parallelization.md`.
 TEST: implementation resolves to `mid`/`small`, never `top`/`design`; GPT design uses Fable with no
 OpenAI or API fallback. Verify every delegated result on disk.
 
 ### Fan out verification, and only rebuild what changed
-DO order every task, config and code alike, by `references/parallelization.md` § Order the work; its plan names the bottleneck first.
 DO start each heavy check (builds, full suites, typecheck, device walks, captures, judges, stages,
 CI) ONCE, after every build item and review/fix round lands on one head; a plan or handoff order never
 moves one earlier. Between edits only the affected test file and analyze on touched files; allow a

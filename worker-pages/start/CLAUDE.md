@@ -6,7 +6,7 @@ Every rule here binds you as it stands. The rules below are the ones for the who
 
 DO read the page of a step before you start that step, several when the work is of several kinds, once per session and again after a compaction:
 - `~/.agents/worker-pages/plan.md`: before you plan or pick an approach (5.7 KB: index, design, proof, mainstream, research, judges, plan, skills)
-- `~/.agents/worker-pages/build.md`: before the first edit (5.3 KB: index, proof, merge, models, plan, research, commits, worktree, machines, cleanup, project, learning)
+- `~/.agents/worker-pages/build.md`: before the first edit (5.1 KB: index, proof, merge, plan, research, commits, worktree, machines, cleanup, project, learning)
 - `~/.agents/worker-pages/code.md`: before the first edit of code (5.7 KB: design, hardening)
 - `~/.agents/worker-pages/ui.md`: before the first edit of a screen, a style or a template (3.1 KB: ui)
 - `~/.agents/worker-pages/copy.md`: before the first text for a person: a page, words on a screen, an error text, a commit, a pull request, a message (5.5 KB: outside, copy)

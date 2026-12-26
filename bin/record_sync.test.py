@@ -66,7 +66,7 @@ class Known(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             rs.path_of(tmp, "decisions").parent.mkdir()
             rs.path_of(tmp, "decisions").write_text("".join(x + "\n" for x in mine))
-            here = [row["id"] for _, row in rs.load(tmp, "decisions", others=rs.in_order(theirs))]
+            here = [row["id"] for _, row in [(m, json.loads(x)) for m, x in rs.merged(tmp, mine, rs.in_order(theirs))]]
         there = [json.loads(x)["id"] for _, _, x in rs.in_order([("", 3, mine[0]), ("", 4, mine[1]), *theirs])]
         self.assertEqual((here, there), (["a", "x", "y", "b"], ["a", "x", "y", "b"]))
 
@@ -235,6 +235,7 @@ class Sync(base.Real):
     def test_a_held_back_order_is_read_before_the_hold_that_stopped_it(self):
         root = self.sides["one"]
         with self.keyed(), self.reading("one"), mock.patch.object(rs, "private", side_effect=lambda line, profile=None: '"d1"' in line):
+            self.assertEqual(rs.fetch(root), "")
             self.order(root, "d1", "merge", "5", "2026-12-20T10:00:00+00:00")
             self.order(root, "d2", "hold", "5", "2026-12-20T10:00:09+00:00")
             before = self.states(root)
@@ -496,6 +497,7 @@ class Sync(base.Real):
         old = "2026-01-05T10:00:00+00:00"
         with mock.patch.dict(os.environ, DECISION_LEDGER_HOME=str(home)), self.reading("one"):
             root = self.sides["one"]
+            self.assertEqual(rs.fetch(root), "")
             for ident, more in (("d1", {}), ("d2", {})):
                 dl.append(root, dict(t="decision", id=ident, action="merge", target="", quote="merge it", session="s", ts=old, **more))
             dl.append(root, dict(t="cancel", id="d1", ts=old))
@@ -770,8 +772,7 @@ class Sync(base.Real):
     def test_an_away_database_loses_nothing_and_says_so(self):
         self.write("one", "obligations", '{"id": "a"}')
         out = io.StringIO()
-        with self.on("one"), mock.patch.object(rs.db, "query", side_effect=rs.db.Away("no line")), mock.patch.object(rs.boundaries, "profile_of", return_value="personal"), \
-                contextlib.redirect_stderr(out):
+        with self.reading("one"), mock.patch.object(rs.db, "query", side_effect=rs.db.Away("no line")), contextlib.redirect_stderr(out):
             self.assertEqual(rs.main(["run", str(self.sides["one"])]), rs.db.AWAY)
         self.assertIn("no line", out.getvalue())
         self.assertEqual(self.run_on("one")["obligations"], 1)
