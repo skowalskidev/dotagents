@@ -75,10 +75,10 @@ class Readers(unittest.TestCase):
     # Every program that names a record file, how often, and why that is no reading of its own.
     KNOWN = {
         "bin/config_evidence.py": (1, "a search over logs that prints where a word stands"),
-        "bin/decision_ledger.py": (16, "the path itself, its lock, whether the file is there and how long it is, and messages"),
+        "bin/decision_ledger.py": (13, "the path itself, its lock, whether the file is there, and messages"),
         "bin/obligations.py": (7, "the path itself, its lock, and the folder of the messages that wait beside it"),
-        "bin/pr_status.py": (1, "the length of this machine's file; the rows come from decision_ledger.signed_rows"),
-        "bin/state_retention.py": (7, "the compaction, which rewrites this machine's file, and the sizes it reports"),
+        "bin/pr_status.py": (1, "the path as a name in what it saves; the rows come from decision_ledger.signed_rows"),
+        "bin/state_retention.py": (8, "the compaction of a folder without a database, a throwaway copy to replay, and the sizes it reports"),
         "bin/supervisor.py": (1, "whether the file is there"),
         "bin/work_queue.py": (2, "which registered folders have one"),
         "bin/workflow-dashboard.py": (1, "a remark in the text it prints"),

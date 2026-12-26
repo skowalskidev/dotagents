@@ -64,7 +64,6 @@ SIZE_ALARM = 300_000_000  # bytes, of the 500 MB of the free plan
 TRAFFIC_ALARM = 1_300_000_000  # bytes a machine reads in a month: three of them stay under the 5 GB of the free plan
 TIDY_ROWS = 500
 CLOCK_OFF_S = 5
-RESTORE_S = 900
 
 
 Stop = account.Stop
@@ -328,8 +327,6 @@ def build(args, wanted, section, password):
     """The SQL files, the logins and this machine's files. Both ways to an owner end here."""
     as_owner(section, args.owner, password, "select 1")
     run_files(section, args.owner, password)
-    if args.restore:
-        put_back(section, args.owner, password, Path(args.restore).expanduser())
     there = set(as_owner(section, args.owner, password, "select login from config.agent where retired_at is null").splitlines())
     fresh = {n for n in wanted if n not in there}
     make = "".join(f"select config.agent_add('{n}', '{GROUPS[wanted[n]]}', '{'worker' if wanted[n] == 'cleanup' else wanted[n]}');"
