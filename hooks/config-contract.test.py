@@ -2419,7 +2419,7 @@ def check_routing_hooks_fire_for_the_tools_they_target() -> None:
             payload = json.dumps({"hook_event_name": case["event"], "tool_name": case["tool"],
                                   "tool_input": case.get("tool_input", {})})
             env = {k: v for k, v in fixture_env().items()
-                   if k not in ("AGENT_TEST_VIEWPORT_MAX_H", "AGENT_ALLOW_PATTERN_KILL",
+                   if k not in ("AGENT_ALLOW_PATTERN_KILL",
                                 "AGENT_ALLOW_DAEMON", "AGENT_ROLE")}
             result = subprocess.run([str(ROOT / "hooks" / hook_name)], input=payload, text=True,
                                     capture_output=True, timeout=20, env=env)
@@ -3367,14 +3367,8 @@ def check_long_running_routes_state_their_platform_limit() -> None:
 
 
 def check_test_browser_tabs_stay_labelled_and_swept() -> None:
-    groups = settings().get("hooks", {}).get("PreToolUse", [])
-    wired = [g.get("matcher") for g in groups
-             if any(h.get("command", "").endswith("hooks/test-browser-label-guard.py") for h in g.get("hooks", []))]
-    check(any(m and re.fullmatch(m, "mcp__chrome-devtools__navigate_page") for m in wired),
-          "settings.json must wire hooks/test-browser-label-guard.py on mcp__chrome-devtools__navigate_page.")
-    for test in ("hooks/test-browser-label-guard.test.py", "bin/test-browser-tabs.test.py"):
-        result = run(["python3", str(ROOT / test)])
-        check(result.returncode == 0, f"{test} failed:\n{result.stdout}\n{result.stderr}")
+    result = run(["python3", str(ROOT / "bin/test-browser-tabs.test.py")])
+    check(result.returncode == 0, f"bin/test-browser-tabs.test.py failed:\n{result.stdout}\n{result.stderr}")
     browser = " ".join((ROOT / "references/browser-debugging.md").read_text().split())
     for phrase in ("test-browser-tabs.py label --task", "pass it as `initScript` on EVERY `navigate_page`",
                    "DON'T set `document.title` once", "test-browser-tabs.py sweep --task",
@@ -5508,6 +5502,9 @@ def check_config_deps_stay_current():
     check(result.returncode == 0, 'deps_update regression: ' + result.stdout[-1500:] + result.stderr[-500:])
     check('AGENT_DEPS_UPDATE"] = "off"' in read('bin/nightly_learning.test.py'), 'the nightly test can upgrade the host')
     check('deps_update.nightly()' in read('bin/nightly_learning.py'), 'the nightly run no longer updates dependencies')
+    result = run([sys.executable, str(ROOT / 'bin/machine_needs.test.py')])
+    check(result.returncode == 0, 'machine_needs regression: ' + result.stdout[-500:] + result.stderr[-1500:])
+    check('machine_needs.nightly()' in read('bin/nightly_learning.py'), 'the nightly run no longer completes the other machines')
     check('# deps: github BurntSushi/ripgrep' in read('dotfiles/remote-box-userspace.sh'), 'the ripgrep pin lost its deps marker')
 
 

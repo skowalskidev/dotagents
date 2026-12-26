@@ -22,6 +22,10 @@ pinning detail.
   Simon's words, 2026-12-26: "if we have a new node version on the [config], but the project we're working on is a lower version
   and it would make sense and improve compatibility to upgrade the underlying project, then make the [config] also suggest it."
   DON'T suggest it only because a newer one exists, and DON'T change a project's version before his yes.
+- **DO keep a login shell's Node default on the line that most of his projects pin,** and give the newest release to the config's own tools through
+  Homebrew and `/usr/local/bin`: a project without its own `nvm use` starts on the default. Move the default when those projects have moved.
+  EXAMPLE: the default stays 24 while one project asks for `24.x` and another for `>=24.21.0 <25`; the config's tools run 26.
+  Simon's words, 2026-12-26: "And yes, upgrade node as well."
   TEST: each suggestion names the support date or the tool that refuses, and the project is suggested once per version.
 - Other ecosystems pin equivalently (`.python-version`/`pyproject`, `.tool-versions` for asdf/mise,
   `packageManager`).

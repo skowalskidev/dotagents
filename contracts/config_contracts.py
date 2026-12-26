@@ -158,6 +158,18 @@ CONTRACTS: dict[str, dict] = {
             "bin/deps_update.test.py runs offline with a fake brew, gh and git; bin/nightly_learning.test.py sets AGENT_DEPS_UPDATE=off so no fixture upgrades the host.",
         ],
     },
+    "bin/machine_needs.py": {
+        "mission": "Any task can run on any registered Linux machine, because each one holds the same tools.",
+        "purpose": "One list of what a machine needs, by kind of work, and one pass that installs it and names the rest.",
+        "criteria": [
+            "NEEDS is the one list; the packages, the database image and the Codex release come from the file or machine that owns them (bin/machine_needs.py).",
+            "check changes nothing on any machine; fill installs programs' links, packages, the image, browsers and Codex where no password is needed (bin/machine_needs.test.py Script).",
+            "A step behind a password is named with its one command, a live Codex waits for the next night, and a release that does not run goes back to the one before.",
+            "What only a Mac can do stands in MAC_ONLY and is never called missing; a machine that Simon ruled out or put to sleep is not contacted.",
+            "The nightly run on the home machine leaves one machine-needs row per machine, and a chat start tells each gap once.",
+            "A server that got something new is asked again for each criterion it had left to the Mac (retry_gaps).",
+        ],
+    },
     "bin/herdr_update.py": {
         "mission": "Herdr stays current on every machine without interrupting Simon's active workers.",
         "purpose": "One bounded stable-release update pass on existing nightly and cleanup schedules.",
@@ -4033,18 +4045,6 @@ CONTRACTS: dict[str, dict] = {
             "Fails open on a malformed payload.",
         ],
     },
-    "hooks/emulate-viewport-guard.py": {
-        "mission": "An emulated phone viewport always fits the test window, so the tester can reach the page bottom.",
-        "purpose": "PreToolUse: denies mcp__chrome-devtools__emulate with a viewport taller than the test window shows.",
-        "criteria": [
-            "Denies a viewport whose height (width when `landscape`) exceeds MAX_VIEWPORT_H, the one "
-            "source of the cap (default window height minus browser chrome); the reason names the "
-            "fitting viewport, the taller-relaunch route and references/browser-debugging.md § Fit the window.",
-            "AGENT_TEST_VIEWPORT_MAX_H raises the cap for a taller launched window.",
-            "Allows an absent viewport (clearing the override); fails open on a malformed payload.",
-            "HOOK_ROUTING cases in contracts/routing_scenarios.py pin deny and allow decisions.",
-        ],
-    },
     "hooks/test-browser-background.py": {
         "mission": "A test-browser tab an agent opens never jumps in front of what Simon is working on.",
         "purpose": "PreToolUse fixer: mcp__chrome-devtools__new_page with no background field gets background true through updatedInput.",
@@ -4052,15 +4052,6 @@ CONTRACTS: dict[str, dict] = {
             "Adds background: true to a new_page call that has no background field, copies every other field, and returns no permissionDecision, so the normal permission flow still decides.",
             "Leaves an explicit background true or false unchanged (false is how a tab Simon is about to use comes to the front); passes other tools and a malformed or unparseable payload (fail open).",
             "hooks/test-browser-background.test.py pins each case.",
-        ],
-    },
-    "hooks/test-browser-label-guard.py": {
-        "mission": "Every test-browser tab keeps its walk label after every navigation, so Simon can tell which window is the walk's.",
-        "purpose": "PreToolUse: denies mcp__chrome-devtools__navigate_page without the bin/test-browser-tabs.py label script as initScript, and records the label owner's heartbeat.",
-        "criteria": [
-            "Denies a url, reload, back or forward navigate_page whose initScript is missing or lacks the keeper's GLOBAL marker; the reason names the label command and references/browser-debugging.md § Tab labels and stale tabs.",
-            "Allows a labelled navigation and touches its owner's heartbeat; allows about:blank, other tools and a malformed payload (fail open).",
-            "hooks/test-browser-label-guard.test.py and HOOK_ROUTING cases in contracts/routing_scenarios.py pin both directions.",
         ],
     },
     "hooks/connector-first-guard.py": {
@@ -4238,12 +4229,12 @@ CONTRACTS: dict[str, dict] = {
     },
     "hooks/capacity-timeout-guard.py": {
         "mission": "A capacity-queued background command is never killed by its own task timeout while it still waits or runs.",
-        "purpose": "PreToolUse: rewrites a Bash capacity run (local-capacity.py run or native-slot.sh run) whose timeout ends before its summed --wait-min plus --max-min plus cleanup, or that runs in the foreground past 600 s, to run_in_background true with the needed timeout; denies a budget at the 2-hour cap and non-literal minutes.",
+        "purpose": "PreToolUse: gives a Bash capacity run (local-capacity.py run or native-slot.sh run) whose timeout ends before its summed --wait-min plus --max-min plus cleanup, or that runs in the foreground past 600 s, run_in_background true and the timeout it needs; it refuses nothing.",
         "criteria": [
-            "Sums each run's literal --wait-min (default 5) and --max-min (default 60) across a chain, sh/bash -c, eval and $(...); denies a sum of 120 minutes or more (launch detached); a timeout, 30 minutes when absent, below the sum plus 2 minutes, or a foreground call past 600 s, returns updatedInput, with no permission decision, holding the same input plus run_in_background true and that needed timeout.",
-            "A non-literal --wait-min or --max-min passes only with the 2-hour timeout and is otherwise denied, never rewritten.",
+            "Sums each run's literal --wait-min (default 5) and --max-min (default 60) across a chain, sh/bash -c, eval and $(...); a timeout, 30 minutes when absent, below the sum plus 2 minutes, or a foreground call past 600 s, returns updatedInput, with no permission decision, holding the same input plus run_in_background true and that needed timeout.",
+            "A sum of 120 minutes or more, or a non-literal --wait-min or --max-min, gets the 2-hour timeout and a note that names the detached start (start_new_session); no call is denied.",
             "Allows foreground calls, other local-capacity verbs, the detached start_new_session launcher and text that merely names the command (echo, grep, a quoted string); parsing is shared with hooks/secret-echo-guard.py.",
-            "The deny reason names the needed timeout in ms or the detached launch, and references/dev-server-hygiene.md § Waiting on a background job; fails open on a malformed payload.",
+            "Fails open on a malformed payload.",
             "hooks/capacity-timeout-guard.test.py and HOOK_ROUTING cases in contracts/routing_scenarios.py pin both directions.",
         ],
     },
