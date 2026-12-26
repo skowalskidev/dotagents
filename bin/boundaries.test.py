@@ -126,6 +126,11 @@ check(b.claude_homes(_under) == ['~/.claude-side'],
       f'a home under this user is written from ~ once, for another machine to expand: {b.claude_homes(_under)}')
 
 # add and edit: one owner of profile names and labels; a rename carries to the role spaces in Herdr.
+from unittest import mock as _mock
+_home = os.path.expanduser('~')
+for _own, _want in (('', '.claude'), (_home + '/.claude-client', '.claude-client'), ('/elsewhere/.claude-client', '.claude')):
+    with _mock.patch.dict(os.environ, CLAUDE_CONFIG_DIR=_own):
+        check(str(b.own_chats()) == f'{_home}/{_want}/projects', f'chats of login folder {_own!r}: {b.own_chats()}')
 import json as _json, tempfile as _tf
 with _tf.TemporaryDirectory() as td:
     idf = Path(td) / 'identity.local.json'

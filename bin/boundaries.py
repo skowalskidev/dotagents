@@ -162,6 +162,13 @@ def own_login_classes(ident=None):
     return sorted({p['class'] for name, p in profiles(ident).items() if own_login_here(name, ident)})
 
 
+def own_chats():
+    """The folder with the chats of the login this process runs on. A profile with its own login folder keeps them there; a folder
+    outside this home is another home's (a test's caller) and does not count."""
+    home, own = Path(os.path.expanduser("~")), os.environ.get("CLAUDE_CONFIG_DIR", "")
+    return (Path(own) if own and home in Path(own).parents else home / ".claude") / "projects"
+
+
 def claude_homes(ident=None):
     """Every profile's own Claude login folder, written from '~' when under this home, so another machine expands its
     own. A session's records live only in the folder of the login it runs on."""

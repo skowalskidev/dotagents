@@ -37,11 +37,14 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import boundaries  # noqa: E402
+
 HOME = Path(os.path.expanduser("~"))
 CONFIG = HOME / ".agents"
 CODE = Path(__file__).resolve().parents[1]  # this checkout's hooks/, so a worktree tests its own copy
 STORE = Path(os.environ.get("AGENT_SESSION_LEARNING_DIR") or CONFIG / "state" / "session-learning")
-PROJECTS = Path(os.environ.get("CLAUDE_PROJECTS_DIR") or HOME / ".claude" / "projects")  # Claude Code's, not the config's
+PROJECTS = Path(os.environ.get("CLAUDE_PROJECTS_DIR") or boundaries.own_chats())  # Claude Code's, not the config's
 SID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{5,80}$")
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 ASK_RE = re.compile(r"^## (\S+Z) · (ask|peer) · session (\S+)\s*$")
