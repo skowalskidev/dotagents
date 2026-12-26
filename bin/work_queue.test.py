@@ -178,12 +178,12 @@ class LostMachine(unittest.TestCase):
         self.sent, self.rows, self.priority, self.holder = [], [], 'high', None
         self.prs = [{'number': 2684, 'headRefName': 'poi-1'}]
 
-    def look(self, ts, up=True, status='working', prs=True, name='finish-2684', delivered=True):
-        terms = [{'address': 'box/t1', 'name': name, 'status': status, 'state': 'live'}] if up else []
+    def look(self, ts, up=True, status='working', prs=True, name='finish-2684', delivered=True, out=None):
+        terms = [{'address': 'box/t1', 'name': name, 'status': status, 'state': 'live', 'agent': 'claude-code'}] if up else []
         hc = {'machines': [{'name': 'box', 'state': 'connected' if up else 'unreachable'}], 'terminals': terms}
         saved = {'brief': 'Finish PR 2684.', 'boundary': 'work', 'needs': 'any', 'parent': 't1'}
         self.rows, notes = self.lm.step(self.rows, hc, self.prs if prs else None, ts, '/repo', lambda w, s: self.priority,
-                                        lambda n, skip: self.holder, receipt_of=lambda a: saved,
+                                        lambda n, skip: self.holder, receipt_of=lambda a: saved, signed_out={'box': {out}} if out else {},
                                         send=lambda a, text: self.sent.append((a, text)) or delivered)
         return notes
 
@@ -198,6 +198,18 @@ class LostMachine(unittest.TestCase):
                          [('high', 'queued', '/repo', 'work')])
         self.assertIn('Finish PR 2684.', self.rows[0]['brief'])
         self.assertIn('pushed head: fetch origin and check out branch poi-1', self.rows[0]['brief'])
+
+    def test_work_leaves_a_login_that_ended_and_no_other(self):
+        self.look(0)
+        self.look(3000, status='idle', out='codex'), self.look(3400, status='idle', out='codex')
+        self.assertEqual(self.rows, [], 'the other login ended')
+        self.look(3500, out='claude'), self.look(3900, out='claude')
+        self.assertEqual(self.rows, [], 'it still works')
+        self.assertIn('signed out', self.look(6000, status='idle', out='claude')[0])
+        self.assertEqual([r['kind'] for r in self.rows], ['lost-machine'])
+        self.look(6100, status='idle', out='claude')
+        self.assertEqual((len(self.rows), self.sent), (1, []), 'one restart, and nobody is told to stop while it cannot work')
+        self.assertIn('cancelled', self.look(6200, status='idle')[0])
 
     def test_a_machine_that_returns_first_keeps_its_worker(self):
         self.look(0), self.look(60, up=False), self.look(361, up=False)

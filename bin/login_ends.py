@@ -14,6 +14,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import boundaries  # noqa: E402
@@ -24,6 +25,27 @@ MACS_APP = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 def answer(argv, env=None):
     done = subprocess.run(argv, capture_output=True, text=True, timeout=20, env=env, stdin=subprocess.DEVNULL)
     return json.loads(done.stdout)
+
+
+OUT = {"claude": "Claude Code on ", "codex": "Codex on "}  # how bin/agent_runtime.py begins the line of a login that is gone
+_read = {}
+
+
+def signed_out(now=None):
+    """{machine: {"claude", "codex"}} with a login that has ended, from the health pass of the last 3 hours. Nothing read is nothing known."""
+    path = Path(os.environ.get("AGENT_MACHINE_HEALTH_STATE") or Path.home() / ".agents/state/machine-health") / "latest.json"
+    now = time.time() if now is None else now
+    try:
+        stamp = (str(path), path.stat().st_mtime_ns)
+        if stamp not in _read:
+            rows = json.loads(path.read_text())
+            _read.clear()
+            _read[stamp] = {name: (row.get("at") or 0, {agent for agent, start in OUT.items() for line in (row.get("auth") or {}).get("alerts") or []
+                                                        if str(line).startswith(start) and "logged out" in str(line)})
+                            for name, row in rows.items() if isinstance(row, dict)}
+        return {name: agents for name, (at, agents) in _read[stamp].items() if agents and now - at < 3 * 3600}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {}
 
 
 def claude_logins():

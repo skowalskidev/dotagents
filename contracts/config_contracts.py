@@ -2872,6 +2872,7 @@ CONTRACTS: dict[str, dict] = {
             "Queues one restart per open PR only after two looks 300 s apart, for a worker seen working within 900 s before the silence, at high priority by its recorded class or Simon's merge order, with no live worker elsewhere on that PR (bin/work_queue.test.py LostMachine).",
             "When the machine answers again: an unstarted restart is removed; after a started one the old worker is sent one delivered stop message and is never ended; an undelivered message is sent again on the next pass.",
             "An unreadable PR list, a finished worker, a closed PR or a failure in the pass changes nothing in the queue.",
+            "A login that ended counts as silence for the workers of that agent alone, never for one that still works; nobody is told to stop while it is signed out (bin/work_queue.test.py test_work_leaves_a_login_that_ended_and_no_other).",
             "ownerless: an open PR with Simon's merge order and no live worker or queue row for 10 minutes gets one high-priority row that carries on from its pushed head; one that is ready is named to be merged; quiet while a reachable-by-registry machine is down or the PR waits on Simon (bin/work_queue.test.py test_an_ordered_pr_without_a_live_worker_restarts_first).",
         ],
     },
@@ -4912,6 +4913,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "Names no account and no key; a login that is signed out or has no date is said, each program of the tailnet on this machine is its own row, and one that could not be read is named and exits 1 (dotfiles/set-up-once.test.py Ends).",
             "config_checks.py turns red for a login that is signed out and 30 days before the first end, with one text that names all that end within 90 days (bin/config_checks.test.py Readers).",
+            "signed_out names the machines whose login is gone from a reading under 3 hours old; the allocator places no work of that agent there, and no reading blocks nothing (dotfiles/set-up-once.test.py Ended).",
         ],
     },
     "dotfiles/remote-box-sudo.sh": {

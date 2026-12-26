@@ -4,6 +4,15 @@ One Postgres database per profile holds the shared records: the human's words, d
 and KPI readings. Its tables and rules: `supabase/SCHEMA.md`, generated from `supabase/migrations/`.
 The config works without one: every other part runs, and the check prints SKIP for a profile that has none.
 
+Supabase is the one database of a profile, shared by all its machines. DON'T run a Postgres on a machine to hold records or to copy them.
+Simon, 27 Dec 2026: "It's gonna be a nightmare to keep backups in sync for the local postgress", and it would "use up compute resources
+and memory storage"; "I'd be wary of anything that you do that is a duplicate of anything else"; "maybe we just depend on super base".
+So the records live in the database alone, with no copy on a machine. While it is away a reader says so and goes on; a new entry waits in
+this machine's list of unsent entries, its only place until it is sent. A Postgres in a test is thrown away with it.
+On the free plan the nightly export stays, as Supabase backs up [paid plans](https://supabase.com/docs/guides/platform/backups) only.
+DO remove our export once a profile's project is on a paid plan and a restore from Supabase's own backup worked once.
+TEST: no machine of the fleet has a running Postgres that a config program started outside a test.
+
 ## Set up one profile: one sign-in, once (Mac or Linux, about 5 minutes)
 
 Repeat for each profile (`bin/boundaries.py list`).
@@ -189,7 +198,7 @@ DO end the claim with `task_finish` or `task_release`; its places are free from 
 `off <profile>` is the way back. Off until somebody switches it on, per profile.
 WHY a pull: the replay of 340 recorded starts (16 to 24 Dec 2026) started 6 of them earlier and none later. Most waited because every
 machine was full. In the 14 days to 27 Dec the queue asked 42,197 times for 973 jobs, up to 655 times for one, and 98% of the answers
-were "no place": a machine that takes work when it has room asks for none of these. On 24 and 25 Dec a machine had room in 1,139 readings
+were "no place" (written once per reason since 24 Dec: 11,197 lines a day before, 1 after). A machine that takes work when it has room asks for none of these. On 24 and 25 Dec a machine had room in 1,139 readings
 while work that could start was waiting.
 TEST for the switch: in those days no idle machine beside waiting work it may do, no refusal that proves wrong, no reading over
 10 minutes used, no lead moved.

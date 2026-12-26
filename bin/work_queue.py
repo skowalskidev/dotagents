@@ -4214,6 +4214,7 @@ def restart_from_lost_machines(rows, root, hc_state, prs, terms, ts):
     """(rows, notes) of bin/lost_machine.py for this project: high priority is the worker's recorded class or
     Simon's merge order on the PR. A failure here never stops the queue."""
     try:
+        import login_ends
         import lost_machine
         ordered = alloc.merge_order_prs(root)
         recorded = {r.get('worker'): r['priority'] for r in alloc.read_worker_priorities(ts)}
@@ -4224,7 +4225,7 @@ def restart_from_lost_machines(rows, root, hc_state, prs, terms, ts):
         def holder_of(number, lost):
             return pr_worker(number, terms, root, skip=(lost,))
 
-        return lost_machine.step(rows, hc_state, prs, ts, str(root), priority_of, holder_of, reports=reported_prs(root))
+        return lost_machine.step(rows, hc_state, prs, ts, str(root), priority_of, holder_of, reports=reported_prs(root), signed_out=login_ends.signed_out())
     except Exception as exc:  # noqa: BLE001
         return rows, ['lost-machine pass skipped: ' + type(exc).__name__]
 

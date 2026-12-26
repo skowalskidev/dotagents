@@ -28,6 +28,7 @@ NEEDS = (  # (kind of work, what, which)
     ("browser checks", "browsers", "chromium webkit"),
     ("every chat", "version", "Codex: the release that the home machine runs and has tested"),
     ("upkeep", "timer", "agents-session-reaper.timer"),
+    ("after a restart", "start", "agents-herdr-start.service, and user services that run without a sign-in (linger)"),
 )
 MAC_ONLY = ("iPhone simulator and Xcode", "launchd jobs", "Homebrew and dotfiles/Brewfile", "fonts of macOS")
 GAPS = "agent-config-host-gaps.json"  # bin/config-land-check.py: criteria a server left to the Mac
@@ -93,6 +94,17 @@ case "$(systemctl --user show -p UnitFileState -p ActiveState "$timer" 2>/dev/nu
   *"UnitFileState=enabled "*) say timer lacks "$timer is set up and stopped; the next hourly pass starts it again" ;;
   *) say timer ok "not set up here" ;;
 esac
+
+# After a power loss nobody signs in: the terminals come back only when both of these stand.
+if ! command -v hc >/dev/null 2>&1; then say start ok "no Herdr here"
+else
+  boots() { [ "$(systemctl --user is-enabled agents-herdr-start.service 2>/dev/null)" = enabled ]; }
+  boots || { [ "$fill" = 1 ] && bash "$HOME/.agents/dotfiles/herdr-startup.sh" >/dev/null 2>&1; new=1; }
+  if ! boots; then say start lacks "bash ~/.agents/dotfiles/herdr-startup.sh"
+  elif [ "$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null)" != yes ]; then say start lacks "needs a password: sudo loginctl enable-linger $(id -un)"
+  elif [ -n "${new:-}" ]; then say start installed "Herdr starts with the machine"
+  else say start ok ""; fi
+fi
 """
 
 

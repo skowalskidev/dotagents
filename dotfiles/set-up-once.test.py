@@ -293,5 +293,17 @@ class Ends(unittest.TestCase):
             self.assertEqual([(r["ends"], r.get("now")) for r in login_ends.claude_logins()], [("2027-01-14", None), (None, "not signed in"), (None, "no end date given")])
 
 
+class Ended(unittest.TestCase):
+    def test_a_login_that_is_gone_is_known_for_three_hours_and_a_missing_reading_says_nothing(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, AGENT_MACHINE_HEALTH_STATE=folder):
+            self.assertEqual(login_ends.signed_out(1000), {})
+            row = lambda *said: {"at": 1000, "auth": {"alerts": list(said)}}  # noqa: E731
+            Path(folder, "latest.json").write_text(json.dumps({
+                "box": row("Claude Code on box: logged out of the subscription. Fix: sign in."), "two": row(),
+                "three": row("Codex on three: signed in with an API key, not the ChatGPT subscription."), "broken": 1}))
+            self.assertEqual(login_ends.signed_out(1000), {"box": {"claude"}})
+            self.assertEqual(login_ends.signed_out(1000 + 4 * 3600), {})
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1697,6 +1697,9 @@ def hard_filter(machine, task):
         return host_platform.reason(cap, audit_data)
     if task['boundary'] not in allowed_boundaries(machine):
         return '%s machine does not run %s tasks' % (machine['boundary'], task['boundary'])
+    import login_ends
+    if task['agent'] in login_ends.signed_out().get('local' if machine.get('local') else machine['name'], ()):
+        return 'its %s login ended; `agent_runtime.py subscriptions` there names the sign-in' % task['agent']
     logins = [s for s in machine.get('subscriptions', []) if s['agent'] == task['agent']]
     if machine.get('local') and task['agent'] == 'claude':  # a profile's own login folder here, beside the entry's
         import boundaries

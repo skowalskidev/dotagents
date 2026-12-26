@@ -29,7 +29,8 @@ FAKES = {
     "node": 'case "$*" in *--dry-run*) echo "  Install location:    $T/webkit-1"; echo "  Install location:    $T/chromium-1";; *) mkdir -p "$T/webkit-1" "$T/chromium-1";; esac',
     "codex": 'v=$(cat "$T/codex-v"); [ -e "$T/bad" ] && [ "$v" = "2.0.0" ] || echo "codex-cli $v"',
     "pgrep": '[ -e "$T/codex-runs" ]',
-    "systemctl": 'cat "$T/timer" 2>/dev/null',
+    "systemctl": '[ "$2" = is-enabled ] && { [ -e "$T/boots" ] && echo enabled; exit; }\ncat "$T/timer" 2>/dev/null',
+    "loginctl": '[ -e "$T/no-linger" ] || echo yes',
 }
 
 
@@ -60,7 +61,7 @@ class Script(unittest.TestCase):
         with machine() as (t, run):
             before = sorted(str(p) for p in t.rglob("*"))
             got = run(False, "docker", "nothing-of-this-name")
-            self.assertEqual({k: v[0] for k, v in got.items()}, dict.fromkeys(("programs", "packages", "image", "browsers", "version"), "lacks") | {"timer": "ok"})
+            self.assertEqual({k: v[0] for k, v in got.items()}, dict.fromkeys(("programs", "packages", "image", "browsers", "version"), "lacks") | {"timer": "ok", "start": "ok"})
             self.assertIn("nothing-of-this-name", got["programs"][1])
             self.assertIn("liba libb", got["packages"][1])
             self.assertEqual(before, sorted(str(p) for p in t.rglob("*")))
@@ -71,7 +72,7 @@ class Script(unittest.TestCase):
             own.mkdir(parents=True)
             (own / "tool-x").write_text("#!/bin/bash\n"), (own / "tool-x").chmod(0o755)
             self.assertEqual({k: v[0] for k, v in run(True, "docker", "tool-x").items()},
-                             dict.fromkeys(("programs", "packages", "image", "browsers", "version"), "installed") | {"timer": "ok"})
+                             dict.fromkeys(("programs", "packages", "image", "browsers", "version"), "installed") | {"timer": "ok", "start": "ok"})
             self.assertEqual(os.readlink(t / ".local/bin/tool-x"), str(own / "tool-x"))
             again = run(True, "docker")
             self.assertEqual({v[0] for v in again.values()}, {"ok"}, again)
@@ -84,6 +85,15 @@ class Script(unittest.TestCase):
             self.assertIn("next hourly pass", got["timer"][1])
         with machine(timer="", ready=True) as (_, run):
             self.assertEqual(run(True)["timer"][0], "ok", "a machine without the timer lacks nothing")
+
+    def test_the_terminals_come_back_after_a_power_loss(self):
+        with machine(ready=True) as (t, run):
+            (t / "bin/hc").write_text("#!/bin/bash\n"), (t / "bin/hc").chmod(0o755)
+            (t / ".agents/dotfiles/herdr-startup.sh").write_text('touch "$T/boots"\n')
+            self.assertEqual((run(False)["start"][0], (t / "boots").exists()), ("lacks", False), "a check changes nothing")
+            self.assertEqual([run(True)["start"][0] for _ in range(2)], ["installed", "ok"])
+            (t / "no-linger").touch()
+            self.assertIn("enable-linger", run(True)["start"][1])
 
     def test_codex_follows_waits_and_goes_back(self):
         for marks, npms, want, said in (((), True, "installed", "Codex 1.0.0 to 2.0.0"), (("codex-runs",), True, "waits", "one runs"),
