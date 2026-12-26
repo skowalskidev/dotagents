@@ -208,6 +208,102 @@ class Sync(base.Real):
         self.assertEqual([json.loads(x)["id"] for x in self.lines("one", "obligations")], ["p2"])
         self.assertEqual(set(self.state("one")), {"p1", "p2"})
 
+    def order(self, root, ident, action, target, ts, **more):
+        dl.append(root, dict(t="decision", id=ident, action=action, target=target, quote=f"{action} #{target}", session="s", ts=ts, **more))
+
+    def keyed(self):
+        home = self.tmp / f"{self.id()}-key"
+        home.mkdir()
+        return mock.patch.dict(os.environ, DECISION_LEDGER_HOME=str(home))
+
+    def states(self, root):
+        return {k: d["status"] for k, d in dl.replay(root).items()}
+
+    def test_a_folder_that_is_off_keeps_its_files_whoever_runs(self):
+        root = self.sides["one"]
+        self.opened("one", "p1")
+        whole = self.lines("one", "obligations")
+        with self.reading("one", self.tmp / "other"):
+            self.assertEqual((rs.run(root, "personal"), self.lines("one", "obligations")), ({}, whole))
+        with self.reading("one"):  # a run that waits for its turn while the folder is switched off
+            self.assertEqual(rs.run(root, "personal")["obligations"], 1)
+            self.opened("one", "p2")
+            self.assertEqual(rs.switch_off(root), "")
+            rs.run(root, "personal")
+            self.assertEqual(({json.loads(x)["id"] for x in self.lines("one", "obligations")}, rs.is_shared(root)), ({"p1", "p2"}, False))
+
+    def test_a_held_back_order_is_read_before_the_hold_that_stopped_it(self):
+        root = self.sides["one"]
+        with self.keyed(), self.reading("one"), mock.patch.object(rs, "private", side_effect=lambda line, profile=None: '"d1"' in line):
+            self.order(root, "d1", "merge", "5", "2026-12-20T10:00:00+00:00")
+            self.order(root, "d2", "hold", "5", "2026-12-20T10:00:09+00:00")
+            before = self.states(root)
+            rs.run(root, "personal")
+            self.assertEqual((len(self.lines("one", "decisions")), self.states(root)), (1, before))
+            self.assertNotIn(before["d1"], ("pending", "queued"))
+            keep.compact_decisions(root)
+            self.assertNotIn(self.states(root).get("d1"), ("pending", "queued"))
+            with rs._cache_lock(*rs.known(str(root))) as seen:
+                del seen["decisions"]
+            self.assertEqual(rs.fetch(root), "")
+            self.assertNotIn(self.states(root).get("d1"), ("pending", "queued"))
+
+    def test_a_line_sent_beside_another_reading_is_never_nowhere(self):
+        root, real, once = self.sides["one"], rs.db.query, []
+        self.filled("one")
+
+        def query(profile, login, sql, *more):
+            got = real(profile, login, sql, *more)
+            if "json_build_object" in sql and "'rows'" in sql and not once:  # another program's older answer is written first
+                once.append(1)
+                with rs._cache_lock(*rs.known(str(root))) as seen:
+                    seen["obligations"] = dict(seen["obligations"], touched=1)
+            return got
+        self.opened("one", "p1")
+        with self.reading("one"), mock.patch.object(rs.db, "query", query):
+            rs.run(root, "personal")
+        self.assertEqual((once, self.lines("one", "obligations"), set(self.state("one"))), ([1], [], {"p1"}))
+
+    def test_while_a_folder_is_switched_on_its_orders_are_read(self):
+        root, real, seen = self.sides["one"], rs.run, []
+        with self.keyed(), self.reading("one", self.tmp / "other"), mock.patch.object(rs, "GATHER_S", 0):
+            self.order(root, "d2", "hold", "5", "2026-12-20T10:00:09+00:00")
+            before = self.states(root)
+
+            def run(*more, **how):
+                seen.append(self.states(root))
+                return real(*more, **how)
+            with mock.patch.object(rs, "run", run):
+                self.assertEqual(rs.main(["on", str(root)]), 0)
+            self.assertEqual((seen[0], self.states(root)), (before, before))
+            with rs._cache_lock(*rs.known(str(root))) as notes:
+                notes.pop("decisions")
+            rs.buffer_file(*rs.known(str(root)), "decisions").unlink()
+            with mock.patch.object(rs.db, "query", side_effect=rs.db.Away("no line")), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(OSError):
+                dl.replay(root)  # "nobody knows" is never "he ordered nothing"
+
+    def test_a_second_folder_of_a_project_touches_nothing_of_the_first(self):
+        first, second = self.sides["one"], self.sides["one"].with_name(self.sides["one"].name + "-b")
+        subprocess.run(["git", "clone", "-q", str(first), str(second)], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(second), "remote", "set-url", "origin", f"git@example.com:Me/{self._testMethodName}.git"], check=True)
+        self.opened("one", "p1")
+        self.run_on("one")
+        with self.reading("one"), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(rs.main(["on", str(second)]), 1)
+            self.assertEqual((rs.is_shared(second), len(rs.held(first, "obligations"))), (False, 1))
+
+    def test_a_held_back_row_closed_long_ago_is_put_aside_and_stays_closed(self):
+        old = time.time() - 20 * 86400
+        root = self.sides["one"]
+        opened = json.dumps(dict(t="open", id="w1", ts=old, item="password: hunter2", owner="t1", source="handoff", session="s", pr=""))
+        self.write("one", "obligations", opened, json.dumps(dict(t="close", id="w1", ts=old + 60, evidence="#1 merged")))
+        with self.reading("one"):
+            rs.run(root, "personal")
+            self.assertEqual({k: r["state"] for k, r in ob.store_state(root)[0].items()}, {"w1": "closed"})
+            keep.compact_obligations(root)
+            keep.compact_obligations(root)
+            self.assertEqual((ob.store_state(root)[0], self.lines("one", "obligations"), rs.whole_lines(rs.aside(root, "obligations"))), ({}, [], [opened]))
+
     def test_a_record_that_was_never_read_is_not_an_empty_record(self):
         with self.reading("one"), contextlib.redirect_stderr(io.StringIO()):
             self.write("one", "decisions")
@@ -581,7 +677,8 @@ class Sync(base.Real):
             self.assertEqual((rs.main(["clear", str(root)]), len(olds())), (1, 2), "one line is missing there: nothing goes")
             swap(rs.made("lost"), rs.made(old))
             self.assertEqual((rs.main(["clear", str(root)]), olds()), (0, []))
-            self.assertEqual(self.lines("two", "obligations"), ['{"note": "password: hunter2"}'], "what never leaves this machine stays")
+            self.assertEqual((self.lines("two", "obligations"), rs.whole_lines(rs.aside(root, "obligations"))), ([], ['{"note": "password: hunter2"}']), "what never leaves this machine is put aside")
+            self.assertEqual((rs.main(["on", str(root)]), len(ob.store_state(root)[0])), (0, 3), "`on` for a folder that is on changes nothing")
             self.assertEqual(rs.main(["off", str(root)]), 0)
             self.assertEqual(((rs.db.files() / "shared").read_text(), {k: r["state"] for k, r in ob.store_state(root)[0].items()}), (shared, {"p0": "closed", "p2": "open"}))
 

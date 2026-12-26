@@ -280,21 +280,31 @@ def unsent(root, store, errors="replace"):
 def lines(root, store, errors="replace"):
     """The lines of this machine alone, as written: what the database has of it, then what waits here. Raises FileNotFoundError when there are
     none, and another OSError while the buffer is empty because nothing could be read yet: no order here is not the same as none read."""
-    if not is_shared(root):
+    if not is_shared(root) or trying(root).exists():
         return unsent(root, store, errors)
     mine, sent = _both(root, store, errors)
     if not sent and store not in told(*known(str(root))):
         raise OSError(old(root) or "the config database was not read yet")
-    here = set(mine)
-    return [line for machine, _, line in sent if not machine and line not in here] + mine
+    return [line for _, line in merged(root, mine, [row for row in sent if not row[0]])]
 
 
-def count(root, store):
-    """How many lines this machine wrote: a number that grows with each and stays the same when they reach the database. 0 for none."""
+def merged(root, mine, sent):
+    """[(machine, line)] of both sides in the order written. What waits in the file came after what was sent, so it counts as in_order() counts
+    it; what never leaves this machine goes to its own time, or an old order would be read after the hold that stopped it."""
+    here, high, profile = set(mine), {}, known(str(root))[0] if sent else ""
+    out = [(placed_at(high, machine, written(line)), machine, line) for machine, _, line in sent if line not in here]
+    for line in mine:
+        out.append((written(line) if sent and private(line, profile) else placed_at(high, "", written(line)), "", line))
+    return [row[1:] for row in (sorted(out, key=lambda row: row[0]) if sent else out)]
+
+
+def tip(root, store):
+    """[how many lines this machine wrote, the id of the last one]: it stays the same while they go to the database. [0, ""] for none."""
     try:
-        return len(lines(root, store))
-    except OSError:
-        return 0
+        own = lines(root, store)
+    except FileNotFoundError:
+        own = []
+    return [len(own), made(own[-1]) if own else ""]
 
 
 def mark(root, store):
@@ -318,32 +328,14 @@ def _both(root, store, errors="replace"):
     return mine or [], rows
 
 
-def load(root, store, others=None, strict=True):
+def load(root, store, strict=True):
     """[(machine, row)] of every machine in the order they were written; the machine is "" for a line of this one. A line in this machine's
     file that cannot be read raises ValueError, or is skipped without `strict`; one of the buffer is always skipped. A project without any
-    line raises FileNotFoundError. `others` replaces the buffer."""
-    if others is None:
-        mine, others = _both(root, store)
-    else:
-        try:
-            mine = unsent(root, store)
-        except FileNotFoundError:
-            if not others:
-                raise
-            mine = []
-    if not strict:
-        mine = [line for line in mine if row_of(line)]
-    if not others:
-        return [("", json.loads(line)) for line in mine]
-    here, out = set(mine), []
-    high = {}
-    theirs = [(placed_at(high, m, stamp(row)), m, row) for m, _, line in others if line not in here and (row := row_of(line))][::-1]
-    for row in map(json.loads, mine):  # each side keeps its own order, and both count a line as in_order() does
-        at = placed_at(high, "", stamp(row)) if theirs else 0
-        while theirs and theirs[-1][0] < at:
-            out.append(theirs.pop()[1:])
-        out.append(("", row))
-    return out + [x[1:] for x in theirs[::-1]]
+    line raises FileNotFoundError."""
+    mine, others = _both(root, store)
+    for line in mine if strict else ():
+        json.loads(line)
+    return [(machine, row) for machine, line in merged(root, mine, others) if (row := row_of(line))]
 
 
 def buffered(root, store):
@@ -512,10 +504,11 @@ def _next(root, profile, login, name, limit_s):
     with _cache_lock(profile, name) as seen:
         for store in STORES:
             path, rows, top = buffer_file(profile, name, store), got[store]["rows"], got[store]["top"] or dict(n=0, id=None)
+            if seen.get(store) != was.get(store):
+                more = True  # another call was here meanwhile, and what it wrote may be older than this answer: ask again
+                continue
             if store in whole:
                 lines_, top = needed(root, store, seen_from_here(whole[store])), whole[store][-1] if whole[store] else dict(n=0, id=None)
-            elif seen.get(store) != was[store]:
-                continue  # another call was faster, and has these lines
             else:
                 full = len(rows) == PAGE
                 more, top, lines_ = more or full, rows[-1] if full else top, cached(path) + [("" if r["machine"] == here else r["machine"], r["n"], r["line"]) for r in rows] if rows else None
@@ -526,17 +519,29 @@ def _next(root, profile, login, name, limit_s):
 
 
 def needed(root, store, rows):
-    """The lines a reader still needs, by the rule of the compaction (bin/state_retention.py). What is about a row that waits in this machine's
-    own file stays: a close of it that was left out would open that row again."""
-    if not rows:
-        return rows
+    """The lines a reader still needs, by the rule of the compaction (bin/state_retention.py), read together with this machine's file. All that
+    is younger than a line in that file stays: a close or a hold that was left out would open that line again."""
+    mine = [line for line in whole_lines(path_of(root, store)) if row_of(line)]
+    stays = _still(root, store, mine, rows)
+    since = min(map(written, mine), default=float("inf")) - 86400
+    return [row for row in rows if row[2] in stays or written(row[2]) >= since]
+
+
+def _still(root, store, mine, rows):
     import state_retention
-    if store == "decisions":
-        return state_retention.decisions_kept(root, rows)
-    stays = {id(row) for row in state_retention.obligations_kept(rows)}
-    mine = [row for row in map(row_of, whole_lines(path_of(root, store))) if row]
-    here = {str(row["id"]) for row in mine if row.get("id")} | {f"#{row['pr']}" for row in mine if row.get("pr")}  # a close may name the PR
-    return [row for row in rows if id(row) in stays or str(row_of(row[2]).get("id")) in here]
+    kept_ = state_retention.decisions_kept if store == "decisions" else state_retention.obligations_kept
+    return {line for _, line in kept_(root, merged(root, mine, rows))}
+
+
+def aside(root, store):
+    """Lines that never leave this machine and that no reader needs any more. No program reads them."""
+    return notes(*known(str(root))).with_suffix(f".aside-{store}")
+
+
+def put_aside(root, store, some):
+    if some:
+        with os.fdopen(os.open(aside(root, store), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "a", encoding="utf-8") as stream:
+            stream.write("".join(line + "\n" for line in some))
 
 
 def seen_from_here(rows):
@@ -548,11 +553,16 @@ def seen_from_here(rows):
 def trim(root, store):
     """Takes the lines nobody needs any more out of the buffer; the database keeps them. How many went."""
     profile, name = known(str(root))
-    with _cache_lock(profile, name) as seen:
+    with lock_of(root, store), _cache_lock(profile, name) as seen:
         path = buffer_file(profile, name, store)
         rows = cached(path)
-        if (seen.get(store) or {}).get("held") != len(rows):
+        if (seen.get(store) or {}).get("held") != len(rows) or trying(root).exists():
             return 0  # it does not fit: the next read brings all of it anyway
+        mine = [line for line in whole_lines(path_of(root, store)) if row_of(line)]
+        stays = _still(root, store, mine, rows)
+        old_ones = [line for line in mine if line not in stays and private(line, profile)]
+        put_aside(root, store, old_ones)
+        _without(path_of(root, store), set(old_ones))
         stay = needed(root, store, rows)
         if len(stay) < len(rows):
             seen[store]["held"] = write_cache(path, stay)
@@ -597,20 +607,33 @@ def run(root, profile=None, started=lambda: None, archives=False):
     return out
 
 
+@contextlib.contextmanager
+def _turn(place):
+    """One at a time for a project: a run that empties the files, and the switches that make them the record again."""
+    with open(place.with_suffix(".lock"), "a") as turn:
+        fcntl.flock(turn, fcntl.LOCK_EX)
+        yield
+
+
+def one_folder(place, here):
+    try:
+        first = json.loads(place.read_text(encoding="utf-8")).get("root", here)
+    except (OSError, ValueError):
+        first = here
+    if first != here and Path(first).is_dir():
+        raise ValueError(f"{first} is the shared folder of this project on this machine: a second one would mix two records")
+
+
 def _run(root, profile, started, marks, archives):
     profile, name, out, gone, faults = profile or db.profile_here(root), project(root), {}, {}, []
     place = notes(profile, name)
     marks.append(place.with_suffix(".fault"))
     hook, here = db.login_for(profile, "hook"), str(Path(root).resolve())
-    with open(place.with_suffix(".lock"), "a") as turn:
-        fcntl.flock(turn, fcntl.LOCK_EX)
+    with _turn(place):
         started()
-        try:
-            first = json.loads(place.read_text(encoding="utf-8")).get("root", here)
-        except (OSError, ValueError):
-            first = here
-        if first != here and Path(first).is_dir():
-            raise ValueError(f"{first} is the shared folder of this project on this machine: a second one would mix two records")
+        if not is_shared(root):  # switched off while this run waited: the files are the only record again
+            return out
+        one_folder(place, here)
         atomic_file.write_text(place, json.dumps(dict(root=here)), mode=0o600)
         for store in STORES:
             try:
@@ -659,34 +682,41 @@ def _send(waits, store, profile, name, hook):
 
 def take_out(root, store, sent):
     """The file without these lines; what was written meanwhile, held back or cut off stays as it is."""
-    path = path_of(root, store)
     with lock_of(root, store):
-        try:
-            data = path.read_bytes()
-        except FileNotFoundError:
-            return
-        end = data.rfind(b"\n") + 1
-        stay = b"".join(line + b"\n" for line in data[:end].split(b"\n")[:-1] if line.decode("utf-8", "replace") not in sent and line.strip()) + data[end:]
-        if stay != data:
-            atomic_file.write_bytes(path, stay, mode=path.stat().st_mode & 0o777)
+        _without(path_of(root, store), sent)
+
+
+def _without(path, gone):
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return
+    end = data.rfind(b"\n") + 1
+    stay = b"".join(line + b"\n" for line in data[:end].split(b"\n")[:-1] if line.decode("utf-8", "replace") not in gone and line.strip()) + data[end:]
+    if stay != data:
+        atomic_file.write_bytes(path, stay, mode=path.stat().st_mode & 0o777)
 
 
 def waiting(root, profile=None):
     """{store: how many lines still have to go}."""
+    profile = profile or known(str(root))[0]
     return {store: sum(bool(row_of(line)) and not private(line, profile) for line in whole_lines(path_of(root, store))) for store in STORES}
 
 
 def switch_on(root):
     """0 when the record stands in the database and the files are emptied, else 1 and everything is as before."""
     profile, name = known(str(root))
+    if is_shared(root) and not trying(root).exists():  # it is on: its files are empty, so there is nothing to compare them with
+        return main(["run", root]) or main(["check", root])
+    one_folder(notes(profile, name), str(Path(root).resolve()))
+    for store in STORES:
+        path_of(root, store).parent.mkdir(parents=True, exist_ok=True)
+        path_of(root, store).touch()  # other programs find the folders with a record by it
+    trying(root).touch()  # from here on the files are read, whatever the buffer holds
     with _cache_lock(profile, name) as seen:  # what was here before the folder was off is not trusted
         for store in STORES:
             seen.pop(store, None)
             buffer_file(profile, name, store).unlink(missing_ok=True)
-    for store in STORES:
-        path_of(root, store).parent.mkdir(parents=True, exist_ok=True)
-        path_of(root, store).touch()  # other programs find the folders with a record by it
-    trying(root).touch()
     share(root, True)
     good = False
     try:
@@ -701,10 +731,11 @@ def switch_on(root):
                     if before:
                         atomic_file.write_text(old_file(root, store), "".join(line + "\n" for line in before), mode=0o600)
     finally:
-        if not good:
-            share(root, False)
-            print("off again: this folder works from its own files, as before", file=sys.stderr)
-        trying(root).unlink(missing_ok=True)
+        with _turn(notes(profile, name)):  # no run that waited may empty the files behind this
+            if not good:
+                share(root, False)
+                print("off again: this folder works from its own files, as before", file=sys.stderr)
+            trying(root).unlink(missing_ok=True)
     return main(["run", root]) or main(["check", root]) if good else 1
 
 
@@ -715,7 +746,7 @@ def old_file(root, store):
 
 def clear(root):
     """Deletes the old files and archives of this record, each after every line of it was looked up in the database. One line that is not
-    there, or an archive that cannot be read, stops it before anything goes. A line that never leaves this machine moves to the file."""
+    there, or an archive that cannot be read, stops it before anything goes. A line that never leaves this machine is put aside."""
     profile, name = known(str(root))
     if not is_shared(root):
         raise ValueError(f"{root} is off: its files are its only record")
@@ -731,15 +762,12 @@ def clear(root):
             away = db.query(profile, login, f"select to_json(count(*)) from json_array_elements_text({db.literal(json.dumps(ids[at:at + BATCH]))}::json) x "
                                             f"where not exists (select from config.record r where r.project = {db.literal(name)} and r.store = {db.literal(store)} and r.id = x::uuid);")
             if away:
-                raise ValueError(f"{away} lines of {path.name} are not in the database: nothing was deleted. Run `record_sync.py on` for this folder again")
+                raise ValueError(f"{away} lines of {path.name} are not in the database: nothing was deleted")
         sent += len(ids)
     for path, (store, rows) in going.items():
-        with lock_of(root, store):
-            here = set(whole_lines(path_of(root, store)))
-            stay = [line for line in dict.fromkeys(rows) if line not in here and (not row_of(line) or private(line, profile))]
-            if stay:
-                data = path_of(root, store).read_bytes() if path_of(root, store).exists() else b""
-                atomic_file.write_bytes(path_of(root, store), "".join(line + "\n" for line in stay).encode() + data, mode=0o600)
+        here = {*whole_lines(path_of(root, store)), *whole_lines(aside(root, store))}
+        stay = [line for line in dict.fromkeys(rows) if line not in here and (not row_of(line) or private(line, profile))]
+        put_aside(root, store, stay)  # not into the file: it may be the start of something whose end was archived elsewhere
         stays += len(stay)
         path.unlink()
     return len(going), sent, stays
@@ -748,12 +776,13 @@ def clear(root):
 def switch_off(root):
     """This machine's own lines back into its files. While the database is away they come from the buffer. Why that is not of now, or ""."""
     why = fetch(root)
-    for store in STORES:
-        with lock_of(root, store):
-            path = path_of(root, store)
-            with contextlib.suppress(FileNotFoundError):
-                atomic_file.write_text(path, "".join(line + "\n" for line in lines(root, store)), mode=path.stat().st_mode & 0o777 if path.exists() else 0o600)
-    share(root, False)
+    with _turn(notes(*known(str(root)))):
+        for store in STORES:
+            with lock_of(root, store):
+                path = path_of(root, store)
+                with contextlib.suppress(FileNotFoundError):
+                    atomic_file.write_text(path, "".join(line + "\n" for line in lines(root, store)), mode=path.stat().st_mode & 0o777 if path.exists() else 0o600)
+        share(root, False)
     return why
 
 
@@ -845,7 +874,7 @@ def main(argv=None):
         if args.command == "on":
             return switch_on(args.root)
         if args.command == "clear":
-            print("cleared: {} old files, {} lines found in the database, {} lines that never leave this machine kept in its file".format(*clear(args.root)))
+            print("cleared: {} old files, {} lines found in the database, {} lines that never leave this machine put aside".format(*clear(args.root)))
             return 0
         if args.command == "load":
             why = fetch(args.root)
@@ -859,7 +888,7 @@ def main(argv=None):
                     run(args.root, started=mine)
             return 0
         if args.command == "run":
-            print("; ".join(f"{store}: {n} sent" for store, n in run(args.root).items()))
+            print("; ".join(f"{store}: {n} sent" for store, n in run(args.root).items()) or "off: nothing was sent")
             return 0
         if args.command == "compare":
             table, each = compare(args.root)

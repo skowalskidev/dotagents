@@ -2414,7 +2414,8 @@ def ledger_positions(roots):
         for kind, path in (('decisions', Path(root)/decision_ledger.STORE), ('asks', obligations.ledger_path(root))):
             row = dict(root=str(root), path=str(path), kind=kind, inode=None, size=0)
             if kind == 'decisions':  # lines, not bytes: they stand in the config database, not in one file
-                positions.append(dict(row, size=record_sync.count(root, 'decisions')))
+                size, last = record_sync.tip(root, 'decisions')
+                positions.append(dict(row, size=size, last=last))
                 continue
             try:
                 if not stat.S_ISREG(path.stat().st_mode):
@@ -2452,8 +2453,9 @@ def local_changes_since_save(root, saved, snapshot):
         source = Path(position['root'])
         try:
             if position['kind'] == 'decisions':
-                if record_sync.count(source, 'decisions') < position['size']:
-                    return all_changed
+                size = position['size']
+                if size and record_sync.made(''.join(record_sync.lines(source, 'decisions')[size - 1:size])) != position['last']:
+                    return all_changed  # the line that was the last one then stands elsewhere now
                 rows = decision_ledger.signed_rows(source, ('decision', 'bind', 'cancel', 'rearm', 'standing',
                                                           'standing-end'), after=position['size'], strict=True)
                 for row in rows:

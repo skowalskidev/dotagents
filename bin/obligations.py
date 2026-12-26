@@ -515,10 +515,10 @@ def ledger_items(ledger_text, now=None, include_old=False, session=""):
     return out, old
 
 
-def store_rows(root, others=None):
+def store_rows(root):
     """The rows of every machine (bin/record_sync.py load), a row of another one with its owner placed()."""
     try:
-        return placed(record_sync.load(root, "obligations", others, strict=False))
+        return placed(record_sync.load(root, "obligations", strict=False))
     except (OSError, ValueError):
         return []
 
@@ -2582,9 +2582,9 @@ def product_units_inputs(root, merged_prs, since, now):
     return landings,features
 
 
-def store_state(root, others=None):
+def store_state(root):
     """id -> open item, after close/block/supersede rows. A close or block may name an id or a #N thread."""
-    return state_of(store_rows(root, others))
+    return state_of(store_rows(root))
 
 
 def state_of(rows):

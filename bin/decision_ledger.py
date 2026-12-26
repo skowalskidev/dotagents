@@ -625,7 +625,7 @@ def replay(root: Path, *, source_root=None, lost_notices=None) -> dict:
         return _replay(root, source_root=source_root, lost_notices=lost_notices)
     try:
         key = (str(root), str(source_root), record_sync.mark(root, "decisions"))
-    except OSError:
+    except FileNotFoundError:
         return {}
     if key not in _HOOK_READS:
         _HOOK_READS[key] = _replay(root, source_root=source_root)
@@ -868,7 +868,7 @@ def _replay(root: Path, *, source_root=None, lost_notices=None) -> dict:
     out: dict = {}
     try:
         lines = record_sync.lines(root, "decisions")
-    except OSError:
+    except FileNotFoundError:  # any other error means that nobody knows what he ordered: never "no order"
         lines = []
     if _intake_batch is not None and root == _intake_batch["root"]:
         lines.extend(json.dumps({**r,"sig":_sig(r)}) for r in _intake_batch["rows"])
@@ -3722,7 +3722,7 @@ def capture_intake(root, payload):
         # first worker creates its summary. Only a live or queued referent needs clarification.
         try:
             marker = json.loads((directory/"unbound").read_text())
-            if marker==[record_sync.count(root, "decisions"),False] and not any(p.name.endswith(".json") for p in directory.iterdir()):
+            if marker==[record_sync.tip(root, "decisions"),False] and not any(p.name.endswith(".json") for p in directory.iterdir()):
                 return
         except (FileNotFoundError, ValueError):
             if not (root/STORE).exists() and not directory.exists():
@@ -3926,7 +3926,7 @@ def main(argv: list) -> int:
                 sid = str(payload.get("session_id") or "")
                 follow_queue(root,sid,prs,deadline)
                 lost = []
-                state_size = record_sync.count(root, "decisions")
+                state_size = record_sync.tip(root, "decisions")
                 state = replay(root, lost_notices=lost)
                 directory = root/".context"/"decision-intake"
                 if directory.is_dir():

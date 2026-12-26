@@ -303,14 +303,14 @@ def compact_decisions(root: Path, dry: bool = False) -> dict:
 
 
 def decisions_kept(root, rows):
-    """Of [(machine, place, line)] what a reader still needs. An order of another machine is only read there, for 30 days."""
+    """Of [(machine, line)] in the order written what a reader still needs. An order of another machine is only read there, for 30 days."""
     dl = _load("_decision_ledger", "decision_ledger.py")
-    mine = [row for row in rows if not row[0]]
+    mine = [line for machine, line in rows if not machine]
     with tempfile.TemporaryDirectory() as probe:
         (Path(probe) / ".context").mkdir()
-        (Path(probe) / dl.STORE).write_text("".join(row[2] + "\n" for row in mine), encoding="utf-8")
-        stays = set(_split_decisions([row[2] for row in mine], dl.replay(Path(probe), source_root=root))[0])
-    return [row for row in rows if (now() - _stamp(str(json.loads(row[2]).get("ts", ""))) < 30 * DAY if row[0] else row[2] in stays)]
+        (Path(probe) / dl.STORE).write_text("".join(line + "\n" for line in mine), encoding="utf-8")
+        stays = set(_split_decisions(mine, dl.replay(Path(probe), source_root=root))[0])
+    return [row for row in rows if (now() - _stamp(str(json.loads(row[1]).get("ts", ""))) < 30 * DAY if row[0] else row[1] in stays)]
 
 
 def _split_decisions(lines, state):
@@ -1403,12 +1403,12 @@ def _split(lines, items, overrides, t):
     return out, gone
 
 
-def obligations_kept(rows):
-    """Of [(machine, place, line)] of a whole record, in the order written, what a reader needs: the same rule as the compaction."""
+def obligations_kept(root, rows):
+    """Of [(machine, line)] in the order written what a reader needs: the same rule as the compaction."""
     ob = _load("_obligations", "obligations.py")
-    items, overrides = ob.state_of(ob.placed([(machine, json.loads(line)) for machine, _, line in rows]))
-    stays = set(_split([row[2] for row in rows], items, overrides, now())[0])
-    return [row for row in rows if row[2] in stays]
+    items, overrides = ob.state_of(ob.placed([(machine, json.loads(line)) for machine, line in rows]))
+    stays = set(_split([line for _, line in rows], items, overrides, now())[0])
+    return [row for row in rows if row[1] in stays]
 
 
 def overrides_kept(overrides: dict, t: float) -> set:
