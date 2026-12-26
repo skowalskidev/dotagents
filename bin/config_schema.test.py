@@ -13,6 +13,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -98,7 +99,7 @@ class Files(unittest.TestCase):
 
     def test_a_machine_holds_only_so_many_test_databases_and_an_ended_holder_frees_its_place(self):
         with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, CONFIG_SCHEMA_PLACES=folder, AGENT_ORCHESTRATOR_LOG=f"{folder}/log.jsonl"), \
-                mock.patch.multiple(cs, WAIT_S=0, SERVER_PLACES=2), mock.patch.object(cs.sys, "platform", "linux"), mock.patch.object(cs, "HELD", []) as held:
+                mock.patch.multiple(cs, WAIT_S=0, SERVER_PLACES=2), mock.patch.object(cs.sys, "platform", "linux"), mock.patch.object(cs, "HELD", []) as held, mock.patch.object(cs, "REFUSED", []) as refused:
             calls = []
 
             def docker(*words, **_):
@@ -122,6 +123,8 @@ class Files(unittest.TestCase):
                 second.wait()
                 with cs.empty_database(), cs.empty_database(wait_s=0):  # a test that needs two holds one place, and never waits for itself
                     started = [w for w in calls if w[0] == "run"]
+                    with open(f"{folder}/1.lock", "w") as again, self.assertRaises(OSError):  # held for as long as the database is in use
+                        cs.fcntl.flock(again, cs.fcntl.LOCK_EX | cs.fcntl.LOCK_NB)
                 self.assertEqual([w[w.index("--label") + 1] for w in started], [f"{cs.LABEL}={folder}/1.lock"] * 2)
                 self.assertNotIn(("rm", "-f", "left-over"), calls)
                 held.pop().close()  # as the end of that process does
@@ -133,7 +136,18 @@ class Files(unittest.TestCase):
                 other(0)
                 with mock.patch.object(cs.sys, "platform", "darwin"), self.assertRaises(cs.CannotRun):
                     cs.place()  # a Mac has one
-            self.assertEqual([json.loads(line)["place"] for line in Path(folder, "log.jsonl").read_text().splitlines()], [1, 0])
+                self.assertEqual(refused, [])  # it did not wait, so the next one may try
+                other(1)
+                start = time.monotonic()
+                for _ in range(20):  # a file of many tests waits once, then each says why
+                    with self.assertRaisesRegex(cs.CannotRun, "no place for a test database in 1 s"):
+                        cs.place(wait_s=1)
+                self.assertLess(time.monotonic() - start, 5)
+                refused.clear()
+                Path(folder, "shut").mkdir(mode=0o500)
+                with mock.patch.dict(os.environ, CONFIG_SCHEMA_PLACES=f"{folder}/shut/in"), self.assertRaisesRegex(cs.CannotRun, "can be kept"):
+                    cs.place()
+            self.assertEqual([json.loads(line)["place"] for line in Path(folder, "log.jsonl").read_text().splitlines()], [None, 1, 0, None, None])
 
     def test_no_docker_and_no_image_say_so_and_never_pass(self):
         self.page()

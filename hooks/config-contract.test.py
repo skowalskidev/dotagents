@@ -4318,7 +4318,7 @@ def check_config_schema_files_and_page_agree() -> None:
 
 def database_test(*words) -> subprocess.CompletedProcess:
     """A test on a real Postgres. It may first wait its turn for one of the machine's places (bin/config_schema.py place())."""
-    return run(["/usr/bin/python3", str(ROOT / words[0]), *words[1:]], env={**os.environ, "CONFIG_DB_REQUIRED": "1"}, timeout=max(1200, RUN_TIMEOUT_S))
+    return run(["/usr/bin/python3", str(ROOT / words[0]), *words[1:]], env={**os.environ, "CONFIG_DB_REQUIRED": "1"}, timeout=max(2700, RUN_TIMEOUT_S))
 
 
 def check_config_schema_rebuilds_clean() -> None:
