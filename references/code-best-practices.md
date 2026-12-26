@@ -789,6 +789,11 @@ all the time is not a realistic case).
 - Add loading skeletons wherever data loads into interface elements.
 - Interactions must never freeze the interface: use optimistic updates; on navigation, show the next page immediately with a loading state instead of blocking until data arrives.
 - Every item/state the feature surfaces to the user must be resolvable/actionable — no dead ends.
+- **DO keep space for what is still loading: the content stands there at once, or a skeleton of its size does.** DON'T let
+  anything pop in or shift the layout. TEST: a recording of the screen loading shows no element moving or appearing in space
+  nothing held.
+- **DO write product copy in the tone of teammate messages: friendly, plain, informative, never cringe**
+  (`references/tldr-report-formats.md` § His voice). TEST: each changed text read alone is neither blunt, cold nor cringe.
 
 ### Tell people their own facts
 

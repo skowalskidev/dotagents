@@ -339,6 +339,13 @@ asked about one. TEST: every done feature row appears or is named left out on pu
 reports a defect in his delivery (the fix for "you missed some stuff i did like autofill", "omit the
 bugs" and "no fixes mention just a clean handover").
 
+**DO read a message back after the send, in the place he asked for it: in the thread or at top level.** TEST: the hand-back
+names that place and links the message as read back.
+
+**DO give a teammate every fact they need in a company-private channel, member details included, uncensored.** DON'T send a
+secret anywhere: a key, password, token, code or full card number. A message to a person about their own account follows
+`references/code-best-practices.md` § Tell people their own facts. TEST: the draft names the member and the figure, and holds no secret.
+
 **DON'T** open with a greeting run-up or context the reader already has, add the `Action needed`
 line (that shape is for Simon), recap, or close with "let me know if you have questions". Offer
 detail in one clause ("details on request") only when it exists.

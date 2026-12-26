@@ -890,6 +890,9 @@ side by side, matching or with the difference stated (the fix for a walk planned
 had stopped dealing days earlier, and for a second platform handed over with no arms dealt locally
 because its settings table was empty).
 
+**DO record, for every experiment arm, who saw the offer and which offer sold, so the arms can be compared.** DON'T ship
+an arm whose sales can't be split by arm. TEST: the record of one test sale returns its arm.
+
 ### Tester access path: every user-facing variant ships one
 
 DO ship every change to what real users see (an experiment arm, a new onboarding or paywall, a gated

@@ -26,6 +26,9 @@ per step is the ceiling.
 
 Never re-print an earlier or later step.
 
+**DO show a change live as the old flow first, then the new flow directly after it, on the same device and from the same
+account state.** TEST: the walk plan names both passes in that order, one device and one starting state.
+
 **DO walk every step's path yourself first, on the same build, entry URL and account state the human
 will use, and write down each screen between the step's start and its goal.** Then put every screen
 they pass in the step, one line each: `On "<visible title>": tap <exact control>`; a question with no
