@@ -60,8 +60,7 @@ answering a test or review question holds no test steps and issues the hand-off,
 2. **Wait on events, never by re-reading, and never in the foreground:** `hc wait --children any|all` or
    `hc wait <t>` (status) for a worker, `pr-ci-wait.py --any run:<id>` or `--pr <n>` for CI, each with
    `run_in_background: true`, then end the turn so Simon's next message is answered at once; `gh pr merge
-   --auto` for a merge; no sleep loop and no repeated `hc read` (KPIS.md polls = 0; `hooks/check-cache-guard.py`
-   refuses the loops, `hooks/foreground-wait-guard.py` a foreground wait). Simon, 2026-12-10: "the whole
+   --auto` for a merge; no sleep loop and no repeated `hc read` (KPIS.md polls = 0). Simon, 2026-12-10: "the whole
    puprose of the orchestrator agent is to delegate to agnetss not be blocked".
 3. **Message Simon only for a ready item or an ask.** Absorb every other worker event silently: route
    it, clear its blocker, update the plan. Simon, 2026-12-03: "just tell me when things are finished and

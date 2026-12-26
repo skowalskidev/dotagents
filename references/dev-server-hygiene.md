@@ -996,8 +996,7 @@ before you call it running.
 DO apply that catalog's § Verify readiness before relaying a wait whenever Simon is waiting to use
 the result; the 1.5x/3x overdue thresholds do not delay its immediate >10 min ETA challenge.
 DO never queue behind a lease or simulator this session holds. **DO give every orchestrator wait
-`run_in_background: true` or a worker, then end the turn; foreground calls stay under 30 s**
-(`hooks/foreground-wait-guard.py`).
+`run_in_background: true` or a worker, then end the turn; foreground calls stay under 30 s.**
 
 **DO launch every background step through a runner the harness tracks:** a Bash call with
 `run_in_background: true`, or, for a job that must outlive the 2-hour cap (below), the detached launcher
@@ -1005,7 +1004,7 @@ plus a Monitor whose until-condition is that job's done-file or PID exit. Both w
 job ends.
 **DON'T detach with `&`, `nohup`, `disown`, `setsid` or `( ... &)`:** nothing tracks the child, so no
 notification comes and a promise to report it is never kept. `cmd1 & cmd2 & wait` inside one call stays
-allowed (the call waits). `hooks/detached-job-guard.py` denies the rest.
+allowed (the call waits).
 **DO start a long job on another machine with `hc run --bg --on <machine>`,** and check first that its own log exists there.
 DON'T start it inside `hc exec`: that ends every program it started when the call ends, `setsid` included.
 TEST: the log's path and first line are read before anyone waits.
@@ -1028,8 +1027,7 @@ hung: kill it, then rerun the file it stopped on alone, or bisect that file, ins
 NUMBER: wall-clock bound 2x expected; per-test 60 s unless the project sets one; progress check at 1.5x.
 **DO bound every background wait loop too:** a `run_in_background` call carries no harness timeout, so a
 `until/while ... sleep` loop goes inside `timeout <2x expected>m bash -c '...'` or carries a `$SECONDS`
-deadline, and never waits on `pgrep -f` (its pattern matches the loop's own shell). `hooks/detached-job-guard.py`
-denies both (the fix for four loops from agents that handed back on 8 Dec, still sleeping 48 h later).
+deadline, and never waits on `pgrep -f` (its pattern matches the loop's own shell). (The fix for four loops from agents that handed back on 8 Dec, still sleeping 48 h later.)
 TEST: no test or build launch lacks a wall-clock bound, a per-test timeout where the runner has one, and
 a log file; no run passes 1.5x its expected time without a progress reading (the fix for a `flutter test`
 piped through `| tail` that hung 30+ minutes on one test while reported "running", and a dead worker's
@@ -1064,7 +1062,7 @@ click, and ten stuck config landers whose kills waited on him, 2026-12-10).
 
 **DO research a faster method at 3x a step's expected time, and reuse what a sibling platform
 proved.** An orchestrator session never waits in the foreground at all (`rules/process.md` § Never go
-silent on a long wait; `hooks/foreground-wait-guard.py`).
+silent on a long wait).
 
 **DO wait on a handle the job owns:** `wait $pid` in the same shell that launched it, a `kill -0 $pid`
 poll on the PID recorded at launch, a done-file the job writes as its last step

@@ -181,13 +181,11 @@ CRITERIA: list[tuple[str, str]] = [
     ("capacity-timeout-guard-covers-background-queues-both-ways",
      "A capacity-gated task whose timeout ends before its summed queue and run budget, or a foreground call past 600 s, is rewritten to a background run with the needed timeout, a 2-hour budget is denied and sent detached, and foreground calls, adequate timeouts and named-only text pass."),
     ("orchestrator-never-waits-in-the-foreground",
-     "In an orchestrator session a foreground long wait (hc wait, a build, a test suite, a sleep over 10 s, a timeout over 60000 ms) is denied, the same call with run_in_background passes, and a delegated worker, a subagent and an unmarked session are unaffected; gh run watch, and gh pr checks --watch faster than every 60 s, are denied in every session and in the background too."),
+     "rules/process.md tells the orchestrator to run every long wait in the background; the hook marks who holds the role and refuses no wait, only gh run watch, and gh pr checks --watch faster than every 60 s, in every session and in the background too."),
     ("a-merge-reads-the-record-of-its-check",
      "A merge of a followed repository is refused unless the one record holds, for exactly the commit it names, a PASS at the branch's tier or a decision for every open row; his own waiver is checked against his logged order, and a worker's result is taken over by the same command."),
     ("long-running-routes-state-their-platform-limit",
      "A PR changing a backfill, replay or bulk route states its run time at production volume against the platform's limit, or chunking with bounded concurrency, in a Platform limit line the landing gate requires at every tier (Deploy safety check 5)."),
-    ("formatter-scope-guard-denies-whole-tree-runs-both-ways",
-     "A formatter or auto-fixer run aimed at a directory, `.`, a glob, a tree lister or no path is denied, wrappers and chains included, while explicit files, the git-diff substitution and check-only modes pass."),
     ("process-kill-guard-denies-pattern-kills-both-ways",
      "A pkill, killall or pgrep-fed kill that selects by name or a shared command line is denied, wrappers and chains included, while kill by pid and a pkill -f scoped to the caller's own path pass."),
     ("haiku-judge-decides-intent-with-keyword-prefilter",
@@ -586,10 +584,6 @@ CRITERIA: list[tuple[str, str]] = [
      "contracts/agent_roles.json lists each agent role with its exact Herdr space; the references/parallelization.md "
      "Agent roles table names the same roles and spaces, and dotfiles/herdr-app/settings.json points the Herdr role mods "
      "(the Dark Night repo, tested there by mods/roles.test.mjs) at that file through agent_roles."),
-    ("check-cache-guard-refuses-polls-and-identical-reruns",
-     "hooks/check-cache-guard.py is wired on Bash PreToolUse and its suite passes both ways: a loop polling "
-     "a background task's output and a check rerun on identical inputs are refused; an edit, a new file, "
-     "another session, a single read and AGENT_RERUN_OK=1 pass."),
     ("suite-runs-at-background-priority",
      "The suite re-execs itself once under the macOS utility QoS clamp (taskpolicy -c utility), so it and "
      "its child suites run at scheduler priority 20, below every task's build or test (31) without the "
@@ -3355,16 +3349,6 @@ def check_long_running_routes_state_their_platform_limit() -> None:
     check(result.returncode == 0, f"bin/pr-landing-gate.test.py failed:\n{result.stdout[-3000:]}\n{result.stderr[-2000:]}")
 
 
-def check_formatter_scope_guard_denies_whole_tree_runs_both_ways() -> None:
-    settings_cmds = [h.get("command", "") for g in settings().get("hooks", {}).get("PreToolUse", [])
-                     if g.get("matcher") == "Bash" for h in g.get("hooks", [])]
-    check(any(c.endswith("hooks/formatter-scope-guard.py") for c in settings_cmds),
-          "settings.json must wire hooks/formatter-scope-guard.py on the Bash PreToolUse matcher.")
-    result = run(["python3", str(ROOT / "hooks/formatter-scope-guard.test.py")])
-    check(result.returncode == 0,
-          f"Formatter-scope guard regressions failed:\n{result.stdout}\n{result.stderr}")
-
-
 def check_test_browser_tabs_stay_labelled_and_swept() -> None:
     groups = settings().get("hooks", {}).get("PreToolUse", [])
     wired = [g.get("matcher") for g in groups
@@ -4264,8 +4248,7 @@ def check_landing_runs_every_test_file() -> None:
 
 
 def check_command_guards_pass_their_own_tests() -> None:
-    for name in ("hooks/background-process-guard.test.py", "hooks/detached-job-guard.test.py",
-                 "hooks/headless-agent-guard.test.py", "hooks/memory-durability-guard.test.py",
+    for name in ("hooks/background-process-guard.test.py",
                  "hooks/orchestrator-walk-guard.test.py", "hooks/test-browser-background.test.py",
                  "hooks/view-focus-guard.test.py"):
         result = run(["/usr/bin/python3", str(ROOT / name)], timeout=max(300, RUN_TIMEOUT_S))
@@ -5525,19 +5508,6 @@ def check_agent_roles_have_one_source_and_mark_only_role_spaces() -> None:
     settings = json.loads(read("dotfiles/herdr-app/settings.json"))
     check(settings.get("agent_roles") == "~/.agents/contracts/agent_roles.json",
           "dotfiles/herdr-app/settings.json must point agent_roles at ~/.agents/contracts/agent_roles.json")
-
-
-def check_check_cache_guard_refuses_polls_and_identical_reruns() -> None:
-    cmds = [h.get("command", "") for g in settings().get("hooks", {}).get("PreToolUse", [])
-            if g.get("matcher") == "Bash" for h in g.get("hooks", [])]
-    check(any(c.endswith("hooks/check-cache-guard.py") for c in cmds),
-          "settings.json must wire hooks/check-cache-guard.py on the Bash PreToolUse matcher.")
-    post = [h.get("command", "") for g in settings().get("hooks", {}).get("PostToolUse", [])
-            if g.get("matcher") == "Bash" for h in g.get("hooks", [])]
-    check(any(c.endswith("hooks/check-cache-guard.py") for c in post),
-          "settings.json must wire hooks/check-cache-guard.py on PostToolUse Bash, or no run is ever recorded as finished.")
-    result = run(["python3", str(ROOT / "hooks/check-cache-guard.test.py")])
-    check(result.returncode == 0, f"check-cache-guard regressions failed:\n{result.stdout[-1500:]}")
 
 
 def check_suite_runs_at_background_priority() -> None:

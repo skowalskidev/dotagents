@@ -39,6 +39,7 @@ with mock.patch.object(nl.subprocess, "run", return_value=subprocess.CompletedPr
 nl.orchestrator_kpi = lambda: "stub"
 nl.day_kpi = lambda: "stub"
 nl.database_backup = lambda: "stub"  # the real one reaches the live databases
+real_refusals, nl.refusals = nl.refusals, lambda: "stub"  # the real one reads this host's event log
 FAILS = []
 
 
@@ -52,6 +53,23 @@ check(day_said == "1 production reads, 2 worker messages, 3 rows of another area
 check(noticed_said == "long: 1 of 3", f"the night names only what he would notice: {noticed_said}")
 NOW = nl.now()
 DAY = 86400
+import config_events  # noqa: E402
+import orchestrator_log  # noqa: E402
+
+
+def test_refused_commands_are_counted_each_night():
+    one_day = [dict(component=c, hook_event=h) for c, h in (("hooks/a-guard.py", "PreToolUse"), ("hooks/a-guard.py", "PreToolUse"),
+                                                           ("hooks/b-guard.sh", "PreToolUse"), ("unattributed", "Stop"))]
+    with mock.patch.object(config_events, "update"), mock.patch.object(config_events, "query", return_value=one_day) as asked, \
+         mock.patch.object(orchestrator_log, "signal") as counted:
+        said = real_refusals()
+    check(said == "3 in a day, a-guard 2, b-guard 1" and asked.call_args.args == ("hook_block", NOW - DAY), f"refusals of a day: {said}")
+    check(counted.call_args == mock.call("guard-refusals", refused=3, by={"a-guard": 2, "b-guard": 1}), f"one row a night: {counted.call_args}")
+    with mock.patch.object(config_events, "update", side_effect=OSError):
+        check(real_refusals() == "failed: OSError", "a log that cannot be read stops no night")
+
+
+test_refused_commands_are_counted_each_night()
 proj = TMP / ".claude/projects/-proj"
 proj.mkdir(parents=True)
 (TMP / "machines.json").write_text(json.dumps({"machines": [{"name": "here", "local": True, "ssh": None}]}))
@@ -223,6 +241,7 @@ nl.noticed_kpi = lambda: "stub"
 nl.orchestrator_kpi = lambda: "stub"
 nl.day_kpi = lambda: "stub"
 nl.database_backup = lambda: "stub"  # the real one reaches the live databases
+real_refusals, nl.refusals = nl.refusals, lambda: "stub"  # the real one reads this host's event log
 sl = nl._session_learning()
 sl.STORE = R / ".agents/state/session-learning"
 sl.PROJECTS = R / ".claude/projects"

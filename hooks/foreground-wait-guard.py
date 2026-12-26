@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-"""The orchestrator never blocks on a foreground wait.
-
-Simon, 2026-12-10: "i hate when threads are slowed down and queued the whole puprose of the
-orchestrator agent is to delegate to agnetss not be blocked". A foreground Bash call holds the turn, so
-every message he types meanwhile sits as "Queued" until it returns: a `gh run watch` with a 600000 ms
-timeout queued two of his messages for about 10 minutes. The harness already runs any Bash call with
-`run_in_background: true` and re-invokes the session when it exits, so a wait never needs the foreground.
+"""Marks which session holds the Orchestrator's role, and refuses the GitHub watchers that empty the shared limit.
 
 WHO: a session holding the orchestrator role (contracts/agent_roles.json; its skill is read from there).
   - UserPromptSubmit: a prompt line starting with the role's slash command marks the session.
@@ -13,16 +7,12 @@ WHO: a session holding the orchestrator role (contracts/agent_roles.json; its sk
   - AGENT_ROLE=orchestrator in the session's starting environment marks it too (bin/agent_roles.py start).
   The mark lives at state/agent-role/<session_id> (AGENT_ROLE_STATE_DIR overrides), pruned after 14 days,
   so it survives compaction. A delegated worker (AGENT_DELEGATED_WORKER=1) and an Agent-tool subagent
-  (agent_id / agent_type in the payload) are never the orchestrator: their waits block no one.
+  (agent_id / agent_type in the payload) are never the orchestrator.
 
-WHAT (PreToolUse Bash, orchestrator only, run_in_background not true): DENY a call that is a long wait:
-  gh run watch, gh pr checks --watch, hc wait, wait_beacon.py run, pr-ci-wait.py (not --once), a capacity-queued run
-  (local-capacity.py run, native-slot.sh run), config-land-check.py, a full config suite, a test suite,
-  a build, a --watch flag, a sleep over 10 s, a while/until loop that sleeps, or any call asking for a
-  timeout over 60000 ms. The reason tells the agent to rerun the same call with run_in_background: true
-  and end the turn, or hand it to a worker. No override: backgrounding is always available.
-  In EVERY session, in the background too: DENY gh run watch, and gh pr checks --watch without an interval of 60 s or more. They
-  empty the GitHub request limit that all agents of the account share; bin/pr-ci-wait.py --any asks once for everything.
+WHAT (PreToolUse Bash): in EVERY session, in the background too: DENY gh run watch, and gh pr checks --watch without an
+  interval of 60 s or more. They empty the GitHub request limit that all agents of the account share; bin/pr-ci-wait.py --any
+  asks once for everything. It refuses no other command: the refusal of long waits in the foreground went on 26 Dec 2026
+  (Simon: "i think we should remove the guards because they always slow us"); rules/process.md keeps that rule.
 
 Fails OPEN on anything malformed: a guard that breaks the session gets switched off.
 """
@@ -39,8 +29,6 @@ ROLES_FILE = ROOT / "contracts" / "agent_roles.json"
 STATE = Path(os.environ.get("AGENT_ROLE_STATE_DIR") or ROOT / "state" / "agent-role")
 KEEP_S = 14 * 86400
 ROLE = "orchestrator"
-MAX_TIMEOUT_MS = 60000
-MAX_SLEEP_S = 10
 SEG = r"[^\n;&|]*"  # the rest of one shell segment
 
 # Where a command starts: the line start, after a shell separator, or inside `bash -c '...'`; then any
@@ -55,30 +43,11 @@ def _at_start(head):
     return re.compile(START + r"(?:" + head + r")")
 
 
-WAITS = (
-    ("gh run watch", _at_start(r"gh\s+run\s+watch\b")),
-    ("gh pr checks --watch", _at_start(r"gh\s+pr\s+checks\b" + SEG + r"--watch\b")),
-    ("hc wait", _at_start(r"hc\s+wait\b")),
-    ("a wait_beacon.py run", _at_start(r"wait_beacon\.py\s+run\b")),
-    ("pr-ci-wait.py", _at_start(r"pr-ci-wait\.py\b(?!" + SEG + r"--once\b)")),
-    ("a capacity-queued run", _at_start(r"(?:local-capacity\.py|native-slot\.sh)\s+run\b")),
-    ("config-land-check.py", _at_start(r"config-land-check\.py\b")),
-    ("the full config suite", _at_start(r"config-contract\.test\.py\b(?!" + SEG + r"--only\b)")),
-    ("a test suite", _at_start(
-        r"(?:deno\s+(?:task\s+)?test|npx\s+playwright\s+test|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|e2e)"
-        r"|(?:npx\s+)?vitest|pytest|cargo\s+test|flutter\s+test|go\s+test)\b")),
-    ("a build", _at_start(
-        r"(?:(?:npm|pnpm|yarn|bun)\s+run\s+build|(?:npx\s+)?next\s+build|xcodebuild(?!\s+-(?:version|showsdks|help|usage)\b)|flutter\s+build|cargo\s+build"
-        r"|docker\s+(?:compose\s+)?build|gradlew?\s+" + SEG + r"(?:build|assemble))\b")),
-    ("a --watch flag", _at_start(r"\S+" + SEG + r"\s--watch\b|watch\s+-n\b")),
-    ("a loop that sleeps", _at_start(r"(?:while|until)\b[\s\S]*?\bdo\b[\s\S]*?\bsleep\b")),
-)
 # 25 Dec 2026: nine `gh run watch` emptied the 5,000 requests an hour that every agent of the account shares, twice. One round asks
 # for every job again (171 requests on one deploy run), every 3 seconds by default; `gh pr checks --watch` makes 4, every 10.
-RUN_WATCH, CHECKS_WATCH = WAITS[0][1], WAITS[1][1]
+RUN_WATCH = _at_start(r"gh\s+run\s+watch\b")
+CHECKS_WATCH = _at_start(r"gh\s+pr\s+checks\b" + SEG + r"--watch\b")
 SLOW_ENOUGH = re.compile(r"(?:\s-i[= ]?|\s--interval[= ])(?:[6-9]\d|\d{3,})\b")
-SLEEP = _at_start(r"sleep\s+(\d+(?:\.\d+)?)([smhd]?)\b")
-UNIT_S = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
 
 
 def role_skill(path=ROLES_FILE):
@@ -124,7 +93,7 @@ def is_orchestrator(payload):
 
 def run_code(cmd):
     """The command without what is only text in it."""
-    if "<<" in cmd:  # a wait named in a note or a brief being written is text (39 of 91 refusals held a heredoc)
+    if "<<" in cmd:  # a wait named in a note or a brief being written is text (39 of 91 refusals held one)
         spec = importlib.util.spec_from_file_location("_kpi", ROOT / "bin" / "kpi.py")
         kpi = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(kpi)
@@ -139,21 +108,6 @@ def costly_watch(cmd):
         return "gh run watch"
     if any(not SLOW_ENOUGH.search(m.group(0) + re.match(SEG, cmd[m.end():]).group(0)) for m in CHECKS_WATCH.finditer(cmd)):
         return "gh pr checks --watch"
-    return ""
-
-
-def long_wait(tool_input):
-    """The first reason this Bash call is a long wait, or ''."""
-    timeout = tool_input.get("timeout")
-    if isinstance(timeout, (int, float)) and timeout > MAX_TIMEOUT_MS:
-        return f"a timeout of {int(timeout)} ms (over {MAX_TIMEOUT_MS})"
-    cmd = run_code(str(tool_input.get("command") or ""))
-    for name, pattern in WAITS:
-        if pattern.search(cmd):
-            return name
-    for value, unit in SLEEP.findall(cmd):
-        if float(value) * UNIT_S[unit] > MAX_SLEEP_S:
-            return f"sleep {value}{unit}"
     return ""
 
 
@@ -188,14 +142,6 @@ def main():
              "everything instead, in the background: `python3 ~/.agents/bin/pr-ci-wait.py --repo <owner/name> --any run:<run id> "
              "merge:<pr>` (it ends when the first is over and names what is left), or `--pr <n> --sha <head>` for a pull request's checks.")
         return 0
-    if tool_input.get("run_in_background") is True or not is_orchestrator(payload):
-        return 0
-    what = long_wait(tool_input)
-    if what:
-        deny(f"Orchestrator session: {what} is a long wait in the FOREGROUND, and every message Simon types "
-             "meanwhile sits queued (rules/process.md § Never go silent on a long wait). Rerun the same call "
-             "with run_in_background: true and end the turn; the harness notifies you when it exits. Or hand "
-             "the wait to a worker. Keep foreground calls here under 30 s (timeout at most 30000).")
     return 0
 
 

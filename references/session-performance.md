@@ -108,7 +108,7 @@ repair.
    general mechanism behind it, classify that mechanism as a new candidate (e.g. "when one subscription
    nears its limit, start new tasks on the one with headroom after reading both meters", never "prefer
    provider X"). Drop a ONE-OFF. DON'T turn a provider, tool or priority choice made because of a passing
-   state into a rule or memory. The same gate guards memory writes (`hooks/memory-durability-guard.py`).
+   state into a rule or memory. The same gate holds for a memory write.
    TEST: `bin/learning_durability.test.py`: "use OpenAI credits for new tasks because Claude limits are
    closing in" is SITUATIONAL and writes nothing; "always link every PR with its full URL" is PERMANENT
    (the fix for a quota-driven, one-night provider switch saved as the memory "new tasks use Codex").

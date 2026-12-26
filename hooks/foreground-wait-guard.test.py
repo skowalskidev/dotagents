@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Both directions for hooks/foreground-wait-guard.py: an orchestrator's foreground long wait is denied,
-the same call in the background passes, and a worker, a subagent or an unmarked session is unaffected."""
+"""hooks/foreground-wait-guard.py marks who holds the Orchestrator's role, refuses the GitHub watchers that empty the
+shared request limit in every session, and refuses no other command, a long wait in the foreground included."""
+import importlib.util
 import json
 import os
 import subprocess
@@ -34,82 +35,35 @@ def bash(command, session="orch", background=False, timeout=None, **extra):
             "tool_input": tool_input, **extra}
 
 
+def holds(state, session="orch", **extra):
+    """Whether the guard reads this session as the Orchestrator's, asked the way bin/quota_resume.py asks."""
+    spec = importlib.util.spec_from_file_location("_fwg", HOOK)
+    guard = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(guard)
+    guard.STATE = Path(state)
+    return guard.is_orchestrator({"session_id": session, **extra})
+
+
 def check(cond, msg):
     if not cond:
         FAILS.append(msg)
 
 
 with tempfile.TemporaryDirectory() as state:
-    # Before any mark, nothing is an orchestrator.
-    check(run(bash("hc wait t1"), state) == "allow", "unmarked session must pass")
-
+    for name in ("AGENT_ROLE", "AGENT_DELEGATED_WORKER"):
+        os.environ.pop(name, None)
     # The role's slash command marks the session; a mention mid-sentence does not.
-    run({"hook_event_name": "UserPromptSubmit", "session_id": "other",
-         "prompt": f"what does {SKILL} do?"}, state)
-    check(run(bash("hc wait t1", session="other"), state) == "allow", "a mention must not mark a session")
+    check(not holds(state), "an unmarked session is no orchestrator")
+    run({"hook_event_name": "UserPromptSubmit", "session_id": "other", "prompt": f"what does {SKILL} do?"}, state)
+    check(not holds(state, "other"), "a mention must not mark a session")
     run({"hook_event_name": "UserPromptSubmit", "session_id": "orch", "prompt": f"/sk:{SKILL} take over"}, state)
+    check(holds(state), "the role's command must mark the session")
+    check(not holds(state, agent_id="a1", agent_type="general-purpose"), "an Agent-tool subagent is never the orchestrator")
 
-    denied = [
-        "gh pr checks 42 --watch --interval 90",
-        "hc wait --children any",
-        "cd /repo && hc wait t3",
-        "python3 ~/.agents/bin/wait_beacon.py run --what 'CI on #12' -- gh pr checks 12",
-        "python3 ~/.agents/bin/pr-ci-wait.py --pr 42",
-        "python3 ~/.agents/bin/local-capacity.py run --owner s -- make test",
-        "python3 ~/.agents/bin/config-land-check.py",
-        "/usr/bin/python3 hooks/config-contract.test.py",
-        "deno task test",
-        "npm run build",
-        "pnpm test",
-        "npx playwright test e2e/a.spec.ts",
-        "xcodebuild -scheme App build",
-        "xcodebuild",
-        "xcodebuild -version && xcodebuild -scheme App build",
-        "xcodebuild -versionless build",
-        "sleep 30",
-        "sleep 2m && gh pr view 1",
-        "until gh pr view 1 --json state | grep MERGED; do sleep 5; done",
-        "bash -c 'hc wait t9'",
-        "npx tsc --watch",
-    ]
-    for cmd in denied:
-        check(run(bash(cmd), state) == "deny", f"foreground orchestrator call must deny: {cmd}")
-        check(run(bash(cmd, background=True), state) == "allow", f"background call must pass: {cmd}")
-    check(run(bash("git status", timeout=600000), state) == "deny", "a foreground timeout over 60000 must deny")
-    check(run(bash("git status", timeout=600000, background=True), state) == "allow",
-          "a background call with a long timeout must pass")
-
-    allowed = [
-        "git status",
-        "gh pr view 42 --json state",
-        "gh run view 123 --log | grep error",
-        "python3 ~/.agents/bin/pr-ci-wait.py --pr 42 --once",
-        "/usr/bin/python3 hooks/config-contract.test.py --only some-criterion",
-        "sleep 5",
-        'grep -n "gh run watch" skills/x/SKILL.md',
-        "git commit -F msg.txt",
-        "hc read t3",
-        "xcodebuild -version",
-        "xcodebuild -showsdks | grep iphoneos; xcodebuild -help",
-    ]
-    for cmd in allowed:
-        check(run(bash(cmd, timeout=30000), state) == "allow", f"short orchestrator call must pass: {cmd}")
-
-    # A wait named in a text that is only written is no wait; the same text on its way into a shell is one.
-    for cmd in ("cat >> notes.md <<'E'\n- then\nhc wait t9\nE", "cat > /x/build.sh <<'E'\nnpm run build\nE\nwc -l /x/build.sh",
-                "python3 - <<'E'\ntext = \"\"\"\nsleep 300\n\"\"\"\nE", "tee notes.md <<'E'\ngh run watch 1\nE"):
-        check(run(bash(cmd, timeout=30000), state) == "allow", f"a wait only named in a written text must pass: {cmd!r}")
-    for cmd in ("cat > /x/build.sh <<'E'\nnpm run build\nE\nbash /x/build.sh", "bash <<'E'\nsleep 300\nE", "ssh box <<'E'\nsleep 300\nE",
-                "cat <<'E' | sh\nsleep 300\nE", "cat > notes.md <<E\n$(sleep 300)\nE", "cat > n.md <<'E'\nx\nE\nsleep 300",
-                "hc exec -i --on box -- sh -s <<'E'\nsleep 300\nE", "cat > r.sh <<'E'\nsleep 300\nE\nchmod +x r.sh; ./r.sh",
-                "cat > r.sh <<'E'\nsleep 300\nE\ncat r.sh | sh"):
-        check(run(bash(cmd, timeout=30000), state) == "deny", f"a wait that runs must still be refused: {cmd!r}")
-
-    # Workers and subagents are unaffected, even on the orchestrator's session id.
-    check(run(bash("hc wait t1"), state, AGENT_DELEGATED_WORKER="1") == "allow", "delegated worker must pass")
-    check(run(bash("hc wait t1", agent_id="a1", agent_type="general-purpose"), state) == "allow",
-          "an Agent-tool subagent must pass")
-    check(run(bash("hc wait t1", session="worker-session"), state) == "allow", "a worker session must pass")
+    # No wait is refused any more, in the Orchestrator's own session either.
+    for cmd in ("hc wait t1", "npm run build", "sleep 300", "python3 ~/.agents/bin/pr-ci-wait.py --pr 42",
+                "until gh pr view 1 --json state | grep MERGED; do sleep 5; done"):
+        check(run(bash(cmd, timeout=600000), state) == "allow", f"a wait must pass: {cmd}")
 
     # A watcher that empties the account's shared GitHub limit is refused for everyone, in the background too.
     for cmd in ("gh run watch 1", "gh run watch 1 --interval 90 --exit-status", "cd /repo && timeout 600 gh run watch 9", "bash -c 'gh run watch 9'",
@@ -126,13 +80,14 @@ with tempfile.TemporaryDirectory() as state:
     # A Skill call marks the session; the env role marks or unmarks it.
     run({"hook_event_name": "PostToolUse", "tool_name": "Skill", "session_id": "via-skill",
          "tool_input": {"skill": f"sk:{SKILL}"}}, state)
-    check(run(bash("hc wait t1", session="via-skill"), state) == "deny", "a Skill load must mark the session")
-    check(run(bash("hc wait t1", session="fresh"), state, AGENT_ROLE="orchestrator") == "deny",
-          "AGENT_ROLE=orchestrator must mark the session")
-    check(run(bash("hc wait t1"), state, AGENT_ROLE="worker") == "allow", "AGENT_ROLE=worker must pass")
+    check(holds(state, "via-skill"), "a Skill load must mark the session")
     run({"hook_event_name": "PostToolUse", "tool_name": "Skill", "session_id": "sub",
          "agent_id": "a2", "tool_input": {"skill": f"sk:{SKILL}"}}, state)
-    check(run(bash("hc wait t1", session="sub"), state) == "allow", "a subagent loading the skill must not mark")
+    check(not holds(state, "sub"), "a subagent loading the skill must not mark")
+    os.environ["AGENT_ROLE"] = "orchestrator"
+    check(holds(state, "fresh"), "AGENT_ROLE=orchestrator must mark the session")
+    os.environ["AGENT_ROLE"] = "worker"
+    check(not holds(state), "AGENT_ROLE=worker must unmark it")
 
     # Fails open on malformed input.
     p = subprocess.run([sys.executable, str(HOOK)], input="not json", text=True, capture_output=True)

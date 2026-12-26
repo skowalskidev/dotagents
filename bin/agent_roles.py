@@ -30,8 +30,7 @@ message goes).
 
 The Orchestrator and Reviewer have no parent and a pane in their role's space: the Agents mod puts such an agent in the Team
 section and nests the workers it starts with `hc run`. `hc run` cannot make one (it parents the new terminal
-to the caller), so their launches go through start/send; the Sub-orchestrator instead uses a real hc child; hooks/headless-agent-guard.py refuses the
-other forms. `--argv '<json list>'` replaces the agent command (default bin/claude-launch.py) for a test.
+to the caller), so their launches go through start/send; the Sub-orchestrator instead uses a real hc child. `--argv '<json list>'` replaces the agent command (default bin/claude-launch.py) for a test.
 """
 import difflib
 import json

@@ -4,9 +4,9 @@ write a new utility, add a dependency or start a heavy test/build run, instead o
 failing (rules/engineering-standards.md § Choose mainstream; references/code-best-practices.md § Mainstream first).
 
   1. New utility in the config repo: a Write that CREATES a script under bin/, hooks/ or scripts/ of ~/.agents
-     (worktrees included) is denied until the file carries a structured `mainstream:` JSON receipt naming the maintained mainstream
+     (worktrees included) without a structured `mainstream:` JSON receipt gets a non-blocking note asking for the maintained mainstream
      option and selected solution, primary adoption and maintenance evidence, and a verified material gap for a departure.
-     Niche or unmaintained selections are refused, including departures. Existing files remain untouched. Tests (*.test.*, *_test.*, test_*) pass.
+     bin/config-land-check.py refuses niche or unmaintained selections, including departures. Existing files remain untouched. Tests (*.test.*, *_test.*, test_*) pass.
   2. New utility in any other repo: the same question as a non-blocking note (team code takes no marker line).
   3. New dependency: an edit that adds a name to package.json, deno.json, pubspec.yaml, Brewfile, requirements*.txt or
      pyproject.toml, or a Bash `flutter|dart pub add`, or a Bash `npm|pnpm|yarn|bun add/install <pkg>`, `deno add`, `pip install <pkg>`,
@@ -374,11 +374,6 @@ def note(text: str) -> dict:
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": text}}
 
 
-def deny(text: str) -> dict:
-    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                   "permissionDecisionReason": text}}
-
-
 def is_utility(path: str) -> bool:
     name = Path(path).name
     if not UTILITY.search(path) or Path(name).suffix not in CODE_EXT:
@@ -612,8 +607,8 @@ def file_decision(tool: str, ti: dict) -> dict | None:
                "file watching). Name the mainstream option, its adoption signal and a primary link, or the "
                "closest one checked and why it does not fit.")
         if CONFIG_REPO.search(path):
-            return deny(f"mainstream-first: {ask} Add one comment line `mainstream: <JSON receipt>` "
-                        f"as structured JSON with capability, option, selected, adoption and maintenance evidence; then write it again. {GUIDE}.")
+            return note(f"mainstream-first: {ask} The landing check wants it as `mainstream: <JSON receipt>` in a commit body "
+                        f"or a comment line: capability, option, selected, adoption and maintenance evidence. {GUIDE}.")
         return note(f"mainstream-first: {ask} Say which in the reply or PR body. {GUIDE}.")
     if is_manifest(name):
         try:

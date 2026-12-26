@@ -797,9 +797,7 @@ rejects the pod ([kube-scheduler](https://kubernetes.io/docs/concepts/scheduling
 - **DO keep the orchestrator's turn free: every wait (CI watch, `hc wait`, build, test, long query,
   sleep) runs with `run_in_background: true` or in a worker, and the turn ends.** The harness re-invokes
   the session when the background call exits; a foreground wait holds the turn and Simon's messages
-  queue behind it. Foreground calls stay under 30 s (`timeout` at most 30000). `hooks/foreground-wait-guard.py`
-  denies a foreground long wait in a session marked orchestrator (its slash command or Skill load, or
-  `AGENT_ROLE=orchestrator`). TEST: no orchestrator foreground Bash call runs over 30 s (the fix for a
+  queue behind it. Foreground calls stay under 30 s (`timeout` at most 30000). TEST: no orchestrator foreground Bash call runs over 30 s (the fix for a
   `gh run watch` with a 600000 ms timeout that queued two of Simon's messages for 10 minutes).
 - **DO place each new task with `machine_allocator.py place ... --json`** (§ Place tasks across
   machines) and start it in a space on the machine it names. That is the top level. Each worker keeps
@@ -1262,9 +1260,8 @@ the theme repo's `mods/roles.test.mjs` checks role marks.
   `hc run` nest under it; task workers keep `worker_launch.py` and nest under you.
   DON'T start a role agent with `hc run`, a template or `worker_launch.py`: they set the caller as its
   parent, so it shows as an unnamed child row under Orchestrator and ends with it, and Herdr has no command
-  that re-parents a live terminal. `hooks/headless-agent-guard.py` denies `hc run` of a role (by name,
-  `role=` label, template or skill) (the fix for a Reviewer started with `hc run --bg claude`, shown as
-  "Claude Code" under Orchestrator on 2026-12-08).
+  that re-parents a live terminal. (The fix for a Reviewer started with `hc run --bg claude`, shown as
+  "Claude Code" under Orchestrator on 2026-12-08.)
 - **DO hand every review, preview or "show me" ask to the Reviewer with that command:** Simon's words
   verbatim, the PR link, head sha, what to check and how to reach the preview (URL or stack, test browser
   tab). Then keep the build work.
@@ -1277,8 +1274,7 @@ the theme repo's `mods/roles.test.mjs` checks role marks.
   the dialog is his (the fix for a Reviewer left on two auto-mode prompts).
   TEST: `hc ls --json` shows the Reviewer agent in its own `Reviewer` tab with no `parent`, its workers
   carry its address as `parent`, and every review or preview ask in an Orchestrator turn ends in an
-  `agent_roles.py send reviewer`, never in a preview the Orchestrator started (`bin/agent_roles.test.py`,
-  `hooks/headless-agent-guard.test.py`).
+  `agent_roles.py send reviewer`, never in a preview the Orchestrator started (`bin/agent_roles.test.py`).
 - **DO keep each role to its own topics with Simon (single responsibility).** The Reviewer talks to
   him only about belt items: order line, card, human steps, criticisms, merge words, belt decisions.
   The Orchestrator owns every other topic and every other question to Simon. The Reviewer forwards
@@ -1622,9 +1618,8 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   report.
   Use the visible human login procedure in `references/agent-hosts.md` § Fleet Claude login.
   Keep `space.new {name, folder, machine, argv, focus:false}` only for a space Simon asked for to work
-  in himself; it has no parent, so `hooks/headless-agent-guard.py` denies an agent-typed `space.new` or
-  `tab.new` that starts claude or codex, and `hc run --no-parent` of one, unless the command carries
-  `HERDR_TOP_LEVEL=simon-asked`. Role agents start through `bin/agent_roles.py`, top-level by design. An absolute folder such as `/home/<user>/...` is required, since `~` fails to
+  in himself; it has no parent, so DON'T start claude or codex with an agent-typed `space.new`,
+  `tab.new` or `hc run --no-parent`. Role agents start through `bin/agent_roles.py`, top-level by design. An absolute folder such as `/home/<user>/...` is required, since `~` fails to
   start. Bare `ssh` stays for one-off machine admin: installs, version and config checks. DON'T run an
   audit, build or review through `ssh` or `claude -p`: Simon cannot see or steer it.
   TEST: every dispatched worker appears in `hc ls` with `parent` set to its dispatcher (2026-12-03: the
@@ -1632,7 +1627,7 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   workers did).
 - **DO move a file to another machine with `hc file write --on <machine> <absolute path>`, or pipe it
   into `hc exec -i`**: without `-i`/`--stdin` hc exec hands the program an empty stdin, so a piped or
-  redirected file lands empty with exit 0. `hooks/headless-agent-guard.py` denies the pipe without `-i`.
+  redirected file lands empty with exit 0.
   TEST: a staged file's byte count on the remote matches the local one (the fix for a base64 stage
   through `hc exec` that left an empty file, 2026-12-11).
 - **DO close a space with `space.close {id, confirmed:true}` only once its task is finished**: its PR

@@ -222,8 +222,8 @@ and background loop an agent writes.
 shell functions (the launchers), or with `AGENT_DELEGATED_WORKER=1` in the child's environment (a
 command prefix, or `env={**os.environ, "AGENT_DELEGATED_WORKER": "1"}` in a script). An unmarked child
 counts as one of Simon's sessions: ledger records, a plan, and an unlearned transcript the reaper keeps
-forever. `hooks/headless-agent-guard.py` denies the unmarked forms (the fix for 70 regression probes on
-2026-11-28).
+forever. (The fix for 70 regression probes on
+2026-11-28.)
 
 **DO, in a multi-step command run through the agent's shell tool, chain every dependent step with `&&`,
 or run the whole script inside `bash -c '<script>'` or a script file.** Open a script file or a
@@ -814,9 +814,8 @@ TEST: read each changed user text alone: it says which item and which number. A 
   **DON'T point it at a whole directory** (`dart format lib test`, `prettier .`): it reflows files the task never
   touched, they land in the feature commit, and a "restore formatting" commit plus extra review follows.
   TEST: a feature commit's diff holds no file whose only change is whitespace or reflow outside the task's scope
-  (the fix for four whole-folder format runs, each needing a restore commit). `hooks/formatter-scope-guard.py`
-  is the backstop: it denies a write-mode formatter or auto-fixer aimed at a directory, `.`, a glob or no path,
-  and its deny names the scoped form `dart format $(git diff --name-only --diff-filter=AM <base> -- '*.dart')`.
+  (the fix for four whole-folder format runs, each needing a restore commit). The scoped
+  form: `dart format $(git diff --name-only --diff-filter=AM <base> -- '*.dart')`.
   **DO run a formatter on a touched file only when that file is already formatter-clean on base**
   (the tool's `--check`, `--output=none --set-exit-if-changed` or `--lint` on the base blob passes); on a
   file that is not, keep your own lines formatted by hand (or the tool's range option where it has one:

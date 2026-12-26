@@ -27,28 +27,8 @@
     },
     {
       "type": "command",
-      "command": "$HOME/.agents/hooks/formatter-scope-guard.py",
-      "timeout": 10
-    },
-    {
-      "type": "command",
-      "command": "$HOME/.agents/hooks/check-cache-guard.py",
-      "timeout": 10
-    },
-    {
-      "type": "command",
-      "command": "$HOME/.agents/hooks/headless-agent-guard.py",
-      "timeout": 60
-    },
-    {
-      "type": "command",
       "command": "$HOME/.agents/hooks/view-focus-guard.py",
       "timeout": 60
-    },
-    {
-      "type": "command",
-      "command": "$HOME/.agents/hooks/detached-job-guard.py",
-      "timeout": 10
     },
     {
       "type": "command",

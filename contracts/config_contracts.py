@@ -384,6 +384,7 @@ CONTRACTS: dict[str, dict] = {
             "The nightly job makes one backup of each database on the machine and keeps the newest 7; one database that fails costs the other nothing, and a `config-backup` row counts both (bin/config_db_setup.test.py Alone).",
             "The owner's password comes from a hidden prompt only, reaches the Supabase CLI and psql through their environment, and is stored, printed or passed as an argument nowhere; without a terminal it stops (bin/config_db_setup.test.py).",
             "Agent passwords are random, kept in pgpass at mode 600 and never printed; the database receives a SCRAM verifier.",
+            "A set-up on the home machine makes the first backup, so its own check passes; a server keeps none and its check says SKIP.",
             "A second run changes nothing that is there; on a second machine it names the logins that have a password elsewhere and changes none without --new-passwords.",
             "check prints PASS, FAIL with the fix, or SKIP with the reason per part: files, psql, private and encrypted connection files, logins, live schema against supabase/SCHEMA.md, direct changes refused, public roles, waiting writes, backup age and a trial restore; a profile without a database is SKIP and exit 0.",
             "backup keeps the newest 7 dumps at mode 600 and saves none that is incomplete.",
@@ -2866,13 +2867,13 @@ CONTRACTS: dict[str, dict] = {
     },
     "hooks/mainstream-first-guard.py": {
         "mission": "A tool's adoption and limits are checked when it is chosen, not discovered when it fails.",
-        "purpose": "PreToolUse Edit/Write/MultiEdit and Bash: denies creating a config-repo script under bin/, hooks/ "
-                   "or scripts/ until it holds structured mainstream adoption and maintenance evidence; notes added dependencies, new utilities "
+        "purpose": "PreToolUse Edit/Write/MultiEdit and Bash: refuses nothing; notes a new config-repo script under bin/, hooks/ "
+                   "or scripts/ without structured mainstream adoption and maintenance evidence, added dependencies, new utilities "
                    "in other repos, dropped dependencies and a session's first uncapped heavy test or build run.",
         "criteria": [
             "Require structured adoption and maintenance receipts for declared capabilities. Niche or unmaintained selections fail even with a departure reason; URL-only markers fail. Ship and landing gates reuse this validator.",
-            "A Write that creates a non-test code file under bin/, hooks/ or scripts/ of a path inside .agents is denied "
-            "unless a mainstream: JSON receipt validates; an existing file, a test or a non-code file passes.",
+            "A Write that creates a non-test code file under bin/, hooks/ or scripts/ of a path inside .agents gets a note "
+            "unless a mainstream: JSON receipt validates (bin/config-land-check.py refuses the landing without one); an existing file, a test or a non-code file passes.",
             "The same new file in another repo, a dependency added to package.json, deno.json, pubspec.yaml, Brewfile, "
             "requirements*.txt or pyproject.toml, and an install command naming a package get additionalContext, never a "
             "deny; a version bump, npm ci and pip install -r stay silent.",
@@ -2896,21 +2897,6 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "Every row names our script, its job, the mainstream option, an adoption signal and a verdict of replace, wrap or keep with its reason.",
             "Every cited option has a primary link in the Evidence list; follow-ups name what they need before landing.",
-        ],
-    },
-    "hooks/memory-durability-guard.py": {
-        "mission": "A memory saved in one session never turns a passing state or a one-task instruction into "
-                   "every later session's standing preference.",
-        "purpose": "PreToolUse Edit/Write: denies a write to a ~/.claude/projects/<slug>/memory/*.md file whose "
-                   "fact bin/learning_durability.py classes SITUATIONAL or ONE-OFF, naming the class, deciding "
-                   "words and any durable mechanism.",
-        "criteria": [
-            "Fires only on Write, Edit or MultiEdit to a memory file other than MEMORY.md; judges the description "
-            "plus body of a Write and the new text of an edit.",
-            "The judge sees Simon's own typed messages through bin/typed_messages.py typed_messages, so only "
-            "his words make a fact PERMANENT; no agent-set marker or env var passes the gate.",
-            "Fails open on a malformed payload or any error; hooks/memory-durability-guard.test.py covers deny, "
-            "pass, the index file, a non-memory path and a bad payload with the judge off.",
         ],
     },
     "bin/nightly_landing.py": {
@@ -2971,6 +2957,7 @@ CONTRACTS: dict[str, dict] = {
             "and --permission-prompts none, under caffeinate -i, ended by SIGINT at the time cap.",
             "session-line prints the newest morning summary once, or a STALE line when the job is installed and "
             "the last success is over 3 days old.",
+            "A launchd run counts the commands the guards refused in the last day, by guard, in one `guard-refusals` row.",
             "Writes only under state/, ~/Library/LaunchAgents and, on a remote machine, its own "
             "state/session-learning records; standard library only; keep "
             "bin/nightly_learning.test.py passing under /usr/bin/python3.",
@@ -4245,16 +4232,13 @@ CONTRACTS: dict[str, dict] = {
         ],
     },
     "hooks/foreground-wait-guard.py": {
-        "mission": "The orchestrator never holds the turn on a wait, so Simon's next message is answered at once instead of sitting queued.",
-        "purpose": "PreToolUse Bash: in an orchestrator session, denies a foreground long wait unless run_in_background is true; UserPromptSubmit and PostToolUse Skill mark the session when it takes the orchestrator role.",
+        "mission": "Every hook knows which session holds the Orchestrator's role, and no watcher empties the GitHub limit all agents share.",
+        "purpose": "UserPromptSubmit and PostToolUse Skill mark the session when it takes the orchestrator role; PreToolUse Bash refuses the GitHub watchers that empty the shared request limit, and no other command.",
         "criteria": [
-            "A version look-up (`xcodebuild -version`) is no build. A wait named in a note, a brief or a script being written passes; the same text on its way into a shell is refused (hooks/foreground-wait-guard.test.py).",
             "Marks a session orchestrator when a prompt line starts with the role's slash command or a Skill call loads the role's skill (the skill name is read from contracts/agent_roles.json), or when AGENT_ROLE=orchestrator is in the starting environment; the mark lives at state/agent-role/<session_id>, pruned after 14 days.",
-            "Denies gh run watch, gh pr checks --watch, hc wait, wait_beacon.py run, pr-ci-wait.py without --once, a capacity-queued run, config-land-check.py, a full config suite, a test suite, a build, a --watch flag, a sleep over 10 s, a loop that sleeps and a timeout over 60000 ms, matched only at a command start so a command named in data passes.",
-            "Denies gh run watch, and gh pr checks --watch without an interval of 60 s or more, in EVERY session, worker and subagent and in the background too: they empty the GitHub request limit all agents of the account share. The refusal names bin/pr-ci-wait.py --any and --pr.",
-            "The deny reason names the wait and tells the agent to rerun it with run_in_background: true and end the turn, or hand it to a worker; there is no override.",
-            "A delegated worker (AGENT_DELEGATED_WORKER=1), an Agent-tool subagent (agent_id or agent_type) and an unmarked session pass; fails open on a malformed payload.",
-            "hooks/foreground-wait-guard.test.py and a HOOK_ROUTING case in contracts/routing_scenarios.py pin both directions.",
+            "Denies gh run watch, and gh pr checks --watch without an interval of 60 s or more, in EVERY session, worker and subagent and in the background too: they empty the GitHub request limit all agents of the account share. The refusal names bin/pr-ci-wait.py --any and --pr. A watcher named in a note or a script being written passes.",
+            "A long wait in the foreground passes in every session, the Orchestrator's included (Simon, 26 Dec 2026: \"i think we ... remove the guards because they always slow us\"); rules/process.md § Never go silent on a long wait keeps the rule.",
+            "Fails open on a malformed payload; hooks/foreground-wait-guard.test.py and a HOOK_ROUTING case in contracts/routing_scenarios.py pin it.",
         ],
     },
     "hooks/orchestrator-walk-guard.py": {
@@ -4270,41 +4254,6 @@ CONTRACTS: dict[str, dict] = {
             "PreToolUse `hc send` and SendMessage of any agent: a message over 1,000 characters that names no file, path or link goes out with one note a day per session to point to the text instead, and each leaves a long-message row (bin/agent_door.py by_reference).",
             "PreToolUse SendMessage: a lead's message to its Orchestrator without a report label that needs it now is denied by bin/quiet_reports.py; one with such a label is counted and sent, and takes no kept text out, because no receipt is seen; every other chat pays one read (bin/quiet_reports.test.py).",
             "hooks/orchestrator-walk-guard.test.py and HOOK_ROUTING cases in contracts/routing_scenarios.py pin both directions; fails open on a malformed payload.",
-        ],
-    },
-    "hooks/detached-job-guard.py": {
-        "mission": "Every background job Claude starts wakes the session when it ends, so Simon is never left waiting on a promised report that nothing will trigger.",
-        "purpose": "PreToolUse: denies a Bash call that detaches a job with `&`, nohup, disown, setsid or a backgrounded subshell.",
-        "criteria": [
-            "Denies a command ended by a single `&` or led (after wrappers) by nohup, disown or setsid, at the top level, inside sh/bash -c, eval, a subshell or $(...).",
-            "Allows `&&`, redirects (2>&1, &>file, >&2), quoted and heredoc text, the start_new_session detached launcher, and a call that runs `wait` after its `&` jobs.",
-            "The deny reason names run_in_background: true and the launcher plus a Monitor, and references/dev-server-hygiene.md § Waiting on a background job; fails open on a malformed payload; no override.",
-            "On a run_in_background call, denies a shell until/while loop that sleeps with no bound (no timeout/gtimeout wrapper, $SECONDS or date +%s deadline, or numeric -lt/-le/-gt/-ge test), and any such loop that waits on pgrep -f; a foreground call, a bounded loop and a loop inside a heredoc a program reads pass.",
-            "hooks/detached-job-guard.test.py and HOOK_ROUTING cases in contracts/routing_scenarios.py pin both directions.",
-        ],
-    },
-    "hooks/formatter-scope-guard.py": {
-        "mission": "A formatter or auto-fixer run never reflows files outside the change it belongs to.",
-        "purpose": "PreToolUse: denies a write-mode formatter or auto-fixer run aimed at a directory, `.`, a glob, a tree lister's output or no path.",
-        "criteria": [
-            "Judges dart format, flutter format, dart fix --apply, prettier --write/-w, black, ruff format, "
-            "ruff check --fix/--fix-only, gofmt -w, swiftformat, ktlint -F/--format and eslint --fix, also "
-            "behind npx, pnpm/yarn exec, uv/poetry run, python -m and fvm.",
-            "Denies a path argument that is a directory relative to the payload cwd (a cd earlier in the "
-            "chain counts), `.`, a trailing slash or a name with no extension that is not a file; a glob; "
-            "find, fd, ls, tree, git ls-files or rg --files feeding it through xargs or $(...); and no path "
-            "unless stdin feeds it.",
-            "Allows explicit files (dart format lib/a.dart test/b_test.dart), option values (-l 100, "
-            "--select E,F), $(git diff --name-only ...), git diff piped to xargs, $VAR words, check-only "
-            "modes (dart format --output=none --set-exit-if-changed, prettier --check, black --check, "
-            "ruff check without --fix, gofmt -l, swiftformat --lint) and help/version flags.",
-            "Judges what the shell runs through hooks/secret-echo-guard.py's parser: sh/bash -c, eval, "
-            "timeout and env prefixes, &&, ; and pipes; echo, grep, a quoted string or a heredoc naming a "
-            "command never fires.",
-            "The deny reason names references/code-best-practices.md § Scope discipline and the fix "
-            "`dart format $(git diff --name-only --diff-filter=AM <base> -- '*.dart')` in the tool's own "
-            "form. No override; fails open on a malformed payload.",
-            "hooks/formatter-scope-guard.test.py and HOOK_ROUTING cases in contracts/routing_scenarios.py pin both directions.",
         ],
     },
     "bin/config_branches.py": {
@@ -4471,22 +4420,6 @@ CONTRACTS: dict[str, dict] = {
             "Holds a new recommendation to adopt a GitHub repo without a refutation read of it and a verify-skill run in the last 6 h; a descriptive 'issue tracker' search is no refutation (item 4).",
             "A step he already has is not new: an earlier ask in the session holds 60% of its content words and every PR or ticket number in it, a bare pointer names an open ask (still Q3 to Q7, two merges still need a yes), or he said he does it himself; a new act after such words is held (test_a_repeated_step_passes_and_a_new_one_is_held).",
             "A repeated pending ask, a fenced brief, a guess: line, a report that a step was dropped, Stop retries, delegated workers and an unreadable transcript all pass (answer_verification.test.py controls).",
-        ],
-    },
-    "hooks/check-cache-guard.py": {
-        "mission": "No turn is spent polling a background task or rerunning a check whose answer cannot have changed.",
-        "purpose": "Bash PreToolUse and PostToolUse: denies a loop polling a background task's output file and a check rerun on identical inputs after a completed run in the same session.",
-        "criteria": [
-            "A check that passed in any chat or folder of the machine on the same content, base and settings is refused for a day, a money or access check never; an end that proves no pass (a pipe, a list, a failure) is never shared (hooks/check-cache-guard.test.py).",
-            "A run the machine refused for load is no finished check, and a test file named by `hc file` or in a written text is no check (hooks/check-cache-guard.test.py).",
-            "Keys a check by command segment, cd target, repo HEAD and the hash of the working-tree diff plus untracked file contents; any edit makes a new key.",
-            "Records a key as done only in PostToolUse for an uninterrupted foreground run, so an interrupted, killed, refused or background run never blocks its rerun; stateful checks (browser, simulator, e2e) are never cached.",
-            "Uses bin/kpi.py's check_segments, is_poll and STATEFUL, so reading or naming a test file is no check and the guard and the KPI metric agree.",
-            "AGENT_RERUN_OK=1 reruns a flaky check; a single read of an output file and a sleep with no task output pass.",
-            "is_poll judges only code the shell runs: a heredoc body a program reads (python -, cat > file) is data, "
-            "so a loop written in it passes, while a heredoc a shell reads and a loop outside the heredoc still deny "
-            "(bin/kpi.test.py heredoc cases).",
-            "Fails open outside a repo or on any error; state is per session under state/check-cache, pruned after 2 days.",
         ],
     },
     "hooks/config-branch-gate.py": {
@@ -5004,26 +4937,6 @@ CONTRACTS: dict[str, dict] = {
             "Keep a dead or interrupted holder visible for explicit inspection; never auto-reap another session's claim.",
             "Expand every array that can be empty as ${ARR[@]+\"${ARR[@]}\"}; macOS /bin/bash 3.2 treats a bare empty \"${ARR[@]}\" as unbound under set -u.",
             "Use an isolated state root in offline tests and boot no simulator.",
-        ],
-    },
-    "hooks/headless-agent-guard.py": {
-        "mission": "Every headless claude or codex session an agent starts is recorded as a worker, so none is counted as one of Simon's sessions or left behind unlearned.",
-        "purpose": "PreToolUse Bash guard: denies a command that reaches the claude/codex binary in print or exec "
-                   "mode outside the launcher function, or runs a script that spawns one, unless "
-                   "AGENT_DELEGATED_WORKER is set; an hc run that would start a role agent as the caller's child; "
-                   "an agent launch with no Herdr parent; and a pipe or redirect into hc exec without -i/--stdin, "
-                   "which hc exec would drop.",
-        "criteria": [
-            "A script that a one-line command only reads or removes does not run, a role skill counts in the `hc run` itself or in a brief it reads, and a launch named in a written text is text (hooks/headless-agent-guard.test.py).",
-            "Denies `hc exec`, `hc put` and `hc file` to a machine Simon ruled out (registry runs none), by either of its names and through a shell loop that names it; passes other machines, hc send and hc ls (hooks/headless-agent-guard.test.py).",
-            "Denies text piped or redirected into `hc exec` without `-i`/`--stdin` (the program would read an empty stdin and a staged file lands empty) and passes `hc exec -i`, `--stdin`, an hc exec piped onward and a program's own -i flag (hooks/headless-agent-guard.test.py).",
-            "Fires on wrapper or path forms (timeout, env, command, xargs, an absolute path) and on a script whose "
-            "text spawns claude -p/--print or codex exec in an argv list, a shell string or a command line.",
-            "Passes the plain `claude -p` launcher function, the marker in the command or script, the launchers by "
-            "path, scripts under this config's bin/, and text that only mentions the words.",
-            "Fails open on a malformed payload.",
-            "Denies hc run of a role agent (a --name or role= label naming a role with a space, a template named for it, or a brief naming its skill) and points to agent_roles.py send; passes task workers and the helper itself.",
-            "Denies a parentless agent launch (herdr-app do space.new or tab.new whose argv starts claude or codex, and hc run --no-parent of one) and points to worker_launch.py, so every agent-launched terminal nests under its launcher in Herdr; passes hc run without --no-parent, worker_launch.py, shell-only spaces and HERDR_TOP_LEVEL=simon-asked.",
         ],
     },
     "hooks/merge-record-guard.py": {

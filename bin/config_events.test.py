@@ -189,7 +189,7 @@ def main() -> int:
         (counted / "watermarks.json").write_text(json.dumps({"files": {"t": {"r": {"2026-12-11": {"hooks/bash-guards.sh": 3, "hooks/bash-after.sh": 2}}}}}))
         runs = ce.hook_runs(state=counted)
         check("a run before and a run after a command count for the parts each one starts", (runs["hooks/secret-echo-guard.py"][0],
-              runs["bin/decision_ledger.py"][0], runs["hooks/check-cache-guard.py"][0]) == (3, 2, 5), runs)
+              runs["bin/decision_ledger.py"][0], runs["hooks/connector-first-guard.py"][0]) == (3, 2, 5), runs)
         check("query filters kind and since", len(ce.query("mcp_failed", ce.parse_ts(ts(5)) - 1, state)) == 1
               and ce.query("mcp_failed", ce.parse_ts(ts(5)) + 1, state) == [])
         n1 = len(ev)

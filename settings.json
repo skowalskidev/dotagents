@@ -120,11 +120,6 @@
           },
           {
             "type": "command",
-            "command": "$HOME/.agents/hooks/memory-durability-guard.py",
-            "timeout": 15
-          },
-          {
-            "type": "command",
             "command": "$HOME/.agents/hooks/mainstream-first-guard.py",
             "timeout": 5
           }

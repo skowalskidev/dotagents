@@ -80,7 +80,7 @@ QUOTED = re.compile(r"\"[^\"]*\"|'[^']*'")
 
 def check_segments(cmd):
     """The segments of a shell command that run a check (not read or name one), with the cd in effect.
-    The one parser both bin/kpi.py and hooks/check-cache-guard.py use."""
+    The one parser of the counts below."""
     out, cwd = [], ""
     for raw in SEGMENT.split(SUBSTITUTION.sub("\n", executed(cmd))):
         seg = ENV_PREFIX.sub("", raw.strip().rstrip(")").strip())

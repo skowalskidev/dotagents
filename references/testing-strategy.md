@@ -160,8 +160,7 @@ one `bin/phone_preview.py` call in the same turn, under 2 minutes, no worker rel
 2. Run once, on the final edit (§ Verify once, at convergence): the test file covering the changed
    code, its callers' tests when the changed code is shared (`git grep -l` its exports), and the
    project's gate list for the touched files (typecheck, lint, i18n: § Defects first).
-   With no test covering it, add the one the change needs. An identical rerun is refused by
-   `hooks/check-cache-guard.py`.
+   With no test covering it, add the one the change needs. DON'T rerun it on identical inputs.
 3. Commit; push when it backs a PR, then record the Light gate (its receipts carry across follow-up
    pushes, § Follow-up pushes and waivers).
 4. Reconcile one verdict line per ask and hand back in a few lines; a visible change carries its

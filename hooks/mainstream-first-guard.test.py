@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Both directions for hooks/mainstream-first-guard.py, driven the way the harness drives it (JSON on stdin).
 
-Denies: a new config-repo utility with no `mainstream:` line. Notes: a new utility elsewhere, an added
+It refuses nothing. Notes: a new utility with no `mainstream:` line (a config-repo one names the receipt), a new utility elsewhere, an added
 or dropped dependency (manifest edit or install/remove command, pubspec.yaml included), the first uncapped heavy run of a session. Silent: the
 marked utility, tests, an edit to an existing script, unchanged manifests, a capped run, the second run,
 `npm ci`, `pip install -r`, and a malformed payload.
@@ -202,17 +202,17 @@ def main() -> int:
                                            "  json_annotation: ^4.9.0\ndev_dependencies:\n  test: any\n")
         w = lambda path, content: {"tool_name": "Write", "tool_input": {"file_path": str(path), "content": content}}
 
-        expect("new config utility, no marker", run(w(cfg / "retry.py", "import time\n")), "deny", "mainstream:")
-        expect("new config hook, no marker", run(w(Path(td) / ".agents/hooks/x-guard.py", "x")), "deny")
+        expect("new config utility, no marker", run(w(cfg / "retry.py", "import time\n")), "note", "mainstream:")
+        expect("new config hook, no marker", run(w(Path(td) / ".agents/hooks/x-guard.py", "x")), "note")
         expect("marker with link", run(w(cfg / "retry.py",
                "# mainstream: "+json.dumps(receipt())+"\n")), "silent")
-        expect("URL-only marker does not prove adoption",run(w(cfg / "retry.py", "# mainstream: unknown, https://example.test/\n")),"deny")
+        expect("URL-only marker does not prove adoption",run(w(cfg / "retry.py", "# mainstream: unknown, https://example.test/\n")),"note")
         low=receipt(adoption=dict(kind='stars',value=23,source='https://github.com/example/fixture'))
-        expect("niche selected option refused",run(w(cfg / "retry.py", "# mainstream: "+json.dumps(low))),"deny")
+        expect("niche selected option asked about",run(w(cfg / "retry.py", "# mainstream: "+json.dumps(low))),"note")
         departure=receipt(selected='tiny rewrite',reason='looks faster',selected_evidence=low)
-        expect("departure reason cannot permit niche",run(w(cfg / "retry.py", "# mainstream: "+json.dumps(departure))),"deny")
+        expect("departure reason cannot silence a niche one",run(w(cfg / "retry.py", "# mainstream: "+json.dumps(departure))),"note")
         old=receipt(maintenance=dict(event='maintainer release event',at=(date.today()-timedelta(days=366)).isoformat(),source='https://example.test/releases'))
-        expect("unmaintained option refused",run(w(cfg / "retry.py", "# mainstream: "+json.dumps(old))),"deny")
+        expect("unmaintained option asked about",run(w(cfg / "retry.py", "# mainstream: "+json.dumps(old))),"note")
         for value,allowed in ((999,False),(1000,True),(float('inf'),False),(float('nan'),False)):
             record=receipt(option='fixture',selected='fixture',adoption=dict(kind='stars',value=value,source='https://github.com/example/fixture'),maintenance=dict(event='maintainer release event',at=date.today().isoformat(),source='https://github.com/example/fixture/releases'))
             if bool(guard.validate_capability(record))==allowed: FAILS.append('star floor incorrect')
@@ -236,7 +236,7 @@ def main() -> int:
             ranges=[call.args[0][-1] for call in read.call_args_list[1:]]
             if ranges!=['a'*40+'..'+'b'*40,'b'*40+'..'+'c'*40] or not all(u['mainstream_checked'] for u in units):
                 FAILS.append('direct native pushes lost their independent feature range boundaries')
-        expect("marker without link", run(w(cfg / "retry.py", "# mainstream: none\n")), "deny")
+        expect("marker without link", run(w(cfg / "retry.py", "# mainstream: none\n")), "note")
         expect("test file", run(w(cfg / "retry.test.py", "x")), "silent")
         expect("existing script rewrite", run(w(cfg / "old.py", "print(2)\n")), "silent")
         expect("non-code file", run(w(cfg / "notes.md", "x")), "silent")

@@ -770,8 +770,8 @@ You run unattended at night for Simon. Nobody answers questions. Read this whole
 
 
 def agent_command(prompt_file: Path) -> list:
-    """caffeinate -i keeps the Mac from idle-sleeping mid-run; claude-launch.py is the sanctioned launcher
-    (hooks/headless-agent-guard.py). Auto mode reviews each action; nothing can wait on a prompt."""
+    """caffeinate -i keeps the Mac from idle-sleeping mid-run; claude-launch.py is the sanctioned launcher.
+    Auto mode reviews each action; nothing can wait on a prompt."""
     return ["/usr/bin/caffeinate", "-i", str(CODE / "bin" / "claude-launch.py"), "-p",
             f"Read {prompt_file} and follow it exactly.", "--permission-mode", "auto",
             "--permission-prompts", "none", "--output-format", "json"]
@@ -951,6 +951,21 @@ def database_backup() -> str:
         return f"failed: {type(exc).__name__}"
 
 
+def refusals() -> str:
+    """How many commands the guards refused in the last day, by guard: a guard that slows the work shows here (Simon, 26 Dec 2026)."""
+    try:
+        import collections
+        import config_events
+        import orchestrator_log
+        config_events.update(budget_s=60)
+        by = collections.Counter(Path(e["component"]).stem for e in config_events.query("hook_block", now() - 86400)
+                                 if e.get("hook_event") == "PreToolUse")
+        orchestrator_log.signal("guard-refusals", refused=sum(by.values()), by=dict(by.most_common(5)))
+        return f"{sum(by.values())} in a day" + "".join(f", {name} {n}" for name, n in by.most_common(3))
+    except Exception as exc:  # noqa: BLE001 - side work never stops the learning run
+        return f"failed: {type(exc).__name__}"
+
+
 def day_kpi() -> str:
     """Yesterday's ten numbers per long chat, once a night at low priority (KPIS.md 10; bin/kpi.py day --record)."""
     try:
@@ -1040,6 +1055,7 @@ def run(trigger: str = "manual", catch_up: bool = False, dry_run: bool = False, 
         print(f"models kpi: {models_kpi()}")
         print(f"what Simon would notice: {noticed_kpi()}")
         print(f"orchestrator day: {orchestrator_kpi()}")
+        print(f"commands the guards refused: {refusals()}")
         print(f"ten numbers per long chat: {day_kpi()}")
     return code
 

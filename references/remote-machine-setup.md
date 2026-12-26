@@ -319,7 +319,7 @@ TEST: 70 s after a logout with no key pressed, `cat /sys/class/drm/card*-eDP-1/d
   in Herdr's Agents sidebar. An absolute folder is required: `~/...` fails with "cannot start sh".
   DON'T start an agent with `herdr-app do space.new`: a space's terminal has `parent: null`, so it lands
   as a top-level row (the fix for "verify asus (server)", 2026-12-11, which sat under Working, then
-  Done, instead of under the Orchestrator; `hooks/headless-agent-guard.py` denies it).
+  Done, instead of under the Orchestrator).
 - **DO read the new terminal's screen before sending the task** (`hc read <name>/t<N>`): a new
   folder shows the folder-trust prompt and a repo with project MCP servers shows the MCP prompt.
   Answer both, then `hc send` the task; resend it when the prompts swallowed it.
