@@ -1036,6 +1036,8 @@ def run(trigger: str = "manual", catch_up: bool = False, dry_run: bool = False, 
         if os.environ.get("AGENT_DEPS_UPDATE") != "off":
             import deps_update  # the tools and repos the config builds on; never raises
             print("deps update: " + deps_update.nightly())
+            import machine_needs  # the same tools on every other machine; never raises
+            print("machine needs: " + machine_needs.nightly())
     if trigger == "launchd" and not dry_run and os.environ.get("AGENT_MACHINE_HEALTH") != "off":
         try:
             import machine_health
@@ -1202,7 +1204,8 @@ def session_line() -> str:
             return f"NIGHTLY LEARNING: {lines[0] if lines else 'ran'} Full: {SUMMARY}"
         try:
             import deps_update
-            deps = deps_update.repair_line()
+            import machine_needs
+            deps = deps_update.repair_line() or machine_needs.session_line()
         except Exception:  # noqa: BLE001 - side work never hides the learning line
             deps = ""
         if deps:

@@ -568,6 +568,9 @@ before invoking `xcrun`, so ordinary web admission needs no macOS probe or confi
 simulator run or claim on an incapable host stops with the capability reason and Mac handoff.
 TEST: `bin/local-capacity.test.py` `PlatformProbeTests` admits Linux web work without `xcrun`, rejects
 Linux simulator work and still probes simulator state on a capable Mac.
+- **DO run `python3 ~/.agents/bin/machine_needs.py fill <machine>` from the home machine once the box is registered,** and end its set-up on a
+  `check` that names nothing: it links the programs an agent's shell cannot find, fetches the test database image and the browsers, and brings Codex to
+  the release that the home machine runs. The nightly job repeats it. TEST: the check prints only "every machine has all it needs" and the Mac-only list.
 - **DO install `dotfiles/apt-packages.txt` on every Linux box** (the Brewfile's Linux counterpart: `ruby`,
   `python3-pil`, `ffmpeg`, `zsh`, `bubblewrap`, each with the criterion it serves):
   `sudo apt-get install -y $(sed 's/#.*//' ~/.agents/dotfiles/apt-packages.txt)`. `dotfiles/cloud-setup.sh`

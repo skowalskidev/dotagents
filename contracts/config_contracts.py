@@ -158,6 +158,18 @@ CONTRACTS: dict[str, dict] = {
             "bin/deps_update.test.py runs offline with a fake brew, gh and git; bin/nightly_learning.test.py sets AGENT_DEPS_UPDATE=off so no fixture upgrades the host.",
         ],
     },
+    "bin/machine_needs.py": {
+        "mission": "Any task can run on any registered Linux machine, because each one holds the same tools.",
+        "purpose": "One list of what a machine needs, by kind of work, and one pass that installs it and names the rest.",
+        "criteria": [
+            "NEEDS is the one list; the packages, the database image and the Codex release come from the file or machine that owns them (bin/machine_needs.py).",
+            "check changes nothing on any machine; fill installs programs' links, packages, the image, browsers and Codex where no password is needed (bin/machine_needs.test.py Script).",
+            "A step behind a password is named with its one command, a live Codex waits for the next night, and a release that does not run goes back to the one before.",
+            "What only a Mac can do stands in MAC_ONLY and is never called missing; a machine that Simon ruled out or put to sleep is not contacted.",
+            "The nightly run on the home machine leaves one machine-needs row per machine, and a chat start tells each gap once.",
+            "A server that got something new is asked again for each criterion it had left to the Mac (retry_gaps).",
+        ],
+    },
     "bin/herdr_update.py": {
         "mission": "Herdr stays current on every machine without interrupting Simon's active workers.",
         "purpose": "One bounded stable-release update pass on existing nightly and cleanup schedules.",

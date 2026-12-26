@@ -278,6 +278,10 @@ Simon's words, 2026-12-26: "fix the [config] so that it upgrades things automati
 passed before the upgrade fails after it. `deps_update.py repairs` lists them, for the nightly agent and at session start.
 EXAMPLE: a release removed two subcommands nobody here calls: it goes in the same night.
 TEST: no session start asks Simon about a version; `deps_update.py keep <name>` stays his own way to skip one release.
+**DO keep every machine complete through the one list in `bin/machine_needs.py`,** run by the same nightly start: add there what a kind of work
+needs, never on one machine by hand. It installs what needs no password and names the rest once.
+Simon's words, 2026-12-26: "such that there is no time wasted because of some resources being on one machine and not all of them."
+TEST: `machine_needs.py check` names nothing but steps that need his password.
 
 **Scheduler:** a launchd LaunchAgent, `com.agents.nightly-learning`, installed by `python3
 ~/.agents/bin/nightly_learning.py install`, with `StartCalendarInterval` 03:30 local plus `RunAtLoad`.
