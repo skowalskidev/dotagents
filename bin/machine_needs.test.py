@@ -81,7 +81,7 @@ class Script(unittest.TestCase):
             got = run(True, "docker")
             self.assertEqual((got["packages"][0], got["image"][0], got["timer"][0]), ("lacks", "failed", "lacks"))
             self.assertIn("2 packages, needs a password: sudo apt-get install -y liba libb", got["packages"][1])
-            self.assertIn("only Simon", got["timer"][1])
+            self.assertIn("next hourly pass", got["timer"][1])
         with machine(timer="", ready=True) as (_, run):
             self.assertEqual(run(True)["timer"][0], "ok", "a machine without the timer lacks nothing")
 
