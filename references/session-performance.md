@@ -268,6 +268,11 @@ nights or weeks from a bookmark, does nothing when nothing durable turns up, and
 itself. That ask is the authorization for the ONE persistent job this config installs; every other
 daemon still needs his yes (`rules/process.md` § Clean up after yourself).
 
+**Login:** config work spends the login of the config's own profile and no other: the nightly agent, its quota stop and the rule reading
+start on it and read that login's chats. A chat on another login saves its lessons itself when it closes. TEST: the nightly
+agent's environment names that login's folder (the fix for a nightly run that a work subscription paid for).
+Simon's words, 2026-12-27: "remember that this machine's quota is for the config parts".
+
 **Dependencies:** the same start runs `bin/deps_update.py nightly` (no second job): every tool or repo the
 config adopts is recorded in its existing manifest (`dotfiles/Brewfile`, the PACKS list in
 `bin/install-third-party-skills.sh`, or a `<name>_version=X  # deps: github <owner>/<repo>` pin), then kept on

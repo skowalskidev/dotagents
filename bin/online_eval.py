@@ -645,7 +645,7 @@ def prune(now):
             path.unlink(missing_ok=True)
 
 
-def run(day=None, n=SAMPLE, root=None, dry=False, model=None, now=None):
+def run(day=None, n=SAMPLE, root=None, dry=False, model=None, now=None, folders=None):
     """One reading of one day. Always returns its row; a night that could not be read says why."""
     now = now or time.time()
     day = day or shift(date_of(now), -1)
@@ -663,7 +663,7 @@ def run(day=None, n=SAMPLE, root=None, dry=False, model=None, now=None):
         try:
             row["error"] = "stopped half way twice" if not dry and tries > 2 else blocked()
             if not row["error"]:
-                read_day(day, min(n, SAMPLE), [str(root)] if root else roots(now), model or auditor.model, now, row)
+                read_day(day, min(n, SAMPLE), [str(root)] if root else roots(now) if folders is None else folders, model or auditor.model, now, row)
         except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError, subprocess.SubprocessError, sqlite3.Error) as e:
             row["error"] = f"{type(e).__name__}: {e}"[:300]
         keep(row)
@@ -693,13 +693,21 @@ def line(row):
             + (f"; rows not decided: {row['rows_error']}" if row.get("rows_error") else "") + (" (dry)" if row.get("dry") else ""))
 
 
+def own_folders(now):
+    """The folders the config's own login may read. The run that starts by itself spends that login alone (Simon, 27 Dec 2026); a
+    project of another login is read when somebody there runs `online_eval.py run --root <its checkout>`."""
+    own = profile_for(str(ask_audit.CONFIG))
+    return [r for r in roots(now) if profile_for(r) == own] if boundaries.login_home(own, "claude") else None
+
+
 def nightly(model=None, now=None):
     """Yesterday, once; a day whose reading died half way is read first, once more."""
     now = now or time.time()
+    folders = own_folders(now)
     day = shift(date_of(now), -1)
     left = started().get("day")
-    said = [line(run(left, model=model, now=now))] if left and left != day else []
-    said.append(f"{day}: already read" if (by_day().get(day) or {}).get("ok") else line(run(day, model=model, now=now)))
+    said = [line(run(left, model=model, now=now, folders=folders))] if left and left != day else []
+    said.append(f"{day}: already read" if (by_day().get(day) or {}).get("ok") else line(run(day, model=model, now=now, folders=folders)))
     return "; ".join(said)
 
 

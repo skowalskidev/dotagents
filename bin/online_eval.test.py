@@ -233,6 +233,15 @@ class Reading(Case):
         self.assertEqual({(home, "blue button" in t, "app login page" in t) for home, t in calls},
                          {(self.personal, True, False), (None, False, True)})
 
+    def test_the_run_by_itself_spends_the_configs_login_alone(self):
+        self.chat()
+        self.project()
+        calls, full = [], answering({"first-lines-answer": "yes"})
+        noting = lambda s, t, tier=None: (calls.append((os.environ.get("CLAUDE_CONFIG_DIR"), "app login page" in t)), full(s, t, tier))[1]  # noqa: E731
+        said = online_eval.nightly(model=noting, now=NIGHT)
+        self.assertIn("1 excerpts", said)
+        self.assertEqual(set(calls), {(self.personal, False)})
+
     def test_a_login_that_cannot_be_held_reads_nothing_of_that_folder(self):
         self.chat()
         self.project()

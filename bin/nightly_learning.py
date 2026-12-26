@@ -158,8 +158,34 @@ LESSON_GLOBS = (".agents/.claude/worktrees/*/.context/config-lessons.md",
                 ".agents/state/config-health.md", ".agents/state/outcome-lessons.md")  # bin/config_health.py: parts broken right now
 
 
+def own_login() -> tuple:
+    """(profile, folder) of the Claude login that pays for config work: the one of the profile this config belongs to. The folder is ""
+    where that is the default login, and then every source of this machine is read as before."""
+    import boundaries
+    try:
+        profile = boundaries.profile_of(boundaries.origin(str(AGENTS)), str(AGENTS)) or ""
+        return profile, boundaries.login_home(profile, "claude") if profile else ""
+    except (OSError, ValueError, KeyError):
+        return "", ""
+
+
+def agent_env() -> dict:
+    """The environment of an agent the config starts by itself. Without the login a work subscription paid for it: 27 Dec 2026."""
+    env = {**os.environ, "AGENT_DELEGATED_WORKER": "1", "AGENT_NIGHTLY_LEARNING": "1", "PATH": PATH}
+    env.pop("CLAUDE_CONFIG_DIR", None)
+    folder = own_login()[1]
+    return {**env, "CLAUDE_CONFIG_DIR": folder} if folder else env
+
+
 def source_files() -> dict:
-    """{source: [Path]} for every evidence source this machine can read now."""
+    """{source: [Path]} for every evidence source this machine can read now. A config with a login of its own reads the chats of that
+    login and the lessons of its own folders: what another login's chats taught, each of them saves itself when it closes."""
+    profile, folder = own_login()
+    if folder:
+        import boundaries
+        lessons = [p for g in LESSON_GLOBS for p in _files(str(HOME / g))]
+        return {"claude-local": _files(f"{folder}/projects/*/*.jsonl"),
+                "config-lessons": [p for p in lessons if boundaries.profile_of(boundaries.origin(str(p.parent.parent)), str(p.parent.parent)) == profile]}
     out = {
         "claude-local": _files(str(HOME / ".claude/projects/*/*.jsonl")),
         "codex-local": _files(str(HOME / ".codex/sessions/**/*.jsonl")),
@@ -784,9 +810,8 @@ def run_agent(run_dir: Path, manifest: dict) -> dict:
     prompt.write_text(PROMPT.format(run_id=run_id, proposals=PROPOSALS, manifest=run_dir / "manifest.json",
                                     run_dir=run_dir, chunks=manifest["chunks"], tokens=manifest["tokens"],
                                     result=result))
-    env = {**os.environ, "AGENT_DELEGATED_WORKER": "1", "AGENT_NIGHTLY_LEARNING": "1", "PATH": PATH}
     with (run_dir / "agent.log").open("w") as log:
-        proc = subprocess.Popen(agent_command(prompt), cwd=str(AGENTS), env=env, stdout=log,
+        proc = subprocess.Popen(agent_command(prompt), cwd=str(AGENTS), env=agent_env(), stdout=log,
                                 stderr=subprocess.STDOUT, start_new_session=True)
         try:
             code = proc.wait(timeout=manifest["caps"]["seconds"])
@@ -1026,7 +1051,7 @@ def quota_soft_stop() -> str:
         sys.path.insert(0, str(CODE / "bin"))
         import quota_resume  # noqa: PLC0415
         os.environ["AGENT_HOME"] = str(AGENTS)
-        hit = quota_resume.soft_stop("claude")
+        hit = quota_resume.soft_stop("claude", folder=own_login()[1])
     except Exception:  # noqa: BLE001 - never block the run on a reading error
         return ""
     finally:
