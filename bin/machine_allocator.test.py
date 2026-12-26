@@ -335,6 +335,20 @@ class SleepQuiet(unittest.TestCase):
         return alloc.apply_sleep_order(dict(quiet=True, until=None, ordered_at=at, event_id='sleep-'+str(at)), self.fleet, self.aliases,
                                        push=lambda *a, **kw: delivered)
 
+    def test_the_end_of_an_order_runs_the_cleanup_pass_once_the_machine_knows(self):
+        with mock.patch.object(alloc, 'kick_cleanup') as kick:
+            self.sleep()
+            alloc.apply_sleep_order(dict(quiet=False, ordered_at=102, event_id='awake'), self.fleet, self.aliases, push=lambda *a, **kw: False)
+            kick.assert_not_called()
+            with mock.patch.object(alloc, 'push_hold', return_value=True):
+                alloc.retry_quiet_delivery(self.fleet)
+            kick.assert_called_once_with('Wake')
+            kick.reset_mock()
+            self.sleep(at=103)
+            kick.assert_not_called()
+            alloc.apply_sleep_order(dict(quiet=False, ordered_at=104, event_id='awake-again'), self.fleet, self.aliases, push=lambda *a, **kw: True)
+            kick.assert_called_once_with('Wake')
+
     def test_quiet_admission(self):
         order, delivered = self.sleep(delivered=False)
         self.assertFalse(delivered)

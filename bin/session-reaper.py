@@ -22,6 +22,9 @@ trigger also starts the same one-shot sweep over ssh on every remote machine in 
 A merge queue lands the PR minutes after the command: when the named PR is still OPEN after the first pass,
 the run waits ONCE (`AGENT_SESSION_REAPER_MERGE_LAG`, 900 s) and sweeps again, then triggers the remotes.
 
+The Linux timer is part of the net, so the net watches it: a `run` or `tick` starts it again when it is enabled,
+stopped and equal to `timer_units()`, unless the machine is ruled out or quiet on a sleep order (`heal_timer`).
+
 A sweep removes ONLY:
   1. an ordinary git worktree of that repo (never the main checkout or the session's own checkout)
      that passes EVERY gate:
@@ -211,14 +214,14 @@ def worktrees(root: str) -> list:
 
 
 def cwd_snapshot():
-    """Every process cwd, or None when lsof is unavailable (then nothing is removed)."""
+    """Every process cwd, or None when lsof is unavailable or named none, not even our own (then nothing is removed)."""
     try:
         r = subprocess.run(["lsof", "-nP", "-d", "cwd", "-Fn"], capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if r.returncode not in (0, 1):
         return None
-    return {os.path.realpath(line[1:]) for line in r.stdout.splitlines() if line.startswith("n/")}
+    return {os.path.realpath(line[1:]) for line in r.stdout.splitlines() if line.startswith("n/")} or None
 
 
 def inside(child: str, parent: str) -> bool:
@@ -604,6 +607,10 @@ def judge(wt: dict, ctx: dict) -> str:
     why = state_retention.media_blocks(Path(path), "MERGED" in proven)
     if why:
         return why
+    import ended_sessions
+    for repo in ended_sessions.checkouts(path):  # a clone at any depth, build folders included, goes with the worktree
+        if os.path.realpath(repo) != real and (why := ended_sessions.unsaved(repo)):
+            return f"{os.path.relpath(repo, path)} holds {why}"
     sids, _ = sessions_in(path)
     left = unlearned(sids, path)
     if left and not proven:
@@ -645,11 +652,11 @@ def remove(wt: dict, ctx: dict) -> str:
         archive_ledger(path)
         if not archive_local_files(path, wt.get("archive") or []):
             return "local-file archive failed"
-        try:
-            import state_retention
-            state_retention.archive_context(Path(path), Path(ctx["root"]))
-        except Exception:  # noqa: BLE001 - an unarchived .context keeps the worktree
-            return ".context archive failed"
+    try:
+        import state_retention
+        state_retention.archive_context(Path(path), Path(ctx["root"]))
+    except Exception:  # noqa: BLE001 - an unarchived .context keeps the worktree
+        return ".context archive failed"
     if wt.get("stale_lock"):
         now_lock = next((w.get("locked") for w in worktrees(ctx["root"])
                          if os.path.realpath(w.get("worktree", "")) == os.path.realpath(path)), None)
@@ -2948,6 +2955,77 @@ def install_timer() -> str:
     return f"installed {UNIT}.timer (every {TIMER_MINUTES} min)"
 
 
+def asleep_here() -> bool:
+    """True while this machine is quiet on his sleep order: the copy the home machine pushed beside the heavy hold, or
+    this machine's own registry row. One that is there and cannot be read counts as quiet."""
+    try:
+        import machine_allocator
+        orders = [machine_allocator.read_quiet(machine_allocator.heavy_hold_file().with_name("sleep-order.json"))]
+        orders += [m.get("_quiet_order") for m in machine_allocator.read_registry().get("machines", []) if m.get("local")]
+        return any(machine_allocator.quiet_active(o) for o in orders)
+    except Exception:  # noqa: BLE001 - what he ordered is unknown, so nothing is started
+        return True
+
+
+def timer_state() -> dict:
+    """The cleanup timer this config installed, read and never changed: {"state", "why"}. state is running, stopped
+    (enabled, not running, the installed units equal timer_units()), changed (the same, but a unit differs, so nothing
+    starts it), skip (not ours to start now) or unknown (systemd gave no answer)."""
+    def said(state, why=""):
+        return {"state": state, "why": why}
+    if sys.platform == "darwin" and "AGENT_SYSTEMD_USER_DIR" not in os.environ:
+        return said("skip", "macOS has no systemd timer")
+    if not (SYSTEMD_DIR / f"{UNIT}.timer").is_file():
+        return said("skip", "the cleanup timer is not installed here")
+    if ruled_out_here():
+        return said("skip", "this machine is ruled out")
+    if asleep_here():
+        return said("skip", "this machine is quiet on his sleep order")
+    answers = []
+    for verb in ("is-enabled", "is-active"):
+        try:
+            r = subprocess.run(["systemctl", "--user", verb, f"{UNIT}.timer"], capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return said("unknown", f"systemctl {verb}: {type(e).__name__}")
+        if not r.stdout.strip():
+            return said("unknown", f"systemctl {verb} gave no answer: {r.stderr.strip()[:160]}")
+        answers.append(r.stdout.strip())
+    if not answers[0].startswith("enabled"):
+        return said("skip", "the cleanup timer is switched off: " + answers[0])
+    if answers[1] == "active":
+        return said("running")
+    differs = []
+    for name, text in timer_units().items():
+        try:
+            same = (SYSTEMD_DIR / name).read_text() == text
+        except OSError:
+            same = False
+        if not same:
+            differs.append(name)
+    if differs:
+        return said("changed", "the installed " + ", ".join(differs) + " differs from the template; run install-timer")
+    return said("stopped", answers[1])
+
+
+def heal_timer(event: str) -> dict:
+    """Start again the enabled cleanup timer that something stopped, such as for a sleep order that has ended
+    (25 Dec 2026: stopped by hand, the order ended that afternoon, nothing started it). Every tick and session event
+    of the machine asks, so a failed start is tried again at the next one. Switched off (disabled) stays off."""
+    got = timer_state()
+    if got["state"] not in ("stopped", "changed"):
+        return got
+    log({"event": event, "repo": "", "timer": {"found": got["state"], "why": got["why"]}})
+    if got["state"] == "changed":
+        return got
+    try:
+        r = subprocess.run(["systemctl", "--user", "start", f"{UNIT}.timer"], capture_output=True, text=True, timeout=60)
+        failed = (r.stderr or r.stdout).strip()[:200] or f"exit {r.returncode}" if r.returncode else ""
+    except (OSError, subprocess.TimeoutExpired) as e:
+        failed = type(e).__name__
+    log({"event": event, "repo": "", "timer": {"started": not failed, **({"failed": failed} if failed else {})}})
+    return got if failed else {"state": "running", "why": "started"}
+
+
 def uninstall_timer() -> str:
     subprocess.run(["systemctl", "--user", "disable", "--now", f"{UNIT}.timer"], capture_output=True, timeout=60)
     for name in timer_units():
@@ -2977,7 +3055,7 @@ def main(argv=None) -> int:
     k = sub.add_parser("kick")
     k.add_argument("--repo", required=True)
     k.add_argument("--pr", default="0")
-    for name in ("timer-units", "install-timer", "uninstall-timer"):
+    for name in ("timer-units", "timer-state", "install-timer", "uninstall-timer"):
         sub.add_parser(name)
     s = sub.add_parser("sweep")
     s.add_argument("--repo", required=True)
@@ -3001,6 +3079,9 @@ def main(argv=None) -> int:
     if a.cmd == "timer-units":
         print("\n".join(f"# {n}\n{t}" for n, t in timer_units().items()), end="")
         return 0
+    if a.cmd == "timer-state":
+        print(json.dumps(timer_state()))
+        return 0
     if a.cmd in ("install-timer", "uninstall-timer"):
         msg = install_timer() if a.cmd == "install-timer" else uninstall_timer()
         print(msg)
@@ -3009,6 +3090,11 @@ def main(argv=None) -> int:
         os.nice(10)
     except OSError:
         pass
+    if a.cmd in ("run", "tick"):
+        try:
+            heal_timer(getattr(a, "event", "") or a.cmd)
+        except Exception as e:  # noqa: BLE001 - a timer that can't be read never stops the cleanup
+            log({"event": getattr(a, "event", "") or a.cmd, "repo": "", "timer": {"skipped": type(e).__name__}})
     if a.cmd == "run":
         run_once(a.repo, a.exclude, a.event, a.sid, a.pr)
         return 0

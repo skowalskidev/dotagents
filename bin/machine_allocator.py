@@ -770,6 +770,13 @@ def sleep_order(session, transcript, cwd, reference=None, zone=None, machines=()
     return {'ignored': True} if acknowledge else None
 
 
+def woken(record):
+    """A sleep order just ended where it was in force: run the fleet cleanup pass now. Its tick on that machine starts
+    again the enabled cleanup timer the order left stopped (session-reaper.py heal_timer)."""
+    if not record.get('quiet') and not record.get('delivery_pending'):
+        kick_cleanup('Wake')
+
+
 def apply_sleep_order(order, data, aliases, push=None):
     if not isinstance(aliases, dict) or not all(isinstance(aliases.get(k), str) and aliases[k]
                                                for k in ('source', 'destination')):
@@ -798,6 +805,7 @@ def apply_sleep_order(order, data, aliases, push=None):
             record['delivery_pending'] = False
             record.pop('delivery_reason',None)
         _write_rows(path, record)
+    woken(record)
     return record, delivered
 
 
@@ -822,6 +830,7 @@ def retry_quiet_delivery(data):
         order['delivery_pending'] = False
         _write_rows(path, order)
         log_rows([dict(t='sleep-gate-delivery',at=now(),order=order['event_id'],quiet=order['quiet'],delivered=True)])
+        woken(order)
         return ['sleep admission delivered to ' + source['name']]
 
 
@@ -890,6 +899,7 @@ def cmd_sleep_reread(args):
         if source and push_hold(source, record, quiet=True):
             record['delivery_pending'] = False
         _write_rows(path, record)
+    woken(record)
     log_rows([dict(t='sleep-reread', at=now(), order=record['event_id'], quiet=False, delivered=not record['delivery_pending'],
                    reason=record['reread'])])
     print('Lifted on %s: read again, those words are no sleep order. %s' % (

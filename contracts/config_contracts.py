@@ -356,6 +356,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "One look tells whether the config itself is healthy on this machine, and what nobody could read is never taken for healthy.",
         "purpose": "Runs the readings the config's watchers already have side by side, by script, and keeps what turned up and what went away.",
         "criteria": [
+            "An enabled cleanup timer that is not running is red; a Mac, a sleep order or no timer is skip; it only reads (bin/config_checks.test.py Timers).",
             "An empty, broken, late or failed answer of any check is unknown: it is shown with its reason, clears nothing, adds nothing and sends no count (bin/config_checks.test.py Readers, Runs, Counts).",
             "It repairs nothing, starts no model and installs no timer: the list of commands it can start is pinned in a test, and a run with writes to the home folder and the repo forbidden by macOS still ends with exit 0 (WatchOnly).",
             "Each check has 25 s and the whole run 50 s; two runs never overlap.",
@@ -2789,6 +2790,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "No machine sits idle while work it can do is queued: when a worker finishes, the next fitting item goes out at once, and Simon hears every ready or blocked result in the next reply.",
         "purpose": "Moves machine_allocator.py's parked store (the one work queue) through running and waiting-human: next hands the freed machine its item, report records a worker's done, ready or blocked, check finds idle slots, unlaunched hand-outs and unnamed waits; its hook reads worker reports and injects QUEUE NEXT lines.",
         "criteria": [
+            "A pause holds the queue's starts, never the fleet cleanup pass of a check --apply (bin/work_queue.test.py Pause).",
             "starts --tasks counts, per task and per role, false starts, stops with their logged reason, minutes over and waited, work started again, open work and answer times from logs that exist; its totals end starts --counts, and a figure no log holds reads not logged or unread, never 0 (bin/work_queue.test.py TaskCounts).",
             "Every open item carries buyers a week (measured, or an estimate with its source), a sales step, or no sales effect; one with a number goes before every one without, however long that waited (bin/work_queue.test.py test_every_item_carries_its_number_or_says_it_has_none).",
             "One order (by_value) serves select, the reminder, fill, the check and the launcher: level live, then the lead agent's written order (work_queue.py order, 24 h, lead agents only), then (effect on buyers from pr_status.effect_rank + time pressure + risk + waiting) over the work left. A PR without its number reads \"no number\" and ranks under any with one; each row prints why it stands there (bin/work_queue.test.py ValueAndCap).",
@@ -4848,6 +4850,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every task lands on a machine that can run it, on the right work/personal boundary and billing, with room for it, without Simon picking.",
         "purpose": "Machine registry (local data), capability audit, live load over ssh, filter-then-score placement and the whole-vs-split timing log.",
         "criteria": [
+            "A sleep order that ends, once its machine knows, starts the fleet cleanup pass (bin/machine_allocator.test.py test_the_end_of_an_order_runs_the_cleanup_pass_once_the_machine_knows).",
             "A load reading refreshes the audit of the machines it read inside the registry as it stands, and never drops or changes another row (test_a_fresh_audit_of_one_machine_leaves_the_others_in_the_registry).",
             "His newest sleep or wake words are read first. An input whose words are in no message of his is dropped and logged as sleep-reference-dropped after 10 minutes, and an input ends once the heavy gate is confirmed closed; the handover keeps its own retries (bin/machine_allocator.test.py SleepQuiet).",
             "Where the first item's worker lives no lower heavy step starts, and a long step starts an hour after its last one (test_no_second_heavy_step_where_its_worker_lives, test_a_long_step_keeps_an_hour_away_from_the_first_item).",
@@ -5278,6 +5281,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "SessionStart/SessionEnd safety net: one detached one-shot run removes gated leftovers of "
                    "ended sessions, learn-first.",
         "criteria": [
+            "Every run and tick starts an enabled, stopped cleanup timer equal to timer_units(); never under a sleep order, when ruled out, switched off or changed; a failed start is tried again (bin/session-reaper-workers.test.py CleanupTimer).",
             "relay_lost hands each marked report once to the worker's live starter, else the project's Orchestrator; an unread or unsent one stays marked for the next pass (bin/session-reaper-workers.test.py test_a_lost_report_reaches_whoever_leads_now).",
             "On Linux every tick runs this checkout's dotfiles/agents-docker-firewall.sh ensure through sudo -n, writes STATE/docker-firewall.json (rule, public_binds) and warns on stderr when a container port binds 0.0.0.0 or :: with no rule; it never installs a unit and never fails the tick (session-reaper.test.py docker firewall).",
             "The hook returns at once and starts one detached run; the repo sweep runs at most hourly per repo under a lock, Docker at most every 6 h; a merge/close command, `kick` (decision_ledger.py on a followed PR reading MERGED or CLOSED, obligations.py event merged) and `tick` skip that debounce.",
@@ -5336,6 +5340,7 @@ CONTRACTS: dict[str, dict] = {
                    "state/ledger-archive/, deletes idle generated caches under .context and idle session scratch, "
                    "and rotates oversized config logs; bin/session-reaper.py sweep runs it on every machine.",
         "criteria": [
+            "A temp or session folder with a checkout that holds a commit, a change, a stash or notes no remote has is never deleted; a repository that a test made is (bin/state_retention.test.py scratch_case, temp_case).",
             "Each sweep row says how many app folders the checkout still holds; the config has none of its own (bin/state_retention.test.py telemetry_case).",
             "Removes `state/orphan-sweep.json.<pid>` files a day old, left by a killed hook refresh; the hook removes its own on exit (bin/state_retention.test.py).",
             "Moves closed records to a monthly gzip archive instead of deleting them; never archives an ask made after its session's learning record (or with none), a design note, the newest entry of each kind, the newest receipt per (skill, branch) or gate per branch, the oldest reconcile listing a still-open clause, or a decision still pending or queued.",

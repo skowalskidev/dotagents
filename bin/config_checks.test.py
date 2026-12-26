@@ -32,6 +32,7 @@ def load(name):
 NOW = 1798225200.0  # 2026-12-25T19:00:00Z
 GOOD = {  # check: (an answer with nothing wrong, one with something wrong, its keys)
     "parts": ({"parts": {}, "scannedAt": NOW - 60}, {"parts": {"mcp:x": {"why": "CLOSED"}}, "scannedAt": NOW - 60}, ["mcp:x"]),
+    "timers": ({"state": "running", "why": "started"}, {"state": "stopped", "why": "inactive"}, ["cleanup-timer"]),
     "stale-tasks": ({"ts": 1, "items": []}, {"ts": 1, "items": [{"task": "b1", "sid": "s", "age_min": 90}]}, ["b1"]),
     "night-run": ({"lastSuccess": "2026-12-25T01:04:22Z", "pending": 0}, {"lastSuccess": "2026-12-22T01:04:22Z", "pending": 3}, ["late", "waiting"]),
     "outcomes": ({"past": 0, "rows": []}, {"rows": [{"id": "o1", "outcome": "it works", "firstDue": "17 Dec"}]}, ["o1"]),
@@ -90,10 +91,34 @@ class Readers(Case):
             self.assertIn(why, reason)
 
 
+class Timers(Case):
+    def test_a_stopped_cleanup_timer_is_red_and_one_that_is_not_ours_to_start_is_skipped(self):
+        calls, units = self.tmp / "calls", self.tmp / "units"
+        units.mkdir()
+        (self.tmp / "systemctl").write_text('#!/bin/sh\necho "$2" >> "%s"\nif [ "$2" = is-enabled ]; then echo enabled; '
+                                            'else cat "%s/active"; fi\n' % (calls, self.tmp))
+        (self.tmp / "systemctl").chmod(0o755)
+        (units / "agents-session-reaper.timer").write_text("[Timer]\n")
+        (self.tmp / "active").write_text("inactive\n")
+        env = {"PATH": str(self.tmp) + os.pathsep + os.environ["PATH"], "HOME": str(self.tmp), "AGENT_SYSTEMD_USER_DIR": str(units),
+               "AGENT_HEAVY_HOLD_FILE": str(self.tmp / "heavy-hold.json"), "AGENT_MACHINE_REGISTRY": str(self.tmp / "machines.json")}
+        with mock.patch.dict(os.environ, env):
+            state, found, _ = cc.look("timers")
+            self.assertEqual((state, [k for k, _ in found]), ("red", ["cleanup-timer"]))
+            (self.tmp / "active").write_text("active\n")
+            self.assertEqual(cc.look("timers"), ("ok", [], ""))
+            (self.tmp / "sleep-order.json").write_text('{"quiet": true, "until": null}')
+            self.assertEqual(cc.look("timers")[::2], ("skip", "this machine is quiet on his sleep order"))
+            (units / "agents-session-reaper.timer").unlink()
+            self.assertEqual(cc.look("timers")[::2], ("skip", "the cleanup timer is not installed here"))
+        self.assertEqual(set(calls.read_text().split()), {"is-enabled", "is-active"}, "it only reads")
+
+
 class WatchOnly(Case):
     def test_it_can_start_these_commands_and_no_other(self):
         self.assertEqual({n: (c[1] or [None])[:2] for n, c in cc.CHECKS.items()}, {
             "parts": ["config_health.py", "open"], "stale-tasks": ["supervisor.py", "kpi"], "disk": [None],
+            "timers": ["session-reaper.py", "timer-state"],
             "current": ["settings_split.py", "version"], "night-run": ["nightly_learning.py", "status"],
             "outcomes": ["outcome_verification.py", "due"], "machines": ["machine_health.py", "status"],
             "landing": ["config_land_queue.py", "waiting"], "database": ["config_db_setup.py", "check"]})
