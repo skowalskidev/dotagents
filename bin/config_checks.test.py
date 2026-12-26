@@ -186,6 +186,16 @@ class Acts(Case):
             self.assertEqual(cc.repair({"database": {"state": "red", "found": dict(found), "why": ""}}, NOW + 3600), [], "again after 6 h")
             self.assertEqual(cc.repair({"database": {"state": "red", "found": {"b": {**found["b"], "since": NOW + 90000}}, "why": ""}}, NOW + 90000), [], "a first reading repairs nothing")
 
+    def test_sql_files_run_on_the_home_machine_and_once_for_one_finding(self):
+        red = lambda since: {"database": {"state": "red", "found": {"b": {"text": "me: the database is what the SQL files make: no", "since": since}}, "why": ""}}  # noqa: E731
+        with mock.patch.object(cc.subprocess, "run", return_value=mock.Mock(returncode=1)), mock.patch.object(cc, "look", return_value=("unknown", [], "")):
+            cc.state().mkdir(parents=True)
+            with mock.patch.object(cc, "is_home", return_value=False):
+                self.assertEqual(cc.repair(red(NOW - 7200), NOW), [])
+            with mock.patch.object(cc, "is_home", return_value=True):
+                self.assertEqual([cc.repair(red(NOW - 7200), at) for at in (NOW, NOW + 90000)], [[("database", 1)], []])
+                self.assertEqual(cc.repair(red(NOW + 95000), NOW + 99000), [("database", 1)], "another finding is tried again")
+
     def test_a_refused_action_stays_open_until_it_ran_or_somebody_closed_it(self):
         def event(kind, part, hours, outcome="denied", chat="aaaaaaaa-1"):
             return dict(kind=kind, component=part, outcome=outcome, session_id=chat, ts=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW + hours * 3600)))
@@ -194,6 +204,9 @@ class Acts(Case):
         with mock.patch("config_events.query", lambda since: rows):
             left, met = real_refusals()
         self.assertEqual((left, met), ({"aaaaaaaa": {"Bash": 1}}, {"bbbbbbbb"}))
+        again = [event("tool_denied", "bin/x.py", -5), event("config_script_run", "bin/x.py", -0.4, "called"), event("tool_denied", "bin/x.py", -0.3)]
+        with mock.patch("config_events.query", lambda since: again):
+            self.assertEqual(real_refusals(), ({}, set()), "refused again in the last hour: neither reported yet nor done")
         red = ("red", [("aaaaaaaa", "x")], "")
         with mock.patch.object(cc, "refusals", return_value=(left, met)):
             self.at(0, refused=red)
@@ -208,9 +221,6 @@ class Acts(Case):
         with mock.patch.object(cc, "refusals", return_value=(left, met)):
             self.at(82, refused=red)
         self.assertEqual(self.rows["refused-aaaaaaaa"]["state"], "open", "what this check closed itself opens again")
-        again = [event("tool_denied", "bin/x.py", -5), event("config_script_run", "bin/x.py", -0.4, "called"), event("tool_denied", "bin/x.py", -0.3)]
-        with mock.patch("config_events.query", lambda since: again):
-            self.assertEqual(real_refusals(), ({}, set()), "refused again in the last hour: neither reported yet nor done")
 
     def test_another_projects_promise_stays_out_of_this_record(self):
         import outcome_verification as ov
@@ -231,7 +241,7 @@ class ListedCommands(Case):
             "current": ["settings_split.py", "version"], "night-run": ["nightly_learning.py", "status"],
             "outcomes": ["outcome_verification.py", "due"], "machines": ["machine_health.py", "status"],
             "landing": ["config_land_queue.py", "waiting"], "logins": ["login_ends.py", "list"], "database": ["config_db_setup.py", "check"], "refused": [None], "failed": [None], "keys": [None]})
-        self.assertEqual({tuple(c) for _, _, c in cc.REPAIRS}, {("config_db_setup.py", "backup"), ("config_db_setup.py", "update"), ("settings_split.py", "activate")})
+        self.assertEqual({tuple(c) for _, _, c, _ in cc.REPAIRS}, {("config_db_setup.py", "backup"), ("config_db_setup.py", "update"), ("settings_split.py", "activate")})
 
     @unittest.skipUnless(sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").exists(), "needs macOS sandbox-exec")
     def test_the_real_commands_answer_with_every_other_write_forbidden(self):
