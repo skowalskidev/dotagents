@@ -994,6 +994,7 @@ def list_asks(said, model, meter, memory):
                 if i in listed:
                     listed[i]["version"] = version
     for i, kept in listed.items():
+        kept["root"] = by_id[i].get("origin_root") or ""  # says whose database it goes to (bin/item_sync.py)
         if not kept["version"] and len(by_id[i]["text"]) <= LONG:
             kept["version"] = version
     asks = [{**a, "t": m["t"], "sid": m["sid"], "from": m["id"], "key": digest(key[m["id"]], flat(a["quote"])),
@@ -1218,6 +1219,8 @@ def judge(every, proof, until, model, meter, memory):
     asks, found, left_out = [], {}, {}
     for a in every:
         kept = memory.verdicts.get(a["key"])
+        if kept:
+            kept["root"] = a.get("origin_root") or ""
         if kept and a["type"] == "hold" and kept["said"] == "kept" and kept["state"] == "missing" and not holds(
                 a, "kept", with_orders(a, [proof.docs[i] for i in kept["proof"] if i in proof.docs], proof), until):
             kept.update(state="kept", why=kept["why"].partition(" (called kept")[0])  # only the code had called it broken
@@ -1319,7 +1322,7 @@ def judge(every, proof, until, model, meter, memory):
             near = {d["id"]: d for d in [*found[a["id"]], *named]}
             memory.show({k: x for k, x in a.items() if k != "id"}, [{**d, "whole": d["text"]} if "room" in d and "whole" in d else d for d in near.values()], until)
             looked = a in short_of
-            memory.verdicts[a["key"]] = {"seen": seen(list(near.values()), until), "context": [d["id"] for d in near.values() if "room" not in d and (d["kind"] == "pr" or d["kind"] == "his" and a["type"] == "hold")],
+            memory.verdicts[a["key"]] = {"root": a.get("origin_root") or "", "seen": seen(list(near.values()), until), "context": [d["id"] for d in near.values() if "room" not in d and (d["kind"] == "pr" or d["kind"] == "his" and a["type"] == "hold")],
                                           **({"again": [d["id"] for d in near.values() if "room" in d], "day": len(proof.after(a, DAY))} if looked else {}),
                                           **{k: a[k] for k in ("state", "proof", "why", "said", "step")}}
     return every
