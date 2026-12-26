@@ -410,8 +410,8 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Sends each new line of a shared project's record files to its profile's database and brings a lost file back.",
         "criteria": [
             "Each machine's lines go in once and exactly as written, and none stands in another machine's files; a compaction brings no old line back (bin/record_sync.test.py).",
-            "A commit id or signature is no key; `check` names how many lines stay on the machine and fails when they are too many to be keys.",
-            "A lost file is fetched whole, and `restore` writes both files into an empty folder.",
+            "A commit id or signature is no key, and a password in an address or beside its name is one; `check` names how many lines stay on the machine and fails when they are too many to be keys.",
+            "A lost file is fetched whole, lines cut out of one come back in the order they were written, and `check` fails while one is missing unless it holds a key; a line that the retention put into its archive counts as here. `restore` writes both files into an empty folder.",
             "Lines written at the same time get numbers without a gap, and only the hook's login adds decisions.",
             "It runs in the background after a write, one waiting run for a burst; a database that is away loses nothing and never holds a caller.",
             "Off for every folder that is not named in the private file `shared`; a line with a password or key is never sent.",

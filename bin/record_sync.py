@@ -2,22 +2,26 @@
 """Every line of a project's record files, from every machine, stands in its profile's config database, and a lost file comes back from
 there. The files stay as this machine's fast copy, so reading them costs no network and works while the database is away.
 
-  record_sync.py run <project folder>     send new lines; a lost file is fetched whole
+  record_sync.py run <project folder>     send new lines; a lost file, or lines cut out of it, come back in the order they were written
   record_sync.py check <project folder>   exit 0 when every line here is in the database and none of this machine's is missing here, else 1
   record_sync.py restore <project folder> <empty folder>   write both files as the database has them into another folder
 
 A machine gets back only its own lines: a row names its owner by terminal (`t17`), and that is somebody else on another machine. The
-record of all machines is read in the database. CONFIG_DB_MACHINE=<name> restores the files of another machine.
+record of all machines is read in the database. CONFIG_DB_MACHINE=<name> restores the files of another machine. This machine keeps the
+name it had at its first run (`machine` beside pg_service.conf), so a new host name loses nothing.
 
 On for the folders named in `shared` beside pg_service.conf, one a line; without it nothing here runs. A program that adds a line calls
 `poke(folder)`: one run in the background, never a wait. A line is sent and kept exactly as written, its signature included, so an
-order of the human counts only on the machine that heard him, as before. A line that holds a password or key stays here.
+order of the human counts only on the machine that heard him, as before. A line that holds a password or key stays here, and one that is cut out of the file for that reason does not come back. Any other line that is
+deleted here by hand comes back; the record is closed by a new line, never by a deletion.
 Guide: references/config-database.md. It prints counts, never a line.
 """
 # mainstream: transactional outbox with a gapless position per stream, https://event-driven.io/en/ordering_in_postgres_outbox/
 import argparse
 import contextlib
+import datetime as dt
 import fcntl
+import gzip
 import hashlib
 import io
 import json
@@ -28,6 +32,7 @@ import subprocess
 import sys
 import time
 import uuid
+import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import atomic_file  # noqa: E402
@@ -36,10 +41,19 @@ import config_db as db  # noqa: E402
 
 SPACE, BATCH, PAGE, GATHER_S = uuid.UUID("4b1c0b5e-6d0d-4a57-9d0a-0c6f3c1f7a21"), 200, 500, 1.0
 STORES = ("decisions", "obligations")
-# Commit ids and signatures: nearly every line holds one. Behind a name such as token or password it still counts as a key.
-HASH = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{40}(?:[0-9a-f]{24})?(?![0-9A-Za-z])")
+# Nearly every line holds one of these: a commit id, a checksum that is called one, or a digest in one of our own fields. Anything else of that
+# shape is a key.
+COMMIT = re.compile(r"(?<![0-9A-Za-z_=])[0-9a-f]{40}(?![0-9A-Za-z])|(?<=\bSHA=)[0-9a-f]{40}\b|(?<=BUILD_ID=)[0-9a-f]{40}\b"
+                    r"|(?i:(?<=\bsha256 is )|(?<=\bsha256[ :=])|(?<=\bsha256: ))[0-9a-f]{64}\b")
+DIGEST = re.compile(r"[0-9a-f]{64}")
+OURS = {"report_key", "sha256", "sig"}  # and each value under `versions` and `waiting`, and the `key` of a `source_message`
+TOLD = re.compile(r"(?:bearer|token|password|passwort|passwd|secret|\bkey)\W{0,4}(?:\w{1,7}\W{1,3}){0,2}[0-9a-f]{40}(?![0-9A-Za-z])"  # said to be one
+                  r"|\b(?:password|passwort|secret|token|api key) (?:is|ist|lautet|was|war) [\"'`\\]*(?=[^\s\"']*\d)(?=[^\s\"']*[A-Za-z])[^\s\"'`\\]{6,}"
+                  r"|\b(?:npm_|glpat-|hf_|gh[ur]_|ASIA)[A-Za-z0-9_-]{12,}|hooks\.slack\.com/services/\w|\bcurl\b[^\n]{0,200}\s-u\s*[^\s:]+:[^\s$]"
+                  r"|\b(?:bearer|basic)\s+(?=[^\s\"']*\d)[\w.~+/=-]{16,}|\b(?:\w+_)?(?:pwd|pass|pw)\s*[:=]\s*(?!https?:)(?=[^\s\"']*\d)(?=[^\s\"']*[A-Za-z])[^\s\"'$(<]{6,}"
+                  r"|\b(?:postgres(?:ql)?|mysql|rediss?|mongodb(?:\+srv)?|amqps?)://[^\s:@\"']*:[^\s@\"']+@"
+                  r"|(?<![\w.-])[\w.-]+:\d{4,5}:[\w*-]+:[\w.*-]+:[^\s:\"']{6,}", re.I)  # a line of a .pgpass file
 WORD = re.compile(r"(?<![\w-])(?:sk|pk|rk)[a-z_-]+(?![\w-])")  # a real key of these kinds holds digits or capitals
-RULES = 2  # raise it when private() lets more through: every file is then read once from its start
 
 
 def shared():
@@ -87,43 +101,106 @@ def made(line):
     return str(uuid.uuid5(SPACE, line))
 
 
+def written(line):
+    """When a line was written, as seconds; a line without its time counts as the oldest."""
+    try:
+        ts = json.loads(line)["ts"]
+        return dt.datetime.fromisoformat(ts).timestamp() if isinstance(ts, str) else float(ts)
+    except (ValueError, KeyError, TypeError):
+        return float("-inf")
+
+
+def without_ours(value, field="", above=""):
+    """A row without the digests that our own programs put into known fields."""
+    if isinstance(value, dict):
+        return {k: without_ours(v, k, field) for k, v in value.items()}
+    if isinstance(value, list):
+        return [without_ours(v, field, above) for v in value]
+    known = field in OURS or above in ("versions", "waiting") or (above, field) == ("source_message", "key")
+    return "digest" if known and isinstance(value, str) and DIGEST.fullmatch(value) else value
+
+
 def private(line):
     import decision_ledger
-    return decision_ledger.sensitive(WORD.sub("word", HASH.sub("hash", line)))
+    if DIGEST.search(line):
+        with contextlib.suppress(ValueError):
+            line = json.dumps(without_ours(json.loads(line)), ensure_ascii=False)
+    return bool(TOLD.search(line)) or decision_ledger.sensitive(WORD.sub("word", COMMIT.sub("commit", line)))
 
 
 def kept(root):
     """{store: how many lines stay on this machine because they look like a password or key}."""
-    return {store: sum(map(private, whole_lines(path_of(root, store))[0])) for store in STORES}
+    return {store: sum(map(private, whole_lines(path_of(root, store)))) for store in STORES}
 
 
-def whole_lines(path, start=0):
-    """(lines from this byte on, the byte behind the last whole one)."""
+def whole_lines(path):
+    """Every line that is written to its end."""
     try:
-        with path.open("rb") as stream:
-            stream.seek(start)
-            data = stream.read()
-    except FileNotFoundError:
-        return [], 0
-    data = data[:data.rfind(b"\n") + 1]
-    return [x for x in data.decode("utf-8", "replace").split("\n") if x.strip()], start + len(data)
-
-
-def mark_of(path):
-    """Changes when the file was written anew (the compaction), so its lines are read again; a repeat is passed over there."""
-    try:
-        with path.open("rb") as stream:
-            return [RULES, path.stat().st_ino, hashlib.sha256(stream.readline()).hexdigest()]
+        data = path.read_bytes()
     except FileNotFoundError:
         return []
+    return [x for x in data[:data.rfind(b"\n") + 1].decode("utf-8", "replace").split("\n") if x.strip()]
 
 
 def notes(profile, name):
     return db.private(db.waiting_room(profile), "records") / (hashlib.sha256(name.encode()).hexdigest()[:16] + ".json")
 
 
+def ids_file(profile, name, store):
+    """Every line of this machine that the database holds, as `<place> <id>`: what must stand in the file or in its archive."""
+    return notes(profile, name).with_suffix(f".{store}")
+
+
+def own(path, held=None):
+    """{id: its place in the database}, or None when that list was never made here or does not hold what the last run left in it."""
+    try:
+        got = {k: int(n) for n, _, k in (line.partition(" ") for line in path.read_text(encoding="ascii").splitlines())}
+    except (OSError, ValueError):
+        return None
+    return got if held in (None, len(got)) else None
+
+
+def missing(root, store, places):
+    """The ids of this machine's lines that are neither in the file nor in the archive the compaction moves old lines to."""
+    import state_retention
+    gone = places.keys() - {made(line) for line in whole_lines(path_of(root, store))}
+    for pack in sorted((state_retention.ARCHIVE / state_retention.slug(root)).glob(f"{store}-*.gz")) if gone else ():
+        try:
+            with gzip.open(pack, "rt", encoding="utf-8", newline="\n") as stream:
+                gone -= {made(line.rstrip("\n")) for line in stream}
+        except (OSError, EOFError, zlib.error, ValueError) as why:
+            raise ValueError(f"the archive {pack.name} cannot be read ({type(why).__name__}): no lost line of {store} can come back until it is repaired") from why
+    return gone
+
+
+def bring_back(root, store, lost, places):
+    """Puts lost lines back in the order they were written: a record is read from top to bottom, and the later line of an item wins. The
+    place in the database is only the order of sending, and an older line may go out later. The lines that stand here keep their order."""
+    path = path_of(root, store)
+    if path.exists() and path.stat().st_size and not path.read_bytes().endswith(b"\n"):
+        raise ValueError(f"{path} ends in half a line: nothing is put back into it")
+    left, out, high = sorted(((written(line), places[k]), line) for k, line in lost.items()), [], (float("-inf"), 0)
+    for line in whole_lines(path):
+        high = max(high, (written(line), places.get(made(line), float("inf"))))
+        while left and left[0][0] < high:
+            out.append(left.pop(0)[1])
+        out.append(line)
+    out += [line for _, line in left]
+    atomic_file.write_text(path, "".join(line + "\n" for line in out), mode=path.stat().st_mode & 0o777 if path.exists() else 0o600)
+
+
 def me():
-    return os.environ.get("CONFIG_DB_MACHINE") or os.uname().nodename.split(".")[0]
+    """The name this machine had at its first run, so that a new host name does not make its own lines somebody else's."""
+    if os.environ.get("CONFIG_DB_MACHINE"):
+        return os.environ["CONFIG_DB_MACHINE"]
+    path = db.files() / "machine"
+    try:
+        with contextlib.suppress(FileExistsError), path.open("x", encoding="utf-8") as stream:
+            stream.write(os.uname().nodename.split(".")[0] + "\n")
+        name = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        name = ""
+    return name or os.uname().nodename.split(".")[0]
 
 
 def ask(profile, login, call):
@@ -154,9 +231,12 @@ def one_waits(root):
 
 
 def run(root, profile=None, started=lambda: None):
-    """{store: (sent, fetched)}. One run at a time for each project; a second caller waits for its turn, so its own line goes too."""
-    profile, name, out = profile or db.profile_here(root), project(root), {}
-    place, hook = notes(profile, name), db.login_for(profile, "hook")
+    """{store: (sent, fetched)}. One run at a time for each project; a second caller waits for its turn, so its own line goes too.
+    It compares every line of the file with this machine's list of what the database holds, so nothing depends on how the file was changed.
+    A damaged list, or a database that was set back to an older backup, has the list made again from there. A fault of one record file never
+    stops the other; it is raised at the end."""
+    profile, name, out, faults = profile or db.profile_here(root), project(root), {}, []
+    place, hook, here = notes(profile, name), db.login_for(profile, "hook"), str(Path(root).resolve())
     machine = me()
     with open(place.with_suffix(".lock"), "a") as turn:
         fcntl.flock(turn, fcntl.LOCK_EX)
@@ -165,50 +245,69 @@ def run(root, profile=None, started=lambda: None):
             seen = json.loads(place.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             seen = {}
+        if seen.get("root", here) != here and Path(seen["root"]).is_dir():
+            raise ValueError(f"{seen['root']} is the shared folder of this project on this machine: a second one would mix two records")
+        seen["root"] = here
         for store in STORES:
-            path, was, sent, fetched = path_of(root, store), seen.get(store) or {}, 0, 0
-            with lock_of(root, store):
-                mark = mark_of(path)
-                lines, end = whole_lines(path, was.get("end", 0) if was.get("mark") == mark and path.stat().st_size >= was.get("end", 0) else 0) if mark else ([], 0)
-            lines = [line for line in lines if not private(line)]
-            for at in range(0, len(lines), BATCH):
-                rows = json.dumps([dict(id=made(line), line=line) for line in lines[at:at + BATCH]], ensure_ascii=False)
-                sent += db.query(profile, hook, f"select to_json(config.record_add({db.literal(name)}, {db.literal(store)}, {db.literal(machine)}, {db.literal(rows)}::jsonb));")
-            n, lost = was.get("n", 0) if mark else 0, []  # a lost file is fetched whole
-            for row in after(profile, hook, name, store, n):
-                n = row["n"]
-                if row["machine"] == machine and not mark:
-                    lost.append(row["line"])
-            if lost:
-                with lock_of(root, store):
-                    if path.exists() and path.stat().st_size and not path.read_bytes().endswith(b"\n"):
-                        raise ValueError(f"{path} ends in half a line: nothing is added behind it")
-                    here = set(whole_lines(path)[0])
-                    new = [line for line in lost if line not in here]
-                    with path.open("a", encoding="utf-8") as stream:
-                        stream.write("".join(line + "\n" for line in new))
-                    fetched, mark = len(new), mark_of(path)
-            seen[store] = dict(end=end, mark=mark, n=n)
+            try:
+                out[store] = _one(root, store, profile, name, hook, machine, seen)
+            except ValueError as why:
+                faults.append(str(why))
             # Written after each file: a stop between the two repeats work, it never loses a line.
             atomic_file.write_text(place, json.dumps(seen), mode=0o600)
-            out[store] = (sent, fetched)
+    if faults:
+        raise ValueError("; ".join(faults))
     return out
 
 
+def _one(root, store, profile, name, hook, machine, seen):
+    listed, told, sent, back, got = ids_file(profile, name, store), seen.get(store) or {}, 0, {}, {}
+    n, last, places = told.get("n", 0), told.get("last"), own(listed, told.get("held"))
+
+    def learn():
+        nonlocal n, last
+        with listed.open("a", encoding="ascii") as stream:
+            os.chmod(listed, 0o600)
+            for row in after(profile, hook, name, store, n):
+                n, last = row["n"], row["id"]
+                if row["machine"] == machine:
+                    places[row["id"]], got[row["id"]] = n, row["line"]
+                    stream.write(f"{n} {row['id']}\n")
+        seen[store] = dict(n=n, last=last, held=len(places))
+    if places is not None and n:  # the last row this machine saw must still stand there
+        same = ask(profile, hook, f"config.record_after({db.literal(name)}, {db.literal(store)}, {n - 1}, 1)")
+        places = places if same and (same[0]["n"], same[0]["id"]) == (n, last) else None
+    if places is None:  # the list is new here, was lost with the disk or damaged, or the database went back to a backup
+        places, n, last = {}, 0, None
+        listed.unlink(missing_ok=True)
+        learn()
+    with lock_of(root, store):
+        lines = whole_lines(path_of(root, store))
+    lines = [line for line in lines if made(line) not in places and not private(line)]
+    for at in range(0, len(lines), BATCH):
+        rows = json.dumps([dict(id=made(line), line=line) for line in lines[at:at + BATCH]], ensure_ascii=False)
+        sent += db.query(profile, hook, f"select to_json(config.record_add({db.literal(name)}, {db.literal(store)}, {db.literal(machine)}, {db.literal(rows)}::jsonb));")
+    learn()
+    with lock_of(root, store):
+        lost = missing(root, store, places)
+    if lost - got.keys():
+        got = {row["id"]: row["line"] for row in after(profile, hook, name, store, min(places[k] for k in lost) - 1) if row["id"] in lost}
+    if lost:
+        with lock_of(root, store):  # looked at once more: a writer or the compaction may have been here meanwhile
+            back = {k: got[k] for k in missing(root, store, places) & lost if k in got and not private(got[k])}
+            if back:
+                bring_back(root, store, back, places)
+    return sent, len(back)
+
+
 def check(root, profile=None):
-    """{store: (lines on both sides, only here, this machine's only there)}. The compaction takes old closed lines out of a file; those stay in the
-    database, so `only there` counts just lines newer than this machine's last run."""
+    """{store: (lines on both sides, only here, this machine's only there)}. Old closed lines that the compaction archived count as here."""
     profile, name, out = profile or db.profile_here(root), project(root), {}
     login = db.login_for(profile, "hook")
-    try:
-        seen = json.loads(notes(profile, name).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        seen = {}
     for store in STORES:
-        here = {made(line) for line in whole_lines(path_of(root, store))[0] if not private(line)}
-        rows = list(after(profile, login, name, store, 0))
-        there = {row["id"]: row["n"] for row in rows}
-        late = [r for r in rows if r["machine"] == me() and r["id"] not in here and r["n"] > (seen.get(store) or {}).get("n", 0)]
+        here = {made(line) for line in whole_lines(path_of(root, store)) if not private(line)}
+        there = {row["id"]: row for row in after(profile, login, name, store, 0)}
+        late = missing(root, store, {k: row["n"] for k, row in there.items() if row["machine"] == me() and not private(row["line"])})
         out[store] = (len(here & there.keys()), len(here - there.keys()), len(late))
     return out
 
@@ -220,7 +319,8 @@ def restore(root, folder, profile=None):
         path = path_of(folder, store)
         if path.exists():
             raise ValueError(f"{path} is there already: name an empty folder")
-        lines = [row["line"] for row in after(profile, login, name, store, 0) if row["machine"] == me()]
+        rows = [row for row in after(profile, login, name, store, 0) if row["machine"] == me()]
+        lines = [row["line"] for row in sorted(rows, key=lambda row: (written(row["line"]), row["n"]))]
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         atomic_file.write_text(path, "".join(line + "\n" for line in lines), mode=0o600)
         out[store] = len(lines)
