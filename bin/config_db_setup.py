@@ -159,10 +159,12 @@ def pass_lines():
         return []
 
 
-def words_here(host, database):
-    """{user: password} of one database, as this machine keeps them."""
+def words_here(host, database, user=None):
+    """{user: password} of one database, as this machine keeps them. Two projects can share a pooler's host and database name: with `user` only
+    the logins of that user's project."""
     rows = [line.split(":", 4) for line in pass_lines() if line and line[0] != "#"]
-    return {r[3]: re.sub(r"\\(.)", r"\1", r[4]) for r in rows if len(r) == 5 and r[0] == host and r[2] == database}
+    return {r[3]: re.sub(r"\\(.)", r"\1", r[4]) for r in rows if len(r) == 5 and r[0] == host and r[2] == database
+            and (user is None or r[3].partition(".")[2] == user.partition(".")[2])}
 
 
 def owner_here(profile):
@@ -197,8 +199,12 @@ def write_files(profile, section, passwords, only=False):
     atomic_file.write_text(home / "pg_service.conf", text.getvalue(), mode=0o600)
     start = {f"{section['host']}:*:{section['dbname']}:{user}:" for user in passwords}
     place = f"{section['host']}:*:{section['dbname']}:"
+
+    def replaced(line):
+        user = line[len(place):].partition(":")[0]
+        return line.startswith(place) and user != owner_here(profile) and user.partition(".")[2] == section["user"].partition(".")[2]
     lines = [line for line in pass_lines() if not any(line.startswith(s) for s in start)
-             and not (only and line.startswith(place) and line[len(place):].partition(":")[0] != owner_here(profile))]
+             and not (only and replaced(line))]
     escaped = {user: word.replace("\\", "\\\\").replace(":", "\\:") for user, word in passwords.items()}  # as libpq reads the file
     lines += [f"{section['host']}:*:{section['dbname']}:{user}:{word}" for user, word in escaped.items()]
     atomic_file.write_text(home / "pgpass", "".join(line + "\n" for line in lines), mode=0o600)
@@ -273,11 +279,12 @@ def joined(args):
     section, owner = account.address(word, ref)
     kept = json.loads(account.connection(word, ref) or "{}")
     section.update(sslmode="verify-full", sslrootcert=known and old[profile].get("sslrootcert") or account.certificate(profile, kept.get("ca", "")))
-    here = words_here(section["host"], section["dbname"])
+    here, mine = words_here(section["host"], section["dbname"], owner), old[profile]["user"] if profile in old else ""
+    own = "_" in mine.partition(".")[0] and mine in here  # this machine's own login stays its own
     # The home machine fills the Vault, so its own words are the newer ones; everywhere else the Vault's are.
     here = {**kept.get("passwords", {}), **here} if config_home.is_home()[0] else {**here, **kept.get("passwords", {})}
     if kept:
-        section["user"] = kept["user"]
+        section["user"] = mine if own else kept["user"]
         write_files(profile, section, here)
     if owner in here:
         with contextlib.suppress(Stop):
@@ -455,7 +462,7 @@ def connection(profile):
     section = dict(services()[profile])
     ca = Path(section.pop("sslrootcert", "") or os.devnull)
     return json.dumps({"user": section["user"], "ca": ca.read_text(encoding="utf-8"),
-                       "passwords": words_here(section["host"], section["dbname"])}, sort_keys=True)
+                       "passwords": words_here(section["host"], section["dbname"], section["user"])}, sort_keys=True)
 
 
 def ref_of(profile):
@@ -484,7 +491,7 @@ def expect(ok, why):
 
 def everyone(profile):
     section = services()[profile]
-    return section, [user for user in words_here(section["host"], section["dbname"]) if user != owner_here(profile)]
+    return section, [user for user in words_here(section["host"], section["dbname"], section["user"]) if user != owner_here(profile)]
 
 
 def part_files():

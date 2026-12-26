@@ -144,6 +144,7 @@ These change in place, so each item is one row of `config.item` with a revision 
 1. `item_sync.py sort`: how many items belong to which profile. It writes and sends nothing.
 2. `item_sync.py on <profile>`: copies the files, sends, fetches and checks; it switches off again when one item is not the same.
 3. `item_sync.py check <profile>`: exit 0 means the same on both sides. The way back is `item_sync.py off <profile>`: the files hold every item.
+More than 20 items and over half of a file gone at once stops a pass and marks nothing; `on` again takes the file as it is. A lost file gets every item back.
 
 - Which profile: the folder of an item says it, and a name of another profile (repository, address, cloud project, ticket, pull request, a name in `privateNames`)
   takes that back. Such an item stays in its file and is counted. `record_sync.py` asks the same sorter before it sends a line.

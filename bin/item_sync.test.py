@@ -117,12 +117,63 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
             path = home / "parked.json"
             path.write_text(json.dumps([self.row(home, str(n)) for n in range(30)]))
             items.run("personal")
-            for text, stops in ((None, False), ("{half", True), ("[]", True)):
+            for text, stops in (("{half", True), ("[]", True), (None, False)):
                 path.unlink() if text is None else path.write_text(text)
                 with self.assertRaises(ValueError) if stops else contextlib.nullcontext():
                     items.run("personal")
             there = [r for r in items.after("personal", items.db.login_for("personal", "hook"), "queue", 0) if r["home"] == records.me()]
             self.assertEqual((len(there), any(r["gone"] for r in there)), (30, False))
+            path.write_text(json.dumps([self.row(home, "new")]))  # the first entry after the loss: every item comes back
+            self.assertEqual(items.run("personal")["queue"], (1, 30, 0))
+            self.assertEqual(len(json.loads(path.read_text())), 31)
+            path.write_text("[]")
+            self.assertRaises(ValueError, items.run, "personal")
+            self.assertRaises(ValueError, items.run, "personal")  # it says so every time, until `on` takes the file as it is
+            self.assertEqual(items.run("personal", as_it_is=True)["queue"], (31, 0, 0))
+
+    def test_an_item_taken_out_after_a_lost_answer_stays_out(self):
+        with self.on("one") as home:
+            path, real = home / "parked.json", items.put
+            path.write_text(json.dumps([self.row(home, "a"), self.row(home, "b")]))
+
+            def lost(*args):
+                real(*args)
+                raise items.Stop("the answer was lost")
+            with mock.patch.object(items, "put", lost):
+                self.assertRaises(ValueError, items.run, "personal", ("queue",))
+            path.write_text(json.dumps([self.row(home, "a")]))
+            items.run("personal", ("queue",))
+            self.assertEqual([r["label"] for r in json.loads(path.read_text())], ["a"])
+            self.assertEqual({r["key"]: r["gone"] for r in items.after("personal", items.db.login_for("personal", "hook"), "queue", 0)
+                              if r["home"] == records.me()}, {"a": False, "b": True})
+
+    def test_a_file_that_is_in_use_waits_for_its_changes(self):
+        import fcntl
+        with self.on("one") as home, mock.patch.object(items, "_side", return_value="personal"):  # these entries carry no folder of their own
+            (home / "asks").mkdir()
+            asks = home / "asks/asks.json"
+            asks.write_text(json.dumps({"seen": {"k": {"said": "old"}}}))
+            items.run("personal", ("asklist",))
+            login = items.db.login_for("personal", "hook")
+            row, = (r for r in items.after("personal", login, "asklist", 0) if r["home"] == records.me())
+            items.put("personal", login, "asklist", [dict(row, body={"value": {**row["body"]["value"], "said": "new"}})])
+            with open(items.FILES["asklist"].paths()[2].with_suffix(".lock"), "a") as busy:
+                fcntl.flock(busy, fcntl.LOCK_EX)
+                items.run("personal", ("asklist",))
+            self.assertEqual(json.loads(asks.read_text())["seen"]["k"]["said"], "old")
+            items.run("personal", ("asklist",))
+            self.assertEqual(json.loads(asks.read_text())["seen"]["k"]["said"], "new")
+
+    def test_the_logins_of_two_projects_behind_one_pooler_stay_apart(self):
+        st, home = base.st, self.tmp / self.id()
+        home.mkdir()
+        with mock.patch.dict(os.environ, CONFIG_DB_FILES=str(home)), mock.patch.object(st.db, "files", return_value=home):
+            one, two = (dict(host="pool.example", port="6543", dbname="postgres", user=f"worker.{ref}") for ref in ("one", "two"))
+            st.write_files("acme", one, {"worker.one": "a", "postgres.one": "o"})
+            st.write_files("personal", two, {"worker.two": "b"})
+            st.write_files("personal", {**two, "user": "worker_mac.two"}, {"worker_mac.two": "c"}, only=True)
+            self.assertEqual(st.words_here("pool.example", "postgres"), {"worker.one": "a", "postgres.one": "o", "worker_mac.two": "c"})
+            self.assertEqual(st.words_here("pool.example", "postgres", "x.two"), {"worker_mac.two": "c"})
 
     def test_on_and_off_are_one_command_and_a_profile_that_is_off_sends_nothing(self):
         with self.on("one") as home, contextlib.redirect_stdout(io.StringIO()) as said, contextlib.redirect_stderr(io.StringIO()):

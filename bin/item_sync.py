@@ -158,6 +158,7 @@ class AskList:
                 fcntl.flock(two, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 free = False
+            self.held = () if free else ("",)
             rows = self.read()
             was = json.dumps(rows, sort_keys=True)
             yield rows
@@ -302,7 +303,7 @@ def ident(store, home, key):
     return str(uuid.uuid5(SPACE, "\0".join((store, home, key))))
 
 
-def run(profile, stores=STORES):
+def run(profile, stores=STORES, as_it_is=False):
     """{store: (sent, taken from others, conflicts)}. One pass at a time; a second caller waits, so its own change goes too."""
     login, here, out, faults = db.login_for(profile, "hook"), records.me(), {}, []
     for store in stores:
@@ -310,7 +311,7 @@ def run(profile, stores=STORES):
             fcntl.flock(turn, fcntl.LOCK_EX)
             seen = remembered(profile, store)
             try:
-                out[store] = _one(profile, login, here, store, seen)
+                out[store] = _one(profile, login, here, store, seen, as_it_is)
             except (Stop, db.Refused, OSError, ValueError, KeyError) as why:
                 faults.append(f"{store}: {type(why).__name__}: {str(why)[:200]}")
     if faults:
@@ -318,29 +319,41 @@ def run(profile, stores=STORES):
     return out
 
 
-def _one(profile, login, here, store, seen):
+def _one(profile, login, here, store, seen, as_it_is=False):
+    """`seen["sent"]` holds the ids that were on their way: one that is not in the file any more after a lost answer was taken out here."""
     rows, sent, taken, clashes = seen["rows"], 0, 0, 0
 
-    def keep():
-        atomic_file.write_text(notes(profile, store), json.dumps(seen, ensure_ascii=False), mode=0o600)
+    held, start = set(), seen["n"]
+
+    def keep():  # a row that waits for its file is read again at the next pass
+        atomic_file.write_text(notes(profile, store), json.dumps(dict(seen, n=start) if held else seen, ensure_ascii=False), mode=0o600)
     if seen["n"]:  # a database that went back to a backup has no row at that place, or another one: all of it is read again
         top = records.ask(profile, login, f"(select coalesce(max(n), 0) as n from config.item where store = {db.literal(store)})")[0]["n"]
         if top < seen["n"]:
             seen.update(n=0, rows={})
-            rows = seen["rows"]
+            rows, start = seen["rows"], 0
     fresh = {}
     for row in after(profile, login, store, seen["n"]):
         fresh[row["id"]], seen["n"] = row, row["n"]
     for turn in range(TRIES):
         wanted = []
         with FILES[store].change() as mine:
+            if mine is None:  # no file: this machine's items don't count as seen, so a new file gets every one back
+                ours = any(row["home"] == here and not row["gone"] for row in (*rows.values(), *fresh.values()))
+                seen.update(dict(n=0, rows={}, sent=[]) if ours else dict(rows={**rows, **fresh}))
+                keep()
+                return sent, taken, clashes
+            waits = getattr(FILES[store], "held", ())
             for i, row in fresh.items():
+                if waits and row["home"] == here and not row["key"].startswith("clause/"):
+                    held.add(row["key"])
+                    continue
                 old, rows[i] = rows.get(i), row
-                if row["home"] != here or mine is None:
+                if row["home"] != here:
                     continue
                 local = mine.get(row["key"])
                 if old is None and local is None:
-                    if not row["gone"]:  # lost with the disk, or its notes were
+                    if not row["gone"] and i not in seen.get("sent", ()):  # lost with the disk, or its notes were
                         mine[row["key"]], taken = row["body"], taken + 1
                 elif old is not None and local is None:
                     continue  # it left the file here: the loop below says so
@@ -353,29 +366,28 @@ def _one(profile, login, here, store, seen):
                     both = merge(base, local, row["body"])
                     if both != local:
                         mine[row["key"]], taken = both, taken + 1
-            if mine is None:
-                keep()
-                return sent, taken, clashes
             known = {row["key"]: (i, row) for i, row in rows.items() if row["home"] == here}
             for key, body in mine.items():
-                if why_not(store, key, body, profile):
+                if waits and not key.startswith("clause/") or key in held or why_not(store, key, body, profile):
                     continue
                 i, row = known.get(key, (ident(store, here, key), None))
                 if row is None or row["gone"] or row["body"] != body:
                     wanted.append(dict(id=i, home=here, project=str(FILES[store].folder(key, body)), key=key, rev=row["rev"] if row else 0, body=body, gone=False))
-            left = [(i, row) for key, (i, row) in known.items() if key not in mine and not row["gone"]]
-            if len(left) > 20 and len(left) * 2 > sum(not row["gone"] for _, row in known.values()):
-                keep()
+            left = [(i, row) for key, (i, row) in known.items() if key not in mine and key not in held and not row["gone"]]
+            if not as_it_is and len(left) > 20 and len(left) * 2 > sum(not row["gone"] for _, row in known.values()):
                 raise Stop(f"{len(left)} items left the file at once: nothing was marked as gone. Look at the file; `off` and `on` again takes it as it is")
             wanted += [dict(id=i, home=here, project=row["project"], key=row["key"], rev=row["rev"], body=row["body"], gone=True) for i, row in left]
         fresh = {}
         for some in parts(wanted):
+            seen["sent"] = [item["id"] for item in some]
+            keep()
             for item, said in put(profile, login, store, some):
                 if said["saved"]:
                     sent += 1
                     rows[item["id"]] = dict(item, rev=said["rev"], n=seen["n"])
                 else:
                     fresh[item["id"]] = dict(item, rev=said["rev"], home=said["home"], body=said["body"], gone=said["gone"], n=seen["n"])
+            seen["sent"] = []
             keep()
         if not fresh:
             return sent, taken, clashes
@@ -483,6 +495,7 @@ def main(argv=None):
         one.add_argument("profile", choices=sorted(boundaries.profiles()))
         if name == "run":
             one.add_argument("--poked", action="store_true")
+            one.add_argument("--as-it-is", action="store_true", help="many items that left the file at once are gone: `on` says so")
         if name == "restore":
             one.add_argument("folder")
         if name == "show":
@@ -505,7 +518,7 @@ def main(argv=None):
             was, code = args.profile in on_for(), 1
             switch(args.profile, True)
             try:
-                code = main(["run", args.profile]) or main(["check", args.profile])
+                code = main(["run", args.profile, "--as-it-is"]) or main(["check", args.profile])
             finally:
                 if code and not was:
                     switch(args.profile, False)
@@ -521,7 +534,9 @@ def main(argv=None):
                     except OSError:
                         return 0
                     time.sleep(records.GATHER_S * 3)
-            print("; ".join(f"{store}: {a} sent, {b} taken over, {c} changed on both sides" for store, (a, b, c) in run(args.profile).items()))
+                    if args.profile not in on_for():  # switched off meanwhile
+                        return 0
+            print("; ".join(f"{store}: {a} sent, {b} taken over, {c} changed on both sides" for store, (a, b, c) in run(args.profile, as_it_is=args.as_it_is).items()))
             return 0
         if args.command == "check":
             off, table = 0, check(args.profile)
