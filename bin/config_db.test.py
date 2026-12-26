@@ -49,7 +49,7 @@ def image_client(folder, box):
     client = folder / "psql"
     client.write_text(f"""#!/bin/bash
 for f in pg_service.conf pgpass; do
-  [ ! -f "$CONFIG_DB_HOME/$f" ] || docker exec -i {box} bash -c "umask 077; mkdir -p $CONFIG_DB_HOME; cat > $CONFIG_DB_HOME/$f" < "$CONFIG_DB_HOME/$f"
+  [ ! -f "$CONFIG_DB_HOME/$f" ] || docker exec -i {box} bash -c "umask 077; mkdir -p $CONFIG_DB_HOME; cat > $CONFIG_DB_HOME/$f.$$ && mv $CONFIG_DB_HOME/$f.$$ $CONFIG_DB_HOME/$f" < "$CONFIG_DB_HOME/$f"
 done
 [ -z "$PGHOST" ] && [ "$PGPASSWORD" != leaked ] || {{ echo "a foreign PG setting got through" >&2; exit 9; }}
 exec docker exec -i -e PGSERVICEFILE -e PGPASSFILE -e PGCONNECT_TIMEOUT -e PGAPPNAME -e PGPASSWORD {box} "$(basename "$0")" "$@"
