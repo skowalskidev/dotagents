@@ -307,7 +307,11 @@ def unchecked(root):
     lc.record_receipts(problems)
     if problems:
         return "receipts missing: " + "; ".join(problems)
-    if not lc.affected_pass(str(root), lc.tree_of(str(root)), *lc.scope_of(str(root), base, "HEAD", bodies)):
+    tree, now = lc.tree_of(str(root)), time.time()
+    if git(root, "rev-parse", "--abbrev-ref", "HEAD").startswith(cb.BY_HAND):  # it waits for the human, so its pass on this tree counts longer
+        now = min(now, max((float(e.get("epoch", 0)) for e in lc._read_passes(os.path.join(lc.common_dir(str(root)), lc.AFFECTED_PASS))
+                            if e.get("tree") == tree and now - float(e.get("epoch", 0)) < getattr(lc, "BY_HAND_PASS_S", lc.SUITE_PASS_MAX_AGE_S)), default=now))
+    if not lc.affected_pass(str(root), tree, *lc.scope_of(str(root), base, "HEAD", bodies), now=now):
         return "no recorded pass of the criteria it affects on this exact head"
     return ""
 
@@ -662,7 +666,7 @@ def waiting(root, minutes=WAIT_WARN_MIN, now=None):
     now = now or time.time()
     queued = {e["branch"]: i + 1 for i, e in enumerate(entries(root))}
     rows = []
-    for branch in cb.unlanded(root):
+    for branch in {*cb.for_agents(root), *queued}:
         data = cb.load(root, branch)
         if data.get("status") == "superseded":
             continue

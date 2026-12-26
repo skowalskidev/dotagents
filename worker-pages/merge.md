@@ -25,3 +25,9 @@ superseded PRs under `references/git-pr-deploy.md` § Superseding PRs.
 teammate's hold and a per-write Deploy TLDR yes still need my word; 'merge to main' is LOCAL. Never
 push a remote default branch without my own 'push'. `references/git-pr-deploy.md` § Stated merges,
 § Monitoring-only changes.
+
+## From `rules/self-healing-config.md`
+
+### Safeguard changes
+
+ TEST: no agent-typed string passes a human-only gate.

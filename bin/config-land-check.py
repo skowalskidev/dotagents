@@ -93,6 +93,7 @@ EXIT_LOCK_TIMEOUT = 75
 SUITE_PASS = "agent-config-suite-pass.json"
 SUITE_PASS_MAX_AGE_S = 24 * 3600
 SUITE_PASS_KEEP = 40
+BY_HAND_PASS_S = 14 * 86400  # how long the pass of a branch that waits for the human counts, so how long passes are kept
 EXIT_LOAD_TIMEOUT = 75  # the contract suite's exit when every failed criterion only timed out under load
 SUITE_TIMEOUT_BASE_S = 1800
 SUITE_TIMEOUT_CAP_S = 3600
@@ -1065,7 +1066,7 @@ def affected_pass(root, tree, affected, required, now=None):
 
 def record_affected_pass(root, tree, affected, required):
     path = os.path.join(common_dir(root), AFFECTED_PASS)
-    entries = _read_passes(path)[-SUITE_PASS_KEEP:]
+    entries = [e for e in _read_passes(path) if time.time() - float(e.get("epoch", 0)) < BY_HAND_PASS_S]
     entries.append({"tree": tree, "key": _pass_key(affected, required), "at": now_iso(), "epoch": time.time()})
     tmp = f"{path}.{os.getpid()}.tmp"
     with open(tmp, "w", encoding="utf-8") as f:

@@ -318,6 +318,29 @@ def test_enqueue_refuses_a_branch_the_land_check_would_refuse(tmp):
         os.close(lock)
 
 
+def test_a_guard_that_waits_for_the_human_keeps_its_pass(tmp):
+    """The yes may come days after the check: the pass on the same tree still counts, on another tree or another branch it does not."""
+    import importlib.util
+    config = make_repo(tmp)
+    for name, days, counts in (("by-hand-one", 3, True), ("by-hand-old", 15, False), ("plain", 3, False)):
+        wt = draft(config, name)
+        (wt / "bin").mkdir(exist_ok=True)
+        script = wt / "bin/config-land-check.py"
+        script.write_text((HERE / "config-land-check.py").read_text() + "\n\ndef receipt_problems(*a, **k):\n    return []\n\n\ndef scope_of(*a):\n    return [], []\n")
+        spec = importlib.util.spec_from_file_location("lc_age", script)
+        lc = importlib.util.module_from_spec(spec)
+        with patch.object(sys, "argv", ["x"]):
+            spec.loader.exec_module(lc)
+        path = Path(lc.common_dir(str(wt)), lc.AFFECTED_PASS)
+        for tree, holds in (("0" * 40, False), (lc.tree_of(str(wt)), counts)):
+            path.write_text(json.dumps({"passes": [{"tree": tree, "key": lc._pass_key([], []), "epoch": time.time() - days * 86400}]}))
+            for other in range(60 if holds else 0):  # the passes of other branches never push it out
+                lc.record_affected_pass(str(wt), f"{other:040d}", [], [])
+            check((q.unchecked(wt) == "") == holds, f"{name}, {days} days old, its own tree {tree != '0' * 40}: {q.unchecked(wt)!r}")
+        check(any(r[0].endswith(name) for r in q.waiting(config, minutes=0)) == (name == "plain"), f"{name}: agents are told to land it: {q.waiting(config, minutes=0)}")
+        path.unlink()
+
+
 def _queue_three(tmp):
     config = make_repo(tmp)
     trees = [draft(config, slug, minutes_ago=m) for slug, m in (("first", 30), ("second", 20), ("third", 10))]
@@ -755,7 +778,7 @@ def main():
                  test_a_queue_of_three_runs_one_post_merge_after_the_last, test_the_pending_cap_runs_a_post_merge_mid_queue,
                  test_later_p1_lands_before_earlier_p3, test_priority_needs_current_correction_evidence, test_the_marshal_reloads_when_a_landing_changes_its_script,
                  test_detached_marshal_uses_the_canonical_node_runtime,
-                 test_enqueue_refuses_a_branch_the_land_check_would_refuse, test_wait_reports_this_attempt_only,
+                 test_enqueue_refuses_a_branch_the_land_check_would_refuse, test_a_guard_that_waits_for_the_human_keeps_its_pass, test_wait_reports_this_attempt_only,
                  test_documented_enqueue_places_global_root_before_command,
                  test_a_full_run_waits_for_a_fix_that_is_still_coming, test_waiting_for_a_coming_fix_ends_after_thirty_minutes,
                  test_a_guard_change_shares_no_full_run, test_the_four_landing_numbers,

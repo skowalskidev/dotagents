@@ -20,6 +20,7 @@
     {"term": "PostToolUse hook", "means": "a check the host runs right after a tool call has succeeded", "source": "https://code.claude.com/docs/en/hooks", "names": ["bash-after"]},
     {"term": "submit requirement", "means": "a rule that says when a change may merge; an override lets it through and stays written down as one", "source": "https://gerrit-review.googlesource.com/Documentation/config-submit-requirements.html", "names": ["merge_record", "merge-record-guard"]},
     {"term": "log replication", "means": "each new line of an append-only log is copied to the other places in one order, so every copy ends the same", "source": "https://en.wikipedia.org/wiki/Replication_(computing)", "names": ["record_sync"]},
-    {"term": "desired state", "means": "what a machine must have installed; a pass compares and installs only the difference", "source": "https://docs.ansible.com/ansible/latest/getting_started/introduction.html", "names": ["machine_needs"]}
+    {"term": "desired state", "means": "what a machine must have installed; a pass compares and installs only the difference", "source": "https://docs.ansible.com/ansible/latest/getting_started/introduction.html", "names": ["machine_needs"]},
+    {"term": "key expiry", "means": "the date on which a login or key stops working unless its owner signs in again", "source": "https://tailscale.com/kb/1028/key-expiry", "names": ["login_ends"]}
   ]
 }

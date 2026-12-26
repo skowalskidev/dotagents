@@ -155,6 +155,11 @@ def test_a_finished_branch_is_flagged_and_landed_at_the_next_turn_boundary():
             cb.claim(config, f"config-update/{b}", "s1")
         cb.block(config, "config-update/parked", "s1", "suite red on main; fix main first")
         cb.claim(config, "config-update/theirs", "s2")
+        for listed in (lambda: cb.landable(config, minutes=0, live=lambda path: False), lambda: cb.adoptable(config, hours=0)):
+            before = [r[0] for r in listed()]
+            git(config, "branch", cb.BY_HAND + "x", "config-update/done")
+            check([r[0] for r in listed()] == before, "a branch that waits for the human is offered to agents")
+            git(config, "branch", "-D", cb.BY_HAND + "x")
         names = [r[0] for r in cb.landable(config, "s1", live=lambda path: False)]
         check(names == ["config-update/done"], f"landable: expected only the finished owned branch, got {names}")
         check(cb.landable(config, "s1", live=lambda path: os.path.realpath(path) == os.path.realpath(done)) == [],

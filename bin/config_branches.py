@@ -37,6 +37,7 @@ ADOPT_AFTER_HOURS = 4
 # (Simon, 2026-12-10: finished repairs waited hours for the session's end instead of landing one by one).
 LAND_AFTER_MIN = 10
 PREFIX = "config-update/"
+BY_HAND = PREFIX + "by-hand-"  # a branch that loosens a guard: agents build and test it, the human queues it
 RECORDS = "agent-config-branches"
 
 
@@ -72,6 +73,11 @@ def unlanded(root):
     out = git(root, "for-each-ref", "--no-merged", "origin/main", "--format=%(refname:short)",
               f"refs/heads/{PREFIX}")
     return [b for b in out.splitlines() if b]
+
+
+def for_agents(root):
+    """The unlanded branches that an agent may land. One that loosens a guard waits for the human: dotfiles/set-up-once.py asks."""
+    return [b for b in unlanded(root) if not b.startswith(BY_HAND)]
 
 
 def last_activity(root, branch, now=None):
@@ -133,7 +139,7 @@ def stop_gate(root, session):
 def adoptable(root, hours=ADOPT_AFTER_HOURS, now=None, exclude_session=""):
     now = now or time.time()
     rows = []
-    for branch in unlanded(root):
+    for branch in for_agents(root):
         data = load(root, branch)
         if data.get("status") == "superseded":
             continue
@@ -170,7 +176,7 @@ def landable(root, session="", minutes=LAND_AFTER_MIN, now=None, live=live_owner
     """Finished branches with no live owner, oldest first: (branch, worktree, idle minutes, owner)."""
     now = now or time.time()
     paths, rows = worktrees(root), []
-    for branch in unlanded(root):
+    for branch in for_agents(root):
         data = load(root, branch)
         if data.get("status") in ("blocked", "superseded", "queued"):
             continue  # queued: bin/config_land_queue.py's marshal owns the landing

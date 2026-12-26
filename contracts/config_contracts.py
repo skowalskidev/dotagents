@@ -1580,7 +1580,7 @@ CONTRACTS: dict[str, dict] = {
             "Fixes the class, not the incident that exposed it. This rule fires the moment ONE problem "
             "was resolved, so the vivid specific incident is the only evidence in hand.",
             "A proposed fix keeps that part's contract true, or changes the contract out loud.",
-            "Land an evidence-backed safeguard change in either direction unasked only when its commit states evidence, before and after, the hand-back lists it, and no agent can grant itself a runtime approval only Simon gives.",
+            "A guard on money, access, secrets, production, messages or others' work gets looser on the human's typed yes alone; land any other evidence-backed safeguard change in either direction unasked only when its commit states evidence, before and after, the hand-back lists it, and no agent can grant itself a runtime approval only Simon gives.",
             "Keep asking for spend, private information, credentials, another owner's files and a new preference; Simon's dated words back the safeguard authorization.",
             "Take and land a decision that overall meets KPIS.md by default, building every part and asking Simon only its human-only step; ask for the decision itself only when it trades a KPI or no KPI settles it.",
         ],
@@ -4800,6 +4800,26 @@ CONTRACTS: dict[str, dict] = {
             "The PATH block sits above the interactive guard and its last line puts /usr/local/bin first again after fnm env, so a bare codex runs the config launcher.",
             "Deno is sha256-checked against the release's checksum file; idempotent on rerun.",
             "With android/gradlew in the repo (or REMOTE_BOX_ANDROID=1) it installs a sha256-checked Temurin JDK at the app's jvmToolchain, sha1-checked cmdline-tools, the emulator and an x86_64 image at compileSdk, and creates the AVD agent.",
+        ],
+    },
+    "dotfiles/set-up-once.py": {
+        "mission": "The human does the steps only a person can do once, in one sitting, and routine work never waits for them again.",
+        "purpose": "Asks for each missing step: sudo without a password, an endless tailnet key and a wall towards other devices on agent machines, a narrow database key, a yes or no per looser guard. Then it tries what agents asked a person for before.",
+        "criteria": [
+            "It changes something only in a person's own terminal; started by an agent or without a terminal it stops with exit 2 (dotfiles/set-up-once.test.py Sitting).",
+            "--check changes nothing, asks nothing and names each missing step; a finished step is never asked again.",
+            "The sudo rule counts only after visudo has read it, is taken back when the whole policy does not pass, and never goes on the human's own machine.",
+            "It never sees or shows a password or token: those go to sudo and to the hidden prompt of config_db_setup.py.",
+            "An agent machine passes when it carries the tag and a connection to each address that is on, this computer first, gets no answer; a refused one or an unclear try is no pass.",
+            "A branch named config-update/by-hand-*, or with a commit that says what it `Lets through:`, is refused at the queue and at the land check when Claude Code or Codex started the run (bin/nightly_landing.test.py). The person sees every commit's words, and a commit after them is not covered by the yes. Limit: it stops a run that goes the normal way, not one that hides: a window or tmux server that an agent types into, a process renamed to look like the queue, a branch that does not call itself looser. The rules forbid those.",
+        ],
+    },
+    "bin/login_ends.py": {
+        "mission": "No login ends as a surprise.",
+        "purpose": "Lists every login of this machine that ends by itself, with its date and how to renew it.",
+        "criteria": [
+            "Names no account and no key; a login that is signed out or has no date is said, each program of the tailnet on this machine is its own row, and one that could not be read is named and exits 1 (dotfiles/set-up-once.test.py Ends).",
+            "config_checks.py turns red for a login that is signed out and 30 days before the first end, with one text that names all that end within 90 days (bin/config_checks.test.py Readers).",
         ],
     },
     "dotfiles/remote-box-sudo.sh": {

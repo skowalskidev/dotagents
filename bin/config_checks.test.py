@@ -29,6 +29,7 @@ def load(name):
     return module
 
 
+real_has_database = cc.has_database
 NOW = 1798225200.0  # 2026-12-25T19:00:00Z
 GOOD = {  # check: (an answer with nothing wrong, one with something wrong, its keys)
     "parts": ({"parts": {}, "scannedAt": NOW - 60}, {"parts": {"mcp:x": {"why": "CLOSED"}}, "scannedAt": NOW - 60}, ["mcp:x"]),
@@ -38,6 +39,8 @@ GOOD = {  # check: (an answer with nothing wrong, one with something wrong, its 
     "outcomes": ({"past": 0, "rows": []}, {"rows": [{"id": "o1", "outcome": "it works", "firstDue": "17 Dec"}]}, ["o1"]),
     "machines": ({"at": NOW, "findings": []}, {"at": NOW - 2 * 86400, "findings": [{"machine": "a", "kind": "disk", "evidence": "full"}]}, ["late", "a:disk"]),
     "landing": ([], [{"branch": "b", "waiting_min": 90.0, "state": "not queued"}], ["b"]),
+    "logins": ({"logins": [{"what": "a", "ends": "2027-01-26T00:00:00Z"}, {"what": "b", "ends": None}], "lost": []},
+               {"logins": [{"what": "a", "ends": "2027-01-20T00:00:00Z"}], "lost": ["tailscale: OSError"]}, ["soon"]),
     "current": ("config abc (0 behind origin/main) · role worker", "config abc (7 behind origin/main) · role worker", ["behind"]),
     "database": ("PASS  psql is installed\nconfig-db: OK", "FAIL  me: backup is under 26 h old: none yet\nconfig-db: 1 to fix", ["me:backup is under 26 h old"]),
 }
@@ -66,6 +69,22 @@ class Case(unittest.TestCase):
 
 
 class Readers(Case):
+    def test_one_message_names_every_login_of_the_quarter(self):
+        ends = {"first": "2027-01-20", "second": "2027-02-05", "far": "2027-05-29"}
+        rows = [{"what": w, "ends": f"{d}T00:00:00Z"} for w, d in ends.items()]
+        (_, text), = cc.logins(json.dumps({"logins": rows, "lost": []}))
+        self.assertEqual(text, "renew in one sitting: first ends 2027-01-20; second ends 2027-02-05")
+        with self.assertRaises(cc.Unknown):
+            cc.logins(json.dumps({"logins": [], "lost": ["claude: OSError"]}))
+
+    def test_a_machine_with_connection_files_has_a_database(self):
+        (self.tmp / "db").mkdir()
+        with mock.patch.dict(os.environ, CONFIG_DB_HOME=str(self.tmp / "db")), mock.patch("config_db.login_for", return_value="worker"), \
+                mock.patch("config_db.profile_here", return_value="acme"):
+            self.assertFalse(real_has_database())
+            (self.tmp / "db/pg_service.conf").write_text("[acme]\n")
+            self.assertTrue(real_has_database())
+
     def test_every_reader_tells_ok_red_and_unknown_apart(self):
         read = {n: c[2] for n, c in cc.CHECKS.items() if c[1]}
         self.assertEqual(set(read), set(GOOD), "a check without samples here")
@@ -121,7 +140,7 @@ class WatchOnly(Case):
             "timers": ["session-reaper.py", "timer-state"],
             "current": ["settings_split.py", "version"], "night-run": ["nightly_learning.py", "status"],
             "outcomes": ["outcome_verification.py", "due"], "machines": ["machine_health.py", "status"],
-            "landing": ["config_land_queue.py", "waiting"], "database": ["config_db_setup.py", "check"]})
+            "landing": ["config_land_queue.py", "waiting"], "logins": ["login_ends.py", "list"], "database": ["config_db_setup.py", "check"]})
 
     @unittest.skipUnless(sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").exists(), "needs macOS sandbox-exec")
     def test_the_real_commands_answer_with_every_other_write_forbidden(self):

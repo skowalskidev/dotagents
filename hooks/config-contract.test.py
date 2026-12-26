@@ -250,6 +250,8 @@ CRITERIA: list[tuple[str, str]] = [
      "bin/config_db.py reaches only the database of the folder's profile, passes text through unchanged and keeps writes while the server is away (bin/config_db.test.py); other machines print SKIP and the home machine runs it."),
     ("config-checks-watch-and-never-guess",
      "bin/config_checks.py counts no failed or empty reading as healthy, can start only its pinned read-only commands, and one machine at a time holds the turn in the database (bin/config_checks.test.py); other machines print SKIP and the home machine runs it."),
+    ("one-sitting-asks-a-person-and-lands-no-guard-by-itself",
+     "dotfiles/set-up-once.py changes something only in a person's own terminal, asks no finished step again, and a looser guard is refused from a Claude or Codex run at both doors (dotfiles/set-up-once.test.py)."),
     ("config-rooms-take-only-what-fits",
      "bin/config_rooms.py takes a task only on fresh readings of this machine and its login, both places in one step, and its reading changes nothing on the machine (bin/config_rooms.test.py); other machines print SKIP and the home machine runs it."),
     ("every-script-reads-under-the-macs-own-python",
@@ -4337,6 +4339,11 @@ def check_config_db_keeps_profiles_apart_and_loses_no_write() -> None:
 def check_config_checks_watch_and_never_guess() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin/config_checks.test.py")], **on_a_database())
     check(result.returncode == 0, "bin/config_checks.test.py failed:\n" + result.stderr[-3000:])
+
+
+def check_one_sitting_asks_a_person_and_lands_no_guard_by_itself() -> None:
+    result = run(["/usr/bin/python3", str(ROOT / "dotfiles/set-up-once.test.py")])
+    check(result.returncode == 0, "dotfiles/set-up-once.test.py failed:\n" + result.stderr[-3000:])
 
 
 def check_config_rooms_take_only_what_fits() -> None:
