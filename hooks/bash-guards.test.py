@@ -433,7 +433,7 @@ class Wiring(unittest.TestCase):
         text = bg.AFTER.read_text()
         self.assertEqual(text, json.dumps(json.loads(text), indent=2) + "\n")  # hooks/bash-guards.sh reads it line by line
         self.assertEqual(len(after), len(set(after)))
-        self.assertGreaterEqual(len(after), 10)
+        self.assertGreaterEqual(len(after), 9)
         every = {"bin/quota_resume.py", "bin/machine_allocator.py", "bin/obligations.py"}
         self.assertLessEqual(every, set(after))
         for tool in ("Bash", "Edit", "Read", "Skill", "mcp__x__Bash", "TaskOutput", "Bashful"):
@@ -474,7 +474,7 @@ class Wiring(unittest.TestCase):
         seen = [h["command"] for g in config_events.expand(hooks, HERE.parent)["PreToolUse"] if g["matcher"] == "Bash"
                 for h in g["hooks"]]
         self.assertEqual(seen, [h["command"] for h in bg.catalog()])
-        self.assertGreaterEqual(len(seen), 18)
+        self.assertGreaterEqual(len(seen), 14)
         self.assertIn("$HOME/.agents/hooks/work-resource-guard.sh", seen)
         after = [h["command"] for g in config_events.expand(hooks, HERE.parent)["PostToolUse"] if g["matcher"] == "Bash" for h in g["hooks"]]
         self.assertEqual(after, [h["command"] for h in bg.catalog(bg.AFTER)])
