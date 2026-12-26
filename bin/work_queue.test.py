@@ -4254,7 +4254,8 @@ class TaskCounts(unittest.TestCase):
 
     def shown(self, *argv, ledgers=None):
         import obligations
-        with patch.dict(os.environ, WORK_QUEUE_NOW=str(self.ts)), patch.object(obligations, 'registered', return_value=ledgers or []), \
+        with patch.dict(os.environ, WORK_QUEUE_NOW=str(self.ts)), \
+                patch.object(obligations, 'store_roots', return_value=[Path(p).parent.parent for p in ledgers or []]), \
                 patch.object(wq, 'launch_names', return_value={}), patch('finish_time.step_rows', return_value=[]), patch('sys.stdout', io.StringIO()) as out:
             self.assertEqual(wq.main(['starts', *argv]), 0)
         return out.getvalue()
