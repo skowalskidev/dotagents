@@ -4,8 +4,10 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -71,6 +73,10 @@ class Move(base.Real):
         code, said = self.say("compare")
         self.assertEqual(code, 1)
         self.assertIn("1 different", said)
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, {"AGENT_ORCHESTRATOR_LOG": f"{folder}/log.jsonl"}):
+            self.say("compare")
+            row = json.loads(Path(folder, "log.jsonl").read_text())
+        self.assertEqual((row["t"], row["profile"], row["off"]), ("config-db-compare", "personal", 1))
 
 
 for inherited in [n for n in dir(base.Real) if n.startswith("test_")]:
