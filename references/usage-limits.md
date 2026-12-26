@@ -51,7 +51,7 @@ Simon's words, 2026-12-11: "so maybe it monitors and stops before it ends so tha
 NUMBER: 95 percent of any limit that holds for the session's model (`AGENT_QUOTA_SOFT_STOP_PCT`; guidance: 90 to 95 percent),
 until that window's reset. The weekly window and a "Heads up" pace warning count the same.
 DO set a limit he types for a while at once: `quota_resume.py stop-at 98 --hours <until his time> --words "<what he typed>"`. It holds for this
-machine and ends by itself. His words, 2026-12-22: "you can go to 98 usage then it resets at 6am".
+machine and ends by itself. His words, 2026-12-23: "you can go to 98 usage then it resets at 6am".
 The hooks enforce it, so no session polls the meter:
 - A fresh meter below the threshold takes no background work. When a check is due after a tool result, a bounded worker prepares one notice per session and reset window. The next tool result or prompt delivers it: finish the current atomic step,
   commit and push it, write the return point into the living plan, run
