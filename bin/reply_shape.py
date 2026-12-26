@@ -36,11 +36,11 @@ SHORT = 60        # a reply this short needs no part line: he reads all of it
 MAX_BYTES = 32 * 1024 * 1024
 
 # One line per turn, the one thing to do first. output-styles/tldr.md, sent with every request, owns the rest of the shape.
-PICK = ("Before a new pick or step for him, read its source this turn; before a sign-in or dashboard step, resolve its "
-        "route. A question names your pick, a visible change its picture. On tests, prices, offers, ads: LTV:CAC and "
+PICK = ("Before a new pick or step, read its source this turn; before a sign-in or dashboard, resolve its "
+        "route. A question names your pick, a visible change its picture. On tests, prices, offers: LTV:CAC and "
         "revenue per user, or why not yet (KPIS.md 7).")
-CONTEXT = ("REPLY SHAPE (any reply Simon reads): aim for 60 words, 120 at most. Line 1 answers him, each "
-           "order named; then his part. Keep every failure, risk, cost and decision, one line each. " + PICK)
+CONTEXT = ("REPLY SHAPE (any reply Simon reads): aim for 60 words, 120 words at most. Line 1 answers him, naming each "
+           "order if he gave several; then his part. Keep every failure, risk, cost and decision, one line each. " + PICK)
 # The turn an agent's or a job's message woke. On 24 Dec these were 86 of 183 closing messages, median 80 words.
 AGENT_CONTEXT = ("REPLY SHAPE (any reply Simon reads): an agent or job sent this, not Simon. Nothing of his unanswered and no "
                  "new result, failure, risk, cost or decision: end in one short line. Else one line each, then his part, 60 "
