@@ -79,7 +79,7 @@ class Pause(unittest.TestCase):
                 patch('worker_liveness.hc_json', return_value={}), patch.object(wq, 'open_prs', return_value=[]), \
                 patch.object(wq, 'project_key', return_value='key'), \
                 patch('session_rotate.restart_running', return_value=False), patch('subscription_balance.load_subs', return_value=[]), \
-                patch('quota_resume.soft_stop', return_value=False):
+                patch('quota_resume.soft_stop', return_value=False), patch.object(wq.alloc, 'kick_cleanup') as kick:
             self.assertIn('check --apply', prompt('hello'))
             self.assertEqual(self.run_cmd('pause', 'the clock repair', '--hours', '1')[0], 0)
             self.assertIn('the clock repair', wq.take_next(copy_rows(rows), {}, 'mac')[1])
@@ -93,6 +93,9 @@ class Pause(unittest.TestCase):
             self.assertIn('PAUSED', self.run_cmd('check', '--apply', '--root', str(_T))[1])
             self.assertEqual(wq.alloc.parked_path().read_text(), before)
             launch.assert_not_called()
+            kick.assert_called_once_with('Wake')  # 24 Dec 2026: the pause also stopped every machine's cleanup pass
+            self.run_cmd('check', '--root', str(_T))
+            kick.assert_called_once()
             self.assertEqual(self.run_cmd('resume')[0], 0)
             self.assertIn('check --apply', prompt('hello once more'))
 

@@ -4666,9 +4666,10 @@ def order_lines(rows, terms, root):
 
 def cmd_check(args):
     stop = paused()
+    asked = args.apply
     if stop:  # look, change nothing: --apply would add, reopen and start rows behind the pause
         args.apply = False
-        print('PAUSED: the queue is ' + stop + '. Nothing was changed or started.', file=sys.stderr if args.json else sys.stdout)
+        print('PAUSED: the queue is ' + stop + '. Nothing in the queue was changed or started.', file=sys.stderr if args.json else sys.stdout)
     rows, workers = alloc.read_parked(), read_workers()
     work = None
     import obligations
@@ -4727,7 +4728,8 @@ def cmd_check(args):
     if args.apply:
         write(rows, workers)
         ask_watch.run_actions(launches, reclaims)
-        alloc.kick_cleanup('Wake')  # the fleet cleanup pass rides the same cadence, detached and debounced
+    if asked:  # a pause holds the queue's starts, not the fleet cleanup pass: detached and debounced
+        alloc.kick_cleanup('Wake')
     standing = order_lines(rows, seen, root)
     if args.json:
         print(json.dumps({'order': standing, 'findings': found,

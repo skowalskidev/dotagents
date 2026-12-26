@@ -1142,5 +1142,108 @@ class FixtureRepos(unittest.TestCase):
             self.assertEqual(r.worker_verdict(dict(term), "/home/u/dev/app", {}, [], "", 100000), "")
 
 
+class CleanupTimer(unittest.TestCase):
+    """25 Dec 2026: the hourly cleanup timer of a server was stopped by hand for a sleep order; the order ended that
+    afternoon and nothing started it again. Every call goes to a fake systemctl."""
+
+    def setUp(self):
+        import machine_allocator
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.rows = []
+        (self.tmp / "systemctl").write_text(
+            '#!/bin/sh\ncd "%s"\necho "$2 $3" >> calls\ncase "$2" in\n  is-enabled|is-active) cat $2 ;;\n'
+            '  start) if [ -f refuse ]; then echo "Failed to start" >&2; exit 1; fi; echo active > is-active ;;\nesac\n' % self.tmp)
+        (self.tmp / "systemctl").chmod(0o755)
+        units = self.tmp / "units"
+        units.mkdir()
+        for p in (patch.dict(os.environ, {"PATH": str(self.tmp) + os.pathsep + os.environ["PATH"],
+                                          "AGENT_SYSTEMD_USER_DIR": str(units),
+                                          "AGENT_HEAVY_HOLD_FILE": str(self.tmp / "heavy-hold.json"),
+                                          "AGENT_MACHINE_REGISTRY": str(self.tmp / "machines.json")}),
+                  patch.object(r, "SYSTEMD_DIR", units), patch.object(r, "RULED_OUT", self.tmp / "ruled-out"),
+                  patch.object(r, "log", self.rows.append)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.alloc, self.units = machine_allocator, units
+        for name, text in r.timer_units().items():
+            (units / name).write_text(text)
+        self.systemd("enabled", "inactive")
+        self.order(quiet=False)
+
+    def systemd(self, enabled, active):
+        (self.tmp / "is-enabled").write_text(enabled + "\n")
+        (self.tmp / "is-active").write_text(active + "\n")
+        (self.tmp / "calls").write_text("")
+
+    def order(self, **order):
+        (self.tmp / "sleep-order.json").write_text(json.dumps(order))
+
+    def starts(self):
+        return (self.tmp / "calls").read_text().count("start ")
+
+    def test_a_timer_an_ended_order_left_stopped_is_started_again(self):
+        self.assertEqual(r.heal_timer("Wake")["state"], "running")
+        self.assertIn("start agents-session-reaper.timer", (self.tmp / "calls").read_text())
+        self.assertEqual([row["timer"] for row in self.rows], [{"found": "stopped", "why": "inactive"}, {"started": True}])
+        self.assertEqual((r.heal_timer("Wake")["state"], self.starts(), len(self.rows)), ("running", 1, 2))
+        self.systemd("enabled", "inactive")
+        self.order(quiet=True, until=time.time() - 1)  # an order that ran out by its own time is over too
+        self.assertEqual(r.heal_timer("Wake")["state"], "running")
+
+    def test_nothing_starts_under_his_order_or_on_a_ruled_out_machine(self):
+        self.order(quiet=True, until=None)
+        self.assertIn("sleep order", r.heal_timer("Wake")["why"])
+        (self.tmp / "sleep-order.json").write_text("half a fi")
+        self.assertEqual(r.heal_timer("Wake")["state"], "skip")
+        self.order(quiet=False)
+        (self.tmp / "ruled-out").write_text("")
+        self.assertIn("ruled out", r.heal_timer("Wake")["why"])
+        self.assertEqual((self.starts(), self.rows), (0, []))
+
+    def test_a_timer_he_switched_off_or_never_installed_is_never_started(self):
+        for enabled in ("disabled", "masked"):
+            self.systemd(enabled, "inactive")
+            self.assertEqual(r.heal_timer("Wake")["state"], "skip")
+            self.assertEqual(self.starts(), 0)
+        self.systemd("enabled", "inactive")
+        (self.units / "agents-session-reaper.timer").unlink()
+        self.assertEqual(r.heal_timer("Wake")["state"], "skip")
+        self.assertEqual((self.tmp / "calls").read_text(), "")
+
+    def test_a_unit_that_differs_from_the_template_is_not_started(self):
+        with (self.units / "agents-session-reaper.service").open("a") as unit:
+            unit.write("ExecStartPost=/usr/bin/true\n")
+        got = r.heal_timer("Wake")
+        self.assertEqual((got["state"], self.starts()), ("changed", 0))
+        self.assertIn("agents-session-reaper.service differs", got["why"])
+        self.assertEqual([row["timer"]["found"] for row in self.rows], ["changed"])
+
+    def test_a_failed_start_is_logged_and_tried_again(self):
+        (self.tmp / "refuse").write_text("")
+        self.assertEqual(r.heal_timer("Wake")["state"], "stopped")
+        self.assertEqual(self.rows[-1]["timer"], {"started": False, "failed": "Failed to start"})
+        self.assertEqual((r.heal_timer("Wake")["state"], self.starts()), ("stopped", 2))
+        (self.tmp / "refuse").unlink()
+        self.assertEqual(r.heal_timer("Wake")["state"], "running")
+
+    def test_no_answer_from_systemd_is_unknown(self):
+        (self.tmp / "is-enabled").write_text("")
+        self.assertEqual(r.heal_timer("Wake")["state"], "unknown")
+        self.assertEqual(self.starts(), 0)
+
+    def test_every_tick_and_session_event_asks_and_a_preview_does_not(self):
+        with patch.object(r, "heal_timer") as heal, patch.object(r, "tick"), patch.object(r, "run_once"), \
+                patch.object(r.os, "nice"):
+            r.main(["tick", "--event", "Nightly"])
+            r.main(["run", "--event", "SessionStart"])
+            self.assertEqual([c.args for c in heal.call_args_list], [("Nightly",), ("SessionStart",)])
+            heal.reset_mock()
+            (self.tmp / "ruled-out").write_text("")
+            r.main(["tick"])
+            heal.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

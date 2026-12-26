@@ -895,6 +895,16 @@ newest tag per Supabase stack repository, and per-worktree stack volumes whose f
 removes a session's leftovers only once `bin/session_learning.py covered <sid>` holds
 (`references/session-performance.md` § End-of-session learning). `sweep --repo <root> --dry-run` prints
 each verdict; its log is `~/.agents/state/session-reaper/log.jsonl`.
+**An approved timer that something stopped is started again by the config, never by Simon.**
+Simon's words, 2026-12-26: "you should be doing this all by yourself automatically, without my intervention. So fix it so that
+you do it automatically all by yourself."
+DO leave it to `heal_timer`: every `tick` and session event of a Linux box starts the enabled, stopped
+`agents-session-reaper.timer` when its units equal `session-reaper.py timer-units`, and the end of a sleep order runs the fleet
+pass that reaches the box. `session-reaper.py timer-state` reads it; `config_checks.py` check `timers` is red until it runs.
+DON'T type the start yourself, and DON'T stop it to keep it off: `systemctl --user disable` is what nothing undoes.
+EXAMPLE: it was stopped by hand for a sleep order, the order ended that afternoon and nothing started it.
+TEST: `bin/session-reaper-workers.test.py` `CleanupTimer`; machines awake and not ruled out whose enabled timer stays stopped
+past their next tick or session event = 0.
 **Each `tick` also handles what has no live owner.** It closes the test-browser tabs of a session proven ended, 48 h
 after its last walk, and then stops the browser it launched; an unlabelled tab, a label with no walk record or a
 browser with no launch record is listed, never touched (`bin/test-browser-tabs.py ended --dry-run` previews it). It retires a temporary ref
