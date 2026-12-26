@@ -947,7 +947,8 @@ def database_backup() -> str:
     try:
         import config_db_move
         import config_db_setup
-        return config_db_setup.nightly() + "; records: " + config_db_move.nightly()
+        import record_sync
+        return config_db_setup.nightly() + "; records: " + config_db_move.nightly() + "; files: " + record_sync.nightly()
     except Exception as exc:  # noqa: BLE001 - side work never stops the learning run
         return f"failed: {type(exc).__name__}"
 

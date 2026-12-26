@@ -607,6 +607,8 @@ def _append_many_locked(root: Path, entries: list) -> None:
     fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
     with os.fdopen(fd, 'a', encoding='utf-8') as f:
         f.write(''.join(signed))
+    import record_sync
+    record_sync.poke(root)
 
 
 def _append_locked(root, entry):

@@ -256,6 +256,9 @@ CRITERIA: list[tuple[str, str]] = [
      "Every script in bin/, hooks/ and contracts/ parses as Python 3.9, the version of /usr/bin/python3 on macOS that runs the hooks."),
     ("a-fresh-clone-sets-itself-up-and-stays-clean",
      "The README quickstart in an empty home puts every link in place, changes no tracked file (a changed clone takes no updates) and the config works without a database."),
+    ("record-sync-keeps-machines-equal",
+     "bin/record_sync.py gives two machines the same lines once each, brings a lost file back whole and never holds a caller (bin/record_sync.test.py); other machines print SKIP and the "
+     "rebuild runs on the Mac."),
     ("config-db-move-brings-every-record-once",
      "bin/config_db_move.py brings each word, decision and open row in once and names every difference (bin/config_db_move.test.py); other machines print SKIP and the home machine runs it."),
     ("config-db-setup-reaches-pass-from-nothing",
@@ -675,6 +678,7 @@ REQUIRES: dict[str, str] = {
     "config-rooms-take-only-what-fits": "macos",
     "config-db-setup-reaches-pass-from-nothing": "macos",
     "config-db-move-brings-every-record-once": "macos",
+    "record-sync-keeps-machines-equal": "macos",
     "design-board-passes-its-own-test": "node-playwright",             # skips its browser half without it
     "visual-check-passes-its-own-test": "node-playwright",
     "mockup-shell-passes-its-own-test": "uv",                          # Python Playwright through uv
@@ -4373,6 +4377,11 @@ def check_a_fresh_clone_sets_itself_up_and_stays_clean() -> None:
 def check_config_db_setup_reaches_pass_from_nothing() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin/config_db_setup.test.py")], env={**os.environ, "CONFIG_DB_REQUIRED": "1"})
     check(result.returncode == 0, "bin/config_db_setup.test.py failed:\n" + result.stderr[-3000:])
+
+
+def check_record_sync_keeps_machines_equal() -> None:
+    result = run(["/usr/bin/python3", str(ROOT / "bin/record_sync.test.py")], env={**os.environ, "CONFIG_DB_REQUIRED": "1"})
+    check(result.returncode == 0, "bin/record_sync.test.py failed:\n" + result.stderr[-3000:])
 
 
 def check_config_db_move_brings_every_record_once() -> None:

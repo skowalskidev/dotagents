@@ -17,6 +17,7 @@
     {"term": "finish time", "means": "when a job would end on one machine, waiting included; the job goes where it is earliest", "source": "https://en.wikipedia.org/wiki/Heterogeneous_earliest_finish_time", "names": ["finish_time"]},
     {"term": "runtime configuration reload", "means": "a running program takes over a changed configuration without a restart", "source": "https://prometheus.io/docs/prometheus/latest/configuration/configuration/", "names": ["rules_reread"]},
     {"term": "PostToolUse hook", "means": "a check the host runs right after a tool call has succeeded", "source": "https://code.claude.com/docs/en/hooks", "names": ["bash-after"]},
-    {"term": "submit requirement", "means": "a rule that says when a change may merge; an override lets it through and stays written down as one", "source": "https://gerrit-review.googlesource.com/Documentation/config-submit-requirements.html", "names": ["merge_record", "merge-record-guard"]}
+    {"term": "submit requirement", "means": "a rule that says when a change may merge; an override lets it through and stays written down as one", "source": "https://gerrit-review.googlesource.com/Documentation/config-submit-requirements.html", "names": ["merge_record", "merge-record-guard"]},
+    {"term": "log replication", "means": "each new line of an append-only log is copied to the other places in one order, so every copy ends the same", "source": "https://en.wikipedia.org/wiki/Replication_(computing)", "names": ["record_sync"]}
   ]
 }

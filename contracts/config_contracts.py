@@ -391,6 +391,18 @@ CONTRACTS: dict[str, dict] = {
             "After its backup the nightly job moves messages read 30 days ago, and tasks finished 90 days ago that answer no ask, to a file and then deletes exactly those; the check fails from 300 MB on (bin/config_db_setup.test.py Real).",
         ],
     },
+    "bin/record_sync.py": {
+        "mission": "Every machine works from the same record of asks and decisions, and a lost disk loses none of it.",
+        "purpose": "Sends each new line of a shared project's record files to its profile's database and brings the lines of other machines in.",
+        "criteria": [
+            "Two machines end with the same lines, each once and exactly as written; a compaction brings no old line back (bin/record_sync.test.py).",
+            "A lost file is fetched whole, and `restore` writes both files into an empty folder.",
+            "Lines written at the same time get numbers without a gap, and only the hook's login adds decisions.",
+            "It runs in the background after a write, one waiting run for a burst; a database that is away loses nothing and never holds a caller.",
+            "Off for every folder that is not named in the private file `shared`; a line with a password or key is never sent.",
+            "An order of the human keeps its signature and counts only on the machine that heard him.",
+        ],
+    },
     "bin/config_db_move.py": {
         "mission": "A project's records reach the database whole, and nobody has to believe it: one command says what differs.",
         "purpose": "Brings the human's words, the decisions on them and the open work of a project's files into its profile's database, and compares both sides.",

@@ -672,12 +672,19 @@ def capture_cancellation(root, sid, path, prompt):
                                          transcript=path, evidence=prompt.strip()))
 
 
+def poke_sync(root):
+    """The other machines get the new line from the background, when this folder is shared (bin/record_sync.py)."""
+    import record_sync
+    record_sync.poke(root)
+
+
 def append_locked(root, row):
     row = {'ts': _now(), **row}
     if row.get('t') == 'open':
         row = shaped(row)
     with (Path(root) / STORE).open('a', encoding='utf-8') as stream:
         stream.write(json.dumps(row) + '\n')
+    poke_sync(root)
     return row
 
 
@@ -5560,6 +5567,7 @@ def hook(payload):
     sid = payload.get("session_id") or ""
     if ev == 'UserPromptSubmit':
         payload = dict(payload, question_input_at=_now())
+        poke_sync(_root(payload.get('cwd')))
     if ev == "PostToolUse":
         return needs_post_tool(payload)
     if ev == "Stop" and os.environ.get("AGENT_ROLE") == "judge":
@@ -6384,6 +6392,7 @@ def reconcile_replies(root, ledger, payload):
                         row = dict(t='answer', ts=_now(), id=ident, session=sid, evidence=proof)
                         stream.write(json.dumps(row) + '\n')
                         overrides[prefix + ident] = row
+                poke_sync(root)
     return eligible and all(prefix + x[3] in overrides for x in pending)
 
 
