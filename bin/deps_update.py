@@ -364,13 +364,19 @@ def upgrade(name: str) -> str:
     return f"{name}: upgraded" + (", tests FAIL: " + ", ".join(failed) if failed else ", tests pass")
 
 
+def installed(name: str, version: str) -> bool:
+    """True when Homebrew already holds this version: then an upgrade by hand did what the last night held back."""
+    code, out = sh("brew", "--prefix", timeout=30)
+    return code == 0 and any((Path(out.strip()) / shelf / name / version).is_dir() for shelf in ("Caskroom", "Cellar"))
+
+
 def repairs(result: dict | None = None) -> list:
     """Each held or failed upgrade, one line: an agent's repair, never a question for Simon."""
     result = _last() if result is None else result
     kept = _kept()
     rows = [f"{r['name']} {r['old']} -> {r['new']}: {r['reason']}" for r in result.get("brew", [])
             if r.get("status") in ("held", "failed") and r.get("reason") != "brew pin set"
-            and kept.get(r["name"]) != r["new"]]
+            and kept.get(r["name"]) != r["new"] and (r.get("tests") or not installed(r["name"], r["new"]))]
     return rows
 
 

@@ -27,6 +27,8 @@ config starts and steers the agents, Dark Night shows them (who leads, which age
 
 A clone runs new hooks without asking you. To read changes before they run, use a fork. `python3 ~/.agents/bin/settings_split.py version`
 prints the version you have. A copy that cannot update says why at the next session start and changes nothing.
+`main` is the release, so this repo publishes no GitHub Releases or Packages: each change passes its tests before it lands, a landing that
+breaks one is taken back by itself, and a GitHub ruleset refuses to rewrite or delete `main`.
 
 Your accounts live only in the untracked overlay (`identity.local.json`) and the local connector registry roots outside this repo, so nothing personal is ever committed. The full step-by-step an agent can run is in [§ Agent setup](#-agent-setup-run-in-order); `bootstrap.sh` automates its mechanical parts and tells you what is left.
 
