@@ -5,7 +5,8 @@
   ask_score.py miss [--known] --words FILE "HIS EXACT WORDS"       an ask the check did not list; --known saves without a missed mark
   ask_score.py cases                                     run every saved case on this version; exit 1 unless each is right or marked open
   ask_score.py open CASE --why CAUSE [--days N]          this case stays wrong for now: its cause in words, for at most OPEN_D days
-  ask_score.py score [--days N]                          right, wrong, false alarm, missed and called-done-but-open, per day,
+  ask_score.py score [--days N]                          per day the asks called open that were already settled, and of the verdicts
+                                                         marked by hand: right, wrong, false alarm, missed, called done but open;
                                                          then both kinds of error apart: open called settled (must be 0), settled called open
 
 KEY is the end of the row name ask-KEY. Cases are only ever added: a changed or removed one stops the run. A version passes when no
@@ -274,13 +275,34 @@ def score(a, now=None):
     marked = lines("ask-marks.jsonl")
     seen = {(m["judged"], m["key"]) for m in marked if m["result"] == "false alarm"}  # found by hand and by itself is one alarm
     marks = [(m["judged"], m["result"], error(m["was"], m["should"]) if "was" in m else "") for m in marked]
-    marks = sorted(m for m in marks + [(t, "false alarm", NOISE) for t, key in late_proof() if (t, key) not in seen] if m[0] >= since)
-    for t, said, _ in marks:
-        day = days.setdefault(time.strftime("%d %b", time.localtime(t)), {})
-        day[said] = day.get(said, 0) + 1
-    for day, got in days.items():
-        print(f"{day}: {round(100 * got.get('right', 0) / sum(got.values()))}% right of {sum(got.values())} known; " + ", ".join(f"{n} {s}" for s, n in got.items()))
-    print(both([k for *_, k in marks]) if days else "no verdict was checked against the truth yet")
+    called, date = {}, lambda t: time.strftime("%Y-%m-%d", time.localtime(t))
+
+    def noted():
+        for r in shown():
+            if r["ask"]["state"] in OPEN and r["at"] >= since:
+                called.setdefault(date(r["at"]), set()).add(r["ask"]["key"])
+            yield r
+    late = [(t, key) for t, key in late_proof(noted()) if t >= since]
+    # Only errors are found by themselves, so they never stand under a share of right ones: that needs verdicts marked by hand
+    # ("0% right of 131 known" on 24 Dec 2026 was 130 false alarms in 830 asks, and no mark).
+    for t, said, _ in sorted(m for m in marks if m[0] >= since):
+        got = days.setdefault(date(t), {})
+        got[said] = got.get(said, 0) + 1
+    early = {}
+    for t, key in late:
+        early.setdefault(date(t), set()).add(key)
+        called.setdefault(date(t), set()).add(key)
+    for day in sorted({*called, *days}):
+        got = days.get(day, {})
+        print(f"{day}: {len(early.get(day, ()))} of {len(called.get(day, ()))} asks called open were already settled; by hand: " + (
+            f"{round(100 * got.get('right', 0) / sum(got.values()))}% right of {sum(got.values())} marked, " + ", ".join(f"{n} {s}" for s, n in got.items())
+            if got else "none marked"))
+    whole = max((day for day in called if day < date(now or time.time())), default="")  # the proof for today's asks is still to come
+    if whole:
+        import orchestrator_log
+        orchestrator_log.signal("ask-score", day=whole, share=round(len(early.get(whole, ())) / len(called[whole]), 3))
+    marks = [m for m in marks if m[0] >= since] + [(t, "false alarm", NOISE) for t, key in late if (t, key) not in seen]
+    print(both([k for *_, k in marks]) if marks else "no verdict was checked against the truth yet")
     return 0
 
 

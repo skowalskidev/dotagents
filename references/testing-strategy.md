@@ -1411,6 +1411,11 @@ check a small-screen claim in Chromium and in WebKit: a card crushed only in Saf
 EXAMPLE: 38 green tests and 58 breaks of the builder; a second reader found six ways through in five minutes.
 **DO run a text that a program must read through that program's own reader before you publish it.** EXAMPLE: "Smoke:" inside a
 sentence was not read; four checked deploys waited as unchecked.
+**DO let a dry run take every step of the real pass, with saving switched off, on the version that is judged.** EXAMPLE: a dry run
+that left steps out looked clean and proved nothing about them (25 Dec 2026).
+**DO start a guard that judges free text as a note that counts what it would have held; it holds only what those counts prove.** It has
+one constant that makes it a note again, tested both ways, and no third patch round after two readings with new serious findings.
+EXAMPLE: the merge record read words in orders and results; two readers found 17 faults, then 8 more (25 Dec 2026).
 **DO run a comparison that swaps whole files, or copies part of the tree, in its own detached worktree**
 (`git worktree add -d <path> <sha>`), and commit first. TEST: no comparison writes to a checkout another run
 or edit is using (the fix for a background run that overwrote live edits, and two partial copies that missed

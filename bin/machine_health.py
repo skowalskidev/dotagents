@@ -339,7 +339,8 @@ def start_due(root, owner='', force=False, cleanup=False):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('command', choices=('run', 'due', 'status', 'acknowledge'))
+    ap.add_argument('command', choices=('run', 'due', 'status', 'acknowledge'),
+                    help='run: one pass now. due: STARTS a pass when the last one is over 2 h old. status: only reads')
     ap.add_argument('--root', default=str(Path.home() / '.agents'))
     ap.add_argument('--owner', default='')
     ap.add_argument('--cleanup', action='store_true')

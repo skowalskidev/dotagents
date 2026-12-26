@@ -242,7 +242,21 @@ class Scores(unittest.TestCase):
         self.assertEqual(sc.late_proof(), [(T + 3600, "k1")], "the merge was there before it was called missing")
         self.mark("done")
         out = self.quiet(sc.score, argparse.Namespace(days=14), T + 9000)[1]
-        self.assertIn("50% right of 2 known", out)
+        self.assertIn(": 1 of 1 asks called open were already settled; by hand: 100% right of 1 marked, 1 right", out)
+        self.assertIn("1 settled called open", out)
+
+    def test_errors_found_by_themselves_are_no_share_of_right_ones(self):
+        self.judged("missing", proof=())
+        self.judged("done", at=T + 7200, until=T + 7200)
+        log = self.state / "seen.jsonl"
+        with patch.dict(os.environ, {"AGENT_ORCHESTRATOR_LOG": str(log)}):
+            self.quiet(sc.score, argparse.Namespace(days=14), T + 9000)
+            self.assertFalse(log.exists(), "a day that isn't over writes no number")
+            out = self.quiet(sc.score, argparse.Namespace(days=14), T + 9000 + 86400)[1]
+        self.assertIn("1 of 1 asks called open were already settled; by hand: none marked", out)
+        self.assertNotIn("% right", out)
+        row = json.loads(log.read_text())
+        self.assertEqual((row["t"], row["share"]), ("ask-score", 1.0))
 
     def test_the_two_kinds_of_error_are_counted_apart(self):
         for was, should, want in (("dropped", "waiting", "open called settled"), ("kept", "missing", "open called settled"), ("missing", "done", "settled called open"),

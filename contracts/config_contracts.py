@@ -2502,6 +2502,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "The check on open asks gets better by number, never by feel: each verdict that turned out wrong becomes a case its next version must pass.",
         "purpose": "Records what became of each verdict, saves misses as private cases, reruns them on a new version and shows the score per day.",
         "criteria": [
+            "score names, per day, how many asks called open were already settled, and a share of right ones only over verdicts marked by hand (bin/ask_score.test.py test_errors_found_by_themselves_are_no_share_of_right_ones).",
             "A wrong verdict or an ask the check never listed becomes one mode-600 case built from the evidence that verdict saw; a right one adds none (bin/ask_score.test.py test_a_wrong_verdict_becomes_a_private_case_and_a_right_one_does_not, test_a_missed_ask_is_a_case_in_his_words_only).",
             "A version passes only when it calls no open ask done and loses no case the last passing version got right; no model answer is no pass; a failing case is decided by two of three runs (Scores).",
             "cases and score print both kinds of error apart: an open ask called settled, which must be 0, and a settled one called open, which is noise (test_the_two_kinds_of_error_are_counted_apart).",
