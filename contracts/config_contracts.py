@@ -1128,7 +1128,7 @@ CONTRACTS: dict[str, dict] = {
             "Reports disk-headroom at the reaper's free-space floor (bin/state_retention.py FLOOR_FREE), one threshold for both (bin/state_retention.test.py floor).",
             "Reports docker-firewall for a Docker box with a container port on all interfaces and no confirmed host rule, and appends one swallowed-failure `docker-firewall` row (docker_machines, unprotected) to orchestrator-log.jsonl per pass that saw a Docker box (bin/machine_health.test.py).",
             "Cleanup is explicit and only invokes the existing reaper; no name-based kills or new deletion policy.",
-            "One obligation owns unresolved findings; a quiet later window does not erase an incident requiring triage.",
+            "One obligation owns unresolved findings; a quiet later window does not erase an incident requiring triage, and a new pass keeps the owner who took it (bin/machine_health.test.py).",
             "Reviewed idle/zombie identities can silence repeats for at most 24 hours with evidence; changed identities, expired reviews, unknowns and other incidents remain visible. Reviews never authorize cleanup.",
             "AGENT_MACHINE_HEALTH=off disables triggers in offline fixtures; keep bin/machine_health.test.py passing without contacting machines.",
             "Surface failed and stale Herdr update records without starting updates or clearing unresolved incidents; routine deferral stays in status until stale.",
@@ -1185,6 +1185,7 @@ CONTRACTS: dict[str, dict] = {
             "Sample raw CPU and total-minus-available memory; preserve native byte units, label GiB and retain sparse history gaps.",
             "Emit only process PID, executable name, age, RSS and owner-terminal metadata; never argv, environment or raw journal messages.",
             "Read existing sysstat history without installing a service; CPU rows expose interval start/end, actual busy excluding idle/iowait/steal, and steal for the allocator local estimator; retain seven days of samples and thirty days of safe event metadata in private state.",
+            "A process counts as a zombie once its parent has left it for ten minutes (bin/machine_status.test.py).",
             "Keep bin/machine_status.test.py passing without reading live services or signalling any process.",
             "Read Herdr update metadata without network or mutation; show installed/latest versions, failed or deferred status and verification older than three days.",
         ],
@@ -2545,6 +2546,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Nothing Simon asked is lost or called finished by an agent's word: every ask he typed has a state that proof carries, and an open one has an owner.",
         "purpose": "Lists every ask from the messages he typed, searches pull requests, commits, rows, workers and replies for proof, lets a model name the state and lets code decide whether that proof carries it.",
         "criteria": [
+            "At most two clauses that worked are to be looked at again at one time: while two looks are owed, a landing asks for no more (bin/ask_audit.test.py).",
             'works keeps one row per clause in state/auditor/clauses.json, apart from the ask lists: a row is works only on a passing event after its live time; its builder cannot mark it, a script-ran, test or registration reading is no event, evidence names a file and line or a time and session, and his quoted words typed again after live time fail it (bin/ask_audit.test.py Works).',
             "Filed asks retain source_message with session and time only, separate from initially empty evidence and an explicit next check. The read-only background switch remains unchanged until its separately reviewed accuracy proof (EveryOpenAskHasAnOwner).",
             "An ask starts as missing. Done needs a merged pull request, a commit on main or a row closed with evidence; dropped needs his own later words that he no longer wants it, and a wait, a hold or another order of work leaves it waiting; a message he asked to be sent is proven by the link to it, younger than the ask; an agent's sentence proves nothing (bin/ask_audit.test.py OnlyProofChangesAnAsk, AHoldIsNoCancel, AMessageIsProvenByItsLink).",
@@ -2702,6 +2704,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Nothing Simon asked waits for him to repeat it: a delegated or deferred ask resurfaces by itself when its trigger fires, when it has no owner, or when it is overdue.",
         "purpose": "Replays ledger clauses, merge orders, scheduled runs and worker handoffs into one open view; reconciles source facts at input and checks the current human turn for a final reply.",
         "criteria": [
+            "A `reply <chat> <HH:MM>` receipt is looked up in the chats of every login of this user on the machine (bin/obligations.test.py forward_list_contract).",
             "A failed smoke says real, logging fault or not known yet, and a Missing key line of a Deploy TLDR opens one reminder row (bin/obligations.test.py after_merge_contract).",
             "A text line his merge order let the landing gate pass without becomes one open ledger row of the after-merge role (open_missing_line), once; a merge he ordered is read into the ledger whoever wrote the PR, so its after-deploy check can be recorded.",
             "New journal rows carry explicit evidence and next_check_at. A message source pointer is not proof; empty evidence means no proof yet, old missing fields are unknown, progress renews its check time and completed proof remains linked. Alert deduplication is an event in this same journal.",
@@ -4310,6 +4313,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every declared completion reflects the intended outcome in real use and misses reopen for follow-up repair.",
         "purpose": "Private outcome/observe records, consecutive fresh-log proof, bounded placement windows and observation deadlines, shared with landing, Stop and learning.",
         "criteria": [
+            "A row whose reader gave no reading at all for seven days past its first date is closed by a session that did not build it, on evidence of real use; one reading, good or bad, keeps the reader's word (bin/outcome_verification.test.py).",
             "Every landing has a reader: one without its own criterion, an automatic revert, is read by the next full suite on main. A reader that is behind its log reads on at the next pass, and an event that happened in time counts when it is read late. judge closes only a row no program can read, on evidence that names a file or a commit, or one whose open criteria a later landing reads again (bin/outcome_verification.test.py test_a_landing_without_its_own_criterion_is_read_by_the_next_full_suite, test_a_reader_that_is_behind_reads_on_and_never_counts_as_a_miss, test_only_a_row_without_a_reader_is_closed_by_hand_and_only_on_named_evidence).",
             "A check counts the event it promises: a refused landing and never a preview, the time the machine itself refused and never the wait behind another run, a changed provider order and never a run of its script, a start the strong machine could have taken (bin/config_land_queue.test.py, bin/local-capacity.test.py test_waiting_behind_another_run_is_no_refusal_by_the_machine, bin/subscription_balance.test.py).",
             "A landed config change that misses its real-use check gets one open row owned by sub-orchestrator, naming what missed; the row closes only when the outcome is observed. A test store never writes into the live rows (bin/outcome_verification.test.py MissesHaveAnOwner).",

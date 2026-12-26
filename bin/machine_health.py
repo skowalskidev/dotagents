@@ -194,7 +194,7 @@ def owner_terminal():
 
 
 def obligation(root, owner, issues):
-    """One fleet incident item, updated without duplicating it; owner closes it after triage."""
+    """One fleet incident item, updated without duplicating it; whoever owns it closes it after triage."""
     import obligations
     items, _ = obligations.store_state(root)
     previous = items.get(OBLIGATION_ID)
@@ -204,9 +204,10 @@ def obligation(root, owner, issues):
     item = 'Machine health: ' + summary
     if previous and previous.get('state') not in obligations.SETTLED and previous.get('item') == item:
         return OBLIGATION_ID
+    kept = previous.get('owner') if previous and previous.get('state') not in obligations.SETTLED else ''  # who took it keeps it
     stalls = [r['evidence'] for r in issues if r['kind'] == 'setup-stalled']
     obligations.store_add(root, {'t': 'open', 'id': OBLIGATION_ID, 'source': 'machine-health',
-                                'owner': owner or owner_terminal(), 'item': item, 'pr': '',
+                                'owner': kept or owner or owner_terminal(), 'item': item, 'pr': '',
                                 'next': ' '.join(stalls) + (' ' if stalls else '') +
                                         'Inspect private state/machine-health/latest.json and events.json; '
                                         'triage unknowns and recurring causes, then config-update/config-sync.'})

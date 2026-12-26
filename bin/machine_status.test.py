@@ -149,6 +149,7 @@ class Status(unittest.TestCase):
         procs = m.process_rows('42 1 9000 2048 S codex\n51 42 8000 0 Z codex')
         with patch.object(m, 'process_birth', side_effect=lambda pid: 'boot:' + str(pid)):
             rows = m.zombie_identities(procs)
+            self.assertEqual(m.zombie_identities(m.process_rows('42 1 9000 2048 S codex\n51 42 599 0 Z codex')), [], 'its parent may still collect it')
         self.assertEqual(rows, [{'pid': 51, 'ppid': 42, 'name': 'codex',
                                  'birth': 'boot:51', 'parent_birth': 'boot:42', 'parent_live': True}])
         with patch.object(m, 'process_birth', return_value='boot:42'):

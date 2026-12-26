@@ -966,8 +966,8 @@ class PastTheirDate(unittest.TestCase):
         def row(name,age,within_h=24,**fields):
             log=self.home/(name+'.log');log.write_text('started\n');os.utime(log,(10*day-age,)*2)
             ident=self.add(name,live_log=str(log),within_h=within_h);self.old(ident,**fields);return ident,log
-        for name,age,fields in (('written',3600,{}),('not-due',2*day,dict(within_h=11*24)),('not-there-yet',2*day,dict(within_h=11*24)),('unread',2*day,{}),
-                                ('read',2*day,dict(history=[dict(result='fail',at=200)])),('counted',2*day,dict(criteria=[dict(id='x',checks=[])]))):
+        for name,age,fields in (('written',3600,dict(within_h=5*24)),('not-due',2*day,dict(within_h=11*24)),('not-there-yet',2*day,dict(within_h=11*24)),('unread',2*day,{}),
+                                ('read',2*day,dict(history=[dict(result='fail',at=200)])),('counted',2*day,dict(within_h=5*24,criteria=[dict(id='x',checks=[])]))):
             ident,log=row(name,age,**fields)
             if name in ('counted','not-there-yet'):log.unlink()
             if name=='unread':log.write_text('started\nthe export failed\n');os.utime(log,(8*day,)*2)
@@ -991,12 +991,26 @@ class PastTheirDate(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(ValueError,'has a reader'):outcome.judge(ident,'holds','report.md:1',now=10*day)
 
+    def test_a_reader_that_never_read_for_a_week_does_not_hold_a_row_for_ever(self):
+        (self.home/'report.md').write_text('the export opened\n');day=86400
+        for name,late,checks,closes in (('never',8,[],True),('young',6,[],False),('failed',8,[dict(result='fail',at=300)],False),('passed',8,[dict(result='pass',at=300)],False)):
+            ident=self.add(name,within_h=(20-late)*24);self.old(ident,criteria=[dict(id='x',checks=checks)])
+            with self.subTest(name):
+                if closes:
+                    with self.assertRaisesRegex(ValueError,'evidence that exists'):outcome.judge(ident,'holds','missing.md:1',now=20*day)
+                    self.assertEqual(outcome.judge(ident,'holds','report.md:1',now=20*day)['state'],'observed')
+                else:
+                    with self.assertRaisesRegex(ValueError,'has a reader'):outcome.judge(ident,'holds','report.md:1',now=20*day)
+        landed=self.add('landed',session='config',within_h=12*24);self.old(landed,criteria=[dict(id='x',checks=[])])
+        with mock.patch.object(outcome,'running_session',return_value='me'),mock.patch.object(outcome,'builder_of',return_value='me'),\
+             self.assertRaisesRegex(ValueError,'did not build it'):outcome.judge(landed,'holds','report.md:1',now=20*day)
+
     def test_a_reverted_landing_closes_on_its_revert(self):
         landed=on_main(self.home);ident=self.add('landed',session='config',sha=landed);self.old(ident,criteria=[dict(id='x',checks=[])])
         git=lambda *a:subprocess.run(['git','-C',str(self.home),'-c','user.email=f@example.com','-c','user.name=F',*a],capture_output=True,text=True,check=True).stdout.strip()
         git('commit','-q','--allow-empty','-m','docs: names '+landed[:12]);other=git('rev-parse','HEAD')
         git('commit','-q','--allow-empty','-m','revert(config): auto-revert '+landed[:12]);back=git('rev-parse','HEAD')
-        with self.assertRaisesRegex(ValueError,'has a reader'):outcome.judge(ident,'superseded',other)
+        with self.assertRaisesRegex(ValueError,'has a reader'):outcome.judge(ident,'superseded',other,now=86400)
         self.assertEqual(outcome.judge(ident,'superseded',back)['state'],'observed')
         log=self.home/'dead.log';log.write_text('x\n');os.utime(log,(100,)*2)   # its log is dead and its builder unknown: the revert still closes it
         dead=self.add('dead',session='config',sha=landed,live_log=str(log),within_h=24);self.old(dead,real_use_plan={})

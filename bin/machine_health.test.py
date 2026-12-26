@@ -262,6 +262,11 @@ class Health(unittest.TestCase):
             h.obligation(self.tmp.name, 't2', issues)
             self.assertEqual(h.obligation(self.tmp.name, 't2', []), 'machine-health')
         add.assert_not_called()
+        for state, kept in (('open', 't9'), ('withdrawn', 't2')):  # a new finding never takes an open row from who took it
+            with patch.object(obligations, 'store_state', return_value=({'machine-health': dict(previous, owner='t9', state=state)}, {})), \
+                    patch.object(obligations, 'store_add') as add:
+                h.obligation(self.tmp.name, 't2', [*issues, {'machine': 'box', 'kind': 'zombies'}])
+            self.assertEqual(add.call_args.args[1]['owner'], kept)
         with patch.object(obligations, 'store_state', return_value=({'machine-health': dict(previous, state='withdrawn')}, {})), \
                 patch.object(obligations, 'store_add') as add:
             self.assertIsNone(h.obligation(self.tmp.name, 't2', []))

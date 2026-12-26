@@ -3834,6 +3834,14 @@ def forward_list_contract():
         check('each of the 2 parts' in cli(root, 'close', f'{whole}-1', second, '--evidence', reply, '--shows', 'the export page is live since noon'), 'one sentence is not enough for two')
         cli(root, 'close', f'{whole}-1', second, '--evidence', reply, '--shows', 'the export page is live since noon', '--shows', 'the footer went live with that page')
     check([stored(root)[i]['state'] for i in (f'{whole}-1', second)] == ['closed', 'closed'], 'who answered closes several with one link of the reply')
+    # the reply stands in the chats of the other login on this machine
+    ob.write_parts(root, ob.write_message(root, 's1', at + 2, 'and the icon?', 't7', str(chat)), [part('and the icon?', 'question')])
+    third = next(i for i, r in stored(root).items() if r['item'] == 'and the icon?' and r['part'])
+    (root / '.claude-other/projects/p').mkdir(parents=True)
+    (root / 'projects/p/s1.jsonl').rename(root / '.claude-other/projects/p/s1.jsonl')
+    with patch.object(ask_audit, 'PROJECTS', root / '.claude/projects'), patch.object(ob, 'pr_ends', return_value={}), patch.object(ob, 'REPLY_AT', re.compile(r'reply (s1) (\d\d:\d\d)')):
+        cli(root, 'close', third, '--evidence', reply, '--shows', 'the icon went live with the page as well')
+    check(stored(root)[third]['state'] == 'closed', "a reply in the other login's chats is a receipt too")
 
     # 4b. a block moves a part only with a named owner that lives and a new next step, and never twice in a row
     root = fresh()
