@@ -4,6 +4,7 @@ shows idle and waiting machines side by side."""
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import tempfile
 from unittest import mock
@@ -175,6 +176,23 @@ def test_float_at_rows_never_crash_readers():
             check(False, f"a float-at row crashed a reader: {e}")
 
 
+def test_a_permission_dialog_leaves_one_row_without_the_command():
+    with tempfile.TemporaryDirectory() as d:
+        log = os.path.join(d, "log.jsonl")
+        env = {**os.environ, "AGENT_ORCHESTRATOR_LOG": log, "AGENT_DELEGATED_WORKER": "1"}
+        tell = lambda text: subprocess.run([sys.executable, olog.__file__, "asked"], input=text, text=True, capture_output=True, env=env)  # noqa: E731
+        dialog = {"hook_event_name": "Notification", "notification_type": "permission_prompt", "session_id": "s1",
+                  "message": "Claude needs your permission to use Bash", "title": "rm -rf secret-place"}
+        for text in (json.dumps(dialog), json.dumps({**dialog, "notification_type": "idle_prompt"}), "[]", "not json", ""):
+            got = tell(text)
+            check((got.returncode, got.stdout, got.stderr) == (0, "", ""), f"the hook stays silent on {text[:30]!r}: {got.stderr[-200:]}")
+        kept = open(log).read()
+        rows = [json.loads(line) for line in kept.splitlines()]
+        check([(r["t"], r["sid"], r["tool"], r["worker"]) for r in rows] == [("permission-asked", "s1", "Bash", True)], f"one row {rows}")
+        check("secret-place" not in kept, "the command is not kept")
+        check(olog.summary(1, log)["asked"] == {"dialogs": 1, "workers": 1, "chats": 1}, "the summary counts it")
+
+
 def test_an_append_never_runs_into_a_half_written_line():
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "log.jsonl")
@@ -207,6 +225,7 @@ def test_a_signal_that_cannot_be_written_never_reaches_its_caller():
 
 
 test_a_signal_that_cannot_be_written_never_reaches_its_caller()
+test_a_permission_dialog_leaves_one_row_without_the_command()
 test_an_append_never_runs_into_a_half_written_line()
 test_float_at_rows_never_crash_readers()
 test_a_row_without_a_machine_never_crashes_the_report()

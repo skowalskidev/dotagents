@@ -2802,6 +2802,7 @@ CONTRACTS: dict[str, dict] = {
             "dispatch and finish write one metrics row each (machine, kind, queued wait, runtime, moves, outcome); set-threshold refuses a change without evidence and keeps each change with its evidence (bin/orchestrator_log.test.py).",
             "snapshot reads herdr-app ls once and records only claude-code and codex terminals, a space with no "
             "machine counting as local; no daemon.",
+            "asked writes one row per permission dialog that waited six seconds (chat, tool, worker or not), never the command; any other input writes nothing and exits 0, and summary counts them (bin/orchestrator_log.test.py test_a_permission_dialog_leaves_one_row_without_the_command).",
             "wait refuses negative seconds and an empty reason; summary gives working and idle shares and the "
             "median wait per machine.",
             "move and moved record each rebalance and its outcome; handoff_median is the median handoff cost once 3 "

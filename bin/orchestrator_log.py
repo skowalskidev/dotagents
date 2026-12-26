@@ -18,6 +18,8 @@
   orchestrator_log.py belt --item I --event ready|served|finished|merged|held --priority P
                                           one review-belt event (/sk:meta-reviewer-conveyor-belt-review-priority-queue);
                                           priority 1 is the highest; a fixed item logs `ready` again at its original priority
+  orchestrator_log.py asked               the Notification hook for a permission dialog: one row `permission-asked` with the
+                                          chat, the tool and whether it was a worker; never the command itself
   orchestrator_log.py summary [--hours 24]
                                           per machine: share of agent terminals working vs idle, waits and their median;
                                           the load-balancing misses (lb_metrics) over the same window
@@ -86,6 +88,14 @@ def signal(kind: str, **fields) -> None:
         _append([dict(t=kind, at=_now(), epoch=dt.datetime.now().timestamp(), **fields)], log_path())
     except Exception:  # noqa: BLE001
         pass
+
+
+def asked(payload) -> None:
+    """One row per permission dialog somebody had to answer, so "it keeps asking me" is a number (Simon, 24 Dec 2026)."""
+    if isinstance(payload, dict) and payload.get("notification_type") == "permission_prompt":
+        tool = re.search(r"\bto use ([\w.-]{1,80})", str(payload.get("message") or ""))
+        signal("permission-asked", sid=str(payload.get("session_id") or "")[:36], tool=tool.group(1).rstrip(".") if tool else "",
+               worker=os.environ.get("AGENT_DELEGATED_WORKER") == "1")
 
 
 def terminals(ls: dict) -> list:
@@ -322,6 +332,8 @@ def summary(hours: float, path: str = LOG) -> dict:
                         "median_wait_s": statistics.median(m["waits"]) if m["waits"] else None}
     outcomes = move_outcomes(rows)
     out["moves"] = {"finished": len(outcomes), "won": sum(1 for _, won in outcomes if won)}
+    asked_for = [r for r in rows if r.get("t") == "permission-asked"]
+    out["asked"] = {"dialogs": len(asked_for), "workers": sum(bool(r.get("worker")) for r in asked_for), "chats": len({r.get("sid") for r in asked_for})}
     out["belt"] = belt_metrics(rows)
     out["loadBalancing"] = lb_metrics(rows)
     return out
@@ -364,10 +376,16 @@ def main(argv: list) -> int:
     b.add_argument("--item", required=True)
     b.add_argument("--event", required=True)
     b.add_argument("--priority", type=int, required=True)
+    sub.add_parser("asked")
     s = sub.add_parser("summary")
     s.add_argument("--hours", type=float, default=24)
     a = ap.parse_args(argv)
-    if a.cmd == "snapshot":
+    if a.cmd == "asked":
+        try:
+            asked(json.load(sys.stdin))
+        except ValueError:
+            pass  # a hook never fails its caller
+    elif a.cmd == "snapshot":
         rows = snapshot()
         print(f"recorded {len(rows)} agent terminals")
     elif a.cmd == "move":
@@ -388,6 +406,8 @@ def main(argv: list) -> int:
         result = summary(a.hours)
         moves = result.pop("moves")
         print(f"moves: {moves['finished']} finished, {moves['won']} saved time")
+        dialogs = result.pop("asked")
+        print(f"permission dialogs that waited for him: {dialogs['dialogs']} in {dialogs['chats']} chats, {dialogs['workers']} from workers")
         print("review belt: " + json.dumps(result.pop("belt")))
         print("load balancing: " + json.dumps(result.pop("loadBalancing")))
         for machine, m in result.items():
