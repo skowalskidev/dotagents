@@ -1062,7 +1062,7 @@ EVENT_LOG_CAP = 16 * 1024 * 1024  # below this the file is left alone: a whole r
 EVENT_LOG_WINDOW_D = 8            # its longest dated readers look back 7 days (usage_history.py, kpi.py units)
 # The kinds a five-minute pass journals again and again: 9 tenths of 258 MB on 24 Dec 2026. A queue pick that found no
 # machine (orchestrator_log.EMPTY_PICK) counts as one. Every other kind stays: some readers take all of its history.
-JOURNAL_KINDS = ("queue-check-head", "queue-reconcile-result", "observation-event", "observation-sample")
+JOURNAL_KINDS = ("queue-check-head", "queue-reconcile-result", "observation-event", "observation-sample", "rebalance-decision")
 
 
 def _symptom_reads(log: Path) -> bool:
