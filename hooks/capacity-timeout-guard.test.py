@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """
-Both directions for hooks/capacity-timeout-guard.py: it must rewrite (updatedInput, no permission decision) a capacity-gated
-background task whose timeout ends before its queue and run can, and a foreground call whose timeout passes
-the 10-minute foreground cap, to run_in_background true with the needed timeout; must still deny a budget at
-or past the 2-hour cap and non-literal minutes; and must stay silent on other foreground calls, adequate
-timeouts, the detached launcher and text that merely names the command.
+hooks/capacity-timeout-guard.py repairs and never refuses: a capacity-gated background task whose timeout ends before
+its queue and run can, and a foreground call past the 10-minute foreground cap, get run_in_background true and the
+needed timeout, at most 2 hours; it stays silent on other foreground calls, adequate timeouts, the detached launcher
+and text that merely names the command.
 
 Drives the hook the way the harness does (a tool_use JSON payload on stdin). Nothing is run.
 """
@@ -35,20 +34,17 @@ MUST_FIX = [
     ("a sampled incident: --max-min 100", f"{LC} run --owner s --max-min 100 -- x", True, None, 6420000),
 ]
 
-# Must stay denied: (label, command, run_in_background, timeout, reason fragment)
-MUST_DENY = [
-    ("a chain at the 2-hour cap", f"{LC} run --owner s --wait-min 30 --max-min 30 -- a && "
-     f"{LC} run --owner s --wait-min 30 --max-min 30 -- b", True, 2 * HOUR, "launch it detached"),
-    ("single run at the cap", f"{LC} run --owner s --wait-min 60 --max-min 60 -- x", True, 2 * HOUR,
-     "launch it detached"),
-    ("a foreground run whose budget is at the cap", f"{LC} run --owner s --wait-min 60 --max-min 60 -- x", False,
-     HOUR, "set run_in_background"),
-    ("non-literal minutes", f'{LC} run --owner s --wait-min "$W" -- x', True, HOUR, "non-literal"),
-    ("a foreground run with non-literal minutes", f'{LC} run --owner s --wait-min "$W" -- x', False, HOUR,
-     "set run_in_background"),
+# At or past the 2-hour cap: the longest time there is, and a note that names the detached start.
+MUST_FIX += [
+    ("a chain past the cap, short timeout", f"{LC} run --owner s --wait-min 30 --max-min 30 -- a && "
+     f"{LC} run --owner s --wait-min 30 --max-min 30 -- b", True, HOUR, 2 * HOUR),
+    ("a foreground run whose budget is at the cap", f"{LC} run --owner s --wait-min 60 --max-min 60 -- x", False, HOUR, 2 * HOUR),
+    ("minutes in a variable", f'{LC} run --owner s --wait-min "$W" -- x', True, HOUR, 2 * HOUR),
+    ("a foreground run with minutes in a variable", f'{LC} run --owner s --wait-min "$W" -- x', False, HOUR, 2 * HOUR),
 ]
 
 MUST_PASS = [
+    ("a budget at the cap that already has the longest time", f"{LC} run --owner s --wait-min 60 --max-min 60 -- x", True, 2 * HOUR),
     ("foreground run", f"{LC} run --owner s -- x", False, None),
     ("foreground run within the 10-minute foreground cap", f"{LC} run --owner s -- x", False, 600000),
     ("adequate timeout", f"{LC} run --owner s -- x", True, 4020000),
@@ -92,20 +88,19 @@ def main() -> int:
         expected = {**original, "run_in_background": True, "timeout": want}
         if decision != "fix" or updated != expected:
             failures.append(f"MUST FIX [{label}]: got {decision}: {updated}")
-    for label, command, background, timeout, fragment in MUST_DENY:
-        decision, reason = decide(command, background, timeout)
-        if decision != "deny" or fragment not in reason:
-            failures.append(f"MUST DENY [{label}]: got {decision}: {reason}")
     for label, command, background, timeout in MUST_PASS:
         decision, reason = decide(command, background, timeout)
         if decision != "allow":
             failures.append(f"MUST PASS [{label}]: got {decision}: {reason}")
+    if "start_new_session" not in subprocess.run([sys.executable, str(GUARD)], capture_output=True, text=True, input=json.dumps(
+            {"tool_name": "Bash", "tool_input": {"command": MUST_FIX[-1][1], "timeout": HOUR}})).stdout:
+        failures.append("a run past the cap must be told how to start detached")
     malformed = subprocess.run([sys.executable, str(GUARD)], input="not json", capture_output=True, text=True)
     if malformed.returncode != 0 or malformed.stdout.strip():
         failures.append("malformed payload must fail open")
     for line in failures:
         print(line)
-    print(f"capacity-timeout-guard: {len(MUST_FIX) + len(MUST_DENY) + len(MUST_PASS) + 1 - len(failures)} passed, "
+    print(f"capacity-timeout-guard: {len(MUST_FIX) + len(MUST_PASS) + 2 - len(failures)} passed, "
           f"{len(failures)} failed")
     return 1 if failures else 0
 

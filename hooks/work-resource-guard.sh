@@ -36,27 +36,31 @@ mention_only() {
     | "$PY" "$JUDGE" ask resource-mention >/dev/null 2>&1
 }
 
-meta="$(printf '%s' "$input" | "$PY" -c 'import sys,json
+# One jq start reads both; Python only where jq is missing or the payload is no JSON.
+meta="$(printf '%s' "$input" | jq -r '((.tool_name // "") | tostring), ((.tool_input // {} | .command // "") | tostring)' 2>/dev/null)" || meta=""
+[ -n "$meta" ] || meta="$(printf '%s' "$input" | "$PY" -c 'import sys,json
 try: d=json.load(sys.stdin)
 except Exception: d={}
 ti=d.get("tool_input",{}) or {}
 print(d.get("tool_name","") or "")
 print(ti.get("command","") or "")' 2>/dev/null)"
-tool="$(printf '%s\n' "$meta" | sed -n 1p)"
-cmd="$(printf '%s\n' "$meta" | sed '1d')"
+tool="${meta%%$'\n'*}"
+case "$meta" in *$'\n'*) cmd="${meta#*$'\n'}" ;; *) cmd="" ;; esac
 
 # --- identity overlay: the work/personal values this guard compares against ---
 # AGENT_IDENTITY_FILE overrides the path (used by the test to drive off a fixture overlay).
 ID_FILE="${AGENT_IDENTITY_FILE:-$HOME/.agents/identity.local.json}"
 WORK_EMAIL=""; WORK_LOGINS=""; PERSONAL_EMAIL=""; WORK_PROJECTS_RE=""; PERSONAL_PROJECT=""
 if [ -f "$ID_FILE" ] && command -v jq >/dev/null 2>&1; then
-  WORK_EMAIL="$(jq -r '.workEmail // ""' "$ID_FILE" 2>/dev/null)"
-  PERSONAL_EMAIL="$(jq -r '.personalEmail // ""' "$ID_FILE" 2>/dev/null)"
-  # Every work account: workEmail plus the optional workClaudeLogins list, one per line.
-  WORK_LOGINS="$(jq -r '([.workEmail // empty] + (.workClaudeLogins // [])) | map(select(length > 0)) | unique | .[]' "$ID_FILE" 2>/dev/null)"
-  # Alternation for a regex, longest-first so a prefix can't shadow a longer id.
-  WORK_PROJECTS_RE="$(jq -r '(.workCloudProjects // []) | sort_by(-length) | join("|")' "$ID_FILE" 2>/dev/null)"
-  PERSONAL_PROJECT="$(jq -r '.personalCloudProject // ""' "$ID_FILE" 2>/dev/null)"
+  # One jq start for all five; each falls back alone, so one odd field never empties the others.
+  # Work logins come last: workEmail plus the optional workClaudeLogins list, one per line.
+  # Project ids form a regex alternation, longest first so a prefix can't shadow a longer id.
+  {
+    IFS= read -r WORK_EMAIL; IFS= read -r PERSONAL_EMAIL; IFS= read -r WORK_PROJECTS_RE; IFS= read -r PERSONAL_PROJECT
+    WORK_LOGINS="$(cat)"
+  } < <(jq -r '(try (.workEmail // "" | tostring) catch ""), (try (.personalEmail // "" | tostring) catch ""),
+      (try ((.workCloudProjects // []) | sort_by(-length) | join("|")) catch ""), (try (.personalCloudProject // "" | tostring) catch ""),
+      (try (([.workEmail // empty] + (.workClaudeLogins // [])) | map(select(length > 0)) | unique | .[]) catch empty)' "$ID_FILE" 2>/dev/null)
 fi
 
 # The project whose profile decides the rules. bin/boundaries.py resolves it (git origin, then path).
@@ -213,6 +217,16 @@ if [ "$tool" = "Bash" ]; then
       fi
     done <<< "$_foreign"
   fi
+
+  # Every rule below needs one of these texts in the command (any case). Without one no rule can match,
+  # so the profile is not looked up: that lookup was the slowest step of every plain command.
+  shopt -s nocasematch
+  case "$cmd" in
+    *firebase*|*gcloud*|*aws*|*gh*|*npx*|*stripe*|*--project-name=*|*secrets/firebase-keys*|*personal-keys.env*) : ;;
+    *) if [ -z "$PERSONAL_PROJECT" ]; then exit 0; fi
+       case "$cmd" in *"$PERSONAL_PROJECT"*) : ;; *) exit 0 ;; esac ;;
+  esac
+  shopt -u nocasematch
 
   is_work=0
   [ "$(profile_class)" = "work" ] && is_work=1
