@@ -28,8 +28,8 @@ WHAT `compact` DOES for one repo root (each step skips a file another writer hol
      queued, every finish-line decision, holds and cancels of the last 30 days, and everything from the last
      24 h; replay() of the kept file must equal the old one for every kept id or nothing is written.
   3. plans: in a live plan, done sections with no files attached move to the archive (revision-checked
-     update); a plan whose every section is done and that is untouched for 3 days moves whole, with its
-     dashboard files, under the dashboard's flock.
+     update); a plan whose every section is done and that is untouched for 3 days moves whole, under
+     the plan's flock. A page that was once built from a plan is deleted: its plan holds everything it showed.
   4. generated caches under .context (Xcode derived data, node_modules, .next): deleted when nothing under
      them changed for 24 h and no process cwd sits in their top folder under .context; never inside a worktree.
   5. obligations.jsonl, under the flock obligations.store_add takes: rows older than 14 days whose item is closed
@@ -362,9 +362,9 @@ def _compact_decisions(root: Path, path: Path, dl, before: int, dry: bool) -> di
     return {"bytes": before, "after": path.stat().st_size, "archived": len(gone), "kept": len(out)}
 
 
-# ------------------------------------------------------------------ plans and dashboards
+# ------------------------------------------------------------------ plans
 def _archive_plan(root: Path, plan: Path, wd) -> bool:
-    """Move a finished plan and its dashboard files under the dashboard's own flock (workflow-dashboard.py update),
+    """Move a finished plan under the plan's own flock (workflow-dashboard.py update),
     re-checking it is still finished and untouched once the lock is held."""
     with plan.with_suffix(plan.suffix + ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -374,9 +374,7 @@ def _archive_plan(root: Path, plan: Path, wd) -> bool:
             return False
         dest = archive_dir(root) / "plans"
         dest.mkdir(exist_ok=True)
-        for f in (plan, wd.canonical_dashboard_path(plan), wd.runtime_receipt_path(plan)):
-            if f.exists():
-                shutil.move(str(f), str(dest / f.name))
+        shutil.move(str(plan), str(dest / plan.name))
     return True
 
 
@@ -391,14 +389,19 @@ def compact_plans(root: Path, dry: bool = False) -> dict:
             content = plan.read_text()
             if not wd.BLOCK.search(content):
                 continue
+            for page in ("-dashboard.html", "-dashboard.runtime.json"):
+                old = plan.with_name(plan.stem.removesuffix("-plan") + page)
+                if old.exists() and not dry:
+                    old.unlink()
+                    report["pages_deleted"] = report.get("pages_deleted", 0) + 1
             _, _, state = wd.read_plan(plan)
             open_ = [s for s in state["sections"] if s.get("status") != "done" and s.get("id") != "after-run-analysis"]
             if not open_ and now() - plan.stat().st_mtime > 3 * DAY:  # finished and idle: the whole record goes
                 if not dry and _archive_plan(root, plan, wd):
                     report["archived_plans"].append(plan.name)
                 continue
-            # A done section that carries files (links, before/target/current images) stays: the export refuses
-            # an unreferenced mockup, and after-run-analysis must stay (workflow-dashboard.py update).
+            # A done section that carries files (links, before/target/current images) stays: it is the
+            # only place that names them, and after-run-analysis must stay (workflow-dashboard.py update).
             done = [s for s in state["sections"] if s.get("status") == "done" and s.get("id") != "after-run-analysis"
                     and not any(s.get(k) for k in ("links", "before", "target", "current", "previewUrl"))]
             if not done or len(done) == len(state["sections"]):  # an all-done plan keeps its record until it idles
@@ -410,7 +413,6 @@ def compact_plans(root: Path, dry: bool = False) -> dict:
             gone = {s["id"] for s in done}
             new = {**state, "sections": [s for s in state["sections"] if s.get("id") not in gone]}
             wd.update(plan, new, state["revision"])
-            wd.export_dashboard(plan)
         except Exception as e:  # a plan another writer is mid-update on is retried next sweep
             report.setdefault("errors", []).append(f"{plan.name}: {type(e).__name__}: {str(e)[:120]}")
     return report
@@ -1484,7 +1486,6 @@ def measure(root: Path) -> dict:
            "decisions": size(ctx / "decisions.jsonl"),
            "obligations": size(ctx / "obligations.jsonl"),
            "plans": sum(size(p) for p in plans), "plan_files": len(plans),
-           "dashboards": sum(size(p) for p in ctx.glob("*-dashboard.html")) if ctx.is_dir() else 0,
            "session_ledgers": sum(size(p) for p in ctx.glob("intent-ledger.*.md")) if ctx.is_dir() else 0}
     try:
         dl = _load("_decision_ledger", "decision_ledger.py")

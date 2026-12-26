@@ -1,17 +1,14 @@
 #!/usr/bin/env python3
 """Regression tests for completion, concurrent updates and portable evidence."""
 import copy
-import base64
 from contextlib import contextmanager
 import importlib.util
 import json
-import html
 import os
 import subprocess
 import sys
 import threading
 import unittest.mock
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import shutil
 import tempfile
@@ -23,16 +20,6 @@ os.environ.pop('CLAUDE_CODE_SESSION_ID', None)
 spec = importlib.util.spec_from_file_location('dashboard', DASHBOARD_SCRIPT)
 d = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(d)
-
-try:
-    from playwright.sync_api import sync_playwright
-    HAVE_PLAYWRIGHT = True
-except ImportError:
-    HAVE_PLAYWRIGHT = False
-    if os.environ.get('AGENT_REQUIRE_BROWSER_TESTS') == '1':
-        raise SystemExit('SETUP: Python Playwright is required for dashboard browser coverage; '
-                         'run remote-box-userspace.sh or uv run --with playwright python3 bin/workflow-dashboard.test.py')
-
 
 @contextmanager
 def workspace_fixture(**kwargs):
@@ -96,7 +83,7 @@ class DashboardTests(unittest.TestCase):
             for cli in outputs:
                 self.assertEqual(cli.returncode, 0, cli.stderr)
             self.assertIn('DASHBOARD_STATUS=reused', outputs[1].stdout)
-            self.assertIn('DASHBOARD_PATH=' + str(root / '.context'), outputs[2].stdout)
+            self.assertIn('PLAN_PATH=' + str(root / '.context'), outputs[2].stdout)
             self.assertEqual(list((nested / '.context').glob('*-plan.md')) if (nested / '.context').exists() else [], [])
 
     def test_analysis_lifecycle_is_preserved_and_needs_no_extra_judge(self):
@@ -119,7 +106,7 @@ class DashboardTests(unittest.TestCase):
             analysis['status'] = 'done'
             analysis['criteria'][0].update(passed=True, evidence='report.md')
             state['phase'] = 'complete'
-            updated, _ = d.update(plan, state, state['revision'])
+            updated = d.update(plan, state, state['revision'])
             self.assertEqual(updated['phase'], 'complete')
             self.assertEqual(analysis['judge']['verdict'], 'pending')
             analysis['current'] = {'kind': 'text', 'label': 'Implementation'}
@@ -158,8 +145,8 @@ class DashboardTests(unittest.TestCase):
             (root / '.context').mkdir()
             plan = root / '.context' / 'legacy-plan.md'
             d.atomic_write(plan, prose + '```dashboard-state\n' + json.dumps(state, indent=2) + '\n```\n')
-            for command in ('link', 'init', 'export'):
-                args = [str(plan)] if command == 'export' else ['--root', str(root)]
+            for command in ('link', 'init', 'state'):
+                args = [str(plan)] if command == 'state' else ['--root', str(root)]
                 cli = subprocess.run([sys.executable, str(DASHBOARD_SCRIPT), command, *args],
                                      capture_output=True, text=True, cwd=root)
                 self.assertEqual(cli.returncode, 0, command + ': ' + cli.stderr)
@@ -177,7 +164,7 @@ class DashboardTests(unittest.TestCase):
             echoed = copy.deepcopy(state)
             echoed['sections'][1]['criteria'][0].update(passed=True, evidence='learning note')
             echoed['sections'][1]['status'] = 'done'
-            updated, _ = d.update(plan, echoed, migrated['revision'])
+            updated = d.update(plan, echoed, migrated['revision'])
             self.assertEqual(updated['sections'][1]['criteria'][0]['text'], current['criteria'][0]['text'])
             self.assertEqual(updated['sections'][1]['criteria'][0]['evidence'], 'learning note')
             dropped = copy.deepcopy(updated)
@@ -199,42 +186,8 @@ class DashboardTests(unittest.TestCase):
                 d.update(plan, state, state['revision'])
             state['sections'][1]['status'] = 'done'
             state['sections'][1]['criteria'][0].update(passed=True, evidence='Local report.md')
-            updated, _ = d.update(plan, state, state['revision'])
+            updated = d.update(plan, state, state['revision'])
             self.assertEqual(updated['phase'], 'complete')
-
-    def test_preview_url_validation_and_export_preserve_assets(self):
-        state = fixture()
-        for value in (None, 'http://localhost:3000/settings?tab=one#details',
-                      'https://preview.example.com/app', 'http://[::1]:3060/'):
-            with self.subTest(value=value):
-                state['sections'][0]['previewUrl'] = value
-                d.validate(state)
-        for value in ('', 'javascript:alert(1)', 'data:text/html,hello', '/relative',
-                      '//example.com', 'https://', 'https://user:pass@example.com',
-                      'http://localhost:0/', 'http://localhost:99999/',
-                      'http://localhost/has space', 'https://example.com\\path',
-                      'https://example.com/\npath', 42):
-            with self.subTest(value=value):
-                state['sections'][0]['previewUrl'] = value
-                with self.assertRaisesRegex(ValueError, 'previewUrl'):
-                    d.validate(state)
-        with workspace_fixture() as tmp:
-            base = Path(tmp)
-            (base / 'capture.png').write_bytes(b'capture fixture')
-            (base / 'target.html').write_text('<p>Approved target</p>')
-            section = state['sections'][0]
-            section.update(previewUrl='http://localhost:3000/settings',
-                           current={'kind': 'image', 'label': 'Capture', 'path': 'capture.png', 'source': 'Browser'},
-                           target={'kind': 'html', 'label': 'Target', 'path': 'target.html', 'source': 'Review'})
-            plan = base / 'task-plan.md'
-            plan.write_text('```dashboard-state\n' + json.dumps(state) + '\n```\n')
-            public = d.public_spec(plan)['sections'][0]
-            self.assertEqual(public['previewUrl'], section['previewUrl'])
-            self.assertTrue(public['current']['data'].startswith('data:image/png;base64,'))
-            self.assertEqual(public['target']['html'], '<p>Approved target</p>')
-            output = d.export_dashboard(plan)
-            data = output.read_text().split('<script id="spec" type="application/json">')[1].split('</script>')[0]
-            self.assertEqual(json.loads(data)['sections'][0], public)
 
     def test_review_section_requires_html_or_image_target(self):
         state = fixture()
@@ -248,105 +201,6 @@ class DashboardTests(unittest.TestCase):
             (base / 'mockups').mkdir()
             (base / 'mockups' / 'm.html').write_text('<p>Mock</p>')
             d.validate(state)
-
-    def test_export_refuses_unreferenced_mockup_then_succeeds_once_referenced(self):
-        with workspace_fixture() as tmp:
-            base = Path(tmp)
-            plan = base / 'task-plan.md'
-            state = fixture()
-            state['sections'][0].update(
-                status='review',
-                target={'kind': 'html', 'label': 'Mock', 'path': 'mockups/m.html', 'source': 'x'},
-            )
-            (base / 'mockups').mkdir()
-            (base / 'mockups' / 'm.html').write_text('<p>Referenced</p>')
-            (base / 'mockups' / 'extra.html').write_text('<p>Orphan</p>')
-            plan.write_text('```dashboard-state\n' + json.dumps(state) + '\n```\n')
-            with self.assertRaisesRegex(ValueError, 'Unreferenced mockup/preview: mockups/extra.html'):
-                d.export_dashboard(plan)
-            state['sections'].append({'id': 'two', 'title': 'Two', 'status': 'todo', 'artifactRevision': 1,
-                                      'criteria': [{'id': 'c2', 'text': 'Second', 'passed': False}],
-                                      'current': {'kind': 'html', 'label': 'Extra', 'path': 'mockups/extra.html', 'source': 'x'}})
-            plan.write_text('```dashboard-state\n' + json.dumps(state) + '\n```\n')
-            output = d.export_dashboard(plan)
-            self.assertTrue(output.is_file())
-
-    @unittest.skipUnless(HAVE_PLAYWRIGHT, 'playwright not installed')
-    def test_current_preview_is_visible_live_and_in_saved_html(self):
-        state = fixture()
-        state['sections'][0]['current'] = {
-            'kind': 'image', 'label': 'Current capture',
-            'data': 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=',
-        }
-        second = copy.deepcopy(state['sections'][0])
-        second.update(id='two', title='No capture')
-        second.pop('current')
-        state['sections'].append(second)
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_GET(self):
-                payload = (json.dumps(state) if self.path == '/state' else
-                           '<!doctype html><title>Preview</title><p>Live preview</p>' if self.path.startswith('/preview') else
-                           d.render_spec(state))
-                self.send_response(200)
-                self.send_header('Content-Type', 'application/json' if self.path == '/state' else 'text/html')
-                self.end_headers()
-                self.wfile.write(payload.encode())
-
-            def log_message(self, *_):
-                pass
-
-        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        origin = f'http://127.0.0.1:{server.server_port}'
-        preview = origin + '/preview?tab=one#details'
-        for section in state['sections']:
-            section['previewUrl'] = preview
-        try:
-            with workspace_fixture() as tmp, sync_playwright() as pw:
-                browser = pw.chromium.launch()
-                page = browser.new_page()
-                page.goto(origin + '/#section=one')
-                with page.expect_download() as download:
-                    page.locator('#download').click()
-                saved = Path(tmp) / 'saved.html'
-                download.value.save_as(saved)
-                for source in (origin + '/', saved.as_uri()):
-                    page.goto(source)
-                    for index in (0, 1):
-                        page.locator('#sections button').nth(index).click()
-                        link = page.locator('.panel').nth(2).locator('.panel-head .open-preview')
-                        self.assertTrue(link.is_visible())
-                        self.assertEqual(link.inner_text(), 'Open preview ↗')
-                        self.assertEqual(link.get_attribute('href'), preview)
-                        with page.context.expect_page() as opened:
-                            link.click()
-                        tab = opened.value
-                        tab.wait_for_load_state()
-                        self.assertEqual(tab.url, preview)
-                        self.assertEqual(tab.title(), 'Preview')
-                        self.assertTrue(tab.evaluate('window.opener === null'))
-                        tab.close()
-                        if index == 0:
-                            page.locator('.panel').nth(2).locator('img').click()
-                            self.assertTrue(page.locator('#image-dialog').is_visible())
-                            page.locator('#close-image').click()
-                    for value in (None, 'javascript:alert(1)', '//example.com', 'https://user:pass@example.com'):
-                        page.evaluate('(value) => { spec.sections[1].previewUrl=value; render(); }', value)
-                        self.assertEqual(page.locator('.open-preview').count(), 0)
-                browser.close()
-        finally:
-            server.shutdown()
-            server.server_close()
-            thread.join()
-
-    def test_mockup_route_bridge_contract_is_present(self):
-        source = Path(__file__).with_name('workflow-dashboard.html').read_text()
-        for token in ('cleanMockupRoute', 'dashboard-mockup-route', 'mockup:route',
-                      'assetTabUrl(sectionId,key,route=', 'writeRoute(sectionId,key,\'mock\',false,cleanMockupRoute(readRoute()))',
-                      'Session record', 'renderRecord', "r.modal==='record'"):
-            self.assertIn(token, source)
 
     def test_run_waits_for_options_and_names_need_platforms(self):
         s = fixture(); s['optionsConfirmedAt'] = None
@@ -444,7 +298,7 @@ class DashboardTests(unittest.TestCase):
             s['sections'][0]['target'] = {'kind': 'image', 'label': 'Target', 'path': 'target.png', 'source': 'Review'}
             p.write_text('UNCHANGED NARRATIVE\n```dashboard-state\n'+json.dumps(s)+'\n```\n')
             new = copy.deepcopy(s); new['sections'][0]['artifactRevision'] = 2
-            result, _ = d.update(p, new, 1)
+            result = d.update(p, new, 1)
             self.assertEqual(result['sections'][0]['status'], 'review')
             self.assertEqual(result['sections'][0]['judge']['verdict'], 'pending')
             self.assertTrue(p.read_text().startswith('UNCHANGED NARRATIVE\n'))
@@ -499,7 +353,6 @@ class DashboardTests(unittest.TestCase):
                              ('todo', 1, {'verdict': 'pending'}, 'Boot the simulator.'))
             self.assertEqual([(c['id'], c['passed']) for c in added['criteria']],
                              [('widget-preview-1', False), ('widget-preview-2', False)])
-            self.assertFalse(d.canonical_dashboard_path(plan).exists(), 'nobody asked for a page')
             # Omitting criteria still yields one criterion, from the summary, so validate never rejects it.
             self.assertEqual(d.new_section('x', 'X', 'Summary.', 'Next.')['criteria'][0]['text'], 'Summary.')
             duplicate = run('--id', 'widget-preview', '--title', 'Again', '--summary', 's', '--next', 'n')
@@ -514,34 +367,16 @@ class DashboardTests(unittest.TestCase):
             broken['sections'][1]['status'] = 'active'
             with self.assertRaisesRegex(ValueError, "Section 'widget-preview': Unknown section status 'active'.*add-section"):
                 d.update(plan, broken, broken['revision'])
-            d.export_dashboard(plan)
             self.assertEqual(run('--id', 'second-part', '--title', 'Two', '--summary', 's', '--next', 'n').returncode, 0)
-            self.assertIn('second-part', d.canonical_dashboard_path(plan).read_text(), 'a page that is there stays current')
 
     def test_modes_preserve_plan_identity_and_evidence(self):
         with workspace_fixture() as tmp:
             p = Path(tmp) / 'task-plan.md'; s = passed()
             p.write_text('```dashboard-state\n'+json.dumps(s)+'\n```\n')
             new = copy.deepcopy(s); new['engine'] = 'ralph'
-            result, _ = d.update(p, new, 1)
+            result = d.update(p, new, 1)
             self.assertEqual(result['sections'], s['sections'])
             self.assertEqual(len(list(Path(tmp).glob('*-plan.md'))), 1)
-
-    def test_assets_inline_and_no_script_breakout(self):
-        with workspace_fixture() as tmp:
-            base = Path(tmp); p = base / 'task-plan.md'; s = fixture()
-            s['title'] = '</script><script>alert(1)</script>'
-            (base/'mock.html').write_text('<h1>v1</h1><script id="spec" type="application/json">{"versions":[1,2]}</script>')
-            s['sections'][0]['target'] = {'kind': 'html', 'label': 'Mock', 'path': 'mock.html', 'source': 'Capture'}
-            p.write_text('```dashboard-state\n'+json.dumps(s)+'\n```\n')
-            rendered = d.render(p)
-            self.assertNotIn(s['title'], rendered)
-            public = d.public_spec(p)
-            self.assertIn('"versions":[1,2]', public['sections'][0]['target']['html'])
-            self.assertIn('sha256', public['sections'][0]['target'])
-            s['sections'][0]['target']['path'] = '../outside.html'
-            p.write_text('```dashboard-state\n'+json.dumps(s)+'\n```\n')
-            with self.assertRaisesRegex(ValueError, 'inside'): d.render(p)
 
     def test_standing_orders_regenerate_from_ledger_and_stay_outside_tasks(self):
         import decision_ledger as dl
@@ -555,21 +390,16 @@ class DashboardTests(unittest.TestCase):
             dl.append(root,{**event,**entry})
             p=root/'.context'/'test-plan.md'
             p.write_text('# Work\n\n## Tasks\n\n- Merge #101 once.\n\n```dashboard-state\n'+json.dumps(fixture())+'\n```\n')
-            d.export_dashboard(p)
+            d.current_plan(p.parent)
             text=p.read_text();self.assertLess(text.index('## Standing orders'),text.index('## Tasks'))
             standing=text.split('## Standing orders',1)[1].split('## Tasks',1)[0]
             self.assertIn(quote,standing);self.assertNotIn('#101',standing)
             p.write_text(text.replace(quote,'agent-forged policy'))
-            d.export_dashboard(p)
+            d.current_plan(p.parent)
             self.assertIn(quote,p.read_text());self.assertNotIn('agent-forged policy',p.read_text())
-            self.assertIn('Standing orders',[r['label'] for r in d.public_spec(p)['record']['sections']])
-            record = d.public_spec(p)['record']['sections']
-            self.assertFalse(any('dashboard-state' in r['text'] or '<!-- generated' in r['text'] for r in record))
-            self.assertNotIn('### ', next(r['text'] for r in record if r['label']=='Standing orders'))
-
             p.write_text('# Work\n\nIntro.\n\n## Objective\n\nFinish the review.\n\n```dashboard-state\n'+json.dumps(fixture())+'\n```\n')
             with unittest.mock.patch.object(human_record,'verify_standing_event',return_value=False):
-                d.export_dashboard(p)
+                d.current_plan(p.parent)
             text=p.read_text()
             self.assertLess(text.index('Intro.'),text.index('## Standing orders'))
             self.assertLess(text.index('## Standing orders'),text.index('## Objective'))
@@ -585,47 +415,9 @@ class DashboardTests(unittest.TestCase):
             git('worktree','add','-q',str(Path(tmp)/'gone'),'-b','gone'); shutil.rmtree(Path(tmp)/'gone')
             plan,_=d.initialize(root)
             text=plan.read_text()
-            self.assertTrue(d.export_dashboard(plan).exists())
+            self.assertEqual(d.current_plan(root),plan)
             self.assertIn('the orders still hold',text); self.assertNotIn('No active standing orders',text)
             self.assertEqual(text.count('## Standing orders'),1)
-
-    def test_session_record_derives_sources_decisions_artifacts_and_remaining(self):
-        with workspace_fixture() as tmp:
-            base = Path(tmp)
-            p = base / 'task-plan.md'
-            (base / 'mock.html').write_text('<!doctype html><p>Mockup</p>')
-            s = fixture()
-            s.update(gauntlet=False, optionsConfirmedAt=None)
-            s['sections'][0].update(
-                title='Build surface',
-                next='Implement the approved target.',
-                target={'kind': 'html', 'label': 'Approved mockup', 'path': 'mock.html', 'source': 'Design review'},
-            )
-            p.write_text(
-                '# Task\n\n## Goal & user journey (current trajectory)\n\nOpen the finished surface.\n\n'
-                '## System journey (current trajectory)\n\nRender the current plan.\n\n'
-                '## Tasks\n\n- Build the surface.\n\n'
-                '## Decisions & rationale\n\n- Keep one viewer.\n\n'
-                '## Risks & assumptions\n\n- The plan remains present.\n\n'
-                '## Sources\n\n- [Ticket](https://example.com/ticket)\n\n'
-                '## Execution notes\n\n- Runtime verified.\n\n'
-                '## Out of scope\n\n- Hosted storage.\n\n'
-                '## Changelog\n\n- Added the record.\n\n'
-                '## Dashboard state\n\n```dashboard-state\n' + json.dumps(s) + '\n```\n'
-            )
-            public = d.public_spec(p)
-            record = public['record']
-            self.assertEqual([entry['label'] for entry in record['sections']],
-                             ['Standing orders','User journey', 'System journey', 'Tasks', 'Decisions', 'Risks',
-                              'Sources', 'Execution notes', 'Out of scope', 'Changelog'])
-            self.assertEqual(record['artifacts'][0]['label'], 'Approved mockup')
-            self.assertEqual(record['remaining'][0]['next'], 'Implement the approved target.')
-            rendered = d.render(p)
-            self.assertIn('https://example.com/ticket', rendered)
-            self.assertIn('Approved mockup', rendered)
-            result, _ = d.update(p, public, 1)
-            self.assertNotIn('record', result)
-            self.assertNotIn('"record"', p.read_text())
 
     def test_link_regenerates_one_canonical_dashboard_and_rejects_ambiguity(self):
         with workspace_fixture() as tmp:
@@ -646,25 +438,13 @@ class DashboardTests(unittest.TestCase):
             completed = write_plan('old-plan.md', 'complete')
             active = write_plan('current-plan.md', 'running')
             self.assertEqual(d.discover_plan(root), active.resolve())
-            (context / 'current-dashboard.html').write_text('stale')
-            output = d.export_dashboard(d.discover_plan(root))
-            self.assertEqual(output, (context / 'current-dashboard.html').resolve())
-            self.assertTrue(output.is_file())
-            self.assertNotEqual(output.read_text(), 'stale')
             cli = subprocess.run(
                 [sys.executable, str(DASHBOARD_SCRIPT), 'link', '--root', str(root)],
                 capture_output=True, text=True,
             )
             self.assertEqual(cli.returncode, 0, cli.stderr)
-            self.assertIn('DASHBOARD_PATH=' + str(output), cli.stdout)
-            custom = subprocess.run(
-                [sys.executable, str(DASHBOARD_SCRIPT), 'link', '--root', str(root),
-                 '--output', str(context / 'not-canonical.html')],
-                capture_output=True, text=True,
-            )
-            self.assertNotEqual(custom.returncode, 0)
-            self.assertIn('link discovers the workspace plan', custom.stderr)
-            self.assertFalse((context / 'not-canonical.html').exists())
+            self.assertIn('PLAN_PATH=' + str(active.resolve()), cli.stdout)
+            self.assertEqual(list(context.glob('*.html')), [], 'no page is built')
             other = write_plan('other-plan.md', 'planning')
             with self.assertRaisesRegex(ValueError, 'Multiple active dashboard plans'):
                 d.discover_plan(root)
@@ -673,7 +453,7 @@ class DashboardTests(unittest.TestCase):
                 capture_output=True, text=True,
             )
             self.assertNotEqual(positional.returncode, 0)
-            self.assertIn('link discovers the workspace plan', positional.stderr)
+            self.assertIn('link finds the workspace plan itself', positional.stderr)
             other.unlink()
             active.unlink()
             self.assertEqual(d.discover_plan(root), completed.resolve())
@@ -706,12 +486,12 @@ class DashboardTests(unittest.TestCase):
         # A whole-file rewrite that drops the trailing block must fail loudly, never read as "no plan"
         # and never let init create a second plan beside it.
         variants = {
-            'exported dashboard sibling': lambda context: (context / 'session-dashboard.html').write_text('x'),
+            'lock of an earlier write': lambda context: (context / 'session-plan.md.lock').write_text(''),
             'heading kept, block dropped': None,
             'malformed fence': None,
         }
         bodies = {
-            'exported dashboard sibling': '# Plan\n\n## Tasks\n\n- rewritten without the state block\n',
+            'lock of an earlier write': '# Plan\n\n## Tasks\n\n- rewritten without the state block\n',
             'heading kept, block dropped': '# Plan\n\n## Dashboard state\n\n(lost)\n',
             'malformed fence': '# Plan\n\n```dashboard-state\n{"revision": 1}\n',
         }
@@ -776,11 +556,7 @@ class DashboardTests(unittest.TestCase):
             second = cli('handoff', str(plan), '--by', 'agent-B')
             self.assertIn('HANDOFF_HOP=2', second.stdout)
             self.assertEqual(d.read_plan(plan)[2]['handoff']['hop'], 2)
-            # Banner is self-evident in the rendered dashboard.
-            self.assertIn('Handed off', d.canonical_dashboard_path(plan).read_text())
-
-            dashboard = d.canonical_dashboard_path(plan).resolve()
-            for target in (str(plan), 'file://' + str(dashboard), str(dashboard)):
+            for target in (str(plan), plan.resolve().as_uri()):
                 with self.subTest(target=target):
                     resolved = cli('resolve', '--target', target)
                     self.assertEqual(resolved.returncode, 0, resolved.stderr)
@@ -796,11 +572,11 @@ class DashboardTests(unittest.TestCase):
             plain = cli('resolve', '--target', str(context / 'notes.txt'))
             self.assertNotEqual(plain.returncode, 0)
 
-    def test_nothing_serves_a_page_any_more(self):
+    def test_nothing_serves_or_builds_a_page_any_more(self):
         """Simon, 25 Dec 2026: "remove all of the gooey and all of the apps"."""
         self.assertFalse((DASHBOARD_SCRIPT.parent.parent / 'apps').is_dir() and
                          list((DASHBOARD_SCRIPT.parent.parent / 'apps').glob('*/package.json')))
-        for word in ('serve', 'stop'):
+        for word in ('serve', 'stop', 'export'):
             refused = subprocess.run([sys.executable, str(DASHBOARD_SCRIPT), word, 'x-plan.md'], capture_output=True, text=True)
             self.assertIn('invalid choice', refused.stderr)
 
@@ -810,7 +586,7 @@ class DashboardTests(unittest.TestCase):
             p.write_text('```dashboard-state\n'+json.dumps(s)+'\n```\n')
             original = p.read_bytes()
             s['sections'][0]['current'] = {'kind': 'image', 'label': 'Missing', 'path': 'no.png', 'source': 'Capture'}
-            with self.assertRaisesRegex(ValueError, 'Missing asset'): d.update(p, s, 1)
+            with self.assertRaisesRegex(ValueError, 'Missing file'): d.update(p, s, 1)
             self.assertEqual(p.read_bytes(), original)
 
     def test_missing_asset_and_multiple_blocks_fail(self):
@@ -819,32 +595,9 @@ class DashboardTests(unittest.TestCase):
             s['sections'][0]['target'] = {'kind': 'image','label': 'Missing','path': 'missing.png','source': 'Capture'}
             block = '```dashboard-state\n'+json.dumps(s)+'\n```\n'
             p.write_text(block)
-            with self.assertRaisesRegex(ValueError, 'Missing asset'): d.public_spec(p, tolerate=set())
+            with self.assertRaisesRegex(ValueError, 'Missing file'): d.check_files(p, d.read_plan(p)[2])
             p.write_text(block+block)
             with self.assertRaisesRegex(ValueError, 'exactly one'): d.read_plan(p)
-
-    def test_removed_asset_renders_marker_but_new_missing_asset_fails(self):
-        # A file the plan already referenced and that cleanup later removed must not block every
-        # render; a NEW reference to a missing file still fails before the state advances.
-        with workspace_fixture() as tmp:
-            base = Path(tmp); p = base/'task-plan.md'; s = fixture()
-            (base/'shot.png').write_bytes(b'\x89PNG\r\n\x1a\n')
-            (base/'notes.txt').write_text('notes')
-            s['sections'][0]['current'] = {'kind': 'image', 'label': 'Shot', 'path': 'shot.png', 'source': 'Capture'}
-            s['sections'][0]['links'] = [{'label': 'Notes', 'path': 'notes.txt'}]
-            p.write_text('```dashboard-state\n'+json.dumps(s)+'\n```\n')
-            (base/'shot.png').unlink(); (base/'notes.txt').unlink()
-            html = d.render(p)
-            self.assertIn('Missing asset: shot.png', html)
-            spec = d.public_spec(p)
-            self.assertTrue(spec['sections'][0]['current']['missing'])
-            self.assertTrue(spec['sections'][0]['links'][0]['missing'])
-            state = d.read_plan(p)[2]
-            state['sections'][0]['summary'] = 'Edited after cleanup'
-            new, _ = d.update(p, state, state['revision'])
-            self.assertEqual(new['sections'][0]['current']['path'], 'shot.png')
-            new['sections'][0]['target'] = {'kind': 'image', 'label': 'New', 'path': 'never.png', 'source': 'Capture'}
-            with self.assertRaisesRegex(ValueError, 'Missing asset'): d.update(p, new, new['revision'])
 
     def test_links_validate_needs_label_and_path(self):
         for bad_links in (
@@ -864,421 +617,7 @@ class DashboardTests(unittest.TestCase):
         s['sections'][0]['links'] = [{'label': 'Report', 'path': 'report.txt'}]
         s['sections'][0]['links'].append({'label': 'Extra', 'path': 'x.txt'})
         # A well-formed links list passes schema validation on its own (file existence is a
-        # public_spec concern, checked separately below).
+        # check_files concern).
         d.validate(s)
-
-    def test_public_spec_links_get_href_and_bytes_missing_and_escaping_fail(self):
-        with workspace_fixture() as tmp:
-            base = Path(tmp)
-            (base / 'report.txt').write_text('the full report content')
-            s = fixture()
-            s['sections'][0]['links'] = [{'label': 'Report', 'path': 'report.txt'}]
-            plan = base / 'task-plan.md'
-            plan.write_text('```dashboard-state\n' + json.dumps(s) + '\n```\n')
-            public = d.public_spec(plan)
-            link = public['sections'][0]['links'][0]
-            self.assertTrue(link['href'].startswith('file://'))
-            self.assertEqual(link['bytes'], (base / 'report.txt').stat().st_size)
-
-            s['sections'][0]['links'] = [{'label': 'Gone', 'path': 'missing.txt'}]
-            plan.write_text('```dashboard-state\n' + json.dumps(s) + '\n```\n')
-            with self.assertRaisesRegex(ValueError, '^Missing link:'):
-                d.public_spec(plan, tolerate=set())
-            self.assertTrue(d.public_spec(plan)['sections'][0]['links'][0]['missing'])
-
-            s['sections'][0]['links'] = [{'label': 'Escape', 'path': '../outside.txt'}]
-            plan.write_text('```dashboard-state\n' + json.dumps(s) + '\n```\n')
-            with self.assertRaisesRegex(ValueError, 'Links must stay inside the plan directory'):
-                d.public_spec(plan)
-
-    def test_linked_file_is_not_inlined_regardless_of_size(self):
-        with workspace_fixture() as tmp:
-            base = Path(tmp)
-            marker = 'LINKED-FILE-MARKER-' + 'x' * 200
-            (base / 'source.py').write_text(marker)
-            s = fixture()
-            s['sections'][0]['links'] = [{'label': 'Source', 'path': 'source.py'}]
-            plan = base / 'task-plan.md'
-            plan.write_text('```dashboard-state\n' + json.dumps(s) + '\n```\n')
-            rendered = d.render(plan)
-            self.assertNotIn(marker, rendered)
-            public = d.public_spec(plan)['sections'][0]['links'][0]
-            self.assertNotIn('data', public)
-            self.assertNotIn('html', public)
-            self.assertNotIn('text', public)
-
-    def test_unlinked_lists_only_genuinely_unreferenced_files(self):
-        with workspace_fixture() as tmp:
-            base = Path(tmp)
-            (base / 'linked.txt').write_text('referenced through links')
-            (base / 'orphan.txt').write_text('nobody points at this one')
-            (base / 'intent-ledger.md').write_text('ledger')
-            (base / '.hidden').write_text('dotfile')
-            (base / 'task-dashboard.html').write_text('stale export')
-            attachments = base / 'attachments'
-            attachments.mkdir()
-            (attachments / 'note.txt').write_text('attachment')
-            s = fixture()
-            s['sections'][0]['links'] = [{'label': 'Linked', 'path': 'linked.txt'}]
-            plan = base / 'task-plan.md'
-            plan.write_text('```dashboard-state\n' + json.dumps(s) + '\n```\n')
-            public = d.public_spec(plan)
-            paths = {entry['path'] for entry in public['unlinked']}
-            self.assertEqual(paths, {'orphan.txt'})
-            self.assertNotIn('unlinkedTruncated', public)
-            entry = public['unlinked'][0]
-            self.assertTrue(entry['href'].startswith('file://'))
-            self.assertEqual(entry['bytes'], (base / 'orphan.txt').stat().st_size)
-
-    def test_artifact_scans_prune_before_descent_and_retain_nested_evidence(self):
-        with workspace_fixture() as tmp:
-            base = Path(tmp)
-            retained = {'walk/site/report.txt', 'walk/site/build/evidence.txt',
-                        'walk/site/dist/result.txt', 'walk/attachments/note.txt'}
-            excluded = {'node_modules', 'walk/site/node_modules', 'walk/site/__pycache__',
-                        '.private', 'walk/site/.next', 'attachments',
-                        'mockups/app/node_modules', 'previews/app/.cache'}
-            for relative in retained:
-                path = base / relative
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text('durable evidence')
-            for relative in excluded:
-                path = base / relative
-                path.mkdir(parents=True, exist_ok=True)
-                (path / 'generated.html').write_text('<p>Generated</p>')
-            plan = base / 'task-plan.md'
-            plan.write_text('```dashboard-state\n' + json.dumps(fixture()) + '\n```\n')
-            original_scandir = os.scandir
-
-            def guarded_scandir(path):
-                self.assertNotIn(Path(path).resolve().relative_to(base.resolve()).as_posix(), excluded,
-                                 'Excluded directories must never be entered')
-                return original_scandir(path)
-
-            with unittest.mock.patch.object(d.os, 'scandir', side_effect=guarded_scandir):
-                public = d.public_spec(plan)
-                self.assertEqual({entry['path'] for entry in public['unlinked']}, retained)
-                self.assertTrue(d.export_dashboard(plan).is_file())
-                # A real nested preview still blocks export, even alongside generated HTML.
-                (base / 'previews/app/proposal.html').write_text('<p>Review me</p>')
-                with self.assertRaisesRegex(ValueError, 'Unreferenced mockup/preview: previews/app/proposal.html'):
-                    d.export_dashboard(plan)
-
-    def test_artifact_scans_do_not_follow_symlinks_outside_the_plan(self):
-        with workspace_fixture() as tmp:
-            root = Path(tmp)
-            base = root / 'context'
-            base.mkdir()
-            outside = root / 'outside'
-            outside.mkdir()
-            (outside / 'private.txt').write_text('not task evidence')
-            (base / 'linked-tree').symlink_to(outside, target_is_directory=True)
-            (base / 'linked-file.txt').symlink_to(outside / 'private.txt')
-            (base / 'loop').symlink_to('loop')
-            entries, truncated = d.compute_unlinked(base, [])
-            self.assertEqual(entries, [])
-            self.assertFalse(truncated)
-
-    def test_unlinked_cap_keeps_global_lexical_order_across_directory_prefixes(self):
-        with workspace_fixture() as tmp:
-            base = Path(tmp)
-            names = ['a/inner.txt', 'a.txt', 'a-/inner.txt', 'a0.txt', 'a/z/result.txt',
-                     'a/z.txt', 'a!/inner.txt', 'a!/nested/result.txt']
-            for name in reversed(names):
-                file = base / name
-                file.parent.mkdir(parents=True, exist_ok=True)
-                file.write_text(name)
-            with unittest.mock.patch.object(d, 'UNLINKED_CAP', 5):
-                entries, truncated = d.compute_unlinked(base, [])
-            self.assertEqual([item['path'] for item in entries], sorted(names)[:5])
-            self.assertTrue(truncated)
-
-    def test_unlinked_discovery_stops_before_later_trees_and_file_metadata(self):
-        with workspace_fixture() as tmp:
-            base = Path(tmp)
-            early = base / 'a'
-            early.mkdir()
-            for index in range(d.UNLINKED_CAP + 2):
-                (early / f'{index:04}.txt').write_text('evidence')
-            late = base / 'z'
-            late.mkdir()
-            (late / 'result.txt').write_text('later evidence')
-            original_scandir, original_resolve, original_stat = os.scandir, Path.resolve, Path.stat
-            untouched = early / f'{d.UNLINKED_CAP + 1:04}.txt'
-
-            def guarded_scandir(path):
-                self.assertNotEqual(Path(path), late, 'Do not enter trees after the cap is proved')
-                return original_scandir(path)
-
-            def guarded_resolve(path, *args, **kwargs):
-                self.assertNotEqual(path, untouched, 'Do not resolve later file metadata')
-                return original_resolve(path, *args, **kwargs)
-
-            def guarded_stat(path, *args, **kwargs):
-                self.assertNotEqual(path, untouched, 'Do not stat later file metadata')
-                return original_stat(path, *args, **kwargs)
-
-            with unittest.mock.patch.object(d.os, 'scandir', side_effect=guarded_scandir), \
-                    unittest.mock.patch.object(Path, 'resolve', guarded_resolve), \
-                    unittest.mock.patch.object(Path, 'stat', guarded_stat):
-                entries, truncated = d.compute_unlinked(base, [])
-            self.assertEqual([item['path'] for item in entries],
-                             [f'a/{index:04}.txt' for index in range(d.UNLINKED_CAP)])
-            self.assertTrue(truncated)
-
-    def test_unlinked_truncation_requires_an_extra_eligible_unreferenced_file(self):
-        with workspace_fixture() as tmp:
-            base = Path(tmp)
-            for index in range(3):
-                (base / f'{index}.txt').write_text('evidence')
-            (base / 'linked.txt').write_text('linked asset')
-            (base / 'linked-alias.txt').symlink_to(base / 'linked.txt')
-            (base / 'empty.txt').touch()
-            (base / 'later.lock').write_text('lock')
-            (base / 'later-plan.md').write_text('plan')
-            (base / 'later-dashboard.html').write_text('export')
-            (base / 'intent-ledger-later.md').write_text('ledger')
-            sections = [{'current': {'path': 'linked.txt'}}]
-            with unittest.mock.patch.object(d, 'UNLINKED_CAP', 3):
-                entries, truncated = d.compute_unlinked(base, sections)
-                self.assertEqual([item['path'] for item in entries], ['0.txt', '1.txt', '2.txt'])
-                self.assertFalse(truncated)
-                (base / 'z.txt').write_text('one more eligible file')
-                more, truncated = d.compute_unlinked(base, sections)
-            self.assertEqual(more, entries)
-            self.assertTrue(truncated)
-
-    def test_task_record_artifacts_include_links_with_link_role(self):
-        with workspace_fixture() as tmp:
-            base = Path(tmp)
-            (base / 'data.csv').write_text('a,b\n1,2\n')
-            s = fixture()
-            s['sections'][0]['links'] = [{'label': 'Raw data', 'path': 'data.csv'}]
-            plan = base / 'task-plan.md'
-            plan.write_text('```dashboard-state\n' + json.dumps(s) + '\n```\n')
-            public = d.public_spec(plan)
-            link_artifacts = [a for a in public['record']['artifacts'] if a['role'] == 'link']
-            self.assertEqual(len(link_artifacts), 1)
-            self.assertEqual(link_artifacts[0]['kind'], 'file')
-            self.assertEqual(link_artifacts[0]['label'], 'Raw data')
-            self.assertEqual(link_artifacts[0]['path'], 'data.csv')
-
-    def test_export_accepts_previews_html_referenced_only_through_links(self):
-        with workspace_fixture() as tmp:
-            base = Path(tmp)
-            plan = base / 'task-plan.md'
-            s = fixture()
-            s['sections'][0]['links'] = [{'label': 'Preview', 'path': 'previews/p.html'}]
-            (base / 'previews').mkdir()
-            (base / 'previews' / 'p.html').write_text('<p>Only linked, never embedded</p>')
-            plan.write_text('```dashboard-state\n' + json.dumps(s) + '\n```\n')
-            output = d.export_dashboard(plan)
-            self.assertTrue(output.is_file())
-
-    def test_shell_has_ordering_function_files_row_and_unlinked_control(self):
-        source = Path(__file__).with_name('workflow-dashboard.html').read_text()
-        self.assertIn('function displayOrder(sections)', source)
-        self.assertIn("review:0,doing:1,blocked:2,todo:3,done:4", source)
-        self.assertIn('id="files"', source)
-        self.assertIn('id="unlinked-button"', source)
-        self.assertIn('Unlinked files (', source)
-
-    @unittest.skipUnless(HAVE_PLAYWRIGHT, 'playwright not installed')
-    def test_review_section_floats_first_with_original_number_and_image_opens_in_tab(self):
-        """Work in progress floats to the top: a plan with sections in done, todo, review order
-        must show the review section first in the sidebar while it keeps its original number 03,
-        and every embedded asset (an image here) offers an 'Open in new tab' link."""
-        with workspace_fixture() as tmp:
-            base = Path(tmp)
-            png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII='
-            state = passed()
-            first = state['sections'][0]
-            first.update(id='one', title='One')
-            second = copy.deepcopy(first)
-            second.update(id='two', title='Two', status='todo')
-            second['criteria'][0].update(passed=False, evidence='')
-            second['judge'] = {'verdict': 'pending'}
-            third = copy.deepcopy(second)
-            third.update(id='three', title='Three', status='review')
-            (base / 'proposal.png').write_bytes(base64.b64decode(png))
-            third['target'] = {'kind': 'image', 'label': 'Proposal', 'path': 'proposal.png', 'source': 'Fixture'}
-            third['current'] = {'kind': 'image', 'label': 'Current capture', 'path': 'proposal.png', 'source': 'Fixture'}
-            state['sections'] = [first, second, third]
-            plan = base / 'task-plan.md'
-            plan.write_text('```dashboard-state\n' + json.dumps(state) + '\n```\n')
-            out = base / 'dashboard.html'
-            out.write_text(d.render(plan))
-            with sync_playwright() as pw:
-                browser = pw.chromium.launch()
-                page = browser.new_page()
-                page.goto(out.as_uri())
-                page.wait_for_timeout(200)
-                first_button = page.locator('#sections button').nth(0)
-                self.assertEqual(first_button.locator('.number').inner_text(), '03')
-                self.assertIn('Three', first_button.inner_text())
-                self.assertTrue(page.locator('.panel-caption .open-mock-tab').first.is_visible())
-                self.assertEqual(page.locator('.panel-caption .open-mock-tab').first.inner_text(), 'Open in new tab ↗')
-                browser.close()
-
-    @unittest.skipUnless(HAVE_PLAYWRIGHT, 'playwright not installed')
-    def test_mock_dialog_open_in_new_tab_shows_the_same_html(self):
-        """An html asset is inlined (srcdoc), so the viewer had no way to open it outside the
-        modal. "Open in new tab" must open a fresh tab whose document is the asset's own html,
-        from the modal's header and from the panel caption."""
-        with workspace_fixture() as tmp:
-            base = Path(tmp)
-            (base / 'mock.html').write_text('<!doctype html><html><head><title>Mock tab</title></head><body><main id="mock-root">Mock content</main></body></html>')
-            p = base / 'task-plan.md'
-            s = fixture()
-            s['sections'][0]['target'] = {'kind': 'html', 'label': 'Mock', 'path': 'mock.html',
-                                           'source': 'Capture', 'viewport': {'width': 1440, 'height': 900}}
-            p.write_text('```dashboard-state\n' + json.dumps(s) + '\n```\n')
-            out = base / 'dashboard.html'
-            out.write_text(d.render(p))
-            with sync_playwright() as pw:
-                browser = pw.chromium.launch()
-                context = browser.new_context(viewport={'width': 1440, 'height': 900})
-                page = context.new_page()
-                page.goto(out.as_uri())
-                page.wait_for_timeout(200)
-                for opener in ('.panel-caption .open-mock-tab', '#open-mock-tab'):
-                    if opener == '#open-mock-tab':
-                        page.click('.open-mock')
-                        page.wait_for_timeout(200)
-                    with context.expect_page() as new_page_info:
-                        page.click(opener)
-                    tab = new_page_info.value
-                    tab.wait_for_load_state()
-                    self.assertEqual(tab.title(), 'Mock tab', opener)
-                    self.assertEqual(tab.locator('#mock-root').inner_text(), 'Mock content', opener)
-                    tab.close()
-                browser.close()
-
-    @unittest.skipUnless(HAVE_PLAYWRIGHT, 'playwright not installed')
-    def test_mock_dialog_iframe_fills_visible_area_without_clipping(self):
-        """Regression: the mock-dialog's iframe used to be CSS-scaled (transform) to a fixed
-        design viewport, so its own contentWindow.innerHeight lied about how much room it had
-        and the dialog's overflow:hidden clipped whatever an embedded self-fitting page (the
-        mockup shell) rendered past that lie. The iframe must now fill its bounded flex
-        container at true 1:1 size on any modal size, so its innerHeight is never a lie."""
-        with workspace_fixture() as tmp:
-            base = Path(tmp)
-            (base / 'mock.html').write_text('<!doctype html><html><body>Mock content</body></html>')
-            p = base / 'task-plan.md'
-            s = fixture()
-            s['sections'][0]['target'] = {'kind': 'html', 'label': 'Mock', 'path': 'mock.html',
-                                           'source': 'Capture', 'viewport': {'width': 1440, 'height': 900}}
-            p.write_text('```dashboard-state\n' + json.dumps(s) + '\n```\n')
-            out = base / 'dashboard.html'
-            out.write_text(d.render(p))
-
-            with sync_playwright() as pw:
-                browser = pw.chromium.launch()
-                for width, height in [(1900, 1010), (1440, 900)]:
-                    page = browser.new_page(viewport={'width': width, 'height': height})
-                    page.goto(out.as_uri())
-                    page.wait_for_timeout(200)
-                    page.click('.open-mock')
-                    page.wait_for_timeout(200)
-                    geo = page.evaluate(
-                        """() => {
-                            const dialog = document.getElementById('mock-dialog');
-                            const iframe = dialog.querySelector('iframe');
-                            const dr = dialog.getBoundingClientRect();
-                            const ir = iframe.getBoundingClientRect();
-                            return {
-                                dialogBottom: dr.bottom,
-                                iframeBottom: ir.bottom,
-                                iframeHeight: ir.height,
-                                contentInnerHeight: iframe.contentWindow.innerHeight,
-                            };
-                        }"""
-                    )
-                    self.assertLessEqual(
-                        geo['iframeBottom'], geo['dialogBottom'] + 0.5,
-                        f"at {width}x{height}: iframe bottom {geo['iframeBottom']} overruns "
-                        f"the modal's visible bottom {geo['dialogBottom']} — {geo}",
-                    )
-                    self.assertAlmostEqual(
-                        geo['contentInnerHeight'], geo['iframeHeight'], delta=1,
-                        msg=f"at {width}x{height}: iframe.contentWindow.innerHeight "
-                            f"({geo['contentInnerHeight']}) must equal the iframe's own "
-                            f"rendered height ({geo['iframeHeight']}) — {geo}",
-                    )
-                    page.close()
-                browser.close()
-
-    @unittest.skipUnless(HAVE_PLAYWRIGHT, 'playwright not installed')
-    def test_live_routes_nested_escape_and_feedback_survive_refresh(self):
-        inner = ('<!doctype html><button id="open" onclick="document.querySelector(\'dialog\').showModal()">Open</button>'
-                 '<input id="feedback" value="original"><dialog><input id="inside"></dialog>')
-        asset = '<!doctype html><iframe srcdoc="' + html.escape(inner, quote=True) + '"></iframe>'
-        state = fixture()
-        state['sections'][0]['target'] = {'kind': 'html', 'label': 'Mock', 'html': asset, 'sha256': 'old'}
-        state['sections'].append({'id': 'two', 'title': 'Two', 'status': 'todo', 'artifactRevision': 1,
-                                  'criteria': [{'id': 'c2', 'text': 'Second', 'passed': False}]})
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_GET(self):
-                payload = json.dumps(state) if self.path == '/state' else d.render_spec(state)
-                self.send_response(200)
-                self.send_header('Content-Type', 'application/json' if self.path == '/state' else 'text/html')
-                self.end_headers()
-                self.wfile.write(payload.encode())
-
-            def log_message(self, *_):
-                pass
-
-        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        route = f'http://127.0.0.1:{server.server_port}/#section=one&asset=target&modal=mock'
-        try:
-            with sync_playwright() as pw:
-                browser = pw.chromium.launch()
-                page = browser.new_page()
-                errors = []
-                page.on('pageerror', lambda e: errors.append(str(e)))
-                page.goto(route)
-                nested = page.frame_locator('#mock-dialog iframe').frame_locator('iframe')
-                nested.locator('#open').click()
-                nested.locator('#inside').press('Escape')
-                self.assertFalse(nested.locator('dialog').evaluate('(d) => d.open'))
-                self.assertTrue(page.locator('#mock-dialog').evaluate('(d) => d.open'))
-                nested.locator('#feedback').press('Escape')
-                page.wait_for_function('() => !document.querySelector("#mock-dialog").open')
-                self.assertFalse(page.locator('#mock-dialog').is_visible())
-                page.locator('#sections button').nth(1).click()
-                page.go_back()
-                page.wait_for_function('() => document.querySelector("#title").textContent === "One"')
-                page.go_forward()
-                page.wait_for_function('() => document.querySelector("#title").textContent === "Two"')
-                page.goto(route)
-                page.reload()
-                page.wait_for_function('() => document.querySelector("#mock-dialog").open')
-                self.assertEqual(page.locator('#open-mock-tab').get_attribute('href'), route)
-                with page.context.expect_page() as opened:
-                    page.locator('#open-mock-tab').click()
-                tab = opened.value
-                tab.wait_for_load_state()
-                self.assertEqual(tab.url, route)
-                tab.close()
-                nested.locator('#feedback').fill('retained feedback')
-                state['revision'] = 2
-                page.wait_for_function('() => document.querySelector("#updated").textContent.includes("v2")')
-                self.assertEqual(nested.locator('#feedback').input_value(), 'retained feedback')
-                state['sections'][0]['target'].update(sha256='new', html=asset.replace('original', 'new revision'))
-                state['revision'] = 3
-                page.wait_for_function('() => document.querySelector("#updated").textContent.includes("v3")')
-                self.assertEqual(nested.locator('#feedback').input_value(), 'new revision')
-                self.assertTrue(page.evaluate('Object.values(spec.feedbackDrafts).some(d => d.html.includes("retained feedback"))'))
-                self.assertEqual(page.url, route)
-                self.assertEqual(errors, [])
-                browser.close()
-        finally:
-            server.shutdown()
-            server.server_close()
-            thread.join()
-
 
 if __name__ == '__main__': unittest.main()

@@ -1,6 +1,6 @@
 ---
 name: meta-dotagents-copilot-start-here-for-any-task
-description: "The single skill to call for ANY task with this dotagents config, so Simon never has to remember which skill fits. It finds or creates the session's one plan-backed dashboard, returns its link on request, routes the task to the right skills via references/skill-stack.md (verifying each is installed), presents the plan and drives the job to a verified finish with an always-visible progress bar, applying each skill at its stage and RESUMING the main thread after a tangent. Callable at any stage; it re-reads the tracker and continues where the plan left off. Use for \"start here\", \"what should I use for this\", \"run this the right way\", \"just handle this\", \"which skills for this task\", \"copilot this whole thing\", \"show me this session's dashboard\", \"give me the dashboard link\", or /sk:meta-dotagents-copilot-start-here-for-any-task."
+description: "The single skill to call for ANY task with this dotagents config, so Simon never has to remember which skill fits. It finds or creates the session's one plan, returns its path on request, routes the task to the right skills via references/skill-stack.md (verifying each is installed), presents the plan and drives the job to a verified finish with an always-visible progress bar, applying each skill at its stage and RESUMING the main thread after a tangent. Callable at any stage; it re-reads the tracker and continues where the plan left off. Use for \"start here\", \"what should I use for this\", \"run this the right way\", \"just handle this\", \"which skills for this task\", \"copilot this whole thing\", \"show me this session's dashboard\", \"give me the dashboard link\", or /sk:meta-dotagents-copilot-start-here-for-any-task."
 argument-hint: "[the task, or the stage you're resuming]"
 ---
 
@@ -21,7 +21,7 @@ applied through to a verified finish — resuming the main thread after any tang
 - **`rules/living-plan.md` owns** the living plan as the rail — read `.context/<slug>-plan.md` first,
   keep it current while working, reconcile against it at the end. Point to it; do not restate it.
 - **This skill OWNS**: the single entry point, the always-on progress bar, verifying each routed skill is
-  installed, returning the current dashboard link, and resuming skills after a tangent.
+  installed, returning the current plan path, and resuming skills after a tangent.
 
 ## Step 0 — open the session record
 
@@ -30,12 +30,12 @@ applied through to a verified finish — resuming the main thread after any tang
   plan or creates its intake skeleton. Before presenting the proposal, fill the
   skeleton's sections in place with this task and keep its trailing `## Dashboard state` block; change
   state only through `workflow-dashboard.py update`.
-- When Simon asks for the dashboard link at any stage, run `python3 "$HOME/.agents/bin/workflow-dashboard.py" link` and return the clickable absolute
+- When Simon asks for the plan at any stage, run `python3 "$HOME/.agents/bin/workflow-dashboard.py" link` and return the clickable absolute
   path before continuing.
 - Apply `references/workflow-loops.md` § Continuous request reconciliation throughout every session.
   Keep `engine=current` with `gauntlet=false` (independent judge off) unless another mode is requested.
   `/sk:work-full-detailed-workflow` owns that record's lifecycle; invoking it is not required to retain new requests.
-- TEST: every invocation reuses one plan and one dashboard; two active plans stop for reconciliation
+- TEST: every invocation reuses one plan; two active plans stop for reconciliation
   rather than selecting whichever file was modified most recently.
 
 ## Step 1 — read the task and ROUTE it (via the map, verified)

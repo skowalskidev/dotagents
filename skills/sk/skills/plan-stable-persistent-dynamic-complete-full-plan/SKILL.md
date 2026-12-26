@@ -22,10 +22,9 @@ the completeness bar met before it can be confirmed).
   `references/planning-and-tracking.md`'s job. Read it there. This skill owns the FILE LIFECYCLE, not the
   plan's contents.
 
-## Shared dashboard
+## Shared plan record
 
-DO read `references/workflow-loops.md`. Use its shared renderer for the live plan overview,
-Before / named target / Current evidence, and read-only selected run options. Keep the plan as the source of truth.
+DO read `references/workflow-loops.md`. Keep the plan as the source of truth.
 Apply its Continuous request reconciliation to every update. Preserve stable request IDs, unfinished
 items and explicit cancellation decisions. The planning lock applies when this planning skill is
 invoked; default session record maintenance does not re-lock already authorized implementation.
@@ -42,7 +41,7 @@ STABLE within a plan so an update targets ONE section, not the whole doc:
 - `## Open questions` — Simon's decisions, each with a proposed default.
 - `## Approach`
 - `## Tasks` — task scope and dependencies; status and criteria live in `## Dashboard state`.
-- `## Dashboard state` — the shared renderer’s single state block.
+- `## Dashboard state` — the single state block.
 - `## Execution notes` — durable learnings and resume context.
 - `## Decisions & rationale`
 - `## Risks & assumptions`
@@ -63,8 +62,8 @@ resolved plan). The rule and the two-journey format are `references/planning-and
 ## First invocation — create the plan, show it once
 
 Create the file with the skeleton, fill it from the request and `references/planning-and-tracking.md`,
-set `## Status` to `PLANNING (locked)`, and open the shared dashboard. Give Simon its stable link and
-the one-line next decision; keep the full plan available through its file link. Then wait.
+set `## Status` to `PLANNING (locked)`, and give Simon the plan's file link and
+the one-line next decision. Then wait.
 
 ## Every later request — surgical, logged, delta-in-chat
 

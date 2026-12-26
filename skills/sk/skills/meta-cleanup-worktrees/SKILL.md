@@ -1,6 +1,6 @@
 ---
 name: meta-cleanup-worktrees
-description: "Safely clean up DONE git worktrees, their folders, plan dashboards and branches for this repo. Removes only proven finished, clean, idle workspaces and preserves current and main checkouts; blocks removal with another live session, uncommitted changes or unpreserved unique work. For disk cleanup, measures the requested root and prunes verified inactive caches without deleting source or branches. Sweeps session artifacts only after the session's learning record exists. Reuses existing cleanup authorization and confirms only uncovered actions. Use for \"free disk space in my worktrees\", \"clean up worktree caches\", \"clean up merged worktrees\", \"remove done worktrees and branches\", \"delete finished dashboards\", \"tidy up my worktrees\", \"delete merged branches\", \"there are still many branches\", \"which sessions can I archive\", \"clean up session files\", \"clean up leftovers\", or /sk:meta-cleanup-worktrees."
+description: "Safely clean up DONE git worktrees, their folders and branches for this repo. Removes only proven finished, clean, idle workspaces and preserves current and main checkouts; blocks removal with another live session, uncommitted changes or unpreserved unique work. For disk cleanup, measures the requested root and prunes verified inactive caches without deleting source or branches. Sweeps session artifacts only after the session's learning record exists. Reuses existing cleanup authorization and confirms only uncovered actions. Use for \"free disk space in my worktrees\", \"clean up worktree caches\", \"clean up merged worktrees\", \"remove done worktrees and branches\", \"delete finished dashboards\", \"tidy up my worktrees\", \"delete merged branches\", \"there are still many branches\", \"which sessions can I archive\", \"clean up session files\", \"clean up leftovers\", or /sk:meta-cleanup-worktrees."
 argument-hint: "[optional repo path; defaults to the current repo]"
 ---
 
@@ -237,9 +237,7 @@ Show a table, grouped: ✅ removable · ⛔ blocked (with the exact reason) ·
 AskUserQuestion for actions not already authorized and act ONLY within Simon's confirmed scope.
 For cache-only pruning, list exact generated paths and their evidence separately from whole worktrees.
 
-For each removable worktree, list its canonical `.context/*-dashboard.html` files
-under `Dashboard cleanup`. The worktree confirmation covers deleting those disposable files with the
-worktree; it never covers a process.
+The worktree confirmation covers the worktree and its files; it never covers a process.
 
 **Honor an explicit keep-list.** When Simon names branches or worktrees to keep, HARD-EXCLUDE them from
 every removable group before presenting — above the gate, even for ones the gate would already block.
@@ -286,13 +284,13 @@ For each confirmed branch, including a branch-only orphan:
 - **DON'T delete a branch a program keeps its state on**, merged or not: a name ending in `-ledger` or `-state`, such as
   `sre-wish-ledger`, a bot's only memory. TEST: no such name in the list of removed branches. Source: https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches
 
-The normal worktree removal deletes its `.context` directory, including the plan, canonical dashboard,
-mockups and evidence. Never preserve a second dashboard archive during cleanup; promote
+The normal worktree removal deletes its `.context` directory, including the plan,
+mockups and evidence. Promote
 the durable decisions and verdicts first through `references/planning-and-tracking.md`.
 
 After workspace/branch lifecycle cleanup only: `git worktree prune -v`, only after preserving the mapping evidence.
 Verify `git worktree list` AND every exact inventory path. A completed whole-workspace cleanup requires the
-whole matching tree, including `node_modules`, build caches and listed dashboards, to be absent;
+whole matching tree, including `node_modules`, and build caches, to be absent;
 verify owned aliases are absent as links. Verify removed local
 refs with `git show-ref --verify --quiet refs/heads/<branch>` returning nonzero.
 

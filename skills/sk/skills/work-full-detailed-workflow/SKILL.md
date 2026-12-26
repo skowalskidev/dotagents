@@ -1,7 +1,7 @@
 ---
 name: work-full-detailed-workflow
-description: "Simon's one work harness for any task done with any skill (\"do this\", \"build this feature\", \"gauntlet this\"), merging the full detailed workflow and the gauntlet loop, then shipping. Plan-first with tickets, research, empirical checks of foundation assumptions, tests-first, parallel sub-agents with tracked progress, UX standards, scope discipline and PR/deploy hygiene, with one living plan and live dashboard so you don't forget any requests and keep going after tangents, including ones added mid-conversation. Optional Ralph engine or independent judge; resumes a handed-off run from a pasted dashboard link. Its final stage runs /sk:ship-full-detailed-workflow on every PR the work opened or pushed. Apply to any substantive or multi-step task (feature, integration, refactor, adopting someone else's work, \"implement these designs\", \"build this design pixel-perfect\"). Use for \"gauntlet loop\" or any work request. Thin index over ~/.agents/references/."
-argument-hint: "[goal | --resume plan-path | --resume <dashboard link>] [--engine current|ralph] [--judge on|off] [--max-iterations N] [--references images|names|none] [--inspiration platform names]"
+description: "Simon's one work harness for any task done with any skill (\"do this\", \"build this feature\", \"gauntlet this\"), merging the full detailed workflow and the gauntlet loop, then shipping. Plan-first with tickets, research, empirical checks of foundation assumptions, tests-first, parallel sub-agents with tracked progress, UX standards, scope discipline and PR/deploy hygiene, with one living plan so you don't forget any requests and keep going after tangents, including ones added mid-conversation. Optional Ralph engine or independent judge; resumes a handed-off run from a pasted plan path. Its final stage runs /sk:ship-full-detailed-workflow on every PR the work opened or pushed. Apply to any substantive or multi-step task (feature, integration, refactor, adopting someone else's work, \"implement these designs\", \"build this design pixel-perfect\"). Use for \"gauntlet loop\" or any work request. Thin index over ~/.agents/references/."
+argument-hint: "[goal | --resume plan-path | --resume <plan link>] [--engine current|ralph] [--judge on|off] [--max-iterations N] [--references images|names|none] [--inspiration platform names]"
 ---
 
 # Simon's work harness
@@ -11,7 +11,7 @@ Cadence: run this once on the converged head, never after each fix; `references/
 One harness for every task that produces a change: the full detailed workflow's stages, the gauntlet's
 session record, reconciliation, engines and judge, and the ship harness as the final stage.
 A Light change takes its quick path instead of these stages (`references/testing-strategy.md` § Quick path): no plan
-or dashboard of its own; its ask goes into the session's record and gets its verdict line there.
+of its own; its ask goes into the session's record and gets its verdict line there.
 
 DO run this as the spine of every task-bearing request, including one that names another skill or
 arrives through `/sk:meta-dotagents-copilot-start-here-for-any-task`: the named or routed skill runs as
@@ -38,7 +38,7 @@ to. Read each when its stage is in play:
   `.context/intent-ledger.md` — the hook records every ask verbatim; you record the sources, the plan
   he ratified, each pivot, and the closing reconciliation of asked against built.
 - **Session record, engines & judge** → `~/.agents/references/workflow-loops.md` — the one living plan
-  and dashboard, continuous request reconciliation, run options, Ralph execution, the shared judge
+  record, continuous request reconciliation, run options, Ralph execution, the shared judge
   stage, handoff and resume, and the supplied-design-source intake.
 - **Parallelize & delegate** → `~/.agents/references/parallelization.md` — order the parts first (§ Order the work), then fan out across tasks AND
   stages using the saved setup for every worker and reviewer, each placed on a machine by
@@ -69,7 +69,7 @@ current, reconcile against it.
 
 - DO read `~/.agents/references/workflow-loops.md` at intake on every run and apply its whole shared
   lifecycle: supervisor order, run options, reference setup, engines, judge, handoff and resume.
-- DO detect a handoff FIRST: when `--resume` gets a dashboard link/HTML/plan (or a bare pasted link),
+- DO detect a handoff FIRST: when `--resume` gets a plan path (or a bare pasted link),
   run `workflow-dashboard.py resolve --target`, resume the recorded engine from its `PLAN_PATH`, and
   retain its recorded options without a second interview. Hand off with
   `/sk:work-handoff-prepare-and-pickup` when this session runs low.
@@ -88,7 +88,7 @@ current, reconcile against it.
 - DO dispatch the selected engine within existing authorization and any required target approval:
   `current` runs the stages below in this session; `ralph` runs `/sk:work-ralph-loop` with the same
   plan and confirmed options, and its results return here for stages 7-10.
-- DO retain supervisor ownership of the plan, dashboard and any enabled independent judge; step 5
+- DO retain supervisor ownership of the plan and any enabled independent judge; step 5
   places the judge after each build result and routes its gaps back to the selected engine.
 - DO run `references/workflow-loops.md` § Build from a supplied design source from intake whenever a
   design source is supplied, by anyone and in any format, or a pixel-perfect match is asked for. Hold each such section at `review`

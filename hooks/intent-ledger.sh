@@ -1514,7 +1514,7 @@ open as a blocker in your first reply):" \
   fi
   jq -cn --arg c "GAUNTLET UPDATE: read the new ask in $target and the existing living plan. Apply \
 references/workflow-loops.md section Continuous request reconciliation before continuing: capture \
-every added requirement, preserve unfinished items and the return point, then refresh the dashboard. \
+every added requirement, preserve unfinished items and the return point. \
 Keep config learning for the session's end: once all task work is verified and nothing needs Simon, \
 run the end-of-session config learning unasked and close the session's Herdr space; while something \
 needs him, end on it and hold the learning (references/planning-and-tracking.md section Close the session); \
@@ -1542,10 +1542,10 @@ note)
   fi
   # `rm -f "$src"` below consumes the source, so a durable record passed here is destroyed: a living
   # plan given as a reconcile source was appended and deleted, and the next intake recreated a blank
-  # skeleton. Refuse any plan or dashboard under a `.context/` before writing anything.
+  # skeleton. Refuse any plan under a `.context/` before writing anything.
   case "$src" in
-    */.context/*-plan.md|.context/*-plan.md|*/.context/*-dashboard.html|.context/*-dashboard.html)
-      echo "note: refusing: $src is a living plan or dashboard, and note deletes its source. Write the note to a scratch file and pass that." >&2
+    */.context/*-plan.md|.context/*-plan.md)
+      echo "note: refusing: $src is a living plan, and note deletes its source. Write the note to a scratch file and pass that." >&2
       exit 2 ;;
   esac
   # One snapshot of the source is validated and appended, so a file replaced after the checks (while the

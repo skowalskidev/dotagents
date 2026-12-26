@@ -460,7 +460,7 @@ neither GitHub settings nor those requirements.
 
 TEST: native policy capture survives restarts and transcript-cache retention; two successive bot-only
 PRs inherit one order, a mixed PR does not, a completed PR leaves the policy active, and a typed hold
-ends it. Dashboard regeneration replaces a hand edit and leaves finite tasks separate. KPI: zero
+ends it. The next plan update replaces a hand edit and leaves finite tasks separate. KPI: zero
 repeated orders (ask coverage).
 
 ### Heartbeat
@@ -753,10 +753,10 @@ Owned by `rules/communication.md` § Close the session. Detail:
   problem; otherwise do it now if cheap and in scope, or drop it. The archive line is never withheld
   for an optional follow-up (an open item from the list above is not optional).
 
-## Shared observable dashboard
+## The plan shows its own state
 
 DO compose `references/workflow-loops.md` for the plan’s status projection and execution mode.
-Keep it current after each substantive transition. TEST: the dashboard revision matches the plan.
+Keep it current after each substantive transition. TEST: the plan names the latest transition.
 
 ## Every flow writes into the ONE living plan — including verify, test, review, merge and ship
 

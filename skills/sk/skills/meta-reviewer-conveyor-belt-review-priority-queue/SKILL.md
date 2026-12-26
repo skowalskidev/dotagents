@@ -185,8 +185,8 @@ campaign walk restarted while the web tooltip he specified had zero code in any 
 ## Durable record
 
 Keep the queue, the states and every verbatim criticism in a `## Review belt` section of the session's
-one plan (`rules/living-plan.md`), headed by `Current: <item> · next: <step>`. Regenerate the
-dashboard after each transition. The per-message plan read brings the belt back every turn, so a long
+one plan (`rules/living-plan.md`), headed by `Current: <item> · next: <step>`. Update it
+after each transition. The per-message plan read brings the belt back every turn, so a long
 session or a compaction does not lose it. A restart or handoff (`/sk:work-handoff-prepare-and-pickup`)
 resumes at the current item.
 TEST: after a compaction, the next reply names the current item and its next step.

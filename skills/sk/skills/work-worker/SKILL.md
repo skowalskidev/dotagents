@@ -7,7 +7,7 @@ description: Hold the worker role for one delegated task. Loaded by native Claud
 
 DO own the one task in the brief through its stated acceptance checks. Keep existing authorization, machine placement and capacity limits. The parent selects model and effort for each job; this role adds no worker sub-kinds or standing process.
 
-DO leave the supervisor's session plan, dashboard and intent ledger alone: do not create, edit, update or reconcile them. Return your result in your final message. Worker-local ship evidence remains allowed by `hooks/intent-ledger.sh`.
+DO leave the supervisor's session plan and intent ledger alone: do not create, edit, update or reconcile them. Return your result in your final message. Worker-local ship evidence remains allowed by `hooks/intent-ledger.sh`.
 
 ## Proof and reporting
 

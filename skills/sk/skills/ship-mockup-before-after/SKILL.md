@@ -109,7 +109,7 @@ mockup still defaulting to the superseded design, is the violation.
 
 ## Direction and target approval
 
-DO use the shared dashboard protocol's Reference setup: supplied images, named platforms or none.
+DO use the shared plan protocol's Reference setup: supplied images, named platforms or none.
 Draft the target from those inputs and the real product context, iterate with Simon, and freeze his
 approved design revision as the implementation's reference. Missing screenshots never block drafting.
 Pass every supplied or approved artifact by absolute path to builders and have them read it. For a
@@ -312,24 +312,22 @@ screen with nothing beyond it sends the fix back to after the build — the exac
 **DO simulate every transition with local state and seeded data** — no network, no persistence, no auth,
 no real requests. He is walking the flow, not operating a live app.
 
-## Assemble and navigate through the shared dashboard
+## Record it in the plan
 
-DO read `references/workflow-loops.md`. Use its template for the task overview and stable entry
-point; put each surface in a left-nav section with Before, named Reference / target and Current.
+DO read `references/workflow-loops.md`. Give each surface a plan section with Before, named Reference / target and Current.
 Keep the plan as the task record and each surface's `#spec` as its design record. Update the plan's
 asset paths and source references after each capture, proposal, implementation and judgement.
-TEST: the plan view and mockup view use the identical dashboard shell.
 
 DO retain the surface's full data island, versions, variants, persona axes and pinned feedback in
-one self-contained asset. Inline it in the target panel; retain only the surface's viewing controls. Keep the shared shell quiet and neutral, and the captured product pixels unchanged.
+one self-contained asset, the section's target; retain only the surface's viewing controls. Keep the shared shell quiet and neutral, and the captured product pixels unchanged.
 When connecting an existing review, rebuild its canonical entry point in place and preserve its
 complete data island inside the embedded asset before replacing any chrome.
-TEST: every previous version, selection and comment survives extraction after connecting the dashboard.
+TEST: every previous version, selection and comment survives extraction.
 
 DO put the approved proposal in Target and a real implementation capture in Current. Before approval,
 Current displays verified progress or Not started. A proposal never counts as implementation evidence.
 DO keep historical design viewing inside the surface asset and feedback/approval in chat. The shared
-artifact frame owns viewing controls; the task dashboard separately owns navigation and progress.
+artifact frame owns viewing controls.
 
 ## Compare and decide
 
@@ -407,9 +405,8 @@ over** — a real browser, or copy it into the project / serve it over http. A m
 scratch dir OUTSIDE the project renders as a STATIC snapshot in the preview pane: the `<script>` never
 executes, so the JS-built grid, overlay and controls are invisible there and a blown-up icon or overflow
 ships unseen. TEST: you have viewed the rendered mockup with JS run and confirmed no icon is oversized
-and nothing overflows, before sending. (Inside a dashboard/gauntlet loop the embed IS that JS-running
-render surface, so the check happens there — do NOT run `open <file>` per rebuild to pop the user a
-browser tab; regenerate the gauntlet and play one sound instead, per `references/workflow-loops.md` §
+and nothing overflows, before sending. (Do NOT run `open <file>` per rebuild to pop the user a
+browser tab; play one sound instead, per `references/workflow-loops.md` §
 preview/mockup.)
 
 **DO verify a built mockup with `python3 ~/.agents/bin/mockup-shots.py <mockup.html> <outdir>` and read every
@@ -485,17 +482,16 @@ to clean up.
 
 ## Report
 
-**DO hand back the dashboard link (`#section=<id>`), where the mockup is already embedded as that
-section's `target` asset with `status: "review"`, plus one numbered Before / Proposed image pair per
+**DO hand back the link of the surface's one canonical mockup file, which the plan names as that
+section's `target` with `status: "review"`, plus one numbered Before / Proposed image pair per
 surface awaiting approval, inline in the reply.** Render the pairs from the current target revision at the
 same viewport, theme and data, each with a one-line note of the change. Then the open questions as a
 numbered list, each with the option you would pick. (the fix for an approval that waited until Simon asked
 for before/after screenshots.)
-**DON'T send the mockup as a file card (SendUserFile), an artifact URL, a bare file path, or `open` it.**
-A file card per round reads as a new file each time and leaves the dashboard empty; the path belongs
-only in the dashboard asset caption. (the fix for three rounds of a landing mockup handed back as
-attachments while every dashboard panel said "No capture yet", 2026-09-26.)
+**DON'T send the mockup as a file card (SendUserFile), a new file per round, or `open` it.**
+A file card per round reads as a new file each time. (the fix for three rounds of a landing mockup handed back as
+attachments, 2026-09-26.)
 TEST: every surface awaiting approval has a numbered pair in the reply, the pairs come from the
-dashboard's target revision, no file card is attached, and `workflow-dashboard.py export` passes with the
+plan's target revision, no file card is attached, and `workflow-dashboard.py validate` passes with the
 mockup referenced.
 **DON'T ask him about anything the preview already answers.**

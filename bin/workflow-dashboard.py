@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""One plan file per session and its offline page. Nothing here serves a page or needs a running program."""
+"""One plan file per session: its state block, its standing orders and its handover. It builds no page (Simon, 25 Dec 2026: "remove all of the gooey and all of the apps")."""
 import argparse
 import copy
 import datetime as dt
 import fcntl
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -16,7 +15,6 @@ from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
 BLOCK = re.compile(r'^```dashboard-state\n(.*?)\n```\s*$', re.M | re.S)
-TEMPLATE = Path(__file__).with_name('workflow-dashboard.html')
 STATES = {'todo', 'doing', 'blocked', 'review', 'done'}
 
 
@@ -212,17 +210,6 @@ def atomic_write(path, content):
             os.unlink(name)
 
 
-def canonical_dashboard_path(plan):
-    plan = Path(plan)
-    return plan.with_name(plan.stem.removesuffix('-plan') + '-dashboard.html')
-
-
-def runtime_receipt_path(plan):
-    """What the viewer app left beside a plan until December 2026: moved or removed with its plan."""
-    plan = Path(plan)
-    return plan.with_name(plan.stem.removesuffix('-plan') + '-dashboard.runtime.json')
-
-
 def session_root(root):
     """The session's anchored root when this runs in a session shell (CLAUDE_CODE_SESSION_ID set), so
     `init --root .` or `link` from a nested worktree reuses the session's one plan instead of opening
@@ -245,8 +232,8 @@ def workspace_root(root):
 
 
 MISSING_BLOCK_HINT = ('restore its trailing `## Dashboard state` section with the ```dashboard-state JSON '
-                      'block from the previous version of the file (the last exported dashboard HTML embeds '
-                      'that state), then change state only with `workflow-dashboard.py update`; never `init` '
+                      'block from the previous version of the file, then '
+                      ' change state only with `workflow-dashboard.py update`; never `init` '
                       'a second plan beside it')
 
 
@@ -254,9 +241,8 @@ def lost_block_reason(path, content):
     """Why a *-plan.md without a parseable block is still a dashboard plan, or None for an unrelated file."""
     if 'dashboard-state' in content or re.search(r'^## Dashboard state\s*$', content, re.M):
         return 'dashboard-state block is missing or malformed'
-    for sibling in (canonical_dashboard_path(path), runtime_receipt_path(path)):
-        if sibling.exists():
-            return f'no dashboard-state block, but {sibling.name} was exported from it'
+    if path.with_suffix(path.suffix + '.lock').exists():
+        return f'no dashboard-state block, but {path.name}.lock says this tool wrote it before'
     return None
 
 
@@ -440,13 +426,6 @@ def initialize(root, title='Session task', slug='session-task'):
     return plan.resolve(), created
 
 
-def keep_page(output, rendered, asked):
-    """A page is built when somebody asks for one (`link`, `export`, `handoff`, --output), and one that is there stays current. No chat builds one by itself
-    (Simon, 25 Dec 2026: "remove all of the gooey and all of the apps")."""
-    if asked or Path(output).exists():
-        atomic_write(output, rendered)
-
-
 def standing_view(root):
     import decision_ledger
     try:
@@ -467,59 +446,6 @@ def project_standing(content,root):
     block=re.search(r'^## |^```dashboard-state\b',content,re.M)
     at=block.start() if block else len(content)
     return content[:at]+section+content[at:]
-
-
-def narrative_sections(content):
-    """Project selected plan prose into the viewer without creating another task store."""
-    content = re.sub(r'^```dashboard-state\b[^\n]*\n[\s\S]*?^```\s*$', '', content, flags=re.M)
-    content = re.sub(r'<!-- generated from \.context/decisions\.jsonl; never hand-edit -->\s*', '', content)
-    headings = list(re.finditer(r'^## ([^\n]+)\s*$', content, re.M))
-    found = {}
-    for index, match in enumerate(headings):
-        name = match.group(1).strip().lower()
-        end = headings[index + 1].start() if index + 1 < len(headings) else len(content)
-        body = content[match.end():end].strip()
-        if name == 'standing orders':
-            body = re.sub(r'^###\s+', '', body, flags=re.M)
-        for prefix, label in RECORD_HEADINGS:
-            if name.startswith(prefix):
-                found[label] = body
-                break
-    return [{'label': label, 'text': found[label]} for _, label in RECORD_HEADINGS if found.get(label)]
-
-
-def task_record(content, state):
-    artifacts = []
-    remaining = []
-    for section in state['sections']:
-        for key in ('before', 'target', 'current'):
-            asset = section.get(key)
-            if not asset:
-                continue
-            artifacts.append({
-                'sectionId': section['id'],
-                'section': section['title'],
-                'role': key,
-                **{field: asset[field] for field in ('kind', 'label', 'path', 'source', 'capturedAt') if field in asset},
-            })
-        for link in section.get('links') or []:
-            artifacts.append({
-                'sectionId': section['id'],
-                'section': section['title'],
-                'role': 'link',
-                'kind': 'file',
-                'label': link['label'],
-                'path': link['path'],
-            })
-        if section['status'] != 'done':
-            remaining.append({
-                'sectionId': section['id'],
-                'section': section['title'],
-                'status': section['status'],
-                'next': section.get('next', ''),
-                'criteria': [criterion['text'] for criterion in section['criteria'] if not criterion['passed']],
-            })
-    return {'sections': narrative_sections(content), 'artifacts': artifacts, 'remaining': remaining}
 
 
 def update(path, replacement, expected):
@@ -554,13 +480,12 @@ def update(path, replacement, expected):
                 if section.get('status') == 'done':
                     section['status'] = 'review'
         validate(new)
-        # Validate and render every referenced file BEFORE advancing the canonical state.
-        rendered = render_spec(public_spec(path, state=new, tolerate=state_file_paths(old)))
+        check_files(path, new, tolerate=state_file_paths(old))
         block = '```dashboard-state\n' + json.dumps(new, indent=2) + '\n```\n'
         # Block offsets index the unmigrated text, so migrate the prose on each side of the block.
         final=migrate_content(content[:match.start()])+block+migrate_content(content[match.end():])
         atomic_write(path,project_standing(final,workspace_root(path.parent)))
-        return new, rendered
+        return new
 
 
 def new_section(section_id, title, summary, next_step, criteria=None, status='todo', priority=None, owner=None):
@@ -595,80 +520,6 @@ def add_section(path, section):
     return update(path, state, state['revision'])
 
 
-UNLINKED_CAP = 300
-
-
-def referenced_paths(base, sections):
-    """Every file a section reaches, through an embedded asset path or a links entry."""
-    referenced = set()
-    for section in sections:
-        for key in ('before', 'target', 'current'):
-            asset = section.get(key)
-            if asset and asset.get('path'):
-                referenced.add((base / asset['path']).resolve())
-        for link in section.get('links') or []:
-            referenced.add((base / link['path']).resolve())
-    return referenced
-
-
-def artifact_files(base, *, skip_attachments=False):
-    """Yield relative-path order without entering hidden, dependency or symlink trees."""
-    base = Path(base)
-    boundary = base.resolve()
-
-    def walk(root):
-        try:
-            with os.scandir(root) as scan:
-                entries = []
-                for entry in scan:
-                    if entry.name.startswith('.'):
-                        continue
-                    directory = entry.is_dir(follow_symlinks=False)
-                    if directory and (entry.name in ('node_modules', '__pycache__')
-                                      or (skip_attachments and root == base and entry.name == 'attachments')):
-                        continue
-                    # Sort a directory as its path prefix, not as a bare name: a.txt precedes a/x.
-                    entries.append((entry.name + ('/' if directory else ''), entry, directory))
-        except OSError:
-            return
-        for _, entry, directory in sorted(entries, key=lambda item: item[0]):
-            file = root / entry.name
-            if directory:
-                yield from walk(file)
-            elif file.is_file() and file.resolve().is_relative_to(boundary):
-                yield file
-
-    yield from walk(base)
-
-
-def compute_unlinked(base, sections):
-    """Keep the first capped paths, inspecting one more eligible file to prove truncation."""
-    referenced = referenced_paths(base, sections)
-    entries = []
-    for file in artifact_files(base, skip_attachments=True):
-        rel = file.relative_to(base)
-        name = file.name
-        if name.endswith('-plan.md') or name.endswith('-dashboard.html'):
-            continue
-        if name == 'intent-ledger.md' or name.startswith('intent-ledger'):
-            continue
-        if name.endswith('.lock'):
-            continue
-        try:
-            size = file.stat().st_size
-        except OSError:
-            continue
-        if size == 0:
-            continue
-        resolved = file.resolve()
-        if resolved in referenced:
-            continue
-        if len(entries) == UNLINKED_CAP:
-            return entries, True
-        entries.append({'path': rel.as_posix(), 'href': resolved.as_uri(), 'bytes': size})
-    return entries, False
-
-
 def state_file_paths(state):
     """Every asset and link path a dashboard state names, relative to its plan."""
     paths = set()
@@ -685,68 +536,22 @@ def state_file_paths(state):
     return paths
 
 
-def public_spec(plan, state=None, tolerate=None):
-    """Inline assets and resolve links for the rendered page.
-
-    A file the plan already referenced and that has since been removed (scratch cleanup, an archived
-    evidence folder) renders as a visible missing marker, so one stale reference never blocks the
-    whole dashboard. `tolerate` is the set of paths allowed to be missing; None tolerates every path
-    (plain render), while update() passes the on-disk plan's paths so a NEW reference to a missing
-    file still fails before the state advances.
-    """
-    content = project_standing(Path(plan).read_text(),workspace_root(Path(plan).parent))
-    if state is None:
-        _, _, state = read_plan(plan)
-    s = copy.deepcopy(state)
-    s['record'] = task_record(content, s)
+def check_files(plan, state, tolerate=()):
+    """Every file the plan names is there. One it already named and that was removed since (`tolerate`) blocks nothing."""
     base = Path(plan).resolve().parent
-    import base64
-    for section in s['sections']:
-        for key in ('before', 'target', 'current'):
-            asset = section.get(key)
-            if not asset or asset['kind'] == 'text':
-                continue
-            path = (base / asset['path']).resolve()
-            require(path.is_relative_to(base), 'Assets must stay inside the plan directory')
-            if not path.is_file() and (tolerate is None or asset['path'] in tolerate):
-                section[key] = {'kind': 'text', 'label': asset.get('label') or 'Missing file',
-                                'source': asset.get('source') or '', 'missing': True,
-                                'text': 'Missing asset: ' + asset['path'] + ' was removed; recapture it or drop the reference.'}
-                continue
-            require(path.is_file(), 'Missing asset: ' + str(path))
-            raw = path.read_bytes()
-            require(len(raw) <= 12_000_000, 'Compress asset below 12 MB')
-            if asset['kind'] == 'html':
-                asset['html'] = raw.decode('utf-8')
-            else:
-                mime = {'.png': 'image/png', '.webp': 'image/webp', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg'}.get(path.suffix.lower())
-                require(mime, 'Images must be PNG, JPEG or WebP')
-                asset['data'] = 'data:' + mime + ';base64,' + base64.b64encode(raw).decode()
-            asset['sha256'] = hashlib.sha256(raw).hexdigest()
-            asset['href'] = path.as_uri()
-        for link in section.get('links') or []:
-            path = (base / link['path']).resolve()
-            require(path.is_relative_to(base), 'Links must stay inside the plan directory')
-            if not path.is_file() and (tolerate is None or link['path'] in tolerate):
-                link['missing'] = True
-                continue
-            require(path.is_file(), 'Missing link: ' + str(path))
-            link['href'] = path.as_uri()
-            link['bytes'] = path.stat().st_size
-    unlinked, truncated = compute_unlinked(base, s['sections'])
-    s['unlinked'] = unlinked
-    if truncated:
-        s['unlinkedTruncated'] = True
-    return s
+    for name in sorted(state_file_paths(state)):
+        path = (base / name).resolve()
+        require(path.is_relative_to(base), 'Files must stay inside the plan directory')
+        require(path.is_file() or name in tolerate, 'Missing file: ' + str(path))
 
 
-def render_spec(spec):
-    data = json.dumps(spec).replace('<', '\\u003c').replace('&', '\\u0026')
-    return TEMPLATE.read_text().replace('__DASHBOARD_SPEC__', data)
-
-
-def render(plan):
-    return render_spec(public_spec(plan))
+def current_plan(root):
+    """The one active plan, its standing orders brought up to date."""
+    plan = discover_plan(root)
+    content, _, state = read_plan(plan)
+    if project_standing(content, workspace_root(plan.parent)) != content:
+        update(plan, state, state['revision'])
+    return plan.resolve()
 
 
 def discover_plan(root):
@@ -766,35 +571,13 @@ def discover_plan(root):
                      '\n'.join(str(path) for path, _ in choices))
 
 
-def export_dashboard(plan, output=None):
-    plan = Path(plan).resolve()
-    output = Path(output).resolve() if output else canonical_dashboard_path(plan)
-    base = plan.parent
-    content, _, state = read_plan(plan)
-    projected=project_standing(content,workspace_root(plan.parent))
-    if projected!=content:
-        state,_=update(plan,state,state['revision'])
-    referenced = referenced_paths(base, state['sections'])
-    for sub in ('mockups', 'previews'):
-        subdir = base / sub
-        if not subdir.is_dir() or subdir.is_symlink():
-            continue
-        for file in sorted(file for file in artifact_files(subdir) if file.suffix == '.html'):
-            require(file.resolve() in referenced,
-                    'Unreferenced mockup/preview: ' + str(file.relative_to(base)) +
-                    ' — embed it as a section asset (kind html) before exporting')
-    atomic_write(output, render(plan))
-    return output
-
-
 def stamp_handoff(plan, note=None, by=None):
-    """Stamp a same-machine resume manifest into the plan and re-render its dashboard.
+    """Stamp a same-machine resume manifest into the plan.
     Repeatable: each call bumps the hop, so a chain A->B->C regenerates from the one living
-    plan and never degrades. Returns (new_state, rendered_html, link_to_copy)."""
+    plan and never degrades. Returns the new state."""
     plan = Path(plan).resolve()
     _, _, state = read_plan(plan)
     root = workspace_root(plan.parent)
-    dashboard = canonical_dashboard_path(plan)
     previous = state.get('handoff') or {}
     new = copy.deepcopy(state)
     new['handoff'] = {
@@ -803,40 +586,29 @@ def stamp_handoff(plan, note=None, by=None):
         'plan': str(plan),
         'planPath': state.get('planPath', str(plan)),
         'worktree': str(root),
-        'dashboard': str(dashboard),
         'resumeSkill': '/sk:work-handoff-prepare-and-pickup',
     }
     if by:
         new['handoff']['by'] = str(by)[:120]
     if note:
         new['handoff']['note'] = str(note)[:2000]
-    result, rendered = update(plan, new, state['revision'])
-    return result, rendered, dashboard.as_uri()
+    return update(plan, new, state['revision'])
 
 
 def resolve_handoff(target):
-    """Map a dashboard .html or a plan .md back to its plan on THIS machine. Same-machine only by
-    design: a worktree path does not cross machines. Returns (plan_path, state)."""
+    """The plan a pasted path or file:// link names on THIS machine: a worktree path does not cross machines. Returns (plan_path, state)."""
     target = target.strip()
-    require(target, 'resolve needs a dashboard .html or a plan .md')
-    require(not re.match(r'^https?://', target, re.I), 'A plan has no web address: give its .md or its dashboard .html')
-    raw = url2pathname(urlsplit(target).path) if target.startswith('file://') else target
-    path = Path(raw).expanduser()
-    require(path.exists(), 'No dashboard or plan at ' + str(path) + ' (same machine only)')
-    if path.suffix == '.md':
-        plan = path
-    elif path.suffix == '.html':
-        plan = path.with_name(path.stem.removesuffix('-dashboard') + '-plan.md')
-    else:
-        raise ValueError('Give a dashboard .html or a plan .md')
-    plan = plan.resolve()
-    require(plan.is_file(), 'Resolved plan is missing: ' + str(plan) + ' (same machine only)')
+    require(target, 'resolve needs a plan .md')
+    require(not re.match(r'^https?://', target, re.I), 'A plan has no web address: give its .md')
+    plan = Path(url2pathname(urlsplit(target).path) if target.startswith('file://') else target).expanduser().resolve()
+    require(plan.is_file(), 'No plan at ' + str(plan) + ' (same machine only)')
+    require(plan.suffix == '.md', 'Give a plan .md')
     return plan, read_plan(plan)[2]
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('validate', 'export', 'state', 'update', 'add-section', 'link', 'init', 'handoff', 'resolve'))
+    parser.add_argument('command', choices=('validate', 'state', 'update', 'add-section', 'link', 'init', 'handoff', 'resolve'))
     parser.add_argument('plan', type=Path, nargs='?')
     parser.add_argument('--root', type=Path, default=Path.cwd())
     parser.add_argument('--title')
@@ -848,7 +620,6 @@ def main():
     parser.add_argument('--status', default='todo', help='add-section: initial status (default todo)')
     parser.add_argument('--priority', choices=PRIORITIES, help='add-section: live, high, normal or low')
     parser.add_argument('--owner', help='add-section: the worker address or space carrying it')
-    parser.add_argument('--output', type=Path)
     parser.add_argument('--input', type=Path)
     parser.add_argument('--target')
     parser.add_argument('--note')
@@ -859,25 +630,20 @@ def main():
         if args.command in ('init', 'link'):
             args.root = session_root(args.root)
         if args.command == 'init':
-            require(args.plan is None and args.output is None,
-                    'init chooses its plan and canonical dashboard paths')
+            require(args.plan is None, 'init chooses its plan path')
             plan, created = initialize(args.root, args.title or 'Session task', args.slug)
             print('DASHBOARD_STATUS=' + ('created' if created else 'reused'))
             print('PLAN_PATH=' + str(plan))
         elif args.command == 'link':
-            require(args.plan is None and args.output is None,
-                    'link discovers the workspace plan and always uses its canonical dashboard path')
-            plan = discover_plan(args.root)
-            output = export_dashboard(plan)
-            print('DASHBOARD_PATH=' + str(output))
+            require(args.plan is None, 'link finds the workspace plan itself')
+            print('PLAN_PATH=' + str(current_plan(args.root)))
         elif args.command == 'resolve':
             require(args.target is not None,
-                    'resolve needs --target <dashboard.html | plan.md>')
+                    'resolve needs --target <plan.md>')
             plan, state = resolve_handoff(args.target)
             info = state.get('handoff') or {}
             print('PLAN_PATH=' + str(plan))
             print('WORKTREE=' + str(workspace_root(plan.parent)))
-            print('DASHBOARD_PATH=' + str(canonical_dashboard_path(plan)))
             print('ENGINE=' + state['engine'])
             print('GAUNTLET=' + ('true' if state['gauntlet'] else 'false'))
             print('PHASE=' + state['phase'])
@@ -888,36 +654,28 @@ def main():
             print('HANDOFF_AT=' + str(info.get('preparedAt', '')))
         else:
             require(args.plan is not None, args.command + ' needs a plan path')
-            output = args.output or canonical_dashboard_path(args.plan)
         if args.command == 'handoff':
-            result, rendered, link = stamp_handoff(args.plan, note=args.note, by=args.by)
-            atomic_write(output, rendered)
+            result = stamp_handoff(args.plan, note=args.note, by=args.by)
             print('HANDOFF_HOP=' + str(result['handoff']['hop']))
-            print('HANDOFF_LINK=' + link)
             print('PLAN_PATH=' + str(Path(args.plan).resolve()))
-            print('DASHBOARD_PATH=' + str(output))
             print('Updated revision', result['revision'])
         elif args.command == 'update':
             require(args.input is not None and args.expect_revision is not None, 'update needs --input and --expect-revision')
-            result, rendered = update(args.plan, json.loads(args.input.read_text()), args.expect_revision)
-            keep_page(output, rendered, args.output)
+            result = update(args.plan, json.loads(args.input.read_text()), args.expect_revision)
             print('Updated revision', result['revision'])
         elif args.command == 'add-section':
             require(all(isinstance(value, str) and value.strip() for value in (args.id, args.title, args.summary, args.next)),
                     'add-section needs --id, --title, --summary and --next; --criterion TEXT is repeatable and --status defaults to todo')
-            result, rendered = add_section(args.plan, new_section(args.id, args.title.strip(), args.summary.strip(),
-                                                                  args.next.strip(), args.criterion, args.status,
-                                                                  args.priority, args.owner))
-            keep_page(output, rendered, args.output)
+            result = add_section(args.plan, new_section(args.id, args.title.strip(), args.summary.strip(),
+                                                        args.next.strip(), args.criterion, args.status,
+                                                        args.priority, args.owner))
             print('ADDED_SECTION=' + args.id)
             print('Updated revision', result['revision'])
         elif args.command == 'state':
             print(json.dumps(read_plan(args.plan)[2], indent=2))
         elif args.command == 'validate':
-            public_spec(args.plan, tolerate=set())
-            print('Plan and assets valid')
-        elif args.command == 'export':
-            print(export_dashboard(args.plan, output))
+            check_files(args.plan, read_plan(args.plan)[2])
+            print('Plan and its files valid')
     except (ValueError, OSError, KeyError, TypeError) as exc:
         parser.exit(1, str(exc) + '\n')
 

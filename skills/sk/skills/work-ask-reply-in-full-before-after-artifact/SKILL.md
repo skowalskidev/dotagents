@@ -85,8 +85,8 @@ AFTER screenshot card in the SAME reply that proposes it, unprompted. Speed firs
    app's own classes and capture it at the same viewport, labelled Preview. A change of layout,
    component or styling goes to the design tier per § Mock up each suggestion on the design tier.
    Use a measured overlay per `/sk:ship-mockup-before-after` only when the state cannot be rendered.
-3. Build one card per § Build the artifact, run `bin/visual-check.py` on it, return it through the
-   session dashboard per § Hand back, and link the AFTER image path in the reply.
+3. Build one card per § Build the artifact, run `bin/visual-check.py` on it, return its link
+   per § Hand back, and link the AFTER image path in the reply.
 NUMBER: one card per changed region, the two widths above; target under 5 minutes from proposal to
 linked artifact. Keep `mockup-build.py`, storyboards and design boards for a full mockup ask.
 DON'T describe a visible change in words alone, or wait for Simon to ask what it will look like.
@@ -111,5 +111,5 @@ TEST: absent feedback yields zero response controls; extract/build preserves met
 
 ## Hand back
 
-DO return the artifact through the existing session dashboard. Receive the copied response in chat
+DO return the artifact's own link. Receive the copied response in chat
 and update the spec from the agreed decision. Copying a response does not submit or approve it.

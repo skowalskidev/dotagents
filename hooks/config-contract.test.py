@@ -352,8 +352,7 @@ CRITERIA: list[tuple[str, str]] = [
     ("design-type-match-names-weight-from-strokes",
      "The type match names a flat board's font weight and family from stroke thickness against candidate font files, and the design-source section points at it."),
     ("dashboard-runtime-preserves-completion",
-     "The shared dashboard initializes one task record, rejects false completion and lost updates, "
-     "and exports portable evidence."),
+     "The plan tool initializes one task record, rejects false completion and lost updates, and builds no page."),
     ("mockup-shell-preserves-reviewed-deep-links",
      "The mockup shell validates version, variant, persona and state routes; optional highlights use the selected state and start off."),
     # --- Structure: the shape config-repo.md promises ---------------------------------
@@ -1485,15 +1484,15 @@ def check_intent_ledger_retains_and_rechecks_new_asks() -> None:
             check(ledger.exists() and ledger.read_bytes() == before,
                   f"Ledger changed or was deleted by a note naming it as the source ({spelling}).")
 
-        # note consumes its source, so a living plan or dashboard passed by mistake must be refused
+        # note consumes its source, so a living plan passed by mistake must be refused
         # untouched, with the ledger unchanged (a reconcile once deleted the session's plan).
-        for name in ("session-x-plan.md", "session-x-dashboard.html"):
+        for name in ("session-x-plan.md",):
             durable = ledger.parent / name
             durable.write_text("# Session task\n")
             before = ledger.read_bytes()
             result = subprocess.run(["bash", str(hook), "note", "reconcile", str(durable)],
                                     text=True, capture_output=True, cwd=repo, env=env, timeout=10)
-            check(result.returncode == 2 and "living plan or dashboard" in result.stderr,
+            check(result.returncode == 2 and "is a living plan" in result.stderr,
                   f"Ledger note accepted a living record as its source ({name}): {result.stderr}")
             check(durable.exists() and ledger.read_bytes() == before,
                   f"A note naming a living record deleted it or changed the ledger ({name}).")
@@ -5071,23 +5070,9 @@ def python_playwright_spec() -> str:
 
 
 def check_dashboard_runtime_preserves_completion() -> None:
-    package = ROOT / "bin"
-    for name in ("workflow-dashboard.py", "workflow-dashboard.html", "workflow-dashboard.test.py"):
-        check((package / name).is_file(), f"Missing dashboard runtime file: {name}")
-    # The standard criterion must execute browser assertions, not pass by skipping a missing dependency.
-    missing = run([sys.executable, '-S', str(ROOT / 'bin' / 'workflow-dashboard.test.py')],
-                  env={**os.environ, 'AGENT_REQUIRE_BROWSER_TESTS': '1'})
-    check(missing.returncode != 0 and 'SETUP: Python Playwright is required' in missing.stderr,
-          'Missing Python Playwright must fail the strict dashboard invocation rather than skip browser assertions.')
-    uv = shutil.which('uv')
-    check(bool(uv), 'SETUP: uv is required for dashboard browser coverage (README Agent setup).')
-    if not uv:
-        return
-    spec = python_playwright_spec()
-    result = run([uv, 'run', '--no-project', '--offline', '--with', spec,
-                  'python3', str(package / 'workflow-dashboard.test.py')],
-                 env={**os.environ, 'AGENT_REQUIRE_BROWSER_TESTS': '1'})
-    check(result.returncode == 0, "Dashboard runtime regression: " + result.stdout + result.stderr)
+    check(not (ROOT / "bin/workflow-dashboard.html").exists(), "The plan's page is back (Simon, 25 Dec 2026: remove all of the gooey)")
+    result = run([sys.executable, str(ROOT / "bin/workflow-dashboard.test.py")])
+    check(result.returncode == 0, "Plan record regression: " + result.stdout + result.stderr)
 
 
 def check_mockup_shell_preserves_reviewed_deep_links() -> None:

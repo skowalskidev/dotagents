@@ -4,7 +4,7 @@ Generated from `CLAUDE.md`, `rules/*.md` and `contracts/rule_map.json` by `pytho
 
 ## From `CLAUDE.md`
 
-  - `workflow-loops.md` — continuous request reconciliation, modular execution, independent judgement, the shared plan/mockup dashboard, the shareable design board for mockup variants, building a screen 1:1 from a supplied design source, and draft mode (the default while I give feedback: quick answers and visible changes, the rest queued, every check once on "done").
+  - `workflow-loops.md` — continuous request reconciliation, modular execution, independent judgement, the shareable design board for mockup variants, building a screen 1:1 from a supplied design source, and draft mode (the default while I give feedback: quick answers and visible changes, the rest queued, every check once on "done").
 
 ## From `rules/engineering-standards.md`
 

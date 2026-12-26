@@ -1,13 +1,13 @@
-# One task record, two execution modes, one dashboard
+# One task record, two execution modes
 
-DO treat every task-bearing session as a gauntlet session with one dashboard and one living plan. Ordinary tasks
+DO treat every task-bearing session as a gauntlet session with one living plan. Ordinary tasks
 initialize `engine=current`, `gauntlet=false`, `referenceMode=none` and need no loop-options interview.
 The `gauntlet` boolean enables independent judgement, not task tracking. Ralph and independent judgement
 remain explicit execution choices, with one default: a design-match ask (build to a supplied design or
 reference product: "to a T", "pixel perfect", "recreate", "same as <site>", "implement these designs")
 initializes `gauntlet=true` with no options question, and its judge runs § Build from a supplied design
 source's comparison. TEST: starting ordinary work produces one plan
-and one dashboard without asking the four loop questions.
+without asking the four loop questions.
 
 Before delegation, apply `references/parallelization.md` § Choose and preserve the agent setup.
 Reconcile the living plan with the current chat's provider before every fresh worker, judge and retry;
@@ -15,7 +15,7 @@ never carry a stale cross-provider selection forward or switch providers to get 
 
 DO compose the execution mode and judge independently. Recommend
 `--engine current --judge on`; use `--engine ralph` for fresh-context completion and
-`--judge off` for ordinary verified task tracking. Keep the same plan, section IDs and viewer
+`--judge off` for ordinary verified task tracking. Keep the same plan, section IDs
 when switching. TEST: switching modes creates zero new plan files and preserves evidence.
 
 ## Continuous request reconciliation
@@ -28,8 +28,8 @@ messages. Read the hook's announced intent-ledger path, including any contention
 hooks, record the requests directly from the conversation. Keep secrets out of the plan.
 
 DO split EVERY actionable ask into stable IDs in `## Tasks`, with its source message, requested
-outcome, acceptance criteria, dependencies and authorization. Link each ID to dashboard section/criterion
-IDs; keep status and evidence only in dashboard state. Write each acceptance criterion as the ask's own
+outcome, acceptance criteria, dependencies and authorization. Link each ID to its plan section/criterion
+IDs; keep status and evidence only in the plan state. Write each acceptance criterion as the ask's own
 clause, quoted or near-verbatim from the source message, not a paraphrase of it: a routing, scoping or
 conditional clause ("X only for Y, Z everywhere else") loses its boundary the moment it is restated in
 other words. Summarize the surrounding requirements in full, including the tail of long messages; the raw
@@ -235,16 +235,16 @@ every ship stage).
 
 ## Supervisor ownership
 
-DO let the active session own one supervisor, one plan and one viewer. Custom Gauntlet options or a
+DO let the active session own one supervisor and one plan. Custom Gauntlet options or a
 direct Ralph run also own one options answer.
 Gauntlet uses the selected execution engine and runs the shared judge stage when enabled. A composed
 Ralph call executes inside that supervisor’s confirmed run; direct Ralph owns the same lifecycle.
-DO enter ordinary work in this order: resolve plan and authorization → export dashboard → execute one
-ready item → verify → persist → export → repeat. Insert ask options → record answer before execution
+DO enter ordinary work in this order: resolve plan and authorization → execute one
+ready item → verify → persist → repeat. Insert ask options → record answer before execution
 only for requested custom options or direct Ralph; insert judge after verification only when enabled.
 For a section whose target is a design board, verify is the fidelity gate in § Build from a supplied
 design source, run before the test gate; tests alone never move that section to `review` or `done`.
-TEST: selecting an engine creates no second plan, dashboard, options interview or budget.
+TEST: selecting an engine creates no second plan, options interview or budget.
 
 ## Ask for run options first
 
@@ -261,66 +261,35 @@ the selected values once without asking again. A preselected default or elapsed 
 
 DO write the answer into `engine`, `gauntlet`, `referenceMode`, `inspiration`, `maxIterations` and
 `optionsConfirmedAt` in the plan's state. Only then mark the run `running` and dispatch work.
-Keep these values read-only in the viewer's This run panel; it reports the active run's choices,
-not controls for a future run. Do not expose editable selectors or a generated start command there.
-TEST: the run-options question precedes the first dispatch, running state has a confirmation timestamp,
-and the dashboard displays the exact recorded values without input controls.
+TEST: the run-options question precedes the first dispatch, and running state has a confirmation timestamp.
 
 DO leave `optionsConfirmedAt=null` for ordinary work. Its running state is valid when
-`engine=current` and `gauntlet=false`; the viewer labels it Task tracking and hides iteration-only
-detail. TEST: an ordinary running plan validates without a fabricated options answer, while Gauntlet
+`engine=current` and `gauntlet=false`. TEST: an ordinary running plan validates without a fabricated options answer, while Gauntlet
 and Ralph running plans still fail without one.
 
 DO change options during a run only on an explicit request in chat. Record the revised answer and
-timestamp, preserve the plan's IDs/evidence, and refresh the same read-only panel. Keep approved targets
+timestamp, and preserve the plan's IDs/evidence. Keep approved targets
 on resume; source choices do not silently replace an existing approved design.
 
-## Persistent state and interface
+## Persistent state
 
 DO keep `.context/<slug>-plan.md` as the sole task record. Add exactly one fenced
 `dashboard-state` JSON block under `## Dashboard state`. Keep narrative requirements and decisions
 in the existing sections; store task status, criteria, assets and verdicts only in the JSON.
-Generate `.context/<slug>-dashboard.html` from it. DO NOT hand-edit status in the generated HTML.
+No page is built from it (Simon, 25 Dec 2026: "remove all of the gooey and all of the apps").
 DO add a section with `workflow-dashboard.py add-section <plan> --id <id> --title <title> --summary
 <text> --next <text> [--criterion TEXT ...]`; it fills every required field (status `todo`,
 `artifactRevision` 1, numbered criterion ids, `judge.verdict` pending) and bumps the revision. Hand-write
 an `update` payload only to change an existing section. TEST: zero validation errors while adding a
 section (the fix for four consecutive `update` rejections, each naming one more required field).
-DO keep one canonical dashboard file per plan and one canonical mockup file per surface. Rebuild
-those same files for every revision, retaining all earlier versions, variants and feedback in `#spec`.
+DO keep one canonical mockup file per surface. Rebuild
+that same file for every revision, retaining all earlier versions, variants and feedback in `#spec`.
 TEST: the existing review link opens the latest proposal and its history after each rebuild.
 
-DO derive the dashboard's Session record from the plan's narrative sections. Show the user journey,
-system journey, tasks, decisions, risks, sources, execution notes, out-of-scope choices and changelog;
-compute the artifact index and remaining-action index from dashboard state. Never copy any of them into
-a second dashboard-owned store. TEST: changing plan prose or state changes the next export, and every
-record entry traces to the plan.
-
-DO make the ONE dashboard the whole task's record AND action surface — the single place the user opens
-to see EVERY resource, decision and pivot, and to act. Embed each artifact the task produced as its own
-section asset (`kind=html`/`image`), by default, not on request. An artifact AWAITING the user's
-approval goes in the **Reference / target** panel (the PROPOSED thing to approve), NEVER the Current
-panel (which reads as the live/done state), with `status:"review"` — the shell marks a review section
-with a red unread dot in the nav — and its `Open mockup` full-view. TEST: at any check-in every
-approval-pending artifact is embedded in its section, in the target panel, with the review red-dot and
-a full-view, and every resource/decision/pivot the task used is reachable from the one dashboard. (e.g.
-three merge previews sat as loose files beside an empty "No capture yet" section until the user asked
-three times, then were shown as "Current" so approving them read as nonsense.) Enforced: `validate`
-rejects a `review` section without an html/image `target`.
-
-DO make every artifact openable in a new tab from the dashboard. Each embedded asset (html, image,
-text) carries an `Open in new tab ↗` link in its panel caption. List every other file the task
-produced under the section's `links` (`label`, `path`), including a file too large or too private
-to embed; the viewer renders each as a new-tab link under the panels. The viewer lists any file
-under the plan directory that no section references as `Unlinked files`. TEST: every file named in
-a section's summary, next step or evidence opens from that section in one click, no panel with an
-asset lacks the link, and the unlinked list is empty at hand-back. (e.g. a report, a data viewer
-and a journey write-up sat in `.context/` with only a preview image on the dashboard.)
-
-DO order the section list by state, work in progress first: review, doing, blocked, todo, done.
-Keep plan order inside each group and keep each section's original number. Open on the first
-section in that order when the link names none. TEST: a plan whose only `review` section is
-eleventh of fifteen shows it first in the list.
+DO make the plan the whole task's record: each section names every file the task produced for it under `links` (`label`, `path`), and
+its picture or mockup as an asset. A thing AWAITING the user's approval is the section's `target`, NEVER its `current`, with
+`status:"review"`. TEST: every resource, decision and pivot the task used is named in the plan. Enforced: `validate`
+rejects a `review` section without an html/image `target`, and a file the plan names that is not there.
 
 DO base each visual increment on the last user-approved version and the product's current design.
 Record the proposed revision/hash separately from the approved revision/hash. Announce the specific
@@ -329,27 +298,13 @@ adding the next visual increment. Approval of one increment covers only its show
 independent authorized work while review is pending. TEST: each implemented visual change traces to
 an explicit approval of the same revision/hash; a newer proposal never inherits an earlier approval.
 
-DO update the dashboard target and revision together whenever its canonical mockup changes. Give the
-user a direct URL containing the task section, asset and open view. Preserve that selection on reload
-and browser Back/Forward. Escape closes the innermost open overlay first, including when focus is
-inside a nested capture. TEST: the shared URL reopens the reviewed surface and nested Escape closes
-one overlay without losing feedback.
-
-DO use `bin/workflow-dashboard.html` unchanged as the shared shell. When feedback on the dashboard itself
-arrives mid-loop ("open the mockup in a new tab", "the modal clips"), it is a config change: run
-`/sk:agent-config-update` in a background agent and keep the loop's task on its own deliverable.
-Put overall completion above the left section buttons. Put Before, Reference / target and Current
-in three right-hand panels, one slide per section. Use 2–5 word section titles and one sentence
-of summary. Put tests, judge evidence and source detail behind Details. For visual work, embed
+DO update the section's target and revision together whenever its canonical mockup changes. For visual work, name
 real captures; for work without a screen, use named text/diagram evidence or verified progress.
 Never label a diagram or proposed mockup as an implementation screenshot.
 
 DO set each implemented surface's section-level `previewUrl` to its working HTTP(S) page as soon as
-the preview is available. Keep one visible `Open preview ↗` link in that section's Current header,
-including when no capture exists; open it in a new tab and retain the screenshot's zoom action.
-Update the URL when the preview moves and remove it when the preview is retired. Keep credentials
-out of URLs. TEST: Current opens the same page from the dashboard file and saved HTML without opening
-Details, and sections without a preview show no link.
+the preview is available. Update the URL when the preview moves and remove it when the preview is retired. Keep credentials
+out of URLs.
 
 DO count only `status=done` sections in overall completion; give every required section equal weight.
 Show per-section progress as passed criteria / all criteria. A 100% criteria count with a pending
@@ -363,13 +318,12 @@ helper invalidates the previous judge automatically when `artifactRevision` chan
 TEST: an earlier revision's judge verdict cannot mark the changed section done.
 
 DO retain existing mockup data islands and all their versions, variants, comments, pins and picks.
-Use a `kind=html` asset to inline the surface's canonical self-contained mockup into its target panel.
-Let that embedded document own its design-viewing controls; the dashboard owns task navigation.
+Name the surface's canonical self-contained mockup as the section's `kind=html` target.
+That document owns its design-viewing controls.
 Use its Before/After preview, current-only two-pane comparison, exact device sizes and separate visual History.
 Keep JSON field differences and response/approval tools outside the design viewer.
 Preserve prior picks, pins, comments and metadata in `#spec` for extraction. Render captures at their
-recorded viewport and fit both axes; Open mockup exposes the standalone artifact.
-New task overviews use this shell, not a second bespoke gallery. Reuse an existing canonical entry
+recorded viewport and fit both axes. Reuse an existing canonical entry
 path when connecting an ongoing surface. TEST: extracting an old version still returns its original picks.
 
 DO build every preview/mockup asset through a standard shell, never a hand-rolled self-contained
@@ -385,7 +339,7 @@ design boards viewer-only. For proposal responses, apply
 `skills/sk/skills/work-ask-reply-in-full-before-after-artifact/SKILL.md`; enable `feedback: true` in the
 decision spec when choices or comments are requested. TEST: only that adapter renders a single
 Generate & copy action, and pure viewers contain no response controls. The adapters isolate product
-content. No artifact hand-rolls frame markup, and the task dashboard remains its own navigation surface.
+content. No artifact hand-rolls frame markup.
 The shell owns
 fit-to-viewport scaling, so a mockup built through it is uniform and full-width; a hand-rolled fixed-
 width iframe renders clipped, with a dead side gutter, and every surface looks different. When the build
@@ -397,27 +351,15 @@ don't restate it here. TEST: every preview file under `.context/previews/` round
 fanned-out replacement previews hand-rolled at a fixed 1280px came back clipped and non-uniform until
 rebuilt through the shell.)
 
-DO signal a rebuilt preview/mockup through the ONE dashboard, never by opening it. After building or
-updating any preview/mockup asset, regenerate the gauntlet
-(`python3 "$HOME/.agents/bin/workflow-dashboard.py" link`) and play one short sound
-(`afplay /System/Library/Sounds/Glass.aiff`) — the user keeps the gauntlet open and wants one place
-refreshed plus an audio cue, not a stack of tabs. NEVER run `open <file>` on a preview, and NEVER put
+DO signal a rebuilt preview/mockup with its one stable link and one short sound (`afplay /System/Library/Sounds/Glass.aiff`), never by
+opening it: an open tab of that file shows the new version on reload. NEVER run `open <file>` on a preview, and NEVER put
 `open` in a subagent brief; a fan-out brief says build/update the file and return, and the orchestrator
-regenerates the gauntlet and plays the sound ONCE. The gauntlet embed replaces the manual `open` that
-`/sk:ship-mockup-before-after`'s render-check once meant. TEST: no preview/mockup build step runs
-`open`, no subagent brief tells the agent to open the file, and after an update the gauntlet is
-regenerated and one sound plays. (e.g. a fan-out of preview-rebuild subagents each ran `open` on its
-file and spammed browser tabs, when the user only wanted the gauntlet refreshed with a sound.) An
-already-open offline (`file://`) dashboard tab auto-refreshes itself on regain-focus/visibility and a
-slow idle interval, so the sound cue lands on an up-to-date tab; the reload keeps the `#section`/`#asset`
-hash and is suppressed while a modal is open or the user is typing feedback. Never attach the file as a
-message file card (SendUserFile) or paste its path as the deliverable either; the dashboard embed IS the
-deliverable, and `export` refuses an unreferenced `mockups/*.html` / `previews/*.html`.
+plays the sound ONCE. TEST: no preview/mockup build step runs
+`open`, no subagent brief tells the agent to open the file. (e.g. a fan-out of preview-rebuild subagents each ran `open` on its
+file and spammed browser tabs.) Never attach the file as a message file card (SendUserFile).
 
-DO store evidence below the plan directory, as relative paths. Inline images and HTML on export;
-serve no directory listings or arbitrary files. Compress images to display size. The viewer embeds
-trusted local mockup HTML with same-origin nested-frame controls and a network-blocking content policy.
-Capture HTML must already be self-contained; nested controls that require external APIs are not supported.
+DO store evidence below the plan directory, as relative paths. Compress images to display size.
+Capture HTML must already be self-contained.
 Use raster captures for untrusted third-party pages, never their executable scripts.
 
 ## Reference setup: screenshots, names or none
@@ -713,7 +655,7 @@ single-difference report lists every new element on the screen and every opener 
 verdict, and a second report on that screen finds none the list missed (the fix for four differences on
 one screen found one screenshot at a time, then the same gaps again in the sheet its button opened).
 
-DO give the dashboard one section per board from the first build: the board image as `target`, the
+DO give the plan one section per board from the first build: the board image as `target`, the
 built capture as `current`, the spec, the measurement report and the difference images under `links`,
 and six criteria (boxes, text and type, inventory, regions, frames, judge) whose evidence is the
 report's counts. A board section reaches `done` only with all six passed on its current
@@ -835,81 +777,68 @@ HTTP(S) URL without credentials or whitespace, e.g. `http://localhost:3000/setti
 
 DO use section states `todo | doing | blocked | review | done` and run phases
 `planning | running | paused | blocked | complete`. Every section carries at least one criterion. Run
-`workflow-dashboard.py validate <plan>` before `link`, because `link` reports "No dashboard plan found"
-for an invalid plan instead of naming the error. A blocked section needs `next` naming the
+`workflow-dashboard.py validate <plan>` after a hand edit. A blocked section needs `next` naming the
 missing input and action. A passing criterion needs an evidence path/result. A judge pass needs
 `agentId`, a different `builderId`, `artifactRevision`, `reference` and `evidence`.
 Image assets use `kind=image`, `label`, `path`, `source`, `capturedAt` and `viewport`; HTML assets
 use `kind=html`, `label`, `path` and `source`. Text assets use `kind=text`, `label` and `text`.
 DO write an asset `path` relative to the PLAN file's directory, so a plan in `.context/` references
-`mockup/x.html`, not `.context/mockup/x.html`. TEST: `validate` reports "Missing asset" with a doubled
+`mockup/x.html`, not `.context/mockup/x.html`. TEST: `validate` reports "Missing file" with a doubled
 `.context/.context/` when the path is written worktree-relative.
 
-## Render and update
+## Update
 
 DO run the helper with Python 3.9 or newer. Use the installed path below (quoted for shell safety):
 
 ```sh
 python3 "$HOME/.agents/bin/workflow-dashboard.py" state .context/task-plan.md
 python3 "$HOME/.agents/bin/workflow-dashboard.py" update .context/task-plan.md --input .context/next-state.json --expect-revision 1
-python3 "$HOME/.agents/bin/workflow-dashboard.py" export .context/task-plan.md
 python3 "$HOME/.agents/bin/workflow-dashboard.py" init --root .
 python3 "$HOME/.agents/bin/workflow-dashboard.py" link
 python3 "$HOME/.agents/bin/workflow-dashboard.py" handoff .context/task-plan.md --by agent-A --note "quota wall"
-python3 "$HOME/.agents/bin/workflow-dashboard.py" resolve --target "<dashboard.html | plan.md>"
+python3 "$HOME/.agents/bin/workflow-dashboard.py" resolve --target "<plan.md>"
 ```
 
 DO run `init` on the first task-bearing prompt. It locks initialization, reuses one active plan or
-creates one ordinary `engine=current`, `gauntlet=false` intake skeleton, without a page. Task
+creates one ordinary `engine=current`, `gauntlet=false` intake skeleton. Task
 intake runs it mechanically; native hosts and the front-door skill run it directly when hooks are not
 available. Fill the skeleton's sections in place with the approved task before execution, keeping its
 trailing `## Dashboard state` block; change state only through `update`. TEST: two simultaneous or
 repeated initializations leave exactly one active plan, including unattended intake, and
 `link` accepts the filled plan (the fix for a whole-file plan rewrite that dropped the state block).
 
-DO use `link` from any later session to find the workspace's one active plan, regenerate its canonical
-offline HTML and print `DASHBOARD_PATH=<absolute path>`. One active plan wins over completed history;
+DO use `link` from any later session to find the workspace's one active plan, bring its standing orders up to
+date and print `PLAN_PATH=<absolute path>`. One active plan wins over completed history;
 zero plans or two active plans fail with the candidate paths. Return that path as the clickable link.
-TEST: link never selects by modification time and never returns a dashboard older than its plan.
+TEST: link never selects by modification time.
 
 Simon's words, 25 Dec 2026: "remove all of the gooey and all of the apps".
 
-DO hand over the printed `DASHBOARD_PATH`: one file, shown with its age as an offline snapshot. No program serves it, and an open tab
-reloads it by itself (§ Persistent state and interface). Save HTML embeds the latest displayed state for sharing.
-Embedded mockups must write review edits into their `#spec`; the viewer captures that state and form
-values through an embedded-frame message bridge. Save HTML carries feedback drafts. A changed source
-retains older drafts in Feedback drafts for explicit reconciliation. Import feedback into the surface
-record before recording approval. TEST: `bin/workflow-dashboard.test.py` test_nothing_serves_a_page_any_more.
+DO hand over the printed `PLAN_PATH`. No page is built or served. TEST: `bin/workflow-dashboard.test.py` test_nothing_serves_or_builds_a_page_any_more.
 
 DO have one supervisor write the state through `update`; workers return results (headless worker
 marker: `references/parallelization.md`). The helper locks
 and checks `--expect-revision`, increments the revision, stamps the time and atomically replaces the
-JSON block, then regenerates the derived HTML with a separate atomic file replacement. On conflict, re-read and merge the actual changes. Never retry a stale payload
+JSON block. On conflict, re-read and merge the actual changes. Never retry a stale payload
 with a newer revision number. Update after dispatch, completion, test, judgement, failure or user
-steering, and at least once per minute during active work. Export once more before handoff.
+steering, and at least once per minute during active work.
 A hand edit that leaves an invalid on-disk block (an unknown section status, say) is repaired with
 `update --input <corrected state> --expect-revision <on-disk revision>`: it validates only the new
 state, and every validation error names the offending section id.
-
-DO remove the dashboard with its worktree: it and the evidence disappear with `.context/`.
-TEST: the removed worktree leaves no dashboard path or local branch ref.
 
 ## Handoff and resume (chainable, same machine)
 
 Simon's words, 2026-12-18: "let the sub crash out and pick up where it got cut off".
 
-DO treat the living plan as the whole handoff artifact: it already holds state, narrative and options,
-and the canonical dashboard is a self-contained render of it. A quota wall or an agent switch never
+DO treat the living plan as the whole handoff artifact: it already holds state, narrative and options. A quota wall or an agent switch never
 loses context, because a fresh agent resumes from that one file. This is the SSOT for handoff; the
 `prepare` and `pick-up` sides both compose these steps, and no other file restates them.
 
 DO stamp a resume manifest on the prepare side with `workflow-dashboard.py handoff <plan>`. It writes
-`handoff` into the plan state (a `hop` count, the absolute `plan`, `worktree` and `dashboard` paths,
-plus optional `--by`/`--note`), bumps the revision and
-re-renders the dashboard with a visible "Handed off" banner. Then hand the user the printed
-`HANDOFF_LINK` to copy. Commit the plan and dashboard first when the worktree is tracked, so the record
-is durable. TEST: after handoff the dashboard shows the banner and `HANDOFF_LINK` names the
-`file://` dashboard.
+`handoff` into the plan state (a `hop` count, the absolute `plan` and `worktree` paths,
+plus optional `--by`/`--note`) and bumps the revision. Then hand the user the printed
+`PLAN_PATH` to copy. Commit the plan first when the worktree is tracked, so the record
+is durable. TEST: after handoff `PLAN_PATH` names the plan and its state holds the new hop.
 
 DO record the next actions on the prepare side in run order: open build items, then each review/fix
 stage, then the heavy checks as one convergence step. DON'T record a heavy check (`references/testing-strategy.md`
@@ -923,13 +852,13 @@ DO make handoff REPEATABLE, so A→B→C chains without bound. Each call increme
 plan; nothing accumulates and no context degrades, because every hop regenerates from the one SSOT.
 TEST: a second handoff reports `hop` one higher and the plan validates.
 
-DO resume on the pick-up side with `workflow-dashboard.py resolve --target "<pasted>"`. It maps a pasted
-`file://`/filesystem dashboard `.html`, or a plan `.md` back to its plan on
+DO resume on the pick-up side with `workflow-dashboard.py resolve --target "<pasted>"`. It finds a pasted
+plan path or `file://` link on
 THIS machine and prints `PLAN_PATH`, `WORKTREE`, the recorded `ENGINE`/`GAUNTLET`/`ITERATION`/
 `MAX_ITERATIONS`/`PHASE` and the `HANDOFF_HOP`. Same machine only by design: a worktree
 path does not cross machines. Resume the recorded engine from `PLAN_PATH` WITHOUT a fresh
 run-options interview — the options are already confirmed in the plan. TEST: resolving either
-target form returns the same `PLAN_PATH` and the recorded options; a gauntlet resumes without re-asking.
+form returns the same `PLAN_PATH` and the recorded options; a gauntlet resumes without re-asking.
 
 DO preserve the `handoff` manifest across later updates by round-tripping the whole state through
 `update` (read-modify-write); advancing sections never drops it. The next `handoff` refreshes it.
@@ -939,7 +868,7 @@ TEST: after a normal section update the plan still carries its `handoff` manifes
 
 DO run `/sk:work-full-detailed-workflow`'s stages with the confirmed plan and options. Leave an existing planning lock in force
 until the user's build authorization; never ask for an authorization already given in this session.
-The dashboard is a view, not permission to implement. After each item, verify the criteria and run
+After each item, verify the criteria and run
 the judge when enabled. Keep working through unfinished items, writing outcomes into the same plan.
 
 ## Ralph execution (adapted, not the upstream shell runner)
@@ -1015,6 +944,6 @@ DO retain this attribution when adapting or distributing these instructions. Thi
 adaptation of [Jay E / RoboNuggets' Gauntlet Loop](https://github.com/robonuggets/gauntlet-loop),
 licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), with the Gauntlet technique
 credited by that project to Matt Shumer. Changes: modular execution, bounded checkpoints, persistent
-verified state and a reusable dashboard. The optional fresh-worker pattern is inspired by
+verified state. The optional fresh-worker pattern is inspired by
 [snarktank/ralph](https://github.com/snarktank/ralph) (MIT); no upstream runner code is copied.
 [duolahypercho/gauntlet-loop](https://github.com/duolahypercho/gauntlet-loop) was evaluated, not adopted.
