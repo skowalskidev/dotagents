@@ -301,7 +301,7 @@ def compact_decisions(root: Path, dry: bool = False) -> dict:
 
 
 def _compact_decisions(root: Path, path: Path, dl, before: int, dry: bool) -> dict:
-    lines = path.read_text(encoding="utf-8").splitlines()
+    lines = [x for x in path.read_text(encoding="utf-8").split("\n") if x]
     state = dl.replay(root)
     t = now()
     keep_ids = set()
@@ -1338,7 +1338,7 @@ def compact_obligations(root: Path, dry: bool = False) -> dict:
     ob = _load("_obligations", "obligations.py")
     before = path.stat().st_size
     with ob.store_lock(root):  # the lock store_add appends under, so no row lands mid-rewrite
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = [x for x in path.read_text(encoding="utf-8").split("\n") if x]
         items, overrides = ob.store_state(root)
         t, out, gone = now(), [], []
         open_before = {k: o["state"] for k, o in items.items() if o["state"] in ("open", "blocked")}

@@ -73,8 +73,10 @@ REDIRECT = ("a secret's value, digest or hash is never read, compared or listed;
 CREDENTIAL_ASK = re.compile(r"\b(tokens?|api[ _-]?keys?|passwords?|secrets?|credentials?|private keys?|\.env)\b"
                             r"|export-credentials|--show-token|\bauth\s+(token|status\s+(-t|--show-token))", re.I)
 REDACT = [
+    (re.compile(r"(?<=://)([^\s/:@\"']*):[^\s/@\"'?&,]+@"), r"\1:[secret]@"),  # the password in a database or service address
     (re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "[email]"),
     (re.compile(r"\b(?:sk|pk|rk|ghp|gho|ghs|github_pat|xox[abpr]|AKIA)[A-Za-z0-9_-]{8,}\b"), "[secret]"),
+    (re.compile(r"\b(?:sbp|sb_secret|whsec)_[A-Za-z0-9_-]{8,}"), "[secret]"),  # Supabase account and service keys, Stripe webhook
     (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"), "[secret]"),
     # a secret-named field's value in JSON, YAML, env or key=value form, whatever its shape
     (re.compile(r"(?i)([\"']?\b[\w.-]*(password|passwd|secret|token|api[_-]?key|private[_-]?key|credential)s?[\w.-]*[\"']?"
