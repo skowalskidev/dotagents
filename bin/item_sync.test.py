@@ -82,6 +82,11 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
             self.assertEqual([records.private(json.dumps({"id": "x", "note": n}), "personal") for n in ("Acme-Inc shop", "ask Quintessa", "on acme-box", "plain")],
                              [True, True, False, False])
 
+    def test_an_ask_names_its_folder(self):
+        folder = items.FILES["asklist"].folder
+        self.assertEqual([folder("clause/C1", {"ask": "x"}), folder("verdicts/k", {"value": {"root": "/a"}}), folder("lists/k", {"value": {"asks": []}}), folder("told/k", {"value": 5})],
+                         [str(items.ROOT), "/a", "", ""], "the wishes about the config are the config's own")
+
     def test_changes_go_both_ways_and_none_is_lost(self):
         with self.on("one") as home:
             (home / "parked.json").write_text(json.dumps([self.row(home, "a"), self.row(home, "b")]))
