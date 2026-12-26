@@ -1421,6 +1421,7 @@ class WorkerPageFailureTests(unittest.TestCase):
             with patch.dict(os.environ, {'AGENT_DELEGATED_WORKER':'1','AGENT_WORKER_LAUNCH_ID':'fixture-launch'}), \
                  patch.object(quota_resume, 'git_facts', return_value={}), \
                  patch.object(quota_resume, 'transcript_for', return_value=None):
+                os.environ.pop('CLAUDE_CONFIG_DIR', None)  # the login of whoever runs this test
                 row = quota_resume.make_checkpoint(session='fixture-session', runtime=provider, cwd='/fixture',
                     resets_at=1, window='given', reason='soft-stop', next_step='continue', terminal='t1')
             row['worker_environment']['OPENAI_API_KEY'] = 'must-not-forward'
