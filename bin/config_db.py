@@ -42,6 +42,7 @@ NAME = re.compile(r"[a-z][a-z0-9_]{0,60}")
 AWAY, REFUSED, WRONG = 75, 1, 2
 CONNECT_S, ANSWER_S = 5, 15
 SEND_AT_ONCE = 50
+HUMAN_ONLY = {"hook", "cleanup"}  # the program that reads his typed words, and the nightly clean-up; no variable picks them
 KEGS = ("/opt/homebrew/opt/libpq/bin/psql", "/usr/local/opt/libpq/bin/psql")  # Homebrew leaves libpq off PATH
 # What a bare read shows: open rows, only the columns a turn needs.
 READS = {
@@ -72,6 +73,16 @@ def files():
     return Path(os.environ.get("CONFIG_DB_HOME") or Path.home() / ".config/agents/config-db").expanduser()
 
 
+def share_items():
+    """Called after a write of the work queue or the promised results: one pass of bin/item_sync.py in the background when a profile is on."""
+    try:
+        if (files() / "items").exists():
+            import item_sync
+            item_sync.poke()
+    except Exception:  # noqa: BLE001, S110 - side work: the write itself is done, and the nightly pass sends it too
+        pass
+
+
 def waiting_room(profile):
     base = Path(os.environ.get("CONFIG_DB_STATE") or Path.home() / ".local/state/agents/config-db")
     return base / profile
@@ -83,19 +94,25 @@ def profile_here(cwd=None):
 
 
 def login_for(profile, wanted=None):
-    """The user name to connect with. A pooler wants <login>.<project>, so WANTED or CONFIG_DB_LOGIN replaces the part before the dot."""
+    """The user name to connect with. A pooler wants <login>.<project>, so WANTED or CONFIG_DB_LOGIN replaces the part before the dot. On a
+    machine with logins of its own (`worker_mac` in the section) each name gets that machine's ending: `lead` is `lead_mac`."""
     parser = configparser.ConfigParser(interpolation=None)
     try:
         parser.read_string((files() / "pg_service.conf").read_text(encoding="utf-8"))
         user = parser[profile]["user"]
     except (OSError, KeyError, configparser.Error):
         raise Away(f"profile {profile} has no database set up in {files() / 'pg_service.conf'}")
-    wanted = wanted or os.environ.get("CONFIG_DB_LOGIN")
+    if not wanted:
+        wanted = os.environ.get("CONFIG_DB_LOGIN")
+        if wanted and wanted.partition("_")[0] in HUMAN_ONLY:
+            raise Wrong("CONFIG_DB_LOGIN names a login that only its own program uses")
     if not wanted:
         return user
     if not NAME.fullmatch(wanted):
         raise Wrong("CONFIG_DB_LOGIN is no login name")
-    return wanted + user[user.index("."):] if "." in user else wanted
+    base, dot, ref = user.partition(".")
+    ending = base.partition("_")[2]
+    return wanted + (f"_{ending}" if ending and "_" not in wanted else "") + dot + ref
 
 
 def psql_path():
@@ -117,6 +134,8 @@ def query(profile, login, sql, limit_s=ANSWER_S):
     except subprocess.TimeoutExpired:
         raise Away(f"no answer in {limit_s} s")
     if not done.returncode:
+        with contextlib.suppress(OSError), open(private(waiting_room(profile), "traffic") / time.strftime("%Y-%m", time.gmtime()), "a") as count:
+            count.write(f"{len(done.stdout)}\n")
         return json.loads(done.stdout or "[]")
     error = re.search(r"ERROR:\s+(\w{5}): (.*)", done.stderr)
     # Class 57, 08 and 53: the server is stopping, the line broke, it is full. Not an answer to this statement.
@@ -186,6 +205,15 @@ def one_sender(room):
 
 def keep(room, row):
     atomic_file.write_text(private(room, "waiting") / f"{time.time_ns():020d}-{uuid.uuid4().hex[:8]}.json", json.dumps(row), mode=0o600)
+
+
+def traffic(profile):
+    """The bytes this machine has read from the database this month."""
+    try:
+        path = waiting_room(profile) / "traffic" / time.strftime("%Y-%m", time.gmtime())
+        return sum(int(x) for x in path.read_text().split())
+    except (OSError, ValueError):
+        return 0
 
 
 def kept(room, place="waiting"):

@@ -12,6 +12,8 @@
   config_db_setup.py sql <profile>           run the SQL from stdin as the owner; a lasting change is a new numbered file
   config_db_setup.py api <profile> METHOD /v1/path   call Supabase's Management API on the config's own project, JSON body from stdin
   config_db_setup.py key <profile>           swap the sign-in's key for a token that opens the config's project alone (hidden prompt)
+  config_db_setup.py own-logins <profile> <machine> [--on <ssh name>]   logins of its own for one machine, which replace the shared ones there
+  config_db_setup.py retire-shared <profile>   stop the shared logins, once every machine has its own
   config_db_setup.py check [profile ...]     one line per part: PASS, FAIL with what to do, or SKIP with the reason
   config_db_setup.py backup [profile ...]    a dump of the rows into ~/.local/state/agents/config-db/<profile>/backup
 
@@ -62,7 +64,9 @@ LOCAL = {"localhost", "127.0.0.1"}
 BACKUPS_KEPT, BACKUP_FRESH_S = 7, 26 * 3600
 TOKENS = "https://supabase.com/dashboard/account/tokens"
 SIZE_ALARM = 300_000_000  # bytes, of the 500 MB of the free plan
+TRAFFIC_ALARM = 1_300_000_000  # bytes a machine reads in a month: three of them stay under the 5 GB of the free plan
 TIDY_ROWS = 500
+CLOCK_OFF_S = 5
 RESTORE_S = 900
 
 
@@ -181,7 +185,8 @@ def keep_owner(profile, section, owner, password):
     write_files(profile, section, {owner: password})
 
 
-def write_files(profile, section, passwords):
+def write_files(profile, section, passwords, only=False):
+    """`only`: these logins replace every other one this machine had for that database, but the owner's."""
     home = db.files()
     home.mkdir(parents=True, exist_ok=True, mode=0o700)
     home.chmod(0o700)
@@ -191,7 +196,9 @@ def write_files(profile, section, passwords):
     parser.write(text, space_around_delimiters=False)
     atomic_file.write_text(home / "pg_service.conf", text.getvalue(), mode=0o600)
     start = {f"{section['host']}:*:{section['dbname']}:{user}:" for user in passwords}
-    lines = [line for line in pass_lines() if not any(line.startswith(s) for s in start)]
+    place = f"{section['host']}:*:{section['dbname']}:"
+    lines = [line for line in pass_lines() if not any(line.startswith(s) for s in start)
+             and not (only and line.startswith(place) and line[len(place):].partition(":")[0] != owner_here(profile))]
     escaped = {user: word.replace("\\", "\\\\").replace(":", "\\:") for user, word in passwords.items()}  # as libpq reads the file
     lines += [f"{section['host']}:*:{section['dbname']}:{user}:{word}" for user, word in escaped.items()]
     atomic_file.write_text(home / "pgpass", "".join(line + "\n" for line in lines), mode=0o600)
@@ -235,6 +242,13 @@ def wanted_logins(rows):
             raise Stop(f"--login {row}: write name:level, level one of {', '.join(GROUPS)}")
         out[login] = level
     return out
+
+
+def usual(profile):
+    """The logins a set-up makes: the shared ones, or this machine's own once it has them."""
+    old = services()
+    ending = old[profile]["user"].partition(".")[0].partition("_")[2] if profile in old else ""
+    return [f"{name}_{ending}:{level}" if ending else row for row in LOGINS for name, _, level in [row.partition(":")]]
 
 
 def the_project(word, args, known):
@@ -286,12 +300,12 @@ def setup(args):
     if not args.host:
         section, args.owner, password = joined(args)
         args.host, args.db = section["host"], section["dbname"]
-        return build(args, wanted_logins(args.login or LOGINS), section, password)
+        return build(args, wanted_logins(args.login or usual(args.profile)), section, password)
     if not args.owner:
         raise Stop("--host goes with --owner")
     if not (HOST.fullmatch(args.host) and USER.fullmatch(args.owner) and db.NAME.fullmatch(args.db)):
         raise Stop("--host, --owner or --db holds a character no database address has")
-    wanted = wanted_logins(args.login or LOGINS)
+    wanted = wanted_logins(args.login or usual(args.profile))
     section = {"host": args.host, "port": str(args.port), "dbname": args.db}
     if args.ca:
         ca = Path(args.ca).expanduser().resolve()
@@ -344,6 +358,59 @@ def build(args, wanted, section, password):
     if config_home.is_home()[0] and account.key(args.profile):
         print("config-db: the connection " + ("went to" if keep(args.profile) else "is in") + " the project's Vault")
     return check([args.profile])
+
+
+def own_logins(profile, machine, on=""):
+    """A set of logins for one machine, so a row says which machine wrote it and one machine can be locked out alone. ON: its ssh name; the
+    passwords go there through ssh and are shown nowhere. They replace the shared logins on that machine at once."""
+    if not re.fullmatch(r"[a-z][a-z0-9]{1,15}", machine):
+        raise Stop("name the machine with 2 to 16 small letters or digits")
+    who = owner_word(profile)
+    if not who:
+        raise Stop(f"no owner's password for {profile} here: config_db_setup.py setup {profile}")
+    section, owner, password = who
+    wanted = {f"{name}_{machine}": level for name, _, level in (row.partition(":") for row in LOGINS)}
+    there = set(as_owner(section, owner, password, "select login from config.agent where retired_at is null").splitlines())
+    as_owner(section, owner, password, "".join(
+        f"select config.agent_add('{n}', '{GROUPS[level]}', '{'worker' if level == 'cleanup' else level}');" for n, level in wanted.items() if n not in there) or "select 1")
+    words = {full_name(n, owner): secrets.token_urlsafe(32) for n in wanted}
+    as_owner(section, owner, password, "".join(f"alter role {user.partition('.')[0]} password '{scram(word)}';" for user, word in words.items()))
+    new = {**{k: v for k, v in section.items()}, "user": full_name(f"worker_{machine}", owner)}
+    if on:
+        ca = Path(new.pop("sslrootcert", "") or os.devnull).read_text(encoding="utf-8")
+        done = subprocess.run(["ssh", "-T", on, "python3 ~/.agents/bin/config_db_setup.py take-logins"], capture_output=True, text=True, timeout=60,
+                              input=json.dumps({"profile": profile, "section": new, "ca": ca, "words": words}))
+        if done.returncode:
+            raise Stop(f"{on} did not take its logins: {(done.stderr or done.stdout).strip()[-300:]}. Its old ones still work")
+    else:
+        write_files(profile, new, words, only=True)
+    print(f"config-db: {machine} has its own logins for {profile}")
+
+
+def take_logins(text):
+    """The other end of own_logins."""
+    got = json.loads(text)
+    profile, section = got["profile"], got["section"]
+    if profile not in boundaries.profiles():
+        raise Stop(f"no profile {profile} on this machine")
+    if got.get("ca"):
+        section["sslrootcert"] = account.certificate(profile, got["ca"])
+    write_files(profile, section, got["words"], only=True)
+    for user in got["words"]:
+        db.query(profile, user, "select json_agg(config.my_level());")
+
+
+def retire_shared(profile):
+    """Stops the logins every machine shared, once each machine has its own. Their rows stay."""
+    who = owner_word(profile)
+    if not who:
+        raise Stop(f"no owner's password for {profile} here")
+    if "_" not in services()[profile]["user"].partition(".")[0]:
+        raise Stop("this machine still works with the shared logins: own-logins first, on every machine")
+    names = [row.partition(":")[0] for row in LOGINS]
+    there = as_owner(*who, "select login from config.agent where retired_at is null").splitlines()
+    as_owner(*who, "".join(f"select config.agent_retire('{n}');" for n in names if n in there) or "select 1")
+    print(f"config-db: {profile}: {len(set(names) & set(there))} shared logins stopped")
 
 
 def put_back(section, owner, password, backup_file):
@@ -598,6 +665,19 @@ def part_size(profile):
     expect(got["bytes"] < SIZE_ALARM, f"it holds {got['bytes'] / 1e6:.0f} MB, most of it in {largest}: shorten the time old rows stay (tidy), or take a larger plan")
 
 
+def part_traffic(profile):
+    got = db.traffic(profile)
+    expect(got < TRAFFIC_ALARM, f"this machine has read {got / 1e6:.0f} MB this month: find what asks so often (state/config-db/{profile}/traffic)")
+
+
+def part_clock(profile):
+    """Lines of two machines are put in order by their own clocks, so a clock that is off mixes them up."""
+    start = time.time()
+    there = db.query(profile, everyone(profile)[0]["user"], "select to_json(extract(epoch from clock_timestamp()));")
+    off = there - (start + time.time()) / 2
+    expect(abs(off) < CLOCK_OFF_S + (time.time() - start) / 2, f"this machine's clock is {off:.0f} s off the database's: switch on network time")
+
+
 def backups(profile):
     return sorted((db.waiting_room(profile) / "backup").glob("*.sql"))
 
@@ -650,7 +730,7 @@ def check(names=()):
                  ("agents can change the database without a human", part_owner), ("a new machine finds the connection in the Vault", part_kept),
                  ("nobody else is in its organization", part_alone),
                  ("the key opens this project alone", part_key), ("public roles reach nothing", part_public), ("no write is waiting or refused", part_waiting),
-                 ("it has room", part_size), ("backup is under 26 h old", part_backup), ("the backup loads into an empty database", part_restore)]
+                 ("it has room", part_size), ("its traffic is small", part_traffic), ("the clocks agree", part_clock), ("backup is under 26 h old", part_backup), ("the backup loads into an empty database", part_restore)]
         failed += sum(line(f"{profile}: {part}", test, profile) for part, test in parts)
     if bases:
         import orchestrator_log
@@ -678,10 +758,12 @@ def backup(profile):
 
 
 def tidy(profile):
-    """How many old rows left the database for a file: tasks finished 90 days ago that answer no ask, messages read 30 days ago.
+    """How many old rows left the database for a file: tasks finished 90 days ago that answer no ask, messages 30 days after they were sent, older versions of an item 30 days after they were written.
     The clean-up login may delete nothing else (supabase/migrations/0004_row_rules.sql). Each row is on disk before it goes."""
     gone, user = 0, db.login_for(profile, "cleanup")
-    for table, old in (("task", "finished_at < now() - interval '90 days' and ask_id is null"), ("message", "read_at < now() - interval '30 days'")):
+    for table, key, old in (("task", ("id",), "finished_at < now() - interval '90 days' and ask_id is null"),
+                            ("message", ("id",), "created_at < now() - interval '30 days'"),
+                            ("item_was", ("id", "rev"), "written_at < now() - interval '30 days'")):
         while True:
             rows = db.query(profile, user, f"select coalesce(json_agg(t), '[]') from (select * from config.{table} where {old} limit {TIDY_ROWS}) t;")
             if not rows:
@@ -691,8 +773,8 @@ def tidy(profile):
                 file.write("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows))
                 file.flush()
                 os.fsync(file.fileno())
-            ids = ", ".join(f"'{row['id']}'" for row in rows)
-            left = db.query(profile, user, f"with gone as (delete from config.{table} where id in ({ids}) returning id) select count(*) from gone;")
+            ids, names = ", ".join("(" + ", ".join(db.literal(str(row[k])) for k in key) + ")" for row in rows), ", ".join(key)
+            left = db.query(profile, user, f"with gone as (delete from config.{table} where ({names}) in ({ids}) returning id) select count(*) from gone;")
             gone += left
             if left < len(rows) or len(rows) < TIDY_ROWS:
                 break
@@ -747,11 +829,20 @@ def main(argv=None):
         commands.add_parser(word).add_argument("profiles", nargs="*")
     for word in ("sql", "key"):
         commands.add_parser(word).add_argument("profile")
+    own = commands.add_parser("own-logins")
+    own.add_argument("profile")
+    own.add_argument("machine")
+    own.add_argument("--on", default="", metavar="ssh name")
+    commands.add_parser("retire-shared").add_argument("profile")
+    commands.add_parser("take-logins")
     call = commands.add_parser("api")
     for word in ("profile", "method", "path"):
         call.add_argument(word)
     args = parser.parse_args(argv)
     try:
+        if args.command == "take-logins":
+            take_logins(sys.stdin.read())
+            return 0
         mine = own_folder()
         for profile in [args.profile] if "profile" in args else args.profiles:
             if profile in boundaries.profiles() and profile not in mine:
@@ -760,6 +851,12 @@ def main(argv=None):
             return setup(args)
         if args.command == "key":
             return new_key(args.profile)
+        if args.command == "own-logins":
+            own_logins(args.profile, args.machine, args.on)
+            return 0
+        if args.command == "retire-shared":
+            retire_shared(args.profile)
+            return 0
         if args.command == "check":
             return check(args.profiles or mine)
         if args.command == "api":

@@ -264,6 +264,8 @@ CRITERIA: list[tuple[str, str]] = [
     ("record-sync-keeps-machines-equal",
      "bin/record_sync.py sends each machine's lines once, gives none to another machine's files, brings a lost file back whole and never holds a caller (bin/record_sync.test.py); other machines print SKIP and the "
      "rebuild runs on the Mac."),
+    ("item-sync-keeps-state-equal",
+     "bin/item_sync.py carries the work queue, promised results, ask lists and notes both ways without losing a change, sends only what clearly belongs to the profile, and is off until one command turns it on (bin/item_sync.test.py)."),
     ("config-db-move-brings-every-record-once",
      "bin/config_db_move.py brings each word, decision and open row in once and names every difference (bin/config_db_move.test.py); other machines print SKIP and the home machine runs it."),
     ("config-db-setup-reaches-pass-from-nothing",
@@ -684,6 +686,7 @@ REQUIRES: dict[str, str] = {
     "config-db-setup-reaches-pass-from-nothing": "docker",
     "config-db-move-brings-every-record-once": "docker",
     "record-sync-keeps-machines-equal": "docker",
+    "item-sync-keeps-state-equal": "docker",
     "design-board-passes-its-own-test": "node-playwright",             # skips its browser half without it
     "visual-check-passes-its-own-test": "node-playwright",
     "mockup-shell-passes-its-own-test": "uv",                          # Python Playwright through uv
@@ -4395,6 +4398,11 @@ def check_online_evaluation_never_passes_an_unread_night() -> None:
 def check_record_sync_keeps_machines_equal() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin/record_sync.test.py")], **on_a_database())
     check(result.returncode == 0, "bin/record_sync.test.py failed:\n" + result.stderr[-3000:])
+
+
+def check_item_sync_keeps_state_equal() -> None:
+    result = run(["/usr/bin/python3", str(ROOT / "bin/item_sync.test.py")], **on_a_database())
+    check(result.returncode == 0, "bin/item_sync.test.py failed:\n" + result.stderr[-3000:])
 
 
 def check_config_db_move_brings_every_record_once() -> None:

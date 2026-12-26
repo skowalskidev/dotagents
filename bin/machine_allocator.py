@@ -430,6 +430,9 @@ def schedule_outcome_scan():
 
 def _write_rows(path, rows):
     atomic_file.write_text(path, json.dumps(rows), mode=0o600)
+    if Path(path).name == 'parked.json':
+        import config_db
+        config_db.share_items()
 
 
 def timing_path():

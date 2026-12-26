@@ -24,7 +24,8 @@ name it had at its first run (`machine` beside pg_service.conf), so a new host n
 
 On for the folders named in `shared` beside pg_service.conf, one a line; without it nothing here runs. A program that adds a line calls
 `poke(folder)`: one run in the background, never a wait. A line is sent and kept exactly as written, its signature included, so an
-order of the human counts only on the machine that heard him, as before. A line that holds a password or key stays here, and one that is cut out of the file for that reason does not come back. Any other line that is
+order of the human counts only on the machine that heard him, as before. A line that holds a password or key, or names the work of another
+profile (boundaries.names_other), stays here, and one that is cut out of the file for that reason does not come back. Any other line that is
 deleted here by hand comes back; the record is closed by a new line, never by a deletion.
 Guide: references/config-database.md. It prints counts, never a line.
 """
@@ -154,12 +155,21 @@ def without_ours(value, field="", above=""):
     return "digest" if known and isinstance(value, str) and DIGEST.fullmatch(value) else value
 
 
-def private(line):
+def private(line, profile=None):
+    """True for a line that stays on this machine: it holds a password or key, or names another profile's work."""
     import decision_ledger
+    if profile and boundaries.names_other(line, profile):
+        return True
     if DIGEST.search(line):
         with contextlib.suppress(ValueError):
             line = json.dumps(without_ours(json.loads(line)), ensure_ascii=False)
     return bool(TOLD.search(line)) or decision_ledger.sensitive(WORD.sub("word", COMMIT.sub("commit", line)))
+
+
+def of_others(root):
+    """How many lines stay on this machine because they name another profile's work."""
+    profile = db.profile_here(root)
+    return sum(boundaries.names_other(line, profile) and not private(line) for store in STORES for line in whole_lines(path_of(root, store)))
 
 
 def row_of(line):
@@ -206,7 +216,14 @@ def own(path, held=None):
 def packs(root, store):
     """The files the compaction of this machine moved old lines of that store to."""
     import state_retention
-    return sorted((state_retention.ARCHIVE / state_retention.slug(root)).glob(f"{store}-*.gz"))
+    here, name = state_retention.ARCHIVE / state_retention.slug(root), ""
+    with contextlib.suppress(ValueError, OSError):
+        name = known(str(root))[1]
+    if name and here.is_dir() and not (here / "project").exists():
+        with contextlib.suppress(OSError):
+            (here / "project").write_text(name + "\n", encoding="utf-8")
+    folders = {here} | {mark.parent for mark in state_retention.ARCHIVE.glob("*/project") if name and mark.read_text(encoding="utf-8").strip() == name}
+    return sorted((pack for folder in folders for pack in folder.glob(f"{store}-*.gz")), key=lambda pack: (pack.name, str(pack)))  # a folder that was moved keeps its old archive
 
 
 def packed(pack):
@@ -304,15 +321,14 @@ def load(root, store, others=None, strict=True):
     if not others:
         return [("", json.loads(line)) for line in mine]
     here, out = set(mine), []
-    theirs = [(m, row) for m, _, line in others if line not in here and (row := row_of(line))][::-1]
-    first = stamp(theirs[-1][1]) if theirs else float("inf")
-    for row in map(json.loads, mine):  # each side keeps its own order
-        at = stamp(row) if theirs else 0
-        while theirs and first < at:
-            out.append(theirs.pop())
-            first = stamp(theirs[-1][1]) if theirs else float("inf")
+    high = {}
+    theirs = [(placed_at(high, m, stamp(row)), m, row) for m, _, line in others if line not in here and (row := row_of(line))][::-1]
+    for row in map(json.loads, mine):  # each side keeps its own order, and both count a line as in_order() does
+        at = placed_at(high, "", stamp(row)) if theirs else 0
+        while theirs and theirs[-1][0] < at:
+            out.append(theirs.pop()[1:])
         out.append(("", row))
-    return out + theirs[::-1]
+    return out + [x[1:] for x in theirs[::-1]]
 
 
 def from_others(root, store):
@@ -365,16 +381,20 @@ def cached(path):
     return [(m, int(n), line) for m, n, line in (x.split("\t", 2) for x in whole_lines(path))]
 
 
+def placed_at(high, machine, at):
+    """The time a line counts with: seconds older than the one before it from the same machine, it counts with that one's time."""
+    last = high.get(machine, float("-inf"))
+    at = last if 0 < last - at < LATE_S else at
+    high[machine] = max(last, at)
+    return at
+
+
 def in_order(rows):
     """[(machine, place, line)] in the order written. A program that takes its time once, at its start, writes a line seconds older than the
     one before it: there the place counts, as a later line of an item wins. A line that went out much later goes back to its time."""
     out, high = [], {}
     for row in sorted(rows, key=lambda row: row[1]):
-        at = written(row[2])
-        last = high.get(row[0], float("-inf"))
-        at = last if 0 < last - at < LATE_S else at
-        high[row[0]] = max(last, at)
-        out.append((at, row))
+        out.append((placed_at(high, row[0], written(row[2])), row))
     return [row for _, row in sorted(out, key=lambda pair: pair[0])]
 
 
@@ -624,17 +644,17 @@ def _one(root, store, profile, name, hook, machine, seen):
     # time, as the rule of private() may change.
     read, fault, older = {}, "", []
     for pack, mark in marks.items():
-        if (told.get("packs") or {}).get(pack.name) != mark:
+        if (told.get("packs") or {}).get(f"{pack.parent.name}/{pack.name}") != mark:
             try:
                 old_lines = packed(pack)
             except ValueError as why:
                 fault = str(why)
                 continue
             older += old_lines
-            if any(map(private, old_lines)):
+            if any(private(line, profile) for line in old_lines):
                 continue
-        read[pack.name] = mark
-    lines = [line for line in dict.fromkeys(older + lines) if made(line) not in places and row_of(line) and not private(line)]
+        read[f"{pack.parent.name}/{pack.name}"] = mark
+    lines = [line for line in dict.fromkeys(older + lines) if made(line) not in places and row_of(line) and not private(line, profile)]
 
     def add(some):
         rows = json.dumps([dict(id=made(line), line=line) for line in some], ensure_ascii=False)
@@ -662,7 +682,7 @@ def _one(root, store, profile, name, hook, machine, seen):
         got = {row["id"]: row["line"] for row in after(profile, hook, name, store, min(places[k] for k in lost) - 1) if row["id"] in lost}
     if lost:
         with lock_of(root, store):  # looked at once more: a writer or the compaction may have been here meanwhile
-            back = {k: got[k] for k in missing(root, store, places) & lost if k in got and not private(got[k])}
+            back = {k: got[k] for k in missing(root, store, places) & lost if k in got and not private(got[k], profile)}
             if back:
                 bring_back(root, store, back, places)
         if back:  # the cache was made without these lines, and may lack what closed them
@@ -680,10 +700,10 @@ def check(root, profile=None):
     profile, name, out = profile or db.profile_here(root), project(root), {}
     login = db.login_for(profile, "hook")
     for store in STORES:
-        here = {made(line) for line in whole_lines(path_of(root, store)) if row_of(line) and not private(line)}
+        here = {made(line) for line in whole_lines(path_of(root, store)) if row_of(line) and not private(line, profile)}
         there = {row["id"]: row for row in after(profile, login, name, store, 0)}
-        late = missing(root, store, {k: row["n"] for k, row in there.items() if row["machine"] == me() and not private(row["line"])})
-        away = {made(line) for pack in packs(root, store) for line in packed(pack) if row_of(line) and not private(line)} - there.keys() - here
+        late = missing(root, store, {k: row["n"] for k, row in there.items() if row["machine"] == me() and not private(row["line"], profile)})
+        away = {made(line) for pack in packs(root, store) for line in packed(pack) if row_of(line) and not private(line, profile)} - there.keys() - here
         out[store] = (len(here & there.keys()), len(here - there.keys()) + len(away), len(late))
     return out
 
@@ -721,7 +741,7 @@ def compare(root, profile=None):
             path_of(folder, "decisions").write_text("".join(line + "\n" for machine, _, line in there["decisions"] if not machine), encoding="utf-8")
             sides = [(orders(root), orders(folder)),
                      (work(obligations.store_state(root)[0]), work(obligations.state_of(obligations.placed([(m, json.loads(line)) for m, _, line in there["obligations"]]))[0]))]
-        stays = {row.get("id") for store in STORES for line in whole_lines(path_of(root, store)) if private(line) and (row := row_of(line))}
+        stays = {row.get("id") for store in STORES for line in whole_lines(path_of(root, store)) if private(line, profile) and (row := row_of(line))}
         for here, far in sides:
             for ident in here.keys() | far.keys():
                 kind = (here.get(ident) or far[ident])[0]
@@ -821,6 +841,8 @@ def main(argv=None):
         whole = sum(a + b for a, b, _ in got.values()) + sum(stay.values())
         if broken := torn(args.root):
             print(f"{broken} lines were cut off while they were written: no program can read them, and they stay here")
+        if named := of_others(args.root):
+            print(f"kept here, they name the work of another profile: {named}")
         if any(stay.values()):
             print("kept here, they look like a password or key: " + ", ".join(f"{n} {store}" for store, n in stay.items() if n))
         if sum(stay.values()) > max(20, whole / 100):  # 26 Dec 2026: 3,945 of 10,090 stayed and this said "the same"

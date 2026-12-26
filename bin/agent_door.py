@@ -123,6 +123,9 @@ def check(address,text,sender=None,get=_get,now=None):
              verdict='counted',mode='count',identity_known=bool(me and to),hashes=agent_sends.digests(text))
     try:append(row)
     except OSError:pass
+    if get is _get or me and to:
+        import config_feed
+        config_feed.message(row['sender'],row['recipient'],text,at=at)
     return ''
 
 

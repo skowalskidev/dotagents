@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""bin/item_sync.py on a real empty Postgres: changes go both ways, none is lost, and an item with the work of another profile stays here."""
+import contextlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+spec = importlib.util.spec_from_file_location("setup_test", HERE / "config_db_setup.test.py")
+base = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(base)
+import auditor  # noqa: E402
+import boundaries  # noqa: E402
+import item_sync as items  # noqa: E402
+import record_sync as records  # noqa: E402
+
+IDENTITY = {"profiles": {
+    "personal": {"label": "Personal", "class": "personal", "owner": True, "emails": ["me@example.com"]},
+    "acme": {"label": "Acme", "class": "work", "match": ["Acme-Inc"], "emails": ["me@acme.example"]}},
+    "privateNames": ["Quintessa"], "ticketUrls": {"ACM": "https://example.com/ACM"}}
+
+
+def forget():
+    for part in (boundaries.foreign_names, boundaries.folder_profile, boundaries._as_config, items._side, items._chats, items.chat_folder):
+        part.cache_clear()
+
+
+class Merge(unittest.TestCase):
+    def test_both_sides_keep_their_changes_and_mine_wins_one_field(self):
+        was = {"state": "queued", "note": "a", "old": 1}
+        self.assertEqual(items.merge(was, {"state": "running", "note": "a", "new": 2}, {"state": "paused", "note": "b", "old": 1}),
+                         {"state": "running", "note": "b", "new": 2})
+
+
+class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) if name.startswith("test_")})):  # its database, not its tests
+    def setUp(self):
+        super().setUp()
+        base.call(*base.SETUP)
+        self.homes = {}
+        for machine in ("one", "two"):
+            home = self.tmp / f"{self.id()}-{machine}"
+            for name, remote in (("mine", "me/mine"), ("theirs", "Acme-Inc/shop")):
+                (home / name / ".context").mkdir(parents=True)
+                subprocess.run(["git", "init", "-q", str(home / name)], check=True)
+                subprocess.run(["git", "-C", str(home / name), "remote", "add", "origin", f"git@example.com:{remote}.git"], check=True)
+            (home / "identity.json").write_text(json.dumps(IDENTITY))
+            (home / "machines.json").write_text(json.dumps({"machines": [{"name": "acme-box"}]}))
+            self.homes[machine] = home
+
+    @contextlib.contextmanager
+    def on(self, machine):
+        home = self.homes[machine]
+        with mock.patch.dict(os.environ, CONFIG_DB_MACHINE=f"{machine}-{self._testMethodName}", CONFIG_DB_STATE=str(home / "state"), AGENT_IDENTITY_FILE=str(home / "identity.json"),
+                             AGENT_MACHINE_REGISTRY=str(home / "machines.json"), AGENT_OUTCOME_STATE=str(home / "outcomes.json")), \
+                mock.patch.object(auditor, "STATE", home / "asks"), mock.patch.object(records, "shared", return_value=[str((home / "mine").resolve())]):
+            forget()
+            yield home
+        forget()
+
+    def row(self, home, label, folder="mine", **more):
+        return dict(label=label, state="queued", cwd=str(home / folder), brief="build it", **more)
+
+    def test_only_a_clear_item_goes_out_and_the_rest_is_counted(self):
+        with self.on("one") as home:
+            rows = [self.row(home, "a", project_key="0" * 64), self.row(home, "machine", note="runs on acme-box"),
+                    self.row(home, "work", "theirs"), self.row(home, "names-work", note="like the Acme-Inc shop"), self.row(home, "person", note="ask Quintessa"),
+                    self.row(home, "ticket", note="see ACM-12"), self.row(home, "pull", note="after #2345"),
+                    self.row(home, "secret", note="password: hunter2x"), dict(label="no-folder", state="queued")]
+            (home / "parked.json").write_text(json.dumps(rows))
+            self.assertEqual(items.sort()["queue"], {"personal": 2, "acme": 1, "unclear": 5, "key": 1})
+            self.assertEqual(items.run("personal")["queue"], (2, 0, 0))
+            self.assertEqual(items.check("personal")["queue"], (2, 0, 0, 0, 7))
+            self.assertEqual(json.loads((home / "parked.json").read_text()), rows)
+            # The same planted names in a line of the record files: the sorter is asked before a line is sent.
+            self.assertEqual([records.private(json.dumps({"id": "x", "note": n}), "personal") for n in ("Acme-Inc shop", "ask Quintessa", "on acme-box", "plain")],
+                             [True, True, False, False])
+
+    def test_changes_go_both_ways_and_none_is_lost(self):
+        with self.on("one") as home:
+            (home / "parked.json").write_text(json.dumps([self.row(home, "a"), self.row(home, "b")]))
+            (home / "outcomes.json").write_text(json.dumps({"p1": {"root": str(home / "mine"), "state": "pending"}}))
+            (home / "asks").mkdir()
+            (home / "asks/clauses.json").write_text(json.dumps({"c1": {"root": str(home / "mine"), "state": "live"}}))
+            (home / "mine/.context/plan.md").write_text("step 1\n")
+            self.assertEqual({k: v[0] for k, v in items.run("personal").items()}, {"queue": 2, "promise": 1, "asklist": 1, "note": 1})
+            self.assertEqual({k: v[0] for k, v in items.run("personal").items()}, dict.fromkeys(items.STORES, 0))
+            mine = records.me()
+            login = items.db.login_for("personal", "hook")
+            there = {(s, r["key"]): r for s in items.STORES for r in items.after("personal", login, s, 0) if r["home"] == mine}
+        with self.on("two"):  # another machine changes a row it does not own
+            self.assertEqual(items.change("personal", there["queue", "a"]["id"], {"priority": "high", "state": "paused"}), mine)
+            items.change("personal", there["note", "me/mine/plan.md"]["id"], {"text": "step 2\n"})
+        with self.on("one") as home:
+            rows = json.loads((home / "parked.json").read_text())
+            rows[0]["state"] = "running"  # the same field, meanwhile
+            (home / "parked.json").write_text(json.dumps(rows[:1]))  # and b left the file
+            self.assertEqual(items.run("personal")["queue"], (2, 1, 1))
+            now = json.loads((home / "parked.json").read_text())
+            self.assertEqual([(r["label"], r["state"], r["priority"]) for r in now], [("a", "running", "high")])
+            self.assertEqual((home / "mine/.context/plan.md").read_text(), "step 2\n")
+            self.assertEqual([sum(row[1:4]) for row in items.check("personal").values()], [0, 0, 0, 0])
+            gone = {r["key"]: r["gone"] for r in items.after("personal", login, "queue", 0) if r["home"] == mine}
+            self.assertEqual(gone, {"a": False, "b": True})
+            # A disk that was lost: the files and the notes are gone, and an empty folder gets every item back.
+            self.assertEqual(items.restore("personal", home / "back")["queue"], 1)
+            self.assertEqual(json.loads((home / "back/queue.json").read_text())["a"]["state"], "running")
+
+    def test_a_missing_broken_or_suddenly_empty_file_says_nothing(self):
+        with self.on("one") as home:
+            path = home / "parked.json"
+            path.write_text(json.dumps([self.row(home, str(n)) for n in range(30)]))
+            items.run("personal")
+            for text, stops in ((None, False), ("{half", True), ("[]", True)):
+                path.unlink() if text is None else path.write_text(text)
+                with self.assertRaises(ValueError) if stops else contextlib.nullcontext():
+                    items.run("personal")
+            there = [r for r in items.after("personal", items.db.login_for("personal", "hook"), "queue", 0) if r["home"] == records.me()]
+            self.assertEqual((len(there), any(r["gone"] for r in there)), (30, False))
+
+    def test_on_and_off_are_one_command_and_a_profile_that_is_off_sends_nothing(self):
+        with self.on("one") as home, contextlib.redirect_stdout(io.StringIO()) as said, contextlib.redirect_stderr(io.StringIO()):
+            (home / "parked.json").write_text(json.dumps([self.row(home, "a")]))
+            with mock.patch.object(items.subprocess, "Popen") as start:
+                self.assertFalse(items.poke())
+                self.assertEqual((items.main(["on", "personal"]), items.on_for()), (0, ["personal"]))
+                self.assertTrue(items.poke())
+                self.assertEqual(start.call_count, 1)
+                self.assertEqual((items.main(["off", "personal"]), items.on_for(), items.poke()), (0, [], False))
+            self.assertIn("copy of all 1 items", said.getvalue())
+            self.assertEqual(items.main(["on", "acme"]), 75)  # no database set up for it: it stays off
+            self.assertEqual(items.on_for(), [])
+
+    def test_a_machine_gets_its_own_logins_and_the_shared_ones_stop(self):
+        db, st = items.db, base.st
+        with self.on("one"), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(base.call("own-logins", "personal", "mac")[0], 0)
+            self.assertEqual([db.login_for("personal", w) for w in (None, "hook", "lead")], ["worker_mac", "hook_mac", "lead_mac"])
+            self.assertEqual(sorted(st.everyone("personal")[1]), [f"{n}_mac" for n in ("cleanup", "hook", "lead", "orchestrator", "worker")])
+            self.assertEqual(base.call("retire-shared", "personal")[0], 0)
+            for part in (st.part_logins, st.part_rights, st.part_clock, st.part_traffic):
+                part("personal")
+            self.assertEqual(self.owner("select count(*) from config.agent where retired_at is null", "-At").stdout.strip(), "5")
+            self.assertGreater(db.traffic("personal"), 0)
+            for name in ("hook", "hook_mac", "cleanup"):  # no agent takes the human's login by a variable
+                with mock.patch.dict(os.environ, CONFIG_DB_LOGIN=name), self.assertRaises(db.Wrong):
+                    db.login_for("personal")
+            with mock.patch.dict(os.environ, CONFIG_DB_LOGIN="lead"):
+                self.assertEqual(db.login_for("personal"), "lead_mac")
+            self.assertEqual(base.call(*base.SETUP)[0], 0, "a second set-up keeps the machine's own logins")
+
+    def test_proofs_messages_and_readings_reach_their_tables_and_a_foreign_one_does_not(self):
+        import config_feed as feed
+        db = items.db
+        with self.on("one") as home, mock.patch.object(db, "profile_here", return_value="personal"):
+            sha = "a" * 40
+            for _ in range(2):  # the same proof twice is one row
+                self.assertTrue(feed.evidence(sha, "post-merge-suite", True))
+            self.assertFalse(feed.message("worker", "orchestrator", "DONE: built", home), "the profile is off")
+            items.switch("personal", True)
+            self.assertTrue(feed.message("worker", "config sub-orchestrator", "DONE: built", home))
+            self.assertFalse(feed.message("worker", "orchestrator", "DONE: the Acme-Inc shop", home))
+            row = {"day": "2026-12-26", "orchestrator": True, "chat": "c", "requests": 4, "ten": {"2": {"value": 3, "miss": False}, "4": {"unread": True, "value": None}}}
+            with mock.patch("kpi.day_rows", return_value=[row]):
+                self.assertEqual(feed.days(1), 1)
+            self.assertEqual(db.send_waiting("personal")[1], [])
+            see = lambda sql: self.owner(sql, "-At").stdout.strip()  # noqa: E731
+            self.assertEqual(see("select check_name || ' ' || result from config.evidence"), "post-merge-suite pass")
+            self.assertEqual(see("select to_agent || ' ' || body from config.message"), "lead DONE: built")
+            self.assertEqual(see("select kpi || ' ' || value || ' ' || cases from config.kpi_reading"), "kpi2.quality 3 4")
+
+
+class Week(unittest.TestCase):
+    def test_a_kpi_that_got_worse_past_its_target_is_named(self):
+        import config_feed as feed
+        day = lambda n, quality, seen: {"day": f"2026-12-{n}", "orchestrator": True, "chat": "c", "ten": {"2": {"value": quality, "miss": quality > 5}, "4": {"value": seen, "miss": seen < 100}}}  # noqa: E731
+        got = feed.week([day(24, 2, 100), day(25, 4, 100), day(26, 9, 100)])
+        self.assertEqual((got[2], got[4]), ((9, 3.0, 2, True), (100, 100.0, 2, False)))
+
+
+if __name__ == "__main__":
+    unittest.main()

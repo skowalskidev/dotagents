@@ -48,6 +48,7 @@ CLI:
                            ~/.claude into the profile's Claude home; a real file there moves to <name>.pre-profile
                            (Codex homes are prepared by agent_runtime at launch)
 """
+import functools
 import hashlib
 import json
 import re
@@ -136,6 +137,90 @@ def profile_of(remote='', path='', ident=None):
         raise ValueError('profiles %s all match %s; give each repo exactly one profile' % (', '.join(hits),
                                                                                          remote or path))
     return hits[0] if hits else owner(ident)
+
+
+@functools.lru_cache(maxsize=None)
+def foreign_names(profile):
+    """What only another profile's work holds, as one pattern: their repositories, addresses, cloud projects, ticket numbers and, for a personal
+    profile, the private names. A text it finds never goes to this profile's database. None when nothing is set up."""
+    ident = identity()
+    mine, words = profiles(ident)[profile], set()
+    for name, p in profiles(ident).items():
+        if name != profile:
+            words |= {name, p['label'], *p['match'], *p['emails'], *p['cloudProjects']}
+    if mine['class'] == 'personal':
+        words |= {*(ident.get('privateNames') or []), *_other_repos(profile, ident)}
+    words = {w for w in words if len(w) > 2} - {mine['label'], *mine['match'], *mine['emails']}
+    tickets = '|'.join(map(re.escape, ident.get('ticketUrls') or {})) if mine['class'] == 'personal' else ''
+    parts = [r'(?<![A-Za-z0-9])(?:%s)(?![A-Za-z0-9])' % '|'.join(sorted(map(re.escape, words), key=len, reverse=True))] if words else []
+    parts += [r'(?<![A-Za-z0-9])(?:%s)-?\d+' % tickets] if tickets else []
+    return re.compile('|'.join(parts), re.I) if parts else None
+
+
+def _other_repos(profile, ident):
+    """The folder and repository names of the clones under ~/dev that belong to another profile."""
+    names = set()
+    for place in [*Path.home().glob('dev/*'), *Path.home().glob('dev/*/*')]:
+        if (place / '.git').exists():
+            remote = origin(place)
+            if profile not in (hits := matching(remote, str(place), ident, fold=True)) and hits:
+                names |= {place.name, re.sub(r'\.git$', '', remote.rsplit('/', 1)[-1])}
+    return names
+
+
+@functools.lru_cache(maxsize=None)
+def folder_profile(folder):
+    """The profile a folder belongs to, or None when that is not certain: no folder, no git origin, or two profiles. A worktree that is gone
+    counts as the checkout it stood in."""
+    path = Path(str(folder).split('/.claude/worktrees/')[0]).expanduser() if folder else None
+    if path is None or not path.is_absolute() or not path.is_dir():
+        return None
+    remote = origin(path)
+    try:
+        return profile_of(remote, str(path)) if remote else None
+    except ValueError:
+        return None
+
+
+PULL = re.compile(r'(?<![\w&])#\d{3,}\b|\bpull/\d+|\bPR ?#?\d{3,}\b')
+
+
+@functools.lru_cache(maxsize=None)
+def _as_config():
+    """A machine named as a machine, and a profile named as one in a command of this config: that is config, not the work itself."""
+    try:
+        import machine_allocator
+        machines = {str(word).rpartition('@')[2] for m in machine_allocator.read_registry().get('machines', [])
+                    for word in (m.get('name'), m.get('ssh'), (m.get('audit') or {}).get('hostname')) if word}
+        ssh = Path.home() / '.ssh/config'  # the other names a machine of the list has there
+        for line in ssh.read_text().splitlines() if ssh.exists() else ():
+            words = line.split()
+            if words[:1] == ['Host'] and machines & set(words):
+                machines |= {w for w in words[1:] if '*' not in w}
+    except Exception:  # noqa: BLE001 - without the list a machine's name counts as a name of the work, and the row stays here
+        machines = set()
+    names = '|'.join(map(re.escape, profiles()))
+    parts = [r'(?<![A-Za-z0-9])(?:%s)(?![A-Za-z0-9])' % '|'.join(sorted(map(re.escape, machines), key=len, reverse=True))] if machines else []
+    return re.compile('|'.join(parts + [r'\b(?:profile|service=?|(?:config_db_setup|config_db_move|config_db|item_sync)\.py \w+) ?(?:%s)\b' % names]))
+
+
+def names_other(text, profile):
+    """True when a text names another profile's project, folder, login, ticket, person or pull request."""
+    found = foreign_names(profile)
+    text = _as_config().sub(' ', text)
+    return bool(found and found.search(text) or profiles()[profile]['class'] == 'personal' and PULL.search(text))
+
+
+def side(text, folder):
+    """The profile a row of state belongs to, or None when it is not clear: such a row stays in its file. The folder says where it belongs, and
+    a name of another profile in the text takes that back. Without a folder only a name of exactly one work profile decides."""
+    home = folder_profile(folder)
+    if home:
+        return None if names_other(text, home) else home
+    if folder:
+        return None
+    hits = [n for n, p in profiles().items() if p['class'] == 'work' and p['match'] and re.search('|'.join(map(re.escape, p['match'])), text, re.I)]
+    return hits[0] if len(hits) == 1 else None
 
 
 def foreign_projects(name, ident=None):

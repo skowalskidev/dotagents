@@ -56,6 +56,8 @@ def transaction(*, skip_busy=False):
         for ident in first.keys() & data.keys():
             data[ident]['first_due_at'] = first[ident]  # no verb moves it, one that is written later neither
         atomic_file.write_text(path, json.dumps(data, indent=1), mode=0o600)
+    import config_db
+    config_db.share_items()
 
 
 def record_id(session, ask):

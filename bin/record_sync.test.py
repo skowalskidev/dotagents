@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from unittest import mock
@@ -40,6 +41,34 @@ class Off(unittest.TestCase):
             start.side_effect = None
             os.environ["AGENT_DELEGATED_WORKER"] = "1"  # a worker sends nothing and reads what all know
             self.assertEqual((rs.poke("/here"), rs.poke("/here", "load"), start.call_args.args[0][-3:]), (False, True, ["load", "/here", "--poked"]))
+
+
+class Known(unittest.TestCase):
+    """Faults that were known on 26 Dec 2026 and lost nothing yet."""
+    def test_the_archive_of_a_folder_that_was_moved_is_still_found(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(keep, "ARCHIVE", Path(tmp) / "archive"), mock.patch.object(rs, "known", return_value=("personal", "me/mine")):
+            old, new = Path(tmp) / "old", Path(tmp) / "new"
+            (keep.ARCHIVE / keep.slug(old)).mkdir(parents=True)
+            (keep.ARCHIVE / keep.slug(old) / "decisions-2026-12.gz").write_bytes(b"")
+            self.assertEqual(len(rs.packs(old, "decisions")), 1)  # this reading leaves the project's name in the folder
+            self.assertEqual([p.parent.name for p in rs.packs(new, "decisions")], [keep.slug(old)])
+
+    def test_a_close_that_looks_like_a_key_goes_out_masked(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(ob, "append_locked", side_effect=lambda root, row: row):
+            (Path(tmp) / ".context").mkdir()
+            row = ob.store_add(Path(tmp), {"t": "close", "id": "a", "evidence": "built, token sk-ant-api03-" + "Ab3" * 12})
+        self.assertFalse(rs.private(json.dumps(row)))
+        self.assertIn("built", row["evidence"])
+
+    def test_lines_seconds_out_of_time_read_the_same_here_and_from_the_database(self):
+        line = lambda n, at: json.dumps({"id": n, "ts": at})  # noqa: E731
+        mine, theirs = [line("a", 100), line("b", 160)], [("two", 1, line("x", 150)), ("two", 2, line("y", 140))]
+        with tempfile.TemporaryDirectory() as tmp:
+            rs.path_of(tmp, "decisions").parent.mkdir()
+            rs.path_of(tmp, "decisions").write_text("".join(x + "\n" for x in mine))
+            here = [row["id"] for _, row in rs.load(tmp, "decisions", others=rs.in_order(theirs))]
+        there = [json.loads(x)["id"] for _, _, x in rs.in_order([("", 3, mine[0]), ("", 4, mine[1]), *theirs])]
+        self.assertEqual((here, there), (["a", "x", "y", "b"], ["a", "x", "y", "b"]))
 
 
 class Readers(unittest.TestCase):

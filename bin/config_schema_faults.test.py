@@ -11,6 +11,7 @@ bin/config_schema.test.py: skipped with the reason, or failed when CONFIG_DB_REQ
 import collections
 import concurrent.futures
 import importlib.util
+import json
 import os
 from pathlib import Path
 import re
@@ -60,6 +61,8 @@ def one_of_each(run):
     must(run, "insert into config.ask (id, said_at, words, session, signature) "
               "values ('00000000-0000-4000-8000-000000000001', now(), E'it''s \"this\"\\n\\tand ü', 's', 'sig')", "hook")
     must(run, "select config.record_add('one/project', 'decisions', 'mac', '[{\"id\": \"00000000-0000-4000-8000-000000000007\", \"line\": \"one\"}]')", "hook")
+    must(run, "select config.item_put('queue', '[{\"id\": \"00000000-0000-4000-8000-000000000009\", \"home\": \"mac\", \"key\": \"one\", \"body\": {\"a\": 1}}]')", "ann")
+    must(run, "select config.item_put('queue', '[{\"id\": \"00000000-0000-4000-8000-000000000009\", \"home\": \"mac\", \"key\": \"one\", \"rev\": 1, \"body\": {\"a\": 2}}]')", "ann")
     must(run, f"""
       insert into config.evidence (id, commit_sha, check_name, result) values ('00000000-0000-4000-8000-000000000002', '{SHA}', 'suite', 'pass');
       insert into config.decision (id, kind, context, choice, why, can_undo, certainty, evidence_id, commit_sha)
@@ -381,6 +384,38 @@ class Restore(unittest.TestCase):
                          "1 one,2 two", "a line added after the restore does not stand behind the last one")
         self.assertIn("rows are only added", second("delete from config.ask").stderr)
 
+
+
+class Items(unittest.TestCase):
+    """State that changes in place: a write on an old revision changes nothing and gets the newer row back."""
+    ID = "00000000-0000-4000-8000-00000000000a"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.run_sql = staticmethod(database(cls))
+        add_logins(cls.run_sql, PEOPLE)
+
+    def put(self, user="ann", store="queue", **item):
+        said = json.dumps([dict(dict(id=self.ID, home="mac", key="one"), **item)]).replace("'", "''")
+        return json.loads(must(self.run_sql, f"select config.item_put('{store}', '{said}')", user))[0]
+
+    def test_an_older_write_changes_nothing_and_every_version_stays(self):
+        self.assertEqual(self.put(body={"state": "queued"}), {"id": self.ID, "saved": True, "rev": 1})
+        self.assertEqual(self.put(body={"state": "queued"})["rev"], 1, "sent again after a lost answer")
+        self.assertEqual(self.put(rev=1, body={"state": "running"})["rev"], 2)
+        late = self.put("bob", rev=1, home="asus", body={"state": "paused"})
+        self.assertEqual((late["saved"], late["rev"], late["home"], late["body"]), (False, 2, "mac", {"state": "running"}))
+        self.assertEqual(self.put("bob", rev=2, home="asus", body={"state": "paused"}, gone=True)["rev"], 3)
+        self.assertEqual(must(self.run_sql, "select string_agg(rev || ' ' || (body ->> 'state'), ',' order by rev) from config.item_was", "ann"),
+                         "1 queued,2 running")
+        self.assertEqual(must(self.run_sql, "select n || ' ' || home || ' ' || gone from config.item_after('queue', 2)", "ann"), "3 asus true")
+        self.assertEqual(must(self.run_sql, "select count(*) from config.item_after('queue', 3)", "ann"), "0")
+        wrong = self.run_sql(f"""select config.item_put('note', '[{{"id": "{self.ID}", "home": "mac", "key": "one", "rev": 3, "body": {{}}}}]')""", "-At", user="ann")
+        self.assertIn("belongs to the store queue", wrong.stderr)
+        for sql in ("update config.item set gone = false", "delete from config.item", "delete from config.item_was"):
+            self.assertIn("permission denied", self.run_sql(sql, "-At", user="ann").stderr)
+        must(self.run_sql, "delete from config.item_was", "broom")
+        self.assertEqual(must(self.run_sql, "select count(*) from config.item_was"), "2", "the clean-up takes only versions older than 30 days")
 
 if __name__ == "__main__":
     unittest.main()

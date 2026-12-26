@@ -295,19 +295,19 @@ done
               (gen_random_uuid(), 'old', 'done', 'worker', 'ok', now() - interval '91 days', 'worker', null),
               (gen_random_uuid(), 'old, answers him', 'done', 'worker', 'ok', now() - interval '91 days', 'worker', (select id from config.ask)),
               (gen_random_uuid(), 'fresh', 'done', 'worker', 'ok', now() - interval '89 days', 'worker', null);
-            insert into config.message (id, from_agent, to_agent, body, read_at) values
-              (gen_random_uuid(), 'lead', 'worker', 'old read', now() - interval '31 days'),
-              (gen_random_uuid(), 'lead', 'worker', 'old unread', null),
-              (gen_random_uuid(), 'lead', 'worker', 'old read two', now() - interval '40 days')""")
+            insert into config.message (id, from_agent, to_agent, body, read_at, created_at) values
+              (gen_random_uuid(), 'lead', 'worker', 'old read', now(), now() - interval '31 days'),
+              (gen_random_uuid(), 'lead', 'worker', 'young', now(), now() - interval '29 days'),
+              (gen_random_uuid(), 'lead', 'worker', 'old unread', null, now() - interval '40 days')""")
         self.assertEqual(made.returncode, 0, made.stderr)
         with mock.patch.object(st, "TIDY_ROWS", 1):
             self.assertEqual(st.tidy("personal"), 3)
         self.assertEqual(st.tidy("personal"), 0)
         left = lambda what, table: sorted(db.query("personal", "orchestrator", f"select json_agg({what}) from config.{table};"))  # noqa: E731
-        self.assertEqual((left("title", "task"), left("body", "message")), (["fresh", "old, answers him"], ["old unread"]))
+        self.assertEqual((left("title", "task"), left("body", "message")), (["fresh", "old, answers him"], ["young"]))
         files = sorted((db.waiting_room("personal") / "archive").iterdir())
         kept = [json.loads(line) for f in files for line in f.read_text().splitlines()]
-        self.assertEqual(sorted(r.get("body") if "to_agent" in r else r["title"] for r in kept), ["old", "old read", "old read two"])
+        self.assertEqual(sorted(r.get("body") if "to_agent" in r else r["title"] for r in kept), ["old", "old read", "old unread"])
         self.assertEqual({stat.S_IMODE(f.stat().st_mode) for f in files}, {0o600})
 
     def test_a_lost_database_comes_back_from_its_backup_with_one_command(self):

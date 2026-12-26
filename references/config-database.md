@@ -45,6 +45,15 @@ The browser sign-in gives a key that opens every project of the account ([Supaba
    and the old key stays. The same on each other machine that holds a key.
 3. Delete the old tokens there: those the sign-in made are named `dotagents-<machine>`.
 
+## Logins of its own for each machine
+
+1. `config_db_setup.py own-logins <profile> mac` on the machine that holds the owner's password; `own-logins <profile> <name> --on <ssh name>` for each other one.
+   The passwords go there through ssh. A machine's new logins replace the shared ones on it at once.
+2. When each machine has its own: `config_db_setup.py retire-shared <profile>`.
+
+A row then says which machine wrote it, and `config.agent_retire('worker_<name>')` and its siblings lock out one lost machine alone.
+No variable picks `hook` or `cleanup`: only the program that reads the human's words, the record programs and the nightly clean-up use them.
+
 ## Agents change it without a human
 
 - The account's key and the owner's password stay on the machine (mode 600), by the human's order of 26 Dec 2026: "it shouldn't give
@@ -86,7 +95,9 @@ production keys stay in that project's own store. The one entry in this database
 | A login is missing | set-up again; it changes only what is missing |
 | Every day | nothing: the nightly job (`bin/nightly_learning.py`) makes one backup and keeps the newest 7 on this machine; without that job, `config_db_setup.py backup` |
 | Something looks wrong | `config_db_setup.py check`; each FAIL names its fix |
-| It grows | nothing: after the backup the nightly job moves messages read 30 days ago, and tasks finished 90 days ago that answer no ask, to `archive/` beside the backups. Words, decisions and proofs stay. The check fails from 300 MB on (the [free plan](https://supabase.com/pricing) holds 500 MB) and names the two largest tables |
+| It grows | nothing: after the backup the nightly job moves messages 30 days after they were sent, and tasks finished 90 days ago that answer no ask, to `archive/` beside the backups. Words, decisions, proofs and the lines of the record files stay for good: about 800 lines in the first month, far under 1 MB. The check fails from 300 MB on (the [free plan](https://supabase.com/pricing) holds 500 MB) and names the two largest tables |
+| It is read too often | the check fails when this machine has read 1.3 GB in a month (the free plan gives 5 GB to all) |
+| Clocks | the check fails when this machine's clock is over 5 s off: the record files are put in order by it |
 | A write was kept back or refused | `config_db.py waiting` |
 | The project is gone | `config_db_setup.py setup <profile> --restore <newest backup>`: a new project, its files, the rows, then the logins. It refuses a database that has rows |
 | The key no longer works | delete `<profile>.key` in `~/.config/agents/config-db`, then set-up again: one sign-in |
@@ -124,6 +135,35 @@ Another project of the profile needs only step 1. A folder that is not in `share
 
 The way back is `record_sync.py off <folder>`: the file of each machine holds every line it wrote; what others closed is not in it. A folder that is off keeps its lines, archived ones too, and the next `on` sends them. `record_sync.py restore <folder> <empty folder>` proves the way back.
 An order of the human keeps its signature, so it counts only on the machine that heard him; others can read it (`decision_ledger.py list`).
+
+## The queue, promised results, ask lists and notes
+
+These change in place, so each item is one row of `config.item` with a revision ([optimistic concurrency](https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/optimistic-concurrency)).
+`bin/item_sync.py` carries changes both ways: after each write of the queue or a promised result in the background, and for all four each night.
+
+1. `item_sync.py sort`: how many items belong to which profile. It writes and sends nothing.
+2. `item_sync.py on <profile>`: copies the files, sends, fetches and checks; it switches off again when one item is not the same.
+3. `item_sync.py check <profile>`: exit 0 means the same on both sides. The way back is `item_sync.py off <profile>`: the files hold every item.
+
+- Which profile: the folder of an item says it, and a name of another profile (repository, address, cloud project, ticket, pull request, a name in `privateNames`)
+  takes that back. Such an item stays in its file and is counted. `record_sync.py` asks the same sorter before it sends a line.
+- Two changes of one item: the later writer gets the newer row back and merges field by field; for one field the machine that works on the item wins.
+  The older version stays in `config.item_was` for 30 days, then the nightly clean-up archives it.
+- Another machine's item: `item_sync.py show <profile> <store>`, then `change <profile> <id> field=value`. Its machine takes the change over at its next pass.
+- The notes of a work repository are not sent.
+
+## What the config writes about itself
+
+`bin/config_feed.py` keeps each of these for the next sender, so nobody waits:
+
+| Table | What | When |
+|---|---|---|
+| `evidence` | the suite's result on each landed commit | after each landing |
+| `kpi_reading` | the ten KPIs of the last two recorded days; the count of each hourly check | each night; when a count changes |
+| `message` | who told whom what, up to 2,000 characters, for a profile that is on in `items`; one that names another profile's work stays out | with each `hc send` |
+| `trial` | one running trial of the config | `bin/config_repair.py` |
+
+`config_feed.py week` sets yesterday's ten beside the seven days before.
 
 ## What agents run
 

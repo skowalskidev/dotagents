@@ -1906,6 +1906,9 @@ def report(root, row, text):
             import orchestrator_log
             orchestrator_log._append([dict(t="post-merge-suite", at=now_iso(), epoch=time.time(), sha=row.get("sha"), result=row.get("result"))],
                                      orchestrator_log.log_path())
+            if re.fullmatch(r"[0-9a-f]{40}", str(row.get("sha"))) and row.get("result") in ("pass", "fail"):
+                import config_feed
+                config_feed.evidence(row["sha"], "post-merge-suite", row["result"] == "pass")
     print(text)
     terminal = os.environ.get("HC_TERMINAL_ID")
     if terminal:
