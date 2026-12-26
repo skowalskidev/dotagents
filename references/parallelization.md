@@ -1137,6 +1137,8 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
   **DO hand an area's work to its lead from the Orchestrator's seat:** `hooks/orchestrator-walk-guard.py` refuses its message to a lead's worker and its read of a live system, and names the lead to ask. A lead that is not live, or terminals that cannot be read, refuse nothing.
   Results, handovers and state go between colleagues; orders and merge words come from the parent alone, so a
   colleague's order binds nobody. Simon may write to anyone.
+  **DO write straight to the Orchestrator, once, when work waits on an answer from your own parent and none came in 10 minutes;** name
+  who you asked and when. EXAMPLE: a lead is in a long turn while its worker's landing waits on one yes or no.
   WHY: 4,647 messages of two weeks replayed on 23 Dec 2026; two leads had given one worker different orders.
   TEST: `bin/agent_door.test.py`.
 - **DON'T give each part of the config its own agent; the config keeps one owner, its Sub-orchestrator.** Measured on 24 Dec 2026: every agent

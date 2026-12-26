@@ -385,6 +385,8 @@ change reaches sync in the same run instead of waiting for a generic approval qu
 - **DO search every page that names a guard in the change that loosens it, and correct each line there:** `git grep -n <hook name>` and
   its old effect ("rejects", "blocks"). TEST: 0 pages name a refusal the hook no longer makes. Source: 2026-12-25, three pages still
   said a hook refuses a step it had only noted since it was loosened.
+- **DO name in the commit body, for each new rule, the older rule it merges or drops, or `merges: none, because <why>`.** The rules only
+  grow otherwise. EXAMPLE: `merges: the two lines on waiting in process.md`.
 - **Do not bloat.** If an addition only repeats an existing line, drop the addition rather than
   stacking both. A skill that doubles in size per correction stops being usable.
 - **DO make room under the `rules/` byte budget by MOVING deep how-to into its `references/` owner and

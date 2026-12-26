@@ -55,3 +55,16 @@ virus ones".
    add the gates it lacks, and the stdlib-only rule keeps tenacity and jsonschema as cited semantics.
 3. The duplication is ours, not missing packages: two retry loops and 12 inline flock blocks each want one
    shared stdlib helper (follow-ups above).
+
+## A ready-made orchestrator instead of ours, or beside it? (asked 20 Dec 2026, read 27 Dec 2026)
+
+**Verdict: none now, neither instead nor beside.** Two that hand out work at once would give one task to two agents.
+| Tool | Stars, last push | What its own page offers | What its page does not name |
+|---|---|---|---|
+| [Orchestrator.inc](https://github.com/OrchestratorInc/agent-orchestrator) | 16.2k, 26 Dec 2026 | One main agent, a worker per piece in its own worktree, failed checks go back to that worker, one board | Work and personal kept apart, a balance over several subscriptions, several machines as one pool |
+| [Gas Town](https://github.com/gastownhall/gastown) | 19.2k, 18 Dec 2026 | A coordinator, mailboxes, handovers, 20 to 30 agents, work kept in Git | the same three; new work now lands in its successor Gas City |
+| [Symphony](https://github.com/openai/symphony) | 28.7k, 15 Sep 2026 | Runs per ticket with proof of work | the same three; it calls itself an engineering preview |
+
+Taken from them: the worker per worktree, the check that goes back to its owner, and work kept outside the chat are here already.
+**DO look again when one of them names several machines and several subscriptions on its own page,** or when keeping our own costs more
+than three repairs a week. TEST: the reading is newer than the last time somebody asked.
