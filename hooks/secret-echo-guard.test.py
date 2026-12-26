@@ -108,8 +108,10 @@ MUST_FIRE = [
     ("ps command field", "ps -axo pid,command", "ps with command arguments"),
     ("ps attached args field", "ps -oargs= -p 3", "ps with command arguments"),
     ("ps -O adds to default columns", "ps -O rss -p 3", "ps with command arguments"),
-    ("ps aux piped to grep, then a chain", "ps aux | grep node && echo hi", "ps with command arguments"),
-    ("pgrep -fl in a chain", "pgrep -fl node; echo done", "pgrep -f"),
+    ("ps aux, a chain it cannot rewrite", "ps aux | grep -v node && echo hi", "ps with command arguments"),
+    ("pgrep -fl inside quotes", "bash -c 'echo a; pgrep -fl node'", "pgrep -f"),
+    ("pgrep -fl beside a heredoc", "pgrep -fl node; cat > n.md <<'E'\nx; pgrep -fl y\nE", "pgrep -f"),
+    ("a second listing in the chain", "pgrep -fl node; ps aux", "pgrep -f"),
     ("pgrep -af with a substitution", "pgrep -af $(whoami)", "pgrep -f"),
 ]
 
@@ -211,6 +213,9 @@ MUST_REWRITE = [
     ("pgrep -fl", "pgrep -fl node", "pgrep -f node | paste -sd, - | xargs -I{} ps -o pid=,ppid=,etime=,comm= -p {}"),
     ("pgrep -af quoted", "pgrep -af 'next dev'", "pgrep -f 'next dev' | paste"),
     ("ps aux | grep", "ps aux | grep node", "pgrep -f node | paste"),
+    ("pgrep -fl in a chain", "pgrep -fl node; echo done", "{ pgrep -f node | paste -sd, - | xargs -I{} ps -o pid=,ppid=,etime=,comm= -p {}; }; echo done"),
+    ("ps aux | grep in a chain", "cd /x && ps aux | grep node | grep -v grep | head -3", "cd /x && { pgrep -f node | paste"),
+    ("two searches in a chain", "pgrep -fl a || pgrep -fl 'b c'", "|| { pgrep -f 'b c' | paste"),
     ("ps -ef | grep -v grep", "ps -ef | grep vite | grep -v grep", "pgrep -f vite | paste"),
 ]
 

@@ -536,16 +536,31 @@ PAT = r"""(?P<pat>'[^'\n]*'|"[^"$`\\\n]*"|[^\s|;&<>$`'"()]+)"""
 PGREP_FULL = re.compile(r"^\s*pgrep\s+-(?:fl|lf|fa|af)\s+" + PAT + r"\s*$")
 PS_GREP = re.compile(r"^\s*ps\s+(?:-?auxw*|-efw*|-axww)\s*\|\s*grep\s+(?:-[iF]+\s+)?" + PAT
                      + r"\s*(?:\|\s*grep\s+-v\s+grep\s*)?$")
+STEP = re.compile(r"(?:^|&&|\|\||[;(\n])\s*(?P<find>pgrep\s+-(?:fl|lf|fa|af)\s+" + PAT
+                  + r"|ps\s+(?:-?auxw*|-efw*|-axww)\s*\|\s*grep\s+(?:-[iF]+\s+)?" + PAT.replace("<pat>", "<pat2>")
+                  + r"(?:\s*\|\s*grep\s+-v\s+grep)?)(?=\s*(?:$|[;|&)\n]))")
 SAFE_LIST = "pgrep -f {pat} | paste -sd, - | xargs -I{{}} ps -o pid=,ppid=,etime=,comm= -p {{}}"
 
 
 def safe_process_listing(command):
     """The private form of the two process searches agents reach for first, or None. `pgrep -fl X` and
     `ps aux | grep X` print every match's full argument list (where tokens live); the rewrite keeps the same
-    full-command match through `pgrep -f` and prints pid, parent, age and executable only. Anything compound
-    or unusual returns None and keeps the deny."""
+    full-command match through `pgrep -f` and prints pid, parent, age and executable only. A search inside
+    quotes, beside a heredoc or in an unusual form returns None and keeps the deny."""
     m = PGREP_FULL.match(command) or PS_GREP.match(command)
-    return SAFE_LIST.format(pat=m.group("pat")) if m else None
+    if m:
+        return SAFE_LIST.format(pat=m.group("pat"))
+    # As one step of a longer command: each search that starts a step outside quotes gets the same private form in braces.
+    if "<<" in command:  # the match could sit in text that is only written
+        return None
+    out, at = [], 0
+    for m in STEP.finditer(command):
+        if any(len(re.findall(r"(?<!\\)" + q, command[:m.start("find")])) % 2 for q in ("'", '"')):
+            continue
+        out += [command[at:m.start("find")], "{ " + SAFE_LIST.format(pat=m.group("pat") or m.group("pat2")) + "; }"]
+        at = m.end("find")
+    new = "".join(out) + command[at:]
+    return new if out and not find_violation(parse(new)) else None
 
 
 def main() -> int:

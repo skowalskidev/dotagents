@@ -397,6 +397,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "Each record arrives once with its exact words, a second run adds nothing, and work closed in the files is finished in the database (bin/config_db_move.test.py).",
             "compare exits 1 and names the ids when a record is missing, extra or different.",
+            "The nightly job runs both for each folder in the file `moving` beside the connection files, and its log line names a difference; no such file, no run.",
             "It only reads the files, and prints counts and ids, never the text of a record.",
         ],
     },
@@ -4042,7 +4043,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "SessionStart and SubagentStart inject the catalog; PostToolUse and Claude failure events record outcomes; Stop blocks only premature operational connector claims and preserves all native approval and production gates.",
             "Check Bash dispatch and browser launches, Agent/Task briefs, and browser navigation through the shared owner; the first Chrome, Playwright or CUA tool injects connector-first context when registry routes exist; malformed payloads and unrelated tools pass.",
-            "Deny with resolver and record commands; grant no login, spend or production-write permission.",
+            "Before a call it advises with the resolver and record commands and refuses nothing (Simon, 26 Dec 2026); grant no login, spend or production-write permission.",
             "HOOK_ROUTING pins browser-tool names and preview navigation; bin/connector_fallback.test.py tests actual decisions with an isolated registry.",
         ],
     },
@@ -4174,8 +4175,8 @@ CONTRACTS: dict[str, dict] = {
             "command/args field and no -c, and pgrep -f with -l or -a; ps metadata fields, ps -c, pgrep -l "
             "and pgrep -f PIDs pass (references/dev-server-hygiene.md § Private process inspection). "
             "The two common searches, a bare pgrep -fl/-af <pattern> and ps aux|-ef | grep <pattern>, are rewritten "
-            "in place (updatedInput) to pgrep -f <pattern> piped to ps pid/ppid/etime/comm, never denied; a "
-            "compound or unusual form keeps the deny.",
+            "in place (updatedInput) to pgrep -f <pattern> piped to ps pid/ppid/etime/comm, never denied, also as one step of a "
+            "longer command; inside quotes or beside a heredoc, and with an unusual form, the deny stays.",
             "Allows a consumed value: redirected to a file, piped to a consumer, or captured by $(...) "
             "into an assignment or another command's argument. Help, status and list verbs pass.",
             "Judges what the shell runs, not text: awkward spacing, an absolute path, &&, ;, pipes, "

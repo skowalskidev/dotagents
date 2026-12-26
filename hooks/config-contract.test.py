@@ -233,7 +233,7 @@ CRITERIA: list[tuple[str, str]] = [
     ("landing-runs-every-test-file",
      "Every tracked test file is run by a criterion, so a landing that breaks a part cannot pass because nothing ran its test."),
     ("command-guards-pass-their-own-tests",
-     "The guards on background processes, detached jobs, headless agents, memory writes and orchestrator walks refuse and allow what their tests record."),
+     "The guards on background processes, the view and orchestrator walks refuse and allow what their tests record."),
     ("session-state-parts-pass-their-own-tests",
      "Transcript index, typed records, supervisor, wait beacons and session identity keep their recorded behaviour."),
     ("repository-safety-parts-pass-their-own-tests",
@@ -733,6 +733,13 @@ class LoadTimeout(subprocess.TimeoutExpired):
                 f"1-min load {_host_load1():.1f} on {os.cpu_count()} CPUs)")
 
 
+def note_slow(cmd: list, took: float, limit: float) -> None:
+    """A test file past half its limit is named before it holds a landing: split its cases into parts that run at once."""
+    if took > limit / 2:
+        name = next((Path(str(c)).name for c in cmd if ".test." in str(c)), Path(str(cmd[0])).name)
+        print(f"SLOW  {name}: {took:.0f} s of {limit:.0f} s; run its cases in parts", flush=True)
+
+
 def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
     # A child test that reads stdin (a stub doing `$(cat)`) must see EOF, not the caller's open
     # pipe: inherited stdin hung superspeed-dispatch.test.sh until the default timeout. The default
@@ -751,10 +758,13 @@ def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
     kw["env"] = dict(kw.get("env") or {k: v for k, v in os.environ.items()
                                        if k not in ("AGENT_DELEGATED_WORKER", "AGENT_SESSION_RESUMED")},
                      AGENT_TEST_TIME_SCALE=f"{scale:.2f}")
+    began = time.monotonic()
     try:
         return subprocess.run(cmd, capture_output=True, text=True, **kw)
     except subprocess.TimeoutExpired:
         first = kw["timeout"]
+    finally:
+        note_slow(cmd, time.monotonic() - began, kw["timeout"])
     kw["timeout"] = 2 * first
     try:
         return subprocess.run(cmd, capture_output=True, text=True, **kw)
@@ -4581,6 +4591,7 @@ def ok(): time.sleep(0.2)
 def bad(): m.check(False, "expected failure")
 def boom(): raise ValueError("boom")
 def slow(): raise m.LoadTimeout(["x"], 1, 2)
+m.note_slow(["python3", "a/half.test.py"], 51, 100); m.note_slow(["python3", "a/quick.test.py"], 50, 100)
 checks = {"a_ok": ok, "b_bad": bad, "c_boom": boom, "d_slow": slow}
 ids = ["a-ok", "b-bad", "c-boom", "d-slow"]
 def verdicts(jobs):
@@ -4619,6 +4630,8 @@ print(json.dumps(out + [m.give_way(sleep=lambda s: None)]))
     except (ValueError, IndexError):
         check(False, "the parallel runner probe printed no verdicts:\n" + result.stdout[-800:] + result.stderr[-800:])
         return
+    check([l for l in result.stdout.splitlines() if l.startswith("SLOW")] == ["SLOW  half.test.py: 51 s of 100 s; run its cases in parts"],
+          "a test file past half its limit is not named, or a quick one is: " + result.stdout[-400:])
     want = [["a-ok", False, False], ["b-bad", True, False], ["c-boom", True, False], ["d-slow", True, True]]
     check(one == want, f"one worker gave the wrong verdicts: {one}")
     check(two == one, f"two workers disagree with one: {two} vs {one}")

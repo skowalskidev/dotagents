@@ -46,7 +46,8 @@ def main():
             problem = None
         if problem:
             print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse',
-                  'permissionDecision': 'deny', 'permissionDecisionReason': connector_fallback.fix(problem)}}))
+                  # A note, no refusal: the call goes out, and Stop still holds a blocked claim with a route untried.
+                  'additionalContext': connector_fallback.fix(problem)}}))
         else:
             advice = connector_fallback.browser_advice(tool, data, cwd, payload.get('transcript_path'))
             if advice:

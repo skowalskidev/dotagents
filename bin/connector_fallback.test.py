@@ -82,7 +82,9 @@ class ConnectorFirstTests(unittest.TestCase):
                                     'tool_name': tool, 'tool_input': data, 'cwd': str(self.cwd)}),
                                 capture_output=True, text=True, cwd=self.cwd)
         self.assertEqual(result.returncode, 0, result.stderr)
-        return json.loads(result.stdout)['hookSpecificOutput'].get('permissionDecision', 'allow') if result.stdout else 'allow'
+        said = json.loads(result.stdout)['hookSpecificOutput'] if result.stdout else {}
+        self.assertNotIn('permissionDecision', said)  # it advises and refuses nothing (Simon, 26 Dec 2026)
+        return 'advised' if 'Rule: rules/connectors.md' in said.get('additionalContext', '') else 'allow'
 
     def auth(self, entries):
         path = self.base / 'session.jsonl'
@@ -312,7 +314,7 @@ class ConnectorFirstTests(unittest.TestCase):
             self.record['routes'][0]['kind'] = self.record['routes'][1]['kind'] = kind
             self.save()
             self.assertEqual(self.hook('mcp__chrome-devtools__navigate_page',
-                                      {'url': 'https://app.revenuecat.com'}), 'deny')
+                                      {'url': 'https://app.revenuecat.com'}), 'advised')
 
     def test_worker_dispatch_blocks_before_launch_with_control(self):
         args = type('Args', (), {'brief': self.brief, 'cwd': str(self.cwd), 'name': 'fixture',
@@ -367,7 +369,7 @@ class ConnectorFirstTests(unittest.TestCase):
     def test_browser_tool_names_and_app_preview(self):
         for tool in ('mcp__claude-in-chrome__navigate', 'mcp__chrome-devtools__navigate_page',
                      'mcp__chrome_devtools__new_page', 'mcp__playwright__browser_navigate'):
-            self.assertEqual(self.hook(tool, {'url': 'https://app.revenuecat.com/projects'}), 'deny')
+            self.assertEqual(self.hook(tool, {'url': 'https://app.revenuecat.com/projects'}), 'advised')
             for url in ('http://localhost:3000', 'http://127.0.0.1:55221/app',
                         'https://preview.example.test', 'https://www.revenuecat.com/docs',
                         'https://app.revenuecat.com.evil.test', 'https://example.test/?next=https://app.revenuecat.com'):
@@ -376,11 +378,11 @@ class ConnectorFirstTests(unittest.TestCase):
         self.assertEqual(self.hook('mcp__claude-in-chrome__navigate', {'url': 'https://app.revenuecat.com'}), 'allow')
 
     def test_hc_send_launch_and_agent_briefs(self):
-        self.assertEqual(self.hook('Bash', {'command': 'hc send t9 ' + shlex.quote(self.brief)}), 'deny')
-        self.assertEqual(self.hook('Bash', {'command': 'hc run --bg claude ' + shlex.quote(self.brief)}), 'deny')
-        self.assertEqual(self.hook('Agent', {'prompt': self.brief}), 'deny')
+        self.assertEqual(self.hook('Bash', {'command': 'hc send t9 ' + shlex.quote(self.brief)}), 'advised')
+        self.assertEqual(self.hook('Bash', {'command': 'hc run --bg claude ' + shlex.quote(self.brief)}), 'advised')
+        self.assertEqual(self.hook('Agent', {'prompt': self.brief}), 'advised')
         self.assertEqual(self.hook('Bash', {'command': 'python3 worker_launch.py --name x --cwd ' +
-                                         shlex.quote(str(self.cwd)) + ' ' + shlex.quote(self.brief)}), 'deny')
+                                         shlex.quote(str(self.cwd)) + ' ' + shlex.quote(self.brief)}), 'advised')
         self.failures()
         full = self.brief + '\n' + self.output() + '\nAll revenuecat API routes failed.'
         self.assertEqual(self.hook('Bash', {'command': 'hc send t9 ' + shlex.quote(full)}), 'allow')
@@ -388,15 +390,15 @@ class ConnectorFirstTests(unittest.TestCase):
     def test_file_backed_relay_and_browser_launches(self):
         brief = self.base / 'brief.txt'
         brief.write_text(self.brief)
-        self.assertEqual(self.hook('Bash', {'command': 'hc send t9 "$(cat ' + str(brief) + ')"'}), 'deny')
+        self.assertEqual(self.hook('Bash', {'command': 'hc send t9 "$(cat ' + str(brief) + ')"'}), 'advised')
         for cmd in ('test-browser.sh launch https://app.revenuecat.com',
                     'open -a "Google Chrome for Testing" https://app.revenuecat.com',
                     'npx playwright open https://app.revenuecat.com',
                     'node -e "page.goto(\'https://app.revenuecat.com\')"'):
-            self.assertEqual(self.hook('Bash', {'command': cmd}), 'deny', cmd)
+            self.assertEqual(self.hook('Bash', {'command': cmd}), 'advised', cmd)
         script = self.base / 'walk.py'
         script.write_text('from playwright.sync_api import sync_playwright\npage.goto("https://app.revenuecat.com")\n')
-        self.assertEqual(self.hook('Bash', {'command': 'python3 ' + str(script)}), 'deny')
+        self.assertEqual(self.hook('Bash', {'command': 'python3 ' + str(script)}), 'advised')
         for cmd in ('rg app.revenuecat.com .', 'echo https://app.revenuecat.com',
                     'test-browser.sh launch http://localhost:3000'):
             self.assertEqual(self.hook('Bash', {'command': cmd}), 'allow', cmd)
@@ -428,7 +430,7 @@ class ConnectorFirstTests(unittest.TestCase):
                       'Check the RevenueCat settings through Playwright.', 'Look at the RevenueCat dashboard.', 'The RevenueCat dashboard shows two products.',
                       'Inspect https://app.revenuecat.com/projects/x with the browser.'):
             self.assertIsNotNone(fallback.brief_problem(brief, str(self.cwd)), brief)
-            self.assertEqual(self.hook('Bash', {'command': 'hc send t9 ' + shlex.quote(brief)}), 'deny', brief)
+            self.assertEqual(self.hook('Bash', {'command': 'hc send t9 ' + shlex.quote(brief)}), 'advised', brief)
 
     def test_url_only_negative_opener_and_unrelated_preview(self):
         for brief in ('Inspect https://app.revenuecat.com/projects/x',
@@ -440,7 +442,7 @@ class ConnectorFirstTests(unittest.TestCase):
             self.assertIsNone(fallback.brief_problem(brief, str(self.cwd)), brief)
         self.assertEqual(self.hook('Bash', {'command': 'echo open https://app.revenuecat.com'}), 'allow')
         self.assertEqual(self.hook('Bash', {'command': 'echo open https://app.revenuecat.com; '
-                                         'test-browser.sh launch https://app.revenuecat.com'}), 'deny')
+                                         'test-browser.sh launch https://app.revenuecat.com'}), 'advised')
 
     def test_remote_worker_uses_dispatch_checkout_not_remote_path(self):
         args = type('Args', (), {'brief': self.brief, 'cwd': '/home/worker/remote-project', 'name': 'fixture',
