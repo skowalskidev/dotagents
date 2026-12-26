@@ -1805,7 +1805,7 @@ def session_owns_workspace(workspace, cwds):
                                 input="".join(cwd + "\n" for cwd in cwds), capture_output=True,
                                 text=True, timeout=10, check=False)
         if result.returncode not in (0, 1):
-            raise ValueError("ownership probe failed")
+            raise ValueError("ownership probe failed with exit %d: %s" % (result.returncode, result.stderr.strip()[-200:]))
         return result.returncode == 0
     except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
         raise GateError("workspace ownership probe failed; idle stacks are unknown") from exc

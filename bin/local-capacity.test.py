@@ -4160,8 +4160,11 @@ esac
     def test_failed_ownership_probe_prevents_reclamation(self):
         self.running(str(self.nested))
         self.host["sessions"] = [str(self.checkout)]
-        with mock.patch.object(gate.subprocess, "run", return_value=mock.Mock(returncode=2)):
+        with mock.patch.object(gate.subprocess, "run", return_value=mock.Mock(returncode=2, stderr="no registry\n")):
             self.assertIn("ownership probe failed", "".join(gate.stack_sweep(True)))
+            with self.assertRaises(gate.GateError) as failed:
+                gate.session_owns_workspace(str(self.nested), [str(self.checkout)])
+        self.assertIn("exit 2: no registry", str(failed.exception.__cause__))
         self.calls.assert_not_called()
 
     def test_failed_process_probes_and_missing_cwds_are_unknown_and_keep_claims(self):
