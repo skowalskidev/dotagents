@@ -52,6 +52,9 @@ CHILD_HOST_SAMPLE = "h=mock.patch.object(g,'sample_host',return_value=(90,0,8,No
 REAL_BACKGROUND_CPU_PERCENT = gate.background_cpu_percent  # setUpModule stubs it; its own test uses this
 
 
+DOCKER_JSON_LINES = gate.docker_json_lines  # the real one: setUpModule puts a stand-in in its place
+
+
 def setUpModule():
     # These offline fixtures own temporary leases, not the enclosing test runner's real lease.
     samples = tempfile.mkdtemp()  # child processes the tests spawn keep their CPU history away from the host's
@@ -1223,7 +1226,7 @@ sys.exit(result.returncode)
                 self.assertEqual(gate.probe_devices(), {})
                 self.assertEqual(gate.process_table(), [(1, 0, 0.0, 1, "x")])
                 for _ in range(3):
-                    self.assertEqual(gate.docker_json_lines(["ps", "--format", "{{json .}}"]), "")
+                    self.assertEqual(DOCKER_JSON_LINES(["ps", "--format", "{{json .}}"]), "")
                 self.assertEqual(len(started), 4)
                 self.assertNotIn(gate.SIMCTL_LIST, gate.EARLY, "a second simulator read is a fresh one")
             finally:
