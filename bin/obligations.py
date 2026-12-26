@@ -2688,8 +2688,8 @@ def state_of(rows):
                 overrides['native-' + prefix + r['evidence']['native_ask']] = r
         elif t in ("close", "block", "update"):
             target = str(r.get("id", ""))
-            if r.get('on_machine') and (r['on_machine'], target) in opened and not (items.get(target) or r).get('on_machine'):
-                continue  # that machine opened a row of its own under this id: its close or block is about that one
+            if r.get('on_machine') and {(r['on_machine'], target), ('', target)} <= opened and not (items.get(target) or r).get('on_machine'):
+                continue  # both machines opened a row under this id: its close or block is about its own
             old=overrides.get(target)
             if t=='block' and old and old['t']=='block' and old['ts'] >= items.get(target, {}).get('ts', 0) and all(
                     (old.get(k) or '')==(r.get(k) or '') for k in ('owner','next','reason','session','question','until')):

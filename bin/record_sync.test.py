@@ -352,7 +352,9 @@ class Sync(base.Real):
         with self.on("one"), mock.patch.object(rs, "poke"):
             rs.save(self.sides["one"], "obligations", ['{"t": "note", "id": "next"}'])
         self.assertEqual(self.lines("one", "obligations")[1:], ['{"t": "close", "id": "th', '{"t": "note", "id": "next"}'])
-        self.assertEqual((self.run_on("one")["obligations"], self.check("one")["obligations"]), ((2, 0), (2, 1, 0)), "never sent, and the check names it")
+        self.assertEqual((self.run_on("one")["obligations"], self.check("one")["obligations"]), ((2, 0), (2, 0, 0)), "never sent")
+        with self.on("one"):
+            self.assertEqual(rs.torn(self.sides["one"]), 1)
         self.assertEqual(set(self.state("one")), {"theirs"})
         # One that an older version sent does no harm either.
         rs.db.query("personal", "hook", f"select to_json(config.record_add({rs.db.literal(rs.project(self.sides['one']))}, 'obligations', 'one', "
@@ -368,14 +370,42 @@ class Sync(base.Real):
 
     def test_a_line_archived_before_it_went_out_is_sent_and_missed_until_then(self):
         self.write("one", "obligations", '{"id": "a"}', '{"id": "b"}')
-        keep.archive_append(self.sides["one"], "obligations", '{"id": "a"}\n{"note": "password: hunter2"}\n')
+        keep.archive_append(self.sides["one"], "obligations", '{"id": "a"}\n')
         rs.path_of(self.sides["one"], "obligations").write_text('{"id": "b"}\n')
         self.assertEqual(self.check("one")["obligations"], (0, 2, 0))
         self.assertEqual((self.run_on("one")["obligations"], self.check("one")["obligations"]), ((2, 0), (1, 0, 0)))
-        with mock.patch.object(rs, "packed", side_effect=AssertionError("read again")):
-            self.assertEqual(self.run_on("one")["obligations"], (0, 0))
+        self.assertEqual(self.run_on("one")["obligations"], (0, 0))
         keep.archive_append(self.sides["one"], "obligations", '{"id": "c"}\n')
         self.assertEqual(self.run_on("one")["obligations"], (1, 0))
+        # An archive with a line that is held back is looked at again: the rule may change.
+        keep.archive_append(self.sides["one"], "obligations", '{"note": "password: hunter2"}\n')
+        self.assertEqual(self.run_on("one")["obligations"], (0, 0))
+        with mock.patch.object(rs, "private", return_value=False):
+            self.assertEqual(self.run_on("one")["obligations"], (1, 0))
+
+    def test_an_archived_row_goes_out_before_its_close_in_the_file(self):
+        now = time.time()
+        opened = json.dumps(dict(t="open", id="p", ts=now, item="p", owner="t1", source="handoff", session="s", pr=""))
+        keep.archive_append(self.sides["one"], "obligations", opened + "\n")
+        self.write("one", "obligations", json.dumps(dict(t="close", id="p", ts=now - 3, evidence="#1 merged")))
+        self.run_on("one")
+        self.filled("two")
+        self.assertEqual({k: r["state"] for k, r in self.state("two").items()}, {"p": "closed"})
+
+    def test_a_row_that_was_handed_over_is_closed_by_the_machine_that_opened_it(self):
+        now = time.time()
+        self.opened("one", "p")
+        self.write("one", "obligations", json.dumps(dict(t="block", id="p", ts=now + 1, owner="t3@two", next="look", reason="handed over")),
+                   json.dumps(dict(t="close", id="p", ts=now + 2, evidence="#1 merged")))
+        self.run_on("one")
+        self.filled("two")
+        self.assertEqual({k: r["state"] for k, r in self.state("two").items()}, {"p": "closed"})
+
+    def test_a_letter_cut_in_half_spoils_only_its_line(self):
+        self.opened("one", "p")
+        with rs.path_of(self.sides["one"], "obligations").open("ab") as stream:
+            stream.write('{"t": "note", "x": "ü'.encode()[:-1] + b"\n")
+        self.assertEqual(set(self.state("one")), {"p"})
 
     def test_a_cut_or_lost_cache_is_noticed_and_loaded_whole(self):
         for ident in "abc":
@@ -399,6 +429,21 @@ class Sync(base.Real):
         self.run_on("two")
         self.filled("one")
         self.assertEqual(self.state("one")["p1"]["state"], "closed")
+        # A close that names the PR stays as well, and after a lost file the cache is made anew.
+        self.write("one", "obligations", json.dumps(dict(t="open", id="p2", ts=old, item="p2", owner="t1", source="handoff", session="s", pr=7)))
+        self.write("two", "obligations", json.dumps(dict(t="close", id="#7", ts=old + 60, evidence="#7 merged")))
+        self.run_on("one")
+        self.run_on("two")
+        with self.reading("one"):
+            with rs._cache_lock(*rs.known(str(self.sides["one"]))) as seen:
+                del seen["obligations"]
+        self.filled("one")
+        self.assertEqual(self.state("one")["p2"]["state"], "closed")
+        rs.path_of(self.sides["one"], "obligations").unlink()
+        self.filled("one")
+        self.assertEqual(self.run_on("one")["obligations"], (0, 2))
+        self.filled("one")
+        self.assertEqual({r["state"] for r in self.state("one").values()}, {"closed"})
 
     def test_a_refused_line_holds_back_no_other_and_is_told(self):
         self.write("one", "decisions", '{"id": "d"}')

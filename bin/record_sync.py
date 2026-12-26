@@ -281,8 +281,8 @@ def save(root, store, lines):
     poke(root)
 
 
-def lines(root, store, offset=0, errors="strict"):
-    """The lines of this machine alone, as written. Raises OSError when there is no file."""
+def lines(root, store, offset=0, errors="replace"):
+    """The lines of this machine alone, as written; a letter that was cut in half spoils its own line only. Raises OSError when there is no file."""
     with path_of(root, store).open("rb") as stream:
         stream.seek(offset)
         return [x for x in stream.read().decode("utf-8", errors).split("\n") if x.strip()]
@@ -408,21 +408,22 @@ def fresh(root):
 
 def old(root):
     """One sentence when the others' lines here are not of now, or this machine's lines do not go out, else ""."""
+    stuck = ""
     try:
         if str(Path(root).resolve()) not in shared():
             return ""
         seen = told(*known(str(root)))
         with contextlib.suppress(OSError, ValueError):
             fault = json.loads(notes(*known(str(root))).with_suffix(".fault").read_text(encoding="utf-8"))
-            return (f"lines of this machine do not reach the config database since {time.strftime('%d %b %H:%M', time.localtime(fault['since']))}: "
-                    f"{' '.join(fault['why'].split())[:200]}")
+            stuck = (f"lines of this machine do not reach the config database since {time.strftime('%d %b %H:%M', time.localtime(fault['since']))}: "
+                     f"{' '.join(fault['why'].split())[:200]}")
     except (OSError, ValueError, KeyError) as why:
         seen = dict(why=str(why))
     ok, why = seen.get("ok"), seen.get("why")
     if ok and not why and time.time() - ok <= OLD_S:
-        return ""
+        return stuck
     since = f"are as of {time.strftime('%d %b %H:%M', time.localtime(ok))}" if ok else "are not here yet"
-    return f"the lines of the other machines {since}: " + (f"the config database gave no answer ({' '.join(why.split())[:160]})" if why else "they are being fetched")
+    return (stuck and stuck + "; ") + f"the lines of the other machines {since}: " + (f"the config database gave no answer ({' '.join(why.split())[:160]})" if why else "they are being fetched")
 
 
 def fetch(root, limit_s=None):
@@ -496,7 +497,8 @@ def _first(root, store, rows):
     if store == "obligations" and any(row[0] for row in rows):
         import state_retention
         stays = {id(row) for row in state_retention.obligations_kept(rows)}
-        here = {str(row.get("id")) for row in map(row_of, whole_lines(path_of(root, store))) if row and row.get("id")}
+        mine = [row for row in map(row_of, whole_lines(path_of(root, store))) if row]
+        here = {str(row["id"]) for row in mine if row.get("id")} | {f"#{row['pr']}" for row in mine if row.get("pr")}  # a close may name the PR
         rows = [row for row in rows if id(row) in stays or str(row_of(row[2]).get("id")) in here]
     return [row for row in rows if row[0]]
 
@@ -618,16 +620,21 @@ def _one(root, store, profile, name, hook, machine, seen):
         lines = whole_lines(path_of(root, store))
         marks = {pack: [pack.stat().st_size, pack.stat().st_mtime_ns] for pack in packs(root, store)}
     # The compaction does not ask whether a line went out, so an archive that is new here or has grown is looked through as well.
-    read, fault = {}, ""
+    # Its lines go first: they are the older ones, and in_order() reads the order of sending. One with a held-back line is looked at each
+    # time, as the rule of private() may change.
+    read, fault, older = {}, "", []
     for pack, mark in marks.items():
         if (told.get("packs") or {}).get(pack.name) != mark:
             try:
-                lines += packed(pack)
+                old_lines = packed(pack)
             except ValueError as why:
                 fault = str(why)
                 continue
+            older += old_lines
+            if any(map(private, old_lines)):
+                continue
         read[pack.name] = mark
-    lines = [line for line in dict.fromkeys(lines) if made(line) not in places and row_of(line) and not private(line)]
+    lines = [line for line in dict.fromkeys(older + lines) if made(line) not in places and row_of(line) and not private(line)]
 
     def add(some):
         rows = json.dumps([dict(id=made(line), line=line) for line in some], ensure_ascii=False)
@@ -636,13 +643,14 @@ def _one(root, store, profile, name, hook, machine, seen):
         try:
             sent += add(lines[at:at + BATCH])
         except db.Refused as why:  # one line the database does not take never holds the others back
-            no = 0
+            no, row = 0, 0
             for line in lines[at:at + BATCH]:
                 try:
                     sent += add([line])
+                    row = 0
                 except db.Refused:
-                    no += 1
-                    if no == 3:
+                    no, row = no + 1, row + 1
+                    if row == 20:  # not these lines but the login or the database itself
                         raise
             fault = f"{no} lines of {store} were refused: {why}"
     if not fault:
@@ -657,6 +665,10 @@ def _one(root, store, profile, name, hook, machine, seen):
             back = {k: got[k] for k in missing(root, store, places) & lost if k in got and not private(got[k])}
             if back:
                 bring_back(root, store, back, places)
+        if back:  # the cache was made without these lines, and may lack what closed them
+            with _cache_lock(profile, name) as cache:
+                cache.pop(store, None)
+                cache.pop("ok", None)
     if fault:
         raise ValueError(fault)
     return sent, len(back)
@@ -664,16 +676,21 @@ def _one(root, store, profile, name, hook, machine, seen):
 
 def check(root, profile=None):
     """{store: (lines on both sides, only here, this machine's only there)}. A line that the compaction archived counts as here: one that never
-    went out, or cannot be read, is `only here`."""
+    went out is `only here`; one that was torn while it was written is in neither count (torn())."""
     profile, name, out = profile or db.profile_here(root), project(root), {}
     login = db.login_for(profile, "hook")
     for store in STORES:
-        here = {made(line) for line in whole_lines(path_of(root, store)) if not private(line)}
+        here = {made(line) for line in whole_lines(path_of(root, store)) if row_of(line) and not private(line)}
         there = {row["id"]: row for row in after(profile, login, name, store, 0)}
         late = missing(root, store, {k: row["n"] for k, row in there.items() if row["machine"] == me() and not private(row["line"])})
-        away = {made(line) for pack in packs(root, store) for line in packed(pack) if not private(line)} - there.keys() - here
+        away = {made(line) for pack in packs(root, store) for line in packed(pack) if row_of(line) and not private(line)} - there.keys() - here
         out[store] = (len(here & there.keys()), len(here - there.keys()) + len(away), len(late))
     return out
+
+
+def torn(root):
+    """How many lines of this machine no program can read, in the files and in their archives."""
+    return sum(row_of(line) is None for store in STORES for line in [*whole_lines(path_of(root, store)), *(x for pack in packs(root, store) for x in packed(pack))])
 
 
 def compare(root, profile=None):
@@ -802,6 +819,8 @@ def main(argv=None):
         print("; ".join(f"{store}: {a} on both sides, {b} only here, {c} only there" for store, (a, b, c) in got.items()))
         off, stay = sum(b + c for _, b, c in got.values()), kept(args.root)
         whole = sum(a + b for a, b, _ in got.values()) + sum(stay.values())
+        if broken := torn(args.root):
+            print(f"{broken} lines were cut off while they were written: no program can read them, and they stay here")
         if any(stay.values()):
             print("kept here, they look like a password or key: " + ", ".join(f"{n} {store}" for store, n in stay.items() if n))
         if sum(stay.values()) > max(20, whole / 100):  # 26 Dec 2026: 3,945 of 10,090 stayed and this said "the same"
