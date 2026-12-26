@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""bin/config_checks.py: a failed or empty reading is never 'ok', nothing is repaired, and one machine at a time has the turn.
+"""bin/config_checks.py: a failed or empty reading is never 'ok', only listed repairs run, what stays wrong gets one row,
+and one machine at a time has the turn.
 
 Turns runs on a throwaway local Postgres, like bin/config_schema_faults.test.py: skipped without Docker or the image,
 failed when CONFIG_DB_REQUIRED=1.
@@ -29,7 +30,7 @@ def load(name):
     return module
 
 
-real_has_database = cc.has_database
+real_has_database, real_refusals = cc.has_database, cc.refusals
 NOW = 1798225200.0  # 2026-12-25T19:00:00Z
 GOOD = {  # check: (an answer with nothing wrong, one with something wrong, its keys)
     "parts": ({"parts": {}, "scannedAt": NOW - 60}, {"parts": {"mcp:x": {"why": "CLOSED"}}, "scannedAt": NOW - 60}, ["mcp:x"]),
@@ -52,7 +53,8 @@ class Case(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
         for patch in (mock.patch.dict(os.environ, AGENT_CHECKS_STATE=str(self.tmp / "state"), AGENT_CHECKS_NOW=str(NOW)),
-                      mock.patch.object(cc, "is_home", return_value=True), mock.patch.object(cc, "has_database", return_value=False)):
+                      mock.patch.object(cc, "is_home", return_value=True), mock.patch.object(cc, "has_database", return_value=False),
+                      mock.patch("obligations.store_state", return_value=({}, {})), mock.patch("obligations.store_add"), mock.patch.object(cc, "refusals", return_value=({}, set()))):
             patch.start()
             self.addCleanup(patch.stop)
 
@@ -133,14 +135,116 @@ class Timers(Case):
         self.assertEqual(set(calls.read_text().split()), {"is-enabled", "is-active"}, "it only reads")
 
 
-class WatchOnly(Case):
+class Acts(Case):
+    def setUp(self):
+        super().setUp()
+        self.rows = {}
+        def add(root, row):
+            self.rows[row["id"]] = {**self.rows.get(row["id"], {}), **row, "state": "open" if row["t"] == "open" else "closed"}
+        for patch in (mock.patch("obligations.store_state", lambda root: (dict(self.rows), {})), mock.patch("obligations.store_add", add)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def at(self, hours, **got):
+        os.environ["AGENT_CHECKS_NOW"] = str(NOW + hours * 3600)
+        return self.answers(**got)
+
+    def test_a_fault_that_stands_opens_one_row_and_the_first_good_reading_closes_it(self):
+        red, ident = ("red", [("a", "b waits to land")], ""), f"check-landing-{cc.machine()}"
+        self.at(0, landing=red)
+        self.assertEqual(self.rows, {}, "one reading is no fault that stands")
+        self.at(1, landing=red)
+        self.assertEqual((self.rows[ident]["state"], self.rows[ident]["owner"]), ("open", "config"))
+        self.assertIn("b waits to land", self.rows[ident]["item"])
+        self.at(2, landing=("unknown", [], "no answer"))
+        self.assertEqual(self.rows[ident]["state"], "open", "an unknown reading closes nothing")
+        self.at(3)
+        self.assertEqual(self.rows[ident]["state"], "closed")
+        self.assertIn("nothing wrong", self.rows[ident]["evidence"])
+
+    def test_a_result_that_did_not_hold_is_red_until_it_is_repaired(self):
+        rows = {"a": {"id": "a", "state": "reopened", "outcome": "it lands in 30 min"}, "b": {"id": "b", "state": "reopened"}, "c": {"id": "c", "state": "pending"}}
+        with mock.patch("outcome_verification.read", return_value=rows), mock.patch("outcome_verification.missed_only", lambda r: r["id"] == "b"):
+            self.assertEqual([k for k, _ in cc.failed()], ["a"])
+
+    def test_a_key_file_others_may_read_is_named_and_never_opened(self):
+        folder = self.tmp / ".config/agents/connectors"
+        folder.mkdir(parents=True)
+        for name, mode in (("open.key", 0o644), ("closed.key", 0o600), ("notes.json", 0o644)):
+            (folder / name).write_text("value")
+            (folder / name).chmod(mode)
+        with mock.patch.object(cc.Path, "home", return_value=self.tmp), mock.patch.object(cc.Path, "read_text", side_effect=AssertionError("opened")):
+            self.assertEqual([k for k, _ in cc.keys()], [".config/agents/connectors/open.key"])
+
+    def test_a_known_repair_runs_once_and_is_read_again(self):
+        found = {"b": {"text": "me: backup is under 26 h old: none yet", "since": NOW - 7200}}
+        with mock.patch.object(cc.subprocess, "run", return_value=mock.Mock(returncode=0)) as ran, mock.patch.object(cc, "look", return_value=("ok", [], "")):
+            cc.state().mkdir(parents=True)
+            after = {"database": {"state": "red", "found": dict(found), "why": ""}}
+            self.assertEqual(cc.repair(after, NOW), [("database", 0)])
+            self.assertEqual((after["database"]["state"], after["database"]["found"], ran.call_args.args[0][1:]), ("ok", {}, [str(cc.BIN / "config_db_setup.py"), "backup"]))
+            self.assertEqual(cc.repair({"database": {"state": "red", "found": dict(found), "why": ""}}, NOW + 3600), [], "again after 6 h")
+            self.assertEqual(cc.repair({"database": {"state": "red", "found": {"b": {**found["b"], "since": NOW + 90000}}, "why": ""}}, NOW + 90000), [], "a first reading repairs nothing")
+
+    def test_sql_files_run_on_the_home_machine_and_once_for_one_finding(self):
+        red = lambda since: {"database": {"state": "red", "found": {"b": {"text": "me: the database is what the SQL files make: no", "since": since}}, "why": ""}}  # noqa: E731
+        with mock.patch.object(cc.subprocess, "run", return_value=mock.Mock(returncode=1)), mock.patch.object(cc, "look", return_value=("unknown", [], "")):
+            cc.state().mkdir(parents=True)
+            with mock.patch.object(cc, "is_home", return_value=False):
+                self.assertEqual(cc.repair(red(NOW - 7200), NOW), [])
+            with mock.patch.object(cc, "is_home", return_value=True):
+                self.assertEqual([cc.repair(red(NOW - 7200), at) for at in (NOW, NOW + 90000)], [[("database", 1)], []])
+                self.assertEqual(cc.repair(red(NOW + 95000), NOW + 99000), [], "the same words with a later start are the same finding")
+                other = red(NOW + 95000)
+                other["database"]["found"]["b"]["text"] += " (2 files)"
+                self.assertEqual(cc.repair(other, NOW + 99000), [("database", 1)], "another finding is tried again")
+
+    def test_a_refused_action_stays_open_until_it_ran_or_somebody_closed_it(self):
+        def event(kind, part, hours, outcome="denied", chat="aaaaaaaa-1"):
+            return dict(kind=kind, component=part, outcome=outcome, session_id=chat, ts=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW + hours * 3600)))
+        rows = [event("tool_denied", "bin/x.py", -5), event("hook_block", "Bash", -4), event("config_script_run", "bin/x.py", -3, "called"),
+                event("tool_denied", "bin/y.py", -5, chat="bbbbbbbb-1"), event("config_script_run", "bin/y.py", -2, "called", "bbbbbbbb-1"), event("tool_denied", "bin/z.py", 0, chat="cccccccc-1")]
+        with mock.patch("config_events.query", lambda since: rows):
+            left, met = real_refusals()
+        self.assertEqual((left, met), ({"aaaaaaaa": {"Bash": 1}}, {"bbbbbbbb"}))
+        again = [event("tool_denied", "bin/x.py", -5), event("config_script_run", "bin/x.py", -0.4, "called"), event("tool_denied", "bin/x.py", -0.3)]
+        with mock.patch("config_events.query", lambda since: again):
+            self.assertEqual(real_refusals(), ({}, set()), "refused again in the last hour: neither reported yet nor done")
+        red = ("red", [("aaaaaaaa", "x")], "")
+        with mock.patch.object(cc, "refusals", return_value=(left, met)):
+            self.at(0, refused=red)
+        self.assertEqual(self.rows["refused-aaaaaaaa"]["state"], "open")
+        self.at(80)
+        self.assertEqual(self.rows["refused-aaaaaaaa"]["state"], "open", "time alone closes no refusal")
+        self.rows["refused-aaaaaaaa"].update(state="closed", evidence="named to Simon as blocked")
+        with mock.patch.object(cc, "refusals", return_value=(left, met)):
+            self.at(81, refused=red)
+        self.assertEqual(self.rows["refused-aaaaaaaa"]["state"], "closed")
+        self.rows["refused-aaaaaaaa"]["evidence"] = f"{cc.RAN_LATER} in chat aaaaaaaa"
+        with mock.patch.object(cc, "refusals", return_value=(left, met)):
+            self.at(82, refused=red)
+        self.assertEqual(self.rows["refused-aaaaaaaa"]["state"], "open", "what this check closed itself opens again")
+
+    def test_another_projects_promise_stays_out_of_this_record(self):
+        import outcome_verification as ov
+        row = dict(id="o1", outcome="the client sees the bill", state="reopened", history=[])
+        with mock.patch.object(ov, "read", return_value={"o1": row}), mock.patch.object(ov, "missed_only", return_value=False):
+            with mock.patch.object(ov, "repo_of", return_value=Path("/elsewhere")):
+                self.assertNotIn("client", cc.failed()[0][1])
+                self.assertNotIn("client", cc.past_outcomes(json.dumps({"rows": [dict(row, date="2026-12-01")]}))[0][1])
+            with mock.patch.object(ov, "repo_of", return_value=Path(os.environ.get("AGENT_HOME") or Path.home() / ".agents").resolve()):
+                self.assertIn("the client sees", cc.failed()[0][1])
+
+
+class ListedCommands(Case):
     def test_it_can_start_these_commands_and_no_other(self):
         self.assertEqual({n: (c[1] or [None])[:2] for n, c in cc.CHECKS.items()}, {
             "parts": ["config_health.py", "open"], "stale-tasks": ["supervisor.py", "kpi"], "disk": [None],
             "timers": ["session-reaper.py", "timer-state"],
             "current": ["settings_split.py", "version"], "night-run": ["nightly_learning.py", "status"],
             "outcomes": ["outcome_verification.py", "due"], "machines": ["machine_health.py", "status"],
-            "landing": ["config_land_queue.py", "waiting"], "logins": ["login_ends.py", "list"], "database": ["config_db_setup.py", "check"]})
+            "landing": ["config_land_queue.py", "waiting"], "logins": ["login_ends.py", "list"], "database": ["config_db_setup.py", "check"], "refused": [None], "failed": [None], "keys": [None]})
+        self.assertEqual({tuple(c) for _, _, c, _ in cc.REPAIRS}, {("config_db_setup.py", "backup"), ("config_db_setup.py", "update"), ("settings_split.py", "activate")})
 
     @unittest.skipUnless(sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").exists(), "needs macOS sandbox-exec")
     def test_the_real_commands_answer_with_every_other_write_forbidden(self):

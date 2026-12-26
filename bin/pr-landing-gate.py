@@ -140,6 +140,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from collections import Counter
 from pathlib import Path
 from urllib.parse import quote
@@ -2332,7 +2333,6 @@ def evidence_waiver(missing, body, ordered):
     waived = [m for m in missing if m.split(":", 1)[0] in EVIDENCE_ROWS and REGRESSED not in m and (seen or FOUND not in m)]
     waived += [m for m in missing if m == ROUNDS_OVER and not any(o.startswith("Review:") and o != m for o in missing)]
     waived += [m for m in missing if m.split(":", 1)[0] in TEXT_LINE_ROWS]
-    waived += [m for m in missing if m.startswith("Small phones: no 'Phones checked:' line")]   # missing, never a failing one
     return [m for m in missing if m not in waived], waived
 
 
@@ -2540,6 +2540,73 @@ def rendered(repo, text):
     return done.stdout
 
 
+def file_at(repo, sha, name):
+    """A whole text file of the PR's head; None when it is not there (a removed file) or is no text."""
+    done = subprocess.run(["gh", "api", f"repos/{repo}/contents/{quote(name)}?ref={sha}", "-H", "Accept: application/vnd.github.raw"], capture_output=True, timeout=60)
+    if done.returncode:
+        if b"404" in done.stderr:
+            return None
+        raise RuntimeError("GitHub did not give the file")
+    return None if b"\0" in done.stdout else done.stdout.decode("utf-8", "replace")
+
+
+NO_TEXT = re.compile(r"\.(?:png|jpe?g|gif|webp|avif|ico|icns|pdf|mp4|mov|webm|mp3|wav|m4a|woff2?|ttf|otf|zip|gz|jar|aab|apk|ipa|so|dylib|a|wasm|keystore|car|bin)$", re.I)
+
+
+def added_text(patch):
+    """The added lines at their own line numbers, so what gitleaks names is the line of the real file."""
+    out, at = {}, 0
+    for line in patch.splitlines():
+        head = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)", line)
+        if head:
+            at = int(head[1])
+        elif line.startswith("+"):
+            at = max(at, 1)
+            out[at] = line[1:]
+            at += 1
+        elif not line.startswith(("-", "\\")):
+            at += 1
+    return "\n".join(out.get(n, "") for n in range(1, max(out, default=0) + 1))
+
+
+def secret_failures(patches, fetch=lambda name: None):
+    """A key in the PR's added lines, found by gitleaks: the rule and the file, never the value. A file that could not be searched is a row
+    too. FETCH(name) gives a whole file of the PR's head, None when it is not there: GitHub leaves out the patch of a large file."""
+    rows, texts = [], {}
+    for name, patch in sorted((patches or {}).items()):
+        try:
+            text = added_text(patch) if patch is not None else "" if NO_TEXT.search(name) else fetch(name) or ""
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as why:
+            rows.append(f"Secrets: {name} was not searched for keys: it could not be read ({type(why).__name__}); run the gate again")
+            continue
+        if text.strip():
+            texts[name] = text
+    if not texts:
+        return rows
+    with tempfile.TemporaryDirectory() as folder:
+        for name, text in texts.items():
+            path = Path(folder, "files", os.path.normpath("/" + name).lstrip("/"))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        ignore = Path(folder, "ignore")
+        try:
+            ignore.write_text(fetch(".gitleaksignore") or "", encoding="utf-8")
+            rules = Path(folder, "rules.toml")  # ours: a PR may change its own rule file, and that would switch the search off
+            rules.write_text("[extend]\nuseDefault = true\n", encoding="utf-8")
+            done = subprocess.run(["gitleaks", "dir", ".", "--config", str(rules), "--no-banner", "--redact=100", "--exit-code", "9", "--ignore-gitleaks-allow", "--gitleaks-ignore-path", str(ignore),
+                                   "--report-format", "json", "--report-path", "-"], cwd=Path(folder, "files"), capture_output=True, text=True, timeout=120,
+                                  env={k: v for k, v in os.environ.items() if not k.startswith("GITLEAKS_")})
+            if done.returncode not in (0, 9):
+                raise RuntimeError(f"exit {done.returncode}")
+            found = json.loads(done.stdout) if done.returncode == 9 else []
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as why:
+            return rows + [f"Secrets: the added lines of {len(texts)} files were not searched for keys ({type(why).__name__}: gitleaks has to be installed and to finish); run the gate again"]
+    for name in sorted({x["File"] for x in found}):
+        marks = sorted({x["Fingerprint"] for x in found if x["File"] == name})
+        rows.append(f"Secrets: {name} adds what looks like a key; take it out and change that key, or, when it is none, add to the repo's .gitleaksignore: {', '.join(marks[:4])}")
+    return rows
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--repo", required=True, help="owner/name")
@@ -2655,6 +2722,7 @@ def main():
     for note in format_notes:
         print(f'pr-landing-gate: note {args.repo}#{args.pr}: existing PR, migrate result format: {note}')
     missing += finish_line_failures(args.repo,args.pr,head)
+    missing += secret_failures(patches, lambda name: file_at(args.repo, head, name))
     missing += his_word_failures(args.repo, args.pr, head, branch, any(WISH_MARK in c[1:] for c in listed), len(listed))
     missing += check_evidence_comments(comments, ours, body)
     missing += check_before_base(body, pr_commits)

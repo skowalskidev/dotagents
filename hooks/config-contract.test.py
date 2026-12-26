@@ -249,7 +249,7 @@ CRITERIA: list[tuple[str, str]] = [
     ("config-db-keeps-profiles-apart-and-loses-no-write",
      "bin/config_db.py reaches only the database of the folder's profile, passes text through unchanged and keeps writes while the server is away (bin/config_db.test.py); other machines print SKIP and the home machine runs it."),
     ("config-checks-watch-and-never-guess",
-     "bin/config_checks.py counts no failed or empty reading as healthy, can start only its pinned read-only commands, and one machine at a time holds the turn in the database (bin/config_checks.test.py); other machines print SKIP and the home machine runs it."),
+     "bin/config_checks.py counts no failed or empty reading as healthy, can start only its pinned readings and repairs, and one machine at a time holds the turn in the database (bin/config_checks.test.py); other machines print SKIP and the home machine runs it."),
     ("one-sitting-asks-a-person-and-lands-no-guard-by-itself",
      "dotfiles/set-up-once.py changes something only in a person's own terminal, asks no finished step again, and a looser guard is refused from a Claude or Codex run at both doors (dotfiles/set-up-once.test.py)."),
     ("config-rooms-take-only-what-fits",
@@ -258,6 +258,9 @@ CRITERIA: list[tuple[str, str]] = [
      "Every script in bin/, hooks/ and contracts/ parses as Python 3.9, the version of /usr/bin/python3 on macOS that runs the hooks."),
     ("a-fresh-clone-sets-itself-up-and-stays-clean",
      "The README quickstart in an empty home puts every link in place, changes no tracked file (a changed clone takes no updates) and the config works without a database."),
+    ("online-evaluation-never-passes-an-unread-night",
+     "bin/online_eval.py counts a miss only with a quote from the work, never reads a failed or missing night as a pass, "
+     "opens at most 5 repair rows after two bad nights and keeps every chat text private (bin/online_eval.test.py)."),
     ("record-sync-keeps-machines-equal",
      "bin/record_sync.py sends each machine's lines once, gives none to another machine's files, brings a lost file back whole and never holds a caller (bin/record_sync.test.py); other machines print SKIP and the "
      "rebuild runs on the Mac."),
@@ -409,7 +412,7 @@ CRITERIA: list[tuple[str, str]] = [
      "while a claim for an existing workspace and any bound port are kept."),
 
     # --- Advisory task intake -----------------------------------------------------
-    ("intake-initializes-task-record", "Substantive prompts initialize or reuse one ordinary plan and canonical dashboard."),
+    ("intake-initializes-task-record", "Substantive prompts initialize or reuse one ordinary plan; its page is built only on request."),
     ("intake-never-blocks-tools", "Intake cannot deny Agent, Task or Workflow, including with stale former markers."),
     ("intake-needs-no-answer-tool", "Intake requires no native or connector AskUserQuestion callback and settings wire only UserPromptSubmit."),
     ("intake-respects-standing-authorization", "Existing authorization proceeds without another generic approval interview."),
@@ -1501,11 +1504,11 @@ def check_intent_ledger_retains_and_rechecks_new_asks() -> None:
 
 def check_intake_initializes_task_record() -> None:
     out = intake("submit", {"session_id": "contract-a", "prompt": "refactor the billing module"})
-    check("TASK ROUTING" in out and "Session record ready." in out and "DASHBOARD_PATH=" in out,
-          "Task intake did not initialize its plan-backed dashboard and routing advisory.")
+    check("TASK ROUTING" in out and "Session record ready." in out and "PLAN_PATH=" in out,
+          "Task intake did not initialize its plan and routing advisory.")
     context = INTAKE_WORK_DIR / ".context"
-    check(len(list(context.glob("*-plan.md"))) == 1 and len(list(context.glob("*-dashboard.html"))) == 1,
-          "Intake did not create exactly one plan and canonical dashboard.")
+    check(len(list(context.glob("*-plan.md"))) == 1 and not list(context.glob("*-dashboard.html")),
+          "Intake did not create exactly one plan, or built a page nobody asked for.")
     plan = next(context.glob("*-plan.md"))
     match = re.search(r"^```dashboard-state\n(.*?)\n```", plan.read_text(), re.M | re.S)
     state = json.loads(match.group(1)) if match else {}
@@ -4382,6 +4385,11 @@ def check_a_fresh_clone_sets_itself_up_and_stays_clean() -> None:
 def check_config_db_setup_reaches_pass_from_nothing() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin/config_db_setup.test.py")], **on_a_database())
     check(result.returncode == 0, "bin/config_db_setup.test.py failed:\n" + result.stderr[-3000:])
+
+
+def check_online_evaluation_never_passes_an_unread_night() -> None:
+    result = run(["/usr/bin/python3", str(ROOT / "bin/online_eval.test.py")])
+    check(result.returncode == 0, "bin/online_eval.test.py failed:\n" + result.stderr[-3000:])
 
 
 def check_record_sync_keeps_machines_equal() -> None:

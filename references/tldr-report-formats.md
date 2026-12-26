@@ -299,6 +299,11 @@ DO write it as:
 3. A figure the reader needs gets its own bullet. DON'T pack figures into parentheses or chain two
    facts with "and"/"so" on one line.
 
+**DO read a sent message back where it was meant to stand (the thread or the channel) and give Simon that message's link.** His words, 2026-12-21:
+"are you sure you messaged and replied under the correct threads i don't see replies". TEST: the link opens the thread he named.
+**DO write a promised message as an open row the moment it is promised, with the event it waits for** (`bin/obligations.py`, "when: deployed", then
+the send), so the event brings it up. His words, 2026-12-24: "Didn't I tell you to message [a teammate] about that? Did you drop this?"
+
 ### His voice
 
 **DO write every message to a teammate, sent or drafted as Simon, in his voice: "friendly but not cringe and also informative".**
@@ -338,6 +343,9 @@ not from this session's last fixes. DON'T list bugs found or fixed in his own wo
 asked about one. TEST: every done feature row appears or is named left out on purpose, and no line
 reports a defect in his delivery (the fix for "you missed some stuff i did like autofill", "omit the
 bugs" and "no fixes mention just a clean handover").
+
+**DO read a message back after the send, in the place he asked for it: in the thread or at top level.** TEST: the hand-back
+names that place and links the message as read back.
 
 **DON'T** open with a greeting run-up or context the reader already has, add the `Action needed`
 line (that shape is for Simon), recap, or close with "let me know if you have questions". Offer

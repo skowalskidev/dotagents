@@ -1775,6 +1775,12 @@ class MeasuredCpuPlacement(unittest.TestCase):
             # It can start nowhere, so it is named and hides nothing (until 25 Dec 2026 it hid all 150).
             named = sample()['balancer/box']['values']
             self.assertEqual((named['eligible'], named['no_checkout']), (150, ['ended worker']))
+            # A folder whose origin nobody can read is named too, and hides nothing (until 26 Dec 2026 it hid the machine).
+            bare = Path(root).parent / 'no-origin'
+            subprocess.run(['git','init','-q',str(bare)],check=True)
+            parked.write_text(json.dumps(ready + [dict(ready[0], label='unread folder', cwd=str(bare), project_root=str(bare))]))
+            named = sample()['balancer/box']['values']
+            self.assertEqual((named['eligible'], named['eligibility_reason']), (150, 'unreadable source origin'))
             parked.write_text(json.dumps(ready))
             subprocess.run(['git','-C',str(dest),'remote','set-url','origin','fixture-other'],check=True)
             self.assertEqual(sample()['balancer/box']['values']['eligible'],0)
@@ -1980,7 +1986,7 @@ class MeasuredCpuPlacement(unittest.TestCase):
                 start = time.monotonic()
                 result = alloc.observed_eligible('box', rows, {'box':LINUX}, loads, time.time(), None, root, start+2)
             self.assertLess(time.monotonic()-start, 4)
-            self.assertIsNone(result['eligible'])
+            self.assertEqual(result["eligible"], 1)  # what was read in time counts; the reason names the rest
             self.assertEqual(result['eligible_ids'],[alloc.observed_task_key(rows[0])])
             self.assertEqual(result['eligibility_reason'],'unreadable destination origin')
             calls = [line.split() for line in log.read_text().splitlines()]

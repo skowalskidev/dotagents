@@ -129,8 +129,9 @@ def matching(remote='', path='', ident=None, fold=False):
 
 def profile_of(remote='', path='', ident=None):
     """The profile whose `match` hits the git origin (or the path prefix); the owner profile when none does.
+    The origin is compared without letter case: one repository cloned as Acme-Inc or acme-inc bills one profile.
     Two profiles matching one repo is a data error: raise, never guess a billing account."""
-    hits = matching(remote, path, ident)
+    hits = matching(remote, path, ident, fold=True)
     if len(hits) > 1:
         raise ValueError('profiles %s all match %s; give each repo exactly one profile' % (', '.join(hits),
                                                                                          remote or path))

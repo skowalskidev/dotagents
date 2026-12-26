@@ -3419,7 +3419,8 @@ def observed_eligible(name, pending, machines, loads, ts, project, root, deadlin
                 here.add(key)
         elif any(destinations[cwd] is None for cwd, _ in group):
             missing.add('destination origin')
-    values = dict(eligible=None if missing else len(keys), eligible_ids=sorted(keys), eligible_here=len(here))
+    # One folder nobody could read hides no other task; with none readable the count stays unknown (26 Dec 2026).
+    values = dict(eligible=len(keys) if keys or not missing else None, eligible_ids=sorted(keys), eligible_here=len(here))
     if missing:
         values['eligibility_reason'] = 'unreadable ' + ', '.join(sorted(missing))
     if no_checkout:

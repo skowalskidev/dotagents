@@ -181,6 +181,13 @@ transition, record that coverage gap instead of weakening its assertion.
 TEST: a native-transition verdict includes observed state changes, not only a successful automation
 command; fixture and emulated evidence never becomes live-backend or installed native-app proof.
 
+## Drive his signed-in Chrome yourself before you hand him a prompt
+
+**DO use the Claude in Chrome tools of the terminal session for a page only his own login opens** (`claude --chrome`,
+https://code.claude.com/docs/en/chrome), and give him a prompt for another Claude app only after that route failed, with the failure named. His
+words, 2026-12-19: "verify this online if this is a gap that we need to fix in our config". The terminal does this itself; sign-ins, captchas
+and a page the extension refuses stay his. TEST: a prompt for him to paste names the tool call that failed.
+
 ## Test/QA account login and scaffolding
 
 Moved from `rules/process.md` § Test/QA accounts (the rule keeps a one-line summary).

@@ -287,7 +287,7 @@ TEST: `machine_needs.py check` names nothing but steps that need his password.
 ~/.agents/bin/nightly_learning.py install`, with `StartCalendarInterval` 03:30 local plus `RunAtLoad`.
 launchd runs a calendar job missed during sleep at the next wake and coalesces missed nights into one
 run ([man launchd.plist](https://keith.github.io/xcode-man-pages/launchd.plist.5.html)); `RunAtLoad` covers
-a powered-off night at the next login; `run` skips a start within 20 h of a success unless lag is past
+a powered-off night at the next login; `run` skips a start within 12 h of a success unless lag is past
 the SLO. Rejected, by the
 owners' pages: Claude Code cloud scheduled tasks have no local files ("fresh clone"), Desktop local tasks
 skip a sleeping Mac and need the app open, session `/loop` tasks die with the session and never catch up
@@ -316,7 +316,7 @@ here or on its own machine, passes with no agent work; every Claude transcript t
 as [Google SRE: data processing](https://sre.google/workbook/data-processing/) ("the oldest data is no
 older than Y") and [SQS ApproximateAgeOfOldestMessage](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-available-cloudwatch-metrics.html)
 measure it; SLO 2 days, pending at most 50 (`KPIS.md` § Units). Past either, `hooks/config-status.sh`
-prints `LEARNING LAG`, the run takes catch-up caps, ignores the 20 h same-day gate and repeats batches
+prints `LEARNING LAG`, the run takes catch-up caps, ignores the 12 h same-day gate and repeats batches
 until the backlog is empty, 8 batches ran or 07:00 local arrives. Pub/Sub's rule for a growing backlog
 is more consumer capacity ([monitoring](https://docs.cloud.google.com/pubsub/docs/monitoring)): here, more
 batches per night.

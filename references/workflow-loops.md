@@ -133,7 +133,7 @@ question-form ask only by Simon's own decision, above), open-for-Simon with the 
 with the decision, or still open with its blocker/next action. Close a cancelled item's criterion only
 with the recorded cancellation, never a claim it was implemented. Complete means zero unaccounted asks
 and zero required unfinished items. A pause or blocked hand-back states every remaining item and the
-resume point. Refresh the dashboard and append a fresh ledger reconciliation when the hook is available.
+resume point. Append a fresh ledger reconciliation when the hook is available.
 
 TEST: ask for A and B, add C while A runs, ask a status question, then resume after compaction. The
 same plan still contains A, B and C; none passes without evidence, and the next action resumes B or C.
@@ -860,11 +860,11 @@ python3 "$HOME/.agents/bin/workflow-dashboard.py" resolve --target "<dashboard.h
 ```
 
 DO run `init` on the first task-bearing prompt. It locks initialization, reuses one active plan or
-creates one ordinary `engine=current`, `gauntlet=false` intake skeleton and exports its dashboard. Task
+creates one ordinary `engine=current`, `gauntlet=false` intake skeleton, without a page. Task
 intake runs it mechanically; native hosts and the front-door skill run it directly when hooks are not
 available. Fill the skeleton's sections in place with the approved task before execution, keeping its
 trailing `## Dashboard state` block; change state only through `update`. TEST: two simultaneous or
-repeated initializations leave exactly one active plan and dashboard, including unattended intake, and
+repeated initializations leave exactly one active plan, including unattended intake, and
 `link` accepts the filled plan (the fix for a whole-file plan rewrite that dropped the state block).
 
 DO use `link` from any later session to find the workspace's one active plan, regenerate its canonical

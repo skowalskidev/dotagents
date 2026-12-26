@@ -896,6 +896,13 @@ file. `bin/draft_mode.py` adds this as a `BASELINE` line to the routing context 
 brief. TEST: every restore before/after names an approved baseline file older than the change (the fix
 for a restore compared to the prior change's screenshots twice, 2026-12-08).
 
+## Two versions to compare: the whole before flow, then the whole after flow
+
+**DO bring up both versions side by side in the test setup when he wants to feel a change, and walk him through the complete flow of the old one
+first, then the same steps on the new one.** His words, 2026-12-21: "i want to see both states back to back [...] so that i can first see
+the before flow and immediatelly the after flow". Same account state and same start screen for both. TEST: he starts the second flow
+without waiting for a build, a deploy or a login.
+
 ## Hand-off check: every state of the artifact you hand over
 
 DON'T count another file's render, one state, a DOM string or non-white pixels as the check.

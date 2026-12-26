@@ -97,7 +97,7 @@ DAY_HOURS = range(7, 22)
 DAY_SHARE = 4
 CHUNK_TOKENS = 80_000        # one subagent reads one chunk
 IDLE_SECONDS = 2 * 3600      # a transcript written in the last 2 h belongs to a live session
-SAME_DAY_HOURS = 20          # a second start within 20 h of a success is a no-op
+SAME_DAY_HOURS = 12          # a second start this soon after a success is a no-op; a run that ended at 08:04 made the next night skip at 20 h (26 Dec 2026)
 STALE_DAYS = 3               # SessionStart warns when the last success is older
 LAG_SLO_DAYS = 2             # KPIS.md: oldest unlearned ended session at most 2 days old
 PENDING_SLO = 50             # KPIS.md: at most 50 ended Claude sessions without a learning record
@@ -980,6 +980,15 @@ def day_kpi() -> str:
         return f"failed: {type(exc).__name__}"
 
 
+def rules_kpi() -> str:
+    """A sample of yesterday's work against the written rules, once a night (bin/online_eval.py)."""
+    try:
+        import online_eval
+        return online_eval.nightly()
+    except Exception as exc:  # noqa: BLE001 - side work never stops the learning run
+        return f"failed: {type(exc).__name__}"
+
+
 def models_kpi() -> str:
     """Record how each worker role's model and effort did once a night (KPIS.md; bin/kpi.py models --record)."""
     try:
@@ -1061,6 +1070,7 @@ def run(trigger: str = "manual", catch_up: bool = False, dry_run: bool = False, 
         print(f"orchestrator day: {orchestrator_kpi()}")
         print(f"commands the guards refused: {refusals()}")
         print(f"ten numbers per long chat: {day_kpi()}")
+        print(f"rules read in real work: {rules_kpi()}")
     return code
 
 

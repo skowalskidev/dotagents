@@ -367,12 +367,14 @@ CONTRACTS: dict[str, dict] = {
     },
     "bin/config_checks.py": {
         "mission": "One look tells whether the config itself is healthy on this machine, and what nobody could read is never taken for healthy.",
-        "purpose": "Runs the readings the config's watchers already have side by side, by script, and keeps what turned up and what went away.",
+        "purpose": "Runs the readings the config's watchers already have side by side, by script, runs the known repairs and keeps one row of open work for what stays wrong.",
         "criteria": [
             "An enabled cleanup timer that is not running is red; a Mac, a sleep order or no timer is skip; it only reads (bin/config_checks.test.py Timers).",
             "An empty, broken, late or failed answer of any check is unknown: it is shown with its reason, clears nothing, adds nothing and sends no count (bin/config_checks.test.py Readers, Runs, Counts).",
-            "It repairs nothing, starts no model and installs no timer: the list of commands it can start is pinned in a test, and a run with writes to the home folder and the repo forbidden by macOS still ends with exit 0 (WatchOnly).",
-            "Each check has 25 s and the whole run 50 s; two runs never overlap.",
+            "It starts no model and installs no timer: the readings and the repairs it can start are pinned in a test, and a run with writes to the home folder and the repo forbidden by macOS still ends with exit 0 (ListedCommands).",
+            "A known repair runs when the fault stands in a second reading, at most once in 6 h, and its check is read again; what still stands opens one row of open work, and the first good reading closes it (Acts).",
+            "Refused actions of a chat open one row, which closes when each refused part ran there later or somebody closes it with proof, never by age (Acts).",
+            "Each check has 25 s and all readings 50 s, a repair 120 s; two runs never overlap.",
             "A thing that turned up or went away is noted once; `status` shows since when.",
             "A check that belongs to the profile runs on the one machine that holds the turn. Of 8 callers at one moment 1 gets it; a holder that wakes up after its end gets CF001 on every write, also before anybody took over (Turns).",
             "Without a config database, or while it is away, every other check runs.",
@@ -1274,6 +1276,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Fetches a PR body, body_html and review threads through gh and checks every landing-gate row.",
         "criteria": [
             "Each full run leaves its result for that head in state/landing-gates.jsonl; a row that cannot be written changes no verdict (bin/pr-landing-gate.test.py).",
+            "A key in the PR's added lines is a row naming the rule and the file, never the value; no merge order waives it, and without gitleaks the run prints a note (bin/pr-landing-gate.test.py).",
             "A Standard or Deep PR opened after result-format publication requires canonical reader lines naming a current or carried head and completed SHIP; an already-open PR gets a migration note. Money, access, stored-data and monitoring changes require Claude and OpenAI; missing, stale, empty, skipped, timed-out or open FIX results fail. An explicit provider outage requires two distinct independent readers on the other subscription (bin/pr-landing-gate.test.py).",
             "With Simon's merge order the count of review rounds prints WAIVED once every last read is SHIP on the current head; an open, missing or outdated read still holds the PR.",
             "check_ship_live fails a Deploy TLDR that leaves a new feature switched off without a step quoting Simon's keep-off (bin/ship_on.py).",
@@ -2997,7 +3000,7 @@ CONTRACTS: dict[str, dict] = {
             "lesson-check exits 1 on a landed lesson with word-set Jaccard at or above 0.6; the prompt runs it "
             "before landing and lesson-add after.",
             "run is a no-op off the home machine (bin/config_home.py), while another run holds the lock, and on "
-            "a launchd start within 20 h of a success while lag is within the SLO, or before the bookmark's "
+            "a launchd start within 12 h of a success while lag is within the SLO, or before the bookmark's "
             "notBefore (set by schedule-catch-up --not-before, cleared on success); a manual run ignores both gates.",
             "A real launchd start calls herdr_update.scheduled before learning gates; manual and dry runs never update Herdr.",
             "A real launchd start calls deps_update.nightly before learning gates unless AGENT_DEPS_UPDATE=off; the prompt hands every pinBump and every `deps_update.py repairs` line to the agent to land; session-line prints DEPS REPAIR, for an agent and never for Simon, while one waits.",
@@ -4409,6 +4412,21 @@ CONTRACTS: dict[str, dict] = {
             "An act only he can do is a row of the same list until he types its reply words or it is closed as done or withdrawn; a walk step, a question to us and a status table are none (test_an_act_is_a_step_only_he_can_do, test_an_act_stays_on_every_list_until_it_is_done_or_withdrawn).",
         ],
     },
+    "bin/online_eval.py": {
+        "mission": "A rule written for Simon that nothing checks still shows when it is broken: the config learns from his real work which rules are missed, and no working chat is stopped for it.",
+        "purpose": "Once a night reads a sample of yesterday's messages with their replies and finished workers' reports, asks a model the yes or no questions of contracts/rule_questions.json, and keeps one repair row per rule missed too often.",
+        "criteria": [
+            "At most 40 excerpts a day, spread over chats, cut to size with secrets removed; a reply ends at the next prompt, and another agent's message is never read as his (bin/online_eval.test.py Reading).",
+            "A call holds at most 8 questions of one theme, one kind of work and one login; config chats and project chats never share it, and a login that cannot be held reads nothing (bin/online_eval.test.py Reading).",
+            "The login comes from the folder of each row of an excerpt; one with two profiles or none is left out and counted (bin/online_eval.test.py Reading).",
+            "A missing answer, two answers for one pair and a \"no\" without its quote count as not read, never as kept; a night missing more than 1 in 10 is not ok and closes no row (bin/online_eval.test.py Reading).",
+            "A row opens on two runs of nights that share no day, each under 80% with 5 answers; it closes on two over 90%, on 10 kept answers or 30 days without a miss; at most 5 are open, the worst by KPI order first (bin/online_eval.test.py Rows).",
+            "A \"no\" that did not count closes nothing: its question's closing starts again after that night (bin/online_eval.test.py test_an_unquoted_no_keeps_its_row_open).",
+            "A reading that died half way is read once more, then written as unread (bin/online_eval.test.py test_a_day_that_dies_twice_is_given_up_and_written_as_unread).",
+            "Records stay in state/online-eval with mode 600; rows and telemetry hold counts and the question, never text from a chat (bin/online_eval.test.py Public).",
+            "The nightly run starts it and goes on when it crashes; it refuses nothing, messages no chat and runs on the subscription only (bin/online_eval.test.py Nightly).",
+        ],
+    },
     "bin/noticed.py": {
         "mission": "The config is judged on what reached Simon, never on a script that ran.",
         "purpose": "Counts once a day the results he complained about: replies over the length he set, answers to him over 120 words or with a median over 60, items without a link, replies that say nothing on what he has to do, asks he typed again, merges he ordered twice or still waits for, merge orders he typed that left no row, workers started where another machine with room would have finished clearly sooner, calm machines beside work that waited for room, and heavy steps that took over twice their estimate.",
@@ -5213,6 +5231,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon can leave every session on every machine spending the plan to its limit and find all of it resumed after the reset, with no lost work and nothing billed.",
         "purpose": "Event-driven quota soft stop (status-line reading, Codex session log, hooks) plus a one-shot self-removing resume timer per machine (launchd on macOS, systemd-run on Linux) and a Herdr fan-out.",
         "criteria": [
+            "A limit he typed (`stop-at`, 50 to 98 %, at most 168 h) replaces the usual one and ends by itself (bin/quota_resume.test.py).",
             "A fresh below-threshold post-tool cache starts no worker. Past the threshold (default 95), PostToolUse schedules a coalesced per-session notice for the next tool result or prompt to finish the step, commit, push and checkpoint; PreToolUse denies Agent, Task, worker_launch.py, claude -p, codex exec and hc run; a checkpoint call passes. Each launch is judged on the subscription it spends: codex exec on a live Codex reading, else on the session's own meter.",
             "checkpoint refuses a dirty tracked tree, records session, machine, terminal, branch, head, plan, return point and reset, and arms the timer at the earliest pending reset plus 120 s.",
             "A StopFailure rate_limit checkpoints the session at the reset from the message or reading; other errors write nothing.",

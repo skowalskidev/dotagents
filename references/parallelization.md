@@ -1145,6 +1145,9 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
   a day already reached the Orchestrator beside 139 from Simon, and agents that must work in turn do worse in a team
   (https://arxiv.org/abs/2512.08296). Asked again when a week of short start texts is measured: a new owner agent is a trial with one KPI,
   an end date and a way back. TEST: `contracts/agent_roles.json` names no role for a single config topic.
+- **DON'T pick a different team shape per task.** His question, 2026-12-24: "whether we should do like a different topology based on a task at hand".
+  The choice that is measured is whole or split (`machine_allocator.py recommend`), beside model and effort per role. More shapes wait for a
+  number that shows a loss with these two; the study above found that work done in turn gets worse in a team.
 - **The counter becomes a rule only on what it counted.** Simon's words (23 Dec 2026): "ensure that the kpis are
   maxed" and "do the best things or leave as is if that's the best".
   DO read `report --json` 2 days after the landing, with an independent reader who judges at least 100 of those messages

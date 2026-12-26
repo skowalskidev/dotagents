@@ -695,6 +695,24 @@ def every_limit_of_an_account():
     check('soft stop' in line('claude-opus-5-6', pct5=96.0), 'the 5-hour limit stops as before')
 
 
+def test_his_typed_limit_holds_for_its_hours():
+    with tempfile.TemporaryDirectory() as folder:
+        def ask(*args, at=T0):
+            env = dict(os.environ, AGENT_HOME=folder, QUOTA_NOW=str(at))
+            env.pop('AGENT_QUOTA_SOFT_STOP_PCT', None)
+            return subprocess.run([sys.executable, *args], env=env, capture_output=True, text=True)
+        limit = ('-c', "import sys; sys.path.insert(0, %r); import quota_resume as q; print(q.threshold())" % str(ENGINE.parent))
+        usual = ask(*limit).stdout
+        check(ask(str(ENGINE), 'stop-at', '99', '--hours', '5', '--words', 'x').returncode == 2, 'the credit guard stays above his limit')
+        check(ask(str(ENGINE), 'stop-at', '97', '--hours', '5', '--words', 'you can go to 97').returncode == 2, 'words he never typed raise nothing')
+        typed = ('-c', "import sys; sys.path.insert(0, %r); import human_record as h, quota_resume as q; h.typed_message = lambda words, hours: words; "
+                 "sys.argv[0] = 'q'; sys.exit(q.main(sys.argv[1:]))" % str(ENGINE.parent), 'stop-at')
+        check(ask(*typed, '97', '--hours', '5', '--words', 'you can go to 96').returncode == 2, 'his words name another number')
+        check(ask(*typed, '97', '--hours', '5', '--words', 'you can go to 97').returncode == 0, 'his limit is taken')
+        check(ask(*limit).stdout.strip() == '97.0', 'his limit holds now')
+        check(ask(*limit, at=T0 + 6 * 3600).stdout == usual, 'his limit ends by itself')
+
+
 def main():
     every_limit_of_an_account()
     for fn in (test_soft_stop_then_resume_once, test_hard_limit_mid_turn_and_native_continue,
@@ -703,7 +721,7 @@ def main():
                test_a_codex_run_is_judged_on_the_codex_meter, test_post_only_submits_identity, test_warm_post_avoids_worker_and_drains_once,
                test_a_pending_switch_is_named_every_half_hour_until_it_is_done, test_each_login_keeps_its_own_meter,
                test_a_meter_log_that_cannot_be_written_never_stops_the_reading,
-               test_an_older_chat_never_lowers_the_number,
+               test_an_older_chat_never_lowers_the_number, test_his_typed_limit_holds_for_its_hours,
                test_a_switch_of_login_takes_the_meter_the_stop_and_the_timers_along):
         fn()
     print('quota_resume.test.py: %s' % ('FAIL (%d)' % len(FAILURES) if FAILURES else 'ok'))

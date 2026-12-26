@@ -791,8 +791,23 @@ all the time is not a realistic case).
 
 - Research current best UX/UI practices online for the feature, and include mobile design.
 - Add loading skeletons wherever data loads into interface elements.
+- DO give every part that arrives late its final size from the first frame, so nothing jumps or pops in. His words, 2026-12-22: "shouldn't have
+  things popping in. They should already be in and have maybe loading skeletons if needed". TEST: a recording of the screen opening shows no
+  element that moves after its first frame; on the web the layout shift (CLS) is at most 0.1 (https://web.dev/articles/cls).
+- DO write what users read in a friendly, plain tone: what it means for them, then the next step. His words, 2026-12-23, on an update notice: "in
+  a friendly manner but not cringe now it's very blunt and cold". `references/tldr-report-formats.md` § His voice has the same list of do's.
 - Interactions must never freeze the interface: use optimistic updates; on navigation, show the next page immediately with a loading state instead of blocking until data arrives.
 - Every item/state the feature surfaces to the user must be resolvable/actionable — no dead ends.
+- **DO keep space for what is still loading: the content stands there at once, or a skeleton of its size does.** DON'T let
+  anything pop in or shift the layout. TEST: a recording of the screen loading shows no element moving or appearing in space
+  nothing held.
+- **DO write product copy friendly, plain and informative, never blunt, cold or cringe** (`rules/copy-quality.md`). TEST: each changed text read alone is neither blunt, cold nor cringe.
+
+### Disclose what the product does, and nothing it does not
+
+**DO write a disclosure (store form, privacy label, consent text) from the code: one line per thing the product really does, with the file that does
+it.** His words, 2026-12-22: "for the disclosures make sure were not over disclosing" and "if we don't do something don't false positive disclose".
+DON'T leave out what the law or the store asks for. TEST: each line names its file, and each thing the code sends or stores has its line.
 
 ### Tell people their own facts
 

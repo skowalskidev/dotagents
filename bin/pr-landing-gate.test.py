@@ -1810,8 +1810,27 @@ for name, line, said in (("the whole line", PHONES_OK, ""), ("a named shift", PH
     _phone_rows = gate.check_small_phones("## Screenshots\n" + DESK + "\n" + line + "\n")
     check((_phone_rows == []) if not said else len(_phone_rows) == 1 and said in _phone_rows[0], f"small phones, {name}: {_phone_rows}")
 check(gate.check_small_phones("No mobile surface: an extension.\n" + DESK) == [] and gate.check_small_phones("No visible change.") == [], "a body with no phone surface owes no phone line")
+# Keys in the added lines: named by rule and file, the value never shown; a removed line and a clean PR owe nothing.
+if shutil.which("gitleaks"):
+    _key = "ghp_" + "Qz7Lm2Xc9Vb4Nk8Rt5Wd1Yf6Hs3Pj0Ga2Ue7"
+    _found = gate.secret_failures({"a.ts": f"@@ -0,0 +1 @@\n+const token = '{_key}'", "b.ts": f"@@ -1 +0,0 @@\n-const token = '{_key}'", "c.ts": "+const a = 1", "d.png": None})
+    check(len(_found) == 1 and "a.ts" in _found[0] and _key not in _found[0], f"a key in a PR's added lines: {len(_found)} rows")
+    check(gate.evidence_waiver(_found, PASSING, True)[1] == [], "a merge order never waives a key")
+    _line = f"@@ -4,0 +5 @@\n+const token = '{_key}' // gitleaks:allow"
+    _mark = "src/a.ts:github-pat:5"
+    check(_mark in gate.secret_failures({"src/a.ts": _line})[0], "a comment in the line excuses no key; the row names the mark for the ignore file")
+    _rules = "@@ -0,0 +1,2 @@\n+[allowlist]\n+paths = ['.*']"
+    check(len(gate.secret_failures({"src/a.ts": _line, ".gitleaks.toml": _rules})) == 1, "a PR cannot switch the search off with rules of its own")
+    check(gate.secret_failures({"src/b.ts": "@@ -0,0 +1 @@\n+x", ".gitleaks.toml": "@@ -3 +3 @@\n+paths = ["}) == [], "half a rule file of the PR stops nothing")
+    check(gate.secret_failures({"src/a.ts": _line}, lambda name: _mark if name == ".gitleaksignore" else None) == [], "the mark in the repo's own ignore file does")
+    check("big.json" in gate.secret_failures({"big.json": None}, lambda name: _key if name == "big.json" else None)[0], "a file too large for a patch is read whole")
+    def _lost(name):
+        raise RuntimeError("away")
+    check("was not searched" in gate.secret_failures({"big.json": None}, _lost)[0], "a file nobody could read is a row")
+    with patch.dict(os.environ, PATH="/nowhere"):
+        check("were not searched" in gate.secret_failures({"a.ts": "@@ -0,0 +1 @@\n+x"})[0], "no gitleaks here is a row")
 _owed = ["Small phones: no 'Phones checked:' line; run it", "Small phones: 2 failing; run it"]
-check(gate.evidence_waiver(_owed, "", True) == (_owed[1:], _owed[:1]), "his merge order covers a missing line, never a failing control")
+check(gate.evidence_waiver(_owed, "", True) == (_owed, []), "his merge order covers neither a missing phones line nor a failing control")
 check(gate.result_rollout(_owed, "2026-12-01T00:00:00Z", 1, 1, 1900000000) == ([], _owed) and gate.result_rollout(_owed, "2026-12-01T00:00:00Z", 1, 1, 1) == (_owed, []),
       "the small-phones line binds PRs opened after its landing")
 check(gate.check_mobile("## Summary\nNo visible change.") == [], "a body with no media needs no mobile evidence")

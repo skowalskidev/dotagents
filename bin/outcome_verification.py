@@ -1876,7 +1876,7 @@ def main():
     elif a.cmd=='due':
         rows=[r for r in read().values() if list_date(r,time.time())]
         result=dict(past=len(rows),onNoList=sum('listed' not in r for r in rows),noResultNamed=sum(r['state']=='unnamed' for r in read().values()),
-                    rows=[dict(id=r['id'],owner=r['owner'],date=local_time(list_date(r,time.time())),putOff=len(put_off(r)[0]),firstDue=local_time(first_due(r)),outcome=r['outcome'],listed=r.get('listed')) for r in rows])
+                    rows=[dict(id=r['id'],root=r.get('root'),session=r.get('session'),sha=r.get('sha'),owner=r['owner'],date=local_time(list_date(r,time.time())),putOff=len(put_off(r)[0]),firstDue=local_time(first_due(r)),outcome=r['outcome'],listed=r.get('listed')) for r in rows])
     else:result=list(read().values())
     print(json.dumps(result,indent=1))
 

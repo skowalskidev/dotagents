@@ -172,12 +172,38 @@ def threshold(runtime: str = 'claude', folder: str | None = None) -> float:
     try:
         if os.environ.get('AGENT_QUOTA_SOFT_STOP_PCT'):
             return float(os.environ['AGENT_QUOTA_SOFT_STOP_PCT'])
+        if said_stop():
+            return said_stop()
         import subscription_balance  # noqa: PLC0415 - imports this module back
         pct = subscription_balance.stop_pct('openai' if runtime == 'codex' else 'anthropic',
                                             '' if runtime == 'codex' else login_folder() if folder is None else folder)
         return float(pct) if pct else 95.0
     except Exception:  # noqa: BLE001
         return 95.0
+
+
+def said_stop() -> float:
+    """The limit Simon typed for a while (`stop-at`), 0 once its time is over."""
+    try:
+        row = json.loads((state() / 'stop-at.json').read_text())
+        return float(row['pct']) if now() < row['until'] else 0.0
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0.0
+
+
+def cmd_stop_at(args) -> int:
+    """His typed limit for every login of this machine, until a time at most 7 days away; the credit guard stays above it."""
+    if not (50 <= args.pct <= CREDIT_GUARD and 0 < args.hours <= 168 and args.words.strip()):
+        print('stop-at: a limit of 50 to %d, 1 to 168 hours and his words are needed' % CREDIT_GUARD, file=sys.stderr)
+        return 2
+    import human_record  # noqa: PLC0415
+    if not re.search(r'(?<![\d.])%g(?![\d.]*\d)' % args.pct, args.words) or not human_record.typed_message(args.words, hours=24):
+        print('stop-at: refused, he typed no message with these words and %g in the last 24 hours' % args.pct, file=sys.stderr)
+        return 2
+    until = now() + args.hours * 3600
+    atomic_file.write_text(state() / 'stop-at.json', json.dumps({'pct': args.pct, 'until': until, 'words': args.words[:300]}), mode=0o600)
+    print('the soft stop is %g %% until %s' % (args.pct, clock(until)))
+    return 0
 
 
 CREDIT_GUARD = 98.0   # Codex draws purchased credits past its included limit (learn.chatgpt.com/docs/pricing)
@@ -1318,6 +1344,11 @@ def main(argv=None) -> int:
     p.add_argument('--timer', action='store_true')
     p.add_argument('--summary', action='store_true')
     p.set_defaults(fn=cmd_resume)
+    p = sub.add_parser('stop-at', help='the soft stop Simon typed, for some hours')
+    p.add_argument('pct', type=float)
+    p.add_argument('--hours', type=float, required=True)
+    p.add_argument('--words', required=True, help='what he typed')
+    p.set_defaults(fn=cmd_stop_at)
     sub.add_parser('status').set_defaults(fn=cmd_status)
     sub.add_parser('read').set_defaults(fn=cmd_read)
     sub.add_parser('report').set_defaults(fn=cmd_report)

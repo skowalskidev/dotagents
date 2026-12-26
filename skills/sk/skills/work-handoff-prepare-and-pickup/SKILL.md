@@ -27,7 +27,6 @@ DO run PICK UP for the fresh agent:
 - `workflow-dashboard.py resolve --target "<pasted>"` to get `PLAN_PATH`, `WORKTREE`, the recorded
   `ENGINE`/`GAUNTLET`/`ITERATION`/`PHASE` and `HANDOFF_HOP`. It accepts a
   `file://`/filesystem dashboard `.html`, or a plan `.md`.
-- Regenerate the dashboard (`link`).
 - Resume the recorded engine from `PLAN_PATH` with NO fresh options interview, via
   `/sk:work-full-detailed-workflow --resume <PLAN_PATH>` for every engine. Continue where the sections
   left off with the full plan context.
