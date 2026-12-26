@@ -1907,6 +1907,69 @@ status: done | blocked
 ```
 A `blocked` session sets `status: blocked` + reason in BOTH places and leaves `BLOCKED.md` in the repo root.
 
+## Order the work
+
+Simon's words, 2026-12-27: "Like, just do as much work as possible, In parallel, to do it as fast as possible, but in the correct
+sequencing, et cetera." The one owner of the order of work, for config and code alike (KPIS.md 11).
+
+DO write down before the first edit, in the plan: the parts, what each one needs, and what holds everything up (the bottleneck).
+1. **The bottleneck sets the plan.** The plan limit: one session builds, no helper reads the same files again, machines only run
+   programs. A machine: send the heavy step elsewhere. A person or a service: ask first, build what doesn't need the answer.
+2. **What could change the design comes first:** an open decision, an unknown service, a data shape. Then the parts others wait for.
+3. **Group by the files and the test that parts share, not by size.** One branch per group, one commit per part. DON'T hold parts back
+   to fill a group: end it when a failure could no longer be traced to one commit, or when another part waits for it. Saving up large
+   batches makes delivery slower and less stable ([DORA](https://dora.dev/capabilities/working-in-small-batches/)); only the test run is shared.
+4. **One test run per group, at its end.** Collect every failure, fix them together, run only what failed again. While it runs, write the
+   next part that doesn't need its result. Money, access, data shape and secrets get their own proof before the group's end.
+5. **A test runs when it can fail because of this change and nothing else proves the same.** Meta runs a third of the tests a change
+   could touch and still catches over 99.9% of faulty changes
+   ([predictive test selection](https://engineering.fb.com/2018/11/21/developer-tools/predictive-test-selection/)). DO delete a test that
+   cannot fail or repeats another, and name the one that still covers the case.
+6. **One reader, once,** and only for money, access, secrets, stored records or another person's work.
+7. **Tokens:** read the lines you need, once; send long output to a file and read its end; put independent calls in one message; never
+   ask a running job how it is; keep model and effort for the whole session and compact between two parts, since each change or a long
+   pause makes the whole context be paid again ([costs](https://code.claude.com/docs/en/costs), [caching](https://code.claude.com/docs/en/prompt-caching)).
+
+Faults of spreading work, and what prevents each here:
+| Fault | Prevented by |
+|---|---|
+| Everybody goes to the machine that was free a minute ago ([herd effect](https://www.eecs.harvard.edu/~michaelm/NEWWORK/postscripts/oldinfo-jver-submit.pdf)) | a machine takes work itself, on its own fresh reading: `bin/config_rooms.py take` |
+| A place is given twice | the claim takes the task and the place in one step |
+| A big task that fits nowhere holds small ones | a claim takes the first task that fits |
+| A small task takes the place an important one needs | first by priority, then the one with the most needs |
+| More machines use up one plan limit faster | the login is a room too, counted over all machines |
+| Finished work waits for a slot | push it; the test run waits, not the next part |
+
+TEST: the plan names the bottleneck before the first edit; one test run per group and one more for what failed; number 11 of
+`kpi.py day` at most 1%.
+
+## Which jobs get an agent of their own
+
+Simon's words, 2026-12-27: "it should be SRP, such that each thing has its own role and its own purpose and it gets as much context as it
+needs to do its job perfectly." and "the KPIs should be optimized in terms of also the plan as a whole".
+Each job has one owner with its own state. The owner is a program when a rule can decide, and an agent only when reading and judgement decide:
+a program never forgets, costs no tokens and runs on time.
+
+| Job | Owner | Its state | Why |
+|---|---|---|---|
+| Order of a piece of work | agent `sk:planner`, asked by any agent | `references/planner-lessons.md`; the plan stands in the asker's record | it reads much that the asker never needs again |
+| Cleaning | `bin/session-reaper.py`, after each chat | `state/session-reaper` | 0 unclear cases in its report of 26 Dec 2026 |
+| Placing | `bin/config_rooms.py`, `bin/work_queue.py` | `room`, `task` | 42,197 decisions in 14 days, each by a rule; 98% said "no place", which no model changes |
+| The database | `bin/config_db.py` and its hourly check | logins per level, rights per table | a rule per right; a second way in would be a hole |
+| Faults of the config | agent started by `bin/config_repair.py` | `task` rows of area `config-repair` | the judgement for all programs above: one that fails, or meets a case it can't decide, files it there |
+
+DO ask the planner before work of 4 or more parts, more than one landing, or parts that share files: agent type `sk:planner` with the goal in
+Simon's words, the parts, the path and what is limited. On a host without agent types give a fresh helper that file as its instructions. A
+helper that can't start one asks its caller. DON'T ask it for less: starting it costs more than the order saves.
+DO put the goal of the whole on every part's brief. A part that reaches its own number and makes the whole later or worse has failed.
+WHY not an agent for every job: with equal thinking tokens one agent matches or beats several ([study](https://arxiv.org/abs/2604.02460)); several
+gain up to 80.8% on work that splits and lose up to 70% on step-by-step planning ([study](https://arxiv.org/abs/2512.08296)); they use about 15 times
+the tokens of a chat ([Anthropic](https://www.anthropic.com/engineering/multi-agent-research-system)). What does pay is a separate context for a side
+job whose reading nobody needs again ([subagents](https://code.claude.com/docs/en/sub-agents)).
+State: no table per agent. Every row in the shared tables names its owner, so an agent reads its own rows, a lead those of its area, and
+nothing stands twice.
+TEST: a new agent file names the count of cases a rule could not decide; without one the job stays a program.
+
 ## Parallelize across tasks AND stages
 - Default to fanning work out across parallel agents whenever it's safe and speeds things up — wherever the pieces are genuinely independent (disjoint files, no shared state, no same-account/CLI clashes).
 - Parallelize across BOTH tasks and stages, not just many agents on one stage — run independent tasks and independent pipeline stages concurrently wherever they don't clash on shared state.
