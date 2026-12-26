@@ -504,7 +504,12 @@ review requests, hold labels and the pinned head before merging.
 DO merge a PR on Simon's own personal tooling repos at its bar with no merge word and no stated line, the
 same standing authority his `~/.agents` config repairs have. These are repos kept like the config, read from the private file
 `identity.local.json` (`keptLikeConfig`) by `bin/public_repo_scan.py`; add a repo there only on Simon's word, never a work repo. Each listed repo's
-own `CLAUDE.md` owns its ship steps (tests, install, deploy); this section keeps the shared verification bar. Work there on a branch plus a PR, never a direct push or force push to its main. The bar,
+own `CLAUDE.md` owns its ship steps (tests, install, deploy); this section keeps the shared verification bar.
+Simon's words, 2026-12-26, for references/git-pr-deploy.md: "herdr is auto merge so you shouldn't have waited and installs and
+updates are also auto because they don't disrupt herdr so never need to ask".
+DO install and update such a repo on his machine too, in the same run as the merge, and tell him in one line. TEST: no reply asks him
+to approve a review, merge, install or update of a listed repo (the fix for Herdr pull request 24, ready for 8 hours behind two asks).
+Work there on a branch plus a PR, never a direct push or force push to its main. The bar,
 in order:
 1. Close every review finding on the head (no open blocker, no changes-requested review).
 2. Run the repo's own checks from its `CLAUDE.md`.
