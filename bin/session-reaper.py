@@ -607,6 +607,10 @@ def judge(wt: dict, ctx: dict) -> str:
     why = state_retention.media_blocks(Path(path), "MERGED" in proven)
     if why:
         return why
+    import ended_sessions
+    for repo in ended_sessions.checkouts(path):  # a clone at any depth, build folders included, goes with the worktree
+        if os.path.realpath(repo) != real and (why := ended_sessions.unsaved(repo)):
+            return f"{os.path.relpath(repo, path)} holds {why}"
     sids, _ = sessions_in(path)
     left = unlearned(sids, path)
     if left and not proven:

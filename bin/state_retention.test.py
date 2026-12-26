@@ -10,6 +10,7 @@ import gzip
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -35,6 +36,7 @@ def load(name, file):
 
 sr = load("state_retention", "state_retention.py")
 dl = load("decision_ledger", "decision_ledger.py")
+import ended_sessions as es  # noqa: E402
 NOW = time.time()
 LEARNED, OPEN_SID = "11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"
 
@@ -230,6 +232,42 @@ def clone(path, remote, commit=True, extra=False, old=0.0):
             os.utime(os.path.join(base, name), (old, old), follow_symlinks=False)
 
 
+def aged(folder, old):
+    for base, dirs, files in os.walk(folder):
+        for name in dirs + files + ["."]:
+            os.utime(os.path.join(base, name), (old, old), follow_symlinks=False)
+
+
+def hidden_work(base, old):
+    """Repositories whose work a look at the checkout alone does not show; each folder must stay."""
+    def git(path, *words):
+        subprocess.run(["git", "-C", str(path), "-c", "user.name=a", "-c", "user.email=a@b", "-c", "protocol.file.allow=always", *words], check=True, capture_output=True)
+    bare, side, orphan, pushed, broken = (base / x for x in ("bare", "submodule", "orphan", "pushed-beside", "broken"))
+    clone(bare / "from", "", old=old)
+    git(bare, "clone", "-q", "--bare", "from", "store.git")
+    shutil.rmtree(bare / "from")
+    clone(side / "origin", "", old=old)
+    clone(side / "repo", "", commit=False, old=old)
+    git(side / "repo", "submodule", "add", "-q", str(side / "origin"), "part")
+    git(side / "repo", "commit", "-q", "-m", "part")
+    git(side / "repo" / "part", "checkout", "-q", "-b", "side")
+    git(side / "repo" / "part", "commit", "-q", "--allow-empty", "-m", "only here")
+    git(side / "repo" / "part", "checkout", "-q", "--detach", "HEAD~1")
+    clone(orphan / "repo", "https://nowhere.invalid/a/b.git", old=old)
+    git(orphan / "repo", "checkout", "-q", "--orphan", "empty")
+    clone(pushed / "repo", "", old=old)
+    git(pushed, "init", "-q", "--bare", "beside.git")
+    git(pushed / "repo", "remote", "add", "origin", str(pushed / "beside.git"))
+    git(pushed / "repo", "push", "-q", "origin", "HEAD:main")
+    clone(broken / "repo", "https://nowhere.invalid/a/b.git", old=old)
+    (broken / "repo" / ".git" / "HEAD").write_text("")
+    out = [bare, side, orphan, pushed, broken]
+    for folder in out:
+        aged(folder, old)
+    check(es.unsaved(side / "repo" / "part") == "unpushed commits", "a branch of a submodule that is not checked out counts")
+    return out
+
+
 def scratch_case():
     base = TMP / "scratch"
     old_dir, new_dir = base / "proj" / "old-session", base / "proj" / "new-session"
@@ -238,7 +276,7 @@ def scratch_case():
     old = NOW - 8 * 86400
     for p in (old_dir / "tasks", old_dir):
         os.utime(p, (old, old))
-    unsaved = [base / "proj" / "with-commit", base / "proj" / "with-file"]
+    unsaved = [base / "proj" / "with-commit", base / "proj" / "with-file", *hidden_work(base / "proj", old)]
     clone(unsaved[0] / "repo", "https://nowhere.invalid/a/b.git", old=old)
     clone(unsaved[1] / "repo", "", commit=False, extra=True, old=old)
     named_dir = base / "s" / "123456789012"
@@ -252,7 +290,7 @@ def scratch_case():
     r = sr.prune_scratch(cwds=set())
     sr.named_folders = real
     check(named_dir.exists() and r["named"] == 1, f"a folder a plan or report names stays past 7 days: {r}")
-    check(all(d.exists() for d in unsaved) and r["unsaved"] == 2, f"a clone with work no remote has stays: {r}")
+    check(all(d.exists() for d in unsaved) and r["unsaved"] == len(unsaved), f"a clone with work no remote has stays: {r}, gone: {[d.name for d in unsaved if not d.exists()]}")
     check(not old_dir.exists() and new_dir.exists(), f"an idle session's scratch goes, a fresh one stays: {r}")
     os.environ["AGENT_SCRATCH_ROOTS"] = ""
     check(sr.scratch_roots() == [], "an empty AGENT_SCRATCH_ROOTS disables the scratch sweep")
@@ -485,15 +523,23 @@ def temp_case():
         os.utime(d, (old, old))
     (default / "f").unlink()
     os.utime(default, (old, old))
-    real, fixture = base / "sched-real", base / "sched-fixture"
-    clone(real / "repo", "git@nowhere.invalid:a/b.git", old=old)
-    clone(fixture / "repo", str(base / "bare.git"), old=old)
+    named = {"sched-real1234": "git@nowhere.invalid:a/b.git", "sched-alias123": "github-work:a/b.git", "sched-local123": str(base.parent / "kept.git"), "sched-mine": ""}
+    subprocess.run(["git", "init", "-q", "--bare", str(base.parent / "kept.git")], check=True)
+    for name, remote in named.items():
+        clone(base / name / "repo", remote, old=old)
+    clone(base / "sched-broken12" / "repo", "", old=old)
+    (base / "sched-broken12" / "repo" / ".git" / "HEAD").write_text("")
+    aged(base / "sched-broken12", old)
+    stay, fixtures = [base / x for x in (*named, "sched-broken12")], [base / "sched-fixture1", base / "sched-abcd_123"]
+    clone(fixtures[0] / "repo", str(fixtures[0] / "bare.git"), old=old)
+    clone(fixtures[1] / "repo", "", old=old)
     os.environ["AGENT_TEMP_ROOTS"] = str(base)
     with patch.object(sr.os, "getuid", return_value=os.getuid() + 1):
         check(sr.prune_temp(set())["removed"] == 0, "another user's entries are never removed")
     r = sr.prune_temp({os.path.realpath(live)})
     check(not ours.exists() and not default.exists(), f"our idle test prefix and Python's default name go: {r}")
-    check(real.exists() and r["unsaved"] == 1 and not fixture.exists(), f"a clone of a remote with an unpushed commit stays, a test's own repository goes: {r}")
+    check(all(p.exists() for p in stay) and r["unsaved"] == len(stay), f"work stays whatever its remote looks like: {r}, gone: {[p.name for p in stay if not p.exists()]}")
+    check(not any(p.exists() for p in fixtures), f"a test's own repository goes: {r}")
     check(foreign.exists() and live.exists() and recent.exists(),
           "a foreign name, a live cwd and a recent entry stay")
     check(held.exists(), "a non-empty default-named tmp dir may be another program's: it stays")

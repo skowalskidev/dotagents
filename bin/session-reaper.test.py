@@ -337,12 +337,20 @@ git(repo, "worktree", "lock", "--reason", f"claude agent agent-y (pid {os.getpid
 lock_text = add(".lock-text", "lock-text")
 lock_text_tip = commit_in(lock_text, "lt.txt")
 git(repo, "worktree", "lock", "--reason", "PR1967 verification evidence; parent t6g acceptance required", str(lock_text))
-for wt in (lock_dead, lock_live, lock_text, closed2):
+hidden, hidden_tips = {}, {}
+for n, place in enumerate((".context/a/b", ".gradle/deep/x")):  # a clone with an unpushed commit, in notes or in a build folder
+    wt = hidden[place] = add(f".hidden-{n}", f"hidden-{n}")
+    hidden_tips[f"hidden-{n}"] = commit_in(wt, f"hidden{n}.txt")
+    (wt / place).mkdir(parents=True)
+    sh("git", "init", "-q", str(wt / place), env=ENV)
+    commit_in(wt / place, "only-here.txt")
+for wt in (lock_dead, lock_live, lock_text, closed2, *hidden.values()):
     age(wt)
 (tmp / "prs.json").write_text(json.dumps([
     {"number": 110, "state": "MERGED", "headRefName": "lock-dead", "headRefOid": lock_dead_tip},
     {"number": 111, "state": "MERGED", "headRefName": "lock-live", "headRefOid": lock_live_tip},
     {"number": 112, "state": "MERGED", "headRefName": "lock-text", "headRefOid": lock_text_tip},
+    *({"number": 114 + i, "state": "MERGED", "headRefName": name, "headRefOid": tip} for i, (name, tip) in enumerate(hidden_tips.items())),
     {"number": 113, "state": "CLOSED", "headRefName": "closed-two", "headRefOid": closed2_tip},
     {"number": 101, "state": "MERGED", "headRefName": "squashed", "headRefOid": squashed_tip},
     {"number": 102, "state": "CLOSED", "headRefName": "closed-pr", "headRefOid": closed_tip},
@@ -504,6 +512,8 @@ try:
           kept.get(str(openpr)))
     check("a merged-commit worktree named after an open PR number is retained",
           walk_open.exists() and "open PR #104" in kept.get(str(walk_open), ""), kept.get(str(walk_open)))
+    check("a clone with an unpushed commit inside a merged worktree retains it, at any depth",
+          all(wt.exists() and "unpushed commits" in kept.get(str(wt), "") for wt in hidden.values()), {p: kept.get(str(wt)) for p, wt in hidden.items()})
     check("commits after the merged PR head retain the worktree", post_merge.exists()
           and kept.get(str(post_merge)) == "tip not merged", kept.get(str(post_merge)))
     check("a PR-proven worktree is not held by the learning backlog; its ledger is archived first",

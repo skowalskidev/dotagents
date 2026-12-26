@@ -727,12 +727,26 @@ def temp_roots() -> list:
     return sorted({Path(os.path.realpath(p)) for p in (tempfile.gettempdir(), "/tmp", "/var/tmp") if Path(p).is_dir()})
 
 
+def _own_fixture(es, repo, folder) -> bool:
+    if es.git(repo, "rev-parse", "--git-dir")[0]:
+        return False
+    for line in es.git(repo, "config", "--get-regexp", r"^remote\..*\.url$")[1].splitlines():
+        url = line.partition(" ")[2].removeprefix("file://")
+        if re.match(r"[^/]*:", url):  # another machine: https:, ssh: or a host name
+            return False
+        place = Path(repo, url).resolve()
+        if place.exists() and not place.is_relative_to(Path(folder).resolve()):
+            return False
+    return True
+
+
 def holds_work(folder, throwaway=False) -> str:
-    """Why this folder stays: a checkout in it that holds something no remote has, else ''. THROWAWAY: a name only our own
-    tests create, so a repository without a remote on another machine is a test's own fixture there."""
+    """Why this folder stays: a repository in it that holds something no remote has, else ''. What cannot be read stays. THROWAWAY: a
+    folder with the made-up name of one of our own tests. A repository there without a remote, or with one that is itself in that
+    folder or gone, is the test's own fixture."""
     import ended_sessions as es
     for repo in es.checkouts(folder):
-        if throwaway and (Path(repo) / ".git").is_dir() and not re.search(r"\b(?:https?|ssh|git)://(?!localhost)|@[\w.-]+:", es.git(repo, "remote", "-v")[1]):
+        if throwaway and _own_fixture(es, repo, folder):
             continue
         if why := es.unsaved(repo):
             return f"{repo}: {why}"
@@ -775,7 +789,8 @@ def prune_temp(cwds, dry: bool = False) -> dict:
                     continue
                 out["removed"] += 1
                 continue
-            if e.is_dir(follow_symlinks=False) and holds_work(path, throwaway=True):
+            made_up = any(re.fullmatch(re.escape(p) + r"[.-]?[A-Za-z0-9_]{6,12}", name) for p in prefixes)
+            if e.is_dir(follow_symlinks=False) and holds_work(path, throwaway=made_up):
                 out["unsaved"] += 1
                 continue
             size = _du(path) if e.is_dir(follow_symlinks=False) else st.st_size
