@@ -6,6 +6,9 @@ hand-maintained list to go stale.
 
 Made by Simon. Fork it and make it yours.
 
+**Works well with [Dark Night](https://github.com/skowalskidev/dark-night-herdr), the Herdr look made beside it. Use both together:** this
+config starts and steers the agents, Dark Night shows them (who leads, which agents work, what waits on you). Each works without the other.
+
 ## Make it yours (quickstart)
 
 1. Clone it to `~/.agents`: `git clone https://github.com/skowalskidev/dotagents.git ~/.agents` (the hooks call `$HOME/.agents/...`, so it has to sit there).
@@ -183,8 +186,7 @@ want the work/personal boundary in the cloud (never commit real accounts).
 | `skills/sk/skills/work-investigate-and-fix/` | `/sk:work-investigate-and-fix` — front door for pasted production alerts and error reports; composes `/sk:work-full-detailed-workflow` as the build spine |
 | `skills/sk/skills/work-verify-regressions-against-original/` | `/sk:work-verify-regressions-against-original` — records main's vanilla web and iPhone flows and the branch's on one local stack, classifies every logic, visual and payment difference, then walks the new flow end to end; a stage of both harnesses |
 | `skills/sk/skills/work-ralph-loop/` | `/sk:work-ralph-loop` — direct or composed fresh-worker completion |
-| `references/workflow-loops.md` + `bin/workflow-dashboard.*` | Default session gauntlet with continuous request reconciliation; Ralph and independent judgement are optional. `init` creates/reuses one task record, `add-section` appends one fully-shaped section, `link` prints the live URL when the gauntlet app is running (else the canonical offline HTML), and receipt-verified `stop` closes only its live viewer; Session record pools plan sources, decisions, history, artifacts and remaining work without a second store |
-| `apps/gauntlet/` | Reusable Next.js live gauntlet viewer (Node 24 via nvm; `cd apps/gauntlet && npm install`), served on fixed port 4747. `bin/workflow-dashboard.py serve` starts or attaches to it, registers the plan over `/api/projects`, and prints the live `http://127.0.0.1:4747/p?plan=<abs>` URL; `export` still writes the offline single-file dashboard for sharing. Untracked runtime state: `~/.agents/state/gauntlet-projects.json` (registry) and `~/.agents/state/gauntlet-server.json` (server receipt) |
+| `references/workflow-loops.md` + `bin/workflow-dashboard.*` | Default session gauntlet with continuous request reconciliation; Ralph and independent judgement are optional. `init` creates/reuses one task record, `add-section` appends one fully-shaped section, `link` prints the path of its page, one file that nothing serves; Session record pools plan sources, decisions, history, artifacts and remaining work without a second store |
 | `bin/presentation-shell.html` + `bin/presentation_build.py` | One offline frame composed by mockup, board and decision builders: compact controls sidebar, shell-only typography and System/Light/Dark theme, accessible reopen and viewing controls only. Captured content stays isolated; complete source data roundtrips through the builders’ CLI. |
 | `bin/mockup-shell.html` + `bin/mockup-build.py` (+ `bin/mockup-shell.test.py`, `bin/mockup-synthetic-spec.json`) | Mockup adapter: Before/After, current-only two-pane comparison, exact device dimensions, state navigation, optional reversible highlights and separate History. Roundtrips preserve complete source data. |
 | `bin/decision-artifact.py` + `bin/decision-artifact.html` | Compact proposal cards using the shared frame: one tradeoff, collapsed details and real previews. Proposals requesting feedback use one corner Generate & copy action; pure viewers stay read-only and CLI extraction retains metadata. |
@@ -448,8 +450,6 @@ health passes. Commands and definitions: `references/machine-monitoring.md`.
 - **Node 24** via `nvm`: run `nvm install 24 && nvm alias default 24` once.
   Source `bin/node-runtime.zsh` as described in step 2 so terminal and agent shells use the
   same installed Node 24 patch, including commands run from project subdirectories.
-  The gauntlet app needs no manual install: `bin/workflow-dashboard.py` runs `npm ci` in
-  `apps/gauntlet` before starting it whenever `package-lock.json` changed since the last install.
 - **uv** (Astral's Python runner) for Python Playwright tests: `uv --version`; on Mac install with `brew install uv`; the remote user-space bootstrap installs it without sudo.
 - **ripgrep** (`rg`) on the non-login PATH. The remote user-space bootstrap installs the upstream-SHA-verified binary when missing; an existing user-space install is sufficient.
 - **Username:** `settings.json` hook commands use absolute `$HOME/...` paths. If your `settings.json`
@@ -492,7 +492,7 @@ health passes. Commands and definitions: `references/machine-monitoring.md`.
    ```
    Verify `node --version` and `command -v node npm npx` in fresh `zsh -lc` and `zsh -c`
    shells from home, a repository and its subdirectory. Expect v24 and one nvm bin directory.
-3. **Make the hooks executable** (git preserves the bit, but ensure it): `chmod +x ~/.agents/hooks/*.py ~/.agents/hooks/*.sh ~/.agents/.githooks/*` — the `.githooks` ones too, or a non-executable `commit-msg` silently no-ops while reading as enforcement.
+3. **Make the hooks executable** (git preserves the bit; `bootstrap.sh` puts it back on exactly the files git marks) — the `.githooks` ones too, or a non-executable `commit-msg` silently no-ops while reading as enforcement. A `chmod +x` on every file changes tracked files, and a changed clone takes no updates.
    The connector-first hook uses `settings.json` for browser-family tools as well as navigation; GitHub media routing and empty-lookup setup live in `references/connectors-setup.md`; verify with `python3 ~/.agents/bin/connector_fallback.test.py`. Expect `OK` with temporary registry fixtures only.
 4. **Install tooling + enable the secret-scan gate** (see [§ Staying in sync](#staying-in-sync-no-daemon)):
    ```bash

@@ -83,6 +83,9 @@ You should see: `worker started`.
 
 TEST: `check-action` passes this block and fails it without the reason, the place, what he should see, or
 with a `<gap>` or a second command block (`hooks/outbound-message-guard.test.py`).
+**DON'T put this chat's `!` in front of a command for a Terminal.** There it inverts the exit status, so the part after `&&` is skipped
+([zsh, shell grammar](https://zsh.sourceforge.io/Doc/Release/Shell-Grammar.html)). TEST: 0 handed-over commands start with `!`.
+Source: 2026-12-22, the second half of such a command never ran.
 
 For human input, open a visible named Herdr space on the target machine in its trusted project folder. Open it with `focus: false` and name the space and tab in the ask: Herdr's sound and toast bring him there. Name an existing blocked agent's tab the same way.
 For Claude fleet login follow `references/agent-hosts.md` § Fleet Claude login.

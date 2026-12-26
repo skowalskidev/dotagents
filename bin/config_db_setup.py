@@ -41,6 +41,7 @@ import atomic_file  # noqa: E402
 import boundaries  # noqa: E402
 import config_db as db  # noqa: E402
 import config_schema as cs  # noqa: E402
+import orchestrator_log  # noqa: E402
 
 LOGINS = ["hook:human", "cleanup:cleanup", "orchestrator:orchestrator", "lead:lead", "worker:worker"]
 GROUPS = {"worker": "config_agent", "lead": "config_agent", "orchestrator": "config_agent",
@@ -48,7 +49,7 @@ GROUPS = {"worker": "config_agent", "lead": "config_agent", "orchestrator": "con
 HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]*")
 USER = re.compile(r"[a-z][a-z0-9_]*(\.[a-z0-9]+)?")
 LOCAL = {"localhost", "127.0.0.1"}
-BACKUPS_KEPT, BACKUP_FRESH_S = 14, 26 * 3600
+BACKUPS_KEPT, BACKUP_FRESH_S = 7, 26 * 3600
 
 
 class Stop(Exception):
@@ -357,6 +358,25 @@ def backup(profile):
     for old in backups(profile)[:-BACKUPS_KEPT]:
         old.unlink()
     print(f"config-db: {profile} backed up to {path}")
+
+
+def nightly():
+    """One dump of each database this machine has, for the nightly job: a line for its log and one `config-backup` row."""
+    made, failed = 0, []
+    for profile in [p for p in boundaries.profiles() if p in services()]:
+        try:
+            backup(profile)
+            made += 1
+        except Exception as why:  # one profile's fault never costs the other its backup
+            failed.append(f"{profile}: {' '.join(str(why).split())[:200] or type(why).__name__}")
+    if not made and not failed:
+        return "no database on this machine"
+    try:
+        orchestrator_log._append([{"t": "config-backup", "epoch": time.time(), "made": made, "failed": len(failed)}],
+                                 os.environ.get("AGENT_ORCHESTRATOR_LOG") or orchestrator_log.log_path())
+    except OSError:
+        pass  # the row is a count, the files are the backup
+    return f"{made} made" + ("; FAILED " + "; ".join(failed) if failed else "")
 
 
 def main(argv=None):

@@ -179,6 +179,8 @@ other session still learns once, at its end.
 
 **DO land one NOW change at a time:** affected tests, the saved cases, then the landing; the full run afterwards takes it back
 when something breaks. A postponed item that meets a NOW line moves up by itself.
+**DO land a repair for an outage that can come back in the next landing,** never in the batch it was built for.
+TEST: 0 other landings go before it. Source: 2026-12-25, a machine stalled a second time while its finished repair waited in a later batch.
 **DO keep lane, reason, evidence and result with the item in `.context/config-lessons.md`.**
 **DO stop changing the check on open asks after 2 of its changes were taken back on one day:** keep checking, tell the
 Orchestrator. `bin/ask_score.py` refuses the third.
@@ -449,10 +451,10 @@ A number no log or chat holds reads `unread` with its reason, never 0 and never 
 | 3 | model turns per request, middle case | 5 or fewer | the chat |
 | 4 | real-use checks due that day and read by then | 100% | `state/outcomes.json` |
 | 5 | standard and deep PRs with a valid reuse table | 100% | the newest `reuse-kpi` row |
-| 6 | points marked match by someone else | 100% | no log holds them yet |
+| 6 | points marked match by someone else | 100% | the marks of `ask_audit.py works`, which refuses the builder's own; an unmarked point is no match |
 | 7 | business picks showing LTV:CAC and revenue per user | 100% | the newest `kpi_verdict.py replies` row |
 | 8 | lines removed or reworded without a reason | 0 | the land history (the land check refuses them) |
-| 9 | rules written twice | 0 | no log counts them yet |
+| 9 | rules written twice | 0 | rows of `contracts/rule_map.json` with two owners (`config_text.py map --list two-owners`) |
 | 10 | landed changes naming all ten | 100% | the land history and the commit bodies |
 
 Beside the ten, per chat: share of replies to him over 120 words (`reply_shape.py`), replies with a bare PR
@@ -492,7 +494,7 @@ machine, so no session prunes by hand and nothing runs on a timer.
 - Deleted, never archived: generated caches under `.context` (Xcode derived data, `node_modules`,
   `.next`) with nothing under them changed for 24 h and no process cwd in their top `.context` folder,
   Claude Code scratch of sessions idle 7 days, expired haiku-judge cache files,
-  `state/remote-evidence/<host>` copies older than 30 days. Archives themselves are kept.
+  `state/remote-evidence/<host>` copies older than 30 days; from day 8 each transcript there is packed (`.jsonl.gz`, `rg -z` reads it). Archives themselves are kept.
 - PR evidence media (videos, screenshots, frames) under a task worktree's `.context`, judged by the PR its
   own branch backs, before the reaper judges the worktree: MERGED, all of it goes; OPEN or CLOSED, a video
   goes once its SHA-256 sits on the body's `Playback: PASS` line, with the AFTER captures its `<video>.json`

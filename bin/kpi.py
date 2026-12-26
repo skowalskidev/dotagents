@@ -24,6 +24,7 @@ Commands:
 No command text, prompt text or tool input is ever printed or stored: only counts and categories.
 """
 import argparse
+import gzip
 import hashlib
 import importlib.util
 import json
@@ -515,7 +516,11 @@ def shared_readings(start, end, root=CONFIG, state=None):
     got = newest(log, lambda r: r.get("t") == "reuse-kpi")
     out[5] = _reading(5, unread="no reuse-kpi row in 2 days") if not got else _reading(
         5, round(100 * (got["prs"] - got["gap"]) / got["prs"]) if got["prs"] else None, none="no PR to judge")
-    out[6] = _reading(6, unread="no log holds marks of each point by a second reader")
+    try:  # a point counts once somebody who didn't build it saw it work; one nobody marked is no match (ask_audit.mark refuses the builder)
+        got = ask_audit.score_now(end)
+        out[6] = _reading(6, round(100 * got["works"] / got["total"]) if got["total"] else None, unread="" if got["total"] else "no point is on record")
+    except (OSError, ValueError, KeyError) as e:
+        out[6] = _reading(6, unread=f"marks of the points: {type(e).__name__}")
     verdicts = Path(os.environ.get("AGENT_VERDICT_STATE") or state / "verdicts.jsonl")
     got = newest(verdicts, lambda r: r.get("kind") == "replies")
     out[7] = _reading(7, unread="no `kpi_verdict.py replies` row in 2 days") if not got else _reading(
@@ -532,7 +537,12 @@ def shared_readings(start, end, root=CONFIG, state=None):
         else:
             out[10] = _reading(10, round(100 * sum(not kpi_names_missing(x) for x in lines) / len(lines)) if lines else None,
                                none="nothing landed")
-    out[9] = _reading(9, unread="no log counts rules written twice")
+    try:
+        import config_text
+        twice = config_text.RULE_LISTS["two-owners"][1]
+        out[9] = _reading(9, sum(map(twice, config_text.read_rule_map(root)[2])))
+    except (OSError, ValueError, KeyError, SystemExit) as e:
+        out[9] = _reading(9, unread=f"rule map: {type(e).__name__}")
     return out
 
 
@@ -639,7 +649,8 @@ def log_day(date, rows, now=None):
         import orchestrator_log
         got = ask_audit.score_now(now)
         orchestrator_log._append([{"t": "day-kpi-run", "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now or time.time())),
-                                   "day": date, "chats": len(rows), "works": got["works"], "total": got["total"]}],
+                                   "day": date, "chats": len(rows), "works": got["works"], "total": got["total"],
+                                   "unread": sum(1 for x in (rows[0]["ten"] if rows else {}).values() if x.get("unread"))}],
                                  orchestrator_log.log_path())
     except Exception:  # noqa: BLE001
         pass
@@ -1535,12 +1546,26 @@ def _agent_setup():
     return agent_setup
 
 
+def _open(path):
+    """A transcript, or the packed copy bin/state_retention.py pack_evidence keeps of one from another machine."""
+    return (gzip.open if path.suffix == ".gz" else open)(path, "rt", encoding="utf-8", errors="replace")
+
+
+def _plain_size(path, info):
+    """Its size unpacked (a gzip file ends with it), so packing a transcript never makes it look new."""
+    if path.suffix != ".gz":
+        return info.st_size
+    with open(path, "rb") as packed:
+        packed.seek(-4, os.SEEK_END)
+        return int.from_bytes(packed.read(4), "little")
+
+
 def worker_run(path):
     """One worker transcript as counts: its first message, model and effort by turn, supervisor defects, tokens."""
     setup, turns, seen = _agent_setup(), {}, set()
     out = {"brief": None, "turns": 0, "outTokens": 0, "units": 0.0, "defects": 0, "misses": 0, "start": None, "end": None}
     last_text = ""
-    with open(path, encoding="utf-8", errors="replace") as lines:
+    with _open(path) as lines:
         for line in lines:
             if '"type":"assistant"' not in line and '"type":"user"' not in line and '"queued_command"' not in line:
                 continue
@@ -1585,13 +1610,13 @@ def worker_run(path):
 def _first_message(path):
     """The first user text, without reading the rest of the transcript."""
     try:
-        with open(path, encoding="utf-8", errors="replace") as lines:
+        with _open(path) as lines:
             for n, line in enumerate(lines):
                 if n > 80:
                     return ""
                 if '"type":"user"' in line:
                     return (_text((json.loads(line).get("message") or {}).get("content")) or "").strip()
-    except (OSError, ValueError):
+    except (OSError, EOFError, ValueError):
         pass
     return ""
 
@@ -1630,21 +1655,22 @@ def model_runs(state=STATE, projects=PROJECTS, now=None, days=MODEL_WINDOW_DAYS)
                       machine=r.get("on") or "here")
         launches.append(launch)
         receipts[_digest(r["brief"])] = launch
-    files = list(Path(projects).glob("*/*.jsonl")) + list((state / "remote-evidence").glob("*/claude/projects/*/*.jsonl"))
+    files = list(Path(projects).glob("*/*.jsonl")) + list((state / "remote-evidence").glob("*/claude/projects/*/*.jsonl*"))
     for path in files:
         try:
             info = path.stat()
+            size = _plain_size(path, info)
         except OSError:
             continue
         if info.st_mtime < since:
             continue
         launch = receipts.get(_digest(_first_message(path)))
-        if not launch or (rows.get(launch["id"]) or {}).get("bytes") == info.st_size:
+        if not launch or (rows.get(launch["id"]) or {}).get("bytes") == size:
             continue
         run = worker_run(path)
         if run:
             run.pop("brief")
-            rows[launch["id"]] = {**launch, **run, "bytes": info.st_size}
+            rows[launch["id"]] = {**launch, **run, "bytes": size}
     for row in rows.values():  # a later launch on the same PR says how this one ended
         later = [x["name"] for x in launches if row.get("pr") and x["pr"] == row["pr"] and x["id"] != row["id"]
                  and 0 < x["at"] - row["at"] < 7 * DAY]

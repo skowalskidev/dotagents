@@ -348,7 +348,7 @@ DO set each implemented surface's section-level `previewUrl` to its working HTTP
 the preview is available. Keep one visible `Open preview ↗` link in that section's Current header,
 including when no capture exists; open it in a new tab and retain the screenshot's zoom action.
 Update the URL when the preview moves and remove it when the preview is retired. Keep credentials
-out of URLs. TEST: Current opens the same page from the live dashboard and saved HTML without opening
+out of URLs. TEST: Current opens the same page from the dashboard file and saved HTML without opening
 Details, and sections without a preview show no link.
 
 DO count only `status=done` sections in overall completion; give every required section equal weight.
@@ -850,15 +850,13 @@ DO write an asset `path` relative to the PLAN file's directory, so a plan in `.c
 DO run the helper with Python 3.9 or newer. Use the installed path below (quoted for shell safety):
 
 ```sh
-python3 "$HOME/.agents/bin/workflow-dashboard.py" serve .context/task-plan.md
 python3 "$HOME/.agents/bin/workflow-dashboard.py" state .context/task-plan.md
 python3 "$HOME/.agents/bin/workflow-dashboard.py" update .context/task-plan.md --input .context/next-state.json --expect-revision 1
 python3 "$HOME/.agents/bin/workflow-dashboard.py" export .context/task-plan.md
 python3 "$HOME/.agents/bin/workflow-dashboard.py" init --root .
 python3 "$HOME/.agents/bin/workflow-dashboard.py" link
-python3 "$HOME/.agents/bin/workflow-dashboard.py" stop .context/task-plan.md --expect-pid 12345
 python3 "$HOME/.agents/bin/workflow-dashboard.py" handoff .context/task-plan.md --by agent-A --note "quota wall"
-python3 "$HOME/.agents/bin/workflow-dashboard.py" resolve --target "<dashboard url | dashboard.html | plan.md>"
+python3 "$HOME/.agents/bin/workflow-dashboard.py" resolve --target "<dashboard.html | plan.md>"
 ```
 
 DO run `init` on the first task-bearing prompt. It locks initialization, reuses one active plan or
@@ -874,23 +872,14 @@ offline HTML and print `DASHBOARD_PATH=<absolute path>`. One active plan wins ov
 zero plans or two active plans fail with the candidate paths. Return that path as the clickable link.
 TEST: link never selects by modification time and never returns a dashboard older than its plan.
 
-DO open the printed `DASHBOARD_URL`. `serve` starts or attaches to the gauntlet app on fixed port 4747,
-registers the plan and prints that live URL — the link handed to the user during a task; the file
-export from `link`/`export` stays for sharing only. It records the PID, URL, plan and output in the
-plan's `.context/*-dashboard.runtime.json` sidecar; that runtime receipt is disposable and never task
-state. The page refreshes over SSE within 2 seconds, preserves the selected section and shows the last valid revision on failure. File opens
-are explicitly labelled Offline snapshot; Save HTML embeds the latest displayed state for sharing.
-Embedded mockups must write review edits into their `#spec`; the viewer captures that state and form
-values through an embedded-frame message bridge. Save HTML carries feedback drafts. Live updates reapply
-drafts only to the same source hash; changed sources retain older drafts in Feedback drafts for
-explicit reconciliation. Import feedback into the surface record before recording approval.
-A live connection means the viewer is connected, not that an agent is working. Use the update age
-and run phase to see stalled work. TEST: a stopped server shows Connection lost, never a fake heartbeat.
+Simon's words, 25 Dec 2026: "remove all of the gooey and all of the apps".
 
-DO keep the live gauntlet minimal and self-refreshing. DEFAULT: dark theme, colour only in status dots
-(never in label text), every label 2-5 words with no verb, decisions/pivots/sources/ledger entries
-behind a record drawer rather than inline, and an SSE refresh under 2 seconds after a plan change.
-TEST: a screenshot of the live view shows no colored label text and no visible refresh delay past 2s.
+DO hand over the printed `DASHBOARD_PATH`: one file, shown with its age as an offline snapshot. No program serves it, and an open tab
+reloads it by itself (§ Persistent state and interface). Save HTML embeds the latest displayed state for sharing.
+Embedded mockups must write review edits into their `#spec`; the viewer captures that state and form
+values through an embedded-frame message bridge. Save HTML carries feedback drafts. A changed source
+retains older drafts in Feedback drafts for explicit reconciliation. Import feedback into the surface
+record before recording approval. TEST: `bin/workflow-dashboard.test.py` test_nothing_serves_a_page_any_more.
 
 DO have one supervisor write the state through `update`; workers return results (headless worker
 marker: `references/parallelization.md`). The helper locks
@@ -898,16 +887,12 @@ and checks `--expect-revision`, increments the revision, stamps the time and ato
 JSON block, then regenerates the derived HTML with a separate atomic file replacement. On conflict, re-read and merge the actual changes. Never retry a stale payload
 with a newer revision number. Update after dispatch, completion, test, judgement, failure or user
 steering, and at least once per minute during active work. Export once more before handoff.
-Stop only the recorded viewer PID when the user closes the live review or requests cleanup.
 A hand edit that leaves an invalid on-disk block (an unknown section status, say) is repaired with
 `update --input <corrected state> --expect-revision <on-disk revision>`: it validates only the new
 state, and every validation error names the offending section id.
 
-DO remove dashboard runtime with its worktree. Before teardown, verify the runtime receipt's plan path
-belongs to that worktree and its PID command names that same plan; stop only that viewer, re-run the idle
-gate, then remove the worktree normally. The canonical dashboard, receipts and evidence disappear with
-`.context/`. TEST: cleanup blocks on a mismatched receipt or any other live process, and the removed
-worktree leaves no dashboard path, viewer PID or local branch ref.
+DO remove the dashboard with its worktree: it and the evidence disappear with `.context/`.
+TEST: the removed worktree leaves no dashboard path or local branch ref.
 
 ## Handoff and resume (chainable, same machine)
 
@@ -919,12 +904,12 @@ loses context, because a fresh agent resumes from that one file. This is the SSO
 `prepare` and `pick-up` sides both compose these steps, and no other file restates them.
 
 DO stamp a resume manifest on the prepare side with `workflow-dashboard.py handoff <plan>`. It writes
-`handoff` into the plan state (a `hop` count, the absolute `plan`, `worktree` and `dashboard` paths, the
-live `dashboardUrl` when a viewer is serving, plus optional `--by`/`--note`), bumps the revision and
+`handoff` into the plan state (a `hop` count, the absolute `plan`, `worktree` and `dashboard` paths,
+plus optional `--by`/`--note`), bumps the revision and
 re-renders the dashboard with a visible "Handed off" banner. Then hand the user the printed
 `HANDOFF_LINK` to copy. Commit the plan and dashboard first when the worktree is tracked, so the record
-is durable. TEST: after handoff the dashboard shows the banner and `HANDOFF_LINK` names the loopback URL
-when serving, else the `file://` dashboard.
+is durable. TEST: after handoff the dashboard shows the banner and `HANDOFF_LINK` names the
+`file://` dashboard.
 
 DO record the next actions on the prepare side in run order: open build items, then each review/fix
 stage, then the heavy checks as one convergence step. DON'T record a heavy check (`references/testing-strategy.md`
@@ -939,12 +924,12 @@ plan; nothing accumulates and no context degrades, because every hop regenerates
 TEST: a second handoff reports `hop` one higher and the plan validates.
 
 DO resume on the pick-up side with `workflow-dashboard.py resolve --target "<pasted>"`. It maps a pasted
-loopback dashboard URL, a `file://`/filesystem dashboard `.html`, or a plan `.md` back to its plan on
+`file://`/filesystem dashboard `.html`, or a plan `.md` back to its plan on
 THIS machine and prints `PLAN_PATH`, `WORKTREE`, the recorded `ENGINE`/`GAUNTLET`/`ITERATION`/
-`MAX_ITERATIONS`/`PHASE` and the `HANDOFF_HOP`. Same machine only by design: a loopback URL and a
-worktree path do not cross machines. Resume the recorded engine from `PLAN_PATH` WITHOUT a fresh
-run-options interview — the options are already confirmed in the plan. TEST: resolving any of the three
-target forms returns the same `PLAN_PATH` and the recorded options; a gauntlet resumes without re-asking.
+`MAX_ITERATIONS`/`PHASE` and the `HANDOFF_HOP`. Same machine only by design: a worktree
+path does not cross machines. Resume the recorded engine from `PLAN_PATH` WITHOUT a fresh
+run-options interview — the options are already confirmed in the plan. TEST: resolving either
+target form returns the same `PLAN_PATH` and the recorded options; a gauntlet resumes without re-asking.
 
 DO preserve the `handoff` manifest across later updates by round-tripping the whole state through
 `update` (read-modify-write); advancing sections never drops it. The next `handoff` refreshes it.

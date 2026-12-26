@@ -488,6 +488,16 @@ def test_model_runs_join_measure_and_apply():
         check("please" not in (state / "model-runs.jsonl").read_text(), "no brief text is stored")
         log.unlink()
         check(kpi.models(state, projects, now)["runsJoined"] == 1, "a recorded run outlives its transcript")
+        import gzip
+        import unittest.mock
+        packed = state / "remote-evidence/box/claude/projects/p/s.jsonl.gz"
+        packed.parent.mkdir(parents=True)
+        packed.write_bytes(gzip.compress("".join(json.dumps(e, separators=(",", ":")) + "\n" for e in entries).encode()))
+        with unittest.mock.patch.object(kpi, "worker_run", side_effect=AssertionError("parsed again")):
+            check(kpi.models(state, projects, now)["runsJoined"] == 1, "packing a transcript never makes it look new")
+        (state / "model-runs.jsonl").unlink()
+        got = kpi.models(state, projects, now)
+        check(got["runsJoined"] == 1 and json.loads((state / "model-runs.jsonl").read_text())["outTokens"] == 200, "a packed transcript nobody read yet is read")
         os.environ["AGENT_ORCHESTRATOR_LOG"] = str(state / "orch.jsonl")
         try:
             kpi.record_models(got)
@@ -655,6 +665,14 @@ def test_ten_numbers_per_long_chat_and_the_line():
                     check(ten["4"] == {"value": 50, "miss": True, "judged": 1} and ten["5"] == {"value": 75, "miss": True}, f"checks and reuse: {ten['4']} {ten['5']}")
                     check(all(ten[n]["value"] is None and ten[n].get("unread") and ten[n]["miss"] for n in ("6", "7", "9")),
                           "a number no log holds is unread with its reason, never 0")
+                    (root / "contracts").mkdir(exist_ok=True)
+                    row9 = lambda *owner: json.dumps({"file": "CLAUDE.md", "hash": "h", "owner": list(owner), "topic": "t"})
+                    (root / "contracts/rule_map.json").write_text('{"topics": {}, "always": [],\n"rows": [\n' + ",\n".join([row9("a"), row9("a", "b"), row9("c")]) + "\n]}\n")
+                    with mock.patch.object(ask_audit, "score_now", return_value={"works": 3, "total": 4}):
+                        marked = kpi.shared_readings(start, start + 86400, root, state)
+                    check(marked[6] == {"value": 75, "miss": True} and marked[9] == {"value": 1, "miss": True},
+                          f"points another reader saw working, and rules with two owners: {marked[6]} {marked[9]}")
+                    (root / "contracts/rule_map.json").unlink()
                     check(ten["8"] == {"value": 0, "miss": False} and ten["10"] == {"value": 50, "miss": True} and beside["landed"] == 2,
                           f"the day's landings: {ten['8']} {ten['10']} {beside['landed']}")
                     check(kpi.repaired_since(start, root) == {"quality"}, "a landed `quality +` counts as its repair")
@@ -670,7 +688,7 @@ def test_ten_numbers_per_long_chat_and_the_line():
                     kpi.day(day, record=True, orchestrator=["aaaa1111"], now=start + 100000, root=root)
                     check(len(kpi.day_rows()) == 1, "a second run of a day replaces its row")
                     logged = [json.loads(x) for x in (state / "orchestrator-log.jsonl").read_text().splitlines() if '"day-kpi-run"' in x]
-                    check(len(logged) == 2 and logged[0]["chats"] == 1 and logged[0]["total"] == 0, f"each recorded run leaves its counts: {logged}")
+                    check(len(logged) == 2 and logged[0]["chats"] == 1 and logged[0]["total"] == 0 and logged[0]["unread"] == 3, f"each recorded run leaves its counts: {logged}")
                     (door / "messages.jsonl").write_text(json.dumps(sends[1]) + "\n")
                     late = kpi.day(day, orchestrator=["aaaa1111"], now=start + 100000, root=root)["rows"][0]
                     check(str(late["beside"]["directWorkerSends"]).startswith("unread"), "a counter that started later is unread, not 0")

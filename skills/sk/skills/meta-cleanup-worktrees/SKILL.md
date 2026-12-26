@@ -134,13 +134,6 @@ Inventory alias links separately, deduplicate targets, and never count their tar
 Only remove a confirmed owned alias as a link after its target's cleanup decision; retain unknown links.
 TEST: a directory missing from both Git listings and local heads still receives a mapped or blocked row.
 
-Also enumerate `.context/*-dashboard.runtime.json` inside each candidate. Treat a receipt as owned only
-when its `plan` and `output` resolve inside that worktree, the plan exists, and a local checker captures
-the PID's command internally and matches `workflow-dashboard.py serve`; resolve the command's plan
-argument against the PID's cwd and require it to equal the receipt's plan. Emit only the verdict and
-safe metadata under `rules/process.md`, never the captured arguments. A missing/dead receipt is stale runtime metadata;
-a live receipt that fails any ownership check is an unknown process and BLOCKS cleanup.
-
 **DO enumerate every BRANCH-ONLY local head, including unresolved unique work.** This is
 the most common leftover: a `git worktree remove` reaps the workspace but leaves the
 branch behind, so it never appears in `git worktree list` and a run that enumerates only worktrees never
@@ -210,10 +203,9 @@ closure and cache-only pruning use their separate gates:
    any post-merge commits; being pushed alone does not prove they merged. For an authorized superseded draft or recovery migration,
    require its verified recovery to cover every local-only commit instead; an unpushed commit must
    never disappear with the ref.
-4. **Idle:** no process except a verified dashboard viewer is cwd'd in the worktree —
+4. **Idle:** no process is cwd'd in the worktree —
    `lsof -nP -d cwd | grep -F <path>` (NEVER `lsof +D`, which recurses the whole tree and hangs).
-   A verified viewer is removable-after-confirmation and appears in the candidate table with its PID;
-   a live `claude`/`node` session or unverified viewer → BLOCK. An idle `zsh` sitting in it → removable
+   A live `claude`/`node` session → BLOCK. An idle `zsh` sitting in it → removable
    but WARN (removing it orphans that shell's cwd). Cross-check with `bin/port-registry.sh reap`.
 5. **Protected paths/refs:** exclude current, main, default, detached HEAD, backup/recovery refs and
    the explicit keep-list from whole-workspace removal. Scope's task-owned ref-only closure is the
@@ -245,9 +237,9 @@ Show a table, grouped: ✅ removable · ⛔ blocked (with the exact reason) ·
 AskUserQuestion for actions not already authorized and act ONLY within Simon's confirmed scope.
 For cache-only pruning, list exact generated paths and their evidence separately from whole worktrees.
 
-For each removable worktree, list its canonical `.context/*-dashboard.html` files and any verified
-viewer PID under `Dashboard cleanup`. The worktree confirmation covers deleting those disposable files
-with the worktree and stopping those exact viewers; it never covers a mismatched or unrecorded process.
+For each removable worktree, list its canonical `.context/*-dashboard.html` files
+under `Dashboard cleanup`. The worktree confirmation covers deleting those disposable files with the
+worktree; it never covers a process.
 
 **Honor an explicit keep-list.** When Simon names branches or worktrees to keep, HARD-EXCLUDE them from
 every removable group before presenting — above the gate, even for ones the gate would already block.
@@ -271,12 +263,6 @@ branch/HEAD, path/link targets, keep-list, cleanliness,
 local-only commits, tracked/untracked/ignored data safety and idleness immediately before destruction. Changed evidence → BLOCK and refresh
 its inventory; an earlier yes never covers a different path or newly created work.
 
-- For each verified dashboard viewer listed at the gate, run
-  `python3 "$HOME/.agents/bin/workflow-dashboard.py" stop <plan> --expect-pid <pid>`. The helper re-runs
-  the receipt/worktree/output/command checks, sends `TERM` only to that confirmed PID, waits up to 5
-  seconds and verifies it exited. If ownership changed or it survives, BLOCK that worktree instead of
-  widening the kill. Re-run the idle check after the viewer exits.
-
 For each confirmed-removable worktree or proven abandoned filesystem residue:
 
 - For a registered worktree, use `git worktree remove <path>` without `--force`.
@@ -297,15 +283,17 @@ For each confirmed branch, including a branch-only orphan:
 - Remote branch, only within explicit remote-deletion authority AND its tip author is Simon's (Step 4's `%ae %an` check):
   use the shared catalog's live-tip proof and expected-tip deletion condition. Never delete from a
   stale remote-tracking ref or touch a branch someone else authored.
+- **DON'T delete a branch a program keeps its state on**, merged or not: a name ending in `-ledger` or `-state`, such as
+  `sre-wish-ledger`, a bot's only memory. TEST: no such name in the list of removed branches. Source: https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches
 
 The normal worktree removal deletes its `.context` directory, including the plan, canonical dashboard,
-mockups, evidence and runtime receipt. Never preserve a second dashboard archive during cleanup; promote
+mockups and evidence. Never preserve a second dashboard archive during cleanup; promote
 the durable decisions and verdicts first through `references/planning-and-tracking.md`.
 
 After workspace/branch lifecycle cleanup only: `git worktree prune -v`, only after preserving the mapping evidence.
 Verify `git worktree list` AND every exact inventory path. A completed whole-workspace cleanup requires the
 whole matching tree, including `node_modules`, build caches and listed dashboards, to be absent;
-verify owned aliases are absent as links and stopped viewer PIDs remain gone. Verify removed local
+verify owned aliases are absent as links. Verify removed local
 refs with `git show-ref --verify --quiet refs/heads/<branch>` returning nonzero.
 
 ## Step 5b — close the Herdr spaces of removed workspaces
@@ -340,6 +328,8 @@ ref counts never satisfy a disk-space request. TEST: every candidate has a verif
 the report accounts for the whole requested root, not just workspace listings. After archive deletion,
 re-evaluate remaining large categories within the original cleanup scope and report the next safe
 reclamation candidates or their blocking reasons.
+DO report the space won as `df -k` free space before and after, never as a sum of `du`: on a Mac `du` counts blocks that cloned files
+share once per file. TEST: the report holds both `df` figures. Source: 2026-12-22, 21 GB estimated, 11 GB won.
 
 ## Session artifact sweep (learn first)
 
@@ -382,7 +372,5 @@ hard-excluded ABOVE the gate** · **the merged-remote-counterpart offer is SURFA
 left for Simon to ask** · **a remote counterpart authored by a TEAMMATE is never offered or deleted —
 only Simon's own, by `%ae %an` tip author** · **orphan and interrupted-deletion directories require
 saved identity, merge and data-safety proof plus exact-path extra confirmation; idle/root alone is
-insufficient** · **a dashboard viewer is exempt from the idle block only after its
-receipt, plan path, output path and process command all match that worktree; stop it after confirmation,
-then re-run the idle gate** · `lsof +D` hangs (use `-d cwd`) · stale/duplicate aliases require a proven
+insufficient** · `lsof +D` hangs (use `-d cwd`) · stale/duplicate aliases require a proven
 target mapping; never follow them outside scope.
