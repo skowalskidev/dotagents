@@ -53,13 +53,15 @@ ID_FILE="${AGENT_IDENTITY_FILE:-$HOME/.agents/identity.local.json}"
 WORK_EMAIL=""; WORK_LOGINS=""; PERSONAL_EMAIL=""; WORK_PROJECTS_RE=""; PERSONAL_PROJECT=""
 if [ -f "$ID_FILE" ] && command -v jq >/dev/null 2>&1; then
   # One jq start for all five; each falls back alone, so one odd field never empties the others.
+  # Each is one line: a line break inside a value would hand every later one the wrong text and let a crossing pass.
   # Work logins come last: workEmail plus the optional workClaudeLogins list, one per line.
   # Project ids form a regex alternation, longest first so a prefix can't shadow a longer id.
   {
     IFS= read -r WORK_EMAIL; IFS= read -r PERSONAL_EMAIL; IFS= read -r WORK_PROJECTS_RE; IFS= read -r PERSONAL_PROJECT
     WORK_LOGINS="$(cat)"
-  } < <(jq -r '(try (.workEmail // "" | tostring) catch ""), (try (.personalEmail // "" | tostring) catch ""),
-      (try ((.workCloudProjects // []) | sort_by(-length) | join("|")) catch ""), (try (.personalCloudProject // "" | tostring) catch ""),
+  } < <(jq -r 'def line: gsub("\n"; "");
+      (try (.workEmail // "" | tostring | line) catch ""), (try (.personalEmail // "" | tostring | line) catch ""),
+      (try ((.workCloudProjects // []) | sort_by(-length) | join("|") | line) catch ""), (try (.personalCloudProject // "" | tostring | line) catch ""),
       (try (([.workEmail // empty] + (.workClaudeLogins // [])) | map(select(length > 0)) | unique | .[]) catch empty)' "$ID_FILE" 2>/dev/null)
 fi
 
