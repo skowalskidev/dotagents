@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
-"""Set up, check and back up the config database of a profile. Guide: references/config-database.md
+"""Set up and check the config database of a profile. Guide: references/config-database.md
 
   config_db_setup.py setup <profile> [--project NAME] [--org NAME] [--region CODE] [--login name:level ...]
         one browser sign-in to the profile's Supabase account, once; the rest goes by itself: finds the config project or makes
         it, runs the numbered SQL files, makes the logins, writes this machine's connection files. A new machine gets the
         connection from the project's Vault. Safe to run again.
-        --restore <backup.sql> fills the empty database of a new project from a backup, before the logins are made.
         With --host H --owner U [--port 5432] [--db postgres] [--ca FILE] it takes any Postgres and asks for the password once.
-  config_db_setup.py update [profile ...]    after a config update: a backup, then the SQL files that are new
+  config_db_setup.py update [profile ...]    after a config update: the SQL files that are new
   config_db_setup.py keep [profile ...]      put the connection into the project's Vault (set-up and the nightly job do it)
   config_db_setup.py sql <profile>           run the SQL from stdin as the owner; a lasting change is a new numbered file
   config_db_setup.py api <profile> METHOD /v1/path   call Supabase's Management API on the config's own project, JSON body from stdin
@@ -15,14 +14,13 @@
   config_db_setup.py own-logins <profile> <machine> [--on <ssh name>]   logins of its own for one machine, which replace the shared ones there
   config_db_setup.py retire-shared <profile>   stop the shared logins, once every machine has its own
   config_db_setup.py check [profile ...]     one line per part: PASS, FAIL with what to do, or SKIP with the reason
-  config_db_setup.py backup [profile ...]    a dump of the rows into ~/.local/state/agents/config-db/<profile>/backup
 
 Levels for --login: worker, lead, orchestrator, human (the hook that writes the human's words), cleanup.
 The account's key (<profile>.key) and all passwords, the owner's too, stay in this machine's private folder (mode 600), so that
 agents change the database without a human. They reach a program through its environment, and are never shown or put on a
 command line. The database gets only a SCRAM verifier of the logins made here.
 """
-# mainstream: Supabase CLI `db push` + psql + pg_dump, https://supabase.com/docs/guides/deployment/database-migrations
+# mainstream: Supabase CLI `db push` + psql, https://supabase.com/docs/guides/deployment/database-migrations
 import argparse
 import base64
 import configparser
@@ -61,7 +59,6 @@ GROUPS = {"worker": "config_agent", "lead": "config_agent", "orchestrator": "con
 HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]*")
 USER = re.compile(r"[a-z][a-z0-9_]*(\.[a-z0-9]+)?")
 LOCAL = {"localhost", "127.0.0.1"}
-BACKUPS_KEPT, BACKUP_FRESH_S = 7, 26 * 3600
 TOKENS = "https://supabase.com/dashboard/account/tokens"
 SIZE_ALARM = 300_000_000  # bytes, of the 500 MB of the free plan
 TRAFFIC_ALARM = 1_300_000_000  # bytes a machine reads in a month: three of them stay under the 5 GB of the free plan
@@ -358,11 +355,6 @@ def build(args, wanted, section, password):
     if elsewhere:
         print(f"config-db: {', '.join(elsewhere)} already had a password on another machine. Copy pgpass from there, or run "
               "this again with --new-passwords, which locks the other machine out until it gets the new file.")
-    if config_home.is_home()[0] and not backups(args.profile):  # or the check below fails on a set-up that went well, and it is run again
-        try:
-            backup(args.profile)
-        except (Stop, db.Away, db.Refused, ValueError, KeyError) as why:
-            print(f"config-db: no first backup: {why}")
     if config_home.is_home()[0] and account.key(args.profile):
         print("config-db: the connection " + ("went to" if keep(args.profile) else "is in") + " the project's Vault")
     return check([args.profile])
@@ -422,20 +414,8 @@ def retire_shared(profile):
     print(f"config-db: {profile}: {len(set(names) & set(there))} shared logins stopped")
 
 
-def put_back(section, owner, password, backup_file):
-    """A backup into the database the SQL files just made, before any login: the backup lists the logins itself, and one made first would
-    stand in its way. All or nothing, and never over rows that are there."""
-    if as_owner(section, owner, password, "select count(*) from config.agent") != "0":
-        raise Stop("--restore fills an empty database only, and this one has rows. Nothing was changed")
-    text = backup_file.read_text(encoding="utf-8")
-    if "PostgreSQL database dump complete" not in text:
-        raise Stop(f"--restore: {backup_file} is no whole backup")
-    as_owner(section, owner, password, "begin;\n" + text + "\ncommit;", RESTORE_S)
-    print(f"config-db: {backup_file.name} is back in the database")
-
-
 def update(profile):
-    """True when the database got SQL files it did not have. A backup comes first; the files ran on an empty database before they landed."""
+    """True when the database got SQL files it did not have. The files ran on an empty database before they landed."""
     with open(db.private(db.waiting_room(profile), "update") / "lock", "w") as lock:  # sessions that start together ask together
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
@@ -446,7 +426,6 @@ def update(profile):
         who = owner_word(profile)
         if not who:
             raise Stop(f"{profile} has new SQL files and no owner's password here: config_db_setup.py setup {profile}")
-        backup(profile)
         run_files(*who)
         part_same(profile)
         return True
@@ -687,31 +666,6 @@ def part_clock(profile):
     expect(abs(off) < CLOCK_OFF_S + (time.time() - start) / 2, f"this machine's clock is {off:.0f} s off the database's: switch on network time")
 
 
-def backups(profile):
-    return sorted((db.waiting_room(profile) / "backup").glob("*.sql"))
-
-
-def part_backup(profile):
-    if not backups(profile) and not config_home.is_home()[0]:
-        raise Skip("the home machine keeps the backups")
-    expect(backups(profile), "none yet: config_db_setup.py backup")
-    age = time.time() - backups(profile)[-1].stat().st_mtime
-    expect(age < BACKUP_FRESH_S, f"the newest is {age / 3600:.0f} h old: config_db_setup.py backup")
-
-
-def part_restore(profile):
-    if not backups(profile):
-        raise Skip("no backup to try")
-    try:
-        with cs.empty_database(wait_s=0) as run:  # a check never waits for a test
-            cs.build(run, cs.files_in(cs.ROOT))
-            done = run(backups(profile)[-1].read_text(encoding="utf-8"), "--single-transaction")
-            expect(done.returncode == 0, "the newest backup does not load: " + " ".join(done.stderr.split())[-300:])
-            expect(run("select count(*) from config.agent", "-At").stdout.strip() != "0", "the newest backup is empty")
-    except cs.CannotRun as why:
-        raise Skip(str(why))
-
-
 def check(names=()):
     def line(part, test, *args):
         try:
@@ -739,7 +693,7 @@ def check(names=()):
                  ("agents can change the database without a human", part_owner), ("a new machine finds the connection in the Vault", part_kept),
                  ("nobody else is in its organization", part_alone),
                  ("the key opens this project alone", part_key), ("public roles reach nothing", part_public), ("no write is waiting or refused", part_waiting),
-                 ("it has room", part_size), ("its traffic is small", part_traffic), ("the clocks agree", part_clock), ("backup is under 26 h old", part_backup), ("the backup loads into an empty database", part_restore)]
+                 ("it has room", part_size), ("its traffic is small", part_traffic), ("the clocks agree", part_clock)]
         failed += sum(line(f"{profile}: {part}", test, profile) for part, test in parts)
     if bases:
         import orchestrator_log
@@ -748,23 +702,7 @@ def check(names=()):
     return 1 if failed else 0
 
 
-# --- backup -----------------------------------------------------------------------------------------------------------
-
-def backup(profile):
-    section, names = everyone(profile)
-    tool = Path(db.psql_path()).with_name("pg_dump")
-    done = subprocess.run([str(tool), "-w", "--data-only", "--schema=config", "--no-owner", "--enable-row-security",
-                           f"service={profile} port={session_port(section['port'])}"], capture_output=True, text=True, timeout=300,
-                          env=clean_env(PGSERVICEFILE=str(db.files() / "pg_service.conf"), PGPASSFILE=str(db.files() / "pgpass")))
-    if done.returncode or "PostgreSQL database dump complete" not in done.stdout:
-        raise Stop("no backup made: " + " ".join(done.stderr.split())[-300:])
-    place = db.private(db.waiting_room(profile), "backup")
-    path = place / time.strftime("%Y%m%dT%H%M%SZ.sql", time.gmtime())
-    atomic_file.write_text(path, done.stdout, mode=0o600)
-    for old in backups(profile)[:-BACKUPS_KEPT]:
-        old.unlink()
-    print(f"config-db: {profile} backed up to {path}")
-
+# --- the night --------------------------------------------------------------------------------------------------------
 
 def tidy(profile):
     """How many old rows left the database for a file: tasks finished 90 days ago that answer no ask, messages 30 days after they were sent, older versions of an item 30 days after they were written.
@@ -791,31 +729,29 @@ def tidy(profile):
 
 
 def nightly():
-    """One dump of each database this machine has, then its old rows go to a file, for the nightly job: a line for its log and one
-    `config-backup` row."""
-    made, tidied, failed, more = 0, 0, [], []
+    """The old rows of each database this machine has go to a file, for the nightly job: a line for its log and one `config-tidy` row."""
+    seen, tidied, failed, more = 0, 0, [], []
     for profile in [p for p in boundaries.profiles() if p in services()]:
         try:
             word = account.key(profile) if config_home.is_home()[0] else ""
             if word and account.awake(word, ref_of(profile), wait=False):
                 more.append(f"{profile} was paused and wakes up")
                 continue
-            backup(profile)
-            made += 1
             tidied += tidy(profile)
+            seen += 1
             if word:
                 more += [f"{profile} got new SQL files"] if update(profile) else []
                 more += [f"{profile}'s new connection to its Vault"] if keep(profile) else []
-        except Exception as why:  # one profile's fault never costs the other its backup
+        except Exception as why:  # one profile's fault never costs the other its turn
             failed.append(f"{profile}: {' '.join(str(why).split())[:200] or type(why).__name__}")
-    if not made and not failed:
+    if not seen and not failed and not more:
         return "no database on this machine"
     try:
-        orchestrator_log._append([{"t": "config-backup", "epoch": time.time(), "made": made, "tidied": tidied, "failed": len(failed)}],
+        orchestrator_log._append([{"t": "config-tidy", "epoch": time.time(), "databases": seen, "tidied": tidied, "failed": len(failed)}],
                                  os.environ.get("AGENT_ORCHESTRATOR_LOG") or orchestrator_log.log_path())
     except OSError:
-        pass  # the row is a count, the files are the backup
-    return f"{made} made, {tidied} old rows moved to a file" + "".join(", " + m for m in more) + ("; FAILED " + "; ".join(failed) if failed else "")
+        pass  # the row is a count
+    return f"{seen} looked after, {tidied} old rows moved to a file" + "".join(", " + m for m in more) + ("; FAILED " + "; ".join(failed) if failed else "")
 
 
 def main(argv=None):
@@ -833,8 +769,7 @@ def main(argv=None):
     one.add_argument("--ca")
     one.add_argument("--login", action="append", metavar="name:level")
     one.add_argument("--new-passwords", action="store_true")
-    one.add_argument("--restore", metavar="backup.sql")
-    for word in ("check", "backup", "update", "keep"):
+    for word in ("check", "update", "keep"):
         commands.add_parser(word).add_argument("profiles", nargs="*")
     for word in ("sql", "key"):
         commands.add_parser(word).add_argument("profile")
@@ -879,9 +814,7 @@ def main(argv=None):
             print(as_owner(*who, sys.stdin.read()))
             return 0
         for profile in args.profiles or [p for p in mine if p in services()]:
-            if args.command == "backup":
-                backup(profile)
-            elif args.command == "update":
+            if args.command == "update":
                 print(f"config-db: {profile} " + ("got its new SQL files" if update(profile) else "has every SQL file"))
             else:
                 print(f"config-db: the connection of {profile} " + ("went to" if keep(profile) else "is in") + " its Vault")

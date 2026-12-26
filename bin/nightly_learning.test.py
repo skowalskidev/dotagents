@@ -52,7 +52,7 @@ def real_night_line():
     try:
         for name, calls in names.items():
             sys.modules[name] = types.SimpleNamespace(**{call: (lambda *a, said=f"{name}.{call}": said) for call in calls})
-        line = nl.database_backup()
+        line = nl.database_night()
         missing = [f"{n}.{c}" for n, calls in names.items() for c in calls if f"{n}.{c}" not in line]
         assert not missing, f"the night line lost {missing}: {line}"
     finally:
@@ -63,7 +63,7 @@ def real_night_line():
 
 
 real_night_line()
-nl.database_backup = lambda: "stub"  # the real one reaches the live databases
+nl.database_night = lambda: "stub"  # the real one reaches the live databases
 real_refusals, nl.refusals = nl.refusals, lambda: "stub"  # the real one reads this host's event log
 FAILS = []
 
@@ -267,7 +267,7 @@ nl.noticed_kpi = lambda: "stub"
 nl.orchestrator_kpi = lambda: "stub"
 nl.day_kpi = lambda: "stub"
 nl.rules_kpi = lambda: "stub"  # the real one reads this host's chats and asks a model
-nl.database_backup = lambda: "stub"  # the real one reaches the live databases
+nl.database_night = lambda: "stub"  # the real one reaches the live databases
 real_refusals, nl.refusals = nl.refusals, lambda: "stub"  # the real one reads this host's event log
 sl = nl._session_learning()
 sl.STORE = R / ".agents/state/session-learning"

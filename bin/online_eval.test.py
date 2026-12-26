@@ -588,7 +588,7 @@ class Nightly(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("nightly_under_test", HERE / "nightly_learning.py")
         nightly = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(nightly)
-        others = [n for n in dir(nightly) if n.endswith("_kpi") and n != "rules_kpi"] + ["database_backup", "refusals", "cleanup"]
+        others = [n for n in dir(nightly) if n.endswith("_kpi") and n != "rules_kpi"] + ["database_night", "refusals", "cleanup"]
         patches = [mock.patch.object(nightly, n, return_value="stub") for n in others]
         patches += [mock.patch.object(nightly, "learn", return_value=0), mock.patch.object(herdr_update, "scheduled", return_value={}),
                     mock.patch.object(deps_update, "nightly", return_value=""), mock.patch.object(usage_history, "nightly", return_value=""),

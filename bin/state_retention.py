@@ -295,14 +295,26 @@ def compact_decisions(root: Path, dry: bool = False) -> dict:
     if not path.is_file():
         return {}
     dl = _load("_decision_ledger", "decision_ledger.py")
+    if dl.record_sync.is_shared(root):  # the database keeps every line, only what a reader needs stays in the read buffer
+        return {"trimmed": 0 if dry else dl.record_sync.trim(root, "decisions")}
     before = path.stat().st_size
     with dl.store_lock(root):  # the lock decision_ledger.append takes, so no append lands mid-rewrite
         return _compact_decisions(root, path, dl, before, dry)
 
 
-def _compact_decisions(root: Path, path: Path, dl, before: int, dry: bool) -> dict:
-    lines = dl.record_sync.lines(root, "decisions")
-    state = dl.replay(root)
+def decisions_kept(root, rows):
+    """Of [(machine, place, line)] what a reader still needs. An order of another machine is only read there, for 30 days."""
+    dl = _load("_decision_ledger", "decision_ledger.py")
+    mine = [row for row in rows if not row[0]]
+    with tempfile.TemporaryDirectory() as probe:
+        (Path(probe) / ".context").mkdir()
+        (Path(probe) / dl.STORE).write_text("".join(row[2] + "\n" for row in mine), encoding="utf-8")
+        stays = set(_split_decisions([row[2] for row in mine], dl.replay(Path(probe), source_root=root))[0])
+    return [row for row in rows if (now() - _stamp(str(json.loads(row[2]).get("ts", ""))) < 30 * DAY if row[0] else row[2] in stays)]
+
+
+def _split_decisions(lines, state):
+    """(lines that stay, lines for the archive, the ids that must read the same afterwards)."""
     t = now()
     keep_ids = set()
     has_policy = any(d.get("kind") == "standing" and d.get("action") in ("merge", "hold") for d in state.values())
@@ -327,6 +339,12 @@ def _compact_decisions(root: Path, path: Path, dl, before: int, dry: bool) -> di
             out.append(line)
         else:
             gone.append(line)
+    return out, gone, keep_ids
+
+
+def _compact_decisions(root: Path, path: Path, dl, before: int, dry: bool) -> dict:
+    state = dl.replay(root)
+    out, gone, keep_ids = _split_decisions(dl.record_sync.lines(root, "decisions"), state)
     if not gone:
         return {"bytes": before, "archived": 0}
     probe = Path(tempfile.mkdtemp(prefix=".decisions-probe.", dir=str(path.parent)))  # own name: never shared
@@ -1338,28 +1356,26 @@ def compact_obligations(root: Path, dry: bool = False) -> dict:
         return {}
     ob = _load("_obligations", "obligations.py")
     import record_sync
+    if record_sync.is_shared(root):  # the database keeps every line, only what a reader needs stays in the read buffer
+        return {"trimmed": 0 if dry else record_sync.trim(root, "obligations")}
     before = path.stat().st_size
-    with ob.store_lock(root), record_sync.others_held(root) as others:  # the lock store_add appends under, so no row lands mid-rewrite
+    with ob.store_lock(root):  # the lock store_add appends under, so no row lands mid-rewrite
         lines = record_sync.lines(root, "obligations")
-        items, overrides = ob.store_state(root, others)
+        items, overrides = ob.store_state(root)
         if not items and any(record_sync.row_of(line) for line in lines):
             return {"bytes": before, "archived": 0, "skipped": "the record gave no row"}  # an empty reading would archive what is open
         open_before = {k: o["state"] for k, o in items.items() if o["state"] in ("open", "blocked")}
         out, gone = _split(lines, items, overrides, now())
-        # Both files by one rule at one time: an open row of another machine whose close here went to the archive would open again.
-        stays = set(_split([row[2] for row in others], items, overrides, now())[0])
-        kept = [row for row in others if row[2] in stays]
-        if not gone and len(kept) == len(others):
+        if not gone:
             return {"bytes": before, "archived": 0}
         probe = Path(tempfile.mkdtemp(prefix=".obligations-probe.", dir=str(root / ".context")))  # own name
         (probe / ".context").mkdir()
         (probe / ".context" / "obligations.jsonl").write_text("".join(x + "\n" for x in out), encoding="utf-8")
-        after_items, _ = ob.store_state(probe, kept)
+        after_items, _ = ob.store_state(probe)
         shutil.rmtree(probe, ignore_errors=True)
         if {k: o["state"] for k, o in after_items.items() if o["state"] in ("open", "blocked")} != open_before:
             return {"bytes": before, "archived": 0, "skipped": "replay differs"}
         if not dry:
-            others[:] = kept
             archive_append(root, "obligations", "".join(x + "\n" for x in gone))
             atomic_file.write_text(path, "".join(x + "\n" for x in out), encoding="utf-8")
         return {"bytes": before, "archived": len(gone), "kept": len(out)}
@@ -1388,7 +1404,7 @@ def _split(lines, items, overrides, t):
 
 
 def obligations_kept(rows):
-    """Of [(machine, place, line)] of a whole record, in the order written, what a cache needs: the same rule as the compaction."""
+    """Of [(machine, place, line)] of a whole record, in the order written, what a reader needs: the same rule as the compaction."""
     ob = _load("_obligations", "obligations.py")
     items, overrides = ob.state_of(ob.placed([(machine, json.loads(line)) for machine, _, line in rows]))
     stays = set(_split([row[2] for row in rows], items, overrides, now())[0])

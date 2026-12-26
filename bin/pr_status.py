@@ -2408,11 +2408,14 @@ def cached_projection(snapshot, saved, *, live, changed=()):
 
 
 def ledger_positions(roots):
-    import decision_ledger, obligations, stat
+    import decision_ledger, obligations, record_sync, stat
     positions = []
     for root in roots:
         for kind, path in (('decisions', Path(root)/decision_ledger.STORE), ('asks', obligations.ledger_path(root))):
             row = dict(root=str(root), path=str(path), kind=kind, inode=None, size=0)
+            if kind == 'decisions':  # lines, not bytes: they stand in the config database, not in one file
+                positions.append(dict(row, size=record_sync.count(root, 'decisions')))
+                continue
             try:
                 if not stat.S_ISREG(path.stat().st_mode):
                     raise OSError('ledger is not a regular file')
@@ -2431,7 +2434,7 @@ def local_changes_since_save(root, saved, snapshot):
     """Only bytes appended after the pre-projection cursors; no clock or projection replay."""
     if not saved:
         return set()
-    import decision_ledger, obligations
+    import decision_ledger, obligations, record_sync
     authority = saved if saved.get('phase') == 'complete' else saved.get('last_complete', saved)
     facts = authority['facts']
     wanted = {str(pr['number']) for pr in snapshot['prs']}
@@ -2446,7 +2449,19 @@ def local_changes_since_save(root, saved, snapshot):
         if position.get('error'):
             return all_changed
         path = Path(position['path'])
+        source = Path(position['root'])
         try:
+            if position['kind'] == 'decisions':
+                if record_sync.count(source, 'decisions') < position['size']:
+                    return all_changed
+                rows = decision_ledger.signed_rows(source, ('decision', 'bind', 'cancel', 'rearm', 'standing',
+                                                          'standing-end'), after=position['size'], strict=True)
+                for row in rows:
+                    if row.get('t') == 'decision' and row.get('action') not in decision_ledger.ACTIONS:
+                        return all_changed
+                    number = str(row.get('pr') or row.get('target') or '')
+                    changed.update({number} if number in wanted else all_changed)
+                continue
             with path.open('rb') as stream:
                 st = os.fstat(stream.fileno())
                 if position['inode'] is not None and (st.st_ino != position['inode'] or st.st_size < position['size']):
@@ -2456,32 +2471,22 @@ def local_changes_since_save(root, saved, snapshot):
                 text = stream.read().decode('utf-8')
             if not text:
                 continue
-            source = Path(position['root'])
-            if position['kind'] == 'decisions':
-                rows = decision_ledger.signed_rows(source, ('decision', 'bind', 'cancel', 'rearm', 'standing',
-                                                          'standing-end'), offset=offset, strict=True)
-                for row in rows:
-                    if row.get('t') == 'decision' and row.get('action') not in decision_ledger.ACTIONS:
-                        return all_changed
-                    number = str(row.get('pr') or row.get('target') or '')
-                    changed.update({number} if number in wanted else all_changed)
-            else:
-                asks = obligations.ledger_asks(text)
-                if not asks and text.strip() and ('· ask ·' in text or not text.lstrip().startswith('## ')):
-                    return all_changed
-                for _, _, ask in asks:
-                    refs = obligations.user_pr_refs(ask, source) & wanted
-                    normalized = ask.casefold().strip()
-                    table_question = bool(re.fullmatch(
-                        r'(?:(?:ok(?:ay)?|so|hey|please)[, ]+)*show my (?:q and as|q&as?|questions(?: and answers)?|answers|prs|status)[.!?]*',
-                        normalized))
-                    if (obligations.question_only(ask) or table_question) and normalized not in replies:
-                        continue
-                    answer = any(word.startswith(normalized+' ') or word == normalized for word in replies)
-                    control = decision_ledger.DECISION_WORDS.search(ask)
-                    feedback = re.search(r'\b(?:change|fix|revise|remove|add|instead|wrong|broken|prefer|choose)\b', ask, re.I)
-                    if control or answer or (not obligations.question_only(ask) and (refs or feedback)):
-                        changed.update(refs or all_changed)
+            asks = obligations.ledger_asks(text)
+            if not asks and text.strip() and ('· ask ·' in text or not text.lstrip().startswith('## ')):
+                return all_changed
+            for _, _, ask in asks:
+                refs = obligations.user_pr_refs(ask, source) & wanted
+                normalized = ask.casefold().strip()
+                table_question = bool(re.fullmatch(
+                    r'(?:(?:ok(?:ay)?|so|hey|please)[, ]+)*show my (?:q and as|q&as?|questions(?: and answers)?|answers|prs|status)[.!?]*',
+                    normalized))
+                if (obligations.question_only(ask) or table_question) and normalized not in replies:
+                    continue
+                answer = any(word.startswith(normalized+' ') or word == normalized for word in replies)
+                control = decision_ledger.DECISION_WORDS.search(ask)
+                feedback = re.search(r'\b(?:change|fix|revise|remove|add|instead|wrong|broken|prefer|choose)\b', ask, re.I)
+                if control or answer or (not obligations.question_only(ask) and (refs or feedback)):
+                    changed.update(refs or all_changed)
         except FileNotFoundError:
             if position['inode'] is not None:
                 return all_changed

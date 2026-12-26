@@ -45,7 +45,7 @@ GOOD = {  # check: (an answer with nothing wrong, one with something wrong, its 
     "logins": ({"logins": [{"what": "a", "ends": "2027-01-26T00:00:00Z"}, {"what": "b", "ends": None}], "lost": []},
                {"logins": [{"what": "a", "ends": "2027-01-20T00:00:00Z"}], "lost": ["tailscale: OSError"]}, ["soon"]),
     "current": ("config abc (0 behind origin/main) · role worker", "config abc (7 behind origin/main) · role worker", ["behind"]),
-    "database": ("PASS  psql is installed\nconfig-db: OK", "FAIL  me: backup is under 26 h old: none yet\nconfig-db: 1 to fix", ["me:backup is under 26 h old"]),
+    "database": ("PASS  psql is installed\nconfig-db: OK", "FAIL  me: it has room: it holds 301 MB\nconfig-db: 1 to fix", ["me:it has room"]),
 }
 
 
@@ -207,12 +207,12 @@ class Acts(Case):
             self.assertEqual([k for k, _ in cc.keys()], [".config/agents/connectors/open.key"])
 
     def test_a_known_repair_runs_once_and_is_read_again(self):
-        found = {"b": {"text": "me: backup is under 26 h old: none yet", "since": NOW - 7200}}
+        found = {"b": {"text": "me: the database is what the SQL files make: no", "since": NOW - 7200}}
         with mock.patch.object(cc.subprocess, "run", return_value=mock.Mock(returncode=0)) as ran, mock.patch.object(cc, "look", return_value=("ok", [], "")):
             cc.state().mkdir(parents=True)
             after = {"database": {"state": "red", "found": dict(found), "why": ""}}
             self.assertEqual(cc.repair(after, NOW), [("database", 0)])
-            self.assertEqual((after["database"]["state"], after["database"]["found"], ran.call_args.args[0][1:]), ("ok", {}, [str(cc.BIN / "config_db_setup.py"), "backup"]))
+            self.assertEqual((after["database"]["state"], after["database"]["found"], ran.call_args.args[0][1:]), ("ok", {}, [str(cc.BIN / "config_db_setup.py"), "update"]))
             self.assertEqual(cc.repair({"database": {"state": "red", "found": dict(found), "why": ""}}, NOW + 3600), [], "again after 6 h")
             self.assertEqual(cc.repair({"database": {"state": "red", "found": {"b": {**found["b"], "since": NOW + 90000}}, "why": ""}}, NOW + 90000), [], "a first reading repairs nothing")
 
@@ -271,10 +271,10 @@ class ListedCommands(Case):
         self.assertEqual({n: (c[1] or [None])[:2] for n, c in cc.CHECKS.items()}, {
             "parts": ["config_health.py", "open"], "stale-tasks": ["supervisor.py", "kpi"], "disk": [None],
             "timers": ["session-reaper.py", "timer-state"],
-            "current": ["settings_split.py", "version"], "backup": [None], "leftovers": ["obligations.py", "dropped"], "roles": [None], "agents": [None], "node": [None], "night-run": ["nightly_learning.py", "status"],
+            "current": ["settings_split.py", "version"], "leftovers": ["obligations.py", "dropped"], "roles": [None], "agents": [None], "node": [None], "night-run": ["nightly_learning.py", "status"],
             "outcomes": ["outcome_verification.py", "due"], "machines": ["machine_health.py", "status"],
             "landing": ["config_land_queue.py", "waiting"], "logins": ["login_ends.py", "list"], "database": ["config_db_setup.py", "check"], "refused": [None], "failed": [None], "keys": [None]})
-        self.assertEqual({tuple(c) for _, _, c, _ in cc.REPAIRS}, {("config_db_setup.py", "backup"), ("config_db_setup.py", "update"), ("settings_split.py", "activate")})
+        self.assertEqual({tuple(c) for _, _, c, _ in cc.REPAIRS}, {("config_db_setup.py", "update"), ("settings_split.py", "activate")})
 
     @unittest.skipUnless(sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").exists(), "needs macOS sandbox-exec")
     def test_the_real_commands_answer_with_every_other_write_forbidden(self):

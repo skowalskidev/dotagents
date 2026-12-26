@@ -624,8 +624,7 @@ def replay(root: Path, *, source_root=None, lost_notices=None) -> dict:
     if _HOOK_READS is None or lost_notices is not None:
         return _replay(root, source_root=source_root, lost_notices=lost_notices)
     try:
-        stat = (root/STORE).stat()
-        key = (str(root), str(source_root), stat.st_ino, stat.st_size, stat.st_mtime_ns)
+        key = (str(root), str(source_root), record_sync.mark(root, "decisions"))
     except OSError:
         return {}
     if key not in _HOOK_READS:
@@ -1800,10 +1799,10 @@ def refusals() -> dict:
     return weeks
 
 
-def signed_rows(root: Path, kinds: tuple, *, offset=0, strict=False) -> list:
-    """This ledger's own lines of these kinds, forged ones left out."""
+def signed_rows(root: Path, kinds: tuple, *, after=0, strict=False) -> list:
+    """This ledger's own lines of these kinds, forged ones left out; with `after` those behind that many lines."""
     try:
-        lines = record_sync.lines(root, "decisions", offset=offset)
+        lines = record_sync.lines(root, "decisions")[after:]
     except OSError:
         if strict:
             raise
@@ -3723,9 +3722,7 @@ def capture_intake(root, payload):
         # first worker creates its summary. Only a live or queued referent needs clarification.
         try:
             marker = json.loads((directory/"unbound").read_text())
-            journal = root/STORE
-            size = journal.stat().st_size if journal.exists() else 0
-            if marker==[size,False] and not any(p.name.endswith(".json") for p in directory.iterdir()):
+            if marker==[record_sync.count(root, "decisions"),False] and not any(p.name.endswith(".json") for p in directory.iterdir()):
                 return
         except (FileNotFoundError, ValueError):
             if not (root/STORE).exists() and not directory.exists():
@@ -3929,8 +3926,7 @@ def main(argv: list) -> int:
                 sid = str(payload.get("session_id") or "")
                 follow_queue(root,sid,prs,deadline)
                 lost = []
-                journal = root/STORE
-                state_size = journal.stat().st_size if journal.exists() else 0
+                state_size = record_sync.count(root, "decisions")
                 state = replay(root, lost_notices=lost)
                 directory = root/".context"/"decision-intake"
                 if directory.is_dir():

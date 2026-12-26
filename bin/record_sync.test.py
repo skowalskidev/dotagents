@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""bin/record_sync.py on a real empty Postgres: each machine's lines go in once, a lost file comes back whole, and nothing waits."""
+"""bin/record_sync.py on a real empty Postgres: each machine's lines go in once and stand there alone, and nobody waits."""
 import ast
 import concurrent.futures
 import contextlib
@@ -156,40 +156,64 @@ class Sync(base.Real):
         return rs.whole_lines(rs.path_of(self.sides[machine], store))
 
     def run_on(self, machine):
-        with self.on(machine):
+        with self.reading(machine):
             return rs.run(self.sides[machine], "personal")
 
-    def check(self, machine):
-        with self.on(machine):
-            return rs.check(self.sides[machine], "personal")
+    def left(self, machine):
+        with self.reading(machine):
+            return rs.waiting(self.sides[machine], "personal")
 
-    def test_every_machine_sends_its_lines_once_and_none_gets_anothers(self):
+    def seen(self, machine, store="obligations"):
+        """This machine's own lines, as a program reads them."""
+        with self.reading(machine):
+            return rs.lines(self.sides[machine], store)
+
+    def test_every_machine_sends_its_lines_once_and_the_database_alone_holds_them(self):
         said = '{"t": "decision", "quote": "it\'s \\"done\\", 100% ünd $$", "sig": "s1"}'
-        mine = ['{"id": "a", "owner": "t17"}', '{"id": "b", "owner": "t17"}', '{"note": "password: hunter2"}']
+        now = time.time()
+        mine = [json.dumps(dict(t="open", id=i, owner="t17", ts=now)) for i in "ab"] + ['{"note": "password: hunter2"}']
         self.write("one", "decisions", said)
         self.write("one", "obligations", *mine)
-        self.assertEqual(self.run_on("one"), {"decisions": (1, 0), "obligations": (2, 0)})
-        self.assertEqual(self.run_on("one"), {"decisions": (0, 0), "obligations": (0, 0)})
-        # `t17` is another terminal on the other machine: the first machine's rows never stand in its files.
-        self.write("two", "obligations", '{"id": "c", "owner": "t17"}')
-        self.assertEqual(self.run_on("two"), {"decisions": (0, 0), "obligations": (1, 0)})
-        self.assertEqual((self.lines("two", "decisions"), self.lines("two", "obligations")), ([], ['{"id": "c", "owner": "t17"}']))
-        self.run_on("one")
-        self.assertEqual((self.lines("one", "decisions"), self.lines("one", "obligations")), ([said], mine))
-        self.assertEqual((self.check("one"), self.check("two")["obligations"]), ({"decisions": (1, 0, 0), "obligations": (2, 0, 0)}, (1, 0, 0)))
-        # The compaction moves old lines to its archive and writes the file anew: nothing comes back, and a new line still goes out.
-        keep.archive_append(self.sides["one"], "obligations", mine[0] + "\n" + mine[2] + "\n")
-        rs.path_of(self.sides["one"], "obligations").write_text('{"id": "b", "owner": "t17"}\n{"id": "d"}\n')
-        self.assertEqual(self.run_on("one")["obligations"], (1, 0))
-        self.assertEqual(self.check("one")["obligations"], (2, 0, 0))
+        self.assertEqual(self.seen("one"), mine)  # before it is sent
+        self.assertEqual(self.run_on("one"), {"decisions": 1, "obligations": 2})
+        self.assertEqual((self.lines("one", "decisions"), self.lines("one", "obligations")), ([], mine[2:]), "a line that is in the database stands in no file")
+        self.assertEqual((self.seen("one", "decisions"), self.seen("one")), ([said], mine))
+        self.assertEqual(self.run_on("one"), {"decisions": 0, "obligations": 0})
+        # `t17` is another terminal on the other machine: the first machine's rows are never read as its own.
+        other = json.dumps(dict(t="open", id="c", owner="t17", ts=now))
+        self.write("two", "obligations", other)
+        self.assertEqual(self.run_on("two"), {"decisions": 0, "obligations": 1})
+        self.assertEqual((self.seen("two", "decisions"), self.seen("two")), ([], [other]))
+        self.assertEqual(self.left("one"), {"decisions": 0, "obligations": 0})
         # Half a line, from a writer that was stopped, goes out once it is whole.
         with rs.path_of(self.sides["two"], "obligations").open("a") as stream:
             stream.write('{"id": "e"')
-        self.assertEqual(self.run_on("two")["obligations"], (0, 0))
+        self.assertEqual(self.run_on("two")["obligations"], 0)
         self.write("two", "obligations", "}")
-        self.assertEqual(self.check("two")["obligations"], (1, 1, 0))
-        self.assertEqual(self.run_on("two")["obligations"], (1, 0))
-        self.assertEqual(self.check("two")["obligations"], (2, 0, 0))
+        self.assertEqual((self.left("two")["obligations"], self.run_on("two")["obligations"], self.left("two")["obligations"]), (1, 1, 0))
+
+    def test_a_line_leaves_the_file_only_when_it_can_be_read_from_the_database(self):
+        self.opened("one", "p1")
+        with self.reading("one"), mock.patch.object(rs, "fetch", return_value="away"):
+            self.assertEqual(rs.run(self.sides["one"], "personal")["obligations"], 1)
+        self.assertEqual(len(self.lines("one", "obligations")), 1)
+        real = rs.fetch
+
+        def slow(root, *more):  # another program writes between the sending and the emptying
+            self.opened("one", "p2")
+            return real(root, *more)
+        with self.reading("one"), mock.patch.object(rs, "fetch", slow):
+            self.assertEqual(rs.run(self.sides["one"], "personal")["obligations"], 0, "it was there already")
+        self.assertEqual([json.loads(x)["id"] for x in self.lines("one", "obligations")], ["p2"])
+        self.assertEqual(set(self.state("one")), {"p1", "p2"})
+
+    def test_a_record_that_was_never_read_is_not_an_empty_record(self):
+        with self.reading("one"), contextlib.redirect_stderr(io.StringIO()):
+            self.write("one", "decisions")
+            with self.assertRaisesRegex(OSError, "not here yet"):
+                rs.lines(self.sides["one"], "decisions")
+            self.assertEqual(rs.fetch(self.sides["one"]), "")
+            self.assertEqual(rs.lines(self.sides["one"], "decisions"), [])
 
     def reading(self, machine, *shared, wait=True):
         """This process as a program on that machine: the folder shared, its profile known, and nothing asked in the last 5 s."""
@@ -228,7 +252,7 @@ class Sync(base.Real):
         self.assertEqual({k: r["owner"] for k, r in rows.items()}, {"p1": "t17@one", "p2": "t4@one export-page", "p3": "simon", "p4": "t17"})
         self.assertEqual(rows["p2"]["from"], "t9@one shop")
         self.assertEqual([r["id"] for r in ob.ours(rows.values())], ["p4"])
-        self.assertEqual(self.lines("two", "obligations"), [x for x in self.lines("two", "obligations") if '"p4"' in x])  # the file stays this machine's own
+        self.assertEqual([json.loads(x)["id"] for x in self.seen("two")], ["p4"])
         with self.reading("two"):
             root = self.sides["two"]
             self.assertEqual([r["id"] for r in ob.held_rows(root, time.time())], ["p4"])
@@ -337,7 +361,7 @@ class Sync(base.Real):
             self.assertLess(time.monotonic() - at, 2)
             self.assertIn("no answer in 1.0 s", rs.old(self.sides["two"]))
 
-    def test_many_lines_and_a_database_set_back_reach_the_cache_whole(self):
+    def test_many_lines_and_a_database_set_back_reach_the_buffer_whole(self):
         self.filled("two")
         self.write("one", "obligations", *(json.dumps(dict(t="open", id=f"p{i}", ts=time.time(), item="x", owner="t1")) for i in range(1203)))
         self.run_on("one")
@@ -351,26 +375,40 @@ class Sync(base.Real):
             self.assertEqual(rs.fetch(self.sides["two"]), "")
             self.assertEqual(len(ob.store_state(self.sides["two"])[0]), 2)
 
-    def test_what_was_closed_here_long_ago_stays_closed_after_the_compaction_and_a_new_cache(self):
+    def test_what_was_closed_long_ago_leaves_the_buffer_and_opens_nothing_again(self):
         old = time.time() - 20 * 86400
         self.write("one", "obligations", *(json.dumps(dict(t="open", id=i, ts=old, item=i, owner="t1", source="handoff", session="s", pr="")) for i in ("gone", "stays")))
         self.run_on("one")
+        self.filled("two")
         self.write("two", "obligations", json.dumps(dict(t="close", id="gone", ts=old + 60, evidence="#1 merged")))
         self.run_on("two")
-        self.filled("two")
         with self.reading("two"), mock.patch.object(keep, "log", create=True):
             root = self.sides["two"]
             self.assertEqual({k: r["state"] for k, r in ob.store_state(root)[0].items()}, {"gone": "closed", "stays": "open"})
-            with rs.others_held(root) as others:  # as it was before the row was old
-                others.insert(0, ("one", 1, self.lines("one", "obligations")[0]))
-            self.assertEqual(ob.store_state(root)[0]["gone"]["state"], "closed")
-            keep.compact_obligations(root)
-            self.assertEqual((self.lines("two", "obligations"), {k: r["state"] for k, r in ob.store_state(root)[0].items()}), ([], {"stays": "open"}))
-            rs.others_file(*rs.known(str(root)), "obligations").unlink()
+            self.assertEqual((keep.compact_obligations(root), keep.compact_obligations(root)), ({"trimmed": 2}, {"trimmed": 0}))
+            self.assertEqual({k: r["state"] for k, r in ob.store_state(root)[0].items()}, {"stays": "open"})
+            rs.buffer_file(*rs.known(str(root)), "obligations").unlink()
             with rs._cache_lock(*rs.known(str(root))) as seen:
                 del seen["obligations"]
             self.assertEqual(rs.fetch(root), "")
             self.assertEqual({k: r["state"] for k, r in ob.store_state(root)[0].items()}, {"stays": "open"})
+
+    def test_old_orders_leave_the_buffer_and_a_waiting_one_stays(self):
+        home = self.tmp / f"{self.id()}-key"
+        home.mkdir()
+        old = "2026-01-05T10:00:00+00:00"
+        with mock.patch.dict(os.environ, DECISION_LEDGER_HOME=str(home)), self.reading("one"):
+            root = self.sides["one"]
+            for ident, more in (("d1", {}), ("d2", {})):
+                dl.append(root, dict(t="decision", id=ident, action="merge", target="", quote="merge it", session="s", ts=old, **more))
+            dl.append(root, dict(t="cancel", id="d1", ts=old))
+            before = {k: d["status"] for k, d in dl.replay(root).items()}
+            rs.run(root, "personal")
+            self.assertEqual({k: d["status"] for k, d in dl.replay(root).items()}, before)
+            trimmed = keep.compact_decisions(root)["trimmed"]
+            left = {k: d["status"] for k, d in dl.replay(root).items()}
+            self.assertEqual(left, {k: s for k, s in before.items() if s in ("pending", "queued")})
+            self.assertEqual(trimmed > 0, len(left) < len(before))
 
     def test_a_torn_line_takes_no_other_with_it_and_archives_nothing_open(self):
         old = time.time() - 20 * 86400
@@ -381,7 +419,7 @@ class Sync(base.Real):
         with self.on("one"), mock.patch.object(rs, "poke"):
             rs.save(self.sides["one"], "obligations", ['{"t": "note", "id": "next"}'])
         self.assertEqual(self.lines("one", "obligations")[1:], ['{"t": "close", "id": "th', '{"t": "note", "id": "next"}'])
-        self.assertEqual((self.run_on("one")["obligations"], self.check("one")["obligations"]), ((2, 0), (2, 0, 0)), "never sent")
+        self.assertEqual((self.run_on("one")["obligations"], self.lines("one", "obligations")), (2, ['{"t": "close", "id": "th']), "never sent")
         with self.on("one"):
             self.assertEqual(rs.torn(self.sides["one"]), 1)
         self.assertEqual(set(self.state("one")), {"theirs"})
@@ -393,33 +431,7 @@ class Sync(base.Real):
         self.assertEqual({k: r["state"] for k, r in self.state("two").items()}, {"mine": "open", "theirs": "open"})
         with self.reading("two"), mock.patch.object(keep, "log", create=True):
             keep.compact_obligations(self.sides["two"])
-            with mock.patch.object(ob, "store_state", return_value=({}, {})), mock.patch.object(keep, "_load", return_value=ob):
-                self.assertEqual(keep.compact_obligations(self.sides["two"])["archived"], 0, "an empty reading archives nothing")
-        self.assertIn("mine", self.lines("two", "obligations")[0])
-
-    def test_a_line_archived_before_it_went_out_is_sent_and_missed_until_then(self):
-        self.write("one", "obligations", '{"id": "a"}', '{"id": "b"}')
-        keep.archive_append(self.sides["one"], "obligations", '{"id": "a"}\n')
-        rs.path_of(self.sides["one"], "obligations").write_text('{"id": "b"}\n')
-        self.assertEqual(self.check("one")["obligations"], (0, 2, 0))
-        self.assertEqual((self.run_on("one")["obligations"], self.check("one")["obligations"]), ((2, 0), (1, 0, 0)))
-        self.assertEqual(self.run_on("one")["obligations"], (0, 0))
-        keep.archive_append(self.sides["one"], "obligations", '{"id": "c"}\n')
-        self.assertEqual(self.run_on("one")["obligations"], (1, 0))
-        # An archive with a line that is held back is looked at again: the rule may change.
-        keep.archive_append(self.sides["one"], "obligations", '{"note": "password: hunter2"}\n')
-        self.assertEqual(self.run_on("one")["obligations"], (0, 0))
-        with mock.patch.object(rs, "private", return_value=False):
-            self.assertEqual(self.run_on("one")["obligations"], (1, 0))
-
-    def test_an_archived_row_goes_out_before_its_close_in_the_file(self):
-        now = time.time()
-        opened = json.dumps(dict(t="open", id="p", ts=now, item="p", owner="t1", source="handoff", session="s", pr=""))
-        keep.archive_append(self.sides["one"], "obligations", opened + "\n")
-        self.write("one", "obligations", json.dumps(dict(t="close", id="p", ts=now - 3, evidence="#1 merged")))
-        self.run_on("one")
-        self.filled("two")
-        self.assertEqual({k: r["state"] for k, r in self.state("two").items()}, {"p": "closed"})
+        self.assertEqual(set(self.state("two")), {"mine", "theirs"})
 
     def test_of_rows_with_one_id_each_close_ends_the_row_of_its_own_machine(self):
         def row(machine, t, ts, **more):
@@ -449,21 +461,21 @@ class Sync(base.Real):
             stream.write('{"t": "note", "x": "ü'.encode()[:-1] + b"\n")
         self.assertEqual(set(self.state("one")), {"p"})
 
-    def test_a_cut_or_lost_cache_is_noticed_and_loaded_whole(self):
+    def test_a_cut_or_lost_buffer_is_noticed_and_loaded_whole(self):
         for ident in "abc":
             self.opened("one", ident)
         self.run_on("one")
         self.filled("two")
         with self.reading("two"):
             root = self.sides["two"]
-            cache = rs.others_file(*rs.known(str(root)), "obligations")
+            cache = rs.buffer_file(*rs.known(str(root)), "obligations")
             for harm in (lambda: cache.write_text(cache.read_text().splitlines(True)[0]), cache.unlink, lambda: cache.write_text("x\n")):
                 harm()
                 self.assertLess(len(rs.held(root, "obligations")), 3)
                 self.assertIn("not here yet", rs.old(root))
                 self.assertEqual((rs.fetch(root), len(rs.held(root, "obligations")), rs.old(root)), ("", 3, ""))
 
-    def test_a_close_of_a_row_in_this_file_survives_a_new_cache(self):
+    def test_a_close_of_a_row_in_this_file_survives_a_new_buffer(self):
         old = time.time() - 20 * 86400
         self.write("one", "obligations", json.dumps(dict(t="open", id="p1", ts=old, item="p1", owner="t1", source="handoff", session="s", pr="")))
         self.write("two", "obligations", json.dumps(dict(t="close", id="p1", ts=old + 60, evidence="#1 merged")))
@@ -471,7 +483,7 @@ class Sync(base.Real):
         self.run_on("two")
         self.filled("one")
         self.assertEqual(self.state("one")["p1"]["state"], "closed")
-        # A close that names the PR stays as well, and after a lost file the cache is made anew.
+        # A close that names the PR stays as well.
         self.write("one", "obligations", json.dumps(dict(t="open", id="p2", ts=old, item="p2", owner="t1", source="handoff", session="s", pr=7)))
         self.write("two", "obligations", json.dumps(dict(t="close", id="#7", ts=old + 60, evidence="#7 merged")))
         self.run_on("one")
@@ -481,10 +493,6 @@ class Sync(base.Real):
                 del seen["obligations"]
         self.filled("one")
         self.assertEqual(self.state("one")["p2"]["state"], "closed")
-        rs.path_of(self.sides["one"], "obligations").unlink()
-        self.filled("one")
-        self.assertEqual(self.run_on("one")["obligations"], (0, 2))
-        self.filled("one")
         self.assertEqual({r["state"] for r in self.state("one").values()}, {"closed"})
 
     def test_a_refused_line_holds_back_no_other_and_is_told(self):
@@ -500,7 +508,7 @@ class Sync(base.Real):
             with self.assertRaisesRegex(ValueError, "1 lines of obligations were refused"):
                 rs.run(self.sides["one"], "personal")
             self.assertIn("do not reach the config database", rs.old(self.sides["one"]))
-        self.assertEqual((self.check("one")["decisions"], self.check("one")["obligations"]), ((1, 0, 0), (2, 1, 0)))
+        self.assertEqual((self.left("one"), self.lines("one", "obligations")), ({"decisions": 0, "obligations": 1}, ['{"id": "bad"}']))
         self.run_on("one")
         self.filled("one")
         with self.reading("one"):
@@ -536,10 +544,10 @@ class Sync(base.Real):
         first, second = self.sides["one"], both["one"]
         rs.path_of(second, "obligations").write_text(json.dumps(dict(t="open", id="shop", ts=time.time(), item="x", owner="t1")) + "\n")
         with self.reading("one", first):
-            self.assertEqual(rs.nightly(), f"{first.name} the same as the database")
+            self.assertEqual(rs.nightly(), f"{first.name} nothing waits here")
             self.assertEqual(ob.store_state(second)[0].keys(), {"shop"})  # as before: its own file, no network
         with self.reading("one", first, second):
-            self.assertEqual(rs.nightly().count("the same as the database"), 2)
+            self.assertEqual(rs.nightly().count("nothing waits here"), 2)
         with self.reading("two", self.sides["two"], both["two"]):
             for root, ident in ((self.sides["two"], "here"), (both["two"], "shop")):
                 self.assertEqual(rs.fetch(root), "")
@@ -550,16 +558,32 @@ class Sync(base.Real):
         root = self.sides["two"]
         self.opened("one", "p1", owner="t17")
         self.run_on("one")
+        now = time.time()
+        # The archive holds an older row whose close stands in the file: the row has to go first.
+        old = json.dumps(dict(t="open", id="p0", ts=now, item="p0", owner="t1", source="handoff", session="s", pr=""))
+        keep.archive_append(root, "obligations", old + "\n" + '{"note": "password: hunter2"}' + "\n")
+        self.write("two", "obligations", json.dumps(dict(t="close", id="p0", ts=now - 3, evidence="#1 merged")))
         self.opened("two", "p2", owner="t1")
-        with self.reading("two", self.tmp / "other"), mock.patch.object(rs, "GATHER_S", 0):
-            before = (rs.db.files() / "shared").read_text()
+        file = self.lines("two", "obligations")
+        with self.reading("two", self.tmp / "other"), mock.patch.object(rs, "GATHER_S", 0), contextlib.redirect_stderr(io.StringIO()):
+            shared = (rs.db.files() / "shared").read_text()
             with mock.patch.object(rs, "compare", return_value=({"handoff": [0, 1, 0, 0, 0]}, {"p2": "differs"})):
                 self.assertEqual(rs.main(["on", str(root)]), 1)
-            self.assertEqual((rs.db.files() / "shared").read_text(), before, "a difference leaves everything as it was")
+            self.assertEqual(((rs.db.files() / "shared").read_text(), self.lines("two", "obligations")), (shared, file), "a difference leaves everything as it was")
+            self.assertEqual(rs.main(["clear", str(root)]), 1, "a folder that is off keeps its files")
             self.assertEqual(rs.main(["on", str(root)]), 0)
-            self.assertEqual(ob.store_state(root)[0].keys(), {"p1", "p2"})
+            self.assertEqual((self.lines("two", "obligations"), {k: r["state"] for k, r in ob.store_state(root)[0].items()}), ([], {"p0": "closed", "p1": "open", "p2": "open"}))
+            # The old file and the archive go when each of their lines was found in the database, and not before.
+            olds = lambda: [*(rs.notes(*rs.known(str(root))).parent / "before-the-database").glob("*.jsonl"), *rs.packs(root, "obligations")]  # noqa: E731
+            self.assertEqual(len(olds()), 2)
+            gone = f"delete from config.record where id = '{rs.made(old)}'"
+            self.assertEqual(self.owner(gone).returncode, 0)
+            self.assertEqual((rs.main(["clear", str(root)]), len(olds())), (1, 2), "one line is missing there: nothing goes")
+            rs.run(root, "personal", archives=True)
+            self.assertEqual((rs.main(["clear", str(root)]), olds()), (0, []))
+            self.assertEqual(self.lines("two", "obligations"), ['{"note": "password: hunter2"}'], "what never leaves this machine stays")
             self.assertEqual(rs.main(["off", str(root)]), 0)
-            self.assertEqual(((rs.db.files() / "shared").read_text(), ob.store_state(root)[0].keys()), (before, {"p2"}))
+            self.assertEqual(((rs.db.files() / "shared").read_text(), {k: r["state"] for k, r in ob.store_state(root)[0].items()}), (shared, {"p0": "closed", "p2": "open"}))
 
     def test_compare_names_each_open_row_that_is_not_the_same_on_both_sides(self):
         root = self.sides["two"]
@@ -580,11 +604,8 @@ class Sync(base.Real):
         self.opened("two", "p4", owner="t1")
         self.assertIn("2 the same, 0 differ, 1 only here, 0 only in the database", said()[1])
         self.run_on("two")
-        whole = self.lines("two", "obligations")
         self.write("two", "obligations", json.dumps(dict(t="update", id="p2", ts=time.time(), changes=dict(next="x"))))
         self.assertIn("2 the same, 1 differ, 0 only here, 0 only in the database", said()[1])
-        rs.path_of(root, "obligations").write_text(whole[1] + "\n" + whole[2] + "\n")
-        self.assertIn("2 the same, 0 differ, 0 only here, 1 only in the database", said()[1])
         self.assertEqual(said()[0], 1)
 
     def test_a_check_names_the_lines_that_stay_and_fails_when_they_are_many(self):
@@ -592,7 +613,7 @@ class Sync(base.Real):
         self.run_on("one")
         def said():
             out = io.StringIO()
-            with self.on("one"), mock.patch.object(rs.boundaries, "profile_of", return_value="personal"), contextlib.redirect_stdout(out):
+            with self.reading("one"), contextlib.redirect_stdout(out):
                 return rs.main(["check", str(self.sides["one"])]), out.getvalue()
         code, text = said()
         self.assertEqual((code, "kept here, they look like a password or key: 1 obligations" in text), (0, True), text)
@@ -601,170 +622,34 @@ class Sync(base.Real):
 
     def test_lines_an_older_rule_held_back_go_out_once_the_rule_changes(self):
         self.write("one", "obligations", '{"id": "a"}', '{"id": "b"}')
-        with mock.patch.object(rs, "private", side_effect=lambda line: '"a"' in line):
-            self.assertEqual(self.run_on("one")["obligations"], (1, 0))
-        self.assertEqual(self.run_on("one")["obligations"], (1, 0))
-        self.assertEqual(self.check("one")["obligations"], (2, 0, 0))
-
-    def test_a_lost_file_comes_back_whole_and_into_another_folder(self):
-        self.write("two", "obligations", '{"id": "of the other machine"}')
-        self.run_on("two")
-        self.write("one", "obligations", *(json.dumps(dict(id=i)) for i in range(1203)))
-        self.assertEqual(self.run_on("one")["obligations"], (1203, 0))
-        before = self.lines("one", "obligations")
-        with self.on("one"):
-            self.assertEqual(rs.restore(self.sides["one"], self.tmp / f"{self.id()}-new", "personal")["obligations"], 1203)
-            with self.assertRaises(ValueError):
-                rs.restore(self.sides["one"], self.sides["one"], "personal")
-        self.assertEqual(rs.whole_lines(self.tmp / f"{self.id()}-new/.context/obligations.jsonl"), before)
-        rs.path_of(self.sides["one"], "obligations").unlink()
-        self.assertEqual(self.run_on("one")["obligations"], (0, 1203))
-        self.assertEqual(self.lines("one", "obligations"), before)
-
-    def test_lines_cut_out_or_lost_come_back_to_their_place(self):
-        path, first = rs.path_of(self.sides["one"], "obligations"), [json.dumps(dict(id=i)) for i in range(6)]
-        self.write("one", "obligations", *first)
-        self.run_on("one")
-        # Every writer adds its line first and calls the run after it, so a lost file already holds the newest line.
-        path.unlink()
-        late = '{"id": 3, "state": "closed"}'
-        self.write("one", "obligations", late)
-        with self.on("one"):
-            self.assertEqual(rs.run(self.sides["one"], "personal")["obligations"], (1, 6))
-        self.assertEqual(self.lines("one", "obligations"), [*first, late])
-        self.assertEqual(self.run_on("one")["obligations"], (0, 0))
-        # Cut in the middle, in the same file, behind an unchanged first line; a line that is new here stays last.
-        with path.open("r+") as stream:
-            stream.write("".join(x + "\n" for x in (first[0], first[4], late, '{"id": "new", "text": "' + "x" * 200 + '"}')))
-            stream.truncate()
-        self.assertEqual(self.check("one")["obligations"], (3, 1, 4))
-        new = self.lines("one", "obligations")[-1]
-        self.assertEqual(self.run_on("one")["obligations"][1], 4)
-        self.assertEqual(self.lines("one", "obligations"), [*first, late, new])
-        self.run_on("one")
-        self.assertEqual(self.check("one")["obligations"], (8, 0, 0))
-        # The list of what the database holds is lost with the disk: it is made again from there.
-        with self.on("one"):
-            rs.ids_file("personal", rs.project(self.sides["one"]), "obligations").unlink()
-        path.unlink()
-        self.assertEqual(self.run_on("one")["obligations"], (0, 8))
-        self.assertEqual(self.lines("one", "obligations"), [*first, late, new])
-
-    def test_lost_lines_come_back_in_the_order_they_were_written_not_sent(self):
-        row = lambda ident, ts, **more: json.dumps(dict(id=ident, ts=ts, **more))  # noqa: E731
-        old, closed, other = row("a", 100.0, state="open"), row("a", 200.0, state="closed"), row("b", "2026-12-01T10:00:00+00:00")
-        path = rs.path_of(self.sides["one"], "obligations")
-        self.write("one", "obligations", closed)
-        self.run_on("one")
-        path.write_text("".join(x + "\n" for x in (old, closed, other)))  # an older line that goes out last, as after a rule change
-        self.assertEqual(self.run_on("one")["obligations"], (2, 0))
-        with self.on("one"):
-            rs.restore(self.sides["one"], self.tmp / f"{self.id()}-new", "personal")
-        self.assertEqual(rs.whole_lines(self.tmp / f"{self.id()}-new/.context/obligations.jsonl"), [old, closed, other])
-        path.unlink()
-        self.run_on("one")
-        self.assertEqual(self.lines("one", "obligations"), [old, closed, other])
-        path.write_text(closed + "\n")  # and beside a line that still stands
-        self.assertEqual(self.run_on("one")["obligations"], (0, 2))
-        self.assertEqual(self.lines("one", "obligations"), [old, closed, other])
-
-    def test_a_damaged_archive_stops_only_the_return_of_its_own_file_and_is_named(self):
-        self.write("one", "obligations", '{"id": "a"}', '{"id": "b"}')
-        self.write("one", "decisions", '{"id": "d"}')
-        self.run_on("one")
-        keep.archive_append(self.sides["one"], "obligations", '{"id": "a"}\n')
-        pack = next((keep.ARCHIVE / keep.slug(self.sides["one"])).glob("obligations-*.gz"))
-        pack.write_bytes(pack.read_bytes()[:-9])
-        rs.path_of(self.sides["one"], "obligations").write_text('{"id": "b"}\n{"id": "c"}\n')
-        rs.path_of(self.sides["one"], "decisions").unlink()
-        with self.assertRaisesRegex(ValueError, pack.name):
-            self.run_on("one")
-        self.assertEqual((self.lines("one", "obligations"), self.lines("one", "decisions")), (['{"id": "b"}', '{"id": "c"}'], ['{"id": "d"}']))
-        pack.unlink()
-        keep.archive_append(self.sides["one"], "obligations", '{"id": "a"}\n')
-        self.assertEqual(self.run_on("one")["obligations"], (0, 0))  # c went out in the run that named the archive
-        self.assertEqual(self.check("one")["obligations"], (2, 0, 0))
-
-    def test_a_damaged_list_or_a_database_set_back_to_a_backup_heals(self):
-        lines = [f'{{"id": {i}}}' for i in range(5)]
-        self.write("one", "obligations", *lines)
-        self.run_on("one")
-        with self.on("one"):
-            listed = rs.ids_file("personal", rs.project(self.sides["one"]), "obligations")
-        listed.write_text("".join(listed.read_text().splitlines(keepends=True)[:3]))
-        rs.path_of(self.sides["one"], "obligations").write_text(lines[0] + "\n")
-        self.assertEqual(self.run_on("one")["obligations"], (0, 4))  # the two lines the list had lost are among them
-        self.assertEqual(self.lines("one", "obligations"), lines)
-        for refill in ((), ('{"id": "of another machine"}', '{"id": "and one more"}', '{"id": "and a third"}')):
-            self.assertEqual(self.owner("delete from config.record where store = 'obligations' and n > 2; "
-                                        "delete from config.record where store = 'obligations' and machine = 'two'").returncode, 0)
-            self.write("two", "obligations", *refill)
-            self.run_on("two")
-            self.run_on("one")
-            self.assertEqual(self.check("one")["obligations"], (5, 0, 0), refill)
-            self.assertEqual(self.lines("one", "obligations"), lines)
+        with mock.patch.object(rs, "private", side_effect=lambda line, profile=None: '"a"' in line):
+            self.assertEqual(self.run_on("one")["obligations"], 1)
+        self.assertEqual((self.run_on("one")["obligations"], self.left("one")["obligations"]), (1, 0))
 
     def test_a_new_host_name_keeps_the_machine_and_a_second_folder_is_refused(self):
-        self.write("one", "obligations", '{"id": "a"}')
-        state = mock.patch.dict(os.environ, CONFIG_DB_STATE=str(self.tmp / "state" / self.id()))
-        with state:
+        self.opened("one", "a")
+        with self.reading("one", *self.sides.values()):
             os.environ.pop("CONFIG_DB_MACHINE", None)
-            rs.run(self.sides["one"], "personal")
-            rs.ids_file("personal", rs.project(self.sides["one"]), "obligations").unlink()
-            rs.path_of(self.sides["one"], "obligations").unlink()
+            root = self.sides["one"]
+            rs.run(root, "personal")
             with mock.patch.object(rs.os, "uname", return_value=mock.Mock(nodename="another-name.local")):
-                self.assertEqual(rs.run(self.sides["one"], "personal")["obligations"], (0, 1))
+                self.assertEqual([m for m, _ in rs.load(root, "obligations")], [""])
             with self.assertRaisesRegex(ValueError, "second one"):
                 rs.run(self.sides["two"], "personal")
-            moved = self.sides["one"].with_name(self.sides["one"].name + "-moved")
-            self.sides["one"].rename(moved)
-            self.assertEqual(rs.run(moved, "personal")["obligations"], (0, 0))
-
-    def test_a_line_taken_out_because_it_holds_a_key_stays_out(self):
-        bad = '{"id": "k", "note": "password: hunter2x"}'
-        self.write("one", "obligations", '{"id": "a"}', bad)
-        with mock.patch.object(rs, "private", return_value=False):  # an older rule let it through
-            self.assertEqual(self.run_on("one")["obligations"], (2, 0))
-        rs.path_of(self.sides["one"], "obligations").write_text('{"id": "a"}\n')
-        self.assertEqual(self.run_on("one")["obligations"], (0, 0))
-        self.assertEqual((self.lines("one", "obligations"), self.check("one")["obligations"][2]), (['{"id": "a"}'], 0))
-
-    def test_nothing_is_put_back_behind_half_a_line(self):
-        path = rs.path_of(self.sides["one"], "obligations")
-        self.write("one", "obligations", '{"id": "a"}', '{"id": "b"}')
-        self.run_on("one")
-        path.write_text('{"id": "b"}\n{"id": "c"')
-        with self.assertRaisesRegex(ValueError, "half a line"):
-            self.run_on("one")
-        self.assertEqual(path.read_text(), '{"id": "b"}\n{"id": "c"')
-        self.write("one", "obligations", "}")
-        self.assertEqual(self.run_on("one")["obligations"], (1, 1))
-
-    def test_a_line_that_the_compaction_moves_meanwhile_is_not_put_back(self):
-        self.write("one", "obligations", '{"id": "a"}', '{"id": "b"}')
-        self.run_on("one")
-        rs.path_of(self.sides["one"], "obligations").write_text('{"id": "b"}\n')
-        looked = []
-
-        def look(root, store, places, true=rs.missing):
-            got = true(root, store, places)
-            if store == "obligations" and not looked:  # between the first look and the second
-                looked.append(got)
-                keep.archive_append(self.sides["one"], "obligations", '{"id": "a"}\n')
-            return got
-        with mock.patch.object(rs, "missing", side_effect=look):
-            self.assertEqual(self.run_on("one")["obligations"], (0, 0))
-        self.assertEqual((len(looked[0]), self.lines("one", "obligations")), (1, ['{"id": "b"}']))
+            moved = root.with_name(root.name + "-moved")
+            root.rename(moved)
+            (rs.db.files() / "shared").write_text(f"{moved}\n")
+            self.assertEqual((rs.run(moved, "personal")["obligations"], len(rs.lines(moved, "obligations"))), (0, 1))
 
     def test_the_night_checks_each_shared_folder_and_names_a_difference(self):
         self.assertEqual(rs.nightly(), "no folder is shared")
         (rs.db.files() / "shared").write_text(f"{self.sides['one']}\n")
         self.write("one", "obligations", '{"id": "a"}')
-        with self.on("one"), mock.patch.object(rs.boundaries, "profile_of", return_value="personal"):
-            self.assertTrue(rs.nightly().endswith("the same as the database"))
+        with self.reading("one"):
+            self.assertTrue(rs.nightly().endswith("nothing waits here"))
             with mock.patch.object(rs, "run", return_value={}):
                 self.write("one", "obligations", '{"id": "b"}')
-                self.assertIn("DIFFERS: ", rs.nightly())
+                self.assertIn("NOT SENT: ", rs.nightly())
 
     def test_writers_at_once_leave_no_gap_and_only_the_hook_adds_decisions(self):
         def add(k):
@@ -778,12 +663,12 @@ class Sync(base.Real):
             rs.db.query("personal", rs.db.login_for("personal", "orchestrator"), "select to_json(config.record_add('me/x', 'decisions', 'm', '[]'));")
 
     def test_of_many_calls_one_waits_and_it_carries_every_line(self):
-        with self.on("one"), mock.patch.object(rs.boundaries, "profile_of", return_value="personal"), mock.patch.object(rs, "GATHER_S", .4), \
+        with self.reading("one"), mock.patch.object(rs, "GATHER_S", .4), \
                 concurrent.futures.ThreadPoolExecutor(8) as pool, mock.patch.object(rs, "run", wraps=rs.run) as ran:
             self.write("one", "obligations", *(json.dumps(dict(id=i)) for i in range(8)))
             self.assertEqual(set(pool.map(lambda _: rs.main(["run", str(self.sides["one"]), "--poked"]), range(8))), {0})
         self.assertEqual(ran.call_count, 1)
-        self.assertEqual(self.check("one")["obligations"], (8, 0, 0))
+        self.assertEqual(self.left("one")["obligations"], 0)
 
     def test_an_away_database_loses_nothing_and_says_so(self):
         self.write("one", "obligations", '{"id": "a"}')
@@ -792,7 +677,7 @@ class Sync(base.Real):
                 contextlib.redirect_stderr(out):
             self.assertEqual(rs.main(["run", str(self.sides["one"])]), rs.db.AWAY)
         self.assertIn("no line", out.getvalue())
-        self.assertEqual(self.run_on("one")["obligations"], (1, 0))
+        self.assertEqual(self.run_on("one")["obligations"], 1)
 
 
 for inherited in [n for n in dir(base.Real) if n.startswith("test_")]:

@@ -955,8 +955,8 @@ def noticed_kpi() -> str:
         return f"failed: {type(exc).__name__}"
 
 
-def database_backup() -> str:
-    """Tonight's dump of each config database, before the learning can end the run (references/config-database.md)."""
+def database_night() -> str:
+    """Tonight's round of each config database, before the learning can end the run (references/config-database.md)."""
     try:
         import blocked_work
         import config_db_move
@@ -1077,7 +1077,7 @@ def run(trigger: str = "manual", catch_up: bool = False, dry_run: bool = False, 
         except Exception as exc:  # noqa: BLE001 - side work never stops the learning run
             print("usage history: nightly summary failed (" + type(exc).__name__ + ")")
     if trigger == "launchd" and not dry_run:
-        print(f"config database backup: {database_backup()}")
+        print(f"config database: {database_night()}")
     code = learn(trigger, catch_up, dry_run, max_batches)
     if trigger == "launchd" and not dry_run:
         print(f"nightly cleanup: {cleanup()}")

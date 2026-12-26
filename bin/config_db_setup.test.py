@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for bin/config_db_setup.py on a throwaway local Postgres: a set-up from nothing, a second run, a second machine,
-drift, backup and restore. The Supabase CLI is a stand-in here that runs the same files through psql and fails if a
+drift and new SQL files. The Supabase CLI is a stand-in here that runs the same files through psql and fails if a
 password is on its command line. Skipped without Docker or the image, or failed when CONFIG_DB_REQUIRED=1."""
 import contextlib
 import importlib.util
@@ -60,20 +60,21 @@ class Alone(unittest.TestCase):
         for profile in ("personal", "acme"):
             self.assertIn(f"SKIP  {profile}: no database set up here", said)
 
-    def test_the_nightly_backup_covers_each_database_and_one_fault_costs_the_other_nothing(self):
+    def test_the_night_looks_after_each_database_and_one_fault_costs_the_other_nothing(self):
         log = self.tmp / "orchestrator-log.jsonl"
-        def backup(profile):
+        def tidy(profile):
             if profile == "personal":
-                raise st.Stop("no backup made: the server is away")
+                raise st.Stop("the server is away")
+            return 4
         with mock.patch.dict(os.environ, AGENT_ORCHESTRATOR_LOG=str(log)):
             self.assertEqual(st.nightly(), "no database on this machine")
             self.assertFalse(log.exists())
-            with mock.patch.object(st.config_home, "is_home", return_value=(False, "a test")), mock.patch.object(st, "services", return_value={"personal": {}, "acme": {}}), mock.patch.object(st, "backup", side_effect=backup), \
-                    mock.patch.object(st, "tidy", return_value=4):
+            with mock.patch.object(st.config_home, "is_home", return_value=(False, "a test")), \
+                    mock.patch.object(st, "services", return_value={"personal": {}, "acme": {}}), mock.patch.object(st, "tidy", side_effect=tidy):
                 said = st.nightly()
-        self.assertEqual(said, "1 made, 4 old rows moved to a file; FAILED personal: no backup made: the server is away")
+        self.assertEqual(said, "1 looked after, 4 old rows moved to a file; FAILED personal: the server is away")
         row = json.loads(log.read_text())
-        self.assertEqual((row["t"], row["made"], row["tidied"], row["failed"]), ("config-backup", 1, 4, 1))
+        self.assertEqual((row["t"], row["databases"], row["tidied"], row["failed"]), ("config-tidy", 1, 4, 1))
 
     def test_a_bad_address_level_profile_or_no_terminal_stops_before_anything_runs(self):
         with mock.patch.object(st.subprocess, "run", side_effect=AssertionError("ran a program")), mock.patch.object(db, "psql_path"), \
@@ -112,20 +113,20 @@ class Alone(unittest.TestCase):
 
     def test_a_projects_folder_opens_its_own_profiles_database_only(self):
         with mock.patch.dict(os.environ, CLAUDE_PROJECT_DIR=str(self.tmp)), mock.patch.object(st, "services", return_value={"personal": {}, "acme": {}}), \
-                mock.patch.object(st, "backup") as backup, mock.patch.object(st, "owner_word", return_value=None), \
+                mock.patch.object(st, "update", return_value=False) as update, mock.patch.object(st, "owner_word", return_value=None), \
                 mock.patch.object(st.boundaries, "origin", side_effect=lambda d: "git@x:me/config" if str(d) == str(cs.ROOT) else self.remote):
             for self.remote, own, other in (("git@x:Acme-Inc/app", "acme", "personal"), ("git@x:acme-inc/app", "acme", "personal"), ("git@x:me/garden", "personal", "acme")):
-                for words in (("sql", other), ("api", other, "GET", "/v1/projects/abc"), ("backup", other), ("setup", other), ("key", other), ("check", other)):
+                for words in (("sql", other), ("api", other, "GET", "/v1/projects/abc"), ("update", other), ("setup", other), ("key", other), ("check", other)):
                     code, said = call(*words)
                     self.assertEqual((code, "is not opened from here" in said), (1, True), words)
                 self.assertNotIn("is not opened", call("sql", own)[1])
-                backup.reset_mock()
-                self.assertEqual(call("backup")[0], 0)  # no name means its own, not all
-                self.assertEqual(backup.call_args_list, [mock.call(own)])
+                update.reset_mock()
+                self.assertEqual(call("update")[0], 0)  # no name means its own, not all
+                self.assertEqual(update.call_args_list, [mock.call(own)])
             for self.remote in ("git@x:me/config", ""):  # the config repository, or no repository, serves every profile
-                backup.reset_mock()
-                call("backup")
-                self.assertEqual(backup.call_count, 2)
+                update.reset_mock()
+                call("update")
+                self.assertEqual(update.call_count, 2)
 
     def test_the_update_after_a_config_change_serves_every_profile_whichever_folder_started_it(self):
         with mock.patch.dict(os.environ, CLAUDE_PROJECT_DIR=str(self.tmp)), mock.patch.object(st.subprocess, "Popen") as start:
@@ -254,10 +255,9 @@ done
     def test_from_an_empty_database_to_all_pass_then_drift_is_seen(self):
         code, said = call(*SETUP)
         self.assertIn("new passwords for: cleanup, hook, lead, orchestrator, worker", said)
-        self.assertEqual((code, "FAIL" in said, len(st.backups("personal"))), (0, False, 1), said)  # the first backup is part of the set-up
-        self.assertEqual(call("backup")[0], 0)
+        self.assertEqual((code, "FAIL" in said), (0, False), said)
         code, said = call("check")
-        self.assertEqual((code, said.count("PASS"), "FAIL" in said, "SKIP" in said), (0, 14, False, True), said)
+        self.assertEqual((code, said.count("PASS"), "FAIL" in said, "SKIP" in said), (0, 12, False, True), said)
         self.assertRegex(said, r"SKIP  personal: a new machine finds the connection in the Vault: only a Supabase project")
         with unittest.mock.patch.object(st, "SIZE_ALARM", 1000):
             code, said = call("check")
@@ -266,9 +266,9 @@ done
         # No secret on a command line, on screen or readable by others.
         home, words = db.files(), list(st.words_here("127.0.0.1", "postgres").values())
         self.assertEqual((len(set(words)), words.count(OWNER)), (6, 1))
-        seen = said + (self.tmp / "argv").read_text() + "".join(p.read_text() for p in st.backups("personal"))
+        seen = said + (self.tmp / "argv").read_text()
         self.assertFalse([w for w in words if w in seen])
-        self.assertEqual({stat.S_IMODE(p.stat().st_mode) for p in [*home.iterdir(), *st.backups("personal")]}, {0o600})
+        self.assertEqual({stat.S_IMODE(p.stat().st_mode) for p in home.iterdir()}, {0o600})
         # The agents' command works at once.
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(db.main(["do", "task_add", "title=first"]), 0)
@@ -310,24 +310,6 @@ done
         self.assertEqual(sorted(r.get("body") if "to_agent" in r else r["title"] for r in kept), ["old", "old read", "old unread"])
         self.assertEqual({stat.S_IMODE(f.stat().st_mode) for f in files}, {0o600})
 
-    def test_a_lost_database_comes_back_from_its_backup_with_one_command(self):
-        call(*SETUP)
-        self.assertEqual(db.main(["do", "task_add", "title=before the loss"]), 0)
-        call("backup")
-        kept = st.backups("personal")[-1]
-        code, said = call(*SETUP, "--restore", str(kept))
-        self.assertEqual((code, "has rows. Nothing was changed" in said), (1, True), said)
-        gone = self.owner("drop schema config cascade; drop schema done cascade;" + "".join(
-            f"drop role {n};" for n in ("hook", "cleanup", "orchestrator", "lead", "worker")))
-        self.assertEqual(gone.returncode, 0, gone.stderr)
-        half = self.tmp / "half.sql"
-        half.write_text(kept.read_text()[:-200])
-        self.assertIn("is no whole backup", call(*SETUP, "--restore", str(half))[1])
-        code, said = call(*SETUP, "--restore", str(kept))
-        self.assertEqual((code, "FAIL" in said), (0, False), said)
-        self.assertIn("new passwords for: cleanup, hook, lead, orchestrator, worker", said)
-        self.assertEqual(db.query("personal", "worker", "select json_agg(title) from config.task;"), ["before the loss"])
-
     def test_a_second_machine_never_locks_the_first_one_out(self):
         call(*SETUP)
         first = {f: (db.files() / f).read_bytes() for f in ("pgpass", "pg_service.conf")}
@@ -339,11 +321,8 @@ done
         for name, data in first.items():
             (db.files() / name).write_bytes(data)
             (db.files() / name).chmod(0o600)
-        self.home = False  # a server keeps no backups, and its check says so instead of failing
         code, said = call("check")
-        self.assertEqual((code, "SKIP  personal: backup is under 26 h old: the home machine keeps the backups" in said), (0, True), said)
-        self.home = True
-        self.assertIn("FAIL  personal: backup is under 26 h old: none yet", call("check")[1])
+        self.assertEqual((code, "FAIL" in said), (0, False), said)
 
     def test_a_wrong_owner_password_changes_nothing(self):
         code, said = call(*SETUP, typed="wrong-word")
@@ -352,15 +331,14 @@ done
         self.assertNotIn("wrong-word", said)
         self.assertFalse(db.files().exists())
 
-    def test_new_sql_files_run_without_a_human_after_a_backup(self):
+    def test_new_sql_files_run_without_a_human(self):
         call(*SETUP)
         self.assertFalse(st.update("personal"))
-        self.assertEqual(len(st.backups("personal")), 1)
         real, said = st.part_same, iter([st.Stop("new files"), None])
         with mock.patch.object(st, "part_same", side_effect=lambda p: (_ for _ in ()).throw(e) if (e := next(said)) else None), \
-                mock.patch.object(st, "backup") as saved, mock.patch.object(st, "run_files", wraps=st.run_files) as ran:
+                mock.patch.object(st, "run_files", wraps=st.run_files) as ran:
             self.assertTrue(st.update("personal"))
-        self.assertEqual((saved.call_count, ran.call_args.args[1:]), (1, ("postgres", OWNER)))
+        self.assertEqual(ran.call_args.args[1:], ("postgres", OWNER))
         real("personal")
         with mock.patch.object(st.sys, "stdin", io.StringIO("select 40 + 2;")), contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(st.main(["sql", "personal"]), 0)
@@ -376,8 +354,7 @@ class Cloud(Real):
     """The way with an account's key, against a stand-in of Supabase's Management API whose SQL goes to the same throwaway Postgres."""
     test_from_an_empty_database_to_all_pass_then_drift_is_seen = test_old_rows_go_to_a_file_and_nothing_else_goes = None
     test_a_second_machine_never_locks_the_first_one_out = test_a_wrong_owner_password_changes_nothing = None
-    test_a_lost_database_comes_back_from_its_backup_with_one_command = None
-    test_new_sql_files_run_without_a_human_after_a_backup = None
+    test_new_sql_files_run_without_a_human = None
 
     def setUp(self):
         super().setUp()

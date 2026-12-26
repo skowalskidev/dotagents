@@ -239,18 +239,6 @@ KEYS = (".config/agents/**/*.key", ".config/agents/**/*.pem", ".config/agents/**
         ".claude*/.credentials.json", ".codex*/auth.json", ".config/gh/hosts.yml", ".aws/credentials", ".ssh/id_*")
 
 
-def backup():
-    """Asked at home every hour: the once-an-hour database check often runs on a machine that keeps no backups, and skips it there."""
-    import config_db as db
-    import config_db_setup as setup
-    with contextlib.suppress(OSError, ValueError, KeyError):
-        profile = db.profile_here(str(BIN.parent))
-        old = setup.backups(profile)
-        age = (now() - old[-1].stat().st_mtime) / 3600 if old else None
-        return [] if age is not None and age * 3600 < setup.BACKUP_FRESH_S else [("backup", "no backup of the database" if age is None else f"the newest database backup is {age:.0f} h old")]
-    raise Skip("no config database for this folder's profile")
-
-
 def keys():
     """Key files another account of this machine may read, by name and rights; no file is opened."""
     out = []
@@ -327,7 +315,6 @@ CHECKS = {
     "outcomes": ("home", ["outcome_verification.py", "due"], past_outcomes, (0, 1)),
     "leftovers": ("home", ["obligations.py", "dropped"], leftovers, (0,)),
     "roles": ("home", None, roles, ()),
-    "backup": ("home", None, backup, ()),
     "machines": ("home", ["machine_health.py", "status"], fleet, (0,)),
     "landing": ("home", ["config_land_queue.py", "waiting", "--json"], landing, (0,)),
     "database": ("once", ["config_db_setup.py", "check"], database, (0, 1)),
@@ -336,9 +323,7 @@ CHECKS = {
 # (check, what its finding says, the command that repairs it, whether the home machine alone runs it and once for one finding).
 # Only what a person would do without a second thought.
 REPAIRS = [
-    ("database", r"backup is under 26 h old", ["config_db_setup.py", "backup"], False),
-    ("database", r"the database is what the SQL files make", ["config_db_setup.py", "update"], True),  # it makes a backup each time, and only 7 are kept
-    ("backup", r"backup", ["config_db_setup.py", "backup"], False),
+    ("database", r"the database is what the SQL files make", ["config_db_setup.py", "update"], True),
     ("current", r"commits behind", ["settings_split.py", "activate"], False),
 ]
 RAN_LATER = "each refused part ran later"
