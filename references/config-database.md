@@ -185,10 +185,12 @@ Nobody sends work to a machine from numbers that are minutes old. `config_rooms.
 DO name what a task needs when you add it: `config_db.py do task_add title=... needs={macos,claude}`. Words: `macos`, `linux`,
 `claude`, `codex` and the capabilities `show` prints, e.g. `docker` or `ios-simulator`.
 DO end the claim with `task_finish` or `task_release`; its places are free from then on, also when the lease runs out.
-DON'T switch placement over to it yet. The replay of 340 recorded starts (16 to 24 Dec 2026) started 6 of them earlier and
-none later: most waited because every machine was full, and no way of handing out work changes that. On 24 and 25 Dec a machine
-had room in 1,139 readings while work that could start was waiting; those starts are not in the record, so only 3 days side by
-side can show the gain.
+`config_rooms.py on <profile>` lets the work queue take a place in the database before each start, and ask the machine a last time;
+`off <profile>` is the way back. Off until somebody switches it on, per profile.
+WHY a pull: the replay of 340 recorded starts (16 to 24 Dec 2026) started 6 of them earlier and none later. Most waited because every
+machine was full. In the 14 days to 27 Dec the queue asked 42,197 times for 973 jobs, up to 655 times for one, and 98% of the answers
+were "no place": a machine that takes work when it has room asks for none of these. On 24 and 25 Dec a machine had room in 1,139 readings
+while work that could start was waiting.
 TEST for the switch: in those days no idle machine beside waiting work it may do, no refusal that proves wrong, no reading over
 10 minutes used, no lead moved.
 

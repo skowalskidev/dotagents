@@ -1,0 +1,18 @@
+{
+  "_doc": "Faults of this config that really happened, and the test that fails if one comes back. A repaired fault joins with its test in the same landing (bin/config_repair.py tells the repair agent so); a row leaves only when its part is gone. bin/config_repair.test.py checks that every test named here exists.",
+  "faults": [
+    {"fault": "Two machines wrote the same record at once and one line was lost", "seen": "2026-12-26", "test": "bin/record_sync.test.py#test_writers_at_once_leave_no_gap_and_only_the_hook_adds_decisions"},
+    {"fault": "A line that could not be read emptied the whole open list", "seen": "2026-12-26", "test": "bin/record_sync.test.py#test_a_torn_line_takes_no_other_with_it_and_archives_nothing_open"},
+    {"fault": "A line was archived before it was sent and never went out", "seen": "2026-12-26", "test": "bin/record_sync.test.py#test_a_line_archived_before_it_went_out_is_sent_and_missed_until_then"},
+    {"fault": "Lines naming another profile's work went to the wrong database", "seen": "2026-12-27", "test": "bin/item_sync.test.py#test_only_a_clear_item_goes_out_and_the_rest_is_counted"},
+    {"fault": "An answer was lost, and work that was taken out came back", "seen": "2026-12-27", "test": "bin/item_sync.test.py#test_an_item_taken_out_after_a_lost_answer_stays_out"},
+    {"fault": "Refused work disappeared without a word", "seen": "2026-12-26", "test": "bin/blocked_work.test.py#test_v2_work_that_never_ran_stays_open_and_counts_once"},
+    {"fault": "A refused action was done with another tool", "seen": "2026-12-26", "test": "bin/blocked_work.test.py#test_v1_v4_the_same_file_by_another_tool_is_another_way"},
+    {"fault": "A result looked at in real use did not hold and stayed as it was", "seen": "2026-12-25", "test": "bin/config_checks.test.py#test_a_result_that_did_not_hold_is_red_until_it_is_repaired"},
+    {"fault": "An agent worked for hours on old rules", "seen": "2026-12-24", "test": "bin/config_checks.test.py#test_an_agent_that_works_on_old_rules_is_named_and_an_idle_one_is_not"},
+    {"fault": "Two runs of the same check overlapped", "seen": "2026-12-26", "test": "bin/config_checks.test.py#test_two_runs_never_overlap"},
+    {"fault": "A machine that woke up late wrote with a turn that was over", "seen": "2026-12-26", "test": "bin/config_checks.test.py#test_who_wakes_up_late_is_refused_everywhere"},
+    {"fault": "A place was given to two starts", "seen": "2026-12-27", "test": "bin/config_rooms.test.py#test_a_start_takes_its_own_place_once_and_no_other_pull_gets_it"},
+    {"fault": "A repair was tried again and again", "seen": "2026-12-26", "test": "bin/config_repair.test.py#test_two_tries_and_it_goes_to_an_owner_and_is_left_alone_for_a_week"}
+  ]
+}

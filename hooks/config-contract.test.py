@@ -254,6 +254,10 @@ CRITERIA: list[tuple[str, str]] = [
      "dotfiles/set-up-once.py changes something only in a person's own terminal, asks no finished step again, and a looser guard is refused from a Claude or Codex run at both doors (dotfiles/set-up-once.test.py)."),
     ("config-rooms-take-only-what-fits",
      "bin/config_rooms.py takes a task only on fresh readings of this machine and its login, both places in one step, and its reading changes nothing on the machine (bin/config_rooms.test.py); other machines print SKIP and the home machine runs it."),
+    ("repairs-stay-inside-their-limits",
+     "bin/config_repair.py keeps one row per fault, stops after two tries and at its share of the week, never lands, and takes a trial back that did not help; each past fault names a test that exists (bin/config_repair.test.py)."),
+    ("refused-work-stays-visible-until-it-ends",
+     "bin/blocked_work.py names a refused call that never ran, tells one done by another tool apart, asks a silent worker once and accepts four ends (bin/blocked_work.test.py)."),
     ("every-script-reads-under-the-macs-own-python",
      "Every script in bin/, hooks/ and contracts/ parses as Python 3.9, the version of /usr/bin/python3 on macOS that runs the hooks."),
     ("a-fresh-clone-sets-itself-up-and-stays-clean",
@@ -4355,6 +4359,16 @@ def check_one_sitting_asks_a_person_and_lands_no_guard_by_itself() -> None:
 def check_config_rooms_take_only_what_fits() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin/config_rooms.test.py")], **on_a_database())
     check(result.returncode == 0, "bin/config_rooms.test.py failed:\n" + result.stderr[-3000:])
+
+
+def check_repairs_stay_inside_their_limits() -> None:
+    result = run(["/usr/bin/python3", str(ROOT / "bin/config_repair.test.py")])
+    check(result.returncode == 0, "bin/config_repair.test.py failed:\n" + result.stderr[-3000:])
+
+
+def check_refused_work_stays_visible_until_it_ends() -> None:
+    result = run(["/usr/bin/python3", str(ROOT / "bin/blocked_work.test.py")])
+    check(result.returncode == 0, "bin/blocked_work.test.py failed:\n" + result.stderr[-3000:])
 
 
 def check_every_script_reads_under_the_macs_own_python() -> None:

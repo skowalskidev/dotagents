@@ -179,7 +179,7 @@ Fault `{key}`, open for {hours:.0f} h, try {attempt} of {tries}:
 2. No cause after 20 minutes, or the repair is one of these: approvals, money, access, production, a guard, permissions, settings, the landing
    path, this program's own limits, another session's running work. Then change nothing and say so in the result.
 3. Otherwise the smallest repair at its source: through `/sk:agent-config-update` in its own worktree `config-update/repair-{slug}`, the test of
-   the part you touched once, then commit with its receipts and stop there. DON'T land, queue or push it: the nightly run or the next session does.
+   the part you touched once, a row for this fault in `contracts/past_faults.json`, then commit with its receipts and stop there. DON'T land, queue or push it: the nightly run or the next session does.
    A repair that only needs a command (a stopped job, a full folder of ours) needs no branch.
 4. Read the check again. A check you did not see turn good is not repaired; a finished branch is "branch ready".
 Write {result} as JSON and stop: {{"status": "repaired" | "branch ready" | "not repaired", "cause": "<one line>", "shown": "<what shows it: commit and the reading>"}}

@@ -371,7 +371,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "An enabled cleanup timer that is not running is red; a Mac, a sleep order or no timer is skip; it only reads (bin/config_checks.test.py Timers).",
             "An empty, broken, late or failed answer of any check is unknown: it is shown with its reason, clears nothing, adds nothing and sends no count (bin/config_checks.test.py Readers, Runs, Counts).",
-            "It starts no model and installs no timer: the readings and the repairs it can start are pinned in a test, and a run with writes to the home folder and the repo forbidden by macOS still ends with exit 0 (ListedCommands).",
+            "It installs no timer and starts no model itself; what stands goes to `bin/config_repair.py`: the readings and the repairs it can start are pinned in a test, and a run with writes to the home folder and the repo forbidden by macOS still ends with exit 0 (ListedCommands).",
             "A known repair runs when the fault stands in a second reading, at most once in 6 h, and its check is read again; what still stands opens one row of open work, and the first good reading closes it (Acts).",
             "Refused actions of a chat open one row, which closes when each refused part ran there later or somebody closes it with proof, never by age (Acts).",
             "Each check has 25 s and all readings 50 s, a repair 120 s; two runs never overlap.",
@@ -395,6 +395,16 @@ CONTRACTS: dict[str, dict] = {
             "The machine has the last word: `bin/work_queue.py` asks it before each launch, and one that says no or does not answer is left out for 10 minutes (Asked).",
         ],
     },
+    "bin/blocked_work.py": {
+        "mission": "Work that was refused or left running stays visible until it has a real end.",
+        "purpose": "Reads from a chat's own transcript which calls were refused and never ran, and names them to the agent, the hourly check and the nightly line.",
+        "criteria": [
+            "The same call that ran later is done; the same file by another tool is counted apart, as a refusal may not be got round (bin/blocked_work.test.py).",
+            "A worker whose reply names no refusal is asked once; everybody else reads a note with the next prompt; an error in it never holds a turn.",
+            "A row of refused work closes only as `done:`, `not needed:`, `right:` or `repaired:` (test_only_four_ends_close_refused_work).",
+            "It prints counts and chat ids in `report`, never a command.",
+        ],
+    },
     "bin/config_repair.py": {
         "mission": "A fault in the config is repaired by the config itself, with a limit on what that may cost.",
         "purpose": "Keeps the faults of the checks in one queue, starts one agent on the oldest, and runs one trial of an idea at a time.",
@@ -403,6 +413,21 @@ CONTRACTS: dict[str, dict] = {
             "A repair stops after 2 tries and stands as an open row with its reason; the queue stops at 5% of the week's limit, and in its first 7 days it only watches.",
             "The agent leaves a branch `config-update/repair-*`. It never lands, and the nightly run lands it under its own checks.",
             "A trial names its question, measure, days and cases before it starts; worse, or no better at its end, is taken back.",
+        ],
+    },
+    "contracts/past_faults.json": {
+        "mission": "No fault that really happened comes back unseen.",
+        "purpose": "Names each past fault of this config with the test that catches it.",
+        "criteria": [
+            "Every test it names exists (bin/config_repair.test.py PastFaults), and a repair adds its own row.",
+        ],
+    },
+    "dotfiles/fresh-clone.sh": {
+        "mission": "Somebody who copies this repo gets it to work with the README alone.",
+        "purpose": "Sets a clone up in an empty container with an empty Postgres, by the README's steps, and checks it.",
+        "criteria": [
+            "It uses nothing of the machine but the commit; it names the step that failed, and says so when there is no Docker.",
+            "It runs before a landing that touches dotfiles/, supabase/, bin/config_db*.py or README.md.",
         ],
     },
     "references/planner-lessons.md": {

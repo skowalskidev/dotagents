@@ -128,6 +128,17 @@ Its `timers` check is red when the hourly cleanup timer of that machine is enabl
 Every machine runs it once an hour by itself: the supervisor's pass (`bin/supervisor.py`, `watch_pass`) starts it in the background,
 on a server from the hourly tick that is there already. No timer of its own.
 
+What still stands goes into one queue for all machines, `bin/config_repair.py` (`task` rows of area `config-repair`, one row per fault):
+1. In its first 7 days it only watches. After that `work` starts one agent on the oldest fault, at home, for at most 5% of the week's limit.
+2. The agent finds the cause first, repairs it on a branch `config-update/repair-*` with its test, adds the fault to
+   `contracts/past_faults.json` and stops. The nightly run or the next config session lands it under the usual checks.
+3. After 2 tries the fault stands as an open row with its reason. After two harmful changes in 7 days nothing starts until somebody looked.
+4. An idea is a trial: `trials/<name>.json` names its question, measure, days and cases before `trial start`; no better at the end = taken back.
+
+Refused work is read from the transcripts by `bin/blocked_work.py report`. DO close its row with one of four ends: `done:` the same result by an
+allowed way, `not needed:` why, `right:` the refusal was right, `repaired:` its cause. DON'T get a refused action done with another tool.
+TEST: `python3 bin/config_repair.py numbers` and the nightly line name what was found, repaired, open and refused.
+
 DO read `unknown` as "nobody knows": look at its reason, repair the reading, and take no other step on it.
 DO let a job that must run once per profile take its turn first (`turn_take` in `supabase/SCHEMA.md`) and write its result with
 the number it got. A function that changes something under a turn calls `config.hold_turn` first, so a machine that slept past

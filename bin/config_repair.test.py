@@ -195,5 +195,15 @@ class Trials(Case):
             self.assertEqual([t["title"] for t in self.base.tasks.values()], ["trial-back-short"])
 
 
+class PastFaults(unittest.TestCase):
+    def test_every_fault_that_happened_has_a_test_that_exists(self):
+        root = Path(__file__).resolve().parent.parent
+        rows = json.loads((root / "contracts/past_faults.json").read_text(encoding="utf-8"))["faults"]
+        self.assertGreater(len(rows), 10)
+        for row in rows:
+            file, _, name = row["test"].partition("#")
+            self.assertIn(f"def {name}(", (root / file).read_text(encoding="utf-8"), row["fault"])
+
+
 if __name__ == "__main__":
     unittest.main()

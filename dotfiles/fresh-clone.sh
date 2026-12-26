@@ -12,7 +12,7 @@ set -euo pipefail
 step() { echo "== $1"; }
 trap 'echo "FAILED in the step above"; tail -30 /tmp/out 2>/dev/null' ERR
 step "packages"; export DEBIAN_FRONTEND=noninteractive
-{ apt-get update && apt-get install -y --no-install-recommends git python3 python3-pil jq ruby zsh nodejs npm openssl postgresql postgresql-client ca-certificates; } >/tmp/out 2>&1
+{ apt-get update && apt-get install -y --no-install-recommends git python3 python3-pil jq ruby zsh nodejs openssl postgresql postgresql-client ca-certificates; } >/tmp/out 2>&1
 useradd -m -s /bin/bash me; ver="$(ls /etc/postgresql)"; conf="/etc/postgresql/$ver/main"
 step "an empty Postgres with a certificate"
 cd /tmp; openssl req -x509 -newkey rsa:2048 -nodes -days 2 -keyout ca.key -out ca.crt -subj /CN=test-ca >/tmp/out 2>&1
