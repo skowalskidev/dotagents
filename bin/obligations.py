@@ -633,9 +633,6 @@ def shaped(row, owner=''):
 
 
 def store_add(root, row, blocking=True):
-    if row.get('t') == 'close':  # one that holds a key or names other work would never reach the other machines
-        import record_sync
-        row = record_sync.ending(root, row)
     with store_lock(root, blocking):
         if row.get('report_key'):
             for old in store_rows(root):
@@ -727,6 +724,8 @@ def append_locked(root, row):
     row = {'ts': _now(), **row}
     if row.get('t') == 'open':
         row = shaped(row)
+    else:  # one that holds a key or names other work would never reach the other machines
+        row = record_sync.ending(root, row)
     record_sync.save(root, 'obligations', [json.dumps(row)])
     return row
 
@@ -2047,7 +2046,7 @@ def product_watch(root,number,result,evidence,source,window,kind='',now=None):
             raise ValueError(f"#{number}: the first check is due at "+time.strftime('%H:%M UTC',time.gmtime(first)))
         row=dict(t='product-watch',id=item['id'],result=result,kind=kind,reader=reader,source=source.strip()[:300],
                  window=window.strip()[:100],evidence=evidence[:1000],at=now)
-        again=any(same_read(row,r) for r in item['delivery'].get('watched') or [])
+        again=any(same_read(record_sync.ending(common,row),r) for r in item['delivery'].get('watched') or [])
         if not again:
             append_locked(common,row)
         delivery=store_state(common)[0][item['id']]['delivery']
@@ -6470,7 +6469,7 @@ def reconcile_replies(root, ledger, payload):
                                           owner='orchestrator', item=ask, next=TYPED_NEXT,
                                           pr=pr[1] if pr else '')
                             new.append(json.dumps(shaped(action)))
-                    row = dict(t='answer', ts=_now(), id=ident, session=sid, evidence=proof)
+                    row = record_sync.ending(root, dict(t='answer', ts=_now(), id=ident, session=sid, evidence=proof))
                     new.append(json.dumps(row))
                     overrides[prefix + ident] = row
                 record_sync.save(root, 'obligations', new)

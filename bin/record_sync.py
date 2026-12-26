@@ -64,7 +64,7 @@ WAIT = False  # True in a command an agent typed: it waits for the one call. A h
 # shape is a key.
 COMMIT = re.compile(r"(?<![0-9A-Za-z_=])[0-9a-f]{40}(?![0-9A-Za-z])|(?<=\bSHA=)[0-9a-f]{40}\b|(?<=BUILD_ID=)[0-9a-f]{40}\b"
                     r"|(?i:(?<=\bsha256 is )|(?<=\bsha256[ :=])|(?<=\bsha256: ))[0-9a-f]{64}\b")
-DIGEST = re.compile(r"[0-9a-f]{64}")
+DIGEST = re.compile(r"(?:broker:)?[0-9a-f]{64}")
 OURS = {"report_key", "sha256", "sig"}  # and each value under `versions` and `waiting`, and the `key` of a `source_message`
 TOLD = re.compile(r"(?:bearer|token|password|passwort|passwd|secret|\bkey)\W{0,4}(?:\w{1,7}\W{1,3}){0,2}[0-9a-f]{40}(?![0-9A-Za-z])"  # said to be one
                   r"|\b(?:password|passwort|secret|token|api key) (?:is|ist|lautet|was|war) [\"'`\\]*(?=[^\s\"']*\d)(?=[^\s\"']*[A-Za-z])[^\s\"'`\\]{6,}"
@@ -156,13 +156,14 @@ def stamp(row):
         return float("-inf")
 
 
-def without_ours(value, field="", above=""):
+def without_ours(value, field="", above="", receipt=False):
     """A row without the digests that our own programs put into known fields."""
     if isinstance(value, dict):
-        return {k: without_ours(v, k, field) for k, v in value.items()}
+        receipt = receipt or str(value.get("t")).startswith("product-") or value.get("source") == "product"  # a program alone writes these
+        return {k: without_ours(v, k, field, receipt) for k, v in value.items()}
     if isinstance(value, list):
-        return [without_ours(v, field, above) for v in value]
-    known = field in OURS or above in ("versions", "waiting") or (above, field) == ("source_message", "key")
+        return [without_ours(v, field, above, receipt) for v in value]
+    known = receipt or field in OURS or above in ("versions", "waiting") or (above, field) == ("source_message", "key")
     return "digest" if known and isinstance(value, str) and DIGEST.fullmatch(value) else value
 
 
@@ -186,12 +187,22 @@ def opens(row):
 
 
 def ending(root, row):
-    """A close or a cancel without what would hold it back here: the row it ends would stay open wherever only that row arrived."""
+    """A row that starts nothing without what would hold it back here: the work it ends would stay open wherever only that work arrived."""
     from config_events import scrub
     profile = db.profile_here(root) if is_shared(root) else ""  # names count only where the row goes out
+
+    def clean(value, field):
+        if isinstance(value, dict):
+            return {k: clean(v, k) for k, v in value.items()}
+        if isinstance(value, list):
+            return [clean(v, field) for v in value]
+        if not isinstance(value, str) or not private(json.dumps({"t": row.get("t"), field: value}, ensure_ascii=False), profile):
+            return value
+        return scrub(boundaries.without_other(value, profile) if profile else value, limit=len(value) + 1000)
+
     if not private(json.dumps(row, ensure_ascii=False), profile):
         return row
-    return {k: scrub(boundaries.without_other(v, profile) if profile else v, limit=600) if isinstance(v, str) and k not in ("t", "id", "ts", "session") else v for k, v in row.items()}
+    return {k: v if k in ("t", "id", "ts", "session") else clean(v, k) for k, v in row.items()}
 
 
 def staying(some, profile):
@@ -199,7 +210,7 @@ def staying(some, profile):
     import obligations
     held_, rows = {line for line in some if private(line, profile)}, [(line, row) for line in some if (row := row_of(line))]
     ended = {row.get("id") for line, row in rows if line in held_ and row.get("t") == "cancel"}
-    if any(line in held_ and row.get("t") == "close" for line, row in rows):
+    if any(line in held_ and row.get("t") not in ("open", "decision", "cancel") for line, row in rows):
         whole, sent = (obligations.state_of([dict(row) for line, row in rows if every or line not in held_])[0] for every in (True, False))
         ended |= {i for i, item in sent.items() if item["state"] in ("open", "blocked") and whole.get(i, item)["state"] not in ("open", "blocked")}
     return held_ | {line for line, row in rows if opens(row) and row.get("id") in ended}
@@ -803,10 +814,10 @@ def clear(root):
     login, going = db.login_for(profile, "hook"), {}
     for store in STORES:
         olds = sorted(old_file(root, store).parent.glob(f"{notes(profile, name).stem}-{store}-*.jsonl"))
-        for path, rows in [(p, whole_lines(p)) for p in olds] + [(p, packed(p)) for p in packs(root, store)]:
+        for path, rows in [(p, packed(p)) for p in packs(root, store)] + [(p, whole_lines(p)) for p in olds]:
             going[path] = store, rows
     sent = stays = 0
-    never = {store: staying([*whole_lines(path_of(root, store)), *(line for of, rows in going.values() if of == store for line in rows)], profile) for store in STORES}
+    never = {store: staying(list(dict.fromkeys([*(line for of, rows in going.values() if of == store for line in rows), *whole_lines(path_of(root, store))])), profile) for store in STORES}
     for path, (store, rows) in going.items():
         ids = [made(line) for line in rows if row_of(line) and line not in never[store]]
         for at in range(0, len(ids), BATCH):
