@@ -597,6 +597,8 @@ def _append_many_locked(root: Path, entries: list) -> None:
         if entry.get("t") in ("standing", "standing-end") and any(sensitive(str(entry.get(k) or "")) for k in ("message", "quote")):
             continue
         entry = {**entry, 'ts': entry.get('ts') or now()}
+        if entry.get("t") == "cancel":
+            entry = record_sync.ending(root, entry)
         if entry.get("t") == "decision" and entry.get("action") in ("merge", "approve") and "repo" not in entry:
             entry["repo"] = repo_of(root, entry)
         entry['sig'] = _sig(entry)
@@ -3727,6 +3729,8 @@ def capture_intake(root, payload):
         except (FileNotFoundError, ValueError):
             if not (root/STORE).exists() and not directory.exists():
                 return
+        except OSError:  # nobody knows yet what waits: his words are kept, never dropped
+            pass
     path = str(payload.get("transcript_path") or "")
     end = None
     try:

@@ -633,11 +633,9 @@ def shaped(row, owner=''):
 
 
 def store_add(root, row, blocking=True):
-    if row.get('t') == 'close' and row.get('evidence'):  # a close that looks like it holds a key would never reach the other machines
+    if row.get('t') == 'close':  # one that holds a key or names other work would never reach the other machines
         import record_sync
-        if record_sync.private(json.dumps(row)):
-            from config_events import scrub
-            row = {**row, 'evidence': scrub(str(row['evidence']), limit=600)}
+        row = record_sync.ending(root, row)
     with store_lock(root, blocking):
         if row.get('report_key'):
             for old in store_rows(root):

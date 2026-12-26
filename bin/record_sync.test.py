@@ -56,7 +56,10 @@ class Known(unittest.TestCase):
     def test_a_close_that_looks_like_a_key_goes_out_masked(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(ob, "append_locked", side_effect=lambda root, row: row):
             (Path(tmp) / ".context").mkdir()
-            row = ob.store_add(Path(tmp), {"t": "close", "id": "a", "evidence": "built, token sk-ant-api03-" + "Ab3" * 12})
+            with mock.patch.object(rs.db, "profile_here", return_value="personal"), \
+                    mock.patch.object(rs.boundaries, "foreign_names", return_value=re.compile("acme-shop")), \
+                    mock.patch.object(rs.boundaries, "profiles", return_value={"personal": {"class": "personal"}}):
+                row = ob.store_add(Path(tmp), {"t": "close", "id": "a", "evidence": "built in acme-shop, token sk-ant-api03-" + "Ab3" * 12})
         self.assertFalse(rs.private(json.dumps(row)))
         self.assertIn("built", row["evidence"])
 
@@ -302,6 +305,37 @@ class Sync(base.Real):
             keep.compact_obligations(root)
             keep.compact_obligations(root)
             self.assertEqual((ob.store_state(root)[0], self.lines("one", "obligations"), rs.whole_lines(rs.aside(root, "obligations"))), ({}, [], [opened]))
+
+    def test_a_held_back_end_keeps_what_it_ended_closed(self):
+        root, old = self.sides["one"], time.time() - 20 * 86400
+        hidden = lambda line, profile=None: "SECRET" in line  # noqa: E731
+        with self.keyed(), self.reading("one"), mock.patch.object(rs, "private", side_effect=hidden), mock.patch.object(rs, "ending", side_effect=lambda root, row: row):
+            self.assertEqual(rs.fetch(root), "")
+            self.write("one", "obligations", json.dumps(dict(t="open", id="w1", ts=old, item="x", owner="t1", source="handoff", session="s", pr="")))
+            self.order(root, "d1", "merge", "5", "2026-12-20T10:00:00+00:00")
+            rs.run(root, "personal")
+            with open(rs.path_of(root, "obligations"), "a") as out:
+                out.write(json.dumps(dict(t="close", id="w1", ts=old + 60, evidence="SECRET")) + "\n")
+            dl.append(root, dict(t="cancel", id="d1", reason="SECRET", ts="2026-12-20T11:00:00+00:00"))
+            for _ in range(2):
+                keep.compact_obligations(root)
+                keep.compact_decisions(root)
+                self.assertNotEqual(ob.store_state(root)[0].get("w1", {}).get("state"), "open")
+                self.assertNotIn(self.states(root).get("d1"), ("pending", "queued"))
+
+    def test_in_one_second_the_hold_counts(self):
+        root, at = self.sides["one"], "2026-12-20T10:00:00+00:00"
+        with self.keyed(), self.reading("one"), mock.patch.object(rs, "private", side_effect=lambda line, profile=None: '"d1"' in line):
+            self.assertEqual(rs.fetch(root), "")
+            self.order(root, "d1", "merge", "5", at)
+            self.order(root, "d2", "hold", "5", at)
+            rs.run(root, "personal")
+            self.assertNotIn(self.states(root)["d1"], ("pending", "queued"))
+
+    def test_a_row_whose_end_never_leaves_does_not_leave_either(self):
+        line = lambda **row: json.dumps(row)  # noqa: E731
+        opened, closed, other = line(t="open", id="a", ts=1), line(t="close", id="a", ts=2, evidence="password: hunter2"), line(t="open", id="b", ts=1)
+        self.assertEqual(rs.staying([opened, closed, other], None), {opened, closed})
 
     def test_a_record_that_was_never_read_is_not_an_empty_record(self):
         with self.reading("one"), contextlib.redirect_stderr(io.StringIO()):

@@ -215,6 +215,13 @@ def names_other(text, profile):
     return bool(found and found.search(text) or profiles()[profile]['class'] == 'personal' and PULL.search(text))
 
 
+def without_other(text, profile):
+    """The text with each name of another profile's work taken out, so the rest may go where all of this profile reads it."""
+    found = foreign_names(profile)
+    text = found.sub('[other work]', text) if found else text
+    return PULL.sub('[other work]', text) if profiles()[profile]['class'] == 'personal' else text
+
+
 def side(text, folder):
     """The profile a row of state belongs to, or None when it is not clear: such a row stays in its file. The folder says where it belongs, and
     a name of another profile in the text takes that back. Without a folder only a name of exactly one work profile decides."""

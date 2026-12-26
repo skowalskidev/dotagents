@@ -177,6 +177,30 @@ def private(line, profile=None):
     return bool(TOLD.search(line)) or decision_ledger.sensitive(WORD.sub("word", COMMIT.sub("commit", line)))
 
 
+def opens(row):
+    """True for a row that starts something: open work, or an order to merge or approve."""
+    return row.get("t") == "open" or row.get("t") == "decision" and row.get("action") in ("merge", "approve")
+
+
+def ending(root, row):
+    """A close or a cancel without what would hold it back here: the row it ends would stay open wherever only that row arrived."""
+    from config_events import scrub
+    try:
+        profile = db.profile_here(root)
+    except (KeyError, OSError, ValueError):
+        profile = ""  # a folder of no profile has no other profile's names
+    if not private(json.dumps(row, ensure_ascii=False), profile):
+        return row
+    return {k: scrub(boundaries.without_other(v, profile) if profile else v, limit=600) if isinstance(v, str) and k not in ("t", "id", "ts", "session") else v for k, v in row.items()}
+
+
+def staying(some, profile):
+    """The lines that never leave this machine: what private() names, and with a held-back end the row it ends."""
+    held_ = {line for line in some if private(line, profile)}
+    ended = {row.get("id") for line in held_ if (row := row_of(line)) and not opens(row)} - {None}
+    return held_ | {line for line in some if (row := row_of(line)) and opens(row) and row.get("id") in ended}
+
+
 def of_others(root):
     """How many lines stay on this machine because they name another profile's work."""
     profile = db.profile_here(root)
@@ -294,7 +318,9 @@ def merged(root, mine, sent):
     here, high, profile = set(mine), {}, known(str(root))[0] if sent else ""
     out = [(placed_at(high, machine, written(line)), machine, line) for machine, _, line in sent if line not in here]
     for line in mine:
-        out.append((written(line) if sent and written(line) and private(line, profile) else placed_at(high, "", written(line)), "", line))
+        stays = sent and written(line) and private(line, profile)
+        # written in the same second as a hold, a held-back order comes first: the hold counts
+        out.append((written(line) - 1e-6 * opens(row_of(line) or {}) if stays else placed_at(high, "", written(line)), "", line))
     return [row[1:] for row in (sorted(out, key=lambda row: row[0]) if sent else out)]
 
 
@@ -560,7 +586,9 @@ def trim(root, store):
             return 0  # it does not fit: the next read brings all of it anyway
         mine = [line for line in whole_lines(path_of(root, store)) if row_of(line)]
         stays = _still(root, store, mine, rows)
-        old_ones = [line for line in mine if line not in stays and private(line, profile)]
+        # An end that is held back stays: the row it ends may stand in the database, and would open again.
+        starts = {row_of(line).get("id") for line in mine if line not in stays and private(line, profile) and opens(row_of(line))} - {None}
+        old_ones = [line for line in mine if line not in stays and row_of(line).get("id") in starts]
         put_aside(root, store, old_ones)
         _without(path_of(root, store), set(old_ones))
         stay = needed(root, store, rows)
@@ -654,7 +682,8 @@ def _run(root, profile, started, marks, archives):
 
 def _send(waits, store, profile, name, hook):
     """(how many were new, the lines the database has now, "" or why some were refused)."""
-    going = [line for line in dict.fromkeys(waits) if row_of(line) and not private(line, profile)]
+    here = staying(waits, profile)
+    going = [line for line in dict.fromkeys(waits) if row_of(line) and line not in here]
     new, sent, fault = 0, set(), ""
 
     def add(some):
@@ -700,7 +729,12 @@ def _without(path, gone):
 def waiting(root, profile=None):
     """{store: how many lines still have to go}."""
     profile = profile or known(str(root))[0]
-    return {store: sum(bool(row_of(line)) and not private(line, profile) for line in whole_lines(path_of(root, store))) for store in STORES}
+    out = {}
+    for store in STORES:
+        some = whole_lines(path_of(root, store))
+        here = staying(some, profile)
+        out[store] = sum(bool(row_of(line)) and line not in here for line in some)
+    return out
 
 
 def switch_on(root):
@@ -756,8 +790,9 @@ def clear(root):
         for path, rows in [(p, whole_lines(p)) for p in olds] + [(p, packed(p)) for p in packs(root, store)]:
             going[path] = store, rows
     sent = stays = 0
+    never = {store: staying([*whole_lines(path_of(root, store)), *(line for of, rows in going.values() if of == store for line in rows)], profile) for store in STORES}
     for path, (store, rows) in going.items():
-        ids = [made(line) for line in rows if row_of(line) and not private(line, profile)]
+        ids = [made(line) for line in rows if row_of(line) and line not in never[store]]
         for at in range(0, len(ids), BATCH):
             away = db.query(profile, login, f"select to_json(count(*)) from json_array_elements_text({db.literal(json.dumps(ids[at:at + BATCH]))}::json) x "
                                             f"where not exists (select from config.record r where r.project = {db.literal(name)} and r.store = {db.literal(store)} and r.id = x::uuid);")
@@ -766,7 +801,7 @@ def clear(root):
         sent += len(ids)
     for path, (store, rows) in going.items():
         here = {*whole_lines(path_of(root, store)), *whole_lines(aside(root, store))}
-        stay = [line for line in dict.fromkeys(rows) if line not in here and (not row_of(line) or private(line, profile))]
+        stay = [line for line in dict.fromkeys(rows) if line not in here and (not row_of(line) or line in never[store])]
         put_aside(root, store, stay)  # not into the file: it may be the start of something whose end was archived elsewhere
         stays += len(stay)
         path.unlink()
