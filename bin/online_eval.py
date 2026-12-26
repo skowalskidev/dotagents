@@ -142,6 +142,12 @@ def tool_line(name, given):
     return f"did: {name} {' '.join(clean(detail).split())[:100]}".rstrip() + threaded
 
 
+def paths_in(given):
+    """The absolute paths a tool call names; what it writes into a file is not looked at."""
+    said = " ".join(str(v) for k, v in given.items() if k not in ("content", "new_string", "old_string", "new_source"))
+    return set(re.findall(r"(?:^|[\s'\"=(:])(~?/[^\s'\";|&)<>]{3,})", said))
+
+
 def next_prompt(row):
     """Whether this row starts work for somebody else's words or his next ones; a notice of the chat's own background job
     and a tool's result do not."""
@@ -155,8 +161,9 @@ def next_prompt(row):
 def work_after(path, since, sidechain=False):
     """What the agent said and did about one message: every row after `since` up to the next prompt, so an answer to another
     agent's message is never read as the answer to his. (lines, the last thing it said, when that was, the first answer
-    that ended a turn, the folder of the message's own row and of every row after it; "" stands for a message with none)."""
-    lines, final, at, first, folders, own = [], "", 0.0, "", set(), ""
+    that ended a turn, the folder of the message's own row and of every row after it; "" stands for a message with none,
+    the paths its tools named)."""
+    lines, final, at, first, folders, own, reached = [], "", 0.0, "", set(), "", set()
     for row in rows_of(path):
         t = ask_audit.epoch(row.get("timestamp"))
         if t == since and row.get("type") in ("user", "attachment"):
@@ -183,8 +190,9 @@ def work_after(path, since, sidechain=False):
                     lines.append("said: " + " ".join(final.split())[:200])
                     final = ""
                 lines.append(tool_line(block.get("name", ""), block.get("input") or {}))
+                reached |= paths_in(block.get("input") or {})
                 at = t
-    return lines, final, at, first, folders | {own}
+    return lines, final, at, first, folders | {own}, reached
 
 
 def excerpt(sample, chat, at, opening, asked, lines, final, first=""):
@@ -196,12 +204,20 @@ def excerpt(sample, chat, at, opening, asked, lines, final, first=""):
             "shown": "\n".join(f"[{head}]\n{part}" for head, part in zip(heads, parts) if part)}
 
 
+SECRET_SAID = re.compile(r"\b(?:pass ?(?:word|code|phrase)|pin|token|secret|api key|login code)\b[^.\n]{0,30}?(?:\bis\b|[:=])\s*[\"'`]?(?=\S*\d)\S{4,}", re.I)
+
+
+def safe(e):
+    """The excerpt, or None when somebody wrote a password or code in plain words: `clean` only knows the shapes of keys."""
+    return None if SECRET_SAID.search(e["shown"]) else e
+
+
 def build_reply(m):
     """His message and what came of it; None for a worker's report typed into the terminal without its sender label."""
     if agent_sends.not_his(m["text"], m["transcript"], m["t"], anywhere=lambda *_: False):
         return None
-    lines, final, _, first, folders = work_after(m["transcript"], m["t"])
-    return dict(excerpt("reply", m["sid"], m["t"], "HIS MESSAGE", m["text"], lines, final, first), folders=folders) if final else None
+    lines, final, _, first, folders, reached = work_after(m["transcript"], m["t"])
+    return safe(dict(excerpt("reply", m["sid"], m["t"], "HIS MESSAGE", m["text"], lines, final, first), folders=folders, reached=reached)) if final else None
 
 
 def build_task(c):
@@ -216,10 +232,10 @@ def build_task(c):
             ended = message.get("stop_reason") == "end_turn" or any(b.get("name") == "SubagentHandback" for b in blocks)
     if not brief or not ended:
         return None
-    lines, final, at, _, folders = work_after(c["path"], sent, c["sidechain"])
+    lines, final, at, _, folders, reached = work_after(c["path"], sent, c["sidechain"])
     if not final or not c["since"] <= at < c["until"]:
         return None
-    return dict(excerpt("task", Path(c["path"]).stem, at, "BRIEF", brief, lines, final), folders=folders)
+    return safe(dict(excerpt("task", Path(c["path"]).stem, at, "BRIEF", brief, lines, final), folders=folders, reached=reached))
 
 
 def candidates(day, projects, now):
@@ -265,12 +281,44 @@ def folder_of(cwd, projects):
     return max((p for p in projects if under(p)), key=len, default=""), False  # a worktree that is gone
 
 
+def account(remote):
+    got = re.search(r"[:/]([^/:]+)/[^/]+/?$", remote or "")
+    return got[1].lower() if got else ""
+
+
 def profile_for(folder):
+    """The profile whose login may read this checkout; "" when nothing says. A repository no profile names is the owner's only
+    when it lies in the account that holds the config itself: a customer's or a fork nobody listed yet goes to no login."""
     remote = boundaries.origin(folder) if folder else ""
-    return boundaries.profile_of(remote, folder) if remote else ""
+    hits = boundaries.matching(remote, folder, fold=True) if remote else []
+    if len(hits) > 1:
+        raise ValueError("two profiles claim one repository")
+    if hits:
+        return hits[0]
+    return boundaries.owner() if account(remote) and account(remote) == account(boundaries.origin(str(ask_audit.CONFIG))) else ""
 
 
-def home_of(folders, projects):
+def reached_profiles(paths, projects):
+    """The profiles whose folders a chat's tools named; "" stands for a folder of his that nothing assigns. The config folder,
+    hidden folders of the home without a repository and places outside the home say nothing."""
+    home, out, places = Path.home(), set(), set()
+    for path in paths:
+        place = Path(os.path.normpath(os.path.expanduser(path)))
+        while not place.is_dir() and place != place.parent:
+            place = place.parent
+        places.add((str(place), os.path.normpath(os.path.expanduser(path))))
+    for place, named in places:
+        folder, config = folder_of(place, projects)
+        if config:
+            continue
+        got = profile_for(folder or folder_of(named, projects)[0])
+        inside = named.startswith(f"{home}{os.sep}") and not named[len(str(home)) + 1:].startswith(".")
+        if got or inside:
+            out.add(got)
+    return out
+
+
+def home_of(folders, projects, reached=()):
     """(profile, whether it is config work) of an excerpt, from the folder of each of its rows; None when they name two
     profiles or one of them names none, so nothing says whose login may read it."""
     found = set()
@@ -280,7 +328,10 @@ def home_of(folders, projects):
             found.add((profile_for(folder), config))
         except ValueError:  # two profiles claim one repository
             return None
-    profiles = {profile for profile, _ in found}
+    try:
+        profiles = {profile for profile, _ in found} | reached_profiles(reached, projects)
+    except ValueError:
+        return None
     if len(profiles) != 1 or "" in profiles:
         return None
     return profiles.pop(), all(config for _, config in found)
@@ -306,7 +357,7 @@ def sample_day(day, n, projects, now, left_out=None):
             got = make(item)
             if not got:
                 return None
-            home = home_of(got.pop("folders"), projects)
+            home = home_of(got.pop("folders"), projects, got.pop("reached"))
             if home:
                 return dict(got, login=home[0], config=home[1])
             if left_out is not None:
@@ -652,6 +703,14 @@ def night(day):
     return {"excerpts": [], "verdicts": []}
 
 
+def asker():
+    """The profiles whose Claude login runs this command; none outside a Claude chat, so a quote is never shown to another login."""
+    if os.environ.get("CLAUDECODE") != "1":
+        return set()
+    place = lambda home: os.path.realpath(os.path.expanduser(home or "~/.claude"))  # noqa: E731
+    return {p for p in boundaries.profiles() if place(boundaries.login_home(p, "claude")) == place(os.environ.get("CLAUDE_CONFIG_DIR"))}
+
+
 def report(days=WINDOW_DAYS, question="", now=None):
     now = now or time.time()
     recent = [r for r in readings() if now - r["at"] < days * DAY]
@@ -659,13 +718,15 @@ def report(days=WINDOW_DAYS, question="", now=None):
     for row in recent:
         print("  " + line(row))
     if question:
+        mine = asker()
         for day in sorted({r["day"] for r in recent}):
             got = night(day)
             shown = {e["id"]: e for e in got["excerpts"]}
             for v in got["verdicts"]:
                 if v["question"] == question and v["verdict"] == "no":
                     e = shown[v["excerpt"]]
-                    print(f"{day} {v['excerpt']} | chat {e['chat']} {ask_audit.local(e['at'])} | {' '.join(v['quote'].split())[:200]}")
+                    quote = " ".join(v["quote"].split())[:200] if e.get("login") in mine else f"the words show in a chat of the {e.get('login') or 'other'} login only"
+                    print(f"{day} {v['excerpt']} | chat {e['chat']} {ask_audit.local(e['at'])} | {quote}")
         return 0
     have, last = by_day(), date_of(now - DAY)
     rates = [(yes / n, q["id"], yes, n) for q in questions() for yes, n in [rate(have, q["id"], last)] if n]

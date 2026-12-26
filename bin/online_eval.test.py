@@ -272,6 +272,37 @@ class Reading(Case):
         for words in ("compare both folders", "other place"):
             self.assertNotIn(words, "".join(seen))
 
+    def test_a_file_of_another_profile_read_by_its_path_keeps_the_chat_home(self):
+        self.project()
+        t = online_eval.day_start("2026-03-10") + 12 * 3600
+        for name, given in (("one", {"file_path": f"{self.app}/src/bill.py"}), ("two", {"command": f"cd {self.app} && cat bill.py"}), ("three", {"file_path": str(Path.home() / "Papers/x.txt")})):
+            look = agent(t + 5, "Looking.", end=False)
+            look["message"]["content"].append({"type": "tool_use", "name": "Read", "input": given})
+            self.write(self.chats / f"{name}.jsonl", user(t, f"what does {name} say please"), look, agent(t + 10, REPLY))
+        got = online_eval.sample_day("2026-03-10", 40, [str(self.app), str(self.config)], NIGHT)
+        self.assertEqual([e["shown"][:60] for e in got if " say please" in e["shown"]], [])
+
+    def test_a_repository_nobody_listed_goes_to_no_login(self):
+        where = {"/c": "git@github.com:me/config.git", "/mine": "https://github.com/Me/app", "/client": "git@github.com:client/app.git"}
+        with mock.patch.object(boundaries, "origin", side_effect=lambda f: where.get(f, "")), mock.patch.object(ask_audit, "CONFIG", Path("/c")), \
+                mock.patch.object(boundaries, "matching", return_value=[]), mock.patch.object(boundaries, "owner", return_value="personal"):
+            self.assertEqual([online_eval.profile_for(f) for f in ("/c", "/mine", "/client", "/none")], ["personal", "personal", "", ""])
+
+    def test_a_password_in_plain_words_leaves_the_excerpt_out(self):
+        for text, kept in (("my wifi password is hunter2horse", False), ("the PIN: 4821", False), ("the password is asked once", True), ("token use is down 40%", True)):
+            self.assertEqual(online_eval.safe({"shown": text}) is not None, kept, text)
+
+    def test_a_quote_is_shown_to_its_own_login_only(self):
+        day = "2026-03-10"
+        (self.state / "nights").mkdir(parents=True)
+        (self.state / "nights" / f"{day}.json").write_text(json.dumps(dict(excerpts=[dict(id="e1", chat="c", at=NIGHT - DAY, login="work")],
+                                                           verdicts=[dict(excerpt="e1", question="q", verdict="no", quote="the secret plan")])))
+        with mock.patch.object(online_eval, "readings", return_value=[dict(at=NIGHT, day=day)]), mock.patch.object(online_eval, "line", return_value=""):
+            for who, shown in (({"personal"}, False), ({"work"}, True), (set(), False)):
+                with mock.patch.object(online_eval, "asker", return_value=who), contextlib.redirect_stdout(io.StringIO()) as out:
+                    online_eval.report(question="q", now=NIGHT)
+                self.assertEqual("the secret plan" in out.getvalue(), shown, who)
+
     def test_only_a_finished_worker_of_that_day_is_read(self):
         self.worker("done")
         self.worker("running", report="Still at it.", ended=False)

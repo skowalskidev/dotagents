@@ -704,7 +704,11 @@ def test_his_typed_limit_holds_for_its_hours():
         limit = ('-c', "import sys; sys.path.insert(0, %r); import quota_resume as q; print(q.threshold())" % str(ENGINE.parent))
         usual = ask(*limit).stdout
         check(ask(str(ENGINE), 'stop-at', '99', '--hours', '5', '--words', 'x').returncode == 2, 'the credit guard stays above his limit')
-        check(ask(str(ENGINE), 'stop-at', '97', '--hours', '5', '--words', 'you can go to 97').returncode == 0, 'his limit is taken')
+        check(ask(str(ENGINE), 'stop-at', '97', '--hours', '5', '--words', 'you can go to 97').returncode == 2, 'words he never typed raise nothing')
+        typed = ('-c', "import sys; sys.path.insert(0, %r); import human_record as h, quota_resume as q; h.typed_message = lambda words, hours: words; "
+                 "sys.argv[0] = 'q'; sys.exit(q.main(sys.argv[1:]))" % str(ENGINE.parent), 'stop-at')
+        check(ask(*typed, '97', '--hours', '5', '--words', 'you can go to 96').returncode == 2, 'his words name another number')
+        check(ask(*typed, '97', '--hours', '5', '--words', 'you can go to 97').returncode == 0, 'his limit is taken')
         check(ask(*limit).stdout.strip() == '97.0', 'his limit holds now')
         check(ask(*limit, at=T0 + 6 * 3600).stdout == usual, 'his limit ends by itself')
 

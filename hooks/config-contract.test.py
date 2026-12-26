@@ -412,7 +412,7 @@ CRITERIA: list[tuple[str, str]] = [
      "while a claim for an existing workspace and any bound port are kept."),
 
     # --- Advisory task intake -----------------------------------------------------
-    ("intake-initializes-task-record", "Substantive prompts initialize or reuse one ordinary plan and canonical dashboard."),
+    ("intake-initializes-task-record", "Substantive prompts initialize or reuse one ordinary plan; its page is built only on request."),
     ("intake-never-blocks-tools", "Intake cannot deny Agent, Task or Workflow, including with stale former markers."),
     ("intake-needs-no-answer-tool", "Intake requires no native or connector AskUserQuestion callback and settings wire only UserPromptSubmit."),
     ("intake-respects-standing-authorization", "Existing authorization proceeds without another generic approval interview."),
@@ -1504,11 +1504,11 @@ def check_intent_ledger_retains_and_rechecks_new_asks() -> None:
 
 def check_intake_initializes_task_record() -> None:
     out = intake("submit", {"session_id": "contract-a", "prompt": "refactor the billing module"})
-    check("TASK ROUTING" in out and "Session record ready." in out and "DASHBOARD_PATH=" in out,
-          "Task intake did not initialize its plan-backed dashboard and routing advisory.")
+    check("TASK ROUTING" in out and "Session record ready." in out and "PLAN_PATH=" in out,
+          "Task intake did not initialize its plan and routing advisory.")
     context = INTAKE_WORK_DIR / ".context"
-    check(len(list(context.glob("*-plan.md"))) == 1 and len(list(context.glob("*-dashboard.html"))) == 1,
-          "Intake did not create exactly one plan and canonical dashboard.")
+    check(len(list(context.glob("*-plan.md"))) == 1 and not list(context.glob("*-dashboard.html")),
+          "Intake did not create exactly one plan, or built a page nobody asked for.")
     plan = next(context.glob("*-plan.md"))
     match = re.search(r"^```dashboard-state\n(.*?)\n```", plan.read_text(), re.M | re.S)
     state = json.loads(match.group(1)) if match else {}

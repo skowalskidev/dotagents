@@ -120,9 +120,16 @@ def iso(text):
         raise Unknown(f"no time: {str(text)[:40]}")
 
 
+def outcome_words(row, limit):
+    """The promise of a config landing; of any other project only that there is one, since this record belongs to the config alone."""
+    import outcome_verification as ov
+    ours = Path(os.environ.get("AGENT_HOME") or Path.home() / ".agents").resolve()
+    return " ".join(str(row.get("outcome") or row["id"]).split())[:limit] if ov.repo_of(row) == ours else "a landing of another project"
+
+
 def past_outcomes(text):
     rows, = need(data(text, dict), "rows")
-    return [(r["id"], f"no reading since {r.get('firstDue') or r.get('date')}: {r['outcome'][:120]}") for r in rows]
+    return [(r["id"], f"no reading since {r.get('firstDue') or r.get('date')}: {outcome_words(r, 120)}") for r in rows]
 
 
 def fleet(text):
@@ -184,10 +191,12 @@ def refusals():
         if r["kind"] == "config_script_run":
             if r["outcome"] == "called":
                 left.get(chat, {}).pop(part, None)
-        elif iso(r["ts"]) < now() - 3600:
-            met.add(chat)
-            left.setdefault(chat, {})[part] = left.get(chat, {}).get(part, 0) + 1
-    return {chat: parts for chat, parts in left.items() if parts}, {chat for chat in met if not left.get(chat)}
+        else:  # one of the last hour counts 0: too young to report, but its part has not run
+            old = iso(r["ts"]) < now() - 3600
+            met |= {chat} if old else set()
+            left.setdefault(chat, {})[part] = left.get(chat, {}).get(part, 0) + old
+    shown = {chat: {part: n for part, n in parts.items() if n} for chat, parts in left.items()}
+    return {chat: parts for chat, parts in shown.items() if parts}, {chat for chat in met if not left.get(chat)}
 
 
 def refused_text(chat, parts):
@@ -201,7 +210,7 @@ def refused():
 def failed():
     """Results that were looked at in real use and did not hold: each is repaired or its landing taken back."""
     import outcome_verification as ov
-    return [(r["id"], f"did not hold in use: {' '.join(str(r.get('outcome') or r['id']).split())[:110]}; repair the cause or take the landing back")
+    return [(r["id"], f"did not hold in use: {outcome_words(r, 110)}; repair the cause or take the landing back")
             for r in ov.read().values() if r.get("state") == "reopened" and not ov.missed_only(r)]
 
 
@@ -248,12 +257,14 @@ CHECKS = {
     "database": ("once", ["config_db_setup.py", "check"], database, (0, 1)),
 }
 
-# (check, what its finding says, the command that repairs it). Only what a person would do without a second thought.
+# (check, what its finding says, the command that repairs it, whether the home machine alone runs it and once for one finding).
+# Only what a person would do without a second thought.
 REPAIRS = [
-    ("database", r"backup is under 26 h old", ["config_db_setup.py", "backup"]),
-    ("database", r"the database is what the SQL files make", ["config_db_setup.py", "update"]),
-    ("current", r"commits behind", ["settings_split.py", "activate"]),
+    ("database", r"backup is under 26 h old", ["config_db_setup.py", "backup"], False),
+    ("database", r"the database is what the SQL files make", ["config_db_setup.py", "update"], True),  # it makes a backup each time, and only 7 are kept
+    ("current", r"commits behind", ["settings_split.py", "activate"], False),
 ]
+RAN_LATER = "each refused part ran later"
 ROWLESS = {"parts", "machines", "refused"}  # the first two have rows of their own (bin/config_health.py, bin/machine_health.py)
 
 
@@ -346,10 +357,12 @@ def repair(after, at):
         tried = json.loads(path.read_text())
     except (OSError, ValueError):
         tried = {}
-    for name, says, command in REPAIRS:
+    for name, says, command, home_once in REPAIRS:
         row, key = after.get(name) or {}, " ".join(command)
         due = [x for x in row.get("found", {}).values() if re.search(says, x["text"]) and x["since"] <= at - STANDS_S]
         if row.get("state") != "red" or not due or at - tried.get(key, 0) < AGAIN_S:
+            continue
+        if home_once and (tried.get(key, 0) >= min(x["since"] for x in due) or not is_home()):
             continue
         tried[key] = at
         atomic_file.write_text(path, json.dumps(tried))
@@ -385,11 +398,11 @@ def rows_of_work(after, at):
         left, met = refusals()
         for chat, parts in left.items():
             wanted[f"refused-{chat}"] = (f"{machine()}: {refused_text(chat, parts)}", "for each: done another allowed way, no longer needed, or named to Simon as blocked; close with what shows it")
-        good.update({f"refused-{chat}": f"each refused part ran later in chat {chat}" for chat in met})
+        good.update({f"refused-{chat}": f"{RAN_LATER} in chat {chat}" for chat in met})
     for ident, (item, following) in wanted.items():
         old = items.get(ident) or {}
-        if old.get("state") in ("open", "blocked") or ident.startswith("refused-") and old:
-            continue  # a chat's row that somebody closed stays closed
+        if old.get("state") in ("open", "blocked") or ident.startswith("refused-") and old and not str(old.get("evidence")).startswith(RAN_LATER):
+            continue  # a chat's row that somebody closed stays closed; one that this check closed opens again
         obligations.store_add(root, {"t": "open", "id": ident, "source": "config-check", "owner": "config", "item": item[:600], "pr": "", "next": following})
         opened += 1
     for ident, evidence in good.items():

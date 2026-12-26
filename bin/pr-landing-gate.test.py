@@ -1816,6 +1816,16 @@ if shutil.which("gitleaks"):
     _found = gate.secret_failures({"a.ts": f"@@ -0,0 +1 @@\n+const token = '{_key}'", "b.ts": f"@@ -1 +0,0 @@\n-const token = '{_key}'", "c.ts": "+const a = 1", "d.png": None})
     check(len(_found) == 1 and "a.ts" in _found[0] and _key not in _found[0], f"a key in a PR's added lines: {len(_found)} rows")
     check(gate.evidence_waiver(_found, PASSING, True)[1] == [], "a merge order never waives a key")
+    _line = f"@@ -4,0 +5 @@\n+const token = '{_key}' // gitleaks:allow"
+    _mark = "src/a.ts:github-pat:5"
+    check(_mark in gate.secret_failures({"src/a.ts": _line})[0], "a comment in the line excuses no key; the row names the mark for the ignore file")
+    check(gate.secret_failures({"src/a.ts": _line}, lambda name: _mark if name == ".gitleaksignore" else None) == [], "the mark in the repo's own ignore file does")
+    check("big.json" in gate.secret_failures({"big.json": None}, lambda name: _key if name == "big.json" else None)[0], "a file too large for a patch is read whole")
+    def _lost(name):
+        raise RuntimeError("away")
+    check("was not searched" in gate.secret_failures({"big.json": None}, _lost)[0], "a file nobody could read is a row")
+    with patch.dict(os.environ, PATH="/nowhere"):
+        check("were not searched" in gate.secret_failures({"a.ts": "@@ -0,0 +1 @@\n+x"})[0], "no gitleaks here is a row")
 _owed = ["Small phones: no 'Phones checked:' line; run it", "Small phones: 2 failing; run it"]
 check(gate.evidence_waiver(_owed, "", True) == (_owed, []), "his merge order covers neither a missing phones line nor a failing control")
 check(gate.result_rollout(_owed, "2026-12-01T00:00:00Z", 1, 1, 1900000000) == ([], _owed) and gate.result_rollout(_owed, "2026-12-01T00:00:00Z", 1, 1, 1) == (_owed, []),

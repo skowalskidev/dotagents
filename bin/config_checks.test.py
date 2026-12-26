@@ -200,10 +200,27 @@ class Acts(Case):
         self.assertEqual(self.rows["refused-aaaaaaaa"]["state"], "open")
         self.at(80)
         self.assertEqual(self.rows["refused-aaaaaaaa"]["state"], "open", "time alone closes no refusal")
-        self.rows["refused-aaaaaaaa"]["state"] = "closed"
+        self.rows["refused-aaaaaaaa"].update(state="closed", evidence="named to Simon as blocked")
         with mock.patch.object(cc, "refusals", return_value=(left, met)):
             self.at(81, refused=red)
         self.assertEqual(self.rows["refused-aaaaaaaa"]["state"], "closed")
+        self.rows["refused-aaaaaaaa"]["evidence"] = f"{cc.RAN_LATER} in chat aaaaaaaa"
+        with mock.patch.object(cc, "refusals", return_value=(left, met)):
+            self.at(82, refused=red)
+        self.assertEqual(self.rows["refused-aaaaaaaa"]["state"], "open", "what this check closed itself opens again")
+        again = [event("tool_denied", "bin/x.py", -5), event("config_script_run", "bin/x.py", -0.4, "called"), event("tool_denied", "bin/x.py", -0.3)]
+        with mock.patch("config_events.query", lambda since: again):
+            self.assertEqual(real_refusals(), ({}, set()), "refused again in the last hour: neither reported yet nor done")
+
+    def test_another_projects_promise_stays_out_of_this_record(self):
+        import outcome_verification as ov
+        row = dict(id="o1", outcome="the client sees the bill", state="reopened", history=[])
+        with mock.patch.object(ov, "read", return_value={"o1": row}), mock.patch.object(ov, "missed_only", return_value=False):
+            with mock.patch.object(ov, "repo_of", return_value=Path("/elsewhere")):
+                self.assertNotIn("client", cc.failed()[0][1])
+                self.assertNotIn("client", cc.past_outcomes(json.dumps({"rows": [dict(row, date="2026-12-01")]}))[0][1])
+            with mock.patch.object(ov, "repo_of", return_value=Path(os.environ.get("AGENT_HOME") or Path.home() / ".agents").resolve()):
+                self.assertIn("the client sees", cc.failed()[0][1])
 
 
 class ListedCommands(Case):

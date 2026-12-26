@@ -196,8 +196,12 @@ def cmd_stop_at(args) -> int:
     if not (50 <= args.pct <= CREDIT_GUARD and 0 < args.hours <= 168 and args.words.strip()):
         print('stop-at: a limit of 50 to %d, 1 to 168 hours and his words are needed' % CREDIT_GUARD, file=sys.stderr)
         return 2
+    import human_record  # noqa: PLC0415
+    if not re.search(r'(?<![\d.])%g(?![\d.]*\d)' % args.pct, args.words) or not human_record.typed_message(args.words, hours=24):
+        print('stop-at: refused, he typed no message with these words and %g in the last 24 hours' % args.pct, file=sys.stderr)
+        return 2
     until = now() + args.hours * 3600
-    atomic_file.write_text(state() / 'stop-at.json', json.dumps({'pct': args.pct, 'until': until, 'words': args.words[:300]}))
+    atomic_file.write_text(state() / 'stop-at.json', json.dumps({'pct': args.pct, 'until': until, 'words': args.words[:300]}), mode=0o600)
     print('the soft stop is %g %% until %s' % (args.pct, clock(until)))
     return 0
 
