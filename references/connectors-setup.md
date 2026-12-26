@@ -206,6 +206,11 @@ have actual outcomes. These are isolated fixtures, never live sends or synthetic
 
 ### Auth ask: say how it worked, lead with a device code, record the lifetime
 
+**DO name the browser profile in every sign-in step**: the work account is signed in to the work Chrome profile, the personal account to
+the personal one, and a page that a tool opens lands in the profile used last. Print the link, so that it can be copied into the right
+window. TEST: a sign-in step names its Chrome profile and shows its link. (The fix for a sign-in page that opened in the personal
+profile while the account was signed in to the work one, 26 Dec 2026.)
+
 DO make an auth ask (the human-only step in `rules/connectors.md` § The auth-gate protocol) carry:
 1. The route's last-success line from `resolve`: how it worked, when, and when it lapses or `lifetime unknown`
    or `never succeeded here`. A lapsed login says so in the first line.
