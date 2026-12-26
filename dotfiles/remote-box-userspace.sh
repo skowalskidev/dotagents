@@ -62,7 +62,7 @@ fi
 npm install -g @openai/codex@latest playwright@latest bun@latest >/dev/null
 npm_bin="$(npm prefix -g)/bin"
 for b in bun bunx; do ln -sf "$npm_bin/$b" "$HOME/.local/bin/$b"; done
-npx -y playwright install chromium >/dev/null
+npx -y playwright install chromium webkit >/dev/null
 
 # Python browser tests need the binding as well as Chromium. uv owns the isolated environment;
 # matching Node/Python versions reuse the same browser revision, without system pip or sudo.

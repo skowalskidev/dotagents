@@ -5500,6 +5500,9 @@ def check_config_deps_stay_current():
     check(result.returncode == 0, 'deps_update regression: ' + result.stdout[-1500:] + result.stderr[-500:])
     check('AGENT_DEPS_UPDATE"] = "off"' in read('bin/nightly_learning.test.py'), 'the nightly test can upgrade the host')
     check('deps_update.nightly()' in read('bin/nightly_learning.py'), 'the nightly run no longer updates dependencies')
+    result = run([sys.executable, str(ROOT / 'bin/machine_needs.test.py')])
+    check(result.returncode == 0, 'machine_needs regression: ' + result.stdout[-500:] + result.stderr[-1500:])
+    check('machine_needs.nightly()' in read('bin/nightly_learning.py'), 'the nightly run no longer completes the other machines')
     check('# deps: github BurntSushi/ripgrep' in read('dotfiles/remote-box-userspace.sh'), 'the ripgrep pin lost its deps marker')
 
 
