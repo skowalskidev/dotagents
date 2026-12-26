@@ -185,10 +185,7 @@ def opens(row):
 def ending(root, row):
     """A close or a cancel without what would hold it back here: the row it ends would stay open wherever only that row arrived."""
     from config_events import scrub
-    try:
-        profile = db.profile_here(root)
-    except (KeyError, OSError, ValueError):
-        profile = ""  # a folder of no profile has no other profile's names
+    profile = db.profile_here(root) if is_shared(root) else ""  # names count only where the row goes out
     if not private(json.dumps(row, ensure_ascii=False), profile):
         return row
     return {k: scrub(boundaries.without_other(v, profile) if profile else v, limit=600) if isinstance(v, str) and k not in ("t", "id", "ts", "session") else v for k, v in row.items()}

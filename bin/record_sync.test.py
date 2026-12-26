@@ -56,7 +56,7 @@ class Known(unittest.TestCase):
     def test_a_close_that_looks_like_a_key_goes_out_masked(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(ob, "append_locked", side_effect=lambda root, row: row):
             (Path(tmp) / ".context").mkdir()
-            with mock.patch.object(rs.db, "profile_here", return_value="personal"), \
+            with mock.patch.object(rs, "is_shared", return_value=True), mock.patch.object(rs.db, "profile_here", return_value="personal"), \
                     mock.patch.object(rs.boundaries, "foreign_names", return_value=re.compile("acme-shop")), \
                     mock.patch.object(rs.boundaries, "profiles", return_value={"personal": {"class": "personal"}}):
                 row = ob.store_add(Path(tmp), {"t": "close", "id": "a", "evidence": "built in acme-shop, token sk-ant-api03-" + "Ab3" * 12})
