@@ -305,7 +305,7 @@ def test_poll_reads_thread_replies():
     seen = [(r["second"], r["failed"]) for r in map(json.loads, (Path(T) / "obs.jsonl").read_text().splitlines()) if r.get("t") == "reply-read"]
     check(seen[-3:] == [(True, 0), (False, 0), (True, 1)], f"each read says which reader answered and whether it failed: {seen}")
     del os.environ["REPLY_WATCH_READER_2"]
-    given = rw.CLAUDE_READ
+    given = rw.SECOND_READ
     allowed = given[given.index("--allowedTools") + 1].split(",")
     check([a.rsplit("slack_", 1)[1] for a in allowed] == ["read_thread", "read_channel"] and "dontAsk" in given and given[given.index("--tools") + 1] == ""
           and "slack_send_message" in given[given.index("--disallowedTools") + 1], "the second reader can read two things and write nothing")

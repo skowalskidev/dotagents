@@ -66,7 +66,7 @@ CODEX_READ = ["timeout", str(POLL_TIMEOUT_S), str(Path.home() / ".agents/bin/cod
 # The second reader, on this session's own Claude login. dontAsk refuses every tool that is not listed; his settings stay on,
 # because without them the account's connectors are not there (tried 26 Dec 2026), so what writes is denied by name too.
 _SLACK = "mcp__claude_ai_Slack__slack_"
-CLAUDE_READ = ["timeout", str(POLL_TIMEOUT_S), str(Path.home() / ".agents/bin/claude-launch.py"), "-p", "--model", "haiku",
+SECOND_READ = ["timeout", str(POLL_TIMEOUT_S), str(Path.home() / ".agents/bin/claude-launch.py"), "-p", "--model", "haiku",
                "--tools", "", "--no-session-persistence", "--permission-mode", "dontAsk",
                "--allowedTools", ",".join(_SLACK + t for t in ("read_thread", "read_channel")),
                "--disallowedTools", ",".join(_SLACK + t for t in (
@@ -404,7 +404,7 @@ def poll(root, sid, cwd, force=False):
         with contextlib.suppress(OSError):
             os.utime(_state() / "reply-watch-poll.lock")  # still one poll in flight
         first, helped = reason, True
-        found, reason = _read(second.split() + [str(prompt)] if second else CLAUDE_READ, "" if second else prompt.read_text(encoding="utf-8"))
+        found, reason = _read(second.split() + [str(prompt)] if second else SECOND_READ, "" if second else prompt.read_text(encoding="utf-8"))
         reason = f"{first}; then the Claude reader: {reason}"
     with contextlib.suppress(ImportError):
         import orchestrator_log
