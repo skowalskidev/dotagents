@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -37,6 +38,26 @@ class Merge(unittest.TestCase):
         was = {"state": "queued", "note": "a", "old": 1}
         self.assertEqual(items.merge(was, {"state": "running", "note": "a", "new": 2}, {"state": "paused", "note": "b", "old": 1}),
                          {"state": "running", "note": "b", "new": 2})
+
+
+class Names(unittest.TestCase):
+    def test_a_sign_for_a_new_line_hides_no_name_and_no_key(self):
+        """27 Dec 2026: in JSON text the sign for a new line runs into the next word, so a name at the start of a line was not seen."""
+        with tempfile.TemporaryDirectory() as tmp:
+            place = Path(tmp) / "identity.json"
+            place.write_text(json.dumps(IDENTITY))
+            with mock.patch.dict(os.environ, AGENT_IDENTITY_FILE=str(place)):
+                forget()
+                try:
+                    with mock.patch.object(boundaries, "folder_profile", return_value="personal"):
+                        for sign in ("\n", "\t", "\r\n", " ", "\u2014"):
+                            for name in ("Acme-Inc", "Quintessa", "ACM-12", "PR 1234", "#1234"):
+                                for text in (f"fix{sign}{name}", json.dumps({"note": f"fix{sign}{name}"})):
+                                    self.assertNotEqual(items.why_not("asklist", "clause/C1", {"ask": text}, "personal"), "", repr(text))
+                            self.assertEqual(items.why_not("asklist", "clause/C1", {"ask": f"fix{sign}key " + "ghp_" + "Ab1" * 12}, "personal"), "key")
+                            self.assertEqual(items.why_not("asklist", "clause/C1", {"ask": f"fix{sign}my own thing"}, "personal"), "")
+                finally:
+                    forget()
 
 
 class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) if name.startswith("test_")})):  # its database, not its tests

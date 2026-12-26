@@ -208,9 +208,23 @@ def _as_config():
     return re.compile('|'.join(parts + [r'\b(?:profile|service=?|(?:config_db_setup|config_db_move|config_db|item_sync)\.py \w+) ?(?:%s)\b' % names]))
 
 
+ESCAPED = re.compile(r'\\(?:u([0-9a-fA-F]{4})|(.))')
+
+
+def with_plain(text):
+    """The text, and under it what it says once its JSON signs are read: in `x\\nname` the sign for a new line hides where the name starts."""
+    out = [text]
+    while '\\' in out[-1] and len(out) < 5:  # JSON inside JSON escapes again
+        out.append(ESCAPED.sub(lambda m: chr(int(m[1], 16)) if m[1] else ' ' if m[2] in 'nrtbf' else m[2], out[-1]))
+        if out[-1] == out[-2]:
+            break
+    return '\n'.join(out)
+
+
 def names_other(text, profile):
     """True when a text names another profile's project, folder, login, ticket, person or pull request."""
     found = foreign_names(profile)
+    text = with_plain(text)
     text = _as_config().sub(' ', text)
     return bool(found and found.search(text) or profiles()[profile]['class'] == 'personal' and PULL.search(text))
 
