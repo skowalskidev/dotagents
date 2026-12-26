@@ -59,6 +59,7 @@ def one_of_each(run):
     """A row in every table, written by ann or the hook."""
     must(run, "insert into config.ask (id, said_at, words, session, signature) "
               "values ('00000000-0000-4000-8000-000000000001', now(), E'it''s \"this\"\\n\\tand ü', 's', 'sig')", "hook")
+    must(run, "select config.record_add('one/project', 'decisions', 'mac', '[{\"id\": \"00000000-0000-4000-8000-000000000007\", \"line\": \"one\"}]')", "hook")
     must(run, f"""
       insert into config.evidence (id, commit_sha, check_name, result) values ('00000000-0000-4000-8000-000000000002', '{SHA}', 'suite', 'pass');
       insert into config.decision (id, kind, context, choice, why, can_undo, certainty, evidence_id, commit_sha)
@@ -374,6 +375,10 @@ class Restore(unittest.TestCase):
         must(second, "alter role ann password 'throwaway'; alter role bob password 'throwaway'")
         self.assertEqual(must(second, "select config.task_finish('00000000-0000-4000-8000-000000000004', 1, 'after the restore')", "ann"), "t")
         self.assertEqual(must(second, "select count(*) from config.message_take()", "bob"), "2")
+        must(second, "alter role hook password 'throwaway'")
+        must(second, "select config.record_add('one/project', 'decisions', 'mac', '[{\"id\": \"00000000-0000-4000-8000-000000000008\", \"line\": \"two\"}]')", "hook")
+        self.assertEqual(must(second, "select string_agg(n || ' ' || line, ',' order by n) from config.record_after('one/project', 'decisions', 0)", "hook"),
+                         "1 one,2 two", "a line added after the restore does not stand behind the last one")
         self.assertIn("rows are only added", second("delete from config.ask").stderr)
 
 
