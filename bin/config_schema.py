@@ -176,7 +176,7 @@ def serve(start, held):
             if time.monotonic() > end:
                 raise CannotRun(f"Postgres was not ready in {START_S} s")
             time.sleep(0.3)
-        run.container = name  # for a test that stops the server or runs pg_dump
+        run.container = name  # for a test that stops the server
         yield run
     finally:
         docker("rm", "-f", name)

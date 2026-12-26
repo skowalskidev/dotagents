@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""The config database under faults, on throwaway local containers: rights, a crash with 25 workers, dump and restore.
+"""The config database under faults, on throwaway local containers: rights, a crash with 25 workers.
 
 Rights   every login against every table and function, read from the catalog, so a new table is covered by itself.
 Workers  25 logins share one queue while 5 of them die holding a task, the server process is killed once and
          later ends every session and refuses new ones for a while. Every call is one short connection, as an agent makes it.
-Restore  a data dump goes into a second, fresh server built from the SQL files; both must hold the same rows.
 Not covered: the shared pooler (no pooler image on the machine). Needs Docker and the image, like Built in
 bin/config_schema.test.py: skipped with the reason, or failed when CONFIG_DB_REQUIRED=1.
 """
@@ -353,37 +352,6 @@ class Workers(unittest.TestCase):
         self.assertIn("not properly shut down", log.stdout + log.stderr, "the server never crashed, so this proved nothing")
         print(f"\n{TASKS} tasks, {WORKERS} workers, {took:.0f} s: {self.lost} calls met a server that was away, {len(self.claims)} claims, "
               f"{DYING} late results refused, {self.overtaken} other claims overtaken")
-
-
-class Restore(unittest.TestCase):
-    def test_a_dump_restores_into_a_fresh_server(self):
-        first, second = fresh(type(self)), fresh(type(self))
-        add_logins(first, PEOPLE + [("gone", "config_agent", "worker")])
-        one_of_each(first)
-        must(first, "select config.agent_retire('gone')")
-        dump = cs.docker("exec", "-e", "PGPASSWORD=throwaway", first.container, "pg_dump", "-h", "127.0.0.1", "-U", "postgres",
-                         "-d", "postgres", "--schema=config", "--data-only", "--no-owner")
-        self.assertEqual(dump.returncode, 0, dump.stderr)
-        self.assertNotIn("throwaway", dump.stdout, "the dump carries a password")
-        done = second(dump.stdout, "--single-transaction")
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(must(second, "select string_agg(l, ' ') from config.agent_logins() l"), "ann bob broom hook")
-        tables = [t["name"] for t in cs.read_schema(first)["tables"] if not t["view"]]
-        rows = " union all ".join(f"select '{t}', count(*), md5(string_agg(x::text, '' order by x::text)) from config.{t} x" for t in tables)
-        before = must(first, rows)
-        self.assertEqual(before, must(second, rows))
-        self.assertNotIn("|0|", before, "an empty table proves nothing")
-        self.assertEqual(cs.read_schema(first), cs.read_schema(second))
-        # Work goes on where it stopped: the claim, its owner's rights and the rules are all there.
-        must(second, "alter role ann password 'throwaway'; alter role bob password 'throwaway'")
-        self.assertEqual(must(second, "select config.task_finish('00000000-0000-4000-8000-000000000004', 1, 'after the restore')", "ann"), "t")
-        self.assertEqual(must(second, "select count(*) from config.message_take()", "bob"), "2")
-        must(second, "alter role hook password 'throwaway'")
-        must(second, "select config.record_add('one/project', 'decisions', 'mac', '[{\"id\": \"00000000-0000-4000-8000-000000000008\", \"line\": \"two\"}]')", "hook")
-        self.assertEqual(must(second, "select string_agg(n || ' ' || line, ',' order by n) from config.record_after('one/project', 'decisions', 0)", "hook"),
-                         "1 one,2 two", "a line added after the restore does not stand behind the last one")
-        self.assertIn("rows are only added", second("delete from config.ask").stderr)
-
 
 
 class Items(unittest.TestCase):

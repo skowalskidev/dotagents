@@ -9,8 +9,11 @@ Simon, 27 Dec 2026: "It's gonna be a nightmare to keep backups in sync for the l
 and memory storage"; "I'd be wary of anything that you do that is a duplicate of anything else"; "maybe we just depend on super base".
 So the records live in the database alone, with no copy on a machine. While it is away a reader says so and goes on; a new entry waits in
 this machine's list of unsent entries, its only place until it is sent. A Postgres in a test is thrown away with it.
-On the free plan the nightly export stays, as Supabase backs up [paid plans](https://supabase.com/docs/guides/platform/backups) only.
-DO remove our export once a profile's project is on a paid plan and a restore from Supabase's own backup worked once.
+A read buffer of the lines read so far lies beside that list, because the free plan moves 5 GB a month and one list is up to 0.9 MB. It is
+no record: when it does not fit it is thrown away and read again, and nothing repairs, saves or compares it.
+DON'T make a backup of the database here. Simon, 27 Dec 2026: "It's completely redundant to pull a backup of the database", and "don't leave
+legacy code". What he was told that day: the free plan keeps [no backups](https://supabase.com/docs/guides/platform/backups), so a row
+deleted by mistake stays gone.
 TEST: no machine of the fleet has a running Postgres that a config program started outside a test.
 
 ## Set up one profile: one sign-in, once (Mac or Linux, about 5 minutes)
@@ -20,7 +23,7 @@ Repeat for each profile (`bin/boundaries.py list`).
 1. Install the two programs. Mac: `brew install libpq supabase`. Debian or Ubuntu:
    `sudo apt install postgresql-client`, and the `.deb` from the
    [Supabase CLI page](https://supabase.com/docs/guides/cli/getting-started). `psql` must be as new as the server or newer
-   (`psql --version`), or the backup refuses.
+   (`psql --version`).
 2. Run this in a terminal and sign in on the browser page that opens, with the Supabase account of that profile:
 
    ```bash
@@ -29,7 +32,7 @@ Repeat for each profile (`bin/boundaries.py list`).
 
 The rest goes by itself. It finds the config project of the account or makes one, on the free plan only, in an organization of its
 own ("Ann's Acme dotagents"), so it never stands among a company's tools. It runs the SQL files, makes the logins `hook`,
-`cleanup`, `orchestrator`, `lead` and `worker`, writes this machine's connection files, makes the first backup, puts the
+`cleanup`, `orchestrator`, `lead` and `worker`, writes this machine's connection files, puts the
 connection into the project's Vault and ends with the check. Every line reads PASS or SKIP; only "the key opens this project
 alone" fails while the account holds other projects (below).
 
@@ -67,8 +70,8 @@ No variable picks `hook` or `cleanup`: only the program that reads the human's w
 
 - The account's key and the owner's password stay on the machine (mode 600), by the human's order of 26 Dec 2026: "it shouldn't give
   itself limited roles in a way that it's not going to be able to self-improve". So an agent asks for no password, ever.
-- A new table or function: a new numbered file in `supabase/migrations/`. After it lands the home machine makes a backup and
-  runs it, and the nightly job does what was missed. A change past those files is a fault that the check names.
+- A new table or function: a new numbered file in `supabase/migrations/`. After it lands the home machine runs it
+  by itself, and the nightly job does what was missed. A change past those files is a fault that the check names.
 - Anything else: `config_db_setup.py sql <profile>` runs SQL as the owner, `config_db_setup.py api <profile> <METHOD> <path>` calls the
   [Management API](https://supabase.com/docs/reference/api/introduction) on
   the config's own project, for the calls that show no key, cost nothing and end nothing (the list `OPEN` in that file). A paid plan, an add-on
@@ -100,49 +103,45 @@ production keys stay in that project's own store. The one entry in this database
 
 | When | Command |
 |---|---|
-| New SQL files landed | nothing: the home machine runs them after a backup; by hand `config_db_setup.py update` |
+| New SQL files landed | nothing: the home machine runs them; by hand `config_db_setup.py update` |
 | A login is missing | set-up again; it changes only what is missing |
-| Every day | nothing: the nightly job (`bin/nightly_learning.py`) makes one backup and keeps the newest 7 on this machine; without that job, `config_db_setup.py backup` |
 | Something looks wrong | `config_db_setup.py check`; each FAIL names its fix |
-| It grows | nothing: after the backup the nightly job moves messages 30 days after they were sent, and tasks finished 90 days ago that answer no ask, to `archive/` beside the backups. Words, decisions, proofs and the lines of the record files stay for good: about 800 lines in the first month, far under 1 MB. The check fails from 300 MB on (the [free plan](https://supabase.com/pricing) holds 500 MB) and names the two largest tables |
+| It grows | nothing: the nightly job moves messages 30 days after they were sent, and tasks finished 90 days ago that answer no ask, to `archive/` beside the unsent list. Words, decisions, proofs and the lines of the record files stay for good: about 800 lines in the first month, far under 1 MB. The check fails from 300 MB on (the [free plan](https://supabase.com/pricing) holds 500 MB) and names the two largest tables |
 | It is read too often | the check fails when this machine has read 1.3 GB in a month (the free plan gives 5 GB to all) |
 | Clocks | the check fails when this machine's clock is over 5 s off: the record files are put in order by it |
 | A write was kept back or refused | `config_db.py waiting` |
-| The project is gone | `config_db_setup.py setup <profile> --restore <newest backup>`: a new project, its files, the rows, then the logins. It refuses a database that has rows |
+| The project is gone | `config_db_setup.py setup <profile>`: a new, empty project |
 | The key no longer works | delete `<profile>.key` in `~/.config/agents/config-db`, then set-up again: one sign-in |
 
 Supabase [pauses a free project](https://supabase.com/docs/guides/platform/free-project-pausing) after a week with little
-activity, and its own daily backups are for [paid plans](https://supabase.com/docs/guides/platform/backups). The daily backup
-covers the second; it lies on the same machine, so copy it to another one as well.
+activity; the nightly job is activity enough.
 
 ## Bring an existing project's records in
 
 1. `python3 ~/.agents/bin/config_db_move.py run <project folder>`: the human's words, the decisions on them and the open work.
 2. For 3 days: write the folder's path into `~/.config/agents/config-db/moving`, and the nightly job runs it; by hand it is the same command, then `config_db_move.py compare <project folder>`. Exit 0 means both sides hold the same.
-3. Only then agents read the database alone. The files stay as an archive until a backup was restored once (`config_db_setup.py check`).
+3. Only then agents read the database alone. `record_sync.py clear <project folder>` then deletes the old files.
 
 ## The record files of every machine in the database
 
-`bin/record_sync.py` sends each new line of `.context/decisions.jsonl` and `.context/obligations.jsonl` to the database.
-The database holds the whole record; what lies on a machine is its cache, so a lost file comes back. No line goes into
-another machine's file: a row names its owner by terminal (`t17`), and that is somebody else there. It runs in the background after each write and at each message of the human.
-
-Each machine reads the lines of all. The other machines' lines lie beside `config_db.py`'s waiting writes, and every program reads both
-through `load()` and writes through `save()` in that file; `bin/record_sync.test.py` fails when a program opens a record file by itself.
+`bin/record_sync.py` keeps the decisions and the open work of a project in the database, for all machines. `.context/decisions.jsonl` and
+`.context/obligations.jsonl` hold only what did not go out yet: a line leaves them once it can be read from the database. That runs in the
+background after each write and at each message of the human. Every program reads through `load()` or `lines()` and writes through `save()`
+in that file; `bin/record_sync.test.py` fails when a program opens a record file by itself.
 
 - A close written on one machine closes the row on every other one. `obligations.py open --all` lists the rows of all.
 - `t17` of another machine reads `t17@<machine>`. Alerts, daily lists and hand-overs leave its rows to that machine. `block <id> "<next>" --owner t3@<machine>` hands a row over.
 - Age: a command an agent types waits for the newest lines, at most 1 s. A hook reads what is there, at most 5 minutes old, and starts the
   next call in the background. After a longer pause it waits for that one call too.
-- Database away: the cache answers, nobody waits, and stderr and the next prompt say since when the reading is old.
+- Database away: nobody waits, stderr and the next prompt say since when the reading is old, and new lines go out when it is back.
 
-1. On each machine: `record_sync.py on <folder>`. It writes the folder into `~/.config/agents/config-db/shared`, sends, fetches and compares; when an open row is not the same on both sides, it switches off again.
-2. `record_sync.py check <folder>`: exit 0 means the same on both sides, compared line by line; it names how many lines stay here because they look like a key. The nightly job does it for every folder in `shared`.
-3. `record_sync.py run <folder>`, then `record_sync.py compare <folder>`: each open row by its id, as programs here see it and as it follows from the database alone. Exit 0 means the same.
+1. On each machine: `record_sync.py on <folder>`. It writes the folder into `~/.config/agents/config-db/shared`, sends every line, the archived ones too, and compares each open row by its id. When one is not the same on both sides, it switches off again and the files stay as they were.
+2. `record_sync.py check <folder>`: exit 0 means nothing waits here; it names how many lines stay because they look like a key. The nightly job does it for every folder in `shared`.
+3. `record_sync.py clear <folder>`: looks up every line of the old files and archives in the database, then deletes them. One line that is missing there stops it before anything goes.
 
-Another project of the profile needs only step 1. A folder that is not in `shared` works from its own files, as before.
+Another project of the profile needs only these steps. A folder that is not in `shared` works from its own files, as before.
 
-The way back is `record_sync.py off <folder>`: the file of each machine holds every line it wrote; what others closed is not in it. A folder that is off keeps its lines, archived ones too, and the next `on` sends them. `record_sync.py restore <folder> <empty folder>` proves the way back.
+The way back is `record_sync.py off <folder>`: the files of the machine then hold the lines it wrote that still count. What others closed is not in them, and the whole history stays in the database.
 An order of the human keeps its signature, so it counts only on the machine that heard him; others can read it (`decision_ledger.py list`).
 
 ## The queue, promised results, ask lists and notes
@@ -151,7 +150,7 @@ These change in place, so each item is one row of `config.item` with a revision 
 `bin/item_sync.py` carries changes both ways: after each write of the queue or a promised result in the background, and for all four each night.
 
 1. `item_sync.py sort`: how many items belong to which profile. It writes and sends nothing.
-2. `item_sync.py on <profile>`: copies the files, sends, fetches and checks; it switches off again when one item is not the same.
+2. `item_sync.py on <profile>`: sends, fetches and checks; it switches off again when one item is not the same.
 3. `item_sync.py check <profile>`: exit 0 means the same on both sides. The way back is `item_sync.py off <profile>`: the files hold every item.
 More than 20 items and over half of a file gone at once stops a pass and marks nothing; `on` again takes the file as it is. A lost file gets every item back.
 

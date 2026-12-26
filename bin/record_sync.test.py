@@ -174,6 +174,7 @@ class Sync(base.Real):
         mine = [json.dumps(dict(t="open", id=i, owner="t17", ts=now)) for i in "ab"] + ['{"note": "password: hunter2"}']
         self.write("one", "decisions", said)
         self.write("one", "obligations", *mine)
+        self.filled("one")
         self.assertEqual(self.seen("one"), mine)  # before it is sent
         self.assertEqual(self.run_on("one"), {"decisions": 1, "obligations": 2})
         self.assertEqual((self.lines("one", "decisions"), self.lines("one", "obligations")), ([], mine[2:]), "a line that is in the database stands in no file")
@@ -492,7 +493,6 @@ class Sync(base.Real):
             with rs._cache_lock(*rs.known(str(self.sides["one"]))) as seen:
                 del seen["obligations"]
         self.filled("one")
-        self.assertEqual(self.state("one")["p2"]["state"], "closed")
         self.assertEqual({r["state"] for r in self.state("one").values()}, {"closed"})
 
     def test_a_refused_line_holds_back_no_other_and_is_told(self):
@@ -576,10 +576,10 @@ class Sync(base.Real):
             # The old file and the archive go when each of their lines was found in the database, and not before.
             olds = lambda: [*(rs.notes(*rs.known(str(root))).parent / "before-the-database").glob("*.jsonl"), *rs.packs(root, "obligations")]  # noqa: E731
             self.assertEqual(len(olds()), 2)
-            gone = f"delete from config.record where id = '{rs.made(old)}'"
-            self.assertEqual(self.owner(gone).returncode, 0)
+            swap = lambda a, b: self.assertEqual(self.owner(f"update config.record set id = '{b}' where id = '{a}'").returncode, 0)  # noqa: E731
+            swap(rs.made(old), rs.made("lost"))
             self.assertEqual((rs.main(["clear", str(root)]), len(olds())), (1, 2), "one line is missing there: nothing goes")
-            rs.run(root, "personal", archives=True)
+            swap(rs.made("lost"), rs.made(old))
             self.assertEqual((rs.main(["clear", str(root)]), olds()), (0, []))
             self.assertEqual(self.lines("two", "obligations"), ['{"note": "password: hunter2"}'], "what never leaves this machine stays")
             self.assertEqual(rs.main(["off", str(root)]), 0)

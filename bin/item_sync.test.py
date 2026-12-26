@@ -108,9 +108,6 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
             self.assertEqual([sum(row[1:4]) for row in items.check("personal").values()], [0, 0, 0, 0])
             gone = {r["key"]: r["gone"] for r in items.after("personal", login, "queue", 0) if r["home"] == mine}
             self.assertEqual(gone, {"a": False, "b": True})
-            # A disk that was lost: the files and the notes are gone, and an empty folder gets every item back.
-            self.assertEqual(items.restore("personal", home / "back")["queue"], 1)
-            self.assertEqual(json.loads((home / "back/queue.json").read_text())["a"]["state"], "running")
 
     def test_a_missing_broken_or_suddenly_empty_file_says_nothing(self):
         with self.on("one") as home:
@@ -185,7 +182,7 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
                 self.assertTrue(items.poke())
                 self.assertEqual(start.call_count, 1)
                 self.assertEqual((items.main(["off", "personal"]), items.on_for(), items.poke()), (0, [], False))
-            self.assertIn("copy of all 1 items", said.getvalue())
+            self.assertIn("before: ", said.getvalue())
             self.assertEqual(items.main(["on", "acme"]), 75)  # no database set up for it: it stays off
             self.assertEqual(items.on_for(), [])
 

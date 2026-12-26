@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """State that changes in place stands in the config database, one row for each item: the work queue, promised results, the lists of the
-human's asks, and notes (plans, return points, reports). Each machine keeps its files as a fast copy; this program carries changes both ways.
+human's asks, and notes (plans, return points, reports). An item belongs to one machine, which works on it in its file; this
+program writes each change through to the database and takes over what another machine changed there.
 
   item_sync.py sort                          how many items belong to which profile and how many are not clear; writes and sends nothing
-  item_sync.py on <profile>                  copy the files, count, send, fetch and check; it stays on only when both sides are the same
+  item_sync.py on <profile>                  count, send, fetch and check; it stays on only when both sides are the same
   item_sync.py check <profile>               exit 0 when every item of this machine is the same in the database, else 1; counts only
   item_sync.py off <profile>                 this machine works from its files alone again; they hold every item, so nothing is brought back
-  item_sync.py restore <profile> <folder>    write this machine's items, as the database has them, into an empty folder
   item_sync.py run <profile>                 one pass both ways
   item_sync.py show <profile> <store>        the items of every machine: id, machine, key, state
   item_sync.py change <profile> <id> field=value ...   change an item of any machine; its machine takes the change at its next pass
@@ -430,30 +430,6 @@ def check(profile):
     return out
 
 
-def copy(profile):
-    """A copy of every file as it is now, for the way back."""
-    place = db.private(db.waiting_room(profile), "items-before") / time.strftime("%Y%m%d-%H%M%S")
-    place.mkdir(mode=0o700)
-    counts = {}
-    for store, file in FILES.items():
-        rows = file.read()
-        atomic_file.write_text(place / f"{store}.json", json.dumps(rows, ensure_ascii=False), mode=0o600)
-        counts[store] = len(json.loads((place / f"{store}.json").read_text(encoding="utf-8")) or {})
-    return place, counts
-
-
-def restore(profile, folder):
-    folder, login, here, out = Path(folder), db.login_for(profile, "hook"), records.me(), {}
-    if folder.exists() and any(folder.iterdir()):
-        raise Stop(f"{folder} is not empty")
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    for store in STORES:
-        rows = {row["key"]: row["body"] for row in after(profile, login, store, 0) if row["home"] == here and not row["gone"]}
-        atomic_file.write_text(folder / f"{store}.json", json.dumps(rows, ensure_ascii=False, indent=1), mode=0o600)
-        out[store] = len(rows)
-    return out
-
-
 def change(profile, item, fields):
     login = db.login_for(profile, "hook")
     for _ in range(TRIES):
@@ -490,14 +466,12 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("sort")
-    for name in ("on", "off", "check", "run", "restore", "show", "change"):
+    for name in ("on", "off", "check", "run", "show", "change"):
         one = sub.add_parser(name)
         one.add_argument("profile", choices=sorted(boundaries.profiles()))
         if name == "run":
             one.add_argument("--poked", action="store_true")
             one.add_argument("--as-it-is", action="store_true", help="many items that left the file at once are gone: `on` says so")
-        if name == "restore":
-            one.add_argument("folder")
         if name == "show":
             one.add_argument("store", choices=STORES)
         if name == "change":
@@ -513,8 +487,7 @@ def main(argv=None):
             print(f"off for {args.profile}: the files of this machine hold every item")
             return 0
         if args.command == "on":
-            place, counts = copy(args.profile)
-            print("before: " + told(sort()) + f"\ncopy of all {sum(counts.values())} items: {place}")
+            print("before: " + told(sort()))
             was, code = args.profile in on_for(), 1
             switch(args.profile, True)
             try:
@@ -544,9 +517,6 @@ def main(argv=None):
                 print(f"{store}: {same} the same, {differ} differ, {here} only here, {there} only in the database, {stay} stay in the file")
                 off += differ + here + there
             return 1 if off else 0
-        if args.command == "restore":
-            print("; ".join(f"{store}: {n}" for store, n in restore(args.profile, args.folder).items()))
-            return 0
         if args.command == "show":
             if args.profile != db.profile_here():
                 raise Stop(f"stand in a folder of {args.profile} to read its items")
