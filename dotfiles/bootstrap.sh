@@ -162,6 +162,8 @@ echo
 echo "6. Optional extras"
 ok "third-party skill packs: bin/install-third-party-skills.sh (reinstallable, not tracked)"
 ok "secrets to recreate: README section 'Secrets to recreate' (ask, never fabricate)"
+ok "config database (optional): one browser sign-in, then it sets itself up:"
+echo "        python3 ~/.agents/bin/config_db_setup.py setup <profile>   (profiles: bin/boundaries.py list)"
 echo
 
 # 7) Verdict.

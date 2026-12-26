@@ -14,7 +14,7 @@ config starts and steers the agents, Dark Night shows them (who leads, which age
 1. Clone it to `~/.agents`: `git clone https://github.com/skowalskidev/dotagents.git ~/.agents` (the hooks call `$HOME/.agents/...`, so it has to sit there).
 2. Install the tools: `brew bundle --file dotfiles/Brewfile` (gitleaks, jq, ffmpeg, pillow), then Playwright: `npm install -g playwright && npx playwright install chromium`.
 3. Run `bash dotfiles/bootstrap.sh`. It wires the safe parts (`bin/agents-link.sh` links `CLAUDE.md`, `settings.json`, `rules/`, `output-styles/` and the `sk` plugin into `~/.claude`; dotfile symlinks, hook bits, the secret-scan gate), copies the Herdr look into `~/.config/herdr-app` when Herdr is installed (open Herdr first: `install` clones and patches its two mods and clones the [Dark Night](https://github.com/skowalskidev/dark-night-herdr) theme repo to `~/dev/dark-night-herdr` and shows the `simon` layout with `dark-night`, `paper` for light mode), scaffolds `identity.local.json` from the template, then prints a checklist of anything left to do and **fails loud until it is all done**. Re-run it until it says `Ready`.
-4. Edit `identity.local.json` with your own accounts: the git-origin substring that marks a WORK repo, your work and personal emails, and your work and personal cloud projects. Optional `workClaudeLogins` lists extra Claude logins accepted in a work repo (alongside `workEmail`). Untracked, so it is never pushed; it drives the work/personal guard and the boundary context injected each session.
+4. A second machine of yours: copy `identity.local.json` over from the first. The first machine: edit `identity.local.json` with your own accounts: the git-origin substring that marks a WORK repo, your work and personal emails, and your work and personal cloud projects. Optional `workClaudeLogins` lists extra Claude logins accepted in a work repo (alongside `workEmail`). Untracked, so it is never pushed; it drives the work/personal guard and the boundary context injected each session.
 5. Set `connectorRoots` in `identity.local.json` (one local registry root per boundary, plus an optional account-free `common` root, outside every repo), then set up connectors with `/sk:setup-connectors` (or copy the `connectors/*.json.example` templates into each root). Schema and steps in `references/connectors-setup.md`.
 
 ## Stay up to date
@@ -110,7 +110,8 @@ want the work/personal boundary in the cloud (never commit real accounts).
 | `references/config-database.md` | Set-up guide of the config database for each profile, on Mac and Linux; second machine, backup, what it does not protect |
 | `bin/config_checks.py` (+ `bin/config_checks.test.py`) | `run` reads every config watcher once, by script, and prints what is red or unknown; `status` shows the last run. Watch only: no repair, no model, no timer |
 | `bin/config_rooms.py` (+ `bin/config_rooms.test.py`) | `show` reads what this machine and its login can hold now; `take` reports both and takes one task from the config database that fits. It starts no agent |
-| `bin/config_db_setup.py` (+ `bin/config_db_setup.test.py`) | `setup <profile>` makes the database and this machine's connection files, `check` prints PASS, FAIL or SKIP per part, `backup` dumps the rows |
+| `bin/config_db_setup.py` (+ `bin/config_db_setup.test.py`) | `setup <profile>` makes the database after one browser sign-in and this machine's connection files, `update` runs new SQL files, `keep` puts the connection into the project's Vault, `sql` and `api` change anything else, `check` prints PASS, FAIL or SKIP per part, `backup` saves the rows |
+| `bin/config_db_account.py` (tested by `bin/config_db_setup.test.py`) | What a Supabase account's key opens: the config project in its owner's own organization, and the connection in its Vault |
 | `bin/record_sync.py` (+ `bin/record_sync.test.py`) | Keeps every line of the record files (`decisions.jsonl`, `obligations.jsonl`) of each shared folder, from every machine, in the profile's database and brings a lost file back: `run`, `check`, `restore`. Off until a folder stands in `shared` |
 | `bin/config_db_move.py` (+ `bin/config_db_move.test.py`) | `run <project>` brings the record files of a project into its profile's database, `compare <project>` exits 1 while the two sides differ |
 | `bin/config_db.py` (+ `bin/config_db.test.py`) | The one command agents use on the config database: `read`, `do <function>`, `add <table>`. The folder's profile picks the database; writes wait while it is away (`waiting`, `send`) |
@@ -583,9 +584,9 @@ These live **outside** this repo and are **not** committed. Prompt the user for 
   - Stripe CLI profiles in `~/.config/stripe/config.toml` (`stripe login --project-name=work-sandbox|work-prod`, plus a personal profile per that project's stripe route). Note `work-prod` grants FULL live keys — nothing mechanical makes it read-only. `[default]` is a work profile, so personal repos must always pin `--project-name=`; the guard enforces it.
   - **No secret store of this config's own.** Every local credential above is minted on demand from its connector's `auth.steps` and kept `chmod 600` outside this repo. Keys a project already keeps in its Supabase Vault are read in place through vault-pointer routes; nothing is restored from a vault, and nothing to recreate here beyond running those steps.
 
-- **Config database (optional, one per profile):** the owner password of its Supabase project, typed at the hidden prompt of
-  `bin/config_db_setup.py setup`. The agents' passwords are made there and stay in `~/.config/agents/config-db`. Steps:
-  `references/config-database.md`.
+- **Config database (optional, one per profile):** one browser sign-in to its Supabase account in `bin/config_db_setup.py setup`. The
+  key, the owner's password and the agents' passwords stay in `~/.config/agents/config-db`. A new machine needs the same one sign-in.
+  Steps: `references/config-database.md`.
 
 ### Agent boundaries
 - **Do without asking:** read files, run `config-contract.test.py`, `git status`/`log`, `readlink` checks.

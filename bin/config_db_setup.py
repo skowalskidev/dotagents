@@ -1,23 +1,29 @@
 #!/usr/bin/env python3
 """Set up, check and back up the config database of a profile. Guide: references/config-database.md
 
-  config_db_setup.py setup <profile> --host H --owner U [--port 6543] [--db postgres] [--ca FILE]
-                     [--login name:level ...] [--new-passwords]
-        asks for the owner's password at a hidden prompt, runs the numbered SQL files, makes the logins and writes this
-        machine's connection files. Safe to run again; that is also how new SQL files and new logins get there.
+  config_db_setup.py setup <profile> [--project NAME] [--org NAME] [--region CODE] [--login name:level ...]
+        one browser sign-in to the profile's Supabase account, once; the rest goes by itself: finds the config project or makes
+        it, runs the numbered SQL files, makes the logins, writes this machine's connection files. A new machine gets the
+        connection from the project's Vault. Safe to run again.
+        With --host H --owner U [--port 6543] [--db postgres] [--ca FILE] it takes any Postgres and asks for the password once.
+  config_db_setup.py update [profile ...]    after a config update: a backup, then the SQL files that are new
+  config_db_setup.py keep [profile ...]      put the connection into the project's Vault (set-up and the nightly job do it)
+  config_db_setup.py sql <profile>           run the SQL from stdin as the owner; a lasting change is a new numbered file
+  config_db_setup.py api <profile> METHOD /v1/path   call Supabase's Management API with the account's key, JSON body from stdin
   config_db_setup.py check [profile ...]     one line per part: PASS, FAIL with what to do, or SKIP with the reason
   config_db_setup.py backup [profile ...]    a dump of the rows into ~/.local/state/agents/config-db/<profile>/backup
 
 Levels for --login: worker, lead, orchestrator, human (the hook that writes the human's words), cleanup.
-The owner's password goes to the two programs that need it through their environment. It is never written down, shown or
-put on a command line. The agents' passwords are made here, stored in pgpass (mode 600) and never shown; the database
-gets only their SCRAM verifier.
+The account's key (<profile>.key) and all passwords, the owner's too, stay in this machine's private folder (mode 600), so that
+agents change the database without a human. They reach a program through its environment, and are never shown or put on a
+command line. The database gets only a SCRAM verifier of the logins made here.
 """
 # mainstream: Supabase CLI `db push` + psql + pg_dump, https://supabase.com/docs/guides/deployment/database-migrations
 import argparse
 import base64
 import configparser
 import contextlib
+import fcntl
 import getpass
 import hashlib
 import hmac
@@ -39,6 +45,7 @@ import warnings
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import atomic_file  # noqa: E402
 import boundaries  # noqa: E402
+import config_db_account as account  # noqa: E402
 import config_db as db  # noqa: E402
 import config_home  # noqa: E402
 import config_schema as cs  # noqa: E402
@@ -55,8 +62,7 @@ SIZE_ALARM = 300_000_000  # bytes, of the 500 MB of the free plan
 TIDY_ROWS = 500
 
 
-class Stop(Exception):
-    pass
+Stop = account.Stop
 
 
 def session_port(port):
@@ -105,10 +111,30 @@ def pass_lines():
         return []
 
 
-def names_here(host, database):
-    """The users of one database this machine has a password for."""
-    rows = [line.split(":") for line in pass_lines() if line and line[0] != "#"]
-    return [r[3] for r in rows if len(r) >= 5 and r[0] == host and r[2] == database]
+def words_here(host, database):
+    """{user: password} of one database, as this machine keeps them."""
+    rows = [line.split(":", 4) for line in pass_lines() if line and line[0] != "#"]
+    return {r[3]: re.sub(r"\\(.)", r"\1", r[4]) for r in rows if len(r) == 5 and r[0] == host and r[2] == database}
+
+
+def owner_here(profile):
+    """The owner's user name, or ''. psql refuses a word it does not know in pg_service.conf, so it stands in a comment of pgpass."""
+    start = f"# owner of {profile}: "
+    return next((line[len(start):] for line in pass_lines() if line.startswith(start)), "")
+
+
+def owner_word(profile):
+    """(section, owner, password) with which this machine changes the database, or None."""
+    section, owner = dict(services()[profile]), owner_here(profile)
+    word = words_here(section["host"], section["dbname"]).get(owner)
+    return (section, owner, word) if word else None
+
+
+def keep_owner(profile, section, owner, password):
+    lines = [line for line in pass_lines() if not line.startswith(f"# owner of {profile}: ")] + [f"# owner of {profile}: {owner}"]
+    db.files().mkdir(parents=True, exist_ok=True, mode=0o700)
+    atomic_file.write_text(db.files() / "pgpass", "".join(line + "\n" for line in lines), mode=0o600)
+    write_files(profile, section, {owner: password})
 
 
 def write_files(profile, section, passwords):
@@ -122,7 +148,8 @@ def write_files(profile, section, passwords):
     atomic_file.write_text(home / "pg_service.conf", text.getvalue(), mode=0o600)
     start = {f"{section['host']}:*:{section['dbname']}:{user}:" for user in passwords}
     lines = [line for line in pass_lines() if not any(line.startswith(s) for s in start)]
-    lines += [f"{section['host']}:*:{section['dbname']}:{user}:{word}" for user, word in passwords.items()]
+    escaped = {user: word.replace("\\", "\\\\").replace(":", "\\:") for user, word in passwords.items()}  # as libpq reads the file
+    lines += [f"{section['host']}:*:{section['dbname']}:{user}:{word}" for user, word in escaped.items()]
     atomic_file.write_text(home / "pgpass", "".join(line + "\n" for line in lines), mode=0o600)
 
 
@@ -144,9 +171,7 @@ def as_owner(section, owner, password, sql):
 
 def run_files(section, owner, password):
     """`supabase db push`: runs the files this database has not had yet and remembers them."""
-    tool = os.environ.get("CONFIG_DB_SUPABASE") or shutil.which("supabase")
-    if not tool:
-        raise Stop("the Supabase CLI is not installed (https://supabase.com/docs/guides/cli/getting-started)")
+    tool = account.supabase()
     query = {k: section[k] for k in ("sslmode", "sslrootcert") if k in section}
     url = (f"postgresql://{urllib.parse.quote(owner)}@{section['host']}:{session_port(section['port'])}/{section['dbname']}"
            f"?{urllib.parse.urlencode(query)}")
@@ -168,9 +193,45 @@ def wanted_logins(rows):
     return out
 
 
+def joined(args):
+    """(section, owner, password or '') through the account's key. What another machine set up comes from the Vault."""
+    profile, old = args.profile, services()
+    word = account.key(profile) or account.sign_in(profile)
+    known = old[profile]["user"].partition(".")[2] if profile in old else ""
+    ref = account.project(word, profile, known, args.project or "", args.org or "", args.region)
+    section, owner = account.address(word, ref)
+    kept = json.loads(account.connection(word, ref) or "{}")
+    section.update(sslmode="verify-full", sslrootcert=known and old[profile].get("sslrootcert") or account.certificate(profile, kept.get("ca", "")))
+    here = words_here(section["host"], section["dbname"])
+    # The home machine fills the Vault, so its own words are the newer ones; everywhere else the Vault's are.
+    here = {**kept.get("passwords", {}), **here} if config_home.is_home()[0] else {**here, **kept.get("passwords", {})}
+    if kept:
+        section["user"] = kept["user"]
+        write_files(profile, section, here)
+    if owner in here:
+        with contextlib.suppress(Stop):
+            as_owner(section, owner, here[owner], "select 1")
+            return section, owner, here[owner]
+    fresh, end = account.new_password(word, ref), time.monotonic() + 90
+    while True:  # the pooler learns a new password a moment later
+        try:
+            as_owner(section, owner, fresh, "select 1")
+            return section, owner, fresh
+        except Stop:
+            if time.monotonic() > end:
+                raise
+            time.sleep(3)
+
+
 def setup(args):
     if args.profile not in boundaries.profiles():
         raise Stop(f"no profile {args.profile} (bin/boundaries.py list)")
+    if not args.host:
+        section, args.owner, password = joined(args)
+        args.host, args.db = section["host"], section["dbname"]
+        return build(args, wanted_logins(args.login or LOGINS), section, password)
+    if not args.owner:
+        raise Stop("--host goes with --owner")
     if not (HOST.fullmatch(args.host) and USER.fullmatch(args.owner) and db.NAME.fullmatch(args.db)):
         raise Stop("--host, --owner or --db holds a character no database address has")
     wanted = wanted_logins(args.login or LOGINS)
@@ -183,7 +244,12 @@ def setup(args):
     else:
         section["sslmode"] = "disable" if args.host in LOCAL else "require"
     db.psql_path()
-    password = ask_password(args.owner)
+    password = words_here(args.host, args.db).get(args.owner) or ask_password(args.owner)
+    return build(args, wanted, section, password)
+
+
+def build(args, wanted, section, password):
+    """The SQL files, the logins and this machine's files. Both ways to an owner end here."""
     as_owner(section, args.owner, password, "select 1")
     run_files(section, args.owner, password)
     there = set(as_owner(section, args.owner, password, "select login from config.agent where retired_at is null").splitlines())
@@ -191,7 +257,7 @@ def setup(args):
     make = "".join(f"select config.agent_add('{n}', '{GROUPS[wanted[n]]}', '{'worker' if wanted[n] == 'cleanup' else wanted[n]}');"
                    for n in sorted(fresh))
     fresh |= set(as_owner(section, args.owner, password, make + "select config.agent_logins()").split())
-    here = set(names_here(args.host, args.db))
+    here = set(words_here(args.host, args.db))
     passwords, elsewhere = {}, []
     for login in sorted(set(wanted) | fresh):
         user = full_name(login, args.owner)
@@ -206,6 +272,7 @@ def setup(args):
     first = next((n for n, level in wanted.items() if level == "worker"), next(iter(wanted)))
     section["user"] = old[args.profile]["user"] if args.profile in old else full_name(first, args.owner)
     write_files(args.profile, section, passwords)
+    keep_owner(args.profile, section, args.owner, password)
     print(f"config-db: {args.profile} is set up; new passwords for: {', '.join(p.split('.')[0] for p in passwords) or 'none'}")
     if elsewhere:
         print(f"config-db: {', '.join(elsewhere)} already had a password on another machine. Copy pgpass from there, or run "
@@ -215,7 +282,53 @@ def setup(args):
             backup(args.profile)
         except (Stop, db.Away, db.Refused, ValueError, KeyError) as why:
             print(f"config-db: no first backup: {why}")
+    if config_home.is_home()[0] and account.key(args.profile):
+        print("config-db: the connection " + ("went to" if keep(args.profile) else "is in") + " the project's Vault")
     return check([args.profile])
+
+
+def update(profile):
+    """True when the database got SQL files it did not have. A backup comes first; the files ran on an empty database before they landed."""
+    with open(db.private(db.waiting_room(profile), "update") / "lock", "w") as lock:  # sessions that start together ask together
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            part_same(profile)
+            return False
+        except Stop:
+            pass
+        who = owner_word(profile)
+        if not who:
+            raise Stop(f"{profile} has new SQL files and no owner's password here: config_db_setup.py setup {profile}")
+        backup(profile)
+        run_files(*who)
+        part_same(profile)
+        return True
+
+
+def poke():
+    """Starts `update` in the background after a config update brought SQL files. What it said stands in update.log."""
+    with open(db.private(db.files(), "log") / "update.log", "w") as log:
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "update"], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+
+
+def connection(profile):
+    section = dict(services()[profile])
+    ca = Path(section.pop("sslrootcert", "") or os.devnull)
+    return json.dumps({"user": section["user"], "ca": ca.read_text(encoding="utf-8"),
+                       "passwords": words_here(section["host"], section["dbname"])}, sort_keys=True)
+
+
+def ref_of(profile):
+    return services()[profile]["user"].partition(".")[2]
+
+
+def keep(profile):
+    word = account.key(profile)
+    if not word:
+        raise Stop(f"no account key for {profile}: config_db_setup.py setup {profile}")
+    if not owner_word(profile):
+        raise Stop(f"no owner's password for {profile} here: config_db_setup.py setup {profile}")
+    return account.put_connection(word, ref_of(profile), connection(profile))
 
 
 # --- check ------------------------------------------------------------------------------------------------------------
@@ -231,7 +344,7 @@ def expect(ok, why):
 
 def everyone(profile):
     section = services()[profile]
-    return section, names_here(section["host"], section["dbname"])
+    return section, [user for user in words_here(section["host"], section["dbname"]) if user != owner_here(profile)]
 
 
 def part_files():
@@ -245,6 +358,7 @@ def part_private(profile):
     section, names = everyone(profile)
     for path, mode in ((db.files(), 0o700), (db.files() / "pg_service.conf", 0o600), (db.files() / "pgpass", 0o600)):
         expect(path.exists() and stat.S_IMODE(path.stat().st_mode) == mode, f"chmod {mode:o} {path}")
+    expect(not account.key(profile) or stat.S_IMODE(account.key_file(profile).stat().st_mode) == 0o600, f"chmod 600 {account.key_file(profile)}")
     expect(section["host"] in LOCAL or section.get("sslmode") in ("require", "verify-full"), "the connection is not encrypted: set sslmode")
     expect(section["user"] in names, f"no password here for {section['user']}: run setup, or copy pgpass from the other machine")
 
@@ -278,6 +392,30 @@ def part_rights(profile):
             expect("42501" in str(why), str(why))
         else:
             raise Stop(f"{user} may do this directly: {sql}")
+
+
+def part_owner(profile):
+    if not owner_word(profile):
+        if not config_home.is_home()[0]:
+            raise Skip("the home machine does it")
+        raise Stop(f"no owner's password here: config_db_setup.py setup {profile}")
+    as_owner(*owner_word(profile), "select 1")
+
+
+def part_alone(profile):
+    if not (config_home.is_home()[0] and ref_of(profile) and account.key(profile)):
+        raise Skip("the home machine asks, with the account's key")
+    account.alone(account.key(profile), account.api(account.key(profile), "GET", f"/v1/projects/{ref_of(profile)}")["organization_slug"])
+
+
+def part_kept(profile):
+    if not config_home.is_home()[0]:
+        raise Skip("the home machine keeps it")
+    if not ref_of(profile):
+        raise Skip("only a Supabase project has a Vault")
+    word = account.key(profile)
+    expect(word, f"no account key here: config_db_setup.py setup {profile}")
+    expect(account.connection(word, ref_of(profile)) == connection(profile), f"the connection there is missing or old: config_db_setup.py keep {profile}")
 
 
 def part_public(profile):
@@ -352,6 +490,8 @@ def check(names=()):
         bases += 1
         parts = [("connection files are private and encrypted", part_private), ("each login connects", part_logins),
                  ("the database is what the SQL files make", part_same), ("agents cannot change rows directly", part_rights),
+                 ("agents can change the database without a human", part_owner), ("a new machine finds the connection in the Vault", part_kept),
+                 ("nobody else is in its organization", part_alone),
                  ("public roles reach nothing", part_public), ("no write is waiting or refused", part_waiting),
                  ("it has room", part_size), ("backup is under 26 h old", part_backup), ("the backup loads into an empty database", part_restore)]
         failed += sum(line(f"{profile}: {part}", test, profile) for part, test in parts)
@@ -405,12 +545,19 @@ def tidy(profile):
 def nightly():
     """One dump of each database this machine has, then its old rows go to a file, for the nightly job: a line for its log and one
     `config-backup` row."""
-    made, tidied, failed = 0, 0, []
+    made, tidied, failed, more = 0, 0, [], []
     for profile in [p for p in boundaries.profiles() if p in services()]:
         try:
+            word = account.key(profile) if config_home.is_home()[0] else ""
+            if word and account.awake(word, ref_of(profile), wait=False):
+                more.append(f"{profile} was paused and wakes up")
+                continue
             backup(profile)
             made += 1
             tidied += tidy(profile)
+            if word:
+                more += [f"{profile} got new SQL files"] if update(profile) else []
+                more += [f"{profile}'s new connection to its Vault"] if keep(profile) else []
         except Exception as why:  # one profile's fault never costs the other its backup
             failed.append(f"{profile}: {' '.join(str(why).split())[:200] or type(why).__name__}")
     if not made and not failed:
@@ -420,7 +567,7 @@ def nightly():
                                  os.environ.get("AGENT_ORCHESTRATOR_LOG") or orchestrator_log.log_path())
     except OSError:
         pass  # the row is a count, the files are the backup
-    return f"{made} made, {tidied} old rows moved to a file" + ("; FAILED " + "; ".join(failed) if failed else "")
+    return f"{made} made, {tidied} old rows moved to a file" + "".join(", " + m for m in more) + ("; FAILED " + "; ".join(failed) if failed else "")
 
 
 def main(argv=None):
@@ -428,23 +575,45 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     one = commands.add_parser("setup")
     one.add_argument("profile")
-    one.add_argument("--host", required=True)
-    one.add_argument("--owner", required=True)
+    one.add_argument("--host")
+    one.add_argument("--owner")
+    one.add_argument("--project")
+    one.add_argument("--org")
+    one.add_argument("--region", default="ap-southeast-1")
     one.add_argument("--port", type=int, default=6543)
     one.add_argument("--db", default="postgres")
     one.add_argument("--ca")
     one.add_argument("--login", action="append", metavar="name:level")
     one.add_argument("--new-passwords", action="store_true")
-    for word in ("check", "backup"):
+    for word in ("check", "backup", "update", "keep"):
         commands.add_parser(word).add_argument("profiles", nargs="*")
+    commands.add_parser("sql").add_argument("profile")
+    call = commands.add_parser("api")
+    for word in ("profile", "method", "path"):
+        call.add_argument(word)
     args = parser.parse_args(argv)
     try:
         if args.command == "setup":
             return setup(args)
         if args.command == "check":
             return check(args.profiles)
+        if args.command == "api":
+            body = "" if sys.stdin.isatty() else sys.stdin.read()
+            print(json.dumps(account.api(account.key(args.profile), args.method.upper(), args.path, json.loads(body) if body.strip() else None)))
+            return 0
+        if args.command == "sql":
+            who = owner_word(args.profile)
+            if not who:
+                raise Stop(f"no owner's password for {args.profile} here: config_db_setup.py setup {args.profile}")
+            print(as_owner(*who, sys.stdin.read()))
+            return 0
         for profile in args.profiles or [p for p in boundaries.profiles() if p in services()]:
-            backup(profile)
+            if args.command == "backup":
+                backup(profile)
+            elif args.command == "update":
+                print(f"config-db: {profile} " + ("got its new SQL files" if update(profile) else "has every SQL file"))
+            else:
+                print(f"config-db: the connection of {profile} " + ("went to" if keep(profile) else "is in") + " its Vault")
         return 0
     except (Stop, db.Away, db.Refused, KeyError, subprocess.TimeoutExpired) as why:
         print(f"config-db: {why}", file=sys.stderr)

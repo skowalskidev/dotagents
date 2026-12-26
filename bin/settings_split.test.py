@@ -111,7 +111,7 @@ def test_landed_pick_does_not_block_activation():
 test_landed_pick_does_not_block_activation()
 
 
-def test_new_sql_files_name_the_step_only_where_there_is_a_database():
+def test_new_sql_files_run_by_themselves_only_where_there_is_a_database():
     with tempfile.TemporaryDirectory() as d:
         d = Path(d)
         repo, connection = d / "repo", d / "config-db"
@@ -123,11 +123,16 @@ def test_new_sql_files_name_the_step_only_where_there_is_a_database():
             shas.append(ss.git(repo, "rev-parse", "HEAD").stdout.strip())
         check(ss.database_waits(repo, shas[0], connection) == "", "a machine without a database hears nothing")
         (connection / "pg_service.conf").write_text("")
-        check("1 changed SQL file" in ss.database_waits(repo, shas[0], connection), "new SQL files name the step")
-        check(ss.database_waits(repo, shas[2], connection) == "", "nothing new, nothing said")
+        import config_db_setup, config_home
+        poked = []
+        with mock.patch.object(config_db_setup, "poke", lambda: poked.append(1)), mock.patch.object(config_home, "is_home", lambda: (False, "a test")):
+            check("the home machine runs them" in ss.database_waits(repo, shas[0], connection) and not poked, "a server leaves them to the home machine")
+        with mock.patch.object(config_db_setup, "poke", lambda: poked.append(1)), mock.patch.object(config_home, "is_home", lambda: (True, "a test")):
+            check("1 changed SQL file(s); they run now" in ss.database_waits(repo, shas[0], connection), "new SQL files run by themselves")
+            check(ss.database_waits(repo, shas[2], connection) == "" and poked == [1], "nothing new, nothing run")
 
 
-test_new_sql_files_name_the_step_only_where_there_is_a_database()
+test_new_sql_files_run_by_themselves_only_where_there_is_a_database()
 
 
 def test_every_kind_of_copy_learns_of_an_update():

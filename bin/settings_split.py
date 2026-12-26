@@ -192,14 +192,20 @@ def fetch_if_due(repo=REPO, every_s=FETCH_EVERY_S, timeout_s=FETCH_TIMEOUT_S, no
 
 
 def database_waits(repo, was, folder=None):
-    """What to do when the update since `was` brought new SQL files and this machine has a config database, else ''. Only the human can
-    run them: they need the owner's password (references/config-database.md)."""
+    """Runs the SQL files that the update since `was` brought, where this machine has a config database; what it did, else ''. Only the
+    home machine runs them, once for all, in the background (references/config-database.md)."""
     folder = Path(folder or os.environ.get("CONFIG_DB_HOME") or Path.home() / ".config/agents/config-db")
     files = git(repo, "diff", "--name-only", was, "HEAD", "--", "supabase/migrations").stdout.split() if was else []
     if not files or not (folder / "pg_service.conf").exists():
         return ""
-    return (f"config database: this update brought {len(files)} changed SQL file(s). Simon runs `config_db_setup.py setup` once per profile "
-            "with the words of the first time; `python3 ~/.agents/bin/config_db_setup.py check` says which profile still waits")
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import config_db_setup
+    import config_home
+    said = f"config database: this update brought {len(files)} changed SQL file(s); "
+    if not config_home.is_home()[0]:
+        return said + "the home machine runs them"
+    config_db_setup.poke()
+    return said + "they run now in the background, `python3 ~/.agents/bin/config_db_setup.py check` shows the result"
 
 
 def role():

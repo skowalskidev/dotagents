@@ -4,50 +4,76 @@ One Postgres database per profile holds the shared records: the human's words, d
 and KPI readings. Its tables and rules: `supabase/SCHEMA.md`, generated from `supabase/migrations/`.
 The config works without one: every other part runs, and the check prints SKIP for a profile that has none.
 
-## Set up one profile (Mac or Linux, about 10 minutes)
+## Set up one profile: one sign-in, once (Mac or Linux, about 5 minutes)
 
-Repeat for each profile (`bin/boundaries.py list`). Each gets a project of its own, under its own Supabase account.
+Repeat for each profile (`bin/boundaries.py list`).
 
 1. Install the two programs. Mac: `brew install libpq supabase`. Debian or Ubuntu:
    `sudo apt install postgresql-client`, and the `.deb` from the
    [Supabase CLI page](https://supabase.com/docs/guides/cli/getting-started). `psql` must be as new as the server or newer
    (`psql --version`), or the backup refuses.
-2. Create a free project at [supabase.com/dashboard](https://supabase.com/dashboard). Keep its database password in your
-   password manager: Supabase never shows it again.
-3. In the project's [Data API settings](https://supabase.com/dashboard/project/_/integrations/data_api/settings) turn off the
-   Data API. Nothing here uses it.
-4. In [Database settings](https://supabase.com/dashboard/project/_/database/settings) download the SSL certificate.
-5. Click **Connect**, choose **Transaction pooler**, and read the host and the user (`postgres.<project>`) from it.
-6. Run this in a terminal. It asks for the password at a hidden prompt:
+2. Run this in a terminal and sign in on the browser page that opens, with the Supabase account of that profile:
 
    ```bash
-   python3 ~/.agents/bin/config_db_setup.py setup <profile> --host <host> --owner postgres.<project> --ca <certificate file>
+   python3 ~/.agents/bin/config_db_setup.py setup <profile>
    ```
 
-   It runs the SQL files, makes the logins `hook`, `cleanup`, `orchestrator`, `lead` and `worker`, writes this machine's
-   connection files and ends with the check. More logins: `--login <name>:<level>`, once per login.
-7. Make the first backup, then check again. Every line reads PASS:
+The rest goes by itself. It finds the config project of the account or makes one, on the free plan only, in an organization of its
+own ("Ann's Acme dotagents"), so it never stands among a company's tools. It runs the SQL files, makes the logins `hook`,
+`cleanup`, `orchestrator`, `lead` and `worker`, writes this machine's connection files, makes the first backup, puts the
+connection into the project's Vault and ends with the check. Every line reads PASS or SKIP.
 
-   ```bash
-   python3 ~/.agents/bin/config_db_setup.py backup && python3 ~/.agents/bin/config_db_setup.py check
-   ```
+Any other Postgres works too: `setup <profile> --host <host> --owner <user> --ca <certificate file>` asks for the password once.
 
-## A second machine
+## A new or second machine
 
-Do step 1, then copy the folder `~/.config/agents/config-db` from the first machine over SSH with its rights (`scp -p -r`) and
-run the check. The certificate's path in `pg_service.conf` must exist there too. Copy only the profiles that machine serves.
-Running set-up there with `--new-passwords` instead makes new passwords and locks the first machine out.
+Clone the repo, run `bash ~/.agents/dotfiles/bootstrap.sh`, fill in or copy over `identity.local.json`, then the same command as above.
+The sign-in finds the project, and its Vault gives back the connection, so no other machine is locked out.
+No browser there: copy the one file `~/.config/agents/config-db/<profile>.key` over SSH with its rights (`scp -p`), then run it.
+
+## Agents change it without a human
+
+- The account's key and the owner's password stay on the machine (mode 600), by the human's order of 26 Dec 2026: "it shouldn't give
+  itself limited roles in a way that it's not going to be able to self-improve". So an agent asks for no password, ever.
+- A new table or function: a new numbered file in `supabase/migrations/`. After it lands the home machine makes a backup and
+  runs it, and the nightly job does what was missed. A change past those files is a fault that the check names.
+- Anything else: `config_db_setup.py sql <profile>` runs SQL as the owner, `config_db_setup.py api <profile> <METHOD> <path>` calls the
+  [Management API](https://supabase.com/docs/reference/api/introduction). A paid plan, an add-on or deleting a project still needs
+  the human's yes (`rules/spend-approval.md`).
+- A free project that was paused wakes up in the nightly job.
+
+## Where secrets live
+
+In private files on the machine that uses them: mode 600, outside every repository, on an encrypted disk (FileVault, LUKS). Nothing copies
+them: a lost key is made again at its owner (`auth.steps`, README § Secrets to recreate). Simon, 26 Dec 2026: "I don't think we need a
+backup for the freaking secrets". Read that day, what the owners tell developers:
+
+| Source | Development secrets |
+|---|---|
+| [Next.js](https://nextjs.org/docs/app/guides/environment-variables) | `.env` files, all in `.gitignore` |
+| [Vercel](https://vercel.com/docs/environment-variables) | its own store, `vercel env pull` writes `.env.local` |
+| [Supabase](https://supabase.com/docs/guides/functions/secrets) | a `.env` file in `.gitignore` |
+| [OpenAI](https://help.openai.com/en/articles/5112595-best-practices-for-api-key-safety) | an environment variable |
+| [Stripe](https://docs.stripe.com/keys-best-practices) | the platform's secrets store, without one an environment variable |
+| [GitHub](https://docs.github.com/en/rest/authentication/keeping-your-api-credentials-secure) | a secret manager |
+| [Firebase](https://firebase.google.com/docs/functions/config-env) | Cloud Secret Manager |
+| [1Password](https://developer.1password.com/docs/cli/secrets-environment-variables) | references in `.env`, filled in at the start |
+
+None of the eight names the macOS Keychain for them; it holds the logins that tools make for themselves (Claude Code, `gh`). A project's
+production keys stay in that project's own store. The one entry in this database's Vault is its own connection.
 
 ## Later
 
 | When | Command |
 |---|---|
-| New SQL files landed, or a login is missing | set-up again with the same words; it changes only what is missing |
+| New SQL files landed | nothing: the home machine runs them after a backup; by hand `config_db_setup.py update` |
+| A login is missing | set-up again; it changes only what is missing |
 | Every day | nothing: the nightly job (`bin/nightly_learning.py`) makes one backup and keeps the newest 7 on this machine; without that job, `config_db_setup.py backup` |
 | Something looks wrong | `config_db_setup.py check`; each FAIL names its fix |
 | It grows | nothing: after the backup the nightly job moves messages read 30 days ago, and tasks finished 90 days ago that answer no ask, to `archive/` beside the backups. Words, decisions and proofs stay. The check fails from 300 MB on (the [free plan](https://supabase.com/pricing) holds 500 MB) and names the two largest tables |
 | A write was kept back or refused | `config_db.py waiting` |
-| The project is gone | new project, set-up, load the newest backup with `psql` as the owner before anything is written, set-up again with `--new-passwords` |
+| The project is gone | set-up makes a new one; load the newest backup with `config_db_setup.py sql <profile>` before anything is written |
+| The key no longer works | delete `<profile>.key` in `~/.config/agents/config-db`, then set-up again: one sign-in |
 
 Supabase [pauses a free project](https://supabase.com/docs/guides/platform/free-project-pausing) after a week with little
 activity, and its own daily backups are for [paid plans](https://supabase.com/docs/guides/platform/backups). The daily backup
@@ -65,9 +91,8 @@ covers the second; it lies on the same machine, so copy it to another one as wel
 The files stay as the fast copy the programs read; the database holds the whole record, so a lost file comes back. No line goes into
 another machine's file: a row names its owner by terminal (`t17`), and that is somebody else there. It runs in the background after each write and at each message of the human.
 
-1. Set-up again on the home machine with the same words (the table `record` is new): the owner's password is typed once.
-2. On each machine, write the project folder into `~/.config/agents/config-db/shared`, one a line, then `record_sync.py run <folder>`.
-3. `record_sync.py check <folder>`: exit 0 means the same on both sides; it names how many lines stay here because they look like a key. The nightly job does it for every folder in `shared`.
+1. On each machine, write the project folder into `~/.config/agents/config-db/shared`, one a line, then `record_sync.py run <folder>`.
+2. `record_sync.py check <folder>`: exit 0 means the same on both sides; it names how many lines stay here because they look like a key. The nightly job does it for every folder in `shared`.
 
 To end it, delete `shared`: the files are complete on every machine. `record_sync.py restore <folder> <empty folder>` proves the way back.
 An order of the human keeps its signature, so it counts only on the machine that heard him; others can read it.
@@ -104,4 +129,5 @@ TEST for the switch: in those days no idle machine beside waiting work it may do
   commit, a lower level replacing a higher one's decision.
 - The logins tell agents apart so that mistakes are caught. They are no wall between agents of one machine: those share a
   user account and could read each other's password from `pgpass`.
-- The owner's password is on no machine. Only a human typing it can change tables.
+- The owner's password and the account's key lie on the machine for the agents to use, so whoever can read this user's files can
+  change or read all of it. The check fails when anybody else is a member of its organization.

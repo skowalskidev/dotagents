@@ -382,13 +382,25 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Sets up a profile's database and this machine's connection files, checks every part and backs the rows up.",
         "criteria": [
             "The nightly job makes one backup of each database on the machine and keeps the newest 7; one database that fails costs the other nothing, and a `config-backup` row counts both (bin/config_db_setup.test.py Alone).",
-            "The owner's password comes from a hidden prompt only, reaches the Supabase CLI and psql through their environment, and is stored, printed or passed as an argument nowhere; without a terminal it stops (bin/config_db_setup.test.py).",
+            "One browser sign-in or one typed password sets a profile up; no later run, SQL file or new login asks a human again (bin/config_db_setup.test.py Real and Cloud).",
+            "The account's key and the owner's password stay in the private folder at mode 600, reach a program through its environment, and are printed or passed as an argument nowhere; without a terminal the first set-up stops.",
+            "New SQL files run on the home machine by themselves after an update, once, with a backup before them; `sql` and `api` reach everything else as the owner.",
             "Agent passwords are random, kept in pgpass at mode 600 and never printed; the database receives a SCRAM verifier.",
             "A set-up on the home machine makes the first backup, so its own check passes; a server keeps none and its check says SKIP.",
             "A second run changes nothing that is there; on a second machine it names the logins that have a password elsewhere and changes none without --new-passwords.",
             "check prints PASS, FAIL with the fix, or SKIP with the reason per part: files, psql, private and encrypted connection files, logins, live schema against supabase/SCHEMA.md, direct changes refused, public roles, waiting writes, backup age and a trial restore; a profile without a database is SKIP and exit 0.",
             "backup keeps the newest 7 dumps at mode 600 and saves none that is incomplete.",
             "After its backup the nightly job moves messages read 30 days ago, and tasks finished 90 days ago that answer no ask, to a file and then deletes exactly those; the check fails from 300 MB on (bin/config_db_setup.test.py Real).",
+        ],
+    },
+    "bin/config_db_account.py": {
+        "mission": "After one sign-in agents run and improve the database alone, and a new machine is ready with the same sign-in.",
+        "purpose": "Works with a Supabase account's key: finds, makes, names and wakes the config project, and keeps its connection in its Vault.",
+        "criteria": [
+            "A new project goes to an organization of its owner's own, named for the person, never to one with other members and never to one that costs money (bin/config_db_setup.test.py Cloud).",
+            "A new machine gets in with one sign-in and changes no password, so no other machine is locked out.",
+            "The Vault holds the connection and nothing else, no private file is copied anywhere, and the agents' own logins cannot read the entry.",
+            "The check fails when anybody else is a member of the project's organization, and a paused project wakes up in the nightly job.",
         ],
     },
     "bin/record_sync.py": {
