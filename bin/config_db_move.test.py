@@ -45,9 +45,9 @@ class Move(base.Real):
     def write(self):
         (self.root / ".context/decisions.jsonl").write_text("".join(json.dumps(r) + "\n" for r in self.lines))
 
-    def say(self, command):
+    def say(self, command, *more):
         with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(out):
-            code = mv.main([command, str(self.root)])
+            code = mv.main([command, str(self.root), *more])
         return code, out.getvalue()
 
     def test_every_record_arrives_once_and_a_difference_is_seen(self):
@@ -89,6 +89,30 @@ class Move(base.Real):
             self.say("compare")
             row = json.loads(Path(folder, "log.jsonl").read_text())
         self.assertEqual((row["t"], row["profile"], row["off"]), ("config-db-compare", "personal", 1))
+
+    def test_an_end_that_is_not_the_humans_word_is_marked_and_the_way_back_works(self):
+        self.lines += [dict(t="cancel", id="d1", reason="retracted: no, leave it", sig="s1", ts="2026-12-23T11:00:00Z")]
+        self.write()
+        with mock.patch.object(mv, "NOT_HIS", ""):  # as `run` wrote them before
+            self.say("run")
+        old = mv.db.query("personal", "orchestrator", "select json_agg(id) from config.decision where choice = 'cancelled' and why = 'asked again';")[0]
+        ask = mv.db.query("personal", "orchestrator", "select json_agg(id) from config.ask where words = 'hold #2';")[0]
+        mv.db.query("personal", "hook", "with x as (insert into config.decision (context, choice, why, can_undo, certainty, ask_id, replaces) values "
+                    f"('cancelled then', 'cancelled', 'asked again', false, 'sure', '{ask}', '{old}') returning 1) select count(*) from x;")
+        now = lambda: sorted(map(tuple, mv.db.query("personal", "orchestrator", "select json_agg(json_build_array(certainty, why)) from config.decision_now where choice = 'cancelled';")))  # noqa: E731
+        count = lambda: mv.db.query("personal", "orchestrator", "select json_agg(n) from (select count(*) n from config.decision) x;")[0]  # noqa: E731
+        first, rows = now(), count()
+        code, said = self.say("correct")
+        self.assertEqual((code, said.splitlines()[-1], now(), count()), (0, "1 would change, nothing written; --apply writes", first, rows), said)
+        self.assertNotIn("asked again", said)
+        self.assertEqual(self.say("correct", "--apply")[1].splitlines()[-1], "1 marked, 0 left; every old row is still there")
+        marked = [("guess", "not the human's words: asked again"), ("sure", "retracted: no, leave it")]
+        self.assertEqual((now(), count()), (marked, rows + 1))
+        self.assertIn("0 would change", self.say("correct")[1])
+        self.assertIn("1 would change", self.say("correct", "--undo")[1])
+        self.assertEqual((self.say("correct", "--undo", "--apply")[0], now(), count()), (0, first, rows + 2))
+        self.assertEqual((self.say("correct", "--apply")[0], now(), count()), (0, marked, rows + 3))
+        self.assertEqual(self.say("compare")[0], 0)
 
     def test_the_night_moves_each_named_project_and_says_what_differs(self):
         self.assertEqual(mv.nightly(), "no project is moving")

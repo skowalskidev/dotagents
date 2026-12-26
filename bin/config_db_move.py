@@ -3,6 +3,9 @@
 
   config_db_move.py run <project root>       add what is missing, finish what was closed since. Safe to run every night.
   config_db_move.py compare <project root>   exit 0 when both sides hold the same, else 1
+  config_db_move.py correct <project root>   show each end that stands as the human's own word and is not; writes nothing
+  config_db_move.py correct <project root> --apply          mark them: a new row replaces each one, the old row stays
+  config_db_move.py correct <project root> --undo [--apply] the way back: what stood there before counts again
 The nightly job runs the first for each folder named in the file `moving` beside pg_service.conf, one a line; delete the file to end it.
 
 Three kinds of record, each with an id made from the file's own id, so a second run adds nothing:
@@ -26,6 +29,7 @@ import record_sync  # noqa: E402
 
 SPACE, BATCH, AREA = uuid.UUID("7c1f3a52-0a5e-4f0b-9d1e-2b6f7e9f4c11"), 100, "moved"
 LIVE = ("open", "blocked")
+NOT_HIS, MARKED, BACK = "not the human's words: ", "corrected: ", "correction taken back: "
 
 
 def made(kind, key):
@@ -58,7 +62,7 @@ def orders(root):
         if old in chosen and new not in chosen:
             why, his = str(row.get("reason") or "no reason written"), str(row.get("reason") or "").startswith("retracted: ")
             # Only the ledger's own `retracted:` quotes the human. Every other end was read or written by a program or an agent.
-            chosen[new] = dict(id=new, context="cancelled " + when(row["ts"]), choice="cancelled", why=why if his else "not the human's words: " + why,
+            chosen[new] = dict(id=new, context="cancelled " + when(row["ts"]), choice="cancelled", why=why if his else NOT_HIS + why,
                                can_undo="false", certainty="sure" if his else "guess", ask_id=chosen[old]["ask_id"], replaces=old)
     return asks, chosen
 
@@ -141,6 +145,43 @@ def compare(root, profile):
                            extra=sorted(live.keys() - tasks.keys())))
 
 
+def corrections(profile, undo=False):
+    """[(row that stands now, row that replaces it)]. Until 26 Dec 2026 `run` wrote every cancelled order, and every question settled in the
+    files, as the human's own word. Only a reason that starts with `retracted: ` quotes the human. Rows are only added, and
+    a row of the human's level gives way to that level alone, so the hook's login writes these; `why` and `certainty` say whose word it is."""
+    lead = db.login_for(profile, "orchestrator")
+    wrong = (f"starts_with(context, {db.literal(MARKED)})" if undo else
+             "certainty = 'sure' and level = 'human' and (choice = 'cancelled' and not starts_with(why, 'retracted: ')"
+             " or choice = 'settled in the files' and why = 'closed there')")
+    columns = "id, context, choice, why, certainty, can_undo, ask_id, task_id, replaces"
+    now = read(profile, lead, "decision_now", columns, wrong)
+    before = read(profile, lead, "decision", columns, f"id in (select replaces from config.decision_now where {wrong})") if undo else {}
+    out = []
+    for i, row in sorted(now.items()):
+        new = dict(id=made("restored" if undo else "corrected", i), choice=row["choice"], can_undo="false", ask_id=row["ask_id"], task_id=row["task_id"], replaces=i)
+        if undo:
+            old = before[row["replaces"]]
+            new.update(context=BACK + old["context"].removeprefix(BACK), why=old["why"], certainty=old["certainty"])
+        else:
+            new.update(context=MARKED + row["context"].removeprefix(BACK), why=NOT_HIS + row["why"], certainty="guess")
+        out.append((row, new))
+    return out
+
+
+def correct(profile, undo=False, apply=False):
+    """Shows, and with APPLY writes, `corrections`; ids and marks only, never a text of a record."""
+    found = corrections(profile, undo)
+    for row, new in found:
+        print(f"{row['id']} {row['choice']}: {'the human' if row['certainty'] == 'sure' else 'not the human'} -> {'the human' if new['certainty'] == 'sure' else 'not the human'}")
+    if apply:
+        add(profile, db.login_for(profile, "hook"), "decision", (new for _, new in found))
+        left = len(corrections(profile, undo))
+        print(f"{len(found) - left} marked, {left} left; every old row is still there")
+        return 1 if left else 0
+    print(f"{len(found)} would change, nothing written; --apply writes")
+    return 0
+
+
 def nightly():
     """The nightly run and comparison of each project whose folder stands in `moving` beside the connection files (one a line), until
     agents read the database alone. A line for the nightly log; no such file means nothing is moving."""
@@ -161,11 +202,15 @@ def nightly():
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("run", "compare"))
+    parser.add_argument("command", choices=("run", "compare", "correct"))
     parser.add_argument("root")
+    parser.add_argument("--apply", action="store_true", help="correct: write it")
+    parser.add_argument("--undo", action="store_true", help="correct: the way back")
     args = parser.parse_args(argv)
     try:
         profile = db.profile_here(args.root)
+        if args.command == "correct":
+            return correct(profile, args.undo, args.apply)
         if args.command == "run":
             print("moved: " + ", ".join(f"{n} {kind}" for kind, n in run(args.root, profile).items()))
         got, off = compare(args.root, profile), 0
