@@ -384,7 +384,7 @@ MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 
 
 def parse_reset_text(text: str):
     """Epoch of a Claude Code reset phrase: '3:45pm', 'Mon 12:00am', 'Dec 12 at 6pm (Asia/Bangkok)'."""
-    match = re.search(r'(?:(?P<mon>[A-Z][a-z]{2})\w*\s+(?P<day>\d{1,2}),?(?:\s+at)?\s+)?(?:(?P<wd>Mon|Tue|Wed|Thu|Fri|Sat|Sun)'
+    match = re.search(r'(?:(?P<mon>[A-Z][a-z]{2})\w*\s+(?P<day>\d{1,2})(?:,?\s+(?P<year>\d{4}))?,?(?:\s+at)?\s+)?(?:(?P<wd>Mon|Tue|Wed|Thu|Fri|Sat|Sun)'
                       r'\w*\s+)?(?P<h>\d{1,2})(?::(?P<m>\d{2}))?\s*(?P<ap>[ap]m)(?:\s*\((?P<tz>[^)]+)\))?', text or '')
     if not match:
         return None
@@ -398,8 +398,8 @@ def parse_reset_text(text: str):
     hour = int(g['h']) % 12 + (12 if g['ap'].lower() == 'pm' else 0)
     when = base.replace(hour=hour, minute=int(g['m'] or 0), second=0, microsecond=0)
     if g['mon'] and g['mon'].lower() in MONTHS:
-        when = when.replace(month=MONTHS.index(g['mon'].lower()) + 1, day=int(g['day']))
-        if when.timestamp() < now() - 86400:
+        when = when.replace(year=int(g['year'] or when.year), month=MONTHS.index(g['mon'].lower()) + 1, day=int(g['day']))
+        if not g['year'] and when.timestamp() < now() - 86400:
             when = when.replace(year=when.year + 1)
         return when.timestamp()
     if g['wd']:
