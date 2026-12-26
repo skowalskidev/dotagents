@@ -193,7 +193,7 @@ class Guide(unittest.TestCase):
     def test_every_command_and_link_target_in_the_guide_exists(self):
         guide = (cs.ROOT / "references/config-database.md").read_text()
         helps = {}
-        for tool, word in set(re.findall(r"(config_db(?:_setup)?\.py) ([a-z]+)", guide)):
+        for tool, word in set(re.findall(r"(config_db(?:_setup)?\.py) ([a-z-]+[a-z])", guide)):
             args = [word, "--help"] if tool == "config_db_setup.py" else ["--help"]
             done = subprocess.run([sys.executable, str(HERE / tool), *args], capture_output=True, text=True)
             self.assertEqual(done.returncode, 0, f"{tool} {word}")
@@ -257,7 +257,7 @@ done
         self.assertEqual((code, "FAIL" in said, len(st.backups("personal"))), (0, False, 1), said)  # the first backup is part of the set-up
         self.assertEqual(call("backup")[0], 0)
         code, said = call("check")
-        self.assertEqual((code, said.count("PASS"), "FAIL" in said, "SKIP" in said), (0, 12, False, True), said)
+        self.assertEqual((code, said.count("PASS"), "FAIL" in said, "SKIP" in said), (0, 14, False, True), said)
         self.assertRegex(said, r"SKIP  personal: a new machine finds the connection in the Vault: only a Supabase project")
         with unittest.mock.patch.object(st, "SIZE_ALARM", 1000):
             code, said = call("check")
