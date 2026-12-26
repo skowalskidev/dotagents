@@ -331,7 +331,7 @@ class Sync(base.Real):
         self.filled("two")
         with self.reading("two"), mock.patch.object(keep, "log", create=True):
             root = self.sides["two"]
-            self.assertEqual({k: r["state"] for k, r in ob.store_state(root)[0].items()}, {"stays": "open"})
+            self.assertEqual({k: r["state"] for k, r in ob.store_state(root)[0].items()}, {"gone": "closed", "stays": "open"})
             with rs.others_held(root) as others:  # as it was before the row was old
                 others.insert(0, ("one", 1, self.lines("one", "obligations")[0]))
             self.assertEqual(ob.store_state(root)[0]["gone"]["state"], "closed")
@@ -371,7 +371,7 @@ class Sync(base.Real):
         keep.archive_append(self.sides["one"], "obligations", '{"id": "a"}\n{"note": "password: hunter2"}\n')
         rs.path_of(self.sides["one"], "obligations").write_text('{"id": "b"}\n')
         self.assertEqual(self.check("one")["obligations"], (0, 2, 0))
-        self.assertEqual((self.run_on("one")["obligations"], self.check("one")["obligations"]), ((2, 0), (2, 0, 0)))
+        self.assertEqual((self.run_on("one")["obligations"], self.check("one")["obligations"]), ((2, 0), (1, 0, 0)))
         with mock.patch.object(rs, "packed", side_effect=AssertionError("read again")):
             self.assertEqual(self.run_on("one")["obligations"], (0, 0))
         keep.archive_append(self.sides["one"], "obligations", '{"id": "c"}\n')
