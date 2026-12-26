@@ -475,7 +475,7 @@ def rows_of_work(after, at):
     if after.get("refused", {}).get("state") in ("ok", "red"):
         left, met = refusals()
         for chat, parts in left.items():
-            wanted[f"refused-{chat}"] = (f"{machine()}: {refused_text(chat, parts)}", "for each: done another allowed way, no longer needed, or named to Simon as blocked; close with what shows it")
+            wanted[f"refused-{chat}"] = (f"{machine()}: {refused_text(chat, parts)}", "for each one end: `done:` the same result by an allowed way, `not needed:` why, `right:` the refusal was right, `repaired:` its cause; `bin/blocked_work.py show <transcript>` lists them")
         good.update({f"refused-{chat}": f"{RAN_LATER} in chat {chat}" for chat in met})
     for ident, (item, following) in wanted.items():
         old = items.get(ident) or {}

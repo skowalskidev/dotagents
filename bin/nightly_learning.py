@@ -725,6 +725,9 @@ You run unattended at night for Simon. Nobody answers questions. Read this whole
   with the proof; still wanted = `block` it with an owner and the next step; dropped or replaced by his own later words = close with those words.
 - The planner: for each plan of the day that `sk:planner` made, compare it with what happened (test runs, order, landings). A difference that the
   next plan can avoid is one line in `references/planner-lessons.md`: join lines that say the same, at most 20 stay.
+- Refused work: `python3 ~/.agents/bin/blocked_work.py report` names the chats with calls that never ran. One fresh subagent (small tier) reads ten
+  finished tasks of the day against Simon's words: a result that came out smaller without a word is a row, and so is a refusal got round by another
+  tool. A guard that was wrong twice is a fault for `config_repair.py`.
 - Ten decisions of the day: `python3 ~/.agents/bin/config_feed.py decisions 10` names each with its folder and source. One fresh subagent (small tier)
   reads each beside the message or commit it came from, and answers match or differs. File each that differs
   with `config_repair.py fault decision-<id> "<what differs>"`. Unread is no match.
@@ -961,7 +964,7 @@ def database_backup() -> str:
         import config_repair
         import item_sync
         import record_sync
-        return config_db_setup.nightly() + "; records: " + config_db_move.nightly() + "; files: " + record_sync.nightly() + "; items: " + item_sync.nightly() + f"; readings: {config_feed.days(2)}; repairs and trials: {config_repair.nightly()}; {config_feed.talk()}"
+        return config_db_setup.nightly() + "; records: " + config_db_move.nightly() + "; files: " + record_sync.nightly() + "; items: " + item_sync.nightly() + f"; readings: {config_feed.days(2)}; repairs and trials: {config_repair.nightly()}; {config_feed.talk()}; {blocked_work.line()}"
     except Exception as exc:  # noqa: BLE001 - side work never stops the learning run
         return f"failed: {type(exc).__name__}"
 

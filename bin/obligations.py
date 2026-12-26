@@ -5663,7 +5663,15 @@ def hook(payload):
         # agent with its next prompt (references/tldr-report-formats.md § Reply shape).
         unverified = answer_verification.verdict(said, payload)
         root = _root(payload.get('cwd'))
-        quiet_note([too_long, repeated_ask_reason(said, payload), promise_note(root, sid, said)], payload)
+        blocked, hold = '', False
+        try:
+            import blocked_work
+            blocked, hold = blocked_work.stop_note(payload, said)
+        except Exception:  # noqa: BLE001 - a look at refused work never holds a turn by failing
+            pass
+        if hold and not payload.get('stop_hook_active'):
+            return stop_block(blocked, shape, payload)
+        quiet_note([too_long, repeated_ask_reason(said, payload), promise_note(root, sid, said), blocked], payload)
         problem = outcome_verification.stop_problem(root,sid,said,payload.get('stop_hook_active',False),
                                                      payload.get('transcript_path') or '')
         if problem:
@@ -8071,6 +8079,11 @@ def main(argv):
             print(json.dumps(store_add(root, row)))
             return 0
         ids, why = (a.ids[:-1], a.ids[-1]) if a.cmd == "block" and len(a.ids) > 1 else (a.ids, a.evidence)
+        if a.cmd == 'close':
+            import blocked_work
+            for ident in a.ids:
+                if wrong := blocked_work.wrong_end(ident, why):
+                    raise SystemExit(wrong)
         if a.cmd == "close" and a.gone:
             why = '. '.join(x for x in (gone_everywhere(a.gone), why) if x)
         if not why:
