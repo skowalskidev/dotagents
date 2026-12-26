@@ -690,6 +690,27 @@ def test_one_table_says_who_decides():
         check(item in asks, f"the table and references/planning-and-tracking.md differ on what is Simon's: {item}")
 
 
+def test_a_question_goes_one_level_up_on_its_own_row():
+    import obligations
+    with _state_tempfile.TemporaryDirectory() as folder, patch.object(ar, "seats", return_value={}):
+        root = Path(folder)
+        (root / ".context").mkdir()
+        for ident, owner in (("a-1", "t7"), ("a-2", "config"), ("a-3", "orchestrator"), ("a-4", "simon")):
+            obligations.store_add(root, {"t": "open", "id": ident, "item": f"work {ident}", "owner": owner, "next": "go on"})
+        lines = ar.open_rows(root).splitlines()
+        check([x.split(" | ")[0] for x in lines] == ["human", "orchestrator", "lead", "worker"], f"every open row with its level, highest first: {lines}")
+        check(ar.ask_up("a-1", "which of the two?", root) == "config" and ar.ask_up("a-2", "may I?", root) == "orchestrator", "one level up, never two")
+        row = obligations.store_state(root)[0]["a-1"]
+        check(row["owner"] == "config" and "which of the two?" in row["next"], f"the row carries the question: {row}")
+        for ident in ("a-3", "gone"):  # the level above is Simon, or there is no such row
+            try:
+                ar.ask_up(ident, "?", root)
+                check(False, f"{ident} went up")
+            except ValueError as why:
+                check(("Simon" in str(why)) == (ident == "a-3"), str(why))
+
+
+test_a_question_goes_one_level_up_on_its_own_row()
 test_one_table_says_who_decides()
 test_a_message_to_another_profiles_reviewer_is_not_sent()
 test_sub_orchestrator_native_parent_and_single_layer()

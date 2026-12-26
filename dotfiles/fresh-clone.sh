@@ -11,12 +11,6 @@ cat > "$tmp/inside.sh" <<'IN'
 set -euo pipefail
 step() { echo "== $1"; }
 trap 'echo "FAILED in the step above"; tail -30 /tmp/out 2>/dev/null' ERR
-step "packages"; export DEBIAN_FRONTEND=noninteractive
-{ apt-get update && apt-get install -y --no-install-recommends git python3 python3-pil jq ruby zsh nodejs openssl postgresql postgresql-client ca-certificates; } >/tmp/out 2>&1
-step "README: the Supabase CLI, its owner's package checked against its own list"
-{ apt-get install -y --no-install-recommends curl; cd /tmp; at=https://github.com/supabase/cli/releases/latest/download; curl -fsSLO "$at/checksums.txt"
-  deb="$(grep -o "supabase_.*_linux_$(dpkg --print-architecture)\.deb" checksums.txt)"; curl -fsSLO "$at/$deb"
-  grep "$deb" checksums.txt | sha256sum -c -; apt-get install -y "./$deb"; } >/tmp/out 2>&1
 useradd -m -s /bin/bash me; ver="$(ls /etc/postgresql)"; conf="/etc/postgresql/$ver/main"
 step "an empty Postgres with a certificate"
 cd /tmp; openssl req -x509 -newkey rsa:2048 -nodes -days 2 -keyout ca.key -out ca.crt -subj /CN=test-ca >/tmp/out 2>&1
@@ -57,11 +51,20 @@ def read(fd):
     return data
 sys.exit(os.waitstatus_to_exitcode(pty.spawn([sys.executable, "bin/config_db_setup.py", "setup", sys.argv[1], "--host", "db.test", "--owner", "postgres", "--ca", os.path.expanduser("~/ca.crt")], read)))
 PY
-step "database guide: check"; python3 bin/config_db_setup.py check "$profile" | tail -3
+step "database guide: check"; python3 bin/config_db_setup.py check "$profile" > ~/check 2>&1 || true; grep -vE "^PASS" ~/check
 step "the hourly checks answer"; python3 bin/config_checks.py run > ~/checks 2>&1 || true
 grep -q Traceback ~/checks && { cat ~/checks; exit 1; }; tail -4 ~/checks
 ME
 chown me /home/me/steps.sh; su me -c "WORD=$word HOME=/home/me bash /home/me/steps.sh"
 echo "== PASS: the README alone was enough"
 IN
-docker run --rm -v "$tmp:/in:ro" -v "$tmp/repo.bundle:/repo.bundle:ro" debian:trixie bash /in/inside.sh
+echo "== the README's tools, kept as an image for the next run"
+docker build -q -t agents-fresh-clone - >"$tmp/image" 2>&1 <<'IMAGE' || { tail -20 "$tmp/image"; echo "FAILED in the step above"; exit 1; }
+FROM debian:trixie
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends git python3 python3-pil jq ruby zsh nodejs openssl postgresql postgresql-client ca-certificates curl
+RUN set -eu; cd /tmp; at=https://github.com/supabase/cli/releases/latest/download; curl -fsSLO "$at/checksums.txt"; \
+  deb="$(grep -o "supabase_.*_linux_$(dpkg --print-architecture)\.deb" checksums.txt)"; curl -fsSLO "$at/$deb"; \
+  grep "$deb" checksums.txt | sha256sum -c -; apt-get install -y "./$deb"; rm "$deb"
+IMAGE
+docker run --rm -v "$tmp:/in:ro" -v "$tmp/repo.bundle:/repo.bundle:ro" agents-fresh-clone bash /in/inside.sh

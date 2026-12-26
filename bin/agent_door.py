@@ -314,13 +314,14 @@ def per_finished(days=1, now=None):
     """(messages between agents, rows of open work that ended) in these days; None for a number that cannot be read. Fewer messages for each
     finished row is the aim: results are read from the shared rows, a message is for a fact, a handover or a warning."""
     import obligations
+    import record_sync
     now = time.time() if now is None else now
     sent = rows(days, now)
     sent = None if sent is None else sum(r.get('verdict') not in ('refused', 'note') for r in sent)
     try:
         ended = {}
         for root in obligations.store_roots():
-            for line in (root / obligations.STORE).read_text(encoding='utf-8', errors='replace').splitlines():
+            for line in record_sync.lines(root, 'obligations'):
                 if '"close"' in line:
                     with suppress(ValueError, KeyError, TypeError):
                         row = json.loads(line)

@@ -176,6 +176,20 @@ class Door(unittest.TestCase):
                           ('> PROGRESS: quoted','unknown'),('```\nPROGRESS: quoted\n```','unknown'),('plain prose','unknown')]:
             self.assertEqual(door.message_kind(text),want,text)
 
+    def test_messages_are_counted_against_the_rows_that_ended(self):
+        import obligations
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);(root/'.context').mkdir()
+            for n in (1,2):
+                obligations.store_add(root,{'t':'open','id':f'r{n}','item':'work','owner':'t1','next':'go on'})
+            obligations.store_add(root,{'t':'close','id':'r1','evidence':'commit abc1234'})
+            obligations.store_add(root,{'t':'close','id':'r1','evidence':'commit abc1234'})
+            with patch.object(door,'rows',return_value=[{'verdict':'counted'},{'verdict':'refused'},{'verdict':''}]), \
+                    patch.object(obligations,'store_roots',return_value=[root]):
+                self.assertEqual(door.per_finished(),(2,1))
+            with patch.object(door,'rows',return_value=None),patch.object(obligations,'store_roots',return_value=[root/'gone']):
+                self.assertEqual(door.per_finished(),(None,None))
+
     def test_new_records_contain_no_text_and_count_worker_sends_to_top(self):
         text='PROGRESS: private fixture text'
         door.check('orc',text,'w1',get)

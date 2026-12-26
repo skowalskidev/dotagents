@@ -236,5 +236,26 @@ class Week(unittest.TestCase):
         self.assertEqual((got[2], got[4]), ((9, 3.0, 2, True), (100, 100.0, 2, False)))
 
 
+class Night(unittest.TestCase):
+    def test_the_night_line_says_unread_when_nothing_could_be_counted(self):
+        import agent_door
+        import config_feed as feed
+        with mock.patch.object(feed, "later") as kept:
+            with mock.patch.object(agent_door, "per_finished", return_value=(None, 3)):
+                self.assertIn("unread", feed.talk())
+            kept.assert_not_called()
+            with mock.patch.object(agent_door, "per_finished", return_value=(6, 3)):
+                self.assertIn("2.0 each", feed.talk())
+            self.assertEqual(kept.call_args.args[2]["value"], "2.00")
+
+    def test_a_sample_of_decisions_holds_only_the_last_day(self):
+        import config_feed as feed
+        import decision_ledger
+        import obligations
+        rows = {"new": {"ts": 1000000.0, "quote": "do it"}, "old": {"ts": 1000000.0 - 90000, "quote": "long ago"}}
+        with mock.patch.object(obligations, "store_roots", return_value=["here"]), mock.patch.object(decision_ledger, "replay", return_value=rows):
+            self.assertEqual([x[1] for x in feed.decisions(10, now=1000000.0 + 60)], ["new"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -6,7 +6,7 @@
         it, runs the numbered SQL files, makes the logins, writes this machine's connection files. A new machine gets the
         connection from the project's Vault. Safe to run again.
         --restore <backup.sql> fills the empty database of a new project from a backup, before the logins are made.
-        With --host H --owner U [--port 6543] [--db postgres] [--ca FILE] it takes any Postgres and asks for the password once.
+        With --host H --owner U [--port 5432] [--db postgres] [--ca FILE] it takes any Postgres and asks for the password once.
   config_db_setup.py update [profile ...]    after a config update: a backup, then the SQL files that are new
   config_db_setup.py keep [profile ...]      put the connection into the project's Vault (set-up and the nightly job do it)
   config_db_setup.py sql <profile>           run the SQL from stdin as the owner; a lasting change is a new numbered file
@@ -313,7 +313,8 @@ def setup(args):
     if not (HOST.fullmatch(args.host) and USER.fullmatch(args.owner) and db.NAME.fullmatch(args.db)):
         raise Stop("--host, --owner or --db holds a character no database address has")
     wanted = wanted_logins(args.login or usual(args.profile))
-    section = {"host": args.host, "port": str(args.port), "dbname": args.db}
+    port = args.port or (6543 if (args.host or "").endswith(".pooler.supabase.com") else 5432)  # only that pooler has the second port
+    section = {"host": args.host, "port": str(port), "dbname": args.db}
     if args.ca:
         ca = Path(args.ca).expanduser().resolve()
         if not ca.is_file() or "'" in str(ca):
@@ -827,7 +828,7 @@ def main(argv=None):
     one.add_argument("--project")
     one.add_argument("--org")
     one.add_argument("--region", default="ap-southeast-1")
-    one.add_argument("--port", type=int, default=6543)
+    one.add_argument("--port", type=int)
     one.add_argument("--db", default="postgres")
     one.add_argument("--ca")
     one.add_argument("--login", action="append", metavar="name:level")
