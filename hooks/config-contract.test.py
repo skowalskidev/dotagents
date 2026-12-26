@@ -671,14 +671,14 @@ CRITERIA: list[tuple[str, str]] = [
 REQUIRES: dict[str, str] = {
     "design-type-match-names-weight-from-strokes": "macos",            # /System/Library/Fonts candidates
     "node24-shell-runtime": "zsh-login",                               # the zsh runtime snippet
-    "config-schema-rebuilds-clean": "macos",                           # the home machine holds the Postgres image
-    "config-schema-survives-faults": "macos",
-    "config-db-keeps-profiles-apart-and-loses-no-write": "macos",
-    "config-checks-watch-and-never-guess": "macos",
-    "config-rooms-take-only-what-fits": "macos",
-    "config-db-setup-reaches-pass-from-nothing": "macos",
-    "config-db-move-brings-every-record-once": "macos",
-    "record-sync-keeps-machines-equal": "macos",
+    "config-schema-rebuilds-clean": "docker",                          # Postgres in a container; bin/machine_needs.py keeps the image on each machine
+    "config-schema-survives-faults": "docker",
+    "config-db-keeps-profiles-apart-and-loses-no-write": "docker",
+    "config-checks-watch-and-never-guess": "docker",
+    "config-rooms-take-only-what-fits": "docker",
+    "config-db-setup-reaches-pass-from-nothing": "docker",
+    "config-db-move-brings-every-record-once": "docker",
+    "record-sync-keeps-machines-equal": "docker",
     "design-board-passes-its-own-test": "node-playwright",             # skips its browser half without it
     "visual-check-passes-its-own-test": "node-playwright",
     "mockup-shell-passes-its-own-test": "uv",                          # Python Playwright through uv
