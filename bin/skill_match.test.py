@@ -3,6 +3,7 @@
 twins, a decline line and a question-only turn pass."""
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -244,6 +245,23 @@ class SkillMatchTests(unittest.TestCase):
 class LargePromptTests(unittest.TestCase):
     """2026-12-12: `kpi.py session` never finished on a long session. A queued message holding a screenshot was read as
     str() of its block list (200 KB of base64), and an unanchored lookahead signal retried at every offset."""
+
+    def test_e_a_pick_question_gets_one_hint_and_never_a_hold(self):
+        for ask in ("should we use a database or files for this", "do other apps do this?", "which one would convert better",
+                    "does this make sense for new users", "what's the best way to announce it"):
+            self.assertIn("ONE LOOK", sm.look_line(ask), ask)
+            self.assertFalse([m for m in sm.match(ask) if "verify-best" in m["skill"]], "a hint became a held skill: " + ask)
+        for ask in ("merge #2441", "what is the status of the config", "which is depending on merging in", "fix the label",
+                    "should we do it? /sk:meta-verify-best-most-popular-approaches-online", "should we? verify online"):
+            self.assertEqual(sm.look_line(ask), "", ask)
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "log.jsonl"
+            for path in (log, Path(folder)):  # a log that can't be written costs the prompt nothing
+                said = subprocess.run([sys.executable, str(HERE / "skill_match.py"), "prompt"], input="should we use files for this", text=True,
+                                      capture_output=True, env={**os.environ, "AGENT_ORCHESTRATOR_LOG": str(path)})
+                self.assertEqual((said.returncode, said.stderr, said.stdout.count("ONE LOOK")), (0, "", 1))
+            row = json.loads(log.read_text())
+        self.assertEqual((row["t"], sorted(row)), ("pick-hint", ["epoch", "ms", "t"]))
 
     def test_f_a_queued_image_message_reads_as_its_text_only(self):
         import importlib.util
