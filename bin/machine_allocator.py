@@ -1039,7 +1039,7 @@ def list_terminals():
     if os.environ.get('AGENT_ALLOCATOR_HERDR_FIXTURE') or os.environ.get('AGENT_ALLOCATOR_PROBE_FIXTURE'):
         return None
     try:
-        r = subprocess.run(['hc', 'ls'], capture_output=True, text=True, timeout=5)
+        r = run_hc(['hc', 'ls'], capture_output=True, text=True, timeout=5)
         return None if r.returncode else json.loads(r.stdout).get('terminals', [])
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return None

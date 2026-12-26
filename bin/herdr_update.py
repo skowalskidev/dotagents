@@ -42,7 +42,8 @@ def environment():
 
 
 def command(argv, timeout=30):
-    p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
+    import herdr
+    p = (herdr.run_process if argv[0] == "hc" else subprocess.run)(argv, capture_output=True, text=True, timeout=timeout,
                        env=environment(), stdin=subprocess.DEVNULL)
     if p.returncode:
         # Never log command output: it can include paths, terminal contents or installer environment.

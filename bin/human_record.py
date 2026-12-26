@@ -180,7 +180,8 @@ def _launch_args(address: str) -> list:
 
 def _all_terminals() -> list:
     try:
-        got = json.loads(subprocess.run(["hc", "ls", "--all"], capture_output=True, text=True, timeout=10).stdout)
+        import herdr
+        got = json.loads(herdr.run_process(["hc", "ls", "--all"], capture_output=True, text=True, timeout=10).stdout)
         rows = got if isinstance(got, list) else got.get("terminals", [])
         return [r["address"] for r in rows if r.get("address")]
     except Exception:

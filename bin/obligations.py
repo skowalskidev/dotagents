@@ -2912,9 +2912,9 @@ def live_terminals(fresh=False):
             return TerminalInventory(got["terminals"], fresh=False)
     except (OSError, ValueError, KeyError):
         pass
-    import subprocess
     try:
-        p = subprocess.run(["hc", "ls", "--json"], capture_output=True, text=True, timeout=5)
+        import herdr
+        p = herdr.run_process(["hc", "ls", "--json"], capture_output=True, text=True, timeout=5)
         got = json.loads(p.stdout) if p.returncode == 0 else {}
         rows, away = got.get("terminals"), [m.get("name") for m in got.get("machines") or [] if m.get("state") != "connected"]
     except Exception:

@@ -2,6 +2,7 @@
 """bin/herdr.py against the shared fake: commands built, failures told apart, a lost answer never called a result."""
 import json
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -121,6 +122,20 @@ class Module(unittest.TestCase):
             gone, lost = cli("get", "t9"), cli("--timeout", "0.4", "send", "t1", "x")
             self.assertEqual((gone.returncode, json.loads(gone.stderr)["error"]["kind"]), (3, "not_found"))
             self.assertEqual((lost.returncode, json.loads(lost.stderr)["error"]["unknown"]), (124, True))
+
+
+class OneDoor(unittest.TestCase):
+    """ "everything that talks to the terminal app goes through one adapter": no other program starts `hc` itself."""
+    DIRECT = re.compile(r"""subprocess\.(?:run|Popen|check_output|check_call|call)\(\s*\[\s*['"]hc['"]""")
+    ELSEWHERE = {"bin/claude_login.py": 1}  # words that run on another machine, sent there as one text
+
+    def test_nobody_starts_hc_past_the_adapter(self):
+        self.assertTrue(self.DIRECT.search("subprocess.run(\n    ['hc', 'ls'])"))
+        found = {}
+        for path in [p for place in ("bin", "hooks") for p in sorted((HERE.parent / place).glob("*.py"))]:
+            if ".test." not in path.name and (n := len(self.DIRECT.findall(path.read_text(encoding="utf-8")))):
+                found[str(path.relative_to(HERE.parent))] = n
+        self.assertEqual(found, self.ELSEWHERE, "call it with herdr.run_process(), or machine_allocator.run_hc()")
 
 
 class LiveShape(unittest.TestCase):

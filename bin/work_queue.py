@@ -2212,7 +2212,7 @@ def agent_terminals(timeout=30, inventory=None, verify_bindings=False, every_lab
     """Live Claude and Codex terminals on every Herdr machine (hc ls), or [] (`unread`) when hc fails or passes `timeout`."""
     if inventory is None:
         try:
-            out = subprocess.run(['hc', 'ls', '--json'], capture_output=True, text=True, timeout=timeout)
+            out = alloc.run_hc(['hc', 'ls', '--json'], capture_output=True, text=True, timeout=timeout)
             inventory = json.loads(out.stdout).get('terminals', []) if out.returncode == 0 else None
         except (OSError, ValueError, subprocess.TimeoutExpired):
             inventory = None
@@ -2442,7 +2442,7 @@ def stalled(terms, prs, ts, apply=False, hold=False, deadline=None, rows=None, b
 def machine_activity(machines):
     """Working agents per machine name from `hc ls` (Claude or Codex, status working), or None when hc fails."""
     try:
-        out = subprocess.run(['hc', 'ls', '--json'], capture_output=True, text=True, timeout=30)
+        out = alloc.run_hc(['hc', 'ls', '--json'], capture_output=True, text=True, timeout=30)
         terms = json.loads(out.stdout).get('terminals', []) if out.returncode == 0 else None
     except Exception:  # noqa: BLE001
         return None

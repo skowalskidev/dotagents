@@ -473,7 +473,8 @@ def managed_agent_count(terminals):
 
 def _agent_count():
     try:
-        result = subprocess.run(['hc', 'ls', '--json'], capture_output=True, text=True, timeout=3)
+        import herdr
+        result = herdr.run_process(['hc', 'ls', '--json'], capture_output=True, text=True, timeout=3)
         data = json.loads(result.stdout) if result.returncode == 0 else {}
         if isinstance(data, dict) and isinstance(data.get('terminals'), list):
             return managed_agent_count(data['terminals'])

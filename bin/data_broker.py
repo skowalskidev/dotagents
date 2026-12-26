@@ -842,8 +842,8 @@ def serve(path, max_seconds=36000):
         print(line, flush=True)
     broker = TaskBroker(config, audit=audit)
     # Subscribe before the initial snapshot so no transition is lost between read and subscribe.
-    events = subprocess.Popen(["hc", "events", "--terminal", terminal, "--json"],
-                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+    events = _hc(["hc", "events", "--terminal", terminal, "--json"], subprocess.Popen,
+                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
     selector = selectors.DefaultSelector()
     selector.register(events.stdout, selectors.EVENT_READ)
     initial_turn, saw_working = None, False
