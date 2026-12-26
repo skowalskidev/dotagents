@@ -34,12 +34,13 @@ question is presented for a validated in-scope change.
 
 DO land an evidence-backed safeguard change (guard hook, deny rule, approval gate, security rule)
 in EITHER direction, tighten, loosen or revert, via `/sk:agent-config-update` and
-`/sk:agent-config-sync`, unasked (2026-11-22; `references/session-performance.md` § Finish a config repair). Each change:
+`/sk:agent-config-sync`, unasked (2026-11-22; `references/session-performance.md` § Finish a config repair).
+One looser on money, access, secrets, production, messages or others' work waits on a
+`by-hand-*` branch for his yes (`dotfiles/set-up-once.py`). Each change:
 1. names its evidence and exact behaviour before and after in its commit body;
 2. is listed under `Safeguard changes:` in the session's hand-back;
 3. leaves no runtime approval only Simon gives grantable by an agent (inline prefix, own marker).
-DON'T land one failing 3; ask Simon. TEST: commit states evidence, before, after; hand-back lists it;
-no agent-typed string passes a human-only gate.
+DON'T land one failing 3; ask Simon. TEST: no agent-typed string passes a human-only gate.
 
 ## Automatic triggers
 
@@ -48,6 +49,5 @@ no agent-typed string passes a human-only gate.
    task check it cites is green: `/sk:agent-config-update` § Lessons that arrive before the fix.
 2. **The right part was never invoked.** Compare the task and intent ledger with installed routing.
    Repair a missed trigger at its description or routing source; do not blame task memory.
-3. **The session reaches its end.** Once all task work is verified, learn unasked unless an item needs
-   Simon (then on its clearing or his go); learn from
+3. **The session reaches its end.** Once all task work is verified, learn as above, from
    every message Simon typed. Missing evidence is an explicit gap, not a fabricated lesson.

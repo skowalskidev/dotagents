@@ -14,6 +14,9 @@ ORIGIN is read from the process tree, never from an environment variable or a fi
   unknown    the tree cannot be read or ends without any of these, such as an agent that outlived the run that
              started it: refused, never assumed
 
+A branch that makes a guard refuse less (its name says by-hand, or a commit says what it `Lets through:`) is refused from any agent:
+the human says yes in dotfiles/set-up-once.py, and the queue then lands it.
+
 A NIGHTLY landing is refused when any of these holds, and each refusal is appended to proposals.md for the morning:
   1. it changes a sealed file: the landing path (this check, the land queue, the land check and every config file they
      use directly), the nightly run, the approval engines, all their tests, the contract suite, settings, git hooks,
@@ -52,6 +55,9 @@ RULES = {"settings.json", "contracts/bash_guards.json", "hooks/bash-guards.sh", 
 PARTS = ("bin", "hooks", "contracts", "dotfiles")
 NIGHTLY = re.compile(r"^\S*[Pp]ython\S*(\s+-\S+)*\s+\S*nightly_learning\.py(\s|$)")
 MARSHAL = re.compile(r"^\S*[Pp]ython\S*(\s+-\S+)*\s+(\S*config_land_queue\.py)\s(.*\s)?marshal(\s|$)")
+AGENT = re.compile(r"(^|/)(claude|codex)([.-][\w.-]*|/versions/[^/]+)?$")
+AGENT_MARKS = ("CLAUDECODE", "AGENT_DELEGATED_WORKER", "CODEX_THREAD_ID", "CODEX_SANDBOX")
+LOOSENS = re.compile(r"^Lets through: ", re.M)  # the line a commit carries when it makes a guard refuse less
 REPLAY_DAYS, REPLAY_MAX, RUN_S, TEST_S = 60, 40, 20, 300
 FAILURE_DAYS = 30
 
@@ -87,6 +93,19 @@ def origin(chain="read") -> str:
         if NIGHTLY.search(args):
             return "nightly"
     return "attended" if any(tty.strip("?-") for tty, _, _ in chain) else "unknown"
+
+
+def agent_here(chain="read") -> bool:
+    """True when Claude Code or Codex started this process, or nobody can tell. LIMIT: a shell window that an agent opens and types into
+    looks like a person's, and so does a tmux server. The rules forbid that; no code here sees it."""
+    chain = ancestors() if chain == "read" else chain
+    return chain is None or any(os.environ.get(k) for k in AGENT_MARKS) or any(AGENT.search(comm) for _, comm, _ in chain)
+
+
+def loosens(root) -> bool:
+    """A branch that makes a guard refuse less, by its name or by a commit's own line."""
+    return git(root, "rev-parse", "--abbrev-ref", "HEAD").startswith("config-update/by-hand-") or bool(
+        LOOSENS.search(git(root, "log", "--format=%B", "refs/remotes/origin/main..HEAD")))
 
 
 def git(root, *args) -> str:
@@ -332,6 +351,8 @@ def gate(root, live: Path = CONFIG, chain="read", state: Path | None = None, pro
     who = origin(chain)
     if who == "unknown":
         return who, ["how this run was started cannot be read, so it is not assumed to be attended; land it from an open session"]
+    if who != "marshal" and loosens(root) and agent_here(chain):
+        return who, ["it makes a guard refuse less: the human says yes to it in dotfiles/set-up-once.py, an agent never lands it"]
     if who != "nightly":
         return who, []
     try:

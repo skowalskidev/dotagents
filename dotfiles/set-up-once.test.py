@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""dotfiles/set-up-once.py and bin/login_ends.py: only a person runs the sitting, a finished step is never asked again, no value is shown."""
+import contextlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("set_up_once", ROOT / "dotfiles/set-up-once.py")
+once = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(once)
+import login_ends  # noqa: E402
+
+BOX = {"name": "box", "ssh": "ann@box", "state": "ready"}
+
+
+class Sitting(unittest.TestCase):
+    def setUp(self):
+        self.bad = {"rights": "sudo asks for a password there", "key": "2027-05-29T20:21:05Z", "wide": "the key here opens 5 other projects"}
+        self.did, self.devices, self.wall = [], {"100.9.9.9": "this computer", "100.1.1.1": "box"}, {}
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.use(login_ends, key_file=lambda p: Path(tmp.name, f"a/{p}.ends"))
+        self.use(once.nightly_landing, agent_here=lambda: False)
+        once.ASKED_RULES.clear()
+        self.real_wide, self.real_stop = once.wide_key, once.stop_the_end
+        self.guards, self.real_ssh, self.real_workers, self.real_devices, self.real_narrow = once.by_hand, once.ssh, once.workers, once.devices, once.narrow_key
+        self.use(once, by_hand=lambda: ([], []), workers=lambda: [BOX], ssh=self.ssh, stop_the_end=lambda m: self.do("key", None), github=lambda: "", devices=lambda: self.devices, narrow_key=lambda p: self.do("wide", ""),
+                 wide_key=lambda p: self.bad["wide"])
+        self.use(once.boundaries, profiles=lambda: ["acme", "none"])
+        self.use(once.database, services=lambda: {"acme": {}})
+        clean = mock.patch.dict(os.environ)
+        clean.start()
+        self.addCleanup(clean.stop)
+        for name in once.nightly_landing.AGENT_MARKS:
+            os.environ.pop(name, None)
+
+    def use(self, module, **parts):
+        patch = mock.patch.multiple(module, **parts)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def do(self, name, value):
+        self.did.append(name)
+        self.bad[name] = value
+
+    def ssh(self, machine, command, tty=False):
+        if tty:
+            self.assertEqual(command, once.RIGHTS)
+            self.do("rights", "")
+        if "tailscale" in command:
+            return subprocess.CompletedProcess([], 0, json.dumps({"Self": {"KeyExpiry": self.bad["key"], "Tags": self.bad.get("tags", ["tag:agent"]), "TailscaleIPs": ["100.1.1.1"]}}), "")
+        if "/dev/tcp/" in command:
+            found = "".join(f"{(self.wall or {}).get(a, 'SHUT')} {a}\n" for a in once.re.findall(r"100[.\d]+", command.split(";")[0]))
+            return subprocess.CompletedProcess([], 0, "" if self.wall is None else found, "")
+        if "timer-state" in command:
+            return subprocess.CompletedProcess([], 0, json.dumps({"state": self.bad.get("timer", "running"), "why": "stopped by hand"}), "")
+        return subprocess.CompletedProcess([], 1 if self.bad["rights"] else 0, "", "")
+
+    def run_it(self, *words, tty=True):
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(out), \
+                mock.patch.object(once.sys, "stdin", mock.Mock(isatty=lambda: tty)):
+            return once.main(list(words)), out.getvalue()
+
+    def test_a_looser_guard_is_shown_in_plain_words_and_goes_live_on_his_yes_only(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        repo, folder, branch = Path(tmp.name, "repo"), Path(tmp.name, "one"), "config-update/by-hand-jobs"
+        self.use(once.queue, landing_lines_missing=lambda root: "", unchecked=lambda root: self.bad.get("unchecked", ""))
+        def git(*words):
+            subprocess.run(["git", "-c", "user.name=a", "-c", "user.email=a@b", *words], check=True, capture_output=True)
+        git("init", "-q", str(repo))
+        git("-C", str(repo), "commit", "-q", "--allow-empty", "-m", "start")
+        git("-C", str(repo), "update-ref", "refs/remotes/origin/main", "HEAD")
+        git("-C", str(repo), "worktree", "add", "-q", "-b", branch, str(folder))
+        git("-C", str(folder), "commit", "-q", "--allow-empty", "-m", "fix(guard): a listed job may start again\n\nBefore: refused\nLets through: a job stopped on purpose\nReuse: x")
+        self.use(once, BIN=repo, by_hand=self.guards)
+        real, sent = subprocess.run, []
+        def run(argv, **how):
+            if argv[0] == "git":
+                return real(argv, **how)
+            sent.append(argv)
+            return subprocess.CompletedProcess(argv, self.bad.get("queue", 0) if "enqueue" in argv else 0, "diff-sha256: " + "a" * 64, "old check")
+        git("-C", str(repo), "commit", "-q", "--allow-empty", "-m", "other work")
+        git("-C", str(folder), "merge", "-q", "--no-ff", "--no-edit", "master" if real(["git", "-C", str(repo), "branch", "--show-current"], capture_output=True, text=True).stdout.strip() == "master" else "main")
+        for typed, starts, left in (("", 1, 1), ("maybe", 1, 1), ("no", 1, 0), ("yes", 2, 1)):  # queued for real by the queue itself, not here
+            once.queue.cb.save(folder, branch, {})
+            sent.clear()
+            with mock.patch("builtins.input", return_value=typed), mock.patch.object(once.subprocess, "run", side_effect=run), contextlib.redirect_stdout(io.StringIO()) as out:
+                for one in once.by_hand()[0]:
+                    once.ask_guard(*one)
+                self.assertEqual((len(sent), len(once.by_hand()[0])), (starts, left), typed)
+            self.assertIn("Lets through: a job stopped on purpose", out.getvalue())
+            self.assertIn("a listed job may start again", out.getvalue())
+            self.assertNotIn("Merge", out.getvalue())
+            self.assertIn("--diff", sent[0])
+            self.assertNotIn("Reuse", out.getvalue())
+        self.assertEqual(sent[1][-3:], ["enqueue", "--reviewed", "a" * 64])
+        # A yes that the queue refuses is kept for its builder, never lost.
+        self.bad["queue"] = 1
+        with mock.patch("builtins.input", return_value="yes"), mock.patch.object(once.subprocess, "run", side_effect=run), contextlib.redirect_stdout(io.StringIO()) as out:
+            once.ask_guard(branch, folder)
+        self.assertIn("The reason is saved", out.getvalue())
+        with mock.patch.object(once.queue.cb, "unlanded", return_value=[branch]):
+            self.assertIn("said yes, the queue refused: old check", once.queue.cb.failed_lands(folder, once.queue.cb.load(folder, branch)["session"])[0][1])
+        once.queue.cb.save(folder, branch, {})
+        # One whose tests are not green yet, and one that waits in the queue already, are not asked about.
+        self.bad["unchecked"] = "no recorded pass"
+        self.assertEqual(once.by_hand(), ([], [f"{branch}: no recorded pass"]))
+        self.bad["unchecked"] = ""
+        with mock.patch.object(once.queue, "entry_path", return_value=repo):
+            self.assertEqual(once.by_hand(), ([], []))
+        # Another name with the same sentence reaches the human too.
+        git("-C", str(folder), "branch", "-m", "config-update/other")
+        self.assertEqual([b for b, _ in once.by_hand()[0]], ["config-update/other"])
+        git("-C", str(folder), "branch", "-m", branch)
+        # Without its sentence about what it lets through, nobody is asked; with nothing left to land, nothing waits.
+        git("-C", str(folder), "commit", "-q", "--allow-empty", "--amend", "-m", "x")
+        git("-C", str(folder), "reset", "-q", "--soft", "refs/remotes/origin/main")
+        git("-C", str(folder), "commit", "-q", "--allow-empty", "-m", "fix(guard): a silent one\n\nBefore: refused")
+        self.assertEqual(once.by_hand(), ([], [f"{branch}: no commit says what it lets through"]))
+        git("-C", str(folder), "reset", "-q", "--hard", "refs/remotes/origin/main")
+        self.assertEqual(once.by_hand(), ([], []))
+
+    def test_an_agent_machine_is_done_only_with_its_mark_and_a_wall_that_holds(self):
+        self.assertEqual(once.reaches_others(BOX), "")
+        self.wall["100.9.9.9"] = "OPEN"  # one machine alone is tried against this computer
+        self.assertIn("still reaches this computer", once.reaches_others(BOX))
+        for odd in ("UNCLEAR", ""):
+            self.wall["100.9.9.9"] = odd
+            with self.assertRaises(ValueError):
+                once.reaches_others(BOX)
+        self.wall = None  # the try itself never ran: no proof
+        with self.assertRaises(ValueError):
+            once.reaches_others(BOX)
+        self.bad["tags"] = None
+        self.assertIn("rights of your own devices", once.reaches_others(BOX))
+        rules = json.loads(once.RULES)
+        self.assertEqual([(r["src"], r["dst"]) for r in rules["acls"]], [(["autogroup:member"], ["*:*"])])  # his own devices keep everything
+        self.assertEqual(rules["tagOwners"], {once.TAG: ["autogroup:admin"]})
+
+    def test_the_try_tells_open_from_shut_on_a_real_port(self):
+        if not shutil.which("timeout"):
+            self.skipTest("the machines it runs on have GNU timeout")
+        def tried(port, slow=""):
+            env = {**os.environ, "PORT": str(port)}
+            return subprocess.run(["bash", "-c", (slow or once.TRY) % "127.0.0.1"], env=env, capture_output=True, text=True).stdout
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            port = server.getsockname()[1]
+            self.assertEqual(tried(port), "OPEN 127.0.0.1\n")
+        self.assertEqual(tried(port), "OPEN 127.0.0.1\n")  # refused: the packet arrived
+        self.assertEqual(tried(port, once.TRY.replace("timeout 5 bash -c", "timeout 1 bash -c 'sleep 3' #").replace('2>&1);', '\n);')), "SHUT 127.0.0.1\n")
+
+    def test_the_rules_are_shown_once_and_stop_ends_that_step_only(self):
+        self.use(once, workers=lambda: [BOX, dict(BOX, name="two")])
+        for typed, pages in (([""] * 3, [once.RULES_PAGE, once.MACHINES_PAGE, once.MACHINES_PAGE]), (["stop"], [once.RULES_PAGE])):
+            once.ASKED_RULES.clear()
+            with mock.patch("builtins.input", side_effect=typed), mock.patch.object(once.webbrowser, "open") as page, contextlib.redirect_stdout(io.StringIO()):
+                for machine in once.workers():
+                    once.limit(machine)
+            self.assertEqual([c[0][0] for c in page.call_args_list], pages)
+
+    def test_every_device_that_is_on_is_tried_by_its_address(self):
+        phone = {"HostName": "localhost", "TailscaleIPs": ["100.2.2.2"], "Online": True, "DNSName": "phone.x.ts.net."}
+        status = {"Self": {"HostName": "mine", "TailscaleIPs": ["100.9.9.9"], "Online": True},
+                  "Peer": {"a": phone, "b": {**phone, "TailscaleIPs": ["100.3.3.3"], "DNSName": "tablet.x.ts.net."}, "c": {**phone, "TailscaleIPs": ["100.4.4.4"], "Online": False}}}
+        with mock.patch.object(login_ends, "answer", return_value=status), mock.patch.object(login_ends, "tailscale", return_value="x"):
+            self.assertEqual(self.real_devices(), {"100.9.9.9": "this computer", "100.2.2.2": "phone", "100.3.3.3": "tablet"})
+
+    def test_the_end_of_a_new_key_is_kept_and_a_machine_that_is_silent_is_named(self):
+        for code, words in ((0, "also lies on box"), (255, "box does not answer"), (1, "")):
+            self.use(once, ssh=lambda m, c, code=code: subprocess.CompletedProcess([], code, "", ""))
+            for typed, kept in ((["2027-12-26"], "2027-12-26"), (["26 Dec 2027", "2027-02-31", "2027-03-01"], "2027-03-01"), ([""], "")):
+                self.bad["wide"] = ""
+                with mock.patch("builtins.input", side_effect=typed), mock.patch.object(once.webbrowser, "open"), mock.patch.object(once.subprocess, "run") as ran, contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.real_narrow("acme")
+                self.assertEqual((ran.call_args[0][0][-2:], login_ends.key_file("acme").read_text()), (["key", "acme"], kept))
+            self.assertIn(words, out.getvalue())
+            self.assertEqual("box" in out.getvalue(), code != 1)
+        # A key that was not taken leaves the date of the old one.
+        self.bad["wide"] = "the key here opens 5 other projects"
+        with mock.patch("builtins.input", side_effect=AssertionError), mock.patch.object(once.webbrowser, "open") as page, mock.patch.object(once.subprocess, "run"), contextlib.redirect_stdout(io.StringIO()):
+            self.real_narrow("acme")
+        self.assertEqual((login_ends.key_file("acme").read_text(), page.call_args[0][0]), ("", once.database.TOKENS))
+        with mock.patch.object(login_ends.boundaries, "profiles", return_value=["acme", "none"]):
+            self.assertEqual([r["ends"] for r in login_ends.database_keys()], [None])
+            login_ends.key_file("acme").write_text("2027-12-26")
+            self.assertEqual([r["ends"] for r in login_ends.database_keys()], ["2027-12-26T00:00:00Z"])
+
+    def test_the_words_of_a_wide_key_and_the_page_of_a_key_that_ends(self):
+        for failed, said in ((None, ""), (once.database.Skip("no key"), ""), (once.database.Stop("opens 5 others"), "opens 5 others")):
+            with mock.patch.object(once.database, "part_key", side_effect=failed):
+                self.assertEqual(self.real_wide("acme"), said)
+        with mock.patch("builtins.input", return_value=""), mock.patch.object(once.webbrowser, "open") as page, contextlib.redirect_stdout(io.StringIO()):
+            self.real_stop(BOX)
+        self.assertEqual(page.call_args[0][0], once.MACHINES_PAGE)
+
+    def test_a_step_that_breaks_never_ends_the_sitting(self):
+        self.use(once, give_rights=mock.Mock(side_effect=OSError("gone")))
+        code, said = self.run_it()
+        self.assertEqual((code, self.did), (1, ["key", "wide"]), said)
+        self.assertIn("This step broke (OSError: gone)", said)
+
+    def test_a_password_can_be_typed_on_the_other_machine(self):
+        with mock.patch.object(once.machine_allocator, "ssh_argv", return_value=["ssh", "-oBatchMode=yes", "ann@box"]), mock.patch.object(once.subprocess, "run") as ran:
+            self.real_ssh(BOX, "true", tty=True)
+        self.assertEqual(ran.call_args[0][0], ["ssh", "-oBatchMode=no", "-t", "ann@box", "true"])
+
+    def test_only_other_ready_machines_get_the_rights(self):
+        rows = [dict(BOX, name="mine", local=True), BOX, dict(BOX, name="off", state="planned"), {"name": "bare", "state": "ready"}]
+        with mock.patch.object(once.machine_allocator, "read_registry", return_value={"machines": rows}):
+            self.assertEqual([m["name"] for m in self.real_workers()], ["box"])
+
+    def test_only_a_person_in_a_terminal_changes_anything(self):
+        for tty, agent in ((False, False), (True, True)):
+            with mock.patch.object(once.nightly_landing, "agent_here", return_value=agent):
+                self.assertEqual(self.run_it(tty=tty)[0], 2)
+        self.assertEqual(self.did, [])
+
+    def test_the_check_changes_nothing_and_names_each_missing_step(self):
+        code, said = self.run_it("--check", tty=False)
+        self.assertEqual((code, said.count("FAIL"), self.did), (1, 3, []), said)
+        self.use(once, by_hand=lambda: ([], ["config-update/by-hand-x: no recorded pass"]))
+        said = self.run_it("--check", tty=False)[1]
+        self.assertIn("still work on 1 more, no step for you\n", said)
+        self.assertIn("for the agents: config-update/by-hand-x: no recorded pass", said)
+        self.assertIn("ends on 2027-05-29", said)
+
+    def test_each_step_once_then_never_again(self):
+        code, said = self.run_it()
+        self.assertEqual((code, self.did, said.count("PASS")), (0, ["rights", "key", "wide"], 7), said)
+        self.did.clear()
+        self.assertEqual((self.run_it()[0], self.did), (0, []))
+
+    def test_a_step_that_failed_or_cannot_be_read_is_said_and_the_others_go_on(self):
+        self.use(once, stop_the_end=lambda m: self.did.append("key"), rights_missing=mock.Mock(side_effect=OSError))
+        self.use(once, give_rights=lambda m: None)
+        code, said = self.run_it()
+        self.assertEqual((code, self.did), (1, ["key", "wide"]), said)
+        self.assertIn("Not done yet: its key ends on", said)
+        self.assertIn("not read: OSError", said)
+
+    def test_the_rule_counts_only_after_visudo_read_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for tool, body in (("sudo", 'echo "sudo $*" >> "$LOG"; [ "$1" != -n ] || exit "${STILL:-0}"; [ "$1" != -k ] || exit 0; [ "$1" != -v ] || exit "${WRONG:-0}"; exec "$@"'),
+                               ("visudo", 'echo x >> "$LOG.n"; [ "$(grep -c x "$LOG.n")" != "${BAD:-0}" ]')):
+                Path(tmp, tool).write_text("#!/bin/sh\n" + body + "\n")
+                Path(tmp, tool).chmod(0o755)
+            script = once.RIGHTS.replace("/etc/sudoers.d", tmp)
+            env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "LOG": f"{tmp}/log"}
+            wrong = subprocess.run(["sh", "-c", script], env={**env, "WRONG": "1"}, capture_output=True, text=True)
+            self.assertEqual((wrong.returncode, "not the password" in wrong.stdout, Path(tmp, "90-agent-all").exists()), (1, True, False), wrong.stdout)
+            for bad, words in (("1", "another file of sudo is broken"), ("2", "the rule was not valid"), ("3", "taken back")):  # before, on the new file, after
+                Path(tmp, "log.n").unlink(missing_ok=True)
+                got = subprocess.run(["sh", "-c", script], env={**env, "BAD": bad}, capture_output=True, text=True)
+                self.assertEqual((got.returncode, words in got.stdout, Path(tmp, "90-agent-all").exists(), Path(tmp, ".90-agent-all.new").exists()), (1, True, False, False), got.stdout + got.stderr)
+            Path(tmp, "log.n").unlink()
+            self.assertEqual(subprocess.run(["sh", "-c", script], env={**env, "STILL": "1"}, capture_output=True).returncode, 1)  # it says so when sudo still asks
+            Path(tmp, "log.n").unlink()
+            good = subprocess.run(["sh", "-c", script], env=env, capture_output=True, text=True)
+            rule = Path(tmp, "90-agent-all")
+            self.assertEqual((good.returncode, rule.read_text().split()[1:]), (0, ["ALL=(ALL)", "NOPASSWD:", "ALL"]), good.stderr)
+            self.assertEqual(rule.stat().st_mode & 0o777, 0o440)
+
+
+class Ends(unittest.TestCase):
+    def test_each_login_with_its_end_and_a_failed_reading_is_no_silence(self):
+        def answer(argv, env=None):
+            if argv[0] == "claude":
+                return {"loggedIn": True, "loginExpiresAt": "2027-01-14T15:01:55Z", "email": "ann@acme.example"}
+            if argv[0] == "/x/tailscale":
+                return {"BackendState": "NeedsLogin", "Self": {"KeyExpiry": "2027-02-05T00:00:00Z"}}
+            raise OSError
+        with mock.patch.object(login_ends, "answer", side_effect=answer), mock.patch.object(login_ends.boundaries, "claude_homes", return_value=["/none"]), \
+                mock.patch.object(login_ends.shutil, "which", return_value="/x/tailscale"), mock.patch.object(login_ends, "MACS_APP", "/bin/ls"), mock.patch.object(login_ends.boundaries, "profiles", return_value=[]), contextlib.redirect_stdout(io.StringIO()) as out:
+            code = login_ends.main(["list", "--json"])
+        got = json.loads(out.getvalue())
+        self.assertEqual((code, [r["ends"] for r in got["logins"]], got["lost"]), (1, ["2027-01-14T15:01:55Z", None], ["tailscale: OSError"]))  # the app's own answer failed
+        self.assertEqual((got["logins"][1]["now"], "command line" in got["logins"][1]["what"]), ("not signed in", True))
+        self.assertNotIn("ann@", out.getvalue())
+        homes = {"/": {"loggedIn": False}, "/tmp": {"loggedIn": True}}
+        with mock.patch.object(login_ends, "answer", side_effect=lambda argv, env=None: homes.get(env.get("CLAUDE_CONFIG_DIR"), {"loggedIn": True, "loginExpiresAt": "2027-01-14"})), \
+                mock.patch.object(login_ends.boundaries, "claude_homes", return_value=["/", "/tmp"]), mock.patch.dict(os.environ, CLAUDE_CONFIG_DIR="/"):
+            self.assertEqual([(r["ends"], r.get("now")) for r in login_ends.claude_logins()], [("2027-01-14", None), (None, "not signed in"), (None, "no end date given")])
+
+
+if __name__ == "__main__":
+    unittest.main()

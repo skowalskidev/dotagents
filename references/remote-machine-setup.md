@@ -189,6 +189,13 @@ TEST: preflight on a provisioned fixture uses only read-only policy listing, nev
 refresh or a privileged action, and prints no root-script line when the exact reboot grant is present;
 `remote-box-sudo.sh --check` never invokes sudo, even when a prerequisite is missing.
 
+**The one exception is the human's own hand: `dotfiles/set-up-once.py`, which only the human runs, gives the agents' account of a server
+`sudo` without a password (`/etc/sudoers.d/90-agent-all`, checked by `visudo` first), because each password asked for later stopped work
+there.** DON'T write, copy or widen that file from an agent's run. Such a server holds no copy of members' data, no key that changes
+production and none of the human's private logins, since whoever takes over an agent there owns it. The key that only reads production stays:
+agents there work with it. TEST: `python3 dotfiles/set-up-once.py --check` names a server
+without it, and undo is deleting the file.
+
 An affected Linux worker's authorized unattended-reboot proof is one such narrow action. After the
 startup detection finds that risk, run preflight with `--startup-risk`; it selects the first root
 step's `--with-agent-reboot` capability. Default safe VPS/wired setup adds no reboot grant. At the

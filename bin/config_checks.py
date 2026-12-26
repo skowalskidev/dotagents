@@ -42,6 +42,7 @@ import atomic_file  # noqa: E402
 EACH_S, ALL_S, TURN = 25, 50, "config-checks"
 KEEP_CHANGES, SHOWN = 2000, 5
 NIGHT_LATE_H, FLEET_LATE_H, FLOOR = 36, 26, 0.15
+SOON_D, QUARTER_D = 30, 90
 
 
 class Unknown(Exception):
@@ -143,6 +144,18 @@ def database(text):
             for line in lines if line.startswith("FAIL  ")]
 
 
+def logins(text):
+    """One message for a whole quarter: it comes 30 days before the first end and names all that end within 90."""
+    rows, lost = need(data(text, dict), "logins", "lost")
+    left = sorted(((iso(r["ends"]) - now()) / 86400, r["ends"][:10], r["what"]) for r in rows if r["ends"])
+    out = [("soon", "renew in one sitting: " + "; ".join(f"{what} ends {day}" for days, day, what in left if days < QUARTER_D))] \
+        if left and left[0][0] < SOON_D else []
+    out += [(f"off-{r['what']}", f"{r['what']}: {r['now']}, renew with {r['renew']}") for r in rows if r.get("now")]
+    if lost and not out:
+        raise Unknown("not read: " + ", ".join(lost))
+    return out
+
+
 def disk():
     here = Path.home()
     use = shutil.disk_usage(here)
@@ -157,6 +170,7 @@ CHECKS = {
     "parts": ("each", ["config_health.py", "open", "--json"], broken_parts, (0,)),
     "stale-tasks": ("each", ["supervisor.py", "kpi", "--json"], stale_tasks, (0, 1)),
     "disk": ("each", None, disk, ()),
+    "logins": ("each", ["login_ends.py", "list", "--json"], logins, (0, 1)),
     "current": ("each", ["settings_split.py", "version"], current, (0,)),
     "night-run": ("home", ["nightly_learning.py", "status"], night_run, (0,)),
     "outcomes": ("home", ["outcome_verification.py", "due"], past_outcomes, (0, 1)),
@@ -207,7 +221,7 @@ def ask_database(verb, what, **values):
 def has_database():
     import config_db as db
     try:
-        return (db.files()[0]).is_file() and bool(db.login_for(db.profile_here(str(BIN.parent))))
+        return (db.files() / "pg_service.conf").is_file() and bool(db.login_for(db.profile_here(str(BIN.parent))))
     except Exception:  # noqa: BLE001 - no profile, no section, no file: the config works without one
         return False
 

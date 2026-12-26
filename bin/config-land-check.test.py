@@ -1735,6 +1735,24 @@ def test_a_pass_on_another_tree_or_a_stale_one_runs_the_suite():
         check(mod.recorded_suite_pass(str(wt), tree) is not None, "record: a later entry dropped an earlier tree")
 
 
+def test_an_agent_cannot_land_a_looser_guard_past_the_queue():
+    """The direct way asks the same gate as the queue, before it validates or takes a lock (nightly_landing.test.py proves its answers)."""
+    import config_home
+    import nightly_landing
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Repo(tmp)
+        wt = repo.worktree("looser", "g.txt")
+        with patch.object(config_home, "is_home", return_value=(True, "")), patch.object(nightly_landing, "gate", return_value=("attended", ["a person says yes"])) as gate, \
+                patch.object(mod, "validate", side_effect=AssertionError("went past the gate")), patch.object(sys, "argv", ["x", "--root", str(wt), "--reviewed", "a" * 64]), \
+                patch.object(mod, "common_dir", return_value="one"), patch.object(mod, "install_sigterm"):
+            try:
+                mod.main()
+                said = "landed"
+            except (SystemExit, AssertionError) as end:
+                said = str(end)
+        check(gate.called and "went past" not in said and said != "landed", f"the direct way did not stop at the gate: {said}")
+
+
 def test_a_branch_checked_before_queuing_is_not_checked_again():
     """--check records the affected pass; the landing reuses it for that exact tree and runs the criteria again on
     the merged tree whenever main moved, in the branch's own files or elsewhere."""
@@ -2763,7 +2781,7 @@ def main():
              test_a_server_that_gets_too_little_processor_time_hands_the_suite_to_the_next,
              test_two_branches_editing_one_file_both_survive_and_a_clash_stops,
              test_a_recorded_pass_on_the_same_tree_is_reused, test_a_pass_on_another_tree_or_a_stale_one_runs_the_suite,
-             test_a_landing_records_its_own_pass, test_a_branch_checked_before_queuing_is_not_checked_again, test_a_timeout_under_load_retries_once,
+             test_a_landing_records_its_own_pass, test_an_agent_cannot_land_a_looser_guard_past_the_queue, test_a_branch_checked_before_queuing_is_not_checked_again, test_a_timeout_under_load_retries_once,
              test_load_timeout_criteria_are_retried_alone, test_nested_fail_lines_are_not_criteria_and_empty_retry_cannot_pass, test_a_preland_flake_passes_its_rerun_and_a_real_break_does_not,
              test_a_quick_red_ends_the_check_before_the_long_run, test_a_stacked_unit_is_judged_on_its_own_commits]
     if len(sys.argv) == 1:

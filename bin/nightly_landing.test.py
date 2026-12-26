@@ -17,6 +17,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+from unittest import mock
 import nightly_landing as nl  # noqa: E402
 
 FAILS, COUNT = [], [0]
@@ -153,6 +154,24 @@ def landings(tmp):
     repair = {"hooks/wipe-guard.py": FIXED, "hooks/wipe-guard.test.py": more}
     check("a proven repair lands at night", land("repair", repair) == [], str(land("repair", repair)))
     check("nothing is listed for a landing that passed", not proposals.exists())
+    # A branch that makes a guard refuse less: no agent lands it, a person and the queue that took it from them do.
+    shell, codex = ("ttys001", "-zsh", "-zsh"), ("ttys001", "/x/bin/codex", "codex")
+    marshal = ("??", "/usr/bin/python3", f"/usr/bin/python3 {nl.CONFIG}/bin/config_land_queue.py --root x marshal")
+    with mock.patch.dict(os.environ):
+        for mark in nl.AGENT_MARKS:
+            os.environ.pop(mark, None)
+        for name in ("by-hand-x", "quiet\n\nLets through: a second start"):
+            branch = name.split("\n")[0]
+            def by_hand(*chain):
+                git(root, "checkout", "-q", "-B", f"config-update/{branch}", "origin/main")
+                git(root, "commit", "-q", "--allow-empty", "-m", name)
+                return nl.gate(root, live=root, chain=chain, state=state, projects=projects)[1]
+            for who, chain, refused in (("Claude", (CLAUDE,), True), ("Codex", (codex,), True), ("nobody known", None, True), ("a person", (shell,), False), ("the queue", (marshal, CLAUDE), False)):
+                said = nl.gate(root, live=root, chain=None, state=state, projects=projects)[1] if chain is None else by_hand(*chain)
+                check(f"{branch}: {who} {'is refused' if refused else 'may land it'}", bool(said) == refused, str(said))
+            for mark in nl.AGENT_MARKS:
+                with mock.patch.dict(os.environ, {mark: "1"}):
+                    check(f"{branch}: {mark} alone is an agent", bool(by_hand(shell)))
     for path in ("bin/nightly_landing.py", "bin/config-land-check.py", "bin/config-land-check.test.py", "settings.json", "rules/security.md",
                  "dotfiles/secret-scan.sh", "bin/config_events.py", "hooks/config-contract.test.py"):
         said = land("sealed", {path: "{}\n"})
