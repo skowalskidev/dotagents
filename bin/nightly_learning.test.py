@@ -65,6 +65,7 @@ def real_night_line():
 real_night_line()
 nl.database_night = lambda: "stub"  # the real one reaches the live databases
 real_refusals, nl.refusals = nl.refusals, lambda: "stub"  # the real one reads this host's event log
+nl.own_login = lambda: ("", "")  # a machine with one login: every source is read
 FAILS = []
 
 
@@ -304,6 +305,7 @@ codex.write_text("\n".join(json.dumps(r) for r in [
     {"type": "event_msg", "payload": {"type": "user_message", "message": "keep the dashboard current"}}]) + "\n")
 os.utime(codex, (NOW - 5 * DAY, NOW - 5 * DAY))
 
+check("CLAUDE_CONFIG_DIR" not in nl.agent_env(), "one login: the agent starts on it")
 srcs = nl.source_files()
 check("remote:worker-box" in srcs and "remote-codex:worker-box" in srcs, f"remote sources: {sorted(srcs)}")
 check("box-herdr" in nl.remote_names().get("remote:worker-box", []), f"herdr name maps: {nl.remote_names()}")
@@ -464,6 +466,24 @@ for broken in (None, OSError("no hc")):
     with patch.object(nl.subprocess, "run", side_effect=fake_run):
         said = nl.cleanup()
     check(said == "ok" and ran == [["fleet", "--event", "Nightly", "--others"], ["tick", "--event", "Nightly"]], f"nightly cleanup ran {ran}: {said}")
+
+# A config with a login of its own never spends another one, and never reads that one's chats (27 Dec 2026).
+mine = TMP / "own-login"
+(mine / "projects/-home-me--agents").mkdir(parents=True)
+chat = put(mine / "projects/-home-me--agents/dddddddd-0000-0000-0000-000000000001.jsonl", 1)
+for repo in ("dev/own/shop", "dev/acme/api"):
+    (nl.HOME / repo / ".context").mkdir(parents=True)
+    put(nl.HOME / repo / ".context/config-lessons.md", 1)
+import boundaries  # noqa: E402
+import quota_resume  # noqa: E402
+with patch.object(nl, "own_login", return_value=("own", str(mine))), patch.dict(os.environ, CLAUDE_CONFIG_DIR="/acme-login"), \
+        patch.object(boundaries, "origin", return_value=""), patch.object(boundaries, "profile_of", side_effect=lambda remote="", path="": "acme" if "acme" in path else "own"), \
+        patch.object(quota_resume, "soft_stop", return_value=None) as asked:
+    got = nl.source_files()
+    check(got["claude-local"] == [chat] and [p.parent.parent.name for p in got["config-lessons"]] == ["shop"] and len(got) == 2, f"only its own: {got}")
+    check(nl.agent_env()["CLAUDE_CONFIG_DIR"] == str(mine), "the agent starts on the config's login")
+    nl.quota_soft_stop()
+    check(asked.call_args.kwargs["folder"] == str(mine), "the meter of that login decides")
 
 shutil.rmtree(TMP, ignore_errors=True)
 if FAILS:
