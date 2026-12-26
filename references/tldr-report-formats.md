@@ -299,6 +299,14 @@ DO write it as:
 3. A figure the reader needs gets its own bullet. DON'T pack figures into parentheses or chain two
    facts with "and"/"so" on one line.
 
+**DO read a sent message back where it was meant to stand (the thread or the channel) and give Simon that message's link.** His words, 2026-12-21:
+"are you sure you messaged and replied under the correct threads i don't see replies". TEST: the link opens the thread he named.
+**DO leave the names, emails, ids and amounts a teammate needs in a message to the company's own private chat.** His words, 2026-12-22: "just
+paste personal info in slack it's our private slack". Only the company's own private channels and direct messages: a shared or public
+channel, a customer and every key, password and card number keep their protection.
+**DO write a promised message as an open row the moment it is promised, with the event it waits for** (`bin/obligations.py`, "when: deployed", then
+the send), so the event brings it up. His words, 2026-12-24: "Didn't I tell you to message [a teammate] about that? Did you drop this?"
+
 ### His voice
 
 **DO write every message to a teammate, sent or drafted as Simon, in his voice: "friendly but not cringe and also informative".**

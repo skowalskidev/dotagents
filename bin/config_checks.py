@@ -205,6 +205,22 @@ def failed():
             for r in ov.read().values() if r.get("state") == "reopened" and not ov.missed_only(r)]
 
 
+KEYS = (".config/agents/**/*.key", ".config/agents/**/*.pem", ".config/agents/**/*.env", ".config/agents/**/pgpass", ".config/agents/**/pg_service.conf",
+        ".claude*/.credentials.json", ".codex*/auth.json", ".config/gh/hosts.yml", ".aws/credentials", ".ssh/id_*")
+
+
+def keys():
+    """Key files another account of this machine may read, by name and rights; no file is opened."""
+    out = []
+    for path in sorted({p for pattern in KEYS for p in Path.home().glob(pattern)}):
+        with contextlib.suppress(OSError):
+            mode = path.stat().st_mode
+            if path.is_file() and path.suffix != ".pub" and mode & 0o077:
+                name = str(path.relative_to(Path.home()))
+                out.append((name, f"others on this machine may read {name} ({mode & 0o777:o}): chmod 600"))
+    return out
+
+
 def disk():
     here = Path.home()
     use = shutil.disk_usage(here)
@@ -219,6 +235,7 @@ CHECKS = {
     "parts": ("each", ["config_health.py", "open", "--json"], broken_parts, (0,)),
     "stale-tasks": ("each", ["supervisor.py", "kpi", "--json"], stale_tasks, (0, 1)),
     "disk": ("each", None, disk, ()),
+    "keys": ("each", None, keys, ()),
     "failed": ("each", None, failed, ()),
     "refused": ("each", None, refused, ()),
     "logins": ("each", ["login_ends.py", "list", "--json"], logins, (0, 1)),

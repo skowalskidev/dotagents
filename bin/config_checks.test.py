@@ -167,6 +167,15 @@ class Acts(Case):
         with mock.patch("outcome_verification.read", return_value=rows), mock.patch("outcome_verification.missed_only", lambda r: r["id"] == "b"):
             self.assertEqual([k for k, _ in cc.failed()], ["a"])
 
+    def test_a_key_file_others_may_read_is_named_and_never_opened(self):
+        folder = self.tmp / ".config/agents/connectors"
+        folder.mkdir(parents=True)
+        for name, mode in (("open.key", 0o644), ("closed.key", 0o600), ("notes.json", 0o644)):
+            (folder / name).write_text("value")
+            (folder / name).chmod(mode)
+        with mock.patch.object(cc.Path, "home", return_value=self.tmp), mock.patch.object(cc.Path, "read_text", side_effect=AssertionError("opened")):
+            self.assertEqual([k for k, _ in cc.keys()], [".config/agents/connectors/open.key"])
+
     def test_a_known_repair_runs_once_and_is_read_again(self):
         found = {"b": {"text": "me: backup is under 26 h old: none yet", "since": NOW - 7200}}
         with mock.patch.object(cc.subprocess, "run", return_value=mock.Mock(returncode=0)) as ran, mock.patch.object(cc, "look", return_value=("ok", [], "")):
@@ -204,7 +213,7 @@ class ListedCommands(Case):
             "timers": ["session-reaper.py", "timer-state"],
             "current": ["settings_split.py", "version"], "night-run": ["nightly_learning.py", "status"],
             "outcomes": ["outcome_verification.py", "due"], "machines": ["machine_health.py", "status"],
-            "landing": ["config_land_queue.py", "waiting"], "logins": ["login_ends.py", "list"], "database": ["config_db_setup.py", "check"], "refused": [None], "failed": [None]})
+            "landing": ["config_land_queue.py", "waiting"], "logins": ["login_ends.py", "list"], "database": ["config_db_setup.py", "check"], "refused": [None], "failed": [None], "keys": [None]})
         self.assertEqual({tuple(c) for _, _, c in cc.REPAIRS}, {("config_db_setup.py", "backup"), ("config_db_setup.py", "update"), ("settings_split.py", "activate")})
 
     @unittest.skipUnless(sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").exists(), "needs macOS sandbox-exec")

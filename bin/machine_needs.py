@@ -90,7 +90,7 @@ fi
 
 case "$(systemctl --user show -p UnitFileState -p ActiveState "$timer" 2>/dev/null | sort | tr '\n' ' ')" in
   "ActiveState=active "*) say timer ok "" ;;
-  *"UnitFileState=enabled "*) say timer lacks "$timer is set up and stopped; only Simon turns it on" ;;
+  *"UnitFileState=enabled "*) say timer lacks "$timer is set up and stopped; the next hourly pass starts it again" ;;
   *) say timer ok "not set up here" ;;
 esac
 """

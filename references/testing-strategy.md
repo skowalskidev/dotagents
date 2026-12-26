@@ -876,6 +876,10 @@ per § Prepare derived state) and read the dealt arms again. No step 1 is sent u
 the difference is stated in the walk's opening line. A platform whose local settings table is empty
 deals no arm at all.
 
+DO record on every experiment of an offer or a price, from its first day: who was shown which arm, when, and which arm each sale came from. His
+words, 2026-12-25: "attribution must be correct too so we can compare its perf". TEST: one query lists sales per arm shown, and its total
+equals the sales of that offer.
+
 DO report it before the walk starts in at most 6 lines: the dimension, the live arms and shares per
 platform, every `stopped` arm and every `missing here` arm.
 

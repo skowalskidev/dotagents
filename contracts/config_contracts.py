@@ -5216,6 +5216,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon can leave every session on every machine spending the plan to its limit and find all of it resumed after the reset, with no lost work and nothing billed.",
         "purpose": "Event-driven quota soft stop (status-line reading, Codex session log, hooks) plus a one-shot self-removing resume timer per machine (launchd on macOS, systemd-run on Linux) and a Herdr fan-out.",
         "criteria": [
+            "A limit he typed (`stop-at`, 50 to 98 %, at most 168 h) replaces the usual one and ends by itself (bin/quota_resume.test.py)",
             "A fresh below-threshold post-tool cache starts no worker. Past the threshold (default 95), PostToolUse schedules a coalesced per-session notice for the next tool result or prompt to finish the step, commit, push and checkpoint; PreToolUse denies Agent, Task, worker_launch.py, claude -p, codex exec and hc run; a checkpoint call passes. Each launch is judged on the subscription it spends: codex exec on a live Codex reading, else on the session's own meter.",
             "checkpoint refuses a dirty tracked tree, records session, machine, terminal, branch, head, plan, return point and reset, and arms the timer at the earliest pending reset plus 120 s.",
             "A StopFailure rate_limit checkpoints the session at the reset from the message or reading; other errors write nothing.",
