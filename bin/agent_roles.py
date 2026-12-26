@@ -340,7 +340,7 @@ def move_labels(old, new, label=None, labelled=None):
 SILENT_S = 30 * 60
 HIS_WORDS = frozenset(("request", "simon", "ask", "ask-audit", "relayed", "subagent-typed", "symptom", "decision",
                        "pr-question", "reply-watch"))
-ADDRESS = re.compile(r"^((?:[\w.-]+/)?t\d[a-z0-9]*)(?![\w-])")
+ADDRESS = re.compile(r"^((?:[\w.-]+/)?t\d[a-z0-9]*)(?![\w@-])")  # `t17@<machine>` is nobody here
 NEEDS_SIMON = re.compile(r"(?i)\b(?:waits?|waiting|blocked|needs?) (?:on |for )?simon\b")
 
 
@@ -801,7 +801,7 @@ def report_to_origin(roles,root,row_id,text,*,own_fault=False):
 def config_idle(root,terminals=None):
     """A status check, never a kill: unknown inventory and every open config row retain the service."""
     import obligations
-    rows=sum(row.get('state') in ('open','blocked') for row in obligations.store_state(Path(root))[0].values())
+    rows=sum(row.get('state') in ('open','blocked') for row in obligations.ours(obligations.store_state(Path(root))[0].values()))
     workers,unknown=0,0
     if terminals is None:
         try:

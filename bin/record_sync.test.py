@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """bin/record_sync.py on a real empty Postgres: each machine's lines go in once, a lost file comes back whole, and nothing waits."""
+import ast
 import concurrent.futures
 import contextlib
 import importlib.util
@@ -7,8 +8,10 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
+import time
 import unittest
 from unittest import mock
 
@@ -18,6 +21,8 @@ spec = importlib.util.spec_from_file_location("setup_test", HERE / "config_db_se
 base = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(base)
 import data_broker as broker  # noqa: E402
+import decision_ledger as dl  # noqa: E402
+import obligations as ob  # noqa: E402
 import record_sync as rs  # noqa: E402
 import state_retention as keep  # noqa: E402
 
@@ -31,7 +36,47 @@ class Off(unittest.TestCase):
                 mock.patch.dict(os.environ):
             os.environ.pop("AGENT_DELEGATED_WORKER", None)
             self.assertFalse(rs.poke("/here"))  # a failed start costs the caller nothing
-        start.assert_called_once()
+            start.assert_called_once()
+            start.side_effect = None
+            os.environ["AGENT_DELEGATED_WORKER"] = "1"  # a worker sends nothing and reads what all know
+            self.assertEqual((rs.poke("/here"), rs.poke("/here", "load"), start.call_args.args[0][-3:]), (False, True, ["load", "/here", "--poked"]))
+
+
+class Readers(unittest.TestCase):
+    # Every program that names a record file, how often, and why that is no reading of its own.
+    KNOWN = {
+        "bin/config_evidence.py": (1, "a search over logs that prints where a word stands"),
+        "bin/decision_ledger.py": (16, "the path itself, its lock, whether the file is there and how long it is, and messages"),
+        "bin/obligations.py": (7, "the path itself, its lock, and the folder of the messages that wait beside it"),
+        "bin/pr_status.py": (1, "the length of this machine's file; the rows come from decision_ledger.signed_rows"),
+        "bin/state_retention.py": (7, "the compaction, which rewrites this machine's file, and the sizes it reports"),
+        "bin/supervisor.py": (1, "whether the file is there"),
+        "bin/work_queue.py": (2, "which registered folders have one"),
+        "bin/workflow-dashboard.py": (1, "a remark in the text it prints"),
+    }
+
+    @staticmethod
+    def named(text, python):
+        if not python:
+            return len(re.findall(r"(?:decisions|obligations)\.jsonl", text))
+        tree = ast.parse(text)
+        docs = {id(n.body[0].value) for n in ast.walk(tree) if isinstance(n, (ast.Module, ast.FunctionDef, ast.ClassDef)) and n.body and isinstance(n.body[0], ast.Expr)}
+        return sum(isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs and bool(re.search(r"(?:decisions|obligations)\.jsonl", n.value))
+                   or isinstance(n, ast.Attribute) and n.attr == "STORE" and getattr(n.value, "id", "") in ("obligations", "decision_ledger", "ob", "dl")
+                   or isinstance(n, ast.Name) and n.id == "STORE" and isinstance(n.ctx, ast.Load) and bool(re.search(r"^STORE = .*(?:decisions|obligations)\.jsonl", text, re.M))
+                   for n in ast.walk(tree))
+
+    def test_no_program_reads_or_writes_a_record_file_past_load_and_save(self):
+        self.assertEqual((self.named('open(root / ".context/decisions.jsonl")', True), self.named("import obligations\n(root / obligations.STORE).read_text()", True),
+                          self.named("cat .context/obligations.jsonl", False)), (1, 1, 1))
+        top, found = HERE.parent, {}
+        for path in [p for place in ("bin", "hooks", "skills") for p in sorted((top / place).rglob("*"))]:
+            if path.is_file() and ".test." not in path.name and path.suffix in ("", ".py", ".sh", ".js", ".mjs") and "node_modules" not in path.parts:
+                text = path.read_text(encoding="utf-8", errors="replace")
+                if count := self.named(text, path.suffix == ".py"):
+                    found[str(path.relative_to(top))] = count
+        self.assertEqual(found, {k: n for k, (n, _) in self.KNOWN.items()},
+                         "read a record file with record_sync.load() or lines(), and write it with save(); name here what is neither, with its reason")
 
 
 class Keys(unittest.TestCase):
@@ -117,12 +162,243 @@ class Sync(base.Real):
         self.assertEqual(self.run_on("two")["obligations"], (1, 0))
         self.assertEqual(self.check("two")["obligations"], (2, 0, 0))
 
+    def reading(self, machine, *shared, wait=True):
+        """This process as a program on that machine: the folder shared, its profile known, and nothing asked in the last 5 s."""
+        stack = contextlib.ExitStack()
+        (rs.db.files() / "shared").write_text("".join(f"{x}\n" for x in shared or [self.sides[machine]]))
+        stack.enter_context(self.on(machine))
+        os.environ.pop("AGENT_DELEGATED_WORKER", None)
+        for patch in (mock.patch.object(rs.boundaries, "profile_of", return_value="personal"), mock.patch.object(rs, "WAIT", wait), mock.patch.object(rs, "_said", set()),
+                      mock.patch.object(rs, "FRESH_S", -1), mock.patch.object(rs, "poke")):
+            started = stack.enter_context(patch)
+        rs.known.cache_clear()
+        stack.callback(rs.known.cache_clear)
+        stack.started = started
+        return stack
+
+    def state(self, machine):
+        with self.reading(machine):
+            return ob.store_state(self.sides[machine])[0]
+
+    def filled(self, machine):
+        with self.reading(machine):
+            self.assertEqual(rs.fetch(self.sides[machine]), "")
+
+    def opened(self, machine, ident, **more):
+        self.write(machine, "obligations", json.dumps(dict(t="open", id=ident, ts=time.time(), item=ident, source="handoff", session="s", pr="", **more)))
+
+    def test_every_machine_reads_the_rows_of_all_and_a_close_there_closes_here(self):
+        self.opened("one", "p1", owner="t17")
+        self.opened("one", "p2", owner="t4 export-page", **{"from": "t9 shop"})
+        self.opened("one", "p3", owner="simon")
+        self.run_on("one")
+        self.opened("two", "p4", owner="t17")
+        self.run_on("two")
+        self.filled("two")
+        rows = self.state("two")
+        self.assertEqual({k: r["owner"] for k, r in rows.items()}, {"p1": "t17@one", "p2": "t4@one export-page", "p3": "simon", "p4": "t17"})
+        self.assertEqual(rows["p2"]["from"], "t9@one shop")
+        self.assertEqual([r["id"] for r in ob.ours(rows.values())], ["p4"])
+        self.assertEqual(self.lines("two", "obligations"), [x for x in self.lines("two", "obligations") if '"p4"' in x])  # the file stays this machine's own
+        with self.reading("two"):
+            root = self.sides["two"]
+            self.assertEqual([r["id"] for r in ob.held_rows(root, time.time())], ["p4"])
+            self.assertEqual([r["id"] for r in ob.collect(root, facts={})[0]], ["p4"])  # what a hook hands to an agent
+            told = {r["id"]: r["status"] for r in ob.collect(root, facts={}, now=time.time() + 90000, everywhere=True)[0]}
+            self.assertEqual((told["p1"], told["p4"]), ("worker", "overdue"))
+            ob.store_add(root, dict(t="close", id="p1", evidence="#1 merged"))
+            ob.store_add(root, dict(t="block", id="p2", evidence="yours now", owner="t3@one"))
+        self.run_on("two")
+        self.filled("one")
+        rows = self.state("one")
+        self.assertEqual((rows["p1"]["state"], rows["p1"]["owner"], rows["p2"]["owner"], rows["p4"]["owner"]), ("closed", "t17", "t3", "t17@two"))
+        self.assertEqual({r["id"] for r in ob.ours(rows.values())}, {"p1", "p2", "p3"})
+
+    def test_a_terminal_here_is_never_taken_for_one_of_the_same_name_elsewhere(self):
+        import agent_roles
+        self.opened("one", "p1", owner="t17")
+        self.run_on("one")
+        self.filled("two")
+        row = self.state("two")["p1"]
+        terms = [dict(address="t17", name="", agent="claude-code", state="live")]
+        self.assertEqual((agent_roles.terminal_of("t17"), agent_roles.terminal_of(row["owner"])), ("t17", ""))
+        with mock.patch.dict(os.environ, HC_TERMINAL_ID="t17"):
+            self.assertEqual((ob.owner_kind("t17"), ob.owner_kind(row["owner"])), ("self", "worker"))
+        self.assertIsNone(ob.owner_alive(row["owner"], terms))
+
+    def test_the_same_id_of_another_machine_takes_no_open_row_from_this_one(self):
+        self.opened("two", "disk", owner="t17")
+        self.run_on("two")
+        self.opened("one", "disk", owner="t5")
+        self.run_on("one")
+        self.filled("two")
+        self.assertEqual(self.state("two")["disk"]["owner"], "t17")
+
+    def test_what_a_machine_notes_about_its_own_messages_holds_nothing_back_elsewhere(self):
+        self.write("one", "obligations", *(json.dumps(dict(t=t, ts=time.time())) for t in ob.OWN_NOTES), json.dumps(dict(t="answer", id="x", session="s", ts=1, evidence={})))
+        self.run_on("one")
+        self.filled("two")
+        with self.reading("two"):
+            self.assertEqual([r["t"] for r in ob.store_rows(self.sides["two"])], ["answer"])
+
+    def test_an_order_counts_only_where_it_was_heard_and_is_readable_everywhere(self):
+        home = self.tmp / f"{self.id()}-key"
+        home.mkdir()
+        with mock.patch.dict(os.environ, DECISION_LEDGER_HOME=str(home)):  # even with the same key on both machines
+            with self.reading("one"):
+                dl.append(self.sides["one"], dict(t="decision", id="d1", action="hold", target="7", quote="hold #7", session="s"))
+            self.run_on("one")
+            self.filled("two")
+            with self.reading("two"):
+                self.assertEqual(dl.replay(self.sides["two"]), {})
+                self.assertEqual([(m, r["quote"]) for m, r in dl.heard_elsewhere(self.sides["two"])], [("one", "hold #7")])
+            with self.reading("one"):
+                self.assertEqual((list(dl.replay(self.sides["one"])), dl.heard_elsewhere(self.sides["one"])), (["d1"], []))
+
+    def test_a_reader_asks_once_waits_at_most_a_second_and_says_when_the_reading_is_old(self):
+        root = self.sides["two"]
+        self.opened("two", "p0", owner="t1")
+        self.opened("one", "p1", owner="t17")
+        self.run_on("one")
+        said = io.StringIO()
+        with self.reading("two") as here, contextlib.redirect_stderr(said):
+            self.assertEqual(list(ob.store_state(root)[0]), ["p0"])  # the first load is long: it runs apart
+            here.started.assert_called_once_with(root, "load")
+            self.assertIn("are not here yet", said.getvalue())
+        self.filled("two")
+        self.opened("one", "p2", owner="t17")
+        self.run_on("one")
+        with self.reading("two", wait=False) as here, mock.patch.object(rs, "fetch") as asked:
+            ob.store_state(root)  # a hook takes what is here and starts the call
+            self.assertEqual((asked.call_count, here.started.call_count, rs.old(root)), (0, 1, ""))
+            with mock.patch.object(rs, "FRESH_S", 5):
+                ob.store_state(root)
+                ob.store_state(root)
+            self.assertEqual(here.started.call_count, 1)
+        with self.reading("two"), mock.patch.object(rs.db, "query", wraps=rs.db.query) as asked:
+            self.assertIn("p2", ob.store_state(root)[0])
+            self.assertEqual([c.args[3] for c in asked.call_args_list], [rs.WAIT_S])
+            with rs._cache_lock("personal", rs.project(root)) as seen:
+                seen["ok"] -= rs.OLD_S + 1
+        with self.reading("two", wait=False), mock.patch.object(rs, "fetch", return_value="") as asked:
+            ob.store_state(root)  # over 5 minutes old: a hook waits for the one call too
+            asked.assert_called_once_with(root, rs.WAIT_S)
+        said = io.StringIO()
+        with self.reading("two") as here, mock.patch.object(rs.db, "query", side_effect=rs.db.Away("no line")) as asked, contextlib.redirect_stderr(said):
+            for _ in range(3):
+                self.assertEqual(set(ob.store_state(root)[0]), {"p0", "p1", "p2"})
+            self.assertEqual((asked.call_count, here.started.call_count), (1, 2))  # nobody waits for a database that is away
+            self.assertEqual(said.getvalue().count("gave no answer (Away: no line)"), 1)
+            self.assertIn("are as of ", rs.old(root))
+        self.filled("two")
+        with self.reading("two"):
+            self.assertEqual(rs.old(root), "")
+
+    def test_a_database_that_hangs_costs_a_reader_one_second(self):
+        slow = self.tmp / "slow-psql"
+        slow.write_text("#!/bin/sh\nexec sleep 30\n")
+        slow.chmod(0o755)
+        self.filled("two")
+        with self.reading("two"), mock.patch.object(rs.db, "psql_path", return_value=str(slow)), contextlib.redirect_stderr(io.StringIO()):
+            at = time.monotonic()
+            ob.store_state(self.sides["two"])
+            self.assertLess(time.monotonic() - at, 2)
+            self.assertIn("no answer in 1.0 s", rs.old(self.sides["two"]))
+
+    def test_many_lines_and_a_database_set_back_reach_the_cache_whole(self):
+        self.filled("two")
+        self.write("one", "obligations", *(json.dumps(dict(t="open", id=f"p{i}", ts=time.time(), item="x", owner="t1")) for i in range(1203)))
+        self.run_on("one")
+        with self.reading("two") as here:
+            ob.store_state(self.sides["two"])  # one call brings one page, the rest comes apart
+            self.assertEqual(here.started.call_count, 1)
+            self.assertEqual(rs.fetch(self.sides["two"]), "")
+            self.assertEqual(len(ob.store_state(self.sides["two"])[0]), 1203)
+            self.assertEqual(self.owner("delete from config.record where store = 'obligations' and n > 2").returncode, 0)
+            ob.store_state(self.sides["two"])
+            self.assertEqual(rs.fetch(self.sides["two"]), "")
+            self.assertEqual(len(ob.store_state(self.sides["two"])[0]), 2)
+
+    def test_what_was_closed_here_long_ago_stays_closed_after_the_compaction_and_a_new_cache(self):
+        old = time.time() - 20 * 86400
+        self.write("one", "obligations", *(json.dumps(dict(t="open", id=i, ts=old, item=i, owner="t1", source="handoff", session="s", pr="")) for i in ("gone", "stays")))
+        self.run_on("one")
+        self.write("two", "obligations", json.dumps(dict(t="close", id="gone", ts=old + 60, evidence="#1 merged")))
+        self.run_on("two")
+        self.filled("two")
+        with self.reading("two"), mock.patch.object(keep, "log", create=True):
+            root = self.sides["two"]
+            self.assertEqual({k: r["state"] for k, r in ob.store_state(root)[0].items()}, {"stays": "open"})
+            with rs.others_held(root) as others:  # as it was before the row was old
+                others.insert(0, ("one", 1, self.lines("one", "obligations")[0]))
+            self.assertEqual(ob.store_state(root)[0]["gone"]["state"], "closed")
+            keep.compact_obligations(root)
+            self.assertEqual((self.lines("two", "obligations"), {k: r["state"] for k, r in ob.store_state(root)[0].items()}), ([], {"stays": "open"}))
+            rs.others_file(*rs.known(str(root)), "obligations").unlink()
+            with rs._cache_lock(*rs.known(str(root))) as seen:
+                del seen["obligations"]
+            self.assertEqual(rs.fetch(root), "")
+            self.assertEqual({k: r["state"] for k, r in ob.store_state(root)[0].items()}, {"stays": "open"})
+
+    def test_a_row_written_seconds_out_of_time_keeps_its_place_and_an_old_one_sent_late_its_time(self):
+        line = lambda ident, ts: json.dumps(dict(id=ident, ts=ts))  # noqa: E731
+        rows = [("one", 1, line("open", 1000)), ("one", 2, line("shape", 997)), ("two", 3, line("two", 998)), ("one", 4, line("late", 100))]
+        self.assertEqual([json.loads(row[2])["id"] for row in rs.in_order(rows)], ["late", "two", "open", "shape"])
+
+    # G: the other folders of a profile
+    def test_a_second_project_of_the_profile_comes_in_by_its_line_in_shared_alone(self):
+        both = {}
+        for machine in ("one", "two"):
+            root = both[machine] = self.tmp / f"{self.id()}-shop-{machine}"
+            (root / ".context").mkdir(parents=True)
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            subprocess.run(["git", "-C", str(root), "remote", "add", "origin", "https://example.com/me/shop"], check=True)
+        self.opened("one", "here", owner="t1")
+        first, second = self.sides["one"], both["one"]
+        rs.path_of(second, "obligations").write_text(json.dumps(dict(t="open", id="shop", ts=time.time(), item="x", owner="t1")) + "\n")
+        with self.reading("one", first):
+            self.assertEqual(rs.nightly(), f"{first.name} the same as the database")
+            self.assertEqual(ob.store_state(second)[0].keys(), {"shop"})  # as before: its own file, no network
+        with self.reading("one", first, second):
+            self.assertEqual(rs.nightly().count("the same as the database"), 2)
+        with self.reading("two", self.sides["two"], both["two"]):
+            for root, ident in ((self.sides["two"], "here"), (both["two"], "shop")):
+                self.assertEqual(rs.fetch(root), "")
+                self.assertEqual({k: r["owner"] for k, r in ob.store_state(root)[0].items()}, {ident: "t1@one"})
+    # /G
+
+    def test_compare_names_each_open_row_that_is_not_the_same_on_both_sides(self):
+        root = self.sides["two"]
+        self.opened("one", "p1", owner="t17")
+        self.run_on("one")
+        self.opened("two", "p2", owner="t1")
+        self.opened("two", "p3", owner="t1", next="password: hunter2")
+        self.run_on("two")
+        self.filled("two")
+
+        def said():
+            out = io.StringIO()
+            with self.reading("two"), mock.patch.object(rs, "GATHER_S", 0), contextlib.redirect_stdout(out):
+                return rs.main(["compare", str(root)]), out.getvalue()
+        code, text = said()
+        self.assertEqual((code, "handoff: 2 the same, 0 differ, 0 only here, 0 only in the database, 1 kept here because of a key" in text), (0, True), text)
+        self.assertTrue("  p1: same" in text and "  p3: differs" in text and "hunter2" not in text, text)
+        self.opened("two", "p4", owner="t1")
+        self.assertIn("2 the same, 0 differ, 1 only here, 0 only in the database", said()[1])
+        self.run_on("two")
+        whole = self.lines("two", "obligations")
+        self.write("two", "obligations", json.dumps(dict(t="update", id="p2", ts=time.time(), changes=dict(next="x"))))
+        self.assertIn("2 the same, 1 differ, 0 only here, 0 only in the database", said()[1])
+        rs.path_of(root, "obligations").write_text(whole[1] + "\n" + whole[2] + "\n")
+        self.assertIn("2 the same, 0 differ, 0 only here, 1 only in the database", said()[1])
+        self.assertEqual(said()[0], 1)
+
     def test_a_check_names_the_lines_that_stay_and_fails_when_they_are_many(self):
         self.write("one", "obligations", '{"id": "a"}', '{"note": "password: hunter2"}')
         self.run_on("one")
         def said():
             out = io.StringIO()
-            with self.on("one"), mock.patch.object(rs.db, "profile_here", return_value="personal"), contextlib.redirect_stdout(out):
+            with self.on("one"), mock.patch.object(rs.boundaries, "profile_of", return_value="personal"), contextlib.redirect_stdout(out):
                 return rs.main(["check", str(self.sides["one"])]), out.getvalue()
         code, text = said()
         self.assertEqual((code, "kept here, they look like a password or key: 1 obligations" in text), (0, True), text)
@@ -290,7 +566,7 @@ class Sync(base.Real):
         self.assertEqual(rs.nightly(), "no folder is shared")
         (rs.db.files() / "shared").write_text(f"{self.sides['one']}\n")
         self.write("one", "obligations", '{"id": "a"}')
-        with self.on("one"), mock.patch.object(rs.db, "profile_here", return_value="personal"):
+        with self.on("one"), mock.patch.object(rs.boundaries, "profile_of", return_value="personal"):
             self.assertTrue(rs.nightly().endswith("the same as the database"))
             with mock.patch.object(rs, "run", return_value={}):
                 self.write("one", "obligations", '{"id": "b"}')
@@ -308,7 +584,7 @@ class Sync(base.Real):
             rs.db.query("personal", rs.db.login_for("personal", "orchestrator"), "select to_json(config.record_add('me/x', 'decisions', 'm', '[]'));")
 
     def test_of_many_calls_one_waits_and_it_carries_every_line(self):
-        with self.on("one"), mock.patch.object(rs.db, "profile_here", return_value="personal"), mock.patch.object(rs, "GATHER_S", .4), \
+        with self.on("one"), mock.patch.object(rs.boundaries, "profile_of", return_value="personal"), mock.patch.object(rs, "GATHER_S", .4), \
                 concurrent.futures.ThreadPoolExecutor(8) as pool, mock.patch.object(rs, "run", wraps=rs.run) as ran:
             self.write("one", "obligations", *(json.dumps(dict(id=i)) for i in range(8)))
             self.assertEqual(set(pool.map(lambda _: rs.main(["run", str(self.sides["one"]), "--poked"]), range(8))), {0})
@@ -318,7 +594,7 @@ class Sync(base.Real):
     def test_an_away_database_loses_nothing_and_says_so(self):
         self.write("one", "obligations", '{"id": "a"}')
         out = io.StringIO()
-        with self.on("one"), mock.patch.object(rs.db, "query", side_effect=rs.db.Away("no line")), mock.patch.object(rs.db, "profile_here", return_value="personal"), \
+        with self.on("one"), mock.patch.object(rs.db, "query", side_effect=rs.db.Away("no line")), mock.patch.object(rs.boundaries, "profile_of", return_value="personal"), \
                 contextlib.redirect_stderr(out):
             self.assertEqual(rs.main(["run", str(self.sides["one"])]), rs.db.AWAY)
         self.assertIn("no line", out.getvalue())

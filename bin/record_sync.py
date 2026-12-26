@@ -1,13 +1,23 @@
 #!/usr/bin/env python3
-"""Every line of a project's record files, from every machine, stands in its profile's config database, and a lost file comes back from
-there. The files stay as this machine's fast copy, so reading them costs no network and works while the database is away.
+"""Every line of a project's record files, from every machine, stands in its profile's config database: that is the record. What lies on a
+machine is its cache: the two files in `.context` with its own lines, and beside this module's notes one file for each with the lines of
+the other machines. So reading works while the database is away, and a lost file comes back from there.
+
+Every program reads through load() (all machines, in the order written) or lines() (this machine alone), and writes through save().
+load() asks the database for the others' new lines at most every 5 s, in the background: a call takes about 0.3 s, too long for each
+message of the human. An agent's own command waits for the answer, at most 1 s (WAIT), and so does every reader when the last answer is
+over 5 minutes old. So a hook reads lines that are at most 5 minutes old, mostly seconds. A database that is away costs nobody a wait:
+the cache answers, and old() says since when it is old, on stderr and in the notes of the next prompt.
 
   record_sync.py run <project folder>     send new lines; a lost file, or lines cut out of it, come back in the order they were written
+  record_sync.py load <project folder>    fetch the new lines of the other machines now
   record_sync.py check <project folder>   exit 0 when every line here is in the database and none of this machine's is missing here, else 1
+  record_sync.py compare <project folder>  every open row, by kind and id, as programs here see it and as it follows from the database alone;
+                                          ten at random by name; exit 0 when all are the same
   record_sync.py restore <project folder> <empty folder>   write both files as the database has them into another folder
 
-A machine gets back only its own lines: a row names its owner by terminal (`t17`), and that is somebody else on another machine. The
-record of all machines is read in the database. CONFIG_DB_MACHINE=<name> restores the files of another machine. This machine keeps the
+Into its two files a machine gets back only its own lines: a row names its owner by terminal (`t17`), and that is somebody else on another
+machine. load() names the machine of every other line, and bin/obligations.py placed() reads its owner as `t17@<machine>`. CONFIG_DB_MACHINE=<name> restores the files of another machine. This machine keeps the
 name it had at its first run (`machine` beside pg_service.conf), so a new host name loses nothing.
 
 On for the folders named in `shared` beside pg_service.conf, one a line; without it nothing here runs. A program that adds a line calls
@@ -22,11 +32,13 @@ import contextlib
 import datetime as dt
 import fcntl
 import gzip
+import functools
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
+import random
 import re
 import subprocess
 import sys
@@ -41,6 +53,8 @@ import config_db as db  # noqa: E402
 
 SPACE, BATCH, PAGE, GATHER_S = uuid.UUID("4b1c0b5e-6d0d-4a57-9d0a-0c6f3c1f7a21"), 200, 500, 1.0
 STORES = ("decisions", "obligations")
+FRESH_S, AWAY_S, OLD_S, WAIT_S, LATE_S = 5, 60, 300, 1.0, 60
+WAIT = False  # True in a command an agent typed: it waits for the one call. A hook, a guard and every other program does not.
 # Nearly every line holds one of these: a commit id, a checksum that is called one, or a digest in one of our own fields. Anything else of that
 # shape is a key.
 COMMIT = re.compile(r"(?<![0-9A-Za-z_=])[0-9a-f]{40}(?![0-9A-Za-z])|(?<=\bSHA=)[0-9a-f]{40}\b|(?<=BUILD_ID=)[0-9a-f]{40}\b"
@@ -64,21 +78,21 @@ def shared():
     return [str(Path(line.strip()).expanduser().resolve()) for line in text.splitlines() if line.strip()]
 
 
-def poke(root):
+def poke(root, command="run"):
     """Start one run for this folder apart from the caller, when it is shared. Never raises, never waits."""
     try:
-        if os.environ.get("AGENT_DELEGATED_WORKER") == "1" or str(Path(root).resolve()) not in shared():
+        if os.environ.get("AGENT_DELEGATED_WORKER") == "1" and command == "run" or str(Path(root).resolve()) not in shared():
             return False
-        subprocess.Popen(["nice", "-n", "10", sys.executable, str(Path(__file__).resolve()), "run", str(root), "--poked"], stdin=subprocess.DEVNULL,
+        subprocess.Popen(["nice", "-n", "10", sys.executable, str(Path(__file__).resolve()), command, str(root), "--poked"], stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         return True
     except (OSError, ValueError, RuntimeError):
         return False
 
 
-def project(root):
+def project(root, origin=None):
     """The same name on every machine: owner/name of the git origin."""
-    found = re.search(r"([^/:]+/[^/]+?)(?:\.git)?/?$", boundaries.origin(str(root)))
+    found = re.search(r"([^/:]+/[^/]+?)(?:\.git)?/?$", origin or boundaries.origin(str(root)))
     if not found:
         raise ValueError(f"{root} has no git origin, so no other machine can know it")
     return found[1].lower()
@@ -104,7 +118,14 @@ def made(line):
 def written(line):
     """When a line was written, as seconds; a line without its time counts as the oldest."""
     try:
-        ts = json.loads(line)["ts"]
+        return stamp(json.loads(line))
+    except ValueError:
+        return float("-inf")
+
+
+def stamp(row):
+    try:
+        ts = row["ts"]
         return dt.datetime.fromisoformat(ts).timestamp() if isinstance(ts, str) else float(ts)
     except (ValueError, KeyError, TypeError):
         return float("-inf")
@@ -216,6 +237,233 @@ def after(profile, login, name, store, n):
         n = rows[-1]["n"]
 
 
+# ------------------------------------------------------------------ the one way to read and to write
+def save(root, store, lines):
+    """Adds lines to this machine's file, each once and exactly as given, and sends them on. The caller holds the lock of that store."""
+    path = path_of(root, store)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644), "a", encoding="utf-8") as stream:
+        stream.write("".join(line + "\n" for line in lines))
+    poke(root)
+
+
+def lines(root, store, offset=0, errors="strict"):
+    """The lines of this machine alone, as written. Raises OSError when there is no file."""
+    with path_of(root, store).open("rb") as stream:
+        stream.seek(offset)
+        return [x for x in stream.read().decode("utf-8", errors).split("\n") if x.strip()]
+
+
+def load(root, store, others=None):
+    """[(machine, row)] of every machine in the order they were written; the machine is "" for a line of this one. A line in this machine's
+    file that cannot be read raises ValueError, a project without any line FileNotFoundError. `others` replaces the cache of the others."""
+    others = from_others(root, store) if others is None else others
+    try:
+        mine = lines(root, store)
+    except FileNotFoundError:
+        if not others:
+            raise
+        mine = []
+    if not others:
+        return [("", json.loads(line)) for line in mine]
+    here, out = set(mine), []
+    theirs = [(m, json.loads(line)) for m, _, line in others if line not in here][::-1]
+    first = stamp(theirs[-1][1]) if theirs else float("inf")
+    for row in map(json.loads, mine):  # each side keeps its own order
+        at = stamp(row) if theirs else 0
+        while theirs and first < at:
+            out.append(theirs.pop())
+            first = stamp(theirs[-1][1]) if theirs else float("inf")
+        out.append(("", row))
+    return out + theirs[::-1]
+
+
+def from_others(root, store):
+    """[(machine, place in the database, line)] of the other machines, from the cache; [] for a folder that is not shared."""
+    if str(Path(root).resolve()) not in shared():
+        return []
+    fresh(root)
+    if (why := old(root)) and str(root) not in _said:
+        _said.add(str(root))
+        print("record-sync: " + why, file=sys.stderr)
+    try:
+        return cached(others_file(*known(str(root)), store))
+    except (OSError, ValueError):
+        return []  # old() has said it
+
+
+_said = set()
+
+
+@functools.lru_cache(maxsize=None)
+def known(root):
+    origin = boundaries.origin(root)  # once in each process: git takes 40 ms
+    return boundaries.profile_of(origin, root), project(root, origin)
+
+
+def others_file(profile, name, store):
+    return notes(profile, name).with_suffix(f".others-{store}")
+
+
+def cached(path):
+    return [(m, int(n), line) for m, n, line in (x.split("\t", 2) for x in whole_lines(path))]
+
+
+def in_order(rows):
+    """[(machine, place, line)] in the order written. A program that takes its time once, at its start, writes a line seconds older than the
+    one before it: there the place counts, as a later line of an item wins. A line that went out much later goes back to its time."""
+    out, high = [], {}
+    for row in sorted(rows, key=lambda row: row[1]):
+        at = written(row[2])
+        last = high.get(row[0], float("-inf"))
+        at = last if 0 < last - at < LATE_S else at
+        high[row[0]] = max(last, at)
+        out.append((at, row))
+    return [row for _, row in sorted(out, key=lambda pair: pair[0])]
+
+
+def told(profile, name):
+    """What the last call left: `ok` when it was answered, `why` when the last one was not, and for each file the last line it saw."""
+    try:
+        return json.loads(notes(profile, name).with_suffix(".load").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def fresh(root):
+    """Sees to it that the others' lines are here: nothing when somebody asked within 5 s (60 s while it is away), else one call. Never raises, never waits over 1 s."""
+    try:
+        if str(Path(root).resolve()) not in shared():
+            return
+        profile, name = known(str(root))
+        asked, seen = notes(profile, name).with_suffix(".asked"), told(profile, name)
+        with contextlib.suppress(FileNotFoundError):
+            if abs(time.time() - asked.stat().st_mtime) < (AWAY_S if seen.get("why") else FRESH_S):
+                return
+        asked.touch()
+        # The first load is long, and a database that gave no answer a moment ago is asked again without anybody waiting for it.
+        if (WAIT or time.time() - seen.get("ok", 0) > OLD_S) and set(STORES) <= seen.keys() and not seen.get("why"):
+            if fetch(root, WAIT_S) != "more":
+                return
+        poke(root, "load")
+    except (db.Away, db.Wrong, OSError, ValueError, KeyError):
+        pass  # old() says it
+
+
+def old(root):
+    """One sentence when the others' lines here are not of now, else ""."""
+    try:
+        if str(Path(root).resolve()) not in shared():
+            return ""
+        seen = told(*known(str(root)))
+    except (OSError, ValueError, KeyError) as why:
+        seen = dict(why=str(why))
+    ok, why = seen.get("ok"), seen.get("why")
+    if ok and not why and time.time() - ok <= OLD_S:
+        return ""
+    since = f"are as of {time.strftime('%d %b %H:%M', time.localtime(ok))}" if ok else "are not here yet"
+    return f"the lines of the other machines {since}: " + (f"the config database gave no answer ({' '.join(why.split())[:160]})" if why else "they are being fetched")
+
+
+def fetch(root, limit_s=None):
+    """Brings the others' new lines into the cache. "" when all are here, "more" when the one call that `limit_s` allows was not enough, else
+    why the database gave no answer; the cache then stays as it is."""
+    profile, name = known(str(root))
+    notes(profile, name).with_suffix(".asked").touch()
+    try:
+        login = db.login_for(profile, "hook")
+        while _next(profile, login, name, limit_s):
+            if limit_s:
+                return "more"
+        return ""
+    except (db.Away, db.Refused, db.Wrong, ValueError, KeyError, TypeError) as why:
+        with _cache_lock(profile, name) as seen:
+            seen["why"] = f"{type(why).__name__}: {str(why)[:300]}"
+        return seen["why"]
+
+
+@contextlib.contextmanager
+def _cache_lock(profile, name):
+    """The notes of the cache, to change; they are written when the block ends. No network in here."""
+    place = notes(profile, name)
+    with open(place.with_suffix(".load-lock"), "a") as turn:
+        fcntl.flock(turn, fcntl.LOCK_EX)
+        seen = told(profile, name)
+        yield seen
+        atomic_file.write_text(place.with_suffix(".load"), json.dumps(seen), mode=0o600)
+
+
+def _next(profile, login, name, limit_s):
+    """One call for both files. True while more waits."""
+    was, here, part = told(profile, name), db.literal(me()), []
+    for store in STORES:
+        mine, n = f"r.project = {db.literal(name)} and r.store = {db.literal(store)}", int((was.get(store) or {}).get("n", 0))
+        part.append(f"""{db.literal(store)}, json_build_object(
+          'last', (select r.id from config.record r where {mine} and r.n = {n}),
+          'top', (select json_build_object('n', r.n, 'id', r.id) from config.record r where {mine} order by r.n desc limit 1),
+          'rows', (select coalesce(json_agg(x), '[]') from (select r.n, r.id, r.machine, r.line from config.record r
+                   where {mine} and r.n > {n} and r.machine <> {here} order by r.n limit {PAGE}) x))""")
+    got, more = db.query(profile, login, f"select json_build_object({', '.join(part)});", limit_s or db.ANSWER_S), False
+    whole = {}
+    for store in STORES:
+        # Never loaded, or the database went back to a backup: what is here is not a part of what is there.
+        if store not in was or got[store]["last"] != was[store]["id"]:
+            if limit_s:
+                with _cache_lock(profile, name) as seen:
+                    seen.pop(store, None)
+                return True
+            whole[store] = list(after(profile, login, name, store, 0))
+    with _cache_lock(profile, name) as seen:
+        for store in STORES:
+            path, rows, top = others_file(profile, name, store), got[store]["rows"], got[store]["top"] or dict(n=0, id=None)
+            if store in whole:
+                lines_, top = _first(store, whole[store]), whole[store][-1] if whole[store] else dict(n=0, id=None)
+            elif seen.get(store) != was[store]:
+                continue  # another call was faster, and has these lines
+            else:
+                full = len(rows) == PAGE
+                more, top, lines_ = more or full, rows[-1] if full else top, cached(path) + [(r["machine"], r["n"], r["line"]) for r in rows] if rows else None
+            if lines_ is not None:
+                write_cache(path, lines_)
+            seen[store] = dict(n=top["n"], id=top["id"])
+        seen.update(ok=time.time(), why="")
+    return more
+
+
+def _first(store, rows):
+    """The others' lines of a whole record, without what the retention of this machine would have archived by now."""
+    rows = seen_from_here(rows)
+    if store == "obligations" and any(row[0] for row in rows):
+        import state_retention
+        rows = state_retention.obligations_kept(rows)
+    return [row for row in rows if row[0]]
+
+
+def seen_from_here(rows):
+    here = me()
+    return in_order([("" if row["machine"] == here else row["machine"], row["n"], row["line"]) for row in rows])
+
+
+@contextlib.contextmanager
+def others_held(root, store="obligations"):
+    """The others' lines, as cached() has them, while nobody else changes them; what the caller leaves in the list stays. [] for a folder that is not shared."""
+    if str(Path(root).resolve()) not in shared():
+        yield []
+        return
+    profile, name = known(str(root))
+    with _cache_lock(profile, name):
+        path = others_file(profile, name, store)
+        rows = cached(path)
+        was = list(rows)
+        yield rows
+        if rows != was:
+            write_cache(path, rows)
+
+
+def write_cache(path, rows):
+    atomic_file.write_text(path, "".join(f"{m}\t{n}\t{line}\n" for m, n, line in in_order(rows)), mode=0o600)
+
+
 @contextlib.contextmanager
 def one_waits(root):
     """True for the one poked run that waits for its turn. The others leave: it reads the files after they wrote."""
@@ -312,6 +560,47 @@ def check(root, profile=None):
     return out
 
 
+def compare(root, profile=None):
+    """({kind: [same, differ, only here, only in the database, kept here because of a key]}, {id: "same" or "differs"}) of the open rows, as a
+    program here sees them and as they follow from the database alone. The record moves while it is read, so what is not the same is looked at
+    again, twice."""
+    import decision_ledger as dl
+    import obligations
+    import tempfile
+    profile, name = profile or db.profile_here(root), project(root)
+    login, raw = db.login_for(profile, "hook"), {store: [] for store in STORES}
+
+    def orders(folder):
+        return {d["id"]: (d.get("kind") or "order", d) for d in dl.replay(Path(folder), source_root=Path(root)).values() if d["status"] in ("pending", "queued", "active")}
+
+    def work(items):
+        return {i: (r.get("source") or "handoff", r) for i, r in items.items() if r["state"] in ("open", "blocked")}
+    for again in range(3):
+        if again:
+            time.sleep(GATHER_S * 3)
+        table, each = {}, {}
+        for store in STORES:
+            raw[store] += after(profile, login, name, store, raw[store][-1]["n"] if raw[store] else 0)
+        fetch(root)
+        there = {store: seen_from_here(raw[store]) for store in STORES}
+        with tempfile.TemporaryDirectory() as folder:
+            path_of(folder, "decisions").parent.mkdir()
+            path_of(folder, "decisions").write_text("".join(line + "\n" for machine, _, line in there["decisions"] if not machine), encoding="utf-8")
+            sides = [(orders(root), orders(folder)),
+                     (work(obligations.store_state(root)[0]), work(obligations.state_of(obligations.placed([(m, json.loads(line)) for m, _, line in there["obligations"]]))[0]))]
+        stays = {json.loads(line).get("id") for store in STORES for line in whole_lines(path_of(root, store)) if private(line)}
+        for here, far in sides:
+            for ident in here.keys() | far.keys():
+                kind = (here.get(ident) or far[ident])[0]
+                same = json.dumps(here.get(ident), sort_keys=True, default=str) == json.dumps(far.get(ident), sort_keys=True, default=str)
+                at = 0 if same else 4 if ident in stays else 1 if ident in here and ident in far else 2 if ident in here else 3
+                table.setdefault(kind if re.fullmatch(r"[a-z]+(?:-[a-z]+)*", kind) else "other", [0] * 5)[at] += 1  # some labels are free text
+                each[ident] = "same" if same else "differs"
+        if not any(sum(row[1:4]) for row in table.values()):
+            break
+    return table, each
+
+
 def restore(root, folder, profile=None):
     profile, name = profile or db.profile_here(root), project(root)
     login, out = db.login_for(profile, "hook"), {}
@@ -319,8 +608,7 @@ def restore(root, folder, profile=None):
         path = path_of(folder, store)
         if path.exists():
             raise ValueError(f"{path} is there already: name an empty folder")
-        rows = [row for row in after(profile, login, name, store, 0) if row["machine"] == me()]
-        lines = [row["line"] for row in sorted(rows, key=lambda row: (written(row["line"]), row["n"]))]
+        lines = [line for machine, _, line in seen_from_here(after(profile, login, name, store, 0)) if not machine]
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         atomic_file.write_text(path, "".join(line + "\n" for line in lines), mode=0o600)
         out[store] = len(lines)
@@ -340,7 +628,7 @@ def nightly():
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("run", "check", "restore"))
+    parser.add_argument("command", choices=("run", "load", "check", "compare", "restore"))
     parser.add_argument("root")
     parser.add_argument("folder", nargs="?")
     parser.add_argument("--poked", action="store_true", help=argparse.SUPPRESS)
@@ -352,14 +640,30 @@ def main(argv=None):
                 parser.error("restore needs an empty folder")
             print("restored: " + ", ".join(f"{n} {store}" for store, n in restore(args.root, args.folder).items()))
             return 0
+        if args.command == "load":
+            why = fetch(args.root)
+            if why:
+                raise db.Away(why)
+            print("; ".join(f"{store}: {len(cached(others_file(*known(args.root), store)))} lines of other machines here" for store in STORES))
+            return 0
         if args.poked:
             with one_waits(args.root) as mine:
                 if mine:
                     run(args.root, started=mine)
+                    fetch(args.root)
             return 0
         if args.command == "run":
             print("; ".join(f"{store}: {a} sent, {b} fetched" for store, (a, b) in run(args.root).items()))
             return 0
+        if args.command == "compare":
+            table, each = compare(args.root)
+            for kind, (same, differ, here, there, stay) in sorted(table.items()):
+                print(f"{kind}: {same} the same, {differ} differ, {here} only here, {there} only in the database" + (f", {stay} kept here because of a key" if stay else ""))
+            for ident in random.sample(sorted(each), min(10, len(each))):
+                print(f"  {ident}: {each[ident]}")
+            off = sum(sum(row[1:4]) for row in table.values())
+            print(f"{len(each)} open rows compared by id: " + (f"{off} are not the same" if off else "the same on both sides"))
+            return 1 if off else 0
         got = check(args.root)
         print("; ".join(f"{store}: {a} on both sides, {b} only here, {c} only there" for store, (a, b, c) in got.items()))
         off, stay = sum(b + c for _, b, c in got.values()), kept(args.root)

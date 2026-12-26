@@ -225,7 +225,7 @@ def keep(root, days=3, now=None, since=0):
     alone, bundled = questions(replies)
     # A worker's report is a row of the store, not a reply to him: its BLOCKED line is read from there.
     reports = [dict(t=r["ts"], sid=r.get("session") or "", text=r.get("report") or r.get("item") or "", kind="report")
-               for r in obligations.store_rows(root) if r.get("t") == "open" and r.get("source") == "handoff"]
+               for r in obligations.ours(obligations.store_rows(root)) if r.get("t") == "open" and r.get("source") == "handoff"]
     alone = alone + acts(replies + reports)
     stored, shut = rows(root)
     mine = {i: of_row(r) for i, r in stored.items() if r["state"] not in ENDED}
@@ -276,7 +276,7 @@ def daily(root, now=None):
         else:
             obligations.store_add(root, last)
     text = newest_list()
-    missing = [r for r in obligations.store_state(root)[0].values() if r.get("source") == SOURCE and r["state"] == "open"
+    missing = [r for r in obligations.ours(obligations.store_state(root)[0].values()) if r.get("source") == SOURCE and r["state"] == "open"
                and not listed(of_row(r), text)]
     return ([f"- {r['id']} | asked {time.strftime('%d %b', time.localtime(r['ts']))}, "
              + (f"not done, not on your newest list | {r['item'][:120]}" if r.get("act") else

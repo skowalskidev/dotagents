@@ -22,6 +22,7 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config_db as db  # noqa: E402
 import obligations  # noqa: E402
+import record_sync  # noqa: E402
 
 SPACE, BATCH, AREA = uuid.UUID("7c1f3a52-0a5e-4f0b-9d1e-2b6f7e9f4c11"), 100, "moved"
 LIVE = ("open", "blocked")
@@ -39,7 +40,7 @@ def orders(root):
     """(asks, decisions) of the project's order file, as rows for the database."""
     asks, chosen, ended = {}, {}, []
     try:
-        lines = (Path(root) / ".context/decisions.jsonl").read_text(encoding="utf-8").splitlines()
+        lines = record_sync.lines(root, "decisions")
     except FileNotFoundError:
         lines = []
     for line in lines:
@@ -65,7 +66,7 @@ def orders(root):
 def work(root):
     """({id: task}, {id: how it ended}) of the project's open-work file."""
     tasks, closed = {}, {}
-    for row in obligations.store_state(Path(root))[0].values():
+    for row in obligations.ours(obligations.store_state(Path(root))[0].values()):
         mine = made("task", row["id"])
         if row.get("state") not in LIVE:
             closed[mine] = f"{row.get('state')}: {row.get('evidence') or row.get('reason') or 'nothing written'}"[:2000]

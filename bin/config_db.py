@@ -105,7 +105,7 @@ def psql_path():
     return found
 
 
-def query(profile, login, sql):
+def query(profile, login, sql, limit_s=ANSWER_S):
     """The rows as a list. One short connection, one statement, no prepared statement: what the shared pooler allows."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("PG")}  # a project's own PGHOST never applies
     env.update(PGSERVICEFILE=str(files() / "pg_service.conf"), PGPASSFILE=str(files() / "pgpass"),
@@ -113,9 +113,9 @@ def query(profile, login, sql):
     try:
         done = subprocess.run([psql_path(), "-X", "-q", "-A", "-t", "-w", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=verbose",
                                "-f", "-", f"service={profile} user={login}"],
-                              input=sql, env=env, capture_output=True, text=True, timeout=ANSWER_S)
+                              input=sql, env=env, capture_output=True, text=True, timeout=limit_s)
     except subprocess.TimeoutExpired:
-        raise Away(f"no answer in {ANSWER_S} s")
+        raise Away(f"no answer in {limit_s} s")
     if not done.returncode:
         return json.loads(done.stdout or "[]")
     error = re.search(r"ERROR:\s+(\w{5}): (.*)", done.stderr)

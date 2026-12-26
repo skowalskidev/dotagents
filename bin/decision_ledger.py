@@ -73,6 +73,7 @@ STORE = Path(".context") / "decisions.jsonl"
 BIN = Path(__file__).resolve().parent
 sys.path.insert(0, str(BIN))
 import atomic_file  # noqa: E402
+import record_sync  # noqa: E402
 
 DECISION_WORDS = re.compile(
     r"\b(?:merg\w*|land\w*|ship\w*|push\w*|deploy\w*|hold|wait|stop|cancel\w*|go|ok(?:ay)?|yes|approve\w*"
@@ -387,7 +388,7 @@ def capture_standing(root,payload):
     if pending:
         with store_lock(root):
             try:
-                lines = (root/STORE).read_text().splitlines()
+                lines = record_sync.lines(root, "decisions")
             except FileNotFoundError:
                 lines = []
             seen = set()
@@ -599,16 +600,20 @@ def _append_many_locked(root: Path, entries: list) -> None:
         if entry.get("t") == "decision" and entry.get("action") in ("merge", "approve") and "repo" not in entry:
             entry["repo"] = repo_of(root, entry)
         entry['sig'] = _sig(entry)
-        signed.append(json.dumps(entry, ensure_ascii=False) + '\n')
+        signed.append(json.dumps(entry, ensure_ascii=False))
     if not signed:
         return
-    path = root / STORE
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
-    with os.fdopen(fd, 'a', encoding='utf-8') as f:
-        f.write(''.join(signed))
-    import record_sync
-    record_sync.poke(root)
+    record_sync.save(root, "decisions", signed)
+
+
+def heard_elsewhere(root):
+    """[(machine, row)] of the orders the human gave on another machine, to read. They order nothing here: the key that signs them never
+    leaves the machine that heard him, so nobody here can tell a real one from a line somebody wrote into the shared record. An order
+    that must act elsewhere travels as a signed relay (`sync`)."""
+    try:
+        return [(machine, row) for machine, row in record_sync.load(root, "decisions") if machine and row.get("t") in ("decision", "standing")]
+    except (OSError, ValueError):
+        return []
 
 
 def _append_locked(root, entry):
@@ -863,7 +868,7 @@ def _replay(root: Path, *, source_root=None, lost_notices=None) -> dict:
     pr (the number it is bound to), surfaced (count)."""
     out: dict = {}
     try:
-        lines = (root / STORE).read_text(encoding="utf-8").splitlines()
+        lines = record_sync.lines(root, "decisions")
     except OSError:
         lines = []
     if _intake_batch is not None and root == _intake_batch["root"]:
@@ -1091,7 +1096,7 @@ def policy_states(root, repo):
             if journal.resolve()!=path.resolve()/STORE:
                 raise PolicyStateUnavailable('unexpected policy journal location')
             try:
-                lines=journal.read_text().splitlines()
+                lines=record_sync.lines(path, "decisions")
             except FileNotFoundError:
                 continue
             if lines and verify_key is None:
@@ -1798,9 +1803,7 @@ def refusals() -> dict:
 def signed_rows(root: Path, kinds: tuple, *, offset=0, strict=False) -> list:
     """This ledger's own lines of these kinds, forged ones left out."""
     try:
-        with (root / STORE).open(encoding='utf-8') as stream:
-            stream.seek(offset)
-            lines = stream.read().splitlines()
+        lines = record_sync.lines(root, "decisions", offset=offset)
     except OSError:
         if strict:
             raise
@@ -2312,7 +2315,7 @@ def carry_sweep(root: Path, force: bool = False, ids: set | None = None) -> list
         pass
     lines, out = {}, []
     try:
-        for line in (root / STORE).read_text(encoding="utf-8").splitlines():
+        for line in record_sync.lines(root, "decisions"):
             e = json.loads(line)
             if e.get("t") == "cancel":
                 lines[e.get("id")] = str(e.get("ts") or "")
@@ -3170,7 +3173,7 @@ def retry_unextracted(root: Path, budget_s: float = HAIKU_S - 1) -> list:
     UNEXTRACTED_TRIES failed tries it is marked lost for quiet delivery on the next prompt.
     Newest first, and no new try once `budget_s` has passed, so one hook stays inside its settings.json timeout."""
     try:
-        lines = (root / STORE).read_text(encoding="utf-8").splitlines()
+        lines = record_sync.lines(root, "decisions")
     except OSError:
         return []
     open_, tries = {}, {}
@@ -3852,8 +3855,7 @@ def drain_intakes(root, prs):
             # A killed worker can leave the receipt after its batch was appended.
             marker = {"t":"intake-done","id":receipt["id"],"ts":receipt["ts"]}
             marker["sig"] = _sig(marker)
-            journal = root/STORE
-            if journal.exists() and marker["sig"] in journal.read_text():
+            if (root/STORE).exists() and any(marker["sig"] in line for line in record_sync.lines(root, "decisions")):
                 path.unlink()
                 continue
             words = receipt_words(receipt)
@@ -3870,11 +3872,7 @@ def drain_intakes(root, prs):
                 _intake_batch = None
             with store_lock(root):
                 rows = [json.dumps({**r,"sig":_sig(r)},ensure_ascii=False) for r in batch["rows"]]
-                if rows:
-                    rows.append(json.dumps(marker))
-                with journal.open("a",encoding="utf-8") as dest:
-                    if rows:
-                        dest.write("\n".join(rows)+"\n")
+                record_sync.save(root, "decisions", [*rows, json.dumps(marker)] if rows else [])
             path.unlink()
 
 
@@ -4031,6 +4029,8 @@ def main(argv: list) -> int:
         for d in replay(root).values():
             print(f"{d['id']}\t{d['status']}\t{d['action']}\t#{d['pr'] or '-'}"
                   f"{' (from #' + ', #'.join(d['carried_from']) + ')' if d.get('carried_from') else ''}\t{d.get('target_text', '')[:50]}\t{d['quote'][:60]}")
+        for machine, row in heard_elsewhere(root):
+            print(f"{row['id']}\theard on {machine}, no order here\t{row.get('action') or row['t']}\t#{row.get('target') or '-'}\t{str(row.get('target_text') or '')[:50]}\t{str(row.get('quote') or '')[:60]}")
         return 0
     if argv[0] == "quote" and len(argv) > 1:
         said = order_quote(root, argv[1], argv[argv.index("--head")+1] if "--head" in argv else None)
