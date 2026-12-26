@@ -392,6 +392,19 @@ class Sync(base.Real):
         self.filled("two")
         self.assertEqual({k: r["state"] for k, r in self.state("two").items()}, {"p": "closed"})
 
+    def test_of_rows_with_one_id_each_close_ends_the_row_of_its_own_machine(self):
+        def row(machine, t, ts, **more):
+            made = dict(t=t, id="h", ts=ts, item="h", owner="t1", source="handoff", session="s", pr="", evidence="x", next="look", **more)
+            return dict(made, on_machine=machine) if machine else made
+
+        def state(*rows):
+            return ob.state_of(list(rows))[0]["h"]
+        self.assertEqual(state(row("", "open", 1), row("", "close", 2), row("one", "open", 3), row("one", "block", 4),
+                               row("one", "close", 5))["state"], "closed", "ours was closed before, theirs is closed by them")
+        self.assertEqual(state(row("one", "open", 1), row("two", "open", 2), row("one", "close", 3))["state"], "open", "two's row stands")
+        self.assertEqual(state(row("one", "open", 1), row("two", "close", 2))["state"], "closed", "any machine closes a row it did not open twice")
+        self.assertEqual(state(row("one", "open", 1), row("", "open", 2), row("", "close", 3))["state"], "closed")
+
     def test_a_row_that_was_handed_over_is_closed_by_the_machine_that_opened_it(self):
         now = time.time()
         self.opened("one", "p")

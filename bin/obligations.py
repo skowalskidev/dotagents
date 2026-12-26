@@ -2583,7 +2583,7 @@ def store_state(root, others=None):
 
 
 def state_of(rows):
-    items, overrides, report_threads, opened = {}, {}, {}, set()
+    items, overrides, report_threads, opened, opener = {}, {}, {}, set(), {}
     for r in rows:
         t = r.get("t")
         if t == "open":
@@ -2597,6 +2597,7 @@ def state_of(rows):
             opened.add((r.get('on_machine') or '', r["id"]))
             if r.get('on_machine') and before and not before.get('on_machine') and before['state'] in ('open', 'blocked'):
                 continue  # another machine opened the same id: ours stays, with its alerts here
+            opener[r["id"]] = r.get('on_machine') or ''
             items[r["id"]] = {**r, "state": "open", "since": r["ts"]}
             if before and before["state"] not in SETTLED:  # new words for the same id: its first deadline and how often it was put off stay
                 items[r["id"]].update({k: v for k, v in (("first_due", before.get("first_due") or before.get("due")), ("held", before.get("held"))) if v})
@@ -2688,8 +2689,8 @@ def state_of(rows):
                 overrides['native-' + prefix + r['evidence']['native_ask']] = r
         elif t in ("close", "block", "update"):
             target = str(r.get("id", ""))
-            if r.get('on_machine') and {(r['on_machine'], target), ('', target)} <= opened and not (items.get(target) or r).get('on_machine'):
-                continue  # both machines opened a row under this id: its close or block is about its own
+            if r.get('on_machine') and (r['on_machine'], target) in opened and opener.get(target, r['on_machine']) != r['on_machine']:
+                continue  # that machine opened a row of its own under this id, and the one that stands is another's: its close or block is about its own
             old=overrides.get(target)
             if t=='block' and old and old['t']=='block' and old['ts'] >= items.get(target, {}).get('ts', 0) and all(
                     (old.get(k) or '')==(r.get(k) or '') for k in ('owner','next','reason','session','question','until')):

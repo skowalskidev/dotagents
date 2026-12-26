@@ -721,7 +721,7 @@ def compare(root, profile=None):
             path_of(folder, "decisions").write_text("".join(line + "\n" for machine, _, line in there["decisions"] if not machine), encoding="utf-8")
             sides = [(orders(root), orders(folder)),
                      (work(obligations.store_state(root)[0]), work(obligations.state_of(obligations.placed([(m, json.loads(line)) for m, _, line in there["obligations"]]))[0]))]
-        stays = {json.loads(line).get("id") for store in STORES for line in whole_lines(path_of(root, store)) if private(line)}
+        stays = {row.get("id") for store in STORES for line in whole_lines(path_of(root, store)) if private(line) and (row := row_of(line))}
         for here, far in sides:
             for ident in here.keys() | far.keys():
                 kind = (here.get(ident) or far[ident])[0]
