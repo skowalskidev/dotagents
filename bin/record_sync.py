@@ -33,6 +33,10 @@ import config_db as db  # noqa: E402
 
 SPACE, BATCH, PAGE, GATHER_S = uuid.UUID("4b1c0b5e-6d0d-4a57-9d0a-0c6f3c1f7a21"), 200, 500, 1.0
 STORES = ("decisions", "obligations")
+# Commit ids and signatures: nearly every line holds one. Behind a name such as token or password it still counts as a key.
+HASH = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{40}(?:[0-9a-f]{24})?(?![0-9A-Za-z])")
+WORD = re.compile(r"(?<![\w-])(?:sk|pk|rk)[a-z_-]+(?![\w-])")  # a real key of these kinds holds digits or capitals
+RULES = 2  # raise it when private() lets more through: every file is then read once from its start
 
 
 def shared():
@@ -82,7 +86,12 @@ def made(line):
 
 def private(line):
     import decision_ledger
-    return decision_ledger.sensitive(line)
+    return decision_ledger.sensitive(WORD.sub("word", HASH.sub("hash", line)))
+
+
+def kept(root):
+    """{store: how many lines stay on this machine because they look like a password or key}."""
+    return {store: sum(map(private, whole_lines(path_of(root, store))[0])) for store in STORES}
 
 
 def whole_lines(path, start=0):
@@ -101,7 +110,7 @@ def mark_of(path):
     """Changes when the file was written anew (the compaction), so its lines are read again; a repeat is passed over there."""
     try:
         with path.open("rb") as stream:
-            return [path.stat().st_ino, hashlib.sha256(stream.readline()).hexdigest()]
+            return [RULES, path.stat().st_ino, hashlib.sha256(stream.readline()).hexdigest()]
     except FileNotFoundError:
         return []
 
@@ -245,7 +254,13 @@ def main(argv=None):
             return 0
         got = check(args.root)
         print("; ".join(f"{store}: {a} on both sides, {b} only here, {c} only there" for store, (a, b, c) in got.items()))
-        off = sum(b + c for _, b, c in got.values())
+        off, stay = sum(b + c for _, b, c in got.values()), kept(args.root)
+        whole = sum(a + b for a, b, _ in got.values()) + sum(stay.values())
+        if any(stay.values()):
+            print("kept here, they look like a password or key: " + ", ".join(f"{n} {store}" for store, n in stay.items() if n))
+        if sum(stay.values()) > max(20, whole / 100):  # 26 Dec 2026: 3,945 of 10,090 stayed and this said "the same"
+            print("too many to be keys: the rule in private() takes ordinary lines for keys")
+            off += sum(stay.values())
         orchestrator_log.signal("record-sync-check", off=off)
         return 1 if off else 0
     except (db.Away, db.Refused, db.Wrong, ValueError, KeyError, OSError) as why:

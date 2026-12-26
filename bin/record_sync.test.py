@@ -32,6 +32,15 @@ class Off(unittest.TestCase):
         start.assert_called_once()
 
 
+class Keys(unittest.TestCase):
+    def test_a_commit_or_signature_is_no_key_and_a_key_still_is(self):
+        commit, signature = "a1" * 20, "b2" * 32
+        for line in (json.dumps(dict(t="decision", head=commit, sig=signature)), f"merged as {commit}", "skowalskidev/project", "pkg-config-files"):
+            self.assertFalse(rs.private(line), line)
+        for line in (f"token: {commit}", json.dumps(dict(api_key=signature)), "ghp_" + "Ab1" * 12, "sk-" + "a1B2" * 8, "sk_live_" + "9z" * 12, "Ab1/" * 10):
+            self.assertTrue(rs.private(line), line)
+
+
 class Sync(base.Real):
     def setUp(self):
         super().setUp()
@@ -88,6 +97,25 @@ class Sync(base.Real):
         self.assertEqual(self.check("two")["obligations"][1:], (1, 1))
         self.assertEqual(self.run_on("two")["obligations"], (1, 1))
         self.assertEqual(self.check("two")["obligations"], (5, 0, 0))
+
+    def test_a_check_names_the_lines_that_stay_and_fails_when_they_are_many(self):
+        self.write("one", "obligations", '{"id": "a"}', '{"note": "password: hunter2"}')
+        self.run_on("one")
+        def said():
+            out = io.StringIO()
+            with self.on("one"), mock.patch.object(rs.db, "profile_here", return_value="personal"), contextlib.redirect_stdout(out):
+                return rs.main(["check", str(self.sides["one"])]), out.getvalue()
+        code, text = said()
+        self.assertEqual((code, "kept here, they look like a password or key: 1 obligations" in text), (0, True), text)
+        self.write("one", "obligations", *(f'{{"id": {i}, "note": "password: x{i}"}}' for i in range(30)))
+        self.assertEqual(said()[0], 1)
+
+    def test_lines_an_older_rule_held_back_go_out_once_the_rule_changes(self):
+        self.write("one", "obligations", '{"id": "a"}', '{"id": "b"}')
+        with mock.patch.object(rs, "private", side_effect=lambda line: '"a"' in line), mock.patch.object(rs, "RULES", 1):
+            self.assertEqual(self.run_on("one")["obligations"], (1, 0))
+        self.assertEqual(self.run_on("one")["obligations"], (1, 0))
+        self.assertEqual(self.check("one")["obligations"], (2, 0, 0))
 
     def test_a_lost_file_comes_back_whole_and_into_another_folder(self):
         self.write("one", "obligations", *(json.dumps(dict(id=i)) for i in range(1203)))
