@@ -33,6 +33,7 @@ import machine_allocator as alloc  # noqa: E402
 import ask_watch  # noqa: E402
 import pr_status  # noqa: E402
 import ci_checks  # noqa: E402
+import record_sync  # noqa: E402
 
 IDLE_MIN = 10
 DONE_RE = re.compile(r"done, preserved:|\bdone\b|\bfinished\b|\bcomplete[d]?\b", re.I)
@@ -1207,40 +1208,39 @@ def role_counts(hours=24, ts=None, ledgers=None):
 
     for path in ledgers:
         owners, counted, asked, load = {}, {}, {}, Counter()
-        with open(path, encoding='utf-8', errors='replace') as lines:
-            for line in lines:
-                try:
-                    r = json.loads(line)
-                    kind, key, at = r.get('t'), r.get('id'), float(r.get('ts'))
-                except (ValueError, TypeError, AttributeError):
-                    continue
-                if not key or at > ts:
-                    continue
-                if r.get('landed_at') and r.get('pr'):
-                    landed.setdefault(str(r['pr']), float(r['landed_at']))
-                address, _, name = str(r.get('from') or '').partition(' ')
-                if name:
-                    names[address] = name
-                changes = r.get('changes') if isinstance(r.get('changes'), dict) else {}
-                owner = str(r.get('owner') or changes.get('owner') or owners.get(key) or '')
-                if kind == 'close':
-                    owners.pop(key, None)
-                    load[counted.pop(key, None)] -= 1
-                elif kind == 'open' or key in owners:
-                    owners[key] = owner
-                    if at >= since:
-                        load[counted.get(key)] -= 1
-                        load[owner] += 1
-                        counted[key] = owner
-                        role(owner)['most_open'] = max(role(owner)['most_open'], load[owner])
-                if kind == 'open' and r.get('source') == 'handoff':
-                    asked.setdefault(key, (at, owner))
-                    if owner not in names and (marks / str(r.get('session') or '-')).is_file():
-                        names[owner] = 'orchestrator'
-                elif kind in ('close', 'block', 'answer') and key in asked:
-                    sent, to = asked.pop(key)
-                    if sent >= since and not str(r.get('evidence') or '').startswith(BY_ITSELF):
-                        role(to)['answers'].append(at - sent)
+        for line in record_sync.lines(Path(path).parent.parent, 'obligations', errors='replace'):  # the roles of this machine
+            try:
+                r = json.loads(line)
+                kind, key, at = r.get('t'), r.get('id'), float(r.get('ts'))
+            except (ValueError, TypeError, AttributeError):
+                continue
+            if not key or at > ts:
+                continue
+            if r.get('landed_at') and r.get('pr'):
+                landed.setdefault(str(r['pr']), float(r['landed_at']))
+            address, _, name = str(r.get('from') or '').partition(' ')
+            if name:
+                names[address] = name
+            changes = r.get('changes') if isinstance(r.get('changes'), dict) else {}
+            owner = str(r.get('owner') or changes.get('owner') or owners.get(key) or '')
+            if kind == 'close':
+                owners.pop(key, None)
+                load[counted.pop(key, None)] -= 1
+            elif kind == 'open' or key in owners:
+                owners[key] = owner
+                if at >= since:
+                    load[counted.get(key)] -= 1
+                    load[owner] += 1
+                    counted[key] = owner
+                    role(owner)['most_open'] = max(role(owner)['most_open'], load[owner])
+            if kind == 'open' and r.get('source') == 'handoff':
+                asked.setdefault(key, (at, owner))
+                if owner not in names and (marks / str(r.get('session') or '-')).is_file():
+                    names[owner] = 'orchestrator'
+            elif kind in ('close', 'block', 'answer') and key in asked:
+                sent, to = asked.pop(key)
+                if sent >= since and not str(r.get('evidence') or '').startswith(BY_ITSELF):
+                    role(to)['answers'].append(at - sent)
         for sent, to in asked.values():
             if sent >= since:
                 role(to)['unanswered'].append(ts - sent)
@@ -3573,7 +3573,7 @@ def reported_prs(root) -> dict:
     """{PR number: [addresses, newest report first]} from the workers' own hand-off reports in this project."""
     out = {}
     try:
-        lines = (Path(root) / '.context' / 'obligations.jsonl').read_text(encoding='utf-8', errors='replace').splitlines()
+        lines = record_sync.lines(root, 'obligations', errors='replace')  # this machine's workers
     except OSError:
         return out
     for line in reversed(lines):

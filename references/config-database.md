@@ -104,14 +104,26 @@ covers the second; it lies on the same machine, so copy it to another one as wel
 ## The record files of every machine in the database
 
 `bin/record_sync.py` sends each new line of `.context/decisions.jsonl` and `.context/obligations.jsonl` to the database.
-The files stay as the fast copy the programs read; the database holds the whole record, so a lost file comes back. No line goes into
+The database holds the whole record; what lies on a machine is its cache, so a lost file comes back. No line goes into
 another machine's file: a row names its owner by terminal (`t17`), and that is somebody else there. It runs in the background after each write and at each message of the human.
+
+Each machine reads the lines of all. The other machines' lines lie beside `config_db.py`'s waiting writes, and every program reads both
+through `load()` and writes through `save()` in that file; `bin/record_sync.test.py` fails when a program opens a record file by itself.
+
+- A close written on one machine closes the row on every other one. `obligations.py open --all` lists the rows of all.
+- `t17` of another machine reads `t17@<machine>`. Alerts, daily lists and hand-overs leave its rows to that machine. `block <id> "<next>" --owner t3@<machine>` hands a row over.
+- Age: a command an agent types waits for the newest lines, at most 1 s. A hook reads what is there, at most 5 minutes old, and starts the
+  next call in the background. After a longer pause it waits for that one call too.
+- Database away: the cache answers, nobody waits, and stderr and the next prompt say since when the reading is old.
 
 1. On each machine, write the project folder into `~/.config/agents/config-db/shared`, one a line, then `record_sync.py run <folder>`.
 2. `record_sync.py check <folder>`: exit 0 means the same on both sides, compared line by line; it names how many lines stay here because they look like a key. The nightly job does it for every folder in `shared`.
+3. `record_sync.py run <folder>`, then `record_sync.py compare <folder>`: each open row by its id, as programs here see it and as it follows from the database alone. Exit 0 means the same.
+
+Another project of the profile needs only step 1. A folder that is not in `shared` works from its own files, as before.
 
 To end it, delete `shared`: the files are complete on every machine. `record_sync.py restore <folder> <empty folder>` proves the way back.
-An order of the human keeps its signature, so it counts only on the machine that heard him; others can read it.
+An order of the human keeps its signature, so it counts only on the machine that heard him; others can read it (`decision_ledger.py list`).
 
 ## What agents run
 

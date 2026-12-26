@@ -301,7 +301,7 @@ def compact_decisions(root: Path, dry: bool = False) -> dict:
 
 
 def _compact_decisions(root: Path, path: Path, dl, before: int, dry: bool) -> dict:
-    lines = [x for x in path.read_text(encoding="utf-8").split("\n") if x]
+    lines = dl.record_sync.lines(root, "decisions")
     state = dl.replay(root)
     t = now()
     keep_ids = set()
@@ -1071,16 +1071,17 @@ def _symptom_reads(log: Path) -> bool:
         ledgers = (AGENTS / "state" / "obligation-ledgers.txt").read_text().split("\n")
     except OSError:
         return False
+    import record_sync
     ob = None
     for ledger in filter(None, map(str.strip, ledgers)):
-        store = Path(ledger).with_name("obligations.jsonl")
+        root = Path(ledger).parent.parent
         try:
-            if str(log) not in store.read_text(encoding="utf-8"):
+            if not any(str(log) in line for line in record_sync.lines(root, "obligations")):
                 continue
         except OSError:
             continue
         ob = ob or _load("_obligations", "obligations.py")
-        if any(i.get("live_log") == str(log) and i["state"] == "open" for i in ob.store_state(store.parent.parent)[0].values()):
+        if any(i.get("live_log") == str(log) and i["state"] == "open" for i in ob.ours(ob.store_state(root)[0].values())):
             return True
     return False
 
@@ -1336,40 +1337,60 @@ def compact_obligations(root: Path, dry: bool = False) -> dict:
     if not path.is_file():
         return {}
     ob = _load("_obligations", "obligations.py")
+    import record_sync
     before = path.stat().st_size
-    with ob.store_lock(root):  # the lock store_add appends under, so no row lands mid-rewrite
-        lines = [x for x in path.read_text(encoding="utf-8").split("\n") if x]
-        items, overrides = ob.store_state(root)
-        t, out, gone = now(), [], []
+    with ob.store_lock(root), record_sync.others_held(root) as others:  # the lock store_add appends under, so no row lands mid-rewrite
+        lines = record_sync.lines(root, "obligations")
+        items, overrides = ob.store_state(root, others)
         open_before = {k: o["state"] for k, o in items.items() if o["state"] in ("open", "blocked")}
-        live = set(open_before) | {"#" + str(items[k].get("pr")) for k in open_before if items[k].get("pr")}
-        live |= {k for k, item in items.items() if item.get("source") == "symptom"}
-        live |= {r["id"] for r in overrides.values() if r.get("t") == "answer"}
-        live |= overrides_kept(overrides, t)
-        for line in lines:
-            try:
-                r = json.loads(line)
-            except ValueError:
-                out.append(line)  # never drop what cannot be read
-                continue
-            old = t - float(r.get("ts") or t) > OBLIGATION_WINDOW_D * DAY
-            if old and str(r.get("id", "")) not in live:
-                gone.append(line)
-            else:
-                out.append(line)
-        if not gone:
+        out, gone = _split(lines, items, overrides, now())
+        # Both files by one rule at one time: an open row of another machine whose close here went to the archive would open again.
+        stays = set(_split([row[2] for row in others], items, overrides, now())[0])
+        kept = [row for row in others if row[2] in stays]
+        if not gone and len(kept) == len(others):
             return {"bytes": before, "archived": 0}
         probe = Path(tempfile.mkdtemp(prefix=".obligations-probe.", dir=str(root / ".context")))  # own name
         (probe / ".context").mkdir()
         (probe / ".context" / "obligations.jsonl").write_text("".join(x + "\n" for x in out), encoding="utf-8")
-        after_items, _ = ob.store_state(probe)
+        after_items, _ = ob.store_state(probe, kept)
         shutil.rmtree(probe, ignore_errors=True)
         if {k: o["state"] for k, o in after_items.items() if o["state"] in ("open", "blocked")} != open_before:
             return {"bytes": before, "archived": 0, "skipped": "replay differs"}
         if not dry:
+            others[:] = kept
             archive_append(root, "obligations", "".join(x + "\n" for x in gone))
             atomic_file.write_text(path, "".join(x + "\n" for x in out), encoding="utf-8")
         return {"bytes": before, "archived": len(gone), "kept": len(out)}
+
+
+def _split(lines, items, overrides, t):
+    """(lines that stay, lines for the archive): older than the window, and about nothing that is still open."""
+    out, gone = [], []
+    live = {k for k, o in items.items() if o["state"] in ("open", "blocked")}
+    live |= {"#" + str(items[k].get("pr")) for k in live if items[k].get("pr")}
+    live |= {k for k, item in items.items() if item.get("source") == "symptom"}
+    live |= {r["id"] for r in overrides.values() if r.get("t") == "answer"}
+    live |= overrides_kept(overrides, t)
+    for line in lines:
+        try:
+            r = json.loads(line)
+        except ValueError:
+            out.append(line)  # never drop what cannot be read
+            continue
+        old = t - float(r.get("ts") or t) > OBLIGATION_WINDOW_D * DAY
+        if old and str(r.get("id", "")) not in live:
+            gone.append(line)
+        else:
+            out.append(line)
+    return out, gone
+
+
+def obligations_kept(rows):
+    """Of [(machine, place, line)] of a whole record, in the order written, what a cache needs: the same rule as the compaction."""
+    ob = _load("_obligations", "obligations.py")
+    items, overrides = ob.state_of(ob.placed([(machine, json.loads(line)) for machine, _, line in rows]))
+    stays = set(_split([row[2] for row in rows], items, overrides, now())[0])
+    return [row for row in rows if row[2] in stays]
 
 
 def overrides_kept(overrides: dict, t: float) -> set:

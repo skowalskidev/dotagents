@@ -90,6 +90,9 @@ import time
 import uuid
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import record_sync  # noqa: E402
+
 LOG = Path(os.environ.get("AGENT_OBLIGATION_EVENTS",
                           Path(__file__).resolve().parent.parent / "state" / "obligation-events.jsonl"))
 KINDS = ("landed", "ready", "merged", "deployed")
@@ -438,8 +441,8 @@ def holder(row, now):
 
 
 def held_rows(root, now):
-    """Every row with who has it now."""
-    return [{**r, 'owner': holder(r, now)} if 'quiet_until' in r else r for r in store_state(root)[0].values()]
+    """Every row this machine looks after, with who has it now."""
+    return [{**r, 'owner': holder(r, now)} if 'quiet_until' in r else r for r in ours(store_state(root)[0].values())]
 
 
 def _local(text):
@@ -512,11 +515,54 @@ def ledger_items(ledger_text, now=None, include_old=False, session=""):
     return out, old
 
 
-def store_rows(root):
+def store_rows(root, others=None):
+    """The rows of every machine (bin/record_sync.py load), a row of another one with its owner placed()."""
     try:
-        return [json.loads(x) for x in (Path(root) / STORE).read_text(encoding="utf-8").splitlines() if x.strip()]
+        return placed(record_sync.load(root, "obligations", others))
     except (OSError, ValueError):
         return []
+
+
+# What a machine writes down about its own messages. On another one it would hold back a list or an alert there.
+OWN_NOTES = ('overdue-alert', 'alert-refused', 'typed-list', 'after-merge-told', 'questions-read', 'outcome-list')
+
+
+def placed(pairs):
+    """The one place that says whose terminal a row means. `t17` of another machine is somebody else here, so it reads `t17@<machine>`, and
+    `t17@<this machine>` reads `t17`. `on_machine` names the machine that looks after the row; ours() leaves those out."""
+    if not any(machine for machine, _ in pairs):
+        return [row for _, row in pairs]
+    here, out = record_sync.me(), []
+    for machine, row in pairs:
+        if not machine:
+            out.append(row)
+            continue
+        if row.get('t') in OWN_NOTES:
+            continue
+        row['on_machine'] = machine
+        if row.get('from'):
+            row['from'] = at_machine(row['from'], machine, here)
+        for part in (row, row.get('changes'), row.get('parts')):
+            if isinstance(part, dict) and str(part.get('owner') or '').strip():
+                owner = part['owner'] = at_machine(part['owner'], machine, here)
+                part['on_machine'] = machine if owner_kind(owner) == 'simon' or '/' in owner or '@' in owner else ''
+        out.append(row)
+    return out
+
+
+def at_machine(name, machine, here):
+    """`t17` or `t17 export-page` with the machine it runs on; bare when that is this one. The human, and an address that names its machine, stay."""
+    name = str(name).strip()
+    bare = re.sub(rf'@{re.escape(here)}(?=\s|$)', '', name)
+    if bare != name or owner_kind(name) == 'simon' or '/' in name or re.search(r'@[\w.-]+(?=\s|$)', name):
+        return bare
+    first = re.match(r't\d\w*(?=\s|$)', name)
+    return f'{first[0]}@{machine}{name[first.end():]}' if first else f'{name}@{machine}'
+
+
+def ours(rows):
+    """The rows this machine looks after: its passes alert, close and hand over only these. `open --all` shows every one."""
+    return [r for r in rows if not r.get('on_machine')]
 
 
 STORE_LOCK_TRIES = 5
@@ -537,6 +583,7 @@ class store_lock:
 
     def __enter__(self):
         import fcntl
+        record_sync.fresh(self.path.parent.parent)  # before the lock: nobody waits for the network behind it
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.f = open(self.path, "a")
         try:
@@ -673,19 +720,11 @@ def capture_cancellation(root, sid, path, prompt):
                                          transcript=path, evidence=prompt.strip()))
 
 
-def poke_sync(root):
-    """The other machines get the new line from the background, when this folder is shared (bin/record_sync.py)."""
-    import record_sync
-    record_sync.poke(root)
-
-
 def append_locked(root, row):
     row = {'ts': _now(), **row}
     if row.get('t') == 'open':
         row = shaped(row)
-    with (Path(root) / STORE).open('a', encoding='utf-8') as stream:
-        stream.write(json.dumps(row) + '\n')
-    poke_sync(root)
+    record_sync.save(root, 'obligations', [json.dumps(row)])
     return row
 
 
@@ -1128,7 +1167,7 @@ def product_unplanned(root, repo, pr, branch):
     import monitoring_only
     if not branch or (monitoring_only.origin_slug(root) or '').lower() != repo.lower():
         raise ValueError('the PR branch and its repository must be known to tell that it has no plan')
-    rows = [json.loads(x) for x in (product_root(root) / STORE).read_text(encoding='utf-8').splitlines() if x.strip()]
+    rows = [row for _, row in record_sync.load(product_root(root), 'obligations')]
     if branch in fc.state(root)['branches'] or any(
             r.get('source') == 'product' and r.get('criteria') and r.get('repo', '').lower() == repo.lower()
             and (str(r.get('pr') or '') == str(pr) or r.get('branch') == branch) for r in rows):
@@ -1443,7 +1482,7 @@ def merge_orders(root):
 
 def merged_items(items, now, since):
     """One merged-PR row per number, merged since then: the row that carries the delivery read."""
-    return [i for i in items.values() if i.get('source')=='product' and not i.get('criteria') and i.get('landed_at')
+    return [i for i in ours(items.values()) if i.get('source')=='product' and not i.get('criteria') and i.get('landed_at')
             and i['landed_at']>=max(STEP_FROM,now-since)]
 
 
@@ -1564,7 +1603,7 @@ def after_merge_incidents(root, now):
             row=items.get(step_id(item['pr'],text))
             if not row or row['state']=='closed' and merge_only(row.get('evidence')):
                 missed.setdefault(item['pr'],item['landed_at'])
-    for row in items.values():
+    for row in ours(items.values()):
         if row.get('source')==AFTER_MERGE and row['state']=='open' and now>row['due']+WATCH_LATE_S:
             late.setdefault(row['pr'],row['due'])
     return [dict(id=f"{what}:#{number}",why=f"#{number} {what}",failed_at=at,detected_at=now)
@@ -1581,7 +1620,7 @@ def after_merge_tell(root, send, now):
     if now-last<AFTER_MERGE_GAP_S:
         return 0
     due=[]
-    for row in store_state(root)[0].values():
+    for row in ours(store_state(root)[0].values()):
         if row.get('source')==AFTER_MERGE and row['state']=='open' and now>=row['due']:
             due.append((row['id'],f"- {row['id']} | {row['item'][:160]}"))
         elif row.get('source')=='product' and row['state']=='open' and (row.get('delivery') or {}).get('watch'):
@@ -2151,7 +2190,7 @@ def registered_product_roots(deadline=None):
         if deadline is not None and time.monotonic()>=deadline:
             break
         root=Path(ledger).parent.parent
-        if root not in roots and any(r.get('source')=='product' for r in store_state(root)[0].values()):
+        if root not in roots and any(r.get('source')=='product' for r in ours(store_state(root)[0].values())):
             roots.add(root)
     return sorted(roots)
 
@@ -2339,7 +2378,7 @@ def observe_due_products(root, deadline):
     incidents=[]
     unknown=False
     due=[]
-    for item in store_state(root)[0].values():
+    for item in ours(store_state(root)[0].values()):
         if item.get('source')!='product' or not item.get('landed_at'):
             continue
         if not item.get('criteria'):
@@ -2538,10 +2577,14 @@ def product_units_inputs(root, merged_prs, since, now):
     return landings,features
 
 
-def store_state(root):
+def store_state(root, others=None):
     """id -> open item, after close/block/supersede rows. A close or block may name an id or a #N thread."""
+    return state_of(store_rows(root, others))
+
+
+def state_of(rows):
     items, overrides, report_threads = {}, {}, {}
-    for r in store_rows(root):
+    for r in rows:
         t = r.get("t")
         if t == "open":
             if pr_delivery_report(r):
@@ -2551,6 +2594,8 @@ def store_state(root):
                     previous["state"] = "superseded"
                 report_threads[key] = r["id"]
             before = items.get(r["id"]) or {}
+            if r.get('on_machine') and before and not before.get('on_machine') and before['state'] in ('open', 'blocked'):
+                continue  # another machine opened the same id: ours stays, with its alerts here
             items[r["id"]] = {**r, "state": "open", "since": r["ts"]}
             if before and before["state"] not in SETTLED:  # new words for the same id: its first deadline and how often it was put off stay
                 items[r["id"]].update({k: v for k, v in (("first_due", before.get("first_due") or before.get("due")), ("held", before.get("held"))) if v})
@@ -2565,10 +2610,12 @@ def store_state(root):
         elif t == 'shape':  # parts written down later: no progress, so its age and its alerts stay
             if r['id'] in items:
                 items[r['id']].update(r['parts'])
+                if r['parts'].get('owner'):
+                    take_owner(items[r['id']], r['parts'])
         elif t in ('recurrence', 'reowner', 'cancel') and items.get(r['id'], {}).get('source') == 'symptom':
             item = items[r['id']]
             if t == 'reowner':
-                item['owner'] = r['owner']
+                take_owner(item, r)
             elif t == 'cancel':
                 item.update(state='cancelled', cancellation=r, since=r['ts'])
             else:
@@ -2622,7 +2669,8 @@ def store_state(root):
             elif t=='product-landed':
                 item.update(landed_at=r['landed_at'],merge_sha=r.get('merge_sha'),due=r['landed_at']+3600*DUE_H['product'])
             elif t=='product-recovery':
-                item.update(criteria=r['criteria'],owner=r['owner'],recovered_at=r['ts'])
+                item.update(criteria=r['criteria'],recovered_at=r['ts'])
+                take_owner(item, r)
             elif t=='product-arm':
                 item.update(pr=r['pr'],head=r['head'],receipts=r['receipts'],proofs=r['proofs'],armed_at=r['ts'],checks=[],verified={},state='open')
             else:
@@ -2657,7 +2705,7 @@ def store_state(root):
                     continue  # whoever wrote it: a part of his message closes only with what its receipt shows (no_receipt)
                 if o.get('source') in ('symptom','product'):
                     if o['source']=='product' and t=='block' and r.get('owner'):
-                        o['owner']=r['owner']  # who watches it; its state still follows its deploy, smoke and watch
+                        take_owner(o, r)  # who watches it; its state still follows its deploy, smoke and watch
                     continue
                 if t == 'block' and o['state'] == 'superseded':
                     continue  # A waiting-state note cannot revive an older delivery report.
@@ -2671,6 +2719,8 @@ def store_state(root):
                     o['held_by'] = o.get('owner')
                 if t == "update":
                     o.update(r.get("changes", {}))
+                    if r.get('changes', {}).get('owner'):
+                        take_owner(o, r['changes'])
                     if 'due' in r.get('changes', {}): o.pop('quiet_until', None)  # a new time was named
                     o["since"] = r["ts"]
                     if o.get('next_check_at') is not None and 'next_check_at' not in r.get('changes', {}):
@@ -2690,7 +2740,7 @@ def store_state(root):
                     if o.get('quiet_until'):  # its own deadline waits as long
                         o['next_check_at'], o['due'] = o['quiet_until'], max(o['due'] or 0, o['quiet_until'])
                 if r.get("owner"):
-                    o["owner"] = r["owner"]
+                    take_owner(o, r)
             if t == "update" and target in overrides and overrides[target]["t"] == "update":
                 r = {**r, "changes": {**overrides[target].get("changes", {}), **r.get("changes", {})}}
             overrides[target] = r  # also a ledger thread, an order or a scheduled task: applied in collect()
@@ -2704,6 +2754,12 @@ def store_state(root):
         item.setdefault('evidence', None)  # Missing old metadata is unknown, not a completed result.
         item.setdefault('next_check_at', None)
     return items, overrides
+
+
+def take_owner(item, r):
+    item['owner'] = r['owner']
+    if 'on_machine' in r or 'on_machine' in item:
+        item['on_machine'] = r.get('on_machine', '')
 
 
 SETTLED = ('closed', 'withdrawn', 'superseded', 'cancelled', 'done', 'not-observed')   # the last is no work, never a pass
@@ -2900,7 +2956,7 @@ def settle_reports(root, now=None, terms=None):
     cut, a row somebody gave a next step, or a PR with an open merge order. A closing report ends with its worker when
     nothing_left() proves it."""
     now, rows, named, closed = _now(now), [], {}, 0
-    for row in store_state(root)[0].values():
+    for row in ours(store_state(root)[0].values()):
         if (row['state'] not in ('open', 'blocked') or row.get('source') != 'handoff' or row.get('after')
                 or owner_kind(row.get('owner')) == 'simon'):
             continue
@@ -3226,7 +3282,7 @@ def typed_daily(root, send, now=None):
         take_in(root)
         settle_parts(root, now=now)
         dropped = [r for kind in ('dropped', 'perhaps', 'waits') for r in dropped_parts(root, now, kind)] + closed_parts(root, now, last and last['ts'])
-        rows = sorted((r for r in store_state(root)[0].values() if r['state'] == 'open' and only_typed(r) and 'part' not in r and now - since(r) >= 86400),
+        rows = sorted((r for r in ours(store_state(root)[0].values()) if r['state'] == 'open' and only_typed(r) and 'part' not in r and now - since(r) >= 86400),
                       key=since, reverse=True)
         asked = asked_questions.daily(root, now)
         named = {r['id'] for r in dropped}
@@ -3355,11 +3411,13 @@ def owner_alive(owner, terminals):
     return None if not alive and not getattr(terminals, 'fresh', True) else alive
 
 
-def collect(root, ledger_text="", session="", now=None, include_old=False, complete=False, facts=None):
+def collect(root, ledger_text="", session="", now=None, include_old=False, complete=False, facts=None, everywhere=False):
     """Every open obligation as {id, source, owner, kind, item, next, age_min, status} where status is overdue,
-    waiting, worker, simon or blocked."""
+    waiting, worker, simon or blocked. `everywhere`: also those another machine looks after; only a list to read asks for them."""
     now = _now(now)
     items, overrides = store_state(root)
+    if not everywhere:
+        items = {r['id']: r for r in ours(items.values())}
     for o in items.values():
         if 'quiet_until' in o: o['owner'] = holder(o, now)
     rows, old = ledger_items(ledger_text, now, include_old, session) if ledger_text else ([], 0)
@@ -3411,6 +3469,8 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
         d['check_state'] = 'unknown' if d['evidence'] is None or d['next_check_at'] is None else 'no proof yet' if not d['evidence'] else 'proof linked'
         if d.get('due') and now >= d['due'] and d['source'] not in (*OWN_CLOCK, 'reply-watch') and owner_kind(d.get('owner')) != 'simon':
             status, d['late'] = 'overdue', 'past its deadline of ' + time.strftime('%d %b %H:%M', time.localtime(d['due']))
+        if status == 'overdue' and d.get('on_machine'):
+            status = 'worker'  # its own machine follows it up
         d["status"], d["kind"] = status, owner_kind(d.get("owner"))
         out.append(d)
         return d
@@ -5571,7 +5631,7 @@ def hook(payload):
     sid = payload.get("session_id") or ""
     if ev == 'UserPromptSubmit':
         payload = dict(payload, question_input_at=_now())
-        poke_sync(_root(payload.get('cwd')))
+        record_sync.poke(_root(payload.get('cwd')))
     if ev == "PostToolUse":
         return needs_post_tool(payload)
     if ev == "Stop" and os.environ.get("AGENT_ROLE") == "judge":
@@ -5818,6 +5878,8 @@ def prompt_context(payload):
                  + (f" | {r['late']}" if r.get('late') else '') + (f" | up: {r['up']}" if r.get('up') else '')) for r in handed_rows(snapshot)]
     inbox_note = ('WORKER INBOX: incomplete native history reads for ' + ', '.join(snapshot.inbox_missed)
                   + '; read their full available history and serve unanswered asks.') if getattr(snapshot, 'inbox_missed', None) else ''
+    if stale := record_sync.old(root):
+        findings.append(('records:' + hashlib.sha256(stale.encode()).hexdigest()[:10], stale))
     findings.extend(perhaps_note(root, sid))
     findings.extend(outcome_verification.pending_context(sid,os.environ.get("HC_TERMINAL_ID","")))
     if prior:
@@ -5897,7 +5959,7 @@ def record_counts(root, days=1, now=None):
     now = _now(now)
     items = store_state(root)[0]
     rows = [r for r in held_rows(root, now) if r['state'] in ('open', 'blocked')]
-    shut = [r for r in store_rows(root) if r.get('t') == 'close' and r['ts'] >= now - days * 86400]
+    shut = [r for r in ours(store_rows(root)) if r.get('t') == 'close' and r['ts'] >= now - days * 86400]
     dropped = {r['id'] for r in dropped_parts(root, now)}  # counted once, not as late too
     return {'no owner': sum(not str(r.get('owner') or '').strip() for r in rows), 'no deadline': sum(not r.get('due') for r in rows),
             'past deadline': sum(bool(r.get('due')) and now > r['due'] and owner_kind(r.get('owner')) != 'simon' and r['id'] not in dropped for r in rows),
@@ -5908,7 +5970,7 @@ def fill_records(root, now=None, dry=False):
     """Once, at the landing of 25 Dec 2026: old open rows get the parts they lack. The deadlines start at the landing and spread
     over a week, the newest first, so they do not all fall due together. A label nobody defined is left and counted."""
     now, out, n = _now(now), {'open': 0, 'owner': 0, 'deadline': 0, 'proof': 0, 'left': 0}, 0
-    rows = [r for r in store_state(root)[0].values() if r['state'] in ('open', 'blocked')]
+    rows = [r for r in ours(store_state(root)[0].values()) if r['state'] in ('open', 'blocked')]
     for row in sorted(rows, key=lambda r: -r['ts']):
         out['open'] += 1
         kind = row.get('source') or 'handoff'
@@ -6061,7 +6123,7 @@ def status(root, plan=None, session="", limit=STATUS_MAX):
         state = wd.read_plan(plan or wd.discover_plan(root))[2]
     except (ValueError, OSError, KeyError, TypeError):
         pass
-    obl, _ = collect(root, _ledger_text(root), session)
+    obl, _ = collect(root, _ledger_text(root), session, everywhere=True)
     owners = [s.get("owner", "") for s in state.get("sections", [])]
     terms = live_terminals() if any(owner_kind(o) == "worker" for o in owners) else None
     return status_rows(state, obl, terms, _repo_url(root))
@@ -6376,27 +6438,27 @@ def reconcile_replies(root, ledger, payload):
                 ledger_work = ledger_items(ledger, session=sid, include_old=True)[0]
                 work = [r for r in items.values() if r.get('session') == sid and r['state'] in ('open','blocked')]
                 work += ledger_work + decision_work + scheduled_work
-                with (Path(root) / STORE).open('a', encoding='utf-8') as stream:
-                    for ident, proof in evidence.items():
-                        if prefix + ident in overrides:
-                            continue
-                        ask = questions[ident]
-                        named_ask = (re.sub(re.escape(repo_url) + r'/pull/(\d+)\b', r'#\1', ask, flags=re.I)
-                                     if repo_url else ask)
-                        if not question_only(ask) and not listed_when_typed(items, sid, typed_at[ident], ask) and not any(
-                                row.get('item') == ask or _named(row, named_ask) for row in work):
-                            # A conversational answer is never a completion receipt for an untracked action.
-                            action_id = 'work-' + ident
-                            if action_id not in items:
-                                pr = PR_RE.search(ask)
-                                action = dict(t='open', ts=_now(), id=action_id, source='request', session=sid,
-                                              owner='orchestrator', item=ask, next=TYPED_NEXT,
-                                              pr=pr[1] if pr else '')
-                                stream.write(json.dumps(shaped(action)) + '\n')
-                        row = dict(t='answer', ts=_now(), id=ident, session=sid, evidence=proof)
-                        stream.write(json.dumps(row) + '\n')
-                        overrides[prefix + ident] = row
-                poke_sync(root)
+                new = []
+                for ident, proof in evidence.items():
+                    if prefix + ident in overrides:
+                        continue
+                    ask = questions[ident]
+                    named_ask = (re.sub(re.escape(repo_url) + r'/pull/(\d+)\b', r'#\1', ask, flags=re.I)
+                                 if repo_url else ask)
+                    if not question_only(ask) and not listed_when_typed(items, sid, typed_at[ident], ask) and not any(
+                            row.get('item') == ask or _named(row, named_ask) for row in work):
+                        # A conversational answer is never a completion receipt for an untracked action.
+                        action_id = 'work-' + ident
+                        if action_id not in items:
+                            pr = PR_RE.search(ask)
+                            action = dict(t='open', ts=_now(), id=action_id, source='request', session=sid,
+                                          owner='orchestrator', item=ask, next=TYPED_NEXT,
+                                          pr=pr[1] if pr else '')
+                            new.append(json.dumps(shaped(action)))
+                    row = dict(t='answer', ts=_now(), id=ident, session=sid, evidence=proof)
+                    new.append(json.dumps(row))
+                    overrides[prefix + ident] = row
+                record_sync.save(root, 'obligations', new)
     return eligible and all(prefix + x[3] in overrides for x in pending)
 
 
@@ -6515,7 +6577,7 @@ def to_read_again(root, now=None):
     """The messages to put to the model again: a day after the last try, at most three times. One that is too long never gets shorter, and one
     that is blocked comes back when its date is over."""
     now = _now(now)
-    return [r for r in store_state(root)[0].values() if date_over(r, now) and unread(r) and not str(r.get('unread')).startswith('longer') and r.get('again', 0) < READ_AGAIN
+    return [r for r in ours(store_state(root)[0].values()) if date_over(r, now) and unread(r) and not str(r.get('unread')).startswith('longer') and r.get('again', 0) < READ_AGAIN
             and now - max(r.get('tried_at', 0), r['source_message']['at']) >= DROPPED_S]
 
 
@@ -6627,7 +6689,7 @@ def settle_parts(root, sid='', now=None, max_bytes=None):
     and its owner is shown that reply. Returns how many it closed."""
     if sid and not any(r.get('tells') and r['session'] == sid for r in store_rows(root)):
         return 0  # most prompts: no second fold of the store
-    parts = [r for r in store_state(root)[0].values() if 'part' in r and r['state'] in ('open', 'blocked') and (not sid or r['session'] == sid)]
+    parts = [r for r in ours(store_state(root)[0].values()) if 'part' in r and r['state'] in ('open', 'blocked') and (not sid or r['session'] == sid)]
     ends, chats, done, rows = pr_ends(root, {r['pr'] for r in parts if r['pr']}) if not sid else {}, {}, 0, []
     for r in parts:
         state, ended = ends.get(r['pr'], ('', 0))
@@ -6688,14 +6750,14 @@ def closed_parts(root, now=None, since=0):
     close shows the same day."""
     since = since or _now(now) - DROPPED_S
     ends = {r['id']: r['ts'] for r in store_rows(root) if r.get('t') == 'close' and r.get('shows')}
-    return sorted((r for i, r in store_state(root)[0].items() if 'part' in r and r['state'] in ('closed', 'withdrawn') and ends.get(i, 0) >= since),
+    return sorted((r for r in ours(store_state(root)[0].values()) if 'part' in r and r['state'] in ('closed', 'withdrawn') and ends.get(r['id'], 0) >= since),
                   key=lambda r: (r['shows'] != NO_ASK, r['source_message']['at']))
 
 
 def older_asks(root):
     """How many asks he typed before the first message that was written down part by part are still open: the dropped number starts with
     that message, and these are read by hand."""
-    rows = store_state(root)[0].values()
+    rows = ours(store_state(root)[0].values())
     start = min((r['source_message']['at'] for r in rows if 'part' in r), default=0)
     return sum(r['state'] in ('open', 'blocked') and 'part' not in r and only_typed(r) and r['ts'] < start for r in rows)
 
@@ -7789,6 +7851,7 @@ def main(argv):
     st = sub.add_parser("stats")
     st.add_argument("ledgers", nargs="*", help="default: every ledger the hooks registered")
     a = ap.parse_args(argv)
+    record_sync.WAIT = a.cmd not in ('hook', 'prompt-context', 'context', 'event', 'chat-comment', 'answered-input')
     if a.cmd in ('product-plan','product-observe','product-smoke','product-watch','product-hold'):
         try:
             root = Path(a.root).resolve() if a.root else _root(None)
@@ -7981,7 +8044,7 @@ def main(argv):
     if a.cmd in ("open", "add", "close", "block"):
         root = _root(a.root, explicit=True)
         if a.cmd == "open":
-            rows, old = collect(root, _ledger_text(root), a.session, include_old=a.all)
+            rows, old = collect(root, _ledger_text(root), a.session, include_old=a.all, everywhere=True)
             print(json.dumps(rows, default=str) if a.json else render(rows, old))
             return 1 if any(r["status"] == "overdue" for r in rows) else 0
         if a.cmd == "add":

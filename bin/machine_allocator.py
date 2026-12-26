@@ -2667,9 +2667,8 @@ def merge_orders(root):
     None when the ledger is missing, unreadable or holds no line this machine can verify: that is not "no orders"."""
     try:
         import decision_ledger
-        with (Path(root) / decision_ledger.STORE).open(encoding='utf-8') as ledger:
-            if not ledger.read(1):
-                return None
+        if not decision_ledger.record_sync.lines(root, 'decisions'):
+            return None
         state = decision_ledger.replay(Path(root))
         return {str(d['pr']) for d in decision_ledger.ready(Path(root), state=state) if d.get('pr')} if state else None
     except Exception:  # noqa: BLE001 - any ledger failure means no merge-order signal
