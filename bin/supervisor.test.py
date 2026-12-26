@@ -406,6 +406,13 @@ class OverdueRowsAcrossRoots(Base):
         self.assertEqual(got['queue_check'],'isolated fixture')
         self.assertIn('supervisor-pass',(self.tmp/'pass-events.jsonl').read_text())
 
+    def test_a_log_that_cannot_be_written_stops_no_later_check(self):
+        import orchestrator_log
+        with mock.patch.object(orchestrator_log,'_append',side_effect=PermissionError('fixture')) as wrote:
+            got=self.passing(10100)
+        self.assertTrue(wrote.called)
+        self.assertEqual((got['asks'],got['queue_check']),('isolated fixture','isolated fixture'))
+
     def test_a_pass_that_finds_the_alerts_taken_leaves_the_row_to_the_one_that_holds_them(self):
         with mock.patch.object(sv,'pass_lock',side_effect=[contextlib.nullcontext(True),contextlib.nullcontext(False)]):
             got=self.passing(10100)

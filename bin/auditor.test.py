@@ -133,6 +133,21 @@ class ByItself(unittest.TestCase):
         self.steps("todo", "blocked", "todo", "todo", "todo", "todo")
         self.assertEqual(self.tick(5400), 2)
 
+    def test_an_open_row_that_leaves_the_plan_is_named_once_and_a_finished_one_is_not(self):
+        self.steps("todo", "doing", "done")
+        self.tick()
+        self.sections = self.sections[1:2]
+        self.assertEqual((self.tick(60), self.tick(120)), (0, 0), "no model is asked")
+        (_, text), = self.sent
+        self.assertIn("1 open row(s) left the plan without DONE: step 0.", text)
+        self.sections = [dict(self.sections[0], id="renamed")]
+        self.tick(180)
+        self.assertEqual(len(self.sent), 1, "the same row under another id is still there")
+        self.sections, aud_board = [], aud.dashboards()
+        with patch.object(aud, "dashboards", lambda: SimpleNamespace(read_plan=lambda p: ('Decisions: step 1, "drop it"', "", {"sections": []}))):
+            self.tick(240)
+        self.assertEqual(len(self.sent), 1, "his words stand in the plan")
+
     def test_what_github_and_the_plans_own_log_say_is_done_reaches_the_check(self):
         import ask_audit
         pr = lambda n, state, t, title: {"id": f"PR#{n}", "kind": "pr", "number": n, "state": state, "t": t, "text": f"{title}\nbody"}

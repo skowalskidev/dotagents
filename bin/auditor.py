@@ -242,8 +242,22 @@ def deliver(root, kept, send):
 CONFIG = Path.home() / ".agents"
 
 
+def shrunk(kept, state):
+    """Rows that were open at the last look and stand nowhere in the plan now: a plan gets smaller by DONE or by his words alone."""
+    open_now = {s["id"]: s["title"] for s in state["sections"] if s["status"] != "done"}
+    here = {s["id"] for s in state["sections"]} | {s["title"] for s in state["sections"]}
+    gone = [title for sid, title in kept.get("open", {}).items() if sid not in here and title not in here]
+    kept["open"] = open_now
+    return gone
+
+
 def look(path, root, kept, now, send):
     content, _, state = dashboards().read_plan(path)
+    gone = [title for title in shrunk(kept, state) if title not in content]  # a line in its Decisions that names the row and his words is enough
+    if gone:
+        log({"caller": "config" if Path(root).resolve() == CONFIG.resolve() else "orchestrator", "by": "itself", "plan": path.name, "skipped": f"{len(gone)} open rows gone"})
+        kept["waiting"].append(f"[from the plan check] {path.name}: {len(gone)} open row(s) left the plan without DONE: " + "; ".join(t[:120] for t in gone[:12])
+                               + ". Put each back, or write a line under Decisions with the row's title and Simon's own words that drop it, and name it to him.")
     moment = due(state, kept, now)
     if not moment:
         return

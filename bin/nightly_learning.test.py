@@ -64,6 +64,7 @@ def real_night_line():
 
 real_night_line()
 nl.database_night = lambda: "stub"  # the real one reaches the live databases
+real_online, nl.online_checks = nl.online_checks, lambda: "stub"  # it reads this host's chats
 real_refusals, nl.refusals = nl.refusals, lambda: "stub"  # the real one reads this host's event log
 nl.own_login = lambda: ("", "")  # a machine with one login: every source is read
 FAILS = []
@@ -91,6 +92,14 @@ def test_refused_commands_are_counted_each_night():
         said = real_refusals()
     check(said == "3 in a day, a-guard 2, b-guard 1" and asked.call_args.args == ("hook_block", NOW - DAY), f"refusals of a day: {said}")
     check(counted.call_args == mock.call("guard-refusals", refused=3, by={"a-guard": 2, "b-guard": 1}), f"one row a night: {counted.call_args}")
+    import ask_audit
+    runs = [dict(component="skills/meta-verify-best-most", cwd_project=".agents"), dict(component="skills/meta-verify-best-most", cwd_project="shop"),
+            dict(component="skills/other", cwd_project=".agents")]
+    typed = [{"text": t} for t in ("verify that online please", "/sk:meta-verify-best-most-popular-approaches-online", "is the shop online now?")]
+    with mock.patch.object(config_events, "query", return_value=runs), mock.patch.object(ask_audit, "read_chats", return_value=(typed, [])), \
+         mock.patch.object(orchestrator_log, "signal") as counted:
+        check(real_online() == "1 in a week, 2 asked for by him", "the config's own online checks beside his asks")
+    check(counted.call_args == mock.call("online-checks", ran=1, asked=2), f"one row a night: {counted.call_args}")
     with mock.patch.object(config_events, "update", side_effect=OSError):
         check(real_refusals() == "failed: OSError", "a log that cannot be read stops no night")
 

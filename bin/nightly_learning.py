@@ -1010,6 +1010,25 @@ def refusals() -> str:
         return f"failed: {type(exc).__name__}"
 
 
+ASKS_ONLINE = re.compile(r"meta-verify-best|\bverify\b.{0,25}\bonline\b|\b(?:look|check|search|research)\w*\b.{0,20}\bonline\b", re.I)
+
+
+def online_checks() -> str:
+    """How often the online check ran in a week beside how often he asked for it, so "not too often" can be read (KPIS.md lean)."""
+    try:
+        import ask_audit
+        import config_events
+        import orchestrator_log
+        since = now() - 7 * 86400
+        ran = [e for e in config_events.query("skill_run", since) if "meta-verify-best" in str(e.get("component"))
+               and str(e.get("cwd_project")) in ("agents", ".agents", AGENTS.name)]
+        asked = sum(1 for m in ask_audit.read_chats(str(AGENTS), since, now())[0] if ASKS_ONLINE.search(m["text"]))
+        orchestrator_log.signal("online-checks", ran=len(ran), asked=asked)
+        return f"{len(ran)} in a week, {asked} asked for by him"
+    except Exception as exc:  # noqa: BLE001 - side work never stops the learning run
+        return f"failed: {type(exc).__name__}"
+
+
 def day_kpi() -> str:
     """Yesterday's ten numbers per long chat, once a night at low priority (KPIS.md 10; bin/kpi.py day --record)."""
     try:
@@ -1111,6 +1130,7 @@ def run(trigger: str = "manual", catch_up: bool = False, dry_run: bool = False, 
         print(f"what Simon would notice: {noticed_kpi()}")
         print(f"orchestrator day: {orchestrator_kpi()}")
         print(f"commands the guards refused: {refusals()}")
+        print(f"online checks: {online_checks()}")
         print(f"ten numbers per long chat: {day_kpi()}")
         print(f"rules read in real work: {rules_kpi()}")
     return code

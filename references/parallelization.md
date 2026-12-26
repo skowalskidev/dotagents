@@ -1363,7 +1363,7 @@ and `--moment end` once, with what was built and checked as the evidence.
 **It also runs by itself** (`auditor.py tick`, started by `bin/supervisor.py` in the background on the home machine): `before` when 3
 or more steps that have not begun are new in a recorded plan, `end` once a day on a plan that changed. In a plan that never ends, such
 a batch counts as its own plan. The findings reach the plan's live Orchestrator as one message and hold nothing up; with nobody live
-they wait. **DO read `auditor.py report` for SKIPPED lines:** a check that could not run is named there, never counted as a pass.
+they wait. A plan gets smaller by DONE or by his words alone: an open row that is gone is named to its Orchestrator, without a model. **DO read `auditor.py report` for SKIPPED lines:** a check that could not run is named there, never counted as a pass.
 | Caller | Its plan |
 |---|---|
 | `orchestrator` | a dispatch plan over several workers, its own order included |

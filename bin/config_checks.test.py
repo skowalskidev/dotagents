@@ -179,6 +179,21 @@ class Acts(Case):
         with mock.patch.object(rules_reread, "behind", return_value=None):
             self.assertRaises(cc.Unknown, cc.agents)
 
+    def test_a_memory_that_is_only_true_tonight_is_named_and_judged_once(self):
+        import learning_durability
+        import nightly_learning
+        at = self.tmp / "login/projects/p/memory"
+        at.mkdir(parents=True)
+        (at / "MEMORY.md").write_text("only for tonight")
+        (at / "tonight.md").write_text("---\nname: x\n---\n\nuse the other login tonight")
+        (at / "lasting.md").write_text("answer him first")
+        asked = []
+        judge = lambda text: asked.append(text) or {**learning_durability.fallback(text), "lands": learning_durability.fallback(text)["class"] == "PERMANENT"}
+        with mock.patch.object(cc, "BIN", self.tmp / "config/bin"), mock.patch.object(nightly_learning, "own_login", return_value=("p", str(self.tmp / "login"))), \
+             mock.patch.object(learning_durability, "classify", judge):
+            first, second = cc.memories(), cc.memories()
+        self.assertEqual(([k for k, _ in first], second, len(asked)), (["memory tonight"], first, 2))
+
     def test_a_project_on_a_node_version_that_ends_gets_a_suggestion(self):
         import boundaries
         root = Path(self.enterContext(tempfile.TemporaryDirectory())) if hasattr(self, "enterContext") else Path(tempfile.mkdtemp())
@@ -271,7 +286,7 @@ class ListedCommands(Case):
         self.assertEqual({n: (c[1] or [None])[:2] for n, c in cc.CHECKS.items()}, {
             "parts": ["config_health.py", "open"], "stale-tasks": ["supervisor.py", "kpi"], "disk": [None],
             "timers": ["session-reaper.py", "timer-state"],
-            "current": ["settings_split.py", "version"], "leftovers": ["obligations.py", "dropped"], "roles": [None], "agents": [None], "node": [None], "night-run": ["nightly_learning.py", "status"],
+            "current": ["settings_split.py", "version"], "leftovers": ["obligations.py", "dropped"], "roles": [None], "agents": [None], "node": [None], "memories": [None], "night-run": ["nightly_learning.py", "status"],
             "outcomes": ["outcome_verification.py", "due"], "machines": ["machine_health.py", "status"],
             "landing": ["config_land_queue.py", "waiting"], "logins": ["login_ends.py", "list"], "database": ["config_db_setup.py", "check"], "refused": [None], "failed": [None], "keys": [None]})
         self.assertEqual({tuple(c) for _, _, c, _ in cc.REPAIRS}, {("config_db_setup.py", "update"), ("settings_split.py", "activate")})

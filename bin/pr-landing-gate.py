@@ -1319,6 +1319,12 @@ MONEY_FORMS = ("`Money: LTV:CAC <number, link>; revenue per user <number, link>`
                "a number (KPIS.md 7; skill ship-pr § The Money line)")
 
 
+def layout_only(patches):
+    """Files whose only change is layout (spaces, line breaks, quotes, trailing commas): a formatter ran over a file the work never touched."""
+    bare = lambda patch, sign: re.sub(r"[\s,;\"'`()]", "", "".join(x[1:] for x in patch.splitlines() if x.startswith(sign) and not x.startswith(sign * 3)))
+    return sorted(f for f, p in (patches or {}).items() if p and bare(p, "-") and bare(p, "-") == bare(p, "+"))
+
+
 def check_money(body, patches):
     """The money row: a PR that changes price, offer, paywall or upgrade holds one Money: line in one of two forms.
     The number a not-yet line is meant to move stands in its brackets, or is the PR's own Effect line."""
@@ -2711,6 +2717,8 @@ def main():
     missing = check_body(body, body_html, unresolved, modified, installed, head, native, changed,
                          args.design_board, carry_for(args.repo, args.pr, head), title, brief,
                          sensitive=result_required(created_at), review_carry=review_carry_for(head), patches=patches)
+    if tidied := layout_only(patches):
+        print(f"pr-landing-gate: note {args.repo}#{args.pr}: only the layout changed in {', '.join(tidied[:8])}: put back each file the work never touched", file=sys.stderr)
     if any(m.startswith("After-deploy check:") for m in missing):
         try:
             import obligations

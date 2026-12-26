@@ -409,7 +409,8 @@ def rows(missing):
     return {m.split(":", 1)[0] for m in missing}
 
 
-# The full body passes.
+# The full body passes, and without its phones line it does not.
+check("Small phones" in rows(gate.check_body(PASSING.replace(PHONES_OK, ""), HTML, 0)), "the gate never asked for the phones line")
 check(gate.check_body(PASSING, HTML, 0) == [], f"Passing body failed: {gate.check_body(PASSING, HTML, 0)}")
 
 # The comparison video's section sits directly above ## Screenshots; below it, or another section between, fails.
@@ -1787,6 +1788,8 @@ BADGE = ('<!-- codesmith:footer -->\n---\n<a href="https://dashboardbackend.blac
          'codesmith/proof-dark.svg"><img alt="Show it working" src="https://pr-comments-assets.blacksmith.sh/'
          'codesmith/proof-dark-3x.png" width="160"></picture></a>\n<!-- /codesmith:footer -->\n')
 check(gate.posted_images("## TLDR\nNo visible surface.\n" + BADGE) == 0, "a bot footer badge counted as a posted image")
+check(gate.layout_only({"a.ts": "@@ -1 +1,2 @@\n-foo('a', b)\n+foo(\n+  \"a\", b,)", "b.ts": "@@ -1 +1 @@\n-x = 1\n+x = 2", "c.ts": "@@ -0,0 +1 @@\n+new", "d.png": None}) == ["a.ts"],
+      "a file with a layout change alone is named, a real change and a new file are not")
 check(gate.check_phone_images("## TLDR\n" + BADGE) == [], "a bot footer badge owed a pr-evidence marker")
 check(gate.check_body(PASSING + "\n" + BADGE, HTML + '<img src="https://camo.githubusercontent.com/x" alt="Show it working">', 0) == [],
       f"a bot footer badge failed a passing body: {gate.check_body(PASSING + chr(10) + BADGE, HTML, 0)}")

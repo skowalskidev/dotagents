@@ -370,7 +370,8 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "An enabled cleanup timer that is not running is red; a Mac, a sleep order or no timer is skip; it only reads (bin/config_checks.test.py Timers).",
             "An empty, broken, late or failed answer of any check is unknown: it is shown with its reason, clears nothing, adds nothing and sends no count (bin/config_checks.test.py Readers, Runs, Counts).",
-            "It installs no timer and starts no model itself; what stands goes to `bin/config_repair.py`: the readings and the repairs it can start are pinned in a test, and a run with writes to the home folder and the repo forbidden by macOS still ends with exit 0 (ListedCommands).",
+            "A memory of the config's own login that is only true tonight or for one task is named, and each version of a file is judged one time (test_a_memory_that_is_only_true_tonight_is_named_and_judged_once).",
+            "It installs no timer; the one model call it may make is that judgement; what stands goes to `bin/config_repair.py`: the readings and the repairs it can start are pinned in a test, and a run with writes to the home folder and the repo forbidden by macOS still ends with exit 0 (ListedCommands).",
             "A known repair runs when the fault stands in a second reading, at most once in 6 h, and its check is read again; what still stands opens one row of open work, and the first good reading closes it (Acts).",
             "Refused actions of a chat open one row, which closes when each refused part ran there later or somebody closes it with proof, never by age (Acts).",
             "Each check has 25 s and all readings 50 s, a repair 120 s; two runs never overlap.",
@@ -1337,6 +1338,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Fetches a PR body, body_html and review threads through gh and checks every landing-gate row.",
         "criteria": [
             "Each full run leaves its result for that head in state/landing-gates.jsonl; a row that cannot be written changes no verdict (bin/pr-landing-gate.test.py).",
+            "A file whose only change is layout is named in a note and blocks nothing (layout_only).",
             "A key in the PR's added lines is a row naming the rule and the file, never the value; no merge order waives it, and without gitleaks the run prints a note (bin/pr-landing-gate.test.py).",
             "A Standard or Deep PR opened after result-format publication requires canonical reader lines naming a current or carried head and completed SHIP; an already-open PR gets a migration note. Money, access, stored-data and monitoring changes require Claude and OpenAI; missing, stale, empty, skipped, timed-out or open FIX results fail. An explicit provider outage requires two distinct independent readers on the other subscription (bin/pr-landing-gate.test.py).",
             "With Simon's merge order the count of review rounds prints WAIVED once every last read is SHIP on the current head; an open, missing or outdated read still holds the PR.",
@@ -2614,6 +2616,7 @@ CONTRACTS: dict[str, dict] = {
             "Refuses a text over 60,000 characters, so it reads a plan and never a transcript.",
             "Every look by itself sees the GitHub state of each pull request he or the plan names, never cut off, and the newest dated lines of the plan's own log, so finished work is not called missing (bin/auditor.test.py test_what_github_and_the_plans_own_log_say_is_done_reaches_the_check).",
             "Keeps every run, verdict and miss in state/auditor, outside the public repo; a miss is saved as a case that `cases` replays, and `report` counts runs, right, wrong, misses, time and tokens per caller. A record that cannot be written is named and the findings are still shown.",
+            "An open row that leaves a plan without DONE and without a line that names it is told to its Orchestrator once, with no model (test_an_open_row_that_leaves_the_plan_is_named_once_and_a_finished_one_is_not).",
             "tick runs by itself: before once 3 or more new steps stand in a plan and have not begun, end once a day on a plan that changed; findings go once to the plan's live Orchestrator and wait when nobody is live; a check that could not run shows as SKIPPED in report (bin/auditor.test.py ByItself).",
             "No hook or landing refuses work for a missing audit, and every approval, guard and judge stays, both judges on a config design included.",
         ],
@@ -3079,7 +3082,7 @@ CONTRACTS: dict[str, dict] = {
             "and --permission-prompts none, under caffeinate -i, ended by SIGINT at the time cap.",
             "session-line prints the newest morning summary once, or a STALE line when the job is installed and "
             "the last success is over 3 days old.",
-            "A launchd run counts the commands the guards refused in the last day, by guard, in one `guard-refusals` row.",
+            "A launchd run counts the commands the guards refused in the last day, by guard, in one `guard-refusals` row, and the week's online checks beside his own asks for one in `online-checks`.",
             "Writes only under state/, ~/Library/LaunchAgents and, on a remote machine, its own "
             "state/session-learning records; standard library only; keep "
             "bin/nightly_learning.test.py passing under /usr/bin/python3.",

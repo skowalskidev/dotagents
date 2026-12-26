@@ -48,7 +48,7 @@ STANDS_S, AGAIN_S, REPAIR_S, REFUSED_D = 3000, 6 * 3600, 120, 3
 NIGHT_LATE_H, FLEET_LATE_H, FLOOR = 36, 26, 0.15
 NODE_LIST = "https://raw.githubusercontent.com/nodejs/Release/main/schedule.json"
 SOON_D, QUARTER_D, SLOW_ROLE = 30, 90, 5
-NO_FAULT = {"machines", "refused", "leftovers", "roles", "node"}  # work for a person's lead or with rows of its own, nothing in the config to repair
+NO_FAULT = {"machines", "refused", "leftovers", "roles", "node", "memories"}  # work for a person's lead or with rows of its own, nothing in the config to repair
 
 
 class Unknown(Exception):
@@ -289,6 +289,33 @@ def node():
     return out
 
 
+def memories():
+    """A lasting memory of the config's own login that is only true tonight or for one task. Each version of a file is judged once."""
+    import learning_durability
+    import nightly_learning
+    folder, store = nightly_learning.own_login()[1] or str(Path.home() / ".claude"), BIN.parent / "state/config-checks/memories.json"
+    try:
+        kept = json.loads(store.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        kept = {}
+    seen, out = {}, []
+    for path in sorted(Path(folder).glob("projects/*/memory/*.md")):
+        when = path.stat().st_mtime
+        if path.name == "MEMORY.md" or time.time() - when > 14 * 86400:
+            continue
+        key = f"{path}@{when}"
+        if key not in kept:
+            text = re.sub(r"\A---\n.*?\n---\n", "", path.read_text(encoding="utf-8", errors="replace"), flags=re.S).strip()
+            row = learning_durability.classify(text[:3000])
+            kept[key] = "" if row["lands"] else row["class"]
+        seen[key] = kept[key]
+        if kept[key]:
+            out.append((f"memory {path.stem}", f"{path.name} is saved as a lasting memory and is {kept[key]}: delete it, or write the lasting rule behind it"))
+    store.parent.mkdir(parents=True, exist_ok=True)
+    atomic_file.write_text(store, json.dumps(seen))
+    return out
+
+
 def disk():
     here = Path.home()
     use = shutil.disk_usage(here)
@@ -310,6 +337,7 @@ CHECKS = {
     "timers": ("each", ["session-reaper.py", "timer-state"], stopped_timer, (0,)),
     "agents": ("each", None, agents, ()),
     "node": ("home", None, node, ()),
+    "memories": ("home", None, memories, ()),
     "current": ("each", ["settings_split.py", "version"], current, (0,)),
     "night-run": ("home", ["nightly_learning.py", "status"], night_run, (0,)),
     "outcomes": ("home", ["outcome_verification.py", "due"], past_outcomes, (0, 1)),
