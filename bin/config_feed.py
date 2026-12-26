@@ -2,6 +2,8 @@
 """What the config measures about itself also goes to its database, for the profile this config belongs to. Counts and results only, but for
 messages between agents, whose text goes along when the profile is on in bin/item_sync.py and the text names no other profile's work.
 
+  config_feed.py talk         messages between agents for each finished row, yesterday
+  config_feed.py decisions [n]  n random decisions of the last day with their folder and source, for the nightly reader
   config_feed.py days [n]     the ten KPIs of the last n recorded days (default 1) as kpi_reading rows `kpi<n>.<name>`
   config_feed.py week         yesterday's ten KPIs beside the seven days before, from the record on this machine
 
@@ -101,6 +103,35 @@ def week(rows=None):
     return out
 
 
+def talk():
+    """Yesterday's messages between agents for each finished row, kept as kpi_reading `messages.per_finished`."""
+    import agent_door
+    sent, ended = agent_door.per_finished()
+    if sent is None or not ended:
+        return "messages per finished row: unread"
+    later("add", "kpi_reading", {"kpi": "messages.per_finished", "value": f"{sent / ended:.2f}", "cases": str(ended),
+                                 "measured_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+    return f"{sent} messages between agents for {ended} finished rows: {sent / ended:.1f} each"
+
+
+def decisions(n=10, now=None):
+    """N random decisions of the last day, by the ledger that holds them: what a fresh reader compares with their source."""
+    import random
+    import agent_door
+    import decision_ledger
+    import obligations
+    since, found = (now or time.time()) - 86400, []
+    for root in map(str, obligations.store_roots()):
+        try:
+            for ident, row in decision_ledger.replay(Path(root)).items():
+                at = row.get("ts") or row.get("at") or 0
+                if (agent_door._at(at) if isinstance(at, str) else float(at)) >= since:
+                    found.append((root, ident, " ".join(str(row.get("quote") or "").split())[:300], str(row.get("source_message") or row.get("session") or "")))
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return random.sample(found, min(n, len(found)))
+
+
 def week_line(rows=None):
     import kpi
     got = week(rows)
@@ -117,6 +148,13 @@ def main(argv=None):
         return 0
     if argv == ["week"]:
         print(week_line())
+        return 0
+    if argv == ["talk"]:
+        print(talk())
+        return 0
+    if argv[:1] == ["decisions"]:
+        for root, ident, quote, source in decisions(int(argv[1]) if argv[1:] else 10):
+            print(f"{ident} | {root} | from {source or 'NO SOURCE'} | {quote}")
         return 0
     print(__doc__)
     return 2

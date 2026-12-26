@@ -46,7 +46,9 @@ EACH_S, ALL_S, TURN = 25, 50, "config-checks"
 KEEP_CHANGES, SHOWN = 2000, 5
 STANDS_S, AGAIN_S, REPAIR_S, REFUSED_D = 3000, 6 * 3600, 120, 3
 NIGHT_LATE_H, FLEET_LATE_H, FLOOR = 36, 26, 0.15
-SOON_D, QUARTER_D = 30, 90
+NODE_LIST = "https://raw.githubusercontent.com/nodejs/Release/main/schedule.json"
+SOON_D, QUARTER_D, SLOW_ROLE = 30, 90, 5
+NO_FAULT = {"machines", "refused", "leftovers", "roles", "node"}  # work for a person's lead or with rows of its own, nothing in the config to repair
 
 
 class Unknown(Exception):
@@ -99,6 +101,25 @@ def broken_parts(text):
 def stale_tasks(text):
     items, _ = need(data(text, dict), "items", "ts")
     return [(i["task"], f"background task {i['task']} is stale for {i['age_min'] / 60:.0f} h") for i in items]
+
+
+def leftovers(text):
+    """`obligations.py dropped`: parts of his messages with no living owner, or a day without movement. The nightly run gives each an owner."""
+    found = re.search(r"^parts without an owner or movement: (\d+)$", text, re.M)
+    if not found:
+        raise Unknown("no count of the parts nobody holds")
+    n = int(found[1])
+    return [("leftovers", f"{n} parts of his messages have no living owner or did not move for a day")] if n else []
+
+
+def roles():
+    """A role that answers late: its next item belongs to somebody else (python3 bin/work_queue.py check names who has room)."""
+    import work_queue
+    got, _, unread = work_queue.role_counts(24)
+    if unread:
+        raise Unknown(unread[0])
+    return [(f"role {who.split()[0]}", f"{who.split()[0]} answered {r['slow']} of {r['messages']} messages late, {r['unanswered']} still wait: give its next item to another")
+            for who, r in got.items() if r["slow"] >= SLOW_ROLE]
 
 
 def night_run(text):
@@ -218,6 +239,18 @@ KEYS = (".config/agents/**/*.key", ".config/agents/**/*.pem", ".config/agents/**
         ".claude*/.credentials.json", ".codex*/auth.json", ".config/gh/hosts.yml", ".aws/credentials", ".ssh/id_*")
 
 
+def backup():
+    """Asked at home every hour: the once-an-hour database check often runs on a machine that keeps no backups, and skips it there."""
+    import config_db as db
+    import config_db_setup as setup
+    with contextlib.suppress(OSError, ValueError, KeyError):
+        profile = db.profile_here(str(BIN.parent))
+        old = setup.backups(profile)
+        age = (now() - old[-1].stat().st_mtime) / 3600 if old else None
+        return [] if age is not None and age * 3600 < setup.BACKUP_FRESH_S else [("backup", "no backup of the database" if age is None else f"the newest database backup is {age:.0f} h old")]
+    raise Skip("no config database for this folder's profile")
+
+
 def keys():
     """Key files another account of this machine may read, by name and rights; no file is opened."""
     out = []
@@ -227,6 +260,44 @@ def keys():
             if path.is_file() and path.suffix != ".pub" and mode & 0o077:
                 name = str(path.relative_to(Path.home()))
                 out.append((name, f"others on this machine may read {name} ({mode & 0o777:o}): chmod 600"))
+    return out
+
+
+def agents():
+    """An agent that worked for over ten minutes on text older than what landed. An idle one is no fault: it reads the change at its next prompt."""
+    import rules_reread
+    got = rules_reread.behind()
+    if got is None:
+        raise Unknown("the records of the live agents can't be read")
+    said = subprocess.run(["git", "-C", str(BIN.parent), "reflog", "-1", "--format=%ct"], capture_output=True, text=True, timeout=20).stdout.strip()
+    came = float(said) if said.isdigit() else 0  # when this checkout got its newest commit
+    return [(f"agent {a['terminal'] or a['pid']}", f"{a['terminal'] or a['pid']} worked {(a['seen'] - came) / 60:.0f} minutes on older rules: "
+             "bin/rules_reread.py should have shown it the changed lines") for a in got["agents"] if a["behind"] and a["seen"] - came > 600]
+
+
+def node():
+    """A personal project pinned to a Node version that gets no security fixes any more, or stops getting them within 90 days."""
+    import boundaries
+    memory, now = BIN.parent / "state/config-checks/node-schedule.json", time.time()
+    if not memory.exists() or now - memory.stat().st_mtime > 7 * 86400:
+        import urllib.request
+        with contextlib.suppress(OSError, ValueError):  # no network: last week's list does
+            with urllib.request.urlopen(NODE_LIST, timeout=15) as page:
+                found = json.loads(page.read())
+            if found["v24"]["end"]:
+                memory.parent.mkdir(parents=True, exist_ok=True)
+                atomic_file.write_text(memory, json.dumps(found))
+    if not memory.exists():
+        raise Unknown("the list of Node versions was never read")
+    table, out = json.loads(memory.read_text(encoding="utf-8")), []
+    for pin in sorted({p for name in (".nvmrc", ".node-version") for p in Path.home().glob(f"dev/*/{name}")}):
+        got, side = re.match(r"v?(\d+)", pin.read_text(encoding="utf-8").strip()), boundaries.folder_profile(str(pin.parent))
+        if not got or not side or boundaries.profiles()[side]["class"] != "personal":
+            continue
+        end = table.get(f"v{got[1]}", {}).get("end")
+        if end and time.mktime(time.strptime(end, "%Y-%m-%d")) - now < QUARTER_D * 86400:
+            best = max((v for v in table.items() if v[1].get("lts", "9") <= time.strftime("%Y-%m-%d")), key=lambda v: v[1]["end"])[0]
+            out.append((f"node {pin.parent.name}", f"{pin.parent.name} uses Node {got[1]}, which gets no security fixes after {end}: suggest {best[1:]}"))
     return out
 
 
@@ -249,9 +320,14 @@ CHECKS = {
     "refused": ("each", None, refused, ()),
     "logins": ("each", ["login_ends.py", "list", "--json"], logins, (0, 1)),
     "timers": ("each", ["session-reaper.py", "timer-state"], stopped_timer, (0,)),
+    "agents": ("each", None, agents, ()),
+    "node": ("home", None, node, ()),
     "current": ("each", ["settings_split.py", "version"], current, (0,)),
     "night-run": ("home", ["nightly_learning.py", "status"], night_run, (0,)),
     "outcomes": ("home", ["outcome_verification.py", "due"], past_outcomes, (0, 1)),
+    "leftovers": ("home", ["obligations.py", "dropped"], leftovers, (0,)),
+    "roles": ("home", None, roles, ()),
+    "backup": ("home", None, backup, ()),
     "machines": ("home", ["machine_health.py", "status"], fleet, (0,)),
     "landing": ("home", ["config_land_queue.py", "waiting", "--json"], landing, (0,)),
     "database": ("once", ["config_db_setup.py", "check"], database, (0, 1)),
@@ -262,6 +338,7 @@ CHECKS = {
 REPAIRS = [
     ("database", r"backup is under 26 h old", ["config_db_setup.py", "backup"], False),
     ("database", r"the database is what the SQL files make", ["config_db_setup.py", "update"], True),  # it makes a backup each time, and only 7 are kept
+    ("backup", r"backup", ["config_db_setup.py", "backup"], False),
     ("current", r"commits behind", ["settings_split.py", "activate"], False),
 ]
 RAN_LATER = "each refused part ran later"
@@ -413,6 +490,22 @@ def rows_of_work(after, at):
     return opened, closed
 
 
+def hand_over(after, at):
+    """What still stands goes into the one repair queue of all machines, and leaves it with the first good reading (bin/config_repair.py)."""
+    import config_repair
+    seen = f"{machine()}: "
+    was = {name: set(keys) for name, keys in config_repair.read("handed", {}).items()}
+    for name, row in after.items():
+        if name in NO_FAULT or row["state"] not in ("ok", "red"):
+            continue
+        stands = {k: x["text"] for k, x in row["found"].items() if x["since"] <= at - STANDS_S}
+        for key in was.get(name, set()) - set(row["found"]):
+            config_repair.gone(f"{name}-{key}", f"config_checks.py read it good on {time.strftime('%d %b %H:%M', time.localtime(at))}", seen)
+        put = {k for k, text in stands.items() if config_repair.fault(f"{name}-{k}", seen + text)}
+        was[name] = put | (was.get(name, set()) & set(row["found"]))
+    config_repair.write("handed", {k: sorted(v) for k, v in was.items()})
+
+
 def send_counts(before, after, at):
     """A changed or day-old count goes to the database; an unknown one never does."""
     for name, row in after.items():
@@ -472,6 +565,12 @@ def run():
                 orchestrator_log.signal("config-repair", repairs=len(ran), failed=sum(code != 0 for _, code in ran), opened=opened, closed=closed)
         if base:
             send_counts(before, after, at)
+            with contextlib.suppress(Exception):
+                if not os.environ.get("AGENT_CHECKS_NOW"):  # a test never writes into the real queue
+                    hand_over(after, at)
+                if after["night-run"]["state"] != "skip" and not os.environ.get("AGENT_CHECKS_NOW"):  # the home machine only
+                    subprocess.Popen(["nice", "-n", "15", sys.executable, str(BIN / "config_repair.py"), "work"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, start_new_session=True, cwd=str(BIN.parent))
         if fence is not None:
             told = ", ".join(f"{n} {after[n]['state']} {len(after[n]['found'])}" for n in once)
             ask_database("do", "turn_end", name=TURN, fence=str(fence), result=told, next_in="55 minutes")

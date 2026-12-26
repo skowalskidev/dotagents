@@ -1,0 +1,439 @@
+#!/usr/bin/env python3
+"""The config repairs and improves itself: one queue of faults for all machines, one trial at a time, and a brake.
+
+  config_repair.py fault <key> <what is wrong> [--known]   put a fault into the queue; the same key is one row until it is closed
+  config_repair.py work [--dry-run]                        one pass (the hourly check calls it): start the repair of one fault, if it may
+  config_repair.py trial start <trials/name.json>          begin a trial: its question, its measure, its end and the way back
+  config_repair.py trial verdict                           end the trial that is due: kept, or taken back by a revert that lands
+  config_repair.py brake                                   exit 1 and the reason when only repairs may land
+  config_repair.py numbers                                 faults open, repaired, tried twice, hours to repair, plan room used
+
+The queue is `task` rows of area `config-repair` in the config database (title = the key). Scripts come first: bin/config_checks.py repairs what
+has a known safe repair, and only what still stands reaches this queue. A model starts for one fault at a time, on the home machine, when
+  1. the first week of watching is over (state/config-repair/begun; until then each pass only writes down what it would have started),
+  2. no meter of this login is at its stop, and the repairs of the last 7 days used under 5 % of a week together,
+  3. the fault was not tried twice. Two tries that failed give it to the config lead.
+It lands nothing: a repair in files is a finished branch, which the nightly run or the next session lands through its own checks
+(bin/nightly_landing.py). It never touches approvals, money, access, production, its own limits or running work, and posts nowhere.
+
+Brake: two changes taken back within 7 days (a revert on main, or a trial that harmed a KPI), or the settling week after a rebuild
+(state/config-repair/settling holds its end), leave repairs only: no trial starts, and the nightly run is told. A human's order is not held.
+A trial file: {"question", "measure": "kpi2.quality", "better": "lower|higher", "days": 7, "cases": 3, "commit": "<sha>", "back": "revert"}.
+It is kept only when its measure got better and no KPI got worse past its target. Too few readings: once the same time again, then taken back.
+Seams for tests: CONFIG_REPAIR_STATE, CONFIG_REPAIR_NOW.
+"""
+# mainstream: the error budget policy, https://sre.google/workbook/error-budget-policy/ ; one controller loop per job, https://kubernetes.io/docs/concepts/architecture/controller/
+import argparse
+import contextlib
+import datetime as dt
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import statistics
+import subprocess
+import sys
+import time
+import uuid
+
+BIN = Path(__file__).resolve().parent
+sys.path.insert(0, str(BIN))
+import atomic_file  # noqa: E402
+
+AREA = "config-repair"
+SPACE = uuid.UUID("c0a1f0c8-9d9b-4b0e-8a3e-6f1f4f5b2d10")
+DAY, WATCH_D, WEEK_ROOM, TRIES, RUN_S, AGAIN = 86400, 7, 5.0, 2, 2700, "2 hours"
+HARMS, HARM_D = 2, 7
+FIELDS = {"question", "measure", "better", "days", "cases", "commit", "back"}
+
+
+class Stop(ValueError):
+    pass
+
+
+def now():
+    return float(os.environ.get("CONFIG_REPAIR_NOW") or time.time())
+
+
+def state():
+    return Path(os.environ.get("CONFIG_REPAIR_STATE") or BIN.parent / "state" / "config-repair")
+
+
+def read(name, empty):
+    try:
+        return json.loads((state() / name).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return empty
+
+
+def write(name, value):
+    state().mkdir(parents=True, exist_ok=True, mode=0o700)
+    atomic_file.write_text(state() / name, json.dumps(value, ensure_ascii=False, indent=1), mode=0o600)
+
+
+def log(**row):
+    state().mkdir(parents=True, exist_ok=True, mode=0o700)
+    with open(os.open(state() / "runs.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as out:
+        out.write(json.dumps({"at": now(), **row}, ensure_ascii=False) + "\n")
+
+
+def runs(days):
+    try:
+        rows = [json.loads(x) for x in (state() / "runs.jsonl").read_text(encoding="utf-8").splitlines() if x.strip()]
+    except (OSError, ValueError):
+        return []
+    return [r for r in rows if r["at"] >= now() - days * DAY]
+
+
+def ask(verb, what, **values):
+    """(exit code, answer) of the database of the profile this config belongs to."""
+    import config_db as db
+    try:
+        return db.run(verb, what, values, limit=500, cwd=str(BIN.parent))
+    except (db.Away, db.Wrong, db.Refused, KeyError, OSError) as why:
+        return 75, {"away": str(why)}
+
+
+# ------------------------------------------------------------------ the queue
+def slug(key):
+    return re.sub(r"[^a-z0-9]+", "-", key.lower()).strip("-")[:120]
+
+
+def rows(**where):
+    code, got = ask("read", "task", area=AREA, **where)
+    return got["rows"] if not code else None
+
+
+def fault(key, text, known=False, priority=3):
+    """The id of the row of this fault, new or old; None while there is no database (bin/config_checks.py keeps its own row then)."""
+    key = slug(key)
+    had = rows(title=key)
+    if had is None:
+        return None
+    for row in had:
+        if row["status"] not in ("done", "dropped") or row["status"] == "dropped" and age_h(row["finished_at"]) < HARM_D * 24:
+            return row["id"]  # one that two tries did not repair is not tried again for a week: its work row has an owner
+    ident = str(uuid.uuid5(SPACE, f"{key}#{len(had)}"))  # the same on every machine, so two that see it at once make one row
+    code, got = ask("do", "task_add", id=ident, title=key, body=text[:4000], area=AREA, priority=str(1 if had else 2 if known else priority), needs="{claude}")
+    if code and "CF004" not in str(got):
+        return None
+    if had:
+        log(what="came back", key=key, times=len(had))
+    return ident
+
+
+def end(row, outcome, status="done"):
+    """Take the row and end it in one go; False when another holds it."""
+    code, got = ask("do", "task_claim", id=row["id"], area=AREA, lease="5 minutes")
+    if code or not got["rows"]:
+        return False
+    return not ask("do", "task_finish", id=row["id"], attempt=str(got["rows"][0]["attempt"]), outcome=outcome[:600], status=status)[0]
+
+
+def gone(key, shown, seen_by=""):
+    """The reading is good again: the fault's row ends, whoever repaired it. A row of another machine ends by that machine's reading."""
+    for row in rows(title=slug(key), status="open") or []:
+        if row["body"].startswith(seen_by) and end(row, shown):
+            log(what="repaired", key=row["title"], hours=round(age_h(row["created_at"]), 1))
+
+
+def at_epoch(text):
+    text = re.sub(r"\.\d+", "", str(text)).replace("Z", "+00:00")
+    return dt.datetime.fromisoformat(re.sub(r"([+-]\d\d)$", r"\1:00", text)).timestamp()
+
+
+def age_h(text):
+    return max(0.0, (now() - at_epoch(text)) / 3600)
+
+
+# ------------------------------------------------------------------ the brake
+def reverts(days=HARM_D):
+    done = subprocess.run(["git", "-C", str(BIN.parent), "log", "--first-parent", f"--since={int(now() - days * DAY)}", "--format=%h %s", "origin/main"],
+                          capture_output=True, text=True, timeout=20)
+    if done.returncode:
+        raise Stop("main cannot be read: " + done.stderr.strip()[-200:])
+    return [line for line in done.stdout.splitlines() if re.match(r"\w+ (?:revert\b|Revert \")", line)]
+
+
+def brake():
+    """Why only repairs may land now, or ''. Unknown brakes: a change that nobody can judge is no improvement."""
+    until = read("settling", 0)
+    if now() < until:
+        return f"settling until {time.strftime('%d %b %H:%M', time.localtime(until))}: repairs only"
+    try:
+        harmed = reverts() + [r["key"] for r in runs(HARM_D) if r.get("what") == "trial taken back" and r.get("harm")]
+    except (Stop, OSError, subprocess.SubprocessError) as why:
+        return f"unread: {why}"
+    return f"{len(harmed)} changes were taken back in {HARM_D} days: repairs only until fewer than {HARMS} are left" if len(harmed) >= HARMS else ""
+
+
+# ------------------------------------------------------------------ one repair
+PROMPT = """You repair ONE fault of the agent config. No person is at the keyboard and nothing may ask one a question.
+
+Fault `{key}`, open for {hours:.0f} h, try {attempt} of {tries}:
+{text}
+
+1. Find the cause: the check that names it is `bin/config_checks.py` (or the event it quotes). Read what it reads. Write the cause down first.
+2. No cause after 20 minutes, or the repair is one of these: approvals, money, access, production, a guard, permissions, settings, the landing
+   path, this program's own limits, another session's running work. Then change nothing and say so in the result.
+3. Otherwise the smallest repair at its source: through `/sk:agent-config-update` in its own worktree `config-update/repair-{slug}`, the test of
+   the part you touched once, then commit with its receipts and stop there. DON'T land, queue or push it: the nightly run or the next session does.
+   A repair that only needs a command (a stopped job, a full folder of ours) needs no branch.
+4. Read the check again. A check you did not see turn good is not repaired; a finished branch is "branch ready".
+Write {result} as JSON and stop: {{"status": "repaired" | "branch ready" | "not repaired", "cause": "<one line>", "shown": "<what shows it: commit and the reading>"}}
+"""
+
+
+def used_room(days=7):
+    """Percent of a week that the repairs of these days used, at most: another session's use in the same minutes counts too."""
+    return sum(max(0.0, r.get("room", 0.0)) for r in runs(days) if r.get("what") == "try")
+
+
+def meter():
+    """(why it is at its stop or cannot be read, percent of the week used)."""
+    import quota_resume as quota
+    windows = quota.claude_windows()
+    stop = quota.soft_stop("claude", windows)
+    week = (windows.get("seven_day") or {}).get("pct")
+    if stop:
+        return f"{stop[0]} is at {stop[1]:.0f} %", week
+    return ("" if week is not None else "the meter cannot be read"), week
+
+
+def may_start():
+    """Why no repair may start now, or ''."""
+    import config_home
+    if not config_home.is_home()[0]:
+        return "the home machine repairs"
+    begun = read("begun", 0)
+    if not begun:
+        begun = now()
+        write("begun", begun)
+    why, _ = meter()
+    if why:
+        return why
+    if used_room() >= WEEK_ROOM:
+        return f"the repairs of 7 days used {used_room():.1f} % of a week"
+    if now() < begun + WATCH_D * DAY:
+        return f"watching until {time.strftime('%d %b', time.localtime(begun + WATCH_D * DAY))}"
+    return ""
+
+
+def start_agent(prompt, folder):
+    import nightly_learning as night
+    env = {**os.environ, "AGENT_DELEGATED_WORKER": "1", "AGENT_NIGHTLY_LEARNING": "1", "PATH": night.PATH}
+    with (folder / "agent.log").open("w") as out:
+        proc = subprocess.Popen(night.agent_command(prompt), cwd=str(BIN.parent), env=env, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            return proc.wait(timeout=RUN_S)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGTERM)
+            return proc.wait()
+
+
+def work(dry=False, start=start_agent):
+    """One line that says what this pass did."""
+    waiting = []
+    for row in rows(status="open") or []:
+        if row["attempt"] < TRIES:
+            waiting.append(row)
+        elif end(row, f"{TRIES} tries did not repair it", "dropped"):
+            log(what="given up", key=row["title"])
+            import obligations
+            obligations.store_add(BIN.parent, {"t": "open", "id": f"repair-{row['title'][:80]}", "source": "config-repair", "owner": "config", "pr": "",
+                                               "item": f"{TRIES} tries did not repair: {row['body']}"[:600], "next": "find the cause; what was tried stands in state/config-repair/runs"})
+    if not waiting:
+        return "no fault waits"
+    why = may_start()
+    first = min(waiting, key=lambda r: (r["priority"], r["created_at"]))
+    if why or dry:
+        if why.startswith("watching"):
+            log(what="would start", key=first["title"])
+        return f"{len(waiting)} faults wait, first {first['title']}: {why or 'may start'}"
+    import config_rooms
+    code, got = config_rooms.take("claude", area=AREA, lease="1 hour", cwd=str(BIN.parent))
+    if code:
+        return f"{len(waiting)} faults wait: {got.get('why') or got}"
+    task = got["task"]
+    folder = state() / "runs" / f"{time.strftime('%Y%m%dT%H%M%S')}-{slug(task['title'])[:40]}-{task['attempt']}"
+    folder.mkdir(parents=True, mode=0o700)
+    prompt, result = folder / "prompt.md", folder / "result.json"
+    prompt.write_text(PROMPT.format(key=task["title"], hours=age_h(task["created_at"]), attempt=task["attempt"], tries=TRIES, text=task["body"], slug=slug(task["title"])[:40], result=result))
+    before = meter()[1] or 0
+    start(prompt, folder)
+    said = {}
+    with contextlib.suppress(OSError, ValueError):
+        said = json.loads(result.read_text(encoding="utf-8"))
+    done = said.get("status") == "repaired"
+    log(what="try", key=task["title"], attempt=task["attempt"], result=said.get("status", "no result"), room=round((meter()[1] or before) - before, 1), cause=str(said.get("cause", ""))[:300])
+    if done:
+        ask("do", "task_finish", id=task["id"], attempt=str(task["attempt"]), outcome=f"{said.get('cause', '')}; {said.get('shown', '')}"[:600])
+    else:
+        ask("do", "task_release", id=task["id"], attempt=str(task["attempt"]), not_before=stamp(now() + (30 if said.get("status") == "branch ready" else 2) * 3600))
+    return f"{task['title']}: {said.get('status', 'no result')}"
+
+
+def stamp(at):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))
+
+
+# ------------------------------------------------------------------ one trial
+def trial_file(slug_):
+    path = BIN.parent / "trials" / f"{slug_}.json"
+    got = json.loads(path.read_text(encoding="utf-8"))
+    if lacks := FIELDS - got.keys():
+        raise Stop(f"{path.name} lacks {', '.join(sorted(lacks))}")
+    if got["better"] not in ("lower", "higher") or got["back"] != "revert" or not re.fullmatch(r"[0-9a-f]{40}", got["commit"]):
+        raise Stop(f"{path.name}: better is lower or higher, back is revert, commit is a full id")
+    return got
+
+
+def running():
+    code, got = ask("read", "trial")
+    if code:
+        raise Stop(f"the database gave no answer: {got}")
+    return next((t for t in got["rows"] if t["outcome"] is None), None)
+
+
+def trial_start(path):
+    name = Path(path).stem
+    got = trial_file(name)
+    if why := brake():
+        raise Stop(why)
+    if now_on := running():
+        raise Stop(f"{now_on['slug']} is still running: one trial at a time")
+    code, answer = ask("add", "trial", slug=name, commit_sha=got["commit"], ends_at=stamp(now() + got["days"] * DAY))
+    if code:
+        raise Stop(str(answer))
+    log(what="trial started", key=name)
+    return f"{name} runs {got['days']} days: {got['question']}"
+
+
+def readings(measure, since, until):
+    code, got = ask("read", "kpi_reading", kpi=measure)
+    if code:
+        raise Stop(f"no readings: {got}")
+    return [float(r["value"]) for r in got["rows"] if since <= at_epoch(r["measured_at"]) < until]
+
+
+def judge(got, began, ended):
+    """(keep, why, harm). Harm: a KPI is worse than in the days before and past its target."""
+    import kpi
+    before, during = readings(got["measure"], began - got["days"] * DAY, began), readings(got["measure"], began, ended)
+    for number, name in enumerate(kpi.TEN, 1):
+        was, is_ = readings(f"kpi{number}.{name}", began - 7 * DAY, began), readings(f"kpi{number}.{name}", began, ended)
+        target, up = kpi.DAY_TARGETS[number][:2]
+        if was and is_ and f"kpi{number}.{name}" != got["measure"]:
+            a, b = statistics.mean(was), statistics.mean(is_)
+            if (b < a and b < target) if up else (b > a and b > target):
+                return False, f"{name} got worse: {a:.3g} to {b:.3g}", True
+    if len(during) < got["cases"] or not before:
+        return None, f"{len(before)} readings before and {len(during)} during it: {got['cases']} are needed", False
+    a, b = statistics.mean(before), statistics.mean(during)
+    better = b < a if got["better"] == "lower" else b > a
+    return better, f"{got['measure']} {a:.3g} before, {b:.3g} during it", not better and a != b
+
+
+def take_back(name, got, land=True):
+    """A branch that reverts the trial's commit, handed to the normal landing."""
+    root, branch = BIN.parent, f"config-update/back-{name}"
+    place = root / ".claude" / "worktrees" / f"config-update-back-{name}"
+
+    def git(*args, cwd=root):
+        done = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=60)
+        if done.returncode:
+            raise Stop(f"git {args[0]}: {done.stderr.strip()[-300:]}")
+        return done.stdout.strip()
+    git("fetch", "-q", "origin")
+    git("worktree", "add", "-q", str(place), "-b", branch, "origin/main")
+    git("revert", "--no-edit", *(["-m", "1"] if len(git("rev-list", "--parents", "-n", "1", got["commit"]).split()) > 2 else []), got["commit"], cwd=place)
+    if land:
+        fault(f"trial-back-{name}", f"The trial {name} did not hold. Its revert waits in {place} on {branch}: add the receipts and land it.", known=True)
+    return branch
+
+
+def trial_verdict(revert=take_back):
+    row = running()
+    if not row:
+        return "no trial is running"
+    if (left := at_epoch(row["ends_at"]) - now()) > 0:
+        return f"{row['slug']} runs {left / DAY:.1f} more days"
+    got, began = trial_file(row["slug"]), at_epoch(row["created_at"])
+    keep, why, harm = judge(got, began, now())
+    if keep is None and now() < at_epoch(row["ends_at"]) + got["days"] * DAY:
+        return f"{row['slug']}: {why}; it runs on until {time.strftime('%d %b', time.localtime(at_epoch(row['ends_at']) + got['days'] * DAY))}"
+    if not keep:
+        revert(row["slug"], got)
+    ask("do", "trial_end", slug=row["slug"], outcome="kept" if keep else "taken_back")
+    log(what="trial kept" if keep else "trial taken back", key=row["slug"], why=why, harm=bool(harm))
+    return f"{row['slug']} {'kept' if keep else 'taken back'}: {why}"
+
+
+# ------------------------------------------------------------------ numbers
+def numbers():
+    all_rows = rows()
+    if all_rows is None:
+        return "repairs: unread (no database)"
+    week = [r for r in all_rows if r["finished_at"] and age_h(r["finished_at"]) <= 7 * 24]
+    hours = [age_h(r["created_at"]) - age_h(r["finished_at"]) for r in week]
+    said = f"repairs: {sum(r['status'] in ('open', 'claimed') for r in all_rows)} open, {sum(r['status'] == 'waiting' for r in all_rows)} with the config lead, {len(week)} done in 7 days"
+    said += f", {statistics.median(hours):.1f} h each in the middle" if hours else ""
+    held = brake()
+    return said + f", {used_room():.1f} % of a week used" + (f"; brake: {held}" if held else "")
+
+
+def nightly():
+    try:
+        return trial_verdict() + "; " + numbers()
+    except (Stop, OSError, ValueError, KeyError, subprocess.SubprocessError) as why:
+        return f"FAILED {type(why).__name__}: {str(why)[:200]}"
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="word", required=True)
+    one = sub.add_parser("fault")
+    one.add_argument("key")
+    one.add_argument("text")
+    one.add_argument("--known", action="store_true")
+    sub.add_parser("work").add_argument("--dry-run", action="store_true")
+    one = sub.add_parser("trial")
+    one.add_argument("what", choices=("start", "verdict"))
+    one.add_argument("file", nargs="?")
+    sub.add_parser("brake")
+    sub.add_parser("numbers")
+    a = p.parse_args(argv)
+    try:
+        if a.word == "fault":
+            got = fault(a.key, a.text, a.known)
+            print(got or "no database answered: nothing kept")
+            return 0 if got else 75
+        if a.word == "work":
+            state().mkdir(parents=True, exist_ok=True, mode=0o700)
+            with (state() / "lock").open("a") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError:
+                    print("a repair is already running")
+                    return 0
+                print(work(a.dry_run))
+        elif a.word == "trial":
+            if a.what == "start" and not a.file:
+                p.error("trial start needs its file")
+            print(trial_start(a.file) if a.what == "start" else trial_verdict())
+        elif a.word == "brake":
+            why = brake()
+            print(why or "no brake: a trial may start")
+            return 1 if why else 0
+        else:
+            print(numbers())
+        return 0
+    except (Stop, OSError, KeyError) as why:
+        print(f"config-repair: {why}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

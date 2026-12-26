@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -302,6 +303,32 @@ def counts(days,now=None):
         got['sub_to_top']+=int(top and row.get('sender') in ('sub-orchestrator','config sub-orchestrator'))
         got['unknown_identity']+=int(not row.get('identity_known',False))
     return list(by.values())
+
+
+def _at(stamp):
+    import datetime
+    return datetime.datetime.fromisoformat(str(stamp).replace('Z', '+00:00')).timestamp()
+
+
+def per_finished(days=1, now=None):
+    """(messages between agents, rows of open work that ended) in these days; None for a number that cannot be read. Fewer messages for each
+    finished row is the aim: results are read from the shared rows, a message is for a fact, a handover or a warning."""
+    import obligations
+    now = time.time() if now is None else now
+    sent = rows(days, now)
+    sent = None if sent is None else sum(r.get('verdict') not in ('refused', 'note') for r in sent)
+    try:
+        ended = {}
+        for root in obligations.store_roots():
+            for line in (root / obligations.STORE).read_text(encoding='utf-8', errors='replace').splitlines():
+                if '"close"' in line:
+                    with suppress(ValueError, KeyError, TypeError):
+                        row = json.loads(line)
+                        if row['t'] == 'close' and now - days * 86400 <= float(row['ts']) <= now:
+                            ended[row['id']] = 1
+        return sent, len(ended)
+    except OSError:
+        return sent, None
 
 
 def _elsewhere(days):

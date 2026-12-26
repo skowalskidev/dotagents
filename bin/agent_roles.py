@@ -42,6 +42,7 @@ import time
 from pathlib import Path
 
 CONFIG = Path(os.environ.get("AGENT_HOME") or Path.home() / ".agents")
+HOME_CONFIG = Path.home() / ".agents"
 ROLES_FILE = Path(__file__).resolve().parent.parent / "contracts" / "agent_roles.json"
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent_setup  # noqa: E402
@@ -69,6 +70,45 @@ def scoped_args(args):
 def load(path=ROLES_FILE):
     data = json.loads(Path(path).read_text())
     return {r["role"]: r for r in data["roles"]}
+
+
+def level_of(owner, table=None):
+    """The level that holds an open row, by its owner: a role's name, `simon`, an area, or a terminal (a worker's until its label says more)."""
+    levels = table or json.loads(ROLES_FILE.read_text())["decisions"]["levels"]
+    owner = str(owner or "").lower()
+    if owner == "simon":
+        return "human"
+    for row in levels:
+        if owner in (row["level"], *row["roles"]):
+            return row["level"]
+    return "lead" if owner == "config" else "worker"
+
+
+def open_rows(root=None):
+    """Every open row with its level and its owner."""
+    import obligations
+    table = json.loads(ROLES_FILE.read_text())["decisions"]["levels"]
+    rows = [r for r in obligations.store_state(root or HOME_CONFIG)[0].values() if r["state"] in ("open", "blocked")]
+    order = [x["level"] for x in table][::-1]
+    return "\n".join(f"{level_of(r.get('owner'), table)} | {r.get('owner') or 'NO OWNER'} | {r['id']} | {r.get('item', '')[:90]}"
+                     for r in sorted(rows, key=lambda r: (order.index(level_of(r.get("owner"), table)), r.get("owner") or "", r["id"])))
+
+
+def ask_up(ident, question, root=None):
+    """Hand one open row to the level above its owner, with the question on it. No message: the row is what the other one reads."""
+    import obligations
+    root = root or HOME_CONFIG
+    row = obligations.store_state(root)[0].get(ident)
+    if not row or row["state"] not in ("open", "blocked"):
+        raise ValueError(f"no open row {ident}")
+    order = [x["level"] for x in json.loads(ROLES_FILE.read_text())["decisions"]["levels"]]
+    at = order.index(level_of(row.get("owner")))
+    if at + 2 >= len(order):
+        raise ValueError("the level above is Simon: put it on his list with obligations.py needs-you, with the exact question and your pick")
+    parent = ((seats() or {}).get("me") or {}).get("parent") if at == 0 else None
+    up = parent or ("config" if at == 0 else "orchestrator")
+    obligations.store_add(root, {"t": "block", "id": ident, "owner": up, "next": f"{up} decides: {question}"[:600], "asked_by": row.get("owner") or ""})
+    return up
 
 
 def decides(role="", path=ROLES_FILE):
@@ -840,6 +880,16 @@ def main(argv):
         text = decides(*argv[1:2])
         print(text or f"no role {argv[1]}; roles: {', '.join(roles)}")
         return 0 if text else 2
+    if argv[:1] == ["rows"]:
+        print(open_rows())
+        return 0
+    if argv[:1] == ["up"]:
+        try:
+            print(f"{argv[1]} waits for {ask_up(argv[1], argv[2])} now")
+            return 0
+        except (IndexError, ValueError, OSError) as why:
+            print(f"usage: agent_roles.py up <row id> \"<question>\": {why}", file=sys.stderr)
+            return 2
     if argv[:1] == ["source-route"]:
         opts=dict(zip(argv[1::2],argv[2::2]))
         route=reply_route(source=opts.get("--from")) if opts.get("--from") else None

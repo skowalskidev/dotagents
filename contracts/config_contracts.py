@@ -391,7 +391,25 @@ CONTRACTS: dict[str, dict] = {
             "A task goes only where every need is offered; of equal tasks the one with more needs goes first, so the Mac's last place goes to Mac work (Rooms).",
             "Reading the machine writes neither the machine registry nor the pacing state (Machine).",
             "A login appears in the database as a hash, never as an address (Login).",
-            "It starts no agent and replaces no older program before the replay and 3 days side by side.",
+            "Switched on for a profile, a queue start takes its own place once, and no other pull gets it (bin/config_rooms.test.py Take); `off` is the way back.",
+            "The machine has the last word: `bin/work_queue.py` asks it before each launch, and one that says no or does not answer is left out for 10 minutes (Asked).",
+        ],
+    },
+    "bin/config_repair.py": {
+        "mission": "A fault in the config is repaired by the config itself, with a limit on what that may cost.",
+        "purpose": "Keeps the faults of the checks in one queue, starts one agent on the oldest, and runs one trial of an idea at a time.",
+        "criteria": [
+            "One row per fault, however often the check finds it; a fault that is gone closes its row (bin/config_repair.test.py).",
+            "A repair stops after 2 tries and stands as an open row with its reason; the queue stops at 5% of the week's limit, and in its first 7 days it only watches.",
+            "The agent leaves a branch `config-update/repair-*`. It never lands, and the nightly run lands it under its own checks.",
+            "A trial names its question, measure, days and cases before it starts; worse, or no better at its end, is taken back.",
+        ],
+    },
+    "references/planner-lessons.md": {
+        "mission": "The next plan avoids what went wrong in the last ones.",
+        "purpose": "At most 20 lines, read by the planner before each plan and kept by the nightly run.",
+        "criteria": [
+            "`skills/sk/agents/planner.md` reads it before each plan, and `bin/nightly_learning.py` names it as the place for a lesson about order.",
         ],
     },
     "bin/config_db_setup.py": {
@@ -4353,11 +4371,11 @@ CONTRACTS: dict[str, dict] = {
     },
     "KPIS.md": {
         "mission": "The config always knows what it optimizes: every ask covered, right the first time, delivered fast.",
-        "purpose": "Names ten KPIs, preserving coverage, quality and speed priority, with SLI/SLO rows, the load-independent measurement rule and how each change and the end-of-session learning steer by them.",
+        "purpose": "Names eleven KPIs, preserving coverage, quality and speed priority, with SLI/SLO rows, the load-independent measurement rule and how each change and the end-of-session learning steer by them.",
         "criteria": [
             "Apply coverage, quality, speed, observability and maintained mainstream reuse to the config and every product. Report independent landed denominators, actual on-time observations, per-part cadence, detection delay and unknown intervals.",
             "Names ask coverage, quality of results and speed of delivery, in that order, and is never dropped (the suite discovers it as a config part).",
-            "Accuracy, Business result, Don't water down the config and Written in the config's language stand after the first five, whose numbers and words stay, and All KPIs together stands last; every change is judged against all ten, and each KPI's Full rules line leads to a file, section or skill that exists. Simon's own words stand under each of them, whole.",
+            "Accuracy, Business result, Don't water down the config and Written in the config's language stand after the first five, whose numbers and words stay, then All KPIs together and No waste; every change is judged against all eleven, and each KPI's Full rules line leads to a file, section or skill that exists. Simon's own words stand under each of them, whole.",
             "Each KPI has SLI rows with an SLO target and the mechanism enforcing it; wall-clock time is reported beside load and never decides. Bookkeeping indicators name deferred context and workflow verification, never a blocking Stop gate.",
             "A speed change that worsens coverage or quality is a trade-off needing Simon's yes.",
             "The home map includes EXAMPLE lines, exact section pointers and a rule phrase inside each section; KPI-local numbers, definitions and quotes name that reason (hooks/kpi-homes.test.py).",
@@ -5834,6 +5852,26 @@ KPI_HOMES = {
         ),
         'TEST: ten numbers per long chat per day, unread = 0; a number that misses its target two days in a row without a landed repair = 0.': (
             {'home': 'KPIS.md', 'reason': 'number'},
+        ),
+    },
+    'No waste': {
+        'DO put the parts in order before the first edit, for config and code alike: what each part needs, what holds everything up, what runs side by side.': (
+            {'home': '`references/parallelization.md` § Order the work', 'phrase': 'DO write down before the first edit, in the plan: the parts, what each one needs, and what holds everything up (the bottleneck).'},
+        ),
+        'DO run a test only when it can fail because of this change and nothing else already proves the same. Remove one that proves nothing.': (
+            {'home': '`references/parallelization.md` § Order the work', 'phrase': '**A test runs when it can fail because of this change and nothing else proves the same.**'},
+        ),
+        "DON'T run a check twice on the same content, start one that a later step makes void, or wait for something the next part does not need.": (
+            {'home': '`references/parallelization.md` § Order the work', 'phrase': '**One test run per group, at its end.**'},
+        ),
+        'EXAMPLE: four small fixes in the same files get four commits, one test run and one reader.': (
+            {'home': 'KPIS.md', 'reason': 'definition'},
+        ),
+        'TEST: tool calls that repeat a check on unchanged files or ask a running job again, at most 1 in 100.': (
+            {'home': '`references/session-performance.md` § Adherence to the ten', 'phrase': 'tool calls that repeat a check on unchanged files, or ask a running job again'},
+        ),
+        'TEST: tests removed as redundant without naming the test that still covers the case = 0.': (
+            {'home': '`references/parallelization.md` § Order the work', 'phrase': 'name the one that still covers the case'},
         ),
     },
 }

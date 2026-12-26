@@ -721,6 +721,16 @@ You run unattended at night for Simon. Nobody answers questions. Read this whole
   --owner "nightly {run_id}" --next "<step>"`) and repair it before other learning.
   A hook fix follows the hook rule above; when it is held, `--next` names its heading in `{proposals}`. Name each `outside` part and its fix in the summary line.
 
+- Leftovers: `python3 ~/.agents/bin/obligations.py dropped` lists parts of his messages nobody holds. Take the 10 oldest: built and live = close
+  with the proof; still wanted = `block` it with an owner and the next step; dropped or replaced by his own later words = close with those words.
+- The planner: for each plan of the day that `sk:planner` made, compare it with what happened (test runs, order, landings). A difference that the
+  next plan can avoid is one line in `references/planner-lessons.md`: join lines that say the same, at most 20 stay.
+- Ten decisions of the day: `python3 ~/.agents/bin/config_feed.py decisions 10` names each with its folder and source. One fresh subagent (small tier)
+  reads each beside the message or commit it came from, and answers match or differs. File each that differs
+  with `config_repair.py fault decision-<id> "<what differs>"`. Unread is no match.
+- Finished repairs: land each clean `config-update/repair-*` branch (bin/config_repair.py made it) as its own unit, after reading its diff.
+  Trials: `python3 ~/.agents/bin/config_repair.py brake`. While it prints a reason, land repairs only; else at most one new trial,
+  with its `trials/<name>.json`, then `config_repair.py trial start trials/<name>.json`.
 - Role settings: `python3 ~/.agents/bin/kpi.py models` (references/parallelization.md § Role settings). Land each
   `revert`, then each `step-down` or `step-up`, as its own unit with `--apply <worktree>/contracts/model_policy.json`.
   That table is not `settings.json`, so it is yours to land; quote the verdict's evidence and its limits.
@@ -751,7 +761,7 @@ You run unattended at night for Simon. Nobody answers questions. Read this whole
    `python3 ~/.agents/bin/auditor.py ask --caller nightly --moment before --words <file> --plan <file> --evidence <file>`
    once; take each finding or write why not.
 5. Land what passed through `/sk:agent-config-update` and `/sk:agent-config-sync` (one logical unit per
-   commit, a `KPI:` line naming all ten, an `Evidence:` block and a `Practice:` line in each, and a `Reuse:` table for any
+   commit, a `KPI:` line naming all eleven, an `Evidence:` block and a `Practice:` line in each, and a `Reuse:` table for any
    bin/ or hooks/ code), then record each landed lesson:
    `python3 ~/.agents/bin/nightly_learning.py lesson-add "<learning>" --sha <sha>`. Nothing durable = no
    change; that is a good night.
@@ -948,9 +958,10 @@ def database_backup() -> str:
         import config_db_move
         import config_db_setup
         import config_feed
+        import config_repair
         import item_sync
         import record_sync
-        return config_db_setup.nightly() + "; records: " + config_db_move.nightly() + "; files: " + record_sync.nightly() + "; items: " + item_sync.nightly() + f"; readings: {config_feed.days(2)}"
+        return config_db_setup.nightly() + "; records: " + config_db_move.nightly() + "; files: " + record_sync.nightly() + "; items: " + item_sync.nightly() + f"; readings: {config_feed.days(2)}; repairs and trials: {config_repair.nightly()}; {config_feed.talk()}"
     except Exception as exc:  # noqa: BLE001 - side work never stops the learning run
         return f"failed: {type(exc).__name__}"
 

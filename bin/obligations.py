@@ -8005,7 +8005,8 @@ def main(argv):
             print(read_again(root))
         return 0
     if a.cmd == "dropped":
-        print("\n".join(dropped_text(_root(a.root, explicit=True))))
+        lines = dropped_text(_root(a.root, explicit=True))
+        print("\n".join([*lines, f"parts without an owner or movement: {len(lines)}"]))
         return 0
     if a.cmd == "records":
         for root in [_root(a.root, explicit=True)] if a.root else store_roots():

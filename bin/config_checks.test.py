@@ -11,6 +11,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -34,6 +35,7 @@ real_has_database, real_refusals = cc.has_database, cc.refusals
 NOW = 1798225200.0  # 2026-12-25T19:00:00Z
 GOOD = {  # check: (an answer with nothing wrong, one with something wrong, its keys)
     "parts": ({"parts": {}, "scannedAt": NOW - 60}, {"parts": {"mcp:x": {"why": "CLOSED"}}, "scannedAt": NOW - 60}, ["mcp:x"]),
+    "leftovers": ("parts without an owner or movement: 0\n", "one | part\nparts without an owner or movement: 1\n", ["leftovers"]),
     "timers": ({"state": "running", "why": "started"}, {"state": "stopped", "why": "inactive"}, ["cleanup-timer"]),
     "stale-tasks": ({"ts": 1, "items": []}, {"ts": 1, "items": [{"task": "b1", "sid": "s", "age_min": 90}]}, ["b1"]),
     "night-run": ({"lastSuccess": "2026-12-25T01:04:22Z", "pending": 0}, {"lastSuccess": "2026-12-22T01:04:22Z", "pending": 3}, ["late", "waiting"]),
@@ -167,6 +169,34 @@ class Acts(Case):
         with mock.patch("outcome_verification.read", return_value=rows), mock.patch("outcome_verification.missed_only", lambda r: r["id"] == "b"):
             self.assertEqual([k for k, _ in cc.failed()], ["a"])
 
+    def test_an_agent_that_works_on_old_rules_is_named_and_an_idle_one_is_not(self):
+        came = float(subprocess.run(["git", "-C", str(cc.BIN.parent), "reflog", "-1", "--format=%ct"], capture_output=True, text=True).stdout)
+        rows = [dict(terminal=name, pid=1, behind=old, seen=came + after) for name, old, after in
+                (("t1a", True, 3600), ("t1b", True, -3600), ("t1c", False, 3600), ("t1d", True, 60))]
+        import rules_reread
+        with mock.patch.object(rules_reread, "behind", return_value={"agents": rows}):
+            self.assertEqual([k for k, _ in cc.agents()], ["agent t1a"])
+        with mock.patch.object(rules_reread, "behind", return_value=None):
+            self.assertRaises(cc.Unknown, cc.agents)
+
+    def test_a_project_on_a_node_version_that_ends_gets_a_suggestion(self):
+        import boundaries
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())) if hasattr(self, "enterContext") else Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        for name, pin in (("old", "v20.1.0"), ("good", "24"), ("theirs", "18")):
+            (root / "dev" / name).mkdir(parents=True)
+            (root / "dev" / name / ".nvmrc").write_text(pin + "\n")
+        table = root / "config/state/config-checks/node-schedule.json"
+        table.parent.mkdir(parents=True)
+        table.write_text(json.dumps({"v18": {"lts": "2022-10-25", "end": "2025-04-30"}, "v20": {"lts": "2023-10-24", "end": "2026-04-30"},
+                                     "v24": {"lts": "2025-10-28", "end": "2099-04-30"}, "v99": {"lts": "2098-10-28", "end": "2101-04-30"}}))
+        with mock.patch.object(cc.Path, "home", return_value=root), mock.patch.object(cc, "BIN", root / "config/bin"), \
+                mock.patch.object(boundaries, "folder_profile", lambda f: "work" if f.endswith("theirs") else "mine"), \
+                mock.patch.object(boundaries, "profiles", return_value={"mine": {"class": "personal"}, "work": {"class": "work"}}):
+            (key, why), = cc.node()
+        self.assertEqual(key, "node old")
+        self.assertIn("suggest 24", why)
+
     def test_a_key_file_others_may_read_is_named_and_never_opened(self):
         folder = self.tmp / ".config/agents/connectors"
         folder.mkdir(parents=True)
@@ -241,7 +271,7 @@ class ListedCommands(Case):
         self.assertEqual({n: (c[1] or [None])[:2] for n, c in cc.CHECKS.items()}, {
             "parts": ["config_health.py", "open"], "stale-tasks": ["supervisor.py", "kpi"], "disk": [None],
             "timers": ["session-reaper.py", "timer-state"],
-            "current": ["settings_split.py", "version"], "night-run": ["nightly_learning.py", "status"],
+            "current": ["settings_split.py", "version"], "backup": [None], "leftovers": ["obligations.py", "dropped"], "roles": [None], "agents": [None], "node": [None], "night-run": ["nightly_learning.py", "status"],
             "outcomes": ["outcome_verification.py", "due"], "machines": ["machine_health.py", "status"],
             "landing": ["config_land_queue.py", "waiting"], "logins": ["login_ends.py", "list"], "database": ["config_db_setup.py", "check"], "refused": [None], "failed": [None], "keys": [None]})
         self.assertEqual({tuple(c) for _, _, c, _ in cc.REPAIRS}, {("config_db_setup.py", "backup"), ("config_db_setup.py", "update"), ("settings_split.py", "activate")})
@@ -389,6 +419,26 @@ class Turns(unittest.TestCase):
         self.assertEqual((again["state"], again["why"]), ("skip", "another machine has the turn, or did it this hour"))
         self.assertEqual(self.must(f"select fence, result, holder is null from config.turn where name = '{cc.TURN}'"), "1|database ok 0|t")
         self.assertEqual(self.must("select count(*), max(value) from config.kpi_reading where kpi like 'check.%'"), f"{len(cc.CHECKS)}|0")
+
+
+
+class HandOver(Case):
+    def test_what_stands_goes_into_the_one_queue_and_leaves_it_with_a_good_reading(self):
+        import config_repair
+        put, ended = [], []
+        row = lambda text, since: {"text": text, "since": since}  # noqa: E731
+        at = 2_000_000_000
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, CONFIG_REPAIR_STATE=tmp), \
+                mock.patch.object(config_repair, "fault", side_effect=lambda key, text: put.append(key) or "id"), \
+                mock.patch.object(config_repair, "gone", side_effect=lambda key, shown, seen: ended.append(key)):
+            after = {"parts": {"state": "red", "found": {"hook a": row("broken", at - 9000), "hook b": row("just now", at)}},
+                     "refused": {"state": "red", "found": {"chat": row("x", 0)}}, "keys": {"state": "unknown", "found": {"k": row("x", 0)}}}
+            cc.hand_over(after, at)
+            self.assertEqual((put, ended), (["parts-hook a"], []), "a fresh one, a chat's refusal and an unread check are no faults")
+            cc.hand_over({"parts": {"state": "unknown", "found": {}}}, at)
+            self.assertEqual(ended, [], "no reading is not a good reading")
+            cc.hand_over({"parts": {"state": "ok", "found": {}}}, at)
+            self.assertEqual(ended, ["parts-hook a"])
 
 
 if __name__ == "__main__":

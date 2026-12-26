@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""bin/config_repair.py: the same fault is one row, two tries and it goes up, nothing starts in the first week or at the stop, and a trial
+stays only when its measure got better and no KPI got worse. The database is a small stand-in with the same answers (the real functions have
+their own tests: bin/config_schema.test.py, bin/config_rooms.test.py)."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import config_repair as cr  # noqa: E402
+
+T0 = 1_800_000_000
+
+
+class Base:
+    """The tables task, trial and kpi_reading as rows in memory."""
+    def __init__(self):
+        self.tasks, self.trials, self.kpis, self.away = {}, [], [], False
+
+    def __call__(self, verb, what, **v):
+        if self.away:
+            return 75, {"away": "test"}
+        rows = []
+        if verb == "read":
+            table = {"task": list(self.tasks.values()), "trial": self.trials, "kpi_reading": self.kpis}[what]
+            rows = [dict(r) for r in table if all(str(r[k]) == x for k, x in v.items() if k in r)]
+        elif what == "task_add":
+            self.tasks.setdefault(v["id"], dict(id=v["id"], title=v["title"], body=v["body"], area=v["area"], priority=int(v["priority"]), status="open",
+                                                attempt=0, created_at=cr.stamp(cr.now()), finished_at=None, outcome=None))
+        elif what == "task_claim":
+            rows = [t for t in self.tasks.values() if t["status"] == "open" and v.get("id") in (None, t["id"])][:1]
+            for t in rows:
+                t.update(status="claimed", attempt=t["attempt"] + 1)
+        elif what in ("task_finish", "task_release"):
+            t = self.tasks[v["id"]]
+            t.update(status="open") if what == "task_release" else t.update(status=v.get("status", "done"), outcome=v["outcome"], finished_at=cr.stamp(cr.now()))
+        elif what == "trial":
+            self.trials.append(dict(v, outcome=None, created_at=cr.stamp(cr.now())))
+        elif what == "trial_end":
+            next(t for t in self.trials if t["slug"] == v["slug"])["outcome"] = v["outcome"]
+        return 0, {"rows": rows}
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state, self.base, self.started = Path(tmp.name), Base(), []
+        import config_home, config_rooms, obligations  # noqa: E401
+
+        def take(agent, area=None, lease="", cwd=None):
+            got = self.base("do", "task_claim", area=area)[1]["rows"]
+            return (0, {"task": dict(got[0])}) if got else (3, {"why": "nothing fits"})
+        for patch in (mock.patch.dict(os.environ, CONFIG_REPAIR_STATE=tmp.name), mock.patch.object(cr, "ask", self.base), mock.patch.object(config_rooms, "take", take),
+                      mock.patch.object(config_home, "is_home", return_value=(True, "")), mock.patch.object(cr, "meter", return_value=("", 20.0)),
+                      mock.patch.object(cr, "reverts", return_value=[]), mock.patch.object(obligations, "store_add", side_effect=lambda root, row: self.rows.append(row))):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.rows = []
+        self.at(T0)
+
+    def at(self, moment):
+        os.environ["CONFIG_REPAIR_NOW"] = str(moment)
+
+    def agent(self, status):
+        def start(prompt, folder):
+            self.started.append(prompt.read_text())
+            if status:
+                (folder / "result.json").write_text(json.dumps({"status": status, "cause": "a wrong path", "shown": "read good"}))
+        return start
+
+
+class Queue(Case):
+    def test_the_same_fault_from_two_machines_is_one_row_and_a_return_comes_first(self):
+        one, two = cr.fault("parts-hook X", "mac: broken"), cr.fault("parts-hook x", "asus: broken")
+        self.assertEqual((one, len(self.base.tasks)), (two, 1))
+        cr.gone("parts-hook X", "good again", "asus: ")
+        self.assertEqual(self.base.tasks[one]["status"], "open", "another machine's good reading does not end it")
+        cr.gone("parts-hook X", "good again", "mac: ")
+        self.assertEqual(self.base.tasks[one]["status"], "done")
+        again = cr.fault("parts-hook X", "mac: broken")
+        self.assertNotEqual(again, one)
+        self.assertEqual(self.base.tasks[again]["priority"], 1)
+
+    def test_without_a_database_nothing_is_claimed_to_be_kept(self):
+        self.base.away = True
+        self.assertIsNone(cr.fault("x", "y"))
+
+    def test_the_first_week_only_watches_then_one_fault_is_repaired(self):
+        ident = cr.fault("landing-a", "mac: waits")
+        self.assertIn("watching until", cr.work(start=self.agent("repaired")))
+        self.assertEqual((self.started, self.base.tasks[ident]["attempt"]), ([], 0))
+        self.at(T0 + 8 * cr.DAY)
+        self.assertIn("repaired", cr.work(start=self.agent("repaired")))
+        self.assertEqual((len(self.started), self.base.tasks[ident]["status"]), (1, "done"))
+        self.assertIn("DON'T land", self.started[0])
+
+    def test_two_tries_and_it_goes_to_an_owner_and_is_left_alone_for_a_week(self):
+        cr.write("begun", T0 - 30 * cr.DAY)
+        ident = cr.fault("landing-a", "mac: waits")
+        for n in range(4):
+            self.at(T0 + n * 3 * 3600)
+            cr.work(start=self.agent(None))
+        self.assertEqual((len(self.started), self.base.tasks[ident]["status"], len(self.rows)), (2, "dropped", 1))
+        self.assertEqual(cr.fault("landing-a", "mac: waits"), ident)
+        self.at(T0 + 9 * cr.DAY)
+        self.assertNotEqual(cr.fault("landing-a", "mac: waits"), ident)
+
+    def test_nothing_starts_at_the_stop_over_its_share_or_away_from_home(self):
+        import config_home
+        cr.write("begun", T0 - 30 * cr.DAY)
+        cr.fault("a", "mac: b")
+        with mock.patch.object(cr, "meter", return_value=("7d is at 95 %", 95)):
+            self.assertIn("7d is at 95 %", cr.work(start=self.agent("repaired")))
+        with mock.patch.object(config_home, "is_home", return_value=(False, "")):
+            self.assertIn("home machine", cr.work(start=self.agent("repaired")))
+        cr.log(what="try", key="x", room=5.0)
+        self.assertIn("5.0 % of a week", cr.work(start=self.agent("repaired")))
+        self.assertEqual(self.started, [])
+
+
+class Trials(Case):
+    def setUp(self):
+        super().setUp()
+        self.file = dict(question="q", measure="kpi3.speed", better="lower", days=7, cases=3, commit="a" * 40, back="revert")
+        patch = mock.patch.object(cr, "trial_file", side_effect=lambda name: self.file)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.back = []
+
+    def reading(self, kpi, day, value):
+        self.base.kpis.append(dict(kpi=kpi, value=value, measured_at=cr.stamp(T0 + day * cr.DAY)))
+
+    def play(self, **during):
+        for day in range(1, 8):
+            self.reading("kpi3.speed", -day, 8)
+            self.reading("kpi2.quality", -day, 4)
+            for name, value in during.items():
+                self.reading({"speed": "kpi3.speed", "quality": "kpi2.quality"}[name], day - .5, value)
+        cr.trial_start("trials/short.json")
+        self.at(T0 + 7.1 * cr.DAY)
+        return cr.trial_verdict(revert=lambda name, got: self.back.append(name))
+
+    def test_kept_when_better_and_nothing_got_worse(self):
+        self.assertIn("kept", self.play(speed=6, quality=4))
+        self.assertEqual((self.base.trials[0]["outcome"], self.back), ("kept", []))
+
+    def test_taken_back_when_another_kpi_got_worse(self):
+        self.assertIn("quality got worse", self.play(speed=6, quality=9))
+        self.assertEqual((self.base.trials[0]["outcome"], self.back), ("taken_back", ["short"]))
+
+    def test_too_few_readings_run_on_once_then_go_back(self):
+        self.assertIn("runs on until", self.play())
+        self.assertIsNone(self.base.trials[0]["outcome"])
+        self.at(T0 + 14.2 * cr.DAY)
+        self.assertIn("taken back", cr.trial_verdict(revert=lambda name, got: self.back.append(name)))
+
+    def test_one_at_a_time_and_none_under_the_brake(self):
+        cr.trial_start("trials/short.json")
+        with self.assertRaisesRegex(cr.Stop, "one trial at a time"):
+            cr.trial_start("trials/other.json")
+        self.base.trials.clear()
+        with mock.patch.object(cr, "reverts", return_value=["a revert x", "b revert y"]), self.assertRaisesRegex(cr.Stop, "repairs only"):
+            cr.trial_start("trials/other.json")
+        cr.write("settling", T0 + cr.DAY)
+        self.assertIn("settling", cr.brake())
+
+    def test_the_way_back_is_a_real_revert_on_its_own_branch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+
+            def git(*args, cwd=root):
+                return subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True, capture_output=True, text=True).stdout.strip()
+            root.mkdir()
+            git("init", "-q", "-b", "main")
+            git("config", "user.name", "t")
+            git("config", "user.email", "t@t")
+            (root / "a").write_text("old\n")
+            git("add", "a")
+            git("commit", "-qm", "chore: old")
+            (root / "a").write_text("new\n")
+            git("commit", "-qam", "feat: trial")
+            sha = git("rev-parse", "HEAD")
+            git("remote", "add", "origin", str(root))
+            git("fetch", "-q", "origin")
+            with mock.patch.object(cr, "BIN", root / "bin"):
+                self.assertEqual(cr.take_back("short", dict(commit=sha)), "config-update/back-short")
+            self.assertEqual((root / ".claude/worktrees/config-update-back-short/a").read_text(), "old\n")
+            self.assertEqual((root / "a").read_text(), "new\n")
+            self.assertEqual([t["title"] for t in self.base.tasks.values()], ["trial-back-short"])
+
+
+if __name__ == "__main__":
+    unittest.main()

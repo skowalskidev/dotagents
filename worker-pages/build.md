@@ -20,6 +20,8 @@ DO give everything we build logs and tests.
 
 ### How to work — orchestration & process / Fan out verification, and only rebuild what changed
 
+DO order every task, config and code alike, by `references/parallelization.md` § Order the work; its plan names the bottleneck first.
+
 DO default to draft mode while Simon gives feedback: `references/workflow-loops.md` § Draft mode.
 
 ### How to work — orchestration & process / Research online BEFORE retrying — don't grind on a brick wall
