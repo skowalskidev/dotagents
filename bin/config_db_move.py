@@ -161,6 +161,8 @@ def main(argv=None):
             both = found.pop("both")
             off += sum(map(len, found.values()))
             print(f"{kind}: {both} on both sides" + "".join(f", {len(ids)} {what} ({', '.join(ids[:3])})" for what, ids in found.items() if ids))
+        import orchestrator_log
+        orchestrator_log.signal("config-db-compare", profile=profile, off=off)
         return 1 if off else 0
     except (db.Away, db.Refused, db.Wrong, ValueError, KeyError, OSError) as why:
         print(f"config-db-move: {type(why).__name__}: {str(why)[:300]}", file=sys.stderr)
