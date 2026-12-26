@@ -8,8 +8,10 @@ bounded wait ends non-zero; a killed holder releases the lock; a suite pass reco
 is reused and one for another or a stale tree is not; a suite timeout under load, or a suite exit 75,
 gets one retry and a named failure gets one confirming rerun.
 """
+import contextlib
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -2190,6 +2192,32 @@ def test_a_change_to_the_open_asks_check_needs_its_saved_cases():
     check("saved_cases_problem(" in inspect.getsource(mod.validate), "the landing itself does not ask")
 
 
+def test_a_stacked_unit_is_judged_on_its_own_commits():
+    with tempfile.TemporaryDirectory() as td:
+        repo = Repo(td)
+        wt = repo.worktree("stack-low", "low.md")
+        git(wt, "commit", "-q", "--allow-empty", "-m", "fix: the unit below", "-m", FIXTURE_BODY)
+        git(wt, "checkout", "-q", "-b", "config-update/stack-high")
+        (wt / "high.md").write_text("one\n")
+        git(wt, "add", "high.md")
+        git(wt, "commit", "-q", "-m", "fix: the unit above")
+        times = Path(mod.common_dir(str(wt))) / "agent-config-contract-durations.json"
+        (wt / "hooks/config-contract.test.py").write_text("\nCONTRACT_SELECTION_PROTOCOL = 1\n")
+        said = subprocess.CompletedProcess
+        for case, kept, answer, code, line in (
+                ("green", '{"quick-one": 0.4}', said([], 0, "PASS  quick-one\n", ""), 0, "none red of 1"),
+                ("no times", "{}", None, 1, "NOT RUN"), ("a bad call", '{"quick-one": 0.4}', said([], 2, "", "usage"), 1, "NOT RUN")):
+            times.write_text(kept)
+            shown = io.StringIO()
+            with patch.object(mod, "local_suite", return_value=answer), patch.object(mod, "receipt_problems", return_value=[]), contextlib.redirect_stdout(shown):
+                check(mod.preview(str(wt), "config-update/stack-low") == code, f"{case}: wrong exit code")
+            check(line in shown.getvalue(), f"{case}: {shown.getvalue()}")
+        with patch.object(mod, "receipt_problems", return_value=[]) as judged:
+            mod.own_receipts(str(wt), git(wt, "rev-parse", "config-update/stack-low").strip())
+        given = judged.call_args[0]
+        check(given[0].strip() == "fix: the unit above" and set(given[2]) == {"high.md"}, f"judged with the unit below: {given[:3]}")
+
+
 def test_the_preview_runs_the_added_package_gate_too():
     """The actual --diff entry must name a package the landing gate refuses."""
     with tempfile.TemporaryDirectory() as td:
@@ -2732,7 +2760,7 @@ def main():
              test_a_recorded_pass_on_the_same_tree_is_reused, test_a_pass_on_another_tree_or_a_stale_one_runs_the_suite,
              test_a_landing_records_its_own_pass, test_a_branch_checked_before_queuing_is_not_checked_again, test_a_timeout_under_load_retries_once,
              test_load_timeout_criteria_are_retried_alone, test_nested_fail_lines_are_not_criteria_and_empty_retry_cannot_pass, test_a_preland_flake_passes_its_rerun_and_a_real_break_does_not,
-             test_a_quick_red_ends_the_check_before_the_long_run]
+             test_a_quick_red_ends_the_check_before_the_long_run, test_a_stacked_unit_is_judged_on_its_own_commits]
     if len(sys.argv) == 1:
         return in_parts(len(tests))
     part = int(sys.argv[1])

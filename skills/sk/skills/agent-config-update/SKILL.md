@@ -484,7 +484,10 @@ around with an exception.
   (`references/code-best-practices.md` § Reuse table), and `Acceptance: [...]` JSON naming a catalog
   test, a distinct telemetry isolation test and a native signal (`references/contracts-and-outcomes.md`).
   Read the `receipts:` line `config-land-check.py --diff` prints before queuing; queue only on
-  `receipts: OK`. TEST: no land attempt fails on a missing receipt (the fix for two land cycles lost
+  `receipts: OK`.
+  **DO preview every unit of a stack before the first one is queued:** `config-land-check.py --preview --on <the unit below>`
+  (own receipts and the quick checks, about a minute each).
+  TEST: no land attempt fails on a missing receipt (the fix for two land cycles lost
   on `missing upfront capability inventory` then `missing Acceptance: JSON`, 2026-12-17).
 - **DO hand back a NEW capability (a connector, skill, hook or engine feature) with a before/after
   journey table, unprompted:** one row per step Simon or the agent takes, Before and After columns,

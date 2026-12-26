@@ -6,6 +6,8 @@ repair with no question. This script verifies the reviewed head before pushing:
 
   0. --check           before queuing: receipts, secret scan and the affected criteria on the branch's own tree. The
                        pass is recorded; the landing reuses it only when the merged tree is that same tree.
+     --preview         about a minute, before queuing: this unit's own receipts and the quick checks. `--on <branch>` names the
+                       unit it stands on, whose receipts would otherwise hide what this one lacks until that one has landed.
   1. --diff            prints the full `git diff <remote>/main...HEAD` and its sha256. Read all of it.
   2. --reviewed <hash> confirms that exact diff was reviewed, merges the fresh remote main and runs
                        the checks below WITHOUT the landing lock; then, holding the lock only to land,
@@ -1127,9 +1129,28 @@ def quick_first(root, *extra):
     except subprocess.TimeoutExpired:
         note("the quick checks took too long here; the full run decides")
         return
+    if first.returncode and not failed_criteria(first, root):
+        return
     if red:
         sys.stderr.write(again.stdout[-4000:] + again.stderr[-2000:])
         fail(f"a quick check is red, so the long run was not started: {', '.join(red)}")
+    return len(quick)
+
+
+def preview(root, below):
+    """Exit code: 0 when what HEAD adds to `below` carries its own receipts and no quick check is red. On 26 Dec 2026 a stack
+    of five units stopped the queue four times for faults this finds in a minute."""
+    problems = own_receipts(root, git(root, "merge-base", below, "HEAD"))[1]
+    print("receipts: OK" if not problems else "receipts MISSING (the land check will refuse): " + "; ".join(problems), flush=True)
+    ran = quick_first(root)
+    print(f"quick checks: none red of {ran}" if ran else "quick checks: NOT RUN (no times on record, or too slow here)")
+    return 0 if ran and not problems else 1
+
+
+def own_receipts(root, start):
+    """(the commit bodies since `start`, what the land check would refuse in them)"""
+    bodies = git(root, "log", "--no-merges", "--format=%B", f"{start}..HEAD")
+    return bodies, receipt_problems(bodies, root, changed_files(root, start, "HEAD"), start, "HEAD")
 
 
 def contract_suite(root, tree, affected=None, required=None):
@@ -2181,12 +2202,14 @@ def main():
     mode.add_argument("--diff", action="store_true", help="print the landing diff and its sha256")
     mode.add_argument("--check", action="store_true",
                       help="before queuing: receipts, secret scan and the affected criteria on this branch, recorded")
+    mode.add_argument("--preview", action="store_true", help="before queuing: own receipts and the quick checks, about a minute")
     mode.add_argument("--reviewed", metavar="SHA256", help="the --diff hash you read in full; lands it")
     mode.add_argument("--post-merge", metavar="SHA", help="run the full suite on a landed sha; revert it on failure")
     mode.add_argument("--post-merge-pending", action="store_true",
                       help="one full suite for every landing pending one; revert only the landing that broke main")
     mode.add_argument("--lock-status", action="store_true",
                       help="print each lock's holder, last progress and whether its lease is stale (read-only)")
+    ap.add_argument("--on", metavar="BRANCH", help="with --preview: the unlanded unit this one stands on (default: main)")
     ap.add_argument("--before", metavar="SHA", help="with --post-merge: main before that landing")
     ap.add_argument("--from-marshal", action="store_true",
                     help="with --post-merge-pending: the marshal decided to run it now (bin/config_land_queue.py)")
@@ -2222,14 +2245,15 @@ def main():
     if args.check:
         return check_branch(root, args.remote, base)
 
+    if args.preview:
+        return preview(root, args.on or base)
+
     if args.diff:
         git(root, "fetch", "--quiet", args.remote, "main")
         git(root, "rev-parse", "--verify", base)
         sys.stdout.buffer.write(diff_text(root, base))
         print(f"\ndiff-sha256: {review_digest(root, base)}")
-        bodies = git(root, "log", "--no-merges", "--format=%B", f"{base}..HEAD")
-        problems = receipt_problems(bodies, root, changed_files(root, base, "HEAD"),
-                                    git(root, "merge-base", base, "HEAD"), "HEAD")
+        bodies, problems = own_receipts(root, git(root, "merge-base", base, "HEAD"))
         for decision in reuse_decisions(bodies):
             print(f"Simon decision for the hand-back: {decision}")
         print(day_kpi_line())
