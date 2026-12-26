@@ -492,7 +492,7 @@ HOOK_ROUTING: list[dict] = [
       )),
     # The capacity-timeout guard: a capacity-gated background task whose timeout ends before its
     # queue and run can is rewritten in place (updatedInput, permission flow unchanged); a budget at the 2-hour cap
-    # is denied; an adequate timeout or a foreground call passes
+    # gets that cap; nothing is denied
     # (references/dev-server-hygiene.md § Waiting on a background job).
     *({"event": "PreToolUse", "tool": "Bash",
        "expect": ["work-resource-guard.sh", "background-process-guard.py",
@@ -502,7 +502,7 @@ HOOK_ROUTING: list[dict] = [
           ({"command": "python3 ~/.agents/bin/local-capacity.py run --owner s -- make test",
             "run_in_background": True}, "allow"),
           ({"command": "~/.agents/bin/native-slot.sh run --for ui --wait-min 60 --max-min 60 -- x",
-            "run_in_background": True, "timeout": 7200000}, "deny"),
+            "run_in_background": True, "timeout": 7200000}, "allow"),
           ({"command": "python3 ~/.agents/bin/local-capacity.py run --owner s -- make test",
             "run_in_background": True, "timeout": 4020000}, "allow"),
           ({"command": "python3 ~/.agents/bin/local-capacity.py run --owner s -- make test"}, "allow"),
@@ -522,32 +522,10 @@ HOOK_ROUTING: list[dict] = [
       )),
     {"event": "PreToolUse", "tool": "mcp__firebase__firestore_get_documents",
      "expect": ["work-resource-guard.sh", "orchestrator-walk-guard.py"]},
-    # chrome-devtools tools fire the mcp__.* work guard (navigate_page and emulate also their own guards, below);
+    # chrome-devtools tools fire the mcp__.* work guard
     # UI self-verification is the default, so there is no browser-launch gate.
-    # The tab-label guard: a navigation without the label keeper as initScript is denied
-    # (references/browser-debugging.md § Tab labels and stale tabs).
-    *({"event": "PreToolUse", "tool": "mcp__chrome-devtools__navigate_page",
-       "expect": ["work-resource-guard.sh", "test-browser-label-guard.py"],
-       "tool_input": tool_input, "decides": {"test-browser-label-guard.py": decision}}
-      for tool_input, decision in (
-          ({"pageId": 1, "url": "http://127.0.0.1:3000/app"}, "deny"),
-          ({"pageId": 1, "type": "reload"}, "deny"),
-          ({"pageId": 1, "type": "reload", "initScript": "(() => { window.__claudeTabLabel; })();"}, "allow"),
-          ({"pageId": 1, "url": "about:blank"}, "allow"),
-      )),
-    # The emulate viewport guard: an emulated viewport taller than the test window is denied
-    # (references/browser-debugging.md § Fit the window). Landscape measures the width.
-    *({"event": "PreToolUse", "tool": "mcp__chrome-devtools__emulate",
-       "expect": ["work-resource-guard.sh", "emulate-viewport-guard.py", "connector-first-guard.py"],
-       "tool_input": tool_input, "decides": {"emulate-viewport-guard.py": decision}}
-      for tool_input, decision in (
-          ({"pageId": 1, "viewport": "390x844x3,mobile,touch"}, "deny"),
-          ({"pageId": 1, "viewport": "402x874x3,mobile,touch"}, "deny"),
-          ({"pageId": 1, "viewport": "402x750x3,mobile,touch"}, "allow"),
-          ({"pageId": 1}, "allow"),
-          ({"pageId": 1, "viewport": "844x390x3,mobile,touch,landscape"}, "deny"),
-          ({"pageId": 1, "viewport": "750x402x3,mobile,touch,landscape"}, "allow"),
-      )),
+    {"event": "PreToolUse", "tool": "mcp__chrome-devtools__navigate_page", "expect": ["work-resource-guard.sh"]},
+    {"event": "PreToolUse", "tool": "mcp__chrome-devtools__emulate", "expect": ["work-resource-guard.sh", "connector-first-guard.py"]},
     # The outbound-message guard on Bash: a delegated `codex exec` send needs a cite of Simon's own bound ask only
     # while a relayed send instruction is pending (bin/ask_binding.py); with no transcript nothing is pending.
     *({"event": "PreToolUse", "tool": "Bash",
