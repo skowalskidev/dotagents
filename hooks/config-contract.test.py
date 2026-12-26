@@ -249,7 +249,7 @@ CRITERIA: list[tuple[str, str]] = [
     ("config-db-keeps-profiles-apart-and-loses-no-write",
      "bin/config_db.py reaches only the database of the folder's profile, passes text through unchanged and keeps writes while the server is away (bin/config_db.test.py); other machines print SKIP and the home machine runs it."),
     ("config-checks-watch-and-never-guess",
-     "bin/config_checks.py counts no failed or empty reading as healthy, can start only its pinned read-only commands, and one machine at a time holds the turn in the database (bin/config_checks.test.py); other machines print SKIP and the home machine runs it."),
+     "bin/config_checks.py counts no failed or empty reading as healthy, can start only its pinned readings and repairs, and one machine at a time holds the turn in the database (bin/config_checks.test.py); other machines print SKIP and the home machine runs it."),
     ("one-sitting-asks-a-person-and-lands-no-guard-by-itself",
      "dotfiles/set-up-once.py changes something only in a person's own terminal, asks no finished step again, and a looser guard is refused from a Claude or Codex run at both doors (dotfiles/set-up-once.test.py)."),
     ("config-rooms-take-only-what-fits",

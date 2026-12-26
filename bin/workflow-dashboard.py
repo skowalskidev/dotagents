@@ -442,7 +442,7 @@ def initialize(root, title='Session task', slug='session-task'):
 
 def keep_page(output, rendered, asked):
     """A page is built when somebody asks for one (`link`, `export`, `handoff`, --output), and one that is there stays current. No chat builds one by itself
-    (Simon, 26 Dec 2026: "remove all of the gooey and all of the apps")."""
+    (Simon, 25 Dec 2026: "remove all of the gooey and all of the apps")."""
     if asked or Path(output).exists():
         atomic_write(output, rendered)
 
