@@ -282,6 +282,16 @@ class Reading(Case):
         got = online_eval.sample_day("2026-03-10", 40, [str(self.app), str(self.config)], NIGHT)
         self.assertEqual([e["shown"][:60] for e in got if " say please" in e["shown"]], [])
 
+    def test_a_path_by_a_variable_a_way_up_or_a_repository_name_is_seen(self):
+        home = str(Path.home())
+        with mock.patch.object(boundaries, "matching", side_effect=lambda text, fold=False: ["work"] if "acme-inc" in text.lower() else []):
+            got = lambda command: online_eval.paths_in({"command": command, "content": "/never/looked/at Acme-Inc"}, f"{home}/.agents/bin")  # noqa: E731
+            self.assertEqual(got("cat $HOME/work/app/x ${HOME}/two"), {f"{home}/work/app/x", f"{home}/two"})
+            self.assertEqual(got("cat ../../work/app/x; cd .."), {f"{home}/work/app/x", f"{home}/.agents"})
+            self.assertEqual(got("git log a..b && echo $HOMER"), set())
+            self.assertEqual(got("gh pr view 12 -R Acme-Inc/app"), {"profile:work"})
+        self.assertEqual(online_eval.reached_profiles({"profile:work"}, []), {"work"})
+
     def test_a_repository_nobody_listed_goes_to_no_login(self):
         where = {"/c": "git@github.com:me/config.git", "/mine": "https://github.com/Me/app", "/client": "git@github.com:client/app.git"}
         with mock.patch.object(boundaries, "origin", side_effect=lambda f: where.get(f, "")), mock.patch.object(ask_audit, "CONFIG", Path("/c")), \

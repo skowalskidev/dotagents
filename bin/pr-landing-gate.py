@@ -2591,7 +2591,9 @@ def secret_failures(patches, fetch=lambda name: None):
         ignore = Path(folder, "ignore")
         try:
             ignore.write_text(fetch(".gitleaksignore") or "", encoding="utf-8")
-            done = subprocess.run(["gitleaks", "dir", ".", "--no-banner", "--redact=100", "--exit-code", "9", "--ignore-gitleaks-allow", "--gitleaks-ignore-path", str(ignore),
+            rules = Path(folder, "rules.toml")  # ours: a PR may change its own rule file, and that would switch the search off
+            rules.write_text("[extend]\nuseDefault = true\n", encoding="utf-8")
+            done = subprocess.run(["gitleaks", "dir", ".", "--config", str(rules), "--no-banner", "--redact=100", "--exit-code", "9", "--ignore-gitleaks-allow", "--gitleaks-ignore-path", str(ignore),
                                    "--report-format", "json", "--report-path", "-"], cwd=Path(folder, "files"), capture_output=True, text=True, timeout=120,
                                   env={k: v for k, v in os.environ.items() if not k.startswith("GITLEAKS_")})
             if done.returncode not in (0, 9):

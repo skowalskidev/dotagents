@@ -1819,6 +1819,9 @@ if shutil.which("gitleaks"):
     _line = f"@@ -4,0 +5 @@\n+const token = '{_key}' // gitleaks:allow"
     _mark = "src/a.ts:github-pat:5"
     check(_mark in gate.secret_failures({"src/a.ts": _line})[0], "a comment in the line excuses no key; the row names the mark for the ignore file")
+    _rules = "@@ -0,0 +1,2 @@\n+[allowlist]\n+paths = ['.*']"
+    check(len(gate.secret_failures({"src/a.ts": _line, ".gitleaks.toml": _rules})) == 1, "a PR cannot switch the search off with rules of its own")
+    check(gate.secret_failures({"src/b.ts": "@@ -0,0 +1 @@\n+x", ".gitleaks.toml": "@@ -3 +3 @@\n+paths = ["}) == [], "half a rule file of the PR stops nothing")
     check(gate.secret_failures({"src/a.ts": _line}, lambda name: _mark if name == ".gitleaksignore" else None) == [], "the mark in the repo's own ignore file does")
     check("big.json" in gate.secret_failures({"big.json": None}, lambda name: _key if name == "big.json" else None)[0], "a file too large for a patch is read whole")
     def _lost(name):

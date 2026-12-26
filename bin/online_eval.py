@@ -142,10 +142,15 @@ def tool_line(name, given):
     return f"did: {name} {' '.join(clean(detail).split())[:100]}".rstrip() + threaded
 
 
-def paths_in(given):
-    """The absolute paths a tool call names; what it writes into a file is not looked at."""
+def paths_in(given, cwd=""):
+    """The paths a tool call names, whole, and `profile:<name>` for each profile whose repositories it names (`gh pr view 12 -R
+    <account>/<repo>`); what it writes into a file is not looked at."""
     said = " ".join(str(v) for k, v in given.items() if k not in ("content", "new_string", "old_string", "new_source"))
-    return set(re.findall(r"(?:^|[\s'\"=(:])(~?/[^\s'\";|&)<>]{3,})", said))
+    said = re.sub(r"\$(?:HOME\b|\{HOME\})", str(Path.home()), said)
+    out = set(re.findall(r"(?:^|[\s'\"=(:])(~?/[^\s'\";|&)<>]{3,})", said))
+    if cwd:
+        out |= {os.path.normpath(os.path.join(cwd, path)) for path in re.findall(r"(?:^|[\s'\"=(:])(\.\.(?:/[^\s'\";|&)<>]*)?)(?=$|[\s'\";|&)<>])", said)}
+    return out | {"profile:" + name for name in boundaries.matching(said, fold=True)}
 
 
 def next_prompt(row):
@@ -190,7 +195,7 @@ def work_after(path, since, sidechain=False):
                     lines.append("said: " + " ".join(final.split())[:200])
                     final = ""
                 lines.append(tool_line(block.get("name", ""), block.get("input") or {}))
-                reached |= paths_in(block.get("input") or {})
+                reached |= paths_in(block.get("input") or {}, str(row.get("cwd") or ""))
                 at = t
     return lines, final, at, first, folders | {own}, reached
 
@@ -301,8 +306,11 @@ def profile_for(folder):
 def reached_profiles(paths, projects):
     """The profiles whose folders a chat's tools named; "" stands for a folder of his that nothing assigns. The config folder,
     hidden folders of the home without a repository and places outside the home say nothing."""
-    home, out, places = Path.home(), set(), set()
+    home, places = Path.home(), set()
+    out = {path[8:] for path in paths if path.startswith("profile:")}
     for path in paths:
+        if path.startswith("profile:"):
+            continue
         place = Path(os.path.normpath(os.path.expanduser(path)))
         while not place.is_dir() and place != place.parent:
             place = place.parent

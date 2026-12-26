@@ -194,7 +194,10 @@ class Acts(Case):
                 self.assertEqual(cc.repair(red(NOW - 7200), NOW), [])
             with mock.patch.object(cc, "is_home", return_value=True):
                 self.assertEqual([cc.repair(red(NOW - 7200), at) for at in (NOW, NOW + 90000)], [[("database", 1)], []])
-                self.assertEqual(cc.repair(red(NOW + 95000), NOW + 99000), [("database", 1)], "another finding is tried again")
+                self.assertEqual(cc.repair(red(NOW + 95000), NOW + 99000), [], "the same words with a later start are the same finding")
+                other = red(NOW + 95000)
+                other["database"]["found"]["b"]["text"] += " (2 files)"
+                self.assertEqual(cc.repair(other, NOW + 99000), [("database", 1)], "another finding is tried again")
 
     def test_a_refused_action_stays_open_until_it_ran_or_somebody_closed_it(self):
         def event(kind, part, hours, outcome="denied", chat="aaaaaaaa-1"):

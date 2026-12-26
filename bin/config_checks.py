@@ -362,9 +362,10 @@ def repair(after, at):
         due = [x for x in row.get("found", {}).values() if re.search(says, x["text"]) and x["since"] <= at - STANDS_S]
         if row.get("state") != "red" or not due or at - tried.get(key, 0) < AGAIN_S:
             continue
-        if home_once and (tried.get(key, 0) >= min(x["since"] for x in due) or not is_home()):
-            continue
-        tried[key] = at
+        found = sorted(x["text"] for x in due)
+        if home_once and (tried.get(key + " for") == found or not is_home()):
+            continue  # by its words: another machine's turn gives the same finding a new start
+        tried.update({key: at, key + " for": found})
         atomic_file.write_text(path, json.dumps(tried))
         try:
             code = subprocess.run([sys.executable, str(BIN / command[0]), *command[1:]], capture_output=True, timeout=REPAIR_S,
