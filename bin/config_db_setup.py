@@ -9,7 +9,8 @@
   config_db_setup.py update [profile ...]    after a config update: a backup, then the SQL files that are new
   config_db_setup.py keep [profile ...]      put the connection into the project's Vault (set-up and the nightly job do it)
   config_db_setup.py sql <profile>           run the SQL from stdin as the owner; a lasting change is a new numbered file
-  config_db_setup.py api <profile> METHOD /v1/path   call Supabase's Management API with the account's key, JSON body from stdin
+  config_db_setup.py api <profile> METHOD /v1/path   call Supabase's Management API on the config's own project, JSON body from stdin
+  config_db_setup.py key <profile>           swap the sign-in's key for a token that opens the config's project alone (hidden prompt)
   config_db_setup.py check [profile ...]     one line per part: PASS, FAIL with what to do, or SKIP with the reason
   config_db_setup.py backup [profile ...]    a dump of the rows into ~/.local/state/agents/config-db/<profile>/backup
 
@@ -58,11 +59,52 @@ HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]*")
 USER = re.compile(r"[a-z][a-z0-9_]*(\.[a-z0-9]+)?")
 LOCAL = {"localhost", "127.0.0.1"}
 BACKUPS_KEPT, BACKUP_FRESH_S = 7, 26 * 3600
+TOKENS = "https://supabase.com/dashboard/account/tokens"
 SIZE_ALARM = 300_000_000  # bytes, of the 500 MB of the free plan
 TIDY_ROWS = 500
 
 
 Stop = account.Stop
+
+
+def own_folder():
+    """The profiles whose databases this folder opens: every one from the config repository or outside a repository, else its own."""
+    here = os.environ.get("CLAUDE_PROJECT_DIR") or str(Path.cwd())
+    remote = boundaries.origin(here)
+    mine = boundaries.matching(remote, here, fold=True)
+    if not mine and (not remote or remote == boundaries.origin(cs.ROOT)):
+        return list(boundaries.profiles())
+    return mine or [boundaries.owner()]
+
+
+# What an agent may call on the config's own project. Not here, because the answer holds a key or a password, or because it costs money,
+# moves or ends the project (a new major Postgres can drop objects and outrun this machine's pg_dump): upgrade, api-keys, secrets, pgsodium, cli/login-role, claim-token, config/auth, reading postgrest, config/disk, branches, billing.
+OPEN = {
+    "GET": {"", "/health", "/readonly", "/upgrade/eligibility", "/upgrade/status", "/database/backups", "/advisors/performance", "/advisors/security",
+            "/config/database/postgres", "/config/database/pooler", "/network-restrictions", "/ssl-enforcement", "/types/typescript",
+            "/analytics/endpoints/usage.api-counts"},
+    "POST": {"/restore", "/network-restrictions/apply"},
+    "PUT": {"/config/database/postgres", "/ssl-enforcement"},
+    "PATCH": {"/postgrest", "/config/database/pooler"},
+}
+
+
+def own_path(profile, method, path):
+    """The path, when it is on the list and of the config's own project. The key may open other projects of the account, production among them."""
+    ref, (clean, _, query) = ref_of(profile), path.partition("?")
+    base = f"/v1/projects/{ref}"
+    if not ref or not clean.startswith(base) or clean[len(base):] not in OPEN.get(method, ()) or not re.fullmatch(r"[A-Za-z0-9_.,=&-]*", query):
+        raise Stop(f"not open to an agent. On {base if ref else '/v1/projects/<ref>'} these are: "
+                   + "; ".join(f"{m} {', '.join(sorted(p or '(itself)' for p in paths))}" for m, paths in OPEN.items())
+                   + ". SQL goes through `sql`; anything else is the human's, in the dashboard")
+    return path
+
+
+def shown(answer):
+    """An answer without its connection strings: Supabase does not say whether the password in them is masked."""
+    if isinstance(answer, dict):
+        return {k: shown(v) for k, v in answer.items() if "connection" not in k.lower() or not isinstance(v, str)}
+    return [shown(v) for v in answer] if isinstance(answer, list) else answer
 
 
 def session_port(port):
@@ -193,12 +235,25 @@ def wanted_logins(rows):
     return out
 
 
+def the_project(word, args, known):
+    """The one this machine knows or the human named, without a look at the account's others, which a one-project token may not list."""
+    try:
+        return account.project(word, args.profile, known, args.project or "", args.org or "", args.region)
+    except Stop as why:
+        if " 403 " not in str(why):
+            raise
+        if not (known or args.project):
+            raise Stop(f"{why}. A one-project token can't look the project up: add --project <its id>, the part after /project/ in its dashboard address")
+    account.awake(word, known or args.project)
+    return known or args.project
+
+
 def joined(args):
     """(section, owner, password or '') through the account's key. What another machine set up comes from the Vault."""
     profile, old = args.profile, services()
     word = account.key(profile) or account.sign_in(profile)
     known = old[profile]["user"].partition(".")[2] if profile in old else ""
-    ref = account.project(word, profile, known, args.project or "", args.org or "", args.region)
+    ref = the_project(word, args, known)
     section, owner = account.address(word, ref)
     kept = json.loads(account.connection(word, ref) or "{}")
     section.update(sslmode="verify-full", sslrootcert=known and old[profile].get("sslrootcert") or account.certificate(profile, kept.get("ca", "")))
@@ -308,7 +363,8 @@ def update(profile):
 def poke():
     """Starts `update` in the background after a config update brought SQL files. What it said stands in update.log."""
     with open(db.private(db.files(), "log") / "update.log", "w") as log:
-        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "update"], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "update"], cwd=cs.ROOT,  # for every profile, whichever folder started it
+                         env={k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
 
 
 def connection(profile):
@@ -405,7 +461,12 @@ def part_owner(profile):
 def part_alone(profile):
     if not (config_home.is_home()[0] and ref_of(profile) and account.key(profile)):
         raise Skip("the home machine asks, with the account's key")
-    account.alone(account.key(profile), account.api(account.key(profile), "GET", f"/v1/projects/{ref_of(profile)}")["organization_slug"])
+    try:
+        account.alone(account.key(profile), account.api(account.key(profile), "GET", f"/v1/projects/{ref_of(profile)}")["organization_slug"])
+    except Stop as why:
+        if " 403 " in str(why):
+            raise Skip("the key here may not read the members of its organization: look there yourself")
+        raise
 
 
 def part_kept(profile):
@@ -416,6 +477,86 @@ def part_kept(profile):
     word = account.key(profile)
     expect(word, f"no account key here: config_db_setup.py setup {profile}")
     expect(account.connection(word, ref_of(profile)) == connection(profile), f"the connection there is missing or old: config_db_setup.py keep {profile}")
+
+
+def others(word, ref):
+    """The other projects this key lists, or None when it may not list any: then nothing is known about them."""
+    try:
+        return [account.ident(p) for p in account.api(word, "GET", "/v1/projects") if account.ident(p) != ref]
+    except Stop as why:
+        if " 403 " in str(why):
+            return None
+        raise
+
+
+def opens(word, ref):
+    try:
+        return bool(account.api(word, "GET", f"/v1/projects/{ref}"))
+    except Stop as why:
+        if " 403 " in str(why) or " 404 " in str(why):
+            return False
+        raise
+
+
+def seen_file(profile):
+    """The other projects of the account, as the last key that could list them saw them: a narrow key is tried on each."""
+    return db.files() / f"{profile}.others"
+
+
+def seen(profile):
+    try:
+        return json.loads(seen_file(profile).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+
+
+def remember(profile, listed):
+    """Only adds, and only what a key kept here lists: a new token never shortens the list it is tried on."""
+    if set(listed or ()) - set(seen(profile)):
+        atomic_file.write_text(seen_file(profile), json.dumps(sorted({*seen(profile), *listed})), mode=0o600)
+
+
+def opened(profile, word):
+    """(the other projects this key opens, was there anything to try, what it lists)"""
+    listed, known = others(word, ref_of(profile)), seen(profile)
+    return sorted({*(listed or ()), *(r for r in known if r not in (listed or ()) and opens(word, r))}), listed is not None or bool(known), listed
+
+
+def new_key(profile):
+    """Swaps the full key of the browser sign-in for a token that opens the config's project alone."""
+    ref, old = ref_of(profile), account.key(profile)
+    if not ref:
+        raise Stop(f"{profile} has no Supabase project here: config_db_setup.py setup {profile}")
+    word = ask_password(f"the one-project token of {profile}").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{8,}", word):
+        raise Stop("that is no token. Nothing was changed")
+    if old:
+        with contextlib.suppress(Stop):
+            remember(profile, others(old, ref))  # what the new one must not open
+    try:
+        account.api(word, "GET", f"/v1/projects/{ref}")
+        account.connection(word, ref)
+        account.sql(word, ref, "do $$ begin create schema config_key_probe; drop schema config_key_probe; end $$")  # the nightly job writes with it
+        more, tried, _ = opened(profile, word)
+    except Stop as why:
+        raise Stop(f"this token does not do what the nightly job needs, so the old key stays: {str(why).split(';')[0]}")
+    if more:
+        raise Stop(f"this token opens {len(more)} other projects as well: choose only the config's project when you make it. Nothing was changed")
+    account.keep_key(profile, word)
+    print(f"config-db: {profile} has the new token. " + ("It opens the config's project alone. " if tried else "Whether it opens other projects could not be tried here. ")
+          + f"Now delete the old one of this machine at {TOKENS}")
+    return 0
+
+
+def part_key(profile):
+    if not (ref_of(profile) and account.key(profile)):
+        raise Skip("no Supabase key on this machine")
+    more, tried, listed = opened(profile, account.key(profile))
+    remember(profile, listed)
+    if not tried:
+        raise Skip("this key may not list the account's projects, and no earlier one did here")
+    expect(not more, f"the key here opens {len(more)} other projects of the account: make a token for the config's project alone at {TOKENS} "
+                     f"(references/config-database.md), then config_db_setup.py key {profile}")
 
 
 def part_public(profile):
@@ -492,7 +633,7 @@ def check(names=()):
                  ("the database is what the SQL files make", part_same), ("agents cannot change rows directly", part_rights),
                  ("agents can change the database without a human", part_owner), ("a new machine finds the connection in the Vault", part_kept),
                  ("nobody else is in its organization", part_alone),
-                 ("public roles reach nothing", part_public), ("no write is waiting or refused", part_waiting),
+                 ("the key opens this project alone", part_key), ("public roles reach nothing", part_public), ("no write is waiting or refused", part_waiting),
                  ("it has room", part_size), ("backup is under 26 h old", part_backup), ("the backup loads into an empty database", part_restore)]
         failed += sum(line(f"{profile}: {part}", test, profile) for part, test in parts)
     if bases:
@@ -587,19 +728,26 @@ def main(argv=None):
     one.add_argument("--new-passwords", action="store_true")
     for word in ("check", "backup", "update", "keep"):
         commands.add_parser(word).add_argument("profiles", nargs="*")
-    commands.add_parser("sql").add_argument("profile")
+    for word in ("sql", "key"):
+        commands.add_parser(word).add_argument("profile")
     call = commands.add_parser("api")
     for word in ("profile", "method", "path"):
         call.add_argument(word)
     args = parser.parse_args(argv)
     try:
+        mine = own_folder()
+        for profile in [args.profile] if "profile" in args else args.profiles:
+            if profile in boundaries.profiles() and profile not in mine:
+                raise Stop(f"this folder belongs to {', '.join(mine)}: the database of {profile} is not opened from here")
         if args.command == "setup":
             return setup(args)
+        if args.command == "key":
+            return new_key(args.profile)
         if args.command == "check":
-            return check(args.profiles)
+            return check(args.profiles or mine)
         if args.command == "api":
             body = "" if sys.stdin.isatty() else sys.stdin.read()
-            print(json.dumps(account.api(account.key(args.profile), args.method.upper(), args.path, json.loads(body) if body.strip() else None)))
+            print(json.dumps(shown(account.api(account.key(args.profile), args.method.upper(), own_path(args.profile, args.method.upper(), args.path), json.loads(body) if body.strip() else None))))
             return 0
         if args.command == "sql":
             who = owner_word(args.profile)
@@ -607,7 +755,7 @@ def main(argv=None):
                 raise Stop(f"no owner's password for {args.profile} here: config_db_setup.py setup {args.profile}")
             print(as_owner(*who, sys.stdin.read()))
             return 0
-        for profile in args.profiles or [p for p in boundaries.profiles() if p in services()]:
+        for profile in args.profiles or [p for p in mine if p in services()]:
             if args.command == "backup":
                 backup(profile)
             elif args.command == "update":

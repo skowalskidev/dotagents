@@ -76,7 +76,8 @@ class Alone(unittest.TestCase):
         self.assertEqual((row["t"], row["made"], row["tidied"], row["failed"]), ("config-backup", 1, 4, 1))
 
     def test_a_bad_address_level_profile_or_no_terminal_stops_before_anything_runs(self):
-        with mock.patch.object(st.subprocess, "run", side_effect=AssertionError("ran a program")), mock.patch.object(db, "psql_path"):
+        with mock.patch.object(st.subprocess, "run", side_effect=AssertionError("ran a program")), mock.patch.object(db, "psql_path"), \
+                mock.patch.object(st.boundaries, "origin", return_value=""):
             for words, why in ((("setup", "nobody", *SETUP[2:]), "no profile"), ((*SETUP, "--login", "ann:boss"), "name:level"),
                                ((*SETUP[:3], "h user=postgres", *SETUP[4:]), "no database address"), ((*SETUP, "--ca", "/none"), "no file")):
                 code, said = call(*words)
@@ -85,6 +86,103 @@ class Alone(unittest.TestCase):
             with mock.patch.object(st.sys, "stdin", io.StringIO(OWNER)), contextlib.redirect_stderr(io.StringIO()) as err:
                 self.assertEqual(st.main(list(SETUP)), 1)
             self.assertIn("hidden prompt", err.getvalue())
+
+    def test_the_account_key_reaches_the_config_project_alone(self):
+        with mock.patch.object(st, "ref_of", return_value="abc"), mock.patch.object(account, "key", return_value=KEY), \
+                mock.patch.object(account, "api", return_value={}) as api, mock.patch.object(st.sys, "stdin", io.StringIO("")):
+            own = "/v1/projects/abc"
+            for method, path in (("GET", own), ("get", own + "/advisors/security?x=1"), ("POST", own + "/restore"), ("PATCH", own + "/postgrest")):
+                self.assertEqual(call("api", "personal", method, path)[0], 0, path)
+            sent = api.call_count
+            for method, path in (
+                    ("GET", "/v1/projects"), ("GET", "/v1/projects/other"), ("POST", "/v1/projects/other/restore"), ("GET", own + "d"), ("GET", own + "/"),
+                    ("GET", own + "/../other"), ("GET", own + "/%2e%2e/other"), ("GET", own + "/\\..\\other"), ("GET", "//evil" + own), ("GET", "https://evil" + own), ("GET", "/v1/organizations"),
+                    ("GET", own + "/API-KEYS?reveal=true"), ("GET", own + "/api-keys"), ("GET", own + "/secrets"), ("GET", own + "/postgrest"), ("GET", own + "/pgsodium"), ("GET", own + "/config/auth"),
+                    ("POST", own + "/upgrade"), ("POST", own + "/pause"), ("POST", own + "/cli/login-role"), ("POST", own + "/claim-token"), ("POST", own + "/database/query"), ("PATCH", own + "/database/password"),
+                    ("POST", own + "/config/disk"), ("POST", own + "/read-replicas/setup"), ("POST", own + "/branches"), ("PATCH", own + "/billing/addons"), ("POST", own + "/transfer"),
+                    ("DELETE", own), ("DELETE ", own), ("DELETE /V1/PROJECTS/OTHER?X=", own), ("PATCH", own), ("GET", own + "/hea\u00f6th"), ("GET", own + "?a b"), ("GET", own + "#x")):
+                code, said = call("api", "personal", method, path)
+                self.assertEqual((code, api.call_count), (1, sent), f"{method} {path} went out: {said}")
+            api.return_value = [{"connection_string": "postgres://u:pw@h", "db_port": 5432}]
+            said = call("api", "personal", "GET", own + "/config/database/pooler")[1]
+            self.assertEqual(("pw" in said, "5432" in said), (False, True))
+        self.assertEqual({m: len(p) for m, p in st.OPEN.items()}, {"GET": 14, "POST": 2, "PUT": 2, "PATCH": 2}, "a call was added: read what its answer holds and costs first")
+        with mock.patch.object(st, "ref_of", return_value=""), mock.patch.object(account, "api", side_effect=AssertionError("sent")):
+            self.assertEqual(call("api", "personal", "GET", "/v1/projects/")[0], 1)
+
+    def test_a_projects_folder_opens_its_own_profiles_database_only(self):
+        with mock.patch.dict(os.environ, CLAUDE_PROJECT_DIR=str(self.tmp)), mock.patch.object(st, "services", return_value={"personal": {}, "acme": {}}), \
+                mock.patch.object(st, "backup") as backup, mock.patch.object(st, "owner_word", return_value=None), \
+                mock.patch.object(st.boundaries, "origin", side_effect=lambda d: "git@x:me/config" if str(d) == str(cs.ROOT) else self.remote):
+            for self.remote, own, other in (("git@x:Acme-Inc/app", "acme", "personal"), ("git@x:acme-inc/app", "acme", "personal"), ("git@x:me/garden", "personal", "acme")):
+                for words in (("sql", other), ("api", other, "GET", "/v1/projects/abc"), ("backup", other), ("setup", other), ("key", other), ("check", other)):
+                    code, said = call(*words)
+                    self.assertEqual((code, "is not opened from here" in said), (1, True), words)
+                self.assertNotIn("is not opened", call("sql", own)[1])
+                backup.reset_mock()
+                self.assertEqual(call("backup")[0], 0)  # no name means its own, not all
+                self.assertEqual(backup.call_args_list, [mock.call(own)])
+            for self.remote in ("git@x:me/config", ""):  # the config repository, or no repository, serves every profile
+                backup.reset_mock()
+                call("backup")
+                self.assertEqual(backup.call_count, 2)
+
+    def test_the_update_after_a_config_change_serves_every_profile_whichever_folder_started_it(self):
+        with mock.patch.dict(os.environ, CLAUDE_PROJECT_DIR=str(self.tmp)), mock.patch.object(st.subprocess, "Popen") as start:
+            st.poke()
+        self.assertEqual((start.call_args[1]["cwd"], "CLAUDE_PROJECT_DIR" in start.call_args[1]["env"]), (cs.ROOT, False))
+
+    def test_a_key_that_opens_more_than_the_config_project_is_named_and_never_kept(self):
+        # Two other projects in the account. What each key may do: list them all, open these, write.
+        keys = {"wide-old-key": (True, {"abc", "shop", "bank"}, True), "wide-new-key": (True, {"abc", "shop", "bank"}, True),
+                "two-projects": (False, {"abc", "shop"}, True), "reads-only": (False, {"abc"}, False), "wrong-project": (False, {"shop"}, True), "lists-itself": ("own", {"abc"}, True), "lists-little": ("own", {"abc", "bank"}, True), "narrow-key": (False, {"abc"}, True)}
+
+        def api(word, method, path, body=None):
+            lists, refs, writes = keys[word]
+            if path == "/v1/projects":
+                if lists:
+                    return [{"id": r} for r in (["abc"] if lists == "own" else sorted(refs))]
+                raise st.Stop("Supabase answered 403 to GET /v1/projects: no")
+            ref = path.split("/")[3]
+            if ref not in refs or body and "create schema" in body["query"] and not writes:
+                raise st.Stop(f"Supabase answered 403 to {method} {path}: no")
+            return [] if path.endswith("/query") else {"id": ref}
+        with mock.patch.object(st, "ref_of", return_value="abc"), mock.patch.object(account, "api", side_effect=api):
+            account.keep_key("personal", "wide-old-key")
+            with self.assertRaisesRegex(st.Stop, "opens 2 other projects"):
+                st.part_key("personal")
+            st.seen_file("personal").unlink()
+            for typed, why in (("wide-new-key", "opens 2 other"), ("two-projects", "opens 1 other"), ("reads-only", "old key stays"), ("wrong-project", "old key stays"),
+                               ("\u2026", "no token"), ("", "no token")):
+                code, said = call("key", "personal", typed=typed)
+                self.assertEqual((code, account.key("personal"), why in said), (1, "wide-old-key", True), said)
+                self.assertTrue(len(typed) < 2 or typed not in said, said)
+            code, said = call("key", "personal", typed="narrow-key")
+            self.assertEqual((code, account.key("personal"), "narrow-key" in said, "project alone" in said), (0, "narrow-key", False, True), said)
+            st.part_key("personal")
+            self.assertEqual(call("key", "personal", typed="lists-itself")[0], 0)  # its short list does not replace the long one
+            code, said = call("key", "personal", typed="lists-little")
+            self.assertEqual((code, "opens 1 other" in said, st.seen("personal")), (1, True, ["bank", "shop"]), said)
+            with mock.patch.object(db, "psql_path", return_value="/x/psql"), mock.patch.object(st, "services", return_value={"personal": {}}), mock.patch.object(st, "part_key", side_effect=st.Stop("too wide")):
+                self.assertIn("too wide", call("check", "personal")[1])
+            st.remember("personal", ["tent"])  # a project made since is added, and the older ones stay
+            self.assertEqual(st.seen("personal"), ["bank", "shop", "tent"])
+            account.keep_key("personal", "two-projects")  # it may not list, and still it is found out
+            with self.assertRaisesRegex(st.Stop, "opens 1 other"):
+                st.part_key("personal")
+            st.seen_file("personal").unlink()  # nothing to try: never a PASS
+            with self.assertRaises(st.Skip):
+                st.part_key("personal")
+
+    def test_a_one_project_key_sets_a_machine_up_again(self):
+        args = mock.Mock(profile="personal", project=None, org=None, region="r")
+        with mock.patch.object(account, "project", side_effect=st.Stop("Supabase answered 403 to GET /v1/projects: no")), mock.patch.object(account, "awake") as awake:
+            self.assertEqual(st.the_project("k", args, "abc"), "abc")
+            awake.assert_called_once_with("k", "abc")
+            with self.assertRaisesRegex(st.Stop, "--project <its id>"):  # a new machine names the project
+                st.the_project("k", args, "")
+            args.project = "abc"
+            self.assertEqual(st.the_project("k", args, ""), "abc")
 
     def test_the_pooler_port_and_user_forms(self):
         self.assertEqual((st.session_port(6543), st.session_port(5433)), (5432, 5433))

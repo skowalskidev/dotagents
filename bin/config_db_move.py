@@ -55,8 +55,10 @@ def orders(root):
     for row in ended:
         old, new = made("decision", row["id"]), made("cancel", row["id"])
         if old in chosen and new not in chosen:
-            chosen[new] = dict(id=new, context="cancelled " + when(row["ts"]), choice="cancelled", why=str(row.get("reason") or "no reason written"),
-                               can_undo="false", certainty="sure", ask_id=chosen[old]["ask_id"], replaces=old)
+            why, his = str(row.get("reason") or "no reason written"), str(row.get("reason") or "").startswith("retracted: ")
+            # Only the ledger's own `retracted:` quotes the human. Every other end was read or written by a program or an agent.
+            chosen[new] = dict(id=new, context="cancelled " + when(row["ts"]), choice="cancelled", why=why if his else "not the human's words: " + why,
+                               can_undo="false", certainty="sure" if his else "guess", ask_id=chosen[old]["ask_id"], replaces=old)
     return asks, chosen
 
 
@@ -108,31 +110,21 @@ def run(root, profile):
         call = ", ".join(f"p_{k} => {db.literal(task[k])}" for k in ("id", "title", "body", "area"))
         db.query(profile, lead, f"select to_json(config.task_add({call}));")
         if task["human"]:
-            hold(profile, lead, task["id"], "config.task_ask({id}, {attempt}, 'human', 'see the task')")
+            hold(profile, lead, task["id"], "config.task_ask", "'human', 'see the task'")
     ended = [i for i, t in has_tasks.items() if i in closed and t["status"] not in ("done", "dropped")]
     for i in ended:
-        if has_tasks[i]["status"] == "waiting":
-            answer(profile, i, lead)
-        hold(profile, lead, i, "config.task_finish({id}, {attempt}, " + db.literal(closed[i]) + ")")
+        if has_tasks[i]["status"] == "waiting":  # never answered here: only the human's own words on it are an answer
+            db.query(profile, lead, f"select to_json(config.task_withdraw('{i}', {db.literal('settled in the files: ' + closed[i])}));")
+        else:
+            hold(profile, lead, i, "config.task_finish", db.literal(closed[i]))
     return dict(words=len(asks.keys() - has_asks.keys()), decisions=len(fresh), tasks=len(new), finished=len(ended))
 
 
-def hold(profile, login, task, then):
+def hold(profile, login, task, call, rest):
     got = db.query(profile, login, f"select coalesce(json_agg(x), '[]') from config.task_claim(p_id => '{task}') x;")
     if not got:
         raise db.Away(f"task {task} is held by an agent: run again later")
-    db.query(profile, login, "select to_json(true) from " + then.format(id=f"'{task}'", attempt=got[0]["attempt"]) + ";")
-
-
-def answer(profile, task, _):
-    """A question that was settled in the files: the human-level login records that, so the task can be finished."""
-    hook, mine = db.login_for(profile, "hook"), made("settled", task)
-    ask = db.query(profile, hook, "select coalesce(json_agg(id), '[]') from (select id from config.ask order by said_at desc limit 1) x;")
-    if not ask:
-        raise db.Refused("no words of the human are here, so nothing can settle a question")
-    db.query(profile, hook, "with x as (insert into config.decision (id, context, choice, why, can_undo, certainty, ask_id, task_id) values "
-             f"('{mine}', 'moved', 'settled in the files', 'closed there', false, 'sure', '{ask[0]}', '{task}') on conflict (id) do nothing returning 1) select count(*) from x;")
-    db.query(profile, hook, f"select to_json(true) from config.task_answer('{task}', '{mine}');")
+    db.query(profile, login, f"select to_json(true) from {call}('{task}', {got[0]['attempt']}, {rest});")
 
 
 def compare(root, profile):

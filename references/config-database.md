@@ -21,7 +21,8 @@ Repeat for each profile (`bin/boundaries.py list`).
 The rest goes by itself. It finds the config project of the account or makes one, on the free plan only, in an organization of its
 own ("Ann's Acme dotagents"), so it never stands among a company's tools. It runs the SQL files, makes the logins `hook`,
 `cleanup`, `orchestrator`, `lead` and `worker`, writes this machine's connection files, makes the first backup, puts the
-connection into the project's Vault and ends with the check. Every line reads PASS or SKIP.
+connection into the project's Vault and ends with the check. Every line reads PASS or SKIP; only "the key opens this project
+alone" fails while the account holds other projects (below).
 
 Any other Postgres works too: `setup <profile> --host <host> --owner <user> --ca <certificate file>` asks for the password once.
 
@@ -30,6 +31,19 @@ Any other Postgres works too: `setup <profile> --host <host> --owner <user> --ca
 Clone the repo, run `bash ~/.agents/dotfiles/bootstrap.sh --shell`, fill in or copy over `identity.local.json`, then the same command as above.
 The sign-in finds the project, and its Vault gives back the connection, so no other machine is locked out.
 No browser there: copy the one file `~/.config/agents/config-db/<profile>.key` over SSH with its rights (`scp -p`), then run it.
+A token for this project alone (below) can't look the project up: add `--project <id>`, the part after `/project/` in its dashboard address.
+
+## A key for this project alone
+
+The browser sign-in gives a key that opens every project of the account ([Supabase](https://supabase.com/docs/guides/platform/personal-access-tokens):
+"your account's full access"). `check` fails while the account holds other projects. The human's one step for it:
+
+1. Open [the access tokens](https://supabase.com/dashboard/account/tokens) of that account and make a new token for the config's project
+   (`dotagents-<profile>`) alone. Read and write: Project settings, Database, Database config. Read only: Connection pooling, and
+   Organization members where the form offers it (else look there yourself now and then: nobody but you belongs in it).
+2. `python3 ~/.agents/bin/config_db_setup.py key <profile>`, and paste it at the hidden prompt. A token that opens more is refused,
+   and the old key stays. The same on each other machine that holds a key.
+3. Delete the old tokens there: those the sign-in made are named `dotagents-<machine>`.
 
 ## Agents change it without a human
 
@@ -38,8 +52,10 @@ No browser there: copy the one file `~/.config/agents/config-db/<profile>.key` o
 - A new table or function: a new numbered file in `supabase/migrations/`. After it lands the home machine makes a backup and
   runs it, and the nightly job does what was missed. A change past those files is a fault that the check names.
 - Anything else: `config_db_setup.py sql <profile>` runs SQL as the owner, `config_db_setup.py api <profile> <METHOD> <path>` calls the
-  [Management API](https://supabase.com/docs/reference/api/introduction). A paid plan, an add-on or deleting a project still needs
-  the human's yes (`rules/spend-approval.md`).
+  [Management API](https://supabase.com/docs/reference/api/introduction) on
+  the config's own project, for the calls that show no key, cost nothing and end nothing (the list `OPEN` in that file). A paid plan, an add-on
+  or deleting a project still needs the human's yes (`rules/spend-approval.md`), in the dashboard.
+- A project's folder opens the database of its own profile only; the config repository serves every profile.
 - A free project that was paused wakes up in the nightly job.
 
 ## Where secrets live

@@ -391,6 +391,8 @@ CONTRACTS: dict[str, dict] = {
             "check prints PASS, FAIL with the fix, or SKIP with the reason per part: files, psql, private and encrypted connection files, logins, live schema against supabase/SCHEMA.md, direct changes refused, public roles, waiting writes, backup age and a trial restore; a profile without a database is SKIP and exit 0.",
             "backup keeps the newest 7 dumps at mode 600 and saves none that is incomplete.",
             "After its backup the nightly job moves messages read 30 days ago, and tasks finished 90 days ago that answer no ask, to a file and then deletes exactly those; the check fails from 300 MB on (bin/config_db_setup.test.py Real).",
+            "`api` reaches the config's own project alone, never its keys and never its deletion, and `check` fails while the account's key opens another project (bin/config_db_setup.test.py Alone).",
+            "`key` keeps a new account key only when it opens the config's project alone, and a project's folder opens its own profile's database only (bin/config_db_setup.test.py Alone).",
         ],
     },
     "bin/config_db_account.py": {
@@ -422,6 +424,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "Each record arrives once with its exact words, a second run adds nothing, and work closed in the files is finished in the database (bin/config_db_move.test.py).",
             "compare exits 1 and names the ids when a record is missing, extra or different.",
+            "A question that was closed in the files is withdrawn in the database, and a cancel that the human did not type says so and counts as a guess (bin/config_db_move.test.py).",
             "The nightly job runs both for each folder in the file `moving` beside the connection files, and its log line names a difference; no such file, no run.",
             "It only reads the files, and prints counts and ids, never the text of a record.",
         ],

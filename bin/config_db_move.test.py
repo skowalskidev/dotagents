@@ -62,11 +62,23 @@ class Move(base.Real):
         self.assertEqual(sorted(seen), [["Build the list", "open", None], ["Pick a colour", "waiting", "human"]])
         # Closed in the files since: finished here too, a settled question included.
         for name in ("a", "b"):
-            self.rows[name].update(state="closed", reason="seen working")
+            self.rows[name].update(state="closed", reason="seen {working}")
         code, said = self.say("compare")
         self.assertIn("2 extra", said)
         self.assertEqual((code, self.say("run")), (1, (0, "moved: 0 words, 0 decisions, 0 tasks, 2 finished\nwords: 3 on both sides\ndecisions: 4 on both sides\n"
                                                        "tasks: 0 on both sides\n")))
+        # An order that a program or an agent ended says so; only a quoted retraction counts as the human's.
+        self.assertEqual(mv.db.query("personal", "orchestrator", "select json_agg(json_build_array(certainty, why)) from config.decision where choice = 'cancelled';"),
+                         [["guess", "not the human's words: asked again"]])
+        self.lines[-1]["reason"] = "retracted: no, leave it"
+        self.write()
+        self.assertEqual([(r["certainty"], r["why"]) for r in mv.orders(self.root)[1].values() if r["choice"] == "cancelled"], [("sure", "retracted: no, leave it")])
+        self.lines[-1]["reason"] = "asked again"
+        self.write()
+        # The question ends as taken back, and no decision was written in the human's name.
+        ends = mv.db.query("personal", "orchestrator", "select json_agg(json_build_array(title, status, outcome) order by title) from config.task;")
+        self.assertEqual(ends, [["Build the list", "done", "closed: seen {working}"], ["Pick a colour", "dropped", "settled in the files: closed: seen {working}"]])
+        self.assertEqual(mv.db.query("personal", "orchestrator", "select json_agg(n) from (select count(*) n from config.decision) x;"), [4])
         # One changed word in a file that must never change is a difference.
         self.lines[0]["quote"] = WORDS.replace("yes", "no")
         self.write()
