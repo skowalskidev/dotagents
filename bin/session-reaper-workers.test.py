@@ -938,6 +938,11 @@ class Unclear(unittest.TestCase):
         os.utime(tree, None)
         self.assertIsNone(row(), "written today")
 
+    def test_a_process_list_without_a_single_folder_proves_nothing(self):
+        for code, text, want in ((1, "", None), (0, "p1\nfcwd\n", None), (0, "p1\nfcwd\nn/\n", {"/"}), (2, "n/\n", None)):
+            with patch.object(r.subprocess, "run", return_value=subprocess.CompletedProcess([], code, text, "")):
+                self.assertEqual(r.cwd_snapshot(), want)
+
     def test_a_preview_lists_the_kept_worktree_and_writes_no_learning_record(self):
         tree = self.root / "wt"
         self.git(self.repo, "worktree", "add", "-q", "-b", "side", str(tree))
@@ -1201,6 +1206,19 @@ class CleanupTimer(unittest.TestCase):
         (self.tmp / "ruled-out").write_text("")
         self.assertIn("ruled out", r.heal_timer("Wake")["why"])
         self.assertEqual((self.starts(), self.rows), (0, []))
+
+    def test_the_registrys_own_order_counts_and_a_silent_systemd_is_no_skip(self):
+        with patch.object(self.alloc, "read_registry", return_value={"machines": [{"name": "box", "local": True, "_quiet_order": {"quiet": True, "until": None}}]}):
+            self.assertIn("sleep order", r.heal_timer("Wake")["why"])
+        (self.tmp / "systemctl").write_text("#!/bin/sh\nexit 1\n")
+        self.assertEqual((r.heal_timer("Wake")["state"], self.starts()), ("unknown", 0))
+
+    def test_a_timer_that_cannot_be_read_never_stops_the_cleanup(self):
+        with patch.object(r, "heal_timer", side_effect=OSError), patch.object(r, "run_once") as ran, patch.object(r.os, "nice"), \
+                patch.object(sys, "argv", ["x", "run", "--repo", str(self.tmp), "--event", "Wake"]):
+            self.assertEqual(r.main(), 0)
+        ran.assert_called_once()
+        self.assertEqual(self.rows[-1]["timer"], {"skipped": "OSError"})
 
     def test_a_timer_he_switched_off_or_never_installed_is_never_started(self):
         for enabled in ("disabled", "masked"):

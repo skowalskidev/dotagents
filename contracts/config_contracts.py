@@ -5350,6 +5350,7 @@ CONTRACTS: dict[str, dict] = {
                    "state/ledger-archive/, deletes idle generated caches under .context and idle session scratch, "
                    "and rotates oversized config logs; bin/session-reaper.py sweep runs it on every machine.",
         "criteria": [
+            "A temp or session folder with a checkout that holds a commit, a change, a stash or notes no remote has is never deleted; a repository that a test made is (bin/state_retention.test.py scratch_case, temp_case).",
             "Each sweep row says how many app folders the checkout still holds; the config has none of its own (bin/state_retention.test.py telemetry_case).",
             "Removes `state/orphan-sweep.json.<pid>` files a day old, left by a killed hook refresh; the hook removes its own on exit (bin/state_retention.test.py).",
             "Moves closed records to a monthly gzip archive instead of deleting them; never archives an ask made after its session's learning record (or with none), a design note, the newest entry of each kind, the newest receipt per (skill, branch) or gate per branch, the oldest reconcile listing a still-open clause, or a decision still pending or queued.",

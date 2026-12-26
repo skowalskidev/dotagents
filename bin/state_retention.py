@@ -727,10 +727,23 @@ def temp_roots() -> list:
     return sorted({Path(os.path.realpath(p)) for p in (tempfile.gettempdir(), "/tmp", "/var/tmp") if Path(p).is_dir()})
 
 
+def holds_work(folder, throwaway=False) -> str:
+    """Why this folder stays: a checkout in it that holds something no remote has, else ''. THROWAWAY: a name only our own
+    tests create, so a repository without a remote on another machine is a test's own fixture there."""
+    import ended_sessions as es
+    for repo in es.checkouts(folder):
+        if throwaway and (Path(repo) / ".git").is_dir() and not re.search(r"\b(?:https?|ssh|git)://(?!localhost)|@[\w.-]+:", es.git(repo, "remote", "-v")[1]):
+            continue
+        if why := es.unsaved(repo):
+            return f"{repo}: {why}"
+    return ""
+
+
 def prune_temp(cwds, dry: bool = False) -> dict:
     """Temp entries our own tools and tests created (TEMP_DEFAULT or a prefix from temp_prefixes()), owned by
-    this user, untouched TEMP_IDLE_D days and with no process cwd inside. Never a foreign name or user."""
-    out = {"removed": 0, "bytes": 0}
+    this user, untouched TEMP_IDLE_D days and with no process cwd inside. Never a foreign name or user, and never a
+    checkout with work no remote has."""
+    out = {"removed": 0, "bytes": 0, "unsaved": 0}
     if cwds is None:
         return out
     prefixes = tuple(sorted(temp_prefixes()))
@@ -761,6 +774,9 @@ def prune_temp(cwds, dry: bool = False) -> dict:
                 elif not e.is_dir(follow_symlinks=False) or any(path.iterdir()):
                     continue
                 out["removed"] += 1
+                continue
+            if e.is_dir(follow_symlinks=False) and holds_work(path, throwaway=True):
+                out["unsaved"] += 1
                 continue
             size = _du(path) if e.is_dir(follow_symlinks=False) else st.st_size
             out["removed"] += 1
@@ -989,8 +1005,8 @@ def named_folders():
 def prune_scratch(cwds, dry: bool = False) -> dict:
     """Claude Code's per-session temp dirs (<tmp>/claude-<uid>/<project>/<session>/ and s/<n>/) of sessions idle
     SCRATCH_IDLE_D days with no process inside (Claude Code runs from the project folder, so idleness decides). The session's transcript, not the temp dir, decides idleness when it exists. One that a
-    session, plan, brief or report still names stays."""
-    out, named = {"removed": 0, "bytes": 0, "named": 0}, None
+    session, plan, brief or report still names stays, and so does one with a checkout that holds unsaved work."""
+    out, named = {"removed": 0, "bytes": 0, "named": 0, "unsaved": 0}, None
     from ended_sessions import mention_of
     projects = HOME / ".claude" / "projects"
     for base in scratch_roots():
@@ -1014,6 +1030,9 @@ def prune_scratch(cwds, dry: bool = False) -> dict:
                         return {**out, "skipped": "a session, plan or report is unreadable"}
                 if mention_of(d) in named:
                     out["named"] += 1
+                    continue
+                if holds_work(d):
+                    out["unsaved"] += 1
                     continue
                 out["bytes"] += _du(d)
                 out["removed"] += 1

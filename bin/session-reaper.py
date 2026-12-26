@@ -214,14 +214,14 @@ def worktrees(root: str) -> list:
 
 
 def cwd_snapshot():
-    """Every process cwd, or None when lsof is unavailable (then nothing is removed)."""
+    """Every process cwd, or None when lsof is unavailable or named none, not even our own (then nothing is removed)."""
     try:
         r = subprocess.run(["lsof", "-nP", "-d", "cwd", "-Fn"], capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if r.returncode not in (0, 1):
         return None
-    return {os.path.realpath(line[1:]) for line in r.stdout.splitlines() if line.startswith("n/")}
+    return {os.path.realpath(line[1:]) for line in r.stdout.splitlines() if line.startswith("n/")} or None
 
 
 def inside(child: str, parent: str) -> bool:
@@ -648,11 +648,11 @@ def remove(wt: dict, ctx: dict) -> str:
         archive_ledger(path)
         if not archive_local_files(path, wt.get("archive") or []):
             return "local-file archive failed"
-        try:
-            import state_retention
-            state_retention.archive_context(Path(path), Path(ctx["root"]))
-        except Exception:  # noqa: BLE001 - an unarchived .context keeps the worktree
-            return ".context archive failed"
+    try:
+        import state_retention
+        state_retention.archive_context(Path(path), Path(ctx["root"]))
+    except Exception:  # noqa: BLE001 - an unarchived .context keeps the worktree
+        return ".context archive failed"
     if wt.get("stale_lock"):
         now_lock = next((w.get("locked") for w in worktrees(ctx["root"])
                          if os.path.realpath(w.get("worktree", "")) == os.path.realpath(path)), None)

@@ -10,6 +10,7 @@ import gzip
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -212,6 +213,23 @@ def caches_case():
     check(sr.prune_caches(root, cwds=None)["removed"] == [], "no cwd snapshot removes nothing")
 
 
+def clone(path, remote, commit=True, extra=False, old=0.0):
+    """A checkout whose one commit no remote has (COMMIT), or that has only a file git doesn't know (EXTRA)."""
+    def git(*words):
+        subprocess.run(["git", "-C", str(path), "-c", "user.name=a", "-c", "user.email=a@b", *words], check=True, capture_output=True)
+    path.mkdir(parents=True)
+    git("init", "-q")
+    if remote:
+        git("remote", "add", "origin", remote)
+    if commit:
+        git("commit", "-q", "--allow-empty", "-m", "only here")
+    if extra:
+        (path / "draft.txt").write_text("x")
+    for base, dirs, files in os.walk(path.parent):
+        for name in dirs + files + ["."]:
+            os.utime(os.path.join(base, name), (old, old), follow_symlinks=False)
+
+
 def scratch_case():
     base = TMP / "scratch"
     old_dir, new_dir = base / "proj" / "old-session", base / "proj" / "new-session"
@@ -220,6 +238,9 @@ def scratch_case():
     old = NOW - 8 * 86400
     for p in (old_dir / "tasks", old_dir):
         os.utime(p, (old, old))
+    unsaved = [base / "proj" / "with-commit", base / "proj" / "with-file"]
+    clone(unsaved[0] / "repo", "https://nowhere.invalid/a/b.git", old=old)
+    clone(unsaved[1] / "repo", "", commit=False, extra=True, old=old)
     named_dir = base / "s" / "123456789012"
     named_dir.mkdir(parents=True)
     os.utime(named_dir, (old, old))
@@ -231,6 +252,7 @@ def scratch_case():
     r = sr.prune_scratch(cwds=set())
     sr.named_folders = real
     check(named_dir.exists() and r["named"] == 1, f"a folder a plan or report names stays past 7 days: {r}")
+    check(all(d.exists() for d in unsaved) and r["unsaved"] == 2, f"a clone with work no remote has stays: {r}")
     check(not old_dir.exists() and new_dir.exists(), f"an idle session's scratch goes, a fresh one stays: {r}")
     os.environ["AGENT_SCRATCH_ROOTS"] = ""
     check(sr.scratch_roots() == [], "an empty AGENT_SCRATCH_ROOTS disables the scratch sweep")
@@ -463,11 +485,15 @@ def temp_case():
         os.utime(d, (old, old))
     (default / "f").unlink()
     os.utime(default, (old, old))
+    real, fixture = base / "sched-real", base / "sched-fixture"
+    clone(real / "repo", "git@nowhere.invalid:a/b.git", old=old)
+    clone(fixture / "repo", str(base / "bare.git"), old=old)
     os.environ["AGENT_TEMP_ROOTS"] = str(base)
     with patch.object(sr.os, "getuid", return_value=os.getuid() + 1):
         check(sr.prune_temp(set())["removed"] == 0, "another user's entries are never removed")
     r = sr.prune_temp({os.path.realpath(live)})
     check(not ours.exists() and not default.exists(), f"our idle test prefix and Python's default name go: {r}")
+    check(real.exists() and r["unsaved"] == 1 and not fixture.exists(), f"a clone of a remote with an unpushed commit stays, a test's own repository goes: {r}")
     check(foreign.exists() and live.exists() and recent.exists(),
           "a foreign name, a live cwd and a recent entry stay")
     check(held.exists(), "a non-empty default-named tmp dir may be another program's: it stays")

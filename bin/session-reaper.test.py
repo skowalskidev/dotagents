@@ -241,6 +241,8 @@ for wt in (unlearned, learned):
     "# Intent ledger\n" + ledger_ask.replace(SID, "22222222-2222-4333-8444-555555555555")
     + "\n## 2026-11-20T11:00:00Z · learning\n\nsession learning: done (2 learnings, abc1234)\n")
 
+(detached / ".context").mkdir(exist_ok=True)
+(detached / ".context" / "only-here-plan.md").write_text("plan")
 for wt in (merged, unmerged, dirty, detached, data, unlearned, learned, nest_parent, nested, busy, spaced, tmpwt,
            cfgstate, landed):
     age(wt)
@@ -439,6 +441,9 @@ try:
     check("its merged local branch is deleted", sh("git", "-C", str(repo), "show-ref", "--verify", "--quiet",
                                                     "refs/heads/ship-1").returncode != 0)
     check("detached worktree at a merged commit is removed", gone(detached), kept.get(str(detached)))
+    import tarfile
+    check("its git-ignored notes are archived though no pull request proves it", any("only-here-plan.md" in tarfile.open(t).getnames()
+          for t in (home / ".agents" / "state" / "ledger-archive").glob("*/contexts/*.tar.gz")))
     check("worktree under /tmp-like root outside the worktree root is removed", gone(tmpwt), kept.get(str(tmpwt)))
     check("unmerged tip is retained", unmerged.exists() and kept.get(str(unmerged)) == "tip not merged")
     check("dirty worktree is retained", dirty.exists() and "uncommitted" in kept.get(str(dirty), ""))
