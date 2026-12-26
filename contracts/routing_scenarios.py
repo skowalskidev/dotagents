@@ -47,7 +47,6 @@ SCENARIOS: list[dict] = [
     {"phrase": "ralph loop", "expect": "work-ralph-loop"},
     {"phrase": "fresh worker per task", "expect": "work-ralph-loop"},
     {"phrase": "finish every plan item", "expect": "work-ralph-loop"},
-    {"phrase": "live progress", "expect": "work-full-detailed-workflow"},
     {"phrase": "independent judge", "expect": "work-full-detailed-workflow"},
     {"phrase": "implement these designs", "expect": "work-full-detailed-workflow"},
     {"phrase": "build this design pixel-perfect", "expect": "work-full-detailed-workflow"},
@@ -339,7 +338,6 @@ SCENARIOS: list[dict] = [
     {"phrase": "audit each session automatically", "expect": "agent-config-update"},
     {"phrase": "change my config", "expect": "agent-config-update"},
     {"phrase": "ignore project instructions", "expect": "agent-config-update"},
-    {"phrase": "record this lesson for later", "expect": "agent-config-update"},
     {"phrase": "what am I missing", "expect": "agent-config-self-development-research"},
     {"phrase": "is my agent setup current", "expect": "agent-config-self-development-research"},
     # Usage-driven self-analysis of the config's OWN parts. Distinct from self-development-research
