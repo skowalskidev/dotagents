@@ -145,6 +145,17 @@ def _resolve(word: str) -> str | None:
     return shutil.which(word)
 
 
+def _compiled(path: str) -> None:
+    """Raises SyntaxError when PATH does not compile. Python keeps the result per file version (its own .pyc rule), under this
+    repo's state/ and never beside the file: compiling 62 unchanged files was 1.4 s of every session start (2026-12-26)."""
+    import importlib.machinery
+    before, sys.pycache_prefix = sys.pycache_prefix, str(REPO / "state" / "pycache")
+    try:
+        importlib.machinery.SourceFileLoader("checked", path).get_code("checked")
+    finally:
+        sys.pycache_prefix = before
+
+
 def check_command(cmd: str) -> tuple[str, str] | None:
     """(path, why) when a command cannot run, else None. Checks the script a command names, not its flags."""
     try:
@@ -183,7 +194,7 @@ def check_command(cmd: str) -> tuple[str, str] | None:
             return (path, f"shebang interpreter `{interp}` not found")
     if path.endswith(".py"):
         try:
-            compile(Path(path).read_text(encoding="utf-8", errors="replace"), path, "exec")
+            _compiled(path)
         except SyntaxError as exc:
             return (path, f"does not compile (line {exc.lineno})")
     return None

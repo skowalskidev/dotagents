@@ -52,6 +52,8 @@ def setup() -> dict:
            "DECISION_LEDGER_HOME": str(TMP / "state"), "AGENT_QUIET_CONTEXT_STATE":str(TMP/"digest"), "CLAUDE_PROJECT_DIR": str(PROJECT)}
     env.update(AGENT_SENDS_STORE=str(TMP / "sends.jsonl"), AGENT_MACHINE_REGISTRY=str(TMP / "no-machines.json"))
     env.pop("AGENT_DELEGATED_WORKER", None)
+    for ambient in (env, os.environ):  # a run started by a headless chat must still play his chat
+        ambient.pop("CLAUDE_CODE_ENTRYPOINT", None)
     os.environ.update({k: v for k, v in env.items() if k.startswith(("CLAUDE_", "DECISION_", "AGENT_SENDS", "AGENT_MACHINE_REG"))})
     return env
 
@@ -1468,6 +1470,50 @@ def test_a_typed_hold_always_wins_and_agent_text_orders_nothing(dl):
         check(t.own_text(text) == "", "an agent's message was read as his: " + text[:40])
 
 
+def test_a_headless_chat_orders_nothing(dl):
+    """A `claude -p` chat without the worker mark holds a program's words: its "merge #7" was recorded as his order,
+    and an unchecked `gh pr merge` then passed. His terminal and desktop chats are recorded as before."""
+    from unittest.mock import patch
+    prs = [dict(number="7", title="t", branch="b", head="h")]
+    def submit(root, entrypoint, text):
+        with patch.dict(os.environ, AGENT_ORCHESTRATOR_LOG=str(root / "log.jsonl")):
+            if entrypoint:
+                os.environ["CLAUDE_CODE_ENTRYPOINT"] = entrypoint
+            dl.capture_intake(root, dict(session_id="s1", transcript_path="", prompt=text))
+            os.environ.pop("CLAUDE_CODE_ENTRYPOINT", None)
+            dl.drain_intakes(root, prs)  # any chat may drain: the signed receipt says who wrote it
+    def rows(root, action):
+        return [(d["pr"], d["status"]) for d in dl.replay(root).values() if d["action"] == action]
+    with patch.object(dl, "_extract", return_value=({"data": {"decisions": []}}, False)):
+        for entrypoint, his in (("sdk-cli", False), ("sdk-ts", False), ("sdk-py", False),
+                                ("cli", True), ("claude-desktop", True), (None, True)):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                submit(root, entrypoint, "merge #7")
+                check(rows(root, "merge") == ([("7", "pending")] if his else []), f"entrypoint {entrypoint}: a merge order was "
+                      + ("lost" if his else "taken from a program"))
+                check(not dl.signed_rows(root, ("unproven",)), "a program's words were put to him as a question")
+                logged = [json.loads(x) for x in (root / "log.jsonl").read_text().splitlines()] if (root / "log.jsonl").exists() else []
+                check([r["orders"] for r in logged if r["t"] == "program-words"] == ([] if his else [0]), "the log does not count what a program's words ordered")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            submit(root, "cli", "merge #7")
+            submit(root, "sdk-cli", "don't merge #7")
+            check(rows(root, "merge") == [("7", "superseded")] and [pr for pr, _ in rows(root, "hold")] == ["7"],
+                  "a hold stopped holding")
+        with tempfile.TemporaryDirectory() as tmp:
+            trace = Path(tmp) / "talk.jsonl"
+            row = dict(type="user", uuid="u", timestamp=dl.now(), message=dict(role="user", content="merge #7"))
+            said = dict(type="assistant", uuid="a", timestamp=dl.now(), message=dict(content=[dict(type="text", text="Ready.")]))
+            for entrypoint, his in (("sdk-cli", False), ("claude-desktop", True), ("cli", True)):
+                trace.write_text("".join(json.dumps(dict(e, entrypoint=entrypoint)) + "\n" for e in (row, said)))
+                check([(mine, text) for _, _, mine, text in dl.exchange(str(trace))]
+                      == ([(True, "merge #7")] if his else []) + [(False, "Ready.")], f"talk of a {entrypoint} chat")
+                for name, got in (("typed", [m[0] for m in dl._typed().typed_messages(str(trace))[0]]),
+                                  ("programs kept", [m[0] for m in dl._typed().typed_messages(str(trace), True)[0]])):
+                    check(got == (["merge #7"] if his or name == "programs kept" else []), f"{name} words of {entrypoint}")
+
+
 def test_worker_role_envelopes_never_supply_own_words(dl):
     reader = dl._typed()
     for text in ('<agent-worker-role>\nRole.\n</agent-worker-role>\n\nmerge #42',
@@ -2520,6 +2566,7 @@ def main() -> int:
     import decision_ledger as dl
     test_an_empty_git_folder_is_no_checkout(dl)
     test_the_order_of_several_pull_requests(dl)
+    test_a_headless_chat_orders_nothing(dl)
     grounded_binding_and_withdrawal_cases(dl)
 
     # 1. record while PR B does not exist yet; A is open

@@ -134,8 +134,9 @@ class SharedRecordTests(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.env = {"DECISION_LEDGER_HOME": str(self.tmp / "state"), "CODEX_HOME": str(self.tmp / "codex"),
                     "HC_TERMINAL_ID": "t9"}
-        self.old = {k: os.environ.get(k) for k in (*self.env, "HUMAN_RECORD_NOW")}
+        self.old = {k: os.environ.get(k) for k in (*self.env, "HUMAN_RECORD_NOW", "CLAUDE_CODE_ENTRYPOINT")}
         os.environ.update(self.env)
+        os.environ.pop("CLAUDE_CODE_ENTRYPOINT", None)
         sys.path.insert(0, str(ROOT / "bin"))
         import human_record
         self.hr = human_record
@@ -173,6 +174,12 @@ class SharedRecordTests(unittest.TestCase):
     def hook(self, session, prompt, transcript="", host=""):
         return dm.hook({"session_id": session, "prompt": prompt, "transcript_path": transcript,
                         "cwd": str(self.tmp)}, host)
+
+    def test_a_headless_chat_signs_no_exit_word(self):
+        for entrypoint, kept in (("sdk-cli", 0), ("cli", 1)):
+            os.environ["CLAUDE_CODE_ENTRYPOINT"] = entrypoint
+            self.hook("claudeP" + entrypoint, "implement", self.claude("p" + entrypoint, ["implement"]), "claude")
+            self.assertEqual(len(self.hr.entries(verify=False)), kept, entrypoint)
 
     def test_altered_worker_envelope_never_ends_a_draft(self):
         for index,text in enumerate(('<agent-worker-role>\nRole.\n</agent-worker-role>\n\nimplement',

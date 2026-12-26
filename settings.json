@@ -61,31 +61,11 @@
         ]
       },
       {
-        "matcher": "mcp__chrome-devtools__emulate",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "$HOME/.agents/hooks/emulate-viewport-guard.py",
-            "timeout": 10
-          }
-        ]
-      },
-      {
         "matcher": "mcp__chrome-devtools__new_page",
         "hooks": [
           {
             "type": "command",
             "command": "$HOME/.agents/hooks/test-browser-background.py",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "matcher": "mcp__chrome-devtools__navigate_page",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "$HOME/.agents/hooks/test-browser-label-guard.py",
             "timeout": 10
           }
         ]

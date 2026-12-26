@@ -195,6 +195,9 @@ sys.exit(1)
 PY
 }
 
+# A real folder that can be read and holds nothing; a link, a file or an unreadable one is not.
+empty_folder() { [ -d "$1" ] && [ ! -L "$1" ] && [ -r "$1" ] && [ -x "$1" ] && [ -z "$(ls -A "$1" 2>/dev/null)" ]; }
+
 # session_live_at WORKSPACE CWD_FILE — shared ownership check for ports and stack reclamation.
 # A parent checkout also owns its physically nested linked worktrees, as in session-root.sh.
 # Require the same Git common directory; ancestors, siblings and unrelated repositories do not qualify.
@@ -216,7 +219,8 @@ session_live_at() (
     # Find a repository boundary without confusing Git's "not a repo" with a failed probe.
     # Only an existing checkout physically containing this linked worktree is a candidate.
     boundary="$cwd"
-    while [ "$boundary" != / ] && [ ! -e "$boundary/.git" ] && [ ! -L "$boundary/.git" ]; do
+    # An empty .git folder is no repository for Git either: one left in /tmp made every answer there "unknown" (2026-12-26).
+    while [ "$boundary" != / ] && { [ ! -e "$boundary/.git" ] && [ ! -L "$boundary/.git" ] || empty_folder "$boundary/.git"; }; do
       boundary="${boundary%/*}"; [ -n "$boundary" ] || boundary=/
     done
     [ "$boundary" != / ] || continue

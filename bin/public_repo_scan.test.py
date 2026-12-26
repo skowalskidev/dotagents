@@ -519,6 +519,16 @@ class KeptLikeConfig(unittest.TestCase):
                 self.calls.clear()
                 self.scanner.reset_mock()
 
+    def test_a_hold_in_a_running_headless_chat_still_holds(self):
+        self.real_hold()
+        payload = self.claude(self.sid, [("2001-01-01T00:00:00Z", "work on the feature")])
+        self.context.return_value = payload
+        row = {"type": "user", "entrypoint": "sdk-cli", "timestamp": "2001-01-01T00:00:01Z",
+               "message": {"role": "user", "content": "hold off merging this"}}
+        with open(payload["transcript_path"], "a") as stream:
+            stream.write(json.dumps(row) + "\n")
+        self.refused("hold off merging this")
+
     def test_running_claude_hold_after_folder_change_blocks_merge(self):
         self.real_hold()
         payload = self.claude(self.sid, [("2001-01-01T00:00:00Z", "work on the feature")])

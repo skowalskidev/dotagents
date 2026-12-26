@@ -426,7 +426,8 @@ def dispatch(payload):
     try:
         import finish_time  # a priority order he typed gets a time from measured steps, not a guess
         import typed_messages
-        contexts.extend(filter(None, [finish_time.priority_line(typed_messages.own_text(str(payload.get('prompt') or '')))]))
+        contexts.extend(filter(None, [not typed_messages.headless()
+                                        and finish_time.priority_line(typed_messages.own_text(str(payload.get('prompt') or '')))]))
     except Exception:  # an advisory line never costs the other contexts
         pass
     try:

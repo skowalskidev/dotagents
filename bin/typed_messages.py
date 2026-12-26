@@ -246,6 +246,16 @@ def asked_order(line: str, core: str, corpus: str, alone: bool = True) -> bool:
             or bool(re.search(ASKED_TO_TYPE_RE + re.escape(core), corpus)))
 
 
+def headless(row=None) -> bool:
+    """A headless chat (`claude -p`, an Agent SDK run: entrypoint sdk*). Its prompts are a program's words, never his.
+    `row` is a transcript row, which names its own entrypoint; without one, this hook's own chat. A row that Claude Code marked as
+    typed by a human is his: a terminal chat that a program's shell started inherits the program's entrypoint."""
+    if row is not None and row.get("promptSource") == "typed" and (row.get("origin") or {}).get("kind") == "human":
+        return False
+    entrypoint = os.environ.get("CLAUDE_CODE_ENTRYPOINT") if row is None else row.get("entrypoint")
+    return str(entrypoint or "").startswith("sdk")
+
+
 def typed_origin(entry: dict) -> bool:
     """True when a user entry is a prompt Simon typed: no origin (older Claude Code) or origin kind "human"
     (Claude Code 2.1.33x tags every typed prompt so). A task notification, a peer delivery or any other
@@ -366,7 +376,7 @@ def subagent_typed(transcript: str, since: float = 0.0) -> list:
                     except ValueError:
                         continue
                     att = e.get("attachment") or {}
-                    if e.get("type") == "attachment" and typed_queued(att):
+                    if e.get("type") == "attachment" and typed_queued(att) and not headless(e):
                         text = own_text(_content_text(att.get("prompt") or ""))
                         if text:
                             out.append((str(e.get("timestamp") or ""), str(e.get("agentId") or path.stem[6:]), text))
@@ -415,7 +425,7 @@ def _typed_step(state: dict, e: dict, streams) -> dict:
     text = strip_echoes(text, streams.read("said")) if text else ""
     if text:
         streams.append("typed", json.dumps([text, state["merge"], state["fresh"], state["handbacks"],
-                                            str(e.get("timestamp") or "")]) + "\n")
+                                            str(e.get("timestamp") or ""), headless(e)]) + "\n")
         state["replied"] = True
     return state
 
@@ -458,20 +468,23 @@ def said_corpus(path: str) -> str:
     return _typed_fold(path)[1].read("said")
 
 
-def typed_messages(path: str) -> tuple:
+def typed_messages(path: str, programs: bool = False) -> tuple:
     """([(text, merge list it answers, hand-backs before it)], hand-backs in all) for every message Simon
     typed, oldest first:
     turn-opening prompts and prompts queued mid-turn. Tool results (an AskUserQuestion answer included),
     isMeta entries, harness prompts (a task notification, a peer delivery) and sidechains are not his.
-    Read from the session's transcript index (_typed_fold), so a 136 MB transcript costs only its new bytes."""
+    Read from the session's transcript index (_typed_fold), so a 136 MB transcript costs only its new bytes.
+    A headless chat's prompts are left out; `programs` keeps them, for a reader that only takes a hold from them."""
     msgs = Typed()
     if not path:
         return msgs, 0
     state, streams = _typed_fold(path)
     for line in streams.lines("typed"):
         try:
-            text, merge, fresh, handbacks, stamp = json.loads(line)
+            text, merge, fresh, handbacks, stamp, program = json.loads(line)
         except ValueError:
+            continue
+        if program and not programs:
             continue
         asked = AskList(merge)
         asked.fresh = fresh

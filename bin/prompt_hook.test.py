@@ -302,6 +302,11 @@ class PromptBudget(unittest.TestCase):
              patch.object(kpi,'first_prompt_line',return_value='KPI LINE'), patch.object(finish_time,'priority_line',return_value='PRIORITY LINE'):
             text = json.loads(prompt_hook.dispatch(self.payload))['hookSpecificOutput']['additionalContext']
         self.assertEqual(text, 'KPI LINE\n\nPRIORITY LINE\n\n' + CONTEXT)
+        with patch.object(prompt_hook,'catalog',return_value=[]), patch.object(prompt_hook,'deferred_context',lambda *a,**k: ''), \
+             patch.object(kpi,'first_prompt_line',return_value=''), patch.object(finish_time,'priority_line',return_value='PRIORITY LINE'), \
+             patch.dict(os.environ, {'CLAUDE_CODE_ENTRYPOINT': 'sdk-cli'}):
+            text = json.loads(prompt_hook.dispatch(self.payload))['hookSpecificOutput']['additionalContext']
+        self.assertEqual(text, CONTEXT, 'a headless chat was told its words are a priority order he typed')
 
     def test_large_context_is_delivered_across_two_prompts(self):
         folder = prompt_hook._directory("fixture", self.payload)

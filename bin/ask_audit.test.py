@@ -555,6 +555,13 @@ class BriefsAreNotHisWords(unittest.TestCase):
         at, kind, row = self.typed(1, self.BRIEF)
         self.assertEqual(len(self.read(self.START, (at, kind, dict(row, entrypoint="claude-desktop")))[0]), 1)
 
+    def test_what_a_headless_chat_was_given_is_a_programs_words(self):
+        for entrypoint, count in (("sdk-cli", 0), ("cli", 1)):
+            at, kind, row = self.typed(60, "yes, close that question")
+            self.assertEqual(len(self.read(self.START, (at, kind, dict(row, entrypoint=entrypoint)))[0]), count, entrypoint)
+        for source, count in (("typed", 1), ("sdk", 0)):  # a terminal chat a program's shell started inherits its entrypoint
+            self.assertEqual(len(self.read(self.START, (at, kind, dict(row, entrypoint="sdk-cli", promptSource=source)))[0]), count, source)
+
     def test_a_chat_that_another_chat_started_begins_with_an_agents_message(self):
         mark = (0, "derived-from", {"sessions": [{"type": "claude_code_session", "id": "x", "via": "subprocess"}]})
         short = self.typed(10, "Go.")
