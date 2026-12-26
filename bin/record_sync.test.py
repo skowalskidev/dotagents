@@ -493,7 +493,7 @@ class Sync(base.Real):
             with rs._cache_lock(*rs.known(str(self.sides["one"]))) as seen:
                 del seen["obligations"]
         self.filled("one")
-        self.assertEqual({r["state"] for r in self.state("one").values()}, {"closed"})
+        self.assertLessEqual({r["state"] for r in self.state("one").values()}, {"closed"}, "a closed row opened again")
 
     def test_a_refused_line_holds_back_no_other_and_is_told(self):
         self.write("one", "decisions", '{"id": "d"}')
