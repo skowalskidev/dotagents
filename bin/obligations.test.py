@@ -23,6 +23,7 @@ os.environ["AGENT_ORCHESTRATOR_LOG"] = str(Path(_T) / "observations.jsonl")
 os.environ.update(AGENT_OBLIGATION_EVENTS=str(Path(_T) / "state" / "events.jsonl"), DECISION_LEDGER_HOME=str(Path(_T) / "state"),
                   OBLIGATIONS_PR_STATES="{}", OBLIGATIONS_LIVE="")
 os.environ.pop("HC_TERMINAL_ID", None)
+os.environ.pop("CLAUDE_CODE_ENTRYPOINT", None)  # a run started by a headless chat still plays his chats
 spec = importlib.util.spec_from_file_location("ob", Path(__file__).resolve().parent / "obligations.py")
 ob = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ob)
@@ -1164,6 +1165,9 @@ with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, CLAUDE_P
     ob.capture_prompt(dict(payload,hook_event_name='UserPromptSubmit',prompt=cancel))
     check(item()['state']=='open', 'a peer or an agent-supplied claim of cancellation cannot cancel verification')
     write_native([frame])
+    with patch.dict(os.environ, {'CLAUDE_CODE_ENTRYPOINT': 'sdk-cli'}):
+        ob.capture_prompt(dict(payload,hook_event_name='UserPromptSubmit',prompt=cancel))
+    check(item()['state']=='open', 'a headless chat cancelled a verification')
     ob.capture_prompt(dict(payload,hook_event_name='UserPromptSubmit',prompt=cancel))
     check(item()['state']=='cancelled' and item().get('cancellation',{}).get('input')=='cancel-proof',
           'native explicit cancellation is distinct from verified recovery')
@@ -1576,6 +1580,9 @@ with tempfile.TemporaryDirectory() as tmp:
         check(not any(path.exists() for path in receipts) and gates()==0 and appended.count(packet)==1
               and appended.count(order)==1 and appended.index(' · peer · ') < appended.index(' · ask · '),
               'canonical retry retains the peer packet once, then the following human order, before releasing its gate')
+        with patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}):
+            check(intake.fast_submit(dict(payload,prompt="Ship it all")) is None and "Ship it all" not in ledger.read_text(),
+                  "a headless chat's prompt was recorded as his ask")
         exclude.write_text("")
         check(intake.fast_submit(dict(payload,prompt="Do not publish me")) is None and "Do not publish me" not in ledger.read_text(),
               "an unignored ledger refuses the fast path")

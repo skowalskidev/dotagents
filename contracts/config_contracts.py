@@ -1055,6 +1055,10 @@ CONTRACTS: dict[str, dict] = {
         "criteria": ["Preserves native provenance, queued prompts, echo removal, incremental reads and explicit-order parsing; bin/transcript_index.test.py and bin/decision_ledger.test.py cover its consumers.",
                      "launched_opener names the first message of a chat as a launcher's when it came within 30 s of the chat's first stamped row, faster than 5 characters a second and with no pasted block; typed_messages itself returns the same as before (bin/ask_audit.test.py BriefsAreNotHisWords, bin/kpi.test.py).",
                      "holds() reads `you didn't <other work> after merging` as a report, never a hold; every other hold wording, unclear ones included, still holds (bin/decision_ledger.test.py test_a_report_on_merged_work_holds_nothing_and_unclear_wording_still_holds).",
+                     "A headless chat's prompts (entrypoint sdk*, headless()) are never his: they log no order, no standing "
+                     "order, no mode or cancellation word and answer no ask, and a hold written there still holds "
+                     "(bin/decision_ledger.test.py test_a_headless_chat_orders_nothing; the draft_mode, human_record, ask_audit, "
+                     "obligations, prompt_hook, monitoring_only and public_repo_scan tests).",
                      "subagent_typed returns the human-origin queued prompts Claude Code delivered into the session's subagent transcripts, excluding coordinator, peer and task-notification deliveries (bin/obligations.test.py conditional_promise_contract)."],
     },
     "bin/ci_checks.py": {
@@ -4233,6 +4237,10 @@ CONTRACTS: dict[str, dict] = {
             "Only a path-free pkill -f pattern goes to the Haiku step (kind pattern-kill), whose ok clears a pattern unique to "
             "this agent (a UUID, its own temp path); every other hit is definite, and no verdict keeps the deny (fail closed).",
             "hooks/process-kill-guard.test.py and HOOK_ROUTING cases in contracts/routing_scenarios.py pin both directions.",
+            "Denies an ssh, scp, rsync or hc call to a machine under his sleep order or ruled out in the registry, through "
+            "machine_allocator.closed(), wrapped, nested, jumped through or looped over in a variable; a name in a text, a grep "
+            "or a commit message passes, as does hc ls, and the pattern-kill override never opens a machine; "
+            "hooks/process-kill-guard.test.py pins both directions.",
         ],
     },
     "hooks/capacity-timeout-guard.py": {

@@ -374,6 +374,20 @@ class Pending(unittest.TestCase):
                             "AGENT_SESSION_ROOT_DIR": str(self.tmp / "roots"), "CLAUDE_PROJECT_DIR": str(bot)})
         self.assertTrue((self.home / ".agents" / ".intent-ledger" / "nul1.unrecorded").exists())
 
+    def test_a_headless_chats_prompt_is_never_recorded_as_his_ask(self):
+        bot = self.checkout("headless", "git@github.com:acme/bot.git")
+        (bot / ".git" / "info").mkdir(parents=True, exist_ok=True)
+        (bot / ".git" / "info" / "exclude").write_text(".context/\n")
+        for entrypoint in ("cli", "claude-desktop", "sdk-cli"):
+            payload = json.dumps({"session_id": "s-" + entrypoint, "cwd": str(bot), "prompt": f"add the {entrypoint} button"})
+            subprocess.run(["bash", str(HERE.parent / "hooks" / "intent-ledger.sh"), "submit"], input=payload, text=True,
+                           capture_output=True, cwd=bot,
+                           env={**self.env, "AGENT_HOME": str(HERE.parent), "CLAUDE_CODE_ENTRYPOINT": entrypoint,
+                                "AGENT_SESSION_ROOT_DIR": str(self.tmp / "roots"), "CLAUDE_PROJECT_DIR": str(bot)})
+        ledger = (bot / ".context" / "intent-ledger.md").read_text()
+        for entrypoint, kind in (("cli", "ask"), ("claude-desktop", "ask"), ("sdk-cli", "peer")):
+            self.assertIn(f" \u00b7 {kind} \u00b7 session s-{entrypoint}\n", ledger)
+
     def test_task_intake_carries_the_line(self):
         bot = self.checkout("bot", "git@github.com:acme/bot.git")
         cfg = HERE.parent

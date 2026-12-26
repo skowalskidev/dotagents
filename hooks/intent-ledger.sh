@@ -1389,11 +1389,11 @@ submit)
   # (the fix for three tokyo relays recorded as Simon's asks). The capitalised opener is the Claude form;
   # Simon's own lowercase "from the tokyo session, merge it" stays his ask.
   kind="$(printf '%s' "$stripped" | python3 "$CFG_ROOT/bin/intent_intake.py" classify-input)" || { mark_unrecorded; exit 0; }
-  case "$kind" in ask|peer) ;; *) mark_unrecorded; exit 0 ;; esac
+  case "$kind" in ask|peer|program) ;; *) mark_unrecorded; exit 0 ;; esac
   # A copied terminal conversation is evidence. Preserve the paste as peer data and use only
   # the verified user commentary for the new ask; a whole single pasted HC remains transport.
   history=""
-  if [[ "$prompt" == *"<pasted_content"* && ( "$prompt" == *"❯ "* || "$prompt" == *"› "* ||
+  if [[ "$kind" != program && "$prompt" == *"<pasted_content"* && ( "$prompt" == *"❯ "* || "$prompt" == *"› "* ||
          "$prompt" == *"You said:"* || "$prompt" == *"ChatGPT said:"* ) ]] &&
      comment="$(printf '%s' "$INPUT" | python3 "$CFG_ROOT/bin/obligations.py" chat-comment)"; then
     if [ -n "$comment" ]; then
@@ -1402,6 +1402,8 @@ submit)
       kind=peer
     fi
   fi
+  # A headless chat's prompt is handled like any other but written down as an agent's: nobody's ask, so it waives nothing.
+  label=""; [ "$kind" != program ] || { kind=ask; label=peer; }
 
   # A real prompt that cannot be recorded (the ledger does not resolve) is marked like a failed append,
   # so readers see an incomplete input rather than miss it.
@@ -1439,7 +1441,7 @@ $(basename "$target"). Background recovery preserves complete peer-only history;
       printf '\n## %s · peer · session %s\n\n%s\n%s\n%s\n' "$typed_at" "$SID" "$history_fence" "$history" "$history_fence"
     fi
     fence="$(fence_for "$prompt")"
-    printf '\n## %s · %s · session %s\n\n' "$typed_at" "$kind" "$SID"
+    printf '\n## %s · %s · session %s\n\n' "$typed_at" "${label:-$kind}" "$SID"
     [ "$redacted" -eq 1 ] && printf '> A credential-shaped value was REDACTED from this record.\n\n'
     printf '%s\n%s\n%s\n' "$fence" "$prompt" "$fence"
   }

@@ -409,6 +409,9 @@ def fast_submit(payload, *, pending=None, record=None):
         return None
     if not prompt.strip() or prompt.startswith("SESSION WAKE ["):
         return ""
+    import typed_messages
+    if pending is None and typed_messages.headless():
+        return None  # the shell records a headless chat's prompt as an agent's, never as his ask
     legacy = prompt.lstrip().startswith(("/", ">", "Another Claude session", "From ", "Relayed from ", "Forwarded from ", "Message from ")) or "<" in prompt
     if "\x00" in prompt or not re.sub(r"<(task-notification|system-reminder)>.*?</\1>", "", prompt, flags=re.S).strip():
         return None  # the shell handles unreadable and pure infrastructure events
@@ -524,7 +527,9 @@ if __name__ == "__main__":
             append_once(target, body, header=ledger_format()[1].encode() if mode == "spill" else b"",
                         pending=pointer, record=record)
     elif sys.argv[1:] == ["classify-input"]:
-        print("peer" if peer_transport_only(sys.stdin.read()) else "ask")
+        # "program": a headless chat's words, kept as an agent's and never as his (hooks/intent-ledger.sh).
+        import typed_messages
+        print("peer" if peer_transport_only(sys.stdin.read()) else "program" if typed_messages.headless() else "ask")
     elif sys.argv[1:] == ["archive-peer-spill"]:
         archive_peer_spill(json.load(sys.stdin))
     else:

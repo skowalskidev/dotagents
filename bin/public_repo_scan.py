@@ -219,7 +219,7 @@ def session_messages(payload, clone, roots, running=False, read_cache=None):
                 raise ValueError("native Codex session metadata is missing")
         # The existing typed index reads only appended input and applies no cwd scope. Its broad words veto only.
         holds = [{"quote": text, "ts": stamp, "release_eligible": False}
-                 for text, stamp in human_record._typed_stamped(str(path))] if running else []
+                 for text, stamp in human_record._typed_stamped(str(path), programs=True)] if running else []
         if running:
             holds.extend(queued_holds(payload, read_cache))
         events = native_events(payload, clone, read_cache, native_text=True, same_project=not running,

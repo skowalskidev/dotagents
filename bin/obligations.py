@@ -653,8 +653,9 @@ CANCEL_SYMPTOM = re.compile(r"(?:please\s+)?(?:cancel(?: verification(?: for)?)?
 
 def capture_cancellation(root, sid, path, prompt):
     """An explicit instruction from the current native human input cancels only its named symptom."""
+    import typed_messages
     match = CANCEL_SYMPTOM.fullmatch(prompt.strip())
-    if not match or not path:
+    if not match or not path or typed_messages.headless():
         return
     target = match[1].strip().strip('"')
     ident = target if re.fullmatch(r's[0-9a-f]{12}', target) else symptom_id(sid, target)

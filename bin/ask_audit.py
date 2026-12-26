@@ -175,7 +175,8 @@ def text_of(content):
 def his_words(row):
     """What Simon typed in one transcript row, his pasted blocks included; '' for everyone else's rows."""
     kind = row.get("type")
-    if row.get("isMeta") or row.get("isSidechain") or row.get("isCompactSummary") or row.get("turnOrigin") not in (None, "human"):
+    if (row.get("isMeta") or row.get("isSidechain") or row.get("isCompactSummary") or row.get("turnOrigin") not in (None, "human")
+            or typed_messages.headless(row)):
         return ""
     if kind == "attachment":
         att = row.get("attachment") or {}
