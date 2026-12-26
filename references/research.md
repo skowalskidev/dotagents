@@ -119,6 +119,34 @@ a "check the vendor setting yourself" step the vendor's docs made unnecessary, a
 then reversed three times, before its trial ran).
 
 
+## How much checking a question gets
+
+Simon's words, 2026-12-26: "make the config use this skill by default when needed i.e. it cannot be used too often otherwise everything is
+going to be always slowed up and over analysed" / "any agents and sub agents in the cofnig can use it too".
+
+| Level | When | What |
+|---|---|---|
+| None | a fact in the repo, a status, a merge or send order, a choice already in the design or decided before | read the source, answer |
+| One look | a pick that is easy to undo: a label, a default, an order of steps, a small tool setting | one owner's page, its link beside the pick; at most 2 searches |
+| Full check | a pick that is new here AND hard to undo or seen by every user: a library, a service, a data shape, a price or paywall pattern, a rule all agents follow | `/sk:meta-verify-best-most-popular-approaches-online`, once |
+
+Who checks: the agent that recommends, before the pick reaches Simon. A lead writes the pick and its link into the brief; a worker builds
+on it and checks only a new choice of its own. A reader or judge tests the finished pick and never starts a second search round for it.
+
+- DO reuse a check: look in the plan's decisions and the pull request first. The same choice is checked once, not once per agent.
+- DON'T run the full check because a question ends in "right?". EXAMPLE: "should we merge now?" gets none; "should this say $/$ saved?"
+  gets one look; "should we move to a database?" gets the full check.
+- DO say in one line which level a pick got when Simon asked for a check and got less than the full one.
+
+`bin/skill_match.py` adds one hint line to a prompt that asks for a pick, briefs of workers included. It never holds a reply. His own
+"/sk:meta-verify..." or "verify online" still gets the full check, always.
+WHY: the owners do the same. The model decides per request when to search ([Claude Code](https://code.claude.com/docs/en/skills),
+[OpenAI](https://developers.openai.com/api/docs/guides/tools-web-search), [Google](https://ai.google.dev/gemini-api/docs/google-search),
+[GitHub](https://docs.github.com/en/copilot/concepts/customizations/agent-skills)), and effort grows with the question
+([Anthropic](https://www.anthropic.com/engineering/multi-agent-research-system)). VS Code says a skill made available is
+[not always picked](https://code.visualstudio.com/docs/agent-customization/agent-skills), hence the hint.
+TEST: he adds the check by hand to under 3 in 100 of his messages (7 in 100 on 19 to 25 Dec), and no choice has two full checks.
+
 ## Independent judges for every evidence-based call
 
 `rules/process.md` points here. Simon's standing instruction (2026-11-12): every decision and every

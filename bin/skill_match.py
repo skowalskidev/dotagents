@@ -21,6 +21,7 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 CONFIG = Path(os.environ.get("AGENT_HOME") or Path.home() / ".agents")
@@ -67,6 +68,16 @@ BEST_PRACTICE = re.compile(
     r"\b(?:best|most)\W+(?:(?:and|or)\W+)?(?:(?:best|most)\W+)?popu\w+\W+(?:best\b|pra\w+|ap+r\w+|way|ways|apps?|choice|option|pattern|solution|stack)|"
     r"\bbest\W+(?:(?:and|or)\W+)?(?:most\W+)?popu\w+|\bmost\W+popu\w+\W+best\b|"
     r"\bbest\W+(?:pra\w{3,}|ap+r\w{3,})|\bindustry\W+standard\b", re.I)
+# A question that asks for a pick, without the words "verify online". Simon added the check by hand to 78 of 1,075 messages of
+# 19 to 25 Dec 2026; this shape is in 31 of those and in 81 messages in all. A hint for one look, never a hold: a hold on each would slow every answer.
+PICK = re.compile(
+    r"\b(?:should|or should)\s+(?:we|i|it|this|that|they|the|there)\b|\b(?:does|do)\s+(?:this|that|it|these)\s+make\s+sense\b|"
+    r"\bdo(?:es)?\s+(?:other|most|popular|big)\s+(?:apps?|companies|products|people|teams)\b|"
+    r"\bis\s+(?:it|this|that|there)\s+(?:a\s+)?better\b|\bwhich\s+(?:one|(?:one\s+)?(?:would|should))\b|"
+    r"\bwhat(?:'?s| is| are)\s+the\s+best\b", re.I)
+LOOK = ("ONE LOOK: this asks for a pick. references/research.md § How much checking a question gets: read one owner's page, or reuse a "
+        "check already made for this choice, before you recommend; the full /sk:meta-verify-best-most-popular-approaches-online only "
+        "for a pick that is new and hard to undo. A plain fact, status or merge question needs neither.")
 NEVER = re.compile(r"$^")
 SIGNALS += (
     {"id": "best-practice-check", "skill": "sk:meta-verify-best-most-popular-approaches-online",
@@ -193,6 +204,23 @@ def required_line(prompt, worker=False):
     return ("SKILLS REQUIRED for " + who + ": " + items + ". Invoke each before acting (Skill tool, or name it in a "
             "worker's brief), or record a tool-side decision: python3 ~/.agents/bin/skill_event.py decline <skill> '<reason>'. "
             "Keep routing decisions out of the chat reply; bin/routing_check.py checks at Stop.")
+
+
+def look_line(prompt):
+    """The one-look hint for a pick question; empty when the check itself is already required or named."""
+    if any(m["skill"].endswith("meta-verify-best-most-popular-approaches-online") for m in match(prompt)):
+        return ""
+    return LOOK if PICK.search(request_text(prompt)) else ""
+
+
+def note_hint(seconds):
+    """One count row per hint: how often it speaks and what it costs. Never the prompt, and no fault reaches the prompt."""
+    try:
+        import orchestrator_log
+        orchestrator_log._append([{"t": "pick-hint", "epoch": time.time(), "ms": round(seconds * 1000, 1)}],
+                                 os.environ.get("AGENT_ORCHESTRATOR_LOG") or orchestrator_log.log_path())
+    except Exception:  # noqa: BLE001
+        pass
 
 
 # ------------------------------------------------------------------ transcript side
@@ -396,9 +424,14 @@ def main(argv=None):
         print(__doc__)
         return 2
     if argv[0] == "prompt":
-        line = required_line(sys.stdin.read(), worker="--worker" in argv)
-        if line:
-            print(line)
+        prompt = sys.stdin.read()
+        line = required_line(prompt, worker="--worker" in argv)
+        began = time.monotonic()
+        hint = look_line(prompt)
+        for each in filter(None, (line, hint)):
+            print(each, flush=True)
+        if hint:
+            note_hint(time.monotonic() - began)
         return 0
     if argv[0] == "check" and len(argv) > 1:
         rows = check(argv[1])
