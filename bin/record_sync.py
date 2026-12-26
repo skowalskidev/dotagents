@@ -186,23 +186,22 @@ def opens(row):
     return row.get("t") == "open" or row.get("t") == "decision" and row.get("action") in ("merge", "approve")
 
 
+ENDS, SAID = {"close", "cancel", "observe", "product-smoke", "product-watch", "answer"}, {"evidence", "reason", "quote"}
+
+
 def ending(root, row):
-    """A row that starts nothing without what would hold it back here: the work it ends would stay open wherever only that work arrived."""
+    """A row that settles work without the words that would hold it back here: the work it ends would stay open wherever only that work arrived.
+    Only its free text changes. A link, a step or a receipt is compared and clicked, so a row that needs one of those cleaned stays here whole."""
     from config_events import scrub
     profile = db.profile_here(root) if is_shared(root) else ""  # names count only where the row goes out
-
-    def clean(value, field):
-        if isinstance(value, dict):
-            return {k: clean(v, k) for k, v in value.items()}
-        if isinstance(value, list):
-            return [clean(v, field) for v in value]
-        if not isinstance(value, str) or not private(json.dumps({"t": row.get("t"), field: value}, ensure_ascii=False), profile):
-            return value
-        return scrub(boundaries.without_other(value, profile) if profile else value, limit=len(value) + 1000)
-
-    if not private(json.dumps(row, ensure_ascii=False), profile):
+    if row.get("t") not in ENDS or not private(json.dumps(row, ensure_ascii=False), profile):
         return row
-    return {k: v if k in ("t", "id", "ts", "session") else clean(v, k) for k, v in row.items()}
+
+    def clean(text):
+        if not private(json.dumps({"t": row["t"], "text": text}, ensure_ascii=False), profile):
+            return text
+        return scrub(boundaries.without_other(text, profile) if profile else text, limit=len(text) + 1000)
+    return {k: clean(v) if k in SAID and isinstance(v, str) else v for k, v in row.items()}
 
 
 def staying(some, profile):

@@ -186,7 +186,7 @@ def folder_profile(folder):
         return None
 
 
-PULL = re.compile(r'(?<![\w&])#\d{3,}\b|\bpull/\d+|\bPR ?#?\d{3,}\b')
+PULL = re.compile(r'(?<![\w&])#\d{3,}\b|(?<!/)\bpull/\d+|\bPR ?#?\d{3,}\b')  # a whole link names its repository: that name decides
 
 
 @functools.lru_cache(maxsize=None)

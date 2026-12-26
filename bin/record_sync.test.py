@@ -64,6 +64,15 @@ class Known(unittest.TestCase):
         self.assertIn("built", row["evidence"])
         read = {"t": "product-check", "id": "p", "sha256": "ab" * 32, "query_sha256": "cd" * 32, "evidence": "broker:" + "ab" * 32}
         self.assertEqual(rs.ending(Path(tmp), read), read)  # a receipt is compared letter by letter
+        with mock.patch.object(rs, "is_shared", return_value=True), mock.patch.object(rs.db, "profile_here", return_value="personal"), \
+                mock.patch.object(rs.boundaries, "foreign_names", return_value=re.compile("acme-shop")), \
+                mock.patch.object(rs.boundaries, "profiles", return_value={"personal": {"class": "personal"}}):
+            link = {"t": "close", "id": "a", "comment_url": "https://github.com/me/n/pull/123", "evidence": "https://github.com/me/n/pull/123 merged"}
+            self.assertEqual(rs.ending(Path(tmp), link), link)  # a whole link names its repository, and this one is his own
+            step = {"t": "product-delivery", "id": "p", "smokes": ["open the page of PR #123"]}
+            self.assertEqual(rs.ending(Path(tmp), step), step)
+            smoke = rs.ending(Path(tmp), {"t": "product-smoke", "id": "p", "evidence": "#123 is live", "lines": ["the page of #123"]})
+            self.assertEqual((smoke["evidence"], smoke["lines"]), ("[other work] is live", ["the page of #123"]))
 
     def test_lines_seconds_out_of_time_read_the_same_here_and_from_the_database(self):
         line = lambda n, at: json.dumps({"id": n, "ts": at})  # noqa: E731
