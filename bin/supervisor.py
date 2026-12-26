@@ -819,7 +819,7 @@ def watch_pass(t: float, dry: bool, start=subprocess.Popen) -> str:
 
 def asks_pass(t: float, cwd: str, dry: bool, start=subprocess.Popen, kind='asks') -> str:
     """Offer an existing detached project check after the machine-wide pass lock is released; home only.
-    kind 'config' is the ask and plan check of the config repo itself, which needs no project folder and writes a row per missed ask."""
+    kind 'config' is the read-only ask and plan check of the config repo itself, which needs no project folder."""
     import config_home
     config = HOME / ".agents"
     if dry or not (cwd or kind == 'config') or not config_home.is_home()[0]:
@@ -845,7 +845,7 @@ def asks_pass(t: float, cwd: str, dry: bool, start=subprocess.Popen, kind='asks'
         env={k:v for k,v in os.environ.items() if k not in CHAT_IDENTITY}
         try:
             for check in checks:
-                command=[sys.executable,str(HERE/check),'queue-check' if kind=='queue' else 'tick',*(['--file'] if kind=='config' and check=='ask_audit.py' else [])]
+                command=[sys.executable,str(HERE/check),'queue-check' if kind=='queue' else 'tick']
                 start(['nice','-n','15',*command,'--root',str(root)],stdin=subprocess.DEVNULL,
                       stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True,env=env,cwd=str(root))
         except OSError as error:

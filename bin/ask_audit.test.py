@@ -1028,15 +1028,6 @@ class EveryOpenAskHasAnOwner(unittest.TestCase):
             self.assertEqual(row.get('reply_to'),dict(role='orchestrator',profile='fixture-work'))
             self.assertEqual((row['scope'],row['evidence'],row['state']),('config','','open'))
 
-    def test_a_message_whose_own_row_is_open_gets_no_second_one(self):
-        ask_=self.one("missing")
-        first=ask_[0]
-        aa.obligations.store_add(self.root,{"t":"open","id":"work-ask-1","ts":NOW,"source":"request","session":first["sid"],"owner":"t1","item":"his words",
-                                            "source_message":{"session":first["sid"],"at":first["t"]},"next":"do it"})
-        self.assertEqual(aa.put_down(self.root,ask_,NOW),([],[]))
-        aa.obligations.store_add(self.root,{"t":"close","id":"work-ask-1","ts":NOW+1,"evidence":"an agent said so"})
-        self.assertEqual(len(aa.put_down(self.root,ask_,NOW+2)[0]),1)
-
     def test_a_closed_row_proves_an_ask_only_by_naming_its_proof(self):
         def closed(evidence, source="chat"):
             aa.obligations.store_add(self.root, {"t": "open", "id": "r1", "ts": T - 999, "source": source, "item": "calendar export button"})
@@ -1219,7 +1210,7 @@ class FilingWaitsForTheSwitch(unittest.TestCase):
             hand.assert_not_called()
             self.assertFalse(loops.call_args.args[2])
             self.assertEqual(out.getvalue().count("filing is off"), 1)
-            with patch.object(aa, "FILES", ("project",)):
+            with patch.object(aa, "FILES", True):
                 aa.one_run(a, NOW)
             put.assert_called_once()
             hand.assert_called_once()

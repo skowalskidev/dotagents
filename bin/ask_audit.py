@@ -20,7 +20,7 @@ so an ask the caller forgot was invisible, and an agent had dropped one of his a
      A merged pull request whose check on production is still open is "landed", never done; that check is its row, so it gets no
      second one. An open ask names the last step that has a receipt.
 
-  6. ROWS: with --file, for the sides named in FILES below (for the others a run only reads), each open ask is one row in the obligations file, in his words and with an owner; the row closes itself on
+  6. ROWS: with --file, once FILES below is on (until then every run only reads), each open ask is one row in the obligations file, in his words and with an owner; the row closes itself on
      proof. A row this check wrote is no proof of anything until someone closes it with evidence.
 
      So does each pull request that was merged with no finished check result on the merged commit: that result is the landing gate's
@@ -87,13 +87,7 @@ STALE_S = 24 * 3600         # work with no sign of life for a day is not running
 LONG = 500                  # a message this long is read twice: the second time only for what the first list left out
 SETTLED = ("done", "answered", "dropped")
 SOURCE = "ask-audit"
-FILES = ("config",)  # whose open asks become rows: a side joins after 38 of 40 of its asks, drawn and judged by hand, agree (config: 39, 27 Dec 2026)
-
-
-def files(root):
-    return ("config" if Path(root).resolve() == CONFIG.resolve() else "project") in FILES
-
-
+FILES = False  # on only after 38 of 40 of his asks, drawn and judged by hand, agree
 WINDOW_DAYS = 7  # how far back one run reads his messages unless --since says otherwise
 ORIGINAL = re.compile(r"[^\s\"'()<>`]+?\.(?:png|jpe?g|webp|gif|svg|heic|pdf|html?|fig|mp4|mov|docx?|pptx?|xlsx?|csv)\b"
                       r"|https?://(?:[\w-]+\.)*(?:figma\.com|claude\.ai)/[^\s\"')>]+", re.I)
@@ -1411,22 +1405,17 @@ def table(asks, meter):
 
 def put_down(root, asks, now=None, filed=None):
     """One row per open ask, closed again on proof. (opened, closed) as lists of asks. Every project's run reads the config
-    chats too, so `filed` remembers which project holds the row and no ask gets two. A message whose own row is still open has its owner:
-    the row that was written when he typed it."""
+    chats too, so `filed` remembers which project holds the row and no ask gets two."""
     import agent_roles
     filed = {} if filed is None else filed
     now, have = now or time.time(), obligations.store_state(Path(root))[0]
     opened, closed, routes = [], [], {}
-    typed = [(m.get("session"), m.get("at") or 0) for i in have.values() if i["state"] in ("open", "blocked") and i.get("source") != SOURCE
-             for m in [i.get("source_message")] if isinstance(m, dict)]
     for a in asks:
         rid = f"ask-{a['key']}"
         if filed.setdefault(a["key"], str(root)) != str(root):
             continue
         live = have.get(rid, {}).get("state") in ("open", "blocked")
         if a["state"] in OPEN_STATES and not live:
-            if any(sid == a["sid"] and abs(at - a["t"]) < 3 for sid, at in typed):
-                continue
             origin=a.get("origin_root") or str(root)
             if origin not in routes: routes[origin]=agent_roles.reply_route(origin)
             obligations.store_add(Path(root), {
@@ -1669,8 +1658,8 @@ def report(a, now=None):
 def one_run(a, until):
     since = epoch(getattr(a, "since", "")) or until - WINDOW_DAYS * 86400
     file = getattr(a, "file", False)
-    if file and not files(a.root):
-        print("ask_audit: filing is off for this folder (FILES in bin/ask_audit.py): this run only reads")
+    if file and not FILES:
+        print("ask_audit: filing is off (FILES in bin/ask_audit.py): this run only reads")
         file = False
     path = getattr(a, "words", "")
     words, at = Path(path).read_text(encoding="utf-8") if path else "", epoch(getattr(a, "at", ""))
@@ -1682,7 +1671,7 @@ def one_run(a, until):
     asks, meter = audit(said, docs, until, memory=memory)
     if file and not words:
         opened, closed = put_down(a.root, asks, filed=memory.filed)
-        told, nobody = hand_over(a.root, asks, memory.told, memory.filed, send=functools.partial(role_send, wake=False))  # a row is enough to start no agent
+        told, nobody = hand_over(a.root, asks, memory.told, memory.filed)
         memory.save()
         meter.update(opened=len(opened), closed=len(closed), handed=told, nobody_there=nobody)
     if not words:
