@@ -1555,6 +1555,12 @@ class AfterALanding(unittest.TestCase):
         self.land(at=T + 50)  # the same landing activated again
         self.assertEqual(aa.clause_rows()["C43"]["live_at"], T)
 
+    def test_a_look_still_owed_is_asked_for_once(self):
+        self.land()
+        self.assertEqual(list(self.land(sha="e" * 40, at=T + 50)["kept"]), [])
+        self.mark("A1", "pass", "--at", self.iso(T + 60))
+        self.assertEqual(list(self.land(sha="d" * 40, at=T + 70)["kept"]), ["A4"])  # one is read, so one more is asked
+
     def test_an_older_landing_recovered_late_takes_nothing_back(self):
         self.land(at=T)
         self.land(sha="e" * 40, at=T - 50)

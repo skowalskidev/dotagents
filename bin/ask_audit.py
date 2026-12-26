@@ -755,7 +755,7 @@ def add_event(row, event, records=None):
 
 def landed(sha, at, plan, records=None):
     """A landing is live (bin/outcome_verification.py writes its row): each clause it names waits for a new reading, and two
-    rows that worked, the longest unread first, are to be looked at again."""
+    rows that worked, the longest unread first, are to be looked at again. While two such looks are still owed, no landing asks for more."""
     if records is None:
         import outcome_verification
         records = outcome_verification.read()
@@ -767,9 +767,10 @@ def landed(sha, at, plan, records=None):
                 ids[ident] = "; ".join(dict.fromkeys(filter(None, [ids.get(ident), event])))
         worked = {i: newest_look(r, records, r.get("live_at") or 0) for i, r in rows.items()
                   if i not in ids and r.get("state") == "live"}
+        owed = {i for i, got in worked.items() if got and rows[i].get("check_at", 0) > (got.get("seen_at") or got["at"])}
         looked = sorted((max([e["at"] for e in rows[i]["events"]] or [got["at"]]), i)
-                        for i, got in worked.items() if got and got["result"] == "pass")
-        kept = {i: f"as seen before: {worked[i]['evidence']}" for _, i in looked[:2]}
+                        for i, got in worked.items() if got and got["result"] == "pass" and i not in owed)
+        kept = {i: f"as seen before: {worked[i]['evidence']}" for _, i in looked[:max(0, 2 - len(owed))]}
         for ident, event in ids.items():
             row = rows.setdefault(ident, {"ask": event or ident, "words": [], "builder": "", "ref": "", "state": "branch",
                                           "live_at": 0, "awaits": "", "events": []})

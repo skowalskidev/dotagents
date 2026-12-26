@@ -55,7 +55,9 @@ class Health(unittest.TestCase):
         h.status.atomic_json(Path(self.tmp.name) / 'latest.json', {'box': row})
         with patch.object(h.time, 'time', return_value=100001):
             record = h.acknowledge('box', 'idle-candidates', str(proof), 'reviewed retention', 'retained')
-        issues = h.findings({'box': row})
+        self.assertNotIn('zombies', {x['kind'] for x in h.findings({'box': row})}, 'its parent may still collect it')
+        self.assertNotIn('zombies', {x['kind'] for x in h.findings({'box': row}, {'box': {**row, 'zombie_processes': [{**row['zombie_processes'][0], 'birth': 'other'}]}})})
+        issues = h.findings({'box': row}, {'box': row})
         records = {'box/idle-candidates': record}
         pending, muted = h.reviewed_findings({'box': row}, issues, records, 100002)
         self.assertEqual([x['kind'] for x in pending], ['zombies'])
@@ -262,6 +264,11 @@ class Health(unittest.TestCase):
             h.obligation(self.tmp.name, 't2', issues)
             self.assertEqual(h.obligation(self.tmp.name, 't2', []), 'machine-health')
         add.assert_not_called()
+        for state, kept in (('open', 't9'), ('withdrawn', 't2')):  # a new finding never takes an open row from who took it
+            with patch.object(obligations, 'store_state', return_value=({'machine-health': dict(previous, owner='t9', state=state)}, {})), \
+                    patch.object(obligations, 'store_add') as add:
+                h.obligation(self.tmp.name, 't2', [*issues, {'machine': 'box', 'kind': 'zombies'}])
+            self.assertEqual(add.call_args.args[1]['owner'], kept)
         with patch.object(obligations, 'store_state', return_value=({'machine-health': dict(previous, state='withdrawn')}, {})), \
                 patch.object(obligations, 'store_add') as add:
             self.assertIsNone(h.obligation(self.tmp.name, 't2', []))

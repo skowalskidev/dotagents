@@ -41,7 +41,15 @@ def read_json(path, default):
         return default
 
 
-def findings(rows):
+def lasting_zombies(row, before):
+    """The ended processes nobody collected that the reading before this one saw too: a busy parent collects its own a little later, and
+    how long one has been ended is written nowhere (its age counts from its start)."""
+    def names(r):
+        return {(z.get('pid'), z.get('birth')) for z in (r or {}).get('zombie_processes') or []}
+    return len(names(row) & names(before))
+
+
+def findings(rows, before=None):
     out = []
     for name, row in rows.items():
         def add(kind, evidence):
@@ -76,8 +84,9 @@ def findings(rows):
             add('unknown-terminals', 'Herdr liveness unavailable')
         if row.get('stale_candidates'):
             add('idle-candidates', '%d idle >=2h; reaper must prove ownership/completion' % row['stale_candidates'])
-        if row.get('zombies'):
-            add('zombies', '%d zombie processes; inspect parent' % row['zombies'])
+        lasting = lasting_zombies(row, (before or {}).get(name))
+        if lasting:
+            add('zombies', '%d zombie processes, in two readings; inspect parent' % lasting)
         for alert in row.get('auth', {}).get('alerts', []):
             add('subscription-auth', alert)
         if unprotected(row):
@@ -194,7 +203,7 @@ def owner_terminal():
 
 
 def obligation(root, owner, issues):
-    """One fleet incident item, updated without duplicating it; owner closes it after triage."""
+    """One fleet incident item, updated without duplicating it; whoever owns it closes it after triage."""
     import obligations
     items, _ = obligations.store_state(root)
     previous = items.get(OBLIGATION_ID)
@@ -204,9 +213,10 @@ def obligation(root, owner, issues):
     item = 'Machine health: ' + summary
     if previous and previous.get('state') not in obligations.SETTLED and previous.get('item') == item:
         return OBLIGATION_ID
+    kept = previous.get('owner') if previous and previous.get('state') not in obligations.SETTLED else ''  # who took it keeps it
     stalls = [r['evidence'] for r in issues if r['kind'] == 'setup-stalled']
     obligations.store_add(root, {'t': 'open', 'id': OBLIGATION_ID, 'source': 'machine-health',
-                                'owner': owner or owner_terminal(), 'item': item, 'pr': '',
+                                'owner': kept or owner or owner_terminal(), 'item': item, 'pr': '',
                                 'next': ' '.join(stalls) + (' ' if stalls else '') +
                                         'Inspect private state/machine-health/latest.json and events.json; '
                                         'triage unknowns and recurring causes, then config-update/config-sync.'})
@@ -276,7 +286,7 @@ def run_check(root, owner='', cleanup=False):
         previous = read_json(store / 'latest.json', {})
         rows = status.fleet(previous)
         status.save(rows)
-        observed = findings(rows) + admission_findings()
+        observed = findings(rows, previous) + admission_findings()
         record_docker_firewall(rows)
         issues, suppressed = reviewed_findings(rows, observed, read_json(store / 'reviews.json', {}))
         cleanup_result = cleanup_machines(rows) if cleanup else 'not requested'

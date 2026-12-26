@@ -8,6 +8,7 @@ check deadlines; no daemon or arbitrary execution. Atomic JSON under flock follo
 import argparse
 import ast
 import contextlib
+import copy
 import datetime
 import fcntl
 import hashlib
@@ -1206,9 +1207,61 @@ def silent_reader(row, now):
     return now-log.st_mtime > 86400 and log.st_size <= row.get('offset', 0)
 
 
+def reads_again(row, data, evidence):
+    """Whether a later landing named in the evidence carries every criterion of this row that has not passed."""
+    passed = {c['id'] for c in row.get('criteria') or []
+              if sum(h['result']=='pass' for h in c.get('checks',[])) >= c.get('required_observations',row['required'])
+              and not any(h['result']=='fail' for h in c.get('checks',[]))}
+    newer = {c['id'] for r in data.values() if r is not row and len(r.get('sha') or '') >= 8 and r['sha'][:8] in evidence
+             and not r.get('staged') for c in r.get('criteria', [])}
+    return {c['id'] for c in row.get('criteria') or [{'id': ''}]} - passed <= newer
+
+
+UNREAD_AFTER_S = 7 * 86400
+
+
+def never_read(row, now):
+    """Is this row a week past its first date, and past every date it has now, with no reading at all, good or bad? Then its reader does
+    not read, and a person's or another session's look decides (26 Dec 2026: 8 of 16 rows on the daily list could not be closed by
+    anybody). What its reader has not read yet is read here first: a row with a reading waiting there is its reader's."""
+    criteria = row.get('criteria') or []
+    dates = [row['due_at'], (row.get('waiting') or {}).get('until') or 0, *(c.get('cycle_due_at', c.get('due_at', 0)) for c in criteria)]
+    if (row.get('staged') or row.get('unread') or now-first_due(row) <= UNREAD_AFTER_S or now <= max(dates)
+            or any(is_reading(h) for h in row['history']) or any(h.get('result') in READINGS for c in criteria for h in c.get('checks') or [])):
+        return False
+    for criterion in criteria:
+        ahead = copy.deepcopy(criterion)
+        if ahead.get('live_log'):
+            scan_criterion(ahead, now, deadline=time.monotonic()+5)
+        if ahead.get('checks') or ahead.get('read_state') == BEHIND:
+            return False
+    return True
+
+
+def shows_use(row, evidence, found, session):
+    """Why this evidence can't stand in for a reader that never read, or ''. The look is another session's, it is younger than the row, and
+    where the row names a log with lines nobody read, it names the line in that log."""
+    if session == row['session']:
+        return 'the session that promised this does not close it when its reader never read'
+    log = Path(row.get('live_log') or os.devnull)
+    with contextlib.suppress(OSError):
+        if row.get('live_log') and log.stat().st_size > row.get('offset', 0) and Path(re.split(r':\d+$| ', found)[0]).name != log.name:
+            return f'{log.name} holds lines nobody read: look there and name the line that shows the result ({log.name}:<line>)'
+    root, (sha, _, ref) = repo_of(row), found.partition(' on ')
+    def git(*args):
+        return subprocess.run(['git', '-C', str(root), *args], capture_output=True, text=True, timeout=5)
+    if ref:
+        made = git('show', '-s', '--format=%ct', sha).stdout.strip()
+        return '' if made.isdigit() and int(made) > row.get('first_registered_at', row['registered_at']) else f'{sha} is older than this row'
+    name = found.rpartition(':')[0]
+    if name and not git('ls-files', '--error-unmatch', '--', name).returncode:
+        return f'{name} belongs to the code: name what was seen in use'
+    return ''
+
+
 def judge(ident, result, evidence, now=None):
     """Close a row no program can read, on evidence of its real use that exists. A row with a reader is decided by its reader (one
-    whose log fell silent has none: silent_reader), a landing never by the session that built it. The entry says it was judged and by whom; bin/kpi.py counts it apart."""
+    whose log fell silent or that gave no reading for a week has none: silent_reader, never_read), a landing never by the session that built it. The entry says it was judged and by whom; bin/kpi.py counts it apart."""
     now = time.time() if now is None else now
     proven = running_session()
     session = proven or os.environ.get('CLAUDE_CODE_SESSION_ID') or os.environ.get('CODEX_THREAD_ID') or ''
@@ -1224,20 +1277,19 @@ def judge(ident, result, evidence, now=None):
         raise ValueError('this session built the landing; a reader that did not build it judges it')
     with transaction() as data:
         row = data[resolve_ident(data, ident)]
-        ended = silent_reader(row, now)
-        if ended and row['session'] == 'config' and not builder and not (result == 'superseded' and taken_back(row, found)):
-            raise ValueError('its log ended and nobody knows which session built this landing, so nobody can prove that another one judges it: reset it with a new reader')
-        if (row.get('criteria') or row.get('live_log') or row.get('placement')) and not ended:
-            passed = {c['id'] for c in row.get('criteria') or []
-                      if sum(h['result']=='pass' for h in c.get('checks',[])) >= c.get('required_observations',row['required'])
-                      and not any(h['result']=='fail' for h in c.get('checks',[]))}
-            newer = {c['id'] for r in data.values() if r is not row and len(r.get('sha') or '') >= 8 and r['sha'][:8] in evidence
-                     and not r.get('staged') for c in r.get('criteria', [])}
-            if result != 'superseded' or not taken_back(row, found) and not {c['id'] for c in row.get('criteria') or [{'id': ''}]} - passed <= newer:
-                raise ValueError('this row has a reader; it decides, unless a later landing reads the same criteria again')
+        unread = never_read(row, now)
+        ended = silent_reader(row, now) or unread
+        read_again = result == 'superseded' and (taken_back(row, found) or reads_again(row, data, evidence))
+        if ended and row['session'] == 'config' and not builder and not read_again:
+            raise ValueError('its reader is silent and nobody knows which session built this landing, so nobody can prove that another one judges it: reset it with a new reader')
+        if (row.get('criteria') or row.get('live_log') or row.get('placement')) and not ended and not read_again:
+            raise ValueError('this row has a reader; it decides, unless a later landing reads the same criteria again')
         if result not in ('holds','superseded') or not found:
             raise ValueError('needs holds or superseded, and evidence that exists: a file with its line (report.md:12) that this session '
                              'did not just write, a commit on main other than the landing itself, a log and the id of its row (name.jsonl <id>) or a line of a chat')
+        amiss = shows_use(row, evidence, found, session) if unread and not read_again else ''
+        if amiss:
+            raise ValueError(amiss)
         row['history'].append(dict(result=result, at=now, evidence=evidence, found=found, judged=True, by=by, session=session,
                                    **({} if builder or row['session'] != 'config' else {'builder': 'not known'})))
         row.update(state='observed', observed_at=now, next='')
@@ -1254,10 +1306,9 @@ def clause_numbers(body):
     """The clauses on a commit's `Clause:` lines, `43` or `B12`; a remark in brackets or words names none."""
     out = []
     for line in re.findall(r'^Clause:[ \t]*(\S.*)$', body, re.M):
-        for part in re.split(r'[,;&]|\band\b', re.sub(r'\([^)]*\)', ' ', line)):
-            hit = re.match(r'\s*([A-Z]?\d{1,3})\b', part)
-            if hit:
-                out.append(hit[1])
+        parts = re.split(r'[,;&]|\band\b', re.sub(r'\([^)]*\)', ' ', line))
+        hits = [re.match(r'\s*([A-Z]?\d{1,3})\b', part) for part in parts]
+        out += [hit[1] for hit in hits if hit] if next((h for h, part in zip(hits, parts) if part.strip()), None) else []  # "items 1, 2 and 8 of the audit" names no clause
     return out
 
 

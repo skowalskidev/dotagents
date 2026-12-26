@@ -6775,7 +6775,8 @@ def no_receipt(root, evidence, row, closer=('', '')):
     named, word = REPLY_AT.search(evidence), HIS_WORD.search(evidence)
     chats = [row.get('session') or ''] + ([closer[1]] if closer[0] and closer[0] == row.get('owner') else [])
     if named and any(chat.startswith(named[1]) and time.strftime('%H:%M', time.localtime(at)) == named[2].zfill(5) for chat in chats if chat
-                     for path in ask_audit.PROJECTS.glob(f'*/{chat}.jsonl') for at, _, _ in final_replies(path, asked)):
+                     for home in {ask_audit.PROJECTS, *ask_audit.PROJECTS.parent.parent.glob('.claude*/projects')}  # every login's chats of this user
+                     for path in home.glob(f'*/{chat}.jsonl') for at, _, _ in final_replies(path, asked)):
         return ''
     said = ask_audit.flat(word[1]) if word else ''
     if said and any(m['t'] > asked and (said == ask_audit.flat(m['text']) or len(said.split()) > 2 and f' {said} ' in f" {ask_audit.flat(m['text'])} ")
@@ -8007,7 +8008,8 @@ def main(argv):
         if weak:
             raise SystemExit(f'close: {weak}. Give what shows it: {PROOF}')
         parts = [o for i in ids for o in items.values() if 'part' in o and i in (o['id'], '#' + (o['pr'] or '-'))]
-        shows = shown_by(root, why, parts, a.shows or [], (os.environ.get('HC_TERMINAL_ID', ''), a.session)) if a.cmd == 'close' and parts else {}
+        import outcome_verification
+        shows = shown_by(root, why, parts, a.shows or [], (os.environ.get('HC_TERMINAL_ID', ''), outcome_verification.running_session())) if a.cmd == 'close' and parts else {}
         if a.cmd == 'block' and a.question and not all(asks_him(items, p, a.question) for p in parts):
             raise SystemExit(f'block: {a.question} is no open question to him that was asked after this part')
         if any(items.get(i, {}).get('source') == 'symptom' for i in ids):
