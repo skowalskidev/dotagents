@@ -111,7 +111,7 @@ class Rights(unittest.TestCase):
             self.denied(user, [f"update config.{t['name']} set {t['columns'][0]['name']} = {t['columns'][0]['name']}" for t in self.tables]
                         + [f"truncate config.{t['name']} cascade" for t in self.tables]
                         + [f"delete from config.{t['name']}" for t in self.tables
-                           if not (user == "broom" and t["name"] in ("task", "message"))])
+                           if not (user == "broom" and t["name"] in ("task", "message", "item_was"))])
 
     def test_clean_up_sees_no_fresh_row_to_delete(self):
         self.assertEqual(must(self.run_sql, "with a as (delete from config.task returning 1), b as (delete from config.message returning 1) "
@@ -392,7 +392,7 @@ class Items(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.run_sql = staticmethod(database(cls))
+        cls.run_sql = staticmethod(fresh(cls))
         add_logins(cls.run_sql, PEOPLE)
 
     def put(self, user="ann", store="queue", **item):

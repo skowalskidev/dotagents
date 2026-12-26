@@ -127,7 +127,8 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
     def test_on_and_off_are_one_command_and_a_profile_that_is_off_sends_nothing(self):
         with self.on("one") as home, contextlib.redirect_stdout(io.StringIO()) as said, contextlib.redirect_stderr(io.StringIO()):
             (home / "parked.json").write_text(json.dumps([self.row(home, "a")]))
-            with mock.patch.object(items.subprocess, "Popen") as start:
+            with mock.patch.object(items, "subprocess") as shell:  # the name in this module only: the database is asked through the real one
+                start = shell.Popen
                 self.assertFalse(items.poke())
                 self.assertEqual((items.main(["on", "personal"]), items.on_for()), (0, ["personal"]))
                 self.assertTrue(items.poke())
