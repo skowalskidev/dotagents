@@ -42,9 +42,8 @@ A browser whose launcher ended is stopped once only blank tabs are left in it.
 
 The owner is the session's workspace folder name (git top level of the cwd), e.g. the
 worktree "fix-login". A session is live when a running Claude/Codex process has its cwd in a folder
-of that name (bin/port-registry.sh sessions, the shared detector). Every `label` and `sweep` call,
-and hooks/test-browser-label-guard.py on every labelled `navigate_page`, touches the owner's
-heartbeat file under HEARTBEAT_DIR.
+of that name (bin/port-registry.sh sessions, the shared detector). Every `label`, `open`, `step` and `sweep` call
+touches the owner's heartbeat file under HEARTBEAT_DIR.
 
 Exit codes: 0 ok · 2 usage · 3 no browser answers on the port
             · 5 the port is not Chrome for Testing (nothing is listed or closed)
