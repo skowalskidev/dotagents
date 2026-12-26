@@ -399,12 +399,16 @@ def poll(root, sid, cwd, force=False):
     found, reason = _read(custom.split() + [str(prompt)] if custom else CODEX_READ + [prompt.read_text(encoding="utf-8")])
     if not custom:
         _record_route(cwd, found is not None, f"reply_watch poll read {len(targets)} thread(s)" if found is not None else f"reply_watch poll: {reason}")
+    helped = False
     if found is None and (second or not custom):  # a full ChatGPT limit or a signed-out app: the Claude login reads it
         with contextlib.suppress(OSError):
             os.utime(_state() / "reply-watch-poll.lock")  # still one poll in flight
-        first = reason
+        first, helped = reason, True
         found, reason = _read(second.split() + [str(prompt)] if second else CLAUDE_READ, "" if second else prompt.read_text(encoding="utf-8"))
         reason = f"{first}; then the Claude reader: {reason}"
+    with contextlib.suppress(ImportError):
+        import orchestrator_log
+        orchestrator_log.signal("reply-read", second=helped, failed=int(found is None), threads=len(targets))
     if found is None:
         return [f"REPLY WATCH READ FAILED ({reason}): read the threads on the next slack.read route "
                 "(connector_registry.py resolve slack.read), then reply_watch.py ingest"]
