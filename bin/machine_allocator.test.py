@@ -1986,7 +1986,7 @@ class MeasuredCpuPlacement(unittest.TestCase):
                 start = time.monotonic()
                 result = alloc.observed_eligible('box', rows, {'box':LINUX}, loads, time.time(), None, root, start+2)
             self.assertLess(time.monotonic()-start, 4)
-            self.assertIsNone(result['eligible'])
+            self.assertEqual(result["eligible"], 1)  # what was read in time counts; the reason names the rest
             self.assertEqual(result['eligible_ids'],[alloc.observed_task_key(rows[0])])
             self.assertEqual(result['eligibility_reason'],'unreadable destination origin')
             calls = [line.split() for line in log.read_text().splitlines()]
