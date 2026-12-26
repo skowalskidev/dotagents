@@ -728,10 +728,11 @@ def temp_roots() -> list:
 
 
 def _own_fixture(es, repo, folder) -> bool:
-    if es.git(repo, "rev-parse", "--git-dir")[0]:
+    rc, store = es.git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if rc or not Path(store).resolve().is_relative_to(Path(folder).resolve()):  # unreadable, or a worktree of a repository elsewhere
         return False
-    for line in es.git(repo, "config", "--get-regexp", r"^remote\..*\.url$")[1].splitlines():
-        url = line.partition(" ")[2].removeprefix("file://")
+    for name in es.git(repo, "remote")[1].splitlines():
+        url = es.git(repo, "ls-remote", "--get-url", name)[1].removeprefix("file://")  # with the short forms of git's settings written out
         if re.match(r"[^/]*:", url):  # another machine: https:, ssh: or a host name
             return False
         place = Path(repo, url).resolve()

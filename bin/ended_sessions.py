@@ -411,7 +411,7 @@ def unsaved(repo) -> str:
     if any(files for _, _, files in os.walk(Path(repo) / ".context")):
         return "notes in .context"  # git ignores the folder, so its plans and evidence show in no status
     head = git(repo, "rev-parse", "-q", "--verify", "HEAD")[1]
-    rc, tips = (0, "") if linked else git(repo, "for-each-ref", "--format=%(objectname)", "refs/heads", "refs/tags")
+    rc, tips = (0, "") if linked else git(repo, "for-each-ref", "--format=%(objectname) %(*objectname)", "refs/heads", "refs/tags")  # a tag with a message, and its commit
     if rc:
         return "its commits are unreadable"
     refs = [*(["HEAD"] if head else []), *(["--branches", "--tags"] if tips else [])]

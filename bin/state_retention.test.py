@@ -261,7 +261,21 @@ def hidden_work(base, old):
     git(pushed / "repo", "push", "-q", "origin", "HEAD:main")
     clone(broken / "repo", "https://nowhere.invalid/a/b.git", old=old)
     (broken / "repo" / ".git" / "HEAD").write_text("")
-    out = [bare, side, orphan, pushed, broken]
+    tagged, upstream = base / "tagged", base.parent.parent / "tags" / "upstream"
+    clone(upstream, "", old=old)
+    git(upstream, "checkout", "-q", "--detach")
+    for name, words in (("light", ()), ("noted", ("-a", "-m", "noted"))):
+        git(upstream, "commit", "-q", "--allow-empty", "-m", name)
+        git(upstream, "tag", *words, name)
+    git(upstream, "checkout", "-q", "-")
+    tagged.mkdir()
+    git(tagged, "clone", "-q", str(upstream), "repo")
+    check(es.unsaved(tagged / "repo") == "", "a clean clone goes, also when a tag of its remote stands beside every branch")
+    git(tagged / "repo", "checkout", "-q", "--detach")
+    git(tagged / "repo", "commit", "-q", "--allow-empty", "-m", "only here")
+    git(tagged / "repo", "tag", "-a", "-m", "mine", "mine")
+    git(tagged / "repo", "checkout", "-q", "-")
+    out = [bare, side, orphan, pushed, broken, tagged]
     for folder in out:
         aged(folder, old)
     check(es.unsaved(side / "repo" / "part") == "unpushed commits", "a branch of a submodule that is not checked out counts")
@@ -530,7 +544,16 @@ def temp_case():
     clone(base / "sched-broken12" / "repo", "", old=old)
     (base / "sched-broken12" / "repo" / ".git" / "HEAD").write_text("")
     aged(base / "sched-broken12", old)
-    stay, fixtures = [base / x for x in (*named, "sched-broken12")], [base / "sched-fixture1", base / "sched-abcd_123"]
+    outside = base.parent / "elsewhere" / "outside"
+    clone(outside, "", old=old)
+    (base / "sched-linked12").mkdir()
+    subprocess.run(["git", "-C", str(outside), "worktree", "add", "-q", "--detach", str(base / "sched-linked12" / "repo")], check=True)
+    (base / "sched-linked12" / "repo" / "new.txt").write_text("only here")
+    clone(base / "sched-short123" / "repo", "short/b.git", old=old)
+    subprocess.run(["git", "-C", str(base / "sched-short123" / "repo"), "config", "url.git@nowhere.invalid:a/.insteadOf", "short/"], check=True)
+    for name in ("sched-linked12", "sched-short123"):
+        aged(base / name, old)
+    stay, fixtures = [base / x for x in (*named, "sched-broken12", "sched-linked12", "sched-short123")], [base / "sched-fixture1", base / "sched-abcd_123"]
     clone(fixtures[0] / "repo", str(fixtures[0] / "bare.git"), old=old)
     clone(fixtures[1] / "repo", "", old=old)
     os.environ["AGENT_TEMP_ROOTS"] = str(base)
