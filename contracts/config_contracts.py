@@ -349,6 +349,7 @@ CONTRACTS: dict[str, dict] = {
             "Every login is refused a direct update, delete, truncate or forged insert on every table in the catalog, clean-up's own deletes aside; an unlisted login and Supabase's public roles read nothing (Rights).",
             "A data-only dump restores into a fresh server built from the files with equal rows; config.agent_logins() makes the missing logins and a claim held before the dump can be finished after it (Restore).",
             "The rebuild container ends itself after 10 minutes when a killed run could not remove it.",
+            "All sessions of a machine together hold at most one place for test databases on a Mac and one per two cores elsewhere. A process holds one, for all its databases, until it ends; the others wait up to 15 minutes; the next holder removes what a killed one left (Files).",
         ],
     },
     "bin/config_checks.py": {

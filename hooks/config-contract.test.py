@@ -4316,33 +4316,36 @@ def check_config_schema_files_and_page_agree() -> None:
     check(result.returncode == 0, "bin/config_schema.test.py Files failed:\n" + result.stderr[-3000:])
 
 
+def database_test(*words) -> subprocess.CompletedProcess:
+    """A test on a real Postgres. It may first wait its turn for one of the machine's places (bin/config_schema.py place())."""
+    return run(["/usr/bin/python3", str(ROOT / words[0]), *words[1:]], env={**os.environ, "CONFIG_DB_REQUIRED": "1"}, timeout=max(1200, RUN_TIMEOUT_S))
+
+
 def check_config_schema_rebuilds_clean() -> None:
-    result = run(["/usr/bin/python3", str(ROOT / "bin/config_schema.test.py"), "Built"],
-                 env={**os.environ, "CONFIG_DB_REQUIRED": "1"})
+    result = database_test("bin/config_schema.test.py", "Built")
     check(result.returncode == 0, "supabase/migrations does not rebuild as supabase/SCHEMA.md says:\n" + result.stderr[-3000:])
 
 
 def check_config_schema_survives_faults() -> None:
     def group(name: str) -> subprocess.CompletedProcess:
-        return run(["/usr/bin/python3", str(ROOT / "bin/config_schema_faults.test.py"), name],
-                   env={**os.environ, "CONFIG_DB_REQUIRED": "1"})
+        return database_test("bin/config_schema_faults.test.py", name)
     with concurrent.futures.ThreadPoolExecutor() as pool:
         for result in pool.map(group, ("Rights", "Rooms", "Workers", "Restore")):
             check(result.returncode == 0, "bin/config_schema_faults.test.py failed:\n" + result.stderr[-3000:])
 
 
 def check_config_db_keeps_profiles_apart_and_loses_no_write() -> None:
-    result = run(["/usr/bin/python3", str(ROOT / "bin/config_db.test.py")], env={**os.environ, "CONFIG_DB_REQUIRED": "1"})
+    result = database_test("bin/config_db.test.py")
     check(result.returncode == 0, "bin/config_db.test.py failed:\n" + result.stderr[-3000:])
 
 
 def check_config_checks_watch_and_never_guess() -> None:
-    result = run(["/usr/bin/python3", str(ROOT / "bin/config_checks.test.py")], env={**os.environ, "CONFIG_DB_REQUIRED": "1"})
+    result = database_test("bin/config_checks.test.py")
     check(result.returncode == 0, "bin/config_checks.test.py failed:\n" + result.stderr[-3000:])
 
 
 def check_config_rooms_take_only_what_fits() -> None:
-    result = run(["/usr/bin/python3", str(ROOT / "bin/config_rooms.test.py")], env={**os.environ, "CONFIG_DB_REQUIRED": "1"})
+    result = database_test("bin/config_rooms.test.py")
     check(result.returncode == 0, "bin/config_rooms.test.py failed:\n" + result.stderr[-3000:])
 
 
@@ -4375,17 +4378,17 @@ def check_a_fresh_clone_sets_itself_up_and_stays_clean() -> None:
 
 
 def check_config_db_setup_reaches_pass_from_nothing() -> None:
-    result = run(["/usr/bin/python3", str(ROOT / "bin/config_db_setup.test.py")], env={**os.environ, "CONFIG_DB_REQUIRED": "1"})
+    result = database_test("bin/config_db_setup.test.py")
     check(result.returncode == 0, "bin/config_db_setup.test.py failed:\n" + result.stderr[-3000:])
 
 
 def check_record_sync_keeps_machines_equal() -> None:
-    result = run(["/usr/bin/python3", str(ROOT / "bin/record_sync.test.py")], env={**os.environ, "CONFIG_DB_REQUIRED": "1"})
+    result = database_test("bin/record_sync.test.py")
     check(result.returncode == 0, "bin/record_sync.test.py failed:\n" + result.stderr[-3000:])
 
 
 def check_config_db_move_brings_every_record_once() -> None:
-    result = run(["/usr/bin/python3", str(ROOT / "bin/config_db_move.test.py")], env={**os.environ, "CONFIG_DB_REQUIRED": "1"})
+    result = database_test("bin/config_db_move.test.py")
     check(result.returncode == 0, "bin/config_db_move.test.py failed:\n" + result.stderr[-3000:])
 
 
