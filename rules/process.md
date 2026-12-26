@@ -15,6 +15,7 @@ TEST: implementation resolves to `mid`/`small`, never `top`/`design`; GPT design
 OpenAI or API fallback. Verify every delegated result on disk.
 
 ### Fan out verification, and only rebuild what changed
+DO order every task, config and code alike, by `references/parallelization.md` § Order the work; its plan names the bottleneck first.
 DO start each heavy check (builds, full suites, typecheck, device walks, captures, judges, stages,
 CI) ONCE, after every build item and review/fix round lands on one head; a plan or handoff order never
 moves one earlier. Between edits only the affected test file and analyze on touched files; allow a

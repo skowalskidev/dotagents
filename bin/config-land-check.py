@@ -1510,8 +1510,13 @@ def rule_words_missing(root, base, head, judged=None, reader=None):
     return problems
 
 
+def _holds_lean(root, sha):
+    """The commit's own tree has KPI 11, so its author could name it."""
+    return not subprocess.run(["git", "-C", root, "grep", "-qF", "11. **No waste.**", sha, "--", "KPIS.md"], capture_output=True).returncode
+
+
 def kpi_line_problems(root, base, head):
-    """Each KPI line names all ten, `=` allowed (KPIS.md 10). Only a commit whose own tree already holds this check is
+    """Each KPI line names all of them, `=` allowed (KPIS.md 10). Only a commit whose own tree already holds this check is
     judged by it: one written before the rule landed, and waiting since, keeps the old rule."""
     import kpi
     problems = []
@@ -1520,7 +1525,7 @@ def kpi_line_problems(root, base, head):
         if not lines or not holds_check(root, sha, "kpi_line_problems"):
             continue
         problems += [f"the `KPI:` line of {sha[:8]} does not name {', '.join(gone)}"
-                     for gone in (kpi.kpi_names_missing(line) for line in lines) if gone]
+                     for gone in (kpi.kpi_names_missing(line, None if _holds_lean(root, sha) else kpi.TEN[:10]) for line in lines) if gone]
     if problems:
         problems.append("copy this line and set each sign to +, = or -: `KPI: " + ", ".join(f"{n} =" for n in kpi.TEN) + "`")
     return problems

@@ -357,6 +357,7 @@ git -C ~/.agents fetch origin
 git -C ~/.agents worktree add ~/.agents/.claude/worktrees/config-update-<slug> -b config-update/<slug> origin/main
 ```
 
+DO order several changes by `references/parallelization.md` § Order the work: one branch per group, one test run and one reader at its end.
 DO inspect pending work on the same concern before branching. Reuse the owning session's plan when
 it is active; never stage or land another session's WIP. Validate the final change and commit with
 `-F`. Review `git diff origin/main...config-update/<slug>` before sync. Preserve the live checkout

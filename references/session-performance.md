@@ -469,6 +469,7 @@ A number no log or chat holds reads `unread` with its reason, never 0 and never 
 | 8 | lines removed or reworded without a reason | 0 | the land history (the land check refuses them) |
 | 9 | rules written twice | 0 | rows of `contracts/rule_map.json` with two owners (`config_text.py map --list two-owners`) |
 | 10 | landed changes naming all ten | 100% | the land history and the commit bodies |
+| 11 | tool calls that repeat a check on unchanged files, or ask a running job again | at most 1% | the chat |
 
 Beside the ten, per chat: share of replies to him over 120 words (`reply_shape.py`), replies with a bare PR
 number, own corrections, stop holds, production reads by command; for the Orchestrator, direct worker sends

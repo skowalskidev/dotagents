@@ -293,6 +293,7 @@ def session_metrics(path, own_text=None, start=0):
                     if is_poll(cmd):
                         cur["polls"] += 1
                     for key in check_segments(cmd):
+                        cur["checks"] = cur.get("checks", 0) + 1
                         if STATEFUL.search(key[1]):
                             continue
                         if key in last_run and last_run[key] > last_edit:
@@ -308,7 +309,7 @@ def session_metrics(path, own_text=None, start=0):
     out = []
     for r in requests:
         out.append({"at": r["at"], "brief": r["brief"], "t": r["start"], "key": r["key"], "turns": len(r["turns"]), "tools": r["tools"], "repeats": r["repeats"], "stops": r["stops"],
-                    "polls": r["polls"], "agents": r["agents"], "edits": r["edits"], "correction": r["correction"],
+                    "polls": r["polls"], "checks": r.get("checks", 0), "agents": r["agents"], "edits": r["edits"], "correction": r["correction"],
                     "reask": r["reask"], "answerCorrected": r["answerCorrected"], "stepUnneeded": r["stepUnneeded"],
                     "tokensOut": r["tokensOut"],
                     "wallMin": round(((r["end"] or 0) - (r["start"] or 0)) / 60, 2) if r["start"] else None})
@@ -334,10 +335,10 @@ SLOS = {
 # ---- Adherence (KPIS.md 10): one line of ten numbers per long chat per day --------------------------------------
 # The record of one chat at a session's end had one caller, a written step, and a days-long chat has no end: the last
 # one was written on 22 Dec 2026. So the nightly run records every long chat's day itself.
-TEN = ("coverage", "quality", "speed", "observation", "giants", "accuracy", "business", "words", "language", "together")
+TEN = ("coverage", "quality", "speed", "observation", "giants", "accuracy", "business", "words", "language", "together", "lean")
 # number -> (the worst value that meets it, True when higher is better, shown as a share)
 DAY_TARGETS = {1: (2, False, True), 2: (5, False, True), 3: (5, False, False), 4: (100, True, True), 5: (100, True, True),
-               6: (100, True, True), 7: (100, True, True), 8: (0, False, False), 9: (0, False, False), 10: (100, True, True)}
+               6: (100, True, True), 7: (100, True, True), 8: (0, False, False), 9: (0, False, False), 10: (100, True, True), 11: (1, False, True)}
 LONG_REPLIES, FRESH_ROW_S = 10, 48 * 3600
 RECORDED_BY_H = 9  # from this hour a day with no record is shown as unread, so a night that did not run is seen
 PROD_READ = re.compile(
@@ -345,12 +346,13 @@ PROD_READ = re.compile(
     r"stripe\s+[\w_]+\s+(?:list|retrieve)\b|firebase\s+\S+:(?:get|list|log)\b|aws\s+[\w-]+\s+(?:describe|list|get)-|vercel\s+logs\b)"
     r"|connector_registry\.py\s+run\b")
 KPI_LINE_NAMES = {"observation": "observ(?:ation|ability)", "giants": "(?:giants|reuse)", "words": "words",
-                  "together": "(?:together|all together)"}
+                  "together": "(?:together|all together)", "lean": "(?:lean|no waste)"}
+LEAN_SINCE = "2026-12-28"  # the first whole day with KPI 11: lines and days before it name and hold ten
 
 
-def kpi_names_missing(line):
-    """The KPIs a `KPI:` line does not name with its effect (+, - or =). All ten are judged together (KPIS.md 10)."""
-    return [name for name in TEN
+def kpi_names_missing(line, names=None):
+    """The KPIs a `KPI:` line does not name with its effect (+, - or =). All are judged together (KPIS.md 10)."""
+    return [name for name in names or TEN
             if not re.search(r"(?<![\w-])%s\s*(?:[+=]|-(?!\w)|−)" % KPI_LINE_NAMES.get(name, name), line, re.I)]
 
 
@@ -535,7 +537,7 @@ def shared_readings(start, end, root=CONFIG, state=None):
         if lines is None:
             out[10] = _reading(10, unread="a landed commit cannot be read in this checkout")
         else:
-            out[10] = _reading(10, round(100 * sum(not kpi_names_missing(x) for x in lines) / len(lines)) if lines else None,
+            out[10] = _reading(10, round(100 * sum(not kpi_names_missing(x, TEN if time.strftime("%Y-%m-%d", time.localtime(start)) >= LEAN_SINCE else TEN[:10]) for x in lines) / len(lines)) if lines else None,
                                none="nothing landed")
     try:
         import config_text
@@ -551,9 +553,13 @@ def chat_readings(got, shared):
     n = len(requests)
     share = lambda key: round(100 * sum(r[key] for r in requests) / n) if n else None  # noqa: E731
     turns = statistics.median(r["turns"] for r in requests) if n else None
+    # KPI 11: tool calls that could only repeat an answer: the same check on unchanged files, or asking a running job again.
+    calls = sum(r["tools"] for r in requests)
+    lost = round(100 * sum(r["repeats"] + r["polls"] for r in requests) / calls, 1) if calls else None
     ten = {1: _reading(1, share("reask"), none="no message of his"), 2: _reading(2, share("correction"), none="no message of his"),
-           3: _reading(3, turns, none="no message of his"), **shared}
-    return {str(k): ten[k] for k in range(1, 11)}
+           3: _reading(3, turns, none="no message of his"),
+           11: _reading(11, lost, none="no tool call"), **shared}
+    return {str(k): ten[k] for k in range(1, len(TEN) + 1)}
 
 
 def long_chats(start, known):
@@ -616,7 +622,8 @@ def day(date=None, record=False, orchestrator=(), now=None, root=CONFIG):
                      "requests": len(got["requests"]), "ten": chat_readings(got, shared),
                      "beside": {"replies": got["replies"], "answers": got["answers"], "longReplies": got["longReplies"],
                                 "bareReplies": got["bareReplies"], "ownCorrections": got["ownCorrections"],
-                                "stopHolds": stops, "prodReads": got["prodReads"],
+                                "stopHolds": stops, "checksPer100Calls": round(100 * sum(r["checks"] for r in got["requests"]) / max(1, sum(r["tools"] for r in got["requests"]))),
+                                "prodReads": got["prodReads"],
                                 "directWorkerSends": sends if lead else "counted for the Orchestrator only",
                                 "landed": None}})
     rows.sort(key=lambda r: (not r["orchestrator"], -r["requests"], -r["beside"]["replies"]))
@@ -768,7 +775,7 @@ def missed_twice(rows, repaired, now=None):
     days = sorted(lead)[-2:]
     if len(days) < 2 or day_start(days[1]) - day_start(days[0]) > DAY * 3 / 2 or now - day_start(days[1]) > 3 * DAY:
         return []
-    missed = [k for k in range(1, 11) if all(lead[d]["ten"][str(k)]["miss"] for d in days)]
+    missed = [k for k in range(1, len(TEN) + 1) if all(lead[d]["ten"].get(str(k), {}).get("miss") for d in days)]
     if not missed:
         return []
     fixed = repaired(day_start(days[0]))

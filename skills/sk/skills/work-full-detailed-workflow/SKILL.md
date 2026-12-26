@@ -40,7 +40,7 @@ to. Read each when its stage is in play:
 - **Session record, engines & judge** → `~/.agents/references/workflow-loops.md` — the one living plan
   and dashboard, continuous request reconciliation, run options, Ralph execution, the shared judge
   stage, handoff and resume, and the supplied-design-source intake.
-- **Parallelize & delegate** → `~/.agents/references/parallelization.md` — fan out across tasks AND
+- **Parallelize & delegate** → `~/.agents/references/parallelization.md` — order the parts first (§ Order the work), then fan out across tasks AND
   stages using the saved setup for every worker and reviewer, each placed on a machine by
   `bin/machine_allocator.py place` (§ Place tasks across machines). Verify on disk and review the delegated diff.
 - **Test** → `~/.agents/references/testing-strategy.md` — plan coverage as a tree

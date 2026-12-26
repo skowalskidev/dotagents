@@ -1,7 +1,7 @@
 # KPIs: what this config optimizes
 
-Ten KPIs govern this config and every product or PR its agents build. The first three retain their
-priority order; observability and reuse strengthen them. Every change is judged against all ten, and none is ever
+Eleven KPIs govern this config and every product or PR its agents build. The first three retain their
+priority order; observability and reuse strengthen them. Every change is judged against all of them, and none is ever
 dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails when this file loses one.
 
 1. **Ask coverage.** Every clause Simon asked for is checked against the result and built, without
@@ -218,15 +218,33 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
 
    Full rules: `KPIS.md` § Units; `references/planning-and-tracking.md` § Runtime asks; `references/session-performance.md` § Adherence to the ten.
 
-Four KPIs were added on 23 Dec 2026: 6, 7, 8 and 9, and KPI 10 on 24 Dec 2026. Every change is judged against them too, so against all ten.
+11. **No waste.** (new, 27 Dec 2026)
 
-Simon's words, for all ten:
+   Simon's words:
+   - "the KPI is also, should say, to reduce any wasted token spend so that all tokens are used as efficiently as possible. And that Tokens are not burned on tests which are redundant and do not make material and meaningful contributions. These tests should be eliminated and not run" (27 Dec)
+   - "Remove, and check for any waste, such as running the same checks, when they only need to be run once, or doing things out of order. where now they need to be checked twice or more, making things wait for other things when they shouldn't be" (27 Dec)
+   - "tokens should be spent on... um, building efficiently, correctly the first time, without follow-up fixes, as a result of broken or buggy code. And... we want to... reduce to zero any wasteful token spend." (27 Dec)
+   - "this should be the default behavior anyway" and "The config, you know, should work for itself and for coding tasks the same way" (27 Dec)
+
+   Added 27 Dec 2026:
+   - DO put the parts in order before the first edit, for config and code alike: what each part needs, what holds everything up, what runs side by side.
+   - DO run a test only when it can fail because of this change and nothing else already proves the same. Remove one that proves nothing.
+   - DON'T run a check twice on the same content, start one that a later step makes void, or wait for something the next part does not need.
+   - EXAMPLE: four small fixes in the same files get four commits, one test run and one reader.
+   - TEST: tool calls that repeat a check on unchanged files or ask a running job again, at most 1 in 100.
+   - TEST: tests removed as redundant without naming the test that still covers the case = 0.
+
+   Full rules: `references/parallelization.md` § Order the work; `references/testing-strategy.md` § Verify once; `references/session-performance.md` § Adherence to the ten.
+
+Four KPIs were added on 23 Dec 2026: 6, 7, 8 and 9, KPI 10 on 24 Dec 2026 and KPI 11 on 27 Dec 2026. Every change is judged against them too, so against all eleven. Where a page still says "the ten", it means this whole list.
+
+Simon's words, for all of them:
 - "ensure in the future That these KPIs aren't lost, so the Config always knows what it's optimizing towards, which is quality of results and speed of delivering those results." (27 Nov)
 - "So ensure that maybe there is some very clear explicit file with the KPIs and these KPIs are not removed. And any change always checks against those KPIs and is judged whether it meets the KPIs" (27 Nov)
 - "the conflict should self-improve towards these KPIs after runs in the self-improvement. And it should get better and better at all the KPIs." (27 Nov)
 - "Anything that the convict builds should also Satisfy the KPIs, such that anything it builds also has logs and tests, et cetera." (16 Dec)
 
-- DO judge every config change against all ten, and hold every PR and product the config builds to the same ten.
+- DO judge every config change against all eleven, and hold every PR and product the config builds to the same list.
 
 DEFAULT: improve speed only while ask coverage and quality hold. A change that buys speed by lowering
 either is a TRADE-OFF: it lands only with Simon's yes. A change that improves none is not a repair.

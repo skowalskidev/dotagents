@@ -688,7 +688,7 @@ def test_ten_numbers_per_long_chat_and_the_line():
                     check([r["chat"] for r in got["rows"]] == ["aaaa1111"], "a chat with no reply gets no row")
                     row = got["rows"][0]
                     ten, beside = row["ten"], row["beside"]
-                    check(sorted(ten, key=int) == [str(n) for n in range(1, 11)], "ten numbers")
+                    check(sorted(ten, key=int) == [str(n) for n in range(1, 12)], "one number for each KPI")
                     check(ten["1"] == {"value": 7, "miss": True} and ten["3"]["value"] == 1 and not ten["3"]["miss"], f"his missed asks and turns: {ten['1']} {ten['3']}")
                     check(ten["4"] == {"value": 50, "miss": True, "judged": 1} and ten["5"] == {"value": 75, "miss": True}, f"checks and reuse: {ten['4']} {ten['5']}")
                     check(all(ten[n]["value"] is None and ten[n].get("unread") and ten[n]["miss"] for n in ("6", "7", "9")),
@@ -756,7 +756,7 @@ def test_the_day_command_reaches_the_day_function():
 
 def test_a_number_missed_two_days_without_a_repair():
     def row(day, *missed, lead=True):
-        return {"t": "day-kpi", "day": day, "orchestrator": lead, "ten": {str(n): {"miss": n in missed} for n in range(1, 11)}}
+        return {"t": "day-kpi", "day": day, "orchestrator": lead, "ten": {str(n): {"miss": n in missed} for n in range(1, 12)}}
     now = kpi.day_start("2026-02-04")
     two = [row("2026-02-02", 1, 3, 5), row("2026-02-03", 1, 3)]
     check(kpi.missed_twice(two, lambda since: set(), now) == [1, 3], "missed on both days")
@@ -768,9 +768,10 @@ def test_a_number_missed_two_days_without_a_repair():
 
 
 def test_a_kpi_line_names_all_ten():
-    full = "KPI: coverage =, quality + (a), speed -, observability =, giants =, accuracy =, business =, words =, language =, together +"
+    full = "KPI: coverage =, quality + (a), speed -, observability =, giants =, accuracy =, business =, words =, language =, together +, lean ="
     check(kpi.kpi_names_missing(full) == [], "all ten, with a synonym and a trade-off")
-    check(kpi.kpi_names_missing("KPI: speed +, quality =, coverage = (x)") == ["observation", "giants", "accuracy", "business", "words", "language", "together"], "three of ten")
+    check(kpi.kpi_names_missing("KPI: speed +, quality =, coverage = (x)") == ["observation", "giants", "accuracy", "business", "words", "language", "together", "lean"], "three of eleven")
+    check(kpi.kpi_names_missing(full.replace(", lean =", ""), kpi.TEN[:10]) == [], "a line from before KPI 11 keeps the old list")
     check("quality" in kpi.kpi_names_missing("KPI: quality-gate notes only"), "a word that only holds the name is no effect")
 
 
