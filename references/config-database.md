@@ -27,7 +27,7 @@ Any other Postgres works too: `setup <profile> --host <host> --owner <user> --ca
 
 ## A new or second machine
 
-Clone the repo, run `bash ~/.agents/dotfiles/bootstrap.sh`, fill in or copy over `identity.local.json`, then the same command as above.
+Clone the repo, run `bash ~/.agents/dotfiles/bootstrap.sh --shell`, fill in or copy over `identity.local.json`, then the same command as above.
 The sign-in finds the project, and its Vault gives back the connection, so no other machine is locked out.
 No browser there: copy the one file `~/.config/agents/config-db/<profile>.key` over SSH with its rights (`scp -p`), then run it.
 

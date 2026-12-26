@@ -16,15 +16,23 @@
 #
 # Safe to re-run: every step is idempotent and never overwrites a file you have already filled in.
 #
-# Usage:  bash dotfiles/bootstrap.sh        (run from the repo root)
+# Usage:  bash dotfiles/bootstrap.sh [--shell]        (run from the repo root)
+#   --shell   also append the lines this config needs to ~/.zshenv, ~/.zprofile and ~/.zshrc; without it they are only printed
 set -u
 
+edit_shell=""
+case "${1:-}" in
+  --shell) edit_shell=1 ;;
+  "") ;;
+  *) echo "usage: bash dotfiles/bootstrap.sh [--shell]" >&2; exit 2 ;;
+esac
+
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-missing=0
+missing=0 open_steps=0
 ok()   { printf '  \033[32mok\033[0m    %s\n' "$*"; }
 did()  { printf '  \033[36mdid\033[0m   %s\n' "$*"; }
 warn() { printf '  \033[33mnote\033[0m  %s\n' "$*"; }             # advisory: does not block Ready
-todo() { printf '  \033[33mTODO\033[0m  %s\n' "$*"; missing=1; }  # blocks Ready
+todo() { printf '  \033[33mTODO\033[0m  %s\n' "$*"; missing=1; open_steps=$((open_steps + 1)); }  # blocks Ready
 have() { command -v "$1" >/dev/null 2>&1; }
 
 # Create <linkpath> -> <target> without ever clobbering a real file the user already has there.
@@ -36,6 +44,18 @@ link_safe() {
     todo "~/$name exists as a real file — back it up, then: ln -sf \"$target\" \"$link\""
   else
     ln -sfn "$target" "$link" && did "linked ~/$name"
+  fi
+}
+
+# One line in one shell file. Your files change only when you typed --shell, and then only at their end.
+shell_line() {
+  local file="$1" line="$2" name="${1##*/}"
+  if grep -qsF "$line" "$file"; then
+    ok "~/$name has its line: ${line##*/}"
+  elif [ -n "$edit_shell" ] && printf '\n%s\n' "$line" >> "$file"; then
+    did "added to ~/$name: $line"
+  else
+    todo "add to the end of ~/$name, or run again with --shell:  $line"
   fi
 }
 
@@ -110,24 +130,14 @@ if [ -f "$ROOT/dotfiles/gitignore_global" ]; then
     grep -q '\*\*/.claude-slot.json' "$HOME/.gitignore_global" 2>/dev/null || printf '\n**/.claude-slot.json\n' >> "$HOME/.gitignore_global"
   fi
 fi
-# The shell source line edits ~/.zprofile/~/.zshrc, so it needs your consent — guide, never edit.
-srcline='[ -f "$HOME/.zsh-work-codex.zsh" ] && source "$HOME/.zsh-work-codex.zsh"'
-if grep -qsF "$srcline" "$HOME/.zprofile" "$HOME/.zshrc" 2>/dev/null; then
-  ok "shell sources the work/personal switch"
-else
-  todo "add this line to BOTH ~/.zprofile and ~/.zshrc:  $srcline"
-fi
-echo
-
-# Node selection must run both before non-login commands and after login PATH setup.
-node_source='[ -f "$HOME/.agents/bin/node-runtime.zsh" ] && source "$HOME/.agents/bin/node-runtime.zsh"'
-for shell_file in "$HOME/.zshenv" "$HOME/.zprofile" "$HOME/.zshrc"; do
-  if grep -qsF "$node_source" "$shell_file" 2>/dev/null; then
-    ok "Node runtime sourced by ${shell_file##*/}"
-  else
-    todo "append after PATH setup in $shell_file: $node_source"
-  fi
+# The work/personal switch, and Node for commands before and after the login PATH setup.
+for shell_file in "$HOME/.zprofile" "$HOME/.zshrc"; do
+  shell_line "$shell_file" '[ -f "$HOME/.zsh-work-codex.zsh" ] && source "$HOME/.zsh-work-codex.zsh"'
 done
+for shell_file in "$HOME/.zshenv" "$HOME/.zprofile" "$HOME/.zshrc"; do
+  shell_line "$shell_file" '[ -f "$HOME/.agents/bin/node-runtime.zsh" ] && source "$HOME/.agents/bin/node-runtime.zsh"'
+done
+echo
 
 # 4) Identity overlay — your accounts. Created from the template; FAIL LOUD until you fill it in.
 echo "4. Identity overlay (your accounts, untracked)"
@@ -166,7 +176,15 @@ ok "config database (optional): one browser sign-in, then it sets itself up:"
 echo "        python3 ~/.agents/bin/config_db_setup.py setup <profile>   (profiles: bin/boundaries.py list)"
 echo
 
-# 7) Verdict.
+# 7) One row in the private log: how many steps this run left to a human. No row, no harm.
+python3 - "$ROOT/bin" "$open_steps" >/dev/null 2>&1 <<'PY' || true
+import sys, time
+sys.path.insert(0, sys.argv[1])
+import orchestrator_log as log
+log._append([{"t": "bootstrap", "epoch": time.time(), "open_steps": int(sys.argv[2])}], log.log_path())
+PY
+
+# 8) Verdict.
 if [ "$missing" -ne 0 ]; then
   echo "NOT READY — clear the TODO items above, then re-run: bash dotfiles/bootstrap.sh"
   exit 1
