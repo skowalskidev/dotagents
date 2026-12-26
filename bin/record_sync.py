@@ -166,10 +166,13 @@ def without_ours(value, field="", above=""):
     return "digest" if known and isinstance(value, str) and DIGEST.fullmatch(value) else value
 
 
+OWN_ID = re.compile(r'"id": ?"#\d+"')  # a row about a pull request of this project carries its number as its id
+
+
 def private(line, profile=None):
     """True for a line that stays on this machine: it holds a password or key, or names another profile's work."""
     import decision_ledger
-    if profile and boundaries.names_other(line, profile):
+    if profile and boundaries.names_other(OWN_ID.sub('"id": ""', line), profile):
         return True
     if DIGEST.search(line):
         with contextlib.suppress(ValueError):
@@ -194,8 +197,8 @@ def ending(root, row):
 def staying(some, profile):
     """The lines that never leave this machine: what private() names, and with a held-back end the row it ends."""
     held_ = {line for line in some if private(line, profile)}
-    ended = {row.get("id") for line in held_ if (row := row_of(line)) and not opens(row)} - {None}
-    return held_ | {line for line in some if (row := row_of(line)) and opens(row) and row.get("id") in ended}
+    ended = {row.get("id") for line in held_ if (row := row_of(line)) and row.get("t") in ("close", "cancel")} - {None}
+    return held_ | {line for line in some if (row := row_of(line)) and opens(row) and {row.get("id"), f"#{row.get('pr')}"} & ended}
 
 
 def of_others(root):
@@ -313,12 +316,21 @@ def merged(root, mine, sent):
     """[(machine, line)] of both sides in the order written. What waits in the file came after what was sent, so it counts as in_order() counts
     it; what never leaves this machine goes to its own time, or an old order would be read after the hold that stopped it."""
     here, high, profile = set(mine), {}, known(str(root))[0] if sent else ""
-    out = [(placed_at(high, machine, written(line)), machine, line) for machine, _, line in sent if line not in here]
+    out, own = [], []
+    for machine, _, line in sent:
+        if line not in here:
+            at = placed_at(high, machine, written(line))
+            out.append((at, 0, machine, line))
+            own += [(written(line), at)] if not machine else []
     for line in mine:
-        stays = sent and written(line) and private(line, profile)
-        # written in the same second as a hold, a held-back order comes first: the hold counts
-        out.append((written(line) - 1e-6 * opens(row_of(line) or {}) if stays else placed_at(high, "", written(line)), "", line))
-    return [row[1:] for row in (sorted(out, key=lambda row: row[0]) if sent else out)]
+        at = written(line)
+        if not (sent and at and private(line, profile)):
+            out.append((placed_at(high, "", at), 0, "", line))
+        elif opens(row_of(line) or {}):
+            out.append((at, -1, "", line))
+        else:  # a hold or an end comes after every line that was written before it, wherever that one was placed
+            out.append((max([at] + [placed for wrote, placed in own if wrote <= at]), 1, "", line))
+    return [row[2:] for row in (sorted(out, key=lambda row: row[:2]) if sent else out)]
 
 
 def tip(root, store):
