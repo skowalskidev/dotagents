@@ -173,20 +173,19 @@ class Real(unittest.TestCase):
     def test_another_login_of_the_same_database(self):
         ask = ("add", "ask", "said_at=2026-01-01T10:00:00Z", "words=do it", "session=s", "signature=x")
         self.assertIn("42501", call(*ask)[1]["refused"])
-        with mock.patch.dict(os.environ, CONFIG_DB_LOGIN="hook"):
-            row, = self.good(*ask)["rows"]
-        self.assertEqual(row["author"], "hook")
-        self.assertIn(row["id"], [r["id"] for r in self.good("read", "ask_open")["rows"]])
-        with mock.patch.dict(os.environ, CONFIG_DB_LOGIN="hook dbname=other"):
-            self.assertEqual(call("read", "ask_open")[0], 2)
+        for name in ("hook", "hook_mac", "cleanup", "hook dbname=other"):  # the human's login is no name an agent can ask for
+            with mock.patch.dict(os.environ, CONFIG_DB_LOGIN=name):
+                self.assertEqual(call(*ask)[0], 2, name)
 
     def test_a_pooler_user_keeps_its_project_part(self):
         path = self.home / "pg_service.conf"
         path.write_text(path.read_text().replace("user=ann", "user=ann.example"))
         self.assertEqual(db.login_for("personal"), "ann.example")
-        with mock.patch.dict(os.environ, CONFIG_DB_LOGIN="hook"):
-            self.assertEqual(db.login_for("personal"), "hook.example")
-            self.assertEqual(db.login_for("personal", "cleanup"), "cleanup.example")
+        with mock.patch.dict(os.environ, CONFIG_DB_LOGIN="lead"):
+            self.assertEqual(db.login_for("personal"), "lead.example")
+        self.assertEqual(db.login_for("personal", "cleanup"), "cleanup.example")
+        path.write_text(path.read_text().replace("user=ann.example", "user=worker_mac.example"))
+        self.assertEqual((db.login_for("personal", "hook"), db.login_for("personal", "hook_asus")), ("hook_mac.example", "hook_asus.example"))
 
     def test_writes_wait_while_the_server_is_away_and_arrive_once_in_order(self):
         self.connect(port=1)

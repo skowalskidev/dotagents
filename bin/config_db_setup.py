@@ -378,7 +378,8 @@ def own_logins(profile, machine, on=""):
     new = {**{k: v for k, v in section.items()}, "user": full_name(f"worker_{machine}", owner)}
     if on:
         ca = Path(new.pop("sslrootcert", "") or os.devnull).read_text(encoding="utf-8")
-        done = subprocess.run(["ssh", "-T", on, "python3 ~/.agents/bin/config_db_setup.py take-logins"], capture_output=True, text=True, timeout=60,
+        import machine_allocator  # its one way to another machine: it refuses one he put to sleep
+        done = subprocess.run([*machine_allocator.ssh_argv(on), "python3 ~/.agents/bin/config_db_setup.py take-logins"], capture_output=True, text=True, timeout=60,
                               input=json.dumps({"profile": profile, "section": new, "ca": ca, "words": words}))
         if done.returncode:
             raise Stop(f"{on} did not take its logins: {(done.stderr or done.stdout).strip()[-300:]}. Its old ones still work")
