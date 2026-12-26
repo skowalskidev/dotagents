@@ -109,7 +109,7 @@ with tempfile.TemporaryDirectory() as tmp:
 # (~/.agents). Every reader of them defaults there; the 2026-11-28 move left three pointing at the config.
 import os, re, subprocess
 claude_projects = str(Path.home() / ".claude" / "projects")
-env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_PROJECTS_DIR", "AGENT_HOME")}
+env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_PROJECTS_DIR", "AGENT_HOME", "CLAUDE_CONFIG_DIR")}
 for mod in ("kpi.py", "session_learning.py"):
     probe = (f"import importlib.util;s=importlib.util.spec_from_file_location('m',{str(Path(__file__).with_name(mod))!r});"
              "m=importlib.util.module_from_spec(s);s.loader.exec_module(m);print(m.PROJECTS)")
