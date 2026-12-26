@@ -4391,8 +4391,10 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Once a night reads a sample of yesterday's messages with their replies and finished workers' reports, asks a model the yes or no questions of contracts/rule_questions.json, and keeps one repair row per rule missed too often.",
         "criteria": [
             "At most 40 excerpts a day, spread over chats, cut to size with secrets removed; a reply ends at the next prompt, and another agent's message is never read as his (bin/online_eval.test.py Reading).",
-            "A \"no\" counts only with a quote that stands in its excerpt; a failed call, a spent quota, a set API key or a day with nothing to read is written as unread and never as a pass.",
-            "Two nights in a row under 80% with 5 answers open one row for the config Sub-orchestrator, two over 90% close it, at most 5 are open, the worst by KPI order first (bin/online_eval.test.py Rows).",
+            "A call holds at most 8 questions of one theme, one kind of work and one login; config chats and project chats never share it, and a login that cannot be held reads nothing (bin/online_eval.test.py Reading).",
+            "A missing answer, two answers for one pair and a \"no\" without its quote count as not read, never as kept; a night missing more than 1 in 10 is not ok and closes no row (bin/online_eval.test.py Reading).",
+            "A row opens on two runs of nights that share no day, each under 80% with 5 answers; it closes on two over 90%, on 10 kept answers or 30 days without a miss; at most 5 are open, the worst by KPI order first (bin/online_eval.test.py Rows).",
+            "A reading that died half way is read once more, then written as unread (bin/online_eval.test.py test_a_day_that_dies_twice_is_given_up_and_written_as_unread).",
             "Records stay in state/online-eval with mode 600; rows and telemetry hold counts and the question, never text from a chat (bin/online_eval.test.py Public).",
             "The nightly run starts it and goes on when it crashes; it refuses nothing, messages no chat and runs on the subscription only (bin/online_eval.test.py Nightly).",
         ],
