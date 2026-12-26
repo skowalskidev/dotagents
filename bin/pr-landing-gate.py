@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Check a fetched PR against the ship harness landing gate; exit non-zero naming each missing row.
 
-  pr-landing-gate.py --repo <owner/name> --pr <n>
+  pr-landing-gate.py --repo <owner/name> --pr <n> [--body FILE]
+
+With --body the text in FILE is checked as if it were posted: write the text, check it, then post it once. That run records nothing.
 
 Fetches the PR body markdown and body_html (`gh api ... full+json`) and every review thread (gh
 GraphQL), then checks the rows /sk:ship-full-detailed-workflow § Landing gate lists. SECTIONS below
@@ -2529,10 +2531,20 @@ def record_result(repo, pr, head, missing, branch="", body="", waived=(), ordere
         print(f"pr-landing-gate: result not recorded ({type(exc).__name__})", file=sys.stderr)
 
 
+def rendered(repo, text):
+    """The text as GitHub shows it, without posting it anywhere."""
+    done = subprocess.run(["gh", "api", "markdown", "--input", "-"], input=json.dumps(dict(text=text, mode="gfm", context=repo)),
+                          capture_output=True, text=True, timeout=30)
+    if done.returncode:
+        raise RuntimeError(done.stderr.strip() or "GitHub did not render the text")
+    return done.stdout
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--repo", required=True, help="owner/name")
     ap.add_argument("--pr", required=True, type=int)
+    ap.add_argument("--body", metavar="FILE", help="check this text before it is posted; records nothing")
     ap.add_argument("--design-board", action="append", default=[],
                     help="a board the session recorded (repeatable); its Design match row must PASS")
     ap.add_argument("--brief", action="append", default=[],
@@ -2613,6 +2625,9 @@ def main():
     try:
         (body, body_html, unresolved, modified, installed, head, native, changed, title, created_at,
          patches) = fetch(args.repo, args.pr)
+        if args.body:
+            body = Path(args.body).read_text(encoding="utf-8")
+            body_html = rendered(args.repo, body)
         author, comments = fetch_comments(args.repo, args.pr)
         listed = [c.split() for c in gh_lines("api", f"repos/{args.repo}/pulls/{args.pr}/commits", "--paginate", "--jq", COMMITS_JQ)]
         pr_commits = [c[0] for c in listed if c]
@@ -2645,6 +2660,12 @@ def main():
     missing += check_before_base(body, pr_commits)
     ordered = bool(missing) and merge_ordered(args.repo, args.pr, head=head)
     missing, waived = evidence_waiver(missing, body, ordered)
+    if args.body:  # the Acceptance row below starts the watch of a plan, so it waits for the posted text
+        for row in missing + waived:
+            print(f"pr-landing-gate: TEXT NEEDS {row}")
+        print(f"pr-landing-gate: {args.body}: " + ("not ready" if missing + waived else "ready to post; Acceptance is checked once it is posted")
+              + ", nothing recorded")
+        return 1 if missing + waived else 0
     if not missing:
         try:
             sys.path.insert(0,str(Path(__file__).resolve().parent))

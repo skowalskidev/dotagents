@@ -171,7 +171,8 @@ about superseded code, and the reviewer cannot tell which lines are still true.
 2. Keep exactly every section whose heading is outside `SECTIONS` and the repo template, and every
    line a reviewer added (`gh api graphql` on `pullRequest.userContentEdits` lists each editor).
 3. Replace each of our sections in place by heading, then write the body.
-4. Re-fetch, confirm every `SECTIONS` heading is present, and run `pr-landing-gate.py` again before
+4. Before posting, check the text: `pr-landing-gate.py --repo <o/r> --pr <N> --body <file>` names every missing row and records nothing.
+   Re-fetch, confirm every `SECTIONS` heading is present, and run `pr-landing-gate.py` again before
    recording the gate.
 TEST: after the push, the Test matrix heading names the head sha (`## Test matrix (head <sha>)`),
 every AFTER capture records that sha and every BEFORE the recorded evidence-base, zero sections describe

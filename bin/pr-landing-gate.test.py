@@ -2867,6 +2867,32 @@ def check_money_and_gate_lines():
           and "row after-merge-42-x" in out.getvalue(), f"the waived Money line opened no row: {code} {opened} {out.getvalue()}")
 
 
+def test_a_text_is_checked_before_it_is_posted_and_nothing_is_recorded():
+    import io
+    from contextlib import redirect_stdout
+    import obligations
+    for rows, code, said in ((["TLDR: no table"], 1, "TEXT NEEDS TLDR: no table"), ([], 0, "ready to post")):
+        out, seen = io.StringIO(), []
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "body.md").write_text("the new text " * 30)
+            with patch.object(sys, "argv", ["pr-landing-gate.py", "--repo", "fixture/project", "--pr", "42", "--body", folder + "/body.md"]), \
+                 patch.object(gate, "fetch", return_value=("posted", "", 0, (), False, "a" * 40, False, (), "change", "2026-12-01T00:00:00Z", {})), \
+                 patch.object(gate, "fetch_comments", return_value=("author", [])), patch.object(gate, "gh_lines", return_value=[]), \
+                 patch.object(gate, "viewer", return_value="author"), patch.object(gate, "rendered", return_value="<p>shown</p>"), \
+                 patch.object(gate, "check_body", side_effect=lambda body, html, *a, **k: seen.append((body, html)) or list(rows)), \
+                 patch.object(gate, "check_evidence_comments", return_value=[]), patch.object(gate, "check_before_base", return_value=[]), \
+                 patch.object(gate, "merge_ordered", return_value=False), patch.object(gate, "carry_for", return_value=None), \
+                 patch.object(gate, "result_rollout", side_effect=lambda m, c: (m, [])), \
+                 patch.object(gate, "finish_line_failures", return_value=[]), patch.object(gate, "his_word_failures", return_value=[]), \
+                 patch.object(gate, "record_result", side_effect=AssertionError("recorded")), \
+                 patch.object(obligations, "product_gate", side_effect=AssertionError("a plan was started")), redirect_stdout(out):
+                got = gate.main()
+        check(got == code and said in out.getvalue() and seen == [("the new text " * 30, "<p>shown</p>")], f"--body: {got} {out.getvalue()} {seen}")
+
+
+test_a_text_is_checked_before_it_is_posted_and_nothing_is_recorded()
+
+
 check_money_and_gate_lines()
 
 test_a_member_suggestion_waits_for_his_word()
