@@ -193,8 +193,9 @@ def used_room(days=7):
 
 def meter():
     """(why it is at its stop or cannot be read, percent of the week used)."""
+    import nightly_learning as night
     import quota_resume as quota
-    windows = quota.claude_windows()
+    windows = quota.claude_windows(night.own_login()[1])  # the login the repair agent starts on
     stop = quota.soft_stop("claude", windows)
     week = (windows.get("seven_day") or {}).get("pct")
     if stop:
@@ -223,9 +224,8 @@ def may_start():
 
 def start_agent(prompt, folder):
     import nightly_learning as night
-    env = {**os.environ, "AGENT_DELEGATED_WORKER": "1", "AGENT_NIGHTLY_LEARNING": "1", "PATH": night.PATH}
     with (folder / "agent.log").open("w") as out:
-        proc = subprocess.Popen(night.agent_command(prompt), cwd=str(BIN.parent), env=env, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+        proc = subprocess.Popen(night.agent_command(prompt), cwd=str(BIN.parent), env=night.agent_env(), stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
         try:
             return proc.wait(timeout=RUN_S)
         except subprocess.TimeoutExpired:
