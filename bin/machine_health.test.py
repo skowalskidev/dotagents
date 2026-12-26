@@ -55,7 +55,9 @@ class Health(unittest.TestCase):
         h.status.atomic_json(Path(self.tmp.name) / 'latest.json', {'box': row})
         with patch.object(h.time, 'time', return_value=100001):
             record = h.acknowledge('box', 'idle-candidates', str(proof), 'reviewed retention', 'retained')
-        issues = h.findings({'box': row})
+        self.assertNotIn('zombies', {x['kind'] for x in h.findings({'box': row})}, 'its parent may still collect it')
+        self.assertNotIn('zombies', {x['kind'] for x in h.findings({'box': row}, {'box': {**row, 'zombie_processes': [{**row['zombie_processes'][0], 'birth': 'other'}]}})})
+        issues = h.findings({'box': row}, {'box': row})
         records = {'box/idle-candidates': record}
         pending, muted = h.reviewed_findings({'box': row}, issues, records, 100002)
         self.assertEqual([x['kind'] for x in pending], ['zombies'])

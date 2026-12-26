@@ -145,14 +145,11 @@ def process_birth(pid):
     return text.strip() if rc == 0 and text.strip() else None
 
 
-ZOMBIE_S = 600  # a busy parent collects its ended children a little later; only one left that long is a fault
-
-
 def zombie_identities(procs):
     bypid = {p['pid']: p for p in procs}
     rows = []
     for p in procs:
-        if not p['zombie'] or p['age_s'] < ZOMBIE_S:
+        if not p['zombie']:
             continue
         parent = bypid.get(p['ppid'], {})
         rows.append({k: p[k] for k in ('pid', 'ppid', 'name')})
@@ -559,7 +556,7 @@ def snapshot(since):
                agent_processes=raw_agents,
                agent_sessions=host_platform.managed_agent_count(local) if herdr_available else None,
                agent_count_source='Herdr native sessions' if herdr_available else 'unavailable',
-               zombies=sum(p["zombie"] and p["age_s"] >= ZOMBIE_S for p in procs) if processes_available else None,
+               zombies=sum(p["zombie"] for p in procs) if processes_available else None,
                simulators=sum(p.get("name") == "launchd_sim" for p in procs) if processes_available and not linux else None,
                processes_available=processes_available, zombie_processes=zombie_identities(procs),
                stale_candidates=sum(t["stale_candidate"] for t in terminals), terminals=terminals,

@@ -8004,7 +8004,8 @@ def main(argv):
         if weak:
             raise SystemExit(f'close: {weak}. Give what shows it: {PROOF}')
         parts = [o for i in ids for o in items.values() if 'part' in o and i in (o['id'], '#' + (o['pr'] or '-'))]
-        shows = shown_by(root, why, parts, a.shows or [], (os.environ.get('HC_TERMINAL_ID', ''), a.session)) if a.cmd == 'close' and parts else {}
+        import outcome_verification
+        shows = shown_by(root, why, parts, a.shows or [], (os.environ.get('HC_TERMINAL_ID', ''), outcome_verification.running_session())) if a.cmd == 'close' and parts else {}
         if a.cmd == 'block' and a.question and not all(asks_him(items, p, a.question) for p in parts):
             raise SystemExit(f'block: {a.question} is no open question to him that was asked after this part')
         if any(items.get(i, {}).get('source') == 'symptom' for i in ids):
