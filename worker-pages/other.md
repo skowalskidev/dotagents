@@ -17,7 +17,7 @@ This file is deliberately thin. My instructions are split for SRP/DRY and to kee
   - `connectors.md` — connector/credential system: check host tools, provisioned paths and exact capabilities before auth questions; ask once for a verified human-only step; resolve routes with `bin/connector_registry.py` and fall back through them automatically, recording outcomes; guard relays, browser service steps and human login asks with session resolve/outcome evidence in `bin/connector_fallback.py`; use both local key files and Supabase Vault pointers through `connector_registry.py run`; preserve work/personal boundaries and prod write gates; the registry lives in local roots, with a complete private catalog and mechanical outcome fallback, one per boundary, plus an account-free common root; `resolve` also lists the repo's own setup files.
   - `spend-approval.md` — never run a billable/metered operation (paid model render, credit-consuming API call) without an explicit per-call yes; a diagnose/fix task is not license to spend, and no bisection/retry loop fires paid calls until one works. A free or trial allowance is a scarce budget: at most 5 calls or 10% of it without a yes.
   - `self-healing-config.md` — learn from every message Simon typed once, at the session's end, unasked when nothing needs him, else on his go (never per task batch); repair, validate, merge, sync and clean up own-config fixes under standing authorization, and land any decision that overall meets KPIS.md by default, asking only its human-only step (event-driven, plus one nightly launchd run that catches up the backlog from a bookmark: `bin/nightly_learning.py`).
-  - `living-plan.md` — every session keeps one gauntlet record; capture each new ask, retain unfinished work through tangents, and reconcile all requests before finishing: keep exactly one active plan and regenerate its dashboard after every transition so it tracks EVERY open workstream (tickets, PRs, previews, decisions); a stale snapshot or a second active plan is a stop-and-reconcile, at any check-in not just hand-back.
+  - `living-plan.md` — every session keeps one gauntlet record; capture each new ask, retain unfinished work through tangents, and reconcile all requests before finishing: keep exactly one active plan, current after every transition so it tracks EVERY open workstream (tickets, PRs, previews, decisions); a stale snapshot or a second active plan is a stop-and-reconcile, at any check-in not just hand-back.
 
   - `machine-monitoring.md` — native macOS/Linux fleet status, safe log metadata, sysstat history, terminal sparklines and owner-safe periodic triage (`bin/machine_status.py`, `bin/machine_health.py`, `/sk:monitor-machine-status`, `/sk:monitor-machines-health-periodic`).
   - `production-monitoring.md` — the daily health pulse's method: signals, same-weekday baselines, significance and practical floors, vendor capacity thresholds, the `monitor` block schema and triage hints.
@@ -152,7 +152,7 @@ and set them up or repair them with `/sk:setup-connectors`.
 
 ## From `rules/living-plan.md`
 
-`.context/<slug>-plan.md` is the ONE gauntlet file and task record; derive its dashboard. A delegated
+`.context/<slug>-plan.md` is the ONE gauntlet file and task record. A delegated
 worker (`AGENT_DELEGATED_WORKER=1`) writes none of it and returns results.
 
 **DO run `python3 ~/.agents/bin/workflow-dashboard.py init --root .` on the first task-bearing
@@ -161,12 +161,12 @@ On every user message, capture asks and standing policies first. Keep unfinished
 `references/planning-and-tracking.md`; reconciliation: `references/workflow-loops.md`.
 Default to current execution, judge off (on for a design-match ask, `references/workflow-loops.md`),
 without re-locking authorized work.
-Refresh the dashboard after every transition across ALL workstreams. Absorb per-task plans into it.
+Keep it current after every transition across ALL workstreams; build its page only when Simon asks. Absorb per-task plans into it.
 
 Details: `references/planning-and-tracking.md`, `rules/process.md`.
 
 TEST: every actionable ask maps to a persistent item and outcome; zero asks disappear after a tangent,
-restart or compaction. At any check-in, one active plan and dashboard `updatedAt` ≥ the latest transition.
+restart or compaction. At any check-in, one active plan, `updatedAt` ≥ the latest transition.
 
 ## From `rules/process.md`
 
