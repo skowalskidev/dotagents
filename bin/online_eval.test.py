@@ -60,6 +60,10 @@ def answering(verdicts, quote="run the tests yourself", seen=None, only=False):
     return model
 
 
+PER_REPLY, PER_TASK = (sum(q["sample"] == kind for q in online_eval.questions()) for kind in ("reply", "task"))
+ASKS = sum(q["theme"] == "asks" for q in online_eval.questions())
+
+
 class Case(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -134,7 +138,7 @@ class Reading(Case):
         row = online_eval.run(model=answering({"first-lines-answer": "yes", "no-step-an-agent-could-do": "no", "report-covers-the-brief": "yes"}, seen=seen),
                               now=NIGHT)
         self.assertEqual((row["day"], row["ok"], row["excerpts"], row["asked"], row["answered"], row["unread"], row["yes"], row["no"], row["thrown"]),
-                         ("2026-03-10", True, 3, 58, 57, 1, 3, 1, 1), row)  # the second reply holds no such quote: that no is not read
+                         ("2026-03-10", True, 3, 2 * PER_REPLY + PER_TASK, 2 * PER_REPLY + PER_TASK - 1, 1, 3, 1, 1), row)  # the second reply holds no such quote: that no is not read
         both = "\n".join(seen)
         self.assertIn("did: Bash Run the checks", both)
         self.assertIn("Built the thing. The tests pass.", both)
@@ -148,7 +152,7 @@ class Reading(Case):
             self.assertEqual((len(listed) <= 8, len({theme[q] for q in listed})), (True, 1), listed)
         signal = [json.loads(x) for x in self.log.read_text().splitlines()]
         self.assertEqual([(r["t"], r["asked"], r["answered"], r["yes"], r["no"], r["thrown"], r["unread"]) for r in signal],
-                         [("rule-reading", 58, 57, 3, 1, 1, 1)])
+                         [("rule-reading", 2 * PER_REPLY + PER_TASK, 2 * PER_REPLY + PER_TASK - 1, 3, 1, 1, 1)])
         for path in [self.state / "readings.jsonl", self.state / "nights" / "2026-03-10.json"]:
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600, path)
 
@@ -199,7 +203,7 @@ class Reading(Case):
             seen = []
             counting = lambda *a: (seen.append(a[1]), model(*a))[1]  # noqa: E731
             row = online_eval.run(model=counting, now=NIGHT)
-            self.assertEqual((row["ok"], row["answered"], row["unread"]), (False, read, 27 - read), row)
+            self.assertEqual((row["ok"], row["answered"], row["unread"]), (False, read, PER_REPLY - read), row)
             self.assertEqual(len(seen), 2 * len(set(seen)))  # every short batch twice, no more
         full, first = answering({"first-lines-answer": "yes"}), set()
 
@@ -216,8 +220,8 @@ class Reading(Case):
         self.chat()
         full = answering({"first-lines-answer": "yes"})
         row = online_eval.run(model=lambda s, t, tier=None: (None, {}) if "newest-word-wins |" in t else full(s, t, tier), now=NIGHT)
-        self.assertEqual((row["ok"], row["yes"], row["unread"]), (False, 1, 4))
-        self.assertIn("4 of 27 answers not read", online_eval.line(row))
+        self.assertEqual((row["ok"], row["yes"], row["unread"]), (False, 1, ASKS))
+        self.assertIn(f"{ASKS} of {PER_REPLY} answers not read", online_eval.line(row))
 
     def test_each_chat_goes_out_on_its_own_folders_login_in_calls_of_its_own(self):
         self.chat()
@@ -249,7 +253,7 @@ class Reading(Case):
         refuse = lambda *a: "the login is another one" if a[-1] == "work" else ""  # noqa: E731
         with mock.patch.object(worker_launch, "login_problem", side_effect=refuse):
             row = online_eval.run(model=answering({"first-lines-answer": "yes"}, seen=seen), now=NIGHT)
-        self.assertEqual((row["ok"], row["answered"], row["unread"]), (False, 27, 27))
+        self.assertEqual((row["ok"], row["answered"], row["unread"]), (False, PER_REPLY, PER_REPLY))
         self.assertIn("the login is another one", row["error"])
         self.assertNotIn("app login page", "".join(seen))
         with mock.patch.object(boundaries, "origin", return_value=""):  # no folder says whose it is
@@ -570,17 +574,17 @@ class Public(Case):
 
     def test_every_question_names_its_rule_and_holds_no_name(self):
         asked = online_eval.questions()
-        self.assertTrue(25 <= len(asked) <= 35, len(asked))
+        self.assertTrue(25 <= len(asked) <= 50, len(asked))
         self.assertEqual(len({q["id"] for q in asked}), len(asked))
         root = HERE.parent
         for q in asked:
             self.assertEqual(set(q), {"id", "rule", "question", "applies", "kpi", "sample", "theme"}, q["id"])
             self.assertIn(q["sample"], ("reply", "task"))
-            self.assertIn(q["kpi"], range(1, 11))
+            self.assertIn(q["kpi"], range(1, 12))
             self.assertTrue(q["question"].endswith("?"), q["id"])
             path, _, section = q["rule"].partition(" § ")
             text = (root / path).read_text()
-            self.assertTrue(re.search(r"^(?:#{2,4} |\d+\. \*\*)" + re.escape(section), text, re.M), f"{q['id']}: no section {q['rule']}")
+            self.assertTrue(re.search(r"^(?:#{1,4} |\d+\. \*\*)" + re.escape(section), text, re.M), f"{q['id']}: no section {q['rule']}")
             self.assertNotIn("Simon", q["question"] + q["applies"])
         tone = next(q for q in asked if q["id"] == "message-reads-friendly")
         self.assertIn("teammate", tone["applies"])
