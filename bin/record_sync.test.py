@@ -373,14 +373,14 @@ class Sync(base.Real):
         self.run_on("one")
         self.opened("two", "p2", owner="t1")
         with self.reading("two", self.tmp / "other"), mock.patch.object(rs, "GATHER_S", 0):
-            before = (db.files() / "shared").read_text()
+            before = (rs.db.files() / "shared").read_text()
             with mock.patch.object(rs, "compare", return_value=({"handoff": [0, 1, 0, 0, 0]}, {"p2": "differs"})):
                 self.assertEqual(rs.main(["on", str(root)]), 1)
-            self.assertEqual((db.files() / "shared").read_text(), before, "a difference leaves everything as it was")
+            self.assertEqual((rs.db.files() / "shared").read_text(), before, "a difference leaves everything as it was")
             self.assertEqual(rs.main(["on", str(root)]), 0)
             self.assertEqual(ob.store_state(root)[0].keys(), {"p1", "p2"})
             self.assertEqual(rs.main(["off", str(root)]), 0)
-            self.assertEqual(((db.files() / "shared").read_text(), ob.store_state(root)[0].keys()), (before, {"p2"}))
+            self.assertEqual(((rs.db.files() / "shared").read_text(), ob.store_state(root)[0].keys()), (before, {"p2"}))
 
     def test_compare_names_each_open_row_that_is_not_the_same_on_both_sides(self):
         root = self.sides["two"]
