@@ -195,10 +195,14 @@ def ending(root, row):
 
 
 def staying(some, profile):
-    """The lines that never leave this machine: what private() names, and with a held-back end the row it ends."""
-    held_ = {line for line in some if private(line, profile)}
-    ended = {row.get("id") for line in held_ if (row := row_of(line)) and row.get("t") in ("close", "cancel")} - {None}
-    return held_ | {line for line in some if (row := row_of(line)) and opens(row) and {row.get("id"), f"#{row.get('pr')}"} & ended}
+    """The lines that never leave this machine: what private() names, and with a held-back end the rows that this very end closed."""
+    import obligations
+    held_, rows = {line for line in some if private(line, profile)}, [(line, row) for line in some if (row := row_of(line))]
+    ended = {row.get("id") for line, row in rows if line in held_ and row.get("t") == "cancel"}
+    if any(line in held_ and row.get("t") == "close" for line, row in rows):
+        whole, sent = (obligations.state_of([dict(row) for line, row in rows if every or line not in held_])[0] for every in (True, False))
+        ended |= {i for i, item in sent.items() if item["state"] in ("open", "blocked") and whole.get(i, item)["state"] not in ("open", "blocked")}
+    return held_ | {line for line, row in rows if opens(row) and row.get("id") in ended}
 
 
 def of_others(root):
@@ -316,7 +320,7 @@ def merged(root, mine, sent):
     """[(machine, line)] of both sides in the order written. What waits in the file came after what was sent, so it counts as in_order() counts
     it; what never leaves this machine goes to its own time, or an old order would be read after the hold that stopped it."""
     here, high, profile = set(mine), {}, known(str(root))[0] if sent else ""
-    out, own = [], []
+    out, own, ends = [], [], []
     for machine, _, line in sent:
         if line not in here:
             at = placed_at(high, machine, written(line))
@@ -326,10 +330,13 @@ def merged(root, mine, sent):
         at = written(line)
         if not (sent and at and private(line, profile)):
             out.append((placed_at(high, "", at), 0, "", line))
+            own.append((at, out[-1][0]))
         elif opens(row_of(line) or {}):
             out.append((at, -1, "", line))
-        else:  # a hold or an end comes after every line that was written before it, wherever that one was placed
-            out.append((max([at] + [placed for wrote, placed in own if wrote <= at]), 1, "", line))
+        else:
+            ends.append((at, line))
+    for at, line in ends:  # a hold or an end comes after every line that was written before it, wherever that one was placed
+        out.append((max([at] + [placed for wrote, placed in own if wrote <= at]), 1, "", line))
     return [row[2:] for row in (sorted(out, key=lambda row: row[:2]) if sent else out)]
 
 

@@ -336,8 +336,11 @@ class Sync(base.Real):
         line = lambda **row: json.dumps(row)  # noqa: E731
         opened, closed, other = line(t="open", id="a", ts=1), line(t="close", id="a", ts=2, evidence="password: hunter2"), line(t="open", id="b", ts=1)
         self.assertEqual(rs.staying([opened, closed, other], None), {opened, closed})
-        by_pr, end = line(t="open", id="w1", ts=1, pr="123"), line(t="close", id="#123", ts=2, evidence="password: hunter2")
-        self.assertEqual(rs.staying([by_pr, end, other], None), {by_pr, end})
+        end = line(t="close", id="#123", ts=2, evidence="password: hunter2")
+        by_pr, later = line(t="open", id="w1", ts=1, pr="123"), line(t="open", id="w2", ts=3, pr="123")
+        self.assertEqual(rs.staying([by_pr, end, later, other], None), {by_pr, end})
+        again = line(t="open", id="a", ts=3)
+        self.assertEqual(rs.staying([opened, closed, again], None), {closed})
         self.assertEqual(rs.staying([opened, line(t="block", id="a", ts=2, reason="password: hunter2")], None), {line(t="block", id="a", ts=2, reason="password: hunter2")})
         with mock.patch.object(rs.boundaries, "names_other", side_effect=lambda text, profile: "#123" in text):
             self.assertFalse(rs.private(line(t="close", id="#123", ts=2, evidence="done"), "personal"))
@@ -347,8 +350,10 @@ class Sync(base.Real):
         with self.keyed(), self.reading("one"), mock.patch.object(rs, "private", side_effect=lambda line, profile=None: '"d2"' in line):
             self.assertEqual(rs.fetch(root), "")
             self.order(root, "d9", "merge", "9", day + "50+00:00")
+            rs.run(root, "personal")
             self.order(root, "d1", "merge", "5", day + "20+00:00")
             self.order(root, "d2", "hold", "5", day + "30+00:00")
+            self.assertNotIn(self.states(root)["d1"], ("pending", "queued"))
             rs.run(root, "personal")
             self.assertNotIn(self.states(root)["d1"], ("pending", "queued"))
 
