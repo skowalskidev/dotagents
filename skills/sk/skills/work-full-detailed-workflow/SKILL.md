@@ -130,7 +130,7 @@ current, reconcile against it.
 5. Implement the whole authorized task batch, including every feature, on the selected engine; delegate independent edits using the saved setup and inspect the returned diffs on disk.
    Build each new feature or offer to go live on merge, never behind a switch at 0%
    (`references/git-pr-deploy.md` § Ship live by default).
-   After each item: verify its criteria with cheap targeted checks, persist, refresh the dashboard. With
+   After each item: verify its criteria with cheap targeted checks and persist. With
    the judge on, run `references/workflow-loops.md` § Shared judge stage once on the converged head, not
    per item or fix (`references/research.md` § Judge cadence), routing its gaps back here as one batch.
    Before the first push of this work's commits, an adopted PR's branch included, run

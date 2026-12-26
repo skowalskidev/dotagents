@@ -367,12 +367,14 @@ CONTRACTS: dict[str, dict] = {
     },
     "bin/config_checks.py": {
         "mission": "One look tells whether the config itself is healthy on this machine, and what nobody could read is never taken for healthy.",
-        "purpose": "Runs the readings the config's watchers already have side by side, by script, and keeps what turned up and what went away.",
+        "purpose": "Runs the readings the config's watchers already have side by side, by script, runs the known repairs and keeps one row of open work for what stays wrong.",
         "criteria": [
             "An enabled cleanup timer that is not running is red; a Mac, a sleep order or no timer is skip; it only reads (bin/config_checks.test.py Timers).",
             "An empty, broken, late or failed answer of any check is unknown: it is shown with its reason, clears nothing, adds nothing and sends no count (bin/config_checks.test.py Readers, Runs, Counts).",
-            "It repairs nothing, starts no model and installs no timer: the list of commands it can start is pinned in a test, and a run with writes to the home folder and the repo forbidden by macOS still ends with exit 0 (WatchOnly).",
-            "Each check has 25 s and the whole run 50 s; two runs never overlap.",
+            "It starts no model and installs no timer: the readings and the repairs it can start are pinned in a test, and a run with writes to the home folder and the repo forbidden by macOS still ends with exit 0 (ListedCommands).",
+            "A known repair runs when the fault stands in a second reading, at most once in 6 h, and its check is read again; what still stands opens one row of open work, and the first good reading closes it (Acts).",
+            "Refused actions of a chat open one row, which closes when each refused part ran there later or somebody closes it with proof, never by age (Acts).",
+            "Each check has 25 s and all readings 50 s, a repair 120 s; two runs never overlap.",
             "A thing that turned up or went away is noted once; `status` shows since when.",
             "A check that belongs to the profile runs on the one machine that holds the turn. Of 8 callers at one moment 1 gets it; a holder that wakes up after its end gets CF001 on every write, also before anybody took over (Turns).",
             "Without a config database, or while it is away, every other check runs.",
@@ -1274,6 +1276,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Fetches a PR body, body_html and review threads through gh and checks every landing-gate row.",
         "criteria": [
             "Each full run leaves its result for that head in state/landing-gates.jsonl; a row that cannot be written changes no verdict (bin/pr-landing-gate.test.py).",
+            "A key in the PR's added lines is a row naming the rule and the file, never the value; no merge order waives it, and without gitleaks the run prints a note (bin/pr-landing-gate.test.py).",
             "A Standard or Deep PR opened after result-format publication requires canonical reader lines naming a current or carried head and completed SHIP; an already-open PR gets a migration note. Money, access, stored-data and monitoring changes require Claude and OpenAI; missing, stale, empty, skipped, timed-out or open FIX results fail. An explicit provider outage requires two distinct independent readers on the other subscription (bin/pr-landing-gate.test.py).",
             "With Simon's merge order the count of review rounds prints WAIVED once every last read is SHIP on the current head; an open, missing or outdated read still holds the PR.",
             "check_ship_live fails a Deploy TLDR that leaves a new feature switched off without a step quoting Simon's keep-off (bin/ship_on.py).",
@@ -2997,7 +3000,7 @@ CONTRACTS: dict[str, dict] = {
             "lesson-check exits 1 on a landed lesson with word-set Jaccard at or above 0.6; the prompt runs it "
             "before landing and lesson-add after.",
             "run is a no-op off the home machine (bin/config_home.py), while another run holds the lock, and on "
-            "a launchd start within 20 h of a success while lag is within the SLO, or before the bookmark's "
+            "a launchd start within 12 h of a success while lag is within the SLO, or before the bookmark's "
             "notBefore (set by schedule-catch-up --not-before, cleared on success); a manual run ignores both gates.",
             "A real launchd start calls herdr_update.scheduled before learning gates; manual and dry runs never update Herdr.",
             "A real launchd start calls deps_update.nightly before learning gates unless AGENT_DEPS_UPDATE=off; the prompt hands every pinBump and every `deps_update.py repairs` line to the agent to land; session-line prints DEPS REPAIR, for an agent and never for Simon, while one waits.",

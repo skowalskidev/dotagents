@@ -1810,8 +1810,14 @@ for name, line, said in (("the whole line", PHONES_OK, ""), ("a named shift", PH
     _phone_rows = gate.check_small_phones("## Screenshots\n" + DESK + "\n" + line + "\n")
     check((_phone_rows == []) if not said else len(_phone_rows) == 1 and said in _phone_rows[0], f"small phones, {name}: {_phone_rows}")
 check(gate.check_small_phones("No mobile surface: an extension.\n" + DESK) == [] and gate.check_small_phones("No visible change.") == [], "a body with no phone surface owes no phone line")
+# Keys in the added lines: named by rule and file, the value never shown; a removed line and a clean PR owe nothing.
+if shutil.which("gitleaks"):
+    _key = "ghp_" + "Qz7Lm2Xc9Vb4Nk8Rt5Wd1Yf6Hs3Pj0Ga2Ue7"
+    _found = gate.secret_failures({"a.ts": f"@@ -0,0 +1 @@\n+const token = '{_key}'", "b.ts": f"@@ -1 +0,0 @@\n-const token = '{_key}'", "c.ts": "+const a = 1", "d.png": None})
+    check(len(_found) == 1 and "a.ts" in _found[0] and _key not in _found[0], f"a key in a PR's added lines: {len(_found)} rows")
+    check(gate.evidence_waiver(_found, PASSING, True)[1] == [], "a merge order never waives a key")
 _owed = ["Small phones: no 'Phones checked:' line; run it", "Small phones: 2 failing; run it"]
-check(gate.evidence_waiver(_owed, "", True) == (_owed[1:], _owed[:1]), "his merge order covers a missing line, never a failing control")
+check(gate.evidence_waiver(_owed, "", True) == (_owed, []), "his merge order covers neither a missing phones line nor a failing control")
 check(gate.result_rollout(_owed, "2026-12-01T00:00:00Z", 1, 1, 1900000000) == ([], _owed) and gate.result_rollout(_owed, "2026-12-01T00:00:00Z", 1, 1, 1) == (_owed, []),
       "the small-phones line binds PRs opened after its landing")
 check(gate.check_mobile("## Summary\nNo visible change.") == [], "a body with no media needs no mobile evidence")

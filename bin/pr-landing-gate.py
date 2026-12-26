@@ -2332,7 +2332,6 @@ def evidence_waiver(missing, body, ordered):
     waived = [m for m in missing if m.split(":", 1)[0] in EVIDENCE_ROWS and REGRESSED not in m and (seen or FOUND not in m)]
     waived += [m for m in missing if m == ROUNDS_OVER and not any(o.startswith("Review:") and o != m for o in missing)]
     waived += [m for m in missing if m.split(":", 1)[0] in TEXT_LINE_ROWS]
-    waived += [m for m in missing if m.startswith("Small phones: no 'Phones checked:' line")]   # missing, never a failing one
     return [m for m in missing if m not in waived], waived
 
 
@@ -2540,6 +2539,28 @@ def rendered(repo, text):
     return done.stdout
 
 
+def secret_failures(patches):
+    """A key in the PR's added lines, found by gitleaks: the rule and the file, never the value. No gitleaks here = a note, no row."""
+    rows = []
+    for name, patch in sorted((patches or {}).items()):
+        added = "\n".join(line[1:] for line in (patch or "").splitlines() if line.startswith("+"))
+        if not added.strip():
+            continue
+        try:
+            done = subprocess.run(["gitleaks", "stdin", "--no-banner", "--redact=100", "--exit-code", "9", "--report-format", "json",
+                                   "--report-path", "-"], input=added, capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.SubprocessError) as why:
+            print(f"pr-landing-gate: note: the added lines were not searched for keys ({type(why).__name__})")
+            return rows
+        if done.returncode == 9:
+            try:
+                rules = sorted({str(x.get("RuleID")) for x in json.loads(done.stdout)})
+            except ValueError:
+                rules = ["a key"]
+            rows.append(f"Secrets: {name} adds what looks like a key ({', '.join(rules)}); take it out, change that key, or allow the line in the repo's .gitleaksignore with its reason")
+    return rows
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--repo", required=True, help="owner/name")
@@ -2655,6 +2676,7 @@ def main():
     for note in format_notes:
         print(f'pr-landing-gate: note {args.repo}#{args.pr}: existing PR, migrate result format: {note}')
     missing += finish_line_failures(args.repo,args.pr,head)
+    missing += secret_failures(patches)
     missing += his_word_failures(args.repo, args.pr, head, branch, any(WISH_MARK in c[1:] for c in listed), len(listed))
     missing += check_evidence_comments(comments, ours, body)
     missing += check_before_base(body, pr_commits)

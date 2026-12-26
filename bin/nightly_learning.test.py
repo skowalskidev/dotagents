@@ -159,13 +159,14 @@ check(nl.learned_after(old.stem, NOW + 3600), "empty record = covered")
 own = transcript("aaaaaaaa-0000-0000-0000-000000000006", 5, "Read /x/.agents/state/nightly-learning/runs/1/prompt.md and follow it exactly.")
 check(nl.digest("claude-local", own, NOW - 5 * DAY)[0] == "", "the job's own run is never digested")
 
-# gate: a success within 20 h skips a scheduled start; a manual run is never held by it.
+# gate: a success within 12 h skips a scheduled start; a manual run is never held by it.
 os.environ["AGENT_IDENTITY_FILE"] = str(TMP / "identity.json")
 (TMP / "identity.json").write_text("{}")
 recent = {"lastSuccess": nl.iso(NOW - 3600)}
 why = nl.gate(recent, "launchd")
 check("already succeeded" in why or "not the home machine" in why, f"gate recent: {why}")
 check("already succeeded" not in nl.gate(recent, "manual"), "manual ignores the same-day gate")
+check("already succeeded" not in nl.gate({"lastSuccess": nl.iso(NOW - 19.5 * 3600)}, "launchd"), "a night that ended late never costs the next one")
 
 # notBefore holds every launchd start before it (install's RunAtLoad), never a manual one.
 held = {"notBefore": "2026-12-09T04:00:00"}

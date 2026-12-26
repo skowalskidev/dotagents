@@ -27,11 +27,10 @@ applied through to a verified finish — resuming the main thread after any tang
 
 - Apply `rules/living-plan.md` before routing. Run
   `python3 "$HOME/.agents/bin/workflow-dashboard.py" init --root .`; it reuses the workspace's one active
-  plan or creates its intake skeleton and canonical dashboard. Before presenting the proposal, fill the
+  plan or creates its intake skeleton. Before presenting the proposal, fill the
   skeleton's sections in place with this task and keep its trailing `## Dashboard state` block; change
-  state only through `workflow-dashboard.py update`, then regenerate with `link`.
-- Show the `DASHBOARD_PATH` once at task opening. When Simon asks for the dashboard link at any later
-  stage, run `python3 "$HOME/.agents/bin/workflow-dashboard.py" link` and return the clickable absolute
+  state only through `workflow-dashboard.py update`.
+- When Simon asks for the dashboard link at any stage, run `python3 "$HOME/.agents/bin/workflow-dashboard.py" link` and return the clickable absolute
   path before continuing.
 - Apply `references/workflow-loops.md` § Continuous request reconciliation throughout every session.
   Keep `engine=current` with `gauntlet=false` (independent judge off) unless another mode is requested.
@@ -89,7 +88,7 @@ it. Here the steps ARE the plan's stages, and a sub-skill (`/sk:work-full-detail
 - Invoke each routed skill at its stage and FOLLOW it — the skill stays applied through the whole stage,
   not merely named at the start.
 - Write every routed skill's sources, decisions, artifacts, verdicts and remaining actions into the one
-  plan, then regenerate the dashboard after each substantive transition.
+  plan after each substantive transition.
 - The always-on `rules/*.md` stay in force throughout; they are auto-loaded, so this skill does not
   restate them.
 
@@ -124,5 +123,4 @@ A tangent WILL arise — a bug surfaces, a todo-fix is discovered, Simon asks fo
 Re-invoke this at any point — Simon calls it with EVERY message. Each call re-reads the living plan
 (`rules/living-plan.md`: `.context/<slug>-plan.md`) and the tracker (the Task list + `.context/`), folds
 the new message into the plan, works out where the plan left off, and continues from there — it never
-restarts done work. Regenerate the canonical dashboard before returning so a later session never opens a
-view older than the plan.
+restarts done work.

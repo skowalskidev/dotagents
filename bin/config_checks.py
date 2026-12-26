@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""One look at the health of the config on this machine: every watcher's own reading, side by side, by script.
+"""One look at the health of the config on this machine: every watcher's own reading, side by side, by script. What has a known safe
+repair is repaired, and what stays wrong becomes a row of open work.
 
   config_checks.py run [--json]      run every check that belongs here, keep the result, print what is red or unknown
   config_checks.py status [--json]   the last result, no check runs
   config_checks.py list              each check, where it runs and the command it calls
 
-Watch only: it repairs nothing, starts no model, installs no timer, tells nobody. Each check calls a reading that a part
-already has; the list below is the whole list of commands this program can start. A check answers
+It starts no model and installs no timer. Each check calls a reading that a part already has; CHECKS and REPAIRS below are the whole list of
+commands this program can start. A repair runs when a second reading still shows the fault, at most once in 6 h, and the check is read again.
+What is still wrong an hour after it turned up opens one row for this check and machine in the config's open work, owner `config`; the first
+good reading closes it. Refused actions open one row a chat, which no reading closes unless the same part ran there later. A check answers
   ok       it was read and nothing is wrong
   red      it was read and these things are wrong
   unknown  it failed, ran too long, or came back empty or unreadable. Never counted as ok, and no reason to do anything.
@@ -41,6 +44,7 @@ import atomic_file  # noqa: E402
 
 EACH_S, ALL_S, TURN = 25, 50, "config-checks"
 KEEP_CHANGES, SHOWN = 2000, 5
+STANDS_S, AGAIN_S, REPAIR_S, REFUSED_D = 3000, 6 * 3600, 120, 3
 NIGHT_LATE_H, FLEET_LATE_H, FLOOR = 36, 26, 0.15
 SOON_D, QUARTER_D = 30, 90
 
@@ -169,6 +173,38 @@ def stopped_timer(text):
     return [] if state == "running" else [("cleanup-timer", f"the hourly cleanup timer is enabled but not running: {why}"[:200])]
 
 
+def refusals():
+    """({chat: what was refused there and did not run later}, {chats where all of it did}) of the last days, an hour after the refusal."""
+    import config_events
+    kinds = {"tool_denied", "hook_block", "config_script_run"}
+    rows = sorted((r for r in config_events.query(since=now() - REFUSED_D * 86400) if r["kind"] in kinds and r.get("session_id")), key=lambda r: r["ts"])
+    left, met = {}, set()
+    for r in rows:
+        chat, part = r["session_id"][:8], r["component"]
+        if r["kind"] == "config_script_run":
+            if r["outcome"] == "called":
+                left.get(chat, {}).pop(part, None)
+        elif iso(r["ts"]) < now() - 3600:
+            met.add(chat)
+            left.setdefault(chat, {})[part] = left.get(chat, {}).get(part, 0) + 1
+    return {chat: parts for chat, parts in left.items() if parts}, {chat for chat in met if not left.get(chat)}
+
+
+def refused_text(chat, parts):
+    return f"chat {chat}: refused and not done later: " + ", ".join(f"{part} {n}x" for part, n in sorted(parts.items(), key=lambda x: -x[1])[:6])
+
+
+def refused():
+    return [(chat, refused_text(chat, parts)) for chat, parts in sorted(refusals()[0].items())]
+
+
+def failed():
+    """Results that were looked at in real use and did not hold: each is repaired or its landing taken back."""
+    import outcome_verification as ov
+    return [(r["id"], f"did not hold in use: {' '.join(str(r.get('outcome') or r['id']).split())[:110]}; repair the cause or take the landing back")
+            for r in ov.read().values() if r.get("state") == "reopened" and not ov.missed_only(r)]
+
+
 def disk():
     here = Path.home()
     use = shutil.disk_usage(here)
@@ -183,6 +219,8 @@ CHECKS = {
     "parts": ("each", ["config_health.py", "open", "--json"], broken_parts, (0,)),
     "stale-tasks": ("each", ["supervisor.py", "kpi", "--json"], stale_tasks, (0, 1)),
     "disk": ("each", None, disk, ()),
+    "failed": ("each", None, failed, ()),
+    "refused": ("each", None, refused, ()),
     "logins": ("each", ["login_ends.py", "list", "--json"], logins, (0, 1)),
     "timers": ("each", ["session-reaper.py", "timer-state"], stopped_timer, (0,)),
     "current": ("each", ["settings_split.py", "version"], current, (0,)),
@@ -192,6 +230,14 @@ CHECKS = {
     "landing": ("home", ["config_land_queue.py", "waiting", "--json"], landing, (0,)),
     "database": ("once", ["config_db_setup.py", "check"], database, (0, 1)),
 }
+
+# (check, what its finding says, the command that repairs it). Only what a person would do without a second thought.
+REPAIRS = [
+    ("database", r"backup is under 26 h old", ["config_db_setup.py", "backup"]),
+    ("database", r"the database is what the SQL files make", ["config_db_setup.py", "update"]),
+    ("current", r"commits behind", ["settings_split.py", "activate"]),
+]
+ROWLESS = {"parts", "machines", "refused"}  # the first two have rows of their own (bin/config_health.py, bin/machine_health.py)
 
 
 def look(name):
@@ -276,6 +322,66 @@ def note_changes(before, after, at):
     return lines
 
 
+def repair(after, at):
+    """[(check, exit code)] of the repairs that ran. Each one is read again by its own check."""
+    path, ran = state() / "repairs.json", []
+    try:
+        tried = json.loads(path.read_text())
+    except (OSError, ValueError):
+        tried = {}
+    for name, says, command in REPAIRS:
+        row, key = after.get(name) or {}, " ".join(command)
+        due = [x for x in row.get("found", {}).values() if re.search(says, x["text"]) and x["since"] <= at - STANDS_S]
+        if row.get("state") != "red" or not due or at - tried.get(key, 0) < AGAIN_S:
+            continue
+        tried[key] = at
+        atomic_file.write_text(path, json.dumps(tried))
+        try:
+            code = subprocess.run([sys.executable, str(BIN / command[0]), *command[1:]], capture_output=True, timeout=REPAIR_S,
+                                  stdin=subprocess.DEVNULL, cwd=str(BIN.parent)).returncode
+        except (OSError, subprocess.SubprocessError):
+            code = -1
+        ran.append((name, code))
+        got, found, why = look(name)
+        if got in ("ok", "red"):
+            after[name] = {**row, "state": got, "why": why, "found": {k: {"text": t, "since": row["found"].get(k, {}).get("since", at)} for k, t in found}}
+    return ran
+
+
+def rows_of_work(after, at):
+    """Opens and closes the rows; how many of each."""
+    import obligations
+    root, opened, closed = BIN.parent, 0, 0
+    items = obligations.store_state(root)[0]
+    wanted, good = {}, {}
+    for name, row in after.items():
+        ident = f"check-{name}-{machine()}"
+        stands = [x["text"] for x in row["found"].values() if x["since"] <= at - STANDS_S]
+        if name in ROWLESS or row["state"] not in ("ok", "red"):
+            continue
+        if row["state"] == "ok":
+            good[ident] = f"config_checks.py read {name} on {machine()} at {time.strftime('%d %b %H:%M', time.localtime(at))}: nothing wrong"
+        elif stands:
+            wanted[ident] = (f"{machine()}: the check {name} is red: " + "; ".join(stands[:3]) + (f"; and {len(stands) - 3} more" if len(stands) > 3 else ""),
+                             "repair the cause; the first good reading closes this row")
+    if after.get("refused", {}).get("state") in ("ok", "red"):
+        left, met = refusals()
+        for chat, parts in left.items():
+            wanted[f"refused-{chat}"] = (f"{machine()}: {refused_text(chat, parts)}", "for each: done another allowed way, no longer needed, or named to Simon as blocked; close with what shows it")
+        good.update({f"refused-{chat}": f"each refused part ran later in chat {chat}" for chat in met})
+    for ident, (item, following) in wanted.items():
+        old = items.get(ident) or {}
+        if old.get("state") in ("open", "blocked") or ident.startswith("refused-") and old:
+            continue  # a chat's row that somebody closed stays closed
+        obligations.store_add(root, {"t": "open", "id": ident, "source": "config-check", "owner": "config", "item": item[:600], "pr": "", "next": following})
+        opened += 1
+    for ident, evidence in good.items():
+        if (items.get(ident) or {}).get("state") in ("open", "blocked"):
+            obligations.store_add(root, {"t": "close", "id": ident, "evidence": evidence})
+            closed += 1
+    return opened, closed
+
+
 def send_counts(before, after, at):
     """A changed or day-old count goes to the database; an unknown one never does."""
     for name, row in after.items():
@@ -326,7 +432,13 @@ def run():
         pool.shutdown(wait=False, cancel_futures=True) if sys.version_info >= (3, 9) else pool.shutdown(wait=False)
         for name, reason in skip.items():
             after[name] = {"state": "skip", "found": {}, "why": reason, "read_at": None}
+        ran = repair(after, at)
         note_changes(before, after, at)
+        with contextlib.suppress(Exception):  # the reading is kept, whatever the store of open work says
+            opened, closed = rows_of_work(after, at)
+            if ran or opened or closed:
+                import orchestrator_log
+                orchestrator_log.signal("config-repair", repairs=len(ran), failed=sum(code != 0 for _, code in ran), opened=opened, closed=closed)
         if base:
             send_counts(before, after, at)
         if fence is not None:

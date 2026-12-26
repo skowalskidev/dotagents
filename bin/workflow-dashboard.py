@@ -437,8 +437,14 @@ def initialize(root, title='Session task', slug='session-task'):
                 suffix += 1
             atomic_write(plan, initial_plan(title, plan, root))
             created = True
-        output = export_dashboard(plan)
-    return plan.resolve(), output.resolve(), created
+    return plan.resolve(), created
+
+
+def keep_page(output, rendered, asked):
+    """A page is built when somebody asks for one (`link`, `export`, `handoff`, --output), and one that is there stays current. No chat builds one by itself
+    (Simon, 26 Dec 2026: "remove all of the gooey and all of the apps")."""
+    if asked or Path(output).exists():
+        atomic_write(output, rendered)
 
 
 def standing_view(root):
@@ -855,10 +861,9 @@ def main():
         if args.command == 'init':
             require(args.plan is None and args.output is None,
                     'init chooses its plan and canonical dashboard paths')
-            plan, output, created = initialize(args.root, args.title or 'Session task', args.slug)
+            plan, created = initialize(args.root, args.title or 'Session task', args.slug)
             print('DASHBOARD_STATUS=' + ('created' if created else 'reused'))
             print('PLAN_PATH=' + str(plan))
-            print('DASHBOARD_PATH=' + str(output))
         elif args.command == 'link':
             require(args.plan is None and args.output is None,
                     'link discovers the workspace plan and always uses its canonical dashboard path')
@@ -895,7 +900,7 @@ def main():
         elif args.command == 'update':
             require(args.input is not None and args.expect_revision is not None, 'update needs --input and --expect-revision')
             result, rendered = update(args.plan, json.loads(args.input.read_text()), args.expect_revision)
-            atomic_write(output, rendered)
+            keep_page(output, rendered, args.output)
             print('Updated revision', result['revision'])
         elif args.command == 'add-section':
             require(all(isinstance(value, str) and value.strip() for value in (args.id, args.title, args.summary, args.next)),
@@ -903,7 +908,7 @@ def main():
             result, rendered = add_section(args.plan, new_section(args.id, args.title.strip(), args.summary.strip(),
                                                                   args.next.strip(), args.criterion, args.status,
                                                                   args.priority, args.owner))
-            atomic_write(output, rendered)
+            keep_page(output, rendered, args.output)
             print('ADDED_SECTION=' + args.id)
             print('Updated revision', result['revision'])
         elif args.command == 'state':

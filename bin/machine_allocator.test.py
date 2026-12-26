@@ -1775,6 +1775,12 @@ class MeasuredCpuPlacement(unittest.TestCase):
             # It can start nowhere, so it is named and hides nothing (until 25 Dec 2026 it hid all 150).
             named = sample()['balancer/box']['values']
             self.assertEqual((named['eligible'], named['no_checkout']), (150, ['ended worker']))
+            # A folder whose origin nobody can read is named too, and hides nothing (until 26 Dec 2026 it hid the machine).
+            bare = Path(root).parent / 'no-origin'
+            subprocess.run(['git','init','-q',str(bare)],check=True)
+            parked.write_text(json.dumps(ready + [dict(ready[0], label='unread folder', cwd=str(bare), project_root=str(bare))]))
+            named = sample()['balancer/box']['values']
+            self.assertEqual((named['eligible'], named['eligibility_reason']), (150, 'unreadable source origin'))
             parked.write_text(json.dumps(ready))
             subprocess.run(['git','-C',str(dest),'remote','set-url','origin','fixture-other'],check=True)
             self.assertEqual(sample()['balancer/box']['values']['eligible'],0)

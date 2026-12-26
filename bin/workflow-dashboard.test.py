@@ -72,7 +72,7 @@ class DashboardTests(unittest.TestCase):
                 context.mkdir()
                 plan = context / 'existing-plan.md'
                 plan.write_text('```dashboard-state\n' + json.dumps(passed()) + '\n```\n')
-                resumed, _, created = d.initialize(root)
+                resumed, created = d.initialize(root)
                 self.assertFalse(created)
                 self.assertEqual(resumed, plan.resolve())
             self.assertFalse((parent / '.context').exists(), 'fixture escaped into its Git ancestor')
@@ -106,7 +106,7 @@ class DashboardTests(unittest.TestCase):
             plan = root / '.context' / 'existing-plan.md'
             original = passed()
             d.atomic_write(plan, '# Existing work\n\n```dashboard-state\n' + json.dumps(original) + '\n```\n')
-            resumed, _, created = d.initialize(root)
+            resumed, created = d.initialize(root)
             self.assertFalse(created)
             self.assertEqual(resumed, plan.resolve())
             _, _, state = d.read_plan(plan)
@@ -188,7 +188,7 @@ class DashboardTests(unittest.TestCase):
     def test_intake_keeps_deferred_analysis_until_reported(self):
         with workspace_fixture() as td:
             root = Path(td)
-            plan, _, _ = d.initialize(root, title='Work first', slug='task')
+            plan, _ = d.initialize(root, title='Work first', slug='task')
             _, _, state = d.read_plan(plan)
             ids = [section['id'] for section in state['sections']]
             self.assertEqual(ids, ['task-intake', 'after-run-analysis'])
@@ -368,7 +368,7 @@ class DashboardTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / '.git').mkdir()
-            plan, _, _ = d.initialize(root, slug='declined')
+            plan, _ = d.initialize(root, slug='declined')
             text = plan.read_text()
             self.assertEqual(text.count('## Declined options'), 1)
             self.assertIn('| Option | Cost of not doing it | Re-raise when |', text)
@@ -389,12 +389,11 @@ class DashboardTests(unittest.TestCase):
             for thread in threads:
                 thread.join()
 
-            self.assertEqual(sum(created for _, _, created in results), 1)
-            first_plan, first_dashboard, _ = results[0]
-            self.assertTrue(all(plan == first_plan for plan, _, _ in results))
-            self.assertTrue(all(dashboard == first_dashboard for _, dashboard, _ in results))
+            self.assertEqual(sum(created for _, created in results), 1)
+            first_plan = results[0][0]
+            self.assertTrue(all(plan == first_plan for plan, _ in results))
             self.assertEqual(len(list((root / '.context').glob('*-plan.md'))), 1)
-            self.assertEqual(len(list((root / '.context').glob('*-dashboard.html'))), 1)
+            self.assertEqual(list((root / '.context').glob('*-dashboard.html')), [], 'a chat builds no page by itself')
             state = d.read_plan(first_plan)[2]
             self.assertEqual((state['engine'], state['gauntlet'], state['optionsConfirmedAt']),
                              ('current', False, None))
@@ -485,7 +484,7 @@ class DashboardTests(unittest.TestCase):
     def test_add_section_fills_every_required_field_and_keeps_analysis_last(self):
         with workspace_fixture() as td:
             root = Path(td)
-            plan, _, _ = d.initialize(root)
+            plan, _ = d.initialize(root)
             run = lambda *args: subprocess.run([sys.executable, str(DASHBOARD_SCRIPT), 'add-section', str(plan), *args],
                                                capture_output=True, text=True)
             cli = run('--id', 'widget-preview', '--title', 'Widget preview', '--summary', 'Preview the widget on the simulator.',
@@ -500,7 +499,7 @@ class DashboardTests(unittest.TestCase):
                              ('todo', 1, {'verdict': 'pending'}, 'Boot the simulator.'))
             self.assertEqual([(c['id'], c['passed']) for c in added['criteria']],
                              [('widget-preview-1', False), ('widget-preview-2', False)])
-            self.assertTrue(d.canonical_dashboard_path(plan).read_text().count('widget-preview'))
+            self.assertFalse(d.canonical_dashboard_path(plan).exists(), 'nobody asked for a page')
             # Omitting criteria still yields one criterion, from the summary, so validate never rejects it.
             self.assertEqual(d.new_section('x', 'X', 'Summary.', 'Next.')['criteria'][0]['text'], 'Summary.')
             duplicate = run('--id', 'widget-preview', '--title', 'Again', '--summary', 's', '--next', 'n')
@@ -515,6 +514,9 @@ class DashboardTests(unittest.TestCase):
             broken['sections'][1]['status'] = 'active'
             with self.assertRaisesRegex(ValueError, "Section 'widget-preview': Unknown section status 'active'.*add-section"):
                 d.update(plan, broken, broken['revision'])
+            d.export_dashboard(plan)
+            self.assertEqual(run('--id', 'second-part', '--title', 'Two', '--summary', 's', '--next', 'n').returncode, 0)
+            self.assertIn('second-part', d.canonical_dashboard_path(plan).read_text(), 'a page that is there stays current')
 
     def test_modes_preserve_plan_identity_and_evidence(self):
         with workspace_fixture() as tmp:
@@ -581,9 +583,9 @@ class DashboardTests(unittest.TestCase):
             git('init','-q'); git('remote','add','origin','https://github.com/example/demo.git')
             git('-c','user.name=t','-c','user.email=t@example.com','commit','-q','--allow-empty','-m','a')
             git('worktree','add','-q',str(Path(tmp)/'gone'),'-b','gone'); shutil.rmtree(Path(tmp)/'gone')
-            plan,output,_=d.initialize(root)
+            plan,_=d.initialize(root)
             text=plan.read_text()
-            self.assertTrue(output.exists())
+            self.assertTrue(d.export_dashboard(plan).exists())
             self.assertIn('the orders still hold',text); self.assertNotIn('No active standing orders',text)
             self.assertEqual(text.count('## Standing orders'),1)
 
@@ -744,7 +746,7 @@ class DashboardTests(unittest.TestCase):
             (context / 'notes-plan.md').write_text('# not a dashboard plan\n')
             with self.assertRaisesRegex(ValueError, 'No dashboard plan found'):
                 d.discover_plan(root)
-            plan, _, created = d.initialize(root)
+            plan, created = d.initialize(root)
             self.assertTrue(created)
             self.assertEqual(plan.name, 'session-task-plan.md')
             self.assertIn('Machine-owned: keep this section and its block', plan.read_text())

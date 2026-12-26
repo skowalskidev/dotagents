@@ -634,7 +634,7 @@ def nightly():
     for root in shared():
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-            code = main(["run", root]) or main(["check", root])
+            code = main(["run", root]) or main(["check", root]) or main(["compare", root])
         said.append(f"{Path(root).name} " + ("the same as the database" if not code else "DIFFERS: " + " ".join(out.getvalue().split())[-200:]))
     return "; ".join(said) or "no folder is shared"
 
