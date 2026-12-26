@@ -44,6 +44,9 @@ class ConnectorFirstTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.base = Path(temp.name)
+        kept = patch.object(worker_launch, 'receipt_path', side_effect=lambda name: self.base / 'receipts' / (name.replace(':', '-') + '.json'))
+        kept.start()
+        self.addCleanup(kept.stop)  # never this machine's own record of launches
         self.cwd = self.base / 'project'
         self.cwd.mkdir()
         self.root = self.base / 'registry'

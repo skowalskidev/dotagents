@@ -10,6 +10,11 @@ import re
 import sys
 import tempfile
 from pathlib import Path
+import atexit
+import shutil
+_own = tempfile.mkdtemp(prefix='test-state-')  # never this machine's own records
+os.environ.update(AGENT_PROMPT_STATE=_own + '/agent_prompt_state')
+atexit.register(shutil.rmtree, _own, True)
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))

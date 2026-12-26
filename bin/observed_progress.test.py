@@ -13,6 +13,11 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import atexit
+import shutil
+_own = tempfile.mkdtemp(prefix='test-state-')  # never this machine's own records
+os.environ.update(AGENT_SENDS_STORE=_own + '/sends.jsonl')
+atexit.register(shutil.rmtree, _own, True)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import worker_liveness as wl

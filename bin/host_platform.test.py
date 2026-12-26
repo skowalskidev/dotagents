@@ -8,6 +8,11 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import atexit
+import shutil
+_own = tempfile.mkdtemp(prefix='test-state-')  # never this machine's own records
+os.environ.update(AGENT_CPU_SAMPLES=_own + '/cpu.json')
+atexit.register(shutil.rmtree, _own, True)
 
 SOURCE = Path(__file__).with_name('host_platform.py')
 DARWIN = {'os': 'macos', 'machine': 'arm64', 'capabilities': {

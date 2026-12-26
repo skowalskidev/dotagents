@@ -12,6 +12,10 @@ import time
 from pathlib import Path
 from unittest.mock import patch
 import subprocess
+import atexit
+_own = tempfile.mkdtemp(prefix='test-state-')  # never this machine's own records
+os.environ.update(AGENT_MACHINE_HEALTH_STATE=_own + '/agent_machine_health_state')
+atexit.register(shutil.rmtree, _own, True)
 import machine_allocator
 
 os.environ["AGENT_MACHINE_HEALTH"] = "off"  # never launch fleet work from offline fixtures

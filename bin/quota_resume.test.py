@@ -15,6 +15,11 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+import atexit
+import shutil
+_own = tempfile.mkdtemp(prefix='test-state-')  # never this machine's own records
+os.environ.update(AGENT_HERDR_UPDATE_STATE=_own + '/agent_herdr_update_state')
+atexit.register(shutil.rmtree, _own, True)
 
 ENGINE = Path(__file__).resolve().parent / 'quota_resume.py'
 FAILURES: list = []

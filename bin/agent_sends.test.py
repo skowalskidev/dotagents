@@ -10,6 +10,11 @@ import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+import atexit
+import shutil
+_own = tempfile.mkdtemp(prefix='test-state-')  # never this machine's own records
+os.environ.update(AGENT_DOOR_STATE=_own + '/agent_door_state')
+atexit.register(shutil.rmtree, _own, True)
 
 BIN = Path(__file__).resolve().parent
 sys.path.insert(0, str(BIN))

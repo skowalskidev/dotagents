@@ -18,6 +18,11 @@ import unittest
 from unittest import mock
 import contextlib
 import io
+import atexit
+import shutil
+_own = tempfile.mkdtemp(prefix='test-state-')  # never this machine's own records
+os.environ.update(AGENT_DOOR_STATE=_own + '/agent_door_state', AGENT_CPU_SAMPLES=_own + '/cpu.json')
+atexit.register(shutil.rmtree, _own, True)
 
 SOURCE = Path(__file__).with_name('machine_allocator.py')
 spec = importlib.util.spec_from_file_location('machine_allocator', SOURCE)

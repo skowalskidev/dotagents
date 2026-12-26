@@ -8,6 +8,11 @@ import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
+import atexit
+import shutil
+_own = tempfile.mkdtemp(prefix='test-state-')  # never this machine's own records
+os.environ.update(CONFIG_EVENTS_HOME=_own + '/config_events_home')
+atexit.register(shutil.rmtree, _own, True)
 import machine_health as h
 
 

@@ -24,6 +24,11 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
+import atexit
+import shutil
+_own = tempfile.mkdtemp(prefix='test-state-')  # never this machine's own records
+os.environ.update(HERDR_WAITS_DIR=_own + '/herdr_waits_dir')
+atexit.register(shutil.rmtree, _own, True)
 
 HERE = Path(__file__).resolve().parent
 SCRIPT = HERE / "config-land-check.py"
