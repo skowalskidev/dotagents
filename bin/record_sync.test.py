@@ -287,7 +287,10 @@ class Sync(base.Real):
         with self.reading("two") as here, mock.patch.object(rs.db, "query", side_effect=rs.db.Away("no line")) as asked, contextlib.redirect_stderr(said):
             for _ in range(3):
                 self.assertEqual(set(ob.store_state(root)[0]), {"p0", "p1", "p2"})
-            self.assertEqual((asked.call_count, here.started.call_count), (1, 2))  # nobody waits for a database that is away
+            self.assertEqual((asked.call_count, here.started.call_count), (1, 0))  # nobody waits for a database that is away
+            with mock.patch.object(rs, "AWAY_S", -1):
+                ob.store_state(root)  # a minute later it is asked again, in the background
+            self.assertEqual((asked.call_count, here.started.call_count), (1, 1))
             self.assertEqual(said.getvalue().count("gave no answer (Away: no line)"), 1)
             self.assertIn("are as of ", rs.old(root))
         self.filled("two")

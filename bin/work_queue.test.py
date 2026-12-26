@@ -4275,7 +4275,7 @@ class TaskCounts(unittest.TestCase):
     def test_an_unreadable_log_is_unread_and_never_0(self):
         self.log.unlink()
         for flag in ('--tasks', '--counts'):
-            text = self.shown(flag, ledgers=[str(self.dir / 'gone' / 'obligations.jsonl')])
+            text = self.shown(flag, ledgers=[str(self.dir / 'gone/.context/obligations.jsonl')])
             self.assertIn('unread starts, unread false starts, unread stopped', text)
             self.assertIn('for an answer: unread', text)
             self.assertNotRegex(text, r'\b0 ')
