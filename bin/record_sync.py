@@ -14,6 +14,8 @@ the cache answers, and old() says since when it is old, on stderr and in the not
   record_sync.py check <project folder>   exit 0 when every line here is in the database and none of this machine's is missing here, else 1
   record_sync.py compare <project folder>  every open row, by kind and id, as programs here see it and as it follows from the database alone;
                                           ten at random by name; exit 0 when all are the same
+  record_sync.py on <project folder>      share this folder: it sends, fetches and compares, and stays on only when all open rows are the same
+  record_sync.py off <project folder>     this machine works from its own files again, which are complete; nothing in the database changes
   record_sync.py restore <project folder> <empty folder>   write both files as the database has them into another folder
 
 Into its two files a machine gets back only its own lines: a row names its owner by terminal (`t17`), and that is somebody else on another
@@ -76,6 +78,17 @@ def shared():
     except OSError:
         return []
     return [str(Path(line.strip()).expanduser().resolve()) for line in text.splitlines() if line.strip()]
+
+
+def share(root, wanted):
+    """Puts the folder on the list of shared ones or takes it off. The other lines of the list stay as they are."""
+    path, here = db.files() / "shared", str(Path(root).resolve())
+    with open(db.files() / "shared.lock", "a") as turn:
+        fcntl.flock(turn, fcntl.LOCK_EX)
+        text = path.read_text(encoding="utf-8") if path.exists() else ""
+        rest = [x for x in text.splitlines() if not x.strip() or str(Path(x.strip()).expanduser().resolve()) != here]
+        if wanted != (here in shared()):
+            atomic_file.write_text(path, "".join(x + "\n" for x in rest + [here] * wanted), mode=0o600)
 
 
 def poke(root, command="run"):
@@ -628,7 +641,7 @@ def nightly():
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("run", "load", "check", "compare", "restore"))
+    parser.add_argument("command", choices=("run", "load", "check", "compare", "restore", "on", "off"))
     parser.add_argument("root")
     parser.add_argument("folder", nargs="?")
     parser.add_argument("--poked", action="store_true", help=argparse.SUPPRESS)
@@ -640,6 +653,20 @@ def main(argv=None):
                 parser.error("restore needs an empty folder")
             print("restored: " + ", ".join(f"{n} {store}" for store, n in restore(args.root, args.folder).items()))
             return 0
+        if args.command == "off":
+            share(args.root, False)
+            print("off: this folder works from its own files")
+            return 0
+        if args.command == "on":
+            share(args.root, True)
+            code = 1
+            try:
+                code = main(["run", args.root]) or main(["load", args.root]) or main(["compare", args.root])
+            finally:
+                if code:
+                    share(args.root, False)
+                    print("off again: this folder works from its own files, as before", file=sys.stderr)
+            return code
         if args.command == "load":
             why = fetch(args.root)
             if why:

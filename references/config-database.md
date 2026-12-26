@@ -88,7 +88,7 @@ production keys stay in that project's own store. The one entry in this database
 | Something looks wrong | `config_db_setup.py check`; each FAIL names its fix |
 | It grows | nothing: after the backup the nightly job moves messages read 30 days ago, and tasks finished 90 days ago that answer no ask, to `archive/` beside the backups. Words, decisions and proofs stay. The check fails from 300 MB on (the [free plan](https://supabase.com/pricing) holds 500 MB) and names the two largest tables |
 | A write was kept back or refused | `config_db.py waiting` |
-| The project is gone | set-up makes a new one; load the newest backup with `config_db_setup.py sql <profile>` before anything is written |
+| The project is gone | `config_db_setup.py setup <profile> --restore <newest backup>`: a new project, its files, the rows, then the logins. It refuses a database that has rows |
 | The key no longer works | delete `<profile>.key` in `~/.config/agents/config-db`, then set-up again: one sign-in |
 
 Supabase [pauses a free project](https://supabase.com/docs/guides/platform/free-project-pausing) after a week with little
@@ -116,13 +116,13 @@ through `load()` and writes through `save()` in that file; `bin/record_sync.test
   next call in the background. After a longer pause it waits for that one call too.
 - Database away: the cache answers, nobody waits, and stderr and the next prompt say since when the reading is old.
 
-1. On each machine, write the project folder into `~/.config/agents/config-db/shared`, one a line, then `record_sync.py run <folder>`.
+1. On each machine: `record_sync.py on <folder>`. It writes the folder into `~/.config/agents/config-db/shared`, sends, fetches and compares; when an open row is not the same on both sides, it switches off again.
 2. `record_sync.py check <folder>`: exit 0 means the same on both sides, compared line by line; it names how many lines stay here because they look like a key. The nightly job does it for every folder in `shared`.
 3. `record_sync.py run <folder>`, then `record_sync.py compare <folder>`: each open row by its id, as programs here see it and as it follows from the database alone. Exit 0 means the same.
 
 Another project of the profile needs only step 1. A folder that is not in `shared` works from its own files, as before.
 
-To end it, delete `shared`: the files are complete on every machine. `record_sync.py restore <folder> <empty folder>` proves the way back.
+The way back is `record_sync.py off <folder>`: the files are complete on every machine. `record_sync.py restore <folder> <empty folder>` proves the way back.
 An order of the human keeps its signature, so it counts only on the machine that heard him; others can read it (`decision_ledger.py list`).
 
 ## What agents run

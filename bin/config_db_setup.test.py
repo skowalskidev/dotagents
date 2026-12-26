@@ -310,6 +310,24 @@ done
         self.assertEqual(sorted(r.get("body") if "to_agent" in r else r["title"] for r in kept), ["old", "old read", "old read two"])
         self.assertEqual({stat.S_IMODE(f.stat().st_mode) for f in files}, {0o600})
 
+    def test_a_lost_database_comes_back_from_its_backup_with_one_command(self):
+        call(*SETUP)
+        self.assertEqual(db.main(["do", "task_add", "title=before the loss"]), 0)
+        call("backup")
+        kept = st.backups("personal")[-1]
+        code, said = call(*SETUP, "--restore", str(kept))
+        self.assertEqual((code, "has rows. Nothing was changed" in said), (1, True), said)
+        gone = self.owner("drop schema config cascade; drop schema done cascade;" + "".join(
+            f"drop role {n};" for n in ("hook", "cleanup", "orchestrator", "lead", "worker")))
+        self.assertEqual(gone.returncode, 0, gone.stderr)
+        half = self.tmp / "half.sql"
+        half.write_text(kept.read_text()[:-200])
+        self.assertIn("is no whole backup", call(*SETUP, "--restore", str(half))[1])
+        code, said = call(*SETUP, "--restore", str(kept))
+        self.assertEqual((code, "FAIL" in said), (0, False), said)
+        self.assertIn("new passwords for: cleanup, hook, lead, orchestrator, worker", said)
+        self.assertEqual(db.query("personal", "worker", "select json_agg(title) from config.task;"), ["before the loss"])
+
     def test_a_second_machine_never_locks_the_first_one_out(self):
         call(*SETUP)
         first = {f: (db.files() / f).read_bytes() for f in ("pgpass", "pg_service.conf")}
@@ -358,6 +376,7 @@ class Cloud(Real):
     """The way with an account's key, against a stand-in of Supabase's Management API whose SQL goes to the same throwaway Postgres."""
     test_from_an_empty_database_to_all_pass_then_drift_is_seen = test_old_rows_go_to_a_file_and_nothing_else_goes = None
     test_a_second_machine_never_locks_the_first_one_out = test_a_wrong_owner_password_changes_nothing = None
+    test_a_lost_database_comes_back_from_its_backup_with_one_command = None
     test_new_sql_files_run_without_a_human_after_a_backup = None
 
     def setUp(self):

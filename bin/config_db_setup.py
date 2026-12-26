@@ -5,6 +5,7 @@
         one browser sign-in to the profile's Supabase account, once; the rest goes by itself: finds the config project or makes
         it, runs the numbered SQL files, makes the logins, writes this machine's connection files. A new machine gets the
         connection from the project's Vault. Safe to run again.
+        --restore <backup.sql> fills the empty database of a new project from a backup, before the logins are made.
         With --host H --owner U [--port 6543] [--db postgres] [--ca FILE] it takes any Postgres and asks for the password once.
   config_db_setup.py update [profile ...]    after a config update: a backup, then the SQL files that are new
   config_db_setup.py keep [profile ...]      put the connection into the project's Vault (set-up and the nightly job do it)
@@ -62,6 +63,7 @@ BACKUPS_KEPT, BACKUP_FRESH_S = 7, 26 * 3600
 TOKENS = "https://supabase.com/dashboard/account/tokens"
 SIZE_ALARM = 300_000_000  # bytes, of the 500 MB of the free plan
 TIDY_ROWS = 500
+RESTORE_S = 900
 
 
 Stop = account.Stop
@@ -201,11 +203,11 @@ def clean_env(**extra):
     return {**{k: v for k, v in os.environ.items() if not k.startswith("PG")}, "PGCONNECT_TIMEOUT": "10", **extra}
 
 
-def as_owner(section, owner, password, sql):
+def as_owner(section, owner, password, sql, limit_s=60):
     ssl = "".join(f" {k}='{section[k]}'" for k in ("sslmode", "sslrootcert") if k in section)
     where = f"host={section['host']} port={session_port(section['port'])} dbname={section['dbname']} user={owner}{ssl}"
     done = subprocess.run([db.psql_path(), "-X", "-q", "-A", "-t", "-w", "-v", "ON_ERROR_STOP=1", "-f", "-", where], input=sql,
-                          env=clean_env(PGPASSWORD=password), capture_output=True, text=True, timeout=60)
+                          env=clean_env(PGPASSWORD=password), capture_output=True, text=True, timeout=limit_s)
     if done.returncode:
         raise Stop("the database said: " + " ".join(done.stderr.split())[-400:])
     return done.stdout.strip()
@@ -307,6 +309,8 @@ def build(args, wanted, section, password):
     """The SQL files, the logins and this machine's files. Both ways to an owner end here."""
     as_owner(section, args.owner, password, "select 1")
     run_files(section, args.owner, password)
+    if args.restore:
+        put_back(section, args.owner, password, Path(args.restore).expanduser())
     there = set(as_owner(section, args.owner, password, "select login from config.agent where retired_at is null").splitlines())
     fresh = {n for n in wanted if n not in there}
     make = "".join(f"select config.agent_add('{n}', '{GROUPS[wanted[n]]}', '{'worker' if wanted[n] == 'cleanup' else wanted[n]}');"
@@ -340,6 +344,18 @@ def build(args, wanted, section, password):
     if config_home.is_home()[0] and account.key(args.profile):
         print("config-db: the connection " + ("went to" if keep(args.profile) else "is in") + " the project's Vault")
     return check([args.profile])
+
+
+def put_back(section, owner, password, backup_file):
+    """A backup into the database the SQL files just made, before any login: the backup lists the logins itself, and one made first would
+    stand in its way. All or nothing, and never over rows that are there."""
+    if as_owner(section, owner, password, "select count(*) from config.agent") != "0":
+        raise Stop("--restore fills an empty database only, and this one has rows. Nothing was changed")
+    text = backup_file.read_text(encoding="utf-8")
+    if "PostgreSQL database dump complete" not in text:
+        raise Stop(f"--restore: {backup_file} is no whole backup")
+    as_owner(section, owner, password, "begin;\n" + text + "\ncommit;", RESTORE_S)
+    print(f"config-db: {backup_file.name} is back in the database")
 
 
 def update(profile):
@@ -726,6 +742,7 @@ def main(argv=None):
     one.add_argument("--ca")
     one.add_argument("--login", action="append", metavar="name:level")
     one.add_argument("--new-passwords", action="store_true")
+    one.add_argument("--restore", metavar="backup.sql")
     for word in ("check", "backup", "update", "keep"):
         commands.add_parser(word).add_argument("profiles", nargs="*")
     for word in ("sql", "key"):
