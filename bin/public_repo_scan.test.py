@@ -332,6 +332,21 @@ class KeptLikeConfig(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "gate"):
             real(self.clone, self.HEAD, "feature")
 
+    def test_local_gate_reads_the_ledger_of_a_config_session(self):
+        home = self.clone / "home"
+        kept = home / ".agents/.intent-ledger"
+        kept.mkdir(parents=True)
+        line = f"## 2026-12-26T08:55:49Z · session fixture · gate\ngate: feature {self.HEAD} PASS light All stages ran\n"
+        with patch.object(prs.Path, "home", return_value=home):
+            with self.assertRaisesRegex(RuntimeError, "missing for this exact head"):
+                _REAL_LOCAL_GATE(self.clone, self.HEAD, "feature")
+            (kept / "config.md").write_text(line)
+            self.assertIn("All stages ran", _REAL_LOCAL_GATE(self.clone, self.HEAD, "feature"))
+            for other in (line.replace(self.HEAD, self.NEXT), line.replace("PASS", "BLOCKED"), line.replace("feature", "else")):
+                (kept / "config.md").write_text(other)
+                with self.assertRaisesRegex(RuntimeError, "gate"):
+                    _REAL_LOCAL_GATE(self.clone, self.HEAD, "feature")
+
     def test_native_hold_uses_the_existing_policy_reader(self):
         import decision_ledger
         real = _REAL_NATIVE_HOLD

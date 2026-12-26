@@ -364,9 +364,11 @@ def local_gate(clone, head, branch):
     """Reuse existing gate records and the readiness verdict, including its tier ratchet."""
     import ship_evidence
     records = []
-    for name in ("intent-ledger.md", "worker-ship-evidence.md"):
+    # A session that started in the config keeps its one ledger outside every project (hooks/intent-ledger.sh, resolve).
+    places = [clone / ".context" / name for name in ("intent-ledger.md", "worker-ship-evidence.md")]
+    for place in places + sorted((Path.home() / ".agents/.intent-ledger").glob("*.md")):
         try:
-            text = (clone / ".context" / name).read_text()
+            text = place.read_text()
         except FileNotFoundError:
             continue
         found = ship_evidence._gate_records(text)
