@@ -136,6 +136,10 @@ done
         tool.chmod(0o755)
         (self.tmp / "identity.json").write_text(json.dumps({"profiles": {"personal": {"owner": True}}}))
         self.machine("one")
+        home = mock.patch.object(st.config_home, "is_home", side_effect=lambda: (self.home, "a test"))
+        self.home = True
+        home.start()
+        self.addCleanup(home.stop)
         env = mock.patch.dict(os.environ, PATH=f"{self.tmp / 'bin'}:{os.environ['PATH']}", PGPASSWORD="leaked", PGHOST="elsewhere.example",
                               CONFIG_DB_SUPABASE=str(tool), AGENT_IDENTITY_FILE=str(self.tmp / "identity.json"))
         env.start()
@@ -149,7 +153,7 @@ done
     def test_from_an_empty_database_to_all_pass_then_drift_is_seen(self):
         code, said = call(*SETUP)
         self.assertIn("new passwords for: cleanup, hook, lead, orchestrator, worker", said)
-        self.assertEqual([l for l in said.splitlines() if l.startswith("FAIL")], ["FAIL  personal: backup is under 26 h old: none yet: config_db_setup.py backup"])
+        self.assertEqual((code, "FAIL" in said, len(st.backups("personal"))), (0, False, 1), said)  # the first backup is part of the set-up
         self.assertEqual(call("backup")[0], 0)
         code, said = call("check")
         self.assertEqual((code, said.count("PASS"), "FAIL" in said, "SKIP" in said), (0, 11, False, False), said)
@@ -215,8 +219,11 @@ done
         for name, data in first.items():
             (db.files() / name).write_bytes(data)
             (db.files() / name).chmod(0o600)
-        call("backup")
-        self.assertEqual(call("check")[0], 0)
+        self.home = False  # a server keeps no backups, and its check says so instead of failing
+        code, said = call("check")
+        self.assertEqual((code, "SKIP  personal: backup is under 26 h old: the home machine keeps the backups" in said), (0, True), said)
+        self.home = True
+        self.assertIn("FAIL  personal: backup is under 26 h old: none yet", call("check")[1])
 
     def test_a_wrong_owner_password_changes_nothing(self):
         code, said = call(*SETUP, typed="wrong-word")

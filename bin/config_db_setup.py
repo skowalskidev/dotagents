@@ -40,6 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import atomic_file  # noqa: E402
 import boundaries  # noqa: E402
 import config_db as db  # noqa: E402
+import config_home  # noqa: E402
 import config_schema as cs  # noqa: E402
 import orchestrator_log  # noqa: E402
 
@@ -209,6 +210,11 @@ def setup(args):
     if elsewhere:
         print(f"config-db: {', '.join(elsewhere)} already had a password on another machine. Copy pgpass from there, or run "
               "this again with --new-passwords, which locks the other machine out until it gets the new file.")
+    if config_home.is_home()[0] and not backups(args.profile):  # or the check below fails on a set-up that went well, and it is run again
+        try:
+            backup(args.profile)
+        except (Stop, db.Away, db.Refused, ValueError, KeyError) as why:
+            print(f"config-db: no first backup: {why}")
     return check([args.profile])
 
 
@@ -302,6 +308,8 @@ def backups(profile):
 
 
 def part_backup(profile):
+    if not backups(profile) and not config_home.is_home()[0]:
+        raise Skip("the home machine keeps the backups")
     expect(backups(profile), "none yet: config_db_setup.py backup")
     age = time.time() - backups(profile)[-1].stat().st_mtime
     expect(age < BACKUP_FRESH_S, f"the newest is {age / 3600:.0f} h old: config_db_setup.py backup")
