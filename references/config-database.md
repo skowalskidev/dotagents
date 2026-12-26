@@ -59,15 +59,15 @@ covers the second; it lies on the same machine, so copy it to another one as wel
 2. For 3 days: write the folder's path into `~/.config/agents/config-db/moving`, and the nightly job runs it; by hand it is the same command, then `config_db_move.py compare <project folder>`. Exit 0 means both sides hold the same.
 3. Only then agents read the database alone. The files stay as an archive until a backup was restored once (`config_db_setup.py check`).
 
-## The same record files on every machine
+## The record files of every machine in the database
 
-`bin/record_sync.py` sends each new line of `.context/decisions.jsonl` and `.context/obligations.jsonl` to the database and brings
-in what other machines wrote. The files stay as the fast copy the programs read; the database holds the whole record, so a lost
-file or a new machine gets it back. It runs in the background after each write and at each message of the human.
+`bin/record_sync.py` sends each new line of `.context/decisions.jsonl` and `.context/obligations.jsonl` to the database.
+The files stay as the fast copy the programs read; the database holds the whole record, so a lost file comes back. No line goes into
+another machine's file: a row names its owner by terminal (`t17`), and that is somebody else there. It runs in the background after each write and at each message of the human.
 
 1. Set-up again on the home machine with the same words (the table `record` is new): the owner's password is typed once.
 2. On each machine, write the project folder into `~/.config/agents/config-db/shared`, one a line, then `record_sync.py run <folder>`.
-3. `record_sync.py check <folder>`: exit 0 means the same on both sides. The nightly job does it for every folder in `shared`.
+3. `record_sync.py check <folder>`: exit 0 means the same on both sides; it names how many lines stay here because they look like a key. The nightly job does it for every folder in `shared`.
 
 To end it, delete `shared`: the files are complete on every machine. `record_sync.py restore <folder> <empty folder>` proves the way back.
 An order of the human keeps its signature, so it counts only on the machine that heard him; others can read it.

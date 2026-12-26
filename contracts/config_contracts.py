@@ -392,10 +392,11 @@ CONTRACTS: dict[str, dict] = {
         ],
     },
     "bin/record_sync.py": {
-        "mission": "Every machine works from the same record of asks and decisions, and a lost disk loses none of it.",
-        "purpose": "Sends each new line of a shared project's record files to its profile's database and brings the lines of other machines in.",
+        "mission": "The asks and decisions of every machine stand in one record, and a lost disk loses none of it.",
+        "purpose": "Sends each new line of a shared project's record files to its profile's database and brings a lost file back.",
         "criteria": [
-            "Two machines end with the same lines, each once and exactly as written; a compaction brings no old line back (bin/record_sync.test.py).",
+            "Each machine's lines go in once and exactly as written, and none stands in another machine's files; a compaction brings no old line back (bin/record_sync.test.py).",
+            "A commit id or signature is no key; `check` names how many lines stay on the machine and fails when they are too many to be keys.",
             "A lost file is fetched whole, and `restore` writes both files into an empty folder.",
             "Lines written at the same time get numbers without a gap, and only the hook's login adds decisions.",
             "It runs in the background after a write, one waiting run for a burst; a database that is away loses nothing and never holds a caller.",

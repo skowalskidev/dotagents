@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""bin/record_sync.py on a real empty Postgres: two machines end with the same lines, a lost file comes back whole, and nothing waits."""
+"""bin/record_sync.py on a real empty Postgres: each machine's lines go in once, a lost file comes back whole, and nothing waits."""
 import concurrent.futures
 import contextlib
 import importlib.util
@@ -72,31 +72,32 @@ class Sync(base.Real):
         with self.on(machine):
             return rs.check(self.sides[machine], "personal")
 
-    def test_two_machines_end_with_the_same_lines_each_once(self):
+    def test_every_machine_sends_its_lines_once_and_none_gets_anothers(self):
         said = '{"t": "decision", "quote": "it\'s \\"done\\", 100% ünd $$", "sig": "s1"}'
+        mine = ['{"id": "a", "owner": "t17"}', '{"id": "b", "owner": "t17"}', '{"note": "password: hunter2"}']
         self.write("one", "decisions", said)
-        self.write("one", "obligations", '{"id": "a", "t": "open"}', '{"id": "b", "t": "open"}', '{"note": "password: hunter2"}')
+        self.write("one", "obligations", *mine)
         self.assertEqual(self.run_on("one"), {"decisions": (1, 0), "obligations": (2, 0)})
         self.assertEqual(self.run_on("one"), {"decisions": (0, 0), "obligations": (0, 0)})
-        self.write("two", "obligations", '{"id": "c", "t": "open"}')
-        self.assertEqual(self.run_on("two"), {"decisions": (0, 1), "obligations": (1, 2)})
-        self.assertEqual(self.lines("two", "decisions"), [said])
-        self.assertEqual(self.run_on("one")["obligations"], (0, 1))
-        self.assertEqual(set(self.lines("one", "obligations")) - set(self.lines("two", "obligations")), {'{"note": "password: hunter2"}'})
-        self.assertEqual(self.check("one"), {"decisions": (1, 0, 0), "obligations": (3, 0, 0)})
+        # `t17` is another terminal on the other machine: the first machine's rows never stand in its files.
+        self.write("two", "obligations", '{"id": "c", "owner": "t17"}')
+        self.assertEqual(self.run_on("two"), {"decisions": (0, 0), "obligations": (1, 0)})
+        self.assertEqual((self.lines("two", "decisions"), self.lines("two", "obligations")), ([], ['{"id": "c", "owner": "t17"}']))
+        self.run_on("one")
+        self.assertEqual((self.lines("one", "decisions"), self.lines("one", "obligations")), ([said], mine))
+        self.assertEqual((self.check("one"), self.check("two")["obligations"]), ({"decisions": (1, 0, 0), "obligations": (2, 0, 0)}, (1, 0, 0)))
         # The compaction writes the file anew without old lines: nothing comes back, and a new line still goes out.
-        rs.path_of(self.sides["one"], "obligations").write_text('{"id": "b", "t": "open"}\n{"id": "d", "t": "open"}\n')
+        rs.path_of(self.sides["one"], "obligations").write_text('{"id": "b", "owner": "t17"}\n{"id": "d"}\n')
         self.assertEqual(self.run_on("one")["obligations"], (1, 0))
         self.assertEqual(self.check("one")["obligations"], (2, 0, 0))
-        # Half a line, from a writer that was stopped: nothing is sent of it and nothing is put behind it.
+        # Half a line, from a writer that was stopped, goes out once it is whole.
         with rs.path_of(self.sides["two"], "obligations").open("a") as stream:
             stream.write('{"id": "e"')
-        with self.assertRaisesRegex(ValueError, "half a line"):
-            self.run_on("two")
+        self.assertEqual(self.run_on("two")["obligations"], (0, 0))
         self.write("two", "obligations", "}")
-        self.assertEqual(self.check("two")["obligations"][1:], (1, 1))
-        self.assertEqual(self.run_on("two")["obligations"], (1, 1))
-        self.assertEqual(self.check("two")["obligations"], (5, 0, 0))
+        self.assertEqual(self.check("two")["obligations"], (1, 1, 0))
+        self.assertEqual(self.run_on("two")["obligations"], (1, 0))
+        self.assertEqual(self.check("two")["obligations"], (2, 0, 0))
 
     def test_a_check_names_the_lines_that_stay_and_fails_when_they_are_many(self):
         self.write("one", "obligations", '{"id": "a"}', '{"note": "password: hunter2"}')
@@ -118,6 +119,8 @@ class Sync(base.Real):
         self.assertEqual(self.check("one")["obligations"], (2, 0, 0))
 
     def test_a_lost_file_comes_back_whole_and_into_another_folder(self):
+        self.write("two", "obligations", '{"id": "of the other machine"}')
+        self.run_on("two")
         self.write("one", "obligations", *(json.dumps(dict(id=i)) for i in range(1203)))
         self.assertEqual(self.run_on("one")["obligations"], (1203, 0))
         before = self.lines("one", "obligations")

@@ -257,7 +257,7 @@ CRITERIA: list[tuple[str, str]] = [
     ("a-fresh-clone-sets-itself-up-and-stays-clean",
      "The README quickstart in an empty home puts every link in place, changes no tracked file (a changed clone takes no updates) and the config works without a database."),
     ("record-sync-keeps-machines-equal",
-     "bin/record_sync.py gives two machines the same lines once each, brings a lost file back whole and never holds a caller (bin/record_sync.test.py); other machines print SKIP and the "
+     "bin/record_sync.py sends each machine's lines once, gives none to another machine's files, brings a lost file back whole and never holds a caller (bin/record_sync.test.py); other machines print SKIP and the "
      "rebuild runs on the Mac."),
     ("config-db-move-brings-every-record-once",
      "bin/config_db_move.py brings each word, decision and open row in once and names every difference (bin/config_db_move.test.py); other machines print SKIP and the home machine runs it."),

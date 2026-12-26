@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""A project's record files are the same on every machine: each line goes to its profile's config database, and lines written on
-other machines come back. The files stay as this machine's fast copy, so reading them costs no network and works while it is away.
+"""Every line of a project's record files, from every machine, stands in its profile's config database, and a lost file comes back from
+there. The files stay as this machine's fast copy, so reading them costs no network and works while the database is away.
 
-  record_sync.py run <project folder>     send new lines, fetch those of other machines
-  record_sync.py check <project folder>   exit 0 when every line here is in the database and every line there is here, else 1
+  record_sync.py run <project folder>     send new lines; a lost file is fetched whole
+  record_sync.py check <project folder>   exit 0 when every line here is in the database and none of this machine's is missing here, else 1
   record_sync.py restore <project folder> <empty folder>   write both files as the database has them into another folder
+
+A machine gets back only its own lines: a row names its owner by terminal (`t17`), and that is somebody else on another machine. The
+record of all machines is read in the database. CONFIG_DB_MACHINE=<name> restores the files of another machine.
 
 On for the folders named in `shared` beside pg_service.conf, one a line; without it nothing here runs. A program that adds a line calls
 `poke(folder)`: one run in the background, never a wait. A line is sent and kept exactly as written, its signature included, so an
@@ -119,6 +122,10 @@ def notes(profile, name):
     return db.private(db.waiting_room(profile), "records") / (hashlib.sha256(name.encode()).hexdigest()[:16] + ".json")
 
 
+def me():
+    return os.environ.get("CONFIG_DB_MACHINE") or os.uname().nodename.split(".")[0]
+
+
 def ask(profile, login, call):
     return db.query(profile, login, f"select coalesce(json_agg(x), '[]') from {call} x;")
 
@@ -150,7 +157,7 @@ def run(root, profile=None, started=lambda: None):
     """{store: (sent, fetched)}. One run at a time for each project; a second caller waits for its turn, so its own line goes too."""
     profile, name, out = profile or db.profile_here(root), project(root), {}
     place, hook = notes(profile, name), db.login_for(profile, "hook")
-    machine = os.environ.get("CONFIG_DB_MACHINE") or os.uname().nodename.split(".")[0]
+    machine = me()
     with open(place.with_suffix(".lock"), "a") as turn:
         fcntl.flock(turn, fcntl.LOCK_EX)
         started()
@@ -167,17 +174,17 @@ def run(root, profile=None, started=lambda: None):
             for at in range(0, len(lines), BATCH):
                 rows = json.dumps([dict(id=made(line), line=line) for line in lines[at:at + BATCH]], ensure_ascii=False)
                 sent += db.query(profile, hook, f"select to_json(config.record_add({db.literal(name)}, {db.literal(store)}, {db.literal(machine)}, {db.literal(rows)}::jsonb));")
-            n, foreign = was.get("n", 0) if mark else 0, []  # a lost file is fetched whole
+            n, lost = was.get("n", 0) if mark else 0, []  # a lost file is fetched whole
             for row in after(profile, hook, name, store, n):
                 n = row["n"]
-                if row["machine"] != machine or not mark:
-                    foreign.append(row["line"])
-            if foreign:
+                if row["machine"] == machine and not mark:
+                    lost.append(row["line"])
+            if lost:
                 with lock_of(root, store):
                     if path.exists() and path.stat().st_size and not path.read_bytes().endswith(b"\n"):
                         raise ValueError(f"{path} ends in half a line: nothing is added behind it")
                     here = set(whole_lines(path)[0])
-                    new = [line for line in foreign if line not in here]
+                    new = [line for line in lost if line not in here]
                     with path.open("a", encoding="utf-8") as stream:
                         stream.write("".join(line + "\n" for line in new))
                     fetched, mark = len(new), mark_of(path)
@@ -189,7 +196,7 @@ def run(root, profile=None, started=lambda: None):
 
 
 def check(root, profile=None):
-    """{store: (lines on both sides, only here, only there)}. The compaction takes old closed lines out of a file; those stay in the
+    """{store: (lines on both sides, only here, this machine's only there)}. The compaction takes old closed lines out of a file; those stay in the
     database, so `only there` counts just lines newer than this machine's last run."""
     profile, name, out = profile or db.profile_here(root), project(root), {}
     login = db.login_for(profile, "hook")
@@ -199,8 +206,9 @@ def check(root, profile=None):
         seen = {}
     for store in STORES:
         here = {made(line) for line in whole_lines(path_of(root, store))[0] if not private(line)}
-        there = {row["id"]: row["n"] for row in after(profile, login, name, store, 0)}
-        late = [i for i, n in there.items() if i not in here and n > (seen.get(store) or {}).get("n", 0)]
+        rows = list(after(profile, login, name, store, 0))
+        there = {row["id"]: row["n"] for row in rows}
+        late = [r for r in rows if r["machine"] == me() and r["id"] not in here and r["n"] > (seen.get(store) or {}).get("n", 0)]
         out[store] = (len(here & there.keys()), len(here - there.keys()), len(late))
     return out
 
@@ -212,7 +220,7 @@ def restore(root, folder, profile=None):
         path = path_of(folder, store)
         if path.exists():
             raise ValueError(f"{path} is there already: name an empty folder")
-        lines = [row["line"] for row in after(profile, login, name, store, 0)]
+        lines = [row["line"] for row in after(profile, login, name, store, 0) if row["machine"] == me()]
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         atomic_file.write_text(path, "".join(line + "\n" for line in lines), mode=0o600)
         out[store] = len(lines)
