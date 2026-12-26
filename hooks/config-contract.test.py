@@ -2510,7 +2510,7 @@ def _declared_config_parts() -> set[str]:
                        "contracts/bash_after.json", "contracts/rule_map.json", "worker-pages/start/CLAUDE.md"}
     for pattern in ("rules/*.md", "references/*.md", "output-styles/*.md", "connectors/*.json",
                     "bin/*.sh", "bin/*.py", "bin/*.zsh", "bin/*.mjs", ".githooks/*",
-                    "dotfiles/remote-box-*.sh", "dotfiles/herdr-*.sh", "dotfiles/agents-*.sh",
+                    "dotfiles/set-up-once.py", "dotfiles/remote-box-*.sh", "dotfiles/herdr-*.sh", "dotfiles/agents-*.sh",
                     "dotfiles/agents-*.service"):
         parts |= {str(p.relative_to(ROOT)) for p in ROOT.glob(pattern)
                   if p.is_file() and not p.name.endswith(".test.py")}
