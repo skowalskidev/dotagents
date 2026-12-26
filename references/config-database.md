@@ -56,7 +56,7 @@ covers the second; it lies on the same machine, so copy it to another one as wel
 ## Bring an existing project's records in
 
 1. `python3 ~/.agents/bin/config_db_move.py run <project folder>`: the human's words, the decisions on them and the open work.
-2. For 3 days: the same command once a day, then `config_db_move.py compare <project folder>`. Exit 0 means both sides hold the same.
+2. For 3 days: write the folder's path into `~/.config/agents/config-db/moving`, and the nightly job runs it; by hand it is the same command, then `config_db_move.py compare <project folder>`. Exit 0 means both sides hold the same.
 3. Only then agents read the database alone. The files stay as an archive until a backup was restored once (`config_db_setup.py check`).
 
 ## What agents run

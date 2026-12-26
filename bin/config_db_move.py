@@ -3,6 +3,7 @@
 
   config_db_move.py run <project root>       add what is missing, finish what was closed since. Safe to run every night.
   config_db_move.py compare <project root>   exit 0 when both sides hold the same, else 1
+The nightly job runs the first for each folder named in the file `moving` beside pg_service.conf, one a line; delete the file to end it.
 
 Three kinds of record, each with an id made from the file's own id, so a second run adds nothing:
   words      each order in .context/decisions.jsonl with the exact words of the human   -> ask, by the hook's login
@@ -145,6 +146,24 @@ def compare(root, profile):
                 decisions=of(chosen, has_chosen, lambda a, b: (a["choice"], a.get("replaces")) == (b["choice"], b["replaces"])),
                 tasks=dict(of(tasks, live, lambda a, b: json.loads(a["body"])["item"] == json.loads(b["body"])["item"] and (b["status"] == "waiting") == a["human"]),
                            extra=sorted(live.keys() - tasks.keys())))
+
+
+def nightly():
+    """The nightly run and comparison of each project whose folder stands in `moving` beside the connection files (one a line), until
+    agents read the database alone. A line for the nightly log; no such file means nothing is moving."""
+    import contextlib
+    import io
+    try:
+        roots = [r for r in (db.files() / "moving").read_text(encoding="utf-8").split("\n") if r.strip()]
+    except OSError:
+        return "no project is moving"
+    said = []
+    for root in roots:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = main(["run", root.strip()])
+        said.append(f"{Path(root).name} " + ("equal on both sides" if not code else "DIFFERS: " + " ".join(out.getvalue().split())[-200:]))
+    return "; ".join(said)
 
 
 def main(argv=None):

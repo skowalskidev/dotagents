@@ -78,6 +78,17 @@ class Move(base.Real):
             row = json.loads(Path(folder, "log.jsonl").read_text())
         self.assertEqual((row["t"], row["profile"], row["off"]), ("config-db-compare", "personal", 1))
 
+    def test_the_night_moves_each_named_project_and_says_what_differs(self):
+        self.assertEqual(mv.nightly(), "no project is moving")
+        (mv.db.files() / "moving").write_text(f"{self.root}\n\n")
+        self.assertEqual(mv.nightly(), "project equal on both sides")
+        self.assertEqual(self.say("compare")[0], 0)
+        self.lines[0]["quote"] = "changed after the fact"
+        self.write()
+        said = mv.nightly()
+        self.assertTrue(said.startswith("project DIFFERS: ") and "1 different" in said, said)
+        self.assertNotIn("changed after", said)
+
 
 for inherited in [n for n in dir(base.Real) if n.startswith("test_")]:
     setattr(Move, inherited, None)  # only the empty server is shared; those tests run in their own file
