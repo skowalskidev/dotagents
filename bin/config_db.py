@@ -246,9 +246,9 @@ def tell_refused(rows):
               f"(kept: config_db.py waiting)", file=sys.stderr)
 
 
-def run(verb, what, values, limit=50, cwd=None):
-    """(exit code, answer) of one call."""
-    profile = profile_here(cwd)
+def run(verb, what, values, limit=50, cwd=None, profile=None):
+    """(exit code, answer) of one call, for the profile of the folder unless one is named."""
+    profile = profile or profile_here(cwd)
     values = dict(values)
     if verb == "do" and what in OWN_ID or verb == "add" and what != "trial":
         values.setdefault("id", str(uuid.uuid4()))

@@ -101,7 +101,7 @@ class Take(unittest.TestCase):
         self.login = dict(name="login/abc", free=True, why="", offers=["claude"], read_at=time.time())
         import config_db as db
 
-        def run(verb, what, values, cwd=None):
+        def run(verb, what, values, cwd=None, profile=None):
             return 0, {"ok": True, "rows": json.loads(self.faults.must(self.run_sql, db.sql_for(verb, what, values), "ann"))}
         for patch in (mock.patch.object(db, "run", run), mock.patch.object(rooms, "machine_room", lambda: dict(self.machine)),
                       mock.patch.object(rooms, "login_room", lambda agent: dict(self.login))):
@@ -138,6 +138,47 @@ class Take(unittest.TestCase):
         self.assertEqual(rooms.take("claude")[0], 3)
         self.fresh()
         self.assertEqual(rooms.take("claude")[1]["task"]["title"], "t2")
+
+
+    def test_a_start_takes_its_own_place_once_and_no_other_pull_gets_it(self):
+        self.machine["read_at"] = self.login["read_at"] = time.time()
+        first, second = str(uuid.uuid4()), str(uuid.uuid4())
+        code, got = rooms.start(first, "claude", "personal")
+        self.assertEqual((code, got["task"]["id"], got["task"]["title"], got["task"]["body"]), (0, first, "start", ""))
+        self.machine["free"], self.machine["why"] = False, "it holds as many agents as it can"
+        code, got = rooms.start(second, "claude", "personal")
+        self.assertEqual((code, got["why"]), (rooms.NONE, "it holds as many agents as it can"))
+
+
+class Asked(unittest.TestCase):
+    """What the queue makes of the machine's answer. The machine itself is not asked here."""
+    def place(self, answer, on=("acme",)):
+        asked = []
+        with mock.patch.object(rooms, "on_for", return_value=list(on)), \
+                mock.patch.object(rooms, "ask_machine", side_effect=lambda machine, words, timeout=40: asked.append(words) or answer):
+            why, done = rooms.place_for("claim", "claude", "acme", {"name": "box"})
+            done()
+        return why, [w[0] for w in asked]
+
+    def test_only_a_clear_no_stops_a_start(self):
+        self.assertEqual(self.place((0, {"task": {"attempt": 1}})), ("", ["start", "started"]))
+        why, asked = self.place((rooms.NONE, {"why": "load is high"}))
+        self.assertEqual((why, asked), ("box has no place by its own reading: load is high", ["start"]))
+        for unread in ((rooms.AWAY, {"away": "x"}), (255, {}), (1, {})):
+            self.assertEqual(self.place(unread), ("", ["start"]), unread)
+        self.assertEqual(self.place((rooms.NONE, {"why": "x"}), on=()), ("", []), "off: nobody is asked")
+
+    def test_a_machine_that_said_no_is_left_out_for_ten_minutes(self):
+        import work_queue as wq
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(wq, "shut_path", return_value=Path(tmp) / "shut"), \
+                mock.patch.object(wq.alloc, "live_loads", side_effect=lambda data: ({"box": {"cores": 4}, "other": {"cores": 4}}, None)), \
+                mock.patch.object(wq.alloc, "read_registry", return_value={}), mock.patch.object(wq.alloc, "apply_reservations"), \
+                mock.patch.object(wq, "charge_queue_claims"):
+            (Path(tmp) / "shut").write_text(json.dumps({"box": 1600}))
+            machines = {"box": {"name": "box"}, "other": {"name": "other"}}
+            self.assertIsNone(wq.fleet_loads(machines, [], 1000)["box"])
+            self.assertEqual(set(filter(None, wq.fleet_loads(machines, [], 1601))), {"box", "other"})
+            self.assertIsNotNone(wq.fleet_loads(machines, [], 1601)["box"])
 
 
 if __name__ == "__main__":

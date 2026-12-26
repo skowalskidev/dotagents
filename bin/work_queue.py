@@ -133,6 +133,9 @@ def fleet_loads(machines, rows, ts):
     if any(alloc.quiet_active(m.get('_quiet_order')) for m in data['machines']):
         alloc.log_rows(alloc.capacity_rows(data['machines'],loads,rows))
     charge_queue_claims(machines, rows, loads, ts)
+    for name, until in shut_machines().items():
+        if until > ts and name in loads:
+            loads[name] = None   # it said itself that it has no place; unread counts as no room
     return loads
 
 
@@ -1199,7 +1202,7 @@ def role_counts(hours=24, ts=None, ledgers=None):
     import obligations
     ts = now_ts() if ts is None else ts
     since = ts - hours * 3600
-    ledgers = [p for p in obligations.registered() if p.endswith('obligations.jsonl')] if ledgers is None else ledgers
+    ledgers = [str(root / obligations.STORE) for root in obligations.store_roots()] if ledgers is None else ledgers
     roles, names, landed, slow_s = {}, {}, {}, obligations.OVERDUE_MIN * 60
     marks = Path(os.environ.get('AGENT_ROLE_STATE_DIR') or Path.home() / '.agents/state/agent-role')
 
@@ -3296,6 +3299,38 @@ def launch_lock(claim):
         yield
 
 
+def shut_path():
+    return Path(str(workers_path()) + '.shut')
+
+
+def machine_says(launch_args, claim):
+    """('' or why the picked machine has no place, what ends its hold). bin/config_rooms.py asks the machine itself, once its profile is `on`;
+    a machine that said no is left out of the next picks for 10 minutes."""
+    nothing = lambda: None  # noqa: E731
+    try:
+        import boundaries
+        import config_rooms
+        row = next((r for r in alloc.read_parked() if r.get('decision_id') == claim), None)
+        machine = machines_by_name().get((row or {}).get('to'))
+        profile = boundaries.profile_of(boundaries.origin(row['cwd']), row['cwd']) if row and row.get('cwd') and config_rooms.on_for() else None
+        if not machine or not profile:
+            return '', nothing
+        why, done = config_rooms.place_for(claim, 'codex' if row.get('agent') == 'codex' else 'claude', profile, machine)
+        if why:
+            shut = {k: v for k, v in shut_machines().items() if v > now_ts()}
+            atomic_file.write_text(shut_path(), json.dumps({**shut, machine['name']: now_ts() + 600}))
+        return why, done
+    except Exception:  # noqa: BLE001 - the second look never stops a start that the queue may make
+        return '', nothing
+
+
+def shut_machines():
+    try:
+        return json.loads(shut_path().read_text())
+    except (OSError, ValueError):
+        return {}
+
+
 def cmd_launch(args):
     """Serialize a given native launch while letting unrelated queue writers proceed during startup."""
     import worker_launch
@@ -3321,13 +3356,17 @@ def cmd_launch(args):
                 write(rows)
                 if launch_args.unread:
                     let_through(row['label'], launch_args.unread, getattr(args, 'path', None) or 'launch')
+        refused, place_done = machine_says(launch_args, args.claim)
         try:
+            if refused:
+                raise ValueError(refused)
             options={'placement':placement,'before_start':before_start}
             if getattr(launch_args,'observer_scope',None):
                 options['parent_scope']=launch_args.observer_scope
             rc, started = worker_launch.launch(launch_args, **options)
         except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
             rc, started = 1, {'error': str(exc)}
+        place_done()
         with queue_lock():
             rows = alloc.read_parked()
             row = next((r for r in rows if r.get('decision_id') == args.claim), None)
