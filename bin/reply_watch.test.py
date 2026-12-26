@@ -302,6 +302,8 @@ def test_poll_reads_thread_replies():
     rw.add_watch(broot, SID, {"channel": CH, "ts": ASK, "thread_ts": THREAD, "text": "So any reversions?"})
     lines = rw.poll(broot, SID, str(broot), force=True)
     check(lines and "READ FAILED" in lines[0] and "no Slack on this login" in lines[0] and "reader exit" in lines[0], f"both reasons are named: {lines}")
+    seen = [(r["second"], r["failed"]) for r in map(json.loads, (Path(T) / "obs.jsonl").read_text().splitlines()) if r.get("t") == "reply-read"]
+    check(seen[-3:] == [(True, 0), (False, 0), (True, 1)], f"each read says which reader answered and whether it failed: {seen}")
     del os.environ["REPLY_WATCH_READER_2"]
     given = rw.CLAUDE_READ
     allowed = given[given.index("--allowedTools") + 1].split(",")
