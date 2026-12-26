@@ -271,8 +271,13 @@ daemon still needs his yes (`rules/process.md` § Clean up after yourself).
 **Dependencies:** the same start runs `bin/deps_update.py nightly` (no second job): every tool or repo the
 config adopts is recorded in its existing manifest (`dotfiles/Brewfile`, the PACKS list in
 `bin/install-third-party-skills.sh`, or a `<name>_version=X  # deps: github <owner>/<repo>` pin), then kept on
-its newest stable release; a major or breaking release stays pinned as one Simon decision, and a cask that a live
-process runs from (Codex) waits for the next night.
+its newest stable release, a major one included, and a cask that a live process runs from (Codex) waits for the next night.
+Simon's words, 2026-12-26: "fix the [config] so that it upgrades things automatically."
+**DO let every stable release in by itself and let the config's own tests judge it.** DON'T ask Simon upgrade or keep.
+**DO treat the two stops as a repair of the config:** the notes call something gone that a config file uses, or a test that
+passed before the upgrade fails after it. `deps_update.py repairs` lists them, for the nightly agent and at session start.
+EXAMPLE: a release removed two subcommands nobody here calls: it goes in the same night.
+TEST: no session start asks Simon about a version; `deps_update.py keep <name>` stays his own way to skip one release.
 
 **Scheduler:** a launchd LaunchAgent, `com.agents.nightly-learning`, installed by `python3
 ~/.agents/bin/nightly_learning.py install`, with `StartCalendarInterval` 03:30 local plus `RunAtLoad`.

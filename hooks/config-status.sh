@@ -113,6 +113,12 @@ nightly="$(/usr/bin/python3 "$REPO/bin/nightly_learning.py" session-line 2>/dev/
 # What an app he removed left, what of it moved and until when, and apps that vanished (bin/app_leftovers.py). In line
 # for the same reason: it marks each line as told.
 apps="$(/usr/bin/python3 "$REPO/bin/app_leftovers.py" session-line 2>/dev/null)"
+# A project on a Node version whose support ends soon (bin/deps_update.py): told once, so in line too.
+node_hint=""
+project="${CLAUDE_PROJECT_DIR:-$PWD}"
+if [ -f "$project/.nvmrc" ] || [ -f "$project/.node-version" ]; then
+  node_hint="$(/usr/bin/python3 "$REPO/bin/deps_update.py" project-line "$project" 2>/dev/null)"
+fi
 wait_reads activate
 # After the fast-forward above, so a commit it just activated is not reported as missing. Without the index lock, which a
 # fast-forward still running past the budget needs, and without the results the reads above just wrote.
@@ -192,6 +198,9 @@ ${subs}"
 
 ${nightly}
 (Give Simon this as one line in your first reply.)"
+[ -n "$node_hint" ] && msg="${msg}
+
+${node_hint}"
 [ -n "$apps" ] && msg="${msg}
 
 APP LEFTOVERS (give Simon each as one line in your first reply; never edit these files yourself. On his yes to a cleanup, add the app's removedApps row: references/dev-server-hygiene.md § Track what you started):

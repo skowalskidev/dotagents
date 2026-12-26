@@ -59,7 +59,7 @@ def fake(outdated, notes=None, upgrade_rc=0, pins_files="", latest=None, calls=N
     return sh
 
 
-def test_minor_upgrades_and_tests_major_is_held():
+def test_every_release_goes_in_a_major_one_too():
     calls = []
     rows = [{"name": "jq", "old": "1.7.1", "new": "1.8.0"}, {"name": "ripgrep", "old": "15.2.0", "new": "16.0.0"}]
     with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, {"AGENT_DEPS_UPDATE_STATE": td}), \
@@ -68,28 +68,83 @@ def test_minor_upgrades_and_tests_major_is_held():
             mock.patch.object(mod, "tests_for", return_value=[HERE / "x.test.py"]):
         result = mod.run(apply=True)
         status = {r["name"]: r["status"] for r in result["brew"]}
-        check(status == {"jq": "upgraded", "ripgrep": "held"}, f"statuses: {status}")
+        check(status == {"jq": "upgraded", "ripgrep": "upgraded"}, f"statuses: {status}")
         check(("brew", "upgrade", "--formula", "jq") in calls, "the minor upgrade did not run")
-        check(("brew", "upgrade", "--formula", "ripgrep") not in calls, "a major upgrade ran unattended")
-        check(("brew", "pin", "--formula", "ripgrep") in calls, "the held formula was not pinned")
-        check(any("ripgrep 15.2.0 -> 16.0.0: major" in d for d in mod.decisions()), f"decision: {mod.decisions()}")
-        check(mod.decision_line().startswith("DEPS DECISION"), "no SessionStart line for a held upgrade")
+        check(("brew", "upgrade", "--formula", "ripgrep") in calls, "a major release did not go in by itself")
+        check(not any(c[:2] == ("brew", "pin") for c in calls), "an upgrade was pinned")
+        check(mod.repair_line() == "" and "ripgrep 15.2.0 -> 16.0.0" in mod.summary(result), "the summary does not name what went in")
 
 
-def test_breaking_notes_and_failing_tests_become_decisions():
+def test_only_what_the_config_uses_holds_a_release():
+    note = "- Removed the legacy `codex cloud` and `codex apply` commands. Use `codex exec --cloud` for Cloud runs.\n- Faster `codex exec`"
+    head = "## Breaking changes\n- `approval_mode` is now `ask_for`; `true` stays\n## Fixes\n- `codex resume` starts sooner"
+    check(mod.named_as_gone(note) == ["codex cloud", "codex apply"], f"names: {mod.named_as_gone(note)}")
+    fix = "- `--config` values no longer fail when empty"
+    check(mod.named_as_gone(fix) == [], "a repaired flag was called gone")
+    check(mod.named_as_gone("Removed `ls` and `--old-flag`") == ["--old-flag"], "the words between two names were taken for a name")
+    check(mod.named_as_gone(head) == ["approval_mode", "ask_for"], f"under a heading: {mod.named_as_gone(head)}")
+    for text, notes, want in (("codex exec --cloud\n", note, ""), ("run codex cloud now\n", note, "`codex cloud` in bin/x.sh"),
+                              ('["codex", "apply"]\n', note, "`codex apply` in bin/x.sh"), ("codex approval_mode=1\n", head, "`approval_mode` in bin/x.sh"),
+                              ("codex cloudy\n", note, "")):
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "bin").mkdir()
+            (Path(td) / "bin/x.sh").write_text(text)
+            with mock.patch.object(mod, "sh", fake([], pins_files="bin/x.sh\n")):
+                got = mod.used("codex", notes, Path(td))
+        check(got == want, f"{text!r}: {got!r}, not {want!r}")
+
+
+def test_a_project_is_suggested_a_newer_node_once_and_only_near_the_end():
+    dates = {"v0.12": {"end": "2016-12-31"}, "v22": {"lts": "2024-10-29", "end": "2027-04-30"}, "v24": {"lts": "2025-10-28", "end": "2028-04-30"},
+             "v26": {"lts": "2026-10-28", "end": "2029-04-30"}, "v27": {"start": "2027-04-01", "lts": "2027-10-01", "end": "2030-04-30"}}
+    with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, {"AGENT_DEPS_UPDATE_STATE": td}), \
+            mock.patch.object(mod, "sh", return_value=(1, "")):
+        project = Path(td) / "p"
+        project.mkdir()
+        (project / ".nvmrc").write_text("v22.12.0\n")
+        check(mod.project_line(str(project), "2026-12-26") == "", "a hint without Node's own dates")
+        (Path(td) / "node-schedule.json").write_text(json.dumps(dates))
+        check(mod.project_line(str(project), "2026-10-10") == "", "a hint while half a year of support is left")
+        said = mod.project_line(str(project), "2026-12-26")
+        check("Node 22 (.nvmrc), whose support ends 2027-04-30" in said and "Node 26, supported to 2029-04-30" in said, said)
+        check("before his yes" in said and mod.project_line(str(project), "2026-12-27") == "", "the hint came twice")
+        (project / ".nvmrc").write_text("24\n")
+        check(mod.project_line(str(project), "2026-12-26") == "", "a supported version was called old only because a newer one exists")
+        (project / ".nvmrc").write_text("lts/*\n")
+        check(mod.project_line(str(project), "2026-12-26") == "", "a version without a number")
+
+
+def test_what_is_used_and_failing_tests_become_repairs():
     rows = [{"name": "gitleaks", "old": "8.20.0", "new": "8.21.0"}, {"name": "uv", "old": "0.9.1", "new": "0.9.2"}]
-    notes = {"gitleaks": "## BREAKING CHANGE\nconfig key renamed", "uv": "Bug fixes"}
+    notes = {"gitleaks": "## BREAKING CHANGE\n`--no-git` is gone", "uv": "Bug fixes"}
     with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, {"AGENT_DEPS_UPDATE_STATE": td}), \
             mock.patch.object(mod, "sh", fake(rows, notes=notes)), \
-            mock.patch.object(mod, "run_test", side_effect=[True, False]), \
-            mock.patch.object(mod, "tests_for", return_value=[mod.CODE / "dotfiles" / "secret-scan.test.sh"]):
+            mock.patch.object(mod, "used", side_effect=lambda name, notes: "`--no-git` in bin/x.sh" if "--no-git" in notes else ""), \
+            mock.patch.object(mod, "run_test", side_effect=[True, False, False, True]), \
+            mock.patch.object(mod, "tests_for", return_value=[mod.CODE / "bin" / "deps_update.test.py"]):
         result = mod.run(apply=True)
         by = {r["name"]: r for r in result["brew"]}
-        check(by["gitleaks"]["status"] == "held" and "BREAKING" in by["gitleaks"]["reason"], f"notes: {by['gitleaks']}")
+        check(by["gitleaks"]["status"] == "held" and "--no-git" in by["gitleaks"]["reason"], f"notes: {by['gitleaks']}")
         check(by["uv"]["status"] == "failed" and "tests fail" in by["uv"]["reason"], f"tests: {by['uv']}")
-        check(len(mod.decisions()) == 2, f"two decisions expected: {mod.decisions()}")
+        check(len(mod.repairs()) == 2, f"two repairs expected: {mod.repairs()}")
+        check(mod.repair_line().startswith("DEPS REPAIR") and "never a question for Simon" in mod.repair_line(), "no line at session start")
         mod.keep("gitleaks")
-        check(not any(d.startswith("gitleaks") for d in mod.decisions()), "keep did not silence the decision")
+        check(not any(d.startswith("gitleaks") for d in mod.repairs()), "keep did not silence the repair")
+        with mock.patch.object(mod, "brew_outdated", return_value=[]):  # brew calls uv current from now on
+            check([r["name"] for r in mod.run(apply=True)["brew"]] == ["uv"], "a failing upgrade was forgotten after one night")
+            check(mod.run(apply=True)["brew"] == [], "it stays listed after its test passes")
+
+
+def test_keep_skips_one_release_and_a_hand_pin_stays():
+    for kept, new, want in (({"jq": "1.8.0"}, "1.8.0", "held"), ({"jq": "1.8.0"}, "1.9.0", "upgraded"), ({}, "1.9.0", "held")):
+        calls = []
+        with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, {"AGENT_DEPS_UPDATE_STATE": td}), \
+                mock.patch.object(mod, "sh", fake([{"name": "jq", "old": "1.7.1", "new": new, "pinned": True}], notes={"jq": "ok"}, calls=calls)), \
+                mock.patch.object(mod, "tests_for", return_value=[]):
+            (Path(td) / "kept.json").write_text(json.dumps(kept))
+            check(mod.run(apply=True)["brew"][0]["status"] == want, f"{kept} {new}: not {want}")
+            check((("brew", "unpin", "--formula", "jq") in calls) == (want == "upgraded"), f"unpin for {want}")
+            check(mod.repairs() == [], "a pin became a repair")
 
 
 def test_a_test_red_before_the_upgrade_does_not_blame_it():
@@ -133,7 +188,7 @@ def test_pins_report_newer_releases_and_check_changes_nothing():
         check(not (Path(td) / "last.json").exists(), "check wrote state")
 
 
-def test_codex_cask_upgrades_on_a_minor_waits_while_running_and_holds_on_breaking_notes():
+def test_codex_cask_upgrades_by_itself_and_waits_while_running():
     check(mod.casks().get("codex") is True, "the Brewfile no longer keeps Codex as a rolling cask")
     rows = [{"name": "codex", "old": "0.171.0", "new": "0.179.0", "cask": True}]
     live = "/opt/homebrew/Caskroom/codex/0.171.0/bin/codex\n/bin/zsh\n"
@@ -141,11 +196,11 @@ def test_codex_cask_upgrades_on_a_minor_waits_while_running_and_holds_on_breakin
     for notes, running, new, want in (("New features", "/bin/zsh\n", "0.179.0", "upgraded"),
                                       ("New features", "codex\n", "0.179.0", "deferred"),
                                       ("New features", ["/bin/zsh\n", live], "0.179.0", "deferred"),
-                                      (between, "/bin/zsh\n", "0.179.0", "held"),
+                                      (between, "/bin/zsh\n", "0.179.0", "upgraded"),
                                       ({}, "/bin/zsh\n", "0.179.0", "deferred"),
                                       ("New features", live, "0.179.0", "deferred"),
-                                      ("## Breaking changes\nauth moved", "/bin/zsh\n", "0.179.0", "held"),
-                                      ("New features", "/bin/zsh\n", "1.0.0", "held")):
+                                      ("## Breaking changes\nauth moved", "/bin/zsh\n", "0.179.0", "upgraded"),
+                                      ("New features", "/bin/zsh\n", "1.0.0", "upgraded")):
         calls = []
         with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, {"AGENT_DEPS_UPDATE_STATE": td}), \
                 mock.patch.object(mod, "sh", fake([{**rows[0], "new": new}], notes=notes if isinstance(notes, dict) else {"codex": notes}, calls=calls,
@@ -157,20 +212,31 @@ def test_codex_cask_upgrades_on_a_minor_waits_while_running_and_holds_on_breakin
             check(any("/releases/tags/rust-v0.179.0" in c[2] or new == "1.0.0" or not notes for c in calls if c[:2] == ("gh", "api")),
                   "the cask's own release tag was not read")
             if want == "deferred" and running == live:
-                check(not mod.decisions(), "a deferral became a decision for Simon")
+                check(not mod.repairs(), "a deferral became a repair")
                 check("live process" in mod.upgrade("codex"), "upgrade() replaced a running Codex")
 
 
+def test_each_night_leaves_one_count():
+    with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, {"AGENT_DEPS_UPDATE_STATE": td, "AGENT_ORCHESTRATOR_LOG": f"{td}/log"}), \
+            mock.patch.object(mod, "sh", fake([{"name": "jq", "old": "1.7.1", "new": "2.0.0"}], notes={"jq": "ok"})), \
+            mock.patch.object(mod, "fetch_schedule"), mock.patch.object(mod, "tests_for", return_value=[]):
+        mod.nightly()
+        row = json.loads((Path(td) / "log").read_text())
+    check((row["t"], row["upgraded"], row["repairs"]) == ("deps-nightly", 1, 0), f"row: {row}")
+
+
 def test_nightly_failure_is_isolated():
-    with mock.patch.object(mod, "run", side_effect=RuntimeError("boom")):
+    with mock.patch.object(mod, "run", side_effect=RuntimeError("boom")), mock.patch.object(mod, "fetch_schedule"):
         check(mod.nightly() == "failed: RuntimeError", "a crash escaped the nightly entry")
 
 
 def main():
-    for test in (test_minor_upgrades_and_tests_major_is_held, test_breaking_notes_and_failing_tests_become_decisions,
+    for test in (test_every_release_goes_in_a_major_one_too, test_only_what_the_config_uses_holds_a_release,
+                 test_a_project_is_suggested_a_newer_node_once_and_only_near_the_end, test_what_is_used_and_failing_tests_become_repairs,
+                 test_keep_skips_one_release_and_a_hand_pin_stays,
                  test_a_test_red_before_the_upgrade_does_not_blame_it, test_a_failed_brew_upgrade_names_brews_own_error,
                  test_pins_report_newer_releases_and_check_changes_nothing,
-                 test_codex_cask_upgrades_on_a_minor_waits_while_running_and_holds_on_breaking_notes, test_nightly_failure_is_isolated):
+                 test_codex_cask_upgrades_by_itself_and_waits_while_running, test_each_night_leaves_one_count, test_nightly_failure_is_isolated):
         try:
             test()
         except Exception as e:  # noqa: BLE001

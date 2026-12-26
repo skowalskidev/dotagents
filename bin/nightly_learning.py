@@ -712,8 +712,10 @@ You run unattended at night for Simon. Nobody answers questions. Read this whole
 - Already-open lessons: every `config-lessons` item in the chunks.
 - Outcome misses: `~/.agents/state/outcome-lessons.md`. Reopen each missed intended outcome and repair it first; landed or tests green does not close it.
 - Dependency pins: `pinBumps` in `~/.agents/state/deps-update/last.json` (bin/deps_update.py). Land each
-  row with an empty `breaking` as its own unit (bump the pin, run the file's tests, land check); a row with
-  a `breaking` reason stays pinned and is Simon's decision, never landed here.
+  row as its own unit (bump the pin, run the file's tests, land check). A row with a `breaking` reason goes the same way:
+  read that release's notes first and change what the file uses of it in the same unit.
+- Upgrades that need a repair: `python3 ~/.agents/bin/deps_update.py repairs`. Change what the config uses, or repair the test
+  that fails since the upgrade, as its own unit; then run its `upgrade <name>`. None of it is a question for Simon.
 - Broken parts: `~/.agents/state/config-health.md` (bin/config_health.py). Each is an open repair item.
   After intended-outcome misses, take each `config` part (`python3 ~/.agents/bin/config_health.py own <part>
   --owner "nightly {run_id}" --next "<step>"`) and repair it before other learning.
@@ -1182,7 +1184,7 @@ def session_line() -> str:
             return f"NIGHTLY LEARNING: {lines[0] if lines else 'ran'} Full: {SUMMARY}"
         try:
             import deps_update
-            deps = deps_update.decision_line()
+            deps = deps_update.repair_line()
         except Exception:  # noqa: BLE001 - side work never hides the learning line
             deps = ""
         if deps:

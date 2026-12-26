@@ -7,15 +7,18 @@ The manifests already exist and stay the one list each (no second inventory):
 - `<name>_version=X  # deps: github <owner>/<repo>` pins in tracked files: release-pinned downloads.
 Herdr has its own updater (bin/herdr_update.py) and Claude Code its native one (references/agent-hosts.md).
 
-Per new stable release: read its GitHub release notes; a major bump (minor on 0.x) or a breaking-change
-line holds the tool at its version as a Simon decision. A `# deps: rolling` Brewfile entry (Codex: 0.x, a
-minor every few days) skips only the 0.x-minor hold. A cask a live process runs from waits for the next
-night, because the upgrade deletes the folder that process still loads helpers from.
-Otherwise Homebrew upgrades it and the config tests that name the tool run; a failure is a decision too. Pin bumps are handed to the nightly agent,
-which lands each through bin/config-land-check.py like any config change.
+Every new stable release goes in by itself, a major one too, and the config tests that name the tool run after it.
+Two things stop one, and both are a repair for an agent, never a question for Simon: the release notes say that a
+command, flag or key is gone which this config uses, or a test that passed before fails after. A cask a live process
+runs from waits for the next night, because the upgrade deletes the folder that process still loads helpers from; so
+does a `# deps: rolling` entry (Codex: a minor every few days) while the notes of a skipped release can't be read.
+Pin bumps are handed to the nightly agent, which lands each through bin/config-land-check.py like any config change.
 
-Usage: deps_update.py check | nightly | decisions | upgrade <name> | keep <name>
-(upgrade and keep apply Simon's answer to a held item; keep silences it until a newer release.)
+A project is never upgraded from here. Its Node line comes up once, as a suggestion for Simon, when Node's own schedule
+ends that line's support within SOON days (project-line, run at session start in the project's folder).
+
+Usage: deps_update.py check | nightly | repairs | upgrade <name> | keep <name> | project-line [folder]
+(upgrade does it now, after a repair; keep is Simon's word to stay at this version until the release after the new one.)
 """
 # mainstream: {"capability":"config-deps-current","option":"Homebrew/brew","selected":"Homebrew/brew","adoption":{"kind":"stars","value":50612,"source":"https://github.com/Homebrew/brew"},"maintenance":{"at":"2026-12-11","source":"https://github.com/Homebrew/brew/releases","event":"Homebrew 7.0.21 released 2026-12-11"},"decision":{"kind":"extend"}}
 from __future__ import annotations
@@ -26,11 +29,15 @@ import re
 import subprocess
 import sys
 import time
+import urllib.request
 from pathlib import Path
 
 CODE = Path(__file__).resolve().parents[1]
 BREAKING = re.compile(r"breaking[ _-]?change|\bBREAKING\b|backwards?[- ]incompatible|no longer supported|"
                       r"\bremoved\b.*\b(flags?|options?|commands?|support)\b", re.I)
+GONE = re.compile(r"\b(?:removed?|removes|dropped|renamed?)\b", re.I)
+HEADING = re.compile(r"^\s*(?:#+\s|\*\*[^*]+\*\*:?\s*$)")
+NAMED = re.compile(r"`([^`\n]+)`|(?<![\w-])(--[a-z][\w-]+)")
 PIN = re.compile(r"^\s*(?:export\s+)?(\w+?)_version=[\"']?v?([\w.\-]+)[\"']?\s*#\s*deps:\s*github\s+([\w.\-]+/[\w.\-]+)",
                  re.M)
 GITHUB = re.compile(r"github\.com/([\w.\-]+)/([\w.\-]+?)(?:\.git)?(?:/|$)")
@@ -38,6 +45,8 @@ CASK = re.compile(r'^\s*cask\s+"([\w@+.\-/]+)"(.*)$', re.M)
 RELEASE_TAG = re.compile(r"/releases/download/([^/]+)/")
 BREWFILE = CODE / "dotfiles" / "Brewfile"
 MAX_TESTS = 5
+NODE_SCHEDULE = "https://raw.githubusercontent.com/nodejs/Release/main/schedule.json"
+SOON = 183  # days of support left; half a year is time to move a project without a rush
 
 
 def state_dir() -> Path:
@@ -192,6 +201,39 @@ def run_test(path: Path) -> bool:
     return sh(*cmd, timeout=900, cwd=str(path.parent.parent))[0] == 0
 
 
+def named_as_gone(notes: str) -> list:
+    """The commands, flags and keys that the notes call removed or changed: named in such a sentence, or anywhere under a
+    heading about breaking changes. A plain word (`true`) names nothing that can be looked for."""
+    found, under = [], False
+    for line in (notes or "").splitlines():
+        if HEADING.match(line):
+            under = bool(BREAKING.search(line))
+        for sentence in [line] if under else re.split(r"(?<=[.;])\s", line):
+            if under or BREAKING.search(sentence) or GONE.search(sentence):
+                found += [a or b for a, b in NAMED.findall(sentence) if len(a or b) > 3 and re.search(r"[-_. ]", a or b)]
+    return list(dict.fromkeys(found))
+
+
+def used(name: str, notes: str, root: Path = CODE) -> str:
+    """'<what> in <file>' for the first thing the notes call gone that a file of this config naming the tool still uses."""
+    gone = named_as_gone(notes)
+    if not gone:
+        return ""
+    tool = name.split("/")[-1].split("@")[0]
+    code, out = sh("git", "-C", str(root), "grep", "-lwF", "-e", tool, "--", "bin", "hooks", "dotfiles", "skills", timeout=60)
+    for rel in out.splitlines() if code == 0 else []:
+        if Path(rel).name.startswith("deps_update"):
+            continue  # its own examples
+        try:
+            text = (root / rel).read_text(errors="ignore")
+        except OSError:
+            continue
+        for what in gone:  # `codex cloud` is also ["codex", "cloud"]
+            if re.search(r"(?<![\w-])" + r"[\"',\s]+".join(map(re.escape, what.split())) + r"(?![\w-])", text):
+                return f"`{what}` in {rel}"
+    return ""
+
+
 def pins(root: Path = CODE) -> list:
     """[{file, name, old, new, repo, breaking}] for annotated release pins with a newer latest release."""
     code, out = sh("git", "-C", str(root), "ls-files", timeout=60)
@@ -214,23 +256,20 @@ def pins(root: Path = CODE) -> list:
 
 
 def decide_and_apply(item: dict, apply: bool) -> dict:
-    """One Brewfile entry: held with a reason, deferred while in use, or upgraded and tested."""
-    if item["pinned"] and _kept().get(item["name"]) == item["new"]:
-        return {**item, "status": "held", "reason": "brew pin set"}  # Simon kept it at this release
+    """One Brewfile entry: upgraded and tested, deferred while in use, or held because the config uses what is gone."""
+    kept = _kept().get(item["name"])
+    if item["pinned"] and kept in (None, item["new"]):
+        return {**item, "status": "held", "reason": "brew pin set"}  # a pin set by hand, or Simon kept it at this release
     repo, tag = brew_repo(item["name"])
     rolling, unread = casks().get(item["name"], False), ""
     if rolling:
         notes, unread = notes_between(repo, item["old"], item["new"], tag) if repo else ("", "its repository")
     else:
         notes = release_notes(repo, item["new"], tag) if repo else ""
-    reason = breaking_reason(item["old"], item["new"], notes, rolling)
     out = {**item, "repo": repo, "notes": bool(notes)}
-    if item["pinned"] and not reason:
-        return {**out, "status": "held", "reason": "brew pin set"}  # a pin someone set by hand is respected
-    if reason:
-        if apply:  # `brew pin` keeps a later blanket `brew upgrade` from taking it before Simon decides
-            sh("brew", "pin", kind(item["name"]), item["name"], timeout=120)
-        return {**out, "status": "held", "reason": reason}
+    use = used(item["name"], notes)
+    if use:
+        return {**out, "status": "held", "reason": f"the new release removes or changes {use}"}
     if unread:
         return {**out, "status": "deferred", "reason": f"release notes not readable ({unread}); tried again next night"}
     if not apply:
@@ -243,17 +282,30 @@ def decide_and_apply(item: dict, apply: bool) -> dict:
     green = [p for p in tests_for(item["name"]) if run_test(p)]
     if in_use(item["name"]):  # one can start during the baseline tests, which take minutes
         return busy
+    if item["pinned"]:  # his `keep` was for the release before this one
+        sh("brew", "unpin", kind(item["name"]), item["name"], timeout=120)
     failure = brew_upgrade(item["name"])
     if failure:
         return {**out, "status": "failed", "reason": failure}
     failed = [str(p.relative_to(CODE)) for p in green if not run_test(p)]
     if failed:
-        return {**out, "status": "failed", "reason": "tests fail after upgrade: " + ", ".join(failed)}
+        return {**out, "status": "failed", "tests": failed, "reason": "tests fail after upgrade: " + ", ".join(failed)}
     return {**out, "status": "upgraded"}
+
+
+def still_failing(brews: list) -> list:
+    """Upgrades of earlier nights whose tests still fail: brew no longer calls them outdated, so nothing else names them."""
+    rows = []
+    for r in _last().get("brew", []):
+        if r.get("tests") and r["name"] not in {b["name"] for b in brews}:
+            failed = [t for t in r["tests"] if (CODE / t).is_file() and not run_test(CODE / t)]
+            rows += [{**r, "tests": failed, "reason": "tests fail after upgrade: " + ", ".join(failed)}] if failed else []
+    return rows
 
 
 def run(apply: bool) -> dict:
     brews = [decide_and_apply(i, apply) for i in brew_outdated(BREWFILE)]
+    brews += still_failing(brews) if apply else []
     skills = "not run"
     if apply:
         code, out = sh("bash", str(CODE / "bin" / "install-third-party-skills.sh"), timeout=1800)
@@ -267,6 +319,13 @@ def run(apply: bool) -> dict:
     return result
 
 
+def _last() -> dict:
+    try:
+        return json.loads((state_dir() / "last.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
 def _kept() -> dict:
     try:
         return json.loads((state_dir() / "kept.json").read_text())
@@ -275,18 +334,19 @@ def _kept() -> dict:
 
 
 def keep(name: str) -> str:
-    """Simon chose to stay: silence this formula's decision until a release newer than the one held."""
-    held = next((r for r in json.loads((state_dir() / "last.json").read_text()).get("brew", [])
-                 if r["name"] == name), None)
+    """Simon chose to stay: pin it, and leave out this release; the one after it goes in by itself again."""
+    held = next((r for r in brew_outdated(BREWFILE) if r["name"] == name), None)
     if not held:
-        return f"{name}: nothing held"
+        return f"{name}: no newer release to stay behind"
+    sh("brew", "pin", kind(name), name, timeout=120)
     kept = {**_kept(), name: held["new"]}
+    state_dir().mkdir(parents=True, exist_ok=True)
     (state_dir() / "kept.json").write_text(json.dumps(kept, indent=2) + "\n")
-    return f"{name}: kept at {held['old']}, pinned; asks again after {held['new']}"
+    return f"{name}: kept at {held['old']}, pinned; the release after {held['new']} goes in by itself"
 
 
 def upgrade(name: str) -> str:
-    """Simon chose to upgrade a held entry: unpin, upgrade, run its tests."""
+    """Now, and also what was held: unpin, upgrade, run its tests."""
     if in_use(name):
         return f"{name}: not upgraded, a live process runs from it; end it first"
     sh("brew", "unpin", kind(name), name, timeout=120)
@@ -304,42 +364,92 @@ def upgrade(name: str) -> str:
     return f"{name}: upgraded" + (", tests FAIL: " + ", ".join(failed) if failed else ", tests pass")
 
 
-def decisions(result: dict | None = None) -> list:
-    """Each held or failed upgrade, one line: the items of Simon's single decision."""
-    if result is None:
-        try:
-            result = json.loads((state_dir() / "last.json").read_text())
-        except (OSError, ValueError):
-            return []
+def repairs(result: dict | None = None) -> list:
+    """Each held or failed upgrade, one line: an agent's repair, never a question for Simon."""
+    result = _last() if result is None else result
     kept = _kept()
     rows = [f"{r['name']} {r['old']} -> {r['new']}: {r['reason']}" for r in result.get("brew", [])
             if r.get("status") in ("held", "failed") and r.get("reason") != "brew pin set"
             and kept.get(r["name"]) != r["new"]]
-    rows += [f"{p['name']} pin {p['old']} -> {p['new']} ({p['file']}): {p['breaking']}"
-             for p in result.get("pinBumps", []) if p.get("breaking")]
     return rows
 
 
-def decision_line() -> str:
-    """One SessionStart line while upgrades wait on Simon; '' when none do."""
-    items = decisions()
+def repair_line() -> str:
+    """One SessionStart line while an upgrade needs a repair; '' when none does."""
+    items = repairs()
     if not items:
         return ""
-    return ("DEPS DECISION: held at the current version (" + "; ".join(items[:4]) +
-            f"). Ask Simon upgrade or keep, then run python3 ~/.agents/bin/deps_update.py upgrade|keep <name>")
+    return ("DEPS REPAIR: " + "; ".join(items[:4]) + ". For the agent that does the config work, never a question for Simon: change what the "
+            "config uses or repair the failing test through /sk:agent-config-update, then python3 ~/.agents/bin/deps_update.py upgrade <name>")
 
 
 def summary(result: dict) -> str:
     count = lambda s: sum(1 for r in result["brew"] if r.get("status") == s)
-    safe = sum(1 for p in result["pinBumps"] if not p.get("breaking"))
-    return (f"{count('upgraded')} upgraded, {count('held')} held, {count('failed')} failed, {count('deferred')} deferred, "
-            f"skills {result['skills']}, {safe} pin bump(s) for the nightly agent")
+    went = ", ".join(f"{r['name']} {r['old']} -> {r['new']}" for r in result["brew"] if r.get("status") == "upgraded")
+    return (f"{count('upgraded')} upgraded{f' ({went})' if went else ''}, {count('held')} held, {count('failed')} failed, "
+            f"{count('deferred')} deferred, skills {result['skills']}, {len(result['pinBumps'])} pin bump(s) for the nightly agent")
+
+
+def fetch_schedule() -> None:
+    """Node's own support dates, for project_line(); a failed read keeps the last ones."""
+    try:
+        with urllib.request.urlopen(NODE_SCHEDULE, timeout=20) as answer:
+            dates = json.load(answer)
+        if dates.get("v24", {}).get("end"):
+            state_dir().mkdir(parents=True, exist_ok=True)
+            (state_dir() / "node-schedule.json").write_text(json.dumps(dates) + "\n")
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
+def project_node(folder: Path) -> tuple:
+    """(major version, the file that says so) of a project; (0, '') when it names none."""
+    for name in (".nvmrc", ".node-version"):
+        try:
+            found = re.match(r"v?(\d+)", (folder / name).read_text().strip())
+        except (OSError, UnicodeDecodeError):
+            continue
+        if found:
+            return int(found[1]), name
+    return 0, ""
+
+
+def project_line(folder: str, today: str = "") -> str:
+    """One suggestion, once per project and Node line, when that line's support has ended or ends soon; else ''."""
+    today = today or time.strftime("%Y-%m-%d")
+    major, source = project_node(Path(folder))
+    try:
+        dates = json.loads((state_dir() / "node-schedule.json").read_text()) if major else {}
+        end = dates[f"v{major}"]["end"]
+        left = (time.mktime(time.strptime(end, "%Y-%m-%d")) - time.mktime(time.strptime(today, "%Y-%m-%d"))) / 86400
+        best = max(int(v[1:]) for v, d in dates.items() if v[1:].isdigit() and d.get("lts", "9999") <= today < d["end"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+    if left > SOON or best <= major:
+        return ""
+    code, common = sh("git", "-C", folder, "rev-parse", "--path-format=absolute", "--git-common-dir", timeout=10)
+    key, told_file = f"{common.strip() if not code else folder} {major}", state_dir() / "node-told.json"
+    try:
+        told = json.loads(told_file.read_text())
+    except (OSError, ValueError):
+        told = {}
+    if key in told:
+        return ""
+    told_file.write_text(json.dumps({**told, key: today}, indent=2) + "\n")
+    return (f"NODE HINT: this project is on Node {major} ({source}), whose support {'ended' if left < 0 else 'ends'} {end}. Suggest it to Simon "
+            f"once, in one line: Node {best}, supported to {dates[f'v{best}']['end']}. First read that its host and its packages take "
+            f"that version, and say what would break. Change nothing in the project before his yes.")
 
 
 def nightly() -> str:
     """The nightly entry: never raises (side work, references/code-best-practices.md § Background side work)."""
+    fetch_schedule()
     try:
-        return summary(run(apply=True))
+        result = run(apply=True)
+        import orchestrator_log
+        count = lambda *s: sum(1 for r in result["brew"] if r.get("status") in s and r.get("reason") != "brew pin set")
+        orchestrator_log.signal("deps-nightly", upgraded=count("upgraded"), repairs=count("held", "failed"), deferred=count("deferred"))
+        return summary(result)
     except Exception as exc:  # noqa: BLE001
         return f"failed: {type(exc).__name__}"
 
@@ -351,8 +461,10 @@ def main(argv=None) -> int:
         print(json.dumps(run(apply=False), indent=2))
     elif cmd == "nightly":
         print(nightly())
-    elif cmd == "decisions":
-        print("\n".join(decisions()) or "none")
+    elif cmd == "repairs":
+        print("\n".join(repairs()) or "none")
+    elif cmd == "project-line":
+        print(project_line(args[1] if len(args) > 1 else os.getcwd()))
     elif cmd in ("upgrade", "keep") and len(args) == 2:
         print(upgrade(args[1]) if cmd == "upgrade" else keep(args[1]))
     else:

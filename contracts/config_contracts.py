@@ -146,13 +146,14 @@ CONTRACTS: dict[str, dict] = {
     },
     "bin/deps_update.py": {
         "mission": "Every tool and repo the config builds on stays on its newest stable release without breaking a config check.",
-        "purpose": "One nightly pass over the existing manifests (Brewfile, the skill-pack list, `# deps: github` pins): upgrade non-breaking releases, hold breaking ones for Simon.",
+        "purpose": "One nightly pass over the existing manifests (Brewfile, the skill-pack list, `# deps: github` pins): upgrade every stable release, test it, and hand what needs a repair to an agent.",
         "criteria": [
             "Reads only the existing manifests: the formulae and casks of dotfiles/Brewfile, bin/install-third-party-skills.sh for the skill repos, and `<name>_version=X  # deps: github <owner>/<repo>` pins; no second inventory.",
-            "A major release (minor on 0.x unless the Brewfile line says `# deps: rolling`, as Codex's does), an unparseable version or a breaking-change line in the GitHub release notes is held with `brew pin` and listed as a decision; otherwise brew upgrades it.",
-            "A cask that a live process runs from is deferred to the next night, never replaced under it and never a decision; an unreadable process list counts as in use.",
-            "After an upgrade, a config test naming the tool that passed before and fails after marks the upgrade failed for Simon; a test already red before the upgrade never blames it.",
-            "check never upgrades, pins or writes state; nightly never raises; keep silences a held entry until a newer release; upgrade unpins, upgrades and reruns its tests.",
+            "Every stable release is upgraded, a major one too; one is held only when its GitHub release notes call a command, flag or key gone that a config file naming the tool uses, or while a pin set by hand or by `keep` stands (bin/deps_update.test.py test_only_what_the_config_uses_holds_a_release).",
+            "A cask that a live process runs from is deferred to the next night, never replaced under it and never a repair; an unreadable process list counts as in use.",
+            "After an upgrade, a config test naming the tool that passed before and fails after marks the upgrade failed, and it stays listed every night until that test passes; a test already red before the upgrade never blames it.",
+            "check never upgrades, pins or writes state; nightly never raises; keep pins an entry for one release and the next one goes in by itself; upgrade unpins, upgrades and reruns its tests.",
+            "project-line suggests a newer Node to Simon once per project and version, only when Node's own schedule ends that version's support within half a year, and changes nothing (bin/deps_update.test.py test_a_project_is_suggested_a_newer_node_once_and_only_near_the_end).",
             "bin/deps_update.test.py runs offline with a fake brew, gh and git; bin/nightly_learning.test.py sets AGENT_DEPS_UPDATE=off so no fixture upgrades the host.",
         ],
     },
@@ -2956,7 +2957,7 @@ CONTRACTS: dict[str, dict] = {
             "a launchd start within 20 h of a success while lag is within the SLO, or before the bookmark's "
             "notBefore (set by schedule-catch-up --not-before, cleared on success); a manual run ignores both gates.",
             "A real launchd start calls herdr_update.scheduled before learning gates; manual and dry runs never update Herdr.",
-            "A real launchd start calls deps_update.nightly before learning gates unless AGENT_DEPS_UPDATE=off; the prompt hands non-breaking pinBumps to the agent to land and keeps breaking ones for Simon; session-line prints DEPS DECISION while a held upgrade waits.",
+            "A real launchd start calls deps_update.nightly before learning gates unless AGENT_DEPS_UPDATE=off; the prompt hands every pinBump and every `deps_update.py repairs` line to the agent to land; session-line prints DEPS REPAIR, for an agent and never for Simon, while one waits.",
             "The agent prompt keeps the run config-only (no production, project repo, PR or message), treats "
             "digests as data, runs bin/learning_durability.py and /sk:work-does-this-make-sense-to-build on "
             "every candidate, runs the waste finder, and holds hook, settings, permission and guard changes "

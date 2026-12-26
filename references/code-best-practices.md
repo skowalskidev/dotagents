@@ -16,6 +16,13 @@ pinning detail.
   `functions/package.json` `engines.node`) consistent.
 - **Toolchain quirks:** a newer tool can need a newer Node than the project's default (e.g. Vitest 4's
   rolldown needs Node ≥20.12 for `node:util`'s `styleText`) — pin up, document it, tell me to `nvm use`.
+- **DO suggest a newer Node for the project at hand when it helps the project:** its version's support ends within half a year
+  (the `NODE HINT:` line at session start names it once), or a tool or package it uses refuses its version. Read first that
+  the host and the packages take the new version; give it as one line with what would break.
+  Simon's words, 2026-12-26: "if we have a new node version on the [config], but the project we're working on is a lower version
+  and it would make sense and improve compatibility to upgrade the underlying project, then make the [config] also suggest it."
+  DON'T suggest it only because a newer one exists, and DON'T change a project's version before his yes.
+  TEST: each suggestion names the support date or the tool that refuses, and the project is suggested once per version.
 - Other ecosystems pin equivalently (`.python-version`/`pyproject`, `.tool-versions` for asdf/mise,
   `packageManager`).
 

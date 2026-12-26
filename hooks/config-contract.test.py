@@ -570,8 +570,8 @@ CRITERIA: list[tuple[str, str]] = [
      "end-of-session learning reads due and score."),
     ("config-deps-stay-current",
      "The nightly run keeps every tool and repo the config builds on current through bin/deps_update.py: the existing "
-     "manifests only, non-breaking upgrades tested against a green baseline, major or breaking releases held as one "
-     "Simon decision, and offline fixtures that never upgrade the host."),
+     "manifests only, every stable release upgraded and tested against a green baseline, what the config still uses of a "
+     "removed part held as an agent's repair and never as a question for Simon, and offline fixtures that never upgrade the host."),
     ("observable-builds-and-maintained-mainstream-evidence",
      "Config and product capabilities require upfront criteria, current-head test evidence, isolated telemetry and armed real-use checks. Maintained mainstream evidence covers the full declared capability inventory. Rejecting a mainstream option requires a dated owner-supported material gap against a requested outcome."),
     ("config-changes-corroborate-local-records-and-practice",
