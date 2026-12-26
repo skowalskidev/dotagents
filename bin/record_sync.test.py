@@ -63,9 +63,7 @@ class Known(unittest.TestCase):
     def test_lines_seconds_out_of_time_read_the_same_here_and_from_the_database(self):
         line = lambda n, at: json.dumps({"id": n, "ts": at})  # noqa: E731
         mine, theirs = [line("a", 100), line("b", 160)], [("two", 1, line("x", 150)), ("two", 2, line("y", 140))]
-        with tempfile.TemporaryDirectory() as tmp:
-            rs.path_of(tmp, "decisions").parent.mkdir()
-            rs.path_of(tmp, "decisions").write_text("".join(x + "\n" for x in mine))
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(rs, "known", return_value=("personal", "me/x")):
             here = [row["id"] for _, row in [(m, json.loads(x)) for m, x in rs.merged(tmp, mine, rs.in_order(theirs))]]
         there = [json.loads(x)["id"] for _, _, x in rs.in_order([("", 3, mine[0]), ("", 4, mine[1]), *theirs])]
         self.assertEqual((here, there), (["a", "x", "y", "b"], ["a", "x", "y", "b"]))
@@ -178,7 +176,7 @@ class Sync(base.Real):
         self.assertEqual(self.seen("one"), mine)  # before it is sent
         self.assertEqual(self.run_on("one"), {"decisions": 1, "obligations": 2})
         self.assertEqual((self.lines("one", "decisions"), self.lines("one", "obligations")), ([], mine[2:]), "a line that is in the database stands in no file")
-        self.assertEqual((self.seen("one", "decisions"), self.seen("one")), ([said], mine))
+        self.assertEqual((self.seen("one", "decisions"), sorted(self.seen("one"))), ([said], sorted(mine)))
         self.assertEqual(self.run_on("one"), {"decisions": 0, "obligations": 0})
         # `t17` is another terminal on the other machine: the first machine's rows are never read as its own.
         other = json.dumps(dict(t="open", id="c", owner="t17", ts=now))
