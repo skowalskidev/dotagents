@@ -43,6 +43,26 @@ with mock.patch.object(nl.subprocess, "run", return_value=subprocess.CompletedPr
 nl.orchestrator_kpi = lambda: "stub"
 nl.day_kpi = lambda: "stub"
 nl.rules_kpi = lambda: "stub"  # the real one reads this host's chats and asks a model
+def real_night_line():
+    """Every reader the night line names is imported: run the real function on stand-ins that touch nothing."""
+    import types
+    names = {"blocked_work": ["line"], "config_db_move": ["nightly"], "config_db_setup": ["nightly"], "config_feed": ["days", "talk"],
+             "config_repair": ["nightly"], "item_sync": ["nightly"], "record_sync": ["nightly"]}
+    kept = {name: sys.modules.get(name) for name in names}
+    try:
+        for name, calls in names.items():
+            sys.modules[name] = types.SimpleNamespace(**{call: (lambda *a, said=f"{name}.{call}": said) for call in calls})
+        line = nl.database_backup()
+        missing = [f"{n}.{c}" for n, calls in names.items() for c in calls if f"{n}.{c}" not in line]
+        assert not missing, f"the night line lost {missing}: {line}"
+    finally:
+        for name, module in kept.items():
+            sys.modules.pop(name, None)
+            if module is not None:
+                sys.modules[name] = module
+
+
+real_night_line()
 nl.database_backup = lambda: "stub"  # the real one reaches the live databases
 real_refusals, nl.refusals = nl.refusals, lambda: "stub"  # the real one reads this host's event log
 FAILS = []

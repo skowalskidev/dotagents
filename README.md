@@ -605,7 +605,8 @@ These live **outside** this repo and are **not** committed. Prompt the user for 
   - Stripe CLI profiles in `~/.config/stripe/config.toml` (`stripe login --project-name=work-sandbox|work-prod`, plus a personal profile per that project's stripe route). Note `work-prod` grants FULL live keys — nothing mechanical makes it read-only. `[default]` is a work profile, so personal repos must always pin `--project-name=`; the guard enforces it.
   - **No secret store of this config's own.** Every local credential above is minted on demand from its connector's `auth.steps` and kept `chmod 600` outside this repo. Keys a project already keeps in its Supabase Vault are read in place through vault-pointer routes; nothing is restored from a vault, and nothing to recreate here beyond running those steps.
 
-- **Config database (optional, one per profile):** one browser sign-in to its Supabase account in `bin/config_db_setup.py setup`. The
+- **Config database (optional, one per profile):** one browser sign-in to its Supabase account in `bin/config_db_setup.py setup`. It needs
+  the [Supabase CLI](https://supabase.com/docs/guides/cli/getting-started): the Brewfile brings it on a Mac, the `.deb` of its latest release on Linux. The
   key, the owner's password and the agents' passwords stay in `~/.config/agents/config-db`. A new machine needs the same one sign-in.
   Steps: `references/config-database.md`.
 

@@ -958,6 +958,7 @@ def noticed_kpi() -> str:
 def database_backup() -> str:
     """Tonight's dump of each config database, before the learning can end the run (references/config-database.md)."""
     try:
+        import blocked_work
         import config_db_move
         import config_db_setup
         import config_feed
