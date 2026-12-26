@@ -54,7 +54,7 @@ class Known(unittest.TestCase):
             self.assertEqual([p.parent.name for p in rs.packs(new, "decisions")], [keep.slug(old)])
 
     def test_a_close_that_looks_like_a_key_goes_out_masked(self):
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(ob, "append_locked", side_effect=lambda root, row: row):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(rs, "save"):
             (Path(tmp) / ".context").mkdir()
             with mock.patch.object(rs, "is_shared", return_value=True), mock.patch.object(rs.db, "profile_here", return_value="personal"), \
                     mock.patch.object(rs.boundaries, "foreign_names", return_value=re.compile("acme-shop")), \
@@ -62,6 +62,17 @@ class Known(unittest.TestCase):
                 row = ob.store_add(Path(tmp), {"t": "close", "id": "a", "evidence": "built in acme-shop, token sk-ant-api03-" + "Ab3" * 12})
         self.assertFalse(rs.private(json.dumps(row)))
         self.assertIn("built", row["evidence"])
+        read = {"t": "product-check", "id": "p", "sha256": "ab" * 32, "query_sha256": "cd" * 32, "evidence": "broker:" + "ab" * 32}
+        self.assertEqual(rs.ending(Path(tmp), read), read)  # a receipt is compared letter by letter
+        with mock.patch.object(rs, "is_shared", return_value=True), mock.patch.object(rs.db, "profile_here", return_value="personal"), \
+                mock.patch.object(rs.boundaries, "foreign_names", return_value=re.compile("acme-shop")), \
+                mock.patch.object(rs.boundaries, "profiles", return_value={"personal": {"class": "personal"}}):
+            link = {"t": "close", "id": "a", "comment_url": "https://github.com/me/n/pull/123", "evidence": "https://github.com/me/n/pull/123 merged"}
+            self.assertEqual(rs.ending(Path(tmp), link), link)  # a whole link names its repository, and this one is his own
+            step = {"t": "product-delivery", "id": "p", "smokes": ["open the page of PR #123"]}
+            self.assertEqual(rs.ending(Path(tmp), step), step)
+            smoke = rs.ending(Path(tmp), {"t": "product-smoke", "id": "p", "evidence": "#123 is live", "lines": ["the page of #123"]})
+            self.assertEqual((smoke["evidence"], smoke["lines"]), ("[other work] is live", ["the page of #123"]))
 
     def test_lines_seconds_out_of_time_read_the_same_here_and_from_the_database(self):
         line = lambda n, at: json.dumps({"id": n, "ts": at})  # noqa: E731
@@ -336,6 +347,29 @@ class Sync(base.Real):
         line = lambda **row: json.dumps(row)  # noqa: E731
         opened, closed, other = line(t="open", id="a", ts=1), line(t="close", id="a", ts=2, evidence="password: hunter2"), line(t="open", id="b", ts=1)
         self.assertEqual(rs.staying([opened, closed, other], None), {opened, closed})
+        end = line(t="close", id="#123", ts=2, evidence="password: hunter2")
+        by_pr, later = line(t="open", id="w1", ts=1, pr="123"), line(t="open", id="w2", ts=3, pr="123")
+        self.assertEqual(rs.staying([by_pr, end, later, other], None), {by_pr, end})
+        seen = line(t="observe", id="s1", ts=2, offset=0, result="gone", evidence="password: hunter2")
+        fault = line(t="open", id="s1", ts=1, source="symptom", required=1, item="the page is white")
+        self.assertEqual(rs.staying([fault, seen, other], None), {fault, seen})
+        again = line(t="open", id="a", ts=3)
+        self.assertEqual(rs.staying([opened, closed, again], None), {closed})
+        self.assertEqual(rs.staying([opened, line(t="block", id="a", ts=2, reason="password: hunter2")], None), {line(t="block", id="a", ts=2, reason="password: hunter2")})
+        with mock.patch.object(rs.boundaries, "names_other", side_effect=lambda text, profile: "#123" in text):
+            self.assertFalse(rs.private(line(t="close", id="#123", ts=2, evidence="done"), "personal"))
+
+    def test_a_hold_that_stays_here_beats_an_order_moved_up_by_its_place(self):
+        root, day = self.sides["one"], "2026-12-20T10:00:"
+        with self.keyed(), self.reading("one"), mock.patch.object(rs, "private", side_effect=lambda line, profile=None: '"d2"' in line):
+            self.assertEqual(rs.fetch(root), "")
+            self.order(root, "d9", "merge", "9", day + "50+00:00")
+            rs.run(root, "personal")
+            self.order(root, "d1", "merge", "5", day + "20+00:00")
+            self.order(root, "d2", "hold", "5", day + "30+00:00")
+            self.assertNotIn(self.states(root)["d1"], ("pending", "queued"))
+            rs.run(root, "personal")
+            self.assertNotIn(self.states(root)["d1"], ("pending", "queued"))
 
     def test_a_record_that_was_never_read_is_not_an_empty_record(self):
         with self.reading("one"), contextlib.redirect_stderr(io.StringIO()):
