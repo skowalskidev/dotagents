@@ -14,6 +14,7 @@ from pathlib import Path
 import stat
 import tempfile
 import unittest
+import urllib.error
 from unittest.mock import patch
 
 SOURCE = Path(__file__).with_name('connector_registry.py')
@@ -373,7 +374,7 @@ class RegistryTests(unittest.TestCase):
 
     def test_vault_read_errors_carry_neither_token_nor_value(self):
         def missing(request, timeout):
-            raise reg.urllib.error.HTTPError(request.full_url, 401, 'Unauthorized', {}, None)
+            raise urllib.error.HTTPError(request.full_url, 401, 'Unauthorized', {}, None)
         secret = {'store': 'vault', 'via': 'a/b', 'project': 'p', 'name': 'n', 'env': 'N'}
         with self.assertRaises(reg.RegistryError) as caught:
             reg.read_vault(secret, 'mgmt-token-must-not-print', opener=missing)

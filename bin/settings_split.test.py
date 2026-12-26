@@ -55,6 +55,15 @@ with tempfile.TemporaryDirectory() as d:
     problem = ss.activate(live)
     behind = subprocess.run(["git", "rev-list", "--count", "HEAD..@{upstream}"], cwd=live, capture_output=True, text=True).stdout.strip()
     check(problem == "" and behind == "0", f"activate: problem={problem!r} behind={behind}")
+    # The session start repairs the links itself; the activation after it does so again only when commits came in (26 Dec 2026).
+    (live / "bin").mkdir()
+    (live / "bin/agents-link.sh").write_text('echo x >> "$AGENT_HOME/../repairs"\n')
+    repairs = lambda: len((d / "repairs").read_text().split()) if (d / "repairs").exists() else 0  # noqa: E731
+    check(ss.activate(live, links_done=True) == "" and repairs() == 0, "links repaired twice in one session start")
+    check(ss.activate(live) == "" and repairs() == 1, "an activation by itself must repair the links")
+    (other / "notes.md").write_text("newer\n"); sh(other, "git", "commit", "-qam", "more"); sh(other, "git", "push", "-q", "origin", "HEAD:main")
+    sh(live, "git", "fetch", "-q")
+    check(ss.activate(live, links_done=True) == "" and repairs() == 2, "commits that came in must be followed by a link repair")
     data = json.loads((live / "settings.json").read_text()); data["model"] = "changed"
     (live / "settings.json").write_text(json.dumps(data, indent=2) + "\n")
     moved, blockers = ss.split(live, machine)

@@ -79,8 +79,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 if str(Path(__file__).resolve().parent) not in sys.path:
@@ -1851,6 +1849,8 @@ def read_vault(secret, token, opener=None):
     label = ', '.join(json.dumps(name) for name, _ in pairs)
     query = ('select name, decrypted_secret from vault.decrypted_secrets where name in (' +
              ', '.join(sql_literal(name) for name, _ in pairs) + ')')
+    import urllib.error  # only here: it loads ssl, over half of what a hook waited for this module on every command (2026-12-26)
+    import urllib.request
     request = urllib.request.Request(
         VAULT_API + secret['project'] + '/database/query', method='POST',
         data=json.dumps({'query': query}).encode(),

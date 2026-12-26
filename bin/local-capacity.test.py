@@ -1206,6 +1206,29 @@ sys.exit(result.returncode)
                 release.assert_called_once()
                 sleep.assert_not_called()
 
+    def test_status_asks_the_slow_programs_together_and_each_once(self):
+        """26 Dec 2026: one after another they were 1.2 s of every session start, `docker ps` three times."""
+        started, begun = [], threading.Barrier(4, timeout=5)
+
+        def run(args, **_):
+            started.append(tuple(args))
+            begun.wait()  # passes only when all four run at the same time
+            return mock.Mock(returncode=0, stdout='{"devices": {}}' if "simctl" in args else "1 0 0.0 00:01 x" if args[0] == "/bin/ps" else "")
+        env = {k: v for k, v in os.environ.items() if k not in ("LOCAL_CAPACITY_OFFLINE", "LOCAL_CAPACITY_PROBE_SOCKET")}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(gate.subprocess, "run", side_effect=run), \
+             mock.patch.object(gate, "HOST_FIXTURE", None), mock.patch.object(gate, "SIMCTL_FIXTURE", None), \
+             mock.patch.object(gate.host_platform, "has", return_value=True):
+            try:
+                gate.start_status_reads()
+                self.assertEqual(gate.probe_devices(), {})
+                self.assertEqual(gate.process_table(), [(1, 0, 0.0, 1, "x")])
+                for _ in range(3):
+                    self.assertEqual(gate.docker_json_lines(["ps", "--format", "{{json .}}"]), "")
+                self.assertEqual(len(started), 4)
+                self.assertNotIn(gate.SIMCTL_LIST, gate.EARLY, "a second simulator read is a fresh one")
+            finally:
+                gate.EARLY.clear()
+
     def test_status_external_probes_do_not_hold_the_state_lock(self):
         gate.acquire(self.root, "mine", os.getpid(), None)
         checked = []
@@ -1461,6 +1484,7 @@ class StartingThreadTests(unittest.TestCase):
         self.assertIsNone(gate.read_state(self.root))
 
     def test_nobody_else_is_watched(self):
+        gate.outlive_starting_thread()  # drops the request of who runs this test: Ubuntu's `timeout` makes one too
         self.assertIsNone(gate.outlive_starting_thread())
         self.assertFalse(gate.starter_gone(None))
         self.assertFalse(gate.starter_gone(os.getppid()))
@@ -4089,6 +4113,12 @@ esac
         neighbor.mkdir()
         for cwd in (self.base, neighbor):
             self.assertFalse(gate.session_owns_workspace(str(self.nested), [str(cwd)]))
+        (self.base / ".git").mkdir()  # empty, as one that was left in /tmp: Git sees no repository there
+        for cwd in (self.base, neighbor):
+            self.assertFalse(gate.session_owns_workspace(str(self.nested), [str(cwd)]))
+        (self.base / ".git/HEAD").write_text("damaged")  # a repository that cannot be read stays unknown, never unowned
+        with self.assertRaisesRegex(gate.GateError, "ownership probe failed"):
+            gate.session_owns_workspace(str(self.nested), [str(self.base)])
 
     def test_symlinked_parent_resolves_to_the_same_nested_ownership(self):
         alias = self.base / "alias"

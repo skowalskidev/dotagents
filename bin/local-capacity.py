@@ -690,6 +690,37 @@ def require_simulator_host():
         raise GateError(host_platform.reason("ios-simulator") + "; continue web checks here and hand native stages to a Mac host")
 
 
+# `status` asks four slow programs. Started one after another they were 1.2 s of every session start (2026-12-26), so it
+# starts them together and each reader below takes its answer here. Admission reads each one fresh, as ever.
+EARLY = {}
+SIMCTL_LIST = ("/usr/bin/xcrun", "simctl", "list", "devices", "--json")
+PROCESS_LIST = ("/bin/ps", "-axo", "pid=,ppid=,pcpu=,etime=,command=")
+DOCKER_LISTS = (("ps", "--format", "{{json .}}"), ("info", "--format", "{{.MemTotal}}"))
+
+
+def host_read(args, runner=None, **kwargs):
+    """The answer `status` already asked for, else a fresh run. The simulator and process lists serve one reader each:
+    releasing a dead lease can shut a simulator down, and what is read after that must see it."""
+    key = tuple(args)
+    early = EARLY.get(key) if key[0] == "docker" else EARLY.pop(key, None)
+    return early.result() if early else (runner or subprocess.run)(list(args), capture_output=True, text=True, check=False, **kwargs)
+
+
+def start_status_reads():
+    if SIMCTL_FIXTURE is not None or HOST_FIXTURE is not None:
+        return
+    from concurrent.futures import ThreadPoolExecutor
+    pool = ThreadPoolExecutor(4)
+    wanted = [(PROCESS_LIST, capacity_probe, 5)]
+    if host_platform.has("ios-simulator"):
+        wanted.append((SIMCTL_LIST, subprocess.run, 5))
+    if not os.environ.get("LOCAL_CAPACITY_OFFLINE"):
+        wanted += [(("docker", *args), subprocess.run, 10) for args in DOCKER_LISTS]
+    for args, runner, timeout in wanted:
+        EARLY[args] = pool.submit(runner, list(args), capture_output=True, text=True, timeout=timeout, check=False)
+    pool.shutdown(wait=False)
+
+
 def probe_devices():
     # Generic web/build admission also reads simulator pressure. A host without the
     # capability has no local iOS devices; it must never run a macOS-only probe.
@@ -699,8 +730,7 @@ def probe_devices():
         if SIMCTL_FIXTURE is not None:
             data = json.loads(SIMCTL_FIXTURE.read_text())
         else:
-            result = subprocess.run(["/usr/bin/xcrun", "simctl", "list", "devices", "--json"],
-                                    capture_output=True, text=True, timeout=5, check=False)
+            result = host_read(SIMCTL_LIST, timeout=5)
             if result.returncode:
                 raise ValueError("simctl failed")
             data = json.loads(result.stdout)
@@ -1507,8 +1537,7 @@ def process_table():
     try:
         text = host_fixture("ps", "")
         if text is None:
-            result = capacity_probe(["/bin/ps", "-axo", "pid=,ppid=,pcpu=,etime=,command="],
-                                    capture_output=True, text=True, timeout=5, check=False)
+            result = host_read(PROCESS_LIST, capacity_probe, timeout=5)
             if result.returncode:
                 raise ValueError("ps failed")
             text = result.stdout
@@ -1611,7 +1640,7 @@ def watchdog_lines(root, snapshot=None):
 def docker_json_lines(args):
     if os.environ.get("LOCAL_CAPACITY_OFFLINE"):
         raise FileNotFoundError("offline test run: no docker CLI")  # reads as "no docker": nothing observed
-    result = subprocess.run(["docker", *args], capture_output=True, text=True, timeout=10, check=False)
+    result = host_read(["docker", *args], timeout=10)
     if result.returncode:
         raise ValueError("docker %s failed" % args[0])
     return result.stdout
@@ -3584,6 +3613,7 @@ def main(argv=None):
                 raise GateError("host fixture must be inside the explicit test root")
             HOST_FIXTURE = candidate
         if args.action == "status":
+            start_status_reads()
             reap_dead_leases(root)
             snapshot = report_snapshot(root)
             states, priority = snapshot["states"], snapshot["priority"]
@@ -3712,6 +3742,8 @@ def main(argv=None):
     except GateError as exc:
         print(str(exc), file=sys.stderr)
         return 1
+    finally:
+        EARLY.clear()
 
 
 if __name__ == "__main__":

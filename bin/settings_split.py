@@ -126,8 +126,9 @@ def landed_edit(repo=REPO):
     return text
 
 
-def activate(repo=REPO):
-    """'' when live main equals its upstream after a fast-forward and the link repair, else the blocker."""
+def activate(repo=REPO, links_done=False):
+    """'' when live main equals its upstream after a fast-forward and the link repair, else the blocker.
+    links_done: the caller has just repaired the links, so only a fast-forward here asks for it again."""
     repo = Path(repo)
     if git(repo, "symbolic-ref", "--short", "HEAD").stdout.strip() != "main":
         return f"{repo} is not on main; fix: git -C {repo} switch main"
@@ -149,7 +150,7 @@ def activate(repo=REPO):
                         f"fix: git -C {repo} merge origin/main, then push yours")
             return f"fast-forward of {repo} failed: {ff.stderr.strip()}"
     link = repo / "bin" / "agents-link.sh"
-    if link.exists():
+    if link.exists() and not (links_done and behind == "0"):
         r = subprocess.run(["bash", str(link), "repair"], capture_output=True, text=True,
                            env=dict(os.environ, AGENT_HOME=str(repo)))
         if r.returncode:
@@ -321,6 +322,7 @@ def main(argv):
     ap.add_argument("machine", nargs="?", default="", help="stop-cleanup: the machine to tell")
     ap.add_argument("--repo", default=str(REPO))
     ap.add_argument("--no-fetch", action="store_true", help="session-start without the fetch (the caller runs `fetch` in the background)")
+    ap.add_argument("--links-done", action="store_true", help="session-start right after agents-link.sh repair: repair again only when commits came in")
     a = ap.parse_args(argv)
     if a.action == "version":
         print(version(a.repo))
@@ -365,7 +367,7 @@ def main(argv):
     for line in blockers:
         print("BLOCKER (fix first): " + line)
     if not blockers:
-        problem = activate(a.repo)
+        problem = activate(a.repo, links_done=a.links_done)
         if problem:
             print("BLOCKER (fix first): " + problem)
     after = version(a.repo)

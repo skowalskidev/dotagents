@@ -19,7 +19,11 @@ REPO="$HOME/.agents"
 # shows its last finished result, marked with its time, and finishes for the next start.
 READS="$REPO/state/session-start"
 START_BUDGET_S="${AGENT_START_BUDGET_S:-6}"
+# The reads that only inform get half of it; the update of this checkout keeps it all. On a busy Mac each start used the
+# whole budget for lines it then showed from the last result anyway (2026-12-26: 6.1 s of waiting at every start).
+INFORM_BUDGET_S="${AGENT_START_BUDGET_S:-3}"
 mkdir -p "$READS" 2>/dev/null
+find "$READS" -name 'subscriptions.txt.*' -mmin +60 -delete 2>/dev/null  # left by a check that was killed
 find "$READS" -name '*.lock' -mmin +10 -exec rmdir {} + 2>/dev/null  # left by a read that was killed
 # start_read NAME COMMAND...: the lock marks a running read, so starts close together share one.
 start_read() {
@@ -28,9 +32,10 @@ start_read() {
   ( "$@" >"$READS/$name.new"; mv -f "$READS/$name.new" "$READS/$name.txt"; rmdir "$READS/$name.lock" ) </dev/null >/dev/null 2>&1 &
 }
 wait_reads() {
-  local name
+  local name budget
   for name in "$@"; do
-    while [ -d "$READS/$name.lock" ] && [ "$SECONDS" -lt "$START_BUDGET_S" ]; do sleep 0.1; done
+    budget="$INFORM_BUDGET_S"; [ "$name" != activate ] || budget="$START_BUDGET_S"
+    while [ -d "$READS/$name.lock" ] && [ "$SECONDS" -lt "$budget" ]; do sleep 0.1; done
   done
 }
 # last_read NAME [FILTER]: the newest finished result, marked when this start's own read is still running.
@@ -56,7 +61,7 @@ activate_read() {
   local out
   out="$(bash "$REPO/bin/agents-link.sh" repair 2>&1)"
   [ -n "$out" ] && printf 'LINKS REPAIRED (bin/agents-link.sh):\n%s\n\n' "$out"
-  out="$(python3 "$REPO/bin/settings_split.py" session-start --no-fetch --repo "$REPO" 2>&1)"
+  out="$(python3 "$REPO/bin/settings_split.py" session-start --no-fetch --links-done --repo "$REPO" 2>&1)"
   [ -n "$out" ] && printf '%s\n' "CONFIG ACTIVATION (bin/settings_split.py; a BLOCKER line is fixed first, before any other config work,
 by this session: rules/config-repo.md):
 $out"
@@ -218,6 +223,10 @@ ${activation}"
 [ -n "$repo" ] && msg="${msg}
 
 ${repo}"
+
+# How long this start waited, one row, in the background: the wait grew from 1 to 3 s with nobody seeing it (2026-12-26).
+( python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import orchestrator_log as log; log.signal("session-start", seconds=int(sys.argv[2]))' \
+    "$REPO/bin" "$SECONDS" & ) </dev/null >/dev/null 2>&1
 
 if command -v jq >/dev/null 2>&1; then
   jq -cn --arg c "$msg" '{hookSpecificOutput:{hookEventName:"SessionStart",additionalContext:$c}}'
