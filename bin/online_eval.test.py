@@ -117,8 +117,11 @@ class Case(unittest.TestCase):
         return {i: o for i, o in obligations.store_state(self.config)[0].items() if i.startswith("rule-miss-")}
 
     def read(self, day, verdicts=None, ok=True):
-        """One night's counts written as that day's reading, then the rows decided. A verdict is (yes, no[, not read])."""
-        counts = {q: {"yes": c[0], "no": c[1], "unread": (c + (0,))[2], "of": c[0] + c[1] + (c + (0,))[2]} for q, c in (verdicts or {}).items()}
+        """One night's counts written as that day's reading, then the rows decided. A verdict is (yes, no[, not read[, in doubt]])."""
+        counts = {}
+        for q, given in (verdicts or {}).items():
+            yes, no, unread, doubt = (given + (0, 0))[:4]
+            counts[q] = {"yes": yes, "no": no, "unread": unread, "doubt": doubt, "of": yes + no + unread}
         online_eval.keep(dict(at=NIGHT, day=day, dry=False, ok=ok, answered=1, counts=counts))
         return online_eval.decide(day, online_eval.day_start(day) + DAY, self.config)
 
@@ -169,7 +172,7 @@ class Reading(Case):
         for quote in ("this was never said by anyone", "", "run"):
             row = online_eval.run(model=answering({"first-lines-answer": "no"}, quote=quote), now=NIGHT, dry=True)
             self.assertEqual((row["no"], row["yes"], row["thrown"], row["unread"]), (0, 0, 1, 1), quote)
-            self.assertEqual(row["counts"]["first-lines-answer"], {"yes": 0, "no": 0, "unread": 1, "of": 1})
+            self.assertEqual(row["counts"]["first-lines-answer"], {"yes": 0, "no": 0, "unread": 1, "doubt": 1, "of": 1})
         row = online_eval.run(model=answering({"first-lines-answer": "no"}, quote="The  QUARTZ lantern\nis renamed."), now=NIGHT, dry=True)
         self.assertEqual((row["thrown"], row["counts"]["first-lines-answer"]["no"]), (0, 1))  # case and spacing aside
 
@@ -187,7 +190,8 @@ class Reading(Case):
             return got, meta
 
         row = online_eval.run(model=both, now=NIGHT, dry=True)
-        self.assertEqual((row["yes"], row["no"], row["counts"]["first-lines-answer"]["unread"]), (0, 0, 1))
+        first = row["counts"]["first-lines-answer"]
+        self.assertEqual((row["yes"], row["no"], first["unread"], first["doubt"]), (0, 0, 1, 1))
 
     def test_missing_answers_count_as_not_read_and_a_short_batch_is_asked_once_more(self):
         self.chat()
@@ -241,8 +245,32 @@ class Reading(Case):
         self.assertNotIn("app login page", "".join(seen))
         with mock.patch.object(boundaries, "origin", return_value=""):  # no folder says whose it is
             row = online_eval.run(model=mock.Mock(side_effect=AssertionError("no call")), now=NIGHT)
-        self.assertEqual(row["answered"], 0)
-        self.assertIn("names no profile", row["error"])
+        self.assertEqual((row["excerpts"], row["dropped"]), (0, 2))
+        self.assertIn("2 excerpts left out, no single login", online_eval.line(row))
+
+    def test_the_folder_of_the_message_itself_picks_the_login(self):
+        """A chat that began in the config folder and moved to a work folder sent work text to the personal login."""
+        self.project()
+        t = online_eval.day_start("2026-03-10") + 12 * 3600
+        there = {"cwd": str(self.app)}
+        self.write(self.chats / "moved.jsonl", user(t, "tidy the config notes please"), agent(t + 10, REPLY),
+                   {**user(t + 100, "now check the billing screen"), **there}, {**agent(t + 110, REPLY), **there})
+        got = online_eval.sample_day("2026-03-10", 40, [str(self.app), str(self.config)], NIGHT)
+        where = {word: (e["login"], e["config"]) for e in got for word in ("config notes", "billing screen") if word in e["shown"]}
+        self.assertEqual(where, {"config notes": ("personal", True), "billing screen": ("work", False)})
+
+    def test_an_excerpt_of_two_profiles_or_of_none_is_left_out_and_counted(self):
+        self.project()
+        t = online_eval.day_start("2026-03-10") + 12 * 3600
+        self.write(self.chats / "mixed.jsonl", user(t, "compare both folders please"), agent(t + 5, "Looking.", end=False),
+                   {**agent(t + 10, REPLY), "cwd": str(self.app)})
+        self.write(self.chats / "lost.jsonl", {**user(t, "look at the other place"), "cwd": "/somewhere/else"}, agent(t + 10, REPLY))
+        seen = []
+        row = online_eval.run(model=answering({"first-lines-answer": "yes"}, seen=seen), now=NIGHT)
+        self.assertEqual((row["excerpts"], row["dropped"], row["ok"]), (1, 2, True))
+        self.assertIn("2 excerpts left out", online_eval.line(row))
+        for words in ("compare both folders", "other place"):
+            self.assertNotIn(words, "".join(seen))
 
     def test_only_a_finished_worker_of_that_day_is_read(self):
         self.worker("done")
@@ -409,6 +437,45 @@ class Rows(Case):
         self.assertEqual(self.read("2026-03-06", {"first-lines-answer": (200, 0)}, ok=False)[1], [])
         self.assertEqual(self.read("2026-03-07", {"first-lines-answer": (10, 0)})[1], [self.ROWID])
         self.assertEqual(self.rows()[self.ROWID]["state"], "closed")
+
+    def test_an_unquoted_no_keeps_its_row_open(self):
+        self.open_row()
+        for day in ("2026-03-03", "2026-03-04"):
+            self.assertEqual(self.read(day, {"first-lines-answer": (8, 0, 2, 2)})[1], [], day)
+        self.assertEqual(self.read("2026-03-05", {"first-lines-answer": (10, 0)})[1], [])  # one clean night since
+        self.assertEqual(self.read("2026-03-06", {"first-lines-answer": (10, 0)})[1], [self.ROWID])
+
+    def test_an_unquoted_no_starts_the_thirty_days_again(self):
+        self.open_row()
+        self.read("2026-03-20", {"first-lines-answer": (0, 0, 1, 1)})
+        for day in ("2026-04-01", "2026-04-18"):
+            self.assertEqual(self.read(day, {})[1], [], day)
+        self.assertEqual(self.read("2026-04-19", {})[1], [self.ROWID])
+
+    def test_a_night_without_answers_of_its_own_decides_nothing(self):
+        for day in ("2026-03-01", "2026-03-02"):
+            counts = {"first-lines-answer": {"yes": 3, "no": 3, "of": 6}}
+            online_eval.keep(dict(at=NIGHT, day=day, dry=False, ok=True, answered=1, counts=counts))
+        self.assertEqual(self.read("2026-03-03", {}), ([], []))
+        self.assertEqual(online_eval.decide("2026-03-20", NIGHT, self.config), ([], []))  # no reading at all that day
+
+    def test_a_blocked_row_is_still_live(self):
+        self.open_row()
+        obligations.store_add(self.config, dict(t="block", id=self.ROWID, ts=online_eval.day_start("2026-03-03"), evidence="waits"))
+        for day in ("2026-03-04", "2026-03-05"):
+            self.assertEqual(self.read(day, {"first-lines-answer": self.BAD}), ([], []), day)
+        self.assertEqual(self.rows()[self.ROWID]["state"], "blocked")
+        self.read("2026-03-06", {"first-lines-answer": (200, 0)})
+        self.assertEqual(self.read("2026-03-07", {"first-lines-answer": (200, 0)})[1], [self.ROWID])
+
+    def test_a_closing_frees_its_place_the_same_night(self):
+        ids = sorted(["pick-has-numbers", "newest-word-wins", "short-and-plain", "claim-was-looked-at", "first-lines-answer", "root-cause-named"],
+                     key=lambda i: (next(q["kpi"] for q in online_eval.questions() if q["id"] == i), f"rule-miss-{i}"))
+        kept, last = ids[0], ids[-1]
+        self.read("2026-03-01", {q: self.BAD for q in ids})
+        self.assertEqual(len(self.read("2026-03-02", {q: self.BAD for q in ids})[0]), 5)
+        self.assertEqual(self.read("2026-03-03", {kept: self.GOOD, last: self.BAD}), ([], []))  # all five places taken
+        self.assertEqual(self.read("2026-03-04", {kept: self.GOOD, last: self.BAD}), ([f"rule-miss-{last}"], [f"rule-miss-{kept}"]))
 
     def test_a_kept_rule_that_is_seldom_asked_closes_after_ten_answers(self):
         self.open_row()

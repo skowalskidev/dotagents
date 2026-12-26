@@ -4392,8 +4392,10 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "At most 40 excerpts a day, spread over chats, cut to size with secrets removed; a reply ends at the next prompt, and another agent's message is never read as his (bin/online_eval.test.py Reading).",
             "A call holds at most 8 questions of one theme, one kind of work and one login; config chats and project chats never share it, and a login that cannot be held reads nothing (bin/online_eval.test.py Reading).",
+            "The login comes from the folder of each row of an excerpt; one with two profiles or none is left out and counted (bin/online_eval.test.py Reading).",
             "A missing answer, two answers for one pair and a \"no\" without its quote count as not read, never as kept; a night missing more than 1 in 10 is not ok and closes no row (bin/online_eval.test.py Reading).",
             "A row opens on two runs of nights that share no day, each under 80% with 5 answers; it closes on two over 90%, on 10 kept answers or 30 days without a miss; at most 5 are open, the worst by KPI order first (bin/online_eval.test.py Rows).",
+            "A \"no\" that did not count closes nothing: its question's closing starts again after that night (bin/online_eval.test.py test_an_unquoted_no_keeps_its_row_open).",
             "A reading that died half way is read once more, then written as unread (bin/online_eval.test.py test_a_day_that_dies_twice_is_given_up_and_written_as_unread).",
             "Records stay in state/online-eval with mode 600; rows and telemetry hold counts and the question, never text from a chat (bin/online_eval.test.py Public).",
             "The nightly run starts it and goes on when it crashes; it refuses nothing, messages no chat and runs on the subscription only (bin/online_eval.test.py Nightly).",

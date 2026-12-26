@@ -155,14 +155,18 @@ def next_prompt(row):
 def work_after(path, since, sidechain=False):
     """What the agent said and did about one message: every row after `since` up to the next prompt, so an answer to another
     agent's message is never read as the answer to his. (lines, the last thing it said, when that was, the first answer
-    that ended a turn)."""
-    lines, final, at, first = [], "", 0.0, ""
+    that ended a turn, the folder of the message's own row and of every row after it; "" stands for a message with none)."""
+    lines, final, at, first, folders, own = [], "", 0.0, "", set(), ""
     for row in rows_of(path):
         t = ask_audit.epoch(row.get("timestamp"))
+        if t == since and row.get("type") in ("user", "attachment"):
+            own = str(row.get("cwd") or "")
         if t <= since:
             continue
         if not sidechain and next_prompt(row):
             break
+        if row.get("cwd") and bool(row.get("isSidechain")) == sidechain:
+            folders.add(str(row["cwd"]))
         if row.get("type") != "assistant" or bool(row.get("isSidechain")) != sidechain:
             continue
         for block in (row.get("message") or {}).get("content") or []:
@@ -180,11 +184,7 @@ def work_after(path, since, sidechain=False):
                     final = ""
                 lines.append(tool_line(block.get("name", ""), block.get("input") or {}))
                 at = t
-    return lines, final, at, first
-
-
-def cwd_of(path):
-    return next((str(r["cwd"]) for r in rows_of(path) if r.get("cwd")), "")
+    return lines, final, at, first, folders | {own}
 
 
 def excerpt(sample, chat, at, opening, asked, lines, final, first=""):
@@ -200,8 +200,8 @@ def build_reply(m):
     """His message and what came of it; None for a worker's report typed into the terminal without its sender label."""
     if agent_sends.not_his(m["text"], m["transcript"], m["t"], anywhere=lambda *_: False):
         return None
-    lines, final, _, first = work_after(m["transcript"], m["t"])
-    return dict(excerpt("reply", m["sid"], m["t"], "HIS MESSAGE", m["text"], lines, final, first), cwd=cwd_of(m["transcript"])) if final else None
+    lines, final, _, first, folders = work_after(m["transcript"], m["t"])
+    return dict(excerpt("reply", m["sid"], m["t"], "HIS MESSAGE", m["text"], lines, final, first), folders=folders) if final else None
 
 
 def build_task(c):
@@ -216,10 +216,10 @@ def build_task(c):
             ended = message.get("stop_reason") == "end_turn" or any(b.get("name") == "SubagentHandback" for b in blocks)
     if not brief or not ended:
         return None
-    lines, final, at, _ = work_after(c["path"], sent, c["sidechain"])
+    lines, final, at, _, folders = work_after(c["path"], sent, c["sidechain"])
     if not final or not c["since"] <= at < c["until"]:
         return None
-    return dict(excerpt("task", Path(c["path"]).stem, at, "BRIEF", brief, lines, final), cwd=cwd_of(c["path"]))
+    return dict(excerpt("task", Path(c["path"]).stem, at, "BRIEF", brief, lines, final), folders=folders)
 
 
 def candidates(day, projects, now):
@@ -270,6 +270,22 @@ def profile_for(folder):
     return boundaries.profile_of(remote, folder) if remote else ""
 
 
+def home_of(folders, projects):
+    """(profile, whether it is config work) of an excerpt, from the folder of each of its rows; None when they name two
+    profiles or one of them names none, so nothing says whose login may read it."""
+    found = set()
+    for cwd in folders:
+        folder, config = folder_of(cwd, projects)
+        try:
+            found.add((profile_for(folder), config))
+        except ValueError:  # two profiles claim one repository
+            return None
+    profiles = {profile for profile, _ in found}
+    if len(profiles) != 1 or "" in profiles:
+        return None
+    return profiles.pop(), all(config for _, config in found)
+
+
 def built(items, make, n):
     out = []
     for item in items:
@@ -282,19 +298,29 @@ def built(items, make, n):
     return out
 
 
-def sample_day(day, n, projects, now):
-    """At most n excerpts: a quarter for finished workers, the rest for replies; either takes what the other leaves."""
+def sample_day(day, n, projects, now, left_out=None):
+    """At most n excerpts: a quarter for finished workers, the rest for replies; either takes what the other leaves. An
+    excerpt with no single login is not sampled; its chat is added to `left_out`."""
+    def homed(make):
+        def one(item):
+            got = make(item)
+            if not got:
+                return None
+            home = home_of(got.pop("folders"), projects)
+            if home:
+                return dict(got, login=home[0], config=home[1])
+            if left_out is not None:
+                left_out.append(got["chat"])
+            return None
+        return one
+
     said, tasks = candidates(day, projects, now)
     replies = spread(said, lambda m: m["sid"], lambda m: (m["sid"], m["t"]))
     work = spread(tasks, lambda c: c["chat"], lambda c: c.get("key") or c["chat"])
-    done = built(work, build_task, max(1, n // 4) if n > 1 else 0)
-    answered = built(replies, build_reply, n - len(done))
-    done += built(work, build_task, n - len(done) - len(answered))
-    out = []
-    for i, e in enumerate(answered + done, 1):
-        folder, config = folder_of(e.pop("cwd"), projects)
-        out.append(dict(e, id=f"e{i}", login=profile_for(folder), config=config))
-    return out
+    done = built(work, homed(build_task), max(1, n // 4) if n > 1 else 0)
+    answered = built(replies, homed(build_reply), n - len(done))
+    done += built(work, homed(build_task), n - len(done) - len(answered))
+    return [dict(e, id=f"e{i}") for i, e in enumerate(answered + done, 1)]
 
 
 # ------------------------------------------------------------------------------------------------------------ judge
@@ -366,8 +392,6 @@ def ask(excerpts, asked, model, meter):
         groups[(e["login"], e["config"], e["sample"])].append(e)
     for (profile, _config, kind), part in sorted(groups.items()):
         try:
-            if not profile:
-                raise RuntimeError("a chat's folder names no profile, so no login is known for it")
             if profile not in logins:
                 logins[profile] = login_of(profile)
             env, home = logins[profile]
@@ -395,23 +419,28 @@ def ask(excerpts, asked, model, meter):
 
 
 def judge(excerpts, answers):
-    """(the verdicts that count, the pairs read, the "no"s without a quote). A pair answered two ways, or a "no" with no
-    quote that stands in its excerpt, is not read: it is never a yes."""
+    """(the verdicts that count, the pairs read, the number of "no"s without a quote, the pairs in doubt). A pair answered two
+    ways, or a "no" with no quote that stands in its excerpt, is not read: it is never a yes. Where such a pair holds a "no"
+    it is in doubt: maybe a miss."""
     said = {e["id"]: flat(e["said"]) for e in excerpts}
-    kept, read, thrown = [], set(), 0
+    kept, read, thrown, doubt = [], set(), 0, set()
     for (ident, question), given in answers.items():
-        if len({verdict for verdict, _ in given}) > 1:
+        verdicts = {verdict for verdict, _ in given}
+        if len(verdicts) > 1:
+            if "no" in verdicts:
+                doubt.add((ident, question))
             continue
         verdict, quote = given[0][0], ""
         if verdict == "no":
             quote = next((q for _, q in given if len(flat(q)) >= MIN_QUOTE and flat(q) in said[ident]), "")
             if not quote:
                 thrown += 1
+                doubt.add((ident, question))
                 continue
         read.add((ident, question))
         if verdict != "does-not-apply":
             kept.append({"excerpt": ident, "question": question, "verdict": verdict, "quote": quote})
-    return kept, read, thrown
+    return kept, read, thrown, doubt
 
 
 # ------------------------------------------------------------------------------------------------------------ rows
@@ -466,7 +495,8 @@ def quiet(days, question, day, opened):
 
 def decide(day, now, root=None):
     """Opens or refreshes the row of a question under 80% in two runs of nights that share no day, closes one over 90% in two,
-    or one that stays unbroken. A night that is not ok closes nothing; a closed row counts only the work of later days.
+    or one that stays unbroken. A night that is not ok closes nothing; a night with a doubtful miss closes nothing for its
+    question, and only later nights count towards closing it. A closed row counts only the work of later days.
     (opened ids, closed ids)."""
     import agent_roles
     root = Path(root or ask_audit.CONFIG)
@@ -480,9 +510,10 @@ def decide(day, now, root=None):
         ident = ROW + q["id"]
         item = items.get(ident) or {}
         if ident in live and days[day].get("ok"):
-            got = windows(days, q["id"], day, ok_only=True)
+            doubted = max((d for d, r in days.items() if d <= day and r["counts"].get(q["id"], {}).get("doubt")), default="")
+            got = windows(days, q["id"], day, doubted, ok_only=True)
             why = (f"over 90% twice, kept {got[0][0]} of {got[0][1]} and {got[1][0]} of {got[1][1]}"
-                   if len(got) == 2 and all(yes / n > HIGH for yes, n in got) else quiet(days, q["id"], day, item.get("opened_day", day)))
+                   if len(got) == 2 and all(yes / n > HIGH for yes, n in got) else quiet(days, q["id"], day, max(item.get("opened_day", day), doubted)))
             if why:
                 obligations.store_add(root, dict(t="close", id=ident, ts=now, evidence=f"command online_eval.py report: {why} to {day}"))
                 closed.append(ident)
@@ -513,19 +544,22 @@ def blocked():
 
 
 def read_day(day, n, projects, model, now, row):
-    excerpts = sample_day(day, n, projects, now)
+    left_out = []
+    excerpts = sample_day(day, n, projects, now, left_out)
+    row["dropped"] = len(left_out)
     if not excerpts:
-        row["error"] = "no work to read that day"
+        row["error"] = "no work to read that day" + (f"; {len(left_out)} excerpts left out, no single login" if left_out else "")
         return
     asked, meter = questions(), {"calls": 0, "tokens": 0, "failed": 0}
     answers, refused = ask(excerpts, asked, model, meter)
-    verdicts, read, thrown = judge(excerpts, answers)
+    verdicts, read, thrown, doubt = judge(excerpts, answers)
     wanted = [(e["id"], q["id"]) for e in excerpts for q in asked if q["sample"] == e["sample"]]
     counts = {}
     for pair in wanted:
-        c = counts.setdefault(pair[1], {"yes": 0, "no": 0, "unread": 0, "of": 0})
+        c = counts.setdefault(pair[1], {"yes": 0, "no": 0, "unread": 0, "doubt": 0, "of": 0})
         c["of"] += 1
         c["unread"] += pair not in read
+        c["doubt"] += pair in doubt
     for v in verdicts:
         counts[v["question"]][v["verdict"]] += 1
     unread = len(wanted) - len(read)
@@ -556,7 +590,7 @@ def run(day=None, n=SAMPLE, root=None, dry=False, model=None, now=None):
     """One reading of one day. Always returns its row; a night that could not be read says why."""
     now = now or time.time()
     day = day or shift(date_of(now), -1)
-    row = dict(at=now, day=day, dry=dry, ok=False, excerpts=0, answered=0, unread=0, asked=0, yes=0, no=0, thrown=0, counts={}, error="")
+    row = dict(at=now, day=day, dry=dry, ok=False, excerpts=0, answered=0, unread=0, dropped=0, asked=0, yes=0, no=0, thrown=0, counts={}, error="")
     STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
     with open(os.open(STATE / "run.lock", os.O_WRONLY | os.O_CREAT, 0o600), "w") as lock:
         try:
@@ -584,17 +618,18 @@ def run(day=None, n=SAMPLE, root=None, dry=False, model=None, now=None):
         prune(now)
     with contextlib.suppress(Exception):  # the count is side work: the reading stands without it
         import orchestrator_log
-        orchestrator_log.signal("rule-reading", day=day, ok=row["ok"], **{k: row[k] for k in ("excerpts", "asked", "answered", "yes", "no", "thrown", "unread")},
+        orchestrator_log.signal("rule-reading", day=day, ok=row["ok"], **{k: row[k] for k in ("excerpts", "asked", "answered", "yes", "no", "thrown", "unread", "dropped")},
                                 opened=len(row.get("opened", [])), closed=len(row.get("closed", [])))
     return row
 
 
 def line(row):
+    dropped = f"; {row['dropped']} excerpts left out, no single login" if row.get("dropped") and row.get("excerpts") else ""
     if not row.get("answered"):
-        return f"{row['day']}: NOT READ, {row['error']}"
+        return f"{row['day']}: NOT READ, {row['error']}{dropped}"
     return (f"{row['day']}: {row['excerpts']} excerpts, {row['asked']} answers asked, {row['answered']} read ({row['yes']} yes, "
             f"{row['no']} no), {row['unread']} not read ({row['thrown']} of them a no without its quote)"
-            + (f"; PARTLY: {row['error']}" if row["error"] else "")
+            + dropped + (f"; PARTLY: {row['error']}" if row["error"] else "")
             + "".join(f"; rows {what}: {', '.join(row[what])}" for what in ("opened", "closed") if row.get(what))
             + (f"; rows not decided: {row['rows_error']}" if row.get("rows_error") else "") + (" (dry)" if row.get("dry") else ""))
 
@@ -604,7 +639,7 @@ def nightly(model=None, now=None):
     now = now or time.time()
     day = shift(date_of(now), -1)
     left = started().get("day")
-    said = [line(run(left, model=model, now=now))] if left and left != day else []
+    said = []
     said.append(f"{day}: already read" if (by_day().get(day) or {}).get("ok") else line(run(day, model=model, now=now)))
     return "; ".join(said)
 
@@ -664,7 +699,7 @@ def cases(model=None):
         case = json.loads(path.read_text(encoding="utf-8"))
         asked = [q for q in questions() if q["id"] == case["question"]]
         answers, refused = ask([case], asked, model or auditor.model, meter)
-        judged, read, _ = judge([case], answers)
+        judged, read, _, _ = judge([case], answers)
         said = judged[0]["verdict"] if judged else "does-not-apply" if read else "nothing"
         right = said == case["must"]
         code = 3 if said == "nothing" else max(code, 0 if right else 1)
