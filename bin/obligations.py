@@ -5368,10 +5368,13 @@ def capture_prompt(payload):
         reply_watch.capture_prompt(payload)
     except Exception:  # noqa: BLE001 - advisory capture never blocks prompt intake
         pass
-    list_in_background(payload)
+    import typed_messages
+    program = typed_messages.headless()  # a program's words are no ask, symptom or cancellation of his
+    if not program:
+        list_in_background(payload)
     reports = handoffs(prompt)
-    cancel = sid and CANCEL_SYMPTOM.fullmatch(prompt.strip())
-    symptom = reported_symptom(prompt) if sid and not cancel else ""
+    cancel = sid and not program and CANCEL_SYMPTOM.fullmatch(prompt.strip())
+    symptom = reported_symptom(prompt) if sid and not cancel and not program else ""
     if not (reports or symptom or cancel):
         return
     root = _root(payload.get("cwd"))

@@ -156,6 +156,8 @@ REACHES_QUIET = [
     "hc exec --on quietbox -- uptime", "hc exec --on=quietbox -- ls", "hc file read --on quietbox /etc/hosts",
     "hc send quietbox/t3 'next step'", "hc get quietbox/t3 --json", "hc run --bg --on quietbox --name w1 npm test",
     "for m in quietbox other; do hc exec --on $m -- ls; done", "hc exec --on other -- ssh u@quiet-host true",
+    "for h in quietbox; do ssh $h ls; done", "for h in other quietbox; do scp a u@${h}:/tmp/; done", "HOST=quietbox; ssh $HOST uptime",
+    "hosts=(other quietbox); for h in \"${hosts[@]}\"; do ssh $h ls; done", "cat list | while read h; do echo quietbox; ssh $h ls; done", "ssh $(echo quietbox) ls",
     "caffeinate -i ssh quietbox true", "find . -name x -exec scp {} u@quiet-host:/tmp ;",
     "python3 bin/local-capacity.py run --owner s -- ssh quietbox true", "hc run --name w1 -- ssh quietbox true",
 ]
@@ -168,6 +170,7 @@ STAYS_HERE = [
     "rsync -a quietbox/ u@other-host:/x", "scp u@other-host:/x ./outbox", "git commit -m 'ssh quietbox is refused'",
     "grep -r 'ssh u@quiet-host' notes/", "echo 'do not ssh outbox'", "cat <<'EOF'\nssh quietbox uptime\nEOF",
     "ls ~/.ssh/quietbox", "hc exec --on other -- grep outbox hosts.txt", "cat quietbox-notes.md",
+    "for m in here other; do hc exec --on $m -- grep quietbox hosts; done", "H=other; ssh $H grep quietbox /etc/hosts",
     "python3 notes.py 'ssh quietbox is refused'", "find notes -name '*ssh*' -newer quietbox",
 ]
 

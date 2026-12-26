@@ -248,7 +248,10 @@ def asked_order(line: str, core: str, corpus: str, alone: bool = True) -> bool:
 
 def headless(row=None) -> bool:
     """A headless chat (`claude -p`, an Agent SDK run: entrypoint sdk*). Its prompts are a program's words, never his.
-    `row` is a transcript row, which names its own entrypoint; without one, this hook's own chat."""
+    `row` is a transcript row, which names its own entrypoint; without one, this hook's own chat. A row that Claude Code marked as
+    typed by a human is his: a terminal chat that a program's shell started inherits the program's entrypoint."""
+    if row is not None and row.get("promptSource") == "typed" and (row.get("origin") or {}).get("kind") == "human":
+        return False
     entrypoint = os.environ.get("CLAUDE_CODE_ENTRYPOINT") if row is None else row.get("entrypoint")
     return str(entrypoint or "").startswith("sdk")
 

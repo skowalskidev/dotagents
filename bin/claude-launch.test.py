@@ -187,6 +187,20 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(run.call_args.args[1], ['--version'])
         self.assertIn('claudeMdExcludes', run.call_args.args[2])
 
+    def test_a_terminal_chat_drops_the_mark_of_the_program_that_opened_it(self):
+        binary = self.base / 'claude'
+        binary.write_text('fixture')
+        binary.chmod(0o700)
+        for argv, terminal, kept in (([], True, False), (['-p', 'brief'], True, True), (['--input-format', 'stream-json'], False, True)):
+            with patch.dict(os.environ, {'CLAUDE_CODE_ENTRYPOINT': 'sdk-cli'}), \
+                 patch.object(launcher, 'project', return_value=(None, {}, 'personal')), \
+                 patch.object(launcher, 'executable', return_value=str(binary)), patch.object(launcher.sys, 'stdin') as stdin, \
+                 patch.object(launcher.os, 'chdir'), patch.object(launcher.os, 'execve') as execute, \
+                 patch.object(launcher.sys, 'argv', ['claude-launch.py', *argv]):
+                stdin.isatty.return_value = terminal
+                launcher.launch()
+            self.assertEqual('CLAUDE_CODE_ENTRYPOINT' in execute.call_args.args[2], kept, argv)
+
     def test_print_runs_are_marked_as_delegated_workers_and_streaming_sessions_are_not(self):
         binary = self.base / 'claude'
         binary.write_text('fixture')

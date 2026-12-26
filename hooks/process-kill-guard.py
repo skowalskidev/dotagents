@@ -272,8 +272,8 @@ def copy_hosts(args):
 
 
 def reached(P, cmds, depth=0):
-    """Each machine an ssh, scp, rsync or hc call of these commands goes to, as the command names it. None: an
-    `hc exec|put|file` target held in a variable."""
+    """Each machine an ssh, scp, rsync or hc call of these commands goes to, as the command names it: with a `$` or an empty
+    mark in it when a variable or an inner command holds the name."""
     for cmd in cmds if depth <= 6 else []:
         yield from _reached(P, cmd.texts(), depth)
         for inner in cmd.substs:
@@ -309,9 +309,18 @@ def _reached(P, words, depth):
         if any(a.startswith("--on") or "/t" in a for a in args):  # only these name a machine, and the import costs
             import machine_allocator
             for name in machine_allocator.hc_named(args):
-                yield None if args[0] in ("exec", "put", "file") and ("$" in name or "\x00" in name) else name
+                yield name
         if args[:1] in (["exec"], ["run"]) and "--" in args:
             yield from _reached(P, args[args.index("--") + 1:], depth + 1)
+
+
+def held_names(name, command):
+    """The words a host held in a variable can stand for: what the command loops over or sets it to, else every word in it."""
+    given = []
+    for var in re.findall(r"\$\{?(\w+)", name):
+        given += re.findall(r"\bfor\s+%s\s+in\s+([^;\n]+)" % var, command) + re.findall(r"(?<![\w$])%s=(\([^)]*\)|\S+)" % var, command)
+    known = given and not any(re.search(r"[$`*]", g) for g in given)
+    return re.findall(r"[\w.-]+", " ".join(given) if known else command)
 
 
 def closed_machine(command):
@@ -324,10 +333,10 @@ def closed_machine(command):
     named = set(reached(P, P.parse(command)))
     if not named:
         return "", ""
-    if None in named:  # a loop or a variable: every machine the command names counts
-        named |= set(re.findall(r"[\w.-]+", command))
+    held = {name for name in named if not name or "$" in name or "\x00" in name}
+    named = (named - held).union(*(held_names(name, command) for name in held))
     import machine_allocator
-    return machine_allocator.closed_among(named - {None})
+    return machine_allocator.closed_among(named)
 
 
 def refusal(machine, asleep):

@@ -4239,7 +4239,7 @@ CONTRACTS: dict[str, dict] = {
             "this agent (a UUID, its own temp path); every other hit is definite, and no verdict keeps the deny (fail closed).",
             "hooks/process-kill-guard.test.py and HOOK_ROUTING cases in contracts/routing_scenarios.py pin both directions.",
             "Denies an ssh, scp, rsync or hc call to a machine under his sleep order or ruled out in the registry, through "
-            "machine_allocator.closed(), wrapped, nested, jumped through or looped over in a variable; a name in a text, a grep "
+            "machine_allocator.closed(), wrapped, nested, jumped through or looped over in a variable; a name that only the shell can work out counts as every word of the command; a name in a text, a grep "
             "or a commit message passes, as does hc ls, and the pattern-kill override never opens a machine; "
             "hooks/process-kill-guard.test.py pins both directions.",
         ],

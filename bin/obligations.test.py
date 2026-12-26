@@ -3665,6 +3665,9 @@ def forward_list_contract():
     with patch.object(ob, 'list_in_background') as began:
         ob.capture_prompt(dict(typed, hook_event_name='UserPromptSubmit'))
         check(began.call_count == 1, 'the prompt hook starts it')
+        with patch.dict(os.environ, {'CLAUDE_CODE_ENTRYPOINT': 'sdk-cli'}), patch.object(ob, 'capture_symptom') as symptom:
+            ob.capture_prompt(dict(typed, hook_event_name='UserPromptSubmit', prompt='I got an error on my screen, the page is blank'))
+        check(began.call_count == 1 and not symptom.called, "a program's prompt is no ask and no symptom of his")
 
     # 2. one row first, then its parts in its place
     root = fresh()
