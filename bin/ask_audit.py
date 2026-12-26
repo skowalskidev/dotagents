@@ -5,7 +5,7 @@ Why: on 23 Dec 2026 he had to ask again for things he had asked before. The call
 so an ask the caller forgot was invisible, and an agent had dropped one of his asks on its own numbers.
 
   1. LIST, by code: every message he typed in a Claude chat of this project or of the config repo, on this machine, in the
-     last 7 days, from the chats themselves (never a list a caller typed). Codex chats, chats on other machines, chats
+     last 7 days, from the chats themselves (never a list a caller typed), Codex chats that he opened too. Chats on other machines, chats
      started in a worktree of the config repo and older messages are not read.
   2. ASKS, by a model: each message becomes its asks, each with his exact words. A message with no answer is listed as unread.
   3. PROOF, by code: pull requests, commits on main, obligation rows, workers and replies that match, searched with SQLite FTS5.
@@ -69,6 +69,7 @@ import quota_resume  # noqa: E402
 import typed_messages  # noqa: E402
 
 PROJECTS = Path(os.environ.get("CLAUDE_PROJECTS_DIR") or Path.home() / ".claude" / "projects")
+CODEX = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "sessions"
 CONFIG = Path(os.environ.get("AGENT_HOME") or Path.home() / ".agents")
 STATES = ("done", "running", "waiting", "answered", "dropped", "kept", "missing")
 # The one order of steps, read from receipts that exist already: his message, an owner's row, a worker's brief, a pull request,
@@ -233,6 +234,39 @@ def sub_brief():
     return f"/sk:{agent_roles.load()[agent_roles.SUB]['skill']} "
 
 
+def codex_chats(root, since, until):
+    """The same two lists for each Codex chat he typed in himself; one a program started or a reader inside a chat holds no words of his.
+    Nor does one that opens with a brief: 51 of 52 such chats of 11 to 24 Dec 2026 began with about 2,000 letters within 40 seconds, and
+    Codex marks no later message of an agent as one."""
+    import human_record
+    for path in CODEX.glob("**/rollout-*.jsonl") if CODEX.is_dir() else ():
+        try:
+            if path.stat().st_mtime < since:
+                continue
+            with path.open(encoding="utf-8", errors="replace") as f:
+                first = json.loads(f.readline())
+                head, began = first.get("payload") or {}, epoch(first.get("timestamp"))
+                cwd = Path(str(head.get("cwd") or "/"))
+                here = next((str(r) for r in (Path(root), CONFIG) if cwd == r or r in cwd.parents), "")
+                if not here or head.get("originator") == "codex_exec" or isinstance(head.get("source"), dict):
+                    continue
+                answers = []
+                for line in f:
+                    if '"assistant"' in line and '"output_text"' in line:
+                        row = json.loads(line)
+                        p, t = row.get("payload") or {}, epoch(row.get("timestamp"))
+                        text = "\n".join(c.get("text", "") for c in p.get("content") or [] if isinstance(c, dict)).strip()
+                        if p.get("role") == "assistant" and p.get("phase") != "commentary" and text and since <= t <= until:
+                            answers.append({"t": t, "sid": path.stem, "text": text})
+            typed = [(text, epoch(at)) for text, at in human_record._codex_typed(str(path), stamped=True)]
+            if typed and len(typed[0][0]) > typed_messages.TYPING_CPS * max(0, typed[0][1] - began) and typed[0][1] - began <= 60:
+                continue
+        except (OSError, ValueError, AttributeError):  # a chat that is being written, or no chat at all
+            continue
+        mine = [{"t": t, "sid": path.stem, "text": text, "origin_root": here, "transcript": str(path)} for text, t in typed if since <= t <= until]
+        yield mine, answers if mine else [{**r, "kind": "report"} for r in answers if LINK.search(r["text"])]
+
+
 def read_chats(root, since, until):
     """(his messages, the replies he got) from every chat of this project and of the config repo, oldest first. Among the replies
     stand the agents' reports that carry a link (kind report) and the briefs that only look like his words (kind brief)."""
@@ -280,6 +314,9 @@ def read_chats(root, since, until):
                     mine.append({"t": t, "sid": path.stem, "text": text, "origin_root": origin_root, "transcript": str(path)})
         said += mine
         replies += briefs + (answers if mine else [{**r, "kind": "report"} for r in answers if LINK.search(r["text"])])
+    for mine, answers in codex_chats(root, since, until):
+        said += [m for m in mine if (round(m["t"]), m["text"]) not in seen]
+        replies += answers
     said.sort(key=lambda m: m["t"])
     return [{"id": f"m{i}", **m} for i, m in enumerate(said, 1)], sorted(replies, key=lambda m: m["t"])
 
@@ -1611,7 +1648,7 @@ def report(a, now=None):
     good = [r for r in got if r["ok"]]
     print(f"{len(got)} runs in {a.days:g} days, {len(got) - len(good)} failed; "
           + (f"last good one {(now - max(r['at'] for r in good)) / 3600:.1f} h ago" if good else "NO GOOD RUN: nobody checks his asks"))
-    print(f"Not read, so an empty list says nothing about them: Codex chats, chats on other machines, chats started in a worktree of the config repo, messages older than {WINDOW_DAYS} days.")
+    print(f"Not read, so an empty list says nothing about them: Codex chats that an agent opened, chats on other machines, chats started in a worktree of the config repo, messages older than {WINDOW_DAYS} days.")
     for r in got[-10:]:
         print(f"  {local(r['at'])} {Path(r['root']).name}: " + (r.get("error") or ", ".join(f"{n} {s}" for s, n in r.get("states", {}).items())
               + f"; {r.get('handed', 0)} handed to their owner, {r.get('nobody_there', 0)} with nobody there; {r.get('seconds')} s, {r.get('tokens')} tokens, {r.get('kept')} verdicts kept, {r.get('failed')} failed calls; {loops_line(r.get('loops'))}"))
