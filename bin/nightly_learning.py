@@ -980,6 +980,15 @@ def day_kpi() -> str:
         return f"failed: {type(exc).__name__}"
 
 
+def rules_kpi() -> str:
+    """A sample of yesterday's work against the written rules, once a night (bin/online_eval.py)."""
+    try:
+        import online_eval
+        return online_eval.nightly()
+    except Exception as exc:  # noqa: BLE001 - side work never stops the learning run
+        return f"failed: {type(exc).__name__}"
+
+
 def models_kpi() -> str:
     """Record how each worker role's model and effort did once a night (KPIS.md; bin/kpi.py models --record)."""
     try:
@@ -1061,6 +1070,7 @@ def run(trigger: str = "manual", catch_up: bool = False, dry_run: bool = False, 
         print(f"orchestrator day: {orchestrator_kpi()}")
         print(f"commands the guards refused: {refusals()}")
         print(f"ten numbers per long chat: {day_kpi()}")
+        print(f"rules read in real work: {rules_kpi()}")
     return code
 
 

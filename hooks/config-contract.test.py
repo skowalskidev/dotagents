@@ -258,6 +258,9 @@ CRITERIA: list[tuple[str, str]] = [
      "Every script in bin/, hooks/ and contracts/ parses as Python 3.9, the version of /usr/bin/python3 on macOS that runs the hooks."),
     ("a-fresh-clone-sets-itself-up-and-stays-clean",
      "The README quickstart in an empty home puts every link in place, changes no tracked file (a changed clone takes no updates) and the config works without a database."),
+    ("online-evaluation-never-passes-an-unread-night",
+     "bin/online_eval.py counts a miss only with a quote from the work, never reads a failed or missing night as a pass, "
+     "opens at most 5 repair rows after two bad nights and keeps every chat text private (bin/online_eval.test.py)."),
     ("record-sync-keeps-machines-equal",
      "bin/record_sync.py sends each machine's lines once, gives none to another machine's files, brings a lost file back whole and never holds a caller (bin/record_sync.test.py); other machines print SKIP and the "
      "rebuild runs on the Mac."),
@@ -4382,6 +4385,11 @@ def check_a_fresh_clone_sets_itself_up_and_stays_clean() -> None:
 def check_config_db_setup_reaches_pass_from_nothing() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin/config_db_setup.test.py")], **on_a_database())
     check(result.returncode == 0, "bin/config_db_setup.test.py failed:\n" + result.stderr[-3000:])
+
+
+def check_online_evaluation_never_passes_an_unread_night() -> None:
+    result = run(["/usr/bin/python3", str(ROOT / "bin/online_eval.test.py")])
+    check(result.returncode == 0, "bin/online_eval.test.py failed:\n" + result.stderr[-3000:])
 
 
 def check_record_sync_keeps_machines_equal() -> None:

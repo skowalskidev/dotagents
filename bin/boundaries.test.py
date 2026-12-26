@@ -36,6 +36,7 @@ ident = {'profiles': {
                'logins': {'claude': '~/.claude-client', 'codex': '~/.codex-client', 'bogus': '~/x'}}}}
 check(b.profile_of('git@github.com:ClientLLC/app.git', '', ident) == 'client', 'client origin -> client')
 check(b.profile_of('', str(Path.home() / 'clients/client/app'), ident) == 'client', 'client path prefix -> client')
+check(b.profile_of('git@github.com:clientllc/app.git', '', ident) == 'client', 'the billing profile ignores letter case')
 check(b.profile_of('git@github.com:me/side.git', '/tmp', ident) == 'personal', 'unmatched -> owner profile')
 check(b.profiles(ident)['acme']['class'] == 'work' and b.owner(ident) == 'personal', 'class and owner')
 check(b.login_env('client', 'claude', ident) == ['CLAUDE_CONFIG_DIR=%s/.claude-client' % Path.home()],

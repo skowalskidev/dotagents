@@ -42,6 +42,7 @@ with mock.patch.object(nl.subprocess, "run", return_value=subprocess.CompletedPr
     day_said = nl.orchestrator_kpi()
 nl.orchestrator_kpi = lambda: "stub"
 nl.day_kpi = lambda: "stub"
+nl.rules_kpi = lambda: "stub"  # the real one reads this host's chats and asks a model
 nl.database_backup = lambda: "stub"  # the real one reaches the live databases
 real_refusals, nl.refusals = nl.refusals, lambda: "stub"  # the real one reads this host's event log
 FAILS = []
@@ -245,6 +246,7 @@ spec.loader.exec_module(nl)
 nl.noticed_kpi = lambda: "stub"
 nl.orchestrator_kpi = lambda: "stub"
 nl.day_kpi = lambda: "stub"
+nl.rules_kpi = lambda: "stub"  # the real one reads this host's chats and asks a model
 nl.database_backup = lambda: "stub"  # the real one reaches the live databases
 real_refusals, nl.refusals = nl.refusals, lambda: "stub"  # the real one reads this host's event log
 sl = nl._session_learning()

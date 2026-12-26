@@ -1516,6 +1516,10 @@ with a list of awaited keys that row is in the list.
 
 ## Release preflight before building or uploading
 
+**DO fill a store or privacy form with what the product really does, each item read from the code or the data.** DON'T
+declare a collection, use or feature the product lacks, and DON'T leave out one it has. TEST: each declared item names the
+code that does it.
+
 **DO tag the exact commit of every store upload before it leaves the machine:** `git tag
 <platform>-<marketing version>-<build number>` (e.g. `ios-1.4.11-119`) on the commit the archive was
 built from, then `git push origin <tag>`. The old-build walk (`references/testing-strategy.md` § Old
