@@ -124,6 +124,8 @@ class Move(base.Real):
         said = mv.nightly()
         self.assertTrue(said.startswith("project DIFFERS: ") and "1 different" in said, said)
         self.assertNotIn("changed after", said)
+        with mock.patch.object(mv, "run", side_effect=mv.db.Away("asleep")):
+            self.assertTrue(mv.nightly().startswith("project NOT READ: "), "an unreachable database differs from nothing")
 
 
 for inherited in [n for n in dir(base.Real) if n.startswith("test_")]:

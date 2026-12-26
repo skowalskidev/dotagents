@@ -196,6 +196,10 @@ class Trials(Case):
 
 
 class PastFaults(unittest.TestCase):
+    def test_the_checks_and_repairs_never_speak_to_slack(self):
+        for name in ("config_checks.py", "config_repair.py", "config_rooms.py"):
+            self.assertNotIn("slack", Path(cr.__file__).with_name(name).read_text(encoding="utf-8").lower(), name)
+
     def test_every_fault_that_happened_has_a_test_that_exists(self):
         root = Path(__file__).resolve().parent.parent
         rows = json.loads((root / "contracts/past_faults.json").read_text(encoding="utf-8"))["faults"]

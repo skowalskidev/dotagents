@@ -196,7 +196,7 @@ def nightly():
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             code = main(["run", root.strip()])
-        said.append(f"{Path(root).name} " + ("equal on both sides" if not code else "DIFFERS: " + " ".join(out.getvalue().split())[-200:]))
+        said.append(f"{Path(root).name} " + ("equal on both sides" if not code else ("NOT READ: " if code == 75 else "DIFFERS: ") + " ".join(out.getvalue().split())[-200:]))
     return "; ".join(said)
 
 
@@ -223,7 +223,7 @@ def main(argv=None):
         return 1 if off else 0
     except (db.Away, db.Refused, db.Wrong, ValueError, KeyError, OSError) as why:
         print(f"config-db-move: {type(why).__name__}: {str(why)[:300]}", file=sys.stderr)
-        return 1
+        return 75 if isinstance(why, db.Away) else 1  # away says nothing about the rows
 
 
 if __name__ == "__main__":
