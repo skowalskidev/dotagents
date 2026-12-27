@@ -411,9 +411,10 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Keeps the faults of the checks in one queue, starts one agent on the oldest, and runs one trial of an idea at a time.",
         "criteria": [
             "One row per fault, however often the check finds it; a fault that is gone closes its row (bin/config_repair.test.py).",
-            "A repair stops after 2 tries and stands as an open row with its reason; the queue stops at 5% of the week's limit, and in its first 7 days it only watches.",
+            "A repair stops after 2 tries and stands as an open row with its reason; the queue stops at 5% of the week's limit, and it only watches until a day has passed and three different faults were written down, seven days at most.",
             "The agent leaves a branch `config-update/repair-*`. It never lands, and the nightly run lands it under its own checks.",
             "A trial names its question, measure, days and cases before it starts; worse, or no better at its end, is taken back.",
+            "A trial starts only with readings of its measure from before, ends early only when every reading lies on one side of all earlier ones, and a part that nobody used goes.",
         ],
     },
     "contracts/past_faults.json": {

@@ -10,7 +10,8 @@
 
 The queue is `task` rows of area `config-repair` in the config database (title = the key). Scripts come first: bin/config_checks.py repairs what
 has a known safe repair, and only what still stands reaches this queue. A model starts for one fault at a time, on the home machine, when
-  1. the first week of watching is over (state/config-repair/begun; until then each pass only writes down what it would have started),
+  1. the watching is over: a whole day, and three different faults written down that it would have started on; seven days at most
+     (state/config-repair/begun). Waiting rests on cases seen, not on days alone (sources: the line `mainstream` below),
   2. no meter of this login is at its stop, and the repairs of the last 7 days used under 5 % of a week together,
   3. the fault was not tried twice. Two tries that failed give it to the config lead.
 It lands nothing: a repair in files is a finished branch, which the nightly run or the next session lands through its own checks
@@ -20,14 +21,18 @@ Brake: two changes taken back within 7 days (a revert on main, or a trial that h
 (state/config-repair/settling holds its end), leave repairs only: no trial starts, and the nightly run is told. A human's order is not held.
 A trial file: {"question", "measure": "kpi2.quality", "better": "lower|higher", "days": 7, "cases": 3, "commit": "<sha>", "back": "revert"}.
 It is kept only when its measure got better and no KPI got worse past its target. Too few readings: once the same time again, then taken back.
+It ends before its last day when the answer is clear: with `cases` readings, each one better (or worse) than every reading before the trial.
+"uses": {"agent": "<name>", "least": 5} counts how often agents started the part; under that at the end it is taken back, nobody needs it.
+A trial starts only when its measure has `cases` readings from the days before: without them no end could judge it.
 Seams for tests: CONFIG_REPAIR_STATE, CONFIG_REPAIR_NOW.
 """
-# mainstream: the error budget policy, https://sre.google/workbook/error-budget-policy/ ; one controller loop per job, https://kubernetes.io/docs/concepts/architecture/controller/
+# mainstream: the error budget policy, https://sre.google/workbook/error-budget-policy/ ; wait for a number of data points and a least time, https://aws.amazon.com/builders-library/automating-safe-hands-off-deployments/ ; one controller loop per job, https://kubernetes.io/docs/concepts/architecture/controller/
 import argparse
 import contextlib
 import datetime as dt
 import fcntl
 import json
+import mmap
 import os
 from pathlib import Path
 import re
@@ -44,6 +49,7 @@ import atomic_file  # noqa: E402
 
 AREA = "config-repair"
 SPACE = uuid.UUID("c0a1f0c8-9d9b-4b0e-8a3e-6f1f4f5b2d10")
+WATCH_LEAST_D, WATCH_FAULTS = 1, 3
 DAY, WATCH_D, WEEK_ROOM, TRIES, RUN_S, AGAIN = 86400, 7, 5.0, 2, 2700, "2 hours"
 HARMS, HARM_D = 2, 7
 FIELDS = {"question", "measure", "better", "days", "cases", "commit", "back"}
@@ -215,6 +221,11 @@ def meter():
     return ("" if week is not None else "the meter cannot be read"), week
 
 
+def would_start():
+    """The faults the watching wrote down, each once: a check by the hour must not make one fault count as many."""
+    return {r["key"] for r in runs(WATCH_D + 1) if r.get("what") == "would start"}
+
+
 def may_start():
     """Why no repair may start now, or ''."""
     import config_home
@@ -229,8 +240,9 @@ def may_start():
         return why
     if used_room() >= WEEK_ROOM:
         return f"the repairs of 7 days used {used_room():.1f} % of a week"
-    if now() < begun + WATCH_D * DAY:
-        return f"watching until {time.strftime('%d %b', time.localtime(begun + WATCH_D * DAY))}"
+    seen = len(would_start())
+    if now() < begun + (WATCH_LEAST_D if seen >= WATCH_FAULTS else WATCH_D) * DAY:
+        return f"watching: {seen} of {WATCH_FAULTS} different faults seen, a day at least and until {time.strftime('%d %b', time.localtime(begun + WATCH_D * DAY))} at most"
     return ""
 
 
@@ -259,9 +271,9 @@ def work(dry=False, start=start_agent):
     if not waiting:
         return "no fault waits"
     why = may_start()
-    first = min(waiting, key=lambda r: (r["priority"], r["created_at"]))
+    first = min(waiting, key=lambda r: (why.startswith("watching") and r["title"] in would_start(), r["priority"], r["created_at"]))
     if why or dry:
-        if why.startswith("watching"):
+        if why.startswith("watching") and not dry and first["title"] not in would_start():
             log(what="would start", key=first["title"])
         return f"{len(waiting)} faults wait, first {first['title']}: {why or 'may start'}"
     import config_rooms
@@ -316,6 +328,8 @@ def trial_start(path):
         raise Stop(why)
     if now_on := running():
         raise Stop(f"{now_on['slug']} is still running: one trial at a time")
+    if len(old := readings(got["measure"], now() - got["days"] * DAY, now())) < got["cases"]:
+        raise Stop(f"{got['measure']} has {len(old)} readings in the {got['days']} days before, {got['cases']} are needed: nothing could judge the trial")
     code, answer = ask("add", "trial", slug=name, commit_sha=got["commit"], ends_at=stamp(now() + got["days"] * DAY))
     if code:
         raise Stop(str(answer))
@@ -328,6 +342,38 @@ def readings(measure, since, until):
     if code:
         raise Stop(f"no readings: {got}")
     return [float(r["value"]) for r in got["rows"] if since <= at_epoch(r["measured_at"]) < until]
+
+
+def clear(got, began, ended):
+    """Is the answer clear before the last day? Every reading of the trial on one side of every reading before it, for its measure or for a KPI
+    that then misses its target. Three against seven do that by chance once in 120 times (rank test); less than clear runs to its last day."""
+    import kpi
+    for number, name in [(None, got["measure"]), *((n, f"kpi{n}.{k}") for n, k in enumerate(kpi.TEN, 1))]:
+        old, new = readings(name, began - 7 * DAY, began), readings(name, began, ended)
+        if len(new) < got["cases"] or len(old) < 5:
+            continue
+        lower, higher = max(new) < min(old), min(new) > max(old)
+        if number is None and (lower or higher):
+            return True
+        if number and (lower if kpi.DAY_TARGETS[number][1] else higher):
+            target, up = kpi.DAY_TARGETS[number][:2]
+            if (max(new) < target) if up else (min(new) > target):
+                return True
+    return False
+
+
+def uses(got, since):
+    """How often agents started the part on trial, or None when the trial names none. The part is new, so every start counts."""
+    named = got.get("uses")
+    if not named:
+        return None
+    start, count = re.compile(rb'"subagent_type": ?"%s"' % re.escape(named["agent"]).encode()), 0
+    for chat in Path.home().glob(".claude*/projects/**/*.jsonl"):
+        with contextlib.suppress(OSError, ValueError):  # gone meanwhile, or empty
+            if chat.stat().st_mtime >= since:
+                with chat.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as text:
+                    count += len(start.findall(text))
+    return count
 
 
 def judge(got, began, ended):
@@ -370,10 +416,14 @@ def trial_verdict(revert=take_back):
     row = running()
     if not row:
         return "no trial is running"
-    if (left := at_epoch(row["ends_at"]) - now()) > 0:
-        return f"{row['slug']} runs {left / DAY:.1f} more days"
     got, began = trial_file(row["slug"]), at_epoch(row["created_at"])
+    used, left = uses(got, began), at_epoch(row["ends_at"]) - now()
+    enough = used is None or used >= got["uses"]["least"]
+    if left > 0 and not (enough and clear(got, began, now())):
+        return f"{row['slug']} runs {left / DAY:.1f} more days at most" + ("" if used is None else f", used {used} of {got['uses']['least']} times")
     keep, why, harm = judge(got, began, now())
+    if not enough and not harm:
+        keep, why = False, f"used {used} times, {got['uses']['least']} are needed: nobody needs it"
     if keep is None and now() < at_epoch(row["ends_at"]) + got["days"] * DAY:
         return f"{row['slug']}: {why}; it runs on until {time.strftime('%d %b', time.localtime(at_epoch(row['ends_at']) + got['days'] * DAY))}"
     if not keep:
