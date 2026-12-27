@@ -220,12 +220,16 @@ def _side(text, folder):
 
 def why_not(store, key, body, profile):
     """"" for an item that goes to this profile's database, else why it stays in its file: `other`, `unclear` or `key`."""
-    text = json.dumps([key, body], ensure_ascii=False)
-    side = _side(text, FILES[store].folder(key, body))
+    return _why(json.dumps([key, body], ensure_ascii=False), json.dumps(body), FILES[store].folder(key, body), profile)
+
+
+@functools.lru_cache(maxsize=200_000)
+def _why(text, body, folder, profile):
+    side = _side(text, folder)
     if side != profile:
         return "other" if side else "unclear"
-    plain = DIGEST.sub(r"\1digest", json.dumps(body, ensure_ascii=False))
-    return "key" if records.private(plain) or "\\u0000" in json.dumps(body) else ""
+    plain = DIGEST.sub(r"\1digest", json.dumps(json.loads(body), ensure_ascii=False))
+    return "key" if records.private(plain) or "\\u0000" in body else ""
 
 
 def sort():
@@ -338,8 +342,14 @@ def _one(profile, login, here, store, seen, as_it_is=False):
     fresh = {}
     for row in after(profile, login, store, seen["n"]):
         fresh[row["id"]], seen["n"] = row, row["n"]
+    def as_sent(row, body):
+        return row is not None and not row["gone"] and row["body"] == body
     for turn in range(TRIES):
         wanted = []
+        known = {row["key"]: row for row in rows.values() if row["home"] == here}
+        for key, body in (FILES[store].read() or {}).items():  # judged before the lock: 6.6 s for 305 promises, and a landing waits for that file
+            if not as_sent(known.get(key), body):
+                why_not(store, key, body, profile)
         with FILES[store].change() as mine:
             if mine is None:  # no file: this machine's items don't count as seen, so a new file gets every one back
                 ours = any(row["home"] == here and not row["gone"] for row in (*rows.values(), *fresh.values()))
@@ -371,11 +381,10 @@ def _one(profile, login, here, store, seen, as_it_is=False):
                         mine[row["key"]], taken = both, taken + 1
             known = {row["key"]: (i, row) for i, row in rows.items() if row["home"] == here}
             for key, body in mine.items():
-                if waits and not key.startswith("clause/") or key in held or why_not(store, key, body, profile):
-                    continue
                 i, row = known.get(key, (ident(store, here, key), None))
-                if row is None or row["gone"] or row["body"] != body:
-                    wanted.append(dict(id=i, home=here, project=str(FILES[store].folder(key, body)), key=key, rev=row["rev"] if row else 0, body=body, gone=False))
+                if waits and not key.startswith("clause/") or key in held or as_sent(row, body) or why_not(store, key, body, profile):
+                    continue
+                wanted.append(dict(id=i, home=here, project=str(FILES[store].folder(key, body)), key=key, rev=row["rev"] if row else 0, body=body, gone=False))
             left = [(i, row) for key, (i, row) in known.items() if key not in mine and key not in held and not row["gone"]]
             if not as_it_is and len(left) > 20 and len(left) * 2 > sum(not row["gone"] for _, row in known.values()):
                 raise Stop(f"{len(left)} items left the file at once: nothing was marked as gone. Look at the file; `off` and `on` again takes it as it is")

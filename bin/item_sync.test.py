@@ -29,7 +29,7 @@ IDENTITY = {"profiles": {
 
 
 def forget():
-    for part in (boundaries.foreign_names, boundaries.folder_profile, boundaries._as_config, items._side, items._chats, items.chat_folder):
+    for part in (boundaries.foreign_names, boundaries.folder_profile, boundaries._as_config, items._side, items._why, items._chats, items.chat_folder):
         part.cache_clear()
 
 
@@ -169,6 +169,27 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
             self.assertEqual([r["label"] for r in json.loads(path.read_text())], ["a"])
             self.assertEqual({r["key"]: r["gone"] for r in items.after("personal", items.db.login_for("personal", "hook"), "queue", 0)
                               if r["home"] == records.me()}, {"a": False, "b": True})
+
+    def test_the_file_is_free_while_its_items_are_judged(self):
+        import fcntl
+        judged = []
+        with self.on("one") as home:
+            rows = {f"p{n}": {"root": str(home / "mine"), "state": "pending"} for n in range(3)}
+            (home / "outcomes.json").write_text(json.dumps(rows))
+            real = items._side
+
+            def side(text, folder):
+                with open(home / "outcomes.lock", "a") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)  # raises while the pass itself holds the file
+                judged.append(text)
+                return real(text, folder)
+            with mock.patch.object(items, "_side", side):
+                self.assertEqual(items.run("personal", ("promise",))["promise"], (3, 0, 0))
+                self.assertEqual(len(judged), 3)
+                rows["p1"]["state"] = "observed"
+                (home / "outcomes.json").write_text(json.dumps(rows))
+                self.assertEqual(items.run("personal", ("promise",))["promise"], (1, 0, 0))
+            self.assertEqual(len(judged), 4, "an item that is as it was sent is not judged again")
 
     def test_a_file_that_is_in_use_waits_for_its_changes(self):
         import fcntl

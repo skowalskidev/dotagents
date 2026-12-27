@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 import atexit
@@ -389,8 +390,14 @@ class Outcomes(unittest.TestCase):
         body='Outcome: actual result\nObserve: within 1 hour\nAcceptance: '+json.dumps([dict(
             id='delayed',source='orchestrator-log.jsonl',cadence_seconds=300,deadline_seconds=3600,
             check=dict(where={'t':'real'},field='count',op='ge',value=1))])
-        with outcome.transaction():
+        with outcome.transaction(), mock.patch.object(outcome,'LANDING_WAIT_S',0):
             with self.assertRaises(BlockingIOError):outcome.arm_config_observation(self.root,'a'*40,body,now=100)
+        held,free=threading.Event(),threading.Event()
+        def hold():
+            with outcome.transaction():held.set();free.wait(10)
+        other=threading.Thread(target=hold);other.start();held.wait(10);threading.Timer(.4,free.set).start()
+        self.assertTrue(outcome.arm_config_observation(self.root,'b'*40,body,now=100)['id'],'a landing waits for a store in use')
+        other.join()
         row=outcome.arm_config_observation(self.root,'a'*40,body,now=100)
         self.assertIsNone(row['criteria'][0]['inode'])
         import kpi

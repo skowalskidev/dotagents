@@ -1625,9 +1625,9 @@ def arm_observation(root, head, bodies, before):
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'outcome_verification.py')
     try:
         result = subprocess.run([sys.executable,script,'config-arm',root,head,before],input=bodies,
-                                capture_output=True,text=True,timeout=3)
+                                capture_output=True,text=True,timeout=45)
     except subprocess.TimeoutExpired:
-        fail('required observation declaration could not be preserved within 3 seconds; retry the gate')
+        fail('required observation declaration could not be preserved within 45 seconds; retry the gate')
     if result.returncode:
         fail('required observation declaration unavailable: '+result.stderr[-1000:])
 

@@ -38,18 +38,26 @@ def read():
         return {}
 
 
+LANDING_WAIT_S = 30  # a landing waits this long for the store: giving up at once cost a finished landing its place in the queue (27 Dec 2026)
+
+
 @contextlib.contextmanager
-def transaction(*, skip_busy=False):
+def transaction(*, skip_busy=False, wait_s=0):
     path = state_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.with_suffix('.lock').open('a') as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if skip_busy else 0))
-        except BlockingIOError:
-            if not skip_busy:
-                raise
-            yield None
-            return
+        end = time.monotonic() + wait_s
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if skip_busy else 0))
+                break
+            except BlockingIOError:
+                if not skip_busy:
+                    raise
+                if time.monotonic() >= end:
+                    yield None
+                    return
+                time.sleep(.1)
         data = read()
         first = {i: first_due(r) for i, r in data.items() if not r.get('staged') and (r.get('first_due_at') or r.get('due_at'))}  # one row without a date stops no writer
         yield data
@@ -84,7 +92,7 @@ def local_time(at):
 
 
 def register(session, ask, outcome, observe, live_log='', required=3, within_h=24,
-             placement=None, now=None, sha='', root='', owner='', prepared=None, skip_busy=False):
+             placement=None, now=None, sha='', root='', owner='', prepared=None, skip_busy=False, wait_s=0):
     now = time.time() if now is None else now
     if not all(str(x).strip() for x in (session, ask, outcome, observe)) or required < 1 or not math.isfinite(within_h) or within_h <= 0:
         raise ValueError('session, ask, outcome, observe, positive observation count and deadline are required')
@@ -96,7 +104,7 @@ def register(session, ask, outcome, observe, live_log='', required=3, within_h=2
         if obligations.owner_kind(owner) == 'simon':
             raise ValueError('the person who asked never owns a record: name an agent role or area')
     ident, before = record_id(session, ask), {}
-    with transaction(skip_busy=skip_busy) as data:
+    with transaction(skip_busy=skip_busy, wait_s=wait_s) as data:
         if data is None:
             raise BlockingIOError('required observation declaration store is busy; retry the gate')
         if ident in data:
@@ -1432,7 +1440,7 @@ def arm_config_observation(root, sha, bodies, now=None, base=None):
                                          inode=stat.st_ino if stat else None,device=stat.st_dev if stat else None,
                                          registered_at=now,checks=[]))
     return register('config',sha,fields['outcome'],fields['observe'],sha=sha,root=str(root),now=now,
-                    within_h=min(deadlines, default=24),prepared=prepared,skip_busy=True)
+                    within_h=min(deadlines, default=24),prepared=prepared,skip_busy=True,wait_s=LANDING_WAIT_S)
 
 
 def config_landed(root, sha, bodies, now=None):
