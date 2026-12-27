@@ -3222,6 +3222,45 @@ def after_merge_contract():
 after_merge_contract()
 
 
+def test_a_deploy_reading_that_fails_says_why_and_becomes_a_row():
+    """27 Dec 2026: each read timed out, its error went nowhere, and the same slow merges came first for four days."""
+    import guarded_rollback
+    from unittest.mock import patch
+    now=time.time()//300*300
+    with tempfile.TemporaryDirectory() as raw, patch.dict(os.environ,AGENT_CONFIG_DB='off'):
+        root=Path(raw).resolve(); subprocess.run(['git','-C',str(root),'init','-q'],check=True); (root/'.context').mkdir()
+        subprocess.run(['git','-C',str(root),'remote','add','origin','https://github.com/o/r.git'],check=True)
+        iso=lambda t: dt.datetime.fromtimestamp(t,dt.timezone.utc).isoformat()  # noqa: E731
+        with patch.object(ob,'register'), patch.object(ob,'product_rollout_epoch',return_value=0):
+            ob.note_product_merges(root,[dict(number=n,headRefOid='%040x'%(n+100),mergeCommit={'oid':'%040x'%n},url=f'https://github.com/o/r/pull/{n}',mergedAt=iso(now-3600)) for n in (1,2,3)])
+        asked=[]
+        def slow(argv):
+            asked.append(argv[1].rpartition('/')[2]); raise subprocess.TimeoutExpired('gh api',7)
+        rows=lambda: {i:r['state'] for i,r in ob.store_state(root)[0].items() if r.get('source')==ob.DEPLOY_SOURCE}  # noqa: E731
+        notes={}
+        def tick(n,read):
+            with patch.object(guarded_rollback,'github',return_value=read),patch.object(ob.time,'time',return_value=now+n*600):
+                reading=ob.observe_due_products(root,time.monotonic()+30)
+                ob.deploy_rows(root,reading,now+n*600,notes)
+            return reading
+        firsts=set()
+        for n in range(5):
+            asked.clear(); got=tick(n,slow); firsts.add(asked[0])
+            check((got['tried'],got['read'],len(got['errors']),got['values']['unread'])==(3,0,3,3) and 'TimeoutExpired' in got['errors'][0],f'the error is kept: {got}')
+            check(rows()=={},'one slow round, or 40 minutes of them, is no row')
+        check(len(firsts)>1,f'the same slow merge came first each time: {firsts}')
+        tick(5,slow); tick(6,slow)
+        check(rows()=={ob.DEPLOY_SOURCE:'open'} and 'TimeoutExpired' in ob.store_state(root)[0][ob.DEPLOY_SOURCE]['item'],f'the silent reading is one row with its error: {rows()}')
+        with patch.object(ob,'merge_deploy',side_effect=lambda route,repo,sha,at,base: dict(state='failure' if int(sha,16)==2 else 'success',at=now)), patch.object(ob,'_sibling'):
+            read=lambda argv: dict(base=dict(ref='main'),body='',user={})  # noqa: E731
+            got=tick(7,read)
+            check((got['read'],got['values']['unread'],rows())==(3,0,{ob.DEPLOY_SOURCE:'closed','deploy-failed-2':'open'}),f'a good reading ends the row, a failed deploy opens its own: {got} {rows()}')
+        with patch.object(ob,'merge_deploy',return_value=dict(state='success',at=now)), patch.object(ob,'_sibling'):
+            tick(8,read)
+        check(rows()['deploy-failed-2']=='closed','a later good deploy closes it')
+        check(tick(9,slow) and rows()[ob.DEPLOY_SOURCE]=='closed' and notes[str(root)]['fails']==1,'one failure after a good reading starts the count again')
+
+
 def test_a_summary_counts_as_undelivered_only_after_a_whole_gap():
     """31 tries of one hour read as 31 lost deliveries, and the next try arrived (24 Dec 2026)."""
     import orchestrator_log
@@ -3247,6 +3286,7 @@ def test_a_summary_counts_as_undelivered_only_after_a_whole_gap():
         check(tell(True,at+5*gap) == [False,True],'a summary that was typed and never taken stayed unseen')
         check(tell(OSError('gone'),at+7*gap) == [False],'an error that costs the whole gap read as open')
 
+test_a_deploy_reading_that_fails_says_why_and_becomes_a_row()
 test_a_summary_counts_as_undelivered_only_after_a_whole_gap()
 
 

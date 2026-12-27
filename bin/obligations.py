@@ -2363,8 +2363,10 @@ def observe_due_products(root, deadline):
     import data_broker
     import datetime as dt
     import guarded_rollback
+    import random
     from functools import lru_cache
     route=None
+    errors,tried,done=[],0,0
     @lru_cache(maxsize=32)
     def deployment_read(args):
         nonlocal route
@@ -2401,15 +2403,21 @@ def observe_due_products(root, deadline):
     unread=sorted((i for i in deliveries if i.get('merge_sha') and not i.get('delivery')),key=lambda i:i['landed_at'])
     again=sorted((i for i in deliveries if i.get('merge_sha') and i.get('delivery') and (not delivery_settled(i) or unsplit(i))),key=lambda i:i['landed_at'])
     start=int(now//300)*DELIVERY_READS%len(again) if again else 0
-    turn={i['id'] for i in (unread+again[start:]+again[:start])[:DELIVERY_READS]}
-    for item in sorted(deliveries,key=lambda i:(i['id'] not in turn,i['landed_at'])):
+    # Another one first at each tick: a slow one that took the whole time held the same place for four days (27 Dec 2026).
+    random.Random(int(now//300)).shuffle(unread)
+    first=(unread+again[start:]+again[:start])[:DELIVERY_READS]
+    turn={i['id'] for i in first}
+    for item in first+[i for i in deliveries if i['id'] not in turn]:
         read=item['id'] in turn and time.monotonic()<deadline-1
+        tried+=item['id'] in turn
         try:
             if read and route is None:
                 route=guarded_rollback.github(root,'github.read',deadline=deadline)
             state,incident=observe_delivery(root,item,route,now,read)
-        except (OSError,RuntimeError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
+            done+=read
+        except (OSError,RuntimeError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
             state,incident,unknown='waiting',None,True
+            errors.append(f"#{item['pr']} {type(error).__name__}: {' '.join(str(error).split())[:160]}")
         values['waiting' if state=='waiting' else 'due']+=1
         values['observed']+=state=='observed'
         values['watched']+=state=='observed' and any(r['result']=='pass' for r in (item.get('delivery') or {}).get('watched') or [])
@@ -2539,8 +2547,43 @@ def observe_due_products(root, deadline):
         if not hit:
             values['missing']+=1
     heartbeat='unknown' if unknown else 'pass'
+    values['unread']=max(0,len(unread)-sum(1 for i in store_state(root)[0].values() if i['id'] in {u['id'] for u in unread} and i.get('delivery')))
     return dict(result='fail' if incidents else heartbeat,heartbeat=heartbeat,source='obligations',values=values,incidents=incidents,
+                errors=errors[:3],tried=tried,read=done,
                 failed_at=min((i['failed_at'] for i in incidents),default=None))
+
+
+DEPLOY_SOURCE = 'deploy-reading'
+READ_FAILS, READ_SILENT_S = 3, 45*60
+
+
+def deploy_rows(root, reading, now, notes):
+    """A failed deploy, and a reading that keeps failing itself, are rows of that project: its own lead hears them, whichever chat's
+    observer read. `notes`: project -> the failed rounds in a row. A row closes by itself on the reading that ends it."""
+    note=notes.setdefault(str(root),{})
+    if reading.get('read'):
+        note.clear()
+    elif reading.get('tried'):
+        note.update(fails=note.get('fails',0)+1,since=note.get('since',now),why=(reading.get('errors') or ['no time was left for it'])[0])
+    want={}
+    for incident in reading.get('incidents') or []:
+        failed=re.fullmatch(r'#(\d+) deploy failed',incident.get('why') or '')
+        if failed:
+            want['deploy-failed-'+failed[1]]=(f'The deploy of #{failed[1]} failed',f'read its failed run, then repair it forward or revert #{failed[1]}. It closes by itself on the next good deploy')
+    if note.get('fails',0)>=READ_FAILS and now-note['since']>=READ_SILENT_S:
+        want[DEPLOY_SOURCE]=(f"Nobody reads this project's deploys: {note['fails']} rounds in a row failed. Last error: {note['why']}",
+                             'run `gh auth status` in this project; when that is good, hand this row to the config. It closes by itself on the next good reading')
+    with store_lock(root,blocking=False,attempts=1):
+        items=store_state(root)[0]
+        for ident,(text,step) in want.items():
+            if items.get(ident,{}).get('state') not in ('open','blocked'):
+                append_locked(root,dict(t='open',id=ident,source=DEPLOY_SOURCE,session='',owner=AFTER_MERGE_OWNER,item=text,due=now,ts=now,
+                                        proof='a later good deploy or reading',evidence='',next_check_at=now,next=step))
+        live={str(i.get('pr')) for i in items.values() if ((i.get('delivery') or {}).get('deploy') or {}).get('state')=='success'}
+        for ident,item in items.items():
+            if item.get('source')==DEPLOY_SOURCE and item['state']=='open' and ident not in want and (
+                    reading.get('read') if ident==DEPLOY_SOURCE else ident.rpartition('-')[2] in live):
+                append_locked(root,dict(t='close',id=ident,ts=now,evidence='read again' if ident==DEPLOY_SOURCE else 'a later deploy that holds it succeeded'))
 
 
 def product_units_inputs(root, merged_prs, since, now):

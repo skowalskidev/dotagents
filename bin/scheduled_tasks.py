@@ -468,7 +468,7 @@ def fleet_incident(row, previous, now):
     state['reason'] = reason
     if row['part'] == 'deploys' and row.get('incidents'):
         # The text names six PRs at most, so compare every open one: a new one alerts, a repaired one stays quiet.
-        state['open'] = sorted(i['id'] for i in row['incidents'])
+        state['open'] = sorted(i['id'] for i in row['incidents'] if not i.get('aside'))  # the others are rows of their own side
         if set(state['open']) <= set(previous.get('open') or ()):
             return state, None
     elif previous.get('reason') == reason:
@@ -512,11 +512,22 @@ def hook_reading(now):
                 values=dict(recent_native_errors=len(active),last_clean_at=latest or None))
 
 
+def told_here(root):
+    """Whether this chat may name that project's pull requests: they are of its own profile."""
+    import boundaries
+    import obligations
+    try:
+        return obligations.receiver_profile(root) in boundaries.pass_profiles()
+    except Exception:  # noqa: BLE001 - an unknown side is told, as every one was
+        return True
+
+
 def deployed_reading():
     import obligations
     import outcome_verification
-    limit = time.monotonic()+15
-    refresh = obligations.refresh_product_inventories(time.monotonic()+8)
+    # The list of merges takes up to 8 of the 15 seconds and one deploy up to 7, so they take turns (27 Dec 2026: every read timed out).
+    limit, tick = time.monotonic()+15, int(time.time()//FLEET_PERIOD)
+    refresh = {} if tick%2 else obligations.refresh_product_inventories(time.monotonic()+8)
     readings = []
     latest = {}
     merged = {}
@@ -530,10 +541,13 @@ def deployed_reading():
             for pr in window['prs']:
                 candidates[pr['url']] = pr
     roots = set(obligations.registered_product_roots(limit)) | set(merged)
-    first = int(time.time()//FLEET_PERIOD) % (len(roots) or 1)   # the budget often ends early: each repository is first in turn
-    for root in sorted(roots)[first:]+sorted(roots)[:first]:
-        if time.monotonic() >= limit:
-            return dict(part='deploys',result='unknown',source='product-observation',reason='read budget exhausted')
+    first = tick//2 % (len(roots) or 1)   # the budget often ends early: each repository is first in turn
+    note_path = outcome_verification.state_path().parent/'deploy-reading.json'
+    try:
+        notes = json.loads(note_path.read_text())
+    except (OSError, ValueError):
+        notes = {}
+    for root in sorted(roots)[first:]+sorted(roots)[:first]:  # with no time left a project is still judged, on what was read before
         try:
             if merged.get(root):
                 seen = {(r['url'],r['headRefOid']) for r in obligations.product_known_merges(root)}
@@ -542,16 +556,29 @@ def deployed_reading():
                 if missing:
                     obligations.note_product_merges(root,missing[:16],blocking=False)
             obligations.product_inventory_gap(root,latest.get(root),time.time())
-            readings.append(obligations.observe_due_products(root,limit))
-        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
-            readings.append(dict(result='unknown',values={'missing':1}))
-    values = {key:sum(r.get('values',{}).get(key,0) for r in readings) for key in ('due','observed','missing','real_use_verified','waiting','not_observed','planned','watched')}
+            reading = obligations.observe_due_products(root,limit)
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+            reading = dict(result='unknown',values={'missing':1},tried=1,errors=[f"{type(error).__name__}: {' '.join(str(error).split())[:160]}"])
+        aside = not told_here(root)
+        reading['incidents'] = [dict(i,aside=True) if aside else i for i in reading.get('incidents') or []]
+        readings.append(reading)
+        if reading.get('incidents') or reading.get('tried') or str(root) in notes:
+            try:
+                obligations.deploy_rows(root,reading,time.time(),notes)
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                reading.setdefault('errors',[]).append(f'rows: {type(error).__name__}')
+    notes = {k:v for k,v in notes.items() if v}
+    if notes or note_path.exists():
+        note_path.parent.mkdir(parents=True,exist_ok=True)
+        atomic_file.write_text(note_path,json.dumps(notes),mode=0o600)
+    values = {key:sum(r.get('values',{}).get(key,0) for r in readings) for key in ('due','observed','missing','real_use_verified','waiting','not_observed','planned','watched','unread')}
     result = ('fail' if any(r.get('incidents') or r.get('result')=='fail' for r in readings) else
               'pass' if not refresh.get('unknown') and time.monotonic()<limit and all(r.get('result')=='pass' for r in readings) else 'unknown')
     # Failures first, then the newest PR: only the first six are named, and a new one must change the text to alert.
-    whys = sorted({i['why'] for r in readings for i in r.get('incidents',[]) if i.get('why')},
+    whys = sorted({i['why'] for r in readings for i in r.get('incidents',[]) if i.get('why') and not i.get('aside')},
                   key=lambda why: (not why.endswith('revert it'), not why.endswith('failed'), -int((re.match(r'#(\d+)',why) or [0,0])[1])))
-    return dict(part='deploys',result=result,source='product-observation',**({'reason':'; '.join(whys[:6])} if whys else {}),heartbeat='unknown' if refresh.get('unknown') or any(r.get('result')=='unknown' for r in readings) else 'pass',
+    return dict(part='deploys',result=result,source='product-observation',**({'reason':'; '.join(whys[:6])} if whys else {}),errors=[e for r in readings for e in r.get('errors') or []][:6],
+                read=sum(r.get('read') or 0 for r in readings),heartbeat='unknown' if refresh.get('unknown') or any(r.get('result')=='unknown' for r in readings) else 'pass',
                 incidents=[incident for r in readings for incident in r.get('incidents',[])],values=dict(scopes=len(readings),**values),
                 failed_at=min((r['failed_at'] for r in readings if r.get('failed_at')),default=None))
 

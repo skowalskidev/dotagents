@@ -319,7 +319,16 @@ def test_each_repository_is_read_first_in_turn():
                 wake_engine.deployed_reading()
         with mock.patch.object(obligations,'registered_product_roots',return_value=[]):
             check(wake_engine.deployed_reading()['result']=='pass','no repository at all is no error')
-    check(''.join(read).replace('/','')=='abcbcacababc',f'every repository each time, another one first: {read}')
+    check(''.join(read).replace('/','')=='abcabcbcabca',f'every repository each time, another one first: {read}')
+
+
+def test_a_failed_deploy_of_another_side_is_named_in_no_chat_of_this_one():
+    fail=lambda n,**k: dict(id=f'o/r#{n}:deploy failed',why=f'#{n} deploy failed',**k)
+    row=lambda *i: dict(part='deploys',result='fail',reason='#1 deploy failed',incidents=list(i))
+    state,alert=wake_engine.fleet_incident(row(fail(2,aside=True)),{},1000)
+    check(alert is None and state['open']==[],f'it is a row on its own side: {alert}')
+    state,alert=wake_engine.fleet_incident(row(fail(1),fail(2,aside=True)),state,1300)
+    check(alert and '#1' in alert['message'] and '#2' not in alert['message'],f'its own is told: {alert}')
 
 
 def test_reader_health_and_native_lifecycle():
@@ -442,6 +451,7 @@ def test_shared_clock_routes_eligible_work_to_verified_secondary():
 test_shared_clock_routes_eligible_work_to_verified_secondary()
 test_an_ended_watch_leaves_and_an_outage_is_told_once()
 test_each_repository_is_read_first_in_turn()
+test_a_failed_deploy_of_another_side_is_named_in_no_chat_of_this_one()
 test_reader_health_and_native_lifecycle()
 
 test_quiet_owner_ticks_without_tool_events()
