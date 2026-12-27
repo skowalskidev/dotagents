@@ -6652,13 +6652,30 @@ def list_in_background(payload):
                 and not (path and Path(path).resolve().is_relative_to(Path(tempfile.gettempdir()).resolve()))):
             return False
         with tempfile.TemporaryFile() as given:  # never a pipe: a long message would wait for its reader
-            given.write(json.dumps(dict({k: payload.get(k) for k in ('session_id', 'transcript_path', 'cwd', 'prompt')}, at=_now())).encode())
+            given.write(json.dumps(dict({k: payload.get(k) for k in ('session_id', 'transcript_path', 'cwd', 'prompt')}, at=payload.get('at') or _now())).encode())
             given.seek(0)
             subprocess.Popen(['nice', '-n', '10', sys.executable, str(Path(__file__).resolve().parent / 'ask_audit.py'), 'typed'], stdin=given,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         return True
     except Exception:  # noqa: BLE001 - his prompt goes on; the next read of his chats brings the message
         return False
+
+
+def left_prompts(folder=None, now=None):
+    """Start the listing of each message whose hook was ended before it could (hooks/prompt-intake.sh keeps them). Returns how many."""
+    folder, now, count = Path(folder or Path(__file__).resolve().parent.parent / 'state' / 'prompts'), _now(now), 0
+    for path in sorted(folder.glob('*.json')):
+        try:
+            typed_at = path.stat().st_mtime
+            if now - typed_at < 30:
+                continue  # its hook is still at work
+            mine = path.with_suffix('.taken')
+            path.rename(mine)  # two passes at once: one gets it
+            count += list_in_background(dict(json.loads(mine.read_text(encoding='utf-8')), at=typed_at))
+            mine.unlink()
+        except (OSError, ValueError):
+            continue
+    return count
 
 
 def message_key(sid, text):

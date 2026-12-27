@@ -3774,6 +3774,16 @@ def forward_list_contract():
             check(not ob.list_in_background(dict(typed, transcript_path=str(chat))) and len(given) == 2, 'a chat of a test gets none')
             start.side_effect = OSError('no process')
             check(ob.list_in_background(typed) is False, 'a failed start never reaches his prompt')
+            # a hook that was ended before it could start the listing leaves his message in a file: the next prompt takes it, once
+            start.side_effect = lambda cmd, **k: given.append((cmd, json.loads(k['stdin'].read()), k))
+            left = root / 'prompts'
+            left.mkdir()
+            for name, age in (('old', 90), ('at-work', 2)):
+                (left / f'{name}.json').write_text(json.dumps(dict(typed, prompt=f'add the {name} button')))
+                os.utime(left / f'{name}.json', (time.time() - age,) * 2)
+            before = len(given)
+            check(ob.left_prompts(left) == 1 and ob.left_prompts(left) == 0 and [g[1]['prompt'] for g in given[before:]] == ['add the old button'], 'a left message is listed once')
+            check(abs(given[-1][1]['at'] - (time.time() - 90)) < 5 and [p.name for p in left.iterdir()] == ['at-work.json'], 'with the time he typed it; one whose hook still works stays')
     with patch.object(ob, 'list_in_background') as began:
         ob.capture_prompt(dict(typed, hook_event_name='UserPromptSubmit'))
         check(began.call_count == 1, 'the prompt hook starts it')

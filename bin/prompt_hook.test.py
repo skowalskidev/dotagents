@@ -330,6 +330,23 @@ class PromptBudget(unittest.TestCase):
             self.assertEqual(json.loads(output)["hookSpecificOutput"]["additionalContext"], message)
         self.assertEqual(prompt_hook._take(folder), "")
 
+    def test_a_message_outlives_a_front_door_that_is_ended_before_its_row(self):
+        """22 of his messages of 24 to 27 Dec 2026 got their row only at night: on a busy Mac the hook was over before it wrote one."""
+        there = self.home / "kept"
+        for rel, text in (("hooks/prompt-intake.sh", (ROOT / "hooks/prompt-intake.sh").read_text()), ("bin/prompt_hook.py", "import time\ntime.sleep(20)\n")):
+            (there / rel).parent.mkdir(parents=True, exist_ok=True)
+            (there / rel).write_text(text)
+        def typed(words, **env):
+            subprocess.run(["bash", str(there / "hooks/prompt-intake.sh")], input=json.dumps({"prompt": words}), text=True, timeout=10,
+                           env={"PATH": os.environ["PATH"], "HOME": str(self.home), **env})
+        typed("add the \\n export button, it's 50% \"done\"")
+        kept, = (there / "state/prompts").glob("*.json")
+        self.assertEqual(json.loads(kept.read_text())["prompt"], "add the \\n export button, it's 50% \"done\"")
+        self.assertEqual(kept.stat().st_mode & 0o777, 0o600)
+        typed("a worker's brief", AGENT_DELEGATED_WORKER="1")
+        typed("a program's prompt", CLAUDE_CODE_ENTRYPOINT="sdk-cli")
+        self.assertEqual(len(list((there / "state/prompts").iterdir())), 1, "an agent's prompt is no message of his")
+
     def test_native_front_door_runs_all_producers_with_bounded_host_latency(self):
         import agent_runtime
         installation = self.home / ".agents"

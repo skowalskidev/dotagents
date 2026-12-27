@@ -384,6 +384,8 @@ def dispatch(payload):
         elif 'obligations.py' in command and (source / 'obligations.py').exists():
             import obligations
             obligations.capture_prompt(payload)
+            if os.environ.get('AGENT_PROMPT_FILE'):  # hooks/prompt-intake.sh kept it until here: its row is being written
+                Path(os.environ['AGENT_PROMPT_FILE']).unlink(missing_ok=True)
             value = ''
         elif 'scheduled_tasks.py' in command and (source / 'scheduled_tasks.py').exists():
             value = ''
@@ -456,6 +458,11 @@ def refresh(payload):
     handlers = [dict(h, command=h.get('refresh_command', h['command'])) for h in catalog()
                 if not h.get('foreground') or h.get('refresh_command')]
     contexts = []
+    try:
+        import obligations
+        obligations.left_prompts()
+    except Exception:  # the night's read is the net under this one
+        pass
     # The background pass also avoids a sixteen-process startup stampede.
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         contexts.extend(x for x in pool.map(lambda h: _invoke(h, payload, min(25, h.get('maintenance_timeout', 8))), handlers) if x)
