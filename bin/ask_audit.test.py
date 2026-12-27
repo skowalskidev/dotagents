@@ -252,6 +252,10 @@ class OnlyProofChangesAnAsk(unittest.TestCase):
         self.assertEqual(state(plain, T - 6 * aa.DAY, older=T - 7 * aa.DAY), ("done", True), "merged after the first time he asked")
         self.assertEqual(state(plain, T - 3 * aa.DAY, older=T - 2 * aa.DAY), ("claimed", False), "merged before he ever asked")
         self.assertEqual(state(plain, T - aa.DAY, claim="missing"), ("missing", True), "the reader sees the date and decides")
+        early, late = ({"id": "COMMIT ab12", "kind": "commit", "state": "on main", "t": t, "text": plain} for t in (T - aa.DAY, T - 9 * aa.DAY))
+        for commit, want in ((early, "done"), (late, "claimed")):
+            asks, _ = aa.audit(said(plain), [commit], NOW, fake([ask(plain)], {1: ("done", ["COMMIT ab12"])}))
+            self.assertEqual(asks[0]["state"], want, "the config lands commits")
         for fault in ("the calendar export button is still not working", "the calendar export button is broken", "calendar export button is wrong, fix it"):
             self.assertEqual(state(fault, T - aa.DAY)[0], "claimed", "he asks because what merged is not good: " + fault)
 

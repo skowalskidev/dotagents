@@ -154,7 +154,7 @@ A BREACH line is the daily count of what he himself would notice. A rule about t
 "Wait", "hold", "not yet", "then ... for me to test" or another order of work never drop an ask: it is "waiting" until he answers, and a standing hold stays "kept". An agent that closed a pull request dropped nothing: "dropped" needs his own later words that he no longer wants it.
 A link to the sent message, in a reply or a worker's report, proves that the message he asked for was sent: "done".
 When a reply names the pull request in which his ask was built, that pull request is the proof, whatever its title says and also when it is older than the ask; its listed state decides.
-A pull request marked "merged BEFORE this message" proves an ask that he repeats: "done" when it built exactly this and nothing in his words says that the result is wrong, incomplete or not what he meant. When they say so, or you can't tell, the ask is open.
+Work marked "BEFORE this message" proves an ask that he repeats: "done" when it built exactly this and nothing in his words says that the result is wrong, incomplete or not what he meant. When they say so, or you can't tell, the ask is open.
 Read later replies to the end: a newer one may show what an older one only promised. When you are unsure between an open and a finished state, choose the open one.
 For "kept", name only proof that belongs to the hold, in both proof and reason; a merged pull request named there counts as a breach.
 Under the candidates stand the titles of all pull requests made since; name one as proof when its title is clearly this ask.
@@ -456,7 +456,7 @@ class Proof:
         if not query:
             return []
         hits = self.db.execute("select id from docs where docs match ? and kind = ? order by bm25(docs) limit ?", (query, kind, 60 if merged_by is None else -1))
-        return [d for d in (self.docs[i] for (i,) in hits) if d["t"] >= after and (merged_by is None or d["state"] == "merged" and d["t"] <= merged_by)][:limit]
+        return [d for d in (self.docs[i] for (i,) in hits) if d["t"] >= after and (merged_by is None or d["state"] in LANDED and d["t"] <= merged_by)][:limit]
 
     def candidates(self, ask):
         words = WORD.findall(" ".join(ask["words"]) + " " + ask["ask"])
@@ -464,7 +464,8 @@ class Proof:
         for kind, limit in (("pr", 5), ("commit", 4), ("row", 3), ("worker", 2), ("reply", 7), ("his", 3)):
             got += self.search(words, kind, ask["t"] + (1 if kind == "his" else -60), limit)
         if ask.get("type") == "do":  # he repeats an ask: what built it may have merged before this message
-            got += self.search(words, "pr", ask.get("first") or ask["t"] - EARLIER_S, 3, merged_by=ask["t"])
+            for kind in ("pr", "commit"):
+                got += self.search(words, kind, ask.get("first") or ask["t"] - EARLIER_S, 3, merged_by=ask["t"])
         if ask.get("type") in ("rule", "hold"):
             got += [d for d in self.docs.values() if d["kind"] in ("breach", "count")]
         got += [self.nearest(r, ask) for r in self.after(ask)[:2]]  # two replies, not two paragraphs of the first one
@@ -1179,10 +1180,13 @@ def over(ask, proof):
     return any(d["t"] > ask["t"] and (d["kind"] == "his" or d["kind"] == "pr" and d["state"] == "closed, not merged") for d in proof)
 
 
+LANDED = ("merged", "on main")  # the states of a pull request and of a commit whose work is in the product
+
+
 def built_before(ask, doc):
-    """Whether this pull request merged before the message and can still be what it asks for: after the first time he asked
+    """Whether this pull request or commit landed before the message and can still be what it asks for: after the first time he asked
     the same, else within some days, unless his words name a fault. Then the merged work is what he complains about."""
-    if doc["kind"] != "pr" or doc["state"] != "merged" or not doc["t"] <= ask["t"]:
+    if doc["state"] not in LANDED or not doc["t"] <= ask["t"]:
         return False
     if FAULT.search(ask["quote"]):
         return False
@@ -1283,7 +1287,7 @@ def judge(every, proof, until, model, meter, memory):
 
     def show(a):
         lines = [f"=== {a['id']} | {a['type']} | {local(a['t'])} ===\nHIS WORDS: {a['quote']}\nASK: {a['ask']}"]
-        return "\n".join(lines + [f"- {d['id']} | {d['state']}{' BEFORE this message' if d['kind'] == 'pr' and d['state'] == 'merged' and d['t'] <= a['t'] else ''} | {local(d['t'])} | {' '.join(d['text'].split())[:d.get('room', ROOM)]}" for d in found[a["id"]]]
+        return "\n".join(lines + [f"- {d['id']} | {d['state']}{' BEFORE this message' if d['state'] in LANDED and d['t'] <= a['t'] else ''} | {local(d['t'])} | {' '.join(d['text'].split())[:d.get('room', ROOM)]}" for d in found[a["id"]]]
                          + [x for x in [left_out.get(a["id"])] if x])
     made = sorted((d for d in proof.docs.values() if d["kind"] == "pr"), key=lambda d: d["made"])
 
