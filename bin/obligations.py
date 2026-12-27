@@ -2606,7 +2606,7 @@ def deploy_rows(root, reading, now):
     """A red deploy, and a reading that keeps failing itself, are rows of that project: its own lead hears them, whichever chat's
     observer read. `reading['red']` is None when nobody could look. A row closes by itself on the reading that ends it."""
     import atomic_file
-    path=Path(root)/STORE.parent/'deploy-reading.json'   # with the project: an error may name its work
+    path=Path(root)/'.context/deploy-reading.json'   # with the project: an error may name its work
     try:
         note=json.loads(path.read_text())
     except (OSError,ValueError):
