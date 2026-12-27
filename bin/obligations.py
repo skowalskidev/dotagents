@@ -3236,7 +3236,8 @@ def alert_overdue(root, send, now=None, mine=None):
             if not isinstance(profile,str) or profile not in profiles:
                 out['due'] += 1; out['unknown'] += 1  # never sent to a guessed profile
                 continue
-            target = '' if profile == own else profile
+            # Only this profile's chats read a project's ledger, so its own Orchestrator hears every row there: nobody else ever would.
+            target = '' if profile == own or not (config_repo(root) or heard(profile)) else profile
         if live and live['subs']:
             if own is None:
                 own = agent_roles.profile_here(str(root))[0]

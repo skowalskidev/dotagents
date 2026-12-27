@@ -846,7 +846,7 @@ def clear(root):
         for path, rows in [(p, packed(p)) for p in packs(root, store)] + [(p, whole_lines(p)) for p in olds]:
             going[path] = store, rows
     sent = stays = 0
-    never = {store: staying(list(dict.fromkeys([*(line for of, rows in going.values() if of == store for line in rows), *whole_lines(path_of(root, store))])), profile) for store in STORES}
+    never = {store: staying(list(dict.fromkeys([*(line for of, rows in going.values() if of == store for line in rows), *whole_lines(path_of(root, store)), *whole_lines(aside(root, store))])), profile) for store in STORES}
     for path, (store, rows) in going.items():
         ids = [made(line) for line in rows if row_of(line) and line not in never[store]]
         for at in range(0, len(ids), BATCH):
@@ -1018,7 +1018,7 @@ def main(argv=None):
             for ident in wrong[:40] + random.sample(sorted(each.keys() - set(wrong)), min(10, len(each) - len(wrong))):
                 print(f"  {ident}: {each[ident]}")
             off = sum(sum(row[1:4]) for row in table.values())
-            if is_shared(args.root):  # the files of a folder that is off are not meant to be the same
+            if is_shared(args.root) and not trying(args.root).exists():  # off, or on trial: a difference there switches nothing on
                 orchestrator_log.signal("config-db-compare", profile=known(args.root)[0], off=off)
             print(f"{len(each)} open rows compared by id: " + (f"{off} are not the same" if off else "the same on both sides"))
             return 1 if off else 0

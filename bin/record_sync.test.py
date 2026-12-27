@@ -769,6 +769,13 @@ class Sync(base.Real):
             self.assertEqual({k: r["state"] for k, r in ob.store_state(root)[0].items()}, before)
             self.assertEqual((rs.packs(root, "obligations"), list((rs.notes(*rs.known(str(root))).parent / "before-the-database").glob("*.jsonl"))), ([], []))
             self.assertEqual((rs.main(["clear", str(root)]), held()), (0, stays), "a second run keeps them too")
+            # Broken off after the first file: its end that stays is aside, and the row it closes, in the file left, still stays with it.
+            self.write("two", "obligations")
+            opened, end = row("h1"), json.dumps(dict(t="close", id="h1", ts=now + 1, evidence="built in acme-shop"))
+            rs.put_aside(root, "obligations", [end])
+            keep.archive_append(root, "obligations", opened + "\n")
+            self.assertEqual((rs.main(["clear", str(root)]), rs.packs(root, "obligations")), (0, []))
+            self.assertEqual(held(), sorted([*stays, opened, end]))
 
     def test_a_folder_switched_on_keeps_the_order_of_its_file_whatever_a_trial_had_sent(self):
         """27 Dec 2026: 4 of 798 open rows differed, as an older trial had sent some lines in another order, and one was stamped before the line above it."""

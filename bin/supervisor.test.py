@@ -297,6 +297,7 @@ class OverdueRowsAcrossRoots(Base):
         (config/self.ob.STORE).parent.mkdir(parents=True)
         row=dict(t='open',source='ask-audit',owner='worker-z',session='s',ts=10000,item='render it',next='open it',evidence='',next_check_at=10060)
         self.ob.store_add(self.root,dict(row,id='shop-row'))
+        self.ob.store_add(self.root,dict(row,id='asked-at-home',reply_to={'role':'orchestrator','profile':'personal'}))
         self.ob.store_add(config,dict(row,id='config-row'))
         self.ob.store_add(config,dict(row,id='asked-at-acme',reply_to={'role':'orchestrator','profile':'acme'}))
         side=lambda path:'acme' if 'shop' in str(path) else 'personal'
@@ -313,7 +314,7 @@ class OverdueRowsAcrossRoots(Base):
             self.assertEqual(chat('personal',10100),[('.agents','',['config-row'])])
             self.assertEqual((self.root/self.ob.STORE).read_bytes(),before,'nothing says it was told')
             self.assertEqual(chat('personal',10100+self.ob.ALERT_GAP_S),[],'and it stays with the other side')
-            self.assertEqual(chat('acme',10200+self.ob.ALERT_GAP_S),[('.agents','acme',['asked-at-acme']),('shop','',['shop-row'])],'it waited, and came once a chat there ran')
+            self.assertEqual(chat('acme',10200+self.ob.ALERT_GAP_S),[('.agents','acme',['asked-at-acme']),('shop','',['asked-at-home','shop-row'])],'it waited, and came once a chat there ran')
             self.assertEqual(chat('acme',10300+2*self.ob.ALERT_GAP_S),[])
         lists=[r for r in map(json.loads,(self.tmp/'pass-events.jsonl').read_text().splitlines()) if r['t']=='obligation-lists']
         self.assertEqual([(r['sent'],r['crossed']) for r in lists],[(1,0),(2,0)])
@@ -322,15 +323,16 @@ class OverdueRowsAcrossRoots(Base):
         import boundaries
         homes={'personal':{'logins':{'claude':'~/.claude-mine'}},'shop':{'logins':{'claude':'~/.claude-mine'}},'acme':{'logins':{}}}
         with mock.patch.object(boundaries,'profiles',return_value=homes),mock.patch.object(boundaries,'origin',return_value=''), \
-             mock.patch.object(boundaries,'profile_of',return_value='folder'),mock.patch.dict(os.environ,{'HC_TERMINAL_ID':'t1'}):
+             mock.patch.object(boundaries,'profile_of',return_value='folder'),mock.patch.dict(os.environ,{'CLAUDECODE':'1'}):
             for name in ('CODEX_THREAD_ID','CODEX_SESSION_ID','CLAUDE_CONFIG_DIR'): os.environ.pop(name,None)
             self.assertEqual(REAL_PROFILES(),{'acme'},'the default login')
             os.environ['CLAUDE_CONFIG_DIR']=str(Path.home()/'.claude-mine')
             self.assertEqual(REAL_PROFILES(),{'personal','shop'})
             os.environ['CODEX_THREAD_ID']='c1'
             self.assertEqual(REAL_PROFILES(),{'folder'},'its login is the same for all')
-            del os.environ['CODEX_THREAD_ID'],os.environ['HC_TERMINAL_ID']
-            self.assertEqual(REAL_PROFILES(),{'folder'},'a timer')
+            del os.environ['CODEX_THREAD_ID'],os.environ['CLAUDECODE'],os.environ['CLAUDE_CONFIG_DIR']
+            os.environ['HC_TERMINAL_ID']='t1'
+            self.assertEqual(REAL_PROFILES(),{'folder'},'a timer, or a chat that no login names')
 
     def test_a_row_from_another_profiles_chat_is_not_config_work_for_being_in_this_repository(self):
         import agent_roles

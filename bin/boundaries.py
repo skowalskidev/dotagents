@@ -287,9 +287,10 @@ def login_profiles(ident=None):
 
 
 def pass_profiles(ident=None):
-    """The profiles a background pass may write for: those of the chat that started it, as its terminal is the sender. A Codex chat, whose
-    login the profiles share, and a timer without a terminal act for the folder they stand in."""
-    if os.environ.get('HC_TERMINAL_ID') and not (os.environ.get('CODEX_THREAD_ID') or os.environ.get('CODEX_SESSION_ID')):
+    """The profiles a background pass may write for: those of the chat that started it, as its terminal is the sender. Claude Code sets
+    CLAUDECODE for each hook (https://code.claude.com/docs/en/env-vars). Anything else, such as a Codex chat, whose login the profiles
+    share, or a timer, acts for the folder it stands in."""
+    if os.environ.get('CLAUDECODE') == '1' and not (os.environ.get('CODEX_THREAD_ID') or os.environ.get('CODEX_SESSION_ID')):
         return login_profiles(ident)
     return {profile_of(origin(os.getcwd()), os.getcwd(), ident)}
 
