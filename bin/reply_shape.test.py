@@ -337,8 +337,8 @@ name = re.search(r"^name: (.+)$", style, re.M).group(1)
 check(json.loads((HERE.parent / "settings.json").read_text()).get("outputStyle") == name, "settings.json selects the style")
 check(f"{rs.BODY_WORDS} words" in style and f"{rs.BODY_WORDS} words" in rs.CONTEXT, "style and prompt line state the cap")
 check("LTV:CAC and revenue per user" in rs.CONTEXT, "a business pick carries both numbers before he reads it (KPIS.md 7)")
-check(len(rs.CONTEXT) < 450 and len(rs.AGENT_CONTEXT) < 550, "the line names one thing and stays short")
-check("aim for 60 words" in rs.CONTEXT and "naming each order" in rs.CONTEXT, "a short answer whose first line names each order")
+check(len(rs.CONTEXT) < 470 and len(rs.AGENT_CONTEXT) < 550, "the line names one thing and stays short")
+check("aim for 60 words" in rs.CONTEXT and "7 lines of 15" in rs.CONTEXT and "naming each order" in rs.CONTEXT, "a short answer whose first line names each order")
 
 
 def test_the_line_fits_what_woke_the_turn():
