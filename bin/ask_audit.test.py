@@ -702,6 +702,72 @@ class AnotherChatsSendIsNotHisWords(unittest.TestCase):
         self.assertEqual(len(self.read(500, self.ORDER)), 1, "typed before the send: the agent passed his words on")
 
 
+class WorkUnderOtherWords(unittest.TestCase):
+    """27 Dec 2026: in 20 drawn "missing" asks the work was often live, and its commit or rule named it in other words."""
+    SAID = "please add the calendar export button, nothing should ever vanish without a word from the page"
+    QUOTE = "add the calendar export button"
+    PASSAGE = {"id": "LIVE bin/lost.py#1", "kind": "live", "state": "on main now", "t": T + 600,
+               "text": "bin/lost.py (from COMMIT 0000000a): Why: nothing should ever vanish without a word, so each lost record is listed."}
+
+    def judged(self, doc_, kind="do", config=True, claim="done", text=SAID):
+        shown = []
+
+        def model(system, prompt, tier):
+            if system is aa.LIST_RULES:
+                return {"asks": [{**ask(self.QUOTE, kind), "about": "config" if config else "project"}]}, {"tokens": 1}
+            shown.append(prompt)
+            seen = doc_["id"] in prompt
+            return {"verdicts": [{"id": "a1", "state": claim if seen else "missing", "proof": [doc_["id"]] if seen else [], "why": "no refused record is shown"}]}, {"tokens": 1}
+        asks, _ = aa.audit(said(text), [doc_], NOW, model)
+        return asks[0]["state"], shown
+
+    def test_a_passage_that_quotes_his_message_is_shown_on_the_second_look(self):
+        state, shown = self.judged(self.PASSAGE)
+        self.assertEqual((state, len(shown)), ("done", 2))
+        self.assertNotIn("LIVE", shown[0], "the first look is as it was")
+
+    def test_the_words_of_the_open_part_find_a_passage_that_quotes_nothing(self):
+        other = {**self.PASSAGE, "text": "bin/lost.py (from COMMIT 0000000a): Each refused record is listed until somebody closes it."}
+        self.assertEqual(self.judged(other, text="please add the calendar export button")[0], "done")
+
+    def test_a_passage_older_than_the_ask_keeps_a_rule_and_does_no_work(self):
+        old = {**self.PASSAGE, "t": T - 9 * aa.DAY}
+        self.assertEqual(self.judged(old)[0], "missing", "work asked for now is not proven by an old passage")
+        self.assertEqual(self.judged(old, "rule", claim="kept")[0], "kept")
+
+    def test_a_program_passage_proves_no_product_ask(self):
+        other = {**self.PASSAGE, "text": "bin/lost.py (from COMMIT 0000000a): Each refused record is listed until somebody closes it."}
+        self.assertEqual(self.judged(other, config=False, text="please add the calendar export button")[0], "missing")
+
+    def test_a_breach_still_breaks_a_rule_the_config_holds(self):
+        broken = {"id": "BREACH x", "kind": "breach", "state": "over his limit", "t": T + 900, "text": "records dropped"}
+        asks, _ = aa.audit(said(self.SAID), [self.PASSAGE, broken], NOW,
+                           fake([{**ask(self.QUOTE, "rule"), "about": "config"}], {1: ("kept", ["LIVE bin/lost.py#1", "BREACH x"])}))
+        self.assertEqual(asks[0]["state"], "missing")
+
+    def test_the_oldest_line_dates_a_passage_and_a_program_gives_its_words_only(self):
+        rows = [("## Head", "a", 1), ("- DO list each lost record and close it with a reason.", "a", 5), ("  Sentence added to it much later.", "b", 9), ("", "a", 1)]
+        self.assertEqual(aa.spoken("rules/x.md", rows)[-1][1:], ("a", 5))
+        code = [("#!/usr/bin/env python3", "a", 1), ('"""What is lost stays listed until somebody', "a", 2), ('closes it with a reason."""', "a", 2),
+                ("import os", "a", 1), ("x = 1  # a comment that says why this value stands here", "b", 3)]
+        self.assertEqual([p[0] for p in aa.spoken("bin/x.py", code)],
+                         ["What is lost stays listed until somebody closes it with a reason.", "a comment that says why this value stands here"])
+        for path, want in (("bin/x.py", True), ("bin/tool", True), ("bin/x.test.py", False), ("rules/a.md", True), ("bin/x.json", False)):
+            self.assertEqual(bool(aa.SPOKEN.match(path)), want, path)
+
+    def test_the_passages_come_from_main_of_the_config(self):
+        with tempfile.TemporaryDirectory() as td:
+            git = lambda *a: subprocess.run(["git", "-C", td, "-c", "user.name=t", "-c", "user.email=t@example.com", *a], check=True, capture_output=True)  # noqa: E731
+            git("init", "-q")
+            (Path(td) / "rules").mkdir()
+            (Path(td) / "rules" / "a.md").write_text("DO list each lost record and close it with a reason.\n")
+            git("add", "."), git("commit", "-qm", "one")
+            git("update-ref", "refs/remotes/origin/main", "HEAD")
+            with patch.object(aa, "CONFIG", Path(td)):
+                got = aa.live(time.time() + 60)
+        self.assertEqual([(d["kind"], d["text"].split(" (")[0]) for d in got], [("live", "rules/a.md")])
+
+
 class EveryLoginsConfigChats(unittest.TestCase):
     def test_a_config_chat_of_another_login_is_read_and_its_project_chats_are_not(self):
         import datetime
