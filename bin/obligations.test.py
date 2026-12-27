@@ -3930,6 +3930,33 @@ def forward_list_contract():
     ob.write_parts(root, ident, [part('add the menu')], stays=True)
     check([stored(root)[i]['state'] for i in (ident, ident + '-1')] == ['open', 'open'] and not stored(root)[ident]['unlisted'], 'the first row stays beside the parts')
 
+    # 3b2. what a timer of the agent or the note after a limit says is no ask of his; what he typed or queued stays one
+    chat = Path(fresh()) / 'timer.jsonl'
+    marks = {'add the menu': dict(promptSource='typed', origin={'kind': 'human'}), 'add the footer': dict(isMeta=True, origin={'kind': 'human'}), 'add the logo': {},
+             'go on with the list': dict(isMeta=True, promptSource='system', turnOrigin='scheduled'),
+             'your limit has reset, go on': dict(isMeta=True, promptSource='system', origin={'kind': 'auto-continuation'})}
+    stamp = lambda t: dt.datetime.fromtimestamp(t, dt.timezone.utc).isoformat()
+    chat.write_text(''.join(json.dumps(dict(type='user', timestamp=stamp(at + 1), message={'role': 'user', 'content': words}, **mark)) + '\n' for words, mark in marks.items()))
+    root = fresh()
+    for words in marks:
+        ident = ob.write_message(root, 's1', at, words, 't1', str(chat))
+        ob.write_parts(root, ident, [part(words)])
+        his = words.startswith('add')
+        check((stored(root)[ident]['state'], f'{ident}-1' in stored(root)) == (('superseded', True) if his else ('withdrawn', False)), f'who sent it: {words}')
+    ident = ob.write_message(root, 's1', at + ob.LATE_S * 3, 'go on with the list', 't1', str(chat))
+    ob.write_parts(root, ident, [part('go on with the list')])
+    check(stored(root)[ident]['state'] == 'superseded', 'the same words typed by him later are his')
+
+    note, typed = dict(isMeta=True, promptSource='system', turnOrigin='scheduled'), dict(promptSource='typed', origin={'kind': 'human'})
+    said = lambda t, content, **mark: dict(type='user', timestamp=stamp(t), message={'role': 'user', 'content': content}, **mark)
+    queued = lambda t, **mark: dict(type='attachment', timestamp=stamp(t), attachment=dict(type='queued_command', prompt='go on', **mark))
+    for name, lines, his in (('he types it, a timer says it later', [said(at, 'go on', **typed), said(at + 300, 'go on', **note)], True),
+                             ('a timer says it, then he queues it', [said(at - 60, 'go on', **note), queued(at, origin={'kind': 'human'})], True),
+                             ('a timer says it, then he pastes it', [said(at - 60, 'go on', **note), said(at, [{'type': 'text', 'text': 'go on'}], **typed)], True),
+                             ('a queued note', [queued(at, isMeta=True)], False), ('an origin that is a word', [said(at, 'go on', origin='timer', isMeta=True)], False)):
+        chat.write_text(''.join(json.dumps(x) + '\n' for x in lines))
+        check(ob.by_a_program(dict(session='s1', at=at, key=ob.message_key('s1', 'go on'), transcript=str(chat))) is not his, name)
+
     # 3c. a message the model never answered for is unread: no "no ask" closes it, and it is put to the model again once a day, three times at most
     import ask_audit
     import quota_resume

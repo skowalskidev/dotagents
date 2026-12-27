@@ -6871,6 +6871,39 @@ def read_again_in_background(root, now=None):
     return True
 
 
+def by_a_program(source):
+    """True when the chat's own file says that a program sent this message: a timer the agent set, or the note after a limit (28 Dec 2026: such
+    a note stood as three asks of his). The hook saves a message before the file names its sender, so this is asked when its parts are written.
+    The same words from him within that time, typed, queued or pasted, make it his."""
+    from ask_audit import text_of
+    if not source.get('transcript') or not Path(source['transcript']).is_file():
+        return False
+    found = False
+    for raw in native_tail(source['transcript']):
+        try:
+            row = json.loads(raw)
+        except ValueError:
+            continue
+        at = _local(row.get('timestamp') or '') if isinstance(row, dict) else None
+        if at is None or at > source['at'] + LATE_S:
+            continue
+        if at < source['at'] - LATE_S:
+            break
+        sent = row if row.get('type') == 'user' else row.get('attachment') if row.get('type') == 'attachment' else None
+        if not isinstance(sent, dict) or sent is not row and sent.get('type') != 'queued_command':
+            continue
+        message = row.get('message')
+        words = text_of(message.get('content') if isinstance(message, dict) else sent.get('prompt'))
+        if not words or message_key(source['session'], words) != source['key']:
+            continue
+        origin = sent.get('origin') or row.get('origin')
+        kind = origin.get('kind') if isinstance(origin, dict) else origin
+        if kind == 'human' or not (kind or sent.get('isMeta') or row.get('isMeta') or row.get('promptSource') == 'system'):
+            return False
+        found = True
+    return found
+
+
 def write_parts(root, ident, parts, stays=False, read=False, again=0, now=None):
     """The parts of a message take the place of its one row, in one step, or stand beside it (`stays`). `pr` stands only on a bare merge
     order: anywhere else the merge of the pull request he names is not what he asked for. No parts: the message is unread, unless the
@@ -6880,6 +6913,10 @@ def write_parts(root, ident, parts, stays=False, read=False, again=0, now=None):
     with store_lock(root, blocking=False, attempts=40):  # nobody waits for it
         whole, stays = store_state(root)[0].get(ident) or {}, stays or not parts
         if not date_over(whole, _now(now)) or whole.get('listed'):
+            return 0
+        if by_a_program(whole['source_message']):
+            append_locked(root, dict(t='close', id=ident, ts=_now(now), evidence='withdrawn: a program sent it, not Simon',
+                                     shows='the file of the chat marks this message as the prompt of a program'))
             return 0
         kept = {k: whole[k] for k in ('source', 'session', 'owner', 'next', 'source_message', 'next_check_at', 'due', 'proof')}
         if whole['state'] == 'blocked':  # what the whole message waited for is over, and is no next step of a part
