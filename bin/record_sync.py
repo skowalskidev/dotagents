@@ -903,13 +903,27 @@ def torn(root):
 
 def compare(root, profile=None):
     """({kind: [same, differ, only here, only in the database, kept here because of a key]}, {id: "same" or "differs"}) of the open rows, as a
-    program here sees them and as they follow from the database alone. The record moves while it is read, so what is not the same is looked at
-    again, twice."""
+    program here sees them and as they follow from the database alone. This machine's archived lines count here too: they are in the database, and
+    one that names a whole pull request (`#12`) also ends or hands over the row of another machine. The record moves while it is read: a line of
+    the work rows that was written since the start and is not sent yet is left out, and what is not the same is looked at again, twice. While a
+    folder is switched on the start is that of the switch: its last step sends what came since, and says so when a line
+    stays. A line of this machine that neither its files nor its archives hold is a difference then."""
     import decision_ledger as dl
     import obligations
     import tempfile
     profile, name = profile or db.profile_here(root), project(root)
     login, raw = db.login_for(profile, "hook"), {store: [] for store in STORES}
+    trial = trying(root).exists()
+    since = trying(root).stat().st_mtime - LATE_S if trial else float("inf")
+    archived = {line for pack in packs(root, "obligations") for line in packed(pack)} if trial else set()
+    old_ones = {line for line in _both(root, "obligations")[0] if written(line) < since}
+
+    def seen():
+        got = raw["obligations"]
+        sent, last = {row["line"] for row in got}, got[-1]["n"] if got else FIRST
+        mine = [line for line in _both(root, "obligations")[0] if line in sent or line in old_ones or private(line, profile)]
+        rows = [row for row in held(root, "obligations") if row[1] <= last and (row[0] or not trial or row[2] in archived)]
+        return obligations.state_of(obligations.placed([(m, row) for m, line in merged(root, mine, rows) if (row := row_of(line))]))[0]
 
     def orders(folder):
         return {d["id"]: (d.get("kind") or "order", d) for d in dl.replay(Path(folder), source_root=Path(root)).values() if d["status"] in ("pending", "queued", "active")}
@@ -928,7 +942,7 @@ def compare(root, profile=None):
             path_of(folder, "decisions").parent.mkdir()
             path_of(folder, "decisions").write_text("".join(line + "\n" for machine, _, line in there["decisions"] if not machine), encoding="utf-8")
             sides = [(orders(root), orders(folder)),
-                     (work(obligations.store_state(root)[0]), work(obligations.state_of(obligations.placed([(m, json.loads(line)) for m, _, line in there["obligations"]]))[0]))]
+                     (work(seen()), work(obligations.state_of(obligations.placed([(m, json.loads(line)) for m, _, line in there["obligations"]]))[0]))]
         stays = {row.get("id") for store in STORES for line in whole_lines(path_of(root, store)) if private(line, profile) and (row := row_of(line))}
         for here, far in sides:
             for ident in here.keys() | far.keys():
@@ -987,9 +1001,11 @@ def main(argv=None):
             return 0
         if args.command == "compare":
             table, each = compare(args.root)
+            wrong = sorted(ident for ident, said in each.items() if said not in ("same", "kept here"))  # first, or nobody sees which they are
+            if wrong:
+                print("not the same: " + ", ".join(wrong[:40]))
             for kind, (same, differ, here, there, stay) in sorted(table.items()):
                 print(f"{kind}: {same} the same, {differ} differ, {here} only here, {there} only in the database" + (f", {stay} kept here because of a key" if stay else ""))
-            wrong = sorted(ident for ident, said in each.items() if said not in ("same", "kept here"))  # first, or nobody sees which they are
             for ident in wrong[:40] + random.sample(sorted(each.keys() - set(wrong)), min(10, len(each) - len(wrong))):
                 print(f"  {ident}: {each[ident]}")
             off = sum(sum(row[1:4]) for row in table.values())
