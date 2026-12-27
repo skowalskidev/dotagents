@@ -1885,6 +1885,8 @@ before reporting done.** "Merged" is not "live".
    The five-minute check reads each merged PR's deploy run and its Deploy TLDR `Smoke:` lines, and reports a
    failed deploy or smoke at once, a deploy with no result after 2 h, and a smoke not recorded after 36 h.
    The same row then runs the watch of § Guarded rollout, so a passing smoke alone no longer closes it.
+   A production deploy that stopped half way, red or cancelled with no run after it, is a `deploy-failed-<sha>` row of its
+   project's after-merge lead, whoever started it, until a later deploy succeeds. The config reads deploys and starts none.
 5. **Real failure or a fault in our logging?** (Simon, 2026-12-24.) DO turn a harmful change off first
    (§ Guarded rollout), then answer this before naming a cause: read the failing person's own events
    around the error, a second signal the logging code does not write (the server's or provider's record,

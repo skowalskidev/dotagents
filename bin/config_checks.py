@@ -203,24 +203,41 @@ def stopped_timer(text):
 
 
 def refusals():
-    """({chat: what was refused there and did not run later}, {chats where all of it did}) of the last days, an hour after the refusal."""
+    """({chat: what was refused there and is nobody's done work}, {chats where nothing is}) of the last days, an hour after the refusal.
+    Until 27 Dec 2026 this counted every guard by name: a held reply counted as refused work, a guard's refusal could never be done,
+    since no record says a guard "ran", and a row its owner had closed stayed red."""
+    import blocked_work
     import config_events
-    kinds = {"tool_denied", "hook_block", "config_script_run"}
-    rows = sorted((r for r in config_events.query(since=now() - REFUSED_D * 86400) if r["kind"] in kinds and r.get("session_id")), key=lambda r: r["ts"])
-    left, met = {}, set()
-    for r in rows:
-        chat, part = r["session_id"][:8], r["component"]
+    import obligations
+    rows, since = [], {}
+    for r in sorted(config_events.query(since=now() - REFUSED_D * 86400), key=lambda r: r["ts"]):
+        part = r["component"]
+        if r["kind"] not in ("tool_denied", "hook_block") or not r.get("session_id") or r["outcome"] == "blocked":
+            continue  # "blocked" is a reply held at its end and written again: no action was refused
         if part.startswith("hooks/") and not (BIN.parent / part).exists():
             continue  # a guard that is gone refuses nobody any more, and no later run could close its row
-        if r["kind"] == "config_script_run":
-            if r["outcome"] == "called":
-                left.get(chat, {}).pop(part, None)
-        else:  # one of the last hour counts 0: too young to report, but its part has not run
-            old = iso(r["ts"]) < now() - 3600
-            met |= {chat} if old else set()
-            left.setdefault(chat, {})[part] = left.get(chat, {}).get(part, 0) + old
-    shown = {chat: {part: n for part, n in parts.items() if n} for chat, parts in left.items()}
-    return {chat: parts for chat, parts in shown.items() if parts}, {chat for chat in met if not left.get(chat)}
+        ref = r["source_ref"]
+        rows.append(r)
+        since[ref["file"]] = min(ref["offset"], since.get(ref["file"], ref["offset"]))
+    unrun = {name: blocked_work.still_open(name, at) for name, at in since.items()}  # read from the chat's own transcript
+    items = obligations.store_state(BIN.parent)[0] if rows else {}
+    shown, young, met, seen = {}, set(), set(), set()
+    for r in rows:
+        chat, ref = r["session_id"][:8], r["source_ref"]
+        old = iso(r["ts"]) < now() - 3600  # one of the last hour is too young to report
+        met |= {chat} if old else set()
+        row = items.get(f"refused-{chat}") or {}
+        settled = row.get("state") == "closed" and not str(row.get("evidence")).startswith(RAN_LATER) and iso(r["ts"]) <= float(row.get("since") or 0)
+        left = unrun[ref["file"]]
+        if settled or left is not None and ref["uuid"] not in left or ref["uuid"] in seen:
+            continue
+        seen.add(ref["uuid"])  # one refused call may stand under several parts
+        if old:
+            parts = shown.setdefault(chat, {})
+            parts[r["component"]] = parts.get(r["component"], 0) + 1
+        else:
+            young.add(chat)
+    return shown, met - set(shown) - young
 
 
 def refused_text(chat, parts):

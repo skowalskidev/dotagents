@@ -1105,6 +1105,8 @@ DO run `resume <id> --evidence '<event receipt>' [--live-log <path>]` after the 
 It establishes a fresh baseline and rearms the existing time bound; it grants neither approval nor
 success. A recorded real failure reopens even during a wait. DON'T park agent-doable work to avoid it,
 or treat an unmerged PR as observed. NUMBER: one Stop correction for unchanged debt, zero filler replies.
+DO keep a parked landing's own `Acceptance:` checks running: the cases it waits for close it, and a failure after the
+wait began reopens it; only its deadline waits.
 TEST: `bin/outcome_verification.test.py` replays 36 missing asks and 120 status turns, a held dependency,
 its resume and fresh proof, plus new failures and the unchanged restate-the-ask check.
 

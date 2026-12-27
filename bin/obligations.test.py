@@ -3313,6 +3313,12 @@ def test_a_red_production_deploy_of_anybody_is_one_row():
         check(look()=={'deploy-failed-fffffffff':'closed'},f'the next good deploy closes it, a waiting row too: {rows()}')
         runs.append(run('d','2026-12-25T13:00:00Z',conclusion='startup_failure',event='workflow_dispatch'))
         check(look()['deploy-failed-ddddddddd']=='open','a run that never started, or was started by hand, counts too')
+        runs+=[run('1','2026-12-25T14:00:00Z',conclusion='success'),run('2','2026-12-25T14:10:00Z',conclusion='cancelled')]
+        check([i for i,state in look().items() if state=='open']==['deploy-failed-222222222'],f'27 Dec 2026: a deploy stopped half way with nothing after it told nobody: {rows()}')
+        row=ob.store_state(root)[0]['deploy-failed-222222222']
+        check('cancelled before its end' in row['item'] and row['owner']==ob.AFTER_MERGE_OWNER and row['next_check_at']<=now,f'its owner is woken at once: {row}')
+        runs.append(run('3','2026-12-25T14:20:00Z',conclusion=None))
+        check(look()['deploy-failed-222222222']=='closed','one that a newer run has replaced is no stopped deploy')
 
 
 def test_a_summary_counts_as_undelivered_only_after_a_whole_gap():
