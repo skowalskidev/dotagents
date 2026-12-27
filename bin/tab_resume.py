@@ -63,7 +63,7 @@ def command(payload, address):
 
 def report(payload, now=None):
     token, address = os.environ.get("OSC7577_TOKEN"), os.environ.get("HC_TERMINAL_ID")
-    if not (token and address and payload.get("session_id")):
+    if not (token and address and payload.get("session_id")) or os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk"):
         return ""  # not in a Herdr tab
     agent = agent_of(os.getppid())
     if not agent:

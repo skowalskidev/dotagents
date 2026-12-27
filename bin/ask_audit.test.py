@@ -552,7 +552,7 @@ class SecondLook(unittest.TestCase):
         old = {**pr(4242, "merged", "Seasonal card refresh"), "made": T - 90000}
         docs = [old, *aa.reply_docs([reply("Working on it now.", 1), reply("Built on #4242, at the bottom of the card.", 9)])]
         got, meter, shown = self.run_it(docs, "PR#4242 | merged", proof=["PR#4242"])
-        self.assertEqual((got["state"], got["proof"], len(shown), meter["second looks"]), ("done", ["PR#4242"], 2, 1))
+        self.assertEqual((got["state"], got["proof"], len(shown), meter["second looks"]), ("done", ["PR#4242"], 3, 1))
         self.assertNotIn("PR#4242", shown[0])
 
     def test_a_pull_request_named_just_before_his_words_is_shown(self):
@@ -565,7 +565,7 @@ class SecondLook(unittest.TestCase):
         answer = reply("The table you wanted:\n\nmonthly export figures are 12 and 14.", 300)
         docs = aa.reply_docs([*chatter, answer])
         got, meter, shown = self.run_it(docs, "figures are 12 and 14", state="answered", proof=[docs[-1]["id"]], kind="question")
-        self.assertEqual((got["state"], len(shown)), ("answered", 2))
+        self.assertEqual((got["state"], len(shown)), ("answered", 3))
         self.assertNotIn("figures are 12", shown[0])
 
     def test_too_much_text_makes_replies_shorter_and_names_what_is_left_out(self):
@@ -591,7 +591,7 @@ class SecondLook(unittest.TestCase):
         docs = aa.reply_docs([reply(f"DONE worker.\n\nSent to Robin about the export button: {link}\n\nNo link in this part.", 9, "elsewhere", kind="report")])
         self.assertEqual([d["kind"] for d in docs], ["report"], "only the part with the link")
         got, _, shown = self.run_it(docs, link, proof=[docs[0]["id"]], quote="tell Robin the export button is live", texts=("tell Robin the export button is live",))
-        self.assertEqual((got["state"], len(shown)), ("done", 2))
+        self.assertEqual((got["state"], len(shown)), ("done", 3))
 
     def test_only_an_ask_without_proof_gets_it_and_only_when_there_is_more(self):
         docs = [pr(1, "merged"), *aa.reply_docs([reply("Built on #4242.", 5), reply("Nothing else.", 6), reply("Still nothing else.", 7)]), {**pr(4242, "merged", "Other"), "made": T - 9}]
@@ -608,7 +608,7 @@ class SecondLook(unittest.TestCase):
         self.assertEqual(self.run_it(docs("closed, not merged"), "no such text", memory=memory)[2], [])
         self.assertEqual(len(self.run_it(docs("closed, not merged", [reply("One more line of the day.", 30)]), "no such text", memory=memory)[2]), 2)
         got, _, shown = self.run_it(docs("merged", [reply("One more line of the day.", 30)]), "PR#4242 | merged", proof=["PR#4242"], memory=memory)
-        self.assertEqual((got["state"], len(shown)), ("done", 2))
+        self.assertEqual((got["state"], len(shown)), ("done", 3))
 
     def test_the_first_look_holds_two_replies_and_not_two_parts_of_one(self):
         docs = aa.reply_docs([reply("Opening line, long enough to count.\n\nSecond part, long enough to count.", 1), reply("A later reply, long enough to count.", 5)])
@@ -629,7 +629,7 @@ class TheFullerTextTakesItsPlace(unittest.TestCase):
             state = ("answered", ["REPLY r.2"]) if "went in on Monday" in text else ("missing", [])
             return {"verdicts": [{"id": "a1", "state": state[0], "proof": state[1], "why": "because"}]}, {"tokens": 1}
         asks, _ = aa.audit(said("is the calendar export finished?"), parts, NOW, model)
-        self.assertEqual((asks[0]["state"], len(shown)), ("answered", 2))
+        self.assertEqual((asks[0]["state"], len(shown)), ("answered", 3))
 
 
 class BriefsAreNotHisWords(unittest.TestCase):
@@ -744,8 +744,31 @@ class WorkUnderOtherWords(unittest.TestCase):
 
     def test_a_passage_that_quotes_his_message_is_shown_on_the_second_look(self):
         state, shown = self.judged(self.PASSAGE)
-        self.assertEqual((state, len(shown)), ("done", 2))
+        self.assertEqual((state, len(shown)), ("done", 3))
         self.assertNotIn("LIVE", shown[0], "the first look is as it was")
+
+    def test_two_answers_settle_what_the_first_look_called_open(self):
+        """28 Dec 2026: one of nine answers took a program that quotes his words for all he had asked."""
+        for later, state in ((["done", "missing"], "missing"), (["done", "done"], "done"), (["done", None], "missing"), (["running"], "running")):
+            answers, calls = iter(["missing", *later]), []
+
+            def model(system, prompt, tier):
+                if system is aa.LIST_RULES:
+                    return {"asks": [{**ask(self.QUOTE), "about": "config"}]}, {"tokens": 1}
+                calls.append(1)
+                said_now = next(answers, None)
+                return ({"verdicts": [{"id": "a1", "state": said_now, "proof": [self.PASSAGE["id"]], "why": "x"}]} if said_now else None), {"tokens": 1}
+            work = {"id": "WORKER w1", "kind": "worker", "state": "working", "t": T + 100, "text": "calendar export button"}
+            got = aa.audit(said(self.SAID), [self.PASSAGE, work], NOW, model)[0][0]
+            self.assertEqual(got["state"] if state != "running" else got["said"], state, later)
+            if state == "running":
+                self.assertEqual(len(calls), 2, "only what would settle the ask is asked once more")
+
+    def test_a_passage_of_the_config_settles_no_ask_about_a_project(self):
+        proof = aa.Proof([self.PASSAGE, {"id": "HIS 1", "kind": "his", "state": "typed by him", "t": T, "sid": "chat", "text": self.SAID}])
+        of = lambda config: [d["id"] for d in proof.live_look({**ask(self.QUOTE), "t": T, "sid": "chat", "config": config}, "")]  # noqa: E731
+        self.assertIn(self.PASSAGE["id"], of(True))
+        self.assertNotIn(self.PASSAGE["id"], of(False))
 
     def test_the_words_of_the_open_part_find_a_passage_that_quotes_nothing(self):
         other = {**self.PASSAGE, "text": "bin/lost.py (from COMMIT 0000000a): Each refused record is listed until somebody closes it."}
@@ -841,6 +864,11 @@ class AHoldForANamedTime(unittest.TestCase):
         self.assertEqual(self.state("done", T + 8 * aa.DAY, work, "do"), "claimed", "work asked for is not done because the week passed")
         self.assertNotIn(self.state("kept", T + 8 * aa.DAY, "use all the machines this week for the export", "rule"), ("kept", "done"))
         self.assertEqual(self.state("kept", NOW, "hold the calendar export button"), "missing", "a hold with no time named")
+
+    def test_a_hold_that_his_word_ends_has_no_named_time(self):
+        for words in ("do not merge the today screen until I say", "never push the new month view until I approve", "no merges this week unless I say so"):
+            self.assertIsNone(aa.span_end({"type": "hold", "quote": words, "t": T}), words)
+            self.assertNotEqual(self.state("done", T + 40 * aa.DAY, words), "done", words)
 
     def test_a_merge_after_its_time_breaks_nothing(self):
         later = pr(7, "merged", t=T + 9 * aa.DAY)

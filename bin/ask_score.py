@@ -277,25 +277,39 @@ def cases(a, model=ask_audit.auditor.model):
         return 1
     tried = version()  # the code this run has loaded; the file may change while it runs
     right, wrong, worst, kinds, whys = [], [], [], [], {}
-    def tried_out(case):
+    stands = stands_open()
+    # A run that only the usage limit stopped goes on with its answers. One that ended has none left: no case is asked until it fits.
+    part, answered = STATE / "ask-case-part.json", {}
+    try:
+        begun = json.loads(part.read_text())
+        answered = begun["answers"] if begun["version"] == version() and begun["cases"] == sorted(every) else {}
+        part.unlink()
+    except (OSError, ValueError, KeyError): pass
+
+    def tried_out(name, case):
         def once():
             try:
                 return run_case(case, model)
             except RuntimeError:  # one answer of a few hundred does not come: asked again, a second silence ends the run
                 return run_case(case, model)
         tries = [once()]
-        return tries if tries[0][0] else tries + [once() for _ in range(TRIES - 1)]
+        # A case whose cause is written down is wrong whatever a majority says; one try still shows an open ask called done.
+        return tries if tries[0][0] or name in stands and tries[0][1] != LOST else tries + [once() for _ in range(TRIES - 1)]
 
     def in_turn():
         import concurrent.futures
         import quota_resume
-        rows = sorted(every.items(), key=lambda row: row[1].get("should") not in OPEN)  # the error that ends a run comes first
+        yield from ((row, answered[row[0]]) for row in every.items() if row[0] in answered)
+        rows = sorted((row for row in every.items() if row[0] not in answered), key=lambda row: row[1].get("should") not in OPEN)  # the error that ends a run comes first
         with concurrent.futures.ThreadPoolExecutor(SIDE_BY_SIDE) as pool:
             for at in range(0, len(rows), 2 * SIDE_BY_SIDE):
                 if len(rows) > 2 * SIDE_BY_SIDE and not quota_resume.room_for_a_run():
-                    raise SystemExit(f"ask_score: stopped after {at} of {len(rows)} cases, the usage limit is nearly full; nothing was written down")
+                    keep(part, json.dumps({"version": tried, "cases": sorted(every), "answers": answered}), os.O_TRUNC)
+                    raise SystemExit(f"ask_score: stopped after {len(answered)} of {len(every)} cases, the usage limit is nearly full; the next run of this version goes on from there")
                 some = rows[at:at + 2 * SIDE_BY_SIDE]
-                yield from zip(some, pool.map(lambda row: tried_out(row[1]), some))
+                for row, tries in zip(some, pool.map(lambda row: tried_out(*row), some)):
+                    answered[row[0]] = tries
+                    yield row, tries
     for (name, case), tries in in_turn():
         called_done = any(t[1] == LOST for t in tries)  # in any try: two good ones never outvote it
         ok = sum(t[0] for t in tries) * 2 > len(tries) and not called_done

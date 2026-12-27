@@ -58,6 +58,9 @@ class Report(unittest.TestCase):
     def test_outside_a_tab_nothing_is_written_and_no_error_reaches_the_chat(self):
         with mock.patch.dict(os.environ, {"OSC7577_TOKEN": "", "HC_TERMINAL_ID": ""}):
             self.assertEqual(tr.report({"session_id": "a"}), "")
+        with mock.patch.dict(os.environ, {"OSC7577_TOKEN": "x", "HC_TERMINAL_ID": "t1", "CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}), \
+                mock.patch.object(tr, "agent_of", side_effect=AssertionError):
+            self.assertEqual(tr.report({"session_id": "a"}), "", "a chat without a screen")
         for text in ("no json", json.dumps({"session_id": "a"})):
             with mock.patch.object(sys, "stdin", io.StringIO(text)), mock.patch.object(tr, "report", side_effect=OSError), \
                     mock.patch.object(sys, "stdout", io.StringIO()) as out:

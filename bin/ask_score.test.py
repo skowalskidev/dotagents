@@ -141,6 +141,13 @@ class Scores(unittest.TestCase):
             self.cases(lambda *a: asked.append(1) or judge("done")(*a))
         self.assertIn(f"stopped after {2 * sc.SIDE_BY_SIDE} of", str(why.exception))
         self.assertEqual(len(asked), 2 * sc.SIDE_BY_SIDE)
+        self.assertFalse(sc.problem(HERE.parent) == "" and len(sc.saved()) == len(asked), "half a run is no pass")
+        with mock.patch.object(quota_resume, "room_for_a_run", return_value=True):
+            code, out = self.cases(lambda *a: asked.append(1) or judge("done")(*a))
+            self.assertEqual((code, len(asked)), (0, len(sc.saved())), "the next run goes on: no case is paid for twice")
+            self.assertIn(f"{len(asked)} of {len(asked)} right", out)
+            self.cases(lambda *a: asked.append(1) or judge("done")(*a))
+            self.assertEqual(len(asked), 2 * len(sc.saved()), "a run that ended leaves nothing to go on from")
 
     def test_a_cause_written_after_a_run_settles_it_and_never_an_open_ask_called_done(self):
         self.judged("missing")

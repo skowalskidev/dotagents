@@ -580,7 +580,8 @@ class Proof:
         opened = [*WORD.findall(why), *[w for d in named if d["kind"] == "reply" for w in WORD.findall(d["text"])][:40]]
         mine = word_runs(" ".join(d["text"] for d in self.docs.values() if d["kind"] == "his" and d.get("sid") == ask["sid"] and abs(d["t"] - ask["t"]) < 1)
                          or ask["quote"])
-        quoting = sorted((i for i, theirs in self.quotable.items() if mine & theirs and self.docs[i]["t"] >= since),
+        quoting = sorted((i for i, theirs in self.quotable.items() if mine & theirs and self.docs[i]["t"] >= since
+                          and (ask.get("config") or self.docs[i]["kind"] != "live")),
                          key=lambda i: -len(mine & self.quotable[i]))
         got = [self.docs[i] for i in quoting[:LOOK["live"]]]
         for kind, limit in LOOK.items():
@@ -1378,7 +1379,7 @@ def fallback(ask, state, proof, until):
 def span_end(ask):
     """When a hold ends that his words give for a named time ("a new week", "tonight"); None for every other ask."""
     m = ask.get("type") == "hold" and SPAN.search(ask["quote"])
-    if not m:
+    if not m or re.search(r"\b(?:until|till|unless|before)\b", ask["quote"], re.I):  # "not this month's screen until I approve": his word ends it
         return None
     return ask["t"] + SPAN_DAYS[(m[1] or m[3]).lower()] * DAY * (2 if (m[2] or "").lower() == "next" else 1)
 
@@ -1574,6 +1575,12 @@ def judge(every, proof, until, model, meter, memory):
                 short_of.append(a)
     meter["second looks"] = meter.get("second looks", 0) + len(short_of)
     once_more(short_of)
+    # What the first look called open and the second one settled is asked once more: 28 Dec 2026, one of nine answers took a program that
+    # quotes his words for all he had asked. Two answers have to settle it; without a second answer it is judged again next time.
+    turned = [a for a in short_of if verdicts.get(a["id"]) and decide(a)[4] in (*SETTLED, "kept", "landed")]
+    for a in turned:
+        del verdicts[a["id"]]
+    once_more(turned)
     for a in asks:
         v, named, state, wrong, ends = decide(a)
         waits = [f"{d['id']} is merged, its check on production is still open ({d['unseen']})" for d in named if d.get("unseen")] if state == "done" and not wrong else []
