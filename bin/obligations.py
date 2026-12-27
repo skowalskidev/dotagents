@@ -2596,14 +2596,15 @@ def red_deploys(root, deadline, now):
     flows=[w for w in route(['api',f'repos/{repo}/actions/workflows?per_page=100'])['workflows']
            if w.get('state')=='active' and 'deploy' in (str(w.get('name'))+' '+str(w.get('path'))).lower()]
     def first_failure(flow):
-        found=None
+        found,newest=None,True
         for run in route(['api',f"repos/{repo}/actions/workflows/{flow['id']}/runs?branch={base}&per_page=50"])['workflow_runs']:  # newest first
             if str(run.get('event')).startswith('pull_request'):
                 continue  # a pull request from a branch of the same name deploys nothing
             if run.get('conclusion')=='success':
                 break
-            if run.get('conclusion') in DEPLOY_BAD:
-                found=run
+            if run.get('conclusion') in DEPLOY_BAD or newest and run.get('conclusion')=='cancelled':
+                found=run  # a cancelled run that nothing followed stopped half way; one a newer run replaced did not
+            newest=False
         return found
     with ThreadPoolExecutor(4) as pool:
         red=[(run,flow) for run,flow in zip(pool.map(first_failure,flows),flows) if run]
@@ -2611,7 +2612,8 @@ def red_deploys(root, deadline, now):
     for run,flow in red:
         title=str(run.get('display_title') or (run.get('head_commit') or {}).get('message') or '').partition('\n')[0]
         pr=re.search(r'#(\d+)\)?\s*$|^Merge pull request #(\d+)',title)
-        out[run['head_sha']]=(run['head_sha'],str(flow.get('name') or 'deploy'),'#'+(pr[1] or pr[2]) if pr else '')
+        name=str(flow.get('name') or 'deploy')+(', cancelled before its end' if run.get('conclusion')=='cancelled' else '')
+        out[run['head_sha']]=(run['head_sha'],name,'#'+(pr[1] or pr[2]) if pr else '')
     return sorted(out.values())
 
 
