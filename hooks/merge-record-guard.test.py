@@ -1288,7 +1288,10 @@ class MainStaysOutUntilHisWord(Case):
         run = lambda *a: subprocess.run(["git", "-C", str(self.shop), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True)
         subprocess.run(["git", "init", "-q", "-b", "feat", str(self.shop)], check=True)
         run("remote", "add", "origin", f"https://github.com/{REPO}.git")
-        run("commit", "-q", "--allow-empty", "-m", "x")
+        (self.shop / ".github/workflows").mkdir(parents=True)
+        (self.shop / ".github/workflows/test.yml").write_text("on: pull_request\n")
+        run("add", ".")
+        run("commit", "-q", "-m", "x")
         self.state = "OPEN"
         import refresh_merges
         self.rm, real, self.asked = refresh_merges, subprocess.run, []
@@ -1319,6 +1322,11 @@ class MainStaysOutUntilHisWord(Case):
                         "gh workflow run deploy.yml --ref feat", "gh workflow run test.yml --ref main", "echo git merge origin/main", "git pull", "gh pr view 7", "ssh box 'git merge origin/main'"):
             self.assertEqual(self.said(command), "", command)
         self.assertEqual(self.asked, [])
+
+    def test_a_repository_without_ci_starts_none(self):
+        subprocess.run(["git", "-C", str(self.shop), "rm", "-rqf", ".github"], check=True)
+        self.assertEqual(self.said("gh pr ready 7"), "")
+        self.assertIn("on #7", self.said("git merge origin/main"))
 
     def test_a_closed_pull_request_or_no_answer_says_nothing(self):
         self.state = "MERGED"
