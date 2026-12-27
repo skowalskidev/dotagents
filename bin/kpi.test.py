@@ -807,6 +807,7 @@ def test_orchestrator_day_counts_what_should_stay_with_an_area():
     hook = ("[product-watch-700-a] Watch merged PR #700 on production | orchestrator | overdue | run it\n"
             "[ask-abc] why is #700 slow | orchestrator | overdue | answer\n"
             "[h1] READY #701 | t11 | overdue | read it | up: a risk\n"
+            "[p1] keep every open PR moving | t9 | overdue | look daily\n"
             "QUEUE NEXT: fix a (high, queued); fix b (low, paused, up: a risk). Run it")
     rows = [
         said("old", 0, bash("hc send t11 yesterday"), stop="end_turn") | {"timestamp": at(0, 9)},
@@ -830,7 +831,7 @@ def test_orchestrator_day_counts_what_should_stay_with_an_area():
         (temp / "role" / "sid-other").write_text("reviewer")
         chat = temp / "projects" / "p" / "sid-top.jsonl"
         chat.write_text("".join(json.dumps(r) + "\n" for r in rows))
-        got = kpi.orchestrator_day(chat, "2026-01-10", roles={"t10"})
+        got = kpi.orchestrator_day(chat, "2026-01-10", roles={"t10"}, tops={"t9"})
         check((got["productionReads"], got["sent"], got["started"], got["received"]) == (1, 1, 0, 1),
               f"one production read, one message to a worker and one from it: {got}")
         check((got["otherAreaRows"], got["otherAreaRowsDistinct"]) == (2, 1), f"an area's row and queue item: {got}")

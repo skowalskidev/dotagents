@@ -834,20 +834,21 @@ def role_peer(name):
     return name.lower().startswith(("sub-orchestrator", "reviewer"))
 
 
-def another_areas_row(line):
+def another_areas_row(line, tops=()):
     """True when one hook row line hands the Orchestrator work that is an area's: a merged PR's live check, a worker's
-    or a PR's row. A row with a reason ("| up: ...") came up on purpose; his own asks and its own tasks are its own."""
+    or a PR's row. A row with a reason ("| up: ...") came up on purpose; his own asks and its own tasks are its own,
+    also those under its terminal's address (`tops`: 26 Dec 2026, its one counted row was its own promise)."""
     m = DAY_ROW.match(line.strip())
     if not m or "| up: " in line:
         return False
     ident, item, owner, status, rest = (x.strip() for x in m.groups())
-    if status == "simon" or owner.lower().startswith(("simon", "you")) or DAY_HIS_ROW.match(ident):
+    if status == "simon" or owner.lower().startswith(("simon", "you")) or owner.rsplit("/", 1)[-1] in tops or DAY_HIS_ROW.match(ident):
         return False
     return (ident.startswith("product-") or bool(re.match(r"(?:[\w.-]+/)?t\d", owner))
             or bool(re.search(r"#\d{2,6}\b", ident + " " + item + " " + rest)))
 
 
-def orchestrator_day(path, day, roles=()):
+def orchestrator_day(path, day, roles=(), tops=()):
     """Four counts for one local day ("YYYY-MM-DD") of one Orchestrator transcript, read as a stream: production reads,
     messages to or from anyone but Sub-orchestrators and the Reviewer (`roles`: their addresses), hook rows of another
     area, and the lines and tool calls shown between a message of Simon's and its answer. Counts only, no text."""
@@ -873,7 +874,7 @@ def orchestrator_day(path, day, roles=()):
                 content = att.get("content")
                 text = "\n".join(map(str, content)) if isinstance(content, list) else str(content or "")
                 for line in text.split("\n"):
-                    if another_areas_row(line):
+                    if another_areas_row(line, tops):
                         handed += 1
                         rows.add(line.split("]", 1)[0])
                     elif line.startswith("QUEUE NEXT"):
@@ -938,14 +939,14 @@ def orchestrator_days(day=None, state=None, now=None, record=False):
     state = Path(state or os.environ.get("AGENT_ROLE_STATE_DIR") or CONFIG / "state" / "agent-role")
     since = time.mktime(time.strptime(day, "%Y-%m-%d"))
     import agent_roles  # noqa: PLC0415
-    roles = agent_roles.role_addresses()
+    roles, tops = agent_roles.role_addresses(), (agent_roles.seats(me="") or {}).get("tops", ())
     out = []
     for mark in sorted(state.glob("*")) if state.is_dir() else []:
         if mark.read_text().strip() != "orchestrator":
             continue
         for path in PROJECTS.glob(f"*/{mark.name}.jsonl"):
             if path.stat().st_mtime >= since:
-                got = orchestrator_day(path, day, roles)
+                got = orchestrator_day(path, day, roles, tops)
                 if got["asksAnswered"] or got["workerMessages"] or got["otherAreaRows"] or got["productionReads"]:
                     out.append(dict(got, session=mark.name))
     if record and out:
