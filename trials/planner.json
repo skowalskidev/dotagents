@@ -1,9 +1,13 @@
 {
-  "question": "Does asking the planner for the order of a piece of work lower the share of work that is done twice or waits without need?",
-  "measure": "kpi11.lean",
+  "question": "Does asking the planner for the order of a piece of work lower the number of turns until it is done, and does anyone ask it?",
+  "measure": "kpi3.speed",
   "better": "lower",
   "days": 7,
-  "cases": 5,
+  "cases": 3,
   "commit": "22f9bc3b23414ce9477d0df45f7ed7e59d3a5abe",
-  "back": "revert"
+  "back": "revert",
+  "uses": {
+    "agent": "sk:planner",
+    "least": 5
+  }
 }

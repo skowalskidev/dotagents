@@ -1279,5 +1279,77 @@ class WaitingForAnotherMerge(Case):
         self.assertEqual(self.advice("", {}, ("context",), hook_event_name="Stop", **said), "")
 
 
+class MainStaysOutUntilHisWord(Case):
+    """26 Dec 2026: main went into a finished pull request before his merge word, and no program noticed."""
+
+    def setUp(self):
+        super().setUp()
+        self.shop = self.dir / "shop"
+        run = lambda *a: subprocess.run(["git", "-C", str(self.shop), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True)
+        subprocess.run(["git", "init", "-q", "-b", "feat", str(self.shop)], check=True)
+        run("remote", "add", "origin", f"https://github.com/{REPO}.git")
+        run("commit", "-q", "--allow-empty", "-m", "x")
+        self.state = "OPEN"
+        import refresh_merges
+        self.rm, real, self.asked = refresh_merges, subprocess.run, []
+
+        def gh(args, *a, **k):
+            if args[0] != "gh":
+                return real(args, *a, **k)
+            self.asked.append(args[3])
+            return subprocess.CompletedProcess(args, 0, json.dumps({"number": 7, "state": self.state, "headRefOid": H, "url": f"https://github.com/{REPO}/pull/7"}), "")
+        for p in (patch.object(refresh_merges.subprocess, "run", side_effect=gh), patch.object(decision_ledger, "root_of", return_value=self.shop)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def said(self, command):
+        return "\n".join(guard.too_early(command, str(self.shop)))
+
+    def test_each_way_to_bring_main_in_or_start_the_ci_is_told_once(self):
+        for command in ("git merge origin/main", "git fetch && git merge --no-edit main", f"git -C {self.shop} pull --no-rebase origin main",
+                        "gh pr update-branch 7", "gh pr ready 7", f"gh pr ready https://github.com/{REPO}/pull/7", f"gh api -X PUT repos/{REPO}/pulls/7/update-branch",
+                        "gh workflow run test.yml --ref feat", "bash -c 'git merge origin/main'"):
+            self.assertIn("on #7", self.said(command), command)
+        rows = [json.loads(line) for line in (self.dir / "log.jsonl").read_text().splitlines()]
+        self.assertEqual({r["what"] for r in rows if r["t"] == "early-refresh"}, {"main joined in", "CI started"})
+        self.assertNotIn(REPO, json.dumps(rows))
+
+    def test_what_is_no_early_refresh_says_nothing_and_asks_nobody(self):
+        for command in ("git merge --abort", "git merge feat-parent", "git log origin/main", "gh pr ready 7 --undo", "gh workflow run deploy.yml",
+                        "gh workflow run deploy.yml --ref feat", "gh workflow run test.yml --ref main", "echo git merge origin/main", "git pull", "gh pr view 7", "ssh box 'git merge origin/main'"):
+            self.assertEqual(self.said(command), "", command)
+        self.assertEqual(self.asked, [])
+
+    def test_a_closed_pull_request_or_no_answer_says_nothing(self):
+        self.state = "MERGED"
+        self.assertEqual(self.said("git merge origin/main"), "")
+        self.rm.subprocess.run.side_effect = lambda args, *a, **k: subprocess.CompletedProcess(args, 1, "", "no route")
+        self.assertEqual(self.said("gh pr ready 7"), "")
+
+    def test_his_logged_word_or_a_repair_he_asked_for_carries_it(self):
+        with patch.object(decision_ledger, "merge_orders", return_value=[{"id": "a"}]):
+            self.assertEqual(self.said("git merge origin/main"), "")
+        ask = {"ask-1": {"id": "ask-1", "item": "fix the red checks on #7"}}
+        with patch.object(obligations, "store_state", return_value=(ask, {})):
+            self.assertEqual(self.said("gh pr ready 7"), "")
+        for other in ("fix the red checks on #8", "what is #7 about"):
+            with patch.object(obligations, "store_state", return_value=({"ask-1": {"id": "ask-1", "item": other}}, {})):
+                self.assertIn("on #7", self.said("gh pr ready 7"), other)
+
+    def test_the_guard_lets_it_through_with_the_line(self):
+        out = io.StringIO()
+        call = {"tool_name": "Bash", "tool_input": {"command": "git merge origin/main"}, "cwd": str(self.shop)}
+        with patch.object(sys, "stdin", io.StringIO(json.dumps(call))), contextlib.redirect_stdout(out):
+            self.assertEqual(guard.hook(), 0)
+        said = json.loads(out.getvalue())["hookSpecificOutput"]
+        self.assertNotIn("permissionDecision", said)
+        self.assertIn("Too early: main joined in on #7", said["additionalContext"])
+
+    def test_check_refuses_main_without_his_word(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.rm.main(["check", "--repo", str(self.shop), "origin/main"]), 1)
+        self.assertIn("REFUSE: Too early", out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

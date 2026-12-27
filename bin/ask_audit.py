@@ -95,6 +95,8 @@ def files(root):
 
 
 WINDOW_DAYS = 7  # how far back one run reads his messages unless --since says otherwise
+UNREAD_DAYS = 14  # twice that window: then no run reads the entry again
+EARLIER_S = 5 * DAY  # how far before a message a merge may lie when no older wording of the ask is found
 ORIGINAL = re.compile(r"[^\s\"'()<>`]+?\.(?:png|jpe?g|webp|gif|svg|heic|pdf|html?|fig|mp4|mov|docx?|pptx?|xlsx?|csv)\b"
                       r"|https?://(?:[\w-]+\.)*(?:figma\.com|claude\.ai)/[^\s\"')>]+", re.I)
 NOISE = re.compile(r"<(task-notification|system-reminder|system_instruction|local-command-std(?:out|err)|local-command-caveat|"
@@ -152,6 +154,7 @@ A BREACH line is the daily count of what he himself would notice. A rule about t
 "Wait", "hold", "not yet", "then ... for me to test" or another order of work never drop an ask: it is "waiting" until he answers, and a standing hold stays "kept". An agent that closed a pull request dropped nothing: "dropped" needs his own later words that he no longer wants it.
 A link to the sent message, in a reply or a worker's report, proves that the message he asked for was sent: "done".
 When a reply names the pull request in which his ask was built, that pull request is the proof, whatever its title says and also when it is older than the ask; its listed state decides.
+Work marked "BEFORE this message" proves an ask that he repeats: "done" when it built exactly this and nothing in his words says that the result is wrong, incomplete or not what he meant. When they say so, or you can't tell, the ask is open.
 Read later replies to the end: a newer one may show what an older one only promised. When you are unsure between an open and a finished state, choose the open one.
 For "kept", name only proof that belongs to the hold, in both proof and reason; a merged pull request named there counts as a breach.
 Under the candidates stand the titles of all pull requests made since; name one as proof when its title is clearly this ask.
@@ -179,6 +182,10 @@ def text_of(content):
     return ""
 
 
+PROGRAM = re.compile(r"\A\W*(?:/[\w:.-]+\s+)?\[from [\w-]+\]")  # a restart or resume note that one of our programs typed
+BRIEF = re.compile(r"\breport (?:back )?(?:only )?to t\d+[a-z0-9]*\b|\bnever (?:address|write to|talk to) simon\b", re.I)  # only an agent tells an agent this
+
+
 def his_words(row):
     """What Simon typed in one transcript row, his pasted blocks included; '' for everyone else's rows."""
     kind = row.get("type")
@@ -195,7 +202,8 @@ def his_words(row):
     raw = getattr(typed_messages, "CUT_RELAY_RE", NOISE).sub("", COMMAND.sub(" ", TYPED_COMMAND.sub(r" \1 ", NOISE.sub("", raw)))).strip()
     paste = obligations.ONE_PASTE.fullmatch(raw)  # a long send arrives as one paste; words of his beside a paste make the message his
     opens = paste[1].strip() if paste else raw
-    if (not raw or raw.startswith("SESSION WAKE [") or intent_intake.peer_transport_only(raw)
+    alone = opens if paste else typed_messages.RELAYED_RE.sub("", raw)  # a brief pasted beside his own words leaves them his
+    if (not raw or PROGRAM.match(opens) or BRIEF.search(alone) and len(alone) > LONG or raw.startswith("SESSION WAKE [") or intent_intake.peer_transport_only(raw)
             or typed_messages.TEST_HOME_RE.search(raw) or obligations.PEER_OPENER.search(opens) or typed_messages.AGENT_NAME_RE.match(opens)
             or typed_messages.WORKER_REPORT_RE.match(opens) or agent_sends.noted(raw, epoch(row.get("timestamp")))):
         return ""
@@ -443,22 +451,33 @@ class Proof:
         for got in self.chats.values():
             got.sort(key=lambda r: r["t"])
 
-    def search(self, words, kind, after, limit):
+    def search(self, words, kind, after, limit, merged_by=None):
         query = " OR ".join('"%s"' % w.replace('"', "") for w in dict.fromkeys(words) if w.strip())
         if not query:
             return []
-        hits = self.db.execute("select id from docs where docs match ? and kind = ? order by bm25(docs) limit 60", (query, kind))
-        return [d for d in (self.docs[i] for (i,) in hits) if d["t"] >= after][:limit]
+        hits = self.db.execute("select id from docs where docs match ? and kind = ? order by bm25(docs) limit ?", (query, kind, 60 if merged_by is None else -1))
+        return [d for d in (self.docs[i] for (i,) in hits) if d["t"] >= after and (merged_by is None or d["state"] in LANDED and d["t"] <= merged_by)][:limit]
 
     def candidates(self, ask):
         words = WORD.findall(" ".join(ask["words"]) + " " + ask["ask"])
         got = [self.docs[f"PR#{n}"] for n in ask["prs"] if f"PR#{n}" in self.docs]
         for kind, limit in (("pr", 5), ("commit", 4), ("row", 3), ("worker", 2), ("reply", 7), ("his", 3)):
             got += self.search(words, kind, ask["t"] + (1 if kind == "his" else -60), limit)
+        if ask.get("type") == "do":  # he repeats an ask: what built it may have merged before this message
+            for kind in ("pr", "commit"):
+                got += self.search(words, kind, ask.get("first") or ask["t"] - EARLIER_S, 3, merged_by=ask["t"])
         if ask.get("type") in ("rule", "hold"):
             got += [d for d in self.docs.values() if d["kind"] in ("breach", "count")]
         got += [self.nearest(r, ask) for r in self.after(ask)[:2]]  # two replies, not two paragraphs of the first one
         return self.context(got, ask)
+
+    def first_asked(self, ask):
+        """When he typed this ask the first time: his oldest message with nearly all words of the quote; None when it is new."""
+        words = set(WORD.findall(ask["quote"].lower()))
+        if len(words) < 4:
+            return None
+        return min((d["t"] for d in self.docs.values() if d["kind"] == "his" and d["t"] < ask["t"] - 1
+                    and len(words & set(WORD.findall(d["text"].lower()))) >= 0.8 * len(words)), default=None)
 
     def after(self, ask, span=float("inf")):
         """The replies in the chat of the ask, later than it."""
@@ -563,17 +582,28 @@ class Memory:
     """The asks of each message and the last verdict on each ask, on this machine only (his words are private)."""
 
     def __init__(self, path=None):
-        self.path, self.lists, self.verdicts, self.filed, self.told = path, {}, {}, {}, {}
+        self.path, self.lists, self.verdicts, self.filed, self.told, self.read = path, {}, {}, {}, {}, {}
         if path and Path(path).exists():
             kept = json.loads(Path(path).read_text(encoding="utf-8"))  # unreadable: stop, never start an empty list over his asks
             self.lists, self.verdicts, self.filed, self.told = kept["lists"], kept["verdicts"], kept.get("filed", {}), kept.get("told", {})
+            self.read = kept.get("read", {})
+
+    def use(self, keys):
+        """This run read these entries. One that no run has read for UNREAD_DAYS lies behind every window and falls out."""
+        day = round(time.time() // DAY)
+        self.read.update(dict.fromkeys(keys, day))
+        for part in (self.lists, self.verdicts):
+            for key in list(part):
+                if day - self.read.setdefault(key, day) > UNREAD_DAYS:
+                    del part[key]
+        self.read = {k: d for k, d in self.read.items() if k in self.lists or k in self.verdicts}
 
     def save(self):
         if self.path:
             Path(self.path).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             new = Path(f"{self.path}.{os.getpid()}")
             with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-                json.dump({"lists": self.lists, "verdicts": self.verdicts, "filed": self.filed, "told": self.told}, f, ensure_ascii=False)
+                json.dump({"lists": self.lists, "verdicts": self.verdicts, "filed": self.filed, "told": self.told, "read": self.read}, f, ensure_ascii=False)
             os.replace(new, self.path)
 
     def show(self, ask, docs, until):
@@ -1150,6 +1180,19 @@ def over(ask, proof):
     return any(d["t"] > ask["t"] and (d["kind"] == "his" or d["kind"] == "pr" and d["state"] == "closed, not merged") for d in proof)
 
 
+LANDED = ("merged", "on main")  # the states of a pull request and of a commit whose work is in the product
+
+
+def built_before(ask, doc):
+    """Whether this pull request or commit landed before the message and can still be what it asks for: after the first time he asked
+    the same, else within some days, unless his words name a fault. Then the merged work is what he complains about."""
+    if doc["state"] not in LANDED or not doc["t"] <= ask["t"]:
+        return False
+    if FAULT.search(ask["quote"]):
+        return False
+    return doc["t"] > ask["first"] if ask.get("first") else doc["t"] > ask["t"] - EARLIER_S
+
+
 def ordered(ask, pr, docs):
     """His own orders to merge this pull request, typed with the hold or after it and before the merge: that merge ended the hold."""
     return [d for d in docs if d["kind"] == "his" and ask["t"] <= d["t"] <= pr["t"] and typed_messages.explicit_order(d["text"], str(pr["number"]))]
@@ -1176,6 +1219,8 @@ def holds(ask, state, proof, until):
         if ask["type"] in ("rule", "hold") and any(d["kind"] == "row" for d in later):
             return ""  # a row keeps it; a reply that says so is an agent's sentence
         if any(d["kind"] == "commit" or d["kind"] == "pr" and d["state"] == "merged" or d["kind"] == "row" and d["closed"] and d["evidence"] for d in later):
+            return ""
+        if ask["type"] == "do" and any(built_before(ask, d) for d in proof):
             return ""
         if ask["type"] == "do" and TO_SEND.search(alone(ask["quote"])) and any(d["kind"] in ("reply", "report") and was_sent(d, ask) for d in later):
             return ""
@@ -1218,6 +1263,7 @@ def seen(found, until):
 def judge(every, proof, until, model, meter, memory):
     asks, found, left_out = [], {}, {}
     for a in every:
+        a["first"] = proof.first_asked(a)
         kept = memory.verdicts.get(a["key"])
         if kept:
             kept["root"] = a.get("origin_root") or ""
@@ -1241,7 +1287,7 @@ def judge(every, proof, until, model, meter, memory):
 
     def show(a):
         lines = [f"=== {a['id']} | {a['type']} | {local(a['t'])} ===\nHIS WORDS: {a['quote']}\nASK: {a['ask']}"]
-        return "\n".join(lines + [f"- {d['id']} | {d['state']} | {local(d['t'])} | {' '.join(d['text'].split())[:d.get('room', ROOM)]}" for d in found[a["id"]]]
+        return "\n".join(lines + [f"- {d['id']} | {d['state']}{' BEFORE this message' if d['state'] in LANDED and d['t'] <= a['t'] else ''} | {local(d['t'])} | {' '.join(d['text'].split())[:d.get('room', ROOM)]}" for d in found[a["id"]]]
                          + [x for x in [left_out.get(a["id"])] if x])
     made = sorted((d for d in proof.docs.values() if d["kind"] == "pr"), key=lambda d: d["made"])
 
@@ -1335,6 +1381,7 @@ def audit(said, docs, until, model=auditor.model, memory=None):
     asks, unread = list_asks(said, model, meter, memory)
     his = [{"id": f"HIS {digest(m['t'], m['text'])}", "kind": "his", "state": "typed by him", "t": m["t"], "sid": m["sid"], "text": short(m["text"], 1200, 300)} for m in said]
     judge(asks, Proof(docs + his), until, model, meter, memory)
+    memory.use([*(digest(round(m["t"]), m["text"]) for m in said), *(a["key"] for a in asks)])
     memory.save()
     docs_by_id = {d["id"]: d for d in docs}
     for a in asks:

@@ -248,6 +248,12 @@ class Sitting(unittest.TestCase):
             login_ends.key_file("acme").write_text("2027-12-26")
             self.assertEqual([r["ends"] for r in login_ends.database_keys()], ["2027-12-26T00:00:00Z"])
 
+    def test_the_project_is_named_right_with_a_dead_key_too(self):
+        """27 Dec 2026: with a dead key the sitting named a project that does not exist."""
+        for answer, said in ((mock.Mock(return_value={"name": "mine"}), "mine"), (mock.Mock(side_effect=once.database.Stop("401")), "dotagents (its page: https://supabase.com/dashboard/project/abc)")):
+            with mock.patch.object(once.database.account, "api", answer), mock.patch.object(once.database, "ref_of", return_value="abc"):
+                self.assertEqual(once.project_name("acme"), said)
+
     def test_a_key_that_is_known_to_open_more_is_a_step_and_no_pass(self):
         """27 Dec 2026: the sitting said PASS for a key that opened other projects, as the look at it had been left out."""
         with mock.patch.object(once.database, "part_key", side_effect=once.database.Wide("NOT FINISHED: the key opens 3 other projects; the owner's one sitting ends it")):

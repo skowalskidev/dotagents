@@ -616,7 +616,7 @@ def new_key(profile):
         raise Stop(f"this token opens {len(more)} other projects as well: choose only the config's project when you make it. Nothing was changed")
     account.keep_key(profile, word)
     print(f"config-db: {profile} has the new token. " + ("It opens the config's project alone. " if tried else "Whether it opens other projects could not be tried here. ")
-          + f"Last, delete the old one on the same page (Supabase lets no program do it): the row marked LEGACY that ends in {os.uname().nodename.split('.')[0]}. {TOKENS}")
+          + f"Last, delete the old one of {profile}, in the same window (Supabase lets no program do it; your other accounts hold rows of the same name that are in use): the row marked LEGACY that ends in {os.uname().nodename.split('.')[0]}. {TOKENS}")
     return 0
 
 
