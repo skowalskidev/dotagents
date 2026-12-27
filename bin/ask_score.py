@@ -3,6 +3,7 @@
 
   ask_score.py mark KEY STATE [--by WHO] [--note TEXT] [--keep]   the true state of an ask the check judged; a wrong verdict becomes a case; --keep also saves a right one
   ask_score.py miss [--known] --words FILE "HIS EXACT WORDS"       an ask the check did not list; --known saves without a missed mark
+  ask_score.py notmine --rows FILE "THE WORDS"           words that must not count as his; FILE: {chat name: [its transcript rows]}
   ask_score.py cases                                     run every saved case on this version; exit 1 unless each is right or marked open
   ask_score.py open CASE --why CAUSE [--days N]          this case stays wrong for now: its cause in words, for at most OPEN_D days
   ask_score.py score [--days N]                          per day the asks called open that were already settled, and of the verdicts
@@ -23,6 +24,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -130,6 +132,36 @@ def miss(a):
     return 0
 
 
+def read_as_his(chats):
+    """The messages the check would take as his from these chats alone, read the way a run reads them."""
+    kept = ask_audit.PROJECTS, ask_audit.CODEX
+    with tempfile.TemporaryDirectory() as folder:
+        ask_audit.PROJECTS, ask_audit.CODEX = Path(folder), Path(folder) / "none"
+        try:
+            (Path(folder) / "-case-shop").mkdir()
+            for name, rows in chats.items():
+                (Path(folder) / "-case-shop" / f"{Path(name).stem}.jsonl").write_text(
+                    "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows), encoding="utf-8")
+            return ask_audit.read_chats(Path("/case/shop"), 0, float("inf"))[0]
+        finally:
+            ask_audit.PROJECTS, ask_audit.CODEX = kept
+
+
+def not_his(case):
+    want = ask_audit.flat(case["must_not_list"])
+    return not any(want in ask_audit.flat(m["text"]) for m in read_as_his(case["chats"]))
+
+
+def notmine(a):
+    chats = json.loads(Path(a.rows).read_text(encoding="utf-8"))
+    if ask_audit.flat(a.quote) not in ask_audit.flat(json.dumps(chats, ensure_ascii=False)):
+        print("ask_score: those words are in none of these rows", file=sys.stderr)
+        return 2
+    save_case({"kind": "not his", "chats": chats, "must_not_list": a.quote})
+    print("saved as a case: these words are not his")
+    return 0
+
+
 def late_proof(rows=None):
     """Called open, then settled by a proof that was already there: a false alarm nobody has to report. [(judged at, key)]"""
     out, last = [], {}
@@ -167,6 +199,8 @@ def covers(quote, want, part):
 
 def run_case(case, model):
     """(passed, which kind of error)"""
+    if case["kind"] == "not his":
+        return not_his(case), ""
     if case["kind"] == "list":
         said = [{"id": "m1", "t": 1.0, "sid": "case", "text": case["text"]}]
         asks, _ = ask_audit.list_asks(said, model, dict.fromkeys(("calls", "tokens", "failed", "not his words", "kept"), 0), ask_audit.Memory())
@@ -228,7 +262,7 @@ def cases(a, model=ask_audit.auditor.model):
         if called_done:
             worst.append(name)
         kinds.append("" if ok else LOST if called_done else next((t[1] for t in tries if t[1]), ""))
-        print(f"{'ok   ' if ok else 'WRONG'} {name} {case.get('should') or 'must list'}: {(case.get('ask') or {}).get('quote', case.get('must_list', ''))[:90]}")
+        print(f"{'ok   ' if ok else 'WRONG'} {name} {case.get('should') or ('must list' if case['kind'] == 'list' else 'not his')}: {(case.get('ask') or {}).get('quote', case.get('must_list') or case.get('must_not_list') or '')[:90]}")
     if version() != tried:
         print("ask_score: bin/ask_audit.py changed during the run, so nothing was written down: run it again", file=sys.stderr)
         return 1
@@ -323,6 +357,9 @@ def main(argv=None):
     n.add_argument("--words", required=True)
     n.add_argument("--known", action="store_true", help="save a known list answer without a missed mark")
     n.add_argument("quote")
+    w = sub.add_parser("notmine")
+    w.add_argument("--rows", required=True)
+    w.add_argument("quote")
     sub.add_parser("cases")
     o = sub.add_parser("open")
     o.add_argument("case")
@@ -331,7 +368,7 @@ def main(argv=None):
     s = sub.add_parser("score")
     s.add_argument("--days", type=float, default=14)
     a = p.parse_args(argv)
-    return {"mark": mark, "miss": miss, "cases": cases, "open": mark_open, "score": score}[a.cmd](a)
+    return {"mark": mark, "miss": miss, "notmine": notmine, "cases": cases, "open": mark_open, "score": score}[a.cmd](a)
 
 
 if __name__ == "__main__":

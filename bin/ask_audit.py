@@ -283,13 +283,31 @@ def codex_chats(root, since, until):
         yield mine, answers if mine else [{**r, "kind": "report"} for r in answers if LINK.search(r["text"])]
 
 
+def sends_of(row):
+    """(when, the digests of its text) of each message this row of a chat sent into another terminal (bin/agent_sends.py)."""
+    t, content = epoch(row.get("timestamp")), (row.get("message") or {}).get("content")
+    for part in content if isinstance(content, list) else ():
+        command = (part.get("input") or {}).get("command", "") if isinstance(part, dict) and part.get("type") == "tool_use" else ""
+        if "hc send" in str(command):
+            for _, text in agent_sends.sends_in(command, row.get("cwd") or "")[0]:
+                for digest_ in agent_sends.digests(text):
+                    yield t, digest_
+
+
+def typed_by_a_chat(message, sends):
+    """Whether another chat typed this message into the terminal. Claude Code keeps such a prompt as typed by a human, and a send
+    that left no note says it only in the chat that sent it (23 Dec 2026: an order to a worker was counted as his ask)."""
+    return any(sid != message["sid"] and -agent_sends.CLOCK_S <= message["t"] - t <= agent_sends.WINDOW_S
+               for digest_ in agent_sends.digests(message["text"]) for t, sid in sends.get(digest_, ()))
+
+
 def read_chats(root, since, until):
     """(his messages, the replies he got) from every chat of this project and of the config repo, oldest first. Among the replies
     stand the agents' reports that carry a link (kind report) and the briefs that only look like his words (kind brief)."""
     name = Path(root).name
     config = {re.sub(r"[^A-Za-z0-9]", "-", str(p)) for p in (CONFIG, CONFIG.with_name(".claude"))}  # he asks for config work in both
     dirs = [d for d in PROJECTS.iterdir() if d.is_dir() and (name in d.name or d.name in config)]
-    workers, said, replies, seen = worker_chats(), [], [], set()
+    workers, said, replies, seen, sends = worker_chats(), [], [], set(), {}
     for path in (p for d in dirs for p in d.glob("*.jsonl")):
         if path.stat().st_mtime < since:
             continue
@@ -302,13 +320,19 @@ def read_chats(root, since, until):
                     began = typed_messages.stamped(line)
                     marked = marked or typed_messages.from_another_chat(line)
                 reply = b'"end_turn"' in line
-                if not reply and b'"type":"user"' not in line and b'"queued_command"' not in line or b'"tool_result"' in line:
+                sent = b"hc send" in line and b'"tool_use"' in line
+                if not reply and not sent and b'"type":"user"' not in line and b'"queued_command"' not in line or b'"tool_result"' in line:
                     continue
                 try:
                     row = json.loads(line)
                 except ValueError:
                     continue
                 t = epoch(row.get("timestamp"))
+                if sent and row.get("type") == "assistant":
+                    for at, digest_ in sends_of(row):
+                        sends.setdefault(digest_, []).append((at, path.stem))
+                    if not reply:
+                        continue
                 if row.get("type") == "assistant":
                     text = text_of([p for p in (row.get("message") or {}).get("content") or [] if p.get("type") == "text"])
                     if since <= t <= until and text and not row.get("isSidechain"):
@@ -333,7 +357,7 @@ def read_chats(root, since, until):
     for mine, answers in codex_chats(root, since, until):
         said += [m for m in mine if (round(m["t"]), m["text"]) not in seen]
         replies += answers
-    said.sort(key=lambda m: m["t"])
+    said = sorted((m for m in said if not typed_by_a_chat(m, sends)), key=lambda m: m["t"])
     return [{"id": f"m{i}", **m} for i, m in enumerate(said, 1)], sorted(replies, key=lambda m: m["t"])
 
 

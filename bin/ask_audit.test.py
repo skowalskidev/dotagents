@@ -670,6 +670,38 @@ class BriefsAreNotHisWords(unittest.TestCase):
         self.assertEqual((len(messages), [(r["kind"], r["t"]) for r in replies]), (1, [("report", T + 80)]))
 
 
+class AnotherChatsSendIsNotHisWords(unittest.TestCase):
+    """23 Dec 2026: an order one agent typed into a worker's terminal, with no label and no note, was counted as his ask."""
+    ORDER = "Lead, for the two builds: take ten timings a side of the calendar export."
+
+    def read(self, sender_at, typed_text, sender="other"):
+        import datetime
+        stamp = lambda at: datetime.datetime.fromtimestamp(at, datetime.timezone.utc).isoformat()  # noqa: E731
+        with tempfile.TemporaryDirectory() as td:
+            folder = Path(td) / "chats" / "shop"
+            folder.mkdir(parents=True)
+            call = {"type": "tool_use", "name": "Bash", "input": {"command": f'cd /x; timeout 14 hc send t8 "{self.ORDER}" | cut -c1-16'}}
+            rows = {sender: [{"type": "assistant", "timestamp": stamp(T + sender_at), "message": {"content": [call], "stop_reason": "tool_use"}}],
+                    "worker": []}
+            rows["worker"] = [{"type": "attachment", "timestamp": stamp(T + 100), "attachment": {
+                "type": "queued_command", "commandMode": "prompt", "origin": {"kind": "human"}, "prompt": typed_text}}]
+            for name, lines in rows.items():
+                (folder / f"{name}.jsonl").write_text("".join(json.dumps(x, separators=(",", ":")) + "\n" for x in lines))
+                os.utime(folder / f"{name}.jsonl", (T + 900, T + 900))
+            with patch.object(aa, "PROJECTS", Path(td) / "chats"), patch.object(aa, "CONFIG", Path(td) / "agents"), \
+                    patch.object(aa, "worker_chats", return_value=set()), patch.object(aa.agent_sends, "noted", return_value=False):
+                return [m["text"] for m in aa.read_chats(Path(td) / "shop", T - 1, T + 900)[0]]
+
+    def test_what_another_chat_typed_into_the_terminal_is_not_his(self):
+        self.assertEqual(self.read(98, self.ORDER), [])
+        self.assertEqual(self.read(98, f'<pasted_content id="1">\n{self.ORDER}\n</pasted_content id="1">'), [], "a long send arrives as a paste")
+
+    def test_his_own_words_stay_his(self):
+        self.assertEqual(len(self.read(98, "please add the calendar export button")), 1, "other words")
+        self.assertEqual(len(self.read(98 - 2 * aa.agent_sends.WINDOW_S, self.ORDER)), 1, "long after the send he may say the same")
+        self.assertEqual(len(self.read(500, self.ORDER)), 1, "typed before the send: the agent passed his words on")
+
+
 class EveryMessageIsAccountedFor(unittest.TestCase):
     def test_a_message_the_model_skips_is_listed_as_unread(self):
         asks, _ = aa.audit(said("add the calendar export button", "and the second thing"), [pr(1, "merged")], NOW, fake([ask()], {1: ("done", ["PR#1"])}))
