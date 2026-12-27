@@ -457,6 +457,34 @@ class Outcomes(unittest.TestCase):
         self.assertEqual(outcome.judge(read,'superseded','read again by '+landed)['state'],'observed')
         self.assertEqual(outcome.judge(old,'holds','40 of 40 pull requests, report.md:3',now=9)['state'],'observed')
 
+    def test_a_landing_that_takes_out_the_last_writer_of_a_read_signal_carries_or_ends_its_criterion(self):
+        home=self.root/'config';home.mkdir();on_main(home);(home/'bin').mkdir()
+        git=lambda *a:subprocess.run(['git','-C',str(home),'-c','user.email=f@example.com','-c','user.name=F',*a],capture_output=True,text=True,check=True).stdout.strip()
+        def commit(text,**files):
+            for name,body in files.items():(home/'bin'/f'{name}.py').write_text(body)
+            git('add','-A');git('commit','-q','--allow-empty','-m',text);return git('rev-parse','HEAD')
+        base=commit('one',night='signal("night-copy", failed=0)\nsignal("other")\n');(home/'bin'/'night.test.py').write_text('"night-copy"\n')
+        head=commit('two',night='signal("night-tidy", failed=0)\nsignal("other")\n')
+        reads=lambda name,kind:dict(id=name,source='orchestrator-log.jsonl',check=dict(where=dict(t=kind),field='failed',op='eq',value=0))
+        rows={'r':dict(session='config',state='pending',criteria=[reads('copied','night-copy'),reads('kept','other')]),
+              'closed':dict(session='config',state='observed',criteria=[reads('done','night-copy')])}
+        gone=lambda bodies='',a=base,b=head:outcome.signals_gone(home,a,b,bodies,rows)
+        self.assertEqual([p.split(' reads ')[0] for p in gone()],['copied'],'a test that names it writes nothing')
+        self.assertEqual((gone(a=head),gone(b=base)),([],[]),'a landing answers only for what it takes out itself')
+        carry=lambda kind:'Acceptance: '+json.dumps([reads('copied',kind)])
+        with mock.patch.object(outcome,'acceptance_rows',lambda bodies:json.loads(bodies.partition(': ')[2])):
+            self.assertEqual((gone(carry('night-tidy')),len(gone(carry('night-copy'))),len(gone(carry('nowhere')))),([],1,1))
+        ends='Ends: copied: the copy went, his words of 27 Dec\n'
+        self.assertEqual((gone(ends),len(gone(ends+'Ends: kept: I would like it to be over\n')),len(gone(ends+'Ends: nobody: there is no such criterion\n')),
+                          len(gone('Ends: copied: short\n'))),([],1,1,1))
+        # The landing that ends one replaces its row, and only that one.
+        last=commit('three\n\n'+ends)
+        with mock.patch.dict(os.environ,AGENT_HOME=str(home)):
+            row=dict(sha='a'*40,required=3,criteria=[dict(id='copied')])
+            later=dict(session='config',root=str(home),sha=last,range_base=head,criteria=[])
+            again=lambda **over:outcome.reads_again(dict(row,**over),{'l':later},'ended by '+last)
+            self.assertEqual((again(),again(criteria=[dict(id='copied'),dict(id='kept')])),(True,False))
+
 
 ASK_TS=1797865390.0  # 2026-12-21T15:03:10Z
 
