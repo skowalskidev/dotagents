@@ -459,6 +459,7 @@ REPAIRS = [
     ("database", r"the database is what the SQL files make", ["config_db_setup.py", "update"], True),
     ("current", r"commits behind", ["settings_split.py", "activate"], False),
     ("night-run", r"the last good night run is|the night run never finished", ["nightly_learning.py", "again"], False),
+    ("parts", r"the last scan of the parts is", ["config_health.py", "scan"], False),  # else only a chat's start does it: none on a server
 ]
 RAN_LATER = "each refused part ran later"
 ROWLESS = {"parts", "machines", "refused"}  # the first two have rows of their own (bin/config_health.py, bin/machine_health.py)

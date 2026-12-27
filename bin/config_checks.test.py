@@ -341,7 +341,8 @@ class ListedCommands(Case):
             "current": ["settings_split.py", "version"], "leftovers": ["obligations.py", "dropped"], "roles": [None], "starts": [None], "far": [None], "agents": [None], "node": [None], "memories": [None], "night-run": ["nightly_learning.py", "status"],
             "outcomes": ["outcome_verification.py", "due"], "machines": ["machine_health.py", "status"],
             "landing": ["config_land_queue.py", "waiting"], "logins": ["login_ends.py", "list"], "database": ["config_db_setup.py", "check"], "refused": [None], "failed": [None], "keys": [None]})
-        self.assertEqual({tuple(c) for _, _, c, _ in cc.REPAIRS}, {("config_db_setup.py", "update"), ("settings_split.py", "activate"), ("nightly_learning.py", "again")})
+        self.assertEqual({tuple(c) for _, _, c, _ in cc.REPAIRS}, {("config_db_setup.py", "update"), ("settings_split.py", "activate"), ("nightly_learning.py", "again"),
+                                                                    ("config_health.py", "scan")})
 
     @unittest.skipUnless(sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").exists(), "needs macOS sandbox-exec")
     def test_the_real_commands_answer_with_every_other_write_forbidden(self):
@@ -487,6 +488,17 @@ class Turns(unittest.TestCase):
         self.assertEqual(self.must(f"select fence, result, holder is null from config.turn where name = '{cc.TURN}'"), "1|database ok 0|t")
         self.assertEqual(self.must("select count(*), max(value) from config.kpi_reading where kpi like 'check.%'"), f"{len(cc.CHECKS)}|0")
 
+
+
+class LateScan(Case):
+    def test_a_machine_where_no_chat_starts_gets_its_scan_from_the_hourly_check(self):
+        late = {"found": {"late": {"text": "the last scan of the parts is 48 h old", "since": NOW - 90000}}, "state": "red"}
+        broken = {"found": {"a hook": {"text": "a hook: broken", "since": NOW - 90000}}, "state": "red"}
+        for parts, want in ((late, [["config_health.py", "scan"]]), (broken, [])):
+            with mock.patch.object(cc.subprocess, "run", return_value=mock.Mock(returncode=0)) as ran:
+                (cc.state() / "repairs.json").unlink(missing_ok=True) if cc.state().exists() else cc.state().mkdir(parents=True)
+                cc.repair({"parts": parts}, NOW)
+            self.assertEqual([[Path(c.args[0][1]).name, *c.args[0][2:]] for c in ran.call_args_list if "open" not in c.args[0]], want)
 
 
 class HandOver(Case):
