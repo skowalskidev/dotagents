@@ -103,18 +103,6 @@ class HisMessageIsWrittenDownWhenHeTypesIt(unittest.TestCase):
         long = "add the button " * (aa.BATCH_CHARS // 10)
         self.assertEqual(aa.list_parts(long, mock.Mock(side_effect=AssertionError("never asked")), T), ([], True))
 
-    def test_the_kept_message_goes_when_its_row_stands_and_a_second_start_writes_no_second_row(self):
-        kept = self.root / "1798000000-7.json"
-        given = {"at": T, "session_id": "chat", "transcript_path": "/x", "cwd": "/x", "prompt": "add the export button", "kept": str(kept)}
-        for prompt, rows in (("add the export button", 1), ("add the export button", 1), ("REPORT: done. the button is there, please read", 1)):
-            kept.write_text("x")
-            aa.typed({**given, "prompt": prompt}, lambda *_: ({"asks": []}, {}))
-            self.assertEqual((kept.exists(), len(self.open_rows())), (False, rows), prompt)
-        kept.write_text("x")
-        with mock.patch.object(aa.obligations, "write_message", side_effect=OSError("disk full")), self.assertRaises(OSError):
-            aa.typed(given, lambda *_: ({"asks": []}, {}))
-        self.assertTrue(kept.exists(), "no row, so the file stays for the next prompt")
-
     def test_no_list_of_words_decides_that_he_asked_for_nothing(self):
         nothing = lambda *_: ({"asks": []}, {})  # noqa: E731
         texts = ["change the label to Voice", "build the import page for the shop", "write the changelog for the release", "the export button should be blue",
@@ -196,44 +184,6 @@ class HisMessageIsWrittenDownWhenHeTypesIt(unittest.TestCase):
             aa.obligations.write_message(self.root, "chat", T + 90, "add the logo")
         self.assertEqual(aa.missed_when_typed([late(5, "add the logo", T + 95)], [], NOW), 0, "it waited beside the store and is taken in, not written again")
         self.assertEqual(self.open_rows()[2:], ["add the logo"])
-
-
-class TheLastFullAudit(unittest.TestCase):
-    """Simon, 27 Dec 2026: "this thing that we are doing now happens for the last time ever"."""
-    def said(self, n, long=()):
-        return [{"id": f"m{i}", "sid": "chat", "t": NOW - 1.9 * aa.DAY + i, "text": "add this thing " * (300 if i in long else 1)} for i in range(n)]
-
-    def read(self, said, mine=(), bare=()):
-        with patch.object(aa, "without_row", lambda m, *_: m["id"] in bare):
-            return aa.to_read(said, list(mine), NOW)
-
-    def test_only_messages_without_a_row_and_a_few_drawn_ones_are_read(self):
-        got, note = self.read(self.said(200), bare=("m7", "m150"))
-        self.assertLessEqual({"m7", "m150"}, {m["id"] for m in got})
-        self.assertEqual((len(got), note["read"], note["no row"], note["drawn"], note["of"]), (aa.DRAWN + 2, "drawn", 2, aa.DRAWN, 198))
-
-    def test_long_messages_are_drawn_more_often(self):
-        got, _ = self.read(self.said(200, long=range(20)))
-        self.assertGreaterEqual(sum(len(m["text"]) > 1000 for m in got), 3, "20 of 200 are long: chance alone gives 1")
-
-    def test_each_message_has_one_chance_and_none_is_read_from_before_the_mark(self):
-        first = {"ok": True, "at": NOW - 60, "read": "drawn", "new misses": 0, "read to": NOW - aa.DAY}
-        self.assertEqual(self.read(self.said(50), [first])[0], [])
-
-    def test_a_new_miss_makes_the_next_run_read_everything_once(self):
-        said, miss = self.said(50), {"ok": True, "at": NOW - 90, "read": "drawn", "new misses": 1, "read to": NOW - aa.DAY}
-        got, note = self.read(said, [miss])
-        self.assertEqual((len(got), note["read"]), (50, "all"))
-        self.assertEqual(self.read(said, [miss, {"ok": True, "at": NOW - 60, "new misses": 1, **note}])[1]["read"], "drawn")
-
-
-    def test_an_ask_closed_as_none_is_a_miss_and_an_open_one_is_not(self):
-        """Each sentence the model lists as no ask has a row too: the row alone does not show that an agent saw the ask in it."""
-        ask = {"key": "k", "from": "m1", "sid": "chat", "t": NOW, "quote": "make the export button blue", "state": "missing"}
-        row = {"state": "open", "source": "request", "part": 2, "unlisted": True, "item": "make the export button blue", "source_message": {"session": "chat", "at": NOW}}
-        for change, lost in (({}, []), ({"state": "closed", "shows": aa.obligations.NO_ASK}, ["k"]), ({"state": "closed", "shows": "the button is blue"}, []),
-                             ({"state": "closed", "shows": aa.obligations.NO_ASK, "unlisted": False}, [])):
-            self.assertEqual(aa.new_misses([ask], (), [], {"r": {**row, **change}}), lost, change)
 
 
 class TwoWrongMarks(unittest.TestCase):
@@ -552,7 +502,7 @@ class SecondLook(unittest.TestCase):
         old = {**pr(4242, "merged", "Seasonal card refresh"), "made": T - 90000}
         docs = [old, *aa.reply_docs([reply("Working on it now.", 1), reply("Built on #4242, at the bottom of the card.", 9)])]
         got, meter, shown = self.run_it(docs, "PR#4242 | merged", proof=["PR#4242"])
-        self.assertEqual((got["state"], got["proof"], len(shown), meter["second looks"]), ("done", ["PR#4242"], 3, 1))
+        self.assertEqual((got["state"], got["proof"], len(shown), meter["second looks"]), ("done", ["PR#4242"], 2, 1))
         self.assertNotIn("PR#4242", shown[0])
 
     def test_a_pull_request_named_just_before_his_words_is_shown(self):
@@ -565,7 +515,7 @@ class SecondLook(unittest.TestCase):
         answer = reply("The table you wanted:\n\nmonthly export figures are 12 and 14.", 300)
         docs = aa.reply_docs([*chatter, answer])
         got, meter, shown = self.run_it(docs, "figures are 12 and 14", state="answered", proof=[docs[-1]["id"]], kind="question")
-        self.assertEqual((got["state"], len(shown)), ("answered", 3))
+        self.assertEqual((got["state"], len(shown)), ("answered", 2))
         self.assertNotIn("figures are 12", shown[0])
 
     def test_too_much_text_makes_replies_shorter_and_names_what_is_left_out(self):
@@ -591,7 +541,7 @@ class SecondLook(unittest.TestCase):
         docs = aa.reply_docs([reply(f"DONE worker.\n\nSent to Robin about the export button: {link}\n\nNo link in this part.", 9, "elsewhere", kind="report")])
         self.assertEqual([d["kind"] for d in docs], ["report"], "only the part with the link")
         got, _, shown = self.run_it(docs, link, proof=[docs[0]["id"]], quote="tell Robin the export button is live", texts=("tell Robin the export button is live",))
-        self.assertEqual((got["state"], len(shown)), ("done", 3))
+        self.assertEqual((got["state"], len(shown)), ("done", 2))
 
     def test_only_an_ask_without_proof_gets_it_and_only_when_there_is_more(self):
         docs = [pr(1, "merged"), *aa.reply_docs([reply("Built on #4242.", 5), reply("Nothing else.", 6), reply("Still nothing else.", 7)]), {**pr(4242, "merged", "Other"), "made": T - 9}]
@@ -608,7 +558,7 @@ class SecondLook(unittest.TestCase):
         self.assertEqual(self.run_it(docs("closed, not merged"), "no such text", memory=memory)[2], [])
         self.assertEqual(len(self.run_it(docs("closed, not merged", [reply("One more line of the day.", 30)]), "no such text", memory=memory)[2]), 2)
         got, _, shown = self.run_it(docs("merged", [reply("One more line of the day.", 30)]), "PR#4242 | merged", proof=["PR#4242"], memory=memory)
-        self.assertEqual((got["state"], len(shown)), ("done", 3))
+        self.assertEqual((got["state"], len(shown)), ("done", 2))
 
     def test_the_first_look_holds_two_replies_and_not_two_parts_of_one(self):
         docs = aa.reply_docs([reply("Opening line, long enough to count.\n\nSecond part, long enough to count.", 1), reply("A later reply, long enough to count.", 5)])
@@ -629,7 +579,7 @@ class TheFullerTextTakesItsPlace(unittest.TestCase):
             state = ("answered", ["REPLY r.2"]) if "went in on Monday" in text else ("missing", [])
             return {"verdicts": [{"id": "a1", "state": state[0], "proof": state[1], "why": "because"}]}, {"tokens": 1}
         asks, _ = aa.audit(said("is the calendar export finished?"), parts, NOW, model)
-        self.assertEqual((asks[0]["state"], len(shown)), ("answered", 3))
+        self.assertEqual((asks[0]["state"], len(shown)), ("answered", 2))
 
 
 class BriefsAreNotHisWords(unittest.TestCase):
@@ -689,224 +639,6 @@ class BriefsAreNotHisWords(unittest.TestCase):
         plain = self.typed(90, '<hc from="t9">All done, see https://github.com/example/app/pull/7</hc>')
         messages, replies = self.read(self.START, self.typed(70, "add the export button"), report, plain)
         self.assertEqual((len(messages), [(r["kind"], r["t"]) for r in replies]), (1, [("report", T + 80)]))
-
-
-class AnotherChatsSendIsNotHisWords(unittest.TestCase):
-    """23 Dec 2026: an order one agent typed into a worker's terminal, with no label and no note, was counted as his ask."""
-    ORDER = "Lead, for the two builds: take ten timings a side of the calendar export."
-
-    def read(self, sender_at, typed_text, sender="other"):
-        import datetime
-        stamp = lambda at: datetime.datetime.fromtimestamp(at, datetime.timezone.utc).isoformat()  # noqa: E731
-        with tempfile.TemporaryDirectory() as td:
-            folder = Path(td) / "chats" / "shop"
-            folder.mkdir(parents=True)
-            call = {"type": "tool_use", "name": "Bash", "input": {"command": f'cd /x; timeout 14 hc send t8 "{self.ORDER}" | cut -c1-16'}}
-            rows = {sender: [{"type": "assistant", "timestamp": stamp(T + sender_at), "message": {"content": [call], "stop_reason": "tool_use"}}],
-                    "worker": []}
-            rows["worker"] = [{"type": "attachment", "timestamp": stamp(T + 100), "attachment": {
-                "type": "queued_command", "commandMode": "prompt", "origin": {"kind": "human"}, "prompt": typed_text}}]
-            for name, lines in rows.items():
-                (folder / f"{name}.jsonl").write_text("".join(json.dumps(x, separators=(",", ":")) + "\n" for x in lines))
-                os.utime(folder / f"{name}.jsonl", (T + 900, T + 900))
-            with patch.object(aa, "PROJECTS", Path(td) / "chats"), patch.object(aa, "CONFIG", Path(td) / "agents"), \
-                    patch.object(aa, "worker_chats", return_value=set()), patch.object(aa.agent_sends, "noted", return_value=False):
-                return [m["text"] for m in aa.read_chats(Path(td) / "shop", T - 1, T + 900)[0]]
-
-    def test_what_another_chat_typed_into_the_terminal_is_not_his(self):
-        self.assertEqual(self.read(98, self.ORDER), [])
-        self.assertEqual(self.read(98, f'<pasted_content id="1">\n{self.ORDER}\n</pasted_content id="1">'), [], "a long send arrives as a paste")
-
-    def test_his_own_words_stay_his(self):
-        self.assertEqual(len(self.read(98, "please add the calendar export button")), 1, "other words")
-        self.assertEqual(len(self.read(98 - 2 * aa.agent_sends.WINDOW_S, self.ORDER)), 1, "long after the send he may say the same")
-        self.assertEqual(len(self.read(500, self.ORDER)), 1, "typed before the send: the agent passed his words on")
-
-
-class WorkUnderOtherWords(unittest.TestCase):
-    """27 Dec 2026: in 20 drawn "missing" asks the work was often live, and its commit or rule named it in other words."""
-    SAID = "please add the calendar export button, nothing should ever vanish without a word from the page"
-    QUOTE = "add the calendar export button"
-    PASSAGE = {"id": "LIVE bin/lost.py#1", "kind": "live", "state": "on main now", "t": T + 600,
-               "text": "bin/lost.py (from COMMIT 0000000a): Why: nothing should ever vanish without a word, so each lost record is listed."}
-
-    def judged(self, doc_, kind="do", config=True, claim="done", text=SAID):
-        shown = []
-
-        def model(system, prompt, tier):
-            if system is aa.LIST_RULES:
-                return {"asks": [{**ask(self.QUOTE, kind), "about": "config" if config else "project"}]}, {"tokens": 1}
-            shown.append(prompt)
-            seen = doc_["id"] in prompt
-            return {"verdicts": [{"id": "a1", "state": claim if seen else "missing", "proof": [doc_["id"]] if seen else [], "why": "no refused record is shown"}]}, {"tokens": 1}
-        asks, _ = aa.audit(said(text), [doc_], NOW, model)
-        return asks[0]["state"], shown
-
-    def test_a_passage_that_quotes_his_message_is_shown_on_the_second_look(self):
-        state, shown = self.judged(self.PASSAGE)
-        self.assertEqual((state, len(shown)), ("done", 3))
-        self.assertNotIn("LIVE", shown[0], "the first look is as it was")
-
-    def test_two_answers_settle_what_the_first_look_called_open(self):
-        """28 Dec 2026: one of nine answers took a program that quotes his words for all he had asked."""
-        for later, state in ((["done", "missing"], "missing"), (["done", "done"], "done"), (["done", None], "missing"), (["running"], "running")):
-            answers, calls = iter(["missing", *later]), []
-
-            def model(system, prompt, tier):
-                if system is aa.LIST_RULES:
-                    return {"asks": [{**ask(self.QUOTE), "about": "config"}]}, {"tokens": 1}
-                calls.append(1)
-                said_now = next(answers, None)
-                return ({"verdicts": [{"id": "a1", "state": said_now, "proof": [self.PASSAGE["id"]], "why": "x"}]} if said_now else None), {"tokens": 1}
-            work = {"id": "WORKER w1", "kind": "worker", "state": "working", "t": T + 100, "text": "calendar export button"}
-            got = aa.audit(said(self.SAID), [self.PASSAGE, work], NOW, model)[0][0]
-            self.assertEqual(got["state"] if state != "running" else got["said"], state, later)
-            if state == "running":
-                self.assertEqual(len(calls), 2, "only what would settle the ask is asked once more")
-
-    def test_a_passage_of_the_config_settles_no_ask_about_a_project(self):
-        proof = aa.Proof([self.PASSAGE, {"id": "HIS 1", "kind": "his", "state": "typed by him", "t": T, "sid": "chat", "text": self.SAID}])
-        of = lambda config: [d["id"] for d in proof.live_look({**ask(self.QUOTE), "t": T, "sid": "chat", "config": config}, "")]  # noqa: E731
-        self.assertIn(self.PASSAGE["id"], of(True))
-        self.assertNotIn(self.PASSAGE["id"], of(False))
-
-    def test_the_words_of_the_open_part_find_a_passage_that_quotes_nothing(self):
-        other = {**self.PASSAGE, "text": "bin/lost.py (from COMMIT 0000000a): Each refused record is listed until somebody closes it."}
-        self.assertEqual(self.judged(other, text="please add the calendar export button")[0], "done")
-
-    def test_the_readers_other_words_find_work_that_shares_none_with_the_ask(self):
-        other = {**self.PASSAGE, "text": "bin/lost.py (from COMMIT 0000000a): A dead letter queue holds every rejected message."}
-
-        def model(system, prompt, tier):
-            if system is aa.LIST_RULES:
-                return {"asks": [{**ask(self.QUOTE), "about": "config"}]}, {"tokens": 1}
-            seen = other["id"] in prompt
-            return {"verdicts": [{"id": "a1", "state": "done" if seen else "missing", "proof": [other["id"]] if seen else [], "why": "none",
-                                  "search": [] if seen else ["dead", "letter", "queue"]}]}, {"tokens": 1}
-        self.assertEqual(aa.audit(said("please add the calendar export button"), [other], NOW, model)[0][0]["state"], "done")
-
-    def test_the_newest_match_is_shown_beside_the_best(self):
-        best = [{"id": f"COMMIT {i}", "kind": "commit", "state": "on main", "t": T + i, "text": "calendar export button calendar export button"} for i in range(9)]
-        late = {"id": "COMMIT late", "kind": "commit", "state": "on main", "t": T + 900, "text": "the export of one page, among many other words that say something else entirely"}
-        got = aa.Proof([*best, late]).live_look({**ask(), "t": T, "sid": "chat"}, "")
-        self.assertIn("COMMIT late", [d["id"] for d in got])
-
-    def test_a_passage_older_than_the_ask_keeps_a_rule_and_does_no_work(self):
-        old = {**self.PASSAGE, "t": T - 9 * aa.DAY}
-        self.assertEqual(self.judged(old)[0], "missing", "work asked for now is not proven by an old passage")
-        self.assertEqual(self.judged(old, "rule", claim="kept")[0], "kept")
-
-    def test_a_program_passage_proves_no_product_ask(self):
-        other = {**self.PASSAGE, "text": "bin/lost.py (from COMMIT 0000000a): Each refused record is listed until somebody closes it."}
-        self.assertEqual(self.judged(other, config=False, text="please add the calendar export button")[0], "missing")
-
-    def test_a_breach_still_breaks_a_rule_the_config_holds(self):
-        broken = {"id": "BREACH x", "kind": "breach", "state": "over his limit", "t": T + 900, "text": "records dropped"}
-        asks, _ = aa.audit(said(self.SAID), [self.PASSAGE, broken], NOW,
-                           fake([{**ask(self.QUOTE, "rule"), "about": "config"}], {1: ("kept", ["LIVE bin/lost.py#1", "BREACH x"])}))
-        self.assertEqual(asks[0]["state"], "missing")
-
-    def test_the_oldest_line_dates_a_passage_and_a_program_gives_its_words_only(self):
-        rows = [("## Head", "a", 1), ("- DO list each lost record and close it with a reason.", "a", 5), ("  Sentence added to it much later.", "b", 9), ("", "a", 1)]
-        self.assertEqual(aa.spoken("rules/x.md", rows)[-1][1:], ("a", 5))
-        code = [("#!/usr/bin/env python3", "a", 1), ('"""What is lost stays listed until somebody', "a", 2), ('closes it with a reason."""', "a", 2),
-                ("import os", "a", 1), ("x = 1  # a comment that says why this value stands here", "b", 3)]
-        self.assertEqual([p[0] for p in aa.spoken("bin/x.py", code)],
-                         ["What is lost stays listed until somebody closes it with a reason.", "a comment that says why this value stands here"])
-        for path, want in (("bin/x.py", True), ("bin/tool", True), ("bin/x.test.py", False), ("rules/a.md", True), ("bin/x.json", False)):
-            self.assertEqual(bool(aa.SPOKEN.match(path)), want, path)
-
-    def test_the_passages_come_from_main_of_the_config(self):
-        with tempfile.TemporaryDirectory() as td:
-            git = lambda *a: subprocess.run(["git", "-C", td, "-c", "user.name=t", "-c", "user.email=t@example.com", *a], check=True, capture_output=True)  # noqa: E731
-            git("init", "-q")
-            (Path(td) / "rules").mkdir()
-            (Path(td) / "rules" / "a.md").write_text("DO list each lost record and close it with a reason.\n")
-            git("add", "."), git("commit", "-qm", "one")
-            git("update-ref", "refs/remotes/origin/main", "HEAD")
-            with patch.object(aa, "CONFIG", Path(td)):
-                got = aa.live(time.time() + 60)
-        self.assertEqual([(d["kind"], d["text"].split(" (")[0]) for d in got], [("live", "rules/a.md")])
-
-
-class LiveWorkWaitingForItsProof(unittest.TestCase):
-    """27 Dec 2026: work that was live and only waited for a reading days later was counted as missing."""
-
-    def test_landed_needs_what_done_needs(self):
-        for docs, want in (([doc("commit")], "landed"), ([pr(1, "merged")], "landed"), ([pr(1, "open")], "claimed"), ([doc("reply")], "claimed"), ([], "claimed")):
-            self.assertEqual(verdict("landed", docs), want, docs)
-
-    def test_a_breach_means_it_still_happens(self):
-        broken = {"id": "BREACH x", "kind": "breach", "state": "over his limit", "t": T + 900, "text": "calendar export button"}
-        self.assertNotIn(verdict("landed", [doc("commit"), broken], "rule"), ("landed", "done", "kept"))
-
-    def test_it_is_neither_filed_nor_closed(self):
-        self.assertNotIn("landed", aa.OPEN_STATES)
-        self.assertNotIn("landed", aa.SETTLED)
-
-
-class AHoldForANamedTime(unittest.TestCase):
-    """27 Dec 2026: a permission given for one week was judged as a lasting rule and called missing on a daily count."""
-    QUOTE = "it is a new week so use all the machines for the calendar export button"
-    BREACH = {"id": "BREACH x", "kind": "breach", "state": "over his limit", "t": T + 900, "text": "a machine stood calm"}
-
-    def state(self, claim, now, quote=QUOTE, kind="hold", docs=()):
-        asks, _ = aa.audit(said(quote), [self.BREACH, *docs], now, fake([ask(quote, kind)], {1: (claim, [self.BREACH["id"], *(d["id"] for d in docs)])}))
-        return asks[0]["state"]
-
-    def test_it_is_kept_while_it_runs_and_done_after(self):
-        self.assertEqual(self.state("kept", NOW), "kept", "a count of lasting rules does not bear on it")
-        self.assertEqual(self.state("done", NOW), "claimed", "the week still runs")
-        self.assertEqual(self.state("done", T + 8 * aa.DAY), "done")
-
-    def test_only_a_hold_ends_with_its_time(self):
-        work = "add the calendar export button this week"
-        self.assertEqual(self.state("done", T + 8 * aa.DAY, work, "do"), "claimed", "work asked for is not done because the week passed")
-        self.assertNotIn(self.state("kept", T + 8 * aa.DAY, "use all the machines this week for the export", "rule"), ("kept", "done"))
-        self.assertEqual(self.state("kept", NOW, "hold the calendar export button"), "missing", "a hold with no time named")
-
-    def test_a_hold_that_his_word_ends_has_no_named_time(self):
-        for words in ("do not merge the today screen until I say", "never push the new month view until I approve", "no merges this week unless I say so"):
-            self.assertIsNone(aa.span_end({"type": "hold", "quote": words, "t": T}), words)
-            self.assertNotEqual(self.state("done", T + 40 * aa.DAY, words), "done", words)
-
-    def test_a_merge_after_its_time_breaks_nothing(self):
-        later = pr(7, "merged", t=T + 9 * aa.DAY)
-        self.assertEqual(self.state("kept", T + 10 * aa.DAY, "no merges today for the export", docs=[later]), "kept")
-        self.assertEqual(self.state("kept", T + 10 * aa.DAY, "no merges today for the export", docs=[pr(7, "merged")]), "missing")
-
-
-class AMessageSentTwice(unittest.TestCase):
-    def test_each_of_its_asks_counts_once_and_a_later_repeat_counts_again(self):
-        text = "please add the calendar export button"
-        def asks_at(gap):
-            messages = [{"id": "m1", "t": T, "sid": "chat", "text": text}, {"id": "m2", "t": T + gap, "sid": "chat", "text": text}]
-            def model(system, prompt, tier):
-                if system is aa.LIST_RULES:
-                    return {"asks": [ask(), {**ask(), "from": "m2"}]}, {"tokens": 1}
-                return {"verdicts": []}, {"tokens": 1}
-            return len(aa.audit(messages, [], NOW, model)[0])
-        self.assertEqual((asks_at(30), asks_at(aa.DAY / 2)), (1, 2))
-
-
-class EveryLoginsConfigChats(unittest.TestCase):
-    def test_a_config_chat_of_another_login_is_read_and_its_project_chats_are_not(self):
-        import datetime
-        stamp = datetime.datetime.fromtimestamp(T, datetime.timezone.utc).isoformat()
-        with tempfile.TemporaryDirectory() as td:
-            projects, other, config = Path(td) / "chats", Path(td) / "second", Path(td) / "agents"
-            projects.mkdir()
-            key = lambda p: __import__("re").sub(r"[^A-Za-z0-9]", "-", str(p))  # noqa: E731
-            for folder, text in ((other / key(config), "please add the config check"), (other / "shop", "please add the calendar export")):
-                folder.mkdir(parents=True)
-                row = {"type": "user", "timestamp": stamp, "origin": {"kind": "human"}, "message": {"content": text}}
-                (folder / f"{folder.name[-6:]}.jsonl").write_text(json.dumps(row, separators=(",", ":")) + "\n")
-                os.utime(next(folder.glob("*.jsonl")), (T + 900, T + 900))
-            with patch.object(aa, "PROJECTS", projects), patch.object(aa, "CONFIG", config), patch.object(aa, "CODEX", Path(td) / "none"), \
-                    patch.object(aa, "worker_chats", return_value=set()), patch.object(aa, "other_logins", return_value=[other]), \
-                    patch.object(aa.agent_sends, "noted", return_value=False):
-                got = aa.read_chats(Path(td) / "shop", T - 1, T + 900)[0]
-        self.assertEqual([m["text"] for m in got], ["please add the config check"])
 
 
 class EveryMessageIsAccountedFor(unittest.TestCase):
@@ -1359,26 +1091,11 @@ class EveryOpenAskHasAnOwner(unittest.TestCase):
     def test_a_message_whose_own_row_is_open_gets_no_second_one(self):
         ask_=self.one("missing")
         first=ask_[0]
-        aa.obligations.store_add(self.root,{"t":"open","id":"work-ask-1","ts":NOW,"source":"request","session":first["sid"],"owner":"t1","item":first["quote"],
+        aa.obligations.store_add(self.root,{"t":"open","id":"work-ask-1","ts":NOW,"source":"request","session":first["sid"],"owner":"t1","item":"his words",
                                             "source_message":{"session":first["sid"],"at":first["t"]},"next":"do it"})
         self.assertEqual(aa.put_down(self.root,ask_,NOW),([],[]))
         aa.obligations.store_add(self.root,{"t":"close","id":"work-ask-1","ts":NOW+1,"evidence":"an agent said so"})
         self.assertEqual(len(aa.put_down(self.root,ask_,NOW+2)[0]),1)
-
-    def test_an_ask_that_got_lost_beside_the_rows_of_its_message_gets_its_own(self):
-        """A message with two asks and one row: "no message without a row" reads 0 and hides the second."""
-        lost = self.one("missing")[0]
-        def row(ident, item, state="open", **more):
-            aa.obligations.store_add(self.root, {"t": "open", "id": ident, "ts": NOW, "source": "request", "session": lost["sid"], "owner": "t1", "item": item,
-                                                 "source_message": {"session": lost["sid"], "at": lost["t"]}, "next": "do it", **more})
-        row("work-ask-1-1", "paint the header blue", part=1)
-        have = aa.obligations.store_state(self.root)[0]
-        self.assertEqual(aa.new_misses([lost], set(), [], have), [lost["key"]])
-        self.assertEqual(aa.new_misses([lost], set(), [{"missed": [lost["key"]]}], have), [], "named once")
-        self.assertEqual(aa.new_misses([lost], {lost["from"]}, [], have), [], "a message without any row is counted by the program")
-        self.assertEqual(len(aa.put_down(self.root, [lost], NOW)[0]), 1)
-        row("work-ask-1-2", lost["quote"] + ", please", part=2)
-        self.assertEqual(aa.new_misses([lost], set(), [], aa.obligations.store_state(self.root)[0]), [])
 
     def test_a_closed_row_proves_an_ask_only_by_naming_its_proof(self):
         def closed(evidence, source="chat"):
