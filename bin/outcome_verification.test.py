@@ -1165,6 +1165,23 @@ class PastTheirDate(unittest.TestCase):
         self.assertEqual(outcome.unseen(check,2,time.monotonic()+30)[0],'none')
         self.assertEqual(outcome.unseen(check,2,0)[0],'unknown')
 
+    def test_a_waiting_result_is_still_read_by_its_own_check(self):
+        """27 Dec 2026: six parked rows had checks nobody ran, one with 276 passing cases unread for ten days."""
+        log=self.home/'state/orchestrator-log.jsonl'
+        def add(**event):
+            with log.open('a') as f:f.write(json.dumps(event)+'\n')
+        def scan(now):
+            with mock.patch.object(outcome,'recover_config_landings'):outcome.scan(now)
+        held,broke,old,quiet=(self.landing(({'t':t},'rows'),sha=t[0]*40) for t in ('held','broke','old','quiet'))
+        add(t='old',epoch=1050,rows=0)
+        for ident in (held,broke,old,quiet):outcome.park(ident,'orchestrator',now=1100,by=90000,**self.WAIT)
+        add(t='held',epoch=1200,rows=2);add(t='held',epoch=1600,rows=2);add(t='broke',epoch=1200,rows=0)
+        add(t='old',epoch=1200,rows=2);add(t='old',epoch=1600,rows=2)
+        scan(1700);scan(9000)  # the second pass lies behind the checks' own deadline
+        rows=outcome.read()
+        self.assertEqual([rows[i]['state'] for i in (held,broke,old,quiet)],['observed','reopened','pending','pending'])
+        self.assertEqual(['waiting' in rows[i] for i in (held,broke,old,quiet)],[False,False,True,True])
+
     def test_a_wait_that_ends_gives_its_own_checks_a_new_date(self):
         ident=self.landing(({'t':'export'},'rows'))
         outcome.park(ident,'orchestrator',now=1100,by=90000,**self.WAIT)
