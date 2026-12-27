@@ -198,6 +198,21 @@ class TwoWrongMarks(unittest.TestCase):
         beside = words("fix this " + paste % "Orchestrator: the button is broken.")
         self.assertIn("fix this", beside, "his words beside a paste make it his")
 
+    def test_a_note_of_a_program_and_a_brief_are_never_his_ask(self):
+        def words(text):
+            with patch.object(aa.agent_sends, "noted", return_value=False):
+                return aa.his_words({"type": "user", "timestamp": "2026-12-24T10:00:00Z", "message": {"content": text}})
+        for text in ("[from session-rotate] This is the same conversation in a fresh process. Read the note and go on.",
+                     "/compact [from session-rotate] Keep every open obligation.", "[from quota-resume] Resumed after the usage limit reset."):
+            self.assertEqual(words(text), "", text)
+        brief = "Build the calendar export button on the page of the week. Read the ticket first, then the page. " * 7
+        for form in ("Report to t1 when it is green.", "Report only to t17y.", "Never address Simon in a reply."):
+            self.assertEqual(words(brief + form), "", form)
+            self.assertEqual(words(f'<pasted_content id="1">\n{brief + form}\n</pasted_content id="1">'), "", form)
+        self.assertIn("why does", words('why does the brief say "never address Simon"? take it out'), "a short message about a brief is his")
+        self.assertIn("export", words(brief), "a long message of his own")
+        self.assertIn("fix this", words("fix this " + f'<pasted_content id="1">\n{brief}Report to t1.\n</pasted_content id="1">'), "his words beside a brief")
+
     def test_the_merge_he_ordered_ends_the_hold_and_any_other_breaks_it(self):
         held = pr(7, "merged", "calendar export button #7")
         his = lambda text, t: doc("his", text, t)  # noqa: E731
@@ -216,8 +231,42 @@ class OnlyProofChangesAnAsk(unittest.TestCase):
     def test_done_needs_something_that_landed(self):
         for docs, want in (([pr(1, "merged")], "done"), ([doc("commit")], "done"), ([doc("row", closed=True, evidence=True)], "done"),
                            ([pr(1, "open")], "claimed"), ([pr(1, "closed, not merged")], "claimed"), ([doc("reply")], "claimed"),
-                           ([doc("worker")], "claimed"), ([doc("row", closed=True)], "claimed"), ([pr(1, "merged", t=T - 30)], "claimed"), ([], "claimed")):
+                           ([doc("worker")], "claimed"), ([doc("row", closed=True)], "claimed"), ([pr(1, "merged", t=T - 6 * aa.DAY)], "claimed"), ([], "claimed")):
             self.assertEqual(verdict("done", docs), want, docs)
+
+    def test_an_ask_he_repeats_counts_from_the_first_time_he_asked(self):
+        """24 Dec 2026: a long paste repeated older asks; what built them had merged up to a day before, and all were called missing."""
+        def state(quote, merged, older=None, claim="done"):
+            messages = [{"id": "m0", "t": older, "sid": "chat", "text": quote}] if older else []
+            shown = []
+            def model(system, text, tier):
+                if system is aa.LIST_RULES:
+                    return {"asks": [ask(quote)], "nothing": ["m0"]}, {"tokens": 1}
+                shown.append(text)
+                return {"verdicts": [{"id": "a1", "state": claim, "proof": ["PR#7"], "why": "because"}]}, {"tokens": 1}
+            asks, _ = aa.audit(messages + said(quote), [pr(7, "merged", t=merged)], NOW, model)
+            return asks[0]["state"], "PR#7 | merged BEFORE this message | " + aa.local(merged) in shown[0]
+        plain = "please add the calendar export button"
+        self.assertEqual(state(plain, T - aa.DAY), ("done", True), "no older wording found: some days back count")
+        self.assertEqual(state(plain, T - 6 * aa.DAY), ("claimed", False), "too long ago")
+        self.assertEqual(state(plain, T - 6 * aa.DAY, older=T - 7 * aa.DAY), ("done", True), "merged after the first time he asked")
+        self.assertEqual(state(plain, T - 3 * aa.DAY, older=T - 2 * aa.DAY), ("claimed", False), "merged before he ever asked")
+        self.assertEqual(state(plain, T - aa.DAY, claim="missing"), ("missing", True), "the reader sees the date and decides")
+        for fault in ("the calendar export button is still not working", "the calendar export button is broken", "calendar export button is wrong, fix it"):
+            self.assertEqual(state(fault, T - aa.DAY)[0], "claimed", "he asks because what merged is not good: " + fault)
+
+    def test_an_entry_no_run_reads_falls_out(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "asks.json")
+            entry = {"version": "", "asks": []}
+            path.write_text(json.dumps({"lists": {"old": entry, "used": entry}, "verdicts": {"old1": {}, "used1": {}}}))
+            for day, used, left in ((0, [], 4), (10, ["used", "used1"], 4), (15, [], 2), (24, [], 2), (25, [], 0)):
+                memory = aa.Memory(path)
+                with patch.object(aa.time, "time", return_value=T + day * aa.DAY):
+                    memory.use(used)
+                memory.save()
+                kept = json.loads(path.read_text())
+                self.assertEqual((len(kept["lists"]) + len(kept["verdicts"]), len(kept["read"])), (left, left), day)
 
     def test_an_ask_for_a_text_is_answered_by_the_reply_that_holds_it(self):
         for gives, want in (("text", "answered"), ("work", "claimed"), (None, "claimed")):
