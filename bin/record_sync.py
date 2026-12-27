@@ -956,14 +956,23 @@ def compare(root, profile=None):
     return table, each
 
 
+def same(root):
+    """What `compare` finds tonight, as counts: which rows differ stands in the folder's own terminal, never in this log."""
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+        code = main(["compare", root])
+    return "the same on both sides" if not code else "DIFFERS: record_sync.py compare" if "rows compared by id" in out.getvalue() else "NOT COMPARED"
+
+
 def nightly():
-    """Each shared folder sends what waits, for the nightly log."""
+    """Each shared folder sends what waits and is compared with the database, for the nightly log."""
     said = []
     for root in shared():
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             code = main(["run", root]) or main(["check", root])
-        said.append(f"{Path(root).name} " + ("nothing waits here" if not code else "NOT SENT: " + " ".join(out.getvalue().split())[-200:]))
+        waits = "nothing waits here" if not code else "NOT SENT: " + " ".join(out.getvalue().split())[-200:]
+        said.append(f"{Path(root).name} {waits}" + ("" if code else ", " + same(root)))
     return "; ".join(said) or "no folder is shared"
 
 
@@ -1009,6 +1018,8 @@ def main(argv=None):
             for ident in wrong[:40] + random.sample(sorted(each.keys() - set(wrong)), min(10, len(each) - len(wrong))):
                 print(f"  {ident}: {each[ident]}")
             off = sum(sum(row[1:4]) for row in table.values())
+            if is_shared(args.root):  # the files of a folder that is off are not meant to be the same
+                orchestrator_log.signal("config-db-compare", profile=known(args.root)[0], off=off)
             print(f"{len(each)} open rows compared by id: " + (f"{off} are not the same" if off else "the same on both sides"))
             return 1 if off else 0
         left, much = waiting(args.root), too_many_stay(args.root)

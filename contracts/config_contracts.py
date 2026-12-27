@@ -476,7 +476,7 @@ CONTRACTS: dict[str, dict] = {
             "It runs in the background after a write, one waiting run for a burst; a database that is away loses nothing and never holds a caller.",
             "Every program reads the rows of all machines through load() and writes through save(): a close on one machine closes the row on the others, `t17` elsewhere reads `t17@<machine>`, and no pass here alerts, closes or hands over its rows.",
             "A reader waits at most 1 s for one call, a hook only when its lines are over 5 minutes old; while the database is away nobody waits and one line says since when the reading is old.",
-            "`compare` names, by kind and id, each open row that is not the same here and in the database, and exits 1.",
+            "`compare` names, by kind and id, each open row that is not the same here and in the database, and exits 1; the nightly job runs it for each shared folder.",
             "`on` shares a folder only when compare finds every open row the same, else it leaves everything as it was; `clear` deletes the old files and archives only after each of their lines was found in the database; `off` writes this machine's lines that still count back into its files.",
             "Off for every folder that is not named in the private file `shared`; a line with a password or key is never sent.",
             "An order of the human keeps its signature and counts only on the machine that heard him.",
@@ -501,17 +501,6 @@ CONTRACTS: dict[str, dict] = {
             "A missing, unreadable or suddenly emptied file marks nothing as gone.",
             "`on`, `check` and `off` are one command each; `on` stays on only when both sides are the same.",
             "Off for every profile that is not named in the private file `items`; it prints counts, and items only to a chat that stands in a folder of that profile.",
-        ],
-    },
-    "bin/config_db_move.py": {
-        "mission": "A project's records reach the database whole, and nobody has to believe it: one command says what differs.",
-        "purpose": "Brings the human's words, the decisions on them and the open work of a project's files into its profile's database, and compares both sides.",
-        "criteria": [
-            "Each record arrives once with its exact words, a second run adds nothing, and work closed in the files is finished in the database (bin/config_db_move.test.py).",
-            "compare exits 1 and names the ids when a record is missing, extra or different.",
-            "A question that was closed in the files is withdrawn in the database, and a cancel that the human did not type says so and counts as a guess (bin/config_db_move.test.py).",
-            "The nightly job runs both for each folder in the file `moving` beside the connection files, and its log line names a difference; no such file, no run.",
-            "It only reads the files, and prints counts and ids, never the text of a record.",
         ],
     },
     "references/config-database.md": {

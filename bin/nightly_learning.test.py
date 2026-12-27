@@ -46,7 +46,7 @@ nl.rules_kpi = lambda: "stub"  # the real one reads this host's chats and asks a
 def real_night_line():
     """Every reader the night line names is imported: run the real function on stand-ins that touch nothing."""
     import types
-    names = {"blocked_work": ["line"], "config_db_move": ["nightly"], "config_db_setup": ["nightly"], "config_feed": ["days", "talk"],
+    names = {"blocked_work": ["line"], "config_db_setup": ["nightly"], "config_feed": ["days", "talk"],
              "config_repair": ["nightly"], "item_sync": ["nightly"], "record_sync": ["nightly"]}
     kept = {name: sys.modules.get(name) for name in names}
     try:

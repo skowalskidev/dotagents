@@ -270,8 +270,6 @@ CRITERIA: list[tuple[str, str]] = [
      "rebuild runs on the Mac."),
     ("item-sync-keeps-state-equal",
      "bin/item_sync.py carries the work queue, promised results, ask lists and notes both ways without losing a change, sends only what clearly belongs to the profile, and is off until one command turns it on (bin/item_sync.test.py)."),
-    ("config-db-move-brings-every-record-once",
-     "bin/config_db_move.py brings each word, decision and open row in once and names every difference (bin/config_db_move.test.py); other machines print SKIP and the home machine runs it."),
     ("config-db-setup-reaches-pass-from-nothing",
      "bin/config_db_setup.py takes an empty Postgres to PASS on every part, hides every password, spots a change made by hand and never locks another machine out (bin/config_db_setup.test.py); other machines print SKIP and the home machine runs it."),
     ("design-board-passes-its-own-test",
@@ -687,7 +685,6 @@ REQUIRES: dict[str, str] = {
     "config-checks-watch-and-never-guess": "docker",
     "config-rooms-take-only-what-fits": "docker",
     "config-db-setup-reaches-pass-from-nothing": "docker",
-    "config-db-move-brings-every-record-once": "docker",
     "record-sync-keeps-machines-equal": "docker",
     "item-sync-keeps-state-equal": "docker",
     "design-board-passes-its-own-test": "node-playwright",             # skips its browser half without it
@@ -4416,11 +4413,6 @@ def check_record_sync_keeps_machines_equal() -> None:
 def check_item_sync_keeps_state_equal() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin/item_sync.test.py")], **on_a_database())
     check(result.returncode == 0, "bin/item_sync.test.py failed:\n" + result.stderr[-3000:])
-
-
-def check_config_db_move_brings_every_record_once() -> None:
-    result = run(["/usr/bin/python3", str(ROOT / "bin/config_db_move.test.py")], **on_a_database())
-    check(result.returncode == 0, "bin/config_db_move.test.py failed:\n" + result.stderr[-3000:])
 
 
 def check_mockup_shell_passes_its_own_test() -> None:

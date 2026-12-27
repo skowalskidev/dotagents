@@ -708,7 +708,7 @@ class Sync(base.Real):
         first, second = self.sides["one"], both["one"]
         rs.path_of(second, "obligations").write_text(json.dumps(dict(t="open", id="shop", ts=time.time(), item="x", owner="t1")) + "\n")
         with self.reading("one", first):
-            self.assertEqual(rs.nightly(), f"{first.name} nothing waits here")
+            self.assertEqual(rs.nightly(), f"{first.name} nothing waits here, the same on both sides")
             self.assertEqual(ob.store_state(second)[0].keys(), {"shop"})  # as before: its own file, no network
         with self.reading("one", first, second):
             self.assertEqual(rs.nightly().count("nothing waits here"), 2)
@@ -749,6 +749,26 @@ class Sync(base.Real):
             self.assertEqual((rs.main(["on", str(root)]), len(ob.store_state(root)[0])), (0, 3), "`on` for a folder that is on changes nothing")
             self.assertEqual(rs.main(["off", str(root)]), 0)
             self.assertEqual(((rs.db.files() / "shared").read_text(), {k: r["state"] for k, r in ob.store_state(root)[0].items()}), (shared, {"p0": "closed", "p2": "open"}))
+
+    def test_clear_loses_no_line_that_stays_on_this_machine(self):
+        """27 Dec 2026: 51 lines of one folder stay there: they name the work of another profile, look like a key, or were cut off."""
+        root, now = self.sides["two"], time.time()
+        row = lambda ident, **more: json.dumps(dict(t="open", id=ident, ts=now, item=ident, owner="t1", source="handoff", session="s", pr="", **more))  # noqa: E731
+        packed = [row("k1", note="password: hunter2"), row("n1", note="built in acme-shop"), '{"t": "open", "id": "cut", "it', row("p1")]
+        live = [row("k2", note="password: hunter3"), row("n2", note="seen in acme-shop"), '{"t": "open", "id": "torn', row("p2")]
+        keep.archive_append(root, "obligations", "".join(x + "\n" for x in packed))
+        self.write("two", "obligations", *live, packed[1])  # one of them stands in both
+        stays = sorted(packed[:3] + live[:3])
+        held = lambda: sorted(rs.whole_lines(rs.path_of(root, "obligations")) + rs.whole_lines(rs.aside(root, "obligations")))  # noqa: E731
+        with self.reading("two", self.tmp / "other"), mock.patch.object(rs, "GATHER_S", 0), contextlib.redirect_stderr(io.StringIO()), \
+                mock.patch.object(rs.boundaries, "names_other", side_effect=lambda text, profile: "acme-shop" in text):
+            self.assertEqual(rs.main(["on", str(root)]), 0)
+            before = {k: r["state"] for k, r in ob.store_state(root)[0].items()}
+            self.assertEqual(rs.main(["clear", str(root)]), 0)
+            self.assertEqual(held(), stays, "each once, in the file or aside")
+            self.assertEqual({k: r["state"] for k, r in ob.store_state(root)[0].items()}, before)
+            self.assertEqual((rs.packs(root, "obligations"), list((rs.notes(*rs.known(str(root))).parent / "before-the-database").glob("*.jsonl"))), ([], []))
+            self.assertEqual((rs.main(["clear", str(root)]), held()), (0, stays), "a second run keeps them too")
 
     def test_a_folder_switched_on_keeps_the_order_of_its_file_whatever_a_trial_had_sent(self):
         """27 Dec 2026: 4 of 798 open rows differed, as an older trial had sent some lines in another order, and one was stamped before the line above it."""
@@ -884,7 +904,7 @@ class Sync(base.Real):
         (rs.db.files() / "shared").write_text(f"{self.sides['one']}\n")
         self.write("one", "obligations", '{"id": "a"}')
         with self.reading("one"):
-            self.assertTrue(rs.nightly().endswith("nothing waits here"))
+            self.assertTrue(rs.nightly().endswith("nothing waits here, the same on both sides"))
             with mock.patch.object(rs, "run", return_value={}):
                 self.write("one", "obligations", '{"id": "b"}')
                 self.assertIn("NOT SENT: ", rs.nightly())

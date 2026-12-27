@@ -205,7 +205,7 @@ def _as_config():
         machines = set()
     names = '|'.join(map(re.escape, profiles()))
     parts = [r'(?<![A-Za-z0-9])(?:%s)(?![A-Za-z0-9])' % '|'.join(sorted(map(re.escape, machines), key=len, reverse=True))] if machines else []
-    return re.compile('|'.join(parts + [r'\b(?:profile|service=?|(?:config_db_setup|config_db_move|config_db|item_sync)\.py \w+) ?(?:%s)\b' % names]))
+    return re.compile('|'.join(parts + [r'\b(?:profile|service=?|(?:config_db_setup|config_db|item_sync)\.py \w+) ?(?:%s)\b' % names]))
 
 
 ESCAPED = re.compile(r'\\(?:u([0-9a-fA-F]{4})|(.))')

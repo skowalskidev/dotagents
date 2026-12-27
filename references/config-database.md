@@ -118,9 +118,9 @@ activity; the nightly job is activity enough.
 
 ## Bring an existing project's records in
 
-1. `python3 ~/.agents/bin/config_db_move.py run <project folder>`: the human's words, the decisions on them and the open work.
-2. For 3 days: write the folder's path into `~/.config/agents/config-db/moving`, and the nightly job runs it; by hand it is the same command, then `config_db_move.py compare <project folder>`. Exit 0 means both sides hold the same.
-3. Only then agents read the database alone. `record_sync.py clear <project folder>` then deletes the old files.
+1. `python3 ~/.agents/bin/record_sync.py on <project folder>`, on each machine. It stays on only when both sides are the same.
+2. `record_sync.py compare <project folder>` says it again at any time, and the nightly job each night. Exit 0 means the same.
+3. `record_sync.py clear <project folder>` then deletes the old files, after each line of them was found in the database.
 
 ## The record files of every machine in the database
 

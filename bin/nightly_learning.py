@@ -986,13 +986,12 @@ def database_night() -> str:
     """Tonight's round of each config database, before the learning can end the run (references/config-database.md)."""
     try:
         import blocked_work
-        import config_db_move
         import config_db_setup
         import config_feed
         import config_repair
         import item_sync
         import record_sync
-        return config_db_setup.nightly() + "; records: " + config_db_move.nightly() + "; files: " + record_sync.nightly() + "; items: " + item_sync.nightly() + f"; readings: {config_feed.days(2)}; repairs and trials: {config_repair.nightly()}; {config_feed.talk()}; {blocked_work.line()}"
+        return config_db_setup.nightly() + "; files: " + record_sync.nightly() + "; items: " + item_sync.nightly() + f"; readings: {config_feed.days(2)}; repairs and trials: {config_repair.nightly()}; {config_feed.talk()}; {blocked_work.line()}"
     except Exception as exc:  # noqa: BLE001 - side work never stops the learning run
         return f"failed: {type(exc).__name__}"
 
