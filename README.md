@@ -12,8 +12,8 @@ config starts and steers the agents, Dark Night shows them (who leads, which age
 ## Make it yours (quickstart)
 
 1. Clone it to `~/.agents`: `git clone https://github.com/skowalskidev/dotagents.git ~/.agents` (the hooks call `$HOME/.agents/...`, so it has to sit there).
-2. Install the tools: `brew bundle --file dotfiles/Brewfile` (gitleaks, jq, ffmpeg, pillow), then Playwright: `npm install -g playwright && npx playwright install chromium`.
-3. Run `bash dotfiles/bootstrap.sh` (with `--shell` it also adds its lines to your shell files). It wires the safe parts (`bin/agents-link.sh` links `CLAUDE.md`, `settings.json`, `rules/`, `output-styles/` and the `sk` plugin into `~/.claude`; dotfile symlinks, hook bits, the secret-scan gate), copies the Herdr look into `~/.config/herdr-app` when Herdr is installed (open Herdr first: `install` clones and patches its two mods and clones the [Dark Night](https://github.com/skowalskidev/dark-night-herdr) theme repo to `~/dev/dark-night-herdr` and shows the `simon` layout with `dark-night`, `paper` for light mode), scaffolds `identity.local.json` from the template, then prints a checklist of anything left to do and **fails loud until it is all done**. Re-run it until it says `Ready`.
+2. Install the tools. Linux: [its own section](#on-a-linux-machine). Mac: `brew bundle --file dotfiles/Brewfile` (gitleaks, jq, ffmpeg, pillow), then Playwright: `npm install -g playwright && npx playwright install chromium`.
+3. Run `bash dotfiles/bootstrap.sh` (with `--shell` it also adds its lines to your shell files). It wires the safe parts (`bin/agents-link.sh` links `CLAUDE.md`, `settings.json`, `rules/`, `output-styles/` and the `sk` plugin into `~/.claude`; dotfile symlinks, hook bits, the secret-scan gate), copies the Herdr look into `~/.config/herdr-app` when Herdr is installed (open Herdr first: `install` clones and patches its two mods and clones the [Dark Night](https://github.com/skowalskidev/dark-night-herdr) theme repo to `~/dev/dark-night-herdr` and shows the `simon` layout with `dark-night`, `paper` for light mode), scaffolds `identity.local.json` from the template, then prints a checklist of anything left to do and **fails loud until it is all done**. Re-run it until it says `Ready`; it says that only once step 4's accounts are in.
 4. A second machine of yours: copy `identity.local.json` over from the first. The first machine: edit `identity.local.json` with your own accounts: the git-origin substring that marks a WORK repo, your work and personal emails, and your work and personal cloud projects. Optional `workClaudeLogins` lists extra Claude logins accepted in a work repo (alongside `workEmail`). Untracked, so it is never pushed; it drives the work/personal guard and the boundary context injected each session.
 5. Set `connectorRoots` in `identity.local.json` (one local registry root per boundary, plus an optional account-free `common` root, outside every repo), then set up connectors with `/sk:setup-connectors` (or copy the `connectors/*.json.example` templates into each root). Schema and steps in `references/connectors-setup.md`.
 
@@ -50,9 +50,24 @@ separate operations. The queue moves only after the source core independently
 confirms retirement. A held handover names the supervisor responsible for both checkouts.
 Inspect pending transfers with `python3 ~/.agents/bin/subscription_switch.py sleep-handover`.
 
+## On a Linux machine
+
+Debian or Ubuntu, x86-64. After step 1 of the quickstart these three lines stand in for its step 2; then go on with step 3:
+
+```bash
+sudo apt-get update && sudo apt-get install -y $(sed 's/#.*//' ~/.agents/dotfiles/apt-packages.txt)
+bash ~/.agents/dotfiles/remote-box-userspace.sh && source ~/.bashrc   # some minutes, no password: Node, Codex, Claude Code, uv, ripgrep, gitleaks, Playwright with its browsers
+sudo env "PATH=$PATH" npx -y playwright install-deps chromium webkit  # the system libraries of those browsers
+```
+
+It adds its `PATH` lines to `~/.bashrc`; zsh needs none of the `.zsh*` lines below unless it is your shell. Take gitleaks from here, not from
+apt: Debian's is too old for the key search on each commit. The terminal app [Herdr](https://github.com/herdrdev/herdr-core#install) is
+installed by its own page; without it the config works in any terminal, and the checks that name `hc` fail. A machine that only
+runs agents gets more, by itself: `/sk:setup-remote-machine-copilot`.
+
 ## On Claude Code on the web (cloud)
 
-The quickstart above is for a Mac you control. On **Claude Code on the web** (or any fresh cloud
+The quickstart above is for a machine you control. On **Claude Code on the web** (or any fresh cloud
 container) you can't run `brew` or the interactive bootstrap — instead, paste the contents of
 [`dotfiles/cloud-setup.sh`](dotfiles/cloud-setup.sh) into your environment's **setup-script** field.
 It clones this repo to `~/.agents` and links what Claude Code reads into `~/.claude`, so the
@@ -450,10 +465,11 @@ health passes. Commands and definitions: `references/machine-monitoring.md`.
 - PR inventory reuses Python and the GitHub CLI from the resolved connector route. Run `python3 bin/pr_status.test.py` offline; no new service or package is needed.
 - **Scenario setup checker:** `python3 bin/scenario_preconditions.test.py` runs offline with the existing Python runtime. Walk collectors and tables stay local to the project.
   `python3 hooks/scenario-handoff-guard.test.py` checks the next-input adapter. Existing native hook setup activates it; it adds no runtime dependency.
-- **macOS** with Xcode Command Line Tools (`xcode-select -p`), so `/usr/bin/python3`, `git` exist.
+- **macOS** with Xcode Command Line Tools (`xcode-select -p`), so `/usr/bin/python3`, `git` exist. **Linux:** [On a Linux machine](#on-a-linux-machine)
+  covers Node, uv, ripgrep and step 4's tools; skip those lines here.
 - **GitHub CLI** `gh` installed and authenticated **as your personal account** — verify: `gh auth status`
   (must show your account). If not authenticated, tell the user to run `gh auth login` — do not proceed.
-- **Node 24** via `nvm`: run `nvm install 24 && nvm alias default 24` once.
+- **Node 24** via [`nvm`](https://github.com/nvm-sh/nvm#installing-and-updating) (Mac): run `nvm install 24 && nvm alias default 24` once.
   Source `bin/node-runtime.zsh` as described in step 2 so terminal and agent shells use the
   same installed Node 24 patch, including commands run from project subdirectories.
 - **uv** (Astral's Python runner) for Python Playwright tests: `uv --version`; on Mac install with `brew install uv`; the remote user-space bootstrap installs it without sudo.
@@ -464,7 +480,8 @@ health passes. Commands and definitions: `references/machine-monitoring.md`.
 ### Steps
 1. **Clone the repo into `~/.agents`.**
    - If `~/.agents` does **not** exist yet: `git clone https://github.com/skowalskidev/dotagents.git ~/.agents`
-   - If `~/.agents` **already exists** (the skills CLI installs third-party skills into `~/.agents/skills`, which the allowlist `.gitignore` leaves untracked): **back up first and confirm with the user before running:**
+   - If it is this clone already (`git -C ~/.agents remote -v` names dotagents): go on with the next line.
+   - If `~/.agents` **already exists** without it (the skills CLI installs third-party skills into `~/.agents/skills`, which the allowlist `.gitignore` leaves untracked): **back up first and confirm with the user before running:**
      ```bash
      cp -R ~/.agents ~/.agents.bak-$(date +%Y%m%d)   # backup
      cd ~/.agents && git init && git remote add origin https://github.com/skowalskidev/dotagents.git
@@ -522,7 +539,7 @@ health passes. Commands and definitions: `references/machine-monitoring.md`.
    **no sync daemon** — syncing runs at task completion or on demand via the `/sk:agent-config-sync` skill.
    Keep the existing nightly job installed with `python3 ~/.agents/bin/nightly_learning.py install`
    on macOS; it also runs Herdr maintenance. On Linux, `dotfiles/cloud-setup.sh` enables the existing
-   cleanup timer. Verify `python3 ~/.agents/bin/herdr_update.py run --force`: expect `ok` or a safe
+   cleanup timer. With Herdr installed, verify `python3 ~/.agents/bin/herdr_update.py run --force`: expect `ok` or a safe
    `deferred` result while workers run. See `references/remote-machine-setup.md` § Automatic Herdr updates.
 5. **Install the third-party skill packs** (intentionally NOT tracked here — they're other people's
    repos, ~1.6 GB, and reinstallable):
@@ -534,12 +551,12 @@ health passes. Commands and definitions: `references/machine-monitoring.md`.
    installs itself. `--check` reports without changing anything. The URLs live in that script, so
    setup no longer stalls on a question the user has to answer. `references/skill-stack.md` says which
    pack is stacked on for which task shape, and records the adoption number each had to clear.
-6. **Add the per-worktree lane state to the global git excludes.** `~/.gitignore_global` is machine-local
-   and deliberately not tracked here, so this line does not survive a rebuild on its own. Without it,
+6. **The per-worktree lane state stands in the global git excludes.** `dotfiles/bootstrap.sh` links `~/.gitignore_global` to
+   `dotfiles/gitignore_global`, which holds the line; a file of your own there is left alone and needs it added. Without it,
    `bin/port-slot.sh` leaves an untracked `.claude-slot.json` visible in every repo it runs in, including
    work repos teammates can see:
    ```bash
-   git config --global core.excludesFile "$HOME/.gitignore_global"   # already set on this machine
+   git config --global core.excludesFile "$HOME/.gitignore_global"
    grep -q '\*\*/.claude-slot.json' ~/.gitignore_global || printf '\n**/.claude-slot.json\n' >> ~/.gitignore_global
    ```
    Global rather than per-repo on purpose: one line covers every repo, personal and work, with no

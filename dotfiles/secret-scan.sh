@@ -20,7 +20,7 @@ changes() { if [ -n "$RANGE" ]; then git diff "${RANGE%%..*}" "${RANGE##*..}"; e
 texts() { if [ -n "$RANGE" ]; then git log --format=%B "$RANGE"; fi; }
 
 # --- 1) SECRET scan -----------------------------------------------------------------------------
-if command -v gitleaks >/dev/null 2>&1; then
+if gitleaks git --help >/dev/null 2>&1; then  # an older one has no `git` command and would block every commit
   if [ -n "$RANGE" ]; then scope=(--log-opts="$RANGE"); else scope=(--staged); fi
   if ! gitleaks git "${scope[@]}" --no-banner --redact >/dev/null 2>&1; then
     echo "secret-scan: BLOCKED by gitleaks — a secret appears in the staged changes. Remove it, or add a gitleaks allowlist for a false positive." >&2

@@ -7,7 +7,7 @@
 #
 # The repo dir supplies the runtime pins (.nvmrc, .dvmrc); without one, Node LTS and the latest Deno.
 # Idempotent. Installs: fnm + Node, Deno (sha256 checked), Codex, Playwright Chromium and Bun via npm,
-# Claude Code via Anthropic's native installer, the PATH block above the .bashrc interactive guard, and,
+# uv, ripgrep and gitleaks, Claude Code via Anthropic's native installer, the PATH block above the .bashrc interactive guard, and,
 # for a repo with an android/ app (or REMOTE_BOX_ANDROID=1), the JDK, Android SDK and an `agent` emulator.
 set -euo pipefail
 repo="${1:-}"
@@ -83,6 +83,17 @@ if ! command -v rg >/dev/null 2>&1; then
   sha256sum --check --strict "$rg_archive.sha256"
   tar -xzf "$rg_archive"
   install -m 755 "${rg_archive%.tar.gz}/rg" "$HOME/.local/bin/rg"
+fi
+
+# gitleaks from its own release: Debian's package is too old for `gitleaks git`, which dotfiles/secret-scan.sh calls on each commit.
+if ! gitleaks git --help >/dev/null 2>&1; then
+  gl_version=8.30.1  # deps: github gitleaks/gitleaks
+  gl_archive="gitleaks_${gl_version}_linux_x64.tar.gz"
+  gl_url="https://github.com/gitleaks/gitleaks/releases/download/v$gl_version"
+  curl -fsSLo "$gl_archive" "$gl_url/$gl_archive"
+  curl -fsSLo gitleaks.sums "$gl_url/gitleaks_${gl_version}_checksums.txt"
+  grep " $gl_archive\$" gitleaks.sums | sha256sum --check --strict
+  tar -xzf "$gl_archive" gitleaks && install -m 755 gitleaks "$HOME/.local/bin/gitleaks"
 fi
 
 # Claude Code, Anthropic's native installer (downloaded to a file, then run)

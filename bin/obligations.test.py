@@ -3649,7 +3649,8 @@ def forward_list_contract():
     chat.write_text('')
     typed = dict(session_id='s1', transcript_path='/none/of/a/new/chat.jsonl', cwd=str(root), prompt='add the export button')
     with patch.object(ob.subprocess, 'Popen') as start:
-        check(not ob.list_in_background(typed) and not start.called, 'a worktree starts no listing')
+        with patch.object(ob, 'config_repo', return_value=False):  # this file may stand in the clone itself
+            check(not ob.list_in_background(typed) and not start.called, 'a worktree starts no listing')
         with patch.object(ob, 'config_repo', return_value=True):
             given = []
             start.side_effect = lambda cmd, **k: given.append((cmd, json.loads(k['stdin'].read()), k))

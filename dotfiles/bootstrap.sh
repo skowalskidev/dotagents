@@ -78,10 +78,14 @@ echo
 # 2) Dependencies — VERIFY only. Installing them belongs to Homebrew + dotfiles/Brewfile, not here.
 #    git + jq the config needs at runtime, gitleaks gates every commit -> all block Ready. gh is only
 #    for push/sync, so a missing/unauthed gh is advisory: the config runs fully without it.
-echo "2. Dependencies  (install any missing with: brew bundle --file dotfiles/Brewfile)"
+if [ "$(uname)" = Darwin ]; then tools="brew bundle --file dotfiles/Brewfile"; else tools="README section On a Linux machine"; fi
+echo "2. Dependencies  (install any missing with: $tools)"
 for dep in git jq gitleaks; do
-  if have "$dep"; then ok "$dep"; else todo "$dep missing — brew bundle --file dotfiles/Brewfile"; fi
+  if have "$dep"; then ok "$dep"; else todo "$dep missing — $tools"; fi
 done
+if have gitleaks && ! gitleaks git --help >/dev/null 2>&1; then
+  todo "gitleaks is too old for the key search on each commit — $tools"
+fi
 # Node Playwright runs bin/visual-check.py, the mandatory visual hand-off check; npm, not Homebrew, installs it.
 if have python3 && python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import node_playwright; sys.exit(0 if node_playwright.find()[0] else 1)' "$ROOT/bin" 2>/dev/null; then
   ok "Node Playwright"

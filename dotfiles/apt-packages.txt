@@ -2,6 +2,11 @@
 # contract suite and bin/config-land-check.py pass there (references/remote-machine-setup.md § Host platform).
 # Installed by dotfiles/cloud-setup.sh and /sk:setup-remote-machine-copilot:
 #   sudo apt-get install -y $(grep -v '^#' ~/.agents/dotfiles/apt-packages.txt)
+jq            # the hooks and dotfiles/bootstrap.sh
+lsof          # which program holds a port (bin/port-slot.sh)
+iproute2      # `ss`, the same on a server
+rsync         # copies between machines
+curl          # the downloads of remote-box-userspace.sh
 ruby # bin/ci-gate-list.py parses workflow YAML with it (ci-gate-list-counts-every-pr-run-step)
 python3-pil   # Pillow for the system python3 (pr-evidence-template-stacks-bands-above-ui, design-type-match)
 ffmpeg        # PR evidence videos
