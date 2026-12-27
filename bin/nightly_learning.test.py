@@ -55,6 +55,14 @@ def real_night_line():
         line = nl.database_night()
         missing = [f"{n}.{c}" for n, calls in names.items() for c in calls if f"{n}.{c}" not in line]
         assert not missing, f"the night line lost {missing}: {line}"
+        assert nl.failed_steps() == [], nl.failed_steps()
+
+        def broken(*a):
+            raise TypeError("one field is missing")
+        sys.modules["config_feed"].talk = broken
+        line = nl.database_night()
+        assert "config_feed: FAILED TypeError: one field is missing" in line and "blocked_work.line" in line, f"one step hid the others: {line}"
+        assert nl.failed_steps() == ["config_feed"], "the hourly check reads which step failed"
     finally:
         for name, module in kept.items():
             sys.modules.pop(name, None)

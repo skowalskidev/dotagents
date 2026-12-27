@@ -38,7 +38,7 @@ GOOD = {  # check: (an answer with nothing wrong, one with something wrong, its 
     "leftovers": ("parts without an owner or movement: 0\n", "one | part\nparts without an owner or movement: 1\n", ["leftovers"]),
     "timers": ({"state": "running", "why": "started"}, {"state": "stopped", "why": "inactive"}, ["cleanup-timer"]),
     "stale-tasks": ({"ts": 1, "items": []}, {"ts": 1, "items": [{"task": "b1", "sid": "s", "age_min": 90}]}, ["b1"]),
-    "night-run": ({"lastSuccess": "2026-12-25T01:04:22Z", "pending": 0}, {"lastSuccess": "2026-12-22T01:04:22Z", "pending": 3}, ["late", "waiting"]),
+    "night-run": ({"lastSuccess": "2026-12-25T01:04:22Z", "pending": 0}, {"lastSuccess": "2026-12-22T01:04:22Z", "pending": 3, "failedSteps": ["config_feed"]}, ["step", "late", "waiting"]),
     "outcomes": ({"past": 0, "rows": []}, {"rows": [{"id": "o1", "outcome": "it works", "firstDue": "17 Dec"}]}, ["o1"]),
     "machines": ({"at": NOW, "findings": []}, {"at": NOW - 2 * 86400, "findings": [{"machine": "a", "kind": "disk", "evidence": "full"}]}, ["late", "a:disk"]),
     "landing": ([], [{"branch": "b", "waiting_min": 90.0, "state": "not queued"}], ["b"]),

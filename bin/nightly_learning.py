@@ -982,18 +982,35 @@ def noticed_kpi() -> str:
         return f"failed: {type(exc).__name__}"
 
 
+NIGHT_STEPS = STATE / "nightly-learning" / "database-night.json"
+
+
 def database_night() -> str:
-    """Tonight's round of each config database, before the learning can end the run (references/config-database.md)."""
+    """Tonight's round of each config database, before the learning can end the run (references/config-database.md). Each step stands
+    alone: one that fails is named with its error, and the others run and tell (28 Dec 2026: one missing field hid all seven)."""
+    said, failed = [], []
+    for what, module, call in (("", "config_db_setup", lambda m: m.nightly()), ("files: ", "record_sync", lambda m: m.nightly()),
+                               ("items: ", "item_sync", lambda m: m.nightly()), ("readings: ", "config_feed", lambda m: m.days(2)),
+                               ("repairs and trials: ", "config_repair", lambda m: m.nightly()), ("", "config_feed", lambda m: m.talk()),
+                               ("", "blocked_work", lambda m: m.line())):
+        try:
+            said.append(f"{what}{call(__import__(module))}")
+        except Exception as exc:  # noqa: BLE001 - side work never stops the learning run
+            failed.append(module)
+            said.append(f"{what or module + ': '}FAILED {type(exc).__name__}: {str(exc)[:120]}")
+    try:  # the hourly check reads it through `status`, so a failed step is a row and not a line in a log
+        NIGHT_STEPS.parent.mkdir(parents=True, exist_ok=True)
+        NIGHT_STEPS.write_text(json.dumps({"at": now(), "failed": failed}))
+    except OSError:
+        pass
+    return "; ".join(said)
+
+
+def failed_steps() -> list:
     try:
-        import blocked_work
-        import config_db_setup
-        import config_feed
-        import config_repair
-        import item_sync
-        import record_sync
-        return config_db_setup.nightly() + "; files: " + record_sync.nightly() + "; items: " + item_sync.nightly() + f"; readings: {config_feed.days(2)}; repairs and trials: {config_repair.nightly()}; {config_feed.talk()}; {blocked_work.line()}"
-    except Exception as exc:  # noqa: BLE001 - side work never stops the learning run
-        return f"failed: {type(exc).__name__}"
+        return json.loads(NIGHT_STEPS.read_text())["failed"]
+    except (OSError, ValueError, KeyError):
+        return []
 
 
 def refusals() -> str:
@@ -1248,6 +1265,7 @@ def status() -> dict:
             "lag": lag(bm), "pending": pending_count(),
             "slo": {"lagDays": LAG_SLO_DAYS, "pending": PENDING_SLO},
             "parked": sum(1 for _ in PARKED.open()) if PARKED.exists() else 0,
+            "failedSteps": failed_steps(),
             "lastSuccess": bm.get("lastSuccess"), "lastRun": bm.get("lastRun"), "nextMode": bm.get("nextMode"),
             "notBefore": bm.get("notBefore"),
             "installed": PLIST.exists(), "nextRun": f"{RUN_HOUR:02d}:{RUN_MINUTE:02d} local, or at wake/login after a miss"}

@@ -124,12 +124,13 @@ def roles():
 
 
 def night_run(text):
-    last, waiting = need(data(text, dict), "lastSuccess", "pending")
-    out = []
+    got = data(text, dict)
+    last, waiting = need(got, "lastSuccess", "pending")
+    out = [("step", f"a step of the last night failed: {', '.join(got['failedSteps'])}")] if got.get("failedSteps") else []
     age = (now() - iso(last)) / 3600 if last else None
     if age is None or age > NIGHT_LATE_H:
         out.append(("late", "the night run never finished" if age is None else f"the last good night run is {age:.0f} h old"))
-    if waiting:
+    if waiting > (got.get("slo") or {}).get("pending", 0):  # the chats of a day wait for its night: that is no fault
         out.append(("waiting", f"{waiting} batches wait for the night run"))
     return out
 

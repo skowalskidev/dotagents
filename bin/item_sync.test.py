@@ -293,7 +293,7 @@ class Night(unittest.TestCase):
     def test_the_night_line_says_unread_when_nothing_could_be_counted(self):
         import agent_door
         import config_feed as feed
-        with mock.patch.object(feed, "later") as kept:
+        with mock.patch.object(feed, "later", autospec=True) as kept:  # called as the real one takes it: 28 Dec 2026, a missing field
             with mock.patch.object(agent_door, "per_finished", return_value=(None, 3)):
                 self.assertIn("unread", feed.talk())
             kept.assert_not_called()

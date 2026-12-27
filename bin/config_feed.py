@@ -110,7 +110,7 @@ def talk():
     if sent is None or not ended:
         return "messages per finished row: unread"
     later("add", "kpi_reading", {"kpi": "messages.per_finished", "value": f"{sent / ended:.2f}", "cases": str(ended),
-                                 "measured_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+                                 "measured_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}, time.strftime("%Y-%m-%d messages.per_finished"))
     return f"{sent} messages between agents for {ended} finished rows: {sent / ended:.1f} each"
 
 
