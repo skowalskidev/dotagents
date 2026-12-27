@@ -168,6 +168,7 @@ CONTRACTS: dict[str, dict] = {
             "What only a Mac can do stands in MAC_ONLY and is never called missing; a machine that Simon ruled out or put to sleep is not contacted.",
             "The nightly run on the home machine leaves one machine-needs row per machine, and a chat start tells each gap once.",
             "A server that got something new is asked again for each criterion it had left to the Mac (retry_gaps).",
+            "The Codex update waits only while npm's own copy runs; a background Codex with a copy of its own never holds it (bin/machine_needs.test.py test_codex_follows_waits_and_goes_back).",
         ],
     },
     "bin/herdr_update.py": {
@@ -380,6 +381,9 @@ CONTRACTS: dict[str, dict] = {
             "A check that belongs to the profile runs on the one machine that holds the turn. Of 8 callers at one moment 1 gets it; a holder that wakes up after its end gets CF001 on every write, also before anybody took over (Turns).",
             "Without a config database, or while it is away, every other check runs.",
             "The supervisor's pass starts it once in 55 minutes on every machine that has the config, in the background; a start that fails never stops the pass (bin/supervisor.test.py test_the_configs_own_checks_start_once_an_hour_on_any_machine_and_never_stop_the_pass).",
+            "The home machine reads the time of the last hourly check of every other machine over ssh: none, or one older than 3 hours, is red by name; a quiet, ruled out or silent machine is left to the look at the machines (bin/config_checks.test.py FarMachines).",
+            "A refusal by a hook that is gone is no open row (bin/config_checks.test.py test_a_refusal_by_a_guard_that_is_gone_is_no_open_row).",
+            "A repair that ends with exit code 75 has tried nothing, so the next hourly pass starts it again (bin/config_checks.test.py test_a_known_repair_runs_once_and_is_read_again).",
         ],
     },
     "bin/config_rooms.py": {
@@ -2600,6 +2604,7 @@ CONTRACTS: dict[str, dict] = {
             "An open row that leaves a plan without DONE and without a line that names it is told to its Orchestrator once, with no model (test_an_open_row_that_leaves_the_plan_is_named_once_and_a_finished_one_is_not).",
             "tick runs by itself: before once 3 or more new steps stand in a plan and have not begun, end once a day on a plan that changed; findings go once to the plan's live Orchestrator and wait when nobody is live; a check that could not run shows as SKIPPED in report (bin/auditor.test.py ByItself).",
             "No hook or landing refuses work for a missing audit, and every approval, guard and judge stays, both judges on a config design included.",
+            "A plan kept as a list with at least 3 open `- [ ]` lines is watched too: an open line that is neither ticked nor there, or a deleted list, is named once, without a model (bin/auditor.test.py test_a_list_with_boxes_is_watched_too_and_one_that_is_deleted_is_named).",
         ],
     },
     "bin/ask_score.py": {
@@ -5341,11 +5346,15 @@ CONTRACTS: dict[str, dict] = {
     },
     "bin/refresh_merges.py": {
         "mission": "Simon's PR branches carry their own commits, not a merge each time main or a parent branch moves.",
-        "purpose": "Count clean refresh merges per PR branch per day and refuse a clean refresh merge past the daily limit.",
+        "purpose": "Count clean refresh merges per PR branch per day, refuse a clean refresh merge past the daily limit, and tell an agent that "
+                   "joins main into an open PR, or starts its CI, before Simon's logged merge word.",
         "criteria": [
             "A refresh merge is a first-parent merge whose two parents merge with no conflict (git merge-tree); a conflicting merge never counts.",
             "audit exits 1 when a branch with green CI holds more than 2 clean refresh merges on the given day; check exits 1 before a third clean merge today and 0 for a conflicting merge or red CI.",
             "bin/refresh_merges.test.py replays the 10 Dec 2026 stack history and a passing control in a temporary repository.",
+            "`early`, asked by hooks/merge-record-guard.py on every command, answers with one line and one `early-refresh` row when main goes into an "
+            "open PR or its tests are started by hand and no merge order, class order or open repair ask of his names it; it refuses nothing, asks "
+            "GitHub once for at most 4 s and says nothing when that fails (hooks/merge-record-guard.test.py, MainStaysOutUntilHisWord).",
         ],
     },
     "bin/session_park.py": {
@@ -5425,6 +5434,8 @@ CONTRACTS: dict[str, dict] = {
             "A temporary ref goes only when its receipt's session is proven ended and a branch, remote branch or tag holds its commit; a live, paused or unprovable owner keeps it (bin/session-reaper-workers.test.py Unclear).",
             "Each repo sweep runs bin/state_retention.py compact for that repo and the machine; AGENT_STATE_RETENTION=off skips it.",
             "Each tick then runs the sessionless bin/supervisor.py pass; a supervisor failure is logged and never fails the tick; AGENT_SUPERVISOR=off skips it.",
+            "On Linux the timer's pass moves into a systemd scope of its own before it starts anything, so its background children outlive the oneshot unit (KillMode=control-group ends the rest); where no scope can be made it goes on in the unit (bin/session-reaper.test.py).",
+            "In the config repository a branch that main holds for over a day and nobody has checked out is removed; another project still needs its pull request (bin/session-reaper.test.py).",
         ],
     },
     "bin/config_evidence.py": {

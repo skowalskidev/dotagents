@@ -242,6 +242,26 @@ def deliver(root, kept, send):
 CONFIG = Path.home() / ".agents"
 
 
+BOX = re.compile(r"^\s*[-*] \[([ xX])\] (.+)$", re.M)
+LIST_MIN = 3  # a file with fewer open boxes is no plan
+
+
+def tell_gone(kept, path, root, gone):
+    log({"caller": "config" if Path(root).resolve() == CONFIG.resolve() else "orchestrator", "by": "itself", "plan": path.name, "skipped": f"{len(gone)} open rows gone"})
+    kept["waiting"].append(f"[from the plan check] {path.name}: {len(gone)} open row(s) left the plan without DONE: " + "; ".join(t[:120] for t in gone[:12])
+                           + ". Put each back, or write a line under Decisions with the row's title and Simon's own words that drop it, and name it to him.")
+
+
+def look_at_boxes(path, root, kept):
+    """A plan kept as a list of `- [ ]` lines: an open line that is neither ticked nor there any more is named, and so is a list that
+    is gone. On 26 Dec 2026 such a list was rewritten without 17 of its rows, and the check read only the other form of plan."""
+    text = path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
+    gone = [t for t in kept.get("boxes", []) if t not in text]
+    kept["boxes"] = [t.strip()[:100] for mark, t in BOX.findall(text) if mark == " "]
+    if gone:
+        tell_gone(kept, path, root, gone)
+
+
 def shrunk(kept, state):
     """Rows that were open at the last look and stand nowhere in the plan now: a plan gets smaller by DONE or by his words alone."""
     open_now = {s["id"]: s["title"] for s in state["sections"] if s["status"] != "done"}
@@ -255,9 +275,7 @@ def look(path, root, kept, now, send):
     content, _, state = dashboards().read_plan(path)
     gone = [title for title in shrunk(kept, state) if title not in content]  # a line in its Decisions that names the row and his words is enough
     if gone:
-        log({"caller": "config" if Path(root).resolve() == CONFIG.resolve() else "orchestrator", "by": "itself", "plan": path.name, "skipped": f"{len(gone)} open rows gone"})
-        kept["waiting"].append(f"[from the plan check] {path.name}: {len(gone)} open row(s) left the plan without DONE: " + "; ".join(t[:120] for t in gone[:12])
-                               + ". Put each back, or write a line under Decisions with the row's title and Simon's own words that drop it, and name it to him.")
+        tell_gone(kept, path, root, gone)
     moment = due(state, kept, now)
     if not moment:
         return
@@ -311,13 +329,16 @@ def tick(a, now=None, send=None):
             return 0
         plans = json.loads(store.read_text(encoding="utf-8")) if store.exists() else {}
         for root in dict.fromkeys((Path(a.root), CONFIG)):
-            for path in sorted((root / ".context").glob("*-plan.md")):
-                kept = plans.get(str(path))
-                if now - path.stat().st_mtime > DAY_S and not (kept or {}).get("waiting"):
+            folder, known = root / ".context", {Path(p) for p, kept in plans.items() if kept.get("boxes")}
+            for path in sorted({*folder.glob("*.md"), *(p for p in known if p.parent == folder)}):
+                kept, plan = plans.get(str(path)), path.name.endswith("-plan.md")
+                if path.exists() and now - path.stat().st_mtime > DAY_S and not (kept or {}).get("waiting"):
+                    continue
+                if not plan and not kept and len([1 for mark, _ in BOX.findall(path.read_text(encoding="utf-8", errors="replace")) if mark == " "]) < LIST_MIN:
                     continue
                 kept = kept or {"steps": [], "end": now, "text": "", "tries": 0, "waiting": [], "error": ""}
                 try:
-                    look(path, root, kept, now, send)
+                    look(path, root, kept, now, send) if plan else look_at_boxes(path, root, kept)
                     kept["error"] = ""
                 except (OSError, ValueError, KeyError, TypeError, SystemExit, subprocess.SubprocessError) as error:
                     why = f"{type(error).__name__}: {error}"[:200]

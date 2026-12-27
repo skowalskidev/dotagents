@@ -127,6 +127,8 @@ Its `timers` check is red when the hourly cleanup timer of that machine is enabl
 (`references/dev-server-hygiene.md`); a Mac, a machine under a sleep order and one without the timer are skipped.
 Every machine runs it once an hour by itself: the supervisor's pass (`bin/supervisor.py`, `watch_pass`) starts it in the background,
 on a server from the hourly tick that is there already. No timer of its own.
+The tick moves into a systemd scope of its own first, since the timer's unit ends every process it leaves behind. The home
+machine reads the time of the last check on each server (`far`); none, or one older than 3 hours, is red by the server's name.
 
 What still stands goes into one queue for all machines, `bin/config_repair.py` (`task` rows of area `config-repair`, one row per fault):
 1. It only watches until a whole day has passed and it wrote down three different faults, 7 days at most. After that `work` starts one agent on the oldest fault, at home, for at most 5% of the week's limit.

@@ -28,7 +28,8 @@ FAKES = {
            ' *codex@*) echo "${last##*@}" > "$T/codex-v";; esac',
     "node": 'case "$*" in *--dry-run*) echo "  Install location:    $T/webkit-1"; echo "  Install location:    $T/chromium-1";; *) mkdir -p "$T/webkit-1" "$T/chromium-1";; esac',
     "codex": 'v=$(cat "$T/codex-v"); [ -e "$T/bad" ] && [ "$v" = "2.0.0" ] || echo "codex-cli $v"',
-    "pgrep": '[ -e "$T/codex-runs" ]',
+    "pgrep": '[ -e "$T/codex-runs" ] && echo 1; [ -e "$T/own-codex-runs" ] && echo 2',
+    "readlink": 'case "$1" in /proc/1/exe) echo "$T/root/@openai/codex/bin/codex";; /proc/2/exe) echo "$T/daemon/codex";; esac',
     "systemctl": '[ "$2" = is-enabled ] && { [ -e "$T/boots" ] && echo enabled; exit; }\ncat "$T/timer" 2>/dev/null',
     "loginctl": '[ -e "$T/no-linger" ] || echo yes',
 }
@@ -97,6 +98,7 @@ class Script(unittest.TestCase):
 
     def test_codex_follows_waits_and_goes_back(self):
         for marks, npms, want, said in (((), True, "installed", "Codex 1.0.0 to 2.0.0"), (("codex-runs",), True, "waits", "one runs"),
+                                        (("own-codex-runs",), True, "installed", "Codex 1.0.0 to 2.0.0"),
                                         (("bad",), True, "failed", "back on 1.0.0"), ((), False, "failed", "not npm's here")):
             with self.subTest(said), machine(*marks, ready=True) as (t, run):
                 if not npms:

@@ -148,6 +148,23 @@ class ByItself(unittest.TestCase):
             self.tick(240)
         self.assertEqual(len(self.sent), 1, "his words stand in the plan")
 
+    def test_a_list_with_boxes_is_watched_too_and_one_that_is_deleted_is_named(self):
+        plan = self.root / ".context/config-scope.md"
+        plan.parent.mkdir(exist_ok=True)
+        now = lambda text: (plan.write_text(text), os.utime(plan, (self.now, self.now)))
+        now("- [ ] A | keep the lamp\n- [ ] B | paint the door\n- [ ] C | oil the hinge\n- [x] D | done\n")
+        self.assertEqual((self.tick(), self.sent), (0, []))
+        now("- [x] (abc1234) A | keep the lamp\n- [ ] C | oil the hinge\nDecisions: none\n")
+        self.tick(60)
+        self.assertIn("config-scope.md: 1 open row(s) left the plan without DONE: B | paint the door.", self.sent[-1][1])
+        self.tick(120)
+        self.assertEqual(len(self.sent), 1, "named once")
+        plan.unlink()
+        self.tick(180)
+        self.assertIn("1 open row(s) left the plan without DONE: C | oil the hinge", self.sent[-1][1])
+        self.tick(240)
+        self.assertEqual((len(self.sent), len(self.calls)), (2, 0), "no model is asked")
+
     def test_what_github_and_the_plans_own_log_say_is_done_reaches_the_check(self):
         import ask_audit
         pr = lambda n, state, t, title: {"id": f"PR#{n}", "kind": "pr", "number": n, "state": state, "t": t, "text": f"{title}\nbody"}
