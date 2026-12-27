@@ -210,6 +210,8 @@ def refusals():
     left, met = {}, set()
     for r in rows:
         chat, part = r["session_id"][:8], r["component"]
+        if part.startswith("hooks/") and not (BIN.parent / part).exists():
+            continue  # a guard that is gone refuses nobody any more, and no later run could close its row
         if r["kind"] == "config_script_run":
             if r["outcome"] == "called":
                 left.get(chat, {}).pop(part, None)
@@ -326,6 +328,35 @@ def disk():
     return [("space", f"{free:.0%} of the disk is free, the floor is {FLOOR:.0%}")] if free < FLOOR else []
 
 
+LATER = 75  # os.EX_TEMPFAIL: a repair that waits for a better moment and changed nothing
+FAR_LATE_H = 3  # the check comes once an hour there
+
+
+def far_runs(argv=None):
+    """{other machine: hours since its last hourly check, None when it has none}. A machine that gives no answer is not in it: the look
+    at the machines names that one."""
+    import machine_allocator as ma
+    out = {}
+    for m in ma.read_registry()["machines"]:
+        if m.get("local") or ma.is_ruled_out(m) or ma.quiet_active(m.get("_quiet_order")):
+            continue
+        try:
+            got = subprocess.run([*(argv or ma.ssh_argv)(m), "stat -c %Y ~/.agents/state/checks/last.json 2>/dev/null || echo none"],
+                                 capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        said = got.stdout.strip()
+        if got.returncode == 0 and (said.isdigit() or said == "none"):
+            out[m["name"]] = None if said == "none" else (now() - int(said)) / 3600
+    return out
+
+
+def far():
+    """Until 27 Dec 2026 one server never finished an hourly check and the list of starts read this machine alone."""
+    return [(name, f"{name}: " + ("no hourly check ever finished there" if late is None else f"the last hourly check is {late:.0f} h old"))
+            for name, late in sorted(far_runs().items()) if late is None or late > FAR_LATE_H]
+
+
 # What starts a part by itself, nearest first: (when, the files it begins with, the file whose time says when it last ran)
 STARTS = (("in each chat, by a hook", ("settings.json", "contracts/bash_guards.json", "contracts/prompt_hooks.json"), "state/orchestrator-log.jsonl"),
           ("every hour", ("bin/config_checks.py",), "state/checks/last.json"), ("every night", ("bin/nightly_learning.py",), "state/nightly-learning"),
@@ -391,6 +422,8 @@ def show_starts():
         place = Path.home() / ".agents" / trace
         times = [p.stat().st_mtime for p in ([place, *place.glob("*")] if place.is_dir() else [place]) if p.exists()] if trace else []
         print(f"{when}: " + (f"last {time.strftime('%d %b %H:%M', time.localtime(max(times)))}" if times else "read by the agent that does the task" if not trace else "no trace here"))
+    for name, late in sorted(far_runs().items()):
+        print(f"every hour on {name}: " + ("never" if late is None else f"{late:.1f} h ago"))
     for name, sha, found in wishes_started():
         print(f"{name} {sha[:8]} {', '.join(found) or 'NOTHING'}")
 
@@ -414,6 +447,7 @@ CHECKS = {
     "leftovers": ("home", ["obligations.py", "dropped"], leftovers, (0,)),
     "roles": ("home", None, roles, ()),
     "starts": ("home", None, unstarted, ()),
+    "far": ("home", None, far, ()),
     "machines": ("home", ["machine_health.py", "status"], fleet, (0,)),
     "landing": ("home", ["config_land_queue.py", "waiting", "--json"], landing, (0,)),
     "database": ("once", ["config_db_setup.py", "check"], database, (0, 1)),
@@ -527,6 +561,7 @@ def repair(after, at):
         found = sorted(x["text"] for x in due)
         if home_once and (tried.get(key + " for") == found or not is_home()):
             continue  # by its words: another machine's turn gives the same finding a new start
+        before = dict(tried)
         tried.update({key: at, key + " for": found})
         atomic_file.write_text(path, json.dumps(tried))
         try:
@@ -534,6 +569,10 @@ def repair(after, at):
                                   stdin=subprocess.DEVNULL, cwd=str(BIN.parent)).returncode
         except (OSError, subprocess.SubprocessError):
             code = -1
+        if code == LATER:  # it did not try: the next hour asks again
+            atomic_file.write_text(path, json.dumps(before))
+            tried = before
+            continue
         ran.append((name, code))
         got, found, why = look(name)
         if got in ("ok", "red"):
@@ -703,7 +742,7 @@ def main(argv=None):
     if a.word == "run":
         import orchestrator_log
         states = [c["state"] for c in result["checks"].values()]
-        orchestrator_log.signal("config-checks", unknown=states.count("unknown"), read=len(states))
+        orchestrator_log.signal("config-checks", unknown=states.count("unknown"), read=len(states), late=len((result["checks"].get("far") or {}).get("found") or {}))
     print(json.dumps(result, ensure_ascii=False)) if a.json else show(result)
     return 0
 
