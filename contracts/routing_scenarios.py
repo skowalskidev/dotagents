@@ -596,7 +596,7 @@ HOOK_ROUTING: list[dict] = [
     {"event": "SessionStart", "tool": None,
      "expect": ["agent_runtime.py", "config-status.sh", "session-connectors.sh", "orphan-worker-sweep.sh",
                 "port-registry-sweep.sh", "session-identity.sh", "repo_freshness.py", "worktree-freshness.sh", "session-reaper.py",
-                "scheduled_tasks.py"]}]
+                "scheduled_tasks.py", "tab_resume.py"]}]
 
 # The merge guard reads every Bash call: a merge of a followed repository passes only with a check result for exactly its
 # commit (hooks/merge-record-guard.test.py drives those). Nothing is followed here, so a merge passes; so does a ready message.

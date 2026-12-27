@@ -313,6 +313,11 @@
             "type": "command",
             "command": "$HOME/.agents/hooks/orphan-worker-sweep.sh --refresh",
             "async": true
+          },
+          {
+            "type": "command",
+            "command": "$HOME/.agents/bin/tab_resume.py",
+            "async": true
           }
         ]
       },

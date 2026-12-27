@@ -304,6 +304,9 @@ with tempfile.TemporaryDirectory() as tmp, \
     check(behind() == ['box', 'far'], 'a changed setting makes every machine behind again')
     connector_registry.record_delivery('box-ssh', docs)   # a worker start delivers by the ssh name
     check(behind() == ['far'], 'a worker start counts as a delivery')
+    docs[0].setdefault('routes', {})['shop/new-route'] = {'provider': 'shop', 'route': 'new-route'}
+    check(behind() == ['box', 'far'], 'a new route alone makes every machine behind')
+    connector_registry.record_delivery('box-ssh', docs)
     home.return_value = (False, '')
     check(behind() == [] and ss.send_settings(run=settings_run) == [], 'only the home machine sends')
 print('settings_split catalog sync: PASS')
