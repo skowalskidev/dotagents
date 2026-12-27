@@ -1221,13 +1221,67 @@ def silent_reader(row, now):
     return now-log.st_mtime > 86400 and log.st_size <= row.get('offset', 0)
 
 
+ENDS = re.compile(r'^Ends:[ \t]*([a-z0-9][\w-]*)[ \t]*:[ \t]*(\S.{15,})$', re.M)  # Ends: <criterion>: <what it watched is gone, on whose word>
+
+
+def ended_by(row):
+    """The criteria whose watched part went away, as this landing's `Ends:` lines say."""
+    if not re.fullmatch('[0-9a-f]{40}', row.get('sha') or '') or not re.fullmatch('[0-9a-f]{40}', row.get('range_base') or ''):
+        return set()
+    try:
+        said = subprocess.run(['git', '-C', str(repo_of(row)), 'log', '--format=%B', row['range_base']+'..'+row['sha']],
+                              capture_output=True, text=True, timeout=5).stdout
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return set()
+    return {name for name, _ in ENDS.findall(said)}
+
+
+def signals_gone(root, base, head, bodies, rows=None):
+    """What a landing leaves unread: an open criterion of this repo whose signal is named in the code of base and nowhere in that of head
+    can only run out (27 Dec 2026: four, after the nightly backup went). The landing carries it on a signal that is written, or ends it."""
+    root, open_ones = Path(root).resolve(), {}
+    for row in (read() if rows is None else rows).values():
+        if row.get('session') == 'config' and row.get('state') != 'observed':
+            for c in row.get('criteria') or []:
+                kind = ((c.get('check') or {}).get('where') or {}).get('t')
+                if isinstance(kind, str) and re.fullmatch(r'[\w.-]+', kind) and Path(c.get('source') or '').name == 'orchestrator-log.jsonl':
+                    open_ones.setdefault(c['id'], set()).add(kind)
+    ends = dict(ENDS.findall(bodies))
+    if not open_ones:
+        return []
+
+    def named(rev, kinds):
+        if not kinds:
+            return set()
+        found = subprocess.run(['git', '-C', str(root), 'grep', '-ohE', '["\'](' + '|'.join(k.replace('.', '[.]') for k in sorted(kinds)) + ')["\']', rev,
+                                '--', 'bin', 'hooks', ':(exclude)*.test.*'], capture_output=True, text=True, timeout=20)
+        if found.returncode > 1:
+            raise ValueError(found.stderr.strip()[:200])
+        return {line.strip('"\'') for line in found.stdout.splitlines()}
+    try:
+        carried = {r['id']: r['check']['where'].get('t') for r in acceptance_rows(bodies)}
+    except (KeyError, TypeError, ValueError, AttributeError):
+        carried = {}  # acceptance_errors names what is wrong with them
+    try:
+        kinds = set().union(*open_ones.values(), {k for k in carried.values() if isinstance(k, str)})
+        there = named(head, kinds)
+        gone = named(base, kinds - there)
+    except (OSError, ValueError, subprocess.SubprocessError) as why:
+        return [f'cannot read which signals the code writes: {why}']
+    out = [f'{name} reads the signal {kind}, and this landing takes out its last writer: carry it in Acceptance on a signal that is written, '
+           f'or add the line `Ends: {name}: <what it watched is gone, on whose word>`'
+           for name, read_from in sorted(open_ones.items()) for kind in sorted(read_from & gone) if name not in ends and carried.get(name) not in there]
+    return out + [f'`Ends: {name}`: ' + ('its signal is still written, so its reader decides' if name in open_ones else 'no open criterion has this name')
+                  for name in ends if not open_ones.get(name) or open_ones[name] <= there]
+
+
 def reads_again(row, data, evidence):
-    """Whether a later landing named in the evidence carries every criterion of this row that has not passed."""
+    """Whether a later landing named in the evidence carries every criterion of this row that has not passed, or says that it ended."""
     passed = {c['id'] for c in row.get('criteria') or []
               if sum(h['result']=='pass' for h in c.get('checks',[])) >= c.get('required_observations',row['required'])
               and not any(h['result']=='fail' for h in c.get('checks',[]))}
-    newer = {c['id'] for r in data.values() if r is not row and len(r.get('sha') or '') >= 8 and r['sha'][:8] in evidence
-             and not r.get('staged') for c in r.get('criteria', [])}
+    later = [r for r in data.values() if r is not row and len(r.get('sha') or '') >= 8 and r['sha'][:8] in evidence and not r.get('staged')]
+    newer = {c['id'] for r in later for c in r.get('criteria', [])}.union(*map(ended_by, later))
     return {c['id'] for c in row.get('criteria') or [{'id': ''}]} - passed <= newer
 
 

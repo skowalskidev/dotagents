@@ -1569,6 +1569,7 @@ def receipt_problems(bodies, root, files=(), base=None, head=None):
         unnamed = glossary_missing(root, base, head or "HEAD")
         if unnamed:
             problems.append(unnamed)
+        problems += ["signals: " + e for e in outcome_verification.signals_gone(root, base, head or "HEAD", bodies)]
         problems += rule_words_missing(root, base, head or "HEAD")
     return problems
 
