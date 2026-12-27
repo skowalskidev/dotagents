@@ -553,7 +553,7 @@ the method, never the scope.
 DO run a named evaluation skill (`/sk:work-does-this-make-sense-to-build`, `/sk:plan-research`,
 `/sk:ship-verify-with-prod-data`, a plan) as one stage of each item, then carry each BUILD or
 BUILD-CHANGED part on through `/sk:work-full-detailed-workflow` to its done state in the same run: a
-pushed, ready PR for code, a landed commit for config, the applied change for anything else.
+pushed, verified PR for code (a draft until merge prep), a landed commit for config, the applied change for anything else.
 DO dispatch independent items in parallel (`references/parallelization.md` § Parallelize across tasks
 AND stages); DON'T serialize them into "one at a time, later" or hand back a queue for Simon to start.
 DON'T end the turn on a table of verdicts or plans, or on "say the word and I'll continue" (moved from

@@ -3344,7 +3344,7 @@ CONTRACTS: dict[str, dict] = {
             "The planning-and-tracking gap sweep runs before the first push of the work's commits, an adopted PR's branch included; an N/A reason never cites machine capacity.",
             "For a bug fix, step 3 reproduces it with a control under the testing-strategy reproduce-first section before any implementation.",
             "Names rules/living-plan.md among the always-on rules it does not restate.",
-            "Its final stage runs /sk:ship-full-detailed-workflow on every PR the run opened or pushed, unprompted, reusing earlier evidence for the same head and recording each landing-gate result; a change task ends at a ready PR with green CI and landing gate PASS, merge left to Simon; N/A only when no tracked file changed.",
+            "Its final stage runs /sk:ship-full-detailed-workflow on every PR the run opened or pushed, unprompted, reusing earlier evidence for the same head and recording each landing-gate result; a change task ends at a verified PR that stays a draft until merge prep, landing gate PASS, merge left to Simon; N/A only when no tracked file changed.",
             "Default to current-session execution with the independent judge off; ask for custom options only when requested and preserve existing authorization.",
             "Preserve planning authorization; record this run's recorded options read-only with no editable selectors or generated start command.",
             "Select current or work-ralph-loop upfront; composed execution reuses confirmed options and has one supervisor owning plan and judge.",
