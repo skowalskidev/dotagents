@@ -201,18 +201,19 @@ def covers(quote, want, part):
 
 
 def run_case(case, model):
-    """(passed, which kind of error)"""
+    """(passed, which kind of error, what the check said)"""
     if case["kind"] == "not his":
-        return not_his(case), ""
+        return not_his(case), "", ""
     if case["kind"] == "list":
         said = [{"id": "m1", "t": 1.0, "sid": "case", "text": case["text"]}]
         asks, _ = ask_audit.list_asks(said, model, dict.fromkeys(("calls", "tokens", "failed", "not his words", "kept"), 0), ask_audit.Memory())
-        return lists(case, asks), ""
+        return lists(case, asks), "", ""
     ask, meter = {**case["ask"], "id": "a1"}, dict.fromkeys(("calls", "tokens", "failed", "not his words", "kept"), 0)
-    got = ask_audit.judge([ask], ask_audit.Proof(case["docs"]), case["until"], model, meter, ask_audit.Memory())[0]["state"]
+    said = ask_audit.judge([ask], ask_audit.Proof(case["docs"]), case["until"], model, meter, ask_audit.Memory())[0]
+    got = said["state"]
     if meter["failed"]:
         raise RuntimeError("no usable answer from the model")
-    return result(got, case["should"]) == "right", error(got, case["should"])
+    return result(got, case["should"]) == "right", error(got, case["should"]), f"{got}: {said.get('why') or ''}"
 
 
 def version(root=HERE.parent):
@@ -248,7 +249,25 @@ def mark_open(a):
 SIDE_BY_SIDE = 4  # cases asked at once: 42 in a row took over half an hour
 
 
+def settle():
+    """A cause written after a run counts for that run: only then is nothing asked again. An open ask called done, or a case that was right
+    before, is no matter of a cause."""
+    last = next((r for r in reversed(lines("ask-case-runs.jsonl")) if r["version"] == version()), None)
+    if not last or last["passed"] or last.get("worst") != [] or last.get("lost") != [] or set(saved()) != set(last["right"]) | set(last["wrong"]):
+        print("ask_score: the last run of this version has nothing that a cause could settle: run the cases", file=sys.stderr)
+        return 1
+    bare = sorted(set(last["wrong"]) - set(stands_open()))
+    if bare:
+        print("ask_score: still without a cause: " + ", ".join(bare), file=sys.stderr)
+        return 1
+    keep(STATE / "ask-case-runs.jsonl", json.dumps({**last, "at": time.time(), "passed": True, "settled": last["at"]}) + "\n")
+    print(f"PASSED: the {len(last['wrong'])} wrong cases of that run have their causes now")
+    return 0
+
+
 def cases(a, model=ask_audit.auditor.model):
+    if getattr(a, "settle", False):
+        return settle()
     if tampered():
         print("ask_score: cases were changed or removed: " + ", ".join(tampered()), file=sys.stderr)
         return 1
@@ -257,7 +276,7 @@ def cases(a, model=ask_audit.auditor.model):
         print("no saved cases yet: add known answers first (mark --keep, miss --known)")
         return 1
     tried = version()  # the code this run has loaded; the file may change while it runs
-    right, wrong, worst, kinds = [], [], [], []
+    right, wrong, worst, kinds, whys = [], [], [], [], {}
     def tried_out(case):
         def once():
             try:
@@ -270,7 +289,7 @@ def cases(a, model=ask_audit.auditor.model):
     def in_turn():
         import concurrent.futures
         import quota_resume
-        rows = list(every.items())
+        rows = sorted(every.items(), key=lambda row: row[1].get("should") not in OPEN)  # the error that ends a run comes first
         with concurrent.futures.ThreadPoolExecutor(SIDE_BY_SIDE) as pool:
             for at in range(0, len(rows), 2 * SIDE_BY_SIDE):
                 if len(rows) > 2 * SIDE_BY_SIDE and not quota_resume.room_for_a_run():
@@ -284,7 +303,10 @@ def cases(a, model=ask_audit.auditor.model):
         if called_done:
             worst.append(name)
         kinds.append("" if ok else LOST if called_done else next((t[1] for t in tries if t[1]), ""))
-        print(f"{'ok   ' if ok else 'WRONG'} {name} {case.get('should') or ('must list' if case['kind'] == 'list' else 'not his')}: {(case.get('ask') or {}).get('quote', case.get('must_list') or case.get('must_not_list') or '')[:90]}")
+        whys[name] = [] if ok else [t[2] for t in tries if not t[0]]
+        print(f"{'ok   ' if ok else 'WRONG'} {name} {case.get('should') or ('must list' if case['kind'] == 'list' else 'not his')}: {(case.get('ask') or {}).get('quote', case.get('must_list') or case.get('must_not_list') or '')[:90]}", flush=True)
+        if called_done:  # no later case can make this run pass: the rest is not paid for
+            break
     if version() != tried:
         print("ask_score: bin/ask_audit.py changed during the run, so nothing was written down: run it again", file=sys.stderr)
         return 1
@@ -293,11 +315,12 @@ def cases(a, model=ask_audit.auditor.model):
     standing = stands_open()
     bare = [n for n in wrong if n not in standing]
     passed = bool(right or wrong) and not lost and not worst and not bare
-    keep(STATE / "ask-case-runs.jsonl", json.dumps({"at": time.time(), "version": version(), "right": right, "wrong": wrong, "passed": passed}) + "\n")
+    keep(STATE / "ask-case-runs.jsonl", json.dumps({"at": time.time(), "version": version(), "right": right, "wrong": wrong, "passed": passed, "worst": worst, "lost": lost}) + "\n")
     try:
         import orchestrator_log
         orchestrator_log._append([dict(t='ask-case-run',at=time.time(),nonempty=True,passed=passed,cases=len(every))],orchestrator_log.log_path())
     except OSError: pass
+    print("\n".join(f"  {name}: {each[:260]}" for name in wrong for each in whys[name] if each))
     print(f"{len(right)} of {len(right) + len(wrong)} right; {len(lost)} lost since the last passing version; {len(worst)} open asks called done: "
           + ("PASSED" if passed else "NOT PASSED"))
     for n in wrong:
@@ -382,7 +405,8 @@ def main(argv=None):
     w = sub.add_parser("notmine")
     w.add_argument("--rows", required=True)
     w.add_argument("quote")
-    sub.add_parser("cases")
+    c = sub.add_parser("cases")
+    c.add_argument("--settle", action="store_true", help="count the causes written since the last run of this version, without asking the model again")
     o = sub.add_parser("open")
     o.add_argument("case")
     o.add_argument("--why", required=True)

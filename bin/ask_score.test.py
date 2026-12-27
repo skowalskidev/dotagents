@@ -142,6 +142,30 @@ class Scores(unittest.TestCase):
         self.assertIn(f"stopped after {2 * sc.SIDE_BY_SIDE} of", str(why.exception))
         self.assertEqual(len(asked), 2 * sc.SIDE_BY_SIDE)
 
+    def test_a_cause_written_after_a_run_settles_it_and_never_an_open_ask_called_done(self):
+        self.judged("missing")
+        self.mark("done")
+        name = next((self.state / "ask-cases").glob("*.json")).stem
+        code, out = self.cases(judge("missing", ()))
+        self.assertEqual(code, 1)
+        self.assertIn(f"  {name}: missing", out, "what the check said stands in the output")
+
+        def settle():
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                return sc.main(["cases", "--settle"])
+        self.assertEqual(settle(), 1, "no cause yet")
+        with contextlib.redirect_stdout(io.StringIO()):
+            sc.main(["open", name, "--why", "the saved texts hold no proof of it"])
+        self.assertEqual(settle(), 0)
+        self.assertEqual(sc.problem(HERE.parent), "")
+        self.judged("done")
+        self.mark("missing")
+        for path in (self.state / "ask-cases").glob("*.json"):
+            if json.loads(path.read_text())["should"] != "missing":
+                path.unlink()
+        self.assertEqual(self.cases(judge("done"))[0], 1)
+        self.assertEqual(settle(), 1, "an open ask called done is no matter of a cause")
+
     def test_no_answer_is_no_pass(self):
         self.judged("missing")
         self.mark("done")
