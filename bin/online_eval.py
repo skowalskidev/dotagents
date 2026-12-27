@@ -243,7 +243,35 @@ def build_task(c):
     return safe(dict(excerpt("task", Path(c["path"]).stem, at, "BRIEF", brief, lines, final), folders=folders, reached=reached))
 
 
+def own_chats():
+    """The folder that holds the chats of the config's own login, "" while it has none of its own."""
+    home = boundaries.login_home(boundaries.owner(), "claude")
+    return Path(home) / "projects" if home else ""
+
+
+def ran_on_own_login(path):
+    own = own_chats()
+    return bool(own) and own.resolve() in Path(path).resolve().parents
+
+
 def candidates(day, projects, now):
+    """The candidates of the usual chat folder and of the config's own login. Until 27 Dec 2026 only the first was read, so no
+    reply of the chats on that login ever met a question."""
+    said, tasks, usual = {}, [], ask_audit.PROJECTS
+    for place in dict.fromkeys(p for p in (usual, own_chats()) if p):
+        if not Path(place).is_dir():
+            continue
+        ask_audit.PROJECTS = Path(place)
+        try:
+            words, work = candidates_here(day, projects, now)
+        finally:
+            ask_audit.PROJECTS = usual
+        said.update({(round(m["t"]), m["text"]): m for m in words})
+        tasks += work
+    return list(said.values()), tasks
+
+
+def candidates_here(day, projects, now):
     """(his messages, finished-worker candidates) of one day, each with the chat it belongs to."""
     since, until = day_start(day), day_start(shift(day, 1))
     said, briefs = {}, {}
@@ -359,13 +387,15 @@ def built(items, make, n):
 
 def sample_day(day, n, projects, now, left_out=None):
     """At most n excerpts: a quarter for finished workers, the rest for replies; either takes what the other leaves. An
-    excerpt with no single login is not sampled; its chat is added to `left_out`."""
+    excerpt with no single login is not sampled, unless its chat ran on the config's own login; its chat is added to `left_out`."""
     def homed(make):
         def one(item):
             got = make(item)
             if not got:
                 return None
             home = home_of(got.pop("folders"), projects, got.pop("reached"))
+            if not home and ran_on_own_login(item.get("transcript") or item["path"]):
+                home = (boundaries.owner(), False)  # that login wrote this chat, so reading it shows it nothing new
             if home:
                 return dict(got, login=home[0], config=home[1])
             if left_out is not None:

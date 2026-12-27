@@ -4149,6 +4149,7 @@ CONTRACTS: dict[str, dict] = {
             "Exclude catalog-only home metadata from mandatory local outcome receipts and Stop blockers; human sign-in checks retain broker or home-host capability diagnosis. Preserve native-route enforcement without manufacturing providers or credentials; agent claims never clear home metadata (bin/connector_fallback.test.py).",
             "Inside its 10 s hook limit, a Stop on a transcript of any size saves its reading progress and defers its checks until the index has caught up; it replays no outcome older than 6 h as a fresh route result (bin/connector_fallback.test.py LadderOutcomeTests).",
             "Share checks between worker_launch.py, connector-first-guard.py and the Stop routing check; never open a key or connect to a vendor service.",
+            "A reply is judged by sentence: a block word holds it only for the service, send, read or route of its own sentence (bin/connector_fallback.test.py test_a_block_of_another_sentence_says_nothing_of_the_service).",
         ],
     },
     "hooks/outbound-message-guard.py": {
@@ -4476,6 +4477,7 @@ CONTRACTS: dict[str, dict] = {
             "A reading that died half way is read once more, then written as unread (bin/online_eval.test.py test_a_day_that_dies_twice_is_given_up_and_written_as_unread).",
             "Records stay in state/online-eval with mode 600; rows and telemetry hold counts and the question, never text from a chat (bin/online_eval.test.py Public).",
             "The nightly run starts it and goes on when it crashes; it refuses nothing, messages no chat and runs on the subscription only (bin/online_eval.test.py Nightly).",
+            "The chats of the config's own login are candidates too, and a mixed chat that ran on that login is read there, since that login wrote it; a mixed chat of any other login stays out and is counted (bin/online_eval.test.py test_a_mixed_chat_that_ran_on_the_configs_own_login_is_read_there_and_nowhere_else).",
         ],
     },
     "bin/noticed.py": {

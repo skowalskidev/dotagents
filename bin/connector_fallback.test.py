@@ -556,6 +556,16 @@ class LadderOutcomeTests(unittest.TestCase):
         self.lifecycle(self.payload(tool_use_id='failure-2', tool_name='mcp__codex_apps__slack_send_message'))
         self.assertEqual(self.lifecycle(self.payload(hook_event_name='Stop', last_assistant_message='Slack send is blocked.')), {})
 
+    def test_a_block_of_another_sentence_says_nothing_of_the_service(self):
+        """22 Dec 2026: two replies were held for a "can't" about a layout and for a refusal that no route could change."""
+        self.lifecycle(self.payload())
+        said = lambda text: self.lifecycle(self.payload(hook_event_name='Stop', last_assistant_message=text))
+        for text in ("I won't post it through another Slack login. The safety check blocked the message itself.",
+                     "Each screen picks its lines, so the layout can't break. Slack shows four of them."):
+            self.assertEqual(said(text), {}, text)
+        for text in ("Slack is down. I can't send it.", "Nothing went out: Slack is unavailable."):
+            self.assertEqual(said(text).get('decision'), 'block', text)
+
     def test_stop_does_not_enforce_home_catalog_as_a_local_route(self):
         (self.root / 'github.json').write_text(json.dumps({
             'provider': 'github', 'scope': 'shared-account', 'capabilities': ['github.read'],
