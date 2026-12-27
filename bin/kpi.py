@@ -695,7 +695,18 @@ def day_line(chat="", now=None):
         works = ask_audit.works_line(ask_audit.score_now(now))
     except (OSError, ValueError, KeyError) as e:
         works = f"works in real use: unread ({type(e).__name__})"
-    return f"KPIs yesterday: {ten}; {works}; {first_item_line(now)}; {task_line(now)}."
+    return f"KPIs yesterday: {ten}{worse_line(row)}; {works}; {first_item_line(now)}; {task_line(now)}."
+
+
+def worse_line(row):
+    """`, worse than last week: 2 (1.67)`, the mean of the 7 days before: only numbers past their target, never one with no day to compare."""
+    try:
+        import config_feed
+        got = config_feed.week([r for r in day_rows() if r["day"] <= row["day"]]) if row else {}
+    except Exception as e:  # noqa: BLE001 - one unreadable log never hides the other numbers
+        return f", against the week before: unread ({type(e).__name__})"
+    fell = [f"{n} ({mean:.3g})" for n, (_, mean, _, worse) in got.items() if worse]
+    return ", worse than last week: " + ", ".join(fell) if fell else ""
 
 
 def first_item_line(now=None):

@@ -721,6 +721,8 @@ def test_ten_numbers_per_long_chat_and_the_line():
                     late = kpi.day(day, orchestrator=["aaaa1111"], now=start + 100000, root=root)["rows"][0]
                     check(str(late["beside"]["directWorkerSends"]).startswith("unread"), "a counter that started later is unread, not 0")
                     check("unread (no record of that day)" in kpi.day_line(now=start + 5 * 86400), "a day nobody recorded says so")
+                    with mock.patch.dict(sys.modules, config_feed=mock.Mock(week=lambda rows: {2: (6, 1.67, 3, True), 4: (75, 70, 3, False)})):
+                        check(", worse than last week: 2 (1.67); works" in kpi.day_line(now=start + 100000), "a number that fell past its target is named")
                     check(json.loads((state / "kpi-history.jsonl").read_text().splitlines()[-1])["slo"]["kpi1.coverage"]["met"] is False,
                           "the newest history row still names its misses for the local evidence report")
                     # the day's first prompt in the Orchestrator's chat, once
