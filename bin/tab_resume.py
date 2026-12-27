@@ -34,16 +34,24 @@ def frame(argv, cwd, pid, token, now):
     return made if len(made) < FRAME_MAX else None
 
 
-def agent_of(pid):
-    """(pid, terminal) of the agent this hook runs for: the nearest program above it that has a terminal and is Claude Code or Codex."""
-    for _ in range(8):
-        got = subprocess.run(["ps", "-o", "ppid=,tty=,ucomm=", "-p", str(pid)], capture_output=True, text=True, timeout=3).stdout.split(None, 2)
-        if len(got) < 3:
+def seen(pid):
+    """[parent, terminal, program] of a process, [] when it is gone."""
+    got = subprocess.run(["ps", "-o", "ppid=,tty=,ucomm=", "-p", str(pid)], capture_output=True, text=True, timeout=3).stdout.split(None, 2)
+    return got if len(got) == 3 else []
+
+
+def agent_of(pid, look=seen):
+    """(pid, terminal) of the one Claude Code above this hook. None with a second one above it: a chat that a program of the tab's own chat
+    started would report itself as the tab's, and its end would clear the report."""
+    found = []
+    for _ in range(24):
+        got = look(pid)
+        if not got or pid <= 1:
             break
-        if got[1].strip("?") and got[2].strip().startswith(("claude", "codex", "node")):
-            return pid, "/dev/" + got[1]
+        if got[2].strip().startswith("claude"):
+            found.append((pid, got[1]))
         pid = int(got[0])
-    return None
+    return (found[0][0], "/dev/" + found[0][1]) if len(found) == 1 and found[0][1].strip("?") else None
 
 
 def command(payload, address):
@@ -56,10 +64,10 @@ def command(payload, address):
 def report(payload, now=None):
     token, address = os.environ.get("OSC7577_TOKEN"), os.environ.get("HC_TERMINAL_ID")
     if not (token and address and payload.get("session_id")):
-        return "not in a Herdr tab"
+        return ""  # not in a Herdr tab
     agent = agent_of(os.getppid())
     if not agent:
-        return "no agent with a terminal above this hook"
+        return ""
     made = frame(command(payload, address), payload.get("cwd") or os.getcwd(), agent[0], token, now or time.time())
     if not made:
         return "the command is too long"
@@ -76,8 +84,9 @@ def main():
         said = report(json.load(sys.stdin))
     except Exception as why:  # noqa: BLE001 - a chat without this still works, it only comes back as a shell
         said = type(why).__name__
-    import orchestrator_log
-    orchestrator_log.signal("tab-resume", said=said, reported=said == "reported")
+    if said:
+        import orchestrator_log
+        orchestrator_log.signal("tab-resume", said=said, reported=said == "reported")
     return 0
 
 

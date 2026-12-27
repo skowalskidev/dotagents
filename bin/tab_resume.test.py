@@ -48,9 +48,16 @@ class Report(unittest.TestCase):
         self.assertEqual([a for a in got if a.startswith("CLAUDE_CONFIG_DIR=")], ["CLAUDE_CONFIG_DIR=/home/a/.claude-own"])
         self.assertNotIn("do the work", got)
 
+    def test_only_the_tabs_own_chat_reports(self):
+        tree = {9: ["8", "s1", "zsh"], 8: ["7", "s1", "claude"], 7: ["1", "s1", "zsh"]}
+        self.assertEqual(tr.agent_of(9, lambda p: tree.get(p, [])), (8, "/dev/s1"))
+        inner = {**tree, 7: ["6", "s1", "python3"], 6: ["1", "s1", "claude"]}
+        self.assertIsNone(tr.agent_of(9, lambda p: inner.get(p, [])), "a chat started by the tab's chat")
+        self.assertIsNone(tr.agent_of(9, lambda p: {**tree, 8: ["7", "??", "claude"]}.get(p, [])), "a chat without a terminal")
+
     def test_outside_a_tab_nothing_is_written_and_no_error_reaches_the_chat(self):
         with mock.patch.dict(os.environ, {"OSC7577_TOKEN": "", "HC_TERMINAL_ID": ""}):
-            self.assertEqual(tr.report({"session_id": "a"}), "not in a Herdr tab")
+            self.assertEqual(tr.report({"session_id": "a"}), "")
         for text in ("no json", json.dumps({"session_id": "a"})):
             with mock.patch.object(sys, "stdin", io.StringIO(text)), mock.patch.object(tr, "report", side_effect=OSError), \
                     mock.patch.object(sys, "stdout", io.StringIO()) as out:
