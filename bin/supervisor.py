@@ -787,7 +787,8 @@ def pass_lock(name="pass.lock"):
 
 # A pass starts from whichever chat was typed in; what it launches must not act or write as that chat.
 CHAT_IDENTITY = ("HC_TERMINAL_ID", "AGENT_DELEGATED_WORKER", "CLAUDE_CODE_SESSION_ID", "CLAUDECODE")
-ASKS_EVERY_S = 30 * 60  # how often this pass offers the check a run; the check itself runs at most every 2 h
+ASKS_EVERY_S = 30 * 60  # how often this pass offers the check a run; the check itself decides when it is due
+PROJECT_ASKS_EVERY_H = 24  # a project's run reads some 900 messages: 22 runs took 180 million tokens in three days (27 Dec 2026)
 
 
 QUEUE_AUTO_START = False  # Enable only in a later reviewed commit after the first ten launches are checked manually.
@@ -843,10 +844,16 @@ def asks_pass(t: float, cwd: str, dry: bool, start=subprocess.Popen, kind='asks'
             return "not due"
         checks={'asks':('ask_audit.py','auditor.py'),'config':('ask_audit.py','auditor.py'),'queue':('supervisor.py',)}[kind]
         env={k:v for k,v in os.environ.items() if k not in CHAT_IDENTITY}
+        if kind != 'queue':  # the folder's own login pays, whoever's chat had its turn: config work never spends a work login
+            import boundaries
+            if profile := boundaries.folder_profile(str(root)):
+                env.pop('CLAUDE_CONFIG_DIR', None)
+                env.update(v.split('=', 1) for v in boundaries.login_env(profile, 'claude'))
         try:
             for check in checks:
-                command=[sys.executable,str(HERE/check),'queue-check' if kind=='queue' else 'tick',*(['--file'] if kind=='config' and check=='ask_audit.py' else [])]
-                start(['nice','-n','15',*command,'--root',str(root)],stdin=subprocess.DEVNULL,
+                command=[sys.executable,str(HERE/check),'queue-check' if kind=='queue' else 'tick']
+                more={'config':['--file'],'asks':['--every',str(PROJECT_ASKS_EVERY_H)]}.get(kind,[]) if check=='ask_audit.py' else []
+                start(['nice','-n','15',*command,*more,'--root',str(root)],stdin=subprocess.DEVNULL,
                       stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True,env=env,cwd=str(root))
         except OSError as error:
             return type(error).__name__

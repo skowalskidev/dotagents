@@ -178,6 +178,7 @@ def private(line, profile=None):
     if DIGEST.search(line):
         with contextlib.suppress(ValueError):
             line = json.dumps(without_ours(json.loads(line)), ensure_ascii=False)
+    line = boundaries.with_plain(line)
     return bool(TOLD.search(line)) or decision_ledger.sensitive(WORD.sub("word", COMMIT.sub("commit", line)))
 
 

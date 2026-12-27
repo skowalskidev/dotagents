@@ -229,7 +229,8 @@ def send_waiting(profile):
         for path in kept(room)[:SEND_AT_ONCE] if mine else []:
             row = json.loads(path.read_text(encoding="utf-8"))
             try:
-                query(profile, row["login"], sql_for(row["verb"], row["what"], row["values"]))
+                # A machine that got logins of its own since then no longer holds the shared one: the same name with its ending sends it.
+                query(profile, login_for(profile, row["login"].partition(".")[0]), sql_for(row["verb"], row["what"], row["values"]))
                 path.unlink()
                 sent += 1
             except (Refused, Wrong) as why:

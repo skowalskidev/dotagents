@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -37,6 +38,26 @@ class Merge(unittest.TestCase):
         was = {"state": "queued", "note": "a", "old": 1}
         self.assertEqual(items.merge(was, {"state": "running", "note": "a", "new": 2}, {"state": "paused", "note": "b", "old": 1}),
                          {"state": "running", "note": "b", "new": 2})
+
+
+class Names(unittest.TestCase):
+    def test_a_sign_for_a_new_line_hides_no_name_and_no_key(self):
+        """27 Dec 2026: in JSON text the sign for a new line runs into the next word, so a name at the start of a line was not seen."""
+        with tempfile.TemporaryDirectory() as tmp:
+            place = Path(tmp) / "identity.json"
+            place.write_text(json.dumps(IDENTITY))
+            with mock.patch.dict(os.environ, AGENT_IDENTITY_FILE=str(place)):
+                forget()
+                try:
+                    with mock.patch.object(boundaries, "folder_profile", return_value="personal"):
+                        for sign in ("\n", "\t", "\r\n", " ", "\u2014"):
+                            for name in ("Acme-Inc", "Quintessa", "ACM-12", "PR 1234", "#1234"):
+                                for text in (f"fix{sign}{name}", json.dumps({"note": f"fix{sign}{name}"})):
+                                    self.assertNotEqual(items.why_not("asklist", "clause/C1", {"ask": text}, "personal"), "", repr(text))
+                            self.assertEqual(items.why_not("asklist", "clause/C1", {"ask": f"fix{sign}key " + "ghp_" + "Ab1" * 12}, "personal"), "key")
+                            self.assertEqual(items.why_not("asklist", "clause/C1", {"ask": f"fix{sign}my own thing"}, "personal"), "")
+                finally:
+                    forget()
 
 
 class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) if name.startswith("test_")})):  # its database, not its tests
@@ -81,6 +102,11 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
             # The same planted names in a line of the record files: the sorter is asked before a line is sent.
             self.assertEqual([records.private(json.dumps({"id": "x", "note": n}), "personal") for n in ("Acme-Inc shop", "ask Quintessa", "on acme-box", "plain")],
                              [True, True, False, False])
+
+    def test_an_ask_names_its_folder(self):
+        folder = items.FILES["asklist"].folder
+        self.assertEqual([folder("clause/C1", {"ask": "x"}), folder("verdicts/k", {"value": {"root": "/a"}}), folder("lists/k", {"value": {"asks": []}}), folder("told/k", {"value": 5})],
+                         [str(items.ROOT), "/a", "", ""], "the wishes about the config are the config's own")
 
     def test_changes_go_both_ways_and_none_is_lost(self):
         with self.on("one") as home:

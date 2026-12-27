@@ -209,6 +209,16 @@ class Real(unittest.TestCase):
         self.assertEqual(self.good("send"), {"ok": True, "sent": 1, "waiting": [], "refused": []})
         self.assertEqual(self.sql(f"select count(*) from config.evidence where id = '{proof['id']}'"), "1")
 
+    def test_a_kept_write_goes_out_with_the_login_the_machine_has_now(self):
+        """27 Dec 2026: the shared logins left the Mac while two writes waited under one of them; they would have waited for ever."""
+        room = db.waiting_room("personal")
+        db.keep(room, {"verb": "add", "what": "evidence", "values": {}, "login": "lead.example"})
+        path = self.home / "pg_service.conf"
+        path.write_text("\n".join("user=worker_mac.example" if line.startswith("user=") else line for line in path.read_text().splitlines()) + "\n")
+        with mock.patch.object(db, "query") as asked, mock.patch.object(db, "sql_for", return_value="select 1"):
+            self.assertEqual(db.send_waiting("personal"), (1, []))
+        self.assertEqual(asked.call_args.args[1], "lead_mac.example")
+
     def test_a_waiting_write_that_is_refused_is_kept_and_named(self):
         task = self.good("do", "task_add", "title=late", "area=late")["id"]
         self.good("do", "task_claim", "area=late", "lease=1 second")

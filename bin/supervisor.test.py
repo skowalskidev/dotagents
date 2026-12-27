@@ -544,7 +544,11 @@ class AsksCadence(Base):
         repo = self.tmp / "shop"
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
         started = []
-        fake = lambda argv, **kw: started.append(argv)
+        logins = {}
+        def fake(argv, **kw):
+            started.append(argv)
+            if Path(argv[4]).name != "supervisor.py":  # the queue's check asks no model
+                logins[Path(argv[argv.index("--root") + 1]).name] = kw["env"].get("CLAUDE_CONFIG_DIR", "default")
         def passed(at, cwd="", dry=False):
             del started[:]
             with mock.patch.object(config_home, "is_home", return_value=(True, "test")), mock.patch.object(sv, "HOME", self.tmp), \
@@ -554,14 +558,20 @@ class AsksCadence(Base):
                  mock.patch.object(sv, "lease_guard", return_value=(set(), set())), \
                  mock.patch.object(sv, "stalled_workers", return_value=[]), mock.patch.object(sv, "landers", return_value=[]):
                 sv.run_pass(cwd=cwd, event="tick", dry=dry)
-            return [(Path(a[4]).name, a[5], Path(a[-1]).name) for a in started if Path(a[4]).name != "supervisor.py"]
+            return [(Path(a[4]).name, a[5], Path(a[a.index("--root") + 1]).name) for a in started if Path(a[4]).name != "supervisor.py"]
         config = [("ask_audit.py", "tick", ".agents"), ("auditor.py", "tick", ".agents")]
         self.assertEqual(passed(1e6, dry=True), [])
         self.assertEqual(passed(1e6), config)  # no project folder is given
         self.assertEqual(["--file" in a for a in started[:2]], [True, False])
         self.assertEqual(passed(1e6 + 60), [])
-        self.assertEqual(passed(1e6 + 1801, str(repo)),
-                         [("ask_audit.py", "tick", "shop"), ("auditor.py", "tick", "shop")] + config)
+        import boundaries
+        with mock.patch.dict(os.environ, CLAUDE_CONFIG_DIR="/whoever"), mock.patch.object(boundaries, "folder_profile", side_effect=lambda r: "own" if r.endswith(".agents") else "work"), \
+                mock.patch.object(boundaries, "login_env", side_effect=lambda p, agent: ["CLAUDE_CONFIG_DIR=/own"] if p == "own" else []):
+            self.assertEqual(passed(1e6 + 1801, str(repo)),
+                             [("ask_audit.py", "tick", "shop"), ("auditor.py", "tick", "shop")] + config)
+        self.assertEqual(logins, {"shop": "default", ".agents": "/own"}, "each folder's own login pays, not the one of the chat that had its turn")
+        self.assertEqual([a[-2:] for a in started if "ask_audit.py" in a[4]], [["--root", str(repo)], ["--root", str(self.tmp / ".agents")]])
+        self.assertEqual(["--every" in a and a[a.index("--every") + 1] for a in started if "ask_audit.py" in a[4]], ["24", False], "a project's run is daily")
         self.assertEqual(passed(1e6 + 3700, str(self.tmp / ".agents")), config)
 
 

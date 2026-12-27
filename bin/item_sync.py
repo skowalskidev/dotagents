@@ -175,7 +175,9 @@ class AskList:
                 atomic_file.write_text(asks, json.dumps(memory, ensure_ascii=False), mode=0o600)
 
     def folder(self, key, body):
-        return body.get("root") or ""
+        """The table of his wishes is about the config itself; what the reader remembers names the folder of the message it read."""
+        value = body.get("value")
+        return str(body.get("root") or isinstance(value, dict) and value.get("root") or (ROOT if key.startswith("clause/") else ""))
 
 
 class Note:
@@ -206,6 +208,7 @@ class Note:
         return body.get("root") or ""
 
 
+ROOT = Path(__file__).resolve().parent.parent
 FILES = {"queue": Queue(), "promise": Promise(), "asklist": AskList(), "note": Note()}
 
 
