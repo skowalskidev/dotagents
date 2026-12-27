@@ -41,10 +41,11 @@ PICK = ("Before a new pick or step, read its source this turn; before a sign-in 
         "revenue per user, or why not (KPIS.md 7).")
 # 24 to 27 Dec 2026: 21 of 36 answers to him passed the cap, by 25 words in the middle: words are not counted while writing, lines are.
 CONTEXT = ("REPLY SHAPE (any reply Simon reads): aim for 60 words, 120 words at most (7 lines of 15). Line 1 answers him, naming each "
-           "order if he gave several; then his part. Keep every failure, risk, cost and decision, one line each. " + PICK)
+           "order if he gave several; then his part. Keep every failure, workaround, weaker "
+           "result, risk, cost and decision, one line each. " + PICK)
 # The turn an agent's or a job's message woke. On 24 Dec these were 86 of 183 closing messages, median 80 words.
 AGENT_CONTEXT = ("REPLY SHAPE (any reply Simon reads): an agent or job sent this, not Simon. Nothing of his unanswered and no "
-                 "new result, failure, risk, cost or decision: end in one short line. Else one line each, then his part, 60 "
+                 "new result, failure, workaround, weaker result, risk, cost or decision: end in one short line. Else one line each, then his part, 60 "
                  "words at most; an ask of his that this finishes gets its answer. " + PICK)
 AGENT_OPENER = re.compile(r"\A\s*(?:<(?:hc|task-notification|agent-message|cross-session-message)\b|\[from [^\]\n]{1,40}\]|"
                           r"another claude session sent a message\b|this came from another claude session\b)", re.I)

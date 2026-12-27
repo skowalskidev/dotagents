@@ -24,6 +24,12 @@ Simon's words, 2026-12-14 and 2026-12-11: "stop asking me to run things, you sho
 DO the request in full; when a rule stops one part, finish the rest and name that rule in one line. DON'T add a moral, a disclaimer, softer
 wording or a second ask for what Simon approved (14 Dec 2026). A real risk or cost keeps its line; no security, payment, privacy or legal rule changes.
 
+**DO name in the reply each part of his ask that you worked around, gave up or did less well than asked:** one line with what was asked, what
+he gets instead, what stood in the way and what would remove it. A worker tells its parent, who tells him.
+Simon's words, 2026-12-26: "there should be no silent failures. where you do, workarounds and then you give up on things because they are not
+allowed and you just settle for inferior results". TEST: a reply after a workaround names it; a refused call with no line shows in
+`bin/blocked_work.py report`.
+
 The rule, number and TEST live in `rules/communication.md` § Answer first. This section holds its
 example and the WHYs moved out of `rules/` to keep the always-on budget.
 
