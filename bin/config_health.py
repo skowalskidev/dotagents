@@ -404,11 +404,17 @@ def outcome_findings(now: float | None = None) -> list[dict]:
                                         "scheduled_tasks.py fleet-notify"})
     old = [ts for ts in (_epoch(r.get("started_at") or r.get("at")) for r in rows
                          if isinstance(r, dict) and r.get("state") == "running") if ts and now - ts > STALE_ROW_S]
-    if len(old) > STALE_ROWS_MAX:
+    if len(old) > STALE_ROWS_MAX and queue_is_here():
         out.append({"part": "bin/work_queue.py rows", "kind": "missed outcome", "owner": "config",
                     "why": f"{len(old)} rows marked running for over a day (at most {STALE_ROWS_MAX}); "
                            "outcome: a row whose work ended leaves the queue"})
     return out
+
+
+def queue_is_here() -> bool:
+    """The home machine works the queue. A server keeps the copy of its last day as a lead, which nobody empties."""
+    import config_home  # noqa: PLC0415
+    return config_home.is_home()[0]
 
 
 def check_findings(now: float | None = None) -> list[dict]:

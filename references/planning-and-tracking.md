@@ -303,6 +303,8 @@ after a "resend"; "re-read at 13:00 UTC" kept only in chat).
   [--owner simon]`. A block resurfaces after 4 h; a merged or closed PR drops its rows; a new ledger line on the
   thread counts as progress. DO give a wait whose date you know that date: `--until <ISO time with its zone>`, at most 14 days
   ahead; put off three times, or 14 days after its first deadline, the row stays overdue. The next-input digest uses the per-item evidence below.
+  A new next step on a row whose deadline is over (or ends within the 4 h) sets a new one without a flag: the time it names, else
+  24 h; each counts as put off once, and the same step again counts as none.
 - DO write into closing evidence only what you read this turn, "nothing ran after it" included. TEST: each `--evidence` names its read.
   Source: 2026-12-24, a closing said that no test ran there afterwards, unchecked.
 - DO close the ask for a removal he made by hand with `obligations.py close <id> --gone <path>` (repeat `--gone` per path): it

@@ -1401,7 +1401,7 @@ def main(argv=None) -> int:
     elif a.cmd == "again":
         said = again()
         print(said)
-        return int(said.startswith("failed"))
+        return 75 if said.startswith("waits") else int(said.startswith("failed"))  # 75: nothing was tried, the next hour asks again
     elif a.cmd == "plist":
         print(plist_text(), end="")
     elif a.cmd == "install":

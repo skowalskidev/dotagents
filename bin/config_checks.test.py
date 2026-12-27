@@ -137,6 +137,18 @@ class Timers(Case):
         self.assertEqual(set(calls.read_text().split()), {"is-enabled", "is-active"}, "it only reads")
 
 
+class FarMachines(Case):
+    def test_a_machine_without_a_fresh_hourly_check_is_named(self):
+        import machine_allocator as ma
+        names = ("never", "late", "fresh", "away", "out", "here")
+        said = {"never": "none", "late": str(int(NOW - 5 * 3600)), "fresh": str(int(NOW - 1800))}
+        rows = [dict(name=n, local=n == "here") for n in names]
+        argv = lambda m: ["sh", "-c", f"echo {said[m['name']]}" if m["name"] in said else "exit 255"]
+        with mock.patch.object(ma, "read_registry", return_value={"machines": rows}), mock.patch.object(ma, "is_ruled_out", lambda m: m["name"] == "out"), \
+                mock.patch.object(ma, "ssh_argv", argv), mock.patch.object(cc, "now", lambda: NOW):
+            self.assertEqual(cc.far(), [("late", "late: the last hourly check is 5 h old"), ("never", "never: no hourly check ever finished there")])
+
+
 class Acts(Case):
     def setUp(self):
         super().setUp()
@@ -229,6 +241,11 @@ class Acts(Case):
             self.assertEqual(cc.repair(after, NOW), [("database", 0)])
             self.assertEqual((after["database"]["state"], after["database"]["found"], ran.call_args.args[0][1:]), ("ok", {}, [str(cc.BIN / "config_db_setup.py"), "update"]))
             self.assertEqual(cc.repair({"database": {"state": "red", "found": dict(found), "why": ""}}, NOW + 3600), [], "again after 6 h")
+            late = lambda: {"night-run": {"state": "red", "found": {"late": {"text": "the last good night run is 55 h old", "since": NOW - 7200}}, "why": ""}}  # noqa: E731
+            ran.return_value.returncode = cc.LATER
+            self.assertEqual(cc.repair(late(), NOW), [], "a repair that waits is no try")
+            ran.return_value.returncode = 0
+            self.assertEqual([cc.repair(late(), NOW + h * 3600) for h in (1, 2)], [[("night-run", 0)], []], "so the next hour asks again")
             self.assertEqual(cc.repair({"database": {"state": "red", "found": {"b": {**found["b"], "since": NOW + 90000}}, "why": ""}}, NOW + 90000), [], "a first reading repairs nothing")
 
     def test_sql_files_run_on_the_home_machine_and_once_for_one_finding(self):
@@ -269,6 +286,14 @@ class Acts(Case):
         with mock.patch.object(cc, "refusals", return_value=(left, met)):
             self.at(82, refused=red)
         self.assertEqual(self.rows["refused-aaaaaaaa"]["state"], "open", "what this check closed itself opens again")
+
+    def test_a_refusal_by_a_guard_that_is_gone_is_no_open_row(self):
+        at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW - 5 * 3600))
+        rows = [dict(kind="hook_block", component=part, outcome="denied", session_id="dddddddd-1", ts=at) for part in ("hooks/no-longer-here.py", "hooks/secret-echo-guard.py")]
+        with mock.patch("config_events.query", lambda since: rows):
+            self.assertEqual(real_refusals()[0], {"dddddddd": {"hooks/secret-echo-guard.py": 1}})
+        with mock.patch("config_events.query", lambda since: rows[:1]):
+            self.assertEqual(real_refusals()[0], {})
 
     def test_another_projects_promise_stays_out_of_this_record(self):
         import outcome_verification as ov
@@ -313,7 +338,7 @@ class ListedCommands(Case):
         self.assertEqual({n: (c[1] or [None])[:2] for n, c in cc.CHECKS.items()}, {
             "parts": ["config_health.py", "open"], "stale-tasks": ["supervisor.py", "kpi"], "disk": [None],
             "timers": ["session-reaper.py", "timer-state"],
-            "current": ["settings_split.py", "version"], "leftovers": ["obligations.py", "dropped"], "roles": [None], "starts": [None], "agents": [None], "node": [None], "memories": [None], "night-run": ["nightly_learning.py", "status"],
+            "current": ["settings_split.py", "version"], "leftovers": ["obligations.py", "dropped"], "roles": [None], "starts": [None], "far": [None], "agents": [None], "node": [None], "memories": [None], "night-run": ["nightly_learning.py", "status"],
             "outcomes": ["outcome_verification.py", "due"], "machines": ["machine_health.py", "status"],
             "landing": ["config_land_queue.py", "waiting"], "logins": ["login_ends.py", "list"], "database": ["config_db_setup.py", "check"], "refused": [None], "failed": [None], "keys": [None]})
         self.assertEqual({tuple(c) for _, _, c, _ in cc.REPAIRS}, {("config_db_setup.py", "update"), ("settings_split.py", "activate"), ("nightly_learning.py", "again")})

@@ -492,7 +492,8 @@ def blocked_problems(payload):
                              transcript_path=payload.get('transcript_path'), hook_event_name='PostToolUse'), declared)
     if not text:
         text = receipts.get('reply', '')
-    lines = [line for line in text.splitlines() if re.search(
+    # By sentence: a "can't" about a layout says nothing of the service that the next sentence names.
+    lines = [line for line in re.split(r"\n|(?<=[.!?;])\s+", text) if re.search(
         r"\b(?:blocked|unavailable|cannot|can't|not connected)\b|\bno (?:production |prod )?routes\b", line, re.I)
         and not re.search(r"\b(?:not blocked|no longer blocked|unblocked)\b", line, re.I)]
     if not lines:

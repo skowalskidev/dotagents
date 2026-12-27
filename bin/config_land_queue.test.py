@@ -265,6 +265,15 @@ def test_the_nightly_check_decides_who_enters_the_queue(tmp):
     check(last["result"] == "blocked" and "how the run that queued it was started" in last["reason"], f"an unchecked entry landed: {last}")
 
 
+def test_the_hourly_check_can_ask_what_waits(tmp):
+    """The command, not its function: 27 Dec 2026 a name used twice in main() broke it, and the check read "unknown"."""
+    config = make_repo(tmp)
+    draft(config, "old-one", minutes_ago=90)
+    for more in (["--json"], []):
+        done = subprocess.run([sys.executable, str(Path(q.__file__)), "--root", str(config), "waiting", *more], capture_output=True, text=True)
+        check(done.returncode == 0 and "config-update/old-one" in done.stdout, f"waiting {more}: {done.stdout} {done.stderr[-300:]}")
+
+
 def test_enqueue_refuses_bad_input(tmp):
     config = make_repo(tmp)
     wt = draft(config, "dirty")
@@ -774,7 +783,7 @@ def main():
                  test_enqueue_hands_off_and_marshal_lands_oldest_first,
                  test_moved_head_failure_and_retry_block_but_queue_continues,
                  test_branch_landed_by_another_lander_is_recorded_not_blocked, test_enqueue_refuses_bad_input,
-                 test_the_nightly_check_decides_who_enters_the_queue,
+                 test_the_hourly_check_can_ask_what_waits, test_the_nightly_check_decides_who_enters_the_queue,
                  test_a_queue_of_three_runs_one_post_merge_after_the_last, test_the_pending_cap_runs_a_post_merge_mid_queue,
                  test_later_p1_lands_before_earlier_p3, test_priority_needs_current_correction_evidence, test_the_marshal_reloads_when_a_landing_changes_its_script,
                  test_detached_marshal_uses_the_canonical_node_runtime,

@@ -679,14 +679,20 @@ def remove(wt: dict, ctx: dict) -> str:
 
 
 def done_refs(root: str, default_name: str, checked_out: set, prs: dict) -> list:
-    """Branch-only local heads whose tip is PR-proven done and backs no open PR."""
+    """Branch-only local heads whose tip is PR-proven done and backs no open PR. The config lands without pull requests: there a head
+    of over a day that main holds already is done too."""
+    config = os.path.realpath(root) == os.path.realpath(HOME / ".agents")
     rc, out = git(root, "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads")
     rows = []
     for line in out.splitlines() if rc == 0 else []:
         name, _, tip = line.partition(" ")
         if name in checked_out or name == default_name or name.startswith("worktree-agent-"):
             continue
-        if not open_pr_reason("", name, tip, prs) and pr_done(root, tip, prs, name):
+        if config and git(root, "merge-base", "--is-ancestor", tip, default_name)[0] == 0:
+            moved = re.search(r"@\{(\d+)", git(root, "log", "-g", "-1", "--format=%gd", "--date=unix", f"refs/heads/{name}")[1])
+            if moved and time.time() - int(moved[1]) > 86400:
+                rows.append((name, tip))
+        elif not open_pr_reason("", name, tip, prs) and pr_done(root, tip, prs, name):
             rows.append((name, tip))
     return rows
 
@@ -2514,6 +2520,23 @@ def pressed() -> dict:
     return {} if ended_sessions.held() else ended_sessions.over_line()
 
 
+def own_scope(event: str, run=subprocess.run, start=os.execvp) -> bool:
+    """Move the timer's pass into a systemd scope of its own, so what it starts in the background lives on. The unit is a oneshot:
+    when its command returns, systemd ends every process it left (KillMode=control-group). Until 27 Dec 2026 that ended the hourly
+    check, the event reader and every other background step on both servers, and nothing said so. False: carry on in the unit."""
+    if not sys.platform.startswith("linux") or event != "Timer" or not os.environ.get("INVOCATION_ID") or os.environ.get("AGENT_TICK_SCOPE"):
+        return False
+    scope = ["systemd-run", "--user", "--scope", "-q", "--collect"]
+    try:
+        if run([*scope, "true"], capture_output=True, timeout=20).returncode:
+            return False
+        os.environ["AGENT_TICK_SCOPE"] = "1"
+        start(scope[0], [*scope, sys.executable, os.path.abspath(__file__), "tick", "--event", event])
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return True
+
+
 def tick(event: str = "Timer") -> list:
     """One gated sweep of every repo of this machine, then its finished workers and stale spaces: what the
     systemd timer (Linux) and the nightly job (macOS) run, so cleanup never waits for a session to end."""
@@ -3103,6 +3126,7 @@ def main(argv=None) -> int:
         log({"event": "Pressure", "repo": "", "over": a.event, "ended_sessions": sweep_ended()})
         return 0
     if a.cmd == "tick":
+        own_scope(a.event)
         tick(a.event)
         return 0
     if a.cmd == "fleet":

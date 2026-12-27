@@ -62,7 +62,7 @@ def herdr_update_status(now):
             raise ValueError("unreadable update metadata")
         verified = float(row.get("verified_at") or row.get("first_checked_at") or 0)
         return {"status": row["status"], "stale": not 0 <= now - verified <= 3 * DAY,
-                "reason": row.get("reason", ""),
+                "reason": row.get("reason", "") + (": " + ", ".join(map(str, row["busy"][:5])) if row.get("busy") else ""),
                 "parts": [{k: p.get(k) for k in ("part", "version", "running", "latest")} for p in row.get("parts", [])]}
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return {"status": "unknown", "stale": True, "reason": "no readable Herdr update record", "parts": []}

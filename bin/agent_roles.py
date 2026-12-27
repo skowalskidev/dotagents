@@ -723,6 +723,19 @@ def _state(t):
     return s if isinstance(s, str) else (s or {}).get("state")
 
 
+def to_repair_queue(message, profile):
+    """A server sees no terminal of the home machine and starts no config lead of its own: what it reports for the config becomes a row
+    of the one repair queue in the shared database, which the home machine works. Until 27 Dec 2026 such a lesson travelled by hand."""
+    import hashlib
+
+    import config_repair
+    if boundaries.names_other(message, profile):
+        return 2, "NOT SENT: the text names another profile's work, and this queue is read by the config's owner. Say it without the name and send it again"
+    ident = config_repair.fault(f"from {os.uname().nodename.split('.')[0]} {hashlib.sha256(message.encode()).hexdigest()[:10]}", message)
+    return (0, f"KEPT: row {ident} of the config's repair queue; the home machine takes it") if ident else (
+        2, "NOT SENT: the config database gives no answer; send it again later")
+
+
 def send(roles, role, cwd, message, argv=None, scope="project", area="", target_profile=None, wake=True, typed=False):
     """(exit code, line): the address it reached, or the blocked notice. It never moves Simon's view (2026-12-22).
     wake=False starts nobody. typed=True: an agent wrote the message, so bin/quiet_reports.py may keep it (exit code 4)."""
@@ -743,6 +756,10 @@ def send(roles, role, cwd, message, argv=None, scope="project", area="", target_
                                              f"agent_roles.py send orchestrator --cwd {cwd} \"<message>\"")
     if not t and target_profile is not None:
         return 2,"WAITING: the originating profile Orchestrator is absent; the row stays open"
+    if not t and scope == "config" and not argv:
+        import config_home
+        if not config_home.is_home()[0]:
+            return to_repair_queue(message, profile)
     if not t and not wake:
         return 2, f"WAITING: no live {role}; nobody is started for this message"
     if not t:

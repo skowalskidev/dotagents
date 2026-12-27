@@ -1118,6 +1118,8 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
   `agent_roles.py send sub-orchestrator --scope config "<message>"`, or `forward sub-orchestrator --scope config --quote` for Simon's own words.
   It is the Sub-orchestrator role with scope `config`: the same text, skill and code, one on the home machine for all
   profiles, started by the first message when none is live. It plans, reviews and lands; Config Workers build for it.
+  On a server the same command writes a row of the one repair queue in the shared database: no terminal of the home machine
+  can be reached from there. A text that names another profile's work is refused with the reason.
   It answers and puts the answer into the files. The session Simon typed in answers him and keeps his ask open until
   the config Sub-orchestrator sends proof. **DO read the config files yourself, as always; never ask it for a rule first:**
   with it stopped, all other work goes on. **DON'T put work data in that message** (PR texts, member data, logs): the
