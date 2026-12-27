@@ -5334,11 +5334,15 @@ CONTRACTS: dict[str, dict] = {
     },
     "bin/refresh_merges.py": {
         "mission": "Simon's PR branches carry their own commits, not a merge each time main or a parent branch moves.",
-        "purpose": "Count clean refresh merges per PR branch per day and refuse a clean refresh merge past the daily limit.",
+        "purpose": "Count clean refresh merges per PR branch per day, refuse a clean refresh merge past the daily limit, and tell an agent that "
+                   "joins main into an open PR, or starts its CI, before Simon's logged merge word.",
         "criteria": [
             "A refresh merge is a first-parent merge whose two parents merge with no conflict (git merge-tree); a conflicting merge never counts.",
             "audit exits 1 when a branch with green CI holds more than 2 clean refresh merges on the given day; check exits 1 before a third clean merge today and 0 for a conflicting merge or red CI.",
             "bin/refresh_merges.test.py replays the 10 Dec 2026 stack history and a passing control in a temporary repository.",
+            "`early`, asked by hooks/merge-record-guard.py on every command, answers with one line and one `early-refresh` row when main goes into an "
+            "open PR or its tests are started by hand and no merge order, class order or open repair ask of his names it; it refuses nothing, asks "
+            "GitHub once for at most 4 s and says nothing when that fails (hooks/merge-record-guard.test.py, MainStaysOutUntilHisWord).",
         ],
     },
     "bin/session_park.py": {

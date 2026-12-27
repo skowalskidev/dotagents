@@ -243,6 +243,9 @@ TEST: a PR's first CI run starts at merge prep, on a head carrying a full local 
 for a base-merge-only head, the scoped pass of `references/testing-strategy.md` § Defects first).
 A repo with no CI workflow has no CI to start: its recorded local gate list on the final head stands in
 (`references/testing-strategy.md` § Defects first, `note gatelist`).
+**DO leave the branch as it is when `hooks/merge-record-guard.py` says "Too early":** main was joined into an open PR, or its CI
+started, with no logged merge word of Simon's for it. A repair he asked for on that PR goes on. It tells, it never refuses.
+Simon's words, 2026-12-27, for references/git-pr-deploy.md: "told you not to keep up to date because that happens at merge time".
 
 DO distinguish merge prep from completed validation: a draft's green PR-metadata job never proves
 its code checks ran. Use `pr-ci-wait.py --sha <head>` and name required validation jobs with

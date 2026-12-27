@@ -22,7 +22,8 @@ a BLOCKED record, a PASS below the branch's tier, no record because CI was red, 
 WHY: 25 Dec 2026, 27 of 34 merges carried no check on the merged commit; no guard of a command asked for one.
 
 PreToolUse (Bash, Agent, Task and Codex's own names) and the prompt (`merge-record-guard.py context`) also carry quiet advice
-on a wait for another pull request to merge first; it never denies.
+on a wait for another pull request to merge first; it never denies. So does main joined into an open pull request, or its CI started,
+before his logged merge word (bin/refresh_merges.py `early`).
 
 `ssh`, `hc run`, `hc exec`, `bash -c`, `eval` and the like are read like the command itself. A repository or number behind a
 `$` is refused: write it out. NOT seen: a merge inside a script file, an alias, a program (`python3 -c`), a heredoc fed to a
@@ -176,9 +177,9 @@ def carried(P, words, cwd):
     return None, cwd
 
 
-def merges(P, cmds, cwd, command="", depth=0):
+def merges(P, cmds, cwd, command="", depth=0, find=None):
     """Every merge the command would run, with the folder it runs in (None on another machine). Text that only mentions one is no
-    command."""
+    command. `find(words, cwd)` looks for something else than a merge in the same commands."""
     out = []
     for cmd in cmds:
         texts = cmd.texts()
@@ -189,15 +190,26 @@ def merges(P, cmds, cwd, command="", depth=0):
         base = os.path.basename(words[0]) if words else ""
         if base == "cd" and len(words) > 1 and cwd is not None:
             cwd = os.path.normpath(os.path.join(cwd, os.path.expanduser(words[1])))
-        found = gh_merge(words) if base == "gh" and "api" not in words[1:2] else api_merge(words, cwd, command) if base in ("gh", "curl") else None
+        found = find(words, cwd) if find else gh_merge(words) if base == "gh" and "api" not in words[1:2] else api_merge(words, cwd, command) if base in ("gh", "curl") else None
         if found:
             named = next((t[len("GH_REPO="):] for t in texts if t.startswith("GH_REPO=")), "")
-            out.append({**found, "repo": found["repo"] or slug(named), "cwd": cwd})
+            out.append({"cwd": cwd, **found, "repo": found["repo"] or slug(named)})
         body = P.shell_body(words)
         inner, there = carried(P, words, cwd)
         for group, where in ([(P.parse(body), cwd)] if body else []) + ([(inner, there)] if inner else []) + [(g, cwd) for g in cmd.substs]:
-            out += merges(P, group, where, command, depth + 1) if depth < 6 else []
+            out += merges(P, group, where, command, depth + 1, find) if depth < 6 else []
     return out
+
+
+def too_early(command, cwd):
+    """One line for each open pull request this command takes main into, or starts the CI of, before his merge word. Advice only."""
+    if not re.search(r"\bgit\b|\bgh\b", command) or not re.search(r"\b(?:main|master)\b|update-branch|\bready\b|\bworkflow\b", command):
+        return []
+    sys.path.insert(0, str(BIN))
+    import refresh_merges
+    P = load("secret_echo_guard", HERE / "secret-echo-guard.py")
+    todo = merges(P, P.parse(command), cwd, command, find=refresh_merges.started)
+    return list(dict.fromkeys(filter(None, map(refresh_merges.early, todo[:2]))))
 
 
 def load(name, path):
@@ -414,6 +426,9 @@ def hook() -> int:
         before = signal.signal(signal.SIGALRM, too_late), signal.setitimer(signal.ITIMER_REAL, LAST)
         try:
             why = held(command, cwd, notes, said)
+            if not why:
+                said[:] = []
+                notes += too_early(command, cwd)
         except Late as exc:  # something that has no limit of its own hangs: the answer stands, or the merge waits
             late = True
             crashed(command, cwd, exc, "merge-record-late")
