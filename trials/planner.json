@@ -1,0 +1,9 @@
+{
+  "question": "Does asking the planner for the order of a piece of work lower the share of work that is done twice or waits without need?",
+  "measure": "kpi11.lean",
+  "better": "lower",
+  "days": 7,
+  "cases": 5,
+  "commit": "22f9bc3b23414ce9477d0df45f7ed7e59d3a5abe",
+  "back": "revert"
+}

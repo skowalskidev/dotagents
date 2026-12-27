@@ -152,6 +152,8 @@ class Alone(unittest.TestCase):
             account.keep_key("personal", "wide-old-key")
             with self.assertRaisesRegex(st.Stop, "opens 2 other projects"):
                 st.part_key("personal")
+            with mock.patch.object(st, "opened", side_effect=AssertionError("listed again")), self.assertRaisesRegex(st.Skip, "NOT FINISHED: the key opens 2 other projects"):
+                st.part_key("personal")
             st.seen_file("personal").unlink()
             for typed, why in (("wide-new-key", "opens 2 other"), ("two-projects", "opens 1 other"), ("reads-only", "old key stays"), ("wrong-project", "old key stays"),
                                ("\u2026", "no token"), ("", "no token")):
