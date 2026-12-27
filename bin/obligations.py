@@ -4753,6 +4753,32 @@ def pr_ref(root, text):
     return None
 
 
+ASIDE = re.compile(r"\([^()\n]*\bREADY\b[^()\n]*\)|\"[^\"\n]*\"|“[^”\n]*”|'hand #[^'\n]*'")
+REPORT_OPENING = 200        # a report names its pull request here, or in the sentence that says READY
+
+
+def reported_pr(root, text):
+    """The pull request a message reports on, not one it only mentions. 28 Dec 2026: a status message named #2900 in passing and the
+    config's own commit above it; it became "hand #2900 at 3ff7e793 to the Reviewer" and took the place of the real report."""
+    plain = ASIDE.sub(" ", text)
+    for part in [plain[:REPORT_OPENING], *(p for p in re.split(r"\n|(?<=[.!?;])\s+", plain) if READY_RE.search(p))]:
+        found = pr_ref(root, part)
+        if found:
+            return found
+    return None
+
+
+def head_of(text, n):
+    """The commit a message gives for #n: the one in the sentence that names it, else the one it calls its head."""
+    for part in re.split(r"\n|(?<=[.!?;])\s+", text):
+        for m in PR_REF_RE.finditer(part):
+            sha = m.group(1) == n and (SHA_RE.search(part, m.end()) or SHA_RE.search(part))
+            if sha:
+                return sha.group(0)
+    labelled = re.search(r"(?<!'s )(?<!main )\b(?:head(?: is| at)?|head-commit|sha|READY(?: at| on)?)[:\s`(*]{1,4}(" + SHA_RE.pattern + ")", text, re.I)
+    return labelled.group(1) if labelled else ""
+
+
 def next_for(text, sender, orders, request_mode=True, pr=...):
     if request_mode and "DATA REQUEST:" in text.upper():
         return f"serve {sender}'s data request (references/connectors-setup.md § Remote data requests)"
@@ -4763,9 +4789,10 @@ def next_for(text, sender, orders, request_mode=True, pr=...):
         return f"check {sha.group(0) if sha else 'its sha or PR'} is on the remote and its learning is recorded, then hc kill {sender}"
     if pr:
         n = pr.group(1)
-        at = f" at {sha.group(0)}" if sha else ""
+        head = head_of(text, n)
+        at = f" at {head}" if head else ""
         if n in orders:
-            return f"queue #{n}{at}: gh pr merge {n} --match-head-commit {sha.group(0) if sha else '<head sha>'}"
+            return f"queue #{n}{at}: gh pr merge {n} --match-head-commit {head or '<head sha>'}"
         return f"hand #{n}{at} to the Reviewer for Simon's look, or queue it on his logged word"
     return f"act on {sender}'s report: {text.splitlines()[0][:100]}"
 
@@ -4785,7 +4812,7 @@ def record_handoffs(root, prompt, session="", reports=None, _request_mode=None):
             # The requested broad ticket inbox must not replace an existing PR/report lifecycle.
             made.extend(record_handoffs(root, '', session, [(sender, text)], _request_mode=False))
         # A ticket/data/re-dispatch request has its own lifecycle, even beside a PR report.
-        pr = None if request else pr_ref(root, text)
+        pr = None if request else reported_pr(root, text)
         if pr and orders is None:
             orders={d['pr'] for d in _decisions(root) if d['status']=='pending' and d['pr']}
         named = re.search(r"\bitem:\s*([^|\n]+)", text, re.I)

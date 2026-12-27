@@ -158,7 +158,8 @@ MORE_RULES = LIST_RULES + """
 Under each message stand the asks already listed for it. Return only asks that are NOT covered there yet, in the same form; when none is missing, give the message id under "nothing"."""
 
 PARTS_RULE = ("Check that reader: go through each thing that ASK and HIS WORDS name, one by one. The state holds only when the passages shown do or "
-              "order every one of them; when one has no passage, the ask is missing: name that one.")
+              "order every one of them; when one has no passage, the ask is missing: name that one. When each has its passage, answer with "
+              "the state that reader gave: how well a rule is followed, or a later wish, is not your question.")
 JUDGE_RULES = """You check whether each ask of one person was really met. For every ask you get his exact words and candidate proof found by a search; most candidates will not fit.
 States: "done" (built and live: a merged pull request, a commit on main, a row closed with evidence), "running" (an open pull request or a live worker does it now), "waiting" (a reply or row puts a question about this ask to him and he has not answered), "answered" (a question or a request to report, and a reply to him in the chat answers it, never only a file or an agent's report; or something that turned out impossible, and a reply told him so with the reason), "dropped" (his own later words cancel or replace it), "kept" (only for a hold or a standing rule: nothing shown breaks it), "landed" (all of it is built and live, and the only thing left is a later reading or real use that nobody can have yet), "missing" (none of these).
 When the next step is his answer to a question a reply put to him, use "waiting" even with an open pull request or a live worker, and name the question; when our own work comes first, use "running".

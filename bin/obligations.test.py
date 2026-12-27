@@ -436,6 +436,18 @@ made = ob.record_handoffs(root, '<hc from="server/t4b">#1940 PASS standard at 0f
 check(len(made) == 1 and made[0]["next"].startswith("hand #1940 at 0fddb7db0"), f"a READY hand-back becomes an item: {made}")
 check(any(e["kind"] == "ready" for e in ob.events()), "it also writes the ready event that fires when: ready: clauses")
 check(ob.record_handoffs(root, '<hc from="t5">screenshots running, 3 of 9</hc>') == [], "a progress note is not a hand-back")
+
+# 28 Dec 2026: a status message that only mentioned a pull request became its hand-over, with the config's own commit as its head
+_status = ("t3: the bundle is on main (3ff7e793) and on all machines, its full test runs now.\n1) Compare by id: 812 open rows, 0 differ, on this machine "
+           "and on both servers, the live version, read twice.\n2) Please look: t8f21 (#1940 READY at 0fddb7db0, waits for his word) is still superseded.")
+for _text, _want in ((_status, ('', '')), ('the rule makes "hand #1940 at 3ff7e793 to the Reviewer" of it. Wanted: only when a message says READY.', ('', '')),
+                     ("READY, not merged: #1940.\nhead 0fddb7db0, main 3ff7e793", ('1940', '0fddb7db0')),
+                     ("The import is live at 3ff7e793 and nothing is open there, all three machines have it and both compares read zero, so that is that and "
+                      "the export part follows as promised yesterday.\n#1940 is READY at 0fddb7db0, #1941 waits.", ('1940', '0fddb7db0')),
+                     ("#1940 to READY next. #1941 is merged (main d50c41c77).", ('1940', ''))):
+    _pr = ob.reported_pr(root, _text)
+    _got = (_pr.group(1), ob.head_of(_text, _pr.group(1))) if _pr else ('', '')
+    check(_got == _want, f'the pull request a message reports on, with its own commit: {_got} for {_text[:60]}')
 own_note = '<task-notification><task-id>b1</task-id><status>{}</status><summary>{} "File the refund tickets, please check they are ready" completed</summary></task-notification>'
 check(not any(ob.record_handoffs(root, own_note.format(state, 'Background command'), 's1') for state in ('completed', 'failed')),
       "the note that a chat's own background command ended asks for nothing")
