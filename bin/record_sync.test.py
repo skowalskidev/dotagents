@@ -750,6 +750,37 @@ class Sync(base.Real):
             self.assertEqual(rs.main(["off", str(root)]), 0)
             self.assertEqual(((rs.db.files() / "shared").read_text(), {k: r["state"] for k, r in ob.store_state(root)[0].items()}), (shared, {"p0": "closed", "p2": "open"}))
 
+    def test_a_folder_switched_on_keeps_the_order_of_its_file_whatever_a_trial_had_sent(self):
+        """27 Dec 2026: 4 of 798 open rows differed, as an older trial had sent some lines in another order, and one was stamped before the line above it."""
+        root, now = self.sides["two"], time.time()
+        row = lambda ident, ts, **more: json.dumps(dict(t="open", id=ident, ts=ts, item=ident, owner="t1", source="handoff", session="s", pr="", **more))  # noqa: E731
+        file = [row("h1", now - 50, head="abc"), row("h1", now - 4000, area="checks"), row("h2", now - 900), row("h1", now - 30, next="look"), row("h4", now - 20),
+                json.dumps(dict(t="close", id="h4", ts=now - 5000, evidence="#1 merged"))]
+        self.opened("one", "p1", owner="t17")
+        self.run_on("one")
+        self.assertEqual(len(self.seen("one")), 1)
+        with self.reading("one"):
+            rs.fetch(self.sides["one"])
+        self.write("two", "obligations", file[3], file[1])  # the trial
+        self.run_on("two")
+        rs.path_of(root, "obligations").write_text("".join(x + "\n" for x in file))
+        before = json.dumps({k: r for k, r in ob.state_of([json.loads(x) for x in file])[0].items()}, sort_keys=True, default=str)
+        with self.reading("two", self.tmp / "other"), mock.patch.object(rs, "GATHER_S", 0), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(rs.main(["on", str(root)]), 0)
+            self.assertEqual([line for m, line in rs.merged(root, *rs._both(root, "obligations")) if not m and '"h1"' in line], [file[0], file[1], file[3]])
+            after = {k: r for k, r in ob.store_state(root)[0].items() if k != "p1"}
+            self.assertEqual({k: r.get("head") for k, r in after.items()}, {k: r.get("head") for k, r in json.loads(before).items()})
+        self.opened("two", "h3", owner="t1")
+        self.run_on("two")
+        self.assertEqual(self.owner("select min(n) from config.record where store = 'obligations' and project like '%whatever_a_trial_had_sent'", "-At").stdout.strip(), "-6")
+        with self.reading("one"):
+            self.assertEqual(rs.fetch(self.sides["one"]), "")
+            self.assertEqual({k: r["state"] for k, r in ob.store_state(self.sides["one"])[0].items()}, {**dict.fromkeys(("p1", "h1", "h2", "h3"), "open"), "h4": "closed"}, "a machine that had read before sees the lines that moved in front")
+
+    def test_only_the_hook_lays_out_a_record(self):
+        with self.assertRaises(rs.db.Refused):
+            rs.db.query("personal", rs.db.login_for("personal", "orchestrator"), "select to_json(config.record_lay('me/x', 'obligations', 'one', '[]'::jsonb));")
+
     def test_compare_names_each_open_row_that_is_not_the_same_on_both_sides(self):
         root = self.sides["two"]
         self.opened("one", "p1", owner="t17")
@@ -765,12 +796,14 @@ class Sync(base.Real):
                 return rs.main(["compare", str(root)]), out.getvalue()
         code, text = said()
         self.assertEqual((code, "handoff: 2 the same, 0 differ, 0 only here, 0 only in the database, 1 kept here because of a key" in text), (0, True), text)
-        self.assertTrue("  p1: same" in text and "  p3: differs" in text and "hunter2" not in text, text)
+        self.assertTrue("  p1: same" in text and "  p3: kept here" in text and "hunter2" not in text, text)
         self.opened("two", "p4", owner="t1")
         self.assertIn("2 the same, 0 differ, 1 only here, 0 only in the database", said()[1])
         self.run_on("two")
         self.write("two", "obligations", json.dumps(dict(t="update", id="p2", ts=time.time(), changes=dict(next="x"))))
-        self.assertIn("2 the same, 1 differ, 0 only here, 0 only in the database", said()[1])
+        text = said()[1]
+        self.assertIn("2 the same, 1 differ, 0 only here, 0 only in the database", text)
+        self.assertTrue(text.index("  p2: differs") < text.index("  p1: same"), "what differs stands first")
         self.assertEqual(said()[0], 1)
 
     def test_a_check_names_the_lines_that_stay_and_fails_when_they_are_many(self):
