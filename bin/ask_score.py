@@ -279,10 +279,11 @@ def cases(a, model=ask_audit.auditor.model):
     right, wrong, worst, kinds, whys = [], [], [], [], {}
     stands = stands_open()
     # A run that only the usage limit stopped goes on with its answers. One that ended has none left: no case is asked until it fits.
-    part, answered = STATE / "ask-case-part.json", {}
+    part, answered, goes_on = STATE / "ask-case-part.json", {}, False
     try:
         begun = json.loads(part.read_text())
         answered = begun["answers"] if begun["version"] == version() and begun["cases"] == sorted(every) else {}
+        goes_on = bool(answered)
         part.unlink()
     except (OSError, ValueError, KeyError): pass
 
@@ -293,8 +294,8 @@ def cases(a, model=ask_audit.auditor.model):
             except RuntimeError:  # one answer of a few hundred does not come: asked again, a second silence ends the run
                 return run_case(case, model)
         tries = [once()]
-        # A case whose cause is written down is wrong whatever a majority says; one try still shows an open ask called done.
-        return tries if tries[0][0] or name in stands and tries[0][1] != LOST else tries + [once() for _ in range(TRIES - 1)]
+        # A settled ask whose cause is written down is wrong whatever a majority says, and it can't be called done wrongly.
+        return tries if tries[0][0] or name in stands and case.get("should") in SETTLED else tries + [once() for _ in range(TRIES - 1)]
 
     def in_turn():
         import concurrent.futures
@@ -303,7 +304,7 @@ def cases(a, model=ask_audit.auditor.model):
         rows = sorted((row for row in every.items() if row[0] not in answered), key=lambda row: row[1].get("should") not in OPEN)  # the error that ends a run comes first
         with concurrent.futures.ThreadPoolExecutor(SIDE_BY_SIDE) as pool:
             for at in range(0, len(rows), 2 * SIDE_BY_SIDE):
-                if len(rows) > 2 * SIDE_BY_SIDE and not quota_resume.room_for_a_run():
+                if (len(rows) > 2 * SIDE_BY_SIDE or goes_on) and not quota_resume.room_for_a_run():
                     keep(part, json.dumps({"version": tried, "cases": sorted(every), "answers": answered}), os.O_TRUNC)
                     raise SystemExit(f"ask_score: stopped after {len(answered)} of {len(every)} cases, the usage limit is nearly full; the next run of this version goes on from there")
                 some = rows[at:at + 2 * SIDE_BY_SIDE]

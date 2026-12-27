@@ -4761,22 +4761,30 @@ def reported_pr(root, text):
     """The pull request a message reports on, not one it only mentions. 28 Dec 2026: a status message named #2900 in passing and the
     config's own commit above it; it became "hand #2900 at 3ff7e793 to the Reviewer" and took the place of the real report."""
     plain = ASIDE.sub(" ", text)
-    for part in [plain[:REPORT_OPENING], *(p for p in re.split(r"\n|(?<=[.!?;])\s+", plain) if READY_RE.search(p))]:
+    opening = plain if len(plain) <= REPORT_OPENING else plain[:REPORT_OPENING].rpartition(" ")[0]  # half a number is another pull request
+    for part in [opening, *(p for p in re.split(r"\n|(?<=[.!?;])\s+", plain) if READY_RE.search(p))]:
         found = pr_ref(root, part)
         if found:
             return found
     return None
 
 
+HEAD_SHA = re.compile(r"(?<!'s )(?<!main )\b(?:head(?: is| at)?|head-commit|sha|READY(?: at| on)?)[:\s`(*]{1,4}(" + SHA_RE.pattern + ")", re.I)
+
+
 def head_of(text, n):
-    """The commit a message gives for #n: the one in the sentence that names it, else the one it calls its head."""
-    for part in re.split(r"\n|(?<=[.!?;])\s+", text):
-        for m in PR_REF_RE.finditer(part):
-            sha = m.group(1) == n and (SHA_RE.search(part, m.end()) or SHA_RE.search(part))
-            if sha:
-                return sha.group(0)
-    labelled = re.search(r"(?<!'s )(?<!main )\b(?:head(?: is| at)?|head-commit|sha|READY(?: at| on)?)[:\s`(*]{1,4}(" + SHA_RE.pattern + ")", text, re.I)
-    return labelled.group(1) if labelled else ""
+    """The commit a message gives for #n: the one called its head, first in a sentence that names it, else the one beside the number."""
+    named = [(p, m) for p in re.split(r"\n|(?<=[.!?;])\s+", text) for m in PR_REF_RE.finditer(p) if m.group(1) == n]
+    for part, m in named:
+        head = HEAD_SHA.search(part, m.end()) or HEAD_SHA.search(part)
+        if head:
+            return head.group(1)
+    for part, m in named:
+        sha = SHA_RE.search(part, m.end()) or SHA_RE.search(part)
+        if sha:
+            return sha.group(0)
+    head = HEAD_SHA.search(text)
+    return head.group(1) if head else ""
 
 
 def next_for(text, sender, orders, request_mode=True, pr=...):

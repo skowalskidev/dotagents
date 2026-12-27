@@ -444,6 +444,8 @@ for _text, _want in ((_status, ('', '')), ('the rule makes "hand #1940 at 3ff7e7
                      ("READY, not merged: #1940.\nhead 0fddb7db0, main 3ff7e793", ('1940', '0fddb7db0')),
                      ("The import is live at 3ff7e793 and nothing is open there, all three machines have it and both compares read zero, so that is that and "
                       "the export part follows as promised yesterday.\n#1940 is READY at 0fddb7db0, #1941 waits.", ('1940', '0fddb7db0')),
+                     ("#1940 is blocked until 3ff7e793 lands. READY #1940 head 0fddb7db0", ('1940', '0fddb7db0')),
+                     ("x " * 97 + "for #19400 and more", ('', '')),
                      ("#1940 to READY next. #1941 is merged (main d50c41c77).", ('1940', ''))):
     _pr = ob.reported_pr(root, _text)
     _got = (_pr.group(1), ob.head_of(_text, _pr.group(1))) if _pr else ('', '')
