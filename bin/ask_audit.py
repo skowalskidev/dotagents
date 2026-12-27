@@ -301,12 +301,22 @@ def typed_by_a_chat(message, sends):
                for digest_ in agent_sends.digests(message["text"]) for t, sid in sends.get(digest_, ()))
 
 
+def other_logins():
+    """The chat folders of the other logins on this machine: each profile may have its own (bin/boundaries.py). Only config chats are
+    read there; 27 Dec 2026: his answer in one was invisible and the ask it settled was called missing."""
+    if PROJECTS != Path.home() / ".claude" / "projects":  # a folder set by hand, or a test's
+        return []
+    import boundaries
+    return [Path(home).expanduser() / "projects" for home in boundaries.claude_homes()]
+
+
 def read_chats(root, since, until):
     """(his messages, the replies he got) from every chat of this project and of the config repo, oldest first. Among the replies
     stand the agents' reports that carry a link (kind report) and the briefs that only look like his words (kind brief)."""
     name = Path(root).name
     config = {re.sub(r"[^A-Za-z0-9]", "-", str(p)) for p in (CONFIG, CONFIG.with_name(".claude"))}  # he asks for config work in both
     dirs = [d for d in PROJECTS.iterdir() if d.is_dir() and (name in d.name or d.name in config)]
+    dirs += [d for d in {folder / each for folder in other_logins() for each in config} if d.is_dir() and d not in dirs]
     workers, said, replies, seen, sends = worker_chats(), [], [], set(), {}
     for path in (p for d in dirs for p in d.glob("*.jsonl")):
         if path.stat().st_mtime < since:

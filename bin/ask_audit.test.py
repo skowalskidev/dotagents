@@ -702,6 +702,26 @@ class AnotherChatsSendIsNotHisWords(unittest.TestCase):
         self.assertEqual(len(self.read(500, self.ORDER)), 1, "typed before the send: the agent passed his words on")
 
 
+class EveryLoginsConfigChats(unittest.TestCase):
+    def test_a_config_chat_of_another_login_is_read_and_its_project_chats_are_not(self):
+        import datetime
+        stamp = datetime.datetime.fromtimestamp(T, datetime.timezone.utc).isoformat()
+        with tempfile.TemporaryDirectory() as td:
+            projects, other, config = Path(td) / "chats", Path(td) / "second", Path(td) / "agents"
+            projects.mkdir()
+            key = lambda p: __import__("re").sub(r"[^A-Za-z0-9]", "-", str(p))  # noqa: E731
+            for folder, text in ((other / key(config), "please add the config check"), (other / "shop", "please add the calendar export")):
+                folder.mkdir(parents=True)
+                row = {"type": "user", "timestamp": stamp, "origin": {"kind": "human"}, "message": {"content": text}}
+                (folder / f"{folder.name[-6:]}.jsonl").write_text(json.dumps(row, separators=(",", ":")) + "\n")
+                os.utime(next(folder.glob("*.jsonl")), (T + 900, T + 900))
+            with patch.object(aa, "PROJECTS", projects), patch.object(aa, "CONFIG", config), patch.object(aa, "CODEX", Path(td) / "none"), \
+                    patch.object(aa, "worker_chats", return_value=set()), patch.object(aa, "other_logins", return_value=[other]), \
+                    patch.object(aa.agent_sends, "noted", return_value=False):
+                got = aa.read_chats(Path(td) / "shop", T - 1, T + 900)[0]
+        self.assertEqual([m["text"] for m in got], ["please add the config check"])
+
+
 class EveryMessageIsAccountedFor(unittest.TestCase):
     def test_a_message_the_model_skips_is_listed_as_unread(self):
         asks, _ = aa.audit(said("add the calendar export button", "and the second thing"), [pr(1, "merged")], NOW, fake([ask()], {1: ("done", ["PR#1"])}))
