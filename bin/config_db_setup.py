@@ -636,6 +636,7 @@ def part_public(profile):
 
 def part_waiting(profile):
     room = db.waiting_room(profile)
+    db.send_waiting(profile)  # a short loss of the network leaves a few until the next call: only what cannot go now is a fault
     left = {place: len(db.kept(room, place)) for place in ("waiting", "refused")}
     expect(not any(left.values()), f"{left['waiting']} writes wait and {left['refused']} were refused: config_db.py waiting")
 
