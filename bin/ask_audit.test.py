@@ -875,6 +875,7 @@ class NamedPrQuestionContext(unittest.TestCase):
         docs = self.docs() + aa.reply_docs([{"t": T + 150, "sid": "elsewhere", "text": "#4242: reply yes to the revised copy."}])
         _, meter, shown = self.run_it(docs=docs, memory=memory)
         self.assertEqual((meter["calls"], len(shown)), (1, 1))
+        self.assertTrue(all("root" in kept for kept in [*memory.lists.values(), *memory.verdicts.values()]), "each answer says whose folder it is from")
         key = asks[0]["key"];memory.verdicts[key]["state"] = "done"
         before = json.loads(json.dumps(memory.verdicts))
         _, meter, shown = self.run_it(docs=docs, memory=memory)
