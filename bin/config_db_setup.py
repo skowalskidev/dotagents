@@ -461,6 +461,10 @@ class Skip(Exception):
     pass
 
 
+class Wide(Skip):
+    """The key opens more than it should and nobody but its owner can end that: a step of the one sitting, never a pass."""
+
+
 def expect(ok, why):
     if not ok:
         raise Stop(why)
@@ -629,7 +633,7 @@ def part_key(profile):
     if not (ref_of(profile) and account.key(profile)):
         raise Skip("no Supabase key on this machine")
     if known_wide(profile):
-        raise Skip(f"NOT FINISHED: the key opens {len(seen(profile))} other projects; the owner's one sitting ends it (config_db_setup.py key {profile})")
+        raise Wide(f"NOT FINISHED: the key opens {len(seen(profile))} other projects; the owner's one sitting ends it (config_db_setup.py key {profile})")
     more, tried, listed = opened(profile, account.key(profile))
     remember(profile, listed)
     if not tried:

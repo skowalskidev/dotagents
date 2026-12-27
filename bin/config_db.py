@@ -73,6 +73,19 @@ def files():
     return Path(os.environ.get("CONFIG_DB_HOME") or Path.home() / ".config/agents/config-db").expanduser()
 
 
+MOVED = ("AGENT_OUTCOME_STATE", "AGENT_MACHINE_REGISTRY", "AGENT_AUDITOR_STATE", "AGENT_DOOR_STATE", "AGENT_ORCHESTRATOR_LOG")
+
+
+def of_a_test():
+    """True in a test, or in a program one started, that brought no database of its own: what it writes never goes to the real one. 27 Dec 2026:
+    ten test files started real passes, and one put hundreds of made-up messages between agents there. A test points programs at files of its own."""
+    if os.environ.get("CONFIG_DB_HOME"):
+        return False
+    usual = str(Path.home() / ".agents")
+    return ".test." in Path(getattr(sys.modules.get("__main__"), "__file__", None) or sys.argv[0]).name \
+        or any((at := os.environ.get(name)) and not at.startswith(usual) for name in MOVED)
+
+
 def share_items():
     """Called after a write of the work queue or the promised results: one pass of bin/item_sync.py in the background when a profile is on."""
     try:

@@ -235,14 +235,10 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
 
     def test_a_test_with_files_of_its_own_starts_no_real_pass(self):
         with mock.patch.object(items.subprocess, "Popen") as started, mock.patch.object(items, "on_for", return_value=["personal"]):
-            for name in items.MOVED:
-                with mock.patch.dict(os.environ, {name: "/tmp/x.json"}):
-                    os.environ.pop("CONFIG_DB_HOME", None)
-                    self.assertFalse(items.poke(), name)
+            with mock.patch.object(items.db, "of_a_test", return_value=True):
+                self.assertFalse(items.poke())
             started.assert_not_called()
-            with mock.patch.dict(os.environ):
-                for name in items.MOVED:
-                    os.environ.pop(name, None)
+            with mock.patch.object(items.db, "of_a_test", return_value=False):
                 self.assertTrue(items.poke())
             started.assert_called_once()
 

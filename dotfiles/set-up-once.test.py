@@ -196,6 +196,13 @@ class Sitting(unittest.TestCase):
             login_ends.key_file("acme").write_text("2027-12-26")
             self.assertEqual([r["ends"] for r in login_ends.database_keys()], ["2027-12-26T00:00:00Z"])
 
+    def test_a_key_that_is_known_to_open_more_is_a_step_and_no_pass(self):
+        """27 Dec 2026: the sitting said PASS for a key that opened other projects, as the look at it had been left out."""
+        with mock.patch.object(once.database, "part_key", side_effect=once.database.Wide("NOT FINISHED: the key opens 3 other projects; the owner's one sitting ends it")):
+            self.assertEqual(self.real_wide("personal"), "the key opens 3 other projects")
+        with mock.patch.object(once.database, "part_key", side_effect=once.database.Skip("no Supabase key on this machine")):
+            self.assertEqual(self.real_wide("personal"), "")
+
     def test_the_words_of_a_wide_key_and_the_page_of_a_key_that_ends(self):
         for failed, said in ((None, ""), (once.database.Skip("no key"), ""), (once.database.Stop("opens 5 others"), "opens 5 others")):
             with mock.patch.object(once.database, "part_key", side_effect=failed):

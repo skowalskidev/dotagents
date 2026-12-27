@@ -259,16 +259,13 @@ def switch(profile, wanted):
         atomic_file.write_text(db.files() / "items", "".join(p + "\n" for p in rest), mode=0o600)
 
 
-MOVED = ("AGENT_OUTCOME_STATE", "AGENT_MACHINE_REGISTRY", "AGENT_AUDITOR_STATE")  # each points a program at other files, as every test does
-
-
 def poke():
     """One pass in the background for each profile that is on. Never raises, never waits."""
     try:
         if os.environ.get("AGENT_DELEGATED_WORKER") == "1":
             return False
-        if any(os.environ.get(name) for name in MOVED) and not os.environ.get("CONFIG_DB_HOME"):
-            return False  # a test's files never go to the real database: ten test files started real passes that way (27 Dec 2026)
+        if db.of_a_test():
+            return False
         for profile in on_for():
             subprocess.Popen(["nice", "-n", "10", sys.executable, str(Path(__file__).resolve()), "run", profile, "--poked"], stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)

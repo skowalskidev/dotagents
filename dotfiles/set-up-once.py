@@ -147,6 +147,8 @@ def limit(machine):
 def wide_key(profile):
     try:
         database.part_key(profile)
+    except database.Wide as why:  # known since an earlier look, which part_key() does not repeat
+        return str(why).removeprefix("NOT FINISHED: ").split(";")[0]
     except database.Skip:
         return ""
     except database.Stop as why:

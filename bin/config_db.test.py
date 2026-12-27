@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -59,6 +60,26 @@ exec docker exec -i -e PGSERVICEFILE -e PGPASSFILE -e PGCONNECT_TIMEOUT -e PGAPP
 
 
 class Words(unittest.TestCase):
+    def test_what_a_test_writes_never_waits_for_the_real_database(self):
+        """27 Dec 2026: a test of the messages between agents put 288 made-up ones beside the real ones at each run."""
+        import config_db as used  # the copy that config_feed writes with; `db` here is another one
+        import config_feed
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ), mock.patch.object(used, "files", return_value=Path(tmp)), \
+                mock.patch.object(used, "login_for", return_value="worker"), mock.patch.object(used, "keep") as keep:
+            for name in [n for n in os.environ if n.startswith(("AGENT_", "CONFIG_DB_"))]:
+                del os.environ[name]
+            (Path(tmp) / "pg_service.conf").touch()
+            send = lambda: config_feed.later("do", "message_send", {"to": "worker", "body": "x"}, "x")  # noqa: E731
+            self.assertEqual((send(), keep.call_count), (False, 0), "this file is a test")
+            with mock.patch.object(sys.modules["__main__"], "__file__", "bin/agent_door.py"):
+                self.assertEqual((send(), keep.call_count), (True, 1), "real use goes on")
+                os.environ["AGENT_ORCHESTRATOR_LOG"] = str(Path.home() / ".agents/state/orchestrator-log.jsonl")
+                self.assertEqual((send(), keep.call_count), (True, 2), "a hook names the usual place")
+                os.environ["AGENT_DOOR_STATE"] = tmp
+                self.assertEqual((send(), keep.call_count), (False, 2), "a program that a test started")
+                os.environ["CONFIG_DB_HOME"] = tmp
+                self.assertEqual((send(), keep.call_count), (True, 3), "a test with a database of its own")
+
     def test_a_name_that_is_no_name_never_reaches_sql(self):
         for bad in ("task; drop table config.task", "Task", "", "a b", 'x"', "p=>1"):
             with self.assertRaises(db.Wrong):

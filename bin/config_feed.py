@@ -30,7 +30,7 @@ def later(verb, what, values, says, cwd=None, wanted=None):
     """Keeps one write for the next sender. False when this folder's profile has no database."""
     try:
         import config_db as db
-        if not (db.files() / "pg_service.conf").is_file():
+        if db.of_a_test() or not (db.files() / "pg_service.conf").is_file():
             return False
         profile = db.profile_here(cwd or str(BIN.parent))
         row = {"verb": verb, "what": what, "values": {"id": str(uuid.uuid5(SPACE, says)), **values}, "login": db.login_for(profile, wanted)}
