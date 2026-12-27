@@ -730,6 +730,23 @@ class WorkUnderOtherWords(unittest.TestCase):
         other = {**self.PASSAGE, "text": "bin/lost.py (from COMMIT 0000000a): Each refused record is listed until somebody closes it."}
         self.assertEqual(self.judged(other, text="please add the calendar export button")[0], "done")
 
+    def test_the_readers_other_words_find_work_that_shares_none_with_the_ask(self):
+        other = {**self.PASSAGE, "text": "bin/lost.py (from COMMIT 0000000a): A dead letter queue holds every rejected message."}
+
+        def model(system, prompt, tier):
+            if system is aa.LIST_RULES:
+                return {"asks": [{**ask(self.QUOTE), "about": "config"}]}, {"tokens": 1}
+            seen = other["id"] in prompt
+            return {"verdicts": [{"id": "a1", "state": "done" if seen else "missing", "proof": [other["id"]] if seen else [], "why": "none",
+                                  "search": [] if seen else ["dead", "letter", "queue"]}]}, {"tokens": 1}
+        self.assertEqual(aa.audit(said("please add the calendar export button"), [other], NOW, model)[0][0]["state"], "done")
+
+    def test_the_newest_match_is_shown_beside_the_best(self):
+        best = [{"id": f"COMMIT {i}", "kind": "commit", "state": "on main", "t": T + i, "text": "calendar export button calendar export button"} for i in range(9)]
+        late = {"id": "COMMIT late", "kind": "commit", "state": "on main", "t": T + 900, "text": "the export of one page, among many other words that say something else entirely"}
+        got = aa.Proof([*best, late]).live_look({**ask(), "t": T, "sid": "chat"}, "")
+        self.assertIn("COMMIT late", [d["id"] for d in got])
+
     def test_a_passage_older_than_the_ask_keeps_a_rule_and_does_no_work(self):
         old = {**self.PASSAGE, "t": T - 9 * aa.DAY}
         self.assertEqual(self.judged(old)[0], "missing", "work asked for now is not proven by an old passage")
