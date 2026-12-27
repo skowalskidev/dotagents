@@ -641,6 +641,8 @@ def test_a_switch_of_login_takes_the_meter_the_stop_and_the_timers_along():
         import quota_resume as qr
         with patch.dict(os.environ, dict(extra2, QUOTA_NOW=str(T0), AGENT_SUBSCRIPTIONS_FILE=str(e.tmp / 'subscriptions.local.json'))):
             text = qr.login_warning('')
+            with patch.object(qr, 'read_claude_meter', side_effect=OSError('no answer')):
+                check(qr.room_for_a_run('') == (pct < 85), 'a run of many model calls ends where a chat is warned: %d%%' % pct)
         check(bool(text) == warned, 'one warning ten points before the stop: %d%% %r' % (pct, text))
         check(not warned or 'switch shop to ' + new in text and '30% used' in text and 'me@home' not in text, 'it names the login with room: %s' % text)
 
