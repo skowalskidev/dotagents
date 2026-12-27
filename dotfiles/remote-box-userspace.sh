@@ -62,6 +62,7 @@ fi
 npm install -g @openai/codex@latest playwright@latest bun@latest >/dev/null
 npm_bin="$(npm prefix -g)/bin"
 for b in bun bunx; do ln -sf "$npm_bin/$b" "$HOME/.local/bin/$b"; done
+[ -x /usr/local/bin/codex ] || ln -sf "$npm_bin/codex" "$HOME/.local/bin/codex"  # found without a login shell; remote-box-sudo.sh brings the launcher
 npx -y playwright install chromium webkit >/dev/null
 
 # Python browser tests need the binding as well as Chromium. uv owns the isolated environment;
