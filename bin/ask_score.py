@@ -216,6 +216,7 @@ def cases(a, model=ask_audit.auditor.model):
     if not every:
         print("no saved cases yet: add known answers first (mark --keep, miss --known)")
         return 1
+    tried = version()  # the code this run has loaded; the file may change while it runs
     right, wrong, worst, kinds = [], [], [], []
     for name, case in every.items():
         tries = [run_case(case, model)]
@@ -228,6 +229,9 @@ def cases(a, model=ask_audit.auditor.model):
             worst.append(name)
         kinds.append("" if ok else LOST if called_done else next((t[1] for t in tries if t[1]), ""))
         print(f"{'ok   ' if ok else 'WRONG'} {name} {case.get('should') or 'must list'}: {(case.get('ask') or {}).get('quote', case.get('must_list', ''))[:90]}")
+    if version() != tried:
+        print("ask_score: bin/ask_audit.py changed during the run, so nothing was written down: run it again", file=sys.stderr)
+        return 1
     before = next((r["right"] for r in reversed(lines("ask-case-runs.jsonl")) if r["passed"]), [])
     lost = sorted(set(before) & set(wrong))
     standing = stands_open()

@@ -268,6 +268,13 @@ class Scores(unittest.TestCase):
         out = self.quiet(sc.score, argparse.Namespace(days=14), T + 9000)[1]
         self.assertIn("1 open called settled (must be 0), 2 settled called open", out)
 
+    def test_a_run_whose_check_changed_meanwhile_leaves_no_pass(self):
+        """27 Dec 2026: the version was read at the end, so an edit during the run would have counted as passed."""
+        with patch.object(sc, "saved", return_value={"one": {"should": "done"}}), patch.object(sc, "tampered", return_value=[]), \
+                patch.object(sc, "run_case", return_value=(True, "")), patch.object(sc, "version", side_effect=["old", "new"]):
+            self.assertEqual(sc.cases(None), 1)
+        self.assertFalse(Path(self.state, "ask-case-runs.jsonl").exists())
+
     def test_a_run_of_the_cases_prints_both_numbers(self):
         self.judged("missing")
         self.mark("done")
