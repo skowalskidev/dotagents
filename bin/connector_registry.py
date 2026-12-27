@@ -991,7 +991,8 @@ def delivery_path():
 
 
 def settings_digest(documents):
-    settings = json.dumps([[doc['boundary'], doc.get('projects', {})] for doc in documents], sort_keys=True)
+    """A new or changed route counts as well as a project's settings: 28 Dec 2026, a route added at home reached the servers only by luck."""
+    settings = json.dumps([[doc['boundary'], doc.get('projects', {}), doc.get('routes', {}), doc.get('capabilities', {})] for doc in documents], sort_keys=True)
     return hashlib.sha256(settings.encode()).hexdigest()
 
 

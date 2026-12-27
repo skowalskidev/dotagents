@@ -4514,6 +4514,16 @@ CONTRACTS: dict[str, dict] = {
             "Rows in orchestrator-log.jsonl hold counts only, never his words; the nightly run records them and the day's line names only the misses, or that nothing was measured for 2 days.",
         ],
     },
+    "bin/tab_resume.py": {
+        "mission": "After a restart of a machine every chat is back where it was, on its own login, without Simon starting it.",
+        "purpose": "Reports to the Herdr tab, at each start of a chat, the command that brings this very chat back.",
+        "criteria": [
+            "The report follows the Program Resume Protocol: process id, time, command and folder with a digest over the tab's token; a command over 64 arguments or 8 KB or with a control character is not sent (bin/tab_resume.test.py).",
+            "The command names the chat's own login folder, launcher, flags and id, and never its first prompt.",
+            "It runs beside the start of a chat; outside a Herdr tab it does nothing, and an error is a line in the log and never reaches the chat.",
+            "It goes when Claude Code reports by itself (anthropics/claude-code issue 112408).",
+        ],
+    },
     "bin/reply_shape.py": {
         "mission": "Every reply Simon reads opens with his part and holds only what he needs to act or decide, in every chat, role and host.",
         "purpose": "Measures a reply's shape once for four users: the per-prompt line, the Stop backstop called from bin/obligations.py, the replay that reports the share over the cap, and the words per day by what woke the turn.",
