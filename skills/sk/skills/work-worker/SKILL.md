@@ -41,6 +41,10 @@ DO write a file whose text holds backticks with Edit or Write, and run its test 
 
 ## Finish
 
+DO stand by with a record: `python3 ~/.agents/bin/obligations.py add "standing by for <run>" --next "<what starts it>" --owner <your terminal>
+--due <ISO time>`. The cleanup parks a finished-looking worker without one. TEST: a worker told to wait for a planned run has an open row
+with its date (the fix for one parked on 23 Dec 2026 before its run).
+
 DO run end-of-session learning using `references/session-performance.md` § End-of-session learning. Intake records a supervisor-written brief as `empty`; never write the supervisor's learning note. Verify `session_learning.py covered <session id>` before cleanup.
 
 DO preserve the result on its authorized remote, or deliver a durable patch and commit text when landing belongs to the parent. Remove only your own finished worktree through `/sk:meta-cleanup-worktrees`, with its branch pushed, landed or merged; retain recovery work with its owner and next action. Stop and verify every process and port you started, then remove inspected task-owned scratch. Keep requested artifacts and intentional caches.

@@ -253,6 +253,8 @@ its code checks ran. Use `pr-ci-wait.py --sha <head>` and name required validati
 The default rejects known PR-metadata-only and all-skipped/neutral results; arbitrary job names
 cannot establish full verification scope. Its output names the successful checks it observed.
 Keep the exact-head tiered ship gate before READY; an empty or metadata-only run never creates PASS.
+**DO read a job named after `skipped, so NOT run` as missing proof when it holds this PR's own tests:** name it with `--require`
+and get its result. Source: 2026-12-22, a head with a skipped and a failed workflow passed as green.
 TEST: `bin/pr-ci-wait.test.py` rejects metadata success beside skipped tests, while successful
 required checks, unchanged draft development and no-workflow local gate lists retain their paths.
 
@@ -1885,6 +1887,8 @@ before reporting done.** "Merged" is not "live".
    The five-minute check reads each merged PR's deploy run and its Deploy TLDR `Smoke:` lines, and reports a
    failed deploy or smoke at once, a deploy with no result after 2 h, and a smoke not recorded after 36 h.
    The same row then runs the watch of § Guarded rollout, so a passing smoke alone no longer closes it.
+   A production deploy that stopped half way, red or cancelled with no run after it, is a `deploy-failed-<sha>` row of its
+   project's after-merge lead, whoever started it, until a later deploy succeeds. The config reads deploys and starts none.
 5. **Real failure or a fault in our logging?** (Simon, 2026-12-24.) DO turn a harmful change off first
    (§ Guarded rollout), then answer this before naming a cause: read the failing person's own events
    around the error, a second signal the logging code does not write (the server's or provider's record,

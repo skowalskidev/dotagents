@@ -1038,7 +1038,7 @@ def scan_acceptance(now=None, budget_s=1):
         def current(c):
             return [h for h in c.get('checks',[]) if h['at']>=c.get('cycle_at',c['registered_at'])]
         due = sorted(((c.get('next_read_at',0), r['id'], c['id'], r, c) for r in data.values()
-                      if not r.get('staged') and not r.get('waiting')
+                      if not r.get('staged')  # a parked row too: what it waits for shows in these checks
                       for c in r.get('criteria', []) if c.get('next_read_at',0)<=now),
                      key=lambda x:x[:3])
         for index,(scheduled_at, _, _, row, criterion) in enumerate(due):
@@ -1058,10 +1058,12 @@ def scan_acceptance(now=None, budget_s=1):
             behind = criterion.get('read_state')==BEHIND  # read on at the next pass; a late reader is no miss
             criterion['next_read_at'] = now if behind else scheduled_at + (int((now-scheduled_at)//period)+1)*period
             checks = current(criterion)
-            failure=next((h for h in reversed(checks) if h['result']=='fail'),None)
+            # A wait holds back the deadline, never a reading. What failed before it began is what it was told about.
+            since = next((h['at'] for h in reversed(row['history']) if h.get('result')=='parked'),0) if row.get('waiting') else 0
+            failure=next((h for h in reversed(checks) if h['result']=='fail' and h['event_at']>=since),None)
             if failure:
                 reopen(row, 'criterion failed: '+criterion['id'], now, failure['evidence'])
-            elif (not behind and now >= criterion.get('cycle_due_at',criterion['due_at']) and
+            elif (not behind and not row.get('waiting') and now >= criterion.get('cycle_due_at',criterion['due_at']) and
                   sum(h['event_at']<=criterion.get('cycle_due_at',criterion['due_at']) for h in checks)<criterion.get('required_observations',row['required'])):
                 deadline = criterion.get('cycle_due_at',criterion['due_at'])
                 incident = 'deadline:'+row['id']+':'+criterion['id']+':'+str(deadline)
@@ -1074,6 +1076,7 @@ def scan_acceptance(now=None, budget_s=1):
             elif row['state']=='pending' and all(len(current(c)) >= c.get('required_observations',row['required']) and
                                                   all(h['result']=='pass' for h in current(c))
                                                   for c in row['criteria']):
+                row.pop('waiting', None)
                 row.update(state='observed', observed_at=now, successes=row['required'])
                 row['history'].append(dict(result='observed',at=now))
         healthy = all(c.get('reader_healthy') for _,_,_,_,c in due)

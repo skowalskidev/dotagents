@@ -103,6 +103,18 @@ class HisMessageIsWrittenDownWhenHeTypesIt(unittest.TestCase):
         long = "add the button " * (aa.BATCH_CHARS // 10)
         self.assertEqual(aa.list_parts(long, mock.Mock(side_effect=AssertionError("never asked")), T), ([], True))
 
+    def test_the_kept_message_goes_when_its_row_stands_and_a_second_start_writes_no_second_row(self):
+        kept = self.root / "1798000000-7.json"
+        given = {"at": T, "session_id": "chat", "transcript_path": "/x", "cwd": "/x", "prompt": "add the export button", "kept": str(kept)}
+        for prompt, rows in (("add the export button", 1), ("add the export button", 1), ("REPORT: done. the button is there, please read", 1)):
+            kept.write_text("x")
+            aa.typed({**given, "prompt": prompt}, lambda *_: ({"asks": []}, {}))
+            self.assertEqual((kept.exists(), len(self.open_rows())), (False, rows), prompt)
+        kept.write_text("x")
+        with mock.patch.object(aa.obligations, "write_message", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            aa.typed(given, lambda *_: ({"asks": []}, {}))
+        self.assertTrue(kept.exists(), "no row, so the file stays for the next prompt")
+
     def test_no_list_of_words_decides_that_he_asked_for_nothing(self):
         nothing = lambda *_: ({"asks": []}, {})  # noqa: E731
         texts = ["change the label to Voice", "build the import page for the shop", "write the changelog for the release", "the export button should be blue",
@@ -213,6 +225,15 @@ class TheLastFullAudit(unittest.TestCase):
         got, note = self.read(said, [miss])
         self.assertEqual((len(got), note["read"]), (50, "all"))
         self.assertEqual(self.read(said, [miss, {"ok": True, "at": NOW - 60, "new misses": 1, **note}])[1]["read"], "drawn")
+
+
+    def test_an_ask_closed_as_none_is_a_miss_and_an_open_one_is_not(self):
+        """Each sentence the model lists as no ask has a row too: the row alone does not show that an agent saw the ask in it."""
+        ask = {"key": "k", "from": "m1", "sid": "chat", "t": NOW, "quote": "make the export button blue", "state": "missing"}
+        row = {"state": "open", "source": "request", "part": 2, "unlisted": True, "item": "make the export button blue", "source_message": {"session": "chat", "at": NOW}}
+        for change, lost in (({}, []), ({"state": "closed", "shows": aa.obligations.NO_ASK}, ["k"]), ({"state": "closed", "shows": "the button is blue"}, []),
+                             ({"state": "closed", "shows": aa.obligations.NO_ASK, "unlisted": False}, [])):
+            self.assertEqual(aa.new_misses([ask], (), [], {"r": {**row, **change}}), lost, change)
 
 
 class TwoWrongMarks(unittest.TestCase):

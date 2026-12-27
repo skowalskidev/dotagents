@@ -124,6 +124,16 @@ DENIALS = [  # (prefix, outcome, fixed reason): a denial's own text can quote th
 ]
 
 
+def denial_of(text: str):
+    """The DENIALS row of a refused call's answer, else None."""
+    return next((d for d in DENIALS if text.startswith(d[0])), None)
+
+
+def paused(text: str) -> bool:
+    """A call the auto mode classifier holds for a lookup says of itself that it is no denial, though it opens like one."""
+    return text.startswith(DENIALS[0][0]) and "This is not a denial" in text[:800]
+
+
 # ---------------------------------------------------------------------------- shared helpers
 def scrub(text: str, home: str = HOME, limit: int = REASON_MAX) -> str:
     """Mask credential formats and secret-named values, show the home folder as ~, cap at `limit`. The scrub runs on
@@ -393,6 +403,8 @@ class FileReader:
         if not b.get("is_error"):
             return idx
         text = _text(b)
+        if paused(text or ""):
+            return idx
         reason = deny_reason(text) if text else None
         if reason is not None:
             m = _DENY_HEAD.match(text)
@@ -402,7 +414,7 @@ class FileReader:
                        scrub(reason, self.ctx.home))
             return idx + 1
         targets = parts or ([_tool_component(tool)] if tool else ["unknown tool"])
-        denial = next((d for d in DENIALS if text.startswith(d[0])), None)
+        denial = denial_of(text)
         if denial:
             cat = re.search(r"Reason: \[([^\]]{1,60})\]", text) if denial[1] == "classifier_denied" else None
             for comp in targets:

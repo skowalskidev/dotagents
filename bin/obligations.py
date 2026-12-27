@@ -420,6 +420,19 @@ def until_time(text, now):
         raise SystemExit(f'block: {wrong}') from None
 
 
+def new_step_until(row, note, why, now):
+    """Until when a row waits that is blocked with a new next step while its deadline is over or ends within the usual four hours: the time
+    the step names, else a day. None: the block decides nothing about it. 27 Dec 2026: 119 asks of his with a new next step came back at
+    once as past the deadline of the first day. wait_dates counts each, so three such steps or 14 days hold nothing more."""
+    words = lambda text: ' '.join(str(text or '').lower().split())  # noqa: E731
+    if row.get('source') in ('product', 'symptom') or words(why) == words(row.get('next')):
+        return note.get('until') if note.get('by_step') else None  # the same step again is no new one
+    if not row.get('due') or row['due'] > now + OVERDUE_MIN * 60:
+        return None
+    named = said_time(why, now)[0]
+    return named if named and now < named <= now + 14 * 86400 else now + 86400
+
+
 def wait_dates(row, r):
     """Keep on `row` each date it was put off to, and set `quiet_until`, when it is overdue again. The outcome list's own rule decides:
     that date, or earlier once it was put off three times or 14 days are over since its first deadline (list_date). A close starts anew."""
@@ -2583,14 +2596,15 @@ def red_deploys(root, deadline, now):
     flows=[w for w in route(['api',f'repos/{repo}/actions/workflows?per_page=100'])['workflows']
            if w.get('state')=='active' and 'deploy' in (str(w.get('name'))+' '+str(w.get('path'))).lower()]
     def first_failure(flow):
-        found=None
+        found,newest=None,True
         for run in route(['api',f"repos/{repo}/actions/workflows/{flow['id']}/runs?branch={base}&per_page=50"])['workflow_runs']:  # newest first
             if str(run.get('event')).startswith('pull_request'):
                 continue  # a pull request from a branch of the same name deploys nothing
             if run.get('conclusion')=='success':
                 break
-            if run.get('conclusion') in DEPLOY_BAD:
-                found=run
+            if run.get('conclusion') in DEPLOY_BAD or newest and run.get('conclusion')=='cancelled':
+                found=run  # a cancelled run that nothing followed stopped half way; one a newer run replaced did not
+            newest=False
         return found
     with ThreadPoolExecutor(4) as pool:
         red=[(run,flow) for run,flow in zip(pool.map(first_failure,flows),flows) if run]
@@ -2598,7 +2612,8 @@ def red_deploys(root, deadline, now):
     for run,flow in red:
         title=str(run.get('display_title') or (run.get('head_commit') or {}).get('message') or '').partition('\n')[0]
         pr=re.search(r'#(\d+)\)?\s*$|^Merge pull request #(\d+)',title)
-        out[run['head_sha']]=(run['head_sha'],str(flow.get('name') or 'deploy'),'#'+(pr[1] or pr[2]) if pr else '')
+        name=str(flow.get('name') or 'deploy')+(', cancelled before its end' if run.get('conclusion')=='cancelled' else '')
+        out[run['head_sha']]=(run['head_sha'],name,'#'+(pr[1] or pr[2]) if pr else '')
     return sorted(out.values())
 
 
@@ -5746,7 +5761,8 @@ RESEND = (" Simon has already seen this reply: send only the line that changes o
 
 
 ALL_FINISHED = re.compile(r"\b(?:you can archive this session|(?:everything|all (?:of )?(?:the |your )?(?:config )?(?:work|asks|points|fixes))(?: here| else)? "
-                          r"(?:is|are) (?:now |all )?(?:done|finished|complete)|nothing (?:is |else is )?(?:left )?open)\b", re.I)
+                          r"(?:is|are) (?:now |all )?(?:done|finished|complete)|everything['’]s (?:now |all )?(?:done|finished|complete)|nothing (?:is |else is )?(?:left )?open(?= here|\W*$))\b"
+                          r"|^\W*all (?:is )?(?:done|finished)(?=\W*$|[:,;.!])", re.I)
 FINISH_TIME = re.compile(r"\b(?:finish\w*|all done|done|estimate|eta)\b[^.!?\n]{0,50}\b(?:midnight|\d{1,2}:\d\d)\b", re.I)
 NOT_A_CLAIM = re.compile(r"\b(?:not|never|when|once|until|after|before|if|unless|except|but|would|will)\b|n['’]t\b|\?", re.I)
 
@@ -5761,8 +5777,9 @@ def finish_claim(root, sid, said):
     claims = [s for s in re.split(r"(?<=[.!?])\s+|\n", plain) if ALL_FINISHED.search(s) and not NOT_A_CLAIM.search(s)]
     if not (claims or FINISH_TIME.search(plain)):
         return '', ''
+    mine_too = os.environ.get('HC_TERMINAL_ID', '').lower()  # the chat before this one in the same terminal
     mine = sorted((r for r in held_rows(root, _now()) if r['state'] in ('open', 'blocked') and isinstance(r.get('source_message'), dict)
-                   and (r.get('session') == sid or owner_kind(r.get('owner')) == 'self')), key=lambda r: r['source_message'].get('at') or 0)
+                   and (r.get('session') == sid or mine_too and r.get('owner') == mine_too)), key=lambda r: r['source_message'].get('at') or 0)
     late = [r for r in mine if r['state'] == 'open']
     if not mine or claims and not late:
         return '', ''
@@ -6642,37 +6659,45 @@ REPLY_AT = re.compile(r"\breply\W+([0-9a-f]{8}[0-9a-f-]*)\W+(\d{1,2}:\d{2})\b", 
 HIS_WORD = re.compile(r"\bhis word\W+[\"“](.+?)[\"”]", re.I | re.S)
 
 
-def list_in_background(payload):
+def list_in_background(payload, kept='', whose=None):
     """Start the listing of a message he typed (bin/ask_audit.py typed) and return at once. It gets his text from here: the file of a new chat
-    is not there yet. Only the installed config does it, never for a chat in a temporary folder: a test starts no model."""
+    is not there yet. Only the installed config does it, never for a chat in a temporary folder: a test starts no model. `kept`: the file
+    hooks/prompt-intake.sh wrote. The listing deletes it once the row stands, so nothing that dies on the way loses the message, and the
+    time in its name makes a second start write the same row. `whose`: the folder, terminal and login of the chat it was typed in."""
     try:
         import tempfile
         prompt, path = payload.get('prompt') or '', str(payload.get('transcript_path') or '')
+        kept = str(kept or os.environ.get('AGENT_PROMPT_FILE') or '')
         if not (payload.get('session_id') and config_repo(Path(__file__).resolve().parent.parent) and his_typing(PASTE_MARK.sub(' ', prompt))
                 and not (path and Path(path).resolve().is_relative_to(Path(tempfile.gettempdir()).resolve()))):
+            if kept:
+                Path(kept).unlink(missing_ok=True)
             return False
+        env = {k: v for k, v in os.environ.items() if k != 'AGENT_PROMPT_FILE' and (whose is None or k not in (*whose, 'AGENT_DELEGATED_WORKER', 'CLAUDE_CODE_ENTRYPOINT'))}
         with tempfile.TemporaryFile() as given:  # never a pipe: a long message would wait for its reader
-            given.write(json.dumps(dict({k: payload.get(k) for k in ('session_id', 'transcript_path', 'cwd', 'prompt')}, at=payload.get('at') or _now())).encode())
+            given.write(json.dumps(dict({k: payload.get(k) for k in ('session_id', 'transcript_path', 'cwd', 'prompt')},
+                                        at=float(Path(kept).name.split('-')[0]) if kept else _now(), kept=kept)).encode())
             given.seek(0)
             subprocess.Popen(['nice', '-n', '10', sys.executable, str(Path(__file__).resolve().parent / 'ask_audit.py'), 'typed'], stdin=given,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, env=dict(env, **{k: v for k, v in (whose or {}).items() if v}))
         return True
-    except Exception:  # noqa: BLE001 - his prompt goes on; the next read of his chats brings the message
+    except Exception:  # noqa: BLE001 - his prompt goes on; the next prompt, or the next read of his chats, brings the message
         return False
 
 
 def left_prompts(folder=None, now=None):
-    """Start the listing of each message whose hook was ended before it could (hooks/prompt-intake.sh keeps them). Returns how many."""
+    """Start the listing of each message whose hook, or whose listing, was ended before its row stood. Returns how many."""
     folder, now, count = Path(folder or Path(__file__).resolve().parent.parent / 'state' / 'prompts'), _now(now), 0
     for path in sorted(folder.glob('*.json')):
         try:
-            typed_at = path.stat().st_mtime
-            if now - typed_at < 30:
-                continue  # its hook is still at work
-            mine = path.with_suffix('.taken')
-            path.rename(mine)  # two passes at once: one gets it
-            count += list_in_background(dict(json.loads(mine.read_text(encoding='utf-8')), at=typed_at))
-            mine.unlink()
+            if now - path.stat().st_mtime < 60:
+                continue  # its hook or its listing is still at work
+            if now - float(path.name.split('-')[0]) > 2 * 86400:
+                path.unlink()  # never readable: the daily check found the message in the chat itself
+                continue
+            os.utime(path, (now, now))
+            folder_of, terminal, login, payload = path.read_text(encoding='utf-8', errors='replace').split('\n', 3)
+            count += list_in_background(json.loads(payload), path, dict(CLAUDE_PROJECT_DIR=folder_of, HC_TERMINAL_ID=terminal, CLAUDE_CONFIG_DIR=login))
         except (OSError, ValueError):
             continue
     return count
@@ -7955,7 +7980,8 @@ def main(argv):
     wk.add_argument("--root")
     for name in ("close", "block"):
         c = sub.add_parser(name, description=None if name == "close" else "Say what a row waits for and its next step. It is overdue again after "
-                           f"{DEFAULT_WITHIN_H} hours, or with --until at that time.")
+                           f"{DEFAULT_WITHIN_H} hours, or with --until at that time. A new next step on a row whose deadline is over sets a "
+                           "new one: the time it names, else a day.")
         c.add_argument("ids", nargs="+", help="ids or #N threads; for block, the last word is the reason")
         c.add_argument("--evidence", default="")
         if name == "block":
@@ -8257,7 +8283,7 @@ def main(argv):
         if not why:
             raise SystemExit(f"{a.cmd} needs " + ("--evidence <sha|#PR|link|what proves it>" if a.cmd == "close"
                                                    else "a reason after the ids"))
-        items = store_state(root)[0]
+        (items, notes), put_off = store_state(root), {}
         weak = next((w for i in ids if a.cmd == 'close' and why.strip().lower() != NO_ASK and (w := unproven(why, items.get(i)))), '')
         if weak:
             raise SystemExit(f'close: {weak}. Give what shows it: {PROOF}')
@@ -8293,13 +8319,20 @@ def main(argv):
                 row["moves"] = True  # only a named owner that lives and a new next step move a part of his message
             if a.cmd == "block" and a.due:
                 row["due"] = _iso(a.due)
-            if until:
-                row["until"] = until
+            quiet = until or a.cmd == "block" and not a.due and next((t for o in named(i) if (t := new_step_until(o, notes.get(i, {}), why, _now()))), None)
+            if quiet:
+                row["until"] = put_off[i] = quiet
+                if not until:
+                    row["by_step"] = True
             print(json.dumps(store_add(root, row)))
-        if until:
+        if put_off:
             items, notes = store_state(root)
             for row in [o for i in ids for o in ([x for x in items.values() if i in (x['id'], '#' + str(x.get('pr') or '-'))] or [{**notes.get(i, {}), 'id': i}])]:
-                if row.get('quiet_until') and row['quiet_until'] < until:
+                if not until:
+                    with contextlib.suppress(Exception):  # the count is side work
+                        import orchestrator_log
+                        orchestrator_log.signal('new-step', limit=len(row.get('held', [])) > 2 or (row.get('first_due') or _now()) + 14 * 86400 < _now(), late=(row.get('quiet_until') or 0) <= _now())
+                if row.get('quiet_until') and row['quiet_until'] < max(put_off.values()):
                     print(f"{row['id']} is overdue from {time.strftime('%d %b %H:%M', time.localtime(row['quiet_until']))}, not from that date: it was put off three times, "
                           'or its first deadline is 14 days past. Do it, or close it on a proof.', file=sys.stderr)
         return 0

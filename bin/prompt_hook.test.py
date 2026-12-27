@@ -339,9 +339,10 @@ class PromptBudget(unittest.TestCase):
         def typed(words, **env):
             subprocess.run(["bash", str(there / "hooks/prompt-intake.sh")], input=json.dumps({"prompt": words}), text=True, timeout=10,
                            env={"PATH": os.environ["PATH"], "HOME": str(self.home), **env})
-        typed("add the \\n export button, it's 50% \"done\"")
+        typed("add the \\n export button, it's 50% \"done\"", CLAUDE_PROJECT_DIR="/work/shop", HC_TERMINAL_ID="t4")
         kept, = (there / "state/prompts").glob("*.json")
-        self.assertEqual(json.loads(kept.read_text())["prompt"], "add the \\n export button, it's 50% \"done\"")
+        self.assertEqual(kept.read_text().split("\n")[:3], ["/work/shop", "t4", ""], "whose message it is: folder, terminal, login")
+        self.assertEqual(json.loads(kept.read_text().split("\n", 3)[3])["prompt"], "add the \\n export button, it's 50% \"done\"")
         self.assertEqual(kept.stat().st_mode & 0o777, 0o600)
         typed("a worker's brief", AGENT_DELEGATED_WORKER="1")
         typed("a program's prompt", CLAUDE_CODE_ENTRYPOINT="sdk-cli")

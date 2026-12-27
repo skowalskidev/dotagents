@@ -140,6 +140,8 @@ def early(one: dict) -> str:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import decision_ledger
         import orchestrator_log
+        if one["what"] == "CI started" and one["cwd"] and not git(one["cwd"], "ls-files", ":/.github/workflows", check=False).stdout.strip():
+            return ""  # a repository without CI starts none
         pr = pull_request(one)
         if not pr or his_word(decision_ledger.root_of(one["cwd"] or os.getcwd()), pr):
             return ""

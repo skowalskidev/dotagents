@@ -393,7 +393,7 @@
           {
             "type": "command",
             "command": "$HOME/.agents/bin/machine_allocator.py event",
-            "timeout": 5
+            "async": true
           }
         ]
       }

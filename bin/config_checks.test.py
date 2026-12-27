@@ -261,17 +261,50 @@ class Acts(Case):
                 other["database"]["found"]["b"]["text"] += " (2 files)"
                 self.assertEqual(cc.repair(other, NOW + 99000), [("database", 1)], "another finding is tried again")
 
+    def chat(self, name, *some):
+        """A transcript of (hours, command, answer) calls and the rows the event log holds of its refusals."""
+        lines, rows = [], []
+        for n, (hours, command, answer) in enumerate(some):
+            at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW + hours * 3600))
+            ident, bad = f"{name}-{n}", answer != "ok"
+            lines.append({"timestamp": at, "message": {"content": [{"type": "tool_use", "id": ident, "name": "Bash", "input": {"command": command}}]}})
+            lines.append({"timestamp": at, "uuid": ident, "message": {"content": [{"type": "tool_result", "tool_use_id": ident, "is_error": bad, "content": answer}]}})
+            if bad:
+                rows.append(dict(kind="hook_block", component="Bash", outcome="denied", session_id=name, ts=at, source_ref=dict(file=f"p/{name}.jsonl", uuid=ident, offset=0)))
+        folder = self.tmp / "projects/p"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{name}.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+        return rows
+
+    def refusals(self, rows, closed=None):
+        import blocked_work
+        items = {chat: dict(state="closed", evidence=evidence, since=str(NOW + hours * 3600)) for chat, (hours, evidence) in (closed or {}).items()}
+        with mock.patch("config_events.query", lambda since: rows), mock.patch.object(blocked_work, "roots", return_value={self.tmp / "projects"}), \
+                mock.patch("obligations.store_state", return_value=(items, {})):
+            return real_refusals()
+
+    def test_only_a_refused_action_that_nobody_did_or_closed_counts(self):
+        """The real cases of 27 Dec 2026, in neutral words."""
+        no, pause = "Blocked: this prints whole command lines", ("Permission for this action was denied by the Claude Code auto mode classifier. "
+                                                            "Reason: Auto mode paused this call because it needs a fact to judge it. This is not a denial")
+        ran = self.chat("aaaaaaaa", (-5, "make report", no), (-4, "make report", "ok"))
+        never = self.chat("bbbbbbbb", (-5, "watch the run", no), (-4, "ask once", "ok"))
+        held = self.chat("cccccccc", (-5, "look", pause))
+        stop = [dict(never[0], session_id="dddddddd", outcome="blocked")]
+        fresh = self.chat("eeeeeeee", (-0.3, "make report", no))
+        twice = [never[0], dict(never[0], component="bin/x.py")]
+        left, met = self.refusals(ran + never + held + stop + fresh)
+        self.assertEqual((left, met), ({"bbbbbbbb": {"Bash": 1}}, {"aaaaaaaa", "cccccccc"}))
+        self.assertEqual(self.refusals(twice)[0], {"bbbbbbbb": {"Bash": 1}}, "one call under two parts is one")
+        self.assertEqual(self.refusals([dict(never[0], source_ref=dict(file="p/gone.jsonl", uuid="x", offset=0))])[0],
+                         {"bbbbbbbb": {"Bash": 1}}, "a transcript that cannot be read settles nothing")
+        row = "refused-bbbbbbbb"
+        self.assertEqual(self.refusals(never, {row: (-2, "right: the search can print a key")}), ({}, {"bbbbbbbb"}))
+        for closed in ((-6, "right: an earlier one"), (-2, f"{cc.RAN_LATER} in chat bbbbbbbb")):
+            self.assertEqual(self.refusals(never, {row: closed})[0], {"bbbbbbbb": {"Bash": 1}}, closed[1])
+
     def test_a_refused_action_stays_open_until_it_ran_or_somebody_closed_it(self):
-        def event(kind, part, hours, outcome="denied", chat="aaaaaaaa-1"):
-            return dict(kind=kind, component=part, outcome=outcome, session_id=chat, ts=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW + hours * 3600)))
-        rows = [event("tool_denied", "bin/x.py", -5), event("hook_block", "Bash", -4), event("config_script_run", "bin/x.py", -3, "called"),
-                event("tool_denied", "bin/y.py", -5, chat="bbbbbbbb-1"), event("config_script_run", "bin/y.py", -2, "called", "bbbbbbbb-1"), event("tool_denied", "bin/z.py", 0, chat="cccccccc-1")]
-        with mock.patch("config_events.query", lambda since: rows):
-            left, met = real_refusals()
-        self.assertEqual((left, met), ({"aaaaaaaa": {"Bash": 1}}, {"bbbbbbbb"}))
-        again = [event("tool_denied", "bin/x.py", -5), event("config_script_run", "bin/x.py", -0.4, "called"), event("tool_denied", "bin/x.py", -0.3)]
-        with mock.patch("config_events.query", lambda since: again):
-            self.assertEqual(real_refusals(), ({}, set()), "refused again in the last hour: neither reported yet nor done")
+        left, met = {"aaaaaaaa": {"Bash": 1}}, set()
         red = ("red", [("aaaaaaaa", "x")], "")
         with mock.patch.object(cc, "refusals", return_value=(left, met)):
             self.at(0, refused=red)
@@ -288,12 +321,10 @@ class Acts(Case):
         self.assertEqual(self.rows["refused-aaaaaaaa"]["state"], "open", "what this check closed itself opens again")
 
     def test_a_refusal_by_a_guard_that_is_gone_is_no_open_row(self):
-        at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW - 5 * 3600))
-        rows = [dict(kind="hook_block", component=part, outcome="denied", session_id="dddddddd-1", ts=at) for part in ("hooks/no-longer-here.py", "hooks/secret-echo-guard.py")]
-        with mock.patch("config_events.query", lambda since: rows):
-            self.assertEqual(real_refusals()[0], {"dddddddd": {"hooks/secret-echo-guard.py": 1}})
-        with mock.patch("config_events.query", lambda since: rows[:1]):
-            self.assertEqual(real_refusals()[0], {})
+        row = self.chat("dddddddd", (-5, "make report", "Blocked: no"))[0]
+        rows = [dict(row, component=part) for part in ("hooks/no-longer-here.py", "hooks/secret-echo-guard.py")]
+        self.assertEqual(self.refusals(rows)[0], {"dddddddd": {"hooks/secret-echo-guard.py": 1}})
+        self.assertEqual(self.refusals(rows[:1])[0], {})
 
     def test_another_projects_promise_stays_out_of_this_record(self):
         import outcome_verification as ov

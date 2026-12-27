@@ -3313,6 +3313,12 @@ def test_a_red_production_deploy_of_anybody_is_one_row():
         check(look()=={'deploy-failed-fffffffff':'closed'},f'the next good deploy closes it, a waiting row too: {rows()}')
         runs.append(run('d','2026-12-25T13:00:00Z',conclusion='startup_failure',event='workflow_dispatch'))
         check(look()['deploy-failed-ddddddddd']=='open','a run that never started, or was started by hand, counts too')
+        runs+=[run('1','2026-12-25T14:00:00Z',conclusion='success'),run('2','2026-12-25T14:10:00Z',conclusion='cancelled')]
+        check([i for i,state in look().items() if state=='open']==['deploy-failed-222222222'],f'27 Dec 2026: a deploy stopped half way with nothing after it told nobody: {rows()}')
+        row=ob.store_state(root)[0]['deploy-failed-222222222']
+        check('cancelled before its end' in row['item'] and row['owner']==ob.AFTER_MERGE_OWNER and row['next_check_at']<=now,f'its owner is woken at once: {row}')
+        runs.append(run('3','2026-12-25T14:20:00Z',conclusion=None))
+        check(look()['deploy-failed-222222222']=='closed','one that a newer run has replaced is no stopped deploy')
 
 
 def test_a_summary_counts_as_undelivered_only_after_a_whole_gap():
@@ -3511,10 +3517,15 @@ def promise_records_contract():
     ob.store_add(root, dict(ask, id='work-ask-1', ts=at, item='make the token names the same everywhere'))
     hold, note = ob.finish_claim(root, 's1', done)
     check('1 of his asks are open' in hold and 'work-ask-1' in hold and not note, f'held, with the ask named: {hold}')
-    for text in ('All config work is not done yet.', 'Once all the work is done I will tell you.', 'He wrote "everything is done" there.', 'The export is done.', 'Is everything done?'):
+    for text in ('All config work is not done yet.', 'Once all the work is done I will tell you.', 'He wrote "everything is done" there.', 'The export is done.', 'Is everything done?', 'Nothing is open on port 3000.', 'All done pages are archived.'):
         check(ob.finish_claim(root, 's1', text)[0] == '', f'no claim that all is finished: {text}')
+    for text in ('All done.', '**All finished!**', "Everything's done.", 'Nothing is open.', 'Everything is finished, nothing needed from you.'):
+        check(ob.finish_claim(root, 's1', text)[0] != '', f'a claim that all is finished: {text}')
     check('1 open asks' in ob.finish_claim(root, 's1', 'The new finish is about 23:30.')[1], 'a finish time gets the count it must cover')
-    check(ob.finish_claim(root, 's2', done) == ('', ''), "another chat's asks hold nobody")
+    with patch.dict(os.environ, HC_TERMINAL_ID='t2'):
+        check(ob.finish_claim(root, 's2', done) == ('', ''), "another chat's asks hold nobody")
+    with patch.dict(os.environ, HC_TERMINAL_ID='t9'):
+        check(ob.finish_claim(root, 's2', done)[0] != '', 'the asks of the chat before this one in the same terminal do')
     with patch.dict(os.environ, AGENT_DELEGATED_WORKER='1'):
         check(ob.finish_claim(root, 's1', done) == ('', ''), "a worker's report is its parent's")
     ob.store_add(root, dict(t='block', id='work-ask-1', ts=at + 1, evidence='waits for the reading of 3 Jan', next_check_at=at + 7 * 86400))
@@ -3778,12 +3789,21 @@ def forward_list_contract():
             start.side_effect = lambda cmd, **k: given.append((cmd, json.loads(k['stdin'].read()), k))
             left = root / 'prompts'
             left.mkdir()
-            for name, age in (('old', 90), ('at-work', 2)):
-                (left / f'{name}.json').write_text(json.dumps(dict(typed, prompt=f'add the {name} button')))
-                os.utime(left / f'{name}.json', (time.time() - age,) * 2)
+            old, new = (f'{int(time.time() - age)}-7.json' for age in (90, 2))
+            for name, ask in ((old, 'old'), (new, 'new')):
+                (left / name).write_text('/work/shop\nt4\n/login/shop\n' + json.dumps(dict(typed, prompt=f'add the {ask} button')))
+                os.utime(left / name, (float(name.split('-')[0]),) * 2)
             before = len(given)
-            check(ob.left_prompts(left) == 1 and ob.left_prompts(left) == 0 and [g[1]['prompt'] for g in given[before:]] == ['add the old button'], 'a left message is listed once')
-            check(abs(given[-1][1]['at'] - (time.time() - 90)) < 5 and [p.name for p in left.iterdir()] == ['at-work.json'], 'with the time he typed it; one whose hook still works stays')
+            with patch.dict(os.environ, {'CLAUDE_PROJECT_DIR': '/other', 'HC_TERMINAL_ID': 't9', 'CLAUDE_CONFIG_DIR': '/login/other'}):
+                check(ob.left_prompts(left) == 1 and ob.left_prompts(left) == 0 and [g[1]['prompt'] for g in given[before:]] == ['add the old button'], 'a left message is listed once')
+            check(given[-1][1]['at'] == float(old.split('-')[0]) and given[-1][1]['kept'] == str(left / old), 'with the time he typed it, and its file stays until the row stands')
+            check([given[-1][2]['env'].get(k) for k in ('CLAUDE_PROJECT_DIR', 'HC_TERMINAL_ID', 'CLAUDE_CONFIG_DIR')] == ['/work/shop', 't4', '/login/shop'],
+                  'it goes to the folder, terminal and login it was typed in, not to those of the chat that found it')
+            start.side_effect = OSError('no process')
+            ob.left_prompts(left, time.time() + 120)
+            check(sorted(p.name for p in left.iterdir()) == sorted([old, new]), 'a listing that does not start loses nothing')
+            ob.left_prompts(left, time.time() + 3 * 86400)
+            check(not list(left.iterdir()), 'after two days the daily check has read the chat itself')
     with patch.object(ob, 'list_in_background') as began:
         ob.capture_prompt(dict(typed, hook_event_name='UserPromptSubmit'))
         check(began.call_count == 1, 'the prompt hook starts it')
@@ -4090,6 +4110,29 @@ def put_off_contract():
         cli(at + 2 * hour, 'block', 'w1', 'waits for the vendor' if first else 'waits for the second vendor')
         check([status(t) for t in (at + 6 * hour, at + 6 * hour + 60)] == ['blocked', 'overdue'] and not alerted(at + 6 * hour - 60) and alerted(at + 6 * hour),
               f'four hours, as before: {first}')
+
+    # 2b. a new next step on an ask whose first deadline is over: the time it names, else a day; the same step again and --due as before; three times, no more
+    late = at + 30 * hour
+    for step, end in (('ask the vendor', late + day), ('read the export in 3 h', late + 3 * hour), ('read it on 28 Dec at 09:00 UTC', ob._stamp('2026-12-28T09:00:00Z')),
+                      ('read it on 28 Jan at 09:00 UTC', late + day), ('it stood still on 20 Dec', late + day)):
+        for source in ('request', 'relayed', 'promise'):
+            root = fresh(source=source, due=at + day)
+            check(status(late) == 'overdue', 'its first deadline is over')
+            cli(late, 'block', 'w1', step)
+            check([status(t) for t in (late + 60, end - 60, end + 60)] == ['blocked', 'blocked', 'overdue'] and not alerted(late + 60) and alerted(end + 60), f'{source}, {step}: {row()}')
+    root = fresh(source='request', due=at + day)
+    for n in (0, 1):
+        cli(late + n * hour, 'block', 'w1', 'ask the vendor')
+    check(len(row()['held']) == 1 and row()['quiet_until'] == late + day, f'the same step again is no new time: {row()}')
+    for n in (1, 2):
+        cli(late + n * day, 'block', 'w1', f'ask vendor {n}')
+    check(status(late + 2 * day + 60) == 'overdue' and 'put off three times' in said.getvalue(), f'the third new step holds nothing: {row()}')
+    root = fresh(source='request', due=at + day)
+    cli(late, 'block', 'w1', 'ask the vendor', '--due', iso(late + 2 * day))
+    check('quiet_until' not in row() and row()['due'] == late + 2 * day, f'a deadline that was named stands: {row()}')
+    root = fresh(source='request', due=at + day)
+    cli(at + hour, 'block', 'w1', 'ask the vendor')
+    check('quiet_until' not in row(), 'a deadline still far off is not moved, and no try is counted')
 
     # 3. what is refused leaves the row as it was
     root = fresh()

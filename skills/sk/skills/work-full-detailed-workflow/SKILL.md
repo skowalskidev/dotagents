@@ -159,14 +159,15 @@ current, reconcile against it.
 10. **Ship, unprompted — the final stage.** DO run `/sk:ship-full-detailed-workflow` on every PR this
     run opened or pushed to, before hand-back, without Simon asking. Hand it steps 7-9's evidence for
     the same head; it reruns only what later fixes changed. Record each PR's landing-gate result with
-    `hooks/intent-ledger.sh gate`. End state: the PR is ready for review, CI is green on its head, the
+    `hooks/intent-ledger.sh gate`. End state: the PR passed the local gate list on its head and stays a
+    draft until merge prep, which starts its CI (`references/git-pr-deploy.md` § CI runs once, at merge prep), the
     landing gate is PASS and the hand-back names it for Simon to merge; merge stays his ask. After any
     later push or base merge, rerun the harness's remaining required stages on the new head, unprompted,
     before hand-back; never offer to run them. Record N/A
     only when the run changed no tracked file; a local-only commit is never a finished change task.
     When another supervisor composes this skill per ask or slice, return the result and leave this
     stage to that supervisor, recorded as N/A naming it. Watch the merged deploy: `references/git-pr-deploy.md` § Shipping is not done until the deploy is verified.
-    TEST: a hand-back naming a PR from this run cites its ship landing-gate result and green CI; a
+    TEST: a hand-back naming a PR from this run cites its ship landing-gate result, and green CI once merge prep started it; a
     hand-back with an unpushed change commit fails (the fix for a fix committed locally and called done
     until Simon asked where the PR was).
 

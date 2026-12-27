@@ -17,8 +17,9 @@ REPO="$HOME/.agents"
 # they took 40 s on 2026-12-24 (two branch reads start several processes for each of 50 unlanded branches), so the
 # 10 s hook cap killed 35 starts in a day and each lost every line below. A read still running past the budget
 # shows its last finished result, marked with its time, and finishes for the next start.
+# 5 s and not 6: on 26 and 27 Dec 2026 the 4 starts of 46 that waited for an update took 6 s, where at most 5 were promised.
 READS="$REPO/state/session-start"
-START_BUDGET_S="${AGENT_START_BUDGET_S:-6}"
+START_BUDGET_S="${AGENT_START_BUDGET_S:-5}"
 # The reads that only inform get half of it; the update of this checkout keeps it all. On a busy Mac each start used the
 # whole budget for lines it then showed from the last result anyway (2026-12-26: 6.1 s of waiting at every start).
 INFORM_BUDGET_S="${AGENT_START_BUDGET_S:-3}"
