@@ -38,6 +38,8 @@ TREE = procs((1, 0, 1, 0, "launchd"), (100, 1, 100, 0, "claude"), (200, 100, 200
 ASKS_PASS = sv.asks_pass
 WATCH_PASS = getattr(sv, "watch_pass", None)
 OVERDUE_PASS = getattr(sv,'overdue_pass',None)
+import boundaries as _boundaries  # noqa: E402
+REAL_PROFILES = _boundaries.pass_profiles
 
 
 class Base(unittest.TestCase):
@@ -88,6 +90,9 @@ class OverdueRowsAcrossRoots(Base):
         self.root=self.tmp/'shop';(self.root/obligations.STORE).parent.mkdir(parents=True)
         self.registry.write_text(str(self.root/'.context/intent-ledger.md')+'\n')
         self.sent=[]
+        import boundaries
+        every=type('Every',(set,),{'__contains__':lambda self,_:True})()  # one machine-wide pass, but for the case of the profiles
+        patcher=mock.patch.object(boundaries,'pass_profiles',return_value=every);patcher.start();self.addCleanup(patcher.stop)
     def seed(self, **values):
         row=dict(t='open',id='ask-demo',source='ask-audit',owner='worker-z',session='source-session',ts=10000,
                  item='render the demo widget',next='open its report',source_message={'session':'source-session','at':9990},
@@ -285,6 +290,48 @@ class OverdueRowsAcrossRoots(Base):
         state=self.ob.store_state(self.root)[0]
         self.assertEqual(sorted(i for i,row in state.items() if row.get('last_overdue_alert')),['ask-acme','ask-mine','fault-own'])
 
+    def test_a_chat_tells_only_its_own_profile_and_the_other_list_waits_for_a_chat_there(self):
+        """27 Dec 2026: the lists of a work project reached its Orchestrator with a personal chat as their sender."""
+        import agent_roles, boundaries
+        config=self.tmp/'host/.agents'
+        (config/self.ob.STORE).parent.mkdir(parents=True)
+        row=dict(t='open',source='ask-audit',owner='worker-z',session='s',ts=10000,item='render it',next='open it',evidence='',next_check_at=10060)
+        self.ob.store_add(self.root,dict(row,id='shop-row'))
+        self.ob.store_add(config,dict(row,id='config-row'))
+        self.ob.store_add(config,dict(row,id='asked-at-acme',reply_to={'role':'orchestrator','profile':'acme'}))
+        side=lambda path:'acme' if 'shop' in str(path) else 'personal'
+        told=[]
+        send=lambda root,text,target='':told.append((Path(root).name,target,sorted(l.split(' |')[0][2:] for l in text.splitlines() if l.startswith('- ')))) or True
+        def chat(profile, at):
+            del told[:]
+            with mock.patch.object(boundaries,'pass_profiles',return_value={profile}):
+                self.passing(at,send=send)
+            return sorted(told)
+        with mock.patch.dict(os.environ,{'AGENT_HOME':str(config)}),mock.patch.object(agent_roles.boundaries,'profiles',return_value={'personal':{'owner':True},'acme':{}}), \
+             mock.patch.object(agent_roles,'profile_here',side_effect=lambda root,ident=None:(side(root),side(root)=='personal')):
+            before=(self.root/self.ob.STORE).read_bytes()
+            self.assertEqual(chat('personal',10100),[('.agents','',['config-row'])])
+            self.assertEqual((self.root/self.ob.STORE).read_bytes(),before,'nothing says it was told')
+            self.assertEqual(chat('personal',10100+self.ob.ALERT_GAP_S),[],'and it stays with the other side')
+            self.assertEqual(chat('acme',10200+self.ob.ALERT_GAP_S),[('.agents','acme',['asked-at-acme']),('shop','',['shop-row'])],'it waited, and came once a chat there ran')
+            self.assertEqual(chat('acme',10300+2*self.ob.ALERT_GAP_S),[])
+        lists=[r for r in map(json.loads,(self.tmp/'pass-events.jsonl').read_text().splitlines()) if r['t']=='obligation-lists']
+        self.assertEqual([(r['sent'],r['crossed']) for r in lists],[(1,0),(2,0)])
+
+    def test_the_profiles_of_a_pass_are_those_of_the_chat_that_started_it(self):
+        import boundaries
+        homes={'personal':{'logins':{'claude':'~/.claude-mine'}},'shop':{'logins':{'claude':'~/.claude-mine'}},'acme':{'logins':{}}}
+        with mock.patch.object(boundaries,'profiles',return_value=homes),mock.patch.object(boundaries,'origin',return_value=''), \
+             mock.patch.object(boundaries,'profile_of',return_value='folder'),mock.patch.dict(os.environ,{'HC_TERMINAL_ID':'t1'}):
+            for name in ('CODEX_THREAD_ID','CODEX_SESSION_ID','CLAUDE_CONFIG_DIR'): os.environ.pop(name,None)
+            self.assertEqual(REAL_PROFILES(),{'acme'},'the default login')
+            os.environ['CLAUDE_CONFIG_DIR']=str(Path.home()/'.claude-mine')
+            self.assertEqual(REAL_PROFILES(),{'personal','shop'})
+            os.environ['CODEX_THREAD_ID']='c1'
+            self.assertEqual(REAL_PROFILES(),{'folder'},'its login is the same for all')
+            del os.environ['CODEX_THREAD_ID'],os.environ['HC_TERMINAL_ID']
+            self.assertEqual(REAL_PROFILES(),{'folder'},'a timer')
+
     def test_a_row_from_another_profiles_chat_is_not_config_work_for_being_in_this_repository(self):
         import agent_roles
         term=lambda a,parent,**labels:dict(address=a,parent=parent,name='',state='live',agent='codex',status=dict(state='idle'),labels=labels)
@@ -470,6 +517,7 @@ class OverdueRowsAcrossRoots(Base):
             def find(roles,role,profile=None,**kw): return {'address':'t1'} if (role if role=='sub-orchestrator' else profile) in live else None
             with mock.patch.object(agent_roles,'load',return_value={}),mock.patch.object(agent_roles,'find',side_effect=find), \
                  mock.patch.object(agent_roles.boundaries,'profiles',return_value={'home':{'owner':True},'acme':{}}), \
+                 mock.patch.object(agent_roles,'profile_here',return_value=('home',True)), \
                  mock.patch.object(agent_roles,'send',return_value=(2,'PENDING')) as typed,mock.patch.object(sv,'run',return_value=(0,str(self.root))):
                 self.passing(10100+n*self.ob.ALERT_GAP_S,send=sv.overdue_send)
             got=[(c.args[1],c.kwargs) for c in typed.call_args_list]

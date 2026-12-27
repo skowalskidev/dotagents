@@ -955,7 +955,7 @@ def overdue_send(root, text, target=None):
             code = agent_roles.send(roles,target,str(root),text,scope='config',wake=False)[0]
             return 'pending' if code == 2 else code == 0
         target = next((name for name,facts in agent_roles.boundaries.profiles().items()
-                       if agent_roles.find(roles,'orchestrator',profile=name,owner=bool(facts.get('owner')),cwd=str(root))),None)
+                       if name in agent_roles.boundaries.pass_profiles() and agent_roles.find(roles,'orchestrator',profile=name,owner=bool(facts.get('owner')),cwd=str(root))),None)
         if not target: return False
     if target:
         profile, owner = target, bool(agent_roles.boundaries.profiles()[target].get('owner'))
@@ -967,8 +967,10 @@ def overdue_send(root, text, target=None):
 
 
 def overdue_pass(t, cwd='', dry=False, send=overdue_send):
-    """A separate empty mutex serializes notifications, never the main pass or a project's journal."""
-    import config_home, obligations
+    """A separate empty mutex serializes notifications, never the main pass or a project's journal. The chat that started the pass is the
+    sender, so it handles its own profiles alone (27 Dec 2026: a work project's list came from a personal chat). Any other list is neither
+    built nor marked as told: it waits for a chat of its profile. The config's ledger is every profile's, so each takes its own rows there."""
+    import boundaries, config_home, obligations
     if dry or not config_home.is_home()[0]: return dict(status='not here')
     with pass_lock('overdue.lock') as got:
         if not got: return dict(status='alerts in flight')
@@ -978,15 +980,27 @@ def overdue_pass(t, cwd='', dry=False, send=overdue_send):
         if cwd:
             rc, common = run(['git','-C',cwd,'rev-parse','--path-format=absolute','--git-common-dir'])
             if not rc and common.strip().endswith('/.git'): roots.add(Path(common.strip()).parent)
-        result = dict(status='checked',roots=0,due=0,sent=0,waiting=0,unknown=0,messages=0,attempts=0,held=0,settled=0,typed=0)
+        result = dict(status='checked',roots=0,due=0,sent=0,waiting=0,unknown=0,messages=0,attempts=0,held=0,settled=0,typed=0,others=0)
+        mine, went = boundaries.pass_profiles(), []
+        def out(root, text, *target):  # what really went out is measured here, whatever chose it
+            got = send(root, text, *target)
+            if got is not False:
+                went.append(obligations.receiver_profile(root, *target) in mine)
+            return got
         for root in sorted(roots):
             if not (root/obligations.STORE).is_file(): continue
-            result['roots'] += 1
             try:
-                for key,value in obligations.alert_overdue(root,send,t).items(): result[key] += value
+                if not (obligations.config_repo(root) or obligations.receiver_profile(root) in mine):
+                    result['others'] += 1
+                    continue
+                result['roots'] += 1
+                for key,value in obligations.alert_overdue(root,out,t,mine).items(): result[key] += value
             except (Exception,SystemExit) as error:  # agent_roles ends with SystemExit; one project never stops the rest
                 result['unknown'] += 1
                 result.setdefault('reasons',[]).append(f'{root.name}: {failure(error)}')
+        if went:
+            import orchestrator_log
+            orchestrator_log.signal('obligation-lists',sent=len(went),crossed=went.count(False))
         return result
 
 

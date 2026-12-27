@@ -280,6 +280,20 @@ def own_chats():
     return (Path(own) if own and home in Path(own).parents else home / ".claude") / "projects"
 
 
+def login_profiles(ident=None):
+    """The profiles whose Claude login this process runs on."""
+    place = lambda home: os.path.realpath(os.path.expanduser(home or '~/.claude'))  # noqa: E731
+    return {p for p in profiles(ident) if place(login_home(p, 'claude', ident)) == place(os.environ.get('CLAUDE_CONFIG_DIR'))}
+
+
+def pass_profiles(ident=None):
+    """The profiles a background pass may write for: those of the chat that started it, as its terminal is the sender. A Codex chat, whose
+    login the profiles share, and a timer without a terminal act for the folder they stand in."""
+    if os.environ.get('HC_TERMINAL_ID') and not (os.environ.get('CODEX_THREAD_ID') or os.environ.get('CODEX_SESSION_ID')):
+        return login_profiles(ident)
+    return {profile_of(origin(os.getcwd()), os.getcwd(), ident)}
+
+
 def claude_homes(ident=None):
     """Every profile's own Claude login folder, written from '~' when under this home, so another machine expands its
     own. A session's records live only in the folder of the login it runs on."""

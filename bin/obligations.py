@@ -3118,17 +3118,19 @@ def waits_for_his_answer(row):
     return owner_kind(row.get('owner')) == 'simon' or bool(HIS_ANSWER.search(row.get('next') or ''))
 
 
-def alert_overdue(root, send, now=None):
-    """One summary for each session a project's rows go to: the Sub-orchestrator whose area holds a row, else the
-    Orchestrator of the profile of the chat it came from, else the root's own (bin/agent_roles.py home). A row an area
-    was told and left unchanged for agent_roles.SILENT_S goes to the Orchestrator. It tells what is new or changed: his asks first, and one of his is receipted only when
-    a delivered summary named it, in the same journal. `open --all` keeps every row.
-    An Orchestrator's list waits for a window (quiet_hours); one of his asks that was dropped and a row with a live risk go at once, and
-    what waits for his answer stays off while he sleeps. What is held has no receipt, so the next list counts it. Leads get theirs as before.
-    send(root, text[, profile]) answers True (delivered), False (nothing was typed) or anything else (it may have gone out)."""
-    now = _now(now)
-    out = dict(due=0,sent=0,waiting=0,unknown=0,messages=0,attempts=0,held=0,settled=0,typed=0)
-    selected, steps = [], 0
+def receiver_profile(root, target=''):
+    """The profile of whoever hears a list for `target`, as alert_overdue names it."""
+    if str(target or '').startswith(AREA_TARGET):
+        return target[len(AREA_TARGET):].split(':', 1)[0]
+    if target and target not in (CONFIG_CONTACT, AFTER_MERGE_OWNER):
+        return target
+    import agent_roles
+    return agent_roles.profile_here(str(root))[0]
+
+
+def _own_steps(root, send, now, out):
+    """What a pass does for a ledger of its own profile before it reads the rows. How many steps after a merge it told of."""
+    steps = 0
     try:
         take_in(root)
     except OSError:  # its files stay for the next pass
@@ -3152,17 +3154,36 @@ def alert_overdue(root, send, now=None):
         out['sent'] += steps; out['messages'] += bool(steps)
     except (OSError, RuntimeError, ValueError, KeyError, SystemExit, subprocess.SubprocessError):  # tried again on the next pass
         out['unknown'] += 1
+    return steps
+
+
+def alert_overdue(root, send, now=None, mine=None):
+    """One summary for each session a project's rows go to: the Sub-orchestrator whose area holds a row, else the
+    Orchestrator of the profile of the chat it came from, else the root's own (bin/agent_roles.py home). A row an area
+    was told and left unchanged for agent_roles.SILENT_S goes to the Orchestrator. It tells what is new or changed: his asks first, and one of his is receipted only when
+    a delivered summary named it, in the same journal. `open --all` keeps every row.
+    An Orchestrator's list waits for a window (quiet_hours); one of his asks that was dropped and a row with a live risk go at once, and
+    what waits for his answer stays off while he sleeps. What is held has no receipt, so the next list counts it. Leads get theirs as before.
+    send(root, text[, profile]) answers True (delivered), False (nothing was typed) or anything else (it may have gone out).
+    `mine` names the profiles this pass may write for (bin/supervisor.py overdue_pass), None for all: what another one hears is left as it
+    is, with no receipt, for a pass of that profile, and the ledger's own upkeep is left to the profile it belongs to."""
+    now = _now(now)
+    out = dict(due=0,sent=0,waiting=0,unknown=0,messages=0,attempts=0,held=0,settled=0,typed=0)
+    heard = lambda target='': mine is None or receiver_profile(root,target) in mine  # noqa: E731
+    selected, steps, own_pass = [], 0, heard()
+    if own_pass:
+        steps = _own_steps(root, send, now, out)
     rows = held_rows(root, now)
     import agent_roles
     live = agent_roles.area_seats(me='')  # for every area, whichever session's pass this is
-    if live and rehome(root, rows, live, now):
+    if own_pass and live and rehome(root, rows, live, now):
         rows = held_rows(root, now)
     # Results past their date: one list a day for each lead, never a message per row. A row whose lead got no list is told by itself.
     listed, on_list = set(), set()
     if config_repo(root):
         import outcome_verification
         try:
-            lists, listed, on_list = outcome_verification.daily_list(root, send, now, live)
+            lists, listed, on_list = outcome_verification.daily_list(root, send, now, live, heard=heard if mine is not None else None)
             out['sent'] += lists; out['messages'] += lists
         except (OSError, RuntimeError, ValueError, KeyError, SystemExit, subprocess.SubprocessError):  # tried again on the next pass
             out['unknown'] += 1
@@ -3236,12 +3257,13 @@ def alert_overdue(root, send, now=None):
         if r.get('t') == 'overdue-alert':
             attempted[r.get('to','')] = max(attempted.get(r.get('to',''),0),r.get('ts',0))
             unconfirmed[r.get('to','')] = bool(r.get('unconfirmed'))
-    told = _confirm_alerts(root,send,now,out)
+    told = _confirm_alerts(root,send,now,out,heard)
     # Whoever got a message in this pass gets the rest in the next one.
     busy = {t for t in groups if t in listed or t == '' and out['typed'] or steps and t.endswith(':' + AFTER_MERGE_AREA)}
     groups = {target:kept for target,items in groups.items() if (kept := [i for i in items if told.get(i[0]['id']) != i[1]])}
     quiet = quiet_hours(root, now)
     for target, items in sorted(groups.items()):
+        if not heard(target): continue
         last = attempted.get(target,float('-inf'))
         gap = 0 <= now-last < ALERT_GAP_S
         if quiet and target != CONFIG_CONTACT and not target.startswith(AREA_TARGET):
@@ -3314,7 +3336,7 @@ def typed_daily(root, send, now=None):
     return count if got is True else 0
 
 
-def _confirm_alerts(root, send, now, out):
+def _confirm_alerts(root, send, now, out, heard=lambda target: True):
     """{row: version} of the typed but unconfirmed summaries the receiver turned out to have. The same text sent again only
     looks at its native receipt, so nothing is typed twice; one still unconfirmed after the gap counts as not delivered and
     its rows go into the next summary."""
@@ -3324,7 +3346,7 @@ def _confirm_alerts(root, send, now, out):
             waits.pop(r.get('to',''),None)
             if r.get('unconfirmed'): waits[r.get('to','')] = r
     for target,r in waits.items():
-        if now-r['ts'] >= ALERT_GAP_S: continue
+        if now-r['ts'] >= ALERT_GAP_S or not heard(target): continue
         try: got = send(root,r['unconfirmed'],*([target] if target else []))
         except (OSError,RuntimeError,ValueError,SystemExit,subprocess.SubprocessError): got = False
         if got == 'pending': continue

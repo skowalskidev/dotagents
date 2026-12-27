@@ -723,8 +723,7 @@ def asker():
     """The profiles whose Claude login runs this command; none outside a Claude chat, so a quote is never shown to another login."""
     if os.environ.get("CLAUDECODE") != "1":
         return set()
-    place = lambda home: os.path.realpath(os.path.expanduser(home or "~/.claude"))  # noqa: E731
-    return {p for p in boundaries.profiles() if place(boundaries.login_home(p, "claude")) == place(os.environ.get("CLAUDE_CONFIG_DIR"))}
+    return boundaries.login_profiles()
 
 
 def report(days=WINDOW_DAYS, question="", now=None):

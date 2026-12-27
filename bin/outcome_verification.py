@@ -610,11 +610,12 @@ def lead_of(row, live, profile, config):
     return change, f"{obligations.AREA_TARGET}{profile}:{seat['area']}" if seat else ''
 
 
-def daily_list(home, send, now, live=None, profile_here=None):
+def daily_list(home, send, now, live=None, profile_here=None, heard=None):
     """Once a day, one list for each lead: its rows past their date, to be closed or dated there. Receipts stand in the config's
     own journal; a list that is typed but not confirmed is looked up by the same text, never typed twice.
     send(root, text[, target]) as in bin/obligations.py alert_overdue. (lists delivered, targets written to, the rows whose
-    lead has a delivered list of the last day: only they need no alert of their own)."""
+    lead has a delivered list of the last day: only they need no alert of their own). `heard(profile)` says whether this pass may write
+    for that profile; the list of another one waits for a pass of its own, and its rows get no alert here."""
     import agent_roles
     import obligations
     from config_events import scrub
@@ -650,6 +651,9 @@ def daily_list(home, send, now, live=None, profile_here=None):
         if r.get('t') == 'outcome-list':
             receipts[r['to']] = r
     for key, (root, target, items) in sorted(groups.items()):
+        if heard and not heard(obligations.receiver_profile(home, target) if target else key):
+            covered |= {r['id'] for r in items}
+            continue
         last = receipts.get(key)
         if last and now-last['ts'] < DAY_S:
             if not last.get('unconfirmed'):
