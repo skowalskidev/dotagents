@@ -247,6 +247,8 @@ def main() -> int:
     run_case("--once all green exits 0 on a single read",
              {"pr": [pr(green), pr([check("test", conclusion="FAILURE")])], "runs": [runs("completed")]},
              ["--once"], 0, "PASSED")
+    run_case('a skipped job beside green ones is named as not run',
+             {'pr': [pr([*green, check('mobile tests', conclusion='SKIPPED')])], 'runs': [runs('completed')]}, ['--once'], 0, 'skipped, so NOT run: ')
     metadata = [check('PR metadata'), check('preflight', conclusion='SKIPPED'), check('tests', conclusion='SKIPPED')]
     run_case('draft metadata success with skipped validation is not CI proof',
              {'pr': [pr(metadata)], 'runs': [runs('completed')]}, ['--once'], 6, 'executed validation')

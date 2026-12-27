@@ -1531,6 +1531,9 @@ failed on its i18n coverage script, and for fix workers' pushes that ran a repo-
 skipped the scripts group, so CI failed on the PR's own duplicate test and a migration's reset scan).
 **DO count a test file that timed out as not run: name it, and get its result before the push.** DON'T push on top of it.
 TEST: every timed-out file in the record has a later result. Source: 2026-12-23, one timed-out file hid 12 CI failures.
+**DO start tests by hand on a server under its lease, one run at a time:** `local-capacity.py run --owner <session-id> -- <cmd>` there. A red
+that names a time limit counts after a second run on a calm machine. TEST: the run's log names its lease. Source: 2026-12-24, several runs
+at once drove a server to load 59 and turned time limits red.
 
 **DO run the project's full verification as the gate list on a repo with no CI workflow** (no
 `.github/workflows/*.yml`; `bin/ci-gate-list.py` exits 1): every check the project's `CLAUDE.md`,

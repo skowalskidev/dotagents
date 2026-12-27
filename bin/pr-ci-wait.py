@@ -342,7 +342,8 @@ def read_once_verdict(sha: str, checks: list, missing: list, pending: bool) -> i
         print("PENDING " + summary(sha, checks)
               + (f"; required check not seen: {', '.join(missing)}" if missing else ""))
         return EXIT_PENDING
-    print("PASSED " + summary(sha, checks))
+    unrun = sorted(check_name(c) for c in checks if check_state(c) == "SKIPPED" and not metadata_only(c))
+    print("PASSED " + summary(sha, checks) + (f"; skipped, so NOT run: {', '.join(unrun)}" if unrun else ""))
     note_ci_time(sha, checks)
     return EXIT_OK
 

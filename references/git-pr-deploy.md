@@ -253,6 +253,8 @@ its code checks ran. Use `pr-ci-wait.py --sha <head>` and name required validati
 The default rejects known PR-metadata-only and all-skipped/neutral results; arbitrary job names
 cannot establish full verification scope. Its output names the successful checks it observed.
 Keep the exact-head tiered ship gate before READY; an empty or metadata-only run never creates PASS.
+**DO read a job named after `skipped, so NOT run` as missing proof when it holds this PR's own tests:** name it with `--require`
+and get its result. Source: 2026-12-22, a head with a skipped and a failed workflow passed as green.
 TEST: `bin/pr-ci-wait.test.py` rejects metadata success beside skipped tests, while successful
 required checks, unchanged draft development and no-workflow local gate lists retain their paths.
 
