@@ -24,6 +24,15 @@ spec = importlib.util.spec_from_file_location("ask_audit", HERE / "ask_audit.py"
 aa = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(aa)
 
+
+
+def setUpModule():
+    """No run of these tests writes its made-up counts into the machine's own signals."""
+    folder = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(folder.cleanup)
+    os.environ["AGENT_ORCHESTRATOR_LOG"] = folder.name + "/log.jsonl"
+
+
 T = 1_800_000_000.0     # when he typed; proof lies before or after it
 NOW = T + 6 * 3600
 
@@ -750,17 +759,19 @@ class WorkUnderOtherWords(unittest.TestCase):
     def test_two_answers_settle_what_the_first_look_called_open(self):
         """28 Dec 2026: one of nine answers took a program that quotes his words for all he had asked."""
         for later, state in ((["done", "missing"], "missing"), (["done", "done"], "done"), (["done", None], "missing"), (["running"], "running")):
-            answers, calls = iter(["missing", *later]), []
+            answers, calls, prompts = iter(["missing", *later]), [], []
 
             def model(system, prompt, tier):
                 if system is aa.LIST_RULES:
                     return {"asks": [{**ask(self.QUOTE), "about": "config"}]}, {"tokens": 1}
                 calls.append(1)
+                prompts.append(prompt)
                 said_now = next(answers, None)
                 return ({"verdicts": [{"id": "a1", "state": said_now, "proof": [self.PASSAGE["id"]], "why": "x"}]} if said_now else None), {"tokens": 1}
             work = {"id": "WORKER w1", "kind": "worker", "state": "working", "t": T + 100, "text": "calendar export button"}
             got = aa.audit(said(self.SAID), [self.PASSAGE, work], NOW, model)[0][0]
             self.assertEqual(got["state"] if state != "running" else got["said"], state, later)
+            self.assertEqual([aa.PARTS_RULE in p for p in prompts[:3]], [False, False, True][:len(prompts)], "the last question is which thing has no proof")
             if state == "running":
                 self.assertEqual(len(calls), 2, "only what would settle the ask is asked once more")
 

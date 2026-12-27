@@ -157,6 +157,8 @@ Answer with one JSON object: {"asks": [{"from": "m1", "quote": "his exact words,
 MORE_RULES = LIST_RULES + """
 Under each message stand the asks already listed for it. Return only asks that are NOT covered there yet, in the same form; when none is missing, give the message id under "nothing"."""
 
+PARTS_RULE = ("Check that reader: go through each thing that ASK and HIS WORDS name, one by one. The state holds only when the passages shown do or "
+              "order every one of them; when one has no passage, the ask is missing: name that one.")
 JUDGE_RULES = """You check whether each ask of one person was really met. For every ask you get his exact words and candidate proof found by a search; most candidates will not fit.
 States: "done" (built and live: a merged pull request, a commit on main, a row closed with evidence), "running" (an open pull request or a live worker does it now), "waiting" (a reply or row puts a question about this ask to him and he has not answered), "answered" (a question or a request to report, and a reply to him in the chat answers it, never only a file or an agent's report; or something that turned out impossible, and a reply told him so with the reason), "dropped" (his own later words cancel or replace it), "kept" (only for a hold or a standing rule: nothing shown breaks it), "landed" (all of it is built and live, and the only thing left is a later reading or real use that nobody can have yet), "missing" (none of these).
 When the next step is his answer to a question a reply put to him, use "waiting" even with an open pull request or a live worker, and name the question; when our own work comes first, use "running".
@@ -1498,13 +1500,15 @@ def judge(every, proof, until, model, meter, memory):
         a.update({k: kept[k] for k in ("state", "proof", "why", "said", "step") if k in kept})
         meter["kept"] += 1
 
+    settled_by = {}
+
     def show(a):
         lines = [f"=== {a['id']} | {a['type']} | {local(a['t'])} ===\nHIS WORDS: {a['quote']}\nASK: {a['ask']}"]
         end = span_end(a)
         if end:
             lines.append(f"NAMED TIME: his words hold until {local(end)}, which is {'past' if until > end else 'still to come'}.")
         return "\n".join(lines + [f"- {d['id']} | {d['state']}{' BEFORE this message' if d['state'] in LANDED and d['t'] <= a['t'] else ''} | {local(d['t'])} | {' '.join(d['text'].split())[:d.get('room', ROOM)]}" for d in found[a["id"]]]
-                         + [x for x in [left_out.get(a["id"])] if x])
+                         + [x for x in [left_out.get(a["id"]), settled_by.get(a["id"])] if x])
     made = sorted((d for d in proof.docs.values() if d["kind"] == "pr"), key=lambda d: d["made"])
 
     def titles(group):
@@ -1579,6 +1583,8 @@ def judge(every, proof, until, model, meter, memory):
     # quotes his words for all he had asked. Two answers have to settle it; without a second answer it is judged again next time.
     turned = [a for a in short_of if verdicts.get(a["id"]) and decide(a)[4] in (*SETTLED, "kept", "landed")]
     for a in turned:
+        v, named, _, _, state = decide(a)
+        settled_by[a["id"]] = f"CALLED {state} by another reader on {', '.join(d['id'] for d in named[:4]) or 'no proof'}: \"{str(v.get('why') or '')[:300]}\" " + PARTS_RULE
         del verdicts[a["id"]]
     once_more(turned)
     for a in asks:
