@@ -107,14 +107,14 @@ HELD = {}  # the pasted key of this sitting and what became of the rules; never 
 
 
 def tailnet(method, path, body=None, **headers):
-    """One call to Tailscale with the pasted key: (status, answer)."""
+    """One call to Tailscale with the pasted key: (status, answer, its mark)."""
     ask = urllib.request.Request(TAILNET + path, method=method, data=None if body is None else body.encode(),
                                  headers={"Authorization": f"Bearer {HELD['key']}", "Accept": "application/json", "Content-Type": "application/json", **headers})
     try:
         with urllib.request.urlopen(ask, timeout=30) as answer:
-            return answer.status, json.loads(answer.read() or b"null")
+            return answer.status, json.loads(answer.read() or b"null"), answer.headers.get("ETag") or ""
     except urllib.error.HTTPError as why:
-        return why.code, None
+        return why.code, None, ""
 
 
 def tailnet_key():
@@ -124,7 +124,7 @@ def tailnet_key():
         print("Your part, once for all steps of Tailscale:\n"
               "  1. On the page that opens: Generate access token, 1 day, copy it.\n"
               f"  2. Paste it here. Enter alone skips.\n{KEYS_PAGE}\n"
-              "It is used for these steps, not saved, and ends by itself.")
+              "It is used for these steps, not saved, and deletes itself at the end.")
         webbrowser.open(KEYS_PAGE)
     while not HELD.get("works"):
         HELD["key"] = HELD.get("key") and getpass.getpass("Paste (it stays hidden): ").strip()
@@ -137,16 +137,39 @@ def tailnet_key():
     return True
 
 
+def own_rules(have):
+    """The parts of the policy that the human wrote. Tailscale's own text is known by what it says: its mark `ts-default` was
+    refused for a text nobody had changed (27 Dec 2026)."""
+    ours, open_to_all = json.loads(RULES), ([{"src": ["*"], "dst": ["*"], "ip": ["*"]}], [{"action": "accept", "src": ["*"], "dst": ["*:*"]}])
+    plain = {"grants": open_to_all, "acls": open_to_all, "ssh": [ours["ssh"]], "nodeAttrs": [ours["nodeAttrs"]]}
+    return [part for part, says in have.items() if says and says not in plain.get(part, ())]
+
+
 def rules_in():
-    """Puts the rules in, only over Tailscale's own untouched text; rules of the human's own are never replaced."""
+    """Puts the rules in, only over Tailscale's own text; rules of the human's own are never replaced."""
     if "rules" not in HELD:
-        code, _ = tailnet("POST", "/tailnet/-/acl", RULES, **{"If-Match": '"ts-default"'})
-        have = {} if code == 200 else tailnet("GET", "/tailnet/-/acl")[1] or {}
+        _, have, mark = tailnet("GET", "/tailnet/-/acl")
         ours = json.loads(RULES)
-        HELD["rules"] = code == 200 or not have.get("grants") and have.get("acls") == ours["acls"] and TAG in (have.get("tagOwners") or {})
-        if not HELD["rules"]:
-            print(f"Nothing was changed ({code}): there are rules of your own in Tailscale. No step for you, your agents put both together.")
+        HELD["rules"] = not have.get("grants") and have.get("acls") == ours["acls"] and TAG in (have.get("tagOwners") or {})
+        own = [] if HELD["rules"] else own_rules(have)
+        if own:
+            print(f"Nothing was changed: you have rules of your own in Tailscale ({', '.join(own)}). No step for you, your agents put both together.")
+        elif not HELD["rules"]:
+            code = tailnet("POST", "/tailnet/-/acl", RULES, **{"If-Match": mark})[0]  # the mark: a change made meanwhile is never lost
+            HELD["rules"] = code == 200
+            if code != 200:
+                print(f"Tailscale refused the rules ({code}). Nothing was changed.")
     return HELD["rules"]
+
+
+def forget_key():
+    """The pasted key deletes itself, so the sitting leaves nothing behind in Tailscale."""
+    if HELD.get("works"):
+        listed = (tailnet("GET", "/tailnet/-/keys")[1] or {}).get("keys") or []
+        own = [k["id"] for k in listed if f"-{k['id']}-" in HELD["key"]]
+        gone = len(own) == 1 and tailnet("DELETE", f"/tailnet/-/keys/{own[0]}")[0] == 200
+        print("The key of Tailscale deleted itself." if gone else "The key of Tailscale could not delete itself; it ends within a day.")
+    HELD.clear()
 
 
 def device(machine):
@@ -155,7 +178,7 @@ def device(machine):
 
 def stop_the_end(machine):
     if tailnet_key():
-        code, _ = tailnet("POST", f"/device/{device(machine)}/key", '{"keyExpiryDisabled": true}')
+        code = tailnet("POST", f"/device/{device(machine)}/key", '{"keyExpiryDisabled": true}')[0]
         settle(lambda: key_ends(machine)) if code == 200 else print(f"Tailscale refused it ({code}).")
 
 
@@ -189,7 +212,7 @@ def reaches_others(machine):
 def limit(machine):
     """Your own devices keep reaching everything. An agent machine reaches no other device; Tailscale's own SSH and public addresses end on it."""
     if tailnet_key() and rules_in():
-        code, _ = tailnet("POST", f"/device/{device(machine)}/tags", json.dumps({"tags": [TAG]}))
+        code = tailnet("POST", f"/device/{device(machine)}/tags", json.dumps({"tags": [TAG]}))[0]
         settle(lambda: reaches_others(machine)) if code == 200 else print(f"Tailscale refused it ({code}).")
 
 
@@ -340,14 +363,19 @@ def main(argv=None):
     print("Looking at every machine first. This takes up to a minute.", flush=True)
     if not args.check:
         left = [(name, test, do) for name, test, do in todo if missing(test)]
-        for n, (name, test, do) in enumerate(left, 1):
-            print(f"\n{n} of {len(left)}. {name}")
-            try:
-                do()
-            except Exception as failed:  # noqa: BLE001 - one step that breaks never ends the sitting
-                print(f"This step broke ({type(failed).__name__}: {str(failed)[:200]}); your agents repair it.")
-            why = missing(test)
-            print(f"Not done yet: {why}. Go on, and run this again later." if why else "Done.")
+        try:
+            for n, (name, test, do) in enumerate(left, 1):
+                print(f"\n{n} of {len(left)}. {name}")
+                try:
+                    do()
+                except Exception as failed:  # noqa: BLE001 - one step that breaks never ends the sitting
+                    print(f"This step broke ({type(failed).__name__}: {str(failed)[:200]}); your agents repair it.")
+                why = missing(test)
+                print(f"Not done yet: {why}. Go on, and run this again later." if why else "Done.")
+        finally:  # Ctrl+C too
+            why = missing(forget_key)
+            if why:
+                print("The key of Tailscale could not delete itself; it ends within a day.")
         print("\nThe check:")
     failed = 0
     for name, test, _ in todo:

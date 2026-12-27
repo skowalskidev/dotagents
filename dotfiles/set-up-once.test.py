@@ -167,36 +167,42 @@ class Sitting(unittest.TestCase):
     def test_one_pasted_key_does_every_step_of_the_tailnet(self):
         """27 Dec 2026: he stopped at a page of rules to copy into a file. One key is pasted, the rest is done here."""
         ours = json.loads(once.RULES)
+        plain = {**{k: ours[k] for k in ("ssh", "nodeAttrs")}, "grants": [{"src": ["*"], "dst": ["*"], "ip": ["*"]}]}  # the text of a tailnet nobody changed
+        old = {"acls": [{"action": "accept", "src": ["*"], "dst": ["*:*"]}], "ssh": [], "tagOwners": None}
         for keys, policy, sent, said in (
-                (["good"], None, ["/tailnet/-/acl", "/device/box-id/tags", "/device/box-id/key"], ""),
-                (["bad", "good"], None, ["/tailnet/-/acl", "/device/box-id/tags", "/device/box-id/key"], "did not take it (401)"),
-                (["good"], ours, ["/tailnet/-/acl", "/device/box-id/tags", "/device/box-id/key"], ""),  # in since an earlier sitting
-                (["good"], {**ours, "acls": [{"action": "accept", "src": ["me"], "dst": ["*:22"]}]}, ["/tailnet/-/acl", "/device/box-id/key"], "rules of your own"),
-                (["good"], {**ours, "grants": [{"src": ["*"], "dst": ["*"], "ip": ["*"]}]}, ["/tailnet/-/acl", "/device/box-id/key"], "rules of your own"),
-                ([""], None, [], "")):
+                (["good"], plain, ["/tailnet/-/acl", "/device/box-id/tags", "/device/box-id/key"], ""),
+                (["good"], old, ["/tailnet/-/acl", "/device/box-id/tags", "/device/box-id/key"], ""),
+                (["bad", "good"], plain, ["/tailnet/-/acl", "/device/box-id/tags", "/device/box-id/key"], "did not take it (401)"),
+                (["good"], ours, ["/device/box-id/tags", "/device/box-id/key"], ""),  # in since an earlier sitting
+                (["good"], {**ours, "acls": [{"action": "accept", "src": ["me"], "dst": ["*:22"]}]}, ["/device/box-id/key"], "rules of your own in Tailscale (tagOwners, acls)"),
+                (["good"], {**plain, "groups": {"group:a": ["me"]}}, ["/device/box-id/key"], "rules of your own in Tailscale (groups)"),
+                ([""], plain, [], "")):
             once.HELD.clear()
             calls = []
-            def answer(ask, timeout, policy=policy, calls=calls):
+            def answer(ask, timeout, policy=policy, calls=calls, gone=(gone := [])):
                 path = ask.full_url.removeprefix(once.TAILNET)
-                if ask.headers["Authorization"] != "Bearer good":
+                if ask.headers["Authorization"] != "Bearer tskey-api-k1-good":
                     raise once.urllib.error.HTTPError(ask.full_url, 401, "", {}, None)
                 if ask.get_method() == "GET":
-                    return self.reply(policy or {})
+                    return self.reply({"keys": [{"id": "k1"}, {"id": "k2"}]} if path.endswith("/keys") else policy)
+                if ask.get_method() == "DELETE":
+                    gone.append(path)
+                    return self.reply({})
                 calls.append((path, json.loads(ask.data)))
                 if path.endswith("/acl"):
-                    self.assertEqual(ask.headers["If-match"], '"ts-default"')
-                    if policy:
-                        raise once.urllib.error.HTTPError(ask.full_url, 412, "", {}, None)
+                    self.assertEqual(ask.headers["If-match"], "mark")
                 return self.reply({})
-            with mock.patch.object(once.getpass, "getpass", side_effect=keys) as asked, mock.patch.object(once.urllib.request, "urlopen", side_effect=answer), \
+            with mock.patch.object(once.getpass, "getpass", side_effect=[k and f"tskey-api-k1-{k}" for k in keys]) as asked, mock.patch.object(once.urllib.request, "urlopen", side_effect=answer), \
                     mock.patch.object(once, "device", return_value="box-id"), mock.patch.object(once, "settle"), \
                     mock.patch.object(once.webbrowser, "open") as page, contextlib.redirect_stdout(io.StringIO()) as out:
                 once.limit(BOX)
                 self.real_stop(BOX)
+                once.forget_key()
+            self.assertEqual((gone, once.HELD), (["/tailnet/-/keys/k1"] * (keys != [""]), {}))
             self.assertEqual(([p for p, _ in calls], asked.call_count, [c[0][0] for c in page.call_args_list]), (sent, len(keys), [once.KEYS_PAGE]), out.getvalue())
             self.assertIn(said, out.getvalue())
-            self.assertNotIn("good", out.getvalue())
-            self.assertEqual([b for p, b in calls if p.endswith("/tags")], [{"tags": [once.TAG]}] * (len(sent) == 3))
+            self.assertNotIn("k1-", out.getvalue())
+            self.assertEqual([b for p, b in calls if p.endswith("/tags")], [{"tags": [once.TAG]}] * ("/device/box-id/tags" in sent))
             self.assertEqual([b for p, b in calls if p.endswith("/key")], [{"keyExpiryDisabled": True}] * bool(sent))
         seen = iter(["not yet", "not yet", ""])
         with mock.patch.object(once.time, "sleep") as slept:
@@ -207,7 +213,7 @@ class Sitting(unittest.TestCase):
 
     @staticmethod
     def reply(value):
-        return contextlib.nullcontext(mock.Mock(status=200, read=lambda: json.dumps(value).encode()))
+        return contextlib.nullcontext(mock.Mock(status=200, headers={"ETag": "mark"}, read=lambda: json.dumps(value).encode()))
 
     def test_every_device_that_is_on_is_tried_by_its_address(self):
         phone = {"HostName": "localhost", "TailscaleIPs": ["100.2.2.2"], "Online": True, "DNSName": "phone.x.ts.net."}
