@@ -5745,6 +5745,35 @@ RESEND = (" Simon has already seen this reply: send only the line that changes o
           "whole reply again.")
 
 
+ALL_FINISHED = re.compile(r"\b(?:you can archive this session|(?:everything|all (?:of )?(?:the |your )?(?:config )?(?:work|asks|points|fixes))(?: here| else)? "
+                          r"(?:is|are) (?:now |all )?(?:done|finished|complete)|nothing (?:is |else is )?(?:left )?open)\b", re.I)
+FINISH_TIME = re.compile(r"\b(?:finish\w*|all done|done|estimate|eta)\b[^.!?\n]{0,50}\b(?:midnight|\d{1,2}:\d\d)\b", re.I)
+NOT_A_CLAIM = re.compile(r"\b(?:not|never|when|once|until|after|before|if|unless|except|but|would|will)\b|n['’]t\b|\?", re.I)
+
+
+def finish_claim(root, sid, said):
+    """(what holds the turn, what the next prompt says). Simon, 27 Dec 2026: "the future will be done by design". On that day a finish time
+    of 00:30 had left out his older asks, since it came from a list and not from the open rows. A reply that says all is finished while an
+    ask of his is open here is held once; a finish time gets the count of the asks it has to cover."""
+    if not sid or os.environ.get('AGENT_DELEGATED_WORKER') == '1':
+        return '', ''
+    plain = re.sub(r"```.*?```|`[^`]*`|\"[^\"\n]*\"|“[^”\n]*”|^>.*$", ' ', said or '', flags=re.S | re.M)
+    claims = [s for s in re.split(r"(?<=[.!?])\s+|\n", plain) if ALL_FINISHED.search(s) and not NOT_A_CLAIM.search(s)]
+    if not (claims or FINISH_TIME.search(plain)):
+        return '', ''
+    mine = sorted((r for r in held_rows(root, _now()) if r['state'] in ('open', 'blocked') and isinstance(r.get('source_message'), dict)
+                   and (r.get('session') == sid or owner_kind(r.get('owner')) == 'self')), key=lambda r: r['source_message'].get('at') or 0)
+    late = [r for r in mine if r['state'] == 'open']
+    if not mine or claims and not late:
+        return '', ''
+    shown = '; '.join(f"{r['id']} ({time.strftime('%d %b', time.localtime(r['source_message'].get('at') or 0))}) {str(r.get('item'))[:70]}" for r in (late or mine)[:3])
+    if claims:
+        return (f"Your reply says that all is finished, and {len(late)} of his asks are open here, the oldest: {shown}. Close each one with its "
+                "proof (obligations.py close <id> --evidence ... --shows ...), or say in one line what stays open and until when."), ''
+    return '', (f"The finish time you gave has to cover {len(late)} open asks of his here and {len(mine) - len(late)} that wait for a date, the oldest: {shown}. "
+                "If it left one out, give him the corrected time first.")
+
+
 def stop_block(reason, shape='', payload=None):
     """One held turn. It carries the reply-shape reason too (one per turn), else asks for the change alone."""
     from prompt_hook import stop_feedback
@@ -5787,7 +5816,13 @@ def hook(payload):
             pass
         if hold and not payload.get('stop_hook_active'):
             return stop_block(blocked, shape, payload)
-        quiet_note([too_long, repeated_ask_reason(said, payload), promise_note(root, sid, said), blocked], payload)
+        try:
+            unfinished, covers = finish_claim(root, sid, said)
+        except (OSError, ValueError, KeyError, StoreContention):
+            unfinished = covers = ''  # a busy store never holds a turn
+        if unfinished and not payload.get('stop_hook_active'):
+            return stop_block(unfinished, shape, payload)
+        quiet_note([too_long, repeated_ask_reason(said, payload), promise_note(root, sid, said), blocked, covers or unfinished], payload)
         problem = outcome_verification.stop_problem(root,sid,said,payload.get('stop_hook_active',False),
                                                      payload.get('transcript_path') or '')
         if problem:

@@ -638,7 +638,7 @@ def part_key(profile):
     remember(profile, listed)
     if not tried:
         raise Skip("this key may not list the account's projects, and no earlier one did here")
-    expect(not more, f"the key here opens {len(more)} other projects of the account: make a token for the config's project alone at {TOKENS} "
+    expect(not more, f"the key here opens {len(more)} other projects of the account: make a token named dotagents-config-{profile} for the config's project alone at {TOKENS} "
                      f"(references/config-database.md), then config_db_setup.py key {profile}")
 
 

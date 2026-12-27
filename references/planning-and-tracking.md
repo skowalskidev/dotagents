@@ -679,6 +679,10 @@ Mission-level trade-offs: `references/config-writing-standard.md` § Missions.
 
 Owned by `rules/communication.md` § Close the session. Detail:
 
+- **DO take a finish time and "all is done" from the open rows of the database, never from a list in a file.** `obligations.py`
+  holds a reply that says all is finished while an ask of his is open there, and hands you the count a finish time has to cover.
+  Simon's words, 2026-12-27, for references/planning-and-tracking.md: "this is the last time and then the future will be done by design".
+  WHY: that day a finish time had left out his older asks, because the list it came from did not hold them.
 - **Close what the session made before the archive line:** its merged branch (detach its own worktree,
   then `git branch -d`), and any tag, remote or remote branch that has served its purpose. The worktree
   itself goes when Simon archives the session. Check whether the session’s branch has merged and still exists. In each project repo the session pushed to, run

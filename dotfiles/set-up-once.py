@@ -122,7 +122,7 @@ def tailnet_key():
     if "key" not in HELD:
         HELD["key"] = "not asked yet"  # an empty one was skipped and is not asked for again
         print("Your part, once for all steps of Tailscale:\n"
-              "  1. On the page that opens: Generate access token, 1 day, copy it.\n"
+              "  1. On the page that opens: Generate access token, description dotagents-set-up, 1 day, copy it.\n"
               f"  2. Paste it here. Enter alone skips.\n{KEYS_PAGE}\n"
               "It is used for these steps, not saved, and deletes itself at the end.")
         webbrowser.open(KEYS_PAGE)
@@ -237,7 +237,7 @@ def project_name(profile):
 
 def narrow_key(profile):
     print(f"Your part, in the Chrome window where you use Supabase for {profile}:\n"
-          f"  1. Open {database.TOKENS} and make a new token with the longest life.\n"
+          f"  1. Open {database.TOKENS} and make a new token named dotagents-config-{profile}, with the longest life.\n"
           f"  2. Give it one project alone: {project_name(profile)}\n"
           "  3. Read and write: Project settings, Database, Database config. Read: Connection pooling.\n"
           "  4. Copy it and paste it here.")

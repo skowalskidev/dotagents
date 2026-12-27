@@ -3504,6 +3504,22 @@ def promise_records_contract():
         got = read(text, 6 * H)
         check(got[0][1] == {} and ob.unregistered_promises(fresh(), text, at - 60) == [], f'news of the next hour is no record, and nobody is asked for one: {text} {got}')
 
+    # a reply that says all is finished is held while an ask of his is open here (Simon, 27 Dec 2026: "the future will be done by design")
+    root, done = fresh(), "You can archive this session: everything here is done."
+    check(ob.finish_claim(root, 's1', done) == ('', ''), 'no open ask, no hold')
+    ask = dict(t='open', source='request', session='s1', owner='t9', next='do it', source_message=dict(session='s1', at=at - 9 * 86400))
+    ob.store_add(root, dict(ask, id='work-ask-1', ts=at, item='make the token names the same everywhere'))
+    hold, note = ob.finish_claim(root, 's1', done)
+    check('1 of his asks are open' in hold and 'work-ask-1' in hold and not note, f'held, with the ask named: {hold}')
+    for text in ('All config work is not done yet.', 'Once all the work is done I will tell you.', 'He wrote "everything is done" there.', 'The export is done.', 'Is everything done?'):
+        check(ob.finish_claim(root, 's1', text)[0] == '', f'no claim that all is finished: {text}')
+    check('1 open asks' in ob.finish_claim(root, 's1', 'The new finish is about 23:30.')[1], 'a finish time gets the count it must cover')
+    check(ob.finish_claim(root, 's2', done) == ('', ''), "another chat's asks hold nobody")
+    with patch.dict(os.environ, AGENT_DELEGATED_WORKER='1'):
+        check(ob.finish_claim(root, 's1', done) == ('', ''), "a worker's report is its parent's")
+    ob.store_add(root, dict(t='block', id='work-ask-1', ts=at + 1, evidence='waits for the reading of 3 Jan', next_check_at=at + 7 * 86400))
+    check(ob.finish_claim(root, 's1', done)[0] == '', 'an ask that waits for a named date holds nothing')
+
     root = fresh()
     said = "The export is live. I'll re-read the export numbers at 17:00 UTC."
     with patch.dict(os.environ, AGENT_DELEGATED_WORKER='1'):
