@@ -92,6 +92,7 @@ RUN = 6                     # words of his message in a row that a passage or co
 LOOK = {"live": 4, "commit": 4, "pr": 3, "reply": 3, "his": 2}  # what the second look adds to an ask still open, by kind
 # What the config says in words: its rules, references, skills, worker pages and what a program says about itself. No tests.
 SPOKEN = re.compile(r"\A(?:CLAUDE|KPIS|AGENTS)\.md\Z|\A(?:rules|references|skills/sk|worker-pages)/.+\.md\Z|\A(?:bin|hooks)/[^.]+(?:\.py|\.sh)?\Z")
+RESEND_S = 900              # the same message again within this is one he sent twice
 TITLES = 150                # pull requests made after the ask, shown by title: a search by words misses some
 AT_ONCE = 4                 # model calls at a time
 STALE_S = 24 * 3600         # work with no sign of life for a day is not running
@@ -1165,9 +1166,14 @@ def list_asks(said, model, meter, memory):
         kept["root"] = by_id[i].get("origin_root") or ""  # says whose database it goes to (bin/item_sync.py)
         if not kept["version"] and len(by_id[i]["text"]) <= LONG:
             kept["version"] = version
-    asks = [{**a, "t": m["t"], "sid": m["sid"], "from": m["id"], "key": digest(key[m["id"]], flat(a["quote"])),
-             "originals": originals(m["text"]), "origin_root": m.get("origin_root")}
-            for m in said if m["id"] in listed for a in listed[m["id"]]["asks"]]
+    asks, last = [], {}  # last: (message, ask) -> when; a message he sent twice holds each of its asks once
+    for m in said:
+        for a in listed.get(m["id"], {}).get("asks", ()):
+            twin = flat(m["text"]), flat(a["quote"])
+            if not (twin in last and 0 < m["t"] - last[twin] <= RESEND_S):
+                last[twin] = m["t"]
+                asks.append({**a, "t": m["t"], "sid": m["sid"], "from": m["id"], "key": digest(key[m["id"]], flat(a["quote"])),
+                             "originals": originals(m["text"]), "origin_root": m.get("origin_root")})
     return [{"id": f"a{n}", **a} for n, a in enumerate(asks, 1)], [m["id"] for m in said if m["id"] not in listed]
 
 

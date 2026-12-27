@@ -810,6 +810,19 @@ class AHoldForANamedTime(unittest.TestCase):
         self.assertEqual(self.state("kept", T + 10 * aa.DAY, "no merges today for the export", docs=[pr(7, "merged")]), "missing")
 
 
+class AMessageSentTwice(unittest.TestCase):
+    def test_each_of_its_asks_counts_once_and_a_later_repeat_counts_again(self):
+        text = "please add the calendar export button"
+        def asks_at(gap):
+            messages = [{"id": "m1", "t": T, "sid": "chat", "text": text}, {"id": "m2", "t": T + gap, "sid": "chat", "text": text}]
+            def model(system, prompt, tier):
+                if system is aa.LIST_RULES:
+                    return {"asks": [ask(), {**ask(), "from": "m2"}]}, {"tokens": 1}
+                return {"verdicts": []}, {"tokens": 1}
+            return len(aa.audit(messages, [], NOW, model)[0])
+        self.assertEqual((asks_at(30), asks_at(aa.DAY / 2)), (1, 2))
+
+
 class EveryLoginsConfigChats(unittest.TestCase):
     def test_a_config_chat_of_another_login_is_read_and_its_project_chats_are_not(self):
         import datetime
