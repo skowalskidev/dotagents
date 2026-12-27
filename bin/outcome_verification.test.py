@@ -431,6 +431,24 @@ class Outcomes(unittest.TestCase):
             outcome.scan_acceptance(now=9000)
         self.assertEqual(outcome.read()[bad]['state'],'reopened')
 
+    def test_a_failure_from_before_a_judgement_never_undoes_it(self):
+        """28 Dec 2026: two rows judged on 27 Dec were to open again a day later on the failure they had been judged on."""
+        with mock.patch.object(outcome,'own_misses'):
+            replaced,holds=self.armed(self.REVERT),self.armed(self.REVERT,'b'*40)
+            self.native(dict(t='post-merge-suite',epoch=1500,result='fail'))
+            outcome.scan_acceptance(now=4700)
+            self.assertEqual({outcome.read()[i]['state'] for i in (replaced,holds)},{'reopened'})
+            with outcome.transaction() as data:
+                for ident,result in ((replaced,'superseded'),(holds,'holds')):
+                    data[ident]['history'].append(dict(result=result,at=5000,judged=True))
+                    data[ident].update(state='observed',observed_at=5000)
+            outcome.scan_acceptance(now=200000)
+            self.assertEqual({outcome.read()[i]['state'] for i in (replaced,holds)},{'observed'},'old failure, old deadline')
+            self.native(dict(t='post-merge-suite',epoch=210000,result='fail'))
+            outcome.scan_acceptance(now=300000)
+        rows=outcome.read()
+        self.assertEqual((rows[replaced]['state'],rows[holds]['state']),('observed','reopened'),'only a new failure opens the one that holds')
+
     def test_a_reader_that_is_behind_reads_on_and_never_counts_as_a_miss(self):
         self.native(dict(t='x',epoch=1))
         ident=self.armed(self.REVERT)

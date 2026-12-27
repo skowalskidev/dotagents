@@ -1026,6 +1026,12 @@ def scan_criterion(criterion, at, *, deadline, max_bytes=64*1024*1024):
     criterion['read_state'] = BEHIND if more else last or 'expected a complete live record'
 
 
+def judged(row):
+    """The judgement a closed row stands on, or {}: a row opened again or reset since then stands on none."""
+    last = next((h for h in reversed(row.get('history', [])) if h.get('result') not in ('pass', 'fail', 'unknown')), {})
+    return last if row.get('state') == 'observed' and last.get('judged') else {}
+
+
 def scan_acceptance(now=None, budget_s=1):
     """Run due checks fairly under a time budget. Retry unknown reads at the declared cadence."""
     now = time.time() if now is None else now
@@ -1039,6 +1045,7 @@ def scan_acceptance(now=None, budget_s=1):
             return [h for h in c.get('checks',[]) if h['at']>=c.get('cycle_at',c['registered_at'])]
         due = sorted(((c.get('next_read_at',0), r['id'], c['id'], r, c) for r in data.values()
                       if not r.get('staged')  # a parked row too: what it waits for shows in these checks
+                      and judged(r).get('result') != 'superseded'  # what replaced it is read in its place
                       for c in r.get('criteria', []) if c.get('next_read_at',0)<=now),
                      key=lambda x:x[:3])
         for index,(scheduled_at, _, _, row, criterion) in enumerate(due):
@@ -1060,10 +1067,12 @@ def scan_acceptance(now=None, budget_s=1):
             checks = current(criterion)
             # A wait holds back the deadline, never a reading. What failed before it began is what it was told about.
             since = next((h['at'] for h in reversed(row['history']) if h.get('result')=='parked'),0) if row.get('waiting') else 0
-            failure=next((h for h in reversed(checks) if h['result']=='fail' and h['event_at']>=since),None)
+            # Nor does a failure from before a judgement undo it (28 Dec 2026: two rows judged on 27 Dec were to open again a day later).
+            decided = judged(row).get('at',0)
+            failure=next((h for h in reversed(checks) if h['result']=='fail' and h['event_at']>=since and h['event_at']>decided),None)
             if failure:
                 reopen(row, 'criterion failed: '+criterion['id'], now, failure['evidence'])
-            elif (not behind and not row.get('waiting') and now >= criterion.get('cycle_due_at',criterion['due_at']) and
+            elif (not behind and not row.get('waiting') and criterion.get('cycle_due_at',criterion['due_at'])>decided and now >= criterion.get('cycle_due_at',criterion['due_at']) and
                   sum(h['event_at']<=criterion.get('cycle_due_at',criterion['due_at']) for h in checks)<criterion.get('required_observations',row['required'])):
                 deadline = criterion.get('cycle_due_at',criterion['due_at'])
                 incident = 'deadline:'+row['id']+':'+criterion['id']+':'+str(deadline)
