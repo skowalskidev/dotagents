@@ -319,7 +319,40 @@ def test_each_repository_is_read_first_in_turn():
                 wake_engine.deployed_reading()
         with mock.patch.object(obligations,'registered_product_roots',return_value=[]):
             check(wake_engine.deployed_reading()['result']=='pass','no repository at all is no error')
-    check(''.join(read).replace('/','')=='abcbcacababc',f'every repository each time, another one first: {read}')
+    check(''.join(read).replace('/','')=='abcabcbcabca',f'every repository each time, another one first: {read}')
+
+
+def test_another_side_leaves_only_counts_in_the_samples_and_no_model_reads():
+    import subprocess
+    from unittest.mock import patch
+    import guarded_rollback
+    import obligations
+    fail = dict(result='fail',values=dict(due=1),errors=['#7 ValueError: Acme secret plan'],incidents=[dict(id='acme/shop#7:deploy failed',why='#7 deploy failed')])
+    red = [('f'*40,'Deploy Acme','#8')]
+    with tempfile.TemporaryDirectory() as d:
+        roots = {Path(d)/'own':'personal',Path(d)/'acme':'work'}
+        for root in roots:
+            root.mkdir()
+        written = {}
+        run = subprocess.run
+        started = []
+        def spy(argv,*a,**k):
+            started.append(str(argv)); return run(argv,*a,**k)
+        def sample(which):
+            with patch.object(obligations,'refresh_product_inventories',return_value={}),patch.object(obligations,'registered_product_roots',return_value=[r for r in roots if r.name in which]), \
+                 patch.object(obligations,'product_inventories',return_value=[]),patch.object(obligations,'product_inventory_gap'),patch.object(subprocess,'run',spy), \
+                 patch.object(obligations,'observe_due_products',side_effect=lambda root,limit: dict(fail,errors=list(fail['errors']),incidents=list(fail['incidents']))), \
+                 patch.object(obligations,'red_deploys',return_value=red),patch.object(obligations,'deploy_rows',side_effect=lambda root,reading,now: written.update({root.name:list(reading['red'])})), \
+                 patch.object(obligations,'receiver_profile',side_effect=lambda root,target='': roots.get(root,'personal')),patch.object(guarded_rollback,'github',side_effect=AssertionError('no login here')):
+                return wake_engine.deployed_reading()
+        other = sample(('acme',))
+        text = json.dumps(other)
+        check(not any(w in text.lower() for w in ('acme','#7','#8','fffff')),f'a word of the other side stands in the sample: {text}')
+        check((other['values']['red'],other['values']['failed_reads'],other['result'])==(1,1,'pass'),f'its counts stand: {other}')
+        check(written=={'acme':red},'and its finding went to its own ledger')
+        both = sample(('own','acme'))
+        check([i['why'] for i in both['incidents']]==['#7 deploy failed'] and both['errors']==fail['errors'] and both['result']=='fail','its own side is named')
+        check(not any(m in s for s in started for m in ('claude','codex','judge')),f'the reading is a plain program: {started}')
 
 
 def test_reader_health_and_native_lifecycle():
@@ -442,6 +475,7 @@ def test_shared_clock_routes_eligible_work_to_verified_secondary():
 test_shared_clock_routes_eligible_work_to_verified_secondary()
 test_an_ended_watch_leaves_and_an_outage_is_told_once()
 test_each_repository_is_read_first_in_turn()
+test_another_side_leaves_only_counts_in_the_samples_and_no_model_reads()
 test_reader_health_and_native_lifecycle()
 
 test_quiet_owner_ticks_without_tool_events()

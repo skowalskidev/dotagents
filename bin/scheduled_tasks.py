@@ -512,11 +512,23 @@ def hook_reading(now):
                 values=dict(recent_native_errors=len(active),last_clean_at=latest or None))
 
 
+def named_here(root):
+    """Whether the samples may name that project's pull requests: this log lies in the config's own folder and goes to its own
+    database, so only a project of the same profile is named there. Of any other only counts stand here."""
+    import obligations
+    try:
+        return obligations.receiver_profile(root) == obligations.receiver_profile(Path(__file__).resolve().parent.parent)
+    except Exception:  # noqa: BLE001 - an unknown side is never named
+        return False
+
+
 def deployed_reading():
     import obligations
     import outcome_verification
-    limit = time.monotonic()+15
-    refresh = obligations.refresh_product_inventories(time.monotonic()+8)
+    # The list of merges takes up to 8 of the 15 seconds and one deploy up to 7, so they take turns (27 Dec 2026: every read timed out).
+    limit, tick = time.monotonic()+15, int(time.time()//FLEET_PERIOD)
+    refresh = {} if tick%2 else obligations.refresh_product_inventories(time.monotonic()+8)
+    from concurrent.futures import ThreadPoolExecutor
     readings = []
     latest = {}
     merged = {}
@@ -530,10 +542,18 @@ def deployed_reading():
             for pr in window['prs']:
                 candidates[pr['url']] = pr
     roots = set(obligations.registered_product_roots(limit)) | set(merged)
-    first = int(time.time()//FLEET_PERIOD) % (len(roots) or 1)   # the budget often ends early: each repository is first in turn
-    for root in sorted(roots)[first:]+sorted(roots)[:first]:
-        if time.monotonic() >= limit:
-            return dict(part='deploys',result='unknown',source='product-observation',reason='read budget exhausted')
+    first = tick//2 % (len(roots) or 1)   # the budget often ends early: each repository is first in turn
+    red_until = max(limit,time.monotonic()+8)
+
+    def red_of(root):
+        try:
+            return dict(red=obligations.red_deploys(root,red_until,time.time()))
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+            return dict(red=None,errors=[f"main {type(error).__name__}: {' '.join(str(error).split())[:160]}"])
+    # Each project with its own folder's login, side by side, and before the single merges: a red production comes first.
+    with ThreadPoolExecutor(max(1,min(4,len(roots)))) as pool:
+        reds = dict(zip(roots,pool.map(red_of,roots)))
+    for root in sorted(roots)[first:]+sorted(roots)[:first]:  # with no time left a project is still judged, on what was read before
         try:
             if merged.get(root):
                 seen = {(r['url'],r['headRefOid']) for r in obligations.product_known_merges(root)}
@@ -542,16 +562,26 @@ def deployed_reading():
                 if missing:
                     obligations.note_product_merges(root,missing[:16],blocking=False)
             obligations.product_inventory_gap(root,latest.get(root),time.time())
-            readings.append(obligations.observe_due_products(root,limit))
-        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
-            readings.append(dict(result='unknown',values={'missing':1}))
-    values = {key:sum(r.get('values',{}).get(key,0) for r in readings) for key in ('due','observed','missing','real_use_verified','waiting','not_observed','planned','watched')}
+            reading = obligations.observe_due_products(root,limit)
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+            reading = dict(result='unknown',values={'missing':1},tried=1,errors=[f"{type(error).__name__}: {' '.join(str(error).split())[:160]}"])
+        reading.update(red=reds[root]['red'],errors=(reds[root].get('errors') or [])+(reading.get('errors') or []))
+        try:
+            obligations.deploy_rows(root,reading,time.time())
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            reading['errors'].append(f'rows: {type(error).__name__}')
+        reading['values'] = dict(reading.get('values') or {},red=len(reading['red'] or ()),failed_reads=len(reading['errors']))
+        if not named_here(root):  # what it found stands as rows in that project
+            reading.update(incidents=[],errors=[],failed_at=None,result='pass' if reading.get('result')=='fail' else reading.get('result'))
+        readings.append(reading)
+    values = {key:sum(r.get('values',{}).get(key,0) for r in readings) for key in ('due','observed','missing','real_use_verified','waiting','not_observed','planned','watched','unread','red','failed_reads')}
     result = ('fail' if any(r.get('incidents') or r.get('result')=='fail' for r in readings) else
               'pass' if not refresh.get('unknown') and time.monotonic()<limit and all(r.get('result')=='pass' for r in readings) else 'unknown')
     # Failures first, then the newest PR: only the first six are named, and a new one must change the text to alert.
     whys = sorted({i['why'] for r in readings for i in r.get('incidents',[]) if i.get('why')},
                   key=lambda why: (not why.endswith('revert it'), not why.endswith('failed'), -int((re.match(r'#(\d+)',why) or [0,0])[1])))
-    return dict(part='deploys',result=result,source='product-observation',**({'reason':'; '.join(whys[:6])} if whys else {}),heartbeat='unknown' if refresh.get('unknown') or any(r.get('result')=='unknown' for r in readings) else 'pass',
+    return dict(part='deploys',result=result,source='product-observation',**({'reason':'; '.join(whys[:6])} if whys else {}),errors=[e for r in readings for e in r.get('errors') or []][:6],
+                read=sum(r.get('read') or 0 for r in readings),heartbeat='unknown' if refresh.get('unknown') or any(r.get('result')=='unknown' for r in readings) else 'pass',
                 incidents=[incident for r in readings for incident in r.get('incidents',[])],values=dict(scopes=len(readings),**values),
                 failed_at=min((r['failed_at'] for r in readings if r.get('failed_at')),default=None))
 

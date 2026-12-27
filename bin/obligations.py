@@ -2363,8 +2363,10 @@ def observe_due_products(root, deadline):
     import data_broker
     import datetime as dt
     import guarded_rollback
+    import random
     from functools import lru_cache
     route=None
+    errors,tried,done=[],0,0
     @lru_cache(maxsize=32)
     def deployment_read(args):
         nonlocal route
@@ -2401,15 +2403,25 @@ def observe_due_products(root, deadline):
     unread=sorted((i for i in deliveries if i.get('merge_sha') and not i.get('delivery')),key=lambda i:i['landed_at'])
     again=sorted((i for i in deliveries if i.get('merge_sha') and i.get('delivery') and (not delivery_settled(i) or unsplit(i))),key=lambda i:i['landed_at'])
     start=int(now//300)*DELIVERY_READS%len(again) if again else 0
-    turn={i['id'] for i in (unread+again[start:]+again[:start])[:DELIVERY_READS]}
-    for item in sorted(deliveries,key=lambda i:(i['id'] not in turn,i['landed_at'])):
+    # Another one first at each tick: a slow one that took the whole time held the same place for four days (27 Dec 2026).
+    # The newest merge is always first, and one place is for a second look: a deploy that was red must be able to end well.
+    newest,rest=unread[-1:],unread[:-1]
+    random.Random(int(now//300)).shuffle(rest)
+    again=again[start:]+again[:start]
+    first=(newest+rest)[:DELIVERY_READS-bool(again)]
+    first+=again[:DELIVERY_READS-len(first)]
+    turn={i['id'] for i in first}
+    for item in first+[i for i in deliveries if i['id'] not in turn]:
         read=item['id'] in turn and time.monotonic()<deadline-1
+        tried+=item['id'] in turn
         try:
             if read and route is None:
                 route=guarded_rollback.github(root,'github.read',deadline=deadline)
             state,incident=observe_delivery(root,item,route,now,read)
-        except (OSError,RuntimeError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
+            done+=read
+        except (OSError,RuntimeError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
             state,incident,unknown='waiting',None,True
+            errors.append(f"#{item['pr']} {type(error).__name__}: {' '.join(str(error).split())[:160]}")
         values['waiting' if state=='waiting' else 'due']+=1
         values['observed']+=state=='observed'
         values['watched']+=state=='observed' and any(r['result']=='pass' for r in (item.get('delivery') or {}).get('watched') or [])
@@ -2539,8 +2551,93 @@ def observe_due_products(root, deadline):
         if not hit:
             values['missing']+=1
     heartbeat='unknown' if unknown else 'pass'
+    values['unread']=max(0,len(unread)-sum(1 for i in store_state(root)[0].values() if i['id'] in {u['id'] for u in unread} and i.get('delivery')))
     return dict(result='fail' if incidents else heartbeat,heartbeat=heartbeat,source='obligations',values=values,incidents=incidents,
+                errors=errors[:3],tried=tried,read=done,
                 failed_at=min((i['failed_at'] for i in incidents),default=None))
+
+
+DEPLOY_SOURCE = 'deploy-reading'
+READ_FAILS, READ_SILENT_S = 3, 45*60
+
+
+DEPLOY_BAD = ('failure','timed_out','startup_failure','action_required')
+
+
+def red_deploys(root, deadline, now):
+    """The production deploys that are red now, whoever started them: [(sha, workflow, #pr or '')]. Each deploy workflow is asked how its
+    newest runs on the main branch ended, so no list of failures can overflow or grow too old. The first failure since the last good run
+    names it. Until 27 Dec 2026 only merges by our own login were read, and a teammate's failed deploy told nobody."""
+    import guarded_rollback
+    import monitoring_only
+    from concurrent.futures import ThreadPoolExecutor
+    from urllib.parse import quote
+    repo=monitoring_only.origin_slug(root)
+    if not repo:
+        import feature_criteria
+        if 'github.com' in feature_criteria.git(root,'remote','-v'):
+            raise ValueError('the GitHub address of this folder could not be read')
+        return []  # nothing of it is on GitHub
+    route=guarded_rollback.github(root,'github.read',deadline=deadline)
+    base=quote(product_main(root).rpartition('refs/remotes/origin/')[2],safe='')
+    flows=[w for w in route(['api',f'repos/{repo}/actions/workflows?per_page=100'])['workflows']
+           if w.get('state')=='active' and 'deploy' in (str(w.get('name'))+' '+str(w.get('path'))).lower()]
+    def first_failure(flow):
+        found=None
+        for run in route(['api',f"repos/{repo}/actions/workflows/{flow['id']}/runs?branch={base}&per_page=50"])['workflow_runs']:  # newest first
+            if str(run.get('event')).startswith('pull_request'):
+                continue  # a pull request from a branch of the same name deploys nothing
+            if run.get('conclusion')=='success':
+                break
+            if run.get('conclusion') in DEPLOY_BAD:
+                found=run
+        return found
+    with ThreadPoolExecutor(4) as pool:
+        red=[(run,flow) for run,flow in zip(pool.map(first_failure,flows),flows) if run]
+    out={}
+    for run,flow in red:
+        title=str(run.get('display_title') or (run.get('head_commit') or {}).get('message') or '').partition('\n')[0]
+        pr=re.search(r'#(\d+)\)?\s*$|^Merge pull request #(\d+)',title)
+        out[run['head_sha']]=(run['head_sha'],str(flow.get('name') or 'deploy'),'#'+(pr[1] or pr[2]) if pr else '')
+    return sorted(out.values())
+
+
+def deploy_rows(root, reading, now):
+    """A red deploy, and a reading that keeps failing itself, are rows of that project: its own lead hears them, whichever chat's
+    observer read. `reading['red']` is None when nobody could look. A row closes by itself on the reading that ends it."""
+    import atomic_file
+    path=Path(root)/STORE.parent/'deploy-reading.json'   # with the project: an error may name its work
+    try:
+        note=json.loads(path.read_text())
+    except (OSError,ValueError):
+        note={}
+    before,red=dict(note),reading.get('red')
+    if red is not None and (reading.get('read') or not reading.get('errors')):
+        note={}
+    else:
+        note=dict(fails=note.get('fails',0)+1,since=note.get('since',now),why=(reading.get('errors') or ['no time was left for it'])[0])
+    if note!=before:
+        atomic_file.write_text(path,json.dumps(note),mode=0o600)
+    want={}
+    for sha,flow,pr in red or ():
+        change=pr or sha[:9]
+        want['deploy-failed-'+sha[:9]]=(f'The production deploy of {change} failed ({flow}, {sha[:9]})',
+                                        f'read its failed run, then repair it forward or revert {change}. It closes by itself on the next good deploy')
+    if note.get('fails',0)>=READ_FAILS and now-note['since']>=READ_SILENT_S:
+        want[DEPLOY_SOURCE]=(f"Nobody reads this project's deploys: {note['fails']} rounds in a row failed. Last error: {note['why']}",
+                             'run `gh auth status` in this project; when that is good, hand this row to the config. It closes by itself on the next good reading')
+    items=store_state(root)[0]
+    held={i for i,r in items.items() if r.get('source')==DEPLOY_SOURCE and r['state'] in ('open','blocked')}
+    done={i for i in held-set(want) if (not note if i==DEPLOY_SOURCE else red is not None)}
+    if not done and set(want)<=held:
+        return
+    with store_lock(root,blocking=False,attempts=1):
+        for ident in sorted(set(want)-held):
+            text,step=want[ident]
+            append_locked(root,dict(t='open',id=ident,source=DEPLOY_SOURCE,session='',owner=AFTER_MERGE_OWNER,item=text,due=now,ts=now,
+                                    proof='a later good deploy or reading',evidence='',next_check_at=now,next=step))
+        for ident in sorted(done):
+            append_locked(root,dict(t='close',id=ident,ts=now,evidence='read again' if ident==DEPLOY_SOURCE else 'a later deploy of the same workflow succeeded'))
 
 
 def product_units_inputs(root, merged_prs, since, now):
