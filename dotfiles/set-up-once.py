@@ -9,19 +9,22 @@ Steps: each agent machine gives its own user `sudo` without a password and keeps
 that only do agents' work, never this one), and each config database gets a key for its own project alone.
 Only what a person alone can do stands here. A guard is no question: it stays as it is, and agents may not loosen one
 (bin/nightly_landing.py). Whatever has a best answer by KPIS.md the agents take themselves.
-Run it in a terminal of your own: it stops when nobody sits there. Passwords and tokens go straight to `sudo` and to the
-hidden prompt of bin/config_db_setup.py; this program never sees them. Safe to run again. Guide: README.md, One sitting
+Each step is one thing to paste or type here; this program does the rest. Run it in a terminal of your own: it stops when
+nobody sits there. The password goes straight to `sudo`, the database token to the hidden prompt of bin/config_db_setup.py;
+the one-day key of Tailscale stays in memory until the end. Safe to run again. Guide: README.md, One sitting
 """
 # mainstream: a drop-in under /etc/sudoers.d checked by visudo, as cloud-init writes it, https://docs.cloud-init.io/en/latest/reference/examples.html
 import argparse
-import datetime
+import getpass
 import json
 import os
 from pathlib import Path
 import re
-import select
 import subprocess
 import sys
+import time
+import urllib.error
+import urllib.request
 import webbrowser
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
@@ -33,8 +36,8 @@ import login_ends  # noqa: E402
 import machine_allocator  # noqa: E402
 import nightly_landing  # noqa: E402
 
-MACHINES_PAGE = "https://login.tailscale.com/admin/machines"
-RULES_PAGE = "https://login.tailscale.com/admin/acls/file"
+KEYS_PAGE = "https://login.tailscale.com/admin/settings/keys"
+TAILNET = "https://api.tailscale.com/api/v2"  # its description: https://tailscale.com/api
 TAG = "tag:agent"
 # The human's own devices reach everything; an agent machine starts no connection to any other device. ssh and nodeAttrs are Tailscale's defaults.
 RULES = """{
@@ -56,11 +59,11 @@ sudo -k; sudo -n true"""
 TRY = r"""for a in %s; do ( t=$(LC_ALL=C timeout 5 bash -c "</dev/tcp/$a/${PORT:-22}" 2>&1); case "$?:$t" in 0:*|*refused*) echo OPEN $a;; 124:*) echo SHUT $a;; *) echo UNCLEAR $a;; esac ) & done; wait"""
 
 
-def ssh(machine, command, tty=False):
+def ssh(machine, command, tty=False, send=None):
     argv = machine_allocator.ssh_argv(machine)
     if tty:
         return subprocess.run([a.replace("BatchMode=yes", "BatchMode=no") for a in argv[:-1]] + ["-t", argv[-1], command])
-    return subprocess.run([*argv, command], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+    return subprocess.run([*argv, command], capture_output=True, text=True, timeout=30, input=send or "")
 
 
 def workers():
@@ -74,18 +77,16 @@ def rights_missing(machine):
     return "" if not done.returncode else "sudo asks for a password there"
 
 
-def until(test):
-    """Waits for what the person does on a page, and sees by itself when it is done. Enter goes on without it."""
-    print("This goes on by itself as soon as it is done. Enter skips it.", flush=True)
-    while missing(test):
-        if select.select([sys.stdin], [], [], 5)[0]:
-            sys.stdin.readline()
-            return
+def settle(test, tries=10):
+    """A change of the tailnet reaches a machine within seconds: looks again until it is there."""
+    while tries and missing(test):
+        tries -= 1
+        time.sleep(3)
 
 
 def give_rights(machine):
     print(f"After this every agent on {machine['name']} can change that whole machine without you, and use the keys that lie there.\n"
-          "To undo it: delete /etc/sudoers.d/90-agent-all there. Now type that machine's own password when it asks.")
+          f"To undo it: delete /etc/sudoers.d/90-agent-all there.\nYour part: type the password of {machine['name']}.")
     ssh(machine, RIGHTS, tty=True)
 
 
@@ -102,11 +103,60 @@ def key_ends(machine):
     return f"its key ends on {end}" if end else ""
 
 
+HELD = {}  # the pasted key of this sitting and what became of the rules; never written down
+
+
+def tailnet(method, path, body=None, **headers):
+    """One call to Tailscale with the pasted key: (status, answer)."""
+    ask = urllib.request.Request(TAILNET + path, method=method, data=None if body is None else body.encode(),
+                                 headers={"Authorization": f"Bearer {HELD['key']}", "Accept": "application/json", "Content-Type": "application/json", **headers})
+    try:
+        with urllib.request.urlopen(ask, timeout=30) as answer:
+            return answer.status, json.loads(answer.read() or b"null")
+    except urllib.error.HTTPError as why:
+        return why.code, None
+
+
+def tailnet_key():
+    """Asks once for the key that does every step of the tailnet. Without one these steps wait for the next sitting."""
+    if "key" not in HELD:
+        HELD["key"] = "not asked yet"  # an empty one was skipped and is not asked for again
+        print("Your part, once for all steps of Tailscale:\n"
+              "  1. On the page that opens: Generate access token, 1 day, copy it.\n"
+              f"  2. Paste it here. Enter alone skips.\n{KEYS_PAGE}\n"
+              "It is used for these steps, not saved, and ends by itself.")
+        webbrowser.open(KEYS_PAGE)
+    while not HELD.get("works"):
+        HELD["key"] = HELD.get("key") and getpass.getpass("Paste (it stays hidden): ").strip()
+        if not HELD["key"]:
+            return False
+        code = tailnet("GET", "/tailnet/-/acl")[0]
+        HELD["works"] = code == 200
+        if code != 200:
+            print(f"Tailscale did not take it ({code}). Copy the whole token and paste it again.")
+    return True
+
+
+def rules_in():
+    """Puts the rules in, only over Tailscale's own untouched text; rules of the human's own are never replaced."""
+    if "rules" not in HELD:
+        code, _ = tailnet("POST", "/tailnet/-/acl", RULES, **{"If-Match": '"ts-default"'})
+        have = {} if code == 200 else tailnet("GET", "/tailnet/-/acl")[1] or {}
+        ours = json.loads(RULES)
+        HELD["rules"] = code == 200 or not have.get("grants") and have.get("acls") == ours["acls"] and TAG in (have.get("tagOwners") or {})
+        if not HELD["rules"]:
+            print(f"Nothing was changed ({code}): there are rules of your own in Tailscale. No step for you, your agents put both together.")
+    return HELD["rules"]
+
+
+def device(machine):
+    return json.loads(ssh(machine, "tailscale status --json").stdout)["Self"]["ID"]
+
+
 def stop_the_end(machine):
-    print(f"On the page: find {machine['name']}, the menu with the three dots at the end of its row, Disable key expiry.")
-    print(MACHINES_PAGE)
-    webbrowser.open(MACHINES_PAGE)
-    until(lambda: key_ends(machine))
+    if tailnet_key():
+        code, _ = tailnet("POST", f"/device/{device(machine)}/key", '{"keyExpiryDisabled": true}')
+        settle(lambda: key_ends(machine)) if code == 200 else print(f"Tailscale refused it ({code}).")
 
 
 def devices():
@@ -136,20 +186,11 @@ def reaches_others(machine):
     return ""
 
 
-SHOWN_RULES = []
-
-
 def limit(machine):
-    if not SHOWN_RULES:
-        SHOWN_RULES.append(True)
-        print("First the rules, once for all machines. Copy the old text into a note first: putting it back undoes this step. If the page holds only Tailscale's own text, replace all of it with this and save. "
-              "If it holds this already, change nothing. If you added rules of your own, press Enter here and tell your agents: put the rules of set-up-once together with mine.\n"
-              f"{RULES}\nWith them your own devices still reach everything. The agent machines no longer reach each other or your devices, "
-              f"and Tailscale's own SSH and public web addresses (Funnel) end on them; agents use neither.\n{RULES_PAGE}\nThen, on the second page:")
-        webbrowser.open(RULES_PAGE)
-    print(f"Find {machine['name']}, the three dots, Edit tags, choose {TAG}, save. A tag comes off only when that machine signs in again.\n{MACHINES_PAGE}")
-    webbrowser.open(MACHINES_PAGE)
-    until(lambda: reaches_others(machine))
+    """Your own devices keep reaching everything. An agent machine reaches no other device; Tailscale's own SSH and public addresses end on it."""
+    if tailnet_key() and rules_in():
+        code, _ = tailnet("POST", f"/device/{device(machine)}/tags", json.dumps({"tags": [TAG]}))
+        settle(lambda: reaches_others(machine)) if code == 200 else print(f"Tailscale refused it ({code}).")
 
 
 def wide_key(profile):
@@ -164,30 +205,33 @@ def wide_key(profile):
     return ""
 
 
+def project_name(profile):
+    try:
+        return database.account.api(database.account.key(profile), "GET", f"/v1/projects/{database.ref_of(profile)}")["name"]
+    except (database.Stop, KeyError, TypeError):
+        return f"{database.account.NAME}-{profile}"
+
+
 def narrow_key(profile):
-    project = f"{database.account.NAME}-{profile}"
-    print(f"On the page: make a new token for the project {project} alone. Read and write: Project settings, Database, Database config. "
-          "Read only: Connection pooling. Choose the longest life it offers. Then paste it below; nothing shows while you paste.")
+    print(f"Your part, in the Chrome window where you use Supabase for {profile}:\n"
+          f"  1. Open {database.TOKENS} and make a new token with the longest life.\n"
+          f"  2. Give it one project alone: {project_name(profile)}\n"
+          "  3. Read and write: Project settings, Database, Database config. Read: Connection pooling.\n"
+          "  4. Copy it and paste it here.")
     webbrowser.open(database.TOKENS)
-    print(database.TOKENS)
     subprocess.run([sys.executable, str(BIN / "config_db_setup.py"), "key", profile])
     if wide_key(profile):
-        return  # the new key was not taken, so the old one and its date stay
-    while True:
-        end = input("The day the page shows as its end, like 2027-12-26, or Enter if it has none: ").strip()
-        try:
-            end = end and datetime.date.fromisoformat(end).isoformat()
-            break
-        except ValueError:
-            print("That is no day in the form 2027-12-26.")
+        return  # the new key was not taken, so the old one stays
     login_ends.key_file(profile).parent.mkdir(parents=True, exist_ok=True)
-    login_ends.key_file(profile).write_text(end)
-    held = {m["name"]: ssh(m, f"test -s ~/.config/agents/config-db/{profile}.key").returncode for m in workers()}
-    for name in [name for name, code in held.items() if code == 255]:
-        print(f"{name} does not answer: whether an old key lies there is not known.")
-    also = [name for name, code in held.items() if code == 0]
-    if also:
-        print(f"The same key also lies on {', '.join(also)}. There: python3 ~/.agents/bin/config_db_setup.py key {profile}")
+    login_ends.key_file(profile).write_text("")  # no end known: the check of the databases says when it stops working
+    place = f"~/.config/agents/config-db/{profile}.key"
+    for m in workers():
+        code = ssh(m, f"test -s {place}").returncode
+        if not code:
+            code = 1 if ssh(m, f"umask 077; cat > {place}.new && mv {place}.new {place}", send=database.account.key(profile)).returncode else 0
+            print(f"{m['name']}: " + ("the new token could not be put there; your agents repair it." if code else "it has the new token too."))
+        elif code == 255:
+            print(f"{m['name']} does not answer: whether an old key lies there is not known.")
 
 
 def by_hand():

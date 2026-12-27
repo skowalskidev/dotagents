@@ -4880,9 +4880,9 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Asks for each missing step: sudo without a password, an endless tailnet key and a wall towards other devices on agent machines, a narrow database key. A looser guard is no step: --looser alone shows those that are built. Then it tries what agents asked a person for before.",
         "criteria": [
             "It changes something only in a person's own terminal; started by an agent or without a terminal it stops with exit 2 (dotfiles/set-up-once.test.py Sitting).",
-            "--check changes nothing, asks nothing and names each missing step; a finished step is never asked again. A step on a page goes on by itself once the machine shows the change (dotfiles/set-up-once.test.py Sitting).",
+            "--check changes nothing, asks nothing and names each missing step; a finished step is never asked again. No step asks the person to edit or save a file (dotfiles/set-up-once.test.py Sitting).",
             "The sudo rule counts only after visudo has read it, is taken back when the whole policy does not pass, and never goes on the human's own machine.",
-            "It never sees or shows a password or token: those go to sudo and to the hidden prompt of config_db_setup.py.",
+            "It never shows a password or token: the password goes to sudo, the database token to the hidden prompt of config_db_setup.py. The key of the tailnet is pasted once, stays in memory and does every step there; rules replace only Tailscale's own untouched text (If-Match: ts-default).",
             "An agent machine passes when it carries the tag and a connection to each address that is on, this computer first, gets no answer; a refused one or an unclear try is no pass.",
             "A branch named config-update/by-hand-*, or with a commit that says what it `Lets through:`, is refused at the queue and at the land check when Claude Code or Codex started the run (bin/nightly_landing.test.py). The person sees every commit's words, and a commit after them is not covered by the yes. Limit: it stops a run that goes the normal way, not one that hides: a window or tmux server that an agent types into, a process renamed to look like the queue, a branch that does not call itself looser. The rules forbid those.",
         ],

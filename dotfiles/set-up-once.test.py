@@ -31,7 +31,7 @@ class Sitting(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.use(login_ends, key_file=lambda p: Path(tmp.name, f"a/{p}.ends"))
         self.use(once.nightly_landing, agent_here=lambda: False)
-        once.SHOWN_RULES.clear()
+        once.HELD.clear()
         self.real_wide, self.real_stop = once.wide_key, once.stop_the_end
         self.guards, self.real_ssh, self.real_workers, self.real_devices, self.real_narrow = once.by_hand, once.ssh, once.workers, once.devices, once.narrow_key
         self.use(once, by_hand=lambda: ([], []), workers=lambda: [BOX], ssh=self.ssh, stop_the_end=lambda m: self.do("key", None), github=lambda: "", devices=lambda: self.devices, narrow_key=lambda p: self.do("wide", ""),
@@ -164,19 +164,50 @@ class Sitting(unittest.TestCase):
         self.assertEqual(tried(port), "OPEN 127.0.0.1\n")  # refused: the packet arrived
         self.assertEqual(tried(port, once.TRY.replace("timeout 5 bash -c", "timeout 1 bash -c 'sleep 3' #").replace('2>&1);', '\n);')), "SHUT 127.0.0.1\n")
 
-    def test_the_rules_are_shown_once_and_a_page_step_sees_by_itself_when_it_is_done(self):
-        self.use(once, workers=lambda: [BOX, dict(BOX, name="two")])
-        once.SHOWN_RULES.clear()
-        with mock.patch("builtins.input", side_effect=AssertionError), mock.patch.object(once.webbrowser, "open") as page, contextlib.redirect_stdout(io.StringIO()):
-            for machine in once.workers():
-                once.limit(machine)
-        self.assertEqual([c[0][0] for c in page.call_args_list], [once.RULES_PAGE, once.MACHINES_PAGE, once.MACHINES_PAGE])
+    def test_one_pasted_key_does_every_step_of_the_tailnet(self):
+        """27 Dec 2026: he stopped at a page of rules to copy into a file. One key is pasted, the rest is done here."""
+        ours = json.loads(once.RULES)
+        for keys, policy, sent, said in (
+                (["good"], None, ["/tailnet/-/acl", "/device/box-id/tags", "/device/box-id/key"], ""),
+                (["bad", "good"], None, ["/tailnet/-/acl", "/device/box-id/tags", "/device/box-id/key"], "did not take it (401)"),
+                (["good"], ours, ["/tailnet/-/acl", "/device/box-id/tags", "/device/box-id/key"], ""),  # in since an earlier sitting
+                (["good"], {**ours, "acls": [{"action": "accept", "src": ["me"], "dst": ["*:22"]}]}, ["/tailnet/-/acl", "/device/box-id/key"], "rules of your own"),
+                (["good"], {**ours, "grants": [{"src": ["*"], "dst": ["*"], "ip": ["*"]}]}, ["/tailnet/-/acl", "/device/box-id/key"], "rules of your own"),
+                ([""], None, [], "")):
+            once.HELD.clear()
+            calls = []
+            def answer(ask, timeout, policy=policy, calls=calls):
+                path = ask.full_url.removeprefix(once.TAILNET)
+                if ask.headers["Authorization"] != "Bearer good":
+                    raise once.urllib.error.HTTPError(ask.full_url, 401, "", {}, None)
+                if ask.get_method() == "GET":
+                    return self.reply(policy or {})
+                calls.append((path, json.loads(ask.data)))
+                if path.endswith("/acl"):
+                    self.assertEqual(ask.headers["If-match"], '"ts-default"')
+                    if policy:
+                        raise once.urllib.error.HTTPError(ask.full_url, 412, "", {}, None)
+                return self.reply({})
+            with mock.patch.object(once.getpass, "getpass", side_effect=keys) as asked, mock.patch.object(once.urllib.request, "urlopen", side_effect=answer), \
+                    mock.patch.object(once, "device", return_value="box-id"), mock.patch.object(once, "settle"), \
+                    mock.patch.object(once.webbrowser, "open") as page, contextlib.redirect_stdout(io.StringIO()) as out:
+                once.limit(BOX)
+                self.real_stop(BOX)
+            self.assertEqual(([p for p, _ in calls], asked.call_count, [c[0][0] for c in page.call_args_list]), (sent, len(keys), [once.KEYS_PAGE]), out.getvalue())
+            self.assertIn(said, out.getvalue())
+            self.assertNotIn("good", out.getvalue())
+            self.assertEqual([b for p, b in calls if p.endswith("/tags")], [{"tags": [once.TAG]}] * (len(sent) == 3))
+            self.assertEqual([b for p, b in calls if p.endswith("/key")], [{"keyExpiryDisabled": True}] * bool(sent))
         seen = iter(["not yet", "not yet", ""])
-        with mock.patch.object(once.select, "select", return_value=([], [], [])) as waited, contextlib.redirect_stdout(io.StringIO()):
-            once.until(lambda: next(seen))
-        self.assertEqual(waited.call_count, 2)
-        with mock.patch.object(once.select, "select", return_value=([1], [], [])), mock.patch.object(once.sys, "stdin", io.StringIO("\n")), contextlib.redirect_stdout(io.StringIO()):
-            once.until(lambda: "never")  # Enter goes on without it
+        with mock.patch.object(once.time, "sleep") as slept:
+            once.settle(lambda: next(seen))
+            self.assertEqual(slept.call_count, 2)
+            once.settle(lambda: "never", tries=3)
+        self.assertEqual(slept.call_count, 5)
+
+    @staticmethod
+    def reply(value):
+        return contextlib.nullcontext(mock.Mock(status=200, read=lambda: json.dumps(value).encode()))
 
     def test_every_device_that_is_on_is_tried_by_its_address(self):
         phone = {"HostName": "localhost", "TailscaleIPs": ["100.2.2.2"], "Online": True, "DNSName": "phone.x.ts.net."}
@@ -185,15 +216,21 @@ class Sitting(unittest.TestCase):
         with mock.patch.object(login_ends, "answer", return_value=status), mock.patch.object(login_ends, "tailscale", return_value="x"):
             self.assertEqual(self.real_devices(), {"100.9.9.9": "this computer", "100.2.2.2": "phone", "100.3.3.3": "tablet"})
 
-    def test_the_end_of_a_new_key_is_kept_and_a_machine_that_is_silent_is_named(self):
-        for code, words in ((0, "also lies on box"), (255, "box does not answer"), (1, "")):
-            self.use(once, ssh=lambda m, c, code=code: subprocess.CompletedProcess([], code, "", ""))
-            for typed, kept in ((["2027-12-26"], "2027-12-26"), (["26 Dec 2027", "2027-02-31", "2027-03-01"], "2027-03-01"), ([""], "")):
-                self.bad["wide"] = ""
-                with mock.patch("builtins.input", side_effect=typed), mock.patch.object(once.webbrowser, "open"), mock.patch.object(once.subprocess, "run") as ran, contextlib.redirect_stdout(io.StringIO()) as out:
-                    self.real_narrow("acme")
-                self.assertEqual((ran.call_args[0][0][-2:], login_ends.key_file("acme").read_text()), (["key", "acme"], kept))
+    def test_a_new_key_goes_to_each_machine_that_held_the_old_one_and_a_silent_one_is_named(self):
+        self.use(once, project_name=lambda p: "the config's own")
+        for code, words in ((0, "box: it has the new token too"), (255, "box does not answer"), (1, "")):
+            sent = []
+            def ssh(m, c, send=None, code=code, sent=sent):
+                sent.append(send) if send else None
+                return subprocess.CompletedProcess([], 0 if send else code, "", "")
+            self.use(once, ssh=ssh)
+            self.use(once.database.account, key=lambda p: "sbp-made-up")
+            self.bad["wide"] = ""
+            with mock.patch("builtins.input", side_effect=AssertionError), mock.patch.object(once.webbrowser, "open"), mock.patch.object(once.subprocess, "run") as ran, contextlib.redirect_stdout(io.StringIO()) as out:
+                self.real_narrow("acme")
+            self.assertEqual((ran.call_args[0][0][-2:], login_ends.key_file("acme").read_text(), sent), (["key", "acme"], "", ["sbp-made-up"] * (code == 0)))
             self.assertIn(words, out.getvalue())
+            self.assertNotIn("made-up", out.getvalue())
             self.assertEqual("box" in out.getvalue(), code != 1)
         # A key that was not taken leaves the date of the old one.
         self.bad["wide"] = "the key here opens 5 other projects"
@@ -216,9 +253,6 @@ class Sitting(unittest.TestCase):
         for failed, said in ((None, ""), (once.database.Skip("no key"), ""), (once.database.Stop("opens 5 others"), "opens 5 others")):
             with mock.patch.object(once.database, "part_key", side_effect=failed):
                 self.assertEqual(self.real_wide("acme"), said)
-        with mock.patch.object(once, "until"), mock.patch.object(once.webbrowser, "open") as page, contextlib.redirect_stdout(io.StringIO()):
-            self.real_stop(BOX)
-        self.assertEqual(page.call_args[0][0], once.MACHINES_PAGE)
 
     def test_a_step_that_breaks_never_ends_the_sitting(self):
         self.use(once, give_rights=mock.Mock(side_effect=OSError("gone")))
