@@ -27,6 +27,24 @@ def check(cond, msg):
 
 roles = ar.load()
 
+
+def lesson_from_a_server():
+    import config_home
+    import config_repair
+    kept, names = [], lambda text, profile: "Acme" in text
+    with patch.object(ar, "profile_here", return_value=("personal", True)), patch.object(ar, "find", return_value=None), \
+            patch.object(ar, "start", side_effect=AssertionError("a server starts no config lead")), patch.object(config_home, "is_home", return_value=(False, "")), \
+            patch.object(ar.boundaries, "names_other", names), patch.object(config_repair, "fault", lambda key, text: kept.append((key, text)) or "r1"):
+        said = [ar.send(roles, ar.SUB, "/repo", text, scope="config") for text in ("the lamp check lies", "the lamp check lies", "Acme's lamp")]
+        config_repair.fault = lambda key, text: None
+        away = ar.send(roles, ar.SUB, "/repo", "the lamp check lies", scope="config")
+    check([c for c, _ in said] == [0, 0, 2] and "row r1" in said[0][1], f"a server's lesson: {said}")
+    check(len(kept) == 2 and kept[0] == kept[1], f"the same words are one row: {kept}")
+    check(away[0] == 2 and "again later" in away[1], f"no database: {away}")
+
+
+lesson_from_a_server()
+
 # No case here reaches the live fleet: these addresses can be real terminals, and a label move on them would strip
 # a running orchestrator's role. The suite machine may also have no hc on its PATH.
 _hc = []

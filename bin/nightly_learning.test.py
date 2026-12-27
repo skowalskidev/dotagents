@@ -399,6 +399,9 @@ def _made_up(five, week, code=0):
 assert _made_up(12, 40) == ("started", [["launchctl", "kickstart"]]), _made_up(12, 40)
 assert _made_up(60, 40) == _made_up(12, 90) == ("waits: the limit is needed for work now", [])
 assert _made_up(12, 40, 3)[0] == "failed: no job"
+for _said, _code in (("waits: the limit is needed for work now", 75), ("started", 0), ("failed: no job", 1)):
+    with patch.object(nl, "again", return_value=_said):
+        assert nl.main(["again"]) == _code, (_said, _code)
 
 # Parking: an item passed over MAX_ATTEMPTS times goes to parked.jsonl and stops blocking its mark.
 mm = {"items": [dict(skip, chunk="chunk-001.md"), {"id": "x", "source": "claude-local", "path": "/x", "mtime": skip["mtime"] + 1,

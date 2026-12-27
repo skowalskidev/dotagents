@@ -442,6 +442,10 @@ def numbers():
     hours = [age_h(r["created_at"]) - age_h(r["finished_at"]) for r in week]
     said = f"repairs: {sum(r['status'] in ('open', 'claimed') for r in all_rows)} open, {sum(r['status'] == 'waiting' for r in all_rows)} with the config lead, {len(week)} done in 7 days"
     said += f", {statistics.median(hours):.1f} h each in the middle" if hours else ""
+    lessons = [r for r in all_rows if r["title"].startswith("from-")]
+    if lessons:  # what a server reported (bin/agent_roles.py to_repair_queue): read where it is repaired, no line when there is none
+        import orchestrator_log
+        orchestrator_log.signal("server-lesson", kept=len(lessons), left=sum(r["status"] == "open" and age_h(r["created_at"]) > 48 for r in lessons))
     held = brake()
     return said + f", {used_room():.1f} % of a week used" + (f"; brake: {held}" if held else "")
 

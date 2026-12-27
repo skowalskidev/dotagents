@@ -248,6 +248,9 @@ def outcomes(check):
         h.config_events.query = lambda *_: fails
         answer = [False]
         h.probe_mcp = lambda name: answer[0]
+        h.queue_is_here = lambda: False
+        check("the old copy on a server is no queue", "bin/work_queue.py rows" not in [f["part"] for f in h.outcome_findings()])
+        h.queue_is_here = lambda: True
         parts = h.scan(deep=True)["parts"]
         check("rows running for days are a missed outcome", "bin/work_queue.py rows" in parts, str(sorted(parts)))
         check("a part that never returns a reading is broken", "observation:deploys" in parts and "observation:queue" not in parts, str(sorted(parts)))
