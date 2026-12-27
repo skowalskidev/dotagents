@@ -48,21 +48,35 @@ def real_night_line():
     import types
     names = {"blocked_work": ["line"], "config_db_setup": ["nightly"], "config_feed": ["days", "talk"],
              "config_repair": ["nightly"], "item_sync": ["nightly"], "record_sync": ["nightly"]}
-    kept = {name: sys.modules.get(name) for name in names}
+    told = []
+    kept = {name: sys.modules.get(name) for name in (*names, "orchestrator_log")}
     try:
+        sys.modules["orchestrator_log"] = types.SimpleNamespace(signal=lambda name, **said: told.append((name, said["ran"], said["failed"])))
         for name, calls in names.items():
             sys.modules[name] = types.SimpleNamespace(**{call: (lambda *a, said=f"{name}.{call}": said) for call in calls})
         line = nl.database_night()
         missing = [f"{n}.{c}" for n, calls in names.items() for c in calls if f"{n}.{c}" not in line]
         assert not missing, f"the night line lost {missing}: {line}"
-        assert nl.failed_steps() == [], nl.failed_steps()
+        assert nl.last_round()["failed"] == [], nl.last_round()
 
         def broken(*a):
             raise TypeError("one field is missing")
         sys.modules["config_feed"].talk = broken
         line = nl.database_night()
         assert "config_feed: FAILED TypeError: one field is missing" in line and "blocked_work.line" in line, f"one step hid the others: {line}"
-        assert nl.failed_steps() == ["config_feed"], "the hourly check reads which step failed"
+        assert nl.last_round()["failed"] == ["config_feed"], "the hourly check reads which step failed"
+        assert told == [("night-steps", 7, 0), ("night-steps", 7, 1)], told
+        for module, call, word in (("record_sync", "nightly", "a NOT SENT: no answer"), ("record_sync", "nightly", "a nothing waits here, DIFFERS: record_sync.py compare"),
+                                   ("record_sync", "nightly", "a nothing waits here, NOT COMPARED: x"), ("config_feed", "days", "messages per finished row: unread"), ("item_sync", "nightly", "a items DIFFER: 2"),
+                                   ("config_repair", "nightly", "FAILED Stop: x"), ("blocked_work", "line", "refused work UNREAD: OSError")):
+            was = getattr(sys.modules[module], call)
+            setattr(sys.modules[module], call, lambda *a, word=word: word)
+            nl.database_night()
+            assert set(nl.last_round()["failed"]) == {module, "config_feed"}, word
+            setattr(sys.modules[module], call, was)
+        for broken_file in ("null", "[]", "{}", "{"):
+            nl.NIGHT_STEPS.write_text(broken_file)
+            assert nl.last_round() == {}, broken_file
     finally:
         for name, module in kept.items():
             sys.modules.pop(name, None)

@@ -38,7 +38,9 @@ GOOD = {  # check: (an answer with nothing wrong, one with something wrong, its 
     "leftovers": ("parts without an owner or movement: 0\n", "one | part\nparts without an owner or movement: 1\n", ["leftovers"]),
     "timers": ({"state": "running", "why": "started"}, {"state": "stopped", "why": "inactive"}, ["cleanup-timer"]),
     "stale-tasks": ({"ts": 1, "items": []}, {"ts": 1, "items": [{"task": "b1", "sid": "s", "age_min": 90}]}, ["b1"]),
-    "night-run": ({"lastSuccess": "2026-12-25T01:04:22Z", "pending": 0}, {"lastSuccess": "2026-12-22T01:04:22Z", "pending": 3, "failedSteps": ["config_feed"]}, ["step", "late", "waiting"]),
+    "night-run": ({"lastSuccess": "2026-12-25T01:04:22Z", "pending": 3, "slo": {"pending": 50, "lagDays": 2}, "lag": {"lagDays": 0.5}, "installed": True,
+                   "databaseRound": {"at": NOW - 3600, "failed": []}},
+                  {"lastSuccess": "2026-12-22T01:04:22Z", "pending": 3, "installed": True, "databaseRound": {"at": NOW - 3600, "failed": ["config_feed"]}}, ["step", "late", "waiting"]),
     "outcomes": ({"past": 0, "rows": []}, {"rows": [{"id": "o1", "outcome": "it works", "firstDue": "17 Dec"}]}, ["o1"]),
     "machines": ({"at": NOW, "findings": []}, {"at": NOW - 2 * 86400, "findings": [{"machine": "a", "kind": "disk", "evidence": "full"}]}, ["late", "a:disk"]),
     "landing": ([], [{"branch": "b", "waiting_min": 90.0, "state": "not queued"}], ["b"]),
@@ -99,6 +101,14 @@ class Readers(Case):
             for nothing in ("", "\n", "Traceback (most recent call last):", "null", "{}" if isinstance(fine, (dict, str)) else '{"a": 1}'):
                 with self.assertRaises(cc.Unknown, msg=f"{name} took {nothing!r} for an answer"):
                     read[name](nothing)
+
+    def test_a_nightly_database_round_that_is_old_or_missing_is_no_good_one(self):
+        """28 Dec 2026: a file of nine days ago, or none, read as a night without faults."""
+        good = GOOD["night-run"][0]
+        for change, found in (({}, []), ({"databaseRound": {}}, ["step"]), ({"databaseRound": {"at": NOW - 9 * 86400, "failed": []}}, ["step"]),
+                              ({"databaseRound": {}, "installed": False}, []), ({"lag": {"lagDays": 9}, "pending": 0}, ["waiting"]), ({"pending": 51}, ["waiting"])):
+            with mock.patch.object(cc, "now", return_value=NOW):
+                self.assertEqual([key for key, _ in cc.night_run(json.dumps({**good, **change}))], found, change)
 
     def test_a_command_that_fails_hangs_or_breaks_its_reader_is_unknown(self):
         def answer(code="", kind=cc.landing, good=(0,)):

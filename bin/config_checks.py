@@ -126,12 +126,18 @@ def roles():
 def night_run(text):
     got = data(text, dict)
     last, waiting = need(got, "lastSuccess", "pending")
-    out = [("step", f"a step of the last night failed: {', '.join(got['failedSteps'])}")] if got.get("failedSteps") else []
+    out, slo, lag, last_round = [], got.get("slo") or {}, (got.get("lag") or {}).get("lagDays", 0), got.get("databaseRound") or {}
+    if got.get("installed"):
+        hours = (now() - last_round["at"]) / 3600 if last_round else None
+        if hours is None or hours > NIGHT_LATE_H:
+            out.append(("step", "no nightly database round is on record" if hours is None else f"the last nightly database round is {hours:.0f} h old"))
+        elif last_round["failed"]:
+            out.append(("step", f"a step of the last nightly database round failed: {', '.join(last_round['failed'])}"))
     age = (now() - iso(last)) / 3600 if last else None
     if age is None or age > NIGHT_LATE_H:
         out.append(("late", "the night run never finished" if age is None else f"the last good night run is {age:.0f} h old"))
-    if waiting > (got.get("slo") or {}).get("pending", 0):  # the chats of a day wait for its night: that is no fault
-        out.append(("waiting", f"{waiting} batches wait for the night run"))
+    if waiting > slo.get("pending", 0) or slo and lag > slo["lagDays"]:  # the chats of a day wait for its night: that is no fault
+        out.append(("waiting", f"{waiting} batches wait for the night run, the oldest chat for {lag} days"))
     return out
 
 

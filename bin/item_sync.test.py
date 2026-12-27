@@ -294,8 +294,9 @@ class Night(unittest.TestCase):
         import agent_door
         import config_feed as feed
         with mock.patch.object(feed, "later", autospec=True) as kept:  # called as the real one takes it: 28 Dec 2026, a missing field
-            with mock.patch.object(agent_door, "per_finished", return_value=(None, 3)):
-                self.assertIn("unread", feed.talk())
+            for counted, said in (((None, 3), "unread"), ((3, None), "unread"), ((0, None), "unread"), ((3, 0), "no row was finished")):
+                with mock.patch.object(agent_door, "per_finished", return_value=counted):
+                    self.assertIn(said, feed.talk(), counted)
             kept.assert_not_called()
             with mock.patch.object(agent_door, "per_finished", return_value=(6, 3)):
                 self.assertIn("2.0 each", feed.talk())

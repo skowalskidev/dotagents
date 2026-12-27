@@ -304,7 +304,7 @@ class Health(unittest.TestCase):
         # Left real until 25 Dec 2026: each run of this test asked for upgrades and wrote into his own KPI logs.
         kpis = [patch.object(n, name, return_value='test') for name in dir(n) if name.endswith('_kpi')]
         self.assertGreater(len(kpis), 3)
-        for real in [*kpis, patch.object(deps_update, 'nightly', return_value='test'), patch.object(usage_history, 'nightly', return_value='test'),
+        for real in [*kpis, patch.object(n, 'database_night', return_value='test'), patch.object(deps_update, 'nightly', return_value='test'), patch.object(usage_history, 'nightly', return_value='test'),
                      patch.object(n.subprocess, 'run', side_effect=AssertionError('the test started a real program'))]:
             real.start()
             self.addCleanup(real.stop)

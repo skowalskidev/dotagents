@@ -983,6 +983,7 @@ def noticed_kpi() -> str:
 
 
 NIGHT_STEPS = STATE / "nightly-learning" / "database-night.json"
+STEP_FAILED = re.compile(r"\b(FAILED|DIFFERS?|NOT SENT|NOT COMPARED|UNREAD|unread)\b")  # the words a step ends with when it caught its own fault
 
 
 def database_night() -> str:
@@ -995,22 +996,27 @@ def database_night() -> str:
                                ("", "blocked_work", lambda m: m.line())):
         try:
             said.append(f"{what}{call(__import__(module))}")
+            failed += [module] if STEP_FAILED.search(said[-1]) else []
         except Exception as exc:  # noqa: BLE001 - side work never stops the learning run
             failed.append(module)
             said.append(f"{what or module + ': '}FAILED {type(exc).__name__}: {str(exc)[:120]}")
     try:  # the hourly check reads it through `status`, so a failed step is a row and not a line in a log
         NIGHT_STEPS.parent.mkdir(parents=True, exist_ok=True)
         NIGHT_STEPS.write_text(json.dumps({"at": now(), "failed": failed}))
-    except OSError:
+        import orchestrator_log
+        orchestrator_log.signal("night-steps", ran=len(said), failed=len(failed), which=failed)
+    except Exception:  # noqa: BLE001 - telling never stops the learning run
         pass
     return "; ".join(said)
 
 
-def failed_steps() -> list:
+def last_round() -> dict:
+    """{at, failed} of the last nightly database round; {} when none is on record or the file is no record."""
     try:
-        return json.loads(NIGHT_STEPS.read_text())["failed"]
-    except (OSError, ValueError, KeyError):
-        return []
+        got = json.loads(NIGHT_STEPS.read_text())
+        return {"at": float(got["at"]), "failed": [str(name) for name in got["failed"]]}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
 
 
 def refusals() -> str:
@@ -1265,7 +1271,7 @@ def status() -> dict:
             "lag": lag(bm), "pending": pending_count(),
             "slo": {"lagDays": LAG_SLO_DAYS, "pending": PENDING_SLO},
             "parked": sum(1 for _ in PARKED.open()) if PARKED.exists() else 0,
-            "failedSteps": failed_steps(),
+            "databaseRound": last_round(),
             "lastSuccess": bm.get("lastSuccess"), "lastRun": bm.get("lastRun"), "nextMode": bm.get("nextMode"),
             "notBefore": bm.get("notBefore"),
             "installed": PLIST.exists(), "nextRun": f"{RUN_HOUR:02d}:{RUN_MINUTE:02d} local, or at wake/login after a miss"}
