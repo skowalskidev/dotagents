@@ -389,6 +389,17 @@ check(nl.stop_batches(False, 3, 5, 100.0) and nl.stop_batches(True, 0, 5, 100.0)
       "failure, no agent items, a drained backlog or the deadline still stop")
 nl.quota_soft_stop, nl.now = real_q, real_now
 
+# A night the full limit skipped is made up the same day, only while the limit has room.
+import quota_resume
+def _made_up(five, week, code=0):
+    windows = {"five_hour": {"pct": five, "resets_at": 9e12}, "seven_day": {"pct": week, "resets_at": 9e12}}
+    with patch.object(quota_resume, "claude_windows", return_value=windows), patch.object(nl, "PLIST", Path(__file__)), \
+            patch.object(nl.subprocess, "run", return_value=nl.subprocess.CompletedProcess([], code, "", "no job")) as ran:
+        return nl.again(), [c.args[0][:2] for c in ran.call_args_list if c.args[0][0] == "launchctl"]
+assert _made_up(12, 40) == ("started", [["launchctl", "kickstart"]]), _made_up(12, 40)
+assert _made_up(60, 40) == _made_up(12, 90) == ("waits: the limit is needed for work now", [])
+assert _made_up(12, 40, 3)[0] == "failed: no job"
+
 # Parking: an item passed over MAX_ATTEMPTS times goes to parked.jsonl and stops blocking its mark.
 mm = {"items": [dict(skip, chunk="chunk-001.md"), {"id": "x", "source": "claude-local", "path": "/x", "mtime": skip["mtime"] + 1,
                                                     "status": "agent", "chunk": "chunk-002.md"}], "heldFrom": {}}

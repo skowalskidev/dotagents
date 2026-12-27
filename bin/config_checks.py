@@ -6,7 +6,7 @@ repair is repaired, and what stays wrong becomes a row of open work.
   config_checks.py status [--json]   the last result, no check runs
   config_checks.py list              each check, where it runs and the command it calls
 
-It starts no model and installs no timer. Each check calls a reading that a part already has; CHECKS and REPAIRS below are the whole list of
+It asks no model itself and installs no timer. Each check calls a reading that a part already has; CHECKS and REPAIRS below are the whole list of
 commands this program can start. A repair runs when a second reading still shows the fault, at most once in 6 h, and the check is read again.
 What is still wrong an hour after it turned up opens one row for this check and machine in the config's open work, owner `config`; the first
 good reading closes it. Refused actions open one row a chat, which no reading closes unless the same part ran there later. A check answers
@@ -353,6 +353,7 @@ CHECKS = {
 REPAIRS = [
     ("database", r"the database is what the SQL files make", ["config_db_setup.py", "update"], True),
     ("current", r"commits behind", ["settings_split.py", "activate"], False),
+    ("night-run", r"the last good night run is|the night run never finished", ["nightly_learning.py", "again"], False),
 ]
 RAN_LATER = "each refused part ran later"
 ROWLESS = {"parts", "machines", "refused"}  # the first two have rows of their own (bin/config_health.py, bin/machine_health.py)

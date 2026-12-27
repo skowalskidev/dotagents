@@ -44,6 +44,7 @@ Commands:
   lesson-check TEXT      exit 1 and print the match when a landed lesson says the same; 0 when new
   lesson-add TEXT [--sha SHA]
                          record a landed lesson in lessons.jsonl
+  again                  start the installed job once more after a skipped night, when the limit has room (the hourly check calls it)
   writeback              flush the queued remote session-learning records (also done by every run)
   session-line           one SessionStart line: an unseen morning summary, or a stale-run warning
   plist                  print the LaunchAgent plist
@@ -99,6 +100,7 @@ CHUNK_TOKENS = 80_000        # one subagent reads one chunk
 IDLE_SECONDS = 2 * 3600      # a transcript written in the last 2 h belongs to a live session
 SAME_DAY_HOURS = 12          # a second start this soon after a success is a no-op; a run that ended at 08:04 made the next night skip at 20 h (26 Dec 2026)
 STALE_DAYS = 3               # SessionStart warns when the last success is older
+AGAIN_FREE_PCT = 50          # a skipped night is made up in the day only while half of the 5-hour limit is free
 LAG_SLO_DAYS = 2             # KPIS.md: oldest unlearned ended session at most 2 days old
 PENDING_SLO = 50             # KPIS.md: at most 50 ended Claude sessions without a learning record
 RETENTION_WARN_DAYS = 60     # Claude Code deletes transcripts after cleanupPeriodDays (90 here): alarm first
@@ -1342,6 +1344,20 @@ def uninstall() -> str:
     return f"removed {LABEL}"
 
 
+def again() -> str:
+    """A night the full limit skipped is made up the same day: the installed job starts once more when half of the 5-hour limit is free
+    and the week is not near its stop. The hourly check calls this (bin/config_checks.py REPAIRS)."""
+    import quota_resume  # noqa: PLC0415
+    if not PLIST.exists():
+        return "not installed"
+    windows = quota_resume.claude_windows(own_login()[1]) or {}
+    used = {k: w["pct"] for k, w in windows.items() if w.get("resets_at", 0) > now()}
+    if used.get("five_hour", 0) > AGAIN_FREE_PCT or used.get("seven_day", 0) >= quota_resume.threshold("claude", own_login()[1]) - quota_resume.WARN_BEFORE:
+        return "waits: the limit is needed for work now"
+    done = subprocess.run(["launchctl", "kickstart", f"gui/{os.getuid()}/{LABEL}"], capture_output=True, text=True, timeout=20)
+    return "started" if done.returncode == 0 else f"failed: {done.stderr.strip()[:160]}"
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1351,7 +1367,7 @@ def main(argv=None) -> int:
     p.add_argument("--trigger", default="manual", choices=("launchd", "manual"))
     p.add_argument("--catch-up", action="store_true"); p.add_argument("--dry-run", action="store_true")
     p.add_argument("--max-batches", type=int, default=MAX_BATCHES)
-    for name in ("status", "session-line", "plist", "install", "uninstall", "writeback"):
+    for name in ("status", "session-line", "plist", "install", "uninstall", "writeback", "again"):
         sub.add_parser(name)
     sub.add_parser("lesson-check").add_argument("text")
     p = sub.add_parser("lesson-add"); p.add_argument("text"); p.add_argument("--sha", default="")
@@ -1383,6 +1399,10 @@ def main(argv=None) -> int:
         print("recorded" if lesson_add(a.text, a.sha) else "already recorded")
     elif a.cmd == "writeback":
         print(json.dumps(writeback()))
+    elif a.cmd == "again":
+        said = again()
+        print(said)
+        return int(said.startswith("failed"))
     elif a.cmd == "plist":
         print(plist_text(), end="")
     elif a.cmd == "install":

@@ -293,7 +293,8 @@ TEST: `machine_needs.py check` names nothing but steps that need his password.
 launchd runs a calendar job missed during sleep at the next wake and coalesces missed nights into one
 run ([man launchd.plist](https://keith.github.io/xcode-man-pages/launchd.plist.5.html)); `RunAtLoad` covers
 a powered-off night at the next login; `run` skips a start within 12 h of a success unless lag is past
-the SLO. Rejected, by the
+the SLO. A night the full limit skipped is made up the same day: the hourly check starts the job again once half of the
+5-hour limit is free (`nightly_learning.py again`). Rejected, by the
 owners' pages: Claude Code cloud scheduled tasks have no local files ("fresh clone"), Desktop local tasks
 skip a sleeping Mac and need the app open, session `/loop` tasks die with the session and never catch up
 ([scheduled tasks](https://code.claude.com/docs/en/scheduled-tasks), [Desktop
