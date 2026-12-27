@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 from unittest.mock import patch
 
@@ -125,6 +126,21 @@ class Scores(unittest.TestCase):
         self.mark("done")
         answers = iter(["missing", "done", "done"])
         self.assertEqual(self.cases(lambda *a: judge(next(answers))(*a))[0], 0)
+
+    def test_one_missing_answer_is_asked_again_and_a_full_limit_ends_the_run(self):
+        self.judged("missing")
+        self.mark("done")
+        silent = iter([True])
+        self.assertEqual(self.cases(lambda *a: (None, {"error": "TimeoutExpired"}) if next(silent, False) else judge("done")(*a))[0], 0)
+        import quota_resume
+        case = next((self.state / "ask-cases").glob("*.json"))
+        for n in range(3 * sc.SIDE_BY_SIDE):
+            sc.save_case({**json.loads(case.read_text()), "until": 2e9 + n})
+        room, asked = iter([True, False]), []
+        with mock.patch.object(quota_resume, "room_for_a_run", side_effect=lambda: next(room)), self.assertRaises(SystemExit) as why:
+            self.cases(lambda *a: asked.append(1) or judge("done")(*a))
+        self.assertIn(f"stopped after {2 * sc.SIDE_BY_SIDE} of", str(why.exception))
+        self.assertEqual(len(asked), 2 * sc.SIDE_BY_SIDE)
 
     def test_no_answer_is_no_pass(self):
         self.judged("missing")

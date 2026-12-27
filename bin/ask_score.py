@@ -245,6 +245,9 @@ def mark_open(a):
     return 0
 
 
+SIDE_BY_SIDE = 4  # cases asked at once: 42 in a row took over half an hour
+
+
 def cases(a, model=ask_audit.auditor.model):
     if tampered():
         print("ask_score: cases were changed or removed: " + ", ".join(tampered()), file=sys.stderr)
@@ -255,10 +258,26 @@ def cases(a, model=ask_audit.auditor.model):
         return 1
     tried = version()  # the code this run has loaded; the file may change while it runs
     right, wrong, worst, kinds = [], [], [], []
-    for name, case in every.items():
-        tries = [run_case(case, model)]
-        if not tries[0][0]:
-            tries += [run_case(case, model) for _ in range(TRIES - 1)]
+    def tried_out(case):
+        def once():
+            try:
+                return run_case(case, model)
+            except RuntimeError:  # one answer of a few hundred does not come: asked again, a second silence ends the run
+                return run_case(case, model)
+        tries = [once()]
+        return tries if tries[0][0] else tries + [once() for _ in range(TRIES - 1)]
+
+    def in_turn():
+        import concurrent.futures
+        import quota_resume
+        rows = list(every.items())
+        with concurrent.futures.ThreadPoolExecutor(SIDE_BY_SIDE) as pool:
+            for at in range(0, len(rows), 2 * SIDE_BY_SIDE):
+                if len(rows) > 2 * SIDE_BY_SIDE and not quota_resume.room_for_a_run():
+                    raise SystemExit(f"ask_score: stopped after {at} of {len(rows)} cases, the usage limit is nearly full; nothing was written down")
+                some = rows[at:at + 2 * SIDE_BY_SIDE]
+                yield from zip(some, pool.map(lambda row: tried_out(row[1]), some))
+    for (name, case), tries in in_turn():
         called_done = any(t[1] == LOST for t in tries)  # in any try: two good ones never outvote it
         ok = sum(t[0] for t in tries) * 2 > len(tries) and not called_done
         (right if ok else wrong).append(name)

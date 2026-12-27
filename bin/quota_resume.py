@@ -698,6 +698,17 @@ def follow_login(folder: str) -> list:
     return moved
 
 
+def room_for_a_run(folder: str | None = None) -> bool:
+    """False once this login stands where a chat would be warned. A program that asks the model many times checks here on its way: the chat
+    that started it is idle meanwhile, so nobody reads the meter (27 Dec 2026: 42 saved cases took a login from 84 % to 100 %)."""
+    folder = login_folder() if folder is None else folder
+    try:
+        read_claude_meter(folder)
+    except Exception:  # noqa: BLE001 - the number on file is what is known then
+        pass
+    return not any(w['pct'] >= threshold('claude', folder) - WARN_BEFORE and w.get('resets_at', 0) > now() for w in counting(claude_windows(folder)).values())
+
+
 def login_warning(folder: str | None = None) -> str:
     """One text per login and full window, WARN_BEFORE points before its soft stop: how full it is, and which login of the same profile
     has more room."""
