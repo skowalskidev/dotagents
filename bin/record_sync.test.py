@@ -754,7 +754,8 @@ class Sync(base.Real):
         """27 Dec 2026: 4 of 798 open rows differed, as an older trial had sent some lines in another order, and one was stamped before the line above it."""
         root, now = self.sides["two"], time.time()
         row = lambda ident, ts, **more: json.dumps(dict(t="open", id=ident, ts=ts, item=ident, owner="t1", source="handoff", session="s", pr="", **more))  # noqa: E731
-        file = [row("h1", now - 50, head="abc"), row("h1", now - 4000, area="checks"), row("h2", now - 900), row("h1", now - 30, next="look")]
+        file = [row("h1", now - 50, head="abc"), row("h1", now - 4000, area="checks"), row("h2", now - 900), row("h1", now - 30, next="look"), row("h4", now - 20),
+                json.dumps(dict(t="close", id="h4", ts=now - 5000, evidence="#1 merged"))]
         self.opened("one", "p1", owner="t17")
         self.run_on("one")
         self.assertEqual(len(self.seen("one")), 1)
@@ -771,10 +772,10 @@ class Sync(base.Real):
             self.assertEqual({k: r.get("head") for k, r in after.items()}, {k: r.get("head") for k, r in json.loads(before).items()})
         self.opened("two", "h3", owner="t1")
         self.run_on("two")
-        self.assertEqual(self.owner("select min(n) from config.record where store = 'obligations' and project like '%whatever_a_trial_had_sent'", "-At").stdout.strip(), "-4")
+        self.assertEqual(self.owner("select min(n) from config.record where store = 'obligations' and project like '%whatever_a_trial_had_sent'", "-At").stdout.strip(), "-6")
         with self.reading("one"):
             self.assertEqual(rs.fetch(self.sides["one"]), "")
-            self.assertEqual(ob.store_state(self.sides["one"])[0].keys(), {"p1", "h1", "h2", "h3"}, "a machine that had read before sees the lines that moved in front")
+            self.assertEqual({k: r["state"] for k, r in ob.store_state(self.sides["one"])[0].items()}, {**dict.fromkeys(("p1", "h1", "h2", "h3"), "open"), "h4": "closed"}, "a machine that had read before sees the lines that moved in front")
 
     def test_only_the_hook_lays_out_a_record(self):
         with self.assertRaises(rs.db.Refused):

@@ -333,6 +333,7 @@ def merged(root, mine, sent):
     it; what never leaves this machine goes to its own time, or an old order would be read after the hold that stopped it."""
     here, order, profile = set(mine), Order(), known(str(root))[0] if sent else ""
     out, own, ends = [], [], []
+    here_at = -1 if sent and trying(root).exists() else 1  # while a folder is switched on its file is the record, in its own order
     for machine, place, line in sent:
         if line not in here:
             at = order.at(machine, place, line)
@@ -341,7 +342,7 @@ def merged(root, mine, sent):
     for line in mine:
         at = written(line)
         if not (sent and at and private(line, profile)):
-            out.append((placed_at(order.high, "", at), 0, "", line))
+            out.append((order.at("", here_at, line), 0, "", line))
             own.append((at, out[-1][0]))
         elif opens(row_of(line) or {}):
             out.append((at, -1, "", line))
