@@ -373,6 +373,7 @@ CONTRACTS: dict[str, dict] = {
             "A memory of the config's own login that is only true tonight or for one task is named, and each version of a file is judged one time (test_a_memory_that_is_only_true_tonight_is_named_and_judged_once).",
             "It installs no timer; the one model call it may make is that judgement; what stands goes to `bin/config_repair.py`: the readings and the repairs it can start are pinned in a test, and a run with writes to the home folder and the repo forbidden by macOS still ends with exit 0 (ListedCommands).",
             "A known repair runs when the fault stands in a second reading, at most once in 6 h, and its check is read again; what still stands opens one row of open work, and the first good reading closes it (Acts).",
+            "A wish that is live and whose landing nothing starts by itself is named (test_a_live_wish_that_nothing_starts_is_named).",
             "Refused actions of a chat open one row, which closes when each refused part ran there later or somebody closes it with proof, never by age (Acts).",
             "Each check has 25 s and all readings 50 s, a repair 120 s; two runs never overlap.",
             "A thing that turned up or went away is noted once; `status` shows since when.",

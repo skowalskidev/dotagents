@@ -5,6 +5,7 @@ repair is repaired, and what stays wrong becomes a row of open work.
   config_checks.py run [--json]      run every check that belongs here, keep the result, print what is red or unknown
   config_checks.py status [--json]   the last result, no check runs
   config_checks.py list              each check, where it runs and the command it calls
+  config_checks.py starts            what starts each wish that is live by itself, and when each starter last ran
 
 It asks no model itself and installs no timer. Each check calls a reading that a part already has; CHECKS and REPAIRS below are the whole list of
 commands this program can start. A repair runs when a second reading still shows the fault, at most once in 6 h, and the check is read again.
@@ -325,6 +326,75 @@ def disk():
     return [("space", f"{free:.0%} of the disk is free, the floor is {FLOOR:.0%}")] if free < FLOOR else []
 
 
+# What starts a part by itself, nearest first: (when, the files it begins with, the file whose time says when it last ran)
+STARTS = (("in each chat, by a hook", ("settings.json", "contracts/bash_guards.json", "contracts/prompt_hooks.json"), "state/orchestrator-log.jsonl"),
+          ("every hour", ("bin/config_checks.py",), "state/checks/last.json"), ("every night", ("bin/nightly_learning.py",), "state/nightly-learning"),
+          ("by the timer on Linux", ("bin/session-reaper.py",), "state/session-reaper"),
+          ("at each landing", ("bin/config_land_queue.py", "hooks/config-contract.test.py"), ".git/agent-config-land-queue/logs"),
+          ("when a task fits", ("CLAUDE.md", "README.md", "rules", "references", "skills/sk", "dotfiles"), ""))
+PART = re.compile(r"[\w-]+(?:\.(?:py|z?sh|mjs|html|json|service|timer|plist))?")
+
+
+def starters(root):
+    """{file: what starts it by itself}: each starter's files, what these name or import, and so on."""
+    text = {}
+    for place in ("settings.json", "CLAUDE.md", "README.md", "bin", "hooks", "dotfiles", "contracts", "rules", "references", "skills/sk"):
+        for p in ([root / place] if (root / place).is_file() else sorted((root / place).rglob("*"))):
+            if p.is_file() and p.stat().st_size < 900_000 and "node_modules" not in p.parts:
+                text[p.relative_to(root).as_posix()] = p.read_text(encoding="utf-8", errors="replace")
+    parts = {p.rsplit("/", 1)[1]: p for p in text if p.startswith(("bin/", "hooks/", "dotfiles/", "contracts/")) and ".test." not in p}
+    modules = {name[:-3]: p for name, p in parts.items() if name.endswith(".py")}
+
+    def named(path):
+        words = set(PART.findall(text[path]))
+        imported = set(re.findall(r"\w+", " ".join(re.findall(r"(?m)^\s*(?:import|from)\s+(.+)$", text[path])))) if path.endswith(".py") else set()
+        return {parts[w] for w in words if w in parts} | {modules[w] for w in imported if w in modules}
+    out = {}
+    for when, begin, _ in STARTS:
+        todo = [p for p in text if any(p == b or p.startswith(b + "/") for b in begin)]
+        while todo:
+            path = todo.pop()
+            if path not in out:
+                out[path] = when
+                todo += named(path) if when != STARTS[-1][0] or not path.startswith(("bin/", "hooks/")) else ()
+    return out
+
+
+def wishes_started():
+    """[(wish, its landing, what starts the parts of it by themselves)] for each wish that is live."""
+    import ask_audit
+    import kpi
+    root = BIN.parent
+    landed = [e["sha"] for e in sorted(kpi.config_landing_history(root, 0), key=lambda e: e.get("landed_at") or 0) if e.get("result") == "landed"]
+    by, before, out = starters(root), dict(zip(landed[1:], landed)), []
+    for name, row in sorted(ask_audit.clause_rows().items()):
+        sha = row.get("ref") if row.get("live_at") else ""
+        if not sha or row.get("root") and Path(row["root"]).resolve() != Path.home() / ".agents":
+            continue
+        got = subprocess.run(["git", "-C", str(root), "diff", "--name-only", next((b for full, b in before.items() if full.startswith(sha)), f"{sha}^1"), sha], capture_output=True, text=True, timeout=20)
+        if got.returncode:
+            continue  # its commit is not in this checkout, so nothing is known of it
+        found = {by.get(p) or ("in the database" if p.startswith("supabase/") else "") for p in got.stdout.split()} - {""}
+        out.append((name, sha, sorted(found)))
+    return out
+
+
+def unstarted():
+    got = wishes_started()
+    if not got:
+        raise Skip("no wish that is live is known here")
+    return [(name, f"nothing starts what {sha[:8]} brought") for name, sha, found in got if not found]
+
+
+def show_starts():
+    for when, _, trace in STARTS:
+        place = Path.home() / ".agents" / trace
+        times = [p.stat().st_mtime for p in ([place, *place.glob("*")] if place.is_dir() else [place]) if p.exists()] if trace else []
+        print(f"{when}: " + (f"last {time.strftime('%d %b %H:%M', time.localtime(max(times)))}" if times else "read by the agent that does the task" if not trace else "no trace here"))
+    for name, sha, found in wishes_started():
+        print(f"{name} {sha[:8]} {', '.join(found) or 'NOTHING'}")
+
+
 # name: (where, command or None, reader, exit codes that carry a reading)
 CHECKS = {
     "parts": ("each", ["config_health.py", "open", "--json"], broken_parts, (0,)),
@@ -343,6 +413,7 @@ CHECKS = {
     "outcomes": ("home", ["outcome_verification.py", "due"], past_outcomes, (0, 1)),
     "leftovers": ("home", ["obligations.py", "dropped"], leftovers, (0,)),
     "roles": ("home", None, roles, ()),
+    "starts": ("home", None, unstarted, ()),
     "machines": ("home", ["machine_health.py", "status"], fleet, (0,)),
     "landing": ("home", ["config_land_queue.py", "waiting", "--json"], landing, (0,)),
     "database": ("once", ["config_db_setup.py", "check"], database, (0, 1)),
@@ -616,10 +687,14 @@ def main(argv=None):
     for word in ("run", "status"):
         sub.add_parser(word).add_argument("--json", action="store_true")
     sub.add_parser("list")
+    sub.add_parser("starts")
     a = p.parse_args(argv)
     if a.word == "list":
         for name, (where, command, _, _) in CHECKS.items():
             print(f"{name:12} {where:5} {' '.join(command) if command else 'reads the disk itself'}")
+        return 0
+    if a.word == "starts":
+        show_starts()
         return 0
     result = run() if a.word == "run" else read_last()
     if not result:

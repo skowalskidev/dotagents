@@ -282,11 +282,38 @@ class Acts(Case):
 
 
 class ListedCommands(Case):
+    def test_a_live_wish_that_nothing_starts_is_named(self):
+        import ask_audit
+        import kpi
+        root = self.tmp / "repo"
+        git = lambda *a: subprocess.run(["git", "-C", str(root), "-c", "user.name=a", "-c", "user.email=a@example.com", *a],  # noqa: E731
+                                        check=True, capture_output=True, text=True).stdout.strip()
+        for place in ("bin", "hooks", "contracts"):
+            (root / place).mkdir(parents=True)
+        git("init", "-q")
+
+        def land(**files):
+            for name, text in files.items():
+                (root / name.replace("__", "/").replace("_py", ".py").replace("_json", ".json")).write_text(text)
+            git("add", "-A")
+            git("commit", "-qm", "x")
+            return git("rev-parse", "HEAD")
+        first = land(settings_json='{"command": "hooks/door.py"}', hooks__door_py="import helper\n")
+        used = land(bin__helper_py="import deeper\n", bin__deeper_py="x = 1\n")
+        alone = land(bin__forgotten_py="x = 1\n")
+        rows = {n: {"ref": sha, "live_at": 1} for n, sha in (("used", used[:8]), ("alone", alone))} | {"branch": {"ref": "", "live_at": 0}}
+        history = [{"result": "landed", "sha": sha, "landed_at": n} for n, sha in enumerate((first, used, alone))]
+        with mock.patch.object(cc, "BIN", root / "bin"), mock.patch.object(ask_audit, "clause_rows", return_value=rows), \
+                mock.patch.object(kpi, "config_landing_history", return_value=history):
+            self.assertEqual({p: w for p, w in cc.starters(root).items() if p.startswith("bin/")},
+                             {"bin/helper.py": "in each chat, by a hook", "bin/deeper.py": "in each chat, by a hook"})
+            self.assertEqual(cc.unstarted(), [("alone", f"nothing starts what {alone[:8]} brought")])
+
     def test_it_can_start_these_commands_and_no_other(self):
         self.assertEqual({n: (c[1] or [None])[:2] for n, c in cc.CHECKS.items()}, {
             "parts": ["config_health.py", "open"], "stale-tasks": ["supervisor.py", "kpi"], "disk": [None],
             "timers": ["session-reaper.py", "timer-state"],
-            "current": ["settings_split.py", "version"], "leftovers": ["obligations.py", "dropped"], "roles": [None], "agents": [None], "node": [None], "memories": [None], "night-run": ["nightly_learning.py", "status"],
+            "current": ["settings_split.py", "version"], "leftovers": ["obligations.py", "dropped"], "roles": [None], "starts": [None], "agents": [None], "node": [None], "memories": [None], "night-run": ["nightly_learning.py", "status"],
             "outcomes": ["outcome_verification.py", "due"], "machines": ["machine_health.py", "status"],
             "landing": ["config_land_queue.py", "waiting"], "logins": ["login_ends.py", "list"], "database": ["config_db_setup.py", "check"], "refused": [None], "failed": [None], "keys": [None]})
         self.assertEqual({tuple(c) for _, _, c, _ in cc.REPAIRS}, {("config_db_setup.py", "update"), ("settings_split.py", "activate"), ("nightly_learning.py", "again")})
