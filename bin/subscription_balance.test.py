@@ -105,10 +105,27 @@ def test_each_real_run_records_how_often_the_order_changed_in_a_day():
     log = tmp / 'agents' / 'state' / 'orchestrator-log.jsonl'
     run(tmp, 'apply', '--dry-run')
     check(not log.exists(), 'a dry run was recorded')
-    run(tmp, 'apply'); run(tmp, 'apply')
+    run(tmp, 'apply'); run(tmp, 'apply', now=NOW + 60); run(tmp, 'apply', now=NOW + 3700)  # an unchanged order is said once an hour
     rows = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
     check([(r['t'], r['changed'], r['changes_24h']) for r in rows][-1:] == [('worker-order', False, sum(r['changed'] for r in rows))] and len(rows) == 2,
           'each run records the changes of the last day: %s' % rows)
+
+
+def test_a_short_window_never_moves_the_order_and_a_near_tie_stays():
+    tmp = setup(codex_used=1)
+    folder = tmp / 'agents' / 'state' / 'quota'
+    folder.mkdir(parents=True)
+    said = []
+    for five_hours in (0, 6, 8, 7, 9, 4):  # around the 7% of its week, as on 26 and 27 Dec 2026
+        (folder / 'reading.json').write_text(json.dumps({'windows': {'five_hour': {'pct': five_hours, 'resets_at': NOW + 4 * 3600},
+                                                                     'seven_day': {'pct': 7, 'resets_at': NOW + 6.5 * 86400}}}))
+        run(tmp, 'apply')
+        said.append(order(tmp)[0])
+    check(len(set(said)) == 1, f'the lead stays while only the 5-hour window moves: {said}')
+    (folder / 'reading.json').write_text(json.dumps({'windows': {'five_hour': {'pct': 5, 'resets_at': NOW + 4 * 3600},
+                                                                 'seven_day': {'pct': 7, 'resets_at': NOW + 86400}}}))
+    run(tmp, 'apply')
+    check(order(tmp)[0] == 'anthropic', 'a week that ends tomorrow with 88% left leads')
 
 
 def test_the_off_switch_stops_the_order_to_move_and_not_the_worker_order():
@@ -221,6 +238,7 @@ if __name__ == '__main__':
                test_sub_needing_simon, test_two_claude_accounts_read_their_own_meter,
                test_a_machine_is_judged_by_its_own_account, test_each_real_run_records_how_often_the_order_changed_in_a_day,
                test_a_profiles_own_login_is_read_apart_and_never_moves_the_worker_order,
+               test_a_short_window_never_moves_the_order_and_a_near_tie_stays,
                test_the_off_switch_stops_the_order_to_move_and_not_the_worker_order):
         fn()
     print('subscription_balance.test.py: %s' % ('FAIL (%d)' % len(FAILURES) if FAILURES else 'ok'))

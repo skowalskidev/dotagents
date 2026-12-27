@@ -57,6 +57,8 @@ def subs_path() -> Path:
     return Path(os.environ.get('AGENT_SUBSCRIPTIONS_FILE')
                 or Path.home() / '.config' / 'agents' / 'subscriptions.local.json')
 
+LEAD_MARGIN = 1.25  # another sub leads the worker order only when it is this many times as urgent
+
 
 def identity_path() -> Path:
     return Path(os.environ.get('AGENT_IDENTITY_FILE') or quota_resume.home() / 'identity.local.json')
@@ -128,7 +130,7 @@ def reading(sub: dict) -> dict:
         fullest = max(live, key=lambda w: w['pct'])
         weekly = max(live, key=lambda w: w['resets_at'])
         return {'used': fullest['pct'], 'resets_at': fullest['resets_at'], 'weekly_resets_at': weekly['resets_at'],
-                'source': 'live %s reading' % runtime}
+                'source': 'live %s reading' % runtime, 'windows': [(w['pct'], w['resets_at']) for w in live]}
     stated = sub.get('stated') or {}
     resets = sub.get('resets_at') or next_weekly(sub.get('weekly_reset') or {}, stated.get('at'))
     if resets and resets <= quota_resume.now():           # a stated week has ended: its usage reset with it
@@ -173,7 +175,10 @@ def decide() -> dict:
         floor = float(sub.get('floor_pct_left', 5))
         hours = max((r['resets_at'] - quota_resume.now()) / 3600.0, 0.25) if r['resets_at'] else None
         headroom = None if r['used'] is None else max(0.0, 100.0 - r['used'] - floor)
-        urgency = headroom / hours if headroom is not None and hours else None
+        # The slowest window says how fast this sub can be spent: 8% of a 5-hour window beside 7% of the week made it look 8 times
+        # as urgent for a moment, and the order moved 46 times in a day (27 Dec 2026).
+        urgency = min((max(0.0, 100.0 - pct - floor) / max((at - quota_resume.now()) / 3600.0, 0.25)
+                       for pct, at in r.get('windows') or [(r['used'], r['resets_at'])])) if headroom is not None and hours else None
         drift = (abs(r['weekly_resets_at'] - sub['resets_at']) > 3600 if r.get('weekly_resets_at') and sub.get('resets_at')
                  else False)
         rows.append({'provider': sub['provider'], 'plan': sub.get('plan'), 'used': r['used'], 'source': r['source'],
@@ -184,6 +189,11 @@ def decide() -> dict:
     # The worker order is the fleet's, on default logins: a profile's own login is shown and never decides it.
     usable = [r for r in rows if r['headroom'] and not r['needs'] and not r['own_login']]
     order = list(dict.fromkeys(r['provider'] for r in sorted(usable, key=lambda r: -r['urgency'])))
+    lead = ((quota_resume.read_json(identity_path(), {}) or {}).get('workerProviderOrder') or [''])[0]
+    best = {r['provider']: r['urgency'] for r in sorted(usable, key=lambda r: r['urgency'])}
+    if lead in order[1:] and best[order[0]] < LEAD_MARGIN * best[lead]:  # nearly the same: a move costs more than it brings
+        order.remove(lead)
+        order.insert(0, lead)
     asks = ['%s: %s' % (r['provider'], r['needs']) for r in rows if r['needs'] and r['headroom']]
     if not order and rows:
         soonest = min((r['resets_at'] for r in rows if r['resets_at']), default=None)
@@ -245,6 +255,10 @@ def record_order(changed: bool) -> None:
     try:
         import orchestrator_log
         since, log = quota_resume.now() - 86400, quota_resume.state() / 'balance-log.jsonl'
+        told = quota_resume.state() / 'worker-order-told'  # every reading and prompt comes by here: 45,000 lines said "not changed"
+        if not changed and told.exists() and 0 <= quota_resume.now() - float(told.read_text() or 0) < 3600:
+            return
+        told.write_text(str(quota_resume.now()))
         day = sum(json.loads(line).get('at', 0) > since for line in log.read_text().splitlines()) if log.exists() else 0
         orchestrator_log._append([{'t': 'worker-order', 'epoch': quota_resume.now(), 'changed': changed, 'changes_24h': day + changed}],
                                  os.environ.get('AGENT_ORCHESTRATOR_LOG') or str(quota_resume.state().parent / 'orchestrator-log.jsonl'))
