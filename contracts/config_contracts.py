@@ -4876,10 +4876,10 @@ CONTRACTS: dict[str, dict] = {
     },
     "dotfiles/set-up-once.py": {
         "mission": "The human does the steps only a person can do once, in one sitting, and routine work never waits for them again.",
-        "purpose": "Asks for each missing step: sudo without a password, an endless tailnet key and a wall towards other devices on agent machines, a narrow database key, a yes or no per looser guard. Then it tries what agents asked a person for before.",
+        "purpose": "Asks for each missing step: sudo without a password, an endless tailnet key and a wall towards other devices on agent machines, a narrow database key. A looser guard is no step: --looser alone shows those that are built. Then it tries what agents asked a person for before.",
         "criteria": [
             "It changes something only in a person's own terminal; started by an agent or without a terminal it stops with exit 2 (dotfiles/set-up-once.test.py Sitting).",
-            "--check changes nothing, asks nothing and names each missing step; a finished step is never asked again.",
+            "--check changes nothing, asks nothing and names each missing step; a finished step is never asked again. A step on a page goes on by itself once the machine shows the change (dotfiles/set-up-once.test.py Sitting).",
             "The sudo rule counts only after visudo has read it, is taken back when the whole policy does not pass, and never goes on the human's own machine.",
             "It never sees or shows a password or token: those go to sudo and to the hidden prompt of config_db_setup.py.",
             "An agent machine passes when it carries the tag and a connection to each address that is on, this computer first, gets no answer; a refused one or an unclear try is no pass.",

@@ -426,7 +426,8 @@ any updates should be automatic ... ensure that future updates in either directi
 A guard on money, access, secrets, production, messages to people or another session's work is the exception since 2026-12-26: agents
 build and test a looser one on `config-update/by-hand-<what>`, a commit body says `Lets through: <what now passes>`, and
 `config-land-check.py --check` has passed on its head. `bin/nightly_landing.py` refuses it from any agent; `dotfiles/set-up-once.py` shows
-the words to the human and queues it on a typed yes. A guard that only slows work lands as before.
+the words to the human and queues it on a typed yes, only when started with `--looser`. Nobody asks him for that yes and no work waits
+for it: the guard stays as it is. A guard that only slows work lands as before.
 Its TEST that no agent-typed string passes a human-only gate is the fix for an agent-typed
 `AGENT_ALLOW_DAEMON=1`.
 

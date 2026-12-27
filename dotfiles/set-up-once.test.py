@@ -31,7 +31,7 @@ class Sitting(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.use(login_ends, key_file=lambda p: Path(tmp.name, f"a/{p}.ends"))
         self.use(once.nightly_landing, agent_here=lambda: False)
-        once.ASKED_RULES.clear()
+        once.SHOWN_RULES.clear()
         self.real_wide, self.real_stop = once.wide_key, once.stop_the_end
         self.guards, self.real_ssh, self.real_workers, self.real_devices, self.real_narrow = once.by_hand, once.ssh, once.workers, once.devices, once.narrow_key
         self.use(once, by_hand=lambda: ([], []), workers=lambda: [BOX], ssh=self.ssh, stop_the_end=lambda m: self.do("key", None), github=lambda: "", devices=lambda: self.devices, narrow_key=lambda p: self.do("wide", ""),
@@ -92,23 +92,27 @@ class Sitting(unittest.TestCase):
             return subprocess.CompletedProcess(argv, self.bad.get("queue", 0) if "enqueue" in argv else 0, "diff-sha256: " + "a" * 64, "old check")
         git("-C", str(repo), "commit", "-q", "--allow-empty", "-m", "other work")
         git("-C", str(folder), "merge", "-q", "--no-ff", "--no-edit", "master" if real(["git", "-C", str(repo), "branch", "--show-current"], capture_output=True, text=True).stdout.strip() == "master" else "main")
-        for typed, starts, left in (("", 1, 1), ("maybe", 1, 1), ("no", 1, 0), ("yes", 2, 1)):  # queued for real by the queue itself, not here
+        for typed, starts, left in (([""], 1, 1), (["maybe", "2", ""], 1, 1), (["1"], 1, 0), (["yes"], 2, 1)):  # queued for real by the queue itself, not here
             once.queue.cb.save(folder, branch, {})
             sent.clear()
-            with mock.patch("builtins.input", return_value=typed), mock.patch.object(once.subprocess, "run", side_effect=run), contextlib.redirect_stdout(io.StringIO()) as out:
-                for one in once.by_hand()[0]:
-                    once.ask_guard(*one)
+            with mock.patch("builtins.input", side_effect=typed), mock.patch.object(once.subprocess, "run", side_effect=run), contextlib.redirect_stdout(io.StringIO()) as out:
+                once.ask_guards(once.by_hand()[0])
                 self.assertEqual((len(sent), len(once.by_hand()[0])), (starts, left), typed)
-            self.assertIn("Lets through: a job stopped on purpose", out.getvalue())
-            self.assertIn("a listed job may start again", out.getvalue())
-            self.assertNotIn("Merge", out.getvalue())
+            self.assertIn("1. a job stopped on purpose", out.getvalue())
             self.assertIn("--diff", sent[0])
             self.assertNotIn("Reuse", out.getvalue())
         self.assertEqual(sent[1][-3:], ["enqueue", "--reviewed", "a" * 64])
+        # Several guards are one question: the numbers he leaves out stay as they are, the rest goes on.
+        others = [(f"config-update/by-hand-{n}", str(folder)) for n in "abc"]
+        sent.clear()
+        with mock.patch("builtins.input", side_effect=["2"]) as asked, mock.patch.object(once.subprocess, "run", side_effect=run), contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.object(once.queue.cb, "save") as saved, mock.patch.object(once.queue.cb, "load", return_value={}):
+            once.ask_guards(others)
+        self.assertEqual((asked.call_count, sum("enqueue" in s for s in sent), [c[0][1] for c in saved.call_args_list]), (1, 2, [others[1][0]]))
         # A yes that the queue refuses is kept for its builder, never lost.
         self.bad["queue"] = 1
         with mock.patch("builtins.input", return_value="yes"), mock.patch.object(once.subprocess, "run", side_effect=run), contextlib.redirect_stdout(io.StringIO()) as out:
-            once.ask_guard(branch, folder)
+            once.ask_guards([(branch, folder)])
         self.assertIn("The reason is saved", out.getvalue())
         with mock.patch.object(once.queue.cb, "unlanded", return_value=[branch]):
             self.assertIn("said yes, the queue refused: old check", once.queue.cb.failed_lands(folder, once.queue.cb.load(folder, branch)["session"])[0][1])
@@ -160,14 +164,19 @@ class Sitting(unittest.TestCase):
         self.assertEqual(tried(port), "OPEN 127.0.0.1\n")  # refused: the packet arrived
         self.assertEqual(tried(port, once.TRY.replace("timeout 5 bash -c", "timeout 1 bash -c 'sleep 3' #").replace('2>&1);', '\n);')), "SHUT 127.0.0.1\n")
 
-    def test_the_rules_are_shown_once_and_stop_ends_that_step_only(self):
+    def test_the_rules_are_shown_once_and_a_page_step_sees_by_itself_when_it_is_done(self):
         self.use(once, workers=lambda: [BOX, dict(BOX, name="two")])
-        for typed, pages in (([""] * 3, [once.RULES_PAGE, once.MACHINES_PAGE, once.MACHINES_PAGE]), (["stop"], [once.RULES_PAGE])):
-            once.ASKED_RULES.clear()
-            with mock.patch("builtins.input", side_effect=typed), mock.patch.object(once.webbrowser, "open") as page, contextlib.redirect_stdout(io.StringIO()):
-                for machine in once.workers():
-                    once.limit(machine)
-            self.assertEqual([c[0][0] for c in page.call_args_list], pages)
+        once.SHOWN_RULES.clear()
+        with mock.patch("builtins.input", side_effect=AssertionError), mock.patch.object(once.webbrowser, "open") as page, contextlib.redirect_stdout(io.StringIO()):
+            for machine in once.workers():
+                once.limit(machine)
+        self.assertEqual([c[0][0] for c in page.call_args_list], [once.RULES_PAGE, once.MACHINES_PAGE, once.MACHINES_PAGE])
+        seen = iter(["not yet", "not yet", ""])
+        with mock.patch.object(once.select, "select", return_value=([], [], [])) as waited, contextlib.redirect_stdout(io.StringIO()):
+            once.until(lambda: next(seen))
+        self.assertEqual(waited.call_count, 2)
+        with mock.patch.object(once.select, "select", return_value=([1], [], [])), mock.patch.object(once.sys, "stdin", io.StringIO("\n")), contextlib.redirect_stdout(io.StringIO()):
+            once.until(lambda: "never")  # Enter goes on without it
 
     def test_every_device_that_is_on_is_tried_by_its_address(self):
         phone = {"HostName": "localhost", "TailscaleIPs": ["100.2.2.2"], "Online": True, "DNSName": "phone.x.ts.net."}
@@ -207,7 +216,7 @@ class Sitting(unittest.TestCase):
         for failed, said in ((None, ""), (once.database.Skip("no key"), ""), (once.database.Stop("opens 5 others"), "opens 5 others")):
             with mock.patch.object(once.database, "part_key", side_effect=failed):
                 self.assertEqual(self.real_wide("acme"), said)
-        with mock.patch("builtins.input", return_value=""), mock.patch.object(once.webbrowser, "open") as page, contextlib.redirect_stdout(io.StringIO()):
+        with mock.patch.object(once, "until"), mock.patch.object(once.webbrowser, "open") as page, contextlib.redirect_stdout(io.StringIO()):
             self.real_stop(BOX)
         self.assertEqual(page.call_args[0][0], once.MACHINES_PAGE)
 
@@ -238,13 +247,13 @@ class Sitting(unittest.TestCase):
         self.assertEqual((code, said.count("FAIL"), self.did), (1, 3, []), said)
         self.use(once, by_hand=lambda: ([], ["config-update/by-hand-x: no recorded pass"]))
         said = self.run_it("--check", tty=False)[1]
-        self.assertIn("still work on 1 more, no step for you\n", said)
+        self.assertNotIn("guards", said)
         self.assertIn("for the agents: config-update/by-hand-x: no recorded pass", said)
         self.assertIn("ends on 2027-05-29", said)
 
     def test_each_step_once_then_never_again(self):
         code, said = self.run_it()
-        self.assertEqual((code, self.did, said.count("PASS")), (0, ["rights", "key", "wide"], 7), said)
+        self.assertEqual((code, self.did, said.count("PASS")), (0, ["rights", "key", "wide"], 6), said)
         self.did.clear()
         self.assertEqual((self.run_it()[0], self.did), (0, []))
 

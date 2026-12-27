@@ -3,10 +3,12 @@
 
   set-up-once.py           do what is still missing, one step after the other, then check all of it
   set-up-once.py --check   only say what is missing; changes no setting, asks nothing
+  set-up-once.py --looser  switch on looser guards that agents built and tested; never part of the sitting, nothing waits for it
 
 Steps: each agent machine gives its own user `sudo` without a password and keeps its key to the tailnet for good and may start no connection to the human's other devices (machines
-that only do agents' work, never this one), each config database gets a key for its own project alone, each looser guard that
-agents built and tested waits here for a yes or a no (an agent may not switch one on, bin/nightly_landing.py).
+that only do agents' work, never this one), and each config database gets a key for its own project alone.
+Only what a person alone can do stands here. A guard is no question: it stays as it is, and agents may not loosen one
+(bin/nightly_landing.py). Whatever has a best answer by KPIS.md the agents take themselves.
 Run it in a terminal of your own: it stops when nobody sits there. Passwords and tokens go straight to `sudo` and to the
 hidden prompt of bin/config_db_setup.py; this program never sees them. Safe to run again. Guide: README.md, One sitting
 """
@@ -17,6 +19,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import subprocess
 import sys
 import webbrowser
@@ -71,6 +74,15 @@ def rights_missing(machine):
     return "" if not done.returncode else "sudo asks for a password there"
 
 
+def until(test):
+    """Waits for what the person does on a page, and sees by itself when it is done. Enter goes on without it."""
+    print("This goes on by itself as soon as it is done. Enter skips it.", flush=True)
+    while missing(test):
+        if select.select([sys.stdin], [], [], 5)[0]:
+            sys.stdin.readline()
+            return
+
+
 def give_rights(machine):
     print(f"After this every agent on {machine['name']} can change that whole machine without you, and use the keys that lie there.\n"
           "To undo it: delete /etc/sudoers.d/90-agent-all there. Now type that machine's own password when it asks.")
@@ -92,8 +104,9 @@ def key_ends(machine):
 
 def stop_the_end(machine):
     print(f"On the page: find {machine['name']}, the menu with the three dots at the end of its row, Disable key expiry.")
+    print(MACHINES_PAGE)
     webbrowser.open(MACHINES_PAGE)
-    input(f"{MACHINES_PAGE}\nPress Enter when it is done. ")
+    until(lambda: key_ends(machine))
 
 
 def devices():
@@ -123,25 +136,20 @@ def reaches_others(machine):
     return ""
 
 
-ASKED_RULES = []
+SHOWN_RULES = []
 
 
 def limit(machine):
-    if not ASKED_RULES:
-        ASKED_RULES.append(True)
+    if not SHOWN_RULES:
+        SHOWN_RULES.append(True)
         print("First the rules, once for all machines. Copy the old text into a note first: putting it back undoes this step. If the page holds only Tailscale's own text, replace all of it with this and save. "
-              "If it holds this already, change nothing. If you added rules of your own, type stop.\n"
+              "If it holds this already, change nothing. If you added rules of your own, press Enter here and tell your agents: put the rules of set-up-once together with mine.\n"
               f"{RULES}\nWith them your own devices still reach everything. The agent machines no longer reach each other or your devices, "
-              "and Tailscale's own SSH and public web addresses (Funnel) end on them; agents use neither.")
+              f"and Tailscale's own SSH and public web addresses (Funnel) end on them; agents use neither.\n{RULES_PAGE}\nThen, on the second page:")
         webbrowser.open(RULES_PAGE)
-        if input(f"{RULES_PAGE}\nPress Enter when it is saved, or type stop: ").strip().lower() == "stop":
-            ASKED_RULES.append("stop")
-            print("Left as it is. Tell your agents: put the rules of set-up-once together with mine.")
-    if "stop" in ASKED_RULES:
-        return
-    print(f"Find {machine['name']}, the three dots, Edit tags, choose {TAG}, save. A tag comes off only when that machine signs in again.")
+    print(f"Find {machine['name']}, the three dots, Edit tags, choose {TAG}, save. A tag comes off only when that machine signs in again.\n{MACHINES_PAGE}")
     webbrowser.open(MACHINES_PAGE)
-    input(f"{MACHINES_PAGE}\nPress Enter when it is done. ")
+    until(lambda: reaches_others(machine))
 
 
 def wide_key(profile):
@@ -203,30 +211,37 @@ def words(folder):
     return [c.strip() for c in log.split("\0") if c.strip()]
 
 
-def ask_guard(branch, folder):
-    # The digest is taken before the words are shown: a commit that arrives after them is another change, and the queue refuses it.
-    shown = subprocess.run([sys.executable, f"{folder}/bin/config-land-check.py", "--root", folder, "--diff"], capture_output=True, text=True).stdout
-    digest = next(iter(re.findall(r"diff-sha256: ([0-9a-f]{64})", shown)), "")
-    if not digest:
-        print(f"\n{branch}: its text can't be read. Your agents repair it.")
+def ask_guards(waiting):
+    """All looser guards in one question, a line or two each; every one was built and tested by agents. One word switches them all on."""
+    shown = []
+    for branch, folder in waiting:
+        # The digest is taken before the words are shown: a commit that arrives after them is another change, and the queue refuses it.
+        diff = subprocess.run([sys.executable, f"{folder}/bin/config-land-check.py", "--root", folder, "--diff"], capture_output=True, text=True).stdout
+        digest = next(iter(re.findall(r"diff-sha256: ([0-9a-f]{64})", diff)), "")
+        if digest:
+            shown.append((branch, folder, digest))
+            passes = dict.fromkeys(l.removeprefix("Lets through: ") for c in words(folder) for l in c.splitlines() if l.startswith("Lets through: "))
+            print(f"  {len(shown)}. " + "\n     ".join(passes))
+        else:
+            print(f"  {branch}: its text can't be read. Your agents repair it.")
+    if not shown:
         return
-    for commit in words(folder):
-        print("\n" + commit.splitlines()[0].split(": ", 1)[-1])
-        print("\n".join("  " + l for l in commit.splitlines() if l.startswith(("Before: ", "After: ", "Lets through: "))))
-    said = input("Type yes to switch it on (your agents can switch it off again any time), no to keep the guard as it is, or Enter to decide later: ").strip().lower()
-    if said == "yes":
+    print("All are tested. Your agents can switch each off again, and may not switch one on.")
+    numbers = [str(n) for n in range(1, len(shown) + 1)]
+    while True:
+        said = input("Type yes for all, the numbers of those you do not want (the rest goes on), or Enter to decide later: ").strip().lower()
+        no = re.split(r"[\s,]+", said) if said not in ("", "yes") else []
+        if set(no) <= set(numbers):
+            break
+        print("That is neither yes nor numbers from the list.")
+    for number, (branch, folder, digest) in zip(numbers, shown) if said else ():
+        if number in no:
+            queue.cb.save(folder, branch, dict(queue.cb.load(folder, branch), status="superseded", note="the human said no in set-up-once.py"))
+            continue
         done = subprocess.run([sys.executable, str(BIN / "config_land_queue.py"), "--root", folder, "enqueue", "--reviewed", digest], capture_output=True, text=True)
         if done.returncode:  # kept where its builder looks, so the yes is asked again only after the repair
             queue.cb.block(folder, branch, "", f"the human said yes, the queue refused: {(done.stderr or done.stdout).strip()[-400:]}", by="marshal")
-        print("It could not go live yet. The reason is saved for your agents; they come back with it." if done.returncode else "It goes live by itself after its last test.")
-    elif said == "no":
-        queue.cb.save(folder, branch, dict(queue.cb.load(folder, branch), status="superseded", note="the human said no in set-up-once.py"))
-
-
-def guards_waiting():
-    ready, building = by_hand()
-    said = [f"{len(ready)} wait for your yes or no"] if ready else []
-    return "; ".join(said + ([f"your agents still work on {len(building)} more, no step for you"] if building else []))
+        print(f"  {number}: " + ("it could not go live yet. The reason is saved for your agents; they come back with it." if done.returncode else "goes live by itself after its last test."))
 
 
 def timer(machine):
@@ -246,7 +261,7 @@ def nothing():
 
 def steps():
     """[(name, what is missing or '', do it)]. The last ones are what agents asked a person for in the weeks before: each is tried without one."""
-    out = [("the guards that agents may not loosen themselves", guards_waiting, lambda: [ask_guard(*one) for one in by_hand()[0]])]
+    out = []
     for m in workers():
         out.append((f"{m['name']}: agents may install what they need", lambda m=m: rights_missing(m), lambda m=m: give_rights(m)))
         out.append((f"{m['name']}: it can't reach your other devices by itself", lambda m=m: reaches_others(m), lambda m=m: limit(m)))
@@ -268,10 +283,15 @@ def missing(test):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--looser", action="store_true")
     args = parser.parse_args(argv)
     if not args.check and (not sys.stdin.isatty() or nightly_landing.agent_here()):
         print("set-up-once: a person runs this in a terminal of their own", file=sys.stderr)
         return 2
+    if args.looser and not args.check:
+        ready = by_hand()[0]
+        ask_guards(ready) if ready else print("No looser guard waits.")
+        return 0
     todo = steps()
     print("Looking at every machine first. This takes up to a minute.", flush=True)
     if not args.check:
