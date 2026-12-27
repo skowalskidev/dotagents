@@ -437,7 +437,7 @@ def unread_limits(text: str) -> list:
         except ValueError:
             return {}
     return [line.strip() for line in (text or '').splitlines()
-            if re.match(r'\s*[A-Z][^:%·]{2,60}?\s*:\s*[\d.]+% used', line) and not read(line)]
+            if re.match(r'\s*[A-Z][^:%·]{2,60}?\s*:\s*(?!0% used\s*$)[\d.]+% used', line) and not read(line)]  # an unused window has no reset yet
 
 
 def own_windows(folder: str) -> dict:
@@ -671,6 +671,7 @@ def make_checkpoint(*, session, runtime, cwd, resets_at, window, reason, next_st
     return row
 
 
+RUN_WEEK = 3       # points of a week kept free before a long run goes on: 42 saved cases cost 15 points of five hours and 2 of the week (28 Dec 2026)
 WARN_BEFORE = 10   # points before the soft stop: about three hours at the pace of 25 Dec 2026 (88% to 89% in 18 minutes)
 
 
@@ -706,7 +707,8 @@ def room_for_a_run(folder: str | None = None) -> bool:
         read_claude_meter(folder)
     except Exception:  # noqa: BLE001 - the number on file is what is known then
         pass
-    return not any(w['pct'] >= threshold('claude', folder) - WARN_BEFORE and w.get('resets_at', 0) > now() for w in counting(claude_windows(folder)).values())
+    return not any(w['pct'] >= threshold('claude', folder) - (WARN_BEFORE if name == 'five_hour' else RUN_WEEK) and w.get('resets_at', 0) > now()
+                   for name, w in counting(claude_windows(folder)).items())
 
 
 def login_warning(folder: str | None = None) -> str:

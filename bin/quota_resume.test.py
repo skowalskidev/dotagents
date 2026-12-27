@@ -642,9 +642,15 @@ def test_a_switch_of_login_takes_the_meter_the_stop_and_the_timers_along():
         with patch.dict(os.environ, dict(extra2, QUOTA_NOW=str(T0), AGENT_SUBSCRIPTIONS_FILE=str(e.tmp / 'subscriptions.local.json'))):
             text = qr.login_warning('')
             with patch.object(qr, 'read_claude_meter', side_effect=OSError('no answer')):
-                check(qr.room_for_a_run('') == (pct < 85), 'a run of many model calls ends where a chat is warned: %d%%' % pct)
+                check(qr.room_for_a_run('') == (pct < 92), 'a run of many model calls ends three points before the stop of a week: %d%%' % pct)
         check(bool(text) == warned, 'one warning ten points before the stop: %d%% %r' % (pct, text))
         check(not warned or 'switch shop to ' + new in text and '30% used' in text and 'me@home' not in text, 'it names the login with room: %s' % text)
+    with patch.dict(os.environ, dict(extra2, QUOTA_NOW=str(T0), AGENT_SUBSCRIPTIONS_FILE=str(e.tmp / 'subscriptions.local.json'))):
+        for five, seven, goes in ((40, 85, True), (40, 91, True), (40, 92, False), (85, 10, False)):  # a run costs far less of the week
+            with patch.object(qr, 'read_claude_meter', side_effect=OSError('no answer')), patch.object(qr, 'claude_windows', return_value={
+                  'five_hour': {'pct': five, 'resets_at': T0 + 9e9}, 'seven_day': {'pct': seven, 'resets_at': T0 + 9e9}}):
+                check(qr.room_for_a_run('') == goes, 'five hours %d%%, week %d%%' % (five, seven))
+    check(qr.unread_limits('Current session: 0% used') == [] and qr.unread_limits('Current session: 9% used') != [], 'an unused window has no reset time yet')
 
 
 def every_limit_of_an_account():
