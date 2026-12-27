@@ -285,6 +285,17 @@ class Reading(Case):
         for words in ("compare both folders", "other place"):
             self.assertNotIn(words, "".join(seen))
 
+    def test_a_mixed_chat_that_ran_on_the_configs_own_login_is_read_there_and_nowhere_else(self):
+        self.project()
+        t = online_eval.day_start("2026-03-10") + 12 * 3600
+        own = Path(self.personal) / "projects" / self.chats.name
+        for place, words in ((own, "compare both lamps please"), (self.chats, "compare both doors please")):
+            self.write(place / f"{words[13:18]}.jsonl", user(t, words), agent(t + 5, "Looking.", end=False), {**agent(t + 10, REPLY), "cwd": str(self.app)})
+        got = online_eval.sample_day("2026-03-10", 40, [str(self.app), str(self.config)], NIGHT)
+        self.assertEqual([(e["login"], e["config"]) for e in got if "both lamps" in e["shown"]], [("personal", False)])
+        self.assertEqual([e for e in got if "both doors" in e["shown"]], [], "a chat of another login stays out")
+        self.assertEqual(ask_audit.PROJECTS, self.projects)
+
     def test_a_file_of_another_profile_read_by_its_path_keeps_the_chat_home(self):
         self.project()
         t = online_eval.day_start("2026-03-10") + 12 * 3600

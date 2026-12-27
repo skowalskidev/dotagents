@@ -80,7 +80,8 @@ fi
 have=$(codex --version 2>/dev/null | awk '{print $NF}')
 if [ -z "$have" ] || [ -z "$codex" ] || [ "$have" = "$codex" ]; then say version ok "$have"
 elif [ "$fill" != 1 ]; then say version lacks "Codex $codex, has $have"
-elif pgrep -x codex >/dev/null; then say version waits "Codex $have, one runs"
+# Only a run of this very copy waits: a background Codex with a copy of its own once held the update for ever.
+elif for p in $(pgrep -x codex); do readlink "/proc/$p/exe"; done 2>/dev/null | grep -q "^$(npm root -g 2>/dev/null)/"; then say version waits "Codex $have, one runs"
 # Only npm's own copy, where it is: `codex` itself may be this config's launcher, and a second copy would come before it.
 elif [ ! -d "$(npm root -g 2>/dev/null)/@openai/codex" ]; then say version failed "Codex $have is not npm's here"
 else

@@ -913,6 +913,41 @@ exit 0
           (no_sudo, no_sudo_new))
     with mock.patch.object(rp.sys, "platform", "darwin"), mock.patch.object(rp, "docker", side_effect=fake):
         check("docker firewall: a non-Linux host does nothing", rp.docker_firewall(1002.0) == {})
+
+    # ---- what the timer's pass starts outlives the unit: it moves into a scope of its own first
+    def scoped(platform, event="Timer", rc=0, **env):
+        started, look = [], mock.Mock(return_value=subprocess.CompletedProcess([], rc))
+        with mock.patch.object(rp.sys, "platform", platform), mock.patch.dict(os.environ, env):
+            for name in {"INVOCATION_ID", "AGENT_TICK_SCOPE"} - set(env):
+                os.environ.pop(name, None)
+            moved = rp.own_scope(event, run=look, start=lambda file, argv: started.append(argv))
+            return moved, started, os.environ.get("AGENT_TICK_SCOPE")
+    moved, started, mark = scoped("linux", INVOCATION_ID="u1")
+    check("the timer's pass on Linux goes on in its own systemd scope", moved and mark == "1" and len(started) == 1
+          and started[0][:5] == ["systemd-run", "--user", "--scope", "-q", "--collect"] and started[0][-3:] == ["tick", "--event", "Timer"], started)
+    check("it moves once, only for the timer's unit, only on Linux, and stays when no scope can be made",
+          not any(scoped(*a, **k)[1] for a, k in ((("linux",), dict(INVOCATION_ID="u1", AGENT_TICK_SCOPE="1")), (("linux",), {}),
+                                                  (("darwin",), dict(INVOCATION_ID="u1")), (("linux", "Wake"), dict(INVOCATION_ID="u1")),
+                                                  (("linux", "Timer", 1), dict(INVOCATION_ID="u1")))))
+
+    # ---- the config lands without pull requests: a branch main holds goes after a day
+    own = tmp / "own-home" / ".agents"
+    own.mkdir(parents=True)
+    git(own, "init", "-q", "-b", "main")
+    git(own, "commit", "-q", "--allow-empty", "-m", "one")
+    for name in ("old-done", "new-done", "held", "old-open"):
+        git(own, "branch", name)
+    git(own, "checkout", "-q", "old-open")
+    git(own, "commit", "-q", "--allow-empty", "-m", "not on main")
+    git(own, "checkout", "-q", "main")
+    for name in ("old-done", "held", "old-open"):
+        log = own / ".git" / "logs" / "refs" / "heads" / name
+        log.write_text(re.sub(r"> \d+ ", f"> {int(OLD)} ", log.read_text()))
+    with mock.patch.object(rp, "HOME", own.parent), mock.patch.object(rp, "open_pr_reason", return_value=""), mock.patch.object(rp, "pr_done", return_value=False):
+        rows = [n for n, _ in rp.done_refs(str(own), "main", {"held"}, {})]
+        check("a config branch main holds for over a day is done; a new, checked out or unmerged one is not", rows == ["old-done"], rows)
+    with mock.patch.object(rp, "open_pr_reason", return_value=""), mock.patch.object(rp, "pr_done", return_value=False):
+        check("any other project still needs its pull request", rp.done_refs(str(own), "main", set(), {}) == [])
 finally:
     sleeper.kill()
     sleeper.wait(timeout=5)
