@@ -186,6 +186,35 @@ class HisMessageIsWrittenDownWhenHeTypesIt(unittest.TestCase):
         self.assertEqual(self.open_rows()[2:], ["add the logo"])
 
 
+class TheLastFullAudit(unittest.TestCase):
+    """Simon, 27 Dec 2026: "this thing that we are doing now happens for the last time ever"."""
+    def said(self, n, long=()):
+        return [{"id": f"m{i}", "sid": "chat", "t": NOW - 1.9 * aa.DAY + i, "text": "add this thing " * (300 if i in long else 1)} for i in range(n)]
+
+    def read(self, said, mine=(), bare=()):
+        with patch.object(aa, "without_row", lambda m, *_: m["id"] in bare):
+            return aa.to_read(said, list(mine), NOW)
+
+    def test_only_messages_without_a_row_and_a_few_drawn_ones_are_read(self):
+        got, note = self.read(self.said(200), bare=("m7", "m150"))
+        self.assertLessEqual({"m7", "m150"}, {m["id"] for m in got})
+        self.assertEqual((len(got), note["read"], note["no row"], note["drawn"], note["of"]), (aa.DRAWN + 2, "drawn", 2, aa.DRAWN, 198))
+
+    def test_long_messages_are_drawn_more_often(self):
+        got, _ = self.read(self.said(200, long=range(20)))
+        self.assertGreaterEqual(sum(len(m["text"]) > 1000 for m in got), 3, "20 of 200 are long: chance alone gives 1")
+
+    def test_each_message_has_one_chance_and_none_is_read_from_before_the_mark(self):
+        first = {"ok": True, "at": NOW - 60, "read": "drawn", "new misses": 0, "read to": NOW - aa.DAY}
+        self.assertEqual(self.read(self.said(50), [first])[0], [])
+
+    def test_a_new_miss_makes_the_next_run_read_everything_once(self):
+        said, miss = self.said(50), {"ok": True, "at": NOW - 90, "read": "drawn", "new misses": 1, "read to": NOW - aa.DAY}
+        got, note = self.read(said, [miss])
+        self.assertEqual((len(got), note["read"]), (50, "all"))
+        self.assertEqual(self.read(said, [miss, {"ok": True, "at": NOW - 60, "new misses": 1, **note}])[1]["read"], "drawn")
+
+
 class TwoWrongMarks(unittest.TestCase):
     def test_the_sender_inside_a_paste_is_read_and_his_own_paste_stays_his(self):
         def words(text):
@@ -1091,11 +1120,26 @@ class EveryOpenAskHasAnOwner(unittest.TestCase):
     def test_a_message_whose_own_row_is_open_gets_no_second_one(self):
         ask_=self.one("missing")
         first=ask_[0]
-        aa.obligations.store_add(self.root,{"t":"open","id":"work-ask-1","ts":NOW,"source":"request","session":first["sid"],"owner":"t1","item":"his words",
+        aa.obligations.store_add(self.root,{"t":"open","id":"work-ask-1","ts":NOW,"source":"request","session":first["sid"],"owner":"t1","item":first["quote"],
                                             "source_message":{"session":first["sid"],"at":first["t"]},"next":"do it"})
         self.assertEqual(aa.put_down(self.root,ask_,NOW),([],[]))
         aa.obligations.store_add(self.root,{"t":"close","id":"work-ask-1","ts":NOW+1,"evidence":"an agent said so"})
         self.assertEqual(len(aa.put_down(self.root,ask_,NOW+2)[0]),1)
+
+    def test_an_ask_that_got_lost_beside_the_rows_of_its_message_gets_its_own(self):
+        """A message with two asks and one row: "no message without a row" reads 0 and hides the second."""
+        lost = self.one("missing")[0]
+        def row(ident, item, state="open", **more):
+            aa.obligations.store_add(self.root, {"t": "open", "id": ident, "ts": NOW, "source": "request", "session": lost["sid"], "owner": "t1", "item": item,
+                                                 "source_message": {"session": lost["sid"], "at": lost["t"]}, "next": "do it", **more})
+        row("work-ask-1-1", "paint the header blue", part=1)
+        have = aa.obligations.store_state(self.root)[0]
+        self.assertEqual(aa.new_misses([lost], set(), [], have), [lost["key"]])
+        self.assertEqual(aa.new_misses([lost], set(), [{"missed": [lost["key"]]}], have), [], "named once")
+        self.assertEqual(aa.new_misses([lost], {lost["from"]}, [], have), [], "a message without any row is counted by the program")
+        self.assertEqual(len(aa.put_down(self.root, [lost], NOW)[0]), 1)
+        row("work-ask-1-2", lost["quote"] + ", please", part=2)
+        self.assertEqual(aa.new_misses([lost], set(), [], aa.obligations.store_state(self.root)[0]), [])
 
     def test_a_closed_row_proves_an_ask_only_by_naming_its_proof(self):
         def closed(evidence, source="chat"):

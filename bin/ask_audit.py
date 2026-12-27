@@ -51,6 +51,7 @@ import functools
 import hashlib
 import json
 import os
+import random
 import re
 import sqlite3
 import subprocess
@@ -65,6 +66,7 @@ import auditor  # noqa: E402
 import intent_intake  # noqa: E402
 import noticed  # noqa: E402
 import obligations  # noqa: E402
+import orchestrator_log  # noqa: E402
 import quota_resume  # noqa: E402
 import typed_messages  # noqa: E402
 
@@ -1104,23 +1106,66 @@ def typed(payload, model=auditor.model):
     return ident
 
 
+DRAWN = 10  # messages a day read again although each has its row
+
+
+def without_row(m, kept, now):
+    """True for a message of his that the prompt hook brought no row. `kept` holds the listed messages of each folder."""
+    root = m.get("origin_root")
+    if not root or now - m["t"] < obligations.LATE_S or not obligations.his_typing(m["text"]):
+        return False
+    if root not in kept:
+        obligations.take_in(root)
+        kept[root] = obligations.listed_messages(root)
+    have = kept[root]
+    if not have or m["t"] < min(t for times in have.values() for t in times):
+        return False
+    return not any(abs(t - m["t"]) <= obligations.LATE_S for t in have.get(obligations.message_key(m["sid"], m["text"]), []))
+
+
+def to_read(said, mine, now, kept=None):
+    """(the messages this run reads, what it says about itself). Simon, 27 Dec 2026: "this thing that we are doing now happens for the last
+    time ever ... the future will be done by design". Each message has its row since 25 Dec, so a program looks for one without, and the
+    model reads only those and a few drawn by chance, long ones more often: an ask can be missing inside a message that has a row. A new
+    miss among the drawn makes the next run read the whole window once (continuous sampling, Dodge 1943). `mine`: the earlier runs."""
+    kept, good = {} if kept is None else kept, [r for r in mine if r.get("ok")]
+    bare = [m for m in said if without_row(m, kept, now)]
+    last = max(good, key=lambda r: r["at"], default={})
+    if last.get("read") == "drawn" and last.get("new misses"):
+        return said, {"read": "all", "no row": len(bare), "read to": now - DAY}
+    since = max((r["read to"] for r in good if r.get("read to")), default=now - 2 * DAY)
+    due = [m for m in said if since < m["t"] <= now - DAY and m not in bare and obligations.his_typing(m["text"])]
+    chance = random.Random(round(now))
+    due.sort(key=lambda m: chance.random() ** (1 / min(10, 1 + len(m["text"]) / LONG)), reverse=True)
+    picked = {id(m) for m in [*bare, *due[:DRAWN]]}
+    return [m for m in said if id(m) in picked], {"read": "drawn", "no row": len(bare), "drawn": len(due[:DRAWN]), "of": len(due), "read to": now - DAY}
+
+
+def held(ask, have, states=("open", "blocked", "closed", "withdrawn", "superseded")):
+    """True when the rows of its message, in one of these states, hold at least four of five words of this ask. The whole message, once it
+    is split into its parts, holds nothing: it would hide the part that got lost."""
+    rows = [r for r in have.values() if r.get("state") in states and r.get("source") != SOURCE and isinstance(r.get("source_message"), dict)
+            and not (r["state"] == "superseded" and not r.get("part")) and r["source_message"].get("session") == ask["sid"] and abs((r["source_message"].get("at") or 0) - ask["t"]) < 3]
+    words = set(re.findall(r"\w+", ask["quote"].lower()))
+    there = {w for r in rows for w in re.findall(r"\w+", str(r.get("item") or "").lower())}
+    return bool(rows) and len(words & there) >= 0.8 * len(words)
+
+
+def new_misses(asks, bare, mine, have):
+    """The asks nobody wrote down inside a message that has a row, as far as no earlier run named them."""
+    before = {k for r in mine for k in r.get("missed", ())}
+    return [a["key"] for a in asks if a["from"] not in bare and a["key"] not in before and a["state"] != "unread" and not held(a, have)]
+
+
 def missed_when_typed(said, asks, now):
     """The messages the prompt hook did not bring (20 of 517 on 23 to 25 Dec 2026) get their rows from the list this run made. Nothing
     from before the first message that was written down when he typed it. Returns how many."""
     kept, count = {}, 0
     for m in said:
-        root = m.get("origin_root")
-        if not root or now - m["t"] < obligations.LATE_S or not obligations.his_typing(m["text"]):
+        if not without_row(m, kept, now):
             continue
-        if root not in kept:
-            obligations.take_in(root)
-            kept[root] = obligations.listed_messages(root)
-        have = kept[root]
-        if not have or m["t"] < min(t for times in have.values() for t in times):
-            continue
-        times = have.setdefault(obligations.message_key(m["sid"], m["text"]), [])
-        if any(abs(t - m["t"]) <= obligations.LATE_S for t in times):
-            continue
+        root = m["origin_root"]
+        times = kept[root].setdefault(obligations.message_key(m["sid"], m["text"]), [])
         ident = obligations.write_message(root, m["sid"], m["t"], m["text"], transcript=m.get("transcript", ""))
         times.append(m["t"])
         mine = [a for a in asks if a["from"] == m["id"]]
@@ -1461,21 +1506,19 @@ def table(asks, meter):
 
 def put_down(root, asks, now=None, filed=None):
     """One row per open ask, closed again on proof. (opened, closed) as lists of asks. Every project's run reads the config
-    chats too, so `filed` remembers which project holds the row and no ask gets two. A message whose own row is still open has its owner:
-    the row that was written when he typed it."""
+    chats too, so `filed` remembers which project holds the row and no ask gets two. An ask that an open row of
+    its own message holds has its owner: the row that was written when he typed it."""
     import agent_roles
     filed = {} if filed is None else filed
     now, have = now or time.time(), obligations.store_state(Path(root))[0]
     opened, closed, routes = [], [], {}
-    typed = [(m.get("session"), m.get("at") or 0) for i in have.values() if i["state"] in ("open", "blocked") and i.get("source") != SOURCE
-             for m in [i.get("source_message")] if isinstance(m, dict)]
     for a in asks:
         rid = f"ask-{a['key']}"
         if filed.setdefault(a["key"], str(root)) != str(root):
             continue
         live = have.get(rid, {}).get("state") in ("open", "blocked")
         if a["state"] in OPEN_STATES and not live:
-            if any(sid == a["sid"] and abs(at - a["t"]) < 3 for sid, at in typed):
+            if held(a, have, ("open", "blocked")):
                 continue
             origin=a.get("origin_root") or str(root)
             if origin not in routes: routes[origin]=agent_roles.reply_route(origin)
@@ -1729,7 +1772,15 @@ def one_run(a, until):
         docs += [{"id": f"HIS {digest(m['t'], m['text'])}", "kind": "his", "state": "typed by him", "t": m["t"], "sid": m["sid"], "text": short(m["text"], 1200, 300)} for m in said[1:]]
         said = said[:1]
     memory = Memory(None if words else auditor.STATE / "asks.json")
+    note, mine = {}, [r for r in runs() if r["root"] == a.root]
+    if not words and not getattr(a, "since", ""):  # --since reads all of it, for a person who wants that
+        said, note = to_read(said, mine, until)
+    bare = {m["id"] for m in said if note and without_row(m, {}, until)}
     asks, meter = audit(said, docs, until, memory=memory)
+    if note:
+        note["missed"] = new_misses(asks, bare, mine, obligations.store_state(Path(a.root))[0])
+        meter.update(note, **{"new misses": len(note["missed"])})
+        orchestrator_log.signal("ask-sample", folder=Path(a.root).name, no_row=note["no row"], drawn=note.get("drawn", len(said)), missed=len(note["missed"]), wide=note["read"] == "all")
     if file and not words:
         opened, closed = put_down(a.root, asks, filed=memory.filed)
         told, nobody = hand_over(a.root, asks, memory.told, memory.filed, send=functools.partial(role_send, wake=False))  # a row is enough to start no agent
