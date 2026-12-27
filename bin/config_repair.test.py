@@ -8,11 +8,14 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config_repair as cr  # noqa: E402
+
+REVERTS = cr.reverts
 
 T0 = 1_800_000_000
 
@@ -169,6 +172,25 @@ class Trials(Case):
             cr.trial_start("trials/other.json")
         cr.write("settling", T0 + cr.DAY)
         self.assertIn("settling", cr.brake())
+
+    def test_only_a_change_that_was_live_counts_as_taken_back(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            far, root = Path(tmp) / "far.git", Path(tmp) / "repo"
+            subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(far)], check=True)
+            subprocess.run(["git", "clone", "-q", str(far), str(root)], check=True, capture_output=True)
+            git = lambda *a: subprocess.run(["git", "-C", str(root), "-c", "user.name=a", "-c", "user.email=a@example.com", *a], check=True, capture_output=True)
+            for step in ("first", "live", "push", "-live", "never live", "-never live", "push"):  # - takes the newest change back
+                if step == "push":
+                    git("push", "-q", "origin", "HEAD:main")
+                elif step[0] == "-":
+                    git("revert", "--no-edit", "HEAD")
+                else:
+                    git("commit", "-q", "--allow-empty", "-m", step)
+                    (root / step).write_text(step)
+                    git("add", "-A")
+                    git("commit", "-q", "--amend", "-m", step)
+            with mock.patch.object(cr, "BIN", root / "bin"), mock.patch.object(cr, "now", return_value=time.time()):
+                self.assertEqual([line.split(" ", 1)[1] for line in REVERTS()], ['Revert "live"'])
 
     def test_the_way_back_is_a_real_revert_on_its_own_branch(self):
         with tempfile.TemporaryDirectory() as tmp:

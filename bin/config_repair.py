@@ -154,7 +154,19 @@ def reverts(days=HARM_D):
                           capture_output=True, text=True, timeout=20)
     if done.returncode:
         raise Stop("main cannot be read: " + done.stderr.strip()[-200:])
-    return [line for line in done.stdout.splitlines() if re.match(r"\w+ (?:revert\b|Revert \")", line)]
+    return [line for line in done.stdout.splitlines() if re.match(r"\w+ (?:revert\b|Revert \")", line) and was_live(line.split()[0])]
+
+
+def was_live(sha):
+    """Did main hold the change before the landing that takes it back? One undone inside its own branch never ran anywhere. Not known: yes."""
+    def git(*words):
+        return subprocess.run(["git", "-C", str(BIN.parent), *words], capture_output=True, text=True, timeout=20)
+    named = re.search(r"This reverts commit ([0-9a-f]{7,40})", git("log", "-1", "--format=%B", sha).stdout)
+    heads = git("reflog", "show", "--format=%H", "origin/main").stdout.split()
+    if not named or not heads:
+        return True
+    before = next((h for h in heads if git("merge-base", "--is-ancestor", sha, h).returncode == 1), None)  # newest state of main without it
+    return before is None or git("merge-base", "--is-ancestor", named[1], before).returncode != 1
 
 
 def brake():
