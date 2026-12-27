@@ -5,7 +5,7 @@ Why: on 23 Dec 2026 he had to ask again for things he had asked before. The call
 so an ask the caller forgot was invisible, and an agent had dropped one of his asks on its own numbers.
 
   1. LIST, by code: every message he typed in a Claude chat of this project or of the config repo, on this machine, in the
-     last 7 days, from the chats themselves (never a list a caller typed). Codex chats, chats on other machines, chats
+     last 7 days, from the chats themselves (never a list a caller typed), Codex chats that he opened too. Chats on other machines, chats
      started in a worktree of the config repo and older messages are not read.
   2. ASKS, by a model: each message becomes its asks, each with his exact words. A message with no answer is listed as unread.
   3. PROOF, by code: pull requests, commits on main, obligation rows, workers and replies that match, searched with SQLite FTS5.
@@ -20,7 +20,7 @@ so an ask the caller forgot was invisible, and an agent had dropped one of his a
      A merged pull request whose check on production is still open is "landed", never done; that check is its row, so it gets no
      second one. An open ask names the last step that has a receipt.
 
-  6. ROWS: with --file, once FILES below is on (until then every run only reads), each open ask is one row in the obligations file, in his words and with an owner; the row closes itself on
+  6. ROWS: with --file, for the sides named in FILES below (for the others a run only reads), each open ask is one row in the obligations file, in his words and with an owner; the row closes itself on
      proof. A row this check wrote is no proof of anything until someone closes it with evidence.
 
      So does each pull request that was merged with no finished check result on the merged commit: that result is the landing gate's
@@ -69,6 +69,7 @@ import quota_resume  # noqa: E402
 import typed_messages  # noqa: E402
 
 PROJECTS = Path(os.environ.get("CLAUDE_PROJECTS_DIR") or Path.home() / ".claude" / "projects")
+CODEX = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "sessions"
 CONFIG = Path(os.environ.get("AGENT_HOME") or Path.home() / ".agents")
 STATES = ("done", "running", "waiting", "answered", "dropped", "kept", "missing")
 # The one order of steps, read from receipts that exist already: his message, an owner's row, a worker's brief, a pull request,
@@ -86,7 +87,13 @@ STALE_S = 24 * 3600         # work with no sign of life for a day is not running
 LONG = 500                  # a message this long is read twice: the second time only for what the first list left out
 SETTLED = ("done", "answered", "dropped")
 SOURCE = "ask-audit"
-FILES = False  # on only after 38 of 40 of his asks, drawn and judged by hand, agree
+FILES = ("config",)  # whose open asks become rows: a side joins after 38 of 40 of its asks, drawn and judged by hand, agree (config: 39, 27 Dec 2026)
+
+
+def files(root):
+    return ("config" if Path(root).resolve() == CONFIG.resolve() else "project") in FILES
+
+
 WINDOW_DAYS = 7  # how far back one run reads his messages unless --since says otherwise
 ORIGINAL = re.compile(r"[^\s\"'()<>`]+?\.(?:png|jpe?g|webp|gif|svg|heic|pdf|html?|fig|mp4|mov|docx?|pptx?|xlsx?|csv)\b"
                       r"|https?://(?:[\w-]+\.)*(?:figma\.com|claude\.ai)/[^\s\"')>]+", re.I)
@@ -233,6 +240,39 @@ def sub_brief():
     return f"/sk:{agent_roles.load()[agent_roles.SUB]['skill']} "
 
 
+def codex_chats(root, since, until):
+    """The same two lists for each Codex chat he typed in himself; one a program started or a reader inside a chat holds no words of his.
+    Nor does one that opens with a brief: 51 of 52 such chats of 11 to 24 Dec 2026 began with about 2,000 letters within 40 seconds, and
+    Codex marks no later message of an agent as one."""
+    import human_record
+    for path in CODEX.glob("**/rollout-*.jsonl") if CODEX.is_dir() else ():
+        try:
+            if path.stat().st_mtime < since:
+                continue
+            with path.open(encoding="utf-8", errors="replace") as f:
+                first = json.loads(f.readline())
+                head, began = first.get("payload") or {}, epoch(first.get("timestamp"))
+                cwd = Path(str(head.get("cwd") or "/"))
+                here = next((str(r) for r in (Path(root), CONFIG) if cwd == r or r in cwd.parents), "")
+                if not here or head.get("originator") == "codex_exec" or isinstance(head.get("source"), dict):
+                    continue
+                answers = []
+                for line in f:
+                    if '"assistant"' in line and '"output_text"' in line:
+                        row = json.loads(line)
+                        p, t = row.get("payload") or {}, epoch(row.get("timestamp"))
+                        text = "\n".join(c.get("text", "") for c in p.get("content") or [] if isinstance(c, dict)).strip()
+                        if p.get("role") == "assistant" and p.get("phase") != "commentary" and text and since <= t <= until:
+                            answers.append({"t": t, "sid": path.stem, "text": text})
+            typed = [(text, epoch(at)) for text, at in human_record._codex_typed(str(path), stamped=True)]
+            if typed and len(typed[0][0]) > typed_messages.TYPING_CPS * max(0, typed[0][1] - began) and typed[0][1] - began <= 60:
+                continue
+        except (OSError, ValueError, AttributeError):  # a chat that is being written, or no chat at all
+            continue
+        mine = [{"t": t, "sid": path.stem, "text": text, "origin_root": here, "transcript": str(path)} for text, t in typed if since <= t <= until]
+        yield mine, answers if mine else [{**r, "kind": "report"} for r in answers if LINK.search(r["text"])]
+
+
 def read_chats(root, since, until):
     """(his messages, the replies he got) from every chat of this project and of the config repo, oldest first. Among the replies
     stand the agents' reports that carry a link (kind report) and the briefs that only look like his words (kind brief)."""
@@ -280,6 +320,9 @@ def read_chats(root, since, until):
                     mine.append({"t": t, "sid": path.stem, "text": text, "origin_root": origin_root, "transcript": str(path)})
         said += mine
         replies += briefs + (answers if mine else [{**r, "kind": "report"} for r in answers if LINK.search(r["text"])])
+    for mine, answers in codex_chats(root, since, until):
+        said += [m for m in mine if (round(m["t"]), m["text"]) not in seen]
+        replies += answers
     said.sort(key=lambda m: m["t"])
     return [{"id": f"m{i}", **m} for i, m in enumerate(said, 1)], sorted(replies, key=lambda m: m["t"])
 
@@ -951,6 +994,7 @@ def list_asks(said, model, meter, memory):
                 if i in listed:
                     listed[i]["version"] = version
     for i, kept in listed.items():
+        kept["root"] = by_id[i].get("origin_root") or ""  # says whose database it goes to (bin/item_sync.py)
         if not kept["version"] and len(by_id[i]["text"]) <= LONG:
             kept["version"] = version
     asks = [{**a, "t": m["t"], "sid": m["sid"], "from": m["id"], "key": digest(key[m["id"]], flat(a["quote"])),
@@ -1175,6 +1219,8 @@ def judge(every, proof, until, model, meter, memory):
     asks, found, left_out = [], {}, {}
     for a in every:
         kept = memory.verdicts.get(a["key"])
+        if kept:
+            kept["root"] = a.get("origin_root") or ""
         if kept and a["type"] == "hold" and kept["said"] == "kept" and kept["state"] == "missing" and not holds(
                 a, "kept", with_orders(a, [proof.docs[i] for i in kept["proof"] if i in proof.docs], proof), until):
             kept.update(state="kept", why=kept["why"].partition(" (called kept")[0])  # only the code had called it broken
@@ -1276,7 +1322,7 @@ def judge(every, proof, until, model, meter, memory):
             near = {d["id"]: d for d in [*found[a["id"]], *named]}
             memory.show({k: x for k, x in a.items() if k != "id"}, [{**d, "whole": d["text"]} if "room" in d and "whole" in d else d for d in near.values()], until)
             looked = a in short_of
-            memory.verdicts[a["key"]] = {"seen": seen(list(near.values()), until), "context": [d["id"] for d in near.values() if "room" not in d and (d["kind"] == "pr" or d["kind"] == "his" and a["type"] == "hold")],
+            memory.verdicts[a["key"]] = {"root": a.get("origin_root") or "", "seen": seen(list(near.values()), until), "context": [d["id"] for d in near.values() if "room" not in d and (d["kind"] == "pr" or d["kind"] == "his" and a["type"] == "hold")],
                                           **({"again": [d["id"] for d in near.values() if "room" in d], "day": len(proof.after(a, DAY))} if looked else {}),
                                           **{k: a[k] for k in ("state", "proof", "why", "said", "step")}}
     return every
@@ -1368,17 +1414,22 @@ def table(asks, meter):
 
 def put_down(root, asks, now=None, filed=None):
     """One row per open ask, closed again on proof. (opened, closed) as lists of asks. Every project's run reads the config
-    chats too, so `filed` remembers which project holds the row and no ask gets two."""
+    chats too, so `filed` remembers which project holds the row and no ask gets two. A message whose own row is still open has its owner:
+    the row that was written when he typed it."""
     import agent_roles
     filed = {} if filed is None else filed
     now, have = now or time.time(), obligations.store_state(Path(root))[0]
     opened, closed, routes = [], [], {}
+    typed = [(m.get("session"), m.get("at") or 0) for i in have.values() if i["state"] in ("open", "blocked") and i.get("source") != SOURCE
+             for m in [i.get("source_message")] if isinstance(m, dict)]
     for a in asks:
         rid = f"ask-{a['key']}"
         if filed.setdefault(a["key"], str(root)) != str(root):
             continue
         live = have.get(rid, {}).get("state") in ("open", "blocked")
         if a["state"] in OPEN_STATES and not live:
+            if any(sid == a["sid"] and abs(at - a["t"]) < 3 for sid, at in typed):
+                continue
             origin=a.get("origin_root") or str(root)
             if origin not in routes: routes[origin]=agent_roles.reply_route(origin)
             obligations.store_add(Path(root), {
@@ -1611,7 +1662,7 @@ def report(a, now=None):
     good = [r for r in got if r["ok"]]
     print(f"{len(got)} runs in {a.days:g} days, {len(got) - len(good)} failed; "
           + (f"last good one {(now - max(r['at'] for r in good)) / 3600:.1f} h ago" if good else "NO GOOD RUN: nobody checks his asks"))
-    print(f"Not read, so an empty list says nothing about them: Codex chats, chats on other machines, chats started in a worktree of the config repo, messages older than {WINDOW_DAYS} days.")
+    print(f"Not read, so an empty list says nothing about them: Codex chats that an agent opened, chats on other machines, chats started in a worktree of the config repo, messages older than {WINDOW_DAYS} days.")
     for r in got[-10:]:
         print(f"  {local(r['at'])} {Path(r['root']).name}: " + (r.get("error") or ", ".join(f"{n} {s}" for s, n in r.get("states", {}).items())
               + f"; {r.get('handed', 0)} handed to their owner, {r.get('nobody_there', 0)} with nobody there; {r.get('seconds')} s, {r.get('tokens')} tokens, {r.get('kept')} verdicts kept, {r.get('failed')} failed calls; {loops_line(r.get('loops'))}"))
@@ -1621,8 +1672,8 @@ def report(a, now=None):
 def one_run(a, until):
     since = epoch(getattr(a, "since", "")) or until - WINDOW_DAYS * 86400
     file = getattr(a, "file", False)
-    if file and not FILES:
-        print("ask_audit: filing is off (FILES in bin/ask_audit.py): this run only reads")
+    if file and not files(a.root):
+        print("ask_audit: filing is off for this folder (FILES in bin/ask_audit.py): this run only reads")
         file = False
     path = getattr(a, "words", "")
     words, at = Path(path).read_text(encoding="utf-8") if path else "", epoch(getattr(a, "at", ""))
@@ -1634,7 +1685,7 @@ def one_run(a, until):
     asks, meter = audit(said, docs, until, memory=memory)
     if file and not words:
         opened, closed = put_down(a.root, asks, filed=memory.filed)
-        told, nobody = hand_over(a.root, asks, memory.told, memory.filed)
+        told, nobody = hand_over(a.root, asks, memory.told, memory.filed, send=functools.partial(role_send, wake=False))  # a row is enough to start no agent
         memory.save()
         meter.update(opened=len(opened), closed=len(closed), handed=told, nobody_there=nobody)
     if not words:

@@ -121,7 +121,7 @@ check("DO run it twice, at most" not in ref and "TEST: a plan has at most 2 runs
       "the limit of two plan checks holds for the runs by hand; the runs by itself come on top")
 check("The active session owns the change" not in _learn, "the config Sub-orchestrator owns a config change")
 _filing = ref[ref.index("### The check on open asks"):ref.index("### The plan check")]
-check("Once `FILES` in `bin/ask_audit.py` is on" in _filing, "filing rows is asked for only after the switch is on")
+check("for each side `FILES` in `bin/ask_audit.py` names" in _filing, "filing rows is asked for only for the sides that are switched on")
 _tier = ref[ref.index("## There is no middle tier"):ref.index("## Never trust a sub-agent")]
 _last = " ".join(_tier.strip().split("\n\n")[-1].split())
 check("23 Dec 2026" in _last and "[Sub-orchestrator](#sub-orchestrator)" in _last,

@@ -875,6 +875,7 @@ class NamedPrQuestionContext(unittest.TestCase):
         docs = self.docs() + aa.reply_docs([{"t": T + 150, "sid": "elsewhere", "text": "#4242: reply yes to the revised copy."}])
         _, meter, shown = self.run_it(docs=docs, memory=memory)
         self.assertEqual((meter["calls"], len(shown)), (1, 1))
+        self.assertTrue(all("root" in kept for kept in [*memory.lists.values(), *memory.verdicts.values()]), "each answer says whose folder it is from")
         key = asks[0]["key"];memory.verdicts[key]["state"] = "done"
         before = json.loads(json.dumps(memory.verdicts))
         _, meter, shown = self.run_it(docs=docs, memory=memory)
@@ -1027,6 +1028,15 @@ class EveryOpenAskHasAnOwner(unittest.TestCase):
         for row in aa.obligations.store_state(self.root)[0].values():
             self.assertEqual(row.get('reply_to'),dict(role='orchestrator',profile='fixture-work'))
             self.assertEqual((row['scope'],row['evidence'],row['state']),('config','','open'))
+
+    def test_a_message_whose_own_row_is_open_gets_no_second_one(self):
+        ask_=self.one("missing")
+        first=ask_[0]
+        aa.obligations.store_add(self.root,{"t":"open","id":"work-ask-1","ts":NOW,"source":"request","session":first["sid"],"owner":"t1","item":"his words",
+                                            "source_message":{"session":first["sid"],"at":first["t"]},"next":"do it"})
+        self.assertEqual(aa.put_down(self.root,ask_,NOW),([],[]))
+        aa.obligations.store_add(self.root,{"t":"close","id":"work-ask-1","ts":NOW+1,"evidence":"an agent said so"})
+        self.assertEqual(len(aa.put_down(self.root,ask_,NOW+2)[0]),1)
 
     def test_a_closed_row_proves_an_ask_only_by_naming_its_proof(self):
         def closed(evidence, source="chat"):
@@ -1182,7 +1192,7 @@ class ItRunsByItself(unittest.TestCase):
 
     def test_the_report_names_what_the_check_does_not_read(self):
         said_ = self.call(aa.report, NOW)[1]
-        for gap in ("Codex chats", "other machines", "older than 7 days"):
+        for gap in ("Codex chats that an agent opened", "other machines", "older than 7 days"):
             self.assertIn(gap, said_, "an empty result would look complete")
         self.assertNotIn("every message he typed, from the chats themselves", aa.__doc__)
 
@@ -1210,7 +1220,7 @@ class FilingWaitsForTheSwitch(unittest.TestCase):
             hand.assert_not_called()
             self.assertFalse(loops.call_args.args[2])
             self.assertEqual(out.getvalue().count("filing is off"), 1)
-            with patch.object(aa, "FILES", True):
+            with patch.object(aa, "FILES", ("project",)):
                 aa.one_run(a, NOW)
             put.assert_called_once()
             hand.assert_called_once()
@@ -1258,6 +1268,22 @@ class AskSourceProfiles(unittest.TestCase):
             with patch.object(aa,'PROJECTS',projects),patch.object(aa,'CONFIG',config),patch.object(aa,'worker_chats',return_value=set()),patch.object(aa.agent_sends,'noted',return_value=False):
                 messages,_=aa.read_chats(root,T-1,T+9)
             self.assertEqual([m['text'] for m in messages],['keep the source profile'])
+
+    def test_a_codex_chat_he_typed_in_counts_and_one_a_program_started_does_not(self):
+        import datetime,os
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)/'shop';codex=Path(td)/'codex';codex.mkdir()
+            at=lambda t:datetime.datetime.fromtimestamp(t,datetime.timezone.utc).isoformat()
+            say=lambda t,role,text,**more:dict(timestamp=at(t),type='response_item',payload=dict(type='message',role=role,content=[dict(type='input_text' if role=='user' else 'output_text',text=text)],**more))
+            for name,cwd,meta in (('his',root/'app',dict(originator='codex-tui',source='cli')),('run',root,dict(originator='codex_exec',source='exec')),
+                                  ('reader',root,dict(originator='codex-tui',source=dict(subagent='review'))),('else',Path(td)/'other',dict(originator='codex-tui',source='cli')),('brief',root,dict(originator='codex-tui',source='cli'))):
+                rows=[dict(timestamp=at(T),type='session_meta',payload=dict(cwd=str(cwd),**meta)),say(T+1 if name=='brief' else T+4,'user',f'add the {name} button'+' and all that belongs to it'*(9*(name=='brief'))),
+                      say(T+5,'assistant','I look first.',phase='commentary'),say(T+6,'assistant','The button stands there.',phase='final_answer')]
+                target=codex/f'rollout-{name}.jsonl';target.write_text(''.join(json.dumps(r)+'\n' for r in rows));os.utime(target,(T+9,T+9))
+            with patch.object(aa,'PROJECTS',codex),patch.object(aa,'CODEX',codex),patch.object(aa,'CONFIG',Path(td)/'agents'):
+                said,replies=aa.read_chats(root,T-1,T+9)
+            self.assertEqual([(m['text'],m['origin_root']) for m in said],[('add the his button',str(root))])
+            self.assertEqual([r['text'] for r in replies],['The button stands there.'])
 
     def test_config_message_wakes_service_but_missing_project_top_still_waits(self):
         import agent_roles

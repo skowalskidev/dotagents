@@ -1319,7 +1319,7 @@ DO keep the top Orchestrator's independent checks: every ask against the origina
 The config Sub-orchestrator keeps one list of everything Simon asked, made by code from the messages he typed (`bin/ask_audit.py`).
 **DO start every ask as missing and let only proof change that:** a merged pull request, a commit on main, a row closed with
 evidence, or his own later words for a dropped one. "The agent says it is done" is no proof.
-**Once `FILES` in `bin/ask_audit.py` is on, DO give every missing ask an owner the moment it is found:** `ask_audit.py run --file` writes one row in his words, for the
+**DO give every missing ask an owner the moment it is found, for each side `FILES` in `bin/ask_audit.py` names (the config today):** `ask_audit.py run --file` writes one row in his words, for the
 Orchestrator or, when it is about the agents, for the config Sub-orchestrator. Again missing at the next run: that ask goes first.
 **DO read `ask_audit.py report` before saying nothing is open:** no good run means nobody checked, not that all is done.
 **DON'T close a row to silence it.** Closed without proof, it opens again. **DON'T let the check merge, send, spend or answer for him.**

@@ -538,7 +538,7 @@ class AsksCadence(Base):
             self.assertEqual(offer(1e6, cwd=str(self.tmp / ".agents")), "not here")
 
 
-    def test_every_pass_offers_the_config_repo_its_read_only_check(self):
+    def test_every_pass_offers_the_config_repo_its_check(self):
         import config_home
         (self.tmp / ".agents").mkdir()
         repo = self.tmp / "shop"
@@ -562,7 +562,7 @@ class AsksCadence(Base):
         config = [("ask_audit.py", "tick", ".agents"), ("auditor.py", "tick", ".agents")]
         self.assertEqual(passed(1e6, dry=True), [])
         self.assertEqual(passed(1e6), config)  # no project folder is given
-        self.assertNotIn("--file", started[0])
+        self.assertEqual(["--file" in a for a in started[:2]], [True, False])
         self.assertEqual(passed(1e6 + 60), [])
         import boundaries
         with mock.patch.dict(os.environ, CLAUDE_CONFIG_DIR="/whoever"), mock.patch.object(boundaries, "folder_profile", side_effect=lambda r: "own" if r.endswith(".agents") else "work"), \
