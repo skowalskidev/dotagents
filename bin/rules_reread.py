@@ -73,6 +73,7 @@ PARTS = (  # part, files of this repository, Claude Code, Codex
     ('plugins', r'skills/[^/]+/\.claude-plugin/plugin\.json', RESTART, RESTART),
     ('role page', None, LINES, LINES),  # the files roles() names
     ('skill page', r'skills/.+', NOTHING, NOTHING),                                 # read at its next invocation
+    ('trial', r'trials/.+', NOTHING, NOTHING),                                      # read when bin/config_repair.py starts it
     ('program', r'(?:bin|hooks|contracts|apps|\.githooks)/.+', NOTHING, NOTHING),   # each run is a new process
     ('page read when needed', r'(?:references|connectors)/.+|[^/]+\.md|LICENSE|identity\.example\.json|\.gitignore',
      NOTHING, NOTHING),
