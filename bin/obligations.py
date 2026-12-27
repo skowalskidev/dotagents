@@ -299,7 +299,7 @@ SIMON = {"simon", "you"}
 STATE_RE = re.compile(r"->\s*(open|blocked|done)\s*:", re.I)
 WHEN_ANY = re.compile(r"\bwhen:\s*([a-z]+):\s*([^|]+?)\s*(?:\||$)", re.I)
 PR_RE = re.compile(r"#(\d{2,6})\b")
-SHA_RE = re.compile(r"\b[0-9a-f]{7,40}\b")
+SHA_RE = re.compile(r"(?<!ask-)(?<!outcome-)\b[0-9a-f]{7,40}\b")  # the id of an ask or a result is no commit
 LONG_RUNNING = re.compile(r"\b(watch|smoke|re-?read|re-?check|deploy|monitor)\b", re.I)
 PR_REF_RE = re.compile(r"(?:#|/pull/)(\d{2,6})\b")
 CONDITIONAL_RE = re.compile(r"\b(?:once|when|after|as soon as|the moment)\b[^.?!\n]{0,160}?"
@@ -2692,20 +2692,26 @@ def product_units_inputs(root, merged_prs, since, now):
 
 def store_state(root):
     """id -> open item, after close/block/supersede rows. A close or block may name an id or a #N thread."""
-    return state_of(store_rows(root))
+    return state_of(store_rows(root), record_sync.kept_reports(root))
 
 
-def state_of(rows):
+def state_of(rows, kept=()):
+    """`kept`: ids of reports that stay on this machine (record_sync.kept_reports). Such a row takes no place of one in the database: 27 Dec
+    2026, a report held back here had replaced one that the database went on showing as open."""
     items, overrides, report_threads, opened, opener = {}, {}, {}, set(), {}
     for r in rows:
         t = r.get("t")
         if t == "open":
             if pr_delivery_report(r):
                 key = (r.get("session", ""), r["pr"])
-                previous = items.get(report_threads.get(key))
-                if previous and previous["state"] in ("open", "blocked") and pr_delivery_report(previous):
-                    previous["state"] = "superseded"
-                report_threads[key] = r["id"]
+                held = []  # sent rows that a row kept on this machine leaves open: the next report that goes out ends both
+                for previous in (items[i] for i in report_threads.get(key, ()) if i in items and i != r["id"]):
+                    if previous["state"] in ("open", "blocked") and pr_delivery_report(previous):
+                        if r["id"] in kept and previous["id"] not in kept:
+                            held.append(previous["id"])
+                        else:
+                            previous["state"] = "superseded"
+                report_threads[key] = [*held, r["id"]]
             before = items.get(r["id"]) or {}
             opened.add((r.get('on_machine') or '', r["id"]))
             if r.get('on_machine') and before and not before.get('on_machine') and before['state'] in ('open', 'blocked'):
@@ -4684,6 +4690,10 @@ def report_prompt(prompt):
 OWN_COMMAND = re.compile(r"<summary>\s*(?:Background command|Monitor)\b")
 
 
+# The daily lists quote open rows, their words and pull requests: news about work that has its row, never a report of its own.
+NET_LIST = re.compile(r"(?:\[from [^\]\n]*\]\s*)*\[from obligation safety net\]", re.I)
+
+
 def handoffs(prompt):
     """[(sender, text)] for each worker or peer report in a prompt that asks the parent for a next step."""
     out = []
@@ -4691,7 +4701,7 @@ def handoffs(prompt):
         return out
     for m in BLOCK_RE.finditer(report_prompt(prompt)):
         body = m.group(3).strip()
-        if OWN_COMMAND.search(body) and m.group(1).lower() == 'task-notification':
+        if OWN_COMMAND.search(body) and m.group(1).lower() == 'task-notification' or NET_LIST.match(body):
             continue
         if READY_RE.search(body) or WORKER_REQUEST.search(body):
             sender = FROM_RE.search(m.group(2) or "")

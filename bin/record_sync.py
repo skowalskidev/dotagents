@@ -119,6 +119,20 @@ def is_shared(root):
     return str(Path(root).resolve()) in shared()
 
 
+def goes_out_as(root):
+    """The profile whose database gets this folder's record; "" while it stays on the machine as a whole."""
+    return db.profile_here(root) if is_shared(root) else ""
+
+
+def kept_reports(root):
+    """The ids of reports on a pull request that never leave this machine. Only the few lines that wait or stay here are looked at."""
+    profile = goes_out_as(root)
+    if not profile:
+        return set()
+    rows = [(line, row) for line in whole_lines(path_of(root, "obligations")) if '"handoff"' in line and (row := row_of(line))]
+    return {row["id"] for line, row in rows if row.get("t") == "open" and row.get("pr") and private(line, profile)}
+
+
 def trying(root):
     """There while `on` compares: the files still hold every line of this machine, and nothing is taken out of them."""
     return notes(*known(str(root))).with_suffix(".trying")
@@ -195,7 +209,7 @@ def ending(root, row):
     """A row that settles work without the words that would hold it back here: the work it ends would stay open wherever only that work arrived.
     Only its free text changes. A link, a step or a receipt is compared and clicked, so a row that needs one of those cleaned stays here whole."""
     from config_events import scrub
-    profile = db.profile_here(root) if is_shared(root) else ""  # names count only where the row goes out
+    profile = goes_out_as(root)  # names count only where the row goes out
     if row.get("t") not in ENDS or not private(json.dumps(row, ensure_ascii=False), profile):
         return row
 
@@ -923,7 +937,7 @@ def compare(root, profile=None):
         sent, last = {row["line"] for row in got}, got[-1]["n"] if got else FIRST
         mine = [line for line in _both(root, "obligations")[0] if line in sent or line in old_ones or private(line, profile)]
         rows = [row for row in held(root, "obligations") if row[1] <= last and (row[0] or not trial or row[2] in archived)]
-        return obligations.state_of(obligations.placed([(m, row) for m, line in merged(root, mine, rows) if (row := row_of(line))]))[0]
+        return obligations.state_of(obligations.placed([(m, row) for m, line in merged(root, mine, rows) if (row := row_of(line))]), kept_reports(root))[0]
 
     def orders(folder):
         return {d["id"]: (d.get("kind") or "order", d) for d in dl.replay(Path(folder), source_root=Path(root)).values() if d["status"] in ("pending", "queued", "active")}

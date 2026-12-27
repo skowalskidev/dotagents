@@ -402,7 +402,7 @@ class Sync(base.Real):
             self.assertEqual(rs.fetch(self.sides[machine]), "")
 
     def opened(self, machine, ident, **more):
-        self.write(machine, "obligations", json.dumps(dict(t="open", id=ident, ts=time.time(), item=ident, source="handoff", session="s", pr="", **more)))
+        self.write(machine, "obligations", json.dumps(dict(t="open", id=ident, ts=time.time(), item=ident, source="handoff", session="s", **{"pr": "", **more})))
 
     def test_every_machine_reads_the_rows_of_all_and_a_close_there_closes_here(self):
         self.opened("one", "p1", owner="t17")
@@ -846,6 +846,22 @@ class Sync(base.Real):
             self.assertEqual(rs.main(["on", str(root)]), 1, said.getvalue())
             self.assertTrue(said.getvalue().startswith("not the same: k\n"), said.getvalue())
             self.assertEqual((self.lines("two", "obligations"), ob.store_state(root)[0]["k"]["state"]), (file, "open"))
+
+    def test_a_row_that_stays_here_takes_no_place_of_one_in_the_database(self):
+        root = self.sides["two"]
+        self.opened("two", "sent", owner="t1", pr="29")
+        self.run_on("two")
+        self.opened("two", "held", owner="t1", pr="29", next="password: hunter2")
+        self.run_on("two")
+        self.filled("two")
+        out = io.StringIO()
+        with self.reading("two"), mock.patch.object(rs, "GATHER_S", 0), contextlib.redirect_stdout(out):
+            code = rs.main(["compare", str(root)])
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertEqual(self.state("two")["sent"]["state"], "open")
+        self.opened("two", "newer", owner="t1", pr="29")
+        self.assertEqual({k: r["state"] for k, r in self.state("two").items()}, {"sent": "superseded", "held": "superseded", "newer": "open"},
+                         "a report that goes out replaces both")
 
     def test_compare_names_each_open_row_that_is_not_the_same_on_both_sides(self):
         root = self.sides["two"]

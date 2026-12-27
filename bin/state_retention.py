@@ -1408,7 +1408,7 @@ def _split(lines, items, overrides, t):
 def obligations_kept(root, rows):
     """Of [(machine, line)] in the order written what a reader needs: the same rule as the compaction."""
     ob = _load("_obligations", "obligations.py")
-    items, overrides = ob.state_of(ob.placed([(machine, json.loads(line)) for machine, line in rows]))
+    items, overrides = ob.state_of(ob.placed([(machine, json.loads(line)) for machine, line in rows]), ob.record_sync.kept_reports(root))
     stays = set(_split([line for _, line in rows], items, overrides, now())[0])
     return [row for row in rows if row[1] in stays]
 

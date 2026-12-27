@@ -440,6 +440,12 @@ own_note = '<task-notification><task-id>b1</task-id><status>{}</status><summary>
 check(not any(ob.record_handoffs(root, own_note.format(state, 'Background command'), 's1') for state in ('completed', 'failed')),
       "the note that a chat's own background command ended asks for nothing")
 check(bool(ob.handoffs(own_note.format('completed', 'Agent'))), "a subagent's hand-back still counts")
+net_list = ('[from obligation safety net] 19 rows new or changed; 2 of the 19 are asks he typed.\n- work-ask-adbddc2fabe3 | owner lead | it cannot take days\n'
+            '- hd978c8 | owner t17 | t19 lead: RISK: #2900 READY https://github.com/o/shop/pull/2900 | needs a decision | up: a risk')
+check(ob.record_handoffs(root, f'<hc from="t19">{net_list}</hc>') == [] == ob.handoffs(f'<hc from="t19">[from t19] {net_list}</hc>'),
+      "a daily list quotes rows, it is no report on the pull request in it (27 Dec 2026)")
+check(bool(ob.handoffs('<hc from="t19">#2900 READY. The list [from obligation safety net] named it.</hc>')), "a report that mentions the list still counts")
+check(not ob.SHA_RE.search("work-ask-adbddc2fabe3 outcome-9a3ba312c508") and bool(ob.SHA_RE.search("#2900 at adbddc2fabe3")), "an ask's id is no commit")
 rows, _ = ob.collect(root, "", "s1", now=T + 10 * 60)
 check(status(rows, "#1940") == ["waiting"], f"10 min after the hand-back it waits: {rows}")
 rows, _ = ob.collect(root, "", "s1", now=T + 31 * 60)
