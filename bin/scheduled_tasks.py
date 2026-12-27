@@ -468,7 +468,7 @@ def fleet_incident(row, previous, now):
     state['reason'] = reason
     if row['part'] == 'deploys' and row.get('incidents'):
         # The text names six PRs at most, so compare every open one: a new one alerts, a repaired one stays quiet.
-        state['open'] = sorted(i['id'] for i in row['incidents'] if not i.get('aside'))  # the others are rows of their own side
+        state['open'] = sorted(i['id'] for i in row['incidents'])
         if set(state['open']) <= set(previous.get('open') or ()):
             return state, None
     elif previous.get('reason') == reason:
@@ -512,14 +512,14 @@ def hook_reading(now):
                 values=dict(recent_native_errors=len(active),last_clean_at=latest or None))
 
 
-def told_here(root):
-    """Whether this chat may name that project's pull requests: they are of its own profile."""
-    import boundaries
+def named_here(root):
+    """Whether the samples may name that project's pull requests: this log lies in the config's own folder and goes to its own
+    database, so only a project of the same profile is named there. Of any other only counts stand here."""
     import obligations
     try:
-        return obligations.receiver_profile(root) in boundaries.pass_profiles()
-    except Exception:  # noqa: BLE001 - an unknown side is told, as every one was
-        return True
+        return obligations.receiver_profile(root) == obligations.receiver_profile(Path(__file__).resolve().parent.parent)
+    except Exception:  # noqa: BLE001 - an unknown side is never named
+        return False
 
 
 def deployed_reading():
@@ -528,6 +528,7 @@ def deployed_reading():
     # The list of merges takes up to 8 of the 15 seconds and one deploy up to 7, so they take turns (27 Dec 2026: every read timed out).
     limit, tick = time.monotonic()+15, int(time.time()//FLEET_PERIOD)
     refresh = {} if tick%2 else obligations.refresh_product_inventories(time.monotonic()+8)
+    from concurrent.futures import ThreadPoolExecutor
     readings = []
     latest = {}
     merged = {}
@@ -542,11 +543,16 @@ def deployed_reading():
                 candidates[pr['url']] = pr
     roots = set(obligations.registered_product_roots(limit)) | set(merged)
     first = tick//2 % (len(roots) or 1)   # the budget often ends early: each repository is first in turn
-    note_path = outcome_verification.state_path().parent/'deploy-reading.json'
-    try:
-        notes = json.loads(note_path.read_text())
-    except (OSError, ValueError):
-        notes = {}
+    red_until = max(limit,time.monotonic()+8)
+
+    def red_of(root):
+        try:
+            return dict(red=obligations.red_deploys(root,red_until,time.time()))
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+            return dict(red=None,errors=[f"main {type(error).__name__}: {' '.join(str(error).split())[:160]}"])
+    # Each project with its own folder's login, side by side, and before the single merges: a red production comes first.
+    with ThreadPoolExecutor(max(1,min(4,len(roots)))) as pool:
+        reds = dict(zip(roots,pool.map(red_of,roots)))
     for root in sorted(roots)[first:]+sorted(roots)[:first]:  # with no time left a project is still judged, on what was read before
         try:
             if merged.get(root):
@@ -559,23 +565,20 @@ def deployed_reading():
             reading = obligations.observe_due_products(root,limit)
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
             reading = dict(result='unknown',values={'missing':1},tried=1,errors=[f"{type(error).__name__}: {' '.join(str(error).split())[:160]}"])
-        aside = not told_here(root)
-        reading['incidents'] = [dict(i,aside=True) if aside else i for i in reading.get('incidents') or []]
+        reading.update(red=reds[root]['red'],errors=(reds[root].get('errors') or [])+(reading.get('errors') or []))
+        try:
+            obligations.deploy_rows(root,reading,time.time())
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            reading['errors'].append(f'rows: {type(error).__name__}')
+        reading['values'] = dict(reading.get('values') or {},red=len(reading['red'] or ()),failed_reads=len(reading['errors']))
+        if not named_here(root):  # what it found stands as rows in that project
+            reading.update(incidents=[],errors=[],failed_at=None,result='pass' if reading.get('result')=='fail' else reading.get('result'))
         readings.append(reading)
-        if reading.get('incidents') or reading.get('tried') or str(root) in notes:
-            try:
-                obligations.deploy_rows(root,reading,time.time(),notes)
-            except (OSError, ValueError, KeyError, TypeError) as error:
-                reading.setdefault('errors',[]).append(f'rows: {type(error).__name__}')
-    notes = {k:v for k,v in notes.items() if v}
-    if notes or note_path.exists():
-        note_path.parent.mkdir(parents=True,exist_ok=True)
-        atomic_file.write_text(note_path,json.dumps(notes),mode=0o600)
-    values = {key:sum(r.get('values',{}).get(key,0) for r in readings) for key in ('due','observed','missing','real_use_verified','waiting','not_observed','planned','watched','unread')}
+    values = {key:sum(r.get('values',{}).get(key,0) for r in readings) for key in ('due','observed','missing','real_use_verified','waiting','not_observed','planned','watched','unread','red','failed_reads')}
     result = ('fail' if any(r.get('incidents') or r.get('result')=='fail' for r in readings) else
               'pass' if not refresh.get('unknown') and time.monotonic()<limit and all(r.get('result')=='pass' for r in readings) else 'unknown')
     # Failures first, then the newest PR: only the first six are named, and a new one must change the text to alert.
-    whys = sorted({i['why'] for r in readings for i in r.get('incidents',[]) if i.get('why') and not i.get('aside')},
+    whys = sorted({i['why'] for r in readings for i in r.get('incidents',[]) if i.get('why')},
                   key=lambda why: (not why.endswith('revert it'), not why.endswith('failed'), -int((re.match(r'#(\d+)',why) or [0,0])[1])))
     return dict(part='deploys',result=result,source='product-observation',**({'reason':'; '.join(whys[:6])} if whys else {}),errors=[e for r in readings for e in r.get('errors') or []][:6],
                 read=sum(r.get('read') or 0 for r in readings),heartbeat='unknown' if refresh.get('unknown') or any(r.get('result')=='unknown' for r in readings) else 'pass',

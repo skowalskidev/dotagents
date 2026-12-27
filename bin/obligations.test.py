@@ -2713,7 +2713,8 @@ def deploy_watch_contract():
         check(items()['1']['state']=='closed','the watch did not finish after its last check')
         # Everything that must never become a revert.
         ob.note_product_merges(root,[pr(n) for n in range(11,17)])
-        tick(live+56*60)
+        for at in (51,56):  # one of the six places is for a second look, so the sixth merge is read in the next round
+            tick(live+at*60)
         for number in range(11,17):
             ob.product_smoke(root,number,'pass','the list opened and showed five rows',live+57*60)
         def twice(number,one,two,kinds=('hard','hard')):
@@ -3237,28 +3238,81 @@ def test_a_deploy_reading_that_fails_says_why_and_becomes_a_row():
         def slow(argv):
             asked.append(argv[1].rpartition('/')[2]); raise subprocess.TimeoutExpired('gh api',7)
         rows=lambda: {i:r['state'] for i,r in ob.store_state(root)[0].items() if r.get('source')==ob.DEPLOY_SOURCE}  # noqa: E731
-        notes={}
         def tick(n,read):
             with patch.object(guarded_rollback,'github',return_value=read),patch.object(ob.time,'time',return_value=now+n*600):
                 reading=ob.observe_due_products(root,time.monotonic()+30)
-                ob.deploy_rows(root,reading,now+n*600,notes)
+                ob.deploy_rows(root,dict(reading,red=[]),now+n*600)
             return reading
-        firsts=set()
+        firsts=[]
         for n in range(5):
-            asked.clear(); got=tick(n,slow); firsts.add(asked[0])
+            asked.clear(); got=tick(n,slow); firsts.append(asked[:2])
             check((got['tried'],got['read'],len(got['errors']),got['values']['unread'])==(3,0,3,3) and 'TimeoutExpired' in got['errors'][0],f'the error is kept: {got}')
             check(rows()=={},'one slow round, or 40 minutes of them, is no row')
-        check(len(firsts)>1,f'the same slow merge came first each time: {firsts}')
+        check({a[0] for a in firsts}=={'3'} and len({a[1] for a in firsts})>1,f'the newest merge comes first, then the older ones in turn: {firsts}')
         tick(5,slow); tick(6,slow)
         check(rows()=={ob.DEPLOY_SOURCE:'open'} and 'TimeoutExpired' in ob.store_state(root)[0][ob.DEPLOY_SOURCE]['item'],f'the silent reading is one row with its error: {rows()}')
-        with patch.object(ob,'merge_deploy',side_effect=lambda route,repo,sha,at,base: dict(state='failure' if int(sha,16)==2 else 'success',at=now)), patch.object(ob,'_sibling'):
-            read=lambda argv: dict(base=dict(ref='main'),body='',user={})  # noqa: E731
-            got=tick(7,read)
-            check((got['read'],got['values']['unread'],rows())==(3,0,{ob.DEPLOY_SOURCE:'closed','deploy-failed-2':'open'}),f'a good reading ends the row, a failed deploy opens its own: {got} {rows()}')
         with patch.object(ob,'merge_deploy',return_value=dict(state='success',at=now)), patch.object(ob,'_sibling'):
-            tick(8,read)
-        check(rows()['deploy-failed-2']=='closed','a later good deploy closes it')
-        check(tick(9,slow) and rows()[ob.DEPLOY_SOURCE]=='closed' and notes[str(root)]['fails']==1,'one failure after a good reading starts the count again')
+            got=tick(7,lambda argv: dict(base=dict(ref='main'),body='',user={}))
+        check((got['read'],got['values']['unread'],rows())==(3,0,{ob.DEPLOY_SOURCE:'closed'}),f'a good reading ends the row: {got} {rows()}')
+        ob.deploy_rows(root,dict(red=None,errors=['main TimeoutExpired: x']),now)
+        note=lambda: json.loads((root/'.context'/'deploy-reading.json').read_text())  # noqa: E731
+        check(rows()[ob.DEPLOY_SOURCE]=='closed' and note()['fails']==1,'one failure after a good reading starts the count again')
+        ob.deploy_rows(root,dict(red=None,read=3,errors=['main HTTPError: x']),now)
+        check(note()['fails']==2,'single merges that are read do not hide that production itself is not')
+        ob.deploy_rows(root,dict(red=[],errors=[]),now)
+        check(note()=={},'nothing left to read is no silence')
+
+
+def test_a_red_production_deploy_of_anybody_is_one_row():
+    """25 Dec 2026, f52d4379c: a teammate's deploy failed, was repaired by the next merge, and no reading of ours saw either."""
+    import guarded_rollback
+    from unittest.mock import patch
+    now=time.time()
+    with tempfile.TemporaryDirectory() as raw, patch.dict(os.environ,AGENT_CONFIG_DB='off'):
+        root=Path(raw).resolve(); subprocess.run(['git','-C',str(root),'init','-q'],check=True); (root/'.context').mkdir()
+        subprocess.run(['git','-C',str(root),'remote','add','origin','https://github.com/o/r.git'],check=True)
+        run=lambda sha,at,flow=1,**k: dict(dict(head_sha=sha*40,created_at=at,workflow_id=flow,name='Deploy',path='.github/workflows/deploy.yml',event='push',display_title='Fix it (#2895)'),**k)  # noqa: E731
+        flows=[dict(id=1,name='Deploy',path='.github/workflows/deploy.yml',state='active'),dict(id=2,name='Nightly',path='.github/workflows/nightly.yml',state='active')]
+        runs=[run('e','2026-12-25T10:00:00Z',conclusion='success')]
+        def route(argv):
+            url=argv[1]
+            if url.endswith('/actions/workflows?per_page=100'):
+                return dict(workflows=flows)
+            check('/workflows/1/runs?branch=main&' in url,f'only the deploy workflow on main is read: {url}')
+            return dict(workflow_runs=sorted(runs,key=lambda r:r['created_at'],reverse=True))
+        rows=lambda: {i:r['state'] for i,r in ob.store_state(root)[0].items() if r.get('source')==ob.DEPLOY_SOURCE}  # noqa: E731
+        def look():
+            with patch.object(guarded_rollback,'github',return_value=route), patch.object(ob,'product_main',return_value='refs/remotes/origin/main'):
+                ob.deploy_rows(root,dict(red=ob.red_deploys(root,time.monotonic()+30,now)),now)
+            return rows()
+        check(look()=={},'a green production has no row')
+        import monitoring_only
+        with patch.object(monitoring_only,'origin_slug',return_value=''):
+            try:
+                look(); check(False,'an address that could not be read counted as a green production')
+            except ValueError:
+                pass
+            subprocess.run(['git','-C',str(root),'remote','rename','origin','x'],check=True); subprocess.run(['git','-C',str(root),'remote','set-url','x','/srv/local.git'],check=True)
+            check(look()=={},'a project that is not on GitHub has nothing to read')
+        subprocess.run(['git','-C',str(root),'remote','remove','x'],check=True); subprocess.run(['git','-C',str(root),'remote','add','origin','https://github.com/o/r.git'],check=True)
+        runs+=[run('c','2026-12-25T09:00:00Z',conclusion='failure'),run('f','2026-12-25T11:05:00Z',conclusion='failure'),run('9','2026-12-25T11:10:00Z',conclusion='failure'),
+               run('b','2026-12-25T11:20:00Z',conclusion='success',event='pull_request'),run('a','2026-12-25T11:25:00Z',conclusion='cancelled'),run('7','2026-12-25T11:30:00Z',conclusion=None)]
+        check(look()=={'deploy-failed-fffffffff':'open'},f'only the first failure since the last good run: {rows()}')
+        row=ob.store_state(root)[0]['deploy-failed-fffffffff']
+        check('#2895' in row['item'] and row['owner']==ob.AFTER_MERGE_OWNER and row['next_check_at']<=now,f'it is told at once and names its change: {row}')
+        before=len((root/ob.STORE).read_text()); look()
+        check(len((root/ob.STORE).read_text())==before,'a second look writes nothing')
+        ob.deploy_rows(root,dict(red=None,errors=['main TimeoutExpired: x']),now)
+        check(rows()=={'deploy-failed-fffffffff':'open'},'a look that failed closes nothing')
+        with ob.store_lock(root):
+            ob.append_locked(root,dict(t='block',id='deploy-failed-fffffffff',ts=now,reason='waits for the repair',until=now+9e4))
+        with patch.object(ob,'time',wraps=time) as later:
+            later.time.return_value=now+40*86400
+            check(look()['deploy-failed-fffffffff']=='blocked','a red production stays a row however old it is')
+        runs.append(run('8','2026-12-25T11:40:00Z',conclusion='success'))
+        check(look()=={'deploy-failed-fffffffff':'closed'},f'the next good deploy closes it, a waiting row too: {rows()}')
+        runs.append(run('d','2026-12-25T13:00:00Z',conclusion='startup_failure',event='workflow_dispatch'))
+        check(look()['deploy-failed-ddddddddd']=='open','a run that never started, or was started by hand, counts too')
 
 
 def test_a_summary_counts_as_undelivered_only_after_a_whole_gap():
@@ -3286,6 +3340,7 @@ def test_a_summary_counts_as_undelivered_only_after_a_whole_gap():
         check(tell(True,at+5*gap) == [False,True],'a summary that was typed and never taken stayed unseen')
         check(tell(OSError('gone'),at+7*gap) == [False],'an error that costs the whole gap read as open')
 
+test_a_red_production_deploy_of_anybody_is_one_row()
 test_a_deploy_reading_that_fails_says_why_and_becomes_a_row()
 test_a_summary_counts_as_undelivered_only_after_a_whole_gap()
 

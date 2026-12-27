@@ -1229,7 +1229,7 @@ def ended_by(row):
     if not re.fullmatch('[0-9a-f]{40}', row.get('sha') or '') or not re.fullmatch('[0-9a-f]{40}', row.get('range_base') or ''):
         return set()
     try:
-        said = subprocess.run(['git', '-C', str(repo_of(row)), 'log', '--format=%B', row['range_base']+'..'+row['sha']],
+        said = subprocess.run(['git', '-C', str(repo_of(row)), 'log', '--no-merges', '--format=%B', row['range_base']+'..'+row['sha']],
                               capture_output=True, text=True, timeout=5).stdout
     except (OSError, ValueError, subprocess.SubprocessError):
         return set()
