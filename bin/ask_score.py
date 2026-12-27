@@ -64,7 +64,10 @@ def save_case(case):
 
 
 def error(was, should):
-    """Which of the two kinds of error this is; '' when both sides agree on finished or not."""
+    """Which of the two kinds of error this is; '' when both sides agree on finished or not. "landed" for an ask still open
+    hides it as "done" would: nobody gets it as work."""
+    if was == "landed":
+        return LOST if should in OPEN else ""
     return "" if (was in SETTLED) == (should in SETTLED) else LOST if was in SETTLED else NOISE
 
 

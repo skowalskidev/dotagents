@@ -260,7 +260,8 @@ class Scores(unittest.TestCase):
 
     def test_the_two_kinds_of_error_are_counted_apart(self):
         for was, should, want in (("dropped", "waiting", "open called settled"), ("kept", "missing", "open called settled"), ("missing", "done", "settled called open"),
-                                  ("running", "answered", "settled called open"), ("missing", "running", ""), ("answered", "done", ""), ("done", "done", "")):
+                                  ("running", "answered", "settled called open"), ("missing", "running", ""), ("answered", "done", ""), ("done", "done", ""),
+                                  ("landed", "missing", "open called settled"), ("landed", "done", ""), ("done", "landed", "open called settled"), ("missing", "landed", "")):
             self.assertEqual(sc.error(was, should), want, (was, should))
         for was, should in (("dropped", "waiting"), ("missing", "done"), ("claimed", "done"), ("done", "done")):
             self.judged(was)

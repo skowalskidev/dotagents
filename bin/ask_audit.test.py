@@ -768,6 +768,22 @@ class WorkUnderOtherWords(unittest.TestCase):
         self.assertEqual([(d["kind"], d["text"].split(" (")[0]) for d in got], [("live", "rules/a.md")])
 
 
+class LiveWorkWaitingForItsProof(unittest.TestCase):
+    """27 Dec 2026: work that was live and only waited for a reading days later was counted as missing."""
+
+    def test_landed_needs_what_done_needs(self):
+        for docs, want in (([doc("commit")], "landed"), ([pr(1, "merged")], "landed"), ([pr(1, "open")], "claimed"), ([doc("reply")], "claimed"), ([], "claimed")):
+            self.assertEqual(verdict("landed", docs), want, docs)
+
+    def test_a_breach_means_it_still_happens(self):
+        broken = {"id": "BREACH x", "kind": "breach", "state": "over his limit", "t": T + 900, "text": "calendar export button"}
+        self.assertNotIn(verdict("landed", [doc("commit"), broken], "rule"), ("landed", "done", "kept"))
+
+    def test_it_is_neither_filed_nor_closed(self):
+        self.assertNotIn("landed", aa.OPEN_STATES)
+        self.assertNotIn("landed", aa.SETTLED)
+
+
 class EveryLoginsConfigChats(unittest.TestCase):
     def test_a_config_chat_of_another_login_is_read_and_its_project_chats_are_not(self):
         import datetime
