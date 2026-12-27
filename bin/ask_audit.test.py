@@ -784,6 +784,32 @@ class LiveWorkWaitingForItsProof(unittest.TestCase):
         self.assertNotIn("landed", aa.SETTLED)
 
 
+class AHoldForANamedTime(unittest.TestCase):
+    """27 Dec 2026: a permission given for one week was judged as a lasting rule and called missing on a daily count."""
+    QUOTE = "it is a new week so use all the machines for the calendar export button"
+    BREACH = {"id": "BREACH x", "kind": "breach", "state": "over his limit", "t": T + 900, "text": "a machine stood calm"}
+
+    def state(self, claim, now, quote=QUOTE, kind="hold", docs=()):
+        asks, _ = aa.audit(said(quote), [self.BREACH, *docs], now, fake([ask(quote, kind)], {1: (claim, [self.BREACH["id"], *(d["id"] for d in docs)])}))
+        return asks[0]["state"]
+
+    def test_it_is_kept_while_it_runs_and_done_after(self):
+        self.assertEqual(self.state("kept", NOW), "kept", "a count of lasting rules does not bear on it")
+        self.assertEqual(self.state("done", NOW), "claimed", "the week still runs")
+        self.assertEqual(self.state("done", T + 8 * aa.DAY), "done")
+
+    def test_only_a_hold_ends_with_its_time(self):
+        work = "add the calendar export button this week"
+        self.assertEqual(self.state("done", T + 8 * aa.DAY, work, "do"), "claimed", "work asked for is not done because the week passed")
+        self.assertNotIn(self.state("kept", T + 8 * aa.DAY, "use all the machines this week for the export", "rule"), ("kept", "done"))
+        self.assertEqual(self.state("kept", NOW, "hold the calendar export button"), "missing", "a hold with no time named")
+
+    def test_a_merge_after_its_time_breaks_nothing(self):
+        later = pr(7, "merged", t=T + 9 * aa.DAY)
+        self.assertEqual(self.state("kept", T + 10 * aa.DAY, "no merges today for the export", docs=[later]), "kept")
+        self.assertEqual(self.state("kept", T + 10 * aa.DAY, "no merges today for the export", docs=[pr(7, "merged")]), "missing")
+
+
 class EveryLoginsConfigChats(unittest.TestCase):
     def test_a_config_chat_of_another_login_is_read_and_its_project_chats_are_not(self):
         import datetime

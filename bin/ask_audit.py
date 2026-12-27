@@ -97,6 +97,10 @@ AT_ONCE = 4                 # model calls at a time
 STALE_S = 24 * 3600         # work with no sign of life for a day is not running
 LONG = 500                  # a message this long is read twice: the second time only for what the first list left out
 SETTLED = ("done", "answered", "dropped")
+# A time his words name for a hold, and the days it lasts. Only a hold ends with it: work asked for "today" is not done because
+# the day passed.
+SPAN = re.compile(r"\b(?:(today|tonight|tomorrow)|(this|new|next) (morning|afternoon|evening|night|week|weekend|month))\b", re.I)
+SPAN_DAYS = {"today": 1, "tonight": 1, "morning": 1, "afternoon": 1, "evening": 1, "night": 1, "tomorrow": 2, "week": 7, "weekend": 7, "month": 31}
 SOURCE = "ask-audit"
 FILES = ("config",)  # whose open asks become rows: a side joins after 38 of 40 of its asks, drawn and judged by hand, agree (config: 39, 27 Dec 2026)
 
@@ -159,6 +163,7 @@ An agent that decided not to do it, for whatever good reason, is "waiting" only 
 A hold is "kept" until something shown breaks it; name what broke it. A standing rule is "kept" too, when a rule in the configuration (a commit) or a row keeps it, and never "done".
 A question, or an ask that only wants something to read, is "answered" and never "done": name the reply that holds the answer itself, not one that promises it.
 A hold or an order for one occasion ("pause until I restart", "this one must not slow the page") is "done" once that occasion is over and it was followed: name his later words or the closed pull request that ended it.
+A hold or a permission he gives for a named time (a week, tonight) ends with it: "kept" while it runs, "done" after. No COUNT or BREACH line bears on it, and leaving a permission unused breaks nothing.
 "Close it" is "done" when every pull request he meant is closed; name them.
 A COUNT line is a daily count that stays within his limit. A rule about how the replies to him look or read is "kept" only with the COUNT line about that same thing; without one nobody knows, so it is "missing".
 A BREACH line is the daily count of what he himself would notice. A rule about that thing which he set before the count is "missing", not "kept", until a clean day; name the BREACH as proof.
@@ -594,7 +599,7 @@ class Proof:
         if ask.get("type") == "do":  # he repeats an ask: what built it may have merged before this message
             for kind in ("pr", "commit"):
                 got += self.search(words, kind, ask.get("first") or ask["t"] - EARLIER_S, 3, merged_by=ask["t"])
-        if ask.get("type") in ("rule", "hold"):
+        if ask.get("type") in ("rule", "hold") and not span_end(ask):  # the daily counts are about lasting rules
             got += [d for d in self.docs.values() if d["kind"] in ("breach", "count")]
         got += [self.nearest(r, ask) for r in self.after(ask)[:2]]  # two replies, not two paragraphs of the first one
         return self.context(got, ask)
@@ -1351,9 +1356,18 @@ def fallback(ask, state, proof, until):
     return "waiting" if puts_off(proof, ask["t"]) else "missing"
 
 
-def over(ask, proof):
-    """What a hold was for has ended: his own later words or a closed pull request."""
-    return any(d["t"] > ask["t"] and (d["kind"] == "his" or d["kind"] == "pr" and d["state"] == "closed, not merged") for d in proof)
+def span_end(ask):
+    """When a hold ends that his words give for a named time ("a new week", "tonight"); None for every other ask."""
+    m = ask.get("type") == "hold" and SPAN.search(ask["quote"])
+    if not m:
+        return None
+    return ask["t"] + SPAN_DAYS[(m[1] or m[3]).lower()] * DAY * (2 if (m[2] or "").lower() == "next" else 1)
+
+
+def over(ask, proof, until):
+    """What a hold was for has ended: its named time, his own later words or a closed pull request."""
+    end = span_end(ask)
+    return bool(end and until > end) or any(d["t"] > ask["t"] and (d["kind"] == "his" or d["kind"] == "pr" and d["state"] == "closed, not merged") for d in proof)
 
 
 LANDED = ("merged", "on main")  # the states of a pull request and of a commit whose work is in the product
@@ -1385,7 +1399,8 @@ def with_orders(ask, named, proof):
 def holds(ask, state, proof, until):
     """'' when this proof carries this state, else what is wrong with it. The model points, this decides."""
     later = [d for d in proof if d["t"] > ask["t"]]
-    broken = [d["id"] for d in later if d["kind"] == "breach"]
+    end = span_end(ask)
+    broken = [d["id"] for d in later if d["kind"] == "breach" and not end]
     if broken and state in ("done", "kept") and ask["type"] in ("rule", "hold"):
         return "broken since: " + ", ".join(broken)
     if state == "done":
@@ -1403,7 +1418,7 @@ def holds(ask, state, proof, until):
         shut = {d["number"] for d in later if d["kind"] == "pr" and d["state"] == "closed, not merged"}
         if ask["type"] == "do" and TO_CLOSE.search(ask["quote"]) and shut >= set(ask["prs"]) and shut and not any(d["kind"] == "pr" and d["state"] == "open" for d in proof):
             return ""
-        if ask["type"] == "hold" and over(ask, proof):
+        if ask["type"] == "hold" and over(ask, proof, until):
             return ""
         return "called done, no merged pull request, commit or closed row proves it"
     if state == "landed":  # live, its proof in real use still to come: the same proof as done, and no breach
@@ -1424,7 +1439,7 @@ def holds(ask, state, proof, until):
                 return "no commit and no row keeps this rule"
             counted = any(d["kind"] == "count" for d in later) or not ON_REPLIES.search(" ".join([ask["quote"], ask["ask"], *ask["words"]]))
             return "" if counted else "the rule is written, nobody counts whether the replies follow it"
-        broken = [d["id"] for d in later if d["kind"] == "pr" and d["state"] == "merged" and not ordered(ask, d, proof)]
+        broken = [d["id"] for d in later if d["kind"] == "pr" and d["state"] == "merged" and (not end or d["t"] <= end) and not ordered(ask, d, proof)]
         return "only a hold can be kept" if ask["type"] != "hold" else f"called kept, but {', '.join(broken)} merged after it" if broken else ""
     if state == "dropped":
         his = [d for d in later if d["kind"] == "his"]
@@ -1465,6 +1480,9 @@ def judge(every, proof, until, model, meter, memory):
 
     def show(a):
         lines = [f"=== {a['id']} | {a['type']} | {local(a['t'])} ===\nHIS WORDS: {a['quote']}\nASK: {a['ask']}"]
+        end = span_end(a)
+        if end:
+            lines.append(f"NAMED TIME: his words hold until {local(end)}, which is {'past' if until > end else 'still to come'}.")
         return "\n".join(lines + [f"- {d['id']} | {d['state']}{' BEFORE this message' if d['state'] in LANDED and d['t'] <= a['t'] else ''} | {local(d['t'])} | {' '.join(d['text'].split())[:d.get('room', ROOM)]}" for d in found[a["id"]]]
                          + [x for x in [left_out.get(a["id"])] if x])
     made = sorted((d for d in proof.docs.values() if d["kind"] == "pr"), key=lambda d: d["made"])
@@ -1511,7 +1529,7 @@ def judge(every, proof, until, model, meter, memory):
     def decide(a):
         v = verdicts.get(a["id"]) or {}
         named, state = named_proof(a, v), v.get("state") if v.get("state") in STATES else "missing"
-        if state == "done" and not holds(a, "done", named, until) and (a["type"] == "rule" or a["type"] == "hold" and not over(a, named)):
+        if state == "done" and not holds(a, "done", named, until) and (a["type"] == "rule" or a["type"] == "hold" and not over(a, named, until)):
             state = "kept"  # a rule goes on; only what was built or sent is done
         if state == "done" and (a["type"] == "question" or a.get("tells")) and not holds(a, "answered", named, until):
             state = "answered"
