@@ -384,8 +384,6 @@ def dispatch(payload):
         elif 'obligations.py' in command and (source / 'obligations.py').exists():
             import obligations
             obligations.capture_prompt(payload)
-            if os.environ.get('AGENT_PROMPT_FILE'):  # hooks/prompt-intake.sh kept it until here: its row is being written
-                Path(os.environ['AGENT_PROMPT_FILE']).unlink(missing_ok=True)
             value = ''
         elif 'scheduled_tasks.py' in command and (source / 'scheduled_tasks.py').exists():
             value = ''

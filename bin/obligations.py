@@ -5746,7 +5746,8 @@ RESEND = (" Simon has already seen this reply: send only the line that changes o
 
 
 ALL_FINISHED = re.compile(r"\b(?:you can archive this session|(?:everything|all (?:of )?(?:the |your )?(?:config )?(?:work|asks|points|fixes))(?: here| else)? "
-                          r"(?:is|are) (?:now |all )?(?:done|finished|complete)|nothing (?:is |else is )?(?:left )?open)\b", re.I)
+                          r"(?:is|are) (?:now |all )?(?:done|finished|complete)|everything['’]s (?:now |all )?(?:done|finished|complete)|nothing (?:is |else is )?(?:left )?open(?= here|\W*$))\b"
+                          r"|^\W*all (?:is )?(?:done|finished)(?=\W*$|[:,;.!])", re.I)
 FINISH_TIME = re.compile(r"\b(?:finish\w*|all done|done|estimate|eta)\b[^.!?\n]{0,50}\b(?:midnight|\d{1,2}:\d\d)\b", re.I)
 NOT_A_CLAIM = re.compile(r"\b(?:not|never|when|once|until|after|before|if|unless|except|but|would|will)\b|n['’]t\b|\?", re.I)
 
@@ -5761,8 +5762,9 @@ def finish_claim(root, sid, said):
     claims = [s for s in re.split(r"(?<=[.!?])\s+|\n", plain) if ALL_FINISHED.search(s) and not NOT_A_CLAIM.search(s)]
     if not (claims or FINISH_TIME.search(plain)):
         return '', ''
+    mine_too = os.environ.get('HC_TERMINAL_ID', '').lower()  # the chat before this one in the same terminal
     mine = sorted((r for r in held_rows(root, _now()) if r['state'] in ('open', 'blocked') and isinstance(r.get('source_message'), dict)
-                   and (r.get('session') == sid or owner_kind(r.get('owner')) == 'self')), key=lambda r: r['source_message'].get('at') or 0)
+                   and (r.get('session') == sid or mine_too and r.get('owner') == mine_too)), key=lambda r: r['source_message'].get('at') or 0)
     late = [r for r in mine if r['state'] == 'open']
     if not mine or claims and not late:
         return '', ''
@@ -6642,37 +6644,45 @@ REPLY_AT = re.compile(r"\breply\W+([0-9a-f]{8}[0-9a-f-]*)\W+(\d{1,2}:\d{2})\b", 
 HIS_WORD = re.compile(r"\bhis word\W+[\"“](.+?)[\"”]", re.I | re.S)
 
 
-def list_in_background(payload):
+def list_in_background(payload, kept='', whose=None):
     """Start the listing of a message he typed (bin/ask_audit.py typed) and return at once. It gets his text from here: the file of a new chat
-    is not there yet. Only the installed config does it, never for a chat in a temporary folder: a test starts no model."""
+    is not there yet. Only the installed config does it, never for a chat in a temporary folder: a test starts no model. `kept`: the file
+    hooks/prompt-intake.sh wrote. The listing deletes it once the row stands, so nothing that dies on the way loses the message, and the
+    time in its name makes a second start write the same row. `whose`: the folder, terminal and login of the chat it was typed in."""
     try:
         import tempfile
         prompt, path = payload.get('prompt') or '', str(payload.get('transcript_path') or '')
+        kept = str(kept or os.environ.get('AGENT_PROMPT_FILE') or '')
         if not (payload.get('session_id') and config_repo(Path(__file__).resolve().parent.parent) and his_typing(PASTE_MARK.sub(' ', prompt))
                 and not (path and Path(path).resolve().is_relative_to(Path(tempfile.gettempdir()).resolve()))):
+            if kept:
+                Path(kept).unlink(missing_ok=True)
             return False
+        env = {k: v for k, v in os.environ.items() if k != 'AGENT_PROMPT_FILE' and (whose is None or k not in (*whose, 'AGENT_DELEGATED_WORKER', 'CLAUDE_CODE_ENTRYPOINT'))}
         with tempfile.TemporaryFile() as given:  # never a pipe: a long message would wait for its reader
-            given.write(json.dumps(dict({k: payload.get(k) for k in ('session_id', 'transcript_path', 'cwd', 'prompt')}, at=payload.get('at') or _now())).encode())
+            given.write(json.dumps(dict({k: payload.get(k) for k in ('session_id', 'transcript_path', 'cwd', 'prompt')},
+                                        at=float(Path(kept).name.split('-')[0]) if kept else _now(), kept=kept)).encode())
             given.seek(0)
             subprocess.Popen(['nice', '-n', '10', sys.executable, str(Path(__file__).resolve().parent / 'ask_audit.py'), 'typed'], stdin=given,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, env=dict(env, **{k: v for k, v in (whose or {}).items() if v}))
         return True
-    except Exception:  # noqa: BLE001 - his prompt goes on; the next read of his chats brings the message
+    except Exception:  # noqa: BLE001 - his prompt goes on; the next prompt, or the next read of his chats, brings the message
         return False
 
 
 def left_prompts(folder=None, now=None):
-    """Start the listing of each message whose hook was ended before it could (hooks/prompt-intake.sh keeps them). Returns how many."""
+    """Start the listing of each message whose hook, or whose listing, was ended before its row stood. Returns how many."""
     folder, now, count = Path(folder or Path(__file__).resolve().parent.parent / 'state' / 'prompts'), _now(now), 0
     for path in sorted(folder.glob('*.json')):
         try:
-            typed_at = path.stat().st_mtime
-            if now - typed_at < 30:
-                continue  # its hook is still at work
-            mine = path.with_suffix('.taken')
-            path.rename(mine)  # two passes at once: one gets it
-            count += list_in_background(dict(json.loads(mine.read_text(encoding='utf-8')), at=typed_at))
-            mine.unlink()
+            if now - path.stat().st_mtime < 60:
+                continue  # its hook or its listing is still at work
+            if now - float(path.name.split('-')[0]) > 2 * 86400:
+                path.unlink()  # never readable: the daily check found the message in the chat itself
+                continue
+            os.utime(path, (now, now))
+            folder_of, terminal, login, payload = path.read_text(encoding='utf-8', errors='replace').split('\n', 3)
+            count += list_in_background(json.loads(payload), path, dict(CLAUDE_PROJECT_DIR=folder_of, HC_TERMINAL_ID=terminal, CLAUDE_CONFIG_DIR=login))
         except (OSError, ValueError):
             continue
     return count

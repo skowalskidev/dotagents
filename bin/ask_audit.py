@@ -1097,10 +1097,15 @@ def typed(payload, model=auditor.model):
     at, sid = payload["at"], payload["session_id"]
     stamp = dt.datetime.fromtimestamp(at, dt.timezone.utc).isoformat()
     text = his_words({"type": "user", "timestamp": stamp, "message": {"content": payload["prompt"]}})
+    kept = Path(payload.get("kept") or os.devnull)  # its row stands, or it is none of his: hooks/prompt-intake.sh need not keep it
     if not obligations.his_typing(text) or text.startswith(sub_brief()) or sid in worker_chats():
+        if payload.get("kept"):
+            kept.unlink(missing_ok=True)
         return ""
     root = obligations._root(payload.get("cwd"))
     ident = obligations.write_message(root, sid, at, text, os.environ.get("HC_TERMINAL_ID", ""), payload.get("transcript_path") or "")
+    if payload.get("kept"):
+        kept.unlink(missing_ok=True)
     if not quota_resume.soft_stop("claude"):
         obligations.write_parts(root, ident, *list_parts(text, model, at))
     return ident
@@ -1143,9 +1148,12 @@ def to_read(said, mine, now, kept=None):
 
 def held(ask, have, states=("open", "blocked", "closed", "withdrawn", "superseded")):
     """True when the rows of its message, in one of these states, hold at least four of five words of this ask. The whole message, once it
-    is split into its parts, holds nothing: it would hide the part that got lost."""
+    is split into its parts, holds nothing: it would hide the part that got lost. Nor does a sentence the model listed as no ask, once it
+    is closed as none: that is how an ask gets lost in silence."""
     rows = [r for r in have.values() if r.get("state") in states and r.get("source") != SOURCE and isinstance(r.get("source_message"), dict)
-            and not (r["state"] == "superseded" and not r.get("part")) and r["source_message"].get("session") == ask["sid"] and abs((r["source_message"].get("at") or 0) - ask["t"]) < 3]
+            and not (r["state"] == "superseded" and not r.get("part"))
+            and not (r["state"] == "closed" and r.get("unlisted") and str(r.get("shows")).strip().lower() == obligations.NO_ASK)
+            and r["source_message"].get("session") == ask["sid"] and abs((r["source_message"].get("at") or 0) - ask["t"]) < 3]
     words = set(re.findall(r"\w+", ask["quote"].lower()))
     there = {w for r in rows for w in re.findall(r"\w+", str(r.get("item") or "").lower())}
     return bool(rows) and len(words & there) >= 0.8 * len(words)
