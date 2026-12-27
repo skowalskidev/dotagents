@@ -420,6 +420,19 @@ def until_time(text, now):
         raise SystemExit(f'block: {wrong}') from None
 
 
+def new_step_until(row, note, why, now):
+    """Until when a row waits that is blocked with a new next step while its deadline is over or ends within the usual four hours: the time
+    the step names, else a day. None: the block decides nothing about it. 27 Dec 2026: 119 asks of his with a new next step came back at
+    once as past the deadline of the first day. wait_dates counts each, so three such steps or 14 days hold nothing more."""
+    words = lambda text: ' '.join(str(text or '').lower().split())  # noqa: E731
+    if row.get('source') in ('product', 'symptom') or words(why) == words(row.get('next')):
+        return note.get('until') if note.get('by_step') else None  # the same step again is no new one
+    if not row.get('due') or row['due'] > now + OVERDUE_MIN * 60:
+        return None
+    named = said_time(why, now)[0]
+    return named if named and now < named <= now + 14 * 86400 else now + 86400
+
+
 def wait_dates(row, r):
     """Keep on `row` each date it was put off to, and set `quiet_until`, when it is overdue again. The outcome list's own rule decides:
     that date, or earlier once it was put off three times or 14 days are over since its first deadline (list_date). A close starts anew."""
@@ -7965,7 +7978,8 @@ def main(argv):
     wk.add_argument("--root")
     for name in ("close", "block"):
         c = sub.add_parser(name, description=None if name == "close" else "Say what a row waits for and its next step. It is overdue again after "
-                           f"{DEFAULT_WITHIN_H} hours, or with --until at that time.")
+                           f"{DEFAULT_WITHIN_H} hours, or with --until at that time. A new next step on a row whose deadline is over sets a "
+                           "new one: the time it names, else a day.")
         c.add_argument("ids", nargs="+", help="ids or #N threads; for block, the last word is the reason")
         c.add_argument("--evidence", default="")
         if name == "block":
@@ -8267,7 +8281,7 @@ def main(argv):
         if not why:
             raise SystemExit(f"{a.cmd} needs " + ("--evidence <sha|#PR|link|what proves it>" if a.cmd == "close"
                                                    else "a reason after the ids"))
-        items = store_state(root)[0]
+        (items, notes), put_off = store_state(root), {}
         weak = next((w for i in ids if a.cmd == 'close' and why.strip().lower() != NO_ASK and (w := unproven(why, items.get(i)))), '')
         if weak:
             raise SystemExit(f'close: {weak}. Give what shows it: {PROOF}')
@@ -8303,13 +8317,20 @@ def main(argv):
                 row["moves"] = True  # only a named owner that lives and a new next step move a part of his message
             if a.cmd == "block" and a.due:
                 row["due"] = _iso(a.due)
-            if until:
-                row["until"] = until
+            quiet = until or a.cmd == "block" and not a.due and next((t for o in named(i) if (t := new_step_until(o, notes.get(i, {}), why, _now()))), None)
+            if quiet:
+                row["until"] = put_off[i] = quiet
+                if not until:
+                    row["by_step"] = True
             print(json.dumps(store_add(root, row)))
-        if until:
+        if put_off:
             items, notes = store_state(root)
             for row in [o for i in ids for o in ([x for x in items.values() if i in (x['id'], '#' + str(x.get('pr') or '-'))] or [{**notes.get(i, {}), 'id': i}])]:
-                if row.get('quiet_until') and row['quiet_until'] < until:
+                if not until:
+                    with contextlib.suppress(Exception):  # the count is side work
+                        import orchestrator_log
+                        orchestrator_log.signal('new-step', limit=len(row.get('held', [])) > 2 or (row.get('first_due') or _now()) + 14 * 86400 < _now(), late=(row.get('quiet_until') or 0) <= _now())
+                if row.get('quiet_until') and row['quiet_until'] < max(put_off.values()):
                     print(f"{row['id']} is overdue from {time.strftime('%d %b %H:%M', time.localtime(row['quiet_until']))}, not from that date: it was put off three times, "
                           'or its first deadline is 14 days past. Do it, or close it on a proof.', file=sys.stderr)
         return 0

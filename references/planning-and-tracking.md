@@ -303,6 +303,8 @@ after a "resend"; "re-read at 13:00 UTC" kept only in chat).
   [--owner simon]`. A block resurfaces after 4 h; a merged or closed PR drops its rows; a new ledger line on the
   thread counts as progress. DO give a wait whose date you know that date: `--until <ISO time with its zone>`, at most 14 days
   ahead; put off three times, or 14 days after its first deadline, the row stays overdue. The next-input digest uses the per-item evidence below.
+  A new next step on a row whose deadline is over (or ends within the 4 h) sets a new one without a flag: the time it names, else
+  24 h; each counts as put off once, and the same step again counts as none.
 - DO write into closing evidence only what you read this turn, "nothing ran after it" included. TEST: each `--evidence` names its read.
   Source: 2026-12-24, a closing said that no test ran there afterwards, unchecked.
 - DO close the ask for a removal he made by hand with `obligations.py close <id> --gone <path>` (repeat `--gone` per path): it
@@ -553,7 +555,7 @@ the method, never the scope.
 DO run a named evaluation skill (`/sk:work-does-this-make-sense-to-build`, `/sk:plan-research`,
 `/sk:ship-verify-with-prod-data`, a plan) as one stage of each item, then carry each BUILD or
 BUILD-CHANGED part on through `/sk:work-full-detailed-workflow` to its done state in the same run: a
-pushed, ready PR for code, a landed commit for config, the applied change for anything else.
+pushed, verified PR for code (a draft until merge prep), a landed commit for config, the applied change for anything else.
 DO dispatch independent items in parallel (`references/parallelization.md` § Parallelize across tasks
 AND stages); DON'T serialize them into "one at a time, later" or hand back a queue for Simon to start.
 DON'T end the turn on a table of verdicts or plans, or on "say the word and I'll continue" (moved from

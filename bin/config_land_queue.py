@@ -805,9 +805,9 @@ def main(argv=None):
                 print(f"{i}. P{e['priority']} ({e['priority_reason']}) {e['branch']} {e['head'][:12]} attempts {e['attempts']} enqueued {now_iso(e['enqueued_at'])}")
             for p in landcheck().read_pending(a.root):
                 print(f"post-merge pending: {p.get('branch') or '?'} {p['sha'][:12]} landed {p.get('at', '?')}")
-            waiting = {e["branch"] for e in entries(a.root)}
+            again = {e["branch"] for e in entries(a.root)}
             for r in history(a.root)[-10:]:
-                older = " (an earlier landing of a branch that waits again)" if r["branch"] in waiting else ""
+                older = " (an earlier landing of a branch that waits again)" if r["branch"] in again else ""
                 print(f"- {r['result']} {r['branch']} {r.get('sha', '')[:12]} lag {r.get('lag_min', '-')} min{older}")
         elif a.cmd == "wait":
             code, msg = wait(a.root, a.branch, a.timeout)

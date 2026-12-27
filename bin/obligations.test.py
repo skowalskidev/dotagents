@@ -4105,6 +4105,29 @@ def put_off_contract():
         check([status(t) for t in (at + 6 * hour, at + 6 * hour + 60)] == ['blocked', 'overdue'] and not alerted(at + 6 * hour - 60) and alerted(at + 6 * hour),
               f'four hours, as before: {first}')
 
+    # 2b. a new next step on an ask whose first deadline is over: the time it names, else a day; the same step again and --due as before; three times, no more
+    late = at + 30 * hour
+    for step, end in (('ask the vendor', late + day), ('read the export in 3 h', late + 3 * hour), ('read it on 28 Dec at 09:00 UTC', ob._stamp('2026-12-28T09:00:00Z')),
+                      ('read it on 28 Jan at 09:00 UTC', late + day), ('it stood still on 20 Dec', late + day)):
+        for source in ('request', 'relayed', 'promise'):
+            root = fresh(source=source, due=at + day)
+            check(status(late) == 'overdue', 'its first deadline is over')
+            cli(late, 'block', 'w1', step)
+            check([status(t) for t in (late + 60, end - 60, end + 60)] == ['blocked', 'blocked', 'overdue'] and not alerted(late + 60) and alerted(end + 60), f'{source}, {step}: {row()}')
+    root = fresh(source='request', due=at + day)
+    for n in (0, 1):
+        cli(late + n * hour, 'block', 'w1', 'ask the vendor')
+    check(len(row()['held']) == 1 and row()['quiet_until'] == late + day, f'the same step again is no new time: {row()}')
+    for n in (1, 2):
+        cli(late + n * day, 'block', 'w1', f'ask vendor {n}')
+    check(status(late + 2 * day + 60) == 'overdue' and 'put off three times' in said.getvalue(), f'the third new step holds nothing: {row()}')
+    root = fresh(source='request', due=at + day)
+    cli(late, 'block', 'w1', 'ask the vendor', '--due', iso(late + 2 * day))
+    check('quiet_until' not in row() and row()['due'] == late + 2 * day, f'a deadline that was named stands: {row()}')
+    root = fresh(source='request', due=at + day)
+    cli(at + hour, 'block', 'w1', 'ask the vendor')
+    check('quiet_until' not in row(), 'a deadline still far off is not moved, and no try is counted')
+
     # 3. what is refused leaves the row as it was
     root = fresh()
     for given, why in ((iso(at), 'must lie ahead'), (iso(at + 14 * day + hour + 60), 'at most 14 days ahead'), ('2026-12-26T09:00', 'with its zone'), ('2026-12-26', 'with its zone'), ('tomorrow', 'with its zone')):
