@@ -106,6 +106,13 @@ class Health(unittest.TestCase):
         row['terminals'][0].pop('status_ms')
         self.assertIsNone(h.evidence_key(row, 'idle-candidates'))
 
+    def test_the_error_lines_of_a_mac_are_no_fault_and_those_of_a_server_are(self):
+        """27 Dec 2026: the hourly check stood red for the 44,681 error lines a Mac writes by itself."""
+        kinds = lambda logs: [f['kind'] for f in h.findings({'box': dict(self.review_row(), logs=logs)}) if f['kind'] in ('journal-errors', 'jetsam')]  # noqa: E731
+        self.assertEqual(kinds({'journal_errors': 44681, 'jetsam_reports': 0}), [])
+        self.assertEqual(kinds({'journal_errors': 44681, 'jetsam_reports': 2}), ['jetsam'])
+        self.assertEqual(kinds({'journal_errors': 3}), ['journal-errors'])
+
     def test_review_never_silences_incidents_and_requires_fresh_evidence(self):
         row = self.review_row()
         proof = Path(self.tmp.name) / 'report.md'

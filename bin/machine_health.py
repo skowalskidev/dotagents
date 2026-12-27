@@ -74,7 +74,7 @@ def findings(rows, before=None):
             add('oom', '%d new kernel/systemd events' % logs['new_oom_events'])
         if logs.get('jetsam_reports'):
             add('jetsam', '%d reports; cause requires triage' % logs['jetsam_reports'])
-        if logs.get('journal_errors'):
+        if logs.get('journal_errors') and 'jetsam_reports' not in logs:  # a Mac writes tens of thousands of such lines in a quiet hour: only counted
             add('journal-errors', '%d errors since previous sample' % logs['journal_errors'])
         if any(logs.get('failed_units', {}).values()):
             add('failed-units', 'systemd units failed; see latest.json metadata')
