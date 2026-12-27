@@ -295,6 +295,17 @@ class PromptBudget(unittest.TestCase):
             again = json.loads(prompt_hook.dispatch(self.payload))['hookSpecificOutput']['additionalContext']
             self.assertEqual(again, CONTEXT)  # every prompt carries the reply shape, and only that when nothing waits
 
+    def test_a_stop_notice_kept_past_its_reset_is_not_shown(self):
+        import quota_resume
+        bundle = prompt_hook._directory('advisory-bundle', self.payload)
+        for hit, seen in ((('five_hour', 96, time.time() + 300), True), (None, False)):
+            prompt_hook._save(bundle, 'other notice\n\nQUOTA SOFT STOP: 5h at 96%, end the turn.\n\nlast notice')
+            with patch.object(prompt_hook, 'catalog', return_value=[]), patch.object(quota_resume, 'soft_stop', return_value=hit), \
+                    patch.object(prompt_hook, 'deferred_context', lambda producer, payload, *a, **k: prompt_hook.take_ready(producer, payload)):
+                text = json.loads(prompt_hook.dispatch(self.payload))['hookSpecificOutput']['additionalContext']
+            self.assertEqual('QUOTA SOFT STOP' in text, seen)
+            self.assertTrue('other notice' in text and 'last notice' in text)
+
     def test_the_days_first_prompt_carries_the_kpi_line(self):
         import finish_time
         import kpi

@@ -401,7 +401,12 @@ def dispatch(payload):
     ready = deferred_context('advisory-bundle', payload, [sys.executable, __file__, 'refresh'],
                              budget=30, after_save_argv=receipt)
     if ready:
-        contexts.append(json.loads(ready)['hookSpecificOutput']['additionalContext'])
+        parts = json.loads(ready)['hookSpecificOutput']['additionalContext'].split('\n\n')
+        if any(p.startswith('QUOTA SOFT STOP') for p in parts):
+            import quota_resume  # the bundle was made at the last prompt: its limit may have reset since
+            if not quota_resume.soft_stop(quota_resume.runtime_of()):
+                parts = [p for p in parts if not p.startswith('QUOTA SOFT STOP')]
+        contexts.extend(filter(None, ['\n\n'.join(parts)]))
     try:
         if 'stop hook' in (payload.get('prompt') or '').lower():
             import stop_blocks  # a pasted Stop block is a report on its own; the background pass queues its repair
