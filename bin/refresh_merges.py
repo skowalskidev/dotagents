@@ -12,14 +12,30 @@ parents conflict was needed and is never counted. The merge queue tests the real
         run before `git merge SOURCE`: exit 1 when this merge would be clean and the branch already
         holds --max clean refresh merges today. A conflicting merge, or red CI, always passes.
 
-Rule: references/git-pr-deploy.md § Refresh a PR branch only for a reason.
+hooks/merge-record-guard.py asks `early` before every command: main joined into an open pull request, or its CI started, without
+Simon's logged merge word for it, is told to the agent at once and leaves one row `early-refresh`. It never refuses. A repair he
+asked for on that pull request stays free, and a pull request nobody can read here says nothing.
+WHY: until 27 Dec 2026 no program called this file, so on 26 Dec main went into a finished pull request and nobody noticed.
+
+Rules: references/git-pr-deploy.md § Refresh a PR branch only for a reason, § CI runs once, at merge prep.
 """
 from __future__ import annotations
 
 import argparse
 import datetime as dt
+import json
+import os
+import re
 import subprocess
 import sys
+import time
+from pathlib import Path
+
+MAIN = re.compile(r"(?:(?:refs/)?(?:remotes/|heads/)?(?:origin|upstream)/|refs/heads/)?(?:main|master)")
+REPAIR = re.compile(r"\b(?:fix|repair|conflict|resolve|red|fail|ci)", re.I)
+GIT_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
+CHECKS = re.compile(r"\b(?:tests?|ci|checks?|lint|typecheck|e2e)\b", re.I)  # a deploy or a report started by hand is no CI
+ASK_LIMIT = 4  # seconds for the one question to GitHub
 
 
 def git(repo: str, *args: str, check: bool = True) -> subprocess.CompletedProcess:
@@ -46,6 +62,95 @@ def refresh_merges(repo: str, branch: str, day: dt.date) -> list[tuple[str, str,
     return rows
 
 
+def started(words: list, cwd: str | None) -> dict | None:
+    """{what, pr, branch, repo, cwd} when this one command joins main into a branch or starts the CI of a pull request, else None.
+    `cwd` None is another machine, whose folder cannot be read here."""
+    base = os.path.basename(words[0]) if words else ""
+    found = {"what": "", "pr": "", "branch": "", "repo": "", "cwd": cwd}
+    if base == "git":
+        i = 1
+        while i < len(words) and words[i].startswith("-"):
+            if words[i] == "-C" and i + 1 < len(words) and cwd is not None:
+                found["cwd"] = cwd = os.path.normpath(os.path.join(cwd, os.path.expanduser(words[i + 1])))
+            i += 2 if words[i] in GIT_VALUE else 1
+        rest = words[i + 1:]
+        joins = words[i:i + 1] == ["merge"] or words[i:i + 1] == ["pull"] and len([w for w in rest if not w.startswith("-")]) > 1
+        if joins and cwd is not None and any(MAIN.fullmatch(w) for w in rest) and not {"--abort", "--continue", "--quit"} & set(rest):
+            return {**found, "what": "main joined in"}
+        return None
+    if base != "gh":
+        return None
+    plain, i = [], 1
+    while i < len(words):
+        name, eq, value = words[i].partition("=")
+        if name in ("-R", "--repo", "--ref", "-r"):
+            if not eq:
+                i += 1
+                value = words[i] if i < len(words) else ""
+            found["repo" if name in ("-R", "--repo") else "branch"] = value.removeprefix("https://").removeprefix("github.com/")
+        elif not words[i].startswith("-"):
+            plain.append(words[i])
+        i += 1
+    address = next((re.search(r"(?:^|/)repos/([^/]+/[^/]+)/pulls/(\d+)/update-branch/?$", w) for w in plain if w.endswith("update-branch")), None)
+    if plain[:1] == ["api"] and address:
+        return {**found, "what": "main joined in", "repo": "" if "{" in address[1] else address[1], "pr": address[2]}
+    if plain[:2] == ["workflow", "run"] and found["branch"] and CHECKS.search(" ".join(plain[2:3])):
+        return {**found, "what": "CI started"}
+    if plain[:2] not in (["pr", "ready"], ["pr", "update-branch"]) or "--undo" in words:
+        return None
+    named = plain[2] if len(plain) > 2 else ""
+    number = re.search(r"(?:/pull/|^#?)(\d+)/?$", named)
+    return {**found, "what": "CI started" if plain[1] == "ready" else "main joined in",
+            "pr": number[1] if number else "", "branch": "" if number else named}
+
+
+def pull_request(one: dict) -> dict:
+    """{number, repo, head} of the open pull request the command is about, {} for none or one that cannot be read."""
+    where, name = one["cwd"] or None, one["pr"] or one["branch"]
+    if not name and where:
+        name = git(where, "branch", "--show-current", check=False).stdout.strip()
+    if not name or MAIN.fullmatch(name) or name.startswith("config-update/") or re.search(r"[$`\x00]", name) or not (where or one["repo"]):
+        return {}
+    got = subprocess.run(["gh", "pr", "view", name, *(["-R", one["repo"]] if one["repo"] else []), "--json", "number,state,url,headRefOid"],
+                         cwd=where, capture_output=True, text=True, timeout=ASK_LIMIT)
+    row = json.loads(got.stdout) if got.returncode == 0 else {}
+    slug = re.search(r"github\.com/([^/]+/[^/]+)/pull/", str(row.get("url")))
+    return {"number": str(row["number"]), "repo": slug[1], "head": row.get("headRefOid")} if slug and row.get("state") == "OPEN" else {}
+
+
+def his_word(root: Path, pr: dict) -> str:
+    """What of his carries it: `merge` for his logged merge word on this pull request or its class, `repair` for an open ask of his that names it
+    and a repair, "" for neither."""
+    import decision_ledger
+    import obligations
+    import typed_messages
+    if decision_ledger.merge_orders(root, pr["repo"], pr["number"], pr["head"]) or decision_ledger.class_order_for(root, pr["number"], None, pr["repo"], pr["head"]):
+        return "merge"
+    for row in obligations.store_state(root)[0].values():
+        said = f"{row.get('item') or ''} {row.get('part') or ''}"
+        if str(row.get("id", "")).startswith(("ask-", "work-ask-")) and REPAIR.search(said) and typed_messages.names_pr(said, pr["number"]):
+            return "repair"
+    return ""
+
+
+def early(one: dict) -> str:
+    """The one line for the agent, "" when his word carries the command or nothing can be read. Side work: it never raises."""
+    try:
+        began = time.monotonic()
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import decision_ledger
+        import orchestrator_log
+        pr = pull_request(one)
+        if not pr or his_word(decision_ledger.root_of(one["cwd"] or os.getcwd()), pr):
+            return ""
+        orchestrator_log.signal("early-refresh", what=one["what"], seconds=round(time.monotonic() - began, 2), sid=os.environ.get("CLAUDE_CODE_SESSION_ID", "")[:36])
+        return (f"Too early: {one['what']} on #{pr['number']}, and Simon's merge word for it is not logged. Leave the branch as it is: main goes in "
+                "and CI starts once, at merge prep after his word. Only a repair he asked for on it goes on "
+                "(references/git-pr-deploy.md § CI runs once, at merge prep).")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def audit(args: argparse.Namespace) -> int:
     if not args.branch:
         print("audit: no branch given", file=sys.stderr)
@@ -70,6 +175,9 @@ def audit(args: argparse.Namespace) -> int:
 
 
 def check(args: argparse.Namespace) -> int:
+    if MAIN.fullmatch(args.source) and (said := early({"what": "main joined in", "pr": "", "branch": "", "repo": "", "cwd": os.path.abspath(args.repo)})):
+        print(f"REFUSE: {said}")
+        return 1
     if not merges_clean(args.repo, args.into, args.source):
         print(f"ok: {args.source} conflicts with {args.into}; the churn count excludes conflicts; defer main until final merge prep")
         return 0
