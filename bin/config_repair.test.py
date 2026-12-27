@@ -94,9 +94,31 @@ class Queue(Case):
         self.base.away = True
         self.assertIsNone(cr.fault("x", "y"))
 
+    def test_the_watching_ends_with_three_faults_and_a_day(self):
+        for key in "ab":
+            cr.fault(key, "mac: waits")
+        for hour in range(30):
+            self.at(T0 + hour * 3600)
+            self.assertIn("watching", cr.work(start=self.agent("repaired")), "two faults, seen thirty times")
+        self.assertEqual((cr.would_start(), len(cr.runs(9))), ({"a", "b"}, 2), "each fault is written down once")
+        cr.fault("c", "mac: waits")
+        cr.work(dry=True)
+        self.assertNotIn("c", cr.would_start(), "a look changes nothing")
+        self.assertIn("watching: 2 of 3", cr.work(start=self.agent("repaired")))
+        self.assertIn("repaired", cr.work(start=self.agent("repaired")), "the third fault, and the day is over")
+
+    def test_three_faults_in_the_first_hours_wait_for_the_day(self):
+        for key in "abc":
+            cr.fault(key, "mac: waits")
+        for hour in (0, 1, 2, 23):
+            self.at(T0 + hour * 3600)
+            self.assertIn("watching", cr.work(start=self.agent("repaired")))
+        self.at(T0 + 25 * 3600)
+        self.assertIn("repaired", cr.work(start=self.agent("repaired")))
+
     def test_the_first_week_only_watches_then_one_fault_is_repaired(self):
         ident = cr.fault("landing-a", "mac: waits")
-        self.assertIn("watching until", cr.work(start=self.agent("repaired")))
+        self.assertIn("watching", cr.work(start=self.agent("repaired")))
         self.assertEqual((self.started, self.base.tasks[ident]["attempt"]), ([], 0))
         self.at(T0 + 8 * cr.DAY)
         self.assertIn("repaired", cr.work(start=self.agent("repaired")))
@@ -157,6 +179,54 @@ class Trials(Case):
         self.assertIn("quality got worse", self.play(speed=6, quality=9))
         self.assertEqual((self.base.trials[0]["outcome"], self.back), ("taken_back", ["short"]))
 
+    def after(self, days, *new, old=(8, 7, 9, 8, 8, 7, 9), quality=()):
+        """A trial with these readings before it and one new reading a day; its verdict after `days`."""
+        self.base.kpis.clear(), self.base.trials.clear(), self.back.clear()
+        (self.state / "runs.jsonl").unlink(missing_ok=True)  # each call stands alone: the brake counts what earlier ones took back
+        self.at(T0)
+        for n, value in enumerate(old, 1):
+            self.reading("kpi3.speed", -n + .5, value)
+            self.reading("kpi2.quality", -n + .5, 6 + n % 2)
+        cr.trial_start("trials/short.json")
+        for name, values in (("kpi3.speed", new), ("kpi2.quality", quality)):
+            for n, value in enumerate(values, 1):
+                self.reading(name, n - .5, value)
+        self.at(T0 + days * cr.DAY)
+        return cr.trial_verdict(revert=lambda name, got: self.back.append(name))
+
+    def test_a_clear_answer_ends_the_trial_early_and_an_unclear_one_never(self):
+        self.assertIn("kept", self.after(3.1, 6, 5, 6))
+        self.assertIn("taken back", self.after(3.1, 11, 12, 10))
+        self.assertIn("quality got worse", self.after(3.1, 8, 8, 8, quality=(9, 9, 8)))
+        self.assertIn("more days at most", self.after(2.1, 6, 5), "too few readings")
+        self.assertIn("more days at most", self.after(3.1, 6, 7, 6), "one reading is as good as one before")
+        self.assertIn("more days at most", self.after(3.1, 6, 5, 6, old=(8, 8, 8)), "too little to compare with")
+
+    def test_a_part_nobody_uses_goes_and_one_not_used_enough_is_not_kept_early(self):
+        self.file["uses"] = {"agent": "sk:planner", "least": 5}
+        with mock.patch.object(cr, "uses", return_value=2):
+            self.assertIn("used 2 of 5 times", self.after(3.1, 6, 5, 6))
+            self.assertIn("nobody needs it", self.after(7.1, 6, 5, 6))
+            self.assertEqual(self.back, ["short"])
+        with mock.patch.object(cr, "uses", return_value=5):
+            self.assertIn("kept", self.after(3.1, 6, 5, 6))
+
+    def test_starts_of_the_part_are_counted_in_the_chats_of_every_login(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for home, lines in ((".claude", 2), (".claude-personal", 1)):
+                chat = Path(tmp, home, "projects", "x", "a.jsonl")
+                chat.parent.mkdir(parents=True)
+                chat.write_text('{"input": {"subagent_type":"sk:planner"}}\n' * lines + '{"input": {"subagent_type":"sk:other"}}\n')
+            with mock.patch.object(Path, "home", return_value=Path(tmp)):
+                self.assertEqual(cr.uses({"uses": {"agent": "sk:planner", "least": 5}}, 0), 3)
+                self.assertEqual(cr.uses({"uses": {"agent": "sk:planner", "least": 5}}, time.time() + 60), 0, "chats untouched since then")
+        self.assertIsNone(cr.uses({}, 0))
+
+    def test_no_trial_without_readings_to_compare_with(self):
+        with self.assertRaisesRegex(cr.Stop, "nothing could judge"):
+            cr.trial_start("trials/short.json")
+        self.assertEqual(self.base.trials, [])
+
     def test_too_few_readings_run_on_once_then_go_back(self):
         self.assertIn("runs on until", self.play())
         self.assertIsNone(self.base.trials[0]["outcome"])
@@ -164,6 +234,8 @@ class Trials(Case):
         self.assertIn("taken back", cr.trial_verdict(revert=lambda name, got: self.back.append(name)))
 
     def test_one_at_a_time_and_none_under_the_brake(self):
+        for day in (1, 2, 3):
+            self.reading("kpi3.speed", -day, 8)
         cr.trial_start("trials/short.json")
         with self.assertRaisesRegex(cr.Stop, "one trial at a time"):
             cr.trial_start("trials/other.json")

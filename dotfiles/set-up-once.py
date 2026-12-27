@@ -232,7 +232,7 @@ def project_name(profile):
     try:
         return database.account.api(database.account.key(profile), "GET", f"/v1/projects/{database.ref_of(profile)}")["name"]
     except (database.Stop, KeyError, TypeError):
-        return f"{database.account.NAME}-{profile}"
+        return f"{database.account.NAME} (its page: https://supabase.com/dashboard/project/{database.ref_of(profile)})"  # a dead key can't read the name
 
 
 def narrow_key(profile):

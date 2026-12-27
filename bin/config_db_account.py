@@ -68,7 +68,7 @@ def sign_in(profile):
     with tempfile.TemporaryDirectory() as tmp:
         env = {**os.environ, "SUPABASE_NO_KEYRING": "1", "SUPABASE_HOME": tmp, "DO_NOT_TRACK": "1"}
         env.pop("SUPABASE_ACCESS_TOKEN", None)
-        subprocess.run([supabase(), "login", "--agent", "no", "--name", f"{NAME}-{os.uname().nodename.split('.')[0]}"], env=env)
+        subprocess.run([supabase(), "login", "--agent", "no", "--name", f"{NAME}-{profile}-{os.uname().nodename.split('.')[0]}"], env=env)
         try:
             word = (Path(tmp) / "access-token").read_text(encoding="utf-8").strip()
         except OSError:

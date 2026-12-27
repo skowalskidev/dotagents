@@ -411,9 +411,10 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Keeps the faults of the checks in one queue, starts one agent on the oldest, and runs one trial of an idea at a time.",
         "criteria": [
             "One row per fault, however often the check finds it; a fault that is gone closes its row (bin/config_repair.test.py).",
-            "A repair stops after 2 tries and stands as an open row with its reason; the queue stops at 5% of the week's limit, and in its first 7 days it only watches.",
+            "A repair stops after 2 tries and stands as an open row with its reason; the queue stops at 5% of the week's limit, and it only watches until a day has passed and three different faults were written down, seven days at most.",
             "The agent leaves a branch `config-update/repair-*`. It never lands, and the nightly run lands it under its own checks.",
             "A trial names its question, measure, days and cases before it starts; worse, or no better at its end, is taken back.",
+            "A trial starts only with readings of its measure from before, ends early only when every reading lies on one side of all earlier ones, and a part that nobody used goes.",
         ],
     },
     "contracts/past_faults.json": {
@@ -2605,6 +2606,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "The check on open asks gets better by number, never by feel: each verdict that turned out wrong becomes a case its next version must pass.",
         "purpose": "Records what became of each verdict, saves misses as private cases, reruns them on a new version and shows the score per day.",
         "criteria": [
+            "A run of the saved cases counts for the file version it started with; a file that changed meanwhile leaves no entry (test_a_run_whose_check_changed_meanwhile_leaves_no_pass).",
             "score names, per day, how many asks called open were already settled, and a share of right ones only over verdicts marked by hand (bin/ask_score.test.py test_errors_found_by_themselves_are_no_share_of_right_ones).",
             "A wrong verdict or an ask the check never listed becomes one mode-600 case built from the evidence that verdict saw; a right one adds none (bin/ask_score.test.py test_a_wrong_verdict_becomes_a_private_case_and_a_right_one_does_not, test_a_missed_ask_is_a_case_in_his_words_only).",
             "A version passes only when it calls no open ask done and loses no case the last passing version got right; no model answer is no pass; a failing case is decided by two of three runs (Scores).",
@@ -2628,6 +2630,9 @@ CONTRACTS: dict[str, dict] = {
             "Each pull request of ours that merged without a PASS, or a waiver in Simon's words, as the newest gate line on exactly the merged commit is counted; with --file they are one row and one message to the project's Orchestrator, told once per change of the list. Nothing merged before gate results travel to this machine is judged, and a part that cannot count says NOT COUNTED (bin/ask_audit.test.py LoopsAndJudgesReallyRan).",
             "One order of steps (asked, owned, briefed, in work, landed, seen working) is read from receipts that exist: a merged pull request whose production check is still open is landed, never done, and an open ask names its last proven step (test_merged_is_not_done_while_its_check_on_production_is_open, test_an_ask_names_the_last_step_that_has_a_receipt).",
             "The first message of a chat that a launcher sent is a brief, never his words; the run counts those left out, and all he types later in that chat counts (bin/ask_audit.test.py BriefsAreNotHisWords).",
+            "An ask that he repeats counts from the first time he typed it, and with no older wording found from five days before: a pull request or commit that landed since then is shown with its date and proves the ask, unless his words name a fault (test_an_ask_he_repeats_counts_from_the_first_time_he_asked).",
+            "A note that a program typed and a long text in the form of a brief are no ask of his; his own words beside a pasted brief stay his (test_a_note_of_a_program_and_a_brief_are_never_his_ask).",
+            "A listed message and a verdict that no run read for 14 days, twice the window of a run, fall out of the file (test_an_entry_no_run_reads_falls_out).",
             "Only text he typed is an ask: agent messages, briefs, notices and summaries are left out, and words he did not type are refused (HisWordsOnly, test_words_he_never_typed_are_refused).",
             "A message no model answer accounts for is listed as unread, and a run with a failed call is no good run (EveryMessageIsAccountedFor, test_a_run_with_failed_calls_is_no_good_run).",
             "The asks of one message are listed once and kept in a mode-600 file: a second run counts the same asks, newer instructions may add asks and never remove one, and an unreadable list stops the run (OneListPerMessage).",
