@@ -70,6 +70,8 @@ class Wrong(Exception):
 
 
 def files():
+    if of_a_test():  # reads too: a test of the weekly numbers fetched the real records on every run
+        return Path(os.devnull) / "config-db"
     return Path(os.environ.get("CONFIG_DB_HOME") or Path.home() / ".config/agents/config-db").expanduser()
 
 

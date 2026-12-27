@@ -27,6 +27,7 @@ from unittest.mock import patch
 
 ENGINE = Path(__file__).resolve().parent / 'session_rotate.py'
 sys.path.insert(0, str(ENGINE.parent))
+os.environ['LOCAL_CAPACITY_ROOT'] = os.path.join(tempfile.mkdtemp(prefix='no-capacity-'), 'none')  # never this machine's own leases
 FAILURES: list = []
 SESSION = 'e9268729-6e0d-4194-8a70-9601f81114f2'
 

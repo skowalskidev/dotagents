@@ -453,7 +453,7 @@ class Turns(unittest.TestCase):
 
         def ask(verb, what, **values):
             return 0, {"rows": json.loads(self.must(db.sql_for(verb, what, values)))}
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, AGENT_CHECKS_STATE=tmp), \
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, AGENT_CHECKS_STATE=tmp, AGENT_CHECKS_NOW=str(time.time())), \
                 mock.patch.object(cc, "is_home", return_value=True), mock.patch.object(cc, "has_database", return_value=True), \
                 mock.patch.object(cc, "ask_database", ask), mock.patch.object(cc, "look", return_value=("ok", [], "")):
             self.assertEqual(cc.run()["checks"]["database"]["state"], "ok")

@@ -53,6 +53,14 @@ CONTRACTS: dict[str, dict] = {
             "Exercise fifteen foreign owners, changed and racing tips, absent refs and workspace preservation in bin/task_refs.test.py; no remote operation or namespace-wide deletion.",
         ],
     },
+    "hooks/test-watch/usercustomize.py": {
+        "mission": "A test of this config changes nothing on the machine it runs on: the one that forgets its own folder is named with the file it wrote.",
+        "purpose": "Loaded by each Python a config test starts; notes every open for writing, rename, removal and database file under the live state folders.",
+        "criteria": [
+            "It is off unless LIVE_WRITES and LIVE_ROOTS are set, stops nothing and never fails its process (hooks/config-contract.test.py a-test-stays-out-of-live-state).",
+            "A lock file, a folder that exists already and a read are no write.",
+        ],
+    },
     "hooks/prompt-intake.sh": {
         "mission": "Simon's prompt reaches the host within two seconds even when background bookkeeping is slow.",
         "purpose": "Provide a single native UserPromptSubmit entry with a wall-clock deadline.",
