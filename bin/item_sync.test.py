@@ -233,6 +233,19 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
             self.assertEqual(items.main(["on", "acme"]), 75)  # no database set up for it: it stays off
             self.assertEqual(items.on_for(), [])
 
+    def test_a_test_with_files_of_its_own_starts_no_real_pass(self):
+        with mock.patch.object(items.subprocess, "Popen") as started, mock.patch.object(items, "on_for", return_value=["personal"]):
+            for name in items.MOVED:
+                with mock.patch.dict(os.environ, {name: "/tmp/x.json"}):
+                    os.environ.pop("CONFIG_DB_HOME", None)
+                    self.assertFalse(items.poke(), name)
+            started.assert_not_called()
+            with mock.patch.dict(os.environ):
+                for name in items.MOVED:
+                    os.environ.pop(name, None)
+                self.assertTrue(items.poke())
+            started.assert_called_once()
+
     def test_a_machine_gets_its_own_logins_and_the_shared_ones_stop(self):
         db, st = items.db, base.st
         with self.on("one"), contextlib.redirect_stdout(io.StringIO()):
