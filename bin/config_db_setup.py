@@ -616,20 +616,9 @@ def new_key(profile):
     return 0
 
 
-def known_wide(profile):
-    """The key that lies here has listed other projects before: a new one is always written after the list of what it must not open."""
-    try:
-        return bool(seen(profile)) and seen_file(profile).stat().st_mtime_ns >= account.key_file(profile).stat().st_mtime_ns
-    except OSError:
-        return False
-
-
 def part_key(profile):
-    """A key that is known to open more is named and not tried again: each try would list the account's other projects."""
     if not (ref_of(profile) and account.key(profile)):
         raise Skip("no Supabase key on this machine")
-    if known_wide(profile):
-        raise Skip(f"NOT FINISHED: the key opens {len(seen(profile))} other projects; the owner's one sitting ends it (config_db_setup.py key {profile})")
     more, tried, listed = opened(profile, account.key(profile))
     remember(profile, listed)
     if not tried:

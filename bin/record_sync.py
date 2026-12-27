@@ -59,7 +59,6 @@ import config_db as db  # noqa: E402
 SPACE, BATCH, PAGE, GATHER_S = uuid.UUID("4b1c0b5e-6d0d-4a57-9d0a-0c6f3c1f7a21"), 200, 500, 1.0
 STORES = ("decisions", "obligations")
 FRESH_S, AWAY_S, OLD_S, WAIT_S, LATE_S = 5, 60, 300, 1.0, 60
-FIRST = -2 ** 62  # before every place: the lines a folder was switched on with stand below 0, in the order of its file (config.record_lay)
 WAIT = False  # True in a command an agent typed: it waits for the one call. A hook, a guard and every other program does not.
 # Nearly every line holds one of these: a commit id, a checksum that is called one, or a digest in one of our own fields. Anything else of that
 # shape is a key.
@@ -331,18 +330,17 @@ def lines(root, store, errors="replace"):
 def merged(root, mine, sent):
     """[(machine, line)] of both sides in the order written. What waits in the file came after what was sent, so it counts as in_order() counts
     it; what never leaves this machine goes to its own time, or an old order would be read after the hold that stopped it."""
-    here, order, profile = set(mine), Order(), known(str(root))[0] if sent else ""
+    here, high, profile = set(mine), {}, known(str(root))[0] if sent else ""
     out, own, ends = [], [], []
-    here_at = -1 if sent and trying(root).exists() else 1  # while a folder is switched on its file is the record, in its own order
-    for machine, place, line in sent:
+    for machine, _, line in sent:
         if line not in here:
-            at = order.at(machine, place, line)
+            at = placed_at(high, machine, written(line))
             out.append((at, 0, machine, line))
             own += [(written(line), at)] if not machine else []
     for line in mine:
         at = written(line)
         if not (sent and at and private(line, profile)):
-            out.append((order.at("", here_at, line), 0, "", line))
+            out.append((placed_at(high, "", at), 0, "", line))
             own.append((at, out[-1][0]))
         elif opens(row_of(line) or {}):
             out.append((at, -1, "", line))
@@ -451,26 +449,12 @@ def placed_at(high, machine, at):
     return at
 
 
-class Order:
-    """The time each line counts with, asked in the order of the places. The lines a folder was switched on with (a place below 0) keep the order
-    of their file for each item: a later line of an item never counts before an earlier one, however old its time says it is."""
-    def __init__(self):
-        self.high, self.item = {}, {}
-
-    def at(self, machine, place, line):
-        at = placed_at(self.high, machine, written(line))
-        if place < 0:
-            item = machine, (row_of(line) or {}).get("id")
-            at = self.item[item] = max(at, self.item.get(item, at))
-        return at
-
-
 def in_order(rows):
     """[(machine, place, line)] in the order written. A program that takes its time once, at its start, writes a line seconds older than the
     one before it: there the place counts, as a later line of an item wins. A line that went out much later goes back to its time."""
-    out, order = [], Order()
+    out, high = [], {}
     for row in sorted(rows, key=lambda row: row[1]):
-        out.append((order.at(*row), row))
+        out.append((placed_at(high, row[0], written(row[2])), row))
     return [row for _, row in sorted(out, key=lambda pair: pair[0])]
 
 
@@ -556,7 +540,6 @@ def _next(root, profile, login, name, limit_s):
     for store in STORES:
         mine, n = f"r.project = {db.literal(name)} and r.store = {db.literal(store)}", int((was.get(store) or {}).get("n", 0))
         part.append(f"""{db.literal(store)}, json_build_object(
-          'low', (select min(r.n) from config.record r where {mine}),
           'last', (select r.id from config.record r where {mine} and r.n = {n}),
           'top', (select json_build_object('n', r.n, 'id', r.id) from config.record r where {mine} order by r.n desc limit 1),
           'rows', (select coalesce(json_agg(x), '[]') from (select r.n, r.id, r.machine, r.line from config.record r
@@ -564,13 +547,13 @@ def _next(root, profile, login, name, limit_s):
     got, more = db.query(profile, login, f"select json_build_object({', '.join(part)});", limit_s or db.ANSWER_S), False
     whole = {}
     for store in STORES:
-        # Never loaded, a folder was switched on elsewhere (its lines stand before all others), or lines went: what is here is no part of what is there.
-        if store not in was or "held" not in was[store] or got[store]["low"] != was[store].get("low") or got[store]["last"] != was[store]["id"]:
+        # Never loaded, or the database went back to a backup: what is here is not a part of what is there.
+        if store not in was or "held" not in was[store] or got[store]["last"] != was[store]["id"]:
             if limit_s:
                 with _cache_lock(profile, name) as seen:
                     seen.pop(store, None)
                 return True
-            whole[store] = list(after(profile, login, name, store, FIRST))
+            whole[store] = list(after(profile, login, name, store, 0))
     with _cache_lock(profile, name) as seen:
         for store in STORES:
             path, rows, top = buffer_file(profile, name, store), got[store]["rows"], got[store]["top"] or dict(n=0, id=None)
@@ -583,7 +566,7 @@ def _next(root, profile, login, name, limit_s):
                 full = len(rows) == PAGE
                 more, top, lines_ = more or full, rows[-1] if full else top, cached(path) + [("" if r["machine"] == here else r["machine"], r["n"], r["line"]) for r in rows] if rows else None
             count = (was.get(store) or {}).get("held", 0) if lines_ is None else write_cache(path, lines_)
-            seen[store] = dict(n=top["n"], id=top["id"], held=count, low=whole[store][0]["n"] if whole.get(store) else got[store]["low"])
+            seen[store] = dict(n=top["n"], id=top["id"], held=count)
         seen.update(ok=time.time(), why="")
     return more
 
@@ -781,17 +764,6 @@ def waiting(root, profile=None):
     return out
 
 
-def lay(root):
-    """Gives the lines of this machine their places in the order of its files, also those an earlier trial had sent in another one."""
-    profile, name = known(str(root))
-    for store in STORES:
-        with lock_of(root, store):
-            waits = whole_lines(path_of(root, store))
-        some = json.dumps([made(line) for pack in packs(root, store) for line in packed(pack)] + [made(line) for line in waits])
-        db.query(profile, db.login_for(profile, "hook"),
-                 f"select to_json(config.record_lay({db.literal(name)}, {db.literal(store)}, {db.literal(me())}, {db.literal(some)}::jsonb));")
-
-
 def switch_on(root):
     """0 when the record stands in the database and the files are emptied, else 1 and everything is as before."""
     profile, name = known(str(root))
@@ -810,7 +782,6 @@ def switch_on(root):
     good = False
     try:
         run(root, archives=True)
-        lay(root)
         if why := fetch(root):
             raise db.Away(why)
         good = not main(["compare", root]) and not too_many_stay(root)
@@ -921,7 +892,7 @@ def compare(root, profile=None):
             time.sleep(GATHER_S * 3)
         table, each = {}, {}
         for store in STORES:
-            raw[store] += after(profile, login, name, store, raw[store][-1]["n"] if raw[store] else FIRST)
+            raw[store] += after(profile, login, name, store, raw[store][-1]["n"] if raw[store] else 0)
         fetch(root)
         there = {store: seen_from_here(raw[store]) for store in STORES}
         with tempfile.TemporaryDirectory() as folder:
@@ -936,7 +907,7 @@ def compare(root, profile=None):
                 same = json.dumps(here.get(ident), sort_keys=True, default=str) == json.dumps(far.get(ident), sort_keys=True, default=str)
                 at = 0 if same else 4 if ident in stays else 1 if ident in here and ident in far else 2 if ident in here else 3
                 table.setdefault(kind if re.fullmatch(r"[a-z]+(?:-[a-z]+)*", kind) else "other", [0] * 5)[at] += 1  # some labels are free text
-                each[ident] = ("same", "differs", "only here", "only in the database", "kept here")[at]
+                each[ident] = "same" if same else "differs"
         if not any(sum(row[1:4]) for row in table.values()):
             break
     return table, each
@@ -989,8 +960,7 @@ def main(argv=None):
             table, each = compare(args.root)
             for kind, (same, differ, here, there, stay) in sorted(table.items()):
                 print(f"{kind}: {same} the same, {differ} differ, {here} only here, {there} only in the database" + (f", {stay} kept here because of a key" if stay else ""))
-            wrong = sorted(ident for ident, said in each.items() if said not in ("same", "kept here"))  # first, or nobody sees which they are
-            for ident in wrong[:40] + random.sample(sorted(each.keys() - set(wrong)), min(10, len(each) - len(wrong))):
+            for ident in random.sample(sorted(each), min(10, len(each))):
                 print(f"  {ident}: {each[ident]}")
             off = sum(sum(row[1:4]) for row in table.values())
             print(f"{len(each)} open rows compared by id: " + (f"{off} are not the same" if off else "the same on both sides"))

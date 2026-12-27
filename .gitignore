@@ -31,7 +31,6 @@
 /connectors/*.json
 !/contracts/
 !/supabase/
-!/trials/
 /supabase/.temp/
 !/apps/
 /apps/*/node_modules/
