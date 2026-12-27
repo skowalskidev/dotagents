@@ -22,6 +22,8 @@ def _watch(event, args, _seen=set()):  # noqa: B006
         path = os.path.abspath(os.fsdecode(path))
     except (TypeError, ValueError, OSError):
         return
+    if path.endswith(".lock") or event == "os.mkdir" and os.path.isdir(path):
+        return  # a lock holds no content, and a folder that is there is not made again
     if path.startswith(_roots) and path not in _seen:
         _seen.add(path)
         out = os.open(_note, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
