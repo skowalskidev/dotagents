@@ -451,12 +451,12 @@ class Proof:
         for got in self.chats.values():
             got.sort(key=lambda r: r["t"])
 
-    def search(self, words, kind, after, limit):
+    def search(self, words, kind, after, limit, merged_by=None):
         query = " OR ".join('"%s"' % w.replace('"', "") for w in dict.fromkeys(words) if w.strip())
         if not query:
             return []
-        hits = self.db.execute("select id from docs where docs match ? and kind = ? order by bm25(docs) limit 60", (query, kind))
-        return [d for d in (self.docs[i] for (i,) in hits) if d["t"] >= after][:limit]
+        hits = self.db.execute("select id from docs where docs match ? and kind = ? order by bm25(docs) limit ?", (query, kind, 60 if merged_by is None else -1))
+        return [d for d in (self.docs[i] for (i,) in hits) if d["t"] >= after and (merged_by is None or d["state"] == "merged" and d["t"] <= merged_by)][:limit]
 
     def candidates(self, ask):
         words = WORD.findall(" ".join(ask["words"]) + " " + ask["ask"])
@@ -464,7 +464,7 @@ class Proof:
         for kind, limit in (("pr", 5), ("commit", 4), ("row", 3), ("worker", 2), ("reply", 7), ("his", 3)):
             got += self.search(words, kind, ask["t"] + (1 if kind == "his" else -60), limit)
         if ask.get("type") == "do":  # he repeats an ask: what built it may have merged before this message
-            got += [d for d in self.search(words, "pr", ask.get("first") or ask["t"] - EARLIER_S, 12) if d["state"] == "merged" and d["t"] <= ask["t"]][:3]
+            got += self.search(words, "pr", ask.get("first") or ask["t"] - EARLIER_S, 3, merged_by=ask["t"])
         if ask.get("type") in ("rule", "hold"):
             got += [d for d in self.docs.values() if d["kind"] in ("breach", "count")]
         got += [self.nearest(r, ask) for r in self.after(ask)[:2]]  # two replies, not two paragraphs of the first one

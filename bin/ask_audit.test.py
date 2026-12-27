@@ -255,6 +255,12 @@ class OnlyProofChangesAnAsk(unittest.TestCase):
         for fault in ("the calendar export button is still not working", "the calendar export button is broken", "calendar export button is wrong, fix it"):
             self.assertEqual(state(fault, T - aa.DAY)[0], "claimed", "he asks because what merged is not good: " + fault)
 
+    def test_many_newer_merges_never_hide_the_older_one(self):
+        newer = [pr(n, "merged", "calendar export button calendar export button", t=T + n) for n in range(100, 250)]
+        proof = aa.Proof([*newer, pr(7, "merged", "calendar export button and a long text about other parts of the same page", t=T - aa.DAY)])
+        found = proof.candidates({**ask(), "id": "a1", "t": T, "sid": "chat", "first": None})
+        self.assertIn("PR#7", [d["id"] for d in found])
+
     def test_an_entry_no_run_reads_falls_out(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp, "asks.json")
