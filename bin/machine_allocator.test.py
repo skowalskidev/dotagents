@@ -2643,6 +2643,11 @@ class LoadAndCapacity(unittest.TestCase):
         self.assertEqual(result['placements'][0]['name'], 'box')
         self.assertIn('overloaded', result['busy']['mac'])  # past its cores: worker-capable work never spills there
 
+    def test_a_machine_over_its_limit_is_never_offered_as_free(self):
+        rows = alloc.capacity_rows([dict(MAC, audit=MAC.get('audit') or {'os': 'darwin'}), dict(LINUX, audit=LINUX.get('audit') or {'os': 'linux'})], {'mac': BUSY_MAC, 'box': IDLE_LINUX}, [])
+        self.assertEqual({r['machine']: (r['over'], r['free']) for r in rows}['mac'], (True, False))
+        self.assertFalse([r for r in rows if r['over'] and r['free']])
+
     def test_both_saturated_without_thrash_still_places_on_the_least_saturated(self):
         # Simon 2026-12-02: "it would be fine for both the computers to be maxed out" - queue only on thrash
         mac = dict(IDLE_MAC, cpu_idle_percent=5, swap_io_mib_s=0.0)

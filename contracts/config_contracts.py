@@ -1085,6 +1085,7 @@ CONTRACTS: dict[str, dict] = {
             "Python 3.9+, standard library only; keep bin/config_health.test.py passing under /usr/bin/python3.",
             "A machine where the quiet reports are on and `sleepPlacement.timeZone` is missing or no timezone name is one health line at session start (bin/config_health.test.py).",
             "A landing with a clause nobody marked 24 h after it, or a not-seen-yet date that passed, is one health line, told to the config lead once (bin/config_health.test.py).",
+            "Queue rows that run for days are a finding on the home machine alone; a server's old copy is no queue (bin/config_health.test.py outcomes).",
         ],
     },
     "bin/config_events.py": {
@@ -2689,6 +2690,7 @@ CONTRACTS: dict[str, dict] = {
             "send <role> reaches the live role agent (by its role label first, then its name or tab, a Sub-orchestrator by label only; never a shell or remote row), or starts the Top/Reviewer parentless in their own role tabs and a Sub-orchestrator as a native child with its canonical page; it exits 3 and types nothing into a blocked one, naming its tab. No path moves Simon's view: a hand-off and a blocked role issue no select or focus command (bin/agent_roles.test.py).",
             "forward <role> --quote <his words> [--guess <subject>] sends bin/ask_binding.py forward_text through send: his words verbatim, verified typed in this session, the guess on its own marked line; words he did not type exit 1 (bin/agent_roles.test.py).",
             "A role agent starts on its profile's own login: start reads that login in the environment the start will have and starts nobody without it; a personal profile with a login of its own keeps every role tab in its profile's space, a Reviewer included (bin/agent_roles.test.py).",
+            "A message to the config lead from a machine that is not home becomes one row of the shared repair queue, the same words one row; a text that names another profile's work is refused, and no lead starts there (bin/agent_roles.test.py lesson_from_a_server).",
         ],
     },
     "bin/routing_check.py": {
