@@ -781,6 +781,45 @@ class Sync(base.Real):
         with self.assertRaises(rs.db.Refused):
             rs.db.query("personal", rs.db.login_for("personal", "orchestrator"), "select to_json(config.record_lay('me/x', 'obligations', 'one', '[]'::jsonb));")
 
+    def test_compare_counts_the_archive_here_and_a_row_that_moves_meanwhile(self):
+        """27 Dec 2026: `on` took itself back twice. Archived lines of this machine named the pull requests of two rows of another machine, and a
+        row that is written again and again was compared at two different moments."""
+        root, now = self.sides["two"], time.time()
+        line = lambda **row: json.dumps(row)  # noqa: E731
+        self.write("one", "obligations",
+                   *(line(t="open", id=i, ts=now - 900, item=i, owner="t17", source="handoff", session="s", pr=pr) for i, pr in (("p1", "11"), ("p2", "12"))),
+                   line(t="block", id="p1", ts=now - 800, owner="t17", reason="waits for a look"), line(t="block", id="p2", ts=now - 700, reason="again"))
+        self.run_on("one")
+        keep.archive_append(root, "obligations", line(t="block", id="#11", ts=now - 750, owner="t1", reason="handed over") + "\n"
+                            + line(t="close", id="#12", ts=now - 800, evidence="#12 merged") + "\n")
+        self.opened("two", "same", owner="t1")
+        real, moves = rs.fetch, []
+
+        def fetch(*a, **k):  # the row is written again each time the comparison has read the database
+            if rs.trying(root).exists() and len(moves) < 20:
+                moves.append(1)
+                self.write("two", "obligations", line(t="open", id="same", ts=time.time(), item=f"look {len(moves)}", owner="t1", source="handoff", session="s", pr=""))
+            return real(*a, **k)
+        with self.reading("two", self.tmp / "other"), mock.patch.object(rs, "GATHER_S", 0), mock.patch.object(rs, "fetch", fetch), \
+                contextlib.redirect_stdout(io.StringIO()) as said, contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(rs.main(["on", str(root)]), 0, said.getvalue())
+            rows = ob.store_state(root)[0]
+        self.assertGreater(len(moves), 1)
+        self.assertEqual((rows["p1"]["owner"], rows["p2"]["state"], rows["same"]["item"]), ("t1", "blocked", f"look {len(moves)}"))
+
+    def test_a_line_of_this_machine_that_only_the_database_has_stops_the_switch(self):
+        root, now = self.sides["two"], time.time()
+        self.opened("two", "k", owner="t1")
+        file = self.lines("two", "obligations")
+        self.write("two", "obligations", json.dumps(dict(t="close", id="k", ts=now + 1, evidence="#1 merged")))
+        self.run_on("two")
+        rs.path_of(root, "obligations").write_text("".join(x + "\n" for x in file))
+        with self.reading("two", self.tmp / "other"), mock.patch.object(rs, "GATHER_S", 0), \
+                contextlib.redirect_stdout(io.StringIO()) as said, contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(rs.main(["on", str(root)]), 1, said.getvalue())
+            self.assertTrue(said.getvalue().startswith("not the same: k\n"), said.getvalue())
+            self.assertEqual((self.lines("two", "obligations"), ob.store_state(root)[0]["k"]["state"]), (file, "open"))
+
     def test_compare_names_each_open_row_that_is_not_the_same_on_both_sides(self):
         root = self.sides["two"]
         self.opened("one", "p1", owner="t17")
@@ -803,6 +842,7 @@ class Sync(base.Real):
         self.write("two", "obligations", json.dumps(dict(t="update", id="p2", ts=time.time(), changes=dict(next="x"))))
         text = said()[1]
         self.assertIn("2 the same, 1 differ, 0 only here, 0 only in the database", text)
+        self.assertTrue(text.startswith("not the same: p2\n"), text)
         self.assertTrue(text.index("  p2: differs") < text.index("  p1: same"), "what differs stands first")
         self.assertEqual(said()[0], 1)
 
