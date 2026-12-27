@@ -595,6 +595,9 @@ CRITERIA: list[tuple[str, str]] = [
      "contracts/agent_roles.json lists each agent role with its exact Herdr space; the references/parallelization.md "
      "Agent roles table names the same roles and spaces, and dotfiles/herdr-app/settings.json points the Herdr role mods "
      "(the Dark Night repo, tested there by mods/roles.test.mjs) at that file through agent_roles."),
+    ("a-test-stays-out-of-live-state",
+     "A test file, or a program it starts, that writes into this machine's live state folders fails its criterion with the file "
+     "named; a write into its own folder, a lock and a read are none (hooks/test-watch/usercustomize.py, watched)."),
     ("suite-runs-at-background-priority",
      "The suite re-execs itself once under the macOS utility QoS clamp (taskpolicy -c utility), so it and "
      "its child suites run at scheduler priority 20, below every task's build or test (31) without the "
@@ -752,6 +755,36 @@ def note_slow(cmd: list, took: float, limit: float) -> None:
         print(f"SLOW  {name}: {took:.0f} s of {limit:.0f} s; run its cases in parts", flush=True)
 
 
+LIVE_STATE = (".agents/state/", ".agents/.context/", ".local/state/agents/", ".config/agents/")
+
+
+def watched(run_one):
+    """A test file that writes into this machine's live state fails its criterion with the file it wrote (hooks/test-watch/usercustomize.py).
+    25 Dec 2026: a test put made-up rows into a live log; on 27 Dec four test files still read or wrote live records."""
+    def call(cmd: list[str], **kw) -> subprocess.CompletedProcess:
+        test = next((Path(str(x)).name for x in cmd if re.search(r"\.test\.(py|sh|mjs)$", str(x))), "")
+        if not test:
+            return run_one(cmd, **kw)
+        with tempfile.TemporaryDirectory() as notes:
+            env = dict(kw.get("env") or {k: v for k, v in os.environ.items() if k not in ("AGENT_DELEGATED_WORKER", "AGENT_SESSION_RESUMED")})
+            env.update(LIVE_WRITES=notes + "/live", LIVE_ROOTS=os.pathsep.join(str(Path.home() / x) + "/" for x in LIVE_STATE),
+                       PYTHONPATH=os.pathsep.join(filter(None, (str(ROOT / "hooks/test-watch"), env.get("PYTHONPATH")))))
+            try:
+                return run_one(cmd, **{**kw, "env": env})
+            finally:
+                told = live_writes(notes + "/live")
+                check(not told, f"{test} wrote into this machine's live state; give it a folder of its own: {told}")
+    return call
+
+
+def live_writes(note: str) -> list[str]:
+    """Program and file of each live write, without the throwaway databases the tests share."""
+    lines = Path(note).read_text(errors="replace").splitlines() if Path(note).exists() else []
+    rows = {tuple(line.split("\t")[1:]) for line in lines if "/agents/test-databases" not in line}
+    return sorted(f"{Path(program).name} -> {str(path).replace(str(Path.home()), '~')}" for program, path in rows)[:6]
+
+
+@watched
 def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
     # A child test that reads stdin (a stub doing `$(cat)`) must see EOF, not the caller's open
     # pipe: inherited stdin hung superspeed-dispatch.test.sh until the default timeout. The default
@@ -2515,7 +2548,7 @@ def _declared_config_parts() -> set[str]:
     parts: set[str] = {"CLAUDE.md", "settings.json", "KPIS.md", "contracts/prompt_hooks.json", "contracts/bash_guards.json",
                        "contracts/bash_after.json", "contracts/rule_map.json", "contracts/past_faults.json", "dotfiles/fresh-clone.sh", "worker-pages/start/CLAUDE.md"}
     for pattern in ("rules/*.md", "references/*.md", "output-styles/*.md", "connectors/*.json",
-                    "bin/*.sh", "bin/*.py", "bin/*.zsh", "bin/*.mjs", ".githooks/*",
+                    "bin/*.sh", "bin/*.py", "bin/*.zsh", "bin/*.mjs", ".githooks/*", "hooks/test-watch/*.py",
                     "dotfiles/set-up-once.py", "dotfiles/remote-box-*.sh", "dotfiles/herdr-*.sh", "dotfiles/agents-*.sh",
                     "dotfiles/agents-*.service"):
         parts |= {str(p.relative_to(ROOT)) for p in ROOT.glob(pattern)
@@ -5545,6 +5578,22 @@ def check_agent_roles_have_one_source_and_mark_only_role_spaces() -> None:
     settings = json.loads(read("dotfiles/herdr-app/settings.json"))
     check(settings.get("agent_roles") == "~/.agents/contracts/agent_roles.json",
           "dotfiles/herdr-app/settings.json must point agent_roles at ~/.agents/contracts/agent_roles.json")
+
+
+def check_a_test_stays_out_of_live_state() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        live, own, note = Path(tmp, "live"), Path(tmp, "own"), Path(tmp, "note")
+        live.mkdir(), own.mkdir()
+        (live / "old").write_text("x")
+        child = f"import sqlite3; sqlite3.connect({str(live / 'rows.db')!r}).close()"
+        body = (f"import os, subprocess, sys\nopen({str(own / 'a')!r}, 'w').close()\nopen({str(live / 'old')!r}).read()\nopen({str(live / 'x.lock')!r}, 'w').close()\n"
+                f"os.makedirs({str(live)!r}, exist_ok=True)\n")
+        for more, want in (("", []), (f"open({str(live / 'log')!r}, 'a').close()\nsubprocess.run([sys.executable, '-c', {child!r}])\n", ["log", "rows.db"])):
+            (own / "t.py").write_text(body + more)
+            env = {**os.environ, "LIVE_WRITES": str(note), "LIVE_ROOTS": f"{live}/", "PYTHONPATH": str(ROOT / "hooks/test-watch")}
+            done = subprocess.run(["/usr/bin/python3", str(own / "t.py")], env=env, capture_output=True, text=True)
+            got = sorted(Path(x.rpartition(" -> ")[2]).name for x in live_writes(str(note)))
+            check(done.returncode == 0 and got == want, f"live writes named: {got}, wanted {want}: {done.stderr[-300:]}")
 
 
 def check_suite_runs_at_background_priority() -> None:
