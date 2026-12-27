@@ -906,20 +906,23 @@ def compare(root, profile=None):
     program here sees them and as they follow from the database alone. This machine's archived lines count here too: they are in the database, and
     one that names a whole pull request (`#12`) also ends or hands over the row of another machine. The record moves while it is read: a line of
     the work rows that was written since the start and is not sent yet is left out, and what is not the same is looked at again, twice. While a
-    folder is switched on the start is that of the switch: its last step sends what came since, and fails when a line stays."""
+    folder is switched on the start is that of the switch: its last step sends what came since, and says so when a line
+    stays. A line of this machine that neither its files nor its archives hold is a difference then."""
     import decision_ledger as dl
     import obligations
     import tempfile
     profile, name = profile or db.profile_here(root), project(root)
     login, raw = db.login_for(profile, "hook"), {store: [] for store in STORES}
-    since = trying(root).stat().st_mtime - LATE_S if trying(root).exists() else float("inf")
+    trial = trying(root).exists()
+    since = trying(root).stat().st_mtime - LATE_S if trial else float("inf")
+    archived = {line for pack in packs(root, "obligations") for line in packed(pack)} if trial else set()
     old_ones = {line for line in _both(root, "obligations")[0] if written(line) < since}
 
     def seen():
         got = raw["obligations"]
         sent, last = {row["line"] for row in got}, got[-1]["n"] if got else FIRST
         mine = [line for line in _both(root, "obligations")[0] if line in sent or line in old_ones or private(line, profile)]
-        rows = [row for row in held(root, "obligations") if row[1] <= last]
+        rows = [row for row in held(root, "obligations") if row[1] <= last and (row[0] or not trial or row[2] in archived)]
         return obligations.state_of(obligations.placed([(m, row) for m, line in merged(root, mine, rows) if (row := row_of(line))]))[0]
 
     def orders(folder):

@@ -807,6 +807,19 @@ class Sync(base.Real):
         self.assertGreater(len(moves), 1)
         self.assertEqual((rows["p1"]["owner"], rows["p2"]["state"], rows["same"]["item"]), ("t1", "blocked", f"look {len(moves)}"))
 
+    def test_a_line_of_this_machine_that_only_the_database_has_stops_the_switch(self):
+        root, now = self.sides["two"], time.time()
+        self.opened("two", "k", owner="t1")
+        file = self.lines("two", "obligations")
+        self.write("two", "obligations", json.dumps(dict(t="close", id="k", ts=now + 1, evidence="#1 merged")))
+        self.run_on("two")
+        rs.path_of(root, "obligations").write_text("".join(x + "\n" for x in file))
+        with self.reading("two", self.tmp / "other"), mock.patch.object(rs, "GATHER_S", 0), \
+                contextlib.redirect_stdout(io.StringIO()) as said, contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(rs.main(["on", str(root)]), 1, said.getvalue())
+            self.assertTrue(said.getvalue().startswith("not the same: k\n"), said.getvalue())
+            self.assertEqual((self.lines("two", "obligations"), ob.store_state(root)[0]["k"]["state"]), (file, "open"))
+
     def test_compare_names_each_open_row_that_is_not_the_same_on_both_sides(self):
         root = self.sides["two"]
         self.opened("one", "p1", owner="t17")
