@@ -725,6 +725,18 @@ def printed_is_clean(root, text):
 PART_LINE = re.compile(r"^\ufeff?\S+Z SUITE-PART (\{.*\})\r?$", re.M)  # the one line of verdicts a runner reports (suite_part)
 SAID_LINE = re.compile(r"^\ufeff?\S+Z SUITE-SAID ([a-z0-9-]+) \| (.*?)\r?$", re.M)  # what a failed criterion printed there
 SAID_MAX = 60
+HIDDEN = "what it said looks like a key and stays on the runner"
+
+
+GITHUB_REFUSED = "agent-config-github-refused.log"  # the last logs the scan refused, in the Git folder of this machine only
+
+
+def looks_like_a_key(text):
+    """Whether gitleaks finds a credential in `text`; without gitleaks the answer is yes, because a printed key is public."""
+    try:
+        return bool(subprocess.run(["gitleaks", "stdin", "--no-banner", "--redact"], input=text, text=True, capture_output=True, timeout=60).returncode)
+    except (OSError, subprocess.SubprocessError):
+        return True
 
 
 def said_under(printed, cid):
@@ -917,7 +929,10 @@ def github_suite(root, extra, timeout):
         logs = [gh(root, "api", f"repos/{{owner}}/{{repo}}/actions/jobs/{job['id']}/logs", "--allow-escape-sequences", timeout=120)  # gh withholds them otherwise
                 for job in jobs if job["conclusion"] != "skipped"]
         if not printed_is_clean(root, "\n".join(logs)):
-            note(f"remote suite on {GITHUB}: run {run['id']} printed a secret or a private name; its logs are deleted")
+            kept = os.path.join(common_dir(root), GITHUB_REFUSED)
+            with open(os.open(kept, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as private:
+                private.write("\n".join(logs))
+            note(f"remote suite on {GITHUB}: run {run['id']} printed a secret or a private name; its logs are deleted, a copy to look at: {kept}")
             return None
         clean = True
         if run["conclusion"] not in ("success", "failure"):
@@ -1021,7 +1036,10 @@ def suite_part(root, share, carrier):
     seen = CriterionRun(ran, ids)
     for cid, status in seen.verdicts.items():
         if status in ("FAIL", "TIMEOUT"):
-            for text in said_under(ran.stderr, cid):
+            why = said_under(ran.stderr, cid)
+            if looks_like_a_key("\n".join(why)):  # a scanner's own test prints made-up ones; one of them costs the whole run its logs
+                why = [HIDDEN]
+            for text in why:
                 print(f"SUITE-SAID {cid} | {text}", flush=True)
     try:
         with open(timed, encoding="utf-8") as measured:
