@@ -231,10 +231,11 @@ Improve placement speed only while ask coverage and result quality hold. [KPI pr
 DO read Linux CPU through the shared averaged probe in `references/machine-monitoring.md`.
 DO keep every machine at or under its agent cap (`agent_cap`): it follows what the server's memory holds now, never a count.
 A server takes one more agent while its available RAM, less its reserve and less what the starts of the last 15 minutes may
-still grow to, holds one more heavy job (2.5 GiB); unread memory is no room, and load, steal and CPU idle say no as before.
+still grow to, holds one more heavy job (2.5 GiB); unread memory or an unread agent list is no room, and load, steal and CPU idle say no as before.
 Starts come one at a time per server: the next waits until the last is seen at work. An idle chat costs the memory it holds.
-A server with as many agents as its size, idle ones included (2 cores and 7.1 GiB: 2; 4 cores and 15.6 GiB: 4), keeps
-room for one of them to grow too, because it may start again on its own. The orchestrator machine keeps its fixed slots.
+Beside one at work, a server with as many agents as its size, idle ones included (2 cores and 7.1 GiB: 2; 4 cores and 15.6
+GiB: 4), keeps room for two of them to grow too, because an idle one may start again on its own: the small one never holds three
+at work. The orchestrator machine keeps its fixed slots.
 The cap holds for every priority; the next job waits in the queue. A big job (a local
 stack, browser run, emulator or whole suite, read from its brief by `job_size`) never goes to the weak
 machine while a strong one is registered. DO declare execution size with `worker_launch.py --job small|big`
@@ -953,9 +954,9 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   found no room starts at the next fleet event with room, quota, quiet machine, boundary and live owner still checked.
   `--except <PR numbers>` after the reason lets the queued rows of those pull requests start too, on every machine: a row whose own
   pull request it is, never one that mentions it. A new pause replaces the list; `resume` clears it.
-  **DO add `--his-words "<his typed words>"` to a pause Simon ordered, and only to that one.** A server under 30% CPU for 10 minutes
+  **DO add `--his-words "<his typed words>"` to a pause Simon ordered, and only to that one.** A server under 30% CPU, as the mean of 10 minutes,
   beside queued work it could take sends one message per episode to the Orchestrator and the standing area's lead: the
-  machine, the reading, how many jobs wait and what holds them (a pause, the agent cap, the quota, no fit). His own pause, a
+  machine, the reading, how many jobs wait and what holds them (a pause, the agent cap, the quota, the cap on pull requests in work). His own pause, a
   sleeping, ruled-out or unready machine and work that server can never take send none. TEST: `scheduled_tasks.test.py`
   `test_a_calm_server_beside_waiting_work_is_told_once` (28 Dec 2026: two servers at 7% and 1% for half an hour beside named work).
   `next --machine <m> --dry-run` shows the pause and what would start without it; it exits 1 and claims nothing.

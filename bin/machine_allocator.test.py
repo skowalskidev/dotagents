@@ -1785,9 +1785,25 @@ class MeasuredCpuPlacement(unittest.TestCase):
             with mock.patch.object(work_queue, 'quota_hold', return_value=True):
                 self.assertIn('quota', waits()[1])
             with mock.patch.object(work_queue, 'provider_hold', return_value=True):
-                self.assertIn('no fit', waits()[1])
+                self.assertEqual(waits(), (3, 'quota: every login it may use is at its stop'))
+            parked.write_text(json.dumps([dict(ready[0], label='merge-2001')]))
+            with mock.patch.object(work_queue, 'kept_reading', return_value=dict(at=time.time(), let_through_at=0, prs={('r', str(n)): 't1' for n in range(99)})):
+                self.assertIn('pull requests in work', waits()[1], 'the cap of the queue is named')
+            anyone = dict(ready[0], label='names no agent')
+            anyone.pop('agent')
+            parked.write_text(json.dumps([anyone]))
+            with mock.patch.object(work_queue, 'other_agents', return_value=['claude']), \
+                 mock.patch('agent_setup.current_provider', return_value='openai'):
+                self.assertEqual(waits()[0], 1, 'any provider it may use counts')
+            broken = dict(ready[0], label='broken')
+            parked.write_text(json.dumps([broken] + ready[:2]))
+            with mock.patch.object(work_queue, 'own_hold', side_effect=lambda r, ts, real=work_queue.own_hold: {}['x'] if r['label'] == 'broken' else real(r, ts)):
+                self.assertEqual(waits()[0], 2, 'a row that raises hides itself alone')
+            for refused_too in (dict(ready[0], label='no boundary', boundary=None), dict(ready[0], label='waits for facts', constraints_pending='unread')):
+                parked.write_text(json.dumps([refused_too]))
+                self.assertEqual(waits(), (0, None), 'what no pick would start is not counted')
             parked.write_text(json.dumps(refused + [big]))
-            self.assertEqual(waits(), (None, None), 'work this server can never take is no reason to call it idle')
+            self.assertEqual(waits(), (0, None), 'work this server can never take is no reason to call it idle; 0 is counted')
             machine.pop('role'), machine.pop('dedicated')
             parked.write_text(whole)
             # A requeued row whose worker ended can name no project: held, it counts as queued and hides nothing else.
@@ -4216,10 +4232,11 @@ class AgentCap(unittest.TestCase):
     def test_a_calm_machine_short_of_memory_takes_nothing_at_any_priority(self):
         for level in ('live', 'high', 'normal', 'low'):
             why = self.one_more(task_=dict(priority=level), active_workers=2, mem_available_gib=5.2)
-            self.assertIn('agent cap: 2 of 2 agents here; 2.0 GiB left for one more', why, level)
+            self.assertIn('agent cap: 0.0 GiB left for one more beside 2 at work and 0 at their prompt, a job needs 2.5', why, level)
         self.assertIn('memory was not read', self.one_more(mem_available_gib=None))
+        self.assertIn('agents were not read', self.one_more(agents_unread=True), 'no list of agents is no empty server')
         self.assertIsNone(self.one_more(mem_available_gib=5.2), 'control: the same memory with nobody there')
-        self.assertIn('agent cap', self.one_more(idle_workers=6, mem_available_gib=4.6), 'idle ones cost the memory they hold')
+        self.assertIsNotNone(self.one_more(idle_workers=6, mem_available_gib=3.4), 'idle ones cost the memory they hold')
         self.assertEqual(self.names(alloc.place([self.mac], {'mac': dict(IDLE_MAC, active_workers=6)}, task())), [],
                          'the orchestrator machine keeps its fixed number')
 
@@ -4241,13 +4258,40 @@ class AgentCap(unittest.TestCase):
             self.assertEqual(booked[:2], (0, 1))
             self.assertIn('0.6 GiB left', booked[2])
             self.assertEqual(held(14, ['new', 'old'])[1], 1, 'past the ten minutes of its load booking too')
-            self.assertEqual(held(16, ['new', 'old']), (0, 0, None), 'measured by then: the reading speaks for it')
+            self.assertEqual(held(16, ['new']), (0, 0, None), 'measured by then: the reading speaks for it')
+            # The same fifteen minutes when its name never shows or it stands at its prompt.
+            self.assertEqual(held(11)[:2], (0, 1), 'never seen')
+            self.assertEqual(held(16), (0, 0, None))
+            loads = {'asus': dict(self.calm, idle_workers=1, idle_worker_names=['new'])}
+            alloc.apply_reservations({'machines': [self.weak]}, loads, 1000 + 5 * 60)
+            self.assertEqual((loads['asus'].get('reserved_workers', 0), loads['asus']['young_workers']), (0, 1), 'at its prompt')
+        self.assertEqual(alloc.listed_as('t9', [dict(address='t9', name='fix-9'), dict(address='t8', name='other')]), 'fix-9', 'a resume books by the name the list shows')
+        self.assertEqual((alloc.listed_as('t9', []), alloc.listed_as(None, [])), ('t9', None))
+
+    def test_three_working_agents_never_meet_on_the_small_server(self):
+        """The reader's case: starts at minutes 0, 1 and 16 were three at work, 6.6 GiB of growth against 4.4 GiB. 22 Dec 2026: 7."""
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(alloc, 'reservations_path', return_value=Path(d) / 'r.json'), \
+             mock.patch.object(alloc, 'record_admits'), mock.patch.object(alloc, 'schedule_outcome_scan'):
+            for idle in (0, 1, 3):
+                alloc._write_rows(alloc.reservations_path(), [])
+                starts = []
+                for minute in range(90):
+                    names = ['w%d' % n for n in range(len(starts))]
+                    load = dict(self.calm, mem_available_gib=round(6.3 - .3 * len(starts), 1), active_workers=len(starts), idle_workers=idle,
+                                active_worker_names=names, idle_worker_names=['i%d' % n for n in range(idle)])
+                    alloc.apply_reservations({'machines': [self.weak]}, {'asus': load}, 1000 + minute * 60)
+                    if alloc.fill_reason(self.weak, load, self.fleet) is None:
+                        alloc.reserve([{'name': 'asus'}], 1000 + minute * 60, {'worker_name': 'w%d' % len(starts)}, 'w')
+                        starts.append(minute)
+                self.assertEqual(len(starts), 1 if idle else 2, (idle, starts))
 
     def test_an_idle_agent_that_starts_again_by_itself_has_its_room(self):
-        # A server that holds its size in agents, asleep or not, keeps room for one of them to grow beside the new start.
-        self.assertIsNone(self.one_more(idle_workers=2, mem_available_gib=5.95))
-        self.assertIn('agent cap', self.one_more(idle_workers=2, mem_available_gib=5.6), 'without the kept room this one would start')
-        self.assertIsNone(self.one_more(idle_workers=1, mem_available_gib=5.06), 'control: under its size, 28 Dec 2026 19:40 (+07)')
+        # With nobody at work a chat costs what it holds: one start and one that wakes are the two this server carries.
+        self.assertIsNone(self.one_more(idle_workers=2, mem_available_gib=5.6))
+        self.assertIsNone(self.one_more(idle_workers=1, mem_available_gib=5.06), '28 Dec 2026 19:40 (+07)')
+        # One at work and one at its prompt is refused on purpose: that one may wake, and three would grow by 6.6 of 7.1 GiB.
+        self.assertIn('beside 1 at work and 1 at their prompt', self.one_more(active_workers=1, idle_workers=1, mem_available_gib=5.6))
+        self.assertIsNone(self.one_more(active_workers=1, mem_available_gib=5.6), 'control: one at work alone')
         # It woke with a new start still young: no third one comes before both are measured.
         self.assertIn('agent cap', self.one_more(active_workers=2, young_workers=1, mem_available_gib=5.9))
         # Several awake at once: each stack or suite asks the heavy-step gate, which reads this memory line.
@@ -4263,8 +4307,9 @@ class AgentCap(unittest.TestCase):
                   '24 Dec 15:20': (5.45, 8.22, 56.8), '15:30': (5.25, 5.68, 14.2), '15:40': (2.12, 13.0, 20.3), '16:00': (1.19, 11.04, 10.4),
                   '22:50 ': (1.58, 9.26, 17.1), '23:00': (1.25, 8.37, 13.7)}
         self.assertEqual([at for at, seen in run_up.items() if verdict(*seen)], [])
-        self.assertTrue(verdict(6.28, 0.0, 99.4), '24 Dec 15:00, before the run-up')
-        self.assertTrue(verdict(5.95, 1.11, 35.4), '28 Dec 19:30, once the box was calm')
+        self.assertTrue(verdict(6.28, 0.0, 99.4, agents=1), '24 Dec 15:00, before the run-up')
+        self.assertFalse(verdict(5.95, 1.11, 35.4), '28 Dec 19:30 with two at work')
+        self.assertTrue(verdict(5.95, 1.11, 35.4, agents=0), 'the same with nobody at work')
         self.assertTrue(verdict(5.06, 1.47, 82.6, agents=1), '19:40')
 
     def test_a_worker_that_replaces_one_keeps_its_place(self):

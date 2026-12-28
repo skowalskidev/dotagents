@@ -48,8 +48,7 @@ def machine_room():
     # Never live_loads: it writes the registry back, and with this one machine in hand it would drop every other row.
     load, census = alloc.probe_load(here), alloc.worker_census(data)
     if load is not None:
-        if census is not None:
-            alloc.note_workers(load, here["name"], census)
+        alloc.note_workers(load, here["name"], census)
         pace = alloc.read_pacing().get(here["name"]) if alloc.pacing_on() else None
         if pace:
             load["pace_left"], load["pace_reason"] = alloc.admission_pacing.allowance(pace, at, alloc.thresholds())
