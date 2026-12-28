@@ -2268,7 +2268,7 @@ def his_word_failures(repo, pr, head, branch, marked, listed):
     """Refuse a pull request built from a member's suggestion until his own logged merge word names it."""
     if not (branch.startswith(WISH_BRANCH) or marked or listed >= COMMITS_LISTED):
         return []
-    if merge_ordered(repo, pr, head=head, classes=False):
+    if merge_ordered(repo, pr, head=head, classes=False, conditional=True):  # his word names it; the other rows prove its condition
         return []
     why = ("it builds a member's suggestion" if branch.startswith(WISH_BRANCH) or marked else
            "it has more commits than GitHub lists, so one may build a member's suggestion")
@@ -2282,16 +2282,18 @@ def finish_line_failures(repo,pr,head,root=None):
     return [] if status['state']=='clear' else ['Finish line: '+status['reason']]
 
 
-def merge_ordered(repo, pr, root=None, head=None, classes=True):
+def merge_ordered(repo, pr, root=None, head=None, classes=True, conditional=False):
     """The order's id (or the class order's row) when the project's decision ledger (bin/decision_ledger.py: signed lines logged only from Simon's typed
-    prompt) holds a pending, queued or executed merge decision bound to the PR, or a verified relay token for it; else False."""
+    prompt) holds a pending, queued or executed merge decision bound to the PR, or a verified relay token for it; else False. One that waits for his own condition is none yet: this
+    gate is what proves it, so it waives nothing here (`conditional`: count it all the same)."""
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import decision_ledger
         root=decision_ledger.root_of(root or os.getcwd())
         standard=class_evidence_order(repo, pr, head, root) if classes and head else None
         if standard:return standard
-        return next((d["id"] for d in decision_ledger.merge_orders(root, repo, pr, head)), False)
+        orders = decision_ledger.merge_orders(root, repo, pr, head)
+        return next((d["id"] for d in (orders if conditional else decision_ledger.given(orders))), False)
     except Exception:
         return False
 

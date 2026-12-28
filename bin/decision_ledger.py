@@ -791,12 +791,79 @@ def only_idioms(order):
     return found and set(words) <= PLAIN_WORDS and not (t.order_conditions(rest) or t.CONDITIONAL_RE.search(rest) or BESIDE.search(rest[step:]))
 
 
+ASKED_IF = re.compile(r"\b((?:check|see|ask|tell (?:me|us|them)|know|look|find out|test|verify)\s+)if\b", re.I)  # behind the merge: another act
+MERGE_TAIL = re.compile(r"[\s,]*\b(?:(?:and|if so|then|so|please)\b[\s,]*)*(?:auto[- ]?)?merge\b.*$", re.I)
+
+
+def set_condition(quote, number):
+    """What his sentence makes the merge of #N wait for beyond the checks, in his words; "" for none. Another pull request that goes
+    first is no such condition (merge_order), nor is a phrase of the closed list."""
+    order = {"quote": quote, "target": number}
+    if only_idioms(order):
+        return ""
+    text = without_idioms(order, order_words(order))[0]
+    verb = re.search(r"\bmerg", text, re.I)
+    text = text[:verb.start()] + ASKED_IF.sub(r"\1whether", text[verb.start():]) if verb else text
+    others = lambda m: number not in re.findall(r"#(\d+)", m[0])  # noqa: E731
+    if any(map(others, AFTER_PR.finditer(numbered(text)))):
+        text = AFTER_PR.sub(lambda m: " " if others(m) else m[0], numbered(text))
+    said = " ".join(" and ".join(_typed().order_conditions(text)).split())
+    cut = MERGE_TAIL.sub("", said)
+    return cut if len(cut.split()) > 2 and not re.search(r"\b(?:the|a|an|this|that|to)$", cut, re.I) else said
+
+
+def stated(prompt, number, sentence, condition="now"):
+    """The condition fields of an order row: `condition_text` keeps his own words for it, from the sentence of the order and the ones
+    beside it, and such a row never says `now`."""
+    t = _typed()
+    beside = t.condition_beside(prompt, number, sentence)
+    own = "; ".join(filter(None, (beside, set_condition(t.SO_THEN_RE.sub("", sentence) if beside else sentence, number))))[:300]
+    return {"condition": "when_ready" if own and condition == "now" else condition, **({"condition_text": own} if own else {})}
+
+
+def free_condition(condition):
+    """The model step's own words for a condition, "" when they ask for the checks alone."""
+    t = _typed()
+    return (t.order_conditions(condition) or ([] if t.CONDITIONAL_RE.search(condition) else [condition]) or [""])[0][:120]
+
+
+def unproven(order):
+    """The condition he set himself, "" for none and once the merge is done. Its proof is the PASS on the commit, or his next word;
+    whatever helps to make that PASS, or acts on his leave, counts the order as not yet given (given)."""
+    condition = str(order.get("condition") or "now")
+    if order.get("status") == "executed":
+        return ""
+    if order.get("condition_text") or condition in ("now", "when_done", FINISH_LINE):
+        return str(order.get("condition_text") or "")
+    if condition == "when_ready":
+        return set_condition(str(order.get("quote") or ""), str(order.get("target") or order.get("pr") or ""))
+    return free_condition(condition)
+
+
+def given(orders):
+    """Those of his orders for one pull request that are his leave now: none while his newest one waits for its condition."""
+    first = dt.datetime.min.replace(tzinfo=dt.timezone.utc)
+    newest = max(enumerate(orders), key=lambda o: (_instant(str(o[1].get("ts") or "")) or first, o[0]), default=(0, {}))[1]
+    return [] if unproven(newest) else [o for o in orders if not unproven(o)]
+
+
+def conditional(order, state=None, root=None):
+    """What everybody is told about an order that still waits, "" for one that counts now. The ledger is read only for one that may wait."""
+    state = replay(Path(root)) if state is None and root and order_waits(order, {}) else state or {}
+    waits = order_waits(order, state)
+    if not waits:
+        return ""
+    why, left = unproven(order) or waits, order_waits(order, state, passed=True)
+    return (f"conditional, prove first: {why}. It is no leave to merge until bin/pr-landing-gate.py passes on the final commit"
+            + (" and that is met" if left == why else f" and {left}" if left else ""))
+
+
 def order_waits(order, state, passed=False, merged=()):
     """What his merge order still waits for, or "" when it counts now. Only a record makes it wait: another pull request he names by
     number, until it is merged (`merged`, or in this ledger; every one of several, and the checks where their order cannot be read), and the `condition` the intake wrote on the row. The checks are met by
     their PASS on this commit (`passed`); a condition in free words only he can say is met. `when_ready` waits whatever his sentence
     names, but for the closed list (only_idioms). What a pattern finds behind a `now` holds nothing (order_doubt)."""
-    t, condition = _typed(), str(order.get("condition") or "now")
+    condition = str(order.get("condition") or "now")
     quote, number = order_words(order), str(order.get("target") or order.get("pr") or "")
     awaited, alone, unclear = merge_order(number, quote)
     if alone:
@@ -806,13 +873,12 @@ def order_waits(order, state, passed=False, merged=()):
         return " and ".join("#" + n for n in left) + (" is merged" if len(left) == 1 else " are merged")
     if unclear and not passed:
         return "its checks pass on this commit, since the order of the pull requests he names cannot be read"
-    if condition == "now" or condition == "when_ready" and only_idioms(order):
+    own = order.get("condition_text")
+    if not own and (condition == "now" or condition == "when_ready" and only_idioms(order)):
         return ""
-    if condition not in ("when_ready", "when_done", FINISH_LINE):  # the model step's own words for it
-        named = t.order_conditions(condition) or ([] if t.CONDITIONAL_RE.search(condition) else [condition])
-        if named:
-            return named[0][:120]
-    return "" if passed else "its checks pass on this commit"
+    if condition not in ("now", "when_ready", "when_done", FINISH_LINE) and (free := free_condition(condition)):
+        return free
+    return "" if passed else "its checks pass on this commit" + (f" and show it: {own}" if own else "")
 
 
 def order_doubt(order):
@@ -1223,7 +1289,8 @@ def forward(root: Path, decision_id: str, repo: str, ttl_h: float = RELAY_TTL_H,
         raise SystemExit(f"decision {decision_id} is about {where}, not {repo}")
     stamp = dt.datetime.now(dt.timezone.utc)
     token = {"t": "relay", "id": decision_id, "action": "release" if release_only else "hold" if ending or d["action"] in ("hold", "cancel") else "merge",
-             "pr": str(d["pr"]), "repo": repo, "quote": d.get("quote", ""), "condition": d.get("condition") or "now", "ts": stamp.isoformat(timespec="seconds"),
+             "pr": str(d["pr"]), "repo": repo, "quote": d.get("quote", ""), "condition": d.get("condition") or "now",
+             **({"condition_text": d["condition_text"]} if d.get("condition_text") else {}), "ts": stamp.isoformat(timespec="seconds"),
              "expires": (stamp + dt.timedelta(hours=ttl_h)).isoformat(timespec="seconds")}
     if not ending and d.get("carried_from") and d["action"] in ("merge", "approve"):
         if not current_order(root, d):
@@ -1353,8 +1420,8 @@ def sync(root: Path, dry: bool = False) -> list:
                 owner = workers.get(pr) or _owner(root, pr)
                 import lost_machine
                 if owner and (dry or lost_machine.tell(owner, f"[from decision ledger] One recorded merge order for #{pr} was "
-                              f"wrong and is withdrawn. His other order stands (\"{str(d.get('quote') or '')[:80]}\"): your "
-                              "parent carries it out, undo nothing.")):
+                              f"wrong and is withdrawn. His other order stands (\"{str(d.get('quote') or '')[:80]}\""
+                              + (f"; {waits}" if (waits := conditional(d, state)) else "") + "): your parent carries it out, undo nothing.")):
                     out.append(f"corrected {owner} #{pr}")
                     withdrawn[pr] = wrong
             if action == "release" and pr not in drafts and not any(
@@ -1414,7 +1481,10 @@ def sync(root: Path, dry: bool = False) -> list:
                 owner = _owner(root, pr)
                 if owner:
                     import lost_machine
+                    waits = "" if typed_hold else conditional(d, state)
                     message = (f"[from decision ledger] Simon holds #{pr}: do not merge it until his new order." if typed_hold else
+                               f"[from decision ledger] Simon's word on #{pr} is {waits}. Prove it there, then merge it "
+                               "yourself, with no further ask." if waits else
                                f"[from decision ledger] Simon ordered #{pr} merged. His signed order is on your "
                                "machine: merge it yourself once bin/pr-landing-gate.py passes, with no further ask.")
                     if dry or lost_machine.tell(owner, message):
@@ -1890,6 +1960,12 @@ def typed_holds(root: Path, prompt: str) -> list:
     return list(dict.fromkeys(found))
 
 
+def conditions(text: str) -> str:
+    """One sentence that names the conditional ones among the orders of a typed message, "" when all are plain."""
+    found = {n: own for n, sentence, _ in explicit_orders(text) if (own := stated(text, n, sentence).get("condition_text"))}
+    return " Conditional, prove first, no leave to merge before: " + "; ".join(f"#{n} ({own})" for n, own in found.items()) + "." if found else ""
+
+
 def explicit_orders(prompt: str) -> list:
     """[(number, sentence, conditional)] for each PR an explicit typed order names (bin/typed_messages.py
     explicit_order): "merge #1848 #1649 #1857" gives three, "merge if ready <url>" one conditional order."""
@@ -1900,7 +1976,8 @@ def explicit_orders(prompt: str) -> list:
         if n and n not in [x[0] for x in out]:
             sentence = g.explicit_order(prompt, n)
             if sentence and not only_awaited(n, sentence):
-                out.append((n, sentence, bool(g.CONDITIONAL_RE.search(sentence) or g.order_conditions(sentence))))
+                out.append((n, sentence, bool(g.CONDITIONAL_RE.search(sentence) or g.order_conditions(sentence)
+                                              or g.condition_beside(prompt, n, sentence))))
     return out
 
 
@@ -2087,8 +2164,9 @@ def pair_orders(root: Path, payload: dict, open_numbers: set = frozenset()) -> l
                 new.append({"t": "decision", "id": uuid.uuid4().hex[:8], "session": sid, "action": "merge",
                             "kind": "finish-line" if finish else "explicit", "target": n, "target_text": "", "exclude": [],
                             "pair_of": uid, "quote": quote[:300], "supersedes": [], "open_before": [], "head": "",
-                            "condition": FINISH_LINE if finish else
-                            "when_ready" if typed.CONDITIONAL_RE.search(quote if missed else text) or typed.order_conditions(quote) else "now",
+                            **({"condition": FINISH_LINE} if finish else stated(
+                                text, n, quote if missed else next((s for s in typed.SENTENCE_SPLIT_RE.split(text) if typed.EXPLICIT_VERB_RE.search(s)), text),
+                                "when_ready" if typed.CONDITIONAL_RE.search(quote if missed else text) or typed.order_conditions(quote) else "now")),
                             **({"followups": FOLLOWUP_MAX} if finish else {})})
                 logged.append((n, quote))
             if new:
@@ -3093,10 +3171,10 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False) -
     prs = open_prs(root) if prs is None else prs  # one `gh pr list` per hook run, not one per step
     if explicit:  # no model step: the guard's own rule reads these, so they are logged exactly as he typed them
         heads = {p["number"]: p.get("head", "") for p in prs}
-        for n, sentence, conditional in explicit:
+        for n, sentence, waits in explicit:
             append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": payload.get("session_id", ""),
                           "action": "merge", "kind": "explicit", "target": n, "target_text": "", "exclude": [],
-                          "condition": "when_ready" if conditional else "now", "quote": sentence[:300],
+                          **stated(prompt, n, sentence, "when_ready" if waits else "now"), "quote": sentence[:300],
                           **linked(n, sentence), "supersedes": [], "open_before": list(heads), "head": heads.get(n, "")})
         _set_prev(root, True)
     heads = {p["number"]: p.get("head", "") for p in prs}
@@ -3116,7 +3194,7 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False) -
     for n, sentence, asked in leans:
         append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": payload.get("session_id", ""),
                       "action": "merge", "kind": "explicit", "target": n, "target_text": "", "exclude": [],
-                      "condition": ANSWER_FIRST if asked else "now", "quote": sentence[:300],
+                      **stated(prompt, n, sentence, ANSWER_FIRST if asked else "now"), "quote": sentence[:300],
                       **linked(n, sentence), "supersedes": [], "open_before": list(heads), "head": heads.get(n, "")})
     explicit = explicit + leans
     for n, sentence in held:
@@ -3432,6 +3510,10 @@ def _log_extracted(root: Path, session: str, prompt: str, got: dict, prs: list, 
             if target in {str(value) for value in (item.get("exclude") or [])}:
                 target = ""
             description = " ".join(binding_words(quote))[:300]
+        condition = {"condition": str(item.get("condition") or "now")[:80]}
+        if item["action"] in ("merge", "approve"):  # his whole sentence: the model's quote may leave the condition out
+            sentence = next((s for s in map(str.strip, _typed().SENTENCE_SPLIT_RE.split(prompt)) if quote.lower() in " ".join(s.split()).lower()), quote)
+            condition = stated(prompt, target, sentence, condition["condition"])
         supersedes = [str(x) for x in (item.get("supersedes") or [])][:10]
         if item["action"] in ("hold","cancel"):
             source = hold_context(root,session,(receipt or {}).get('transcript_path'),prompt,receipt=receipt)
@@ -3443,7 +3525,7 @@ def _log_extracted(root: Path, session: str, prompt: str, got: dict, prs: list, 
         append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": session,
                       "action": item["action"], "target": target, "target_text": description,
                       "exclude": [re.sub(r"\D", "", str(x)) for x in (item.get("exclude") or []) if re.sub(r"\D", "", str(x))],
-                      "condition": str(item.get("condition") or "now")[:80], "quote": quote[:300],
+                      **condition, "quote": quote[:300],
                       "supersedes": supersedes,
                       "open_before": [p["number"] for p in prs], "head": heads.get(target, ""),
                       "previous_assistant": previous_assistant})
@@ -3540,6 +3622,8 @@ ANSWER_FIRST = "once his question is answered in favour"
 
 
 def surface_text(decisions: list, root=None, heads=None) -> str:
+    waits = {d["id"]: said + ". " for d in decisions if not d.get("standard_change") and d.get("condition") != ANSWER_FIRST
+             and (said := conditional(d, root=root))}
     if heads is not None:
         decisions = [d for d in decisions if order_at_head(d, heads.get(d["pr"]))]
     elif any(d.get("carried_from") or d.get("consolidation_head") for d in decisions):
@@ -3553,7 +3637,7 @@ def surface_text(decisions: list, root=None, heads=None) -> str:
              "without asking Simon. Skip a PR another live session owns. A later hold supersedes it." for d in decisions if d.get('standard_change')]
     return "\n".join(classes+[
         (f"Logged decision {d['id']}: #{d['pr']} left the merge queue without merging; Simon's order "
-         f"(\"{d['quote'][:80]}\") stands. Re-queue it now without asking: merge the base in if it conflicts, wait for "
+         f"(\"{d['quote'][:80]}\") stands. {waits.get(d['id'], '')}Re-queue it {'then' if d['id'] in waits else 'now'} without asking: merge the base in if it conflicts, wait for "
          f"CI on the new head, then run `gh pr merge {d['pr']} --match-head-commit <new head sha>`. A later "
          "hold supersedes it." if d.get("ejected") else
          f"Logged decision {d['id']}: Simon ordered #{d['pr']} merged ({d['condition']}; \"{d['quote'][:80]}\""
@@ -3562,9 +3646,10 @@ def surface_text(decisions: list, root=None, heads=None) -> str:
          + ("He asked something in the same message, and that is the only condition. Answer it first: when the answer bears him "
             "out, merge at once and say both in one message; when it goes against him or shows a risk or cost he has not heard, "
             "say that and ask. " if d["condition"] == ANSWER_FIRST else "") +
-         f"Carry it out without being told again: when the ship gate passes and CI is green on its head, run "
+         waits.get(d["id"], "") +
+         f"Carry it out {'then, ' if d['id'] in waits else ''}without being told again: when the ship gate passes and CI is green on its head, run "
          f"`gh pr merge {d['pr']} --match-head-commit <head sha>`. A later hold supersedes it.") for d in decisions if not d.get('standard_change') and not d.get("consolidation_head")] + [
-            f"Standing merge order for #{d['pr']} applies only to {d['consolidation_head']}. After the ship gate and CI pass, "
+            f"Standing merge order for #{d['pr']} applies only to {d['consolidation_head']}. {waits.get(d['id'], '')}After the ship gate and CI pass, "
             f"run `gh pr merge {d['pr']} --match-head-commit {d['consolidation_head']}`."
             for d in decisions if d.get("consolidation_head")])
 
@@ -3621,8 +3706,9 @@ def prompt_text(root: Path, decisions: list, now_s: float | None = None, open_nu
     lines = [surface_text(full,root=root)] if full else []
     if rest:
         prs = ", ".join(dict.fromkeys(f"#{d['pr']}" for d in rest))
+        waits = ", ".join(dict.fromkeys(f"#{d['pr']}" for d in rest if not d.get("standard_change") and unproven(d)))
         lines.append(f"Standing merge orders, unchanged since last shown ({prs}): carry each out when its ship gate "
-                     "and CI pass; `decision_ledger.py list` shows the quotes.")
+                     f"and CI pass{f' (conditional, prove first: {waits})' if waits else ''}; `decision_ledger.py list` shows the quotes.")
     return "\n".join(x for x in lines if x)
 
 
@@ -3653,7 +3739,11 @@ def waiver_order(root, decision_id, state=None):
     d = (replay(root) if state is None else state).get(decision_id)
     if d:
         if d["action"] == "merge" and d["status"] in ("pending", "queued", "executed") and not orders_nothing(d.get("quote","")):
-            return d
+            if d.get("kind") == "standing":
+                return d
+            same = [o for o in (replay(root) if state is None else state).values() if o["action"] == "merge" and o.get("kind") != "standing"
+                    and o["pr"] == d["pr"] and o["status"] in ("pending", "queued", "executed") and repo_of(root, o) == repo_of(root, d)]
+            return d if d in given(same) else {}
         return {}
     try:
         lines = (_home() / "decision-relays.jsonl").read_text(encoding="utf-8").splitlines()
@@ -3667,7 +3757,7 @@ def waiver_order(root, decision_id, state=None):
                     and dt.datetime.fromisoformat(t["expires"]) >= stamp):
                 import monitoring_only
                 if not t.get("consolidation_head") or monitoring_only.origin_slug(root).lower() == str(t.get("repo","")).lower():
-                    found = t if t.get("action") == "merge" and not class_merge_quote(t.get("quote","")) else {}
+                    found = t if t.get("action") == "merge" and not unproven(t) and not class_merge_quote(t.get("quote","")) else {}
         except (KeyError, TypeError, ValueError, OSError):
             continue
     return found
@@ -4035,7 +4125,9 @@ def main(argv: list) -> int:
     if argv[0] == "quote" and len(argv) > 1:
         said = order_quote(root, argv[1], argv[argv.index("--head")+1] if "--head" in argv else None)
         if not said:
-            print(f"no live merge order {argv[1]} in {root / STORE} or the verified relays", file=sys.stderr)
+            waits = unproven(replay(root).get(argv[1], {}))
+            print(f"merge order {argv[1]} is conditional, prove first: {waits}" if waits else
+                  f"no live merge order {argv[1]} in {root / STORE} or the verified relays", file=sys.stderr)
             return 1
         print(said)
         return 0

@@ -547,6 +547,22 @@ class WhatHisWordsSay(Ordered):
         with patch.object(mr, "judge", return_value=(True, [])), patch.object(guard, "feature_gap", return_value="Feature criteria: one was added"):
             self.assertIn("merges on his order", self.merge(order)[1], "the PASS is what it waited for")
 
+    def test_a_condition_in_his_words_is_named_until_the_pass_shows_it(self):
+        order = MERGE.replace("merge 7", "merge 8")
+        for words in ("#8 make sure this doesn't regress the page and if so then merge", "if this doesn't regress the happy path then merge #8",
+                      "Make sure this doesn't regress. Then merge #8", "merge #8 asap. But only if it doesn't regress"):
+            [d] = self.typed(words)
+            why, note = self.merge(order)
+            self.assertIn("counts once a record shows: its checks pass on this commit and show it: " + d["condition_text"], why, words)
+            self.assertEqual(note, "", words)
+            self.assertIn("conditional, prove first", str(self.refused(d["id"])))
+            decision_ledger.append(self.shop, {"t": "cancel", "id": d["id"], "reason": "x"})
+
+    def refused(self, ident):
+        with self.assertRaises(SystemExit) as why:
+            mr.order_for(self.shop, ident, REPO, 8, H)
+        return why.exception
+
     def test_the_closed_list_holds_no_order(self):
         order = MERGE.replace("merge 7", "merge 8")
         plain = ("merge #8", "merge #8 for the design project", "merge #8, the last one of the onboarding project")
