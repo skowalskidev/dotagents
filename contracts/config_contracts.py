@@ -2800,6 +2800,15 @@ CONTRACTS: dict[str, dict] = {
             "The Stop check refuses a reply with 3 or more PR rows and no pr_status.py run since Simon's last message, and a waiting-on-Simon row or end block without a question of 8+ words, a recommendation and two reply words (bin/pr_status.test.py StatusReplyRefusals).",
         ],
     },
+    "bin/raw_words.py": {
+        "mission": "Whoever takes work over, or takes it up again later, reads what Simon said about it in his own words, all of it.",
+        "purpose": "Finds his messages behind a row that is put off or handed over, links them on the row and writes them whole into one private file.",
+        "criteria": [
+            "A part of his message that is put off, handed over or left by an owner that is gone names the whole message and every message about its pull request (bin/raw_words.test.py).",
+            "An agent's row for an ask of his that is put off or handed over without his messages is refused with the nearest ones named; `--words none` passes only a row that is not his own message.",
+            "The record holds the words and the file is a copy, mode 600, outside every checkout; `obligations.py words <id>` writes it again on any machine. Work that is not put off is never stopped.",
+        ],
+    },
     "bin/obligations.py": {
         "mission": "Nothing Simon asked waits for him to repeat it: a delegated or deferred ask resurfaces by itself when its trigger fires, when it has no owner, or when it is overdue.",
         "purpose": "Replays ledger clauses, merge orders, scheduled runs and worker handoffs into one open view; reconciles source facts at input and checks the current human turn for a final reply.",

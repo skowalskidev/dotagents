@@ -3194,7 +3194,7 @@ def rehome(root, rows, live, now):
     """Note the area of each record's owner while that owner lives, and hand the record of an owner that is gone to the lead of
     that area, else to the Orchestrator (agent_roles.home). Returns whether anything was written."""
     import agent_roles
-    terms, wrote, mine = None, False, ''
+    terms, wrote, mine, everything = None, False, '', {}
     for row in rows:
         address = agent_roles.terminal_of(row.get('owner'))
         if not address or row['state'] not in ('open', 'blocked') or row.get('source') in OWN_CLOCK:
@@ -3213,6 +3213,10 @@ def rehome(root, rows, live, now):
         owner = 'orchestrator' if not lead else CONFIG_CONTACT if lead['scope'] == 'config' else f"{CONFIG_CONTACT}:{lead['area']}"
         store_add(root, dict(t='update', ts=now, id=row['id'], evidence=f"its owner {row['owner']} is gone", handed=True,
                              changes=dict(owner=owner, next_check_at=now)), blocking=False)
+        with contextlib.suppress(Exception, SystemExit):  # nobody is there to name his messages: what can be found goes along
+            import raw_words
+            everything = everything or store_state(root)[0]
+            link_words(root, row, everything, raw_words.behind(row, everything))
         wrote = True
     return wrote
 
@@ -6182,7 +6186,7 @@ def render(rows, old):
         if got:
             out.append(f"{title}:")
             out += [f"  [{r['id']}] {r['item']} | owner: {r['owner'] or '-'} | next: {r['next']} | {r['age_min']} min"
-                    + (f" | {r['reason']}" if r.get("reason") else "") for r in got]
+                    + (f" | {r['reason']}" if r.get("reason") else "") + (f" | his words: obligations.py words {r['id']}" if r.get("words") else "") for r in got]
     if old:
         out.append(f"({old} older ledger thread(s) untouched over {WINDOW_H} h: `obligations.py open --all`)")
     return "\n".join(out) or "no open obligations"
@@ -8004,6 +8008,22 @@ def add_needs_handback(root, args):
                          evidence='source-linked human handback'))
 
 
+WORDS_HELP = "his messages behind a row that is put off or handed over: ids of work-ask-..., with commas; none when it carries out no ask of his"
+
+
+def link_words(root, row, items, ids):
+    """The row names his messages, and the file with them whole is written. Says where, so the words go along with the work."""
+    import raw_words
+    if ids and ids != (row.get('words') or []):
+        store_add(root, dict(t='shape', id=row['id'], parts=dict(words=ids)))
+    path = raw_words.write(row, items, ids)
+    if ids:
+        import orchestrator_log
+        orchestrator_log.signal('raw-words', id=row['id'], messages=len(ids), written=bool(path))
+    if path:
+        print(f"{row['id']}: his {len(ids)} message(s) whole: {path}", file=sys.stderr)
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -8031,6 +8051,7 @@ def main(argv):
     ad.add_argument("--after", default="", help="merged:#N[,#M], deployed:#N or landed (the next config landing): wait for it, then due at once")
     ad.add_argument("--due", default="", help="ISO time of the deadline; default: by kind")
     ad.add_argument("--proof", default="", help="what will prove it")
+    ad.add_argument("--words", default="", help=WORDS_HELP)
     ad.add_argument("--root")
     rl = sub.add_parser("relayed", help="register a relayed 'Simon asked X', verified against his typed messages")
     rl.add_argument("ask")
@@ -8105,6 +8126,7 @@ def main(argv):
                            "Put off three times, or 14 days after its first deadline, it stays overdue. An ask he typed stays on his daily list, and so does "
                            "what waits for him (--owner simon); after the date that is overdue for the lead of its area")
             c.add_argument("--question", default="", help="the open question to Simon (its row id) that a part of his message waits for")
+            c.add_argument("--words", default="", help=WORDS_HELP)
         if name == "close":
             c.add_argument("--shows", action="append", help="for a part of his message: what the receipt shows for it; one per id, in order")
             c.add_argument("--gone", action="append", metavar="PATH", help="what he removed by hand: looked up on every machine, the result is the proof")
@@ -8166,6 +8188,10 @@ def main(argv):
     sp.add_argument("id")
     sp.add_argument("sentence")
     sp.add_argument("--root")
+    wd = sub.add_parser("words", help="his messages behind a row, whole, in one private file: written on this machine now, its path printed")
+    wd.add_argument("id")
+    wd.add_argument("--words", default="", help=WORDS_HELP)
+    wd.add_argument("--root")
     rr = sub.add_parser("reread", help="put the messages the model never answered for to it again: once a day, three times at most")
     rr.add_argument("--root")
     ss = sub.add_parser("status", help="the explicit full inventory check: one markdown row per pending task by priority")
@@ -8311,6 +8337,14 @@ def main(argv):
     if a.cmd == "split":
         print(json.dumps(split_part(_root(a.root, explicit=True), a.id, a.sentence)))
         return 0
+    if a.cmd == "words":
+        import raw_words
+        root = _root(a.root, explicit=True)
+        items = store_state(root)[0]
+        if a.id not in items:
+            raise SystemExit(f"words: no row {a.id}")
+        link_words(root, items[a.id], items, raw_words.needed(items[a.id], items, [w for w in a.words.split(",") if w]))
+        return 0
     if a.cmd == "reread":
         import fcntl
         root = _root(a.root, explicit=True)
@@ -8392,7 +8426,11 @@ def main(argv):
             row.update({k: v for k, v in (("due", _iso(a.due)), ("proof", a.proof)) if v})
             if after:
                 row["after"] = after  # its PR merging fires it; a pr field would drop it on that merge
+            import raw_words
+            items, away = store_state(root)[0], a.due or a.after or a.owner and a.owner != os.environ.get("HC_TERMINAL_ID")
+            words = raw_words.needed(row, items, [w for w in a.words.split(",") if w]) if away or a.words else []
             print(json.dumps(store_add(root, row)))
+            link_words(root, row, items, words)
             return 0
         ids, why = (a.ids[:-1], a.ids[-1]) if a.cmd == "block" and len(a.ids) > 1 else (a.ids, a.evidence)
         if a.cmd == 'close':
@@ -8426,6 +8464,11 @@ def main(argv):
         until = until_time(a.until, _now()) if a.cmd == 'block' and a.until else None
         if until and any((hits := named(i)) and all(o.get('source') == 'product' for o in hits) for i in ids):
             raise SystemExit('block: a PR check follows its own deploy, smoke and watch, so --until holds nothing there')
+        import raw_words
+        behind = {}
+        for o in {o['id']: o for i in ids for o in named(i) if o.get('state') in ('open', 'blocked')}.values() if a.cmd == 'block' else ():
+            if a.words or a.until or a.due or a.owner and a.owner != o.get('owner') and owner_kind(a.owner) != 'simon':  # put off, or handed over
+                behind[o['id']] = (o, raw_words.needed(o, items, [w for w in a.words.split(',') if w]))
         for i in ids + [p for p in shows if p not in ids]:  # "#N" closes its other rows, and each part of his by its own id
             row = {"t": a.cmd, "id": i, "evidence": why, "reason": why, "session": a.session}
             if a.owner or a.cmd == "block" and a.question:
@@ -8447,6 +8490,8 @@ def main(argv):
                 if not until:
                     row["by_step"] = True
             print(json.dumps(store_add(root, row)))
+        for o, words in behind.values():
+            link_words(root, o, items, words)
         if put_off:
             items, notes = store_state(root)
             for row in [o for i in ids for o in ([x for x in items.values() if i in (x['id'], '#' + str(x.get('pr') or '-'))] or [{**notes.get(i, {}), 'id': i}])]:
