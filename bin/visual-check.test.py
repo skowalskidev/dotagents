@@ -117,7 +117,8 @@ def phone_checks(root):
         got = dict(zip(jobs, pool.map(lambda kv: run(*kv[1], "--out", str(root / ("o-" + kv[0].replace(" ", "-"))), "--phones", cwd=str(root)), jobs.items())))
     if any("webkit did not launch" in r.stderr for r in got.values()):
         print("SKIP phone checks: " + got["good"].stderr.strip()[:200])
-        return {"a missing engine is no pass": all(r.returncode == 2 for r in got.values())}
+        # 2 wherever an engine was asked for. A page before that is no file ends the run with 1 before any engine is.
+        return {"a missing engine is no pass": all(r.returncode == (1 if name == "no page before" else 2) for name, r in got.items())}
     rows = lambda name: [line for line in got[name].stdout.splitlines() if line.startswith(("| webkit", "| chromium"))]  # noqa: E731
     every = lambda name, *said: got[name].returncode == 1 and len(rows(name)) == 12 and all(s in line for line in rows(name) for s in said)  # noqa: E731
     last = lambda name: got[name].stdout.strip().splitlines()[-1]  # noqa: E731

@@ -60,7 +60,7 @@ jobs:
           tar xzf "$RUNNER_TEMP/$leaks" -C "$HOME/.local/bin" gitleaks
           npm install -g --silent playwright@1.66.1
           echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
-          npx playwright install --with-deps chromium > /dev/null
+          npx playwright install --with-deps chromium webkit > /dev/null  # webkit: the phone checks
           spec=$(python3 -c "
           import importlib.util as u
           s = u.spec_from_file_location('suite', 'hooks/config-contract.test.py'); m = u.module_from_spec(s); s.loader.exec_module(m)

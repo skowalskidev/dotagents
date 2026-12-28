@@ -695,6 +695,7 @@ REQUIRES: dict[str, str] = {
     "visual-check-passes-its-own-test": "node-playwright",
     "mockup-shell-passes-its-own-test": "uv",                          # Python Playwright through uv
     "agent-setups-preserve-provider-choice": "zsh-login",              # dispatch fixtures run under zsh
+    "lean-long-running-sessions": "herdr",                             # bin/herdr.test.py reads the real hc
 }
 
 CRITERION_IDS = [cid for cid, _ in CRITERIA]
