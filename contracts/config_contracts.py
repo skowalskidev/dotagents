@@ -2812,12 +2812,14 @@ CONTRACTS: dict[str, dict] = {
         ],
     },
     "bin/raw_words.py": {
-        "mission": "Whoever takes work over, or takes it up again later, reads what Simon said about it in his own words, all of it.",
-        "purpose": "Finds his messages behind a row that is put off or handed over, links them on the row and writes them whole into one private file.",
+        "mission": "Whoever takes work over, or takes it up again later, reads what Simon said about it in his own words.",
+        "purpose": "Finds his messages behind a row that is put off or handed over, links them on the row and writes them whole into one private file of the row's profile.",
         "criteria": [
-            "A part of his message that is put off, handed over or left by an owner that is gone names the whole message and every message about its pull request (bin/raw_words.test.py).",
-            "An agent's row for an ask of his that is put off or handed over without his messages is refused with the nearest ones named; `--words none` passes only a row that is not his own message.",
-            "The record holds the words and the file is a copy, mode 600, outside every checkout; `obligations.py words <id>` writes it again on any machine. Work that is not put off is never stopped.",
+            "A part of his message that is put off, handed over or left by an owner that is gone names the whole message, every message of his on this machine about a pull request that the row names or waits for, and each that shares half of its words (bin/raw_words.test.py).",
+            "An agent's row that is put off or handed over is linked by itself on a strong match of words. While nothing is linked, one that says it is for him or matches in part is refused once, with the exact `--words` choices; `--words \"none: <why>\"` passes it and the reason stands on the row. A match is by words, so an ask in other words, or in another language, can pass without a link; the messages that share a rare word are printed. A row for him to do, one that stays with its agent and has no date, and a record that can't be read are never refused.",
+            "The link only grows. A machine that lacks a linked message keeps its id, and the file and the terminal name it as missing. A folder that can't be written costs no row and no crash.",
+            "The file is a copy, mode 600, outside every checkout, one folder for each profile; `obligations.py words <id>` writes it again wherever the record or this machine's archive holds the words. bin/state_retention.py removes it 30 days on, only when its row is closed and its messages are there whole.",
+            "`agent_roles.py up`, and a `send` or `start` whose text names the row, take the link along; a brief sent with `hc send` or a worker launch takes the path that its author puts in.",
         ],
     },
     "bin/obligations.py": {
@@ -5542,7 +5544,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "A temp or session folder with a checkout that holds a commit, a change, a stash or notes no remote has is never deleted; a repository that a test made is (bin/state_retention.test.py scratch_case, temp_case).",
             "Each sweep row says how many app folders the checkout still holds; the config has none of its own (bin/state_retention.test.py telemetry_case).",
-            "Removes `state/orphan-sweep.json.<pid>` files a day old, left by a killed hook refresh; the hook removes its own on exit (bin/state_retention.test.py).",
+            "Removes the copies of his messages (bin/raw_words.py) 30 days old whose row is closed while the record holds the words (bin/raw_words.test.py), and `state/orphan-sweep.json.<pid>` files a day old, left by a killed hook refresh; the hook removes its own on exit (bin/state_retention.test.py).",
             "Moves closed records to a monthly gzip archive instead of deleting them; never archives an ask made after its session's learning record (or with none), a design note, the newest entry of each kind, the newest receipt per (skill, branch) or gate per branch, the oldest reconcile listing a still-open clause, or a decision still pending or queued.",
             "The active intent ledger is at most 1 MiB once only protected entries remain, decisions.jsonl replays to the same status for every kept order, and the active plan holds no done section while any open one remains (bin/state_retention.test.py).",
             "Takes the writers' own locks (the ledger's mkdir lock, the decisions flock that every append takes, the dashboard flock); never touches a git worktree; never deletes a cache with anything changed under it in 24 h or a process cwd in its top .context folder, nor scratch of a session active in the last 7 days; with no cwd snapshot it deletes nothing.",

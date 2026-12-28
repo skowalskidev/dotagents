@@ -2,6 +2,7 @@
 """28 Dec 2026: a wish of his was handed to another agent with an agent's summary and none of his own words."""
 import contextlib
 import io
+import json
 import os
 import sys
 import tempfile
@@ -12,10 +13,12 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 TEMP = tempfile.mkdtemp()
-os.environ.update(AGENT_OUTCOME_STATE=TEMP + "/outcomes.json", AGENT_SENDS_STORE=TEMP + "/sends.jsonl", AGENT_ORCHESTRATOR_LOG=TEMP + "/log.jsonl", AGENT_PROMPT_STATE=TEMP + "/prompts",
+os.environ.update(AGENT_OUTCOME_STATE=TEMP + "/outcomes.json", AGENT_SENDS_STORE=TEMP + "/sends.jsonl", AGENT_ORCHESTRATOR_LOG=TEMP + "/log.jsonl", AGENT_PROMPT_STATE=TEMP + "/prompts", AGENT_IDENTITY_FILE=TEMP + "/identity.json", AGENT_STATE_ARCHIVE=TEMP + "/archive",
                   AGENT_OBLIGATION_EVENTS=TEMP + "/state/events.jsonl", DECISION_LEDGER_HOME=TEMP + "/state", OBLIGATIONS_PR_STATES="{}", OBLIGATIONS_LIVE="", HC_TERMINAL_ID="t7")
 import obligations as ob  # noqa: E402
 import raw_words  # noqa: E402
+
+Path(TEMP, "identity.json").write_text(json.dumps(dict(profiles=dict(own=dict(owner=True), acme=dict({"class": "work"}, match=[TEMP + "/acme"])))))
 
 AT = 1798380000
 FIRST = "build me a page where I see each export.\n\nand it has to open fast, like the old one did"
@@ -47,7 +50,7 @@ class Words(unittest.TestCase):
 
     def whole(self, ident, *texts):
         """The one private file has exactly these messages whole, and the row names them."""
-        path = raw_words.folder() / f"{ident}.md"
+        path = raw_words.folder(self.root) / f"{ident}.md"
         text = path.read_text()
         self.assertEqual([one in text for one in (FIRST, LATER, OTHER)], [one in texts for one in (FIRST, LATER, OTHER)])
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
@@ -81,11 +84,11 @@ class Words(unittest.TestCase):
     def test_work_that_is_not_put_off_or_not_his_is_never_stopped(self):
         self.run_it("add", "the export page Simon asked for", "--next", "building it now")
         self.run_it("add", "read the disk numbers", "--next", "read them", "--due", self.until())
-        self.run_it("add", "his words are quoted wrong in a test", "--next", "repair it", "--owner", "t9", "--words", "none")
+        self.run_it("add", "his words are quoted wrong in a test", "--next", "repair it", "--owner", "t9", "--words", "none: a test of mine")
         for row in [r for r in self.rows().values() if r["source"] == "promise"]:
             self.run_it("block", row["id"], "waits for the build")
             self.run_it("close", row["id"], "--evidence", "https://github.com/o/r/pull/1")
-        self.assertIn("is his own message", self.run_it("block", self.other, "later", "--until", self.until(), "--words", "none", ok=False))
+        self.assertIn("is his own message", self.run_it("block", self.other, "later", "--until", self.until(), "--words", "none: mine", ok=False))
 
     def test_a_number_that_is_no_pull_request_brings_no_message(self):
         ob.store_add(self.root, dict(t="open", id="p1", source="promise", owner="t7", item="the 4100 rows of the export", next="count them", pr=""))
@@ -94,7 +97,7 @@ class Words(unittest.TestCase):
 
     def test_each_machine_can_write_the_file_again(self):
         self.run_it("block", self.other, "answer him", "--owner", "t9")
-        path = raw_words.folder() / f"{self.other}.md"
+        path = raw_words.folder(self.root) / f"{self.other}.md"
         path.unlink()
         self.run_it("words", self.other)
         self.whole(self.other, OTHER)
@@ -110,6 +113,121 @@ class Words(unittest.TestCase):
             self.assertTrue(ob.rehome(self.root, [row], live, time.time()))
         self.said = said.getvalue()
         self.whole(self.other, OTHER)
+
+    def promise(self):
+        return [r for r in self.rows().values() if r["source"] == "promise"][-1]
+
+    def test_a_machine_that_lacks_a_message_keeps_its_id_and_names_it(self):
+        self.run_it("block", self.other, "later", "--until", self.until(), "--words", f"{self.first},{self.later}")
+        path, real = raw_words.folder(self.root) / f"{self.other}.md", ob.store_state
+        path.unlink()
+
+        def less(root):
+            items, notes = real(root)
+            return {i: r for i, r in items.items() if i != self.later}, notes
+        with patch.object(ob, "store_state", less):
+            self.run_it("words", self.other)
+        self.assertEqual(set(self.rows()[self.other]["words"]), {self.first, self.later, self.other}, "no id is dropped")
+        self.assertIn(f"## {self.later}: NOT ON THIS MACHINE", path.read_text())
+        self.assertIn(f"not on this machine: 1 of his 3 messages ({self.later})", self.said)
+        self.run_it("words", self.other)
+        self.whole(self.other, FIRST, LATER, OTHER)
+        with patch.object(ob, "store_state", less):
+            self.run_it("words", self.other)
+        self.assertIn(LATER, path.read_text(), "a poorer record takes no words out of a fuller file")
+
+    def test_the_link_does_not_hang_on_the_agents_wording(self):
+        self.run_it("add", "the page with each export, opening fast", "--next", "build it on Friday", "--due", self.until())
+        self.whole(self.promise()["id"], FIRST)
+        said = self.run_it("add", "a new export page", "--next", "build it", "--due", self.until(), ok=False)
+        self.assertIn(f"--words {self.first}", said, "the exact words to run it again with")
+        self.assertIn('--words "none: <why>"', said)
+        self.assertIn("needs a reason", self.run_it("add", "a new export page", "--next", "build it", "--due", self.until(), "--words", "none", ok=False))
+        self.run_it("add", "a new export page", "--next", "build it", "--due", self.until(), "--words", "none: a fixture, of mine")
+        row = self.promise()
+        self.assertEqual((row.get("words"), row["no_words"]), (None, "a fixture, of mine"))
+        self.run_it("block", row["id"], "next week", "--owner", "t9")
+        self.assertFalse(self.promise().get("words"), "refused once, not at every step")
+
+    def test_every_message_about_the_pull_request_is_linked(self):
+        short = ob.write_message(self.root, "s1", AT + 20, "for #12: make it blue", "t7")
+        self.run_it("add", "watch the deploy", "--next", "look", "--after", "deployed:#4100")
+        self.assertEqual(self.promise()["words"], [self.later])
+        self.run_it("add", "finish #12", "--next", "look", "--due", self.until())
+        self.assertEqual(self.promise()["words"], [short])
+        more = ob.write_message(self.root, "s1", AT + 21, "and the save button should be bigger", "t7")
+        self.run_it("add", "finish #4100 with the bigger save button", "--next", "look", "--owner", "t9")
+        self.assertEqual(self.promise()["words"], [self.later, more], "one number is not all he said about it")
+        self.run_it("add", "finish #4100 and show an export", "--next", "look", "--owner", "t9")
+        self.assertEqual(self.promise()["words"], [self.later])
+        self.assertIn(f"  {self.first} | ", self.said.partition("near and not linked")[2])
+
+    def test_ordinary_rows_pass(self):
+        self.run_it("add", "Simon picks the colour", "--next", "ask him", "--owner", "simon")
+        self.run_it("add", "restart Simon's Mac", "--next", "restart it", "--due", self.until())
+        self.run_it("add", "the export page Simon asked for", "--next", "building it", "--owner", "box/t7")
+        self.assertFalse([r for r in self.rows().values() if r["source"] == "promise" and r.get("words")])
+        with patch.object(ob, "store_state", side_effect=PermissionError):
+            self.run_it("add", "the export page Simon asked for", "--next", "build it", "--due", self.until())
+        self.assertIn("can't be read here", self.said)
+
+    def test_a_folder_that_cannot_be_written_leaves_one_row_and_no_crash(self):
+        with patch.object(raw_words, "base", lambda: Path("/dev/null/x")):
+            self.run_it("add", "finish #4100", "--next", "look", "--due", self.until())
+            self.assertIn("Don't add it again", self.said)
+            self.run_it("block", self.other, "later", "--owner", "t9")
+        self.assertEqual([r["words"] for r in self.rows().values() if r["source"] == "promise"], [[self.later]])
+        self.run_it("words", self.promise()["id"])
+        self.whole(self.promise()["id"], LATER)
+
+    def test_each_profile_has_its_own_folder(self):
+        work = Path(TEMP, "acme", "shop")
+        self.assertEqual([raw_words.folder(r).name for r in (self.root, work)], ["own", "acme"])
+        old = raw_words.base() / "p000001.md"
+        raw_words.base().mkdir(parents=True, exist_ok=True)
+        old.write_text("an old link")
+        self.run_it("block", self.other, "later", "--owner", "t9")
+        self.assertEqual(old.read_text(), "an old link")
+        self.assertEqual([f.stat().st_mode & 0o777 for f in (raw_words.folder(self.root),)], [0o700])
+
+    def test_an_old_copy_goes_only_when_its_row_is_closed_and_the_record_has_the_words(self):
+        import state_retention as sr
+        part = f"{self.first}-1"
+        for ident in (part, self.later, self.other):
+            self.run_it("block", ident, "later", "--owner", "t9")
+        files = [raw_words.folder(self.root) / f"{i}.md" for i in (part, self.later, self.other)]
+        files[1].write_text(files[1].read_text().replace(LATER, "words that the record lacks"))
+        for ident in (part, self.later):
+            ob.store_add(self.root, dict(t="close", id=ident, evidence="done", shows="it is done"))
+        left = lambda: [f.exists() for f in files]  # noqa: E731
+        with patch.object(ob, "store_roots", return_value=[self.root]), patch.object(sr, "_load", return_value=ob):
+            self.assertEqual(sr.prune_raw_words(), [], "not old yet")
+            for f in files:
+                os.utime(f, (time.time() - 31 * 86400,) * 2)
+            self.assertEqual((sr.prune_raw_words(dry=True), left()), ([files[0].name], [True] * 3))
+            store = self.root / ob.STORE
+            sr.archive_append(self.root, "obligations", store.read_text())  # what the clean-up does after 14 days
+            whole = store.read_text()
+            store.write_text("")
+            self.assertEqual((sr.prune_raw_words(), left()), ([files[0].name], [False, True, True]), "an open row and words that are nowhere else stay")
+        self.run_it("words", part)
+        self.assertIn(FIRST, files[0].read_text(), "written again out of the archive")
+        store.write_text(whole)
+
+    def test_a_message_to_another_agent_takes_the_link_along(self):
+        import agent_roles
+        self.run_it("block", self.other, "later", "--owner", "t9")
+        path = raw_words.folder(self.root) / f"{self.other}.md"
+        with patch.object(agent_roles, "send", return_value=(0, "t9")) as send, contextlib.redirect_stdout(io.StringIO()):
+            agent_roles.main(["send", "orchestrator", "--cwd", str(self.root), f"please take {self.other}"])
+            agent_roles.main(["send", "orchestrator", "--cwd", str(self.root), "the build is green"])
+        first, second = [c.args[3] for c in send.call_args_list]
+        self.assertIn(str(path), first)
+        self.assertEqual(second, "the build is green")
+        ob.store_add(self.root, dict(t="block", id=f"{self.first}-1", owner="t9", reason="x"))
+        with contextlib.redirect_stderr(io.StringIO()), patch.object(agent_roles, "seats", return_value={}):
+            agent_roles.ask_up(f"{self.first}-1", "which one?", self.root)
+        self.assertEqual(self.rows()[f"{self.first}-1"]["words"], [self.first])
 
 
 if __name__ == "__main__":

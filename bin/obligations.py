@@ -8037,20 +8037,36 @@ def add_needs_handback(root, args):
                          evidence='source-linked human handback'))
 
 
-WORDS_HELP = "his messages behind a row that is put off or handed over: ids of work-ask-..., with commas; none when it carries out no ask of his"
+WORDS_HELP = "his messages behind a row that is put off or handed over: ids of work-ask-..., with commas; \"none: <why>\" when it carries out no ask of his"
 
 
-def link_words(root, row, items, ids):
-    """The row names his messages, and the file with them whole is written. Says where, so the words go along with the work."""
+def another_agent(owner):
+    """Whether a row with this new owner leaves the agent that writes it. `box/t7` is t7 itself where only one of the two names says the machine."""
+    owner, me = (owner or "").strip().lower(), os.environ.get("HC_TERMINAL_ID", "").lower()
+    same = owner == me or ("/" in owner) != ("/" in me) and owner.rsplit("/", 1)[-1] == me.rsplit("/", 1)[-1]
+    return bool(owner) and not same and owner not in ("me", "self", "this session") and owner_kind(owner) != "simon"
+
+
+def link_words(root, row, items, ids, why=""):
+    """The row names his messages, or why it needs none, and the file with them whole is written. Says where, what is missing and what else is near. It only
+    adds to a link. A file that can't be written costs no row and no crash: the row keeps the link."""
     import raw_words
-    if ids and ids != (row.get('words') or []):
-        store_add(root, dict(t='shape', id=row['id'], parts=dict(words=ids)))
-    path = raw_words.write(row, items, ids)
+    new = {**({"words": ids} if set(ids) - set(row.get("words") or ()) else {}), **({"no_words": why} if why and why != row.get("no_words") else {})}
+    if new:
+        store_add(root, dict(t='shape', id=row['id'], parts=new))
     if ids:
+        path, missing = None, []
+        try:
+            path, missing = raw_words.write(root, row, items, ids)
+            print(f"{row['id']}: his {len(ids)} message(s) whole: {path}" if not missing else
+                  f"{row['id']}: not on this machine: {len(missing)} of his {len(ids)} messages ({', '.join(missing)}). The row keeps the link; the rest, whole: {path}", file=sys.stderr)
+        except (OSError, ValueError) as err:
+            print(f"{row['id']}: saved, with the link to his {len(ids)} message(s), but their file is not written ({getattr(err, 'strerror', '') or type(err).__name__}). "
+                  f"Don't add it again; when the folder can be written: obligations.py words {row['id']}", file=sys.stderr)
         import orchestrator_log
-        orchestrator_log.signal('raw-words', id=row['id'], messages=len(ids), written=bool(path))
-    if path:
-        print(f"{row['id']}: his {len(ids)} message(s) whole: {path}", file=sys.stderr)
+        orchestrator_log.signal('raw-words', id=row['id'], messages=len(ids), written=bool(path) and not missing)
+    if not why and not row.get("no_words") and (close := raw_words.near(row, items, ids)):
+        print("\n".join([f"{row['id']}: near and not linked; add what belongs to it with obligations.py words {row['id']} --words <id>:"] + ["  " + c for c in close]), file=sys.stderr)
 
 
 def main(argv):
@@ -8371,8 +8387,11 @@ def main(argv):
         root = _root(a.root, explicit=True)
         items = store_state(root)[0]
         if a.id not in items:
+            items = raw_words.record(root)
+        if a.id not in items:
             raise SystemExit(f"words: no row {a.id}")
-        link_words(root, items[a.id], items, raw_words.needed(items[a.id], items, [w for w in a.words.split(",") if w]))
+        said = raw_words.named(a.words)
+        link_words(root, items[a.id], items, raw_words.needed(items[a.id], items, said, refuse=False), said[1] if raw_words.NOT_HIS in said else "")
         return 0
     if a.cmd == "reread":
         import fcntl
@@ -8456,10 +8475,17 @@ def main(argv):
             if after:
                 row["after"] = after  # its PR merging fires it; a pr field would drop it on that merge
             import raw_words
-            items, away = store_state(root)[0], a.due or a.after or a.owner and a.owner != os.environ.get("HC_TERMINAL_ID")
-            words = raw_words.needed(row, items, [w for w in a.words.split(",") if w]) if away or a.words else []
+            said, words, items = raw_words.named(a.words), [], {}
+            if passed_on := a.due or a.after or a.words or another_agent(a.owner):
+                try:
+                    items = store_state(root)[0]
+                except Exception as err:  # noqa: BLE001 - a record that can't be read never stops ordinary work
+                    print(f"add: his messages can't be read here ({type(err).__name__}), so none is looked up", file=sys.stderr)
+                words = raw_words.needed(row, items, said, refuse=owner_kind(a.owner) != "simon")
+            row.update({k: v for k, v in (("words", words), ("no_words", said[1] if raw_words.NOT_HIS in said else "")) if v})
             print(json.dumps(store_add(root, row)))
-            link_words(root, row, items, words)
+            if passed_on:
+                link_words(root, row, items, words)
             return 0
         ids, why = (a.ids[:-1], a.ids[-1]) if a.cmd == "block" and len(a.ids) > 1 else (a.ids, a.evidence)
         if a.cmd == 'close':
@@ -8494,10 +8520,11 @@ def main(argv):
         if until and any((hits := named(i)) and all(o.get('source') == 'product' for o in hits) for i in ids):
             raise SystemExit('block: a PR check follows its own deploy, smoke and watch, so --until holds nothing there')
         import raw_words
-        behind = {}
+        behind, said = {}, raw_words.named(a.words) if a.cmd == 'block' else []
         for o in {o['id']: o for i in ids for o in named(i) if o.get('state') in ('open', 'blocked')}.values() if a.cmd == 'block' else ():
             if a.words or a.until or a.due or a.owner and a.owner != o.get('owner') and owner_kind(a.owner) != 'simon':  # put off, or handed over
-                behind[o['id']] = (o, raw_words.needed(o, items, [w for w in a.words.split(',') if w]))
+                refuse = (a.until or a.due or another_agent(a.owner)) and owner_kind(a.owner or o.get('owner')) != 'simon'
+                behind[o['id']] = (o, raw_words.needed(o, items, said, refuse=bool(refuse)))
         for i in ids + [p for p in shows if p not in ids]:  # "#N" closes its other rows, and each part of his by its own id
             row = {"t": a.cmd, "id": i, "evidence": why, "reason": why, "session": a.session}
             if a.owner or a.cmd == "block" and a.question:
@@ -8520,7 +8547,7 @@ def main(argv):
                     row["by_step"] = True
             print(json.dumps(store_add(root, row)))
         for o, words in behind.values():
-            link_words(root, o, items, words)
+            link_words(root, o, items, words, said[1] if raw_words.NOT_HIS in said else '')
         if put_off:
             items, notes = store_state(root)
             for row in [o for i in ids for o in ([x for x in items.values() if i in (x['id'], '#' + str(x.get('pr') or '-'))] or [{**notes.get(i, {}), 'id': i}])]:

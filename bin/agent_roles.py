@@ -32,6 +32,7 @@ The Orchestrator and Reviewer have no parent and a pane in their role's space: t
 section and nests the workers it starts with `hc run`. `hc run` cannot make one (it parents the new terminal
 to the caller), so their launches go through start/send; the Sub-orchestrator instead uses a real hc child. `--argv '<json list>'` replaces the agent command (default bin/claude-launch.py) for a test.
 """
+import contextlib
 import difflib
 import json
 import os
@@ -108,6 +109,10 @@ def ask_up(ident, question, root=None):
     parent = ((seats() or {}).get("me") or {}).get("parent") if at == 0 else None
     up = parent or ("config" if at == 0 else "orchestrator")
     obligations.store_add(root, {"t": "block", "id": ident, "owner": up, "reason": f"{up} decides: {question}"[:600], "asked_by": row.get("owner") or ""})
+    with contextlib.suppress(Exception, SystemExit):  # his words go up with the row; the row went up already
+        import raw_words
+        items = obligations.store_state(root)[0]
+        obligations.link_words(root, row, items, raw_words.needed(row, items, refuse=False))
     return up
 
 
@@ -953,6 +958,8 @@ def main(argv):
         if not text:
             print(f"agent_roles: {action} needs a brief or message", file=sys.stderr)
             return 2
+        import raw_words
+        text = raw_words.along(text, CONFIG if scope == "config" else cwd)
         if action == "start":
             print(start(roles, role, cwd, text, agent_argv, handover=handover, scope=scope, area=area))
             return 0
