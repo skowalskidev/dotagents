@@ -5137,7 +5137,8 @@ CONTRACTS: dict[str, dict] = {
             "With or without a PASS here it reads the other machines' records at once, 5 s at most, none at rest on his order; the newest result "
             "wins, a machine that gave no answer is named, also when the PASS lets the merge through, and proves nothing.",
             "What the config database holds of other machines is read beside them with the whole 5 s and judged after the files: it can hold a merge the files let "
-            "through and lets through none they hold, over 400 records made by chance. No answer from it is named, and no fault in reading it is a crash.",
+            "through and lets through none they hold, over 400 records made by chance. No answer from it is named, and no fault in reading it, a thread that cannot start "
+            "included, is a crash. A FAIL recorded there counts also from a machine at rest, which nobody contacts; the text says which program ends such a hold here.",
             "One deadline of 10 s covers every pull request and machine of the command, and what has no limit of its own is cut off at 12 s: the "
             "answer is always a decision, with a merge-record-late row where a machine gave none in time.",
             "Reads `ssh`, `hc run`, `hc exec`, `bash -c`, `-Ro/n` and a GraphQL query file like the command itself; a `$` in the "

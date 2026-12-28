@@ -8,7 +8,7 @@ a FAIL whose every open row was left open on purpose. Otherwise one short text n
 records the result or the decision. The record is first completed with what the
 other machines hold for the commit (at most 5 s, never one he put to rest), beside a PASS here too; the newest result of all of
 them counts, and one that gave no answer is named. What the config database holds of machines that gave none is judged after that: it can
-hold a merge the files let through, and lets through none they hold.
+hold a merge the files let through, and lets through none they hold. A FAIL there counts from a machine at rest too: nobody contacts it for that.
 His own signed order for the pull request carries the merge past a missing or open record: one row `merge-note`, one line, and
 an open row for the area that runs the checks. Only changed files of money, access or data still hold it, with a seen failure or an
 open finding; missing evidence and the name of a row never do. An alert says so when there is no result at all, and when a walk or a
@@ -270,7 +270,7 @@ def named(merge, found, broken):
 
 def verdict(merge, found, repo, pr, head, unread, until, broken, by=""):
     """(why this merge waits or "", what his order carries past it or None, what his order did not carry or None), from what was read.
-    `by`: the machines whose results came from the database alone."""
+    `by`: the machines whose FAIL came from the database alone."""
     import merge_record
     import obligations
     number, short = pr if pr.isdecimal() else "", f"#{pr} at {head[:12]}"
@@ -285,8 +285,9 @@ def verdict(merge, found, repo, pr, head, unread, until, broken, by=""):
     folders = list(dict.fromkeys(f for f in [merge["cwd"], *followed] if f and os.path.isdir(f)))
     his = merge_record.with_his_order(found, repo, number, head, open_, folders, passed, until)
     kept = dict(repo=repo, pr=number, head=head, order=his.order, reason=his.why or f"it waits until a record shows: {his.waits}", files=his.files) if his.order else None
+    ends = ending(by, repo, pr, head, open_, found) if by else ""
     if his.why and merge_record.HIS_ORDER_HOLDS:
-        return f"{short}: his order {his.order} stands, but {his.why}{late}", None, kept
+        return f"{short}: his order {his.order} stands, but {his.why}{ends and '. ' + ends}{late}", None, kept
     if his.order and not his.waits:
         return "", dict(repo=repo, pr=number, head=head, order=his.order, note=his.note, unread=unread, folders=folders,
                         alert="; ".join(filter(None, (his.why and "it would have been held, " + his.why, his.alert)))), None
@@ -299,11 +300,30 @@ def verdict(merge, found, repo, pr, head, unread, until, broken, by=""):
         return f"{short} has no check result. Record one: `python3 ~/.agents/bin/pr-landing-gate.py --repo {repo} --pr {pr}`{late}{waits}", None, kept
     rest = f"{short}, open: {'; '.join(t[:110] for t in open_[:6])}{f' and {len(open_) - 6} more' if len(open_) > 6 else ''}. "
     if by:
-        return (f"{rest}Recorded on {by}, whose own record was not read here. Finish them and run the check on this machine: "
-                f"`python3 ~/.agents/bin/pr-landing-gate.py --repo {repo} --pr {pr}`{late}{waits}"), None, kept
+        return f"{rest}{ends}{late}{waits}", None, kept
     return (rest +
             f"Finish them and run the check again, or the Orchestrator records the decision to leave them (never money, access, data or what failed): "
             f"`python3 ~/.agents/bin/merge_record.py waive --repo {repo} --pr {pr} --head {head} --why \"<reason>\"`{late}{waits}"), None, kept
+
+
+def ending(by, repo, pr, head, open_, found):
+    """What ends a hold that stands on another machine's result alone: the program that records the same kind of row, run here."""
+    stages = [t for t in open_ if t.startswith(("Stages:", "Tier:"))]
+    branch = next((r["branch"] for r in reversed(found) if r.get("branch") and r["head"] == head), "<branch>")
+    run = ([f"`python3 ~/.agents/bin/pr-landing-gate.py --repo {repo} --pr {pr}`"] if len(stages) < len(open_) else []) \
+        + ([f"`~/.agents/hooks/intent-ledger.sh gate {branch} {head} PASS <tier>`"] if stages else [])
+    return (f"Recorded on {by}, whose own record was not read here. A decision taken there to leave a row open does not count on this machine. "
+            f"Finish the rows; a newer result recorded here ends this: {' and '.join(run)}")
+
+
+def both(first, also):
+    """One answer of the judgement by the files, which lets the merge through, and the one with the database: a hold stands, and of two notes on his order nothing is lost."""
+    if also[0] or "order" not in (also[1] or {}):
+        return also if also[0] else first
+    if "order" not in (first[1] or {}):
+        return also
+    alerts = [part for one in (also, first) for part in one[1]["alert"].split("; ") if part]
+    return "", {**also[1], "note": list(dict.fromkeys(also[1]["note"] + first[1]["note"])), "alert": "; ".join(dict.fromkeys(alerts))}, None
 
 
 def held(command, cwd, notes=None, said=None):
@@ -335,13 +355,18 @@ def held(command, cwd, notes=None, said=None):
         merge, one = pair
         if isinstance(one, str):
             return one, None, None
-        first = verdict(merge, found, *one, unread.get(one[0], {}), until, broken)
-        theirs = merge_record.about(far.get(one[0], []), one[0], one[1] if one[1].isdecimal() else "", one[2])
-        more = [] if first[0] else merge_record.with_far(found, theirs)
-        if not more:
+        late = unread.get(one[0], {})
+        first = verdict(merge, found, *one, late, until, broken)
+        if first[0] or not far.get(one[0]):
             return first
-        also = verdict(merge, more, *one, unread.get(one[0], {}), until, broken, ", ".join(sorted({r["from"] for r in theirs})))
-        return also if also[0] or "order" in (also[1] or {}) else first
+        try:
+            theirs = merge_record.about(far[one[0]], one[0], one[1] if one[1].isdecimal() else "", one[2])
+            more = merge_record.with_far(found, theirs)
+            new = [r for r in theirs if r in more and r not in found]
+            by = sorted({r["from"] for r in new if r["result"] == "FAIL"} or {r["from"] for r in new})
+            return both(first, verdict(merge, more, *one, late, until, broken, ", ".join(by))) if more else first
+        except (Exception, SystemExit) as exc:  # another merge of this command may be held, and a crash lets all of them through
+            return verdict(merge, found, *one, {**late, DATABASE: reason(exc)}, until, broken)
     if len(todo) == 1:
         answers = [judged((todo[0], asked[0]))]
     else:  # each may read its changed files, so all at the same time
@@ -353,7 +378,7 @@ def held(command, cwd, notes=None, said=None):
             pool.shutdown(wait=False, cancel_futures=True)
     why, carried_on, kept = [w for w, _, _ in answers if w], [c for _, c, _ in answers if c and "order" in c], [k for _, _, k in answers if k]
     notes += [f"#{c['pr']} passes by the record of this machine{merge_record.not_read(c['passed'])}" for _, c, _ in answers if c and "passed" in c]
-    notes += [f"#{c['pr']} merges on his order {c['order']}. " + (f"ALERT: {c['alert'][:300]}. " if c["alert"] else "")
+    notes += [f"#{c['pr']} merges on his order {c['order']}. " + (f"ALERT: {c['alert'][:600]}. " if c["alert"] else "")
               + f"Still open: {'; '.join(t[:110] for t in c['note'][:6])}{merge_record.not_read(c['unread'])}. "
               "Noted; the area that runs the checks finishes them after the merge" for c in carried_on]
     if said is not None:
@@ -369,20 +394,38 @@ def held(command, cwd, notes=None, said=None):
     return why
 
 
+DATABASE = "the config database"
+
+
+def reason(exc):
+    return f"{type(exc).__name__}: {' '.join(str(exc).split())[:160]}"
+
+
 def everywhere(merge_record, look, limit):
-    """(what elsewhere() gives, what the config database holds), side by side, each with the whole time. No fault of the database is a pass or a crash."""
-    from concurrent.futures import ThreadPoolExecutor
-    pool = ThreadPoolExecutor(1)
+    """(what elsewhere() gives, what the config database holds), side by side, each with the whole time. Whatever breaks on the way to the database
+    is named and goes no further: a crash here would let the merge through."""
+    pool = asked = None
     try:
-        asked, unread = pool.submit(merge_record.in_database, look, limit), merge_record.elsewhere(look, limit)
+        from concurrent.futures import ThreadPoolExecutor
+        pool = ThreadPoolExecutor(1)
+        asked = pool.submit(merge_record.in_database, look, limit)
+    except (Exception, SystemExit) as exc:
+        far, away = {}, dict.fromkeys(look, reason(exc))
+    try:
+        unread = merge_record.elsewhere(look, limit)
+    except RuntimeError:
+        if not asked:
+            raise
+        pool.shutdown()  # not threads enough for both: the machines alone, as without a database
+        unread = merge_record.elsewhere(look, limit)
+    if asked:
         try:
             far, away = asked.result(limit + 1)
         except (Exception, SystemExit) as exc:
-            far, away = {}, {repo: type(exc).__name__ for repo in look}
-    finally:
+            far, away = {}, dict.fromkeys(look, reason(exc))
         pool.shutdown(wait=False, cancel_futures=True)
     for repo, why in away.items():
-        unread.setdefault(repo, {})[merge_record.DATABASE] = why
+        unread.setdefault(repo, {})[DATABASE] = why
     return unread, far
 
 

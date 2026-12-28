@@ -112,12 +112,102 @@ class TheDatabaseOnlyHolds(Case):
                 passed, held_by_it = passed + (not both), held_by_it + bool(both and not alone)
         self.assertGreater(min(passed, held_by_it), 20, "each way was tried")
 
+    def far(self, *rows, source="gate", result="FAIL", **more):
+        return patch.object(mr, "in_database", return_value=({REPO: [{"at": "2026-12-25T02:00:00Z", "repo": REPO, "pr": 7, "head": H, "source": source, "result": result,
+                                                                    "rows": list(rows), "from": "far", **more}]}, {}))
+
+    def test_a_thread_that_cannot_start_holds_what_the_files_hold(self):
+        with patch("threading.Thread.start", side_effect=RuntimeError("can't start new thread")):
+            self.assertIn("has no check result", self.held())
+            self.gate("Money: missing")
+            self.assertIn("Money: missing", self.held())
+            self.assertIn("not read: the config database (RuntimeError: can't start new thread)", self.held())
+
+    def test_threads_for_one_reading_alone_go_to_the_machines(self):
+        self.gate("Money: missing")
+        with patch.object(mr, "in_database", return_value=({}, {})), patch.object(mr, "elsewhere", side_effect=[RuntimeError("can't start new thread"), {}]) as asked:
+            self.assertIn("Money: missing", self.held())
+        self.assertEqual(asked.call_count, 2)
+
+    def test_beside_a_record_that_knows_no_database_the_files_decide(self):
+        self.gate("Money: missing")
+        with patch.object(mr, "in_database"), patch.object(mr, "with_far"), patch.object(mr, "DATABASE"):
+            del mr.in_database, mr.with_far, mr.DATABASE
+            self.assertIn("Money: missing", self.held())
+            self.gate(at="2026-12-25T03:00:00Z")
+            self.assertEqual(self.held(), "")
+
+    def test_a_row_of_the_database_nobody_can_judge_lets_no_other_merge_through(self):
+        self.gate()
+        self.gate("Money: missing", pr=8, head=H2)
+        with self.far("Money: far"), patch.object(mr, "with_far", side_effect=RuntimeError("x")):
+            self.assertIn("Money: missing", self.held(f"{MERGE}; gh pr merge 8 -R {REPO} --match-head-commit {H2}"))
+
+    def test_the_text_names_the_program_that_ends_the_hold(self):
+        self.gate()
+        self.stages("PASS", "light")
+        gate, stages = "pr-landing-gate.py --repo o/shop --pr 7", f"intent-ledger.sh gate feat {H} PASS <tier>"
+        for rows, more, names, not_ in ((["Screenshots: missing"], {}, gate, stages), (["Stages: Not run: ship-review"], {"source": "stages", "branch": "feat"}, stages, gate),
+                                        ([], {"source": "stages", "result": "PASS", "tier": "standard", "branch": "feat", "at": "2026-12-25T00:00:00Z"}, stages, gate)):
+            with self.subTest(names), self.far(*rows, **more):
+                said = self.held()
+                self.assertIn(names, said)
+                self.assertNotIn(not_, said)
+
+    def test_the_text_says_that_a_decision_on_another_machine_does_not_count_here(self):
+        self.gate()
+        with self.far("Screenshots: missing"):
+            said = self.held()
+            self.assertIn("Recorded on far", said)
+            self.assertIn("A decision taken there to leave a row open does not count on this machine", said)
+            self.assertIn("a newer result recorded here ends this", said)
+            self.gate(at="2026-12-25T03:00:00Z")
+            self.assertEqual(self.held(), "")
+
+    def test_on_his_order_no_note_and_no_alert_of_the_files_is_lost(self):
+        self.gate("Review: FAIL here", seen=["Review: FAIL here"], red=["Review: FAIL here"])
+        notes = []
+        with self.far("Walk: FAIL there", seen=["Walk: FAIL there"], red=["Walk: FAIL there"]), patch.object(mr, "changed_files", return_value=["docs/a.md"]), \
+                patch.object(mr, "his_order", return_value=mr.SimpleNamespace(id="o7", waits="", doubt="")), patch.object(mr, "leave_note") as left:
+            self.assertEqual(guard.held(MERGE, str(self.dir), notes), [])
+        alert, open_ = left.call_args.kwargs["alert"], left.call_args.kwargs["note"]
+        for row in ("Review: FAIL here", "Walk: FAIL there"):
+            self.assertEqual((alert.count(row), open_.count(row)), (1, 1), row)
+            self.assertIn(row, notes[0].split("Still open")[0])
+
+    def test_a_check_whose_copy_breaks_is_recorded_and_says_so(self):
+        with patch.object(mr, "shared_by", side_effect=RuntimeError("no git")), contextlib.redirect_stderr(io.StringIO()) as said:
+            self.gate()
+        self.assertEqual(self.held(), "")
+        self.assertIn("recorded on this machine, but not in the config database: RuntimeError: no git", said.getvalue())
+
+    def test_a_repository_under_a_new_name_is_said(self):
+        import config_db
+        import monitoring_only
+        import record_sync
+        owners = {"o/new": {"home"}}
+        with patch.object(mr, "shared_by", side_effect=lambda repo: owners.get(repo, set())), patch.object(monitoring_only, "origin_slug", return_value="o/new"), \
+                patch.object(mr, "database", return_value=("home", "o/new", "hook")), patch.object(record_sync, "known", return_value=("home", "o/new")), \
+                patch.object(config_db, "query", return_value={"takes": True, "there": []}), contextlib.redirect_stderr(io.StringIO()) as said, \
+                contextlib.redirect_stdout(io.StringIO()) as counted:
+            self.gate()
+            mr.send_folder(self.dir)
+        self.assertIn("it is about o/shop, which no shared folder holds, and this folder is o/new", said.getvalue())
+        self.assertIn("lines about o/shop stay too", counted.getvalue())
+
+    def test_a_repository_without_a_shared_folder_asks_no_database(self):
+        import config_db
+        import record_sync
+        with patch.object(record_sync, "shared", return_value=[]), patch.object(mr, "database", return_value=("home", REPO, "hook")), patch.object(config_db, "query") as asked:
+            self.assertEqual(mr.in_database({REPO: [("7", H)]}), ({}, {}))
+        asked.assert_not_called()
+
     def test_a_fault_in_reading_it_is_named_and_no_crash(self):
         self.gate()
         notes = []
         with patch.object(mr, "in_database", side_effect=RuntimeError("x")):
             self.assertEqual(guard.held(MERGE, str(self.dir), notes), [])
-        self.assertIn("not read: the config database (RuntimeError)", "".join(notes))
+        self.assertIn("not read: the config database (RuntimeError: x)", "".join(notes))
 
 
 class TheMergeReadsTheRecord(Case):

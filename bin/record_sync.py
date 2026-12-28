@@ -807,11 +807,14 @@ def lay(root):
 
 
 def switch_on(root):
-    """0 when the record stands in the database and the files are emptied, else 1 and everything is as before. The receipts of a merge are copied there last."""
+    """0 when the record stands in the database and the files are emptied, else 1 and everything is as before. The receipts of a merge are copied there
+    after that; one that is missing is said and switches nothing back, so it is no 1: merge_record.py send --dry-run answers for them."""
     import merge_record
     profile, name = known(str(root))
     if is_shared(root) and not trying(root).exists():  # it is on: its files are empty, so there is nothing to compare them with
-        return main(["run", root]) or main(["check", root]) or merge_record.send_folder(root)
+        code = main(["run", root]) or main(["check", root])
+        merge_record.send_folder(root)
+        return code
     one_folder(notes(profile, name), str(Path(root).resolve()))
     for store in STORES:
         path_of(root, store).parent.mkdir(parents=True, exist_ok=True)
@@ -841,7 +844,11 @@ def switch_on(root):
                 share(root, False)
                 print("off again: this folder works from its own files, as before", file=sys.stderr)
             trying(root).unlink(missing_ok=True)
-    return main(["run", root]) or main(["check", root]) or merge_record.send_folder(root) if good else 1
+    if not good:
+        return 1
+    code = main(["run", root]) or main(["check", root])
+    merge_record.send_folder(root)
+    return code
 
 
 def old_file(root, store):

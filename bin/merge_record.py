@@ -98,9 +98,12 @@ def add(row):
         row = {"terminal": os.environ.get("HC_TERMINAL_ID", ""), "session": os.environ.get("CLAUDE_CODE_SESSION_ID", ""), **row}
     orchestrator_log._append([row], str(path()))
     if row.get("source") in ("gate", "stages", "waiver") and "from" not in row:
-        sent = send(row.get("repo") or "", 3)
-        why = f"{sent.why}. It is sent again with the next check and every night" if sent.why else \
-            "it looks like a key or names other work, so it never leaves" if row in sent.stay else ""
+        try:
+            sent = send(row.get("repo") or "", 3)
+            why = f"{sent.why}. It is sent again with the next check and every night" if sent.why else \
+                "it looks like a key or names other work, so it never leaves" if row in sent.stay else renamed(row.get("repo") or "")
+        except (Exception, SystemExit) as exc:  # the line is written: whoever called must not hear that it is not
+            why = f"{type(exc).__name__}: {' '.join(str(exc).split())[:200]}"
         if why:
             print(f"merge_record: recorded on this machine, but not in the config database: {why}. A merge elsewhere sees it only by asking this machine", file=sys.stderr)
     return row
@@ -134,20 +137,29 @@ def shared_by(repo):
     return out
 
 
+def renamed(repo):
+    """Why a result goes nowhere although the checkout it was made in is shared: it bears another name than the one the git origin gives."""
+    import monitoring_only
+    if shared_by(repo) or not shared_by(here := monitoring_only.origin_slug(os.getcwd()) or ""):
+        return ""
+    return f"it is about {repo}, which no shared folder holds, and this folder is {here}. If that is one repository under a new name, set the git origin to it"
+
+
 def send(repo, limit_s, dry=False):
     """Copies to the database what it lacks of this repository; the file stays as it is. `why` is "" when nothing is missing there. A line that is
     cut off, looks like a key, names other work or names no repository goes nowhere (`stay`, `nobody`): every merge still reads the file."""
     import config_db
     import record_sync as rs
-    said = SimpleNamespace(lines=0, had=0, lacks=0, stay=[], nobody=0, why="")
-    owners, where, until = shared_by(repo), database(repo), Until(limit_s)
-    if not owners:
-        return said
-    if not where or owners != {where[0]}:
-        said.why = f"its folder belongs to {', '.join(sorted(owners))} and its address to {where[0]}" if where else "no login for it on this machine"
-        return said
-    (profile, name, login), go = where, {}
+    said = SimpleNamespace(lines=0, had=0, lacks=0, stay=[], nobody=0, others=set(), why="")
+    until = Until(limit_s)
     try:
+        owners, where, go = shared_by(repo), database(repo), {}
+        if not owners:
+            return said
+        if not where or owners != {where[0]}:
+            said.why = f"its folder belongs to {', '.join(sorted(owners))} and its address to {where[0]}" if where else "no login for it on this machine"
+            return said
+        profile, name, login = where
         for line in rs.whole_lines(path()):
             row = rs.row_of(line)
             of = row.get("repo") if row else (re.search(r'"repo": ?"([^"]*)"', line) or ["", ""])[1]
@@ -158,6 +170,8 @@ def send(repo, limit_s, dry=False):
                     go[rs.made(line)] = line
                 else:
                     said.stay.append(row)
+            elif of.casefold() not in said.others and not shared_by(of):
+                said.others.add(of.casefold())
 
         def lacking():
             got = config_db.query(profile, login, f"""select json_build_object('takes', (select coalesce(bool_or(pg_get_constraintdef(oid) like '%{STORE}%'), false)
@@ -174,7 +188,7 @@ def send(repo, limit_s, dry=False):
             said.why = rs._send(lacks, STORE, profile, name, login, until.left(limit_s) or 0.1)[2]
             said.lacks = len(lacking())
         said.why = said.why or (f"{said.lacks} lines are missing there" if said.lacks else "")
-    except (config_db.Away, config_db.Refused, config_db.Wrong, OSError, ValueError, KeyError, TypeError) as exc:
+    except Exception as exc:  # the lines stand in the file, so nothing that breaks here may stop who wrote them
         said.why = f"{type(exc).__name__}: {' '.join(str(exc).split())[:200]}"
     return said
 
@@ -184,15 +198,17 @@ def send_folder(root, dry=False):
     import record_sync as rs
     try:
         repo = rs.known(str(Path(root).resolve()))[1]
+        owners = shared_by(repo)
     except (OSError, ValueError, KeyError):
-        repo = ""
-    if not shared_by(repo):
+        owners = set()
+    if not owners:
         print(f"receipts: this folder is not shared, so its results stand in {path()} alone")
         return int(dry)
     said = send(repo, 60, dry)
     print(f"receipts: {said.lines} lines for the database, {said.had} were there before, {said.lines - said.lacks} are there now"
           + (f"; {len(said.stay)} stay in the file alone: cut off, or they look like a key or name other work" if said.stay else "")
-          + (f"; {said.nobody} name no repository and stay in the file alone" if said.nobody else ""))
+          + (f"; {said.nobody} name no repository and stay in the file alone" if said.nobody else "")
+          + (f"; lines about {', '.join(sorted(said.others))} stay too: no shared folder has that name as its git origin" if said.others else ""))
     if said.why:
         print(f"receipts: not all there: {said.why}", file=sys.stderr)
     if not dry:
@@ -202,17 +218,17 @@ def send_folder(root, dry=False):
 
 
 def in_database(wanted, limit=5):
-    """({repository: what other machines recorded there for these commits}, {repository: why the database gave no answer}). Nothing for a repository whose
-    profile has no database here. A line under this machine's name that is not in its file is another machine's too: two may share a name."""
+    """({repository: what other machines recorded there for these commits}, {repository: why the database gave no answer}). Nothing for a repository
+    without a shared folder here. A machine at rest is not contacted, and what it recorded before counts. A line under this machine's name that is not in its file is another machine's too: two may share a name."""
     import config_db
     import record_sync as rs
     from concurrent.futures import ThreadPoolExecutor
 
     def read(repo):
-        heads = [head[:7] for _, head in wanted[repo] if re.fullmatch(r"[0-9a-f]{7,40}", head)]
-        if not heads or not (where := database(repo)):
-            return [], ""
         try:
+            heads = [head[:7] for _, head in wanted[repo] if re.fullmatch(r"[0-9a-f]{7,40}", head)]
+            if not heads or not shared_by(repo) or not (where := database(repo)):
+                return [], ""
             got = config_db.query(where[0], where[2], f"""select coalesce(json_agg(x), '[]') from (select r.machine, r.line from config.record r
                 where r.project = {config_db.literal(where[1])} and r.store = '{STORE}' and ({' or '.join(f"lower(r.line) like '%{head}%'" for head in heads)}) order by r.n) x;""", limit)
             mine = set(rs.whole_lines(path()))
@@ -467,7 +483,7 @@ def waive(a):
         return 2
     passed, open_ = judge(found, a.repo, a.pr, a.head)
     if passed or not open_:
-        print("merge_record: nothing to waive, " + ("it passes" if passed else "no check ran on this commit yet"), file=sys.stderr)
+        print("merge_record: nothing to waive, " + ("it passes by the records of the machines. A result that only the config database has ends with a newer check here" if passed else "no check ran on this commit yet"), file=sys.stderr)
         return 2
     wanted = [w.strip().casefold() for w in a.rows.split(",") if w.strip()]
     strange = [w for w in wanted if w not in [n.casefold() for n in names(open_)]]
@@ -656,7 +672,7 @@ def leave_note(repo, pr, head, order, note, unread, folders, alert=""):
     """One row merge-note, and one open row of the area that runs the checks, once for the same gaps. "commit", not "head": a note
     is no result. `alert`: what somebody must look at now; its open row is due at once. No failure in here holds the merge."""
     import obligations
-    row = {"event": "merge-note", "repo": repo, "pr": pr, "commit": head, "order": order, "open": short(note), "unread": unread, **({"alert": alert[:300]} if alert else {})}
+    row = {"event": "merge-note", "repo": repo, "pr": pr, "commit": head, "order": order, "open": short(note), "unread": unread, **({"alert": alert[:600]} if alert else {})}
     try:
         if any(all(r.get(k) == row.get(k) for k in ("repo", "pr", "commit", "open", "alert")) for r in events("merge-note")):
             return

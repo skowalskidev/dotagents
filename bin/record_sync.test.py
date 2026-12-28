@@ -1167,6 +1167,26 @@ class Sync(base.Real):
         self.result("two", at="03:00:00")
         self.assertEqual(self.merge("two", silent=True)[0], "", "the newest run of all machines decides")
 
+    def test_a_fail_of_a_machine_at_rest_counts_and_nobody_contacts_it(self):
+        self.passed_here()
+        self.result("one", "Money: missing", at="02:00:00")
+        with self.reading("two"), mock.patch.object(mr, "machines", return_value={"one": "he put it to rest"}), mock.patch.object(mr, "fetched") as asked, \
+                mock.patch.object(mr, "his_order", return_value=mr.SimpleNamespace(id="", waits="", doubt="")):
+            why = guard.held(f"gh pr merge 7 -R {self.repo()} --match-head-commit {HEAD}", str(self.tmp), [])
+        self.assertIn("Money: missing", "".join(why))
+        asked.assert_not_called()
+
+    def test_a_folder_is_on_also_when_the_database_takes_no_receipts_yet(self):
+        real = rs.db.query
+        for how in ("switched on", "on already"):
+            self.result("one", at="02:00:00")
+            with self.reading("one"), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as said, \
+                    mock.patch.object(rs.db, "query", side_effect=lambda profile, login, sql, *more: {"takes": False, "there": []} if "'takes'" in sql else real(profile, login, sql, *more)):
+                rs.share(self.sides["one"], how == "on already")
+                self.assertEqual(rs.main(["on", str(self.sides["one"])]), 0)
+                self.assertTrue(rs.is_shared(self.sides["one"]))
+            self.assertIn("does not take them yet: config_db_setup.py update", said.getvalue())
+
     def test_a_pass_of_a_machine_that_gives_no_answer_carries_no_merge(self):
         self.moved()
         self.result("one")
