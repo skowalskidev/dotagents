@@ -438,14 +438,14 @@ def new_step_until(row, note, why, now):
 
 def wait_dates(row, r):
     """Keep on `row` each date it was put off to, and set `quiet_until`, when it is overdue again. The outcome list's own rule decides:
-    that date, or earlier once it was put off three times or 14 days are over since its first deadline (list_date). A close starts anew."""
+    that date, or earlier once it was put off three times (the same date again counts once) or 14 days are over since its first deadline (list_date). A close starts anew."""
     row.pop('quiet_until', None)
     if r['t'] == 'close':
         row['held'] = [*row.get('held', []), dict(at=r['ts'], result='holds')]
     elif r.get('until'):
         import outcome_verification
         first = row.get('first_due') or row.get('due') or r['ts'] + DEFAULT_WITHIN_H * 3600
-        row['held'] = [*row.get('held', []), dict(at=r['ts'], result='parked')]
+        row['held'] = [*row.get('held', []), dict(at=r['ts'], result='parked', until=r['until'])]
         row['first_due'], row['quiet_until'] = first, outcome_verification.list_date(
             dict(state='pending', due_at=first, first_due_at=first, waiting=dict(until=r['until']), history=row['held']), float('inf'))
 
@@ -8450,6 +8450,10 @@ def main(argv):
         if put_off:
             items, notes = store_state(root)
             for row in [o for i in ids for o in ([x for x in items.values() if i in (x['id'], '#' + str(x.get('pr') or '-'))] or [{**notes.get(i, {}), 'id': i}])]:
+                if until and row.get('quiet_until'):
+                    with contextlib.suppress(Exception):  # the count is side work
+                        import orchestrator_log
+                        orchestrator_log.signal('put-off', early=row['quiet_until'] < min(until, (row.get('first_due') or _now()) + 14 * 86400) and len({h.get('until') for h in row.get('held', [])}) < 3)
                 if not until:
                     with contextlib.suppress(Exception):  # the count is side work
                         import orchestrator_log

@@ -473,7 +473,16 @@ def put_off(row):
     """(when this row was left without a reading, each time since its last reading or judged closing; when that was)"""
     last = max((n for n, h in enumerate(row['history'], 1) if is_reading(h) or h.get('result') in JUDGED), default=0)
     read = max([h['at'] for h in row['history'][:last][-1:]]+[h['at'] for c in row.get('criteria') or [] for h in c.get('checks') or []], default=0)
-    return [h['at'] for h in row['history'][last:] if h['at'] >= read and h.get('result') not in READINGS | OWN_NOTES], read
+    times, stands = [], 0
+    for h in row['history'][last:]:
+        if h['at'] < read or h.get('result') in READINGS | OWN_NOTES:
+            continue
+        until = h.get('until') or 0
+        if until and h['at'] < stands and until <= stands:
+            continue  # the same date again, or an earlier one, puts nothing off: 104 rows fell due when a new owner got them (28 Dec 2026)
+        times.append(h['at'])
+        stands = until or stands
+    return times, read
 
 
 def list_date(row, now):
