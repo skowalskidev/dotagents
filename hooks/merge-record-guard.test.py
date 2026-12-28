@@ -129,6 +129,15 @@ class TheDatabaseOnlyHolds(Case):
             self.assertIn("Money: missing", self.held())
         self.assertEqual(asked.call_count, 2)
 
+    def test_no_thread_for_the_other_machines_either_holds_and_names_them(self):
+        self.gate("Money: missing")
+        for database in (({}, {}), RuntimeError("x")):
+            with self.subTest(database=database), patch.object(mr, "in_database", side_effect=[database]), \
+                    patch.object(mr, "elsewhere", side_effect=RuntimeError("can't start new thread")):
+                self.assertIn("Money: missing", self.held())
+        with patch("threading.Thread.start", side_effect=RuntimeError("can't start new thread")), patch.object(mr, "machines", return_value={"far": ""}):
+            self.assertIn("the other machines (RuntimeError: can't start new thread)", self.held())
+
     def test_beside_a_record_that_knows_no_database_the_files_decide(self):
         self.gate("Money: missing")
         with patch.object(mr, "in_database"), patch.object(mr, "with_far"), patch.object(mr, "DATABASE"):

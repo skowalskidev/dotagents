@@ -34,6 +34,7 @@ answer is a decision then too, with a row `merge-record-late`. A record that can
 one he ordered; malformed hook input passes. A crash in here, a part that exits included, lets the merge through and leaves one row `merge-record-crash`, which the daily count (bin/ask_audit.py) names.
 """
 
+import contextlib
 import importlib.util
 import json
 import os
@@ -413,11 +414,12 @@ def everywhere(merge_record, look, limit):
         far, away = {}, dict.fromkeys(look, reason(exc))
     try:
         unread = merge_record.elsewhere(look, limit)
-    except RuntimeError:
-        if not asked:
-            raise
-        pool.shutdown()  # not threads enough for both: the machines alone, as without a database
-        unread = merge_record.elsewhere(look, limit)
+    except RuntimeError as exc:
+        unread = {repo: {"the other machines": reason(exc)} for repo in look}
+        if asked:
+            pool.shutdown()  # not threads enough for both: the machines alone, as without a database
+            with contextlib.suppress(RuntimeError):
+                unread = merge_record.elsewhere(look, limit)
     if asked:
         try:
             far, away = asked.result(limit + 1)

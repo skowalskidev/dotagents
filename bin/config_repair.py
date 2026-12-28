@@ -87,6 +87,14 @@ def log(**row):
         out.write(json.dumps({"at": now(), **row}, ensure_ascii=False) + "\n")
 
 
+def waits(why):
+    """The hourly run throws its answer away, so why nothing started stood nowhere (28 Dec 2026: the machine was full). Numbers change
+    each hour, so the same reason stands once until something else happens."""
+    last = next(reversed(runs(WATCH_D)), {})
+    if last.get("what") != "waits" or re.sub(r"[\d.]+", "#", last["why"]) != re.sub(r"[\d.]+", "#", why[:300]):
+        log(what="waits", why=why[:300])
+
+
 def runs(days):
     try:
         rows = [json.loads(x) for x in (state() / "runs.jsonl").read_text(encoding="utf-8").splitlines() if x.strip()]
@@ -303,11 +311,14 @@ def work(dry=False, start=start_agent):
     if why or dry:
         if why.startswith("watching") and not dry and first["title"] not in would_start():
             log(what="would start", key=first["title"])
+        elif why and not dry and not why.startswith("watching"):
+            waits(why)
         return f"{len(waiting)} faults wait, first {first['title']}: {why or 'may start'}"
     import config_rooms
     login, home = pays[first["id"]][0]
     code, got = config_rooms.take("claude", area=AREA, lease="1 hour", cwd=str(BIN.parent), ident=first["id"], home=home)
     if code:
+        waits(str(got.get("why") or got))
         return f"{len(waiting)} faults wait: {got.get('why') or got}"
     task = got["task"]
     folder = state() / "runs" / f"{time.strftime('%Y%m%dT%H%M%S')}-{slug(task['title'])[:40]}-{task['attempt']}"

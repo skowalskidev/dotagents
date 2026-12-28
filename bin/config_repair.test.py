@@ -163,6 +163,22 @@ class Queue(Case):
             self.assertIn("repaired", cr.work(start=self.agent("repaired")))
             self.assertEqual(self.homes[-1], "", "the config's own login comes first as soon as it may")
 
+    def test_why_nothing_started_is_written_once_per_reason(self):
+        import config_rooms
+        cr.write("begun", T0 - 30 * cr.DAY)
+        cr.fault("a", "mac: b")
+        said = lambda: [r["why"] for r in cr.runs(7) if r["what"] == "waits"]
+        for why in ("load 1.68 exceeds 1.5", "load 2.31 exceeds 1.5", "no login is free"):
+            with mock.patch.object(config_rooms, "take", return_value=(3, {"why": why})):
+                self.assertIn(why, cr.work(start=self.agent("repaired")))
+        self.assertEqual(said(), ["load 1.68 exceeds 1.5", "no login is free"])
+        with mock.patch.object(cr, "meter", return_value=("7d is at 95 %", 95)):
+            cr.work(dry=True, start=self.agent("repaired"))
+            self.assertEqual(len(said()), 2, "a look writes nothing")
+            cr.work(start=self.agent("repaired"))
+        self.assertIn("7d is at 95 %", said()[-1])
+        self.assertEqual(self.started, [])
+
     def test_nothing_starts_at_the_stop_over_its_share_or_away_from_home(self):
         import config_home
         cr.write("begun", T0 - 30 * cr.DAY)
