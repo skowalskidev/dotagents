@@ -469,6 +469,39 @@ class Wiring(unittest.TestCase):
             rows = log.read_text().splitlines() if log.exists() else []
             self.assertEqual([r for r in rows if json.loads(r)["outcome"] == "error"], [], "a guard crashed")
 
+    def test_a_monitor_command_is_judged_like_a_bash_call(self):
+        """29 Dec 2026: every guard asked for the tool name Bash, so a Monitor ran `pkill` and printed a token unjudged."""
+        with tempfile.TemporaryDirectory() as home:
+            env = {k: v for k, v in os.environ.items() if k != "AGENT_ALLOW_PATTERN_KILL"}
+            env.update(HOME=home, CLAUDE_HAIKU_JUDGE="off")
+
+            def said(tool, given):
+                payload = dict(session_id="s", hook_event_name="PreToolUse", tool_name=tool, tool_input=given, cwd=home,
+                               transcript_path="/nonexistent")
+                done = subprocess.run([str(HERE / "bash-guards.sh")], input=json.dumps(payload), text=True, env=env, cwd=home,
+                                      capture_output=True, timeout=60)
+                self.assertEqual((done.returncode, done.stderr), (0, ""))
+                return json.loads(done.stdout or "{}").get("hookSpecificOutput", {})
+
+            def monitor(command):
+                return said("Monitor", dict(command=command, description="d", timeout_ms=60000))
+
+            for apart in (False, True):  # the runner, then each guard as its own program
+                if apart:
+                    (Path(home) / ".config/agents").mkdir(parents=True, exist_ok=True)
+                    (Path(home) / ".config/agents/bash-guards-apart").touch()
+                for command in ("pkill node", "gh auth token", "hc keys $T enter"):
+                    for answer in (said("Bash", {"command": command}), monitor(command)):
+                        self.assertEqual(answer.get("permissionDecision"), "deny", (apart, command))
+                for command in ("until grep -q ready app.log; do sleep 10; done; echo ready",
+                                'tail -f app.log | grep --line-buffered -E "ERROR|Traceback"'):
+                    self.assertEqual(monitor(command), {}, (apart, command))
+                self.assertIn("updatedInput", said("Bash", {"command": "pgrep -fl node"}), apart)
+                rewritten = monitor("pgrep -fl node")  # the host would run the command as written
+                self.assertEqual((rewritten.get("permissionDecision"), "updatedInput" in rewritten), ("deny", False), apart)
+                self.assertIn("Bash tool", rewritten["permissionDecisionReason"])
+                self.assertEqual(said("Monitor", dict(ws={"url": "wss://example.com"}, description="d", timeout_ms=60000)), {})
+
     def test_a_reader_of_the_wiring_sees_each_guard(self):
         hooks = json.loads((HERE.parent / "settings.json").read_text())["hooks"]
         seen = [h["command"] for g in config_events.expand(hooks, HERE.parent)["PreToolUse"] if g["matcher"] == "Bash"

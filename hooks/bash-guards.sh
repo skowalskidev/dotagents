@@ -12,6 +12,37 @@ when="${1:-before}" list=bash_guards apart=bash-guards-apart event=PreToolUse ma
 [ "$when" != after ] || { list=bash_after apart=bash-after-apart event=PostToolUse mark=@PostToolUse; }
 root="$(cd "$(dirname "$0")/.." && pwd)"
 input="$(cat)"
+# A Monitor command runs in the shell too, and the host starts this hook for it: the guards read it as a Bash call. Done
+# here, so the runner and the old way both get it. The host drops a rewrite of such a call, so a rewrite is a refusal.
+case "$input" in *'"Monitor"'*)
+  as_bash="$(printf '%s' "$input" | python3 -c '
+import json, sys
+call = json.load(sys.stdin)
+given = call.get("tool_input") or {}
+if call.get("tool_name") != "Monitor" or not isinstance(given.get("command"), str):
+    sys.exit(1)
+call.update(tool_name="Bash", tool_input=dict(given, run_in_background=True, timeout=given.get("timeout_ms")))
+print(json.dumps(call))
+' 2>/dev/null)" && {
+    answer="$(printf '%s' "$as_bash" | /bin/bash "$0" "$when")"; rc=$?
+    [ -z "$answer" ] || printf '%s' "$answer" | python3 -c '
+import json, sys
+text = sys.stdin.read()
+try:
+    said = json.loads(text)
+    out = said["hookSpecificOutput"]
+    del out["updatedInput"]
+except (ValueError, KeyError, TypeError):
+    print(text)
+    sys.exit()
+out.pop("additionalContext", None)
+out.update(permissionDecision="deny", permissionDecisionReason="A guard rewrites this command, and a Monitor command cannot be "
+           "rewritten: run it with the Bash tool. " + out.get("permissionDecisionReason", ""))
+print(json.dumps(said))
+'
+    exit $rc
+  } ;;
+esac
 why="switched by hand"
 if [ ! -e "$HOME/.config/agents/$apart" ]; then
   out="$(printf '%s' "$input" | "$root/hooks/bash-guards.py" "$when")"
