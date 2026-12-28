@@ -813,6 +813,8 @@ def set_condition(quote, number):
     said = " ".join(" and ".join(_typed().order_conditions(text)).split())
     if (not said or said.lower().startswith("if not")) and (proof := _typed().check_beside(text)):
         return " ".join(proof.split())
+    if re.fullmatch(r"(?:make sure|ensure)(?: that)?(?: to| you)?", said, re.I) and (whole := re.search(r"\b(?:make sure|ensure)\b[^.!?\n]*", quote, re.I)):
+        return " ".join(whole[0].split())  # what he wants told is cut out above; alone it says nothing to its reader
     cut = MERGE_TAIL.sub("", said)
     return cut if len(cut.split()) > 2 and not re.search(r"\b(?:the|a|an|this|that|to)$", cut, re.I) else said
 
