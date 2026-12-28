@@ -37,6 +37,7 @@ GOOD = {  # check: (an answer with nothing wrong, one with something wrong, its 
     "parts": ({"parts": {}, "scannedAt": NOW - 60}, {"parts": {"mcp:x": {"why": "CLOSED"}}, "scannedAt": NOW - 60}, ["mcp:x"]),
     "leftovers": ("parts without an owner or movement: 0\n", "one | part\nparts without an owner or movement: 1\n", ["leftovers"]),
     "timers": ({"state": "running", "why": "started"}, {"state": "stopped", "why": "inactive"}, ["cleanup-timer"]),
+    "test-programs": ({"stopped": [], "kept": {}}, {"stopped": ["would stop pgid 7 bash in /tmp/reaper-test-x"], "kept": {}}, ["test-programs"]),
     "stale-tasks": ({"ts": 1, "items": []}, {"ts": 1, "items": [{"task": "b1", "sid": "s", "age_min": 90}]}, ["b1"]),
     "night-run": ({"lastSuccess": "2026-12-25T01:04:22Z", "pending": 3, "slo": {"pending": 50, "lagDays": 2}, "lag": {"lagDays": 0.5}, "installed": True,
                    "databaseRound": {"at": NOW - 3600, "failed": []}},
@@ -401,14 +402,74 @@ class ListedCommands(Case):
                              {"bin/helper.py": "in each chat, by a hook", "bin/deeper.py": "in each chat, by a hook"})
             self.assertEqual(cc.unstarted(), [("alone", f"nothing starts what {alone[:8]} brought")])
 
+    def test_more_than_twenty_of_one_part_for_ten_minutes_open_a_row_at_once(self):
+        """28 Dec 2026: 226 record passes stood in line for hours and a person saw it first."""
+        line = lambda age, part: f"   {age} /opt/x/Python /Users/a/.agents/{part} run home --token abc"  # noqa: E731
+        old, wt = [line(a, "bin/item_sync.py") for a in ["10:00", "01:00:00", "3-04:00:00"] * 7], ".claude/worktrees/w/bin/item_sync.py"
+        for text, found in ((old, ["bin/item_sync.py"]), (old[:20], []), (old[:20] + [line("09:59", "bin/item_sync.py")] * 9, []), (old[:20] + [line("10:00", wt)], ["bin/item_sync.py"]),
+                            (old[:20] + [line("10:00", "bin/other.py")], []), (["10:00 /Users/a/dev/shop/bin/item_sync.py"] * 30, []),
+                            (["10:00 python3 -W ignore bin/item_sync.py run"] * 21, ["bin/item_sync.py"]), (["10:00 python3 bin/no_part_of_ours.py"] * 30, []),
+                            (["10:00 bash /Users/a/.agents/hooks/x.sh"] * 21, ["hooks/x.sh"]), (["10:00 bash -euo pipefail /Users/a/.agents/hooks/x.sh"] * 21, ["hooks/x.sh"]),
+                            (["10:00 bash -lc /Users/a/.agents/hooks/x.sh"] * 30, []),
+                            (["10:00 claude look at ~/.agents/bin/item_sync.py run"] * 30, []), (["10:00 /bin/sh -c python3 /Users/a/.agents/bin/item_sync.py run"] * 30, []),
+                            (["10:00 tail -f /Users/a/.agents/bin/item_sync.py"] * 30, [])):
+            got = cc.pile_up("\n".join(text))
+            self.assertEqual([key for key, _ in got], found, text[-1])
+            self.assertNotIn("abc", str(got), "nothing else of a command line is kept")
+        with self.assertRaises(cc.Unknown):
+            cc.pile_up("ps: no answer")
+        with self.assertRaises(cc.Unknown):
+            cc.test_programs(json.dumps({"skipped": "no process list"}))
+        import obligations
+        self.answers(programs=("red", cc.pile_up("\n".join(old)), ""), disk=("red", [("space", "1% free")], ""))
+        rows = [c.args[1] for c in obligations.store_add.call_args_list]
+        self.assertEqual([(r["id"].startswith("check-programs-"), r["owner"]) for r in rows], [(True, "config")], "the disk waits for its second reading")
+        self.assertIn("bin/item_sync.py runs 21 times", rows[0]["item"])
+        obligations.store_add.reset_mock()
+        self.answers(file_watcher=("red", [("restart", "restart due")], ""))
+        self.assertEqual([c.args[1]["owner"] for c in obligations.store_add.call_args_list], ["config"], "at the first reading")
+
+    def test_the_hourly_row_counts_piles_only_when_both_were_read(self):
+        import contextlib
+        import io
+        import orchestrator_log
+        def row(**states):
+            checks = {n.replace("_", "-"): {"state": s, "found": f} for n, (s, f) in states.items()}
+            with mock.patch.object(cc, "run", return_value={"checks": checks}), mock.patch.object(orchestrator_log, "signal") as told, contextlib.redirect_stdout(io.StringIO()):
+                cc.main(["run", "--json"])
+            return told.call_args.kwargs.get("piles")
+        two = {"a": "x", "b": "y"}
+        self.assertEqual(row(programs=("red", two), test_programs=("red", {"c": "z"}), disk=("red", two)), 3)
+        self.assertEqual(row(programs=("ok", {}), test_programs=("ok", {}), disk=("red", two)), 0)
+        self.assertIsNone(row(programs=("unknown", {}), test_programs=("ok", {})))
+
+    def test_a_stuck_file_watcher_of_the_mac_says_that_a_restart_is_due(self):
+        """28 Dec 2026: it took a whole core and 2.3 GB, for days, and nothing was changing on the disk."""
+        def read(minute, used, mb=60):
+            with mock.patch.dict(os.environ, AGENT_CHECKS_NOW=str(NOW + minute * 60)), mock.patch.object(cc.sys, "platform", "darwin"):
+                return [t for _, t in cc.file_watcher(f"  900 0:01.00 /sbin/launchd\n{mb * 1024} {used} /System/Library/Support/fseventsd\n")]
+        self.assertEqual(read(0, "2243:26.00"), [], "one reading says nothing about its speed")
+        self.assertEqual(read(60, "2272:00.00"), [], "28 of 60 minutes")
+        self.assertIn("restart due: fseventsd takes 100% of a core", read(120, "2332:00.00")[0])
+        self.assertEqual(len(read(125, "2332:01.00")), 1, "a look five minutes later goes by the last long one")
+        self.assertEqual(read(180, "0:20.00"), [], "it started anew")
+        self.assertIn("2.3 GB of memory", read(240, "0:30.00", 2355)[0])
+        self.assertEqual(read(2000, "0:40.00"), [])
+        self.assertEqual(read(300, "1:00.00"), [], "the clock was set back")
+        self.assertEqual(len(read(360, "61:00.00")), 1, "and it sees again an hour later")
+        with mock.patch.object(cc.sys, "platform", "darwin"), self.assertRaises(cc.Unknown):
+            cc.file_watcher("900 0:01.00 /sbin/launchd\n")
+        with mock.patch.object(cc.sys, "platform", "linux"), self.assertRaises(cc.Skip):
+            cc.file_watcher("")
+
     def test_it_can_start_these_commands_and_no_other(self):
         self.assertEqual({n: (c[1] or [None])[:2] for n, c in cc.CHECKS.items()}, {
-            "parts": ["config_health.py", "open"], "stale-tasks": ["supervisor.py", "kpi"], "disk": [None],
+            "parts": ["config_health.py", "open"], "stale-tasks": ["supervisor.py", "kpi"], "disk": [None], "programs": [None], "file-watcher": [None], "test-programs": ["session-reaper.py", "orphan-tests"],
             "timers": ["session-reaper.py", "timer-state"],
             "current": ["settings_split.py", "version"], "leftovers": ["obligations.py", "dropped"], "roles": [None], "starts": [None], "far": [None], "agents": [None], "node": [None], "memories": [None], "night-run": ["nightly_learning.py", "status"],
             "outcomes": ["outcome_verification.py", "due"], "machines": ["machine_health.py", "status"],
             "landing": ["config_land_queue.py", "waiting"], "logins": ["login_ends.py", "list"], "database": ["config_db_setup.py", "check"], "refused": [None], "failed": [None], "keys": [None], "file-rows": [None]})
-        self.assertEqual({tuple(c) for _, _, c, _ in cc.REPAIRS}, {("config_db_setup.py", "update"), ("settings_split.py", "activate"), ("nightly_learning.py", "again"),
+        self.assertEqual({tuple(c) for _, _, c, _ in cc.REPAIRS}, {("config_db_setup.py", "update"), ("settings_split.py", "activate"), ("nightly_learning.py", "again"), ("session-reaper.py", "orphan-tests"),
                                                                     ("config_health.py", "scan")})
 
     @unittest.skipUnless(sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").exists(), "needs macOS sandbox-exec")

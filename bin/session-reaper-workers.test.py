@@ -1098,6 +1098,98 @@ class OrphanServers(unittest.TestCase):
 
 
 
+class OrphanTests(unittest.TestCase):
+    """What a killed test of the config left running: on 28 Dec 2026 five loops, 6 to 20 days old, on a Mac at load 330."""
+    F = os.path.join(os.path.realpath("/tmp"), "agent-setups-test-ab12cd34/work space")
+
+    def decide(self, cwds=None, lease=(), age_h=5.0, child_s=1, previews=(), **over):
+        rows = {1: dict(pid=1, ppid=0, pgid=1, tpgid=-1, name="launchd"), 100: dict(pid=100, ppid=1, pgid=100, tpgid=-1, name="bash"),
+                101: dict(pid=101, ppid=100, pgid=100, tpgid=-1, name="sleep"), 900: dict(pid=900, ppid=1, pgid=900, tpgid=-1, name="bash")}
+        for pid, fields in over.items():
+            rows[int(pid[1:])].update(fields)
+        return r.orphan_test_groups(rows, {100: self.F, 101: self.F, 900: "/home/u"} if cwds is None else cwds, set(lease), {100: age_h * 3600, 101: child_s}, set(previews))
+
+    def test_only_an_adopted_old_group_in_a_test_folder_ends(self):
+        self.assertEqual([g["members"] for g in self.decide()[0]], [[100, 101]])
+        self.assertEqual([g["members"] for g in self.decide({100: self.F + " (deleted)", 101: self.F + " (deleted)"})[0]], [[100, 101]], "as Linux names a deleted folder")
+        self.assertEqual([g["members"] for g in self.decide({100: self.F})[0]], [[100, 101]], "its child ended before its folder was read")
+        self.assertEqual([g["members"] for g in self.decide({100: self.F, 101: self.F, 102: self.F})[0]], [[100, 101]], "its next child was born between the two readings")
+        two = self.F.replace("ab12cd34", "x_y2z3w4")
+        self.assertEqual([g["members"] for g in self.decide({100: self.F, 101: self.F, 900: two}, p900=dict(pgid=100, name="bash"))[0]], [], "900 is too young")
+        self.assertEqual([g["members"] for g in self.decide({100: self.F, 101: two})[0]], [[100, 101]], "one run, two test folders")
+        self.assertIn("another program", self.decide({100: self.F, 101: self.F, 900: self.F}, p900=dict(ppid=777))[1][100])
+        self.assertIn("lease", self.decide(lease={101})[1][100])
+        self.assertIn("terminal", self.decide(p100=dict(tpgid=100))[1][100])
+        self.assertIn("younger", self.decide(age_h=3.9)[1][100])
+        self.assertIn("phone preview", self.decide(previews={101})[1][100])
+        self.assertIn("unread", self.decide({100: self.F}, child_s=61)[1][100], "a child that lives, and nobody knows where")
+        self.assertIn("started by it", self.decide(p900=dict(ppid=101))[1][100], "a terminal server and its pane elsewhere")
+        with patch.object(r.os, "getpgrp", return_value=100):
+            self.assertEqual(self.decide(), ([], {}), "its own group")
+        for name, got in (("its parent lives", self.decide(p100=dict(ppid=777))), ("an agent", self.decide(p101=dict(name="claude"))),
+                          ("one member stands elsewhere", self.decide({100: self.F, 101: "/home/u"})), ("its own folder cannot be read", self.decide({101: self.F}))):
+            self.assertEqual(got, ([], {}), name)
+
+    def test_who_stays_protects_its_helper_and_the_helpers_of_that(self):
+        """Three groups: the first holds a lease, the second works in its folder and in the third's."""
+        two = self.F.replace("ab12cd34", "x_y2z3w4")
+        rows = {1: dict(pid=1, ppid=0, pgid=1, tpgid=-1, name="launchd"), **{n: dict(pid=n, ppid=1, pgid=g, tpgid=-1, name="bash") for n, g in ((300, 300), (200, 200), (201, 200), (100, 100))}}
+        cwds, ages = {100: self.F, 200: self.F, 201: two, 300: two}, dict.fromkeys(rows, 5 * 3600)
+        self.assertEqual(len(r.orphan_test_groups(rows, cwds, set(), ages)[0]), 3)
+        stop, kept = r.orphan_test_groups(rows, cwds, {100}, ages)
+        self.assertEqual((stop, sorted(kept)), ([], [100, 200, 300]))
+
+    def test_only_folders_the_configs_tests_make_count(self):
+        base = os.path.realpath("/tmp")
+        for name, counts in (("cfgsuite-1wg7kd1t", True), ("reaper-test-x1b2c3d4", True), ("atomic-file-test.Ab3xYz", True), ("reaper-test-x1", False), ("rdr-shop-test-server.r1", False), ("shop-test-ab12cd34", False), ("flow-test-server", False), ("flow-test-k3x9qa", True), ("claude-501", False), ("tmpab12cd34", False), ("contest-x", False), ("shop", False)):
+            self.assertEqual(r.test_folder_of(f"{base}/{name}/deep"), f"{base}/{name}" if counts else "", name)
+        self.assertEqual(r.test_folder_of(base), "")
+        self.assertEqual(r.test_folder_of("/home/u/reaper-test-x1b2c3d4"), "")
+
+    def test_what_a_killed_runner_left_is_gone_and_a_living_ones_stays(self):
+        import session_park
+        import shutil
+        import signal
+        runner = "import subprocess, sys, time\nprint(subprocess.Popen(['bash', '-c', 'while :; do sleep 0.2; done'], start_new_session=True).pid, flush=True)\ntime.sleep(60)"
+        made = []
+        for kill in (True, False):
+            folder = os.path.join(tempfile.gettempdir(), f"reaper-test-{os.getpid() * 10 % 10 ** 7 + kill:08d}")
+            os.mkdir(folder)
+            process = subprocess.Popen([sys.executable, "-c", runner], cwd=folder, stdout=subprocess.PIPE, text=True)
+            loop = int(process.stdout.readline())
+            made.append((process, loop))
+            self.addCleanup(process.stdout.close)
+            self.addCleanup(process.wait)
+            self.addCleanup(process.kill)
+            self.addCleanup(lambda pid=loop: self.end(pid))
+            if kill:
+                process.send_signal(signal.SIGKILL)
+                process.wait()
+                shutil.rmtree(folder)
+            else:
+                self.addCleanup(shutil.rmtree, folder, True)
+        (_, left), (_, living) = made
+        with patch.object(r, "program_ages", return_value={left: 5 * 3600, living: 5 * 3600}), patch.object(session_park, "capacity_holds", return_value=(set(), set())):
+            out = r.orphan_tests(False)
+        self.assertEqual(len(out.get("stopped", [])), 1, out)
+        self.assertEqual((self.lives(left), self.lives(living)), (False, True))
+
+    def lives(self, pid):
+        return subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()[:1] not in ("", "Z")
+
+    def end(self, pid):
+        import contextlib
+        import signal
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(pid, signal.SIGKILL)
+
+    def test_the_age_of_a_program_is_read_in_every_form(self):
+        from types import SimpleNamespace
+        with patch.object(r.subprocess, "run", return_value=SimpleNamespace(stdout="  7 01:05\n 8 02:00:01\n 9 19-13:00:00\n")):
+            self.assertEqual(r.program_ages(), {7: 65, 8: 7201, 9: 19 * 86400 + 13 * 3600})
+        self.assertIn(os.getpid(), r.program_ages())
+
+
 class FixtureRepos(unittest.TestCase):
     """A test's temp repo never reaches this machine's live terminals (2026-12-21: a config-suite PRDone kick on a
     temp repo ended a real login tab, and the nightly tick swept leftover suite repos)."""

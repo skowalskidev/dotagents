@@ -93,6 +93,7 @@ import argparse
 import contextlib
 import fcntl
 import filecmp
+import functools
 import datetime
 import hashlib
 import importlib.util
@@ -2367,6 +2368,102 @@ def orphan_servers(root: str, dry: bool) -> dict:
     return stop_groups(stop, kept, dry)
 
 
+TEST_OVER_H = 4.0  # a landing suite with its retry and its waiting takes 2.5 h at most
+
+
+def program_ages():
+    """{pid: seconds since it started} of this user's programs; {} when ps gives no answer."""
+    try:
+        text = subprocess.run(["ps", "-u", str(os.getuid()), "-o", "pid=,etime="], capture_output=True, text=True, timeout=20).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    out = {}
+    for pid, age in (line.split() for line in text.splitlines() if len(line.split()) == 2):
+        days, _, clock = age.rpartition("-")
+        parts = [int(x) for x in clock.split(":")]
+        out[int(pid)] = int(days or 0) * 86400 + sum(n * 60 ** i for i, n in enumerate(reversed(parts)))
+    return out
+
+
+@functools.cache
+def test_folder_name():
+    """Matches exactly the folder names our own test files make: a prefix one of them names, then the random end of mkdtemp (8 characters) or
+    mktemp (6). One of small letters only may be a word, as in flow-test-server, so it doesn't count: 1 random end in 16 looks like that."""
+    import state_retention
+    ours = sorted(p for p in state_retention.temp_prefixes() if "test" in p or p == "cfgsuite-")
+    return re.compile(f"(?:{'|'.join(map(re.escape, ours))})[.-]?(?![a-z]+$)(?:\\w{{6}}|\\w{{8}})")
+
+
+def test_folder_of(cwd: str) -> str:
+    """The folder of a config test this path lies in, "" for any other path. A deleted one counts too."""
+    path = Path(cwd.removesuffix(" (deleted)"))  # Linux says so behind the name
+    for base in (Path(os.path.realpath(d)) for d in (tempfile.gettempdir(), "/tmp")):
+        if path.is_relative_to(base) and path != base and test_folder_name().fullmatch(first := path.relative_to(base).parts[0]):
+            return str(base / first)
+    return ""
+
+
+def orphan_test_groups(procs: dict, cwds: dict, lease_pids: set, ages: dict, previews=frozenset()) -> tuple:
+    """Pure decision, like orphan_server_groups: a group whose run is over. Every top process was adopted (whoever started the test is gone), is older
+    than TEST_OVER_H and stands in a folder of a config test; no member stands elsewhere, and no program that stays works in those folders.
+    What a top one starts may be a second old, or gone before its folder is read: a loop has a new `sleep` at each look."""
+    groups, left, kept = {}, {}, {}
+    for p in procs.values():
+        groups.setdefault(p["pgid"], []).append(p)
+    for pgid, members in groups.items():
+        pids = {p["pid"] for p in members}
+        tops = [p for p in members if p["ppid"] not in pids]
+        homes = {test_folder_of(cwds.get(p["pid"], "")) for p in tops} | {test_folder_of(cwds[pid]) for pid in pids if pid in cwds}
+        if pgid == os.getpgrp() or "" in homes or any(p["name"].lstrip("-") in AGENT_NAMES for p in members) \
+                or not tops or not all(p["ppid"] == 1 or (procs.get(p["ppid"]) or {}).get("name") in INIT_NAMES for p in tops):
+            continue
+        folder = " and ".join(sorted(homes))
+        if pids & lease_pids or any(p["tpgid"] == pgid for p in members):
+            kept[pgid] = f"{folder}: holds a lease or a terminal"
+        elif pids & previews:
+            kept[pgid] = f"{folder}: a phone preview"
+        elif any(ages.get(p["pid"], 0) < TEST_OVER_H * 3600 for p in tops):
+            kept[pgid] = f"{folder}: younger than {TEST_OVER_H:g} h, or its age is unread"
+        elif any(pid not in cwds and ages.get(pid, 0) >= 60 for pid in pids):  # one that ended since has no age any more
+            kept[pgid] = f"{folder}: the folder of one of its programs is unread"
+        elif any(p["ppid"] in pids and p["pgid"] != pgid for p in procs.values()):
+            kept[pgid] = f"{folder}: another program was started by it"
+        else:
+            left[pgid] = (members, pids, homes, folder)
+    while True:  # who stays protects the folder it works in, so one that stays can make the next one stay
+        going = {pid for _, pids, _, _ in left.values() for pid in pids}
+        # One that started after the process list was read is a child of a loop: whoever else works there stands in the list.
+        used = {test_folder_of(cwd) for pid, cwd in cwds.items() if pid in procs and pid not in going}
+        stays = [pgid for pgid, (_, _, homes, _) in left.items() if homes & used]
+        if not stays:
+            break
+        for pgid in stays:
+            kept[pgid] = f"{left.pop(pgid)[3]}: another program works in it"
+    return [{"pgid": pgid, "worktree": folder, "members": sorted(pids), "names": sorted({p["name"] for p in members})}
+            for pgid, (members, pids, _, folder) in left.items()], kept
+
+
+def orphan_tests(dry: bool) -> dict:
+    """End what a killed test of the config left running (28 Dec 2026: five loops, 6 to 20 days old, their folders long gone)."""
+    import session_park
+    import supervisor
+    procs, cwds, ages = supervisor.ps_table(), pid_cwds(), program_ages()
+    if not procs or cwds is None or not ages:
+        return {"skipped": "process, folder or age list unavailable"}
+    try:
+        lease_pids, _ = session_park.capacity_holds()
+    except Exception as e:  # noqa: BLE001 - unreadable capacity state stops nothing
+        return {"skipped": f"capacity state unreadable: {type(e).__name__}"}
+    stop, kept = orphan_test_groups(procs, cwds, lease_pids, ages)
+    if stop:
+        import ended_sessions
+        ports, phones = ended_sessions.listening(), ended_sessions.phone_ports()
+        if ports is None or phones is None:
+            return {"skipped": "port or preview list unavailable"}
+        stop, kept = orphan_test_groups(procs, cwds, lease_pids, ages, {pid for pid, held in ports.items() if held & phones})
+    return stop_groups(stop, kept, dry)
+
+
 def stop_groups(stop: list, kept: dict, dry: bool, grace_s: float = 10.0) -> dict:
     """Stop each process group a decision above chose, unless it changed since; {stopped, kept}."""
     import supervisor
@@ -3080,6 +3177,8 @@ def main(argv=None) -> int:
     k.add_argument("--pr", default="0")
     for name in ("timer-units", "timer-state", "install-timer", "uninstall-timer"):
         sub.add_parser(name)
+    o = sub.add_parser("orphan-tests")
+    o.add_argument("--dry-run", action="store_true")
     s = sub.add_parser("sweep")
     s.add_argument("--repo", required=True)
     s.add_argument("--exclude", action="append", default=[])
@@ -3093,11 +3192,17 @@ def main(argv=None) -> int:
     if a.cmd == "unclear":
         print(unclear_text(time.time()))
         return 0
-    if a.cmd in ("run", "ended", "tick", "sweep") and not getattr(a, "dry_run", False) and ruled_out_here():
+    if a.cmd in ("run", "ended", "tick", "sweep", "orphan-tests") and not getattr(a, "dry_run", False) and ruled_out_here():
         log({"event": getattr(a, "event", "") or a.cmd, "repo": "", "cleanup": "skipped: ruled out"})
         return 0
     if a.cmd == "kick":
         kick(a.repo, a.pr)
+        return 0
+    if a.cmd == "orphan-tests":
+        out = orphan_tests(a.dry_run)
+        if not a.dry_run and (out.get("stopped") or out.get("skipped")):
+            log({"event": a.cmd, "repo": "", "orphan_tests": out})
+        print(json.dumps(out))
         return 0
     if a.cmd == "timer-units":
         print("\n".join(f"# {n}\n{t}" for n, t in timer_units().items()), end="")

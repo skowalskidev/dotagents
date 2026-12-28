@@ -358,6 +358,82 @@ def disk():
     return [("space", f"{free:.0%} of the disk is free, the floor is {FLOOR:.0%}")] if free < FLOOR else []
 
 
+def test_programs(text):
+    row = data(text, dict)
+    if row.get("skipped"):
+        raise Unknown(row["skipped"])
+    stopped, _ = need(row, "stopped", "kept")
+    return [("test-programs", f"{len(stopped)} programs live on though their test is over: {'; '.join(x.removeprefix('would stop ') for x in stopped[:3])}"[:300])] if stopped else []
+
+
+MANY, MANY_MIN = 20, 10
+AT_ONCE = {"programs", "file-watcher"}  # its finding stands for minutes already, so no second hourly reading is waited for
+OURS = re.compile(r"(?:.*/\.agents/(?:.*/)?|(?:\./)?)((?:bin|hooks)/[\w.-]+\.(?:py|sh|mjs))")
+READS_A_SCRIPT = re.compile(r"-?(?:python[\d.]*|bash|sh|zsh|node)", re.I)
+
+
+def our_part(command):
+    """The part of the config this program IS ("bin/x.py"), "" for any other. A chat, a shell or a `tail` that only names one is another program."""
+    words = command.split()
+    if words and READS_A_SCRIPT.fullmatch(reader := words[0].rsplit("/", 1)[-1]):
+        words, code = words[1:], ("-e", "-p", "--eval", "--print") if reader == "node" else ("-c", "-m")
+        while words and words[0].startswith("-"):
+            if words[0] in code or reader != "node" and re.fullmatch(r"-\w*c", words[0]):  # the code itself, or a module
+                return ""
+            words = words[2 if words[0] in ("-W", "-X", "-r") or re.fullmatch(r"-\w*o", words[0]) else 1:]
+    part = OURS.fullmatch(words[0]) if words else None
+    return part[1] if part and ("/.agents/" in words[0] or (BIN.parent / part[1]).exists()) else ""
+
+
+def pile_up(text=None):
+    """One part of the config that runs more than MANY times, each for MANY_MIN minutes at least: they wait for each other and never end. 28 Dec 2026:
+    226 record passes stood in line for hours, and a person saw it before any check did. Of a command line only the part's own name is kept."""
+    if text is None:
+        text = subprocess.run(["ps", "-u", str(os.getuid()), "-ww", "-o", "etime=,command="], capture_output=True, text=True, timeout=EACH_S, check=True).stdout
+    count, read = {}, 0
+    for line in text.splitlines():
+        age, _, command = line.strip().partition(" ")
+        if not re.fullmatch(r"(\d+-)?(\d+:)?\d+:\d+", age):
+            continue
+        read += 1
+        part = our_part(command)
+        if part and ("-" in age or age.count(":") == 2 or int(age.split(":")[0]) >= MANY_MIN):
+            count[part] = count.get(part, 0) + 1
+    if not read:
+        raise Unknown("no program could be read")
+    return [(name, f"{name} runs {n} times, each for over {MANY_MIN} minutes: find what they wait for") for name, n in sorted(count.items()) if n > MANY]
+
+
+WATCHER, WATCHER_SHARE, WATCHER_KIB, WATCHER_MIN = "fseventsd", 0.5, 1024 ** 2, 10
+
+
+def file_watcher(text=None):
+    """macOS's own service for file changes, stuck: it takes half a core or more since the last reading, or holds over 1 GB. Only a restart of the Mac
+    ends that, so it is said early. 28 Dec 2026: 37 h of processor time in 23 days, while the whole disk had 11 changes a second."""
+    if sys.platform != "darwin":
+        raise Skip("macOS only")
+    if text is None:
+        text = subprocess.run(["ps", "-A", "-o", "rss=,time=,comm="], capture_output=True, text=True, timeout=EACH_S, check=True).stdout
+    row = next((x.split(None, 2) for x in text.splitlines() if x.rstrip().endswith("/" + WATCHER)), None)
+    if not row:
+        raise Unknown(f"{WATCHER} is not in the process list")
+    held, used = int(row[0]), sum(float(x) * 60 ** n for n, x in enumerate(reversed(row[1].split(":"))))
+    path, said = state() / "file-watcher.json", []
+    try:
+        last = json.loads(path.read_text())
+        if last["at"] > now() or last["used"] > used:  # the clock was set back, or the service started anew
+            raise ValueError
+        share = (used - last["used"]) / (now() - last["at"]) if now() - last["at"] >= WATCHER_MIN * 60 else last["share"]
+    except (OSError, ValueError, KeyError, TypeError):
+        last, share = {"at": 0}, 0
+    if now() - last["at"] >= WATCHER_MIN * 60:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_file.write_text(path, json.dumps({"at": now(), "used": used, "share": share}))
+    said += [f"{share:.0%} of a core since the last reading"] if share >= WATCHER_SHARE else []
+    said += [f"{held / 1024 ** 2:.1f} GB of memory"] if held > WATCHER_KIB else []
+    return [("restart", f"restart due: {WATCHER} takes {' and '.join(said)}; only a restart of the Mac ends that")] if said else []
+
+
 LATER = 75  # os.EX_TEMPFAIL: a repair that waits for a better moment and changed nothing
 FAR_LATE_H = 3  # the check comes once an hour there
 
@@ -499,6 +575,9 @@ CHECKS = {
     "stale-tasks": ("each", ["supervisor.py", "kpi", "--json"], stale_tasks, (0, 1)),
     "disk": ("each", None, disk, ()),
     "keys": ("each", None, keys, ()),
+    "programs": ("each", None, pile_up, ()),
+    "file-watcher": ("each", None, file_watcher, ()),
+    "test-programs": ("each", ["session-reaper.py", "orphan-tests", "--dry-run"], test_programs, (0,)),
     "failed": ("each", None, failed, ()),
     "refused": ("each", None, refused, ()),
     "logins": ("each", ["login_ends.py", "list", "--json"], logins, (0, 1)),
@@ -525,6 +604,7 @@ REPAIRS = [
     ("database", r"the database is what the SQL files make", ["config_db_setup.py", "update"], True),
     ("current", r"commits behind", ["settings_split.py", "activate"], False),
     ("night-run", r"the last good night run is|the night run never finished", ["nightly_learning.py", "again"], False),
+    ("test-programs", r"their test is over", ["session-reaper.py", "orphan-tests"], False),
     ("parts", r"the last scan of the parts is", ["config_health.py", "scan"], False),  # else only a chat's start does it: none on a server
 ]
 RAN_LATER = "each refused part ran later"
@@ -655,7 +735,7 @@ def rows_of_work(after, at, where=""):
     wanted, good, far_away, where = {}, {}, bool(where), where or machine()
     for name, row in after.items():
         ident = f"check-{name}-{where}"
-        stands = [x["text"] for x in row["found"].values() if x["since"] <= at - STANDS_S]
+        stands = [x["text"] for x in row["found"].values() if name in AT_ONCE or x["since"] <= at - STANDS_S]
         if name in ROWLESS or row["state"] not in ("ok", "red"):
             continue
         if row["state"] == "ok":
@@ -820,8 +900,9 @@ def main(argv=None):
         return 75
     if a.word == "run":
         import orchestrator_log
-        states = [c["state"] for c in result["checks"].values()]
-        orchestrator_log.signal("config-checks", unknown=states.count("unknown"), read=len(states), late=len((result["checks"].get("far") or {}).get("found") or {}))
+        states, piles = [c["state"] for c in result["checks"].values()], ("programs", "test-programs")
+        orchestrator_log.signal("config-checks", unknown=states.count("unknown"), read=len(states), late=len((result["checks"].get("far") or {}).get("found") or {}),
+                                **({"piles": sum(len(result["checks"][n]["found"]) for n in piles)} if all(result["checks"][n]["state"] in ("ok", "red") for n in piles) else {}))
     print(json.dumps(result, ensure_ascii=False)) if a.json else show(result)
     return 0
 

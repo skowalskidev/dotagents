@@ -895,6 +895,13 @@ newest tag per Supabase stack repository, and per-worktree stack volumes whose f
 removes a session's leftovers only once `bin/session_learning.py covered <sid>` holds
 (`references/session-performance.md` § End-of-session learning). `sweep --repo <root> --dry-run` prints
 each verdict; its log is `~/.agents/state/session-reaper/log.jsonl`.
+**A program that outlives its run is found and ended by the config's hourly check, never by Simon.**
+What a killed test of the config left in its own folder under the temp dir is ended when nobody of its run lives and it is 4 h old
+(`session-reaper.py orphan-tests`, `--dry-run` only names it). More than 20 programs of one part, each 10 minutes old, open a row of the
+config area at the first reading (`config_checks.py` check `programs`): they wait for each other, so repair what they wait for.
+On a Mac the check `file-watcher` says `restart due` when `fseventsd` takes half a core between two readings or over 1 GB: macOS is stuck there, and no folder of ours is the cause.
+TEST: `piles` is 0 in the `config-checks` rows of `state/orchestrator-log.jsonl` (the fix for 226 waiting record passes and five loops
+6 to 20 days old on 28 Dec 2026, both seen by a person first).
 **An approved timer that something stopped is started again by the config, never by Simon.**
 Simon's words, 2026-12-26: "you should be doing this all by yourself automatically, without my intervention. So fix it so that
 you do it automatically all by yourself."

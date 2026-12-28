@@ -377,6 +377,10 @@ CONTRACTS: dict[str, dict] = {
         "mission": "One look tells whether the config itself is healthy on this machine, and what nobody could read is never taken for healthy.",
         "purpose": "Runs the readings the config's watchers already have side by side, by script, runs the known repairs and keeps one row of open work for what stays wrong.",
         "criteria": [
+            "On a Mac, fseventsd over half a core between two readings, or over 1 GB of memory, is red at the first reading as `restart due` (test_a_stuck_file_watcher_of_the_mac_says_that_a_restart_is_due).",
+            "What a killed test of the config left running, in its own folder under the temp dir, with nobody of its run alive and 4 h old at least, is ended by the hourly run of every machine; the dry run only names it "
+            "(bin/session-reaper-workers.test.py OrphanTests, bin/config_checks.test.py).",
+            "More than 20 programs of one part of the config, each 10 minutes old or more, open a row of the config area at the first reading; of a command line only the part's name is kept (test_more_than_twenty_of_one_part_for_ten_minutes_open_a_row_at_once).",
             "An enabled cleanup timer that is not running is red; a Mac, a sleep order or no timer is skip; it only reads (bin/config_checks.test.py Timers).",
             "An empty, broken, late or failed answer of any check is unknown: it is shown with its reason, clears nothing, adds nothing and sends no count (bin/config_checks.test.py Readers, Runs, Counts).",
             "A memory of the config's own login that is only true tonight or for one task is named, and each version of a file is judged one time (test_a_memory_that_is_only_true_tonight_is_named_and_judged_once).",
