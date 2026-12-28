@@ -3063,9 +3063,14 @@ def test_what_a_killed_lander_left_goes_with_its_logs_at_the_next_run():
         check(fx.run() is not None, f"no result beside leftovers: {fx.said}")
         check(fx.pushed() == ["refs/heads/main", "refs/heads/suite/young"], f"leftovers: {fx.pushed()}")
         check(fx.called("POST", "/9/cancel") and fx.called("DELETE", "/9/logs"), f"the old run kept its logs: {fx.calls[:6]}")
-    with github_fixture() as fx:  # this commit's own branch goes at any age, its logs first
-        leftover(fx, fx.head()[:12], 60)
+    with github_fixture() as fx:  # this commit's own, past a run's budget: its logs first, then this run
+        leftover(fx, fx.head()[:12], 26 * 60)
         check(fx.run() is not None and fx.called("DELETE", "/9/logs") and fx.pushed() == ["refs/heads/main"], f"{fx.said} {fx.pushed()}")
+    with github_fixture() as fx:  # a younger one may be another machine's live run: it is left alone and nothing is pushed over it
+        sha = leftover(fx, fx.head()[:12], 10 * 60, "in_progress")
+        check(fx.run() is None and "refused" in fx.said, f"a live run's branch was taken: {fx.said}")
+        check(git(fx.origin, "rev-parse", f"suite/{fx.head()[:12]}") == sha, "the other lander's branch moved or went")
+        check(not fx.called("POST", "/9/cancel") and not fx.called("DELETE", "/9/logs"), f"its run was touched: {fx.calls}")
     with github_fixture() as fx:
         leftover(fx, "old", 3 * 3600)
         fx.kept = True
@@ -3083,8 +3088,8 @@ def test_a_github_run_has_twenty_minutes_from_its_push():
 
 
 def test_the_priority_turn_is_asked_only_when_work_starts_on_our_machines():
-    """A real priority grant: a whole GitHub result needs no turn; without one, or with leftovers, nothing starts here or
-    on a server while the priority is held."""
+    """A real priority grant: a whole GitHub result needs no turn and a free server none; nothing starts on this machine
+    while the priority is held."""
     catalog = ["alpha", "beta", "gamma"]
 
     def run(github, held, server=None):
@@ -3127,7 +3132,7 @@ def test_the_priority_turn_is_asked_only_when_work_starts_on_our_machines():
     for label, how, want in (("a whole result, priority held", (green, True), (0, [])),
                              ("no result, priority held", (None, True), ("waits", [])),
                              ("leftovers, priority held", (left, True), ("waits", [])),
-                             ("no result, a server, priority held", (None, True, "box"), ("waits", [])),
+                             ("no result, a free server, priority held", (None, True, "box"), (0, ["box"])),
                              ("no result, no priority", (None, False), (0, ["here"])),
                              ("leftovers, no priority", (left, False), (0, ["here"])),
                              ("no result, a server, no priority", (None, False, "box"), (0, ["box"]))):
@@ -3142,6 +3147,77 @@ def test_the_priority_turn_is_asked_only_when_work_starts_on_our_machines():
                     [], 0, json.dumps({"catalog": catalog, "selected": catalog}), "")), contextlib.redirect_stderr(io.StringIO()):
             code = mod.run_suite(str(fx.root), timeout=30).returncode
         check(code == 0 and len(started) == 1, f"something started here beside the GitHub run: {code} {started}")
+
+
+def test_githubs_whole_result_is_reused_for_the_same_commit_and_criteria_only():
+    two = ["--only-id", "alpha", "--only-id", "gamma"]
+
+    def asked(fx, extra=()):
+        before = len(fx.calls)
+        result = fx.run(extra)
+        return result, len(fx.calls) > before
+
+    with github_fixture() as fx:
+        first, ran = asked(fx, two)
+        again, ran_again = asked(fx, ["--only-id", "gamma", "--only-id", "alpha"])
+        check(first is not None and ran and again is not None and not ran_again, f"not reused: {ran} {ran_again} {fx.said}")
+        check(again is not None and first is not None and (again.returncode, again.stdout) == (first.returncode, first.stdout), "another result")
+        check(asked(fx)[1], "a result for two criteria stood for the whole catalog")
+        fx.commit("unit", "two\n", "fix: another commit")
+        check(asked(fx, two)[1], "a result crossed to another commit")
+        path = fx.root / ".git" / "agent-config-github-results.json"
+        kept = json.loads(path.read_text())["results"]
+        path.write_text(json.dumps({"results": [dict(e, epoch=e["epoch"] - 25 * 3600) for e in kept]}))
+        check(len(kept) == 3 and asked(fx, two)[1], f"a result older than a day stood: {len(kept)}")
+        check(len(json.loads(path.read_text())["results"]) == 1, "old results were not removed")
+    with github_fixture() as fx:
+        fx.change = lambda parts: parts[:1]
+        check(asked(fx)[0] is None, "a partial run gave a result")
+        fx.change = lambda parts: parts
+        result, ran = asked(fx)
+        check(ran and result is not None, f"a partial result was kept: {ran} {fx.said}")
+
+
+def test_a_held_priority_is_waited_for_with_no_lock_and_github_is_not_run_twice():
+    """run(): the leftovers of a GitHub run meet a real priority grant under a lock. The lander waits in place, with no
+    lock, starts over with GitHub's kept result and ends green; an exit 75 would have used one of the queue's attempts."""
+    catalog = ["alpha", "beta", "gamma"]
+    real = mod.yield_to_priority
+    with github_fixture() as fx:
+        fx.commit("seed", "RED\n", "test: red")
+        fx.conclusion = "failure"
+        capacity = fx.tmp.resolve() / "capacity"
+        capacity.mkdir(mode=0o700)
+        (capacity / "pressure.json").write_text(json.dumps({"load": 0, "cores": 8, "idle": 100}))
+        grant = [sys.executable, str(HERE / "local-capacity.py"), "--root", str(capacity), "prioritize", "--owner", "914113e1", "--workspace", "/"]
+        waits, here = [], []
+
+        def turn(probe=False):
+            if probe:
+                return real(probe=True)
+            waits.append(mod._HELD)
+            subprocess.run([*grant, "--clear"], check=True, capture_output=True, text=True)
+
+        def local(root, *options, timeout):
+            if "--selection-json" in options:
+                return subprocess.CompletedProcess([], 0, json.dumps({"catalog": catalog, "selected": catalog}), "")
+            here.append(options)
+            return subprocess.CompletedProcess([], 0, "PASS  beta\n", "")
+
+        def landing():
+            with mod.landing_lock(str(fx.tmp / "landing.lock"), 5, {"root": str(fx.root), "branch": "b"}):
+                return mod.run_suite(str(fx.root), timeout=30).returncode
+        env = {"AGENT_LAND_CAPACITY_ROOT": str(capacity), "LOCAL_CAPACITY_PRESSURE_JSON": str(capacity / "pressure.json"),
+               "AGENT_IDENTITY_FILE": str(fx.identity), "AGENT_LAND_GITHUB_POLL_S": "0.01",
+               "AGENT_LAND_SUITE_GITHUB": "", "AGENT_LAND_SUITE_HOST": "github"}
+        with patch.dict(os.environ, env), patch.object(mod, "gh", fx.gh), patch.object(mod, "main", landing), \
+                patch.object(mod, "supports_exact_ids", return_value=True), patch.object(mod, "local_suite", local), \
+                patch.object(mod, "yield_to_priority", turn), contextlib.redirect_stderr(io.StringIO()) as said:
+            subprocess.run([*grant, "--minutes", "30"], check=True, capture_output=True, text=True)
+            code = mod.run()
+        views = sum(call[:2] == ("repo", "view") for call in fx.calls)
+        check(code == 0 and waits == [0] and len(here) == 1, f"waited in place: exit {code}, waits {waits}, ran here {here} {said.getvalue()}")
+        check(views == 1, f"GitHub ran {views} times for one commit")
 
 
 def test_nothing_is_pushed_that_may_not_be_public():
@@ -3298,7 +3374,9 @@ def main():
              test_a_runner_runs_its_share_of_the_commit_it_was_given, test_logs_that_hold_something_private_are_deleted_and_count_as_no_result,
              test_what_github_skips_runs_on_a_machine_of_ours_or_the_landing_waits,
              test_what_a_killed_lander_left_goes_with_its_logs_at_the_next_run, test_a_github_run_has_twenty_minutes_from_its_push,
-             test_the_priority_turn_is_asked_only_when_work_starts_on_our_machines]
+             test_the_priority_turn_is_asked_only_when_work_starts_on_our_machines,
+             test_githubs_whole_result_is_reused_for_the_same_commit_and_criteria_only,
+             test_a_held_priority_is_waited_for_with_no_lock_and_github_is_not_run_twice]
     if len(sys.argv) == 1:
         return in_parts(len(tests))
     part = int(sys.argv[1])

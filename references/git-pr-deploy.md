@@ -949,8 +949,9 @@ it ([Google TAP](https://research.google/pubs/taming-google-scale-continuous-tes
   waits for `.github/workflows/suite.yml`, reads each job's one verdict line from its log and deletes the branch. The logs
   are public, so it scans them too and deletes them on a hit. No start in 3 minutes, no end in 20, an API error, a lost
   part or such a hit is no result, and a registered machine takes over, never a pass. A `suite/*` branch a killed lander
-  left goes at the next run, with its logs, once it is 2 hours old. GitHub's run takes no priority turn; work that then
-  starts on a machine of ours waits (exit 75) while a priority is held. A criterion the runner skips or fails runs on a machine
+  left goes at the next run, with its logs, once it is 2 hours old (25 minutes for the same commit). GitHub's run takes no
+  priority turn; work that then starts on this machine waits in place while a priority is held, with no lock held, and
+  GitHub's whole result is reused for a day for the same commit and criteria. A criterion the runner skips or fails runs on a machine
   of ours and is named in the output; one skipped everywhere makes the landing wait (exit 75), never pass.
   `AGENT_LAND_SUITE_HOST` names one place (`github`, a machine, `local`); `AGENT_LAND_SUITE_GITHUB=off` leaves GitHub out.
 - **After landing, coalesced:** each landing records its sha in `<git-common-dir>/agent-config-postmerge-pending.json`;

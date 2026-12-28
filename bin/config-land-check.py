@@ -31,7 +31,8 @@ Where a suite runs: on GitHub's runners first when the commit carries .github/wo
 to the branch suite/<sha> of the public repository after the secret scan and the private-name check, never from a by-hand
 branch, its logs scanned too, the branch deleted after), else or when GitHub gives no whole result on a registered machine, else
 here. A criterion GitHub skips or fails runs on a machine of ours; one that no machine can run makes the landing wait, and
-so does a held priority when such work would start (admit_our_machines). GitHub's run takes no turn.
+a held priority makes work on this machine wait in place (admit_our_machines, run). GitHub's run takes no turn, and its
+whole result is reused for a day for the same commit and criteria.
 AGENT_LAND_SUITE_HOST names one place ("github", a machine, "local"); AGENT_LAND_SUITE_GITHUB=off leaves GitHub out.
 
 Checks, all on the exact HEAD that will be pushed:
@@ -617,9 +618,9 @@ def remote_somewhere(root, host, extra, timeout):
         result = remote_suite(root, host, extra, timeout)
         if result is not None:
             return host, result
-        admit_our_machines()
         host = None if os.environ.get("AGENT_LAND_SUITE_HOST") else calm_host(suite_host())
         if not host:
+            admit_our_machines()
             return GITHUB, None
     others = [] if os.environ.get("AGENT_LAND_SUITE_HOST") else [m for m in remote_machines() if m != host]
     full = {ssh: tired for ssh in others if (tired := refuses(ssh))}
@@ -637,6 +638,9 @@ WORKFLOW = ".github/workflows/suite.yml"
 GITHUB_START_S = 180  # a run that has not started by then: the next host takes over
 GITHUB_BUDGET_S = 20 * 60  # from the push: a run that has not ended by then is cancelled and the next host takes over
 GITHUB_STALE_S = 2 * 3600  # a suite/ branch this old belongs to a lander that was killed
+GITHUB_OWN_STALE_S = 25 * 60  # this commit's own: past a run's budget, so no other machine still waits for it
+GITHUB_RESULTS = "agent-config-github-results.json"
+GITHUB_KEPT_S = 24 * 3600
 GITHUB_POLL_S = 15
 GITHUB_ERRORS = 3     # polls in a row that may fail before the run counts as lost
 HELD_BRANCH = "by-hand-"  # waits for the human's typed yes (rules/self-healing-config.md): never pushed
@@ -758,6 +762,27 @@ def record_github_suite(root, code):
         note(f"could not record the suite's host: {type(exc).__name__}")
 
 
+def github_results(root):
+    """GitHub's whole results of the last GITHUB_KEPT_S, beside the other land records in the shared Git folder."""
+    try:
+        with open(os.path.join(common_dir(root), GITHUB_RESULTS), encoding="utf-8") as kept:
+            return [e for e in json.load(kept)["results"] if 0 <= time.time() - float(e["epoch"]) < GITHUB_KEPT_S]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
+def keep_github_result(root, key, result):
+    """So a landing that has to start over (TurnFirst, a lost queue turn) does not run the same suite again."""
+    try:
+        import atomic_file
+        entries = [e for e in github_results(root) if e.get("key") != key]
+        entries.append({"key": key, "epoch": time.time(), "code": result.returncode, "out": result.stdout})
+        atomic_file.write_text(os.path.join(common_dir(root), GITHUB_RESULTS), json.dumps({"results": entries}, indent=1),
+                               encoding="utf-8")
+    except Exception as exc:  # noqa: BLE001 - a result that cannot be kept never stops a landing
+        note(f"could not keep GitHub's result: {type(exc).__name__}")
+
+
 def github_suite(root, extra, timeout):
     """This exact commit's suite on GitHub's runners (WORKFLOW). None when GitHub gave no whole result (not a public
     repository, something that may not be published, no start in time, an API error, a cancelled run, a lost or foreign
@@ -773,6 +798,11 @@ def github_suite(root, extra, timeout):
     only, pushed, run, clean = list(extra[1::2]), False, None, False
     target = git(root, "rev-parse", "HEAD")
     branch = f"suite/{target[:12]}"
+    key = [target, tree_of(root), sorted(only)]  # one commit, one list of criteria; empty is the whole catalog
+    for kept in github_results(root):
+        if kept.get("key") == key:
+            note(f"remote suite on {GITHUB}: the whole result it gave for {target[:12]} within a day stands")
+            return subprocess.CompletedProcess([GITHUB], kept["code"], kept["out"], "")
     poll_s = float(os.environ.get("AGENT_LAND_GITHUB_POLL_S", GITHUB_POLL_S))
 
     def push(refspec):
@@ -795,9 +825,8 @@ def github_suite(root, extra, timeout):
             return None
         said = [f"suite: {target[:12]}", "", f"Commit: {target}", *([f"Only: {' '.join(only)}"] if only else [])]
         carrier = git(root, "commit-tree", f"{target}^{{tree}}", "-p", target, "-m", "\n".join(said))
-        push(f":refs/heads/{branch}")  # one an interrupted run left behind
-        pushed = True
-        if not push(f"{carrier}:refs/heads/{branch}"):
+        pushed = push(f"{carrier}:refs/heads/{branch}")  # never forced: a young branch of this commit is another lander's
+        if not pushed:
             note(f"remote suite on {GITHUB}: the push of {branch} was refused")
             return None
         note(f"remote suite on {GITHUB}: {branch}, {len(only) or 'all'} criteria")
@@ -842,6 +871,7 @@ def github_suite(root, extra, timeout):
             note(f"remote suite on {GITHUB}: run {run['id']} gave no whole result for {target[:12]}")
         else:
             record_github_suite(root, result.returncode)
+            keep_github_result(root, key, result)
         return result
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         note(f"remote suite on {GITHUB}: unavailable ({type(exc).__name__})")
@@ -858,17 +888,16 @@ def github_suite(root, extra, timeout):
 
 def sweep_suite_branches(root, mine, poll_s):
     """What a killed lander left on the public repository: its suite/ branch, and logs nobody scanned. Each such branch older
-    than GITHUB_STALE_S, and this commit's own at any age, loses its runs' logs and then goes; one whose logs stay is kept
-    for the next run. The suite lock is held, so no lander of this machine is waiting for any of them."""
+    than GITHUB_STALE_S, this commit's own already after GITHUB_OWN_STALE_S, loses its runs' logs and then goes; one whose
+    logs stay is kept for the next run. A younger one may be a run that another machine is waiting for."""
     try:
         for line in git(root, "ls-remote", "origin", "refs/heads/suite/*", check=False).splitlines():
             sha, ref = line.split()
-            if ref != f"refs/heads/{mine}":
-                subprocess.run(["git", "-C", root, "fetch", "--quiet", "--no-write-fetch-head", "origin", ref],
-                               stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
-                made = git(root, "show", "-s", "--format=%ct", sha, check=False)  # the pushed commit is made at the push
-                if not made or time.time() - int(made) < GITHUB_STALE_S:
-                    continue
+            subprocess.run(["git", "-C", root, "fetch", "--quiet", "--no-write-fetch-head", "origin", ref],
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+            made = git(root, "show", "-s", "--format=%ct", sha, check=False)  # the pushed commit is made at the push
+            if not made or time.time() - int(made) < (GITHUB_OWN_STALE_S if ref == f"refs/heads/{mine}" else GITHUB_STALE_S):
+                continue
             left = json.loads(gh(root, "api", f"{GITHUB_RUNS}?head_sha={sha}"))["workflow_runs"]
             if all([remove_logs(root, run, poll_s, tries=2) for run in left]):  # a list: every run is tried
                 subprocess.run(["git", "-C", root, "push", "--quiet", "origin", f":{ref}"], stdin=subprocess.DEVNULL,
@@ -1317,6 +1346,10 @@ class Deferred(Exception):
     pass
 
 
+class TurnFirst(Deferred):
+    """A priority is held where this lander holds a lock: run() waits with none held and starts over."""
+
+
 YIELD_MAX_MIN = 240  # a priority hold only: longer than the longest grant (local-capacity.py PRIORITY_MAX_MIN, 180).
 # Any other hold (a held heavy lease, swap paging) ends after local-capacity.py BACKGROUND_SOFT_MAX_SECONDS (15 min).
 
@@ -1332,7 +1365,7 @@ def yield_to_priority(probe=False):
     since the suite runs at low QoS (Simon, 2026-12-08: "priority is front of line so also fix config",
     after eight landers ran suites beside his two priority PRs on a Mac at load 500). A remote host's run never
     waits. AGENT_LAND_CAPACITY_ROOT points it at another capacity root (tests); AGENT_LAND_YIELD_MAX_MIN bounds
-    the wait, then Deferred (exit 75). `probe` (admit_our_machines) asks under a lock and never sleeps."""
+    the wait, then Deferred (exit 75). `probe` (admit_our_machines) asks under a lock, never sleeps and raises TurnFirst."""
     if _HELD and not probe:
         return
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "local-capacity.py")
@@ -1344,14 +1377,14 @@ def yield_to_priority(probe=False):
     for line in result.stderr.splitlines():
         note(line)
     if result.returncode:
-        raise Deferred(result.stderr.strip().splitlines()[-1] if result.stderr.strip()
+        raise (TurnFirst if probe else Deferred)(result.stderr.strip().splitlines()[-1] if result.stderr.strip()
                        else f"local-capacity.py background-wait exited {result.returncode}")
 
 
 def admit_our_machines():
     """A landing that goes to GitHub first takes no turn before its locks, since that run needs none. It asks here, before
-    anything heavy starts on a machine of ours. A lock is held by now, so this never sleeps: under a held priority the
-    landing waits as Deferred (exit 75) and comes again; a lesser hold lets the suite run at its low priority."""
+    anything heavy starts on this machine. A lock is held by now, so this never sleeps: under a held priority it raises
+    TurnFirst and run() takes the wait; a lesser hold lets the suite run at its low priority."""
     yield_to_priority(probe=True)
 
 
@@ -2709,9 +2742,16 @@ def main():
 
 
 def run():
-    """main, with a suite deferred behind Simon's priority ending at exit 75 like a lock timeout."""
+    """main, with a suite deferred behind Simon's priority ending at exit 75 like a lock timeout. A turn found held under a
+    lock (TurnFirst) is waited for here, where every lock is released, and main starts over: an exit would have used one of
+    the queue's few attempts, minutes apart, while a priority can last hours."""
     try:
-        return main()
+        while True:
+            try:
+                return main()
+            except TurnFirst as why:
+                note(f"waiting for the turn with no lock held, then starting over: {why}")
+                yield_to_priority()  # Deferred once its own limit passes
     except Deferred as e:
         print(f"config-land-check: DEFERRED: {e}", file=sys.stderr)
         return EXIT_LOCK_TIMEOUT
