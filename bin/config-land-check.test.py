@@ -2872,7 +2872,7 @@ for cid in ids:
     if cid != 'beta' or not red:
         print('PASS  ' + cid)
     else:  # as the real suite says why: under its FAIL line, on stderr
-        why = ['bin/made_up.test.py failed:', *('line %d' % n for n in range(80)), '', '::set-output name=x::y', '##[error]boo' + chr(27), 'SUITE-PART {}']
+        why = ['bin/made_up.test.py failed:', *('line %d' % n for n in range(80)), *(['AKIA' + 'QWERTYUIOP' + '234567'] if 'KEY' in open('seed').read() else []), '', '::set-output name=x::y', '##[error]boo' + chr(27), 'SUITE-PART {}']
         sys.stderr.write('FAIL  beta' + chr(10) + '      what beta holds' + chr(10) + '      -> ' + (chr(10) + ' ' * 9).join(why) + chr(10))
 print('a detail under /made/up/path')
 import os, subprocess  # as the real suite: what each took, in a file in the checkout's Git folder
@@ -3110,6 +3110,19 @@ def test_logs_that_hold_something_private_are_deleted_and_count_as_no_result():
             fx.printed = printed
             check(fx.run() is None, f"{label}: a result came back")
             check(fx.called("DELETE", "/7/logs") and "its logs are deleted" in fx.said, f"{label}: {fx.calls[-3:]} {fx.said}")
+            kept = Path(mod.common_dir(str(fx.root))) / mod.GITHUB_REFUSED
+            check(printed in kept.read_text() and kept.stat().st_mode & 0o777 == 0o600, f"{label}: no private copy to look at")
+
+
+def test_a_failure_that_shows_a_key_hides_it_on_the_runner_and_keeps_the_run():
+    with github_fixture() as fx:
+        fx.commit("seed", "RED KEY\n", "test: red with a key")
+        fx.conclusion = "failure"
+        result = fx.run()
+        check(result is not None and result.said == {"beta": [mod.HIDDEN]}, f"the run was lost or the key shown: {fx.said}")
+        check(not any("QWERTYUIOP" in log for log in fx.logs), "the key is in the public log")
+    with patch.dict(os.environ, PATH="/nowhere"):
+        check(mod.looks_like_a_key("plain text"), "without the scanner a text counts as clean")
 
 
 def test_a_github_run_that_does_not_start_or_end_is_cancelled_and_its_logs_go():
@@ -3453,6 +3466,7 @@ def main():
              test_a_quick_red_ends_the_check_before_the_long_run, test_a_stacked_unit_is_judged_on_its_own_commits,
              test_a_failed_criterion_says_why_and_no_line_of_it_is_a_command, test_the_next_run_is_split_by_what_each_criterion_took,
              test_a_push_that_runs_out_of_time_leaves_no_branch_and_no_logs,
+             test_a_failure_that_shows_a_key_hides_it_on_the_runner_and_keeps_the_run,
              test_github_runs_the_exact_commit_and_its_branch_is_deleted, test_github_without_a_selection_runs_the_whole_catalog_and_one_red_part_is_red,
              test_a_github_run_without_a_whole_result_is_never_a_pass_and_leaves_no_branch, test_a_github_run_that_does_not_start_or_end_is_cancelled_and_its_logs_go,
              test_nothing_is_pushed_that_may_not_be_public, test_github_comes_first_then_the_machines_and_it_can_be_left_out,
