@@ -174,6 +174,57 @@ class Pause(unittest.TestCase):
             code, said = self.run_cmd('pause', 'x')
         self.assertEqual((code, 'NOT on away' in said, 'x' in wq.paused()), (1, True, True), 'it holds here, and says where it does not')
 
+    def test_a_pause_names_its_exceptions_and_a_new_one_or_the_end_drops_them(self):
+        self.assertEqual(self.run_cmd('pause', 'a repair', '--except', '#2001', '2002,2003')[0], 0)
+        self.assertEqual(self.told[-1], ('pause', '--hours', '4', 'a repair', '--except', '2001', '2002', '2003'), 'every machine gets the list')
+        self.assertTrue(wq.paused().endswith(': a repair; except #2001, #2002, #2003'), wq.paused())
+        self.assertIn('start nothing else', wq.next_command())
+        for wrong in (['merge-2001'], ['0'], [',']):
+            self.assertEqual(self.run_cmd('pause', 'x', '--except', *wrong)[0], 2)
+        self.assertEqual(wq.excepted(), {'2001', '2002', '2003'}, 'a refused call changed the pause')
+        self.run_cmd('pause', 'a repair', '--except', '2004')
+        self.assertEqual(wq.excepted(), {'2004'})
+        self.run_cmd('pause', 'a repair')
+        self.assertEqual((wq.excepted(), 'except' in wq.paused()), (set(), False))
+        self.run_cmd('pause', 'a repair', '--except', '2004')
+        with patch.object(wq, 'now_ts', return_value=wq.now_ts() + 5 * 3600):
+            self.assertEqual(wq.excepted(), set(), 'its own end')
+        self.run_cmd('resume')
+        self.assertEqual((wq.excepted(), wq.paused()), (set(), ''))
+        wq.pause_path().write_text(json.dumps({'reason': 'r', 'by': 't1', 'until': wq.now_ts() + 60, 'except': 7}))
+        self.assertEqual((wq.excepted(), 'cannot be read' in wq.paused()), (set(), True))
+
+    def test_only_the_row_of_an_excepted_pull_request_passes(self):
+        own = [row('merge-2001'), dict(row('the export'), source_id='p/pr/2001', refilled=True), dict(row('its repair'), source_id='p/repair/2001')]
+        others = [row('merge-2002'), row('merge-20011'), row('look at #2001'), row('#2001 and more'), dict(row('the docs'), brief='After #2001: merge-2001'),
+                  dict(row('merge-2002'), brief='Continue PR #2001')]
+        loads = {'mac': dict(LOAD), 'box': dict(LOAD)}
+        first = lambda rows, **more: wq.take_next(copy_rows(rows), {}, 'box', machines=MACHINES, loads=loads, reserve=False, **more)  # noqa: E731
+        with patch('session_rotate.restart_running', return_value=False), patch('subscription_balance.load_subs', return_value=[]), \
+                patch('quota_resume.soft_stop', return_value=False) as limit, patch.object(wq, 'machines_by_name', return_value=MACHINES), \
+                patch.object(wq, 'agent_terminals', return_value=[]), patch.object(wq, 'cap_reader', return_value=None), \
+                patch.object(wq, 'fleet_loads', side_effect=lambda *a: loads):
+            self.run_cmd('pause', 'the clock repair', '--except', '2001')
+            for r in own:
+                r.update(boundary='work', where='any')
+                self.assertTrue(wq.passes_pause(r), r['label'])
+                self.assertEqual((first([*others, r])[0] or {}).get('label'), r['label'])
+            for r in others:
+                r.update(boundary='work', where='any')
+                self.assertFalse(wq.passes_pause(r), r)
+                self.assertIn('the clock repair', first([r])[1])
+            self.assertIsNone(first(own, candidates=[others[0]])[0], 'a candidate the caller did not offer')
+            wq.write(copy_rows([others[0], own[0]]), {})
+            code, said = self.run_cmd('next', '--machine', 'box', '--dry-run')
+            self.assertEqual((code, 'merge-2001' in said, 'merge-2002' in said), (0, True, False), said)
+            limit.return_value = True
+            self.assertIsNone(first(own)[0], 'the subscription limit still holds it')
+            limit.return_value = False
+            self.run_cmd('pause', 'the clock repair', '--except', '2002')
+            self.assertIn('the clock repair', first(own)[1], 'the list was replaced')
+            self.run_cmd('resume')
+            self.assertIsNotNone(first([row('merge-2003') | {'boundary': 'work', 'where': 'any'}])[0])
+
     def test_a_pause_ends_by_itself_and_a_broken_one_still_holds(self):
         self.assertEqual(self.run_cmd('pause', ' ')[0], 2)
         self.assertEqual(self.run_cmd('pause', 'for ever', '--hours', '25')[0], 2)
@@ -3474,10 +3525,20 @@ class NamedLaunchBehindAPause(unittest.TestCase):
             result = wq.reconcile_event(argparse.Namespace(root=self.row['cwd'], session='s', event_id=event, json=True))
         return result, started
 
-    def pause(self):
+    def pause(self, *let):
         self.addCleanup(wq.pause_path().unlink, missing_ok=True)
         wq.atomic_file.write_text(wq.pause_path(), json.dumps({'reason': 'the clock repair', 'until': wq.now_ts() + 3600,
-                                                                'by': 't1'}))
+                                                                'by': 't1', 'except': list(let)}))
+
+    def test_a_fleet_event_starts_the_excepted_row_and_holds_the_other(self):
+        wq.write([dict(row(label), cwd=self.row['cwd'], agent='codex', platform='any', kind='general', size='small', brief='Do it.')
+                  for label in ('merge-2002', 'merge-2001')])
+        self.pause('2001')
+        result, started = self.reconcile('e1')
+        self.assertEqual(started, ['merge-2001'], result)
+        result, started = self.reconcile('e2')
+        self.assertEqual(started, [], result)
+        self.assertEqual({r['label']: r['state'] for r in wq.alloc.read_parked()}, {'merge-2002': 'queued', 'merge-2001': 'running'})
 
     def test_a_named_launch_starts_behind_a_pause_and_an_ordinary_row_does_not(self):
         wq.write([dict(row('ordinary row'), cwd=self.row['cwd'], agent='codex', priority='high')])

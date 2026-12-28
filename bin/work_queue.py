@@ -1430,6 +1430,9 @@ def take_next(rows, workers, machine_name, worker=None, ts=None, machines=None, 
         workers.setdefault(worker, {'machine': machine_name, 'idle_since': ts})
     if not any(r.get('state', 'queued') in alloc.FILLABLE for r in rows):
         return None, 'idle: queue is empty', rows, workers
+    if hold is None and quota_hold() and (free := excepted()) and not quota_hold(asked=True):
+        candidates = [r for r in (rows if candidates is None else candidates) if row_pr(r) in free and r.get('state', 'queued') in alloc.FILLABLE]
+        hold = not candidates
     if (quota_hold() if hold is None else hold):
         return None, 'held: ' + (hold if isinstance(hold, str) else paused() or QUOTA_HOLDS), rows, workers
     if loads is None and reserve:
@@ -2476,17 +2479,28 @@ def paused():
         if now_ts() >= float(kept['until']):
             return ''
         until = time.strftime('%d %b %H:%M %z', time.localtime(kept['until']))
-        return 'paused until %s by %s: %s' % (until, kept['by'], kept['reason'])
+        but = '; except ' + ', '.join('#' + n for n in kept['except']) if kept.get('except') else ''
+        return 'paused until %s by %s: %s%s' % (until, kept['by'], kept['reason'], but)
     except FileNotFoundError:
         return ''
     except (OSError, ValueError, KeyError, TypeError) as why:
         return 'paused: %s cannot be read (%s); `work_queue.py resume` lifts it' % (pause_path(), type(why).__name__)
 
 
+def excepted():
+    """The pull requests the pause of now lets start (`pause --except`), none without a pause. A row counts by its own number (row_pr), never
+    by one its text names."""
+    try:
+        kept = json.loads(pause_path().read_text())
+        return set(kept.get('except') or ()) if now_ts() < float(kept['until']) else set()
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return set()
+
+
 def next_command():
     """What a line asks for when work waits: the command, or nothing while the queue is paused."""
     why = paused()
-    return 'start nothing, the queue is ' + why if why else 'work_queue.py check --apply'
+    return f'start nothing{" else" if excepted() else ""}, the queue is ' + why if why else 'work_queue.py check --apply'
 
 
 def on_every_machine(*words):
@@ -2513,11 +2527,17 @@ def cmd_pause(args):
     if not args.reason.strip() or not 0 < args.hours <= PAUSE_MAX_H:
         print(f'pause needs a reason and at most {PAUSE_MAX_H} hours')
         return 2
+    named = [n.removeprefix('#') for n in re.split(r'[\s,]+', ' '.join(args.let or [])) if n]
+    if args.let is not None and (not named or not all(re.fullmatch(r'[1-9]\d*', n) for n in named)):
+        print('--except takes pull request numbers; nothing was changed')
+        return 2
+    named = list(dict.fromkeys(named))
     atomic_file.write_text(pause_path(), json.dumps({'reason': ' '.join(args.reason.split())[:200], 'until': now_ts() + args.hours * 3600,
-                                                     'by': os.environ.get('HC_TERMINAL_ID') or 'a session', 'at': now_ts()}))
+                                                     'by': os.environ.get('HC_TERMINAL_ID') or 'a session', 'at': now_ts(),
+                                                     **({'except': named} if named else {})}))
     log_line('queue ' + paused())
     print(paused())
-    return 0 if args.here else say_missed(on_every_machine('pause', '--hours', str(args.hours), args.reason), 'pause')
+    return 0 if args.here else say_missed(on_every_machine('pause', '--hours', str(args.hours), args.reason, *(['--except', *named] if named else [])), 'pause')
 
 
 def cmd_resume(args):
@@ -2862,7 +2882,7 @@ def hook(payload):
             elif uses_queue(payload) or lead:
                 # check --apply runs bin/ask_watch.py: every open ask of Simon's gets a live owner or a relaunch,
                 # even with an empty queue (2026-12-21: a merge order sat ownerless for two hours between wakes).
-                wake.append(paused() and 'The queue is ' + paused() + '. Start nothing from it.' or queue_reminder(mine) or 'Run python3 ~/.agents/bin/work_queue.py check --apply now: '
+                wake.append(paused() and 'The queue is ' + paused() + f'. Start nothing {"else " if excepted() else ""}from it.' or queue_reminder(mine) or 'Run python3 ~/.agents/bin/work_queue.py check --apply now: '
                             'it relaunches every open ask with no live owner (ORDER/ASK NOT MOVING lines).')
             text = '\n'.join(x for x in wake + [text] if x)
         return json.dumps({'hookSpecificOutput': {'hookEventName': ev, 'additionalContext': text}}) if text else ''
@@ -2872,9 +2892,11 @@ def hook(payload):
 def cmd_next(args):
     rows, workers = alloc.read_parked(), read_workers()
     pause = paused() if args.dry_run else ''  # a dry run looks past it; the subscription limit still holds
+    cap = cap_reader(agent_terminals(timeout=10, every_label=True, unread=None), None)
+    if pause and excepted() and take_next(copy.deepcopy(rows), copy.deepcopy(workers), args.machine, args.worker, reserve=False, cap=cap)[0]:
+        pause = ''  # a row it lets start is next
     row, line, rows, workers = take_next(rows, workers, args.machine, args.worker, reserve=not args.dry_run,
-                                         hold=(quota_hold(asked=True) and QUOTA_HOLDS) if pause else None,
-                                         cap=cap_reader(agent_terminals(timeout=10, every_label=True, unread=None), None))
+                                         hold=(quota_hold(asked=True) and QUOTA_HOLDS) if pause else None, cap=cap)
     if not args.dry_run:
         write(rows, workers)
     if pause:
@@ -3356,7 +3378,7 @@ def shut_machines():
 def cmd_launch(args):
     """Serialize a given native launch while letting unrelated queue writers proceed during startup."""
     import worker_launch
-    if paused() and not any(r.get('decision_id') == args.claim and asked_by_name(r) for r in alloc.read_parked()):
+    if paused() and not any(r.get('decision_id') == args.claim and passes_pause(r) for r in alloc.read_parked()):
         print('not launched: the queue is ' + paused())
         return 75
     with launch_lock(args.claim):
@@ -3812,6 +3834,11 @@ def asked_by_name(row):
     """A row a named launch left behind: a pause stops automatic starts, never this one. enqueue_busy_launch has always
     marked its rows auto_launch, so rows from before this rule carry the mark too."""
     return bool(row.get('auto_launch'))
+
+
+def passes_pause(row):
+    """What a pause lets start: a launch asked for by name, and a row of a pull request the pause excepts."""
+    return asked_by_name(row) or row_pr(row) in excepted()
 
 
 def _mark(row, job):
@@ -4489,7 +4516,7 @@ def prepare_reconcile(args):
         completed = {(r.get('source_id'), r.get('source_generation')) for r in history
                      if r.get('t') == 'queue-report' and r.get('status') == 'done'}
     stop = paused()
-    asked = bool(stop) and any(asked_by_name(r) and r.get('state', 'queued') in ('queued', 'running')
+    asked = bool(stop) and any(passes_pause(r) and r.get('state', 'queued') in ('queued', 'running')
                                and not r.get('worker') for r in alloc.read_parked())
     if quota_hold(asked):
         return {'held': paused() or 'subscription quota'}
@@ -4543,8 +4570,8 @@ def prepare_reconcile(args):
     # a native receipt arrives. A running sibling or an uncertain attempted launch is never copied.
     probes = {r['decision_id']: dict(r, state='queued') for r in pending if not r.get('launch_attempted')}
     view = [probes.get(r.get('decision_id'), r) for r in rows]
-    if stop:   # nothing is settled, restarted or discovered; the only candidates are what an agent asked for by name
-        eligible, added = [r for r in view if asked_by_name(r) and r.get('state') == 'queued'
+    if stop:   # nothing is settled, restarted or discovered; the only candidates are what the pause lets start
+        eligible, added = [r for r in view if passes_pause(r) and r.get('state') == 'queued'
                            and r.get('boundary') == boundary], []
     elif unknown:
         # A parked assignment can itself authorize work even when PR ownership is unreadable.
@@ -4857,6 +4884,7 @@ def main(argv=None):
     p = sub.add_parser('pause', help='start nothing from the queue on any path, and ask nobody to, until `resume` or the end')
     p.add_argument('reason')
     p.add_argument('--hours', type=float, default=4, help=f'at most {PAUSE_MAX_H} (default 4)')
+    p.add_argument('--except', dest='let', nargs='+', metavar='PR', help='after the reason: the rows of these pull requests may start; a new pause replaces the list')
     p.add_argument('--here', action='store_true', help='this machine alone; without it every machine of the list')
     p.set_defaults(fn=cmd_pause)
     p = sub.add_parser('resume', help='lift a pause')

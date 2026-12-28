@@ -3542,10 +3542,10 @@ def observation_readings(root, publish=None):
     except errors:
         capacity_known = False
     try:
-        # A pause stops automatic starts only: what an agent asked for by name stays eligible.
+        # A pause stops automatic starts only: what an agent asked for by name, and what the pause excepts, stay eligible.
         held = bool(pending) and bool(work_queue.paused())
         if held:
-            pending = [r for r in pending if work_queue.asked_by_name(r)]
+            pending = [r for r in pending if work_queue.passes_pause(r)]
         quota = work_queue.quota_hold(held) if pending else False
     except errors:
         quota = None

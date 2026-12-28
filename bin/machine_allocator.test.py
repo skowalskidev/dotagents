@@ -1764,6 +1764,10 @@ class MeasuredCpuPlacement(unittest.TestCase):
             with mock.patch.object(work_queue, 'paused', return_value='paused until later'):
                 self.assertEqual(sample()['balancer/box']['values']['eligible_ids'], [alloc.observed_task_key(named)])
                 self.assertIs(work_queue.quota_hold.call_args[0][0], True)
+                excepted = dict(ready[0], label='merge-2001')
+                parked.write_text(json.dumps([excepted, ready[1]]))
+                with mock.patch.object(work_queue, 'excepted', return_value={'2001'}):
+                    self.assertEqual(sample()['balancer/box']['values']['eligible_ids'], [alloc.observed_task_key(excepted)])
             parked.write_text(whole)
             # A requeued row whose worker ended can name no project: held, it counts as queued and hides nothing else.
             unplaced = dict(label='ended worker', agent='claude', boundary='work', state='queued', discovery_hold='no done report')
