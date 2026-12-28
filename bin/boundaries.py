@@ -155,7 +155,9 @@ def _written_origin(folder):
         at = next(at for at in (folder, *folder.parents) if (at / '.git').exists() or (at / 'HEAD').is_file())
         shared, link = _shared_config(at), at / '.git'
         git = shared[0] if shared else at / link.read_text().partition('gitdir:')[2].strip() if link.is_file() else at
-        text = (git / 'config').read_text()
+        own = (git / 'config.worktree', git / 'commondir')  # a worktree with a config of its own: that one first, then the shared one
+        text = own[0].read_text() if own[0].is_file() else ''
+        text += '\n' + ((git / own[1].read_text().strip() if own[1].is_file() else git) / 'config').read_text()
     except (StopIteration, OSError, ValueError):
         return ''
     part = re.search(r'^\s*\[remote "origin"\][^\[]*', text, re.M)

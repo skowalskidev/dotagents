@@ -196,6 +196,8 @@ with unittest.mock.patch.dict(os.environ, PATH=str(slow) + ':' + os.environ['PAT
     for where in (repo, repo / 'src', trees[3]):
         check(b.origin(where) == 'https://example.test/other/shop.git', f'git gives no answer in time: {where.name} lost its origin, and with it its profile')
     check(b.origin(HOME) == '', 'no repository has no origin, also without git')
+    check(b.origin(trees[1]) == 'https://example.test/own/shop.git' and b.origin(trees[2]) == 'https://example.test/other/shop.git',
+          f'a worktree with a config of its own: {b.origin(trees[1])} {b.origin(trees[2])}')
     inner, kept = repo / 'inner', Path(HOME) / 'kept-elsewhere'  # as a submodule: its git folder lies elsewhere, and another repository is around it
     inner.mkdir()
     kept.mkdir()
