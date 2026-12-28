@@ -70,23 +70,40 @@ def codex_account():
         return ""
 
 
-def login_room(agent):
-    """The same of the login this session works on."""
+def login_room(agent, home=None):
+    """The same of the login this session works on, or of the one whose folder is `home`; "" is the default Claude login."""
     import quota_resume as quota
     if agent == "codex":
         meter = quota.read_json(quota.state() / "codex-reading.json", {}) or {}
         who, windows, at = codex_account(), meter.get("windows") or {}, meter.get("read_at")
     else:
-        meter = quota.read_json(quota.reading_file(quota.login_folder()), {}) or {}
-        who, windows = quota.login_address(), quota.claude_windows()
+        meter = quota.read_json(quota.reading_file(quota.login_folder() if home is None else home), {}) or {}
+        who, windows = quota.login_address(home), quota.claude_windows(home)
         own = [v.get("read_at") for v in (meter.get("accounts") or {}).values() if isinstance(v, dict) and v.get("account") == who]
         at = max([x for x in own if x], default=meter.get("read_at"))
     room = dict(name=None, free=False, why="", offers=[agent], read_at=at)
     if not who or not windows or not at:
         return dict(room, why="this login has no name or no meter reading")
     room["name"] = "login/" + hashlib.sha256(f"{agent}:{who}".encode()).hexdigest()[:12]
-    stop = quota.soft_stop(agent, windows)
+    stop = quota.soft_stop(agent, windows, home)
     return dict(room, free=stop is None, why=f"{stop[0]} is at {stop[1]:.0f} %" if stop else "")
+
+
+FRESH_S = 8 * 60  # the database takes a task only on a reading under 10 minutes old
+
+
+def read_login(agent, home=None):
+    """`login_room` with a reading young enough to take work on. A machine without an open chat had none: on 28 Dec 2026 a free server took
+    nothing, since its login was last read 885 minutes before. Both reads ask the tool itself and run no model turn."""
+    import quota_resume as quota
+    room = login_room(agent, home)
+    if room["name"] and room["read_at"] and time.time() - room["read_at"] < FRESH_S:
+        return room
+    try:
+        quota.read_codex_meter() if agent == "codex" else quota.read_claude_meter(home)
+    except Exception:  # noqa: BLE001 - no reading is no permission: the old one stands with its age, and the database refuses it
+        return room
+    return login_room(agent, home)
 
 
 def slug(text):
@@ -189,9 +206,9 @@ def db_profiles():
     return parser.sections()
 
 
-def take(agent, area=None, lease="30 minutes", cwd=None, profile=None, ident=None):
+def take(agent, area=None, lease="30 minutes", cwd=None, profile=None, ident=None, home=None):
     """(exit code, answer)."""
-    rooms = [machine_room(), login_room(agent)]
+    rooms = [machine_room(), read_login(agent, home)]
     if ident and not all(r["name"] for r in rooms):
         return AWAY, {"away": "this machine or login has no reading of its own"}
     known = [r for r in rooms if r["name"]]

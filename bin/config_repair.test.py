@@ -53,14 +53,16 @@ class Case(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.state, self.base, self.started = Path(tmp.name), Base(), []
+        self.state, self.base, self.started, self.homes, self.logins = Path(tmp.name), Base(), [], [], [("mine", "")]
         import config_home, config_rooms, obligations  # noqa: E401
 
-        def take(agent, area=None, lease="", cwd=None):
-            got = self.base("do", "task_claim", area=area)[1]["rows"]
+        def take(agent, area=None, lease="", cwd=None, ident=None, home=None):
+            self.homes.append(home)
+            got = self.base("do", "task_claim", area=area, id=ident)[1]["rows"]
             return (0, {"task": dict(got[0])}) if got else (3, {"why": "nothing fits"})
         for patch in (mock.patch.dict(os.environ, CONFIG_REPAIR_STATE=tmp.name), mock.patch.object(cr, "ask", self.base), mock.patch.object(config_rooms, "take", take),
                       mock.patch.object(config_home, "is_home", return_value=(True, "")), mock.patch.object(cr, "meter", return_value=("", 20.0)),
+                      mock.patch.object(cr, "logins", lambda: self.logins),
                       mock.patch.object(cr, "reverts", return_value=[]), mock.patch.object(obligations, "store_add", side_effect=lambda root, row: self.rows.append(row))):
             patch.start()
             self.addCleanup(patch.stop)
@@ -71,7 +73,8 @@ class Case(unittest.TestCase):
         os.environ["CONFIG_REPAIR_NOW"] = str(moment)
 
     def agent(self, status):
-        def start(prompt, folder):
+        def start(prompt, folder, login=None):
+            self.assertEqual(login, self.homes[-1], "the agent starts on the login whose place it took")
             self.started.append(prompt.read_text())
             if status:
                 (folder / "result.json").write_text(json.dumps({"status": status, "cause": "a wrong path", "shown": "read good"}))
@@ -135,6 +138,30 @@ class Queue(Case):
         self.assertEqual(cr.fault("landing-a", "mac: waits"), ident)
         self.at(T0 + 9 * cr.DAY)
         self.assertNotEqual(cr.fault("landing-a", "mac: waits"), ident)
+
+    def test_the_second_login_pays_for_itself_and_gets_no_fault_of_another_profile(self):
+        import boundaries
+        cr.write("begun", T0 - 30 * cr.DAY)
+        self.logins = [("mine", ""), ("other", "/other")]
+        meters = {"": ("7d is at 95 %", 95), "/other": ("", 20.0)}
+        with mock.patch.object(cr, "meter", side_effect=lambda folder=None: meters[folder or ""]), \
+                mock.patch.object(boundaries, "names_other", side_effect=lambda text, name: name == "other" and "of mine" in text):
+            cr.fault("a", "mac: a thing of mine broke")
+            self.assertIn("names another profile's work", cr.work(start=self.agent("repaired")))
+            self.assertEqual(self.started, [])
+            cr.fault("b", "mac: the timer is late")
+            self.assertIn("repaired", cr.work(start=self.agent("repaired")))
+            self.assertEqual((len(self.started), self.homes), (1, ["/other"]))
+            self.assertIn("the timer is late", self.started[0])
+            tried = [r for r in cr.runs(7) if r["what"] == "try"]
+            self.assertEqual([r["login"] for r in tried], ["other"])
+            cr.log(what="try", key="x", login="other", room=5.0)
+            self.assertEqual((cr.used_room(login="mine"), cr.used_room(login="other")), (0, 5.0))
+            cr.fault("c", "mac: the disk is full")
+            self.assertIn("other: the repairs of 7 days used 5.0 %", cr.work(start=self.agent("repaired")))
+            meters[""] = ("", 10.0)
+            self.assertIn("repaired", cr.work(start=self.agent("repaired")))
+            self.assertEqual(self.homes[-1], "", "the config's own login comes first as soon as it may")
 
     def test_nothing_starts_at_the_stop_over_its_share_or_away_from_home(self):
         import config_home

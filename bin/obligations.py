@@ -306,6 +306,9 @@ CONDITIONAL_RE = re.compile(r"\b(?:once|when|after|as soon as|the moment)\b[^.?!
                             r"\b(live|deployed|shipped|released|out|merged|merges|lands?|landed|in main)\b", re.I)
 
 
+AFTER_PR_RE = re.compile(r"^\W*(?:after|once|when) (?:PR )?#\d{2,6}(?:(?:, | and |, and )#\d{2,6})*(?=[\s:,.])", re.I)  # "After #12: remove the stub"
+
+
 def parse_after(spec="", text=""):
     """{"kind": "merged"|"deployed", "prs": [...]} from `--after merged:#1,#2`, else from conditional wording in the
     item ("tell Ana once #2425 and #2408 are live" -> deployed on both); None when neither names a PR."""
@@ -320,11 +323,11 @@ def parse_after(spec="", text=""):
         if not prs:
             raise SystemExit("--after names at least one PR: merged:#2425")
         return {"kind": kind, "prs": prs}
-    m = CONDITIONAL_RE.search(text or "")
-    prs = list(dict.fromkeys(PR_REF_RE.findall(text or "")))
+    m = CONDITIONAL_RE.search(text or "") or AFTER_PR_RE.search(text or "")
+    prs = list(dict.fromkeys(PR_REF_RE.findall(text or ""))) if m and m.re is CONDITIONAL_RE else PR_REF_RE.findall(m[0]) if m else []
     if not m or not prs:
         return None
-    word = m.group(1).lower()
+    word = m.group(1).lower() if m.re is CONDITIONAL_RE else "merged"
     return {"kind": "merged" if word in ("merged", "merges", "land", "lands", "landed", "in main") else "deployed", "prs": prs}
 
 
@@ -1588,6 +1591,23 @@ def outlives_merge(row):
                 or row.get('source') == 'handoff' and OUTLIVES_MERGE.search(f"{row.get('report') or ''} {row.get('item') or ''}"))
 
 
+PUT_BY_PROGRAM = ('handoff', 'pr-question')  # rows whose pull request is their subject; every other source is somebody's own words
+ENDS_AT_MERGE = re.compile(r'\b(?:merg(?:e|es|ed|ing)|lands?|landed|review(?:s|ed|ing)?|ready)\b', re.I)  # work on a pull request that is over once it merged
+
+
+def merge_ends(row, ended=None):
+    """Whether the end of its pull request, at ENDED, is also the end of this row. A report about a pull request ends with it, unless
+    somebody put it off to a date or noted its next step after the merge. A row in somebody's own words ends only when those words are
+    the merge itself and no older than it: a follow-up that names a merged pull request was hidden the moment it was added (28 Dec 2026)."""
+    if outlives_merge(row) or row.get('quiet_until'):
+        return False
+    noted = bool(ended and (row.get('since') or row.get('ts') or 0) > ended)
+    if row.get('source', 'handoff') in PUT_BY_PROGRAM:
+        return not (noted and row.get('state') == 'blocked')
+    words = f"{row.get('item') or ''} {row.get('next') or ''}"
+    return not noted and bool(ENDS_AT_MERGE.search(words)) and not OUTLIVES_MERGE.search(words)
+
+
 def unproven(evidence, row=None):
     """Why this closes nothing, or ''. A commit, a link, a file, a number that was read or a fact counts; "done" does not, nor
     the same words as the ask."""
@@ -2822,7 +2842,7 @@ def state_of(rows, kept=()):
             for o in hits:
                 if o.get('source')==AFTER_MERGE and target.startswith('#'):
                     continue  # a note about the whole PR is no proof of one of its steps
-                if r.get('merge') and outlives_merge(o):
+                if r.get('merge') and not merge_ends(o):
                     continue  # its merge closes the merge, and leaves this
                 if t == 'close' and 'part' in o and not r.get('shows'):
                     continue  # whoever wrote it: a part of his message closes only with what its receipt shows (no_receipt)
@@ -2830,8 +2850,8 @@ def state_of(rows, kept=()):
                     if o['source']=='product' and t=='block' and r.get('owner'):
                         take_owner(o, r)  # who watches it; its state still follows its deploy, smoke and watch
                     continue
-                if t == 'block' and o['state'] == 'superseded':
-                    continue  # A waiting-state note cannot revive an older delivery report.
+                if t == 'block' and (o['state'] == 'superseded' or o['state'] == 'withdrawn' and 'a program sent it' in str(o.get('reason'))):
+                    continue  # A waiting-state note cannot revive an older delivery report, nor a program's prompt that was never his ask.
                 if r.get("session"):
                     o["touched_session"] = r["session"]
                 still = r.get('handed') or 'part' in o and t == 'block' and (o.get('noted') or not r.get('moves'))
@@ -2897,7 +2917,7 @@ def settled(root):
     ended.update({i: 'obligation closed' for i, o in overrides.items()
                   if o.get('t') == 'close' and i not in items and not i.startswith('#')})
     reports = {i: str(o['pr']) for i, o in items.items() if i not in ended and o.get('source', 'handoff') == 'handoff'
-               and o.get('pr') and not o.get('worker_request') and not outlives_merge(o)}
+               and o.get('pr') and not o.get('worker_request') and merge_ends(o)}
     return ended, reports
 
 
@@ -3411,12 +3431,21 @@ def only_typed(row):
     return (row.get('source'), row.get('next')) in (('request', TYPED_NEXT), ('ask', LEDGER_NEXT), ('symptom', SYMPTOM_NEXT)) and not row.get('merge_order')
 
 
+def last_sent(rows, kind):
+    """{receiver: the newest note of this kind}. A note without its receipt carries the whole text and may stay on this machine for a name in it;
+    it is then read after the short one that settled it, of the same time. The settled one counts: on 28 Dec 2026 a list went out seven times."""
+    out = {}
+    for r in rows:
+        old = out.get(r.get('to', ''))
+        if r.get('t') == kind and not (old and old['ts'] == r['ts'] and r.get('unconfirmed') and not old.get('unconfirmed')):
+            out[r.get('to', '')] = r
+    return out
+
+
 def typed_daily(root, send, now=None):
     """Once a day, by name, every ask that is still only_typed() after 24 hours, until it gets a next step or closes on a
-    proof. A list the receiver has not confirmed is looked up by the same text, never typed twice."""
-    now, last = _now(now), None
-    for r in store_rows(root):
-        if r.get('t') == 'typed-list': last = r
+    proof. A list the receiver has not confirmed is looked up by the same text, never typed twice: without a receipt it counts as told."""
+    now, last = _now(now), last_sent(store_rows(root), 'typed-list').get('')
     if last and now - last['ts'] < 86400:
         if not last.get('unconfirmed'): return 0
         text, count, at = last['unconfirmed'], last['count'], last['ts']
@@ -3449,7 +3478,13 @@ def typed_daily(root, send, now=None):
                          + ([f'- and {len(waits) - TYPED_NAMED} with a later date'] if len(waits) > TYPED_NAMED else [])
                          + dropped_text(root, now, TYPED_NAMED, last and last['ts'])
                          + ([f'Questions put to him: {len(asked)} to put again, each alone with its reply words, or to close with --evidence "withdrawn: <why>":', *asked] if asked else []))
-    got = send(root, text)
+    try:
+        got = send(root, text)
+    except SystemExit:  # agent_roles.send ends so when it typed and found no receipt: looked up once more, then it counts as told
+        got = False if last and text == last.get('unconfirmed') else 'pending'
+    if got is False and last and text == last.get('unconfirmed'):  # it was typed and no receipt is found: typing it again gave him three on 28 Dec 2026
+        store_add(root, dict(t='typed-list', ts=at, count=count, unproven=True))
+        return 0
     if got is not False:
         store_add(root, dict(t='typed-list', ts=at, count=count, **({'unconfirmed': text} if got != True else {})))  # noqa: E712
     return count if got is True else 0
@@ -3459,11 +3494,8 @@ def _confirm_alerts(root, send, now, out, heard=lambda target: True):
     """{row: version} of the typed but unconfirmed summaries the receiver turned out to have. The same text sent again only
     looks at its native receipt, so nothing is typed twice; one still unconfirmed after the gap counts as not delivered and
     its rows go into the next summary."""
-    waits, told = {}, {}
-    for r in store_rows(root):
-        if r.get('t') == 'overdue-alert':
-            waits.pop(r.get('to',''),None)
-            if r.get('unconfirmed'): waits[r.get('to','')] = r
+    told = {}
+    waits = {to: r for to, r in last_sent(store_rows(root), 'overdue-alert').items() if r.get('unconfirmed')}
     for target,r in waits.items():
         if now-r['ts'] >= ALERT_GAP_S or not heard(target): continue
         try: got = send(root,r['unconfirmed'],*([target] if target else []))
@@ -3522,7 +3554,7 @@ def _alert(root, send, now, target, items, out):
     lines.append('List every open row: python3 ~/.agents/bin/obligations.py open --all --root '+quote(str(root)))
     text = '\n'.join(lines)
     named = {row['id']:version for row,version,_ in his[:ALERT_NAMED[0]] + rest}  # the rest of his asks wait for the next one
-    last = next((r for r in reversed(store_rows(root)) if r.get('t') == 'overdue-alert' and r.get('to','') == target),{})
+    last = last_sent(store_rows(root), 'overdue-alert').get(target, {})
     if last.get('unconfirmed'): _log_alert(now,False,len(last['waiting']),0)  # typed a whole gap ago, and never taken
     reached = False; out['attempts'] += 1
     try:
@@ -3570,10 +3602,10 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
     orders = _decisions(root, session, facts=facts, verify=facts is None)
     items = {k: o for k, o in items.items() if o.get('source') in ('product', 'pr-question') or not session or not o.get("session") or o["session"] == session
              or o.get("touched_session") == session}
-    prs = ({n: f.get("state") for n, f in facts.items()} if facts is not None else pr_states(root, [d["pr"] for d in rows] + [o.get("pr") for o in items.values() if o["state"] in (
-        "open", "blocked")] + [d["pr"] for d in orders] + [n for o in items.values() if o["state"] in ("open", "blocked")
-                                                          for n in (o.get("after") or {}).get("prs", [])])
-           )
+    read = ({n: [f.get("state"), f.get("mergedAt") or f.get("closedAt")] for n, f in facts.items()} if facts is not None else _pr_facts(root, [d["pr"] for d in rows] + [
+        o.get("pr") for o in items.values() if o["state"] in ("open", "blocked")] + [d["pr"] for d in orders] + [
+        n for o in items.values() if o["state"] in ("open", "blocked") for n in (o.get("after") or {}).get("prs", [])]))
+    prs, ends = {n: f[0] for n, f in read.items() if f[0]}, {n: _local(f[1]) for n, f in read.items() if f[0] and f[1]}
     for item in items.values():
         if item.get('source') == 'pr-question' and item.get('state') in ('open', 'blocked') and prs.get(item.get('pr')) in ('MERGED', 'CLOSED'):
             try:
@@ -3670,7 +3702,7 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
     for o in items.values():
         if o["state"] not in ("open", "blocked"):
             continue
-        if o.get("source") not in ("symptom","product") and not complete and o.get("pr") and prs.get(o["pr"]) in ("MERGED", "CLOSED") and not outlives_merge(o):
+        if o.get("source") not in ("symptom","product") and not complete and o.get("pr") and prs.get(o["pr"]) in ("MERGED", "CLOSED") and merge_ends(o, ends.get(o["pr"])):
             continue
         d = {**o, "id": o["id"], "source": o.get("source", "handoff"), "owner": o.get("owner", "t1"), "item": o["item"].replace(merge_commit(o), "") + merge_commit(o),
              "next": o.get("next", ""), "since": o["since"], "pr": o.get("pr", ""), "reason": o.get("reason", "")}
@@ -3807,7 +3839,8 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
               "since": ask["ts"]}, "waiting")
     canonical = {(r.get('session', ''), r['pr']) for r in out if r.get('pr') and r.get('source') != 'handoff'
                  and not LONG_RUNNING.search(r.get('item', '') + ' ' + r.get('next', ''))}
-    out = [r for r in out if not (pr_delivery_report(r) and (r.get('session', ''), r.get('pr')) in canonical)]
+    # A report whose next step somebody noted is work of its own, beside whatever row names the same pull request.
+    out = [r for r in out if r.get('noted') or not (pr_delivery_report(r) and (r.get('session', ''), r.get('pr')) in canonical)]
     return out, old
 
 
@@ -3978,7 +4011,7 @@ def reconcile_obligations(snapshot, prompt=""):
         fact = snapshot.prs.get(str(r.get("pr")), {})
         if fact.get("state") in ("MERGED", "CLOSED"):
             # A merge completes a PR task; it only triggers a post-deploy check, never proves its result.
-            if not outlives_merge(r):
+            if merge_ends(r, _local(fact.get('mergedAt') or fact.get('closedAt') or '')):
                 evidence = f"PR #{r['pr']} {fact['state']} {fact.get('url', '')} {fact.get('headRefOid', '')}".strip()
                 changed.append(store_add(root, {"t": "close", "id": r["id"], "ts": now,
                                                 "session": sid, "evidence": evidence}, blocking=False))
@@ -8345,6 +8378,13 @@ def main(argv):
             if a.source == "symptom":
                 raise SystemExit("use symptom to bind the live surface and owner")
             after = parse_after(a.after, a.item)
+            named = PR_RE.search(a.item)
+            facts = _pr_facts(root, (after or {}).get("prs") or ([named.group(1)] if named else []))
+            never = [n for n in (after or {}).get("prs") or [] if facts.get(n, [""])[0] == "CLOSED"]
+            if never:
+                raise SystemExit(f"add: #{never[0]} was closed without a merge, so what waits for it never comes due: name the pull request that replaced it, or a --due")
+            if not after and named and facts.get(named.group(1), [""])[0] in ("MERGED", "CLOSED"):
+                print(f"add: #{named.group(1)} has ended already; this row stays open until it is closed", file=sys.stderr)
             row = {"t": "open", "id": "p" + uuid.uuid4().hex[:6], "source": a.source,
                    "session": a.session, "task_id": a.task, "eta_seconds": a.eta_seconds,
                    "owner": a.owner, "item": a.item, "next": a.next, "pr": (

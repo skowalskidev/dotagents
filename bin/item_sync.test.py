@@ -29,7 +29,7 @@ IDENTITY = {"profiles": {
 
 
 def forget():
-    for part in (boundaries.foreign_names, boundaries.folder_profile, boundaries._as_config, items._side, items._why, items._chats, items.chat_folder):
+    for part in (boundaries.foreign_names, boundaries.folder_profile, boundaries._as_config, boundaries._work_signs, items._side, items._why, items._chats, items.chat_folder):
         part.cache_clear()
 
 
@@ -78,7 +78,7 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
     @contextlib.contextmanager
     def on(self, machine):
         home = self.homes[machine]
-        with mock.patch.dict(os.environ, CONFIG_DB_MACHINE=f"{machine}-{self._testMethodName}", CONFIG_DB_STATE=str(home / "state"), AGENT_IDENTITY_FILE=str(home / "identity.json"),
+        with mock.patch.dict(os.environ, HOME=str(home), CONFIG_DB_MACHINE=f"{machine}-{self._testMethodName}", CONFIG_DB_STATE=str(home / "state"), AGENT_IDENTITY_FILE=str(home / "identity.json"),
                              AGENT_MACHINE_REGISTRY=str(home / "machines.json"), AGENT_OUTCOME_STATE=str(home / "outcomes.json")), \
                 mock.patch.object(auditor, "STATE", home / "asks"), mock.patch.object(records, "shared", return_value=[str((home / "mine").resolve())]):
             forget()
@@ -134,6 +134,49 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
             self.assertEqual([sum(row[1:4]) for row in items.check("personal").values()], [0, 0, 0, 0])
             gone = {r["key"]: r["gone"] for r in items.after("personal", login, "queue", 0) if r["home"] == mine}
             self.assertEqual(gone, {"a": False, "b": True})
+
+    def test_a_note_goes_to_the_profile_of_its_folder_only(self):
+        with self.on("one") as home, mock.patch.object(records, "shared", return_value=[str((home / n).resolve()) for n in ("mine", "theirs")]):
+            for name, text in (("mine", "step 1"), ("theirs", "step 2")):
+                (home / name / ".context/plan.md").write_text(text)
+            (home / "theirs/.context/secret.md").write_text("password: hunter2x")
+            (home / "theirs/.context/both.md").write_text("like me/mine, for me@example.com")
+            self.assertEqual(items.sort()["note"], {"personal": 1, "acme": 1, "key": 1, "unclear": 1})
+            why = {k: (items.why_not("note", k, b, "acme"), items.why_not("note", k, b, "personal")) for k, b in items.FILES["note"].read().items()}
+            self.assertEqual([k for k, (work, _) in why.items() if not work], ["acme-inc/shop/plan.md"], "a work note goes to the work database, its secret and a mixed one stay")
+            self.assertEqual([k for k, (_, own) in why.items() if not own], ["me/mine/plan.md"], "and no work note to the personal one")
+
+    def test_a_report_without_a_folder_goes_by_what_it_names(self):
+        with self.on("one") as home:
+            for part, name, text in (("worker-reports", "ticket.md", "ACM-12 is done"), ("resume-notes", "back.md", "go on in Acme-Inc/shop"),
+                                     ("briefs", "nobody.md", "count the files"), ("worker-reports", "mixed.md", "ACM-12, for me@example.com"),
+                                     ("worker-reports", "secret.md", "ACM-12 password: hunter2x")):
+                (home / ".local/state/agents" / part).mkdir(parents=True, exist_ok=True)
+                (home / ".local/state/agents" / part / name).write_text(text)
+            pages = {k: b for k, b in items.FILES["note"].read().items() if "part" in b}
+            self.assertEqual({k: items.why_not("note", k, b, "acme") for k, b in pages.items()},
+                             {"worker-reports/ticket.md": "", "resume-notes/back.md": "", "briefs/nobody.md": "unclear", "worker-reports/mixed.md": "unclear",
+                              "worker-reports/secret.md": "key"})
+            self.assertTrue(all(items.why_not("note", k, b, "personal") for k, b in pages.items()), "and none to the personal one")
+            with items.FILES["note"].change() as rows:
+                rows["worker-reports/ticket.md"]["text"] = "ACM-12 is live"
+            self.assertEqual((home / ".local/state/agents/worker-reports/ticket.md").read_text(), "ACM-12 is live")
+
+    def test_a_row_that_changes_between_the_two_readings_is_no_difference(self):
+        with self.on("one") as home:
+            path, real, late = home / "parked.json", items.after, []
+            path.write_text(json.dumps([self.row(home, "a")]))
+            items.run("personal", ("queue",))
+
+            def then_changed(*args):
+                yield from real(*args)
+                if args[2] == "queue" and not late:
+                    late.append(path.write_text(json.dumps([self.row(home, "a", priority="high")])))
+                    items.run("personal", ("queue",))
+            with mock.patch.object(items, "after", then_changed):
+                self.assertEqual(items.check("personal")["queue"], (1, 0, 0, 0, 0))
+            path.write_text(json.dumps([self.row(home, "a", priority="low")]))
+            self.assertEqual(items.check("personal")["queue"], (0, 1, 0, 0, 0), "a real difference is still counted")
 
     def test_a_missing_broken_or_suddenly_empty_file_says_nothing(self):
         with self.on("one") as home:
@@ -240,7 +283,10 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
             started.assert_not_called()
             with mock.patch.object(items.db, "of_a_test", return_value=False):
                 self.assertTrue(items.poke())
-            started.assert_called_once()
+                started.assert_called_once()
+                with mock.patch.dict(os.environ, AGENT_DELEGATED_WORKER="1"):
+                    self.assertFalse(items.poke())
+                    self.assertTrue(items.poke(hourly=True), "the hourly check may have been started by a worker's chat")
 
     def test_a_machine_gets_its_own_logins_and_the_shared_ones_stop(self):
         db, st = items.db, base.st

@@ -171,11 +171,12 @@ def own_login() -> tuple:
         return "", ""
 
 
-def agent_env() -> dict:
-    """The environment of an agent the config starts by itself. Without the login a work subscription paid for it: 27 Dec 2026."""
+def agent_env(folder: str = None) -> dict:
+    """The environment of an agent the config starts by itself. Without the login a work subscription paid for it: 27 Dec 2026.
+    `folder`: another login's, chosen by bin/config_repair.py payer(); "" is the default login."""
     env = {**os.environ, "AGENT_DELEGATED_WORKER": "1", "AGENT_NIGHTLY_LEARNING": "1", "PATH": PATH}
     env.pop("CLAUDE_CONFIG_DIR", None)
-    folder = own_login()[1]
+    folder = own_login()[1] if folder is None else folder
     return {**env, "CLAUDE_CONFIG_DIR": folder} if folder else env
 
 

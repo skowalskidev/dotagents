@@ -646,10 +646,8 @@ def daily_list(home, send, now, live=None, profile_here=None, heard=None):
                     if 'owner' in change:
                         row['history'].append(dict(result='owner', at=now, was=row['owner'], owner=change['owner']))
                     row.update(change)
-    receipts, told, told_to, covered, missed = {}, 0, set(), told_rows(now), 0
-    for r in obligations.store_rows(home):
-        if r.get('t') == 'outcome-list':
-            receipts[r['to']] = r
+    told, told_to, covered, missed = 0, set(), told_rows(now), 0
+    receipts = obligations.last_sent(obligations.store_rows(home), 'outcome-list')
     for key, (root, target, items) in sorted(groups.items()):
         if heard and not heard(obligations.receiver_profile(home, target) if target else key):
             covered |= {r['id'] for r in items}
@@ -665,11 +663,15 @@ def daily_list(home, send, now, live=None, profile_here=None, heard=None):
             text, ids, at = list_text(items, now, scrub), [r['id'] for r in items], now
         try:
             got = send(root or home, text, *([target] if target else []))
-        except (OSError, RuntimeError, ValueError, SystemExit, subprocess.SubprocessError):
+        except SystemExit:  # typed and no receipt found (agent_roles.send): looked up once more, then it counts as told
+            got = False if last and last.get('unconfirmed') == text else 'pending'
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
             got = False
         missed += got is not True
         if got is False:
-            continue  # nothing was typed: the next pass
+            if last and last.get('unconfirmed') == text:  # typed before, and no receipt is found: it counts as told and is not typed again
+                obligations.store_add(home, dict(t='outcome-list', ts=at, to=key, ids=ids, unproven=True))
+            continue  # else nothing was typed: the next pass
         told_to.add(target)
         obligations.store_add(home, dict(t='outcome-list', ts=at, to=key, ids=ids, **({} if got is True else {'unconfirmed': text})))
         if got is True:

@@ -180,10 +180,15 @@ class AskList:
         return str(body.get("root") or isinstance(value, dict) and value.get("root") or (ROOT if key.startswith("clause/") else ""))
 
 
+REPORTS = ("worker-reports", "resume-notes", "briefs")  # under ~/.local/state/agents: what a worker was told, left behind and answered
+
+
 class Note:
-    """Each `.context/*.md` of the shared folders of a personal profile. The notes of a work repository stay where they are."""
+    """Each `.context/*.md` of the shared folders, and each page of REPORTS. A folder's profile says whose database a note goes to
+    (`why_not`), so a work note goes to the work database and to no other; a page without a folder goes by what it names, and one that
+    names nobody's work stays here. A worker's answer on a server could be read only on that server until 28 Dec 2026."""
     def folders(self):
-        return [r for r in records.shared() if boundaries.profiles().get(boundaries.folder_profile(r), {}).get("class") == "personal"]
+        return [r for r in records.shared() if boundaries.folder_profile(r) in boundaries.profiles()]
 
     def read(self):
         out = {}
@@ -192,7 +197,15 @@ class Note:
             for path in sorted((Path(root) / ".context").glob("*.md")):
                 if path.is_file() and not path.is_symlink() and path.stat().st_size <= NOTE_BYTES:
                     out[f"{name}/{path.name}"] = {"root": root, "text": path.read_text(encoding="utf-8", errors="replace")}
+        for part in REPORTS if out or records.shared() else ():
+            for path in sorted(self.pages(part).glob("*.md")):
+                if path.is_file() and not path.is_symlink() and path.stat().st_size <= NOTE_BYTES:
+                    out[f"{part}/{path.name}"] = {"part": part, "text": path.read_text(encoding="utf-8", errors="replace")}
         return out or None
+
+    @staticmethod
+    def pages(part):
+        return Path.home() / ".local/state/agents" / part
 
     @contextlib.contextmanager
     def change(self):
@@ -201,7 +214,7 @@ class Note:
         yield rows
         for key, body in (rows or {}).items():
             if was.get(key) != body["text"]:
-                path = Path(body["root"]) / ".context" / Path(key).name
+                path = (self.pages(body["part"]) if body.get("part") in REPORTS else Path(body["root"]) / ".context") / Path(key).name
                 atomic_file.write_text(path, body["text"], mode=path.stat().st_mode & 0o777 if path.exists() else 0o600)
 
     def folder(self, key, body):
@@ -259,10 +272,11 @@ def switch(profile, wanted):
         atomic_file.write_text(db.files() / "items", "".join(p + "\n" for p in rest), mode=0o600)
 
 
-def poke():
-    """One pass in the background for each profile that is on. Never raises, never waits."""
+def poke(hourly=False):
+    """One pass in the background for each profile that is on. Never raises, never waits. A worker's own writes start none, so the hourly
+    check of each machine does: a server had no other start, and what a worker wrote there never left it (28 Dec 2026)."""
     try:
-        if os.environ.get("AGENT_DELEGATED_WORKER") == "1":
+        if os.environ.get("AGENT_DELEGATED_WORKER") == "1" and not hourly:
             return False
         if db.of_a_test():
             return False
@@ -427,21 +441,39 @@ def put(profile, login, store, items):
 
 # ------------------------------------------------------------------ the commands
 def check(profile):
-    """{store: (the same, differ, only here, only there, stay here)} of this machine's items."""
+    """{store: (the same, differ, only here, only there, stay here)} of this machine's items. What is not the same is read once more: a
+    row that changed between the two readings was counted as a difference (28 Dec 2026)."""
     login, here, out = db.login_for(profile, "hook"), records.me(), {}
     for store in STORES:
-        there = {row["key"]: row["body"] for row in after(profile, login, store, 0) if row["home"] == here and not row["gone"]}
-        mine, stay = {}, 0
-        for key, body in (FILES[store].read() or {}).items():
-            if why_not(store, key, body, profile):
-                stay += 1
-                there.pop(key, None)  # its older version went out before it named somebody else's work
-            else:
-                mine[key] = body
+        mine, there, stay = _sides(profile, login, here, store)
+        odd = {k for k in mine.keys() | there.keys() if mine.get(k) != there.get(k)}
+        if odd:
+            mine, there, stay = _sides(profile, login, here, store)
+            odd &= {k for k in mine.keys() | there.keys() if mine.get(k) != there.get(k)}
         both = mine.keys() & there.keys()
-        same = sum(mine[k] == there[k] for k in both)
-        out[store] = same, len(both) - same, len(mine.keys() - both), len(there.keys() - both), stay
+        out[store] = len(both - odd), len(both & odd), len(odd - there.keys()), len(odd - mine.keys()), stay
     return out
+
+
+def _sides(profile, login, here, store):
+    """(what this machine's file holds for the profile, what the database holds of this machine, how many stay in the file)."""
+    there = {row["key"]: row["body"] for row in after(profile, login, store, 0) if row["home"] == here and not row["gone"]}
+    mine, stay = {}, 0
+    for key, body in (FILES[store].read() or {}).items():
+        if why_not(store, key, body, profile):
+            stay += 1
+            there.pop(key, None)  # its older version went out before it named somebody else's work
+        else:
+            mine[key] = body
+    return mine, there, stay
+
+
+def left_behind():
+    """{profile: how many rows stand only in files of this machine} where a folder's record of that profile is in the database and its queue,
+    promises, lists and notes were never switched on. Two servers stood like that for a day and nothing said so (28 Dec 2026)."""
+    names = {boundaries.folder_profile(folder) for folder in records.shared()} - {None, "", *on_for()}
+    rows = [(store, key, body) for store in STORES for key, body in (FILES[store].read() or {}).items()] if names else []
+    return {name: n for name in sorted(names) if (n := sum(not why_not(store, key, body, name) for store, key, body in rows))}
 
 
 def change(profile, item, fields):

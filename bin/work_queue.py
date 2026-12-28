@@ -1787,7 +1787,9 @@ def pr_repair(pr):
         names = ', '.join(c.get('name') or c.get('context') or '?' for c in failures)
         return (f'Inspect failing checks ({names}); fix substantive failures. If Select work only reports '
                 'main is not an ancestor, defer it to merge prep. Do not merge main during triage')
-    return 'failing check %s: fix it and push' % ', '.join(c.get('name') or c.get('context') or '?' for c in failures[:3])
+    # "secrets: fix it" reads like a password with its value: seven rows of the queue never left their machine for it (28 Dec 2026)
+    named = [re.sub(r'(?i)\b(secrets?|tokens?|passwords?|keys?)$', r'\1 check', c.get('name') or c.get('context') or '?') for c in failures[:3]]
+    return 'failing check %s: fix it and push' % ', '.join(named)
 
 
 def pr_work(pr):
@@ -2487,6 +2489,26 @@ def next_command():
     return 'start nothing, the queue is ' + why if why else 'work_queue.py check --apply'
 
 
+def on_every_machine(*words):
+    """The same command on each other machine of the list, side by side; the names of those that did not take it. The queue is one for all
+    machines, and a pause that stood on one alone let another start its work (28 Dec 2026)."""
+    def tell(m):
+        try:
+            return subprocess.run([*alloc.ssh_argv(m), 'python3 ~/.agents/bin/work_queue.py ' + ' '.join(map(shlex.quote, words)) + ' --here'],
+                                  capture_output=True, stdin=subprocess.DEVNULL, timeout=20).returncode == 0
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return False
+    others = [m for m in alloc.read_registry().get('machines', []) if not m.get('local') and not alloc.is_ruled_out(m)]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return [m['name'] for m, took in zip(others, pool.map(tell, others)) if not took]
+
+
+def say_missed(missed, command):
+    if missed:
+        print(f'NOT on {", ".join(missed)}: no answer there; run `work_queue.py {command}` on it')
+    return 1 if missed else 0
+
+
 def cmd_pause(args):
     if not args.reason.strip() or not 0 < args.hours <= PAUSE_MAX_H:
         print(f'pause needs a reason and at most {PAUSE_MAX_H} hours')
@@ -2495,15 +2517,15 @@ def cmd_pause(args):
                                                      'by': os.environ.get('HC_TERMINAL_ID') or 'a session', 'at': now_ts()}))
     log_line('queue ' + paused())
     print(paused())
-    return 0
+    return 0 if args.here else say_missed(on_every_machine('pause', '--hours', str(args.hours), args.reason), 'pause')
 
 
-def cmd_resume(_args):
+def cmd_resume(args):
     was = paused()
     pause_path().unlink(missing_ok=True)
     log_line('queue resumed; it was ' + (was or 'not paused'))
     print('the queue may start work again' + (f' (it was {was})' if was else ''))
-    return 0
+    return 0 if args.here else say_missed(on_every_machine('resume'), 'resume')
 
 
 def quota_hold(asked=False):
@@ -4835,8 +4857,11 @@ def main(argv=None):
     p = sub.add_parser('pause', help='start nothing from the queue on any path, and ask nobody to, until `resume` or the end')
     p.add_argument('reason')
     p.add_argument('--hours', type=float, default=4, help=f'at most {PAUSE_MAX_H} (default 4)')
+    p.add_argument('--here', action='store_true', help='this machine alone; without it every machine of the list')
     p.set_defaults(fn=cmd_pause)
-    sub.add_parser('resume', help='lift a pause').set_defaults(fn=cmd_resume)
+    p = sub.add_parser('resume', help='lift a pause')
+    p.add_argument('--here', action='store_true', help='this machine alone; without it every machine of the list')
+    p.set_defaults(fn=cmd_resume)
     p = sub.add_parser('order', help=f"the lead agent's order for named pull requests; it ends after {ORDER_H} h. Without numbers: show it")
     p.add_argument('prs', nargs='*')
     p.add_argument('--reason')

@@ -456,6 +456,7 @@ def read_claude_meter(folder: str | None = None) -> dict:
     if folder:
         env['CLAUDE_CONFIG_DIR'] = folder
     out = subprocess.run(['claude', '-p', '/usage', '--output-format', 'json'], capture_output=True, text=True,
+                         stdin=subprocess.DEVNULL,  # it reads what waits there: the rest of a caller's script was gone on 28 Dec 2026
                          timeout=90, env=env, cwd=str(state()))
     data = json.loads(out.stdout)
     if data.get('num_turns') or data.get('total_cost_usd'):

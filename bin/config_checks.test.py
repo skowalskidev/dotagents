@@ -159,6 +159,32 @@ class FarMachines(Case):
             self.assertEqual(cc.far(), [("late", "late: the last hourly check is 5 h old"), ("never", "never: no hourly check ever finished there")])
 
 
+    def test_the_home_machine_brings_in_the_faults_of_one_that_has_no_database(self):
+        """Until 28 Dec 2026 a refusal on a server stood in a file there that no program read."""
+        import boundaries
+        import config_repair
+        found = lambda text: {"text": text, "since": NOW - 90000}  # noqa: E731
+        last = {"at": NOW - 1800, "database": False, "checks": {
+            "refused": {"state": "red", "found": {"ab12": found("chat ab12: refused and not done later: a guard 1x")}},
+            "logins": {"state": "red", "found": {"off-x": found("the login of acme is out")}}}}
+        reads, put, ended = {"one": (NOW - 1800, last), "own": (NOW, {**last, "database": True}), "stale": (NOW, {**last, "at": NOW - 90000}), "never": (None, {})}, [], []
+        with mock.patch.object(cc, "far_reads", return_value=reads), mock.patch.object(boundaries, "folder_profile", return_value="mine"), \
+                mock.patch.object(boundaries, "without_other", side_effect=lambda text, _: text.replace("acme", "[other work]")), \
+                mock.patch.object(config_repair, "fault", side_effect=lambda key, text: put.append((key, text)) or "id"), \
+                mock.patch.object(config_repair, "gone", side_effect=lambda key, shown, seen: ended.append((key, seen))), \
+                mock.patch.dict(os.environ, CONFIG_REPAIR_STATE=str(self.tmp)):
+            import obligations
+            rows = {}
+            store = lambda root, row: rows.update({row["id"]: {**row, "state": "open" if row["t"] == "open" else "closed", "since": NOW}})  # noqa: E731
+            with mock.patch.object(obligations, "store_add", side_effect=store), mock.patch.object(obligations, "store_state", side_effect=lambda root: (dict(rows), {})):
+                self.assertEqual(cc.bring_in(NOW), (2, 0))
+                self.assertEqual({i: r["item"][:30] for i, r in rows.items()}, {"check-logins-one": "one: the check logins is red: ", "refused-ab12": "one: chat ab12: refused and no"})
+                self.assertEqual(put, [("logins-off-x", "one: the login of [other work] is out")])
+                last["checks"] = {"refused": {"state": "ok", "found": {}}, "logins": {"state": "ok", "found": {}}}
+                self.assertEqual(cc.bring_in(NOW), (0, 2))
+                self.assertEqual(ended, [("logins-off-x", "one: ")])
+
+
 class Acts(Case):
     def setUp(self):
         super().setUp()
@@ -381,7 +407,7 @@ class ListedCommands(Case):
             "timers": ["session-reaper.py", "timer-state"],
             "current": ["settings_split.py", "version"], "leftovers": ["obligations.py", "dropped"], "roles": [None], "starts": [None], "far": [None], "agents": [None], "node": [None], "memories": [None], "night-run": ["nightly_learning.py", "status"],
             "outcomes": ["outcome_verification.py", "due"], "machines": ["machine_health.py", "status"],
-            "landing": ["config_land_queue.py", "waiting"], "logins": ["login_ends.py", "list"], "database": ["config_db_setup.py", "check"], "refused": [None], "failed": [None], "keys": [None]})
+            "landing": ["config_land_queue.py", "waiting"], "logins": ["login_ends.py", "list"], "database": ["config_db_setup.py", "check"], "refused": [None], "failed": [None], "keys": [None], "file-rows": [None]})
         self.assertEqual({tuple(c) for _, _, c, _ in cc.REPAIRS}, {("config_db_setup.py", "update"), ("settings_split.py", "activate"), ("nightly_learning.py", "again"),
                                                                     ("config_health.py", "scan")})
 
@@ -416,6 +442,16 @@ class Runs(Case):
         self.assertEqual((row["state"], row["found"]["a"]["since"], row["read_at"]), ("unknown", NOW, NOW))
         self.assertEqual([c for c in self.changes() if "gone" in c], [])
         self.assertEqual(len([c for c in self.changes() if "unknown" in c]), 1, "said once, not every hour")
+
+    def test_a_real_run_sends_the_notes_and_the_queue_and_a_test_run_does_not(self):
+        """A worker on a server starts no pass of its own, so what it wrote stayed there until 28 Dec 2026."""
+        import item_sync
+        with mock.patch.object(item_sync, "poke") as sent, mock.patch.object(cc, "hand_over"), mock.patch.object(cc, "bring_in"), mock.patch.object(cc.subprocess, "Popen"):
+            self.answers()
+            sent.assert_not_called()
+            os.environ.pop("AGENT_CHECKS_NOW")
+            self.answers()
+            sent.assert_called_once_with(hourly=True)
 
     def test_a_slow_check_ends_as_unknown_and_the_others_still_count(self):
         def look(name):

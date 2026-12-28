@@ -80,6 +80,21 @@ class Known(unittest.TestCase):
             smoke = rs.ending(Path(tmp), {"t": "product-smoke", "id": "p", "evidence": "#123 is live", "lines": ["the page of #123"]})
             self.assertEqual((smoke["evidence"], smoke["lines"]), ("[other work] is live", ["the page of #123"]))
 
+    def test_a_hold_goes_out_without_the_other_profiles_name_also_one_written_before(self):
+        """8 rows on hold here were free to take for a server, since the reason of the hold named another profile (28 Dec 2026)."""
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(rs, "goes_out_as", return_value="personal"), mock.patch.object(rs, "aside", return_value=Path(tmp) / "aside"), \
+                mock.patch.object(rs.boundaries, "foreign_names", return_value=re.compile("acme-shop")), \
+                mock.patch.object(rs.boundaries, "profiles", return_value={"personal": {"class": "personal"}}):
+            (Path(tmp) / ".context").mkdir()
+            path, line = rs.path_of(tmp, "obligations"), lambda **row: json.dumps(row)  # noqa: E731
+            was = [line(t="open", id="a", item="build acme-shop"), line(t="block", id="b", reason="waits for acme-shop", owner="t1"), '{"torn', line(t="block", id="c", reason="waits")]
+            path.write_text("\n".join(was) + "\n")
+            self.assertEqual((rs.let_go(tmp, "obligations", "personal"), rs.let_go(tmp, "obligations", "personal")), (1, 0))
+            now = path.read_text().splitlines()
+            self.assertEqual([now[0], *now[2:]], [was[0], *was[2:]], "the place, the torn line and an open row are as they were")
+            self.assertEqual(json.loads(now[1]), {"t": "block", "id": "b", "reason": "waits for [other work]", "owner": "t1"})
+            self.assertEqual((Path(tmp) / "aside").read_text().splitlines(), [was[1]], "its first words stay on this machine")
+
     def test_lines_seconds_out_of_time_read_the_same_here_and_from_the_database(self):
         line = lambda n, at: json.dumps({"id": n, "ts": at})  # noqa: E731
         mine, theirs = [line("a", 100), line("b", 160)], [("two", 1, line("x", 150)), ("two", 2, line("y", 140))]
@@ -896,7 +911,8 @@ class Sync(base.Real):
             with self.reading("two"), mock.patch.object(rs, "GATHER_S", 0), contextlib.redirect_stdout(out):
                 return rs.main(["compare", str(root)]), out.getvalue()
         code, text = said()
-        self.assertEqual((code, "handoff: 2 the same, 0 differ, 0 only here, 0 only in the database, 1 kept here because of a key" in text), (0, True), text)
+        self.assertEqual((code, "handoff: 2 the same, 0 differ, 0 only here, 0 only in the database, 1 not the same because a line of theirs stays here" in text), (0, True), text)
+        self.assertIn("held back: 1 open rows look different on other machines", text)
         self.assertTrue("  p1: same" in text and "  p3: kept here" in text and "hunter2" not in text, text)
         self.opened("two", "p4", owner="t1")
         self.assertIn("2 the same, 0 differ, 1 only here, 0 only in the database", said()[1])

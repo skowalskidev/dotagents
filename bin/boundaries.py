@@ -236,15 +236,31 @@ def without_other(text, profile):
     return PULL.sub('[other work]', text) if profiles()[profile]['class'] == 'personal' else text
 
 
+@functools.lru_cache(maxsize=None)
+def _work_signs():
+    """{work profile: pattern of what only its work names}: its origin, its cloned repositories and, while it is the only work profile, the
+    ticket numbers. A report without a folder said only "ticket 12 in the shop" and stayed on its machine (28 Dec 2026)."""
+    ident = identity()
+    work = {n: p for n, p in profiles(ident).items() if p['class'] == 'work' and p['match']}
+    tickets = [re.escape(t) + r'-\d+' for t in ident.get('ticketUrls') or {}] if len(work) == 1 else []
+    clones = [(place.name, origin(place)) for at in ('dev/*', 'dev/*/*') for place in Path.home().glob(at) if (place / '.git').exists()]
+    out = {}
+    for name, p in work.items():
+        repos = {n for folder, remote in clones if matching(remote, '', ident, fold=True) == [name] for n in (folder, re.sub(r'\.git$', '', remote.rsplit('/', 1)[-1]))}
+        words = [r'(?<![A-Za-z0-9])%s(?![A-Za-z0-9])' % w for w in [*(re.escape(r) for r in sorted(repos) if len(r) > 5), *tickets]]
+        out[name] = re.compile('|'.join([*map(re.escape, p['match']), *words]), re.I)
+    return out
+
+
 def side(text, folder):
     """The profile a row of state belongs to, or None when it is not clear: such a row stays in its file. The folder says where it belongs, and
-    a name of another profile in the text takes that back. Without a folder only a name of exactly one work profile decides."""
+    a name of another profile in the text takes that back. Without a folder only a sign of exactly one work profile decides."""
     home = folder_profile(folder)
     if home:
         return None if names_other(text, home) else home
     if folder:
         return None
-    hits = [n for n, p in profiles().items() if p['class'] == 'work' and p['match'] and re.search('|'.join(map(re.escape, p['match'])), text, re.I)]
+    hits = [n for n, signs in _work_signs().items() if signs.search(text)]
     return hits[0] if len(hits) == 1 and not names_other(text, hits[0]) else None
 
 

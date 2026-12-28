@@ -202,11 +202,12 @@ def opens(row):
     return row.get("t") == "open" or row.get("t") == "decision" and row.get("action") in ("merge", "approve")
 
 
-ENDS, SAID = {"close", "cancel", "observe", "product-smoke", "product-watch", "answer"}, {"evidence", "reason", "quote"}
+ENDS, SAID = {"close", "block", "cancel", "observe", "product-smoke", "product-watch", "answer"}, {"evidence", "reason", "quote"}
 
 
 def ending(root, row):
-    """A row that settles work without the words that would hold it back here: the work it ends would stay open wherever only that work arrived.
+    """A row that settles work, or puts it on hold, without the words that would hold it back here: the work would stay open, or free to take,
+    wherever only that work arrived (28 Dec 2026: 23 open rows of one project were not the same on two machines).
     Only its free text changes. A link, a step or a receipt is compared and clicked, so a row that needs one of those cleaned stays here whole."""
     from config_events import scrub
     profile = goes_out_as(root)  # names count only where the row goes out
@@ -218,6 +219,28 @@ def ending(root, row):
             return text
         return scrub(boundaries.without_other(text, profile) if profile else text, limit=len(text) + 1000)
     return {k: clean(v) if k in SAID and isinstance(v, str) else v for k, v in row.items()}
+
+
+def let_go(root, store, profile):
+    """Lines written before `ending` knew their kind go through it now, in their own place; each keeps its first words aside on this machine.
+    The caller holds the lock of the store."""
+    path, new, was = path_of(root, store), [], []
+    try:
+        data = path.read_text(encoding="utf-8")
+    except (FileNotFoundError, UnicodeDecodeError):
+        return 0
+    for line in data.split("\n"):
+        row = row_of(line) if line.strip() else None
+        if row and row.get("t") in ENDS and private(line, profile):
+            said = json.dumps(ending(root, row), ensure_ascii=False)
+            if not private(said, profile):
+                was.append(line)
+                line = said
+        new.append(line)
+    if was:
+        put_aside(root, store, was)
+        atomic_file.write_text(path, "\n".join(new), mode=path.stat().st_mode & 0o777)
+    return len(was)
 
 
 def staying(some, profile):
@@ -724,6 +747,7 @@ def _run(root, profile, started, marks, archives):
         for store in STORES:
             try:
                 with lock_of(root, store):
+                    let_go(root, store, profile)
                     waits = whole_lines(path_of(root, store))
                 older = [line for pack in packs(root, store) for line in packed(pack)] if archives else []
                 out[store], gone[store], fault = _send(older + waits, store, profile, name, hook)
@@ -983,6 +1007,8 @@ def same(root):
     out = io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
         code = main(["compare", root])
+    if held_back := re.search(r"held back: (\d+)", out.getvalue()):
+        return ("the same on both sides" if not code else "DIFFERS: record_sync.py compare") + f", {held_back[1]} rows held back"
     return "the same on both sides" if not code else "DIFFERS: record_sync.py compare" if "rows compared by id" in out.getvalue() else "NOT COMPARED"
 
 
@@ -1039,17 +1065,20 @@ def main(argv=None):
             if wrong:
                 print("not the same: " + ", ".join(wrong[:40]))
             for kind, (same, differ, here, there, stay) in sorted(table.items()):
-                print(f"{kind}: {same} the same, {differ} differ, {here} only here, {there} only in the database" + (f", {stay} kept here because of a key" if stay else ""))
+                print(f"{kind}: {same} the same, {differ} differ, {here} only here, {there} only in the database" + (f", {stay} not the same because a line of theirs stays here" if stay else ""))
             for ident in wrong[:40] + random.sample(sorted(each.keys() - set(wrong)), min(10, len(each) - len(wrong))):
                 print(f"  {ident}: {each[ident]}")
-            off = sum(sum(row[1:4]) for row in table.values())
+            off, back = sum(sum(row[1:4]) for row in table.values()), sorted(i for i, said in each.items() if said == "kept here")
+            if back:  # said aloud: until 28 Dec 2026 they stood under "the same", and another machine read 8 rows on hold as free
+                print(f"held back: {len(back)} open rows look different on other machines, a line of theirs looks like a key or names another profile's work: " + ", ".join(back[:40]))
             if is_shared(args.root) and not trying(args.root).exists():  # off, or on trial: a difference there switches nothing on
-                orchestrator_log.signal("config-db-compare", profile=known(args.root)[0], off=off)
-            print(f"{len(each)} open rows compared by id: " + (f"{off} are not the same" if off else "the same on both sides"))
+                orchestrator_log.signal("config-db-compare", profile=known(args.root)[0], off=off, held=len(back))
+            print(f"{len(each)} open rows compared by id: " + (f"{off} are not the same" if off else "the same on both sides" if not back else f"the same on both sides but for {len(back)} held back"))
             return 1 if off else 0
         left, much = waiting(args.root), too_many_stay(args.root)
         print("; ".join(f"{store}: {n} wait to be sent" for store, n in left.items()))
-        orchestrator_log.signal("record-sync-check", off=sum(left.values()))
+        if is_shared(args.root):  # a folder that is off has nothing to send, and its lines counted as a fault of the switch
+            orchestrator_log.signal("record-sync-check", off=sum(left.values()))
         return 1 if much or any(left.values()) else 0
     except (db.Away, db.Refused, db.Wrong, ValueError, KeyError, OSError) as why:
         print(f"record-sync: {type(why).__name__}: {str(why)[:300]}", file=sys.stderr)
