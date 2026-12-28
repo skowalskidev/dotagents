@@ -8,6 +8,8 @@ message goes).
                                  "handle", "up <role>" or "down <role>". A routes_down phrase matches as a
                                  substring; a routes_down_intent matches a self cue AND an act stem with typos
                                  fixed per word ("i wqant to test it"), unless an agent-directed cue matches.
+  agent_roles.py owner [kind]    who owns each kind of decision between agents and the command it is made by
+                                 (`decisions.owners`; bin/decision_owner.py holds an order that goes around it)
   agent_roles.py walk-setup <text...>
                                  the phrase that makes an agent brief set up a walk, preview or copilot test for
                                  Simon (hooks/orchestrator-walk-guard.py denies that spawn in the Orchestrator)
@@ -897,6 +899,12 @@ def main(argv):
         text = decides(*argv[1:2])
         print(text or f"no role {argv[1]}; roles: {', '.join(roles)}")
         return 0 if text else 2
+    if argv[:1] == ["owner"]:
+        import decision_owner
+        rows = decision_owner.owners()
+        wanted = argv[1:2] or list(rows)
+        print("\n".join(f"{kind}: {decision_owner.whose(kind)}" for kind in wanted if kind in rows) or f"no kind {argv[1]}; kinds: {', '.join(rows)}")
+        return 0 if set(wanted) <= set(rows) else 2
     if argv[:1] == ["rows"]:
         print(open_rows())
         return 0

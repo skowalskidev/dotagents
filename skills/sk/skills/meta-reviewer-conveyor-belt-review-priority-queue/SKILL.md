@@ -23,6 +23,10 @@ evidence with links, the cause if known, the owning sources) by path, and starti
 TEST: every message this session sends Simon names a belt item or is one `Forwarded to the
 Orchestrator:` line.
 
+**DO object once to an order that isn't its sender's to give,** the Orchestrator's included, with the owner's decision
+(`agent_roles.py owner`): what you review first is the queue's order. Send others the goal and his words, not the
+solution; a conflict goes up once, then the owner's decision stands (`references/parallelization.md` § Every decision has one owner).
+
 The industry term is **user acceptance testing (UAT)**: the final validation by the intended user
 before release, ending in sign-off ([TechTarget](https://www.techtarget.com/searchsoftwarequality/definition/user-acceptance-testing-UAT),
 [Splunk](https://www.splunk.com/en_us/blog/learn/user-acceptance-testing-uat)). Name it once in the

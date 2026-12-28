@@ -28,6 +28,9 @@ WHAT:
     profile's Orchestrator gave config work to another profile's Reviewer while that profile's Orchestrator was live.
   - PreToolUse Bash `hc send` and SendMessage of ANY agent: a message over 1,000 characters that names no file goes out with a
     note, once a day per session: point to the text instead (bin/agent_door.py by_reference). WHY: Simon, 26 Dec 2026.
+  - PreToolUse Bash `hc send` and SendMessage of ANY agent: DENY a clear order that stops, empties, places or reorders work
+    outside its sender's area, and print the command of the owner of that decision (bin/decision_owner.py). WHY: on 28 Dec
+    2026 one hand-written "nothing else runs" left two servers idle while named work waited.
 
 Fails OPEN on anything malformed: a guard that breaks the session gets switched off.
 """
@@ -109,6 +112,34 @@ def across_refusal(payload):
     return ""
 
 
+def owner_refusal(payload):
+    """A clear order that goes around the agent or tool that owns the decision (bin/decision_owner.py)."""
+    tool, given = payload.get("tool_name"), payload.get("tool_input") or {}
+    command = str(given.get("command") or "")
+    if not os.environ.get("HC_TERMINAL_ID") or not (tool == "SendMessage" or tool == "Bash" and "hc send" in command):
+        return ""
+    sys.path.insert(0, str(ROOT / "bin"))
+    import decision_owner
+    if tool == "Bash":
+        import agent_sends
+        sent = agent_sends.sends_in(command, str(payload.get("cwd") or ""))[0]
+    else:
+        text = str(given.get("message") or "")
+        if not decision_owner.judge(text):  # nothing to ask the terminals for
+            return ""
+        named = re.sub(r"\s*\[[^\]]*\]$", "", str(given.get("to") or ""))
+        try:
+            sent = [(t["address"], text) for t in roles_mod._terminals() if named and named in (t["address"], t.get("name"))]
+        except (SystemExit, OSError, ValueError, KeyError):  # the list cannot be read: refuse nothing
+            decision_owner.row("unread", "terminals")
+            return ""
+    for to, text in sent:
+        why = decision_owner.refusal(to, text, transcript=str(payload.get("transcript_path") or ""))
+        if why:
+            return why
+    return ""
+
+
 def long_message(payload):
     """The note for a long message between agents that points to nothing (bin/agent_door.py by_reference)."""
     tool, given = payload.get("tool_name"), payload.get("tool_input") or {}
@@ -141,6 +172,11 @@ def main():
         if why:
             emit("PreToolUse", permissionDecision="deny", permissionDecisionReason=(
                 f"{why} Nothing was sent. (references/parallelization.md § Agent roles)"))
+            return 0
+        why = owner_refusal(payload)
+        if why:
+            emit("PreToolUse", permissionDecision="deny", permissionDecisionReason=(
+                f"{why} Nothing was sent. (references/parallelization.md § Every decision has one owner)"))
             return 0
         note = long_message(payload)
         if note:

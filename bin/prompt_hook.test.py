@@ -306,6 +306,15 @@ class PromptBudget(unittest.TestCase):
             self.assertEqual('QUOTA SOFT STOP' in text, seen)
             self.assertTrue('other notice' in text and 'last notice' in text)
 
+    def test_an_order_past_its_owner_tells_the_reader_and_a_failure_there_costs_nothing(self):
+        import decision_owner
+        for answer, seen in ((['WHOSE DECISION: the queue'], 'WHOSE DECISION: the queue\n\n' + CONTEXT), (OSError('gone'), CONTEXT)):
+            with patch.object(prompt_hook, 'catalog', return_value=[]), patch.object(prompt_hook, 'deferred_context', lambda *a, **k: ''), \
+                    patch.object(decision_owner, 'arrival', side_effect=answer) as asked:
+                text = json.loads(prompt_hook.dispatch(self.payload))['hookSpecificOutput']['additionalContext']
+            self.assertEqual(text, seen)
+            asked.assert_called_once_with(self.payload['prompt'])
+
     def test_the_days_first_prompt_carries_the_kpi_line(self):
         import finish_time
         import kpi

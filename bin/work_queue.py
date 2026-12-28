@@ -470,7 +470,7 @@ def cmd_order(args):
             return 2
     if args.clear:
         order_path().unlink(missing_ok=True)
-        log_line('queue order cleared')
+        log_line('queue order cleared by ' + (os.environ.get('HC_TERMINAL_ID') or 'a session'))
         tell_machines()
         print('order cleared; the computed value decides')
         return 0
@@ -484,7 +484,7 @@ def cmd_order(args):
         reason=' '.join(args.reason.split())[:200], at=now_ts(), until=now_ts() + ORDER_H * 3600, by=os.environ.get('HC_TERMINAL_ID') or 'a session')))
     log_line(order_line(lead_order()))
     tell_machines()
-    print(order_line(lead_order()))
+    print(order_line(lead_order()) + '. Everything else keeps its place and runs where a slot is free: an order empties no machine.')
     return 0
 
 
@@ -2480,7 +2480,8 @@ def paused():
             return ''
         until = time.strftime('%d %b %H:%M %z', time.localtime(kept['until']))
         but = '; except ' + ', '.join('#' + n for n in kept['except']) if kept.get('except') else ''
-        return 'paused until %s by %s: %s%s' % (until, kept['by'], kept['reason'], but)
+        keeps = ''.join('; %s %s' % (word, kept[k]) for k, word in (('protects', 'protects'), ('for', 'for'), ('lets', 'goes on:')) if kept.get(k))
+        return 'paused until %s by %s: %s%s%s' % (until, kept['by'], kept['reason'], keeps, but)
     except FileNotFoundError:
         return ''
     except (OSError, ValueError, KeyError, TypeError) as why:
@@ -2523,6 +2524,25 @@ def say_missed(missed, command):
     return 1 if missed else 0
 
 
+def pause_allowed(his_words, says, named):
+    """An agent's pause stops everybody's starts, so it names what it protects, for which work and what goes on. One he ordered is never
+    refused: his words are looked up, and one that he did not type is counted as past its owner. A machine that is told, and a person's own
+    shell, are no agent."""
+    if not (os.environ.get('HC_TERMINAL_ID') or os.environ.get('CLAUDECODE')):
+        return True
+    import decision_owner
+    if his_words:
+        try:
+            how = 'his-words' if decision_owner.within(20, lambda: decision_owner.typed_by_him(his_words)) else 'through'
+        except (Exception, SystemExit):  # noqa: BLE001 - a record that cannot be read never refuses his order
+            how = 'unread'
+        decision_owner.row(how, 'pause', side='queue')
+        return True
+    whole = {'protects', 'for'} <= set(says) and bool('lets' in says or named)
+    decision_owner.row('owner' if whole else 'held', 'pause', side='queue')
+    return whole
+
+
 def cmd_pause(args):
     if not args.reason.strip() or not 0 < args.hours <= PAUSE_MAX_H:
         print(f'pause needs a reason and at most {PAUSE_MAX_H} hours')
@@ -2532,18 +2552,25 @@ def cmd_pause(args):
         print('--except takes pull request numbers; nothing was changed')
         return 2
     named = list(dict.fromkeys(named))
-    atomic_file.write_text(pause_path(), json.dumps({'reason': ' '.join(args.reason.split())[:200], 'until': now_ts() + args.hours * 3600,
+    says = {k: ' '.join(v.split())[:200] for k, v in (('protects', args.protects), ('for', args.work), ('lets', args.lets)) if v and v.strip()}
+    if not pause_allowed(args.his_words, says, named):
+        print('This pause says not what it protects, for which work, or what goes on, so nothing was changed. To put work first, order it: '
+              '`work_queue.py order <PR> <PR> --reason "<his words>"` stops nothing. To start nothing new: `work_queue.py pause "<why>" '
+              '--protects "<what>" --for "<which work>" --lets "<what goes on>"` (or --except <PR>). Simon ordered it: --his-words "<as he typed it>".')
+        return 2
+    atomic_file.write_text(pause_path(), json.dumps({'reason': ' '.join(args.reason.split())[:200], 'until': now_ts() + args.hours * 3600, **says,
                                                      'by': os.environ.get('HC_TERMINAL_ID') or 'a session', 'at': now_ts(),
                                                      **({'except': named} if named else {})}))
     log_line('queue ' + paused())
     print(paused())
-    return 0 if args.here else say_missed(on_every_machine('pause', '--hours', str(args.hours), args.reason, *(['--except', *named] if named else [])), 'pause')
+    more = [w for k, v in says.items() for w in ('--' + k, v)]
+    return 0 if args.here else say_missed(on_every_machine('pause', '--hours', str(args.hours), args.reason, *more, *(['--except', *named] if named else [])), 'pause')
 
 
 def cmd_resume(args):
     was = paused()
     pause_path().unlink(missing_ok=True)
-    log_line('queue resumed; it was ' + (was or 'not paused'))
+    log_line('queue resumed by %s; it was %s' % (os.environ.get('HC_TERMINAL_ID') or 'a session', was or 'not paused'))
     print('the queue may start work again' + (f' (it was {was})' if was else ''))
     return 0 if args.here else say_missed(on_every_machine('resume'), 'resume')
 
@@ -4885,6 +4912,10 @@ def main(argv=None):
     p.add_argument('reason')
     p.add_argument('--hours', type=float, default=4, help=f'at most {PAUSE_MAX_H} (default 4)')
     p.add_argument('--except', dest='let', nargs='+', metavar='PR', help='after the reason: the rows of these pull requests may start; a new pause replaces the list')
+    p.add_argument('--protects', help='what the pause keeps safe; an agent names it, --for and --lets or --except')
+    p.add_argument('--for', dest='work', help='the work it is for')
+    p.add_argument('--lets', help='what goes on all the same')
+    p.add_argument('--his-words', help='Simon ordered this pause: his words as he typed them, in place of the three above')
     p.add_argument('--here', action='store_true', help='this machine alone; without it every machine of the list')
     p.set_defaults(fn=cmd_pause)
     p = sub.add_parser('resume', help='lift a pause')

@@ -319,6 +319,15 @@ class Quiet(unittest.TestCase):
                 patch.object(qr.refusal, '__defaults__', (None, self.get, None, False)), patch.object(qr.settle, '__defaults__', (None, self.get, None, True, '')):
             return wl.dispatch('t1', text, **kwargs), sent.called
 
+    def test_a_typed_command_that_goes_around_an_owner_is_not_sent(self):
+        with patch('decision_owner.refusal', return_value="The order of work belongs to the queue") as asked:
+            result, sent = self.dispatch('RISK: these two first', typed=True)
+            self.assertEqual((result['delivered'], result.get('refused'), sent), (False, True, False))
+            self.assertIn('belongs to the queue Nothing was sent.', result['next'])
+            asked.assert_called_once()
+            self.assertTrue(self.dispatch('ALERT: a program says so')[0]['delivered'], "a program's own message always goes")
+            asked.assert_called_once()
+
     def test_a_typed_report_command_is_judged_and_a_programs_message_is_not(self):
         result, sent = self.dispatch('some news', typed=True)
         self.assertEqual((result['delivered'], result.get('refused'), sent), (False, True, False))

@@ -30,6 +30,8 @@ messages and 0 rows of another area.
 
 DO independently check every ask against the original words, open proof for each done claim, verify each claimed human approval against native typed input, and review every money, access or production decision. A Sub-orchestrator does not replace these checks. Route its named area by the existing role catalog; single PRs go to the standing area `pr-checks`. Open the written proof; the production read behind it is the area's or the judge's. Record Simon's merge words and pass them on.
 
+DO send a lead the goal and Simon's words, never the solution: which machine stays empty, who stops and what starts first belong to the owner that `agent_roles.py owner` names. "These two first" is `work_queue.py order`, and the rest keeps running. When an owner objects, answer once; then its decision stands (`references/parallelization.md` § Every decision has one owner).
+
 DO name this session's Herdr space `Orchestrator`, and send Simon's review asks to the `Reviewer`
 agent in its own space (`references/parallelization.md` § Agent roles); never run the review belt here.
 

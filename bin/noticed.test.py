@@ -187,6 +187,9 @@ class Noticed(unittest.TestCase):
 
     def measured(self, **over):
         reads = dict(replies=(1, 0, 0, 10), long_answers=(0, 20, {"median": 40}), asked_again=(0, 50), late_merges=(0, 3), lost_orders=(0, 3), open_records=(0, 9, {"parts": {"no owner": 0}}), wrong_machine=(0, 9), calm_beside_work=(3, 1440), misjudged_runs=(1, 40), **over)
+        day = mock.patch("decision_owner.day", return_value=(0, 4, {"parts": {"held": 3}}))
+        day.start()
+        self.addCleanup(day.stop)
         patches = [mock.patch.object(noticed, k, side_effect=v if isinstance(v, Exception) else None, return_value=v)
                    for k, v in reads.items()]
         for p in patches:
@@ -197,12 +200,22 @@ class Noticed(unittest.TestCase):
     def test_each_result_has_its_own_row_and_the_day_line_names_only_misses(self):
         rows = self.measured()
         self.assertEqual({r["result"]: r["holds"] for r in rows}, {"long-replies": False, "long-answers": True, "missing-links": True, "part-missing": True, "asked-again": True,
-                                                                  "late-merges": True, "lost-orders": True, "open-records": True, "wrong-machine": True, "calm-beside-work": True, "misjudged-runs": True})
+                                                                  "late-merges": True, "lost-orders": True, "open-records": True, "wrong-machine": True, "calm-beside-work": True, "misjudged-runs": True, "owner-bypassed": True})
         noticed.record(rows, NOW)
         kept = [json.loads(x) for x in self.log.read_text().splitlines()]
         self.assertEqual([r["t"] for r in kept], ["noticed"] * len(noticed.LIMITS))
         self.assertEqual(noticed.line(NOW + 60), "What he would notice, last day: replies over the length he set: 1 of 10.")
         self.assertIn("not measured", noticed.line(NOW + 3 * 86400))
+
+    def test_orders_past_an_owner_are_one_line(self):
+        import decision_owner
+        for how, side in (("through", "arrival"), ("held", "send"), ("held", "send"), ("emergency", "send"), ("unclear", "send")):
+            decision_owner.row(how, "pause", side=side)
+        with mock.patch.object(noticed, "replies", side_effect=OSError("gone")):
+            row = {r["result"]: r for r in noticed.measure(1, time.time())}["owner-bypassed"]
+        self.assertEqual((row["missed"], row["total"], row["holds"]), (1, 5, False))
+        self.assertIn("2 held", noticed.text(row))
+        self.assertIn("1 emergency", noticed.text(row))
 
     def test_a_source_that_cannot_be_read_never_counts_as_good(self):
         with mock.patch.object(noticed, "replies", side_effect=OSError("gone")), \

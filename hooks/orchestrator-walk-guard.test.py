@@ -144,6 +144,31 @@ def across_contract():
         check([(r["t"], type(r["way"])) for r in rows] == [("profile-refusal", bool)] * 6, f"each refusal leaves its row, a message that passes none: {rows}")
 
 
+def owner_contract():
+    """28 Dec 2026: a hand-written "nothing else runs" left two servers idle. The owner's command goes back instead of the order going out."""
+    fleet = {"top": {"role": "orchestrator"}, "pay": {"role": "sub-orchestrator", "area": "pay"}, "w1": {}}
+    parents = {"pay": "top", "w1": "pay"}
+    with tempfile.TemporaryDirectory() as state:
+        hc = Path(state) / "hc"
+        hc.write_text("#!/usr/bin/env python3\nimport json, sys\nF, P = json.loads(%r)\nT = [{'address': a, 'name': a + '-name', 'agent': 'claude-code', 'parent': P.get(a), 'labels': l} for a, l in F.items()]\n"
+                      "a = sys.argv[1:]\nprint(json.dumps(next((t for t in T if t['address'] == a[1]), {}) if a[0] == 'get' else {'terminals': T}))\n" % json.dumps([fleet, parents]))
+        hc.chmod(0o755)
+
+        def ask(me, to, text, tool="Bash"):
+            given = {"command": f'hc send {to} "[from {me}] {text}"'} if tool == "Bash" else {"to": to + "-name", "message": text}
+            return run({"hook_event_name": "PreToolUse", "tool_name": tool, "session_id": "any", "tool_input": given}, state, HC_TERMINAL_ID=me,
+                       PATH=f"{state}:{os.environ['PATH']}", AGENT_ORCHESTRATOR_LOG=state + "/log.jsonl", AGENT_DOOR_STATE=state + "/door",
+                       AGENT_MACHINE_REGISTRY=state + "/machines.json")
+        stop = "From this minute only these two have right of way, on every machine."
+        for tool in ("Bash", "SendMessage"):
+            out = ask("top", "pay", stop, tool)
+            check(out.get("permissionDecision") == "deny" and "work_queue.py order" in out["permissionDecisionReason"], f"{tool}: held with the owner's command: {out}")
+            for me, to, text in (("pay", "w1", stop), ("top", "pay", "He typed 'these two first'. Both live today is the goal."), ("w1", "pay", stop)):
+                check(ask(me, to, text, tool) == {}, f"{tool}: {me} to {to} passes: {text}")
+        rows = [json.loads(line) for line in (Path(state) / "log.jsonl").read_text().splitlines()]
+        check([(r["t"], r["how"]) for r in rows if r["t"] == "decision-owner"] == [("decision-owner", "held")] * 2, f"one row for each held one: {rows}")
+
+
 def by_reference_contract():
     """Simon, 26 Dec 2026: pass references around, not whole texts. A long text that names no place is sent, with one note a day."""
     long, where = "Do the next part like this. " * 50, " The rest: ~/.local/state/agents/after/LIST.md part A"
@@ -164,6 +189,7 @@ def by_reference_contract():
 
 area_contract()
 across_contract()
+owner_contract()
 by_reference_contract()
 
 print("\n".join("FAIL " + f for f in FAILS) or "orchestrator-walk-guard: PASS")

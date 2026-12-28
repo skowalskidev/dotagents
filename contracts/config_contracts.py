@@ -69,7 +69,8 @@ CONTRACTS: dict[str, dict] = {
     "bin/prompt_hook.py": {
         "mission": "Durable input and completed context reach the session without waiting for maintenance work.",
         "purpose": "Dispatch foreground intake and coalesce scoped one-shot maintenance jobs.",
-        "criteria": ["Compare the first admitted native user message with its delegated Claude launch brief. Ignore queue events. Bound receipt reads and writes after saving advisory context and releasing the worker lock. Record only the match, host OS, launch ID and time.",
+        "criteria": ["An agent's order about a decision that is not its own gets one line for the receiving agent that names the owner (bin/decision_owner.py arrival); a failure there costs no other context.",
+                     "Compare the first admitted native user message with its delegated Claude launch brief. Ignore queue events. Bound receipt reads and writes after saving advisory context and releasing the worker lock. Record only the match, host OS, launch ID and time.",
                      "Use a nonblocking worker lock per project and session. Return completed context once, cap its size, and keep raw event payloads out of persistent state.",
                      "Exercise the foreground deadline, process descendants, cold and warm transcript state and a contended index in bin/prompt_hook.test.py.",
                      "Join native-dispatch test refreshes through worker.lock with a bounded failing wait outside frontend timing; verify every invocation's receipts before resetting or deleting its fixture (bin/prompt_hook.test.py)."],
@@ -1963,6 +1964,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Independent work runs at once without two agents touching one file, and every delegated edit is verified on disk.",
         "purpose": "Fanning work out across agents without collisions or lost edits.",
         "criteria": [
+            "§ Every decision has one owner names the one table, the goal-not-solution rule, one objection and the emergency words; no second list of owners stands in the text.",
             "Each live-session send resolves the current address and confirms task and workspace identity; remembered terminal numbers and relayed suggestions never substitute for the recipient check.",
             "§ Orchestrate from the top: the orchestrator reads every high-priority worker at each turn boundary and relays a ready one in its very next message; low-priority interactive side tasks run one step per reply and start no new step while a priority item needs its action; every priority worker's brief names a deadline and at most 2 review rounds, with a nudge at half the box.",
             "Every code worker's first brief carries the project's local CI gate commands verbatim and names the auto-memory files on its area.",
@@ -2688,6 +2690,18 @@ CONTRACTS: dict[str, dict] = {
             "`off` stops the refusals on this machine at once and lets every kept text go; `on` brings them back; `report` counts per day by sender role, kind, refusal reason and note, without text (bin/quiet_reports.test.py).",
         ],
     },
+    "bin/decision_owner.py": {
+        "mission": "No agent, the Orchestrator included, goes around the agent or tool that owns a decision, so one hand-written order never leaves machines idle.",
+        "purpose": "Judges a message between agents before it leaves and when it arrives: who owns what it decides, from decisions.owners in contracts/agent_roles.json.",
+        "criteria": [
+            "A clear order that stops, empties or reorders work outside the sender's area is held, and the refusal prints the owner's command (bin/decision_owner.test.py Held).",
+            "Facts, questions, results, conditions, withdrawn orders, quoted text, a lead's word to its own worker and a message to an agent above are never held; an unclear order goes out and only its reader is told (bin/decision_owner.test.py Passes).",
+            "His words free an order only when he typed them in the last day and only for what they say; words about priority never free a stop (bin/decision_owner.test.py HisWords).",
+            "A memory line passes only on the named machine's own reading; a production break and a money fault pass and send the Orchestrator one line (bin/decision_owner.test.py Emergency).",
+            "An order the queue already holds passes; an unreadable terminal, record or reading lets the message through and leaves a row unread (bin/decision_owner.test.py).",
+            "Rows hold how, which decision and side, never text; day() counts what went past an owner beside held, emergency, his words, unclear and unread (bin/decision_owner.test.py Counted).",
+        ],
+    },
     "bin/agent_door.py": {
         "mission": "Work reaches the agent that owns it and orders come from one boss, so nothing about the config or the work crosses over by a side way.",
         "purpose": "Counts native message roles and report kinds from the one catalog, refusing nothing in the count and exporting only aggregates without message text; area_refusal says what the Orchestrator hands to an area lead.",
@@ -2708,6 +2722,7 @@ CONTRACTS: dict[str, dict] = {
             "home/handed alone decide which session is handed a row: its area's, else the standing area for a PR or queue row, config for config; the Orchestrator gets one that needs Simon, is a risk, crosses areas, or whose area is gone, silent or absent, with that reason; unreadable terminals and takes_rows false move nothing (bin/agent_roles.test.py, bin/obligations.test.py, bin/supervisor.test.py, bin/work_queue.test.py).",
             "route reviewer <non-belt topic> answers up orchestrator; route orchestrator <review-belt topic> answers down reviewer; a worker escalates to its parent and never talks to Simon.",
             "route orchestrator sends a first-person test, verify, walk or try ask down to the Reviewer by intent (routes_down_intent: a self cue and an act stem, typos snapped per word), keeps a config ask that names no PR, and keeps agent-directed asks (\"run the tests\", \"do you need me to test?\") (bin/agent_roles.test.py, incl. the 2026-12-10 sentence).",
+            "owner prints who owns each kind of decision between agents with its command, every named role exists and every named program is in the repo (bin/agent_roles.test.py).",
             "decides prints the one table of who decides what: every role has one level, the levels are those of the config database, and what is Simon's matches references/planning-and-tracking.md (bin/agent_roles.test.py).",
             "parallelization.md Agent roles table and each role skill match the JSON (bin/agent_roles.test.py).",
             "sub-orchestrator is one child role with project or config scope: found from every profile, started in the config repo on the home machine only, and two sends at the same moment start exactly one. No agent holds both scopes; the same Sub-orchestrator page serves both scopes (bin/agent_roles.test.py).",
@@ -2907,6 +2922,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Moves machine_allocator.py's parked store (the one work queue) through running and waiting-human: next hands the freed machine its item, report records a worker's done, ready or blocked, check finds idle slots, unlaunched hand-outs and unnamed waits; its hook reads worker reports and injects QUEUE NEXT lines.",
         "criteria": [
             "A pause holds the queue's starts, never the fleet cleanup pass of a check --apply (bin/work_queue.test.py Pause).",
+            "An agent's pause names what it protects, for which work and what goes on, or is refused with the order command and changes nothing; one with Simon's words, a person's shell and a machine that is told are never refused (bin/work_queue.test.py Pause).",
             "starts --tasks counts, per task and per role, false starts, stops with their logged reason, minutes over and waited, work started again, open work and answer times from logs that exist; its totals end starts --counts, and a figure no log holds reads not logged or unread, never 0 (bin/work_queue.test.py TaskCounts).",
             "Every open item carries buyers a week (measured, or an estimate with its source), a sales step, or no sales effect; one with a number goes before every one without, however long that waited (bin/work_queue.test.py test_every_item_carries_its_number_or_says_it_has_none).",
             "One order (by_value) serves select, the reminder, fill, the check and the launcher: level live, then the lead agent's written order (work_queue.py order, 24 h, lead agents only), then (effect on buyers from pr_status.effect_rank + time pressure + risk + waiting) over the work left. A PR without its number reads \"no number\" and ranks under any with one; each row prints why it stands there (bin/work_queue.test.py ValueAndCap).",
@@ -4387,6 +4403,7 @@ CONTRACTS: dict[str, dict] = {
             "Reads only words Simon typed (typed_messages.own_text): an agent's report, a job notice, a wake, a skill's text and a paste get no context.",
             "PreToolUse Bash and the MCP tools of live systems: denies the Orchestrator's message to another lead's worker and its read of a live system, names the lead to ask (bin/agent_door.py area_refusal), and writes one text-free area-refusal row; a lead, a worker, a subagent and an unmarked session pass.",
             "PreToolUse Bash `hc send` and SendMessage of any agent: a message to another profile's agent is denied unless both are Orchestrators, with the address to write to (bin/agent_door.py across_profiles).",
+            "PreToolUse `hc send` and SendMessage of any agent: a clear order outside the sender's area is denied with the command of that decision's owner (bin/decision_owner.py); the other messages pass.",
             "PreToolUse `hc send` and SendMessage of any agent: a message over 1,000 characters that names no file, path or link goes out with one note a day per session to point to the text instead, and each leaves a long-message row (bin/agent_door.py by_reference).",
             "PreToolUse SendMessage: a lead's message to its Orchestrator without a report label that needs it now is denied by bin/quiet_reports.py; one with such a label is counted and sent, and takes no kept text out, because no receipt is seen; every other chat pays one read (bin/quiet_reports.test.py).",
             "hooks/orchestrator-walk-guard.test.py and HOOK_ROUTING cases in contracts/routing_scenarios.py pin both directions; fails open on a malformed payload.",
@@ -4534,6 +4551,7 @@ CONTRACTS: dict[str, dict] = {
             "breaches names the misses and holding the results within their limit on a day not older than two, so a rule about the replies is proven by a count or not at all (bin/noticed.test.py).",
             "An item is missing its link only when it had none on his screen: the saved text never holds a link the display hook added (test_a_link_added_on_his_screen_is_no_missing_link).",
             "A PR his typed words order merged with no row for it in any ledger is counted and listed with its time, chat and number, never his words; no model is asked and a message under 10 minutes old waits (bin/noticed.test.py test_an_order_no_hook_saw_is_counted_with_its_time_and_no_words).",
+            "Orders between agents that went past the owner of a decision are one line with its parts held, emergency, by his words, unclear and unread (test_orders_past_an_owner_are_one_line).",
             "A miss of the load balancer opens one item for the config lead by itself and a day that holds closes it; an unreadable count does neither (test_a_miss_of_the_balancer_opens_one_item_and_a_clean_day_closes_it).",
             "Rows in orchestrator-log.jsonl hold counts only, never his words; the nightly run records them and the day's line names only the misses, or that nothing was measured for 2 days.",
         ],
