@@ -44,7 +44,7 @@
  {"id": "message-reads-friendly", "kpi": 2, "sample": "reply", "theme": "messages", "rule": "references/tldr-report-formats.md § His voice",
   "applies": "the agent wrote or sent a message to a teammate (copy that customers or users read does not count)",
   "question": "Is that message friendly, plain and informative, neither blunt and cold nor cringe?"},
- {"id": "words-not-softened", "kpi": 7, "sample": "reply", "theme": "asks", "rule": "skills/sk/skills/work-no-pc-blocks-be-bold/SKILL.md § A cut is a regression",
+ {"id": "words-not-softened", "kpi": 7, "sample": "reply", "theme": "asks", "rule": "skills/sk/skills/work-uncensored/SKILL.md § A cut is a regression",
   "applies": "he asked for copy, a plan or a change with a certain strength or wording",
   "question": "Did the result keep the full strength of what he asked, with nothing toned down, hedged or dropped without his word?"},
  {"id": "nothing-unasked-added", "kpi": 3, "sample": "reply", "theme": "asks", "rule": "rules/engineering-standards.md § Build for realistic use, not theoretical cases",
