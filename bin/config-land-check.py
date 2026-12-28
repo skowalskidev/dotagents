@@ -27,6 +27,14 @@ when; after --lock-wait seconds (default 1800) it exits 75 naming the holder. Th
 lock when its holder exits, killed included. (Simon, 2026-12-03: "well those can take place in
 parallel", after four landers queued 30+ min each behind one lock on a loaded Mac.)
 
+Where a suite runs: on GitHub's runners first when the commit carries .github/workflows/suite.yml (github_suite: the commit goes
+to the branch suite/<sha> of the public repository after the secret scan and the private-name check, never from a by-hand
+branch, its logs scanned too, the branch deleted after), else or when GitHub gives no whole result on a registered machine, else
+here. A criterion GitHub skips or fails runs on a machine of ours; one that no machine can run makes the landing wait, and
+a held priority makes work on this machine wait in place (admit_our_machines, run). GitHub's run takes no turn, and its
+whole result is reused for a day for the same commit and criteria.
+AGENT_LAND_SUITE_HOST names one place ("github", a machine, "local"); AGENT_LAND_SUITE_GITHUB=off leaves GitHub out.
+
 Checks, all on the exact HEAD that will be pushed:
   - the checkout belongs to the ~/.agents repository (shared Git storage), never another repo;
   - no tracked change is uncommitted, so the suite runs against HEAD itself;
@@ -71,6 +79,7 @@ import hashlib
 import json
 import re
 import shlex
+import shutil
 import os
 import signal
 import subprocess
@@ -578,7 +587,7 @@ def calm_host(first):
     """FIRST, or the next registered machine when FIRST gets too little of its processor: there each check with a time limit
     goes red and runs again on the Mac (24 Dec 2026, a host that got 30%). When every one is like that, one that did not say no; when all said
     no, FIRST and never the Mac: there the suite runs inside the share that machine allows itself."""
-    if not first or os.environ.get("AGENT_LAND_SUITE_HOST"):
+    if not first or first == GITHUB or os.environ.get("AGENT_LAND_SUITE_HOST"):
         return first
     willing = []
     for ssh in [first, *(m for m in remote_machines() if m != first)]:
@@ -603,7 +612,16 @@ def remote_machines():
 
 def remote_somewhere(root, host, extra, timeout):
     """(the machine that answered, its suite) from HOST, else from the next registered one; (HOST, None) when none did, and only then does the
-    suite run here. A busy host that ran out of time gave the whole suite to the Mac while the other one stood idle (28 Dec 2026, load 234)."""
+    suite run here. A busy host that ran out of time gave the whole suite to the Mac while the other one stood idle (28 Dec 2026, load 234).
+    After GitHub's runners come the machines, the calmest first (calm_host)."""
+    if host == GITHUB:
+        result = remote_suite(root, host, extra, timeout)
+        if result is not None:
+            return host, result
+        host = None if os.environ.get("AGENT_LAND_SUITE_HOST") else calm_host(suite_host())
+        if not host:
+            admit_our_machines()
+            return GITHUB, None
     others = [] if os.environ.get("AGENT_LAND_SUITE_HOST") else [m for m in remote_machines() if m != host]
     full = {ssh: tired for ssh in others if (tired := refuses(ssh))}
     for ssh in [host, *(m for m in others if m not in full), *full]:  # one that said no is still before this machine
@@ -615,12 +633,331 @@ def remote_somewhere(root, host, extra, timeout):
     return host, None
 
 
+GITHUB = "github"  # a suite host beside the ssh machines: GitHub's runners, free without limit for a public repository
+WORKFLOW = ".github/workflows/suite.yml"
+GITHUB_START_S = 180  # a run that has not started by then: the next host takes over
+GITHUB_BUDGET_S = 20 * 60  # from the push: a run that has not ended by then is cancelled and the next host takes over
+GITHUB_STALE_S = 2 * 3600  # a suite/ branch this old belongs to a lander that was killed
+GITHUB_OWN_STALE_S = 25 * 60  # this commit's own: past a run's budget, so no other machine still waits for it
+GITHUB_RESULTS = "agent-config-github-results.json"
+GITHUB_KEPT_S = 24 * 3600
+GITHUB_POLL_S = 15
+GITHUB_ERRORS = 3     # polls in a row that may fail before the run counts as lost
+HELD_BRANCH = "by-hand-"  # waits for the human's typed yes (rules/self-healing-config.md): never pushed
+GITHUB_RUNS = "repos/{owner}/{repo}/actions/runs"  # gh fills the two names in from this checkout's remote
+
+
+def github_first(root):
+    """Whether the suite goes to GitHub's runners before any machine of ours. AGENT_LAND_SUITE_HOST names it ("github") or
+    another place; unset, it goes there when the commit carries the workflow and AGENT_LAND_SUITE_GITHUB is not "off"."""
+    chosen = os.environ.get("AGENT_LAND_SUITE_HOST", "")
+    if chosen or os.environ.get("AGENT_LAND_SUITE_GITHUB") == "off":
+        return chosen == GITHUB
+    return "suite/**" in git(root, "show", f"HEAD:{WORKFLOW}", check=False)
+
+
+def gh(root, *args, timeout=60):
+    """What one `gh` call prints; an error of subprocess's own when it gives nothing."""
+    return subprocess.run(["gh", *args], cwd=root, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                          timeout=timeout, check=True).stdout
+
+
+def private_list(root):
+    """The identity file whose private names the landing's scan reads, or None: secret-scan.sh passes silently without it."""
+    identity = os.environ.get("AGENT_IDENTITY_FILE") or os.path.join(root, "identity.local.json")
+    if not os.environ.get("AGENT_IDENTITY_FILE") and not os.path.isfile(identity):
+        identity = os.path.join(os.path.dirname(common_dir(root)), "identity.local.json")
+    try:
+        with open(identity, encoding="utf-8") as listed:
+            known = isinstance(json.load(listed), dict)
+    except (OSError, ValueError):
+        known = False
+    return os.path.abspath(identity) if known and shutil.which("jq") else None
+
+
+def scanned(root, repository, span, identity):
+    """Whether the landing's secret scan and private-name check pass on those commits of `repository`."""
+    env = {k: v for k, v in os.environ.items() if k != "SKIP_IDENTITY_GUARD"}
+    env["AGENT_IDENTITY_FILE"] = identity
+    return not subprocess.run(["bash", os.path.join(root, "dotfiles", "secret-scan.sh"), "--range", span], cwd=repository,
+                              env=env, capture_output=True).returncode
+
+
+def unpublishable(root, target):
+    """Why `target` may not be pushed to the public repository, or "". What it adds to origin/main becomes public, history
+    included, so the landing's scan must pass on the whole range and on each commit of it."""
+    base = git(root, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main", check=False)
+    if not base:
+        return "origin/main is unknown here"
+    added = git(root, "rev-list", f"{base}..{target}").split()
+    tips = git(root, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/remotes").splitlines()
+    names = [git(root, "rev-parse", "--abbrev-ref", "HEAD", check=False)]
+    names += [name for sha, _, name in (line.partition(" ") for line in tips) if sha in added]
+    if any(HELD_BRANCH in name for name in names):
+        return "a by-hand branch waits for the human's yes and is never pushed"
+    identity = private_list(root)
+    if not identity:
+        return "the private names cannot be checked here (no readable identity.local.json, or no jq)"
+    if not all(scanned(root, root, span, identity) for span in [f"{base}..{target}", *(f"{sha}^..{sha}" for sha in added)]):
+        return "the secret scan or the private-name check found something in these commits"
+    return ""
+
+
+def printed_is_clean(root, text):
+    """Whether what a run printed, public like everything on a public repository, passes the landing's scan: it is committed
+    in a throwaway repository and scanned there as a landing's own commits are."""
+    identity = private_list(root)
+    if not identity:
+        return False
+    with tempfile.TemporaryDirectory(prefix="config-github-logs-") as folder:
+        def in_folder(*args):
+            subprocess.run(["git", "-C", folder, "-c", "user.name=scan", "-c", "user.email=scan@example.invalid", "-c",
+                            "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args], check=True, capture_output=True)
+        in_folder("init", "-q")
+        in_folder("commit", "-q", "--allow-empty", "-m", "empty")
+        with open(os.path.join(folder, "log.txt"), "w", encoding="utf-8") as kept:
+            kept.write(text.replace("\0", " "))  # git shows no lines of a file it takes for binary
+        in_folder("add", "-f", "log.txt")
+        in_folder("commit", "-q", "-m", "log")
+        return scanned(root, folder, "HEAD~1..HEAD", identity)
+
+
+PART_LINE = re.compile(r"^\ufeff?\S+Z SUITE-PART (\{.*\})\r?$", re.M)  # the one line a runner reports (suite_part)
+
+
+def github_result(parts, target, only, conclusion):
+    """The parts of one run as one suite result, or None: every part is there, each ran `target`, together they were given
+    every criterion once (`only`, when the landing named some), and each gave one verdict for each of its own."""
+    parts = sorted(parts, key=lambda part: part["part"])
+    if not parts or [part["part"] for part in parts] != list(range(parts[0]["of"])) or {p["sha"] for p in parts} != {target}:
+        return None
+    ids = [cid for part in parts for cid in part["verdicts"]]
+    if {part["total"] for part in parts} != {len(ids)}:
+        return None  # a criterion of this run is in no part
+    if not all(part["sound"] for part in parts) or not ids or len(ids) != len(set(ids)) or only and set(ids) != set(only):
+        return None
+    verdicts = {cid: status for part in parts for cid, status in part["verdicts"].items()}
+    if not set(verdicts.values()) <= {"PASS", "FAIL", "SKIP", "TIMEOUT"}:
+        return None
+    failed = [cid for cid, status in verdicts.items() if status in ("FAIL", "TIMEOUT")]
+    if conclusion != "success" and not failed:
+        return None  # red for a reason no criterion names
+    lines = []
+    for cid, status in verdicts.items():
+        if status == "SKIP":
+            lines.append(f"SKIP  {cid}: skipped on GitHub's runner")
+        else:
+            lines += [f"FAIL  {cid}", f"LOAD-TIMEOUT  {cid}"] if status == "TIMEOUT" else [f"{status}  {cid}"]
+    code = EXIT_LOAD_TIMEOUT if failed and all(verdicts[cid] == "TIMEOUT" for cid in failed) else int(bool(failed))
+    return subprocess.CompletedProcess([GITHUB], code, "\n".join(lines) + "\n", "")
+
+
+def record_github_suite(root, code):
+    """One text-free row for each suite GitHub's runners gave a whole result for: the check in real use reads it."""
+    try:
+        import orchestrator_log
+        orchestrator_log._append([{"t": "landing_suite", "at": now_iso(), "host": GITHUB, "code": code}],
+                                 os.path.join(os.path.dirname(common_dir(root)), "state", "orchestrator-log.jsonl"))
+    except Exception as exc:  # noqa: BLE001 - a row that cannot be written never stops a landing
+        note(f"could not record the suite's host: {type(exc).__name__}")
+
+
+def github_results(root):
+    """GitHub's whole results of the last GITHUB_KEPT_S, beside the other land records in the shared Git folder."""
+    try:
+        with open(os.path.join(common_dir(root), GITHUB_RESULTS), encoding="utf-8") as kept:
+            return [e for e in json.load(kept)["results"] if 0 <= time.time() - float(e["epoch"]) < GITHUB_KEPT_S]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
+def keep_github_result(root, key, result):
+    """So a landing that has to start over (TurnFirst, a lost queue turn) does not run the same suite again."""
+    try:
+        import atomic_file
+        entries = [e for e in github_results(root) if e.get("key") != key]
+        entries.append({"key": key, "epoch": time.time(), "code": result.returncode, "out": result.stdout})
+        atomic_file.write_text(os.path.join(common_dir(root), GITHUB_RESULTS), json.dumps({"results": entries}, indent=1),
+                               encoding="utf-8")
+    except Exception as exc:  # noqa: BLE001 - a result that cannot be kept never stops a landing
+        note(f"could not keep GitHub's result: {type(exc).__name__}")
+
+
+def github_suite(root, extra, timeout):
+    """This exact commit's suite on GitHub's runners (WORKFLOW). None when GitHub gave no whole result (not a public
+    repository, something that may not be published, no start in time, an API error, a cancelled run, a lost or foreign
+    part, something private in what it printed): the next host then runs it, and nothing counts as passed. Only
+    suite/<sha> is pushed, and it is deleted again.
+
+    What is pushed is an empty commit on top of the commit under test, whose message names that commit and the criteria to
+    run: a push can carry it, and its own sha tells this run from every earlier one. The logs of a public repository are
+    public: they stay only when the landing's scan passed on them."""
+    global _REMOTE_LOG
+    if set(extra[0::2]) - {"--only-id"}:
+        return None  # a substring selector: no suite that has this workflow takes one
+    only, pushed, run, clean = list(extra[1::2]), False, None, False
+    target = git(root, "rev-parse", "HEAD")
+    branch = f"suite/{target[:12]}"
+    key = [target, tree_of(root), sorted(only)]  # one commit, one list of criteria; empty is the whole catalog
+    for kept in github_results(root):
+        if kept.get("key") == key:
+            note(f"remote suite on {GITHUB}: the whole result it gave for {target[:12]} within a day stands")
+            return subprocess.CompletedProcess([GITHUB], kept["code"], kept["out"], "")
+    poll_s = float(os.environ.get("AGENT_LAND_GITHUB_POLL_S", GITHUB_POLL_S))
+
+    def push(refspec):
+        return subprocess.run(["git", "-C", root, "push", "--quiet", "origin", refspec], stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=120).returncode == 0
+
+    def runs(sha):
+        listed = json.loads(gh(root, "api", f"{GITHUB_RUNS}?head_sha={sha}"))["workflow_runs"]
+        return next((r for r in listed if r["head_sha"] == sha and r["path"].startswith(WORKFLOW)), None)
+    try:
+        if "suite/**" not in git(root, "show", f"{target}:{WORKFLOW}", check=False):
+            note(f"remote suite on {GITHUB}: {target[:12]} carries no {WORKFLOW}")
+            return None
+        if json.loads(gh(root, "repo", "view", "--json", "visibility"))["visibility"] != "PUBLIC":
+            note(f"remote suite on {GITHUB}: not used, its runners are free for a public repository only")
+            return None
+        sweep_suite_branches(root, branch, poll_s)
+        if why := unpublishable(root, target):
+            note(f"remote suite on {GITHUB}: nothing pushed: {why}")
+            return None
+        said = [f"suite: {target[:12]}", "", f"Commit: {target}", *([f"Only: {' '.join(only)}"] if only else [])]
+        carrier = git(root, "commit-tree", f"{target}^{{tree}}", "-p", target, "-m", "\n".join(said))
+        pushed = push(f"{carrier}:refs/heads/{branch}")  # never forced: a young branch of this commit is another lander's
+        if not pushed:
+            note(f"remote suite on {GITHUB}: the push of {branch} was refused")
+            return None
+        note(f"remote suite on {GITHUB}: {branch}, {len(only) or 'all'} criteria")
+        start_s = float(os.environ.get("AGENT_LAND_GITHUB_START_S", GITHUB_START_S))
+        budget_s = min(GITHUB_BUDGET_S, timeout)
+        began, errors, ticks, started = time.monotonic(), 0, 0, False
+        with tempfile.NamedTemporaryFile(prefix="config-github-suite-") as log:
+            _REMOTE_LOG = log.name  # the run is this lock holder's work and is invisible here (remote_ticks)
+            while True:
+                try:
+                    run = runs(carrier) or run
+                    errors = 0
+                except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+                    errors += 1
+                    if errors >= GITHUB_ERRORS:
+                        raise
+                if run and run["status"] == "completed":
+                    break
+                started = started or bool(run) and run["status"] == "in_progress"
+                waited = time.monotonic() - began
+                if waited > (budget_s if started else min(start_s, budget_s)):
+                    note(f"remote suite on {GITHUB}: " + ("not through in time" if started else f"no start in {start_s:g} s"))
+                    return None
+                if started:
+                    ticks += 1
+                    log.write(b"\x1ecpu %d\n" % ticks)
+                    log.flush()
+                time.sleep(poll_s)
+        jobs = json.loads(gh(root, "api", f"{GITHUB_RUNS}/{run['id']}/jobs?per_page=100"))["jobs"]
+        logs = [gh(root, "api", f"repos/{{owner}}/{{repo}}/actions/jobs/{job['id']}/logs", "--allow-escape-sequences", timeout=120)  # gh withholds them otherwise
+                for job in jobs if job["conclusion"] != "skipped"]
+        if not printed_is_clean(root, "\n".join(logs)):
+            note(f"remote suite on {GITHUB}: run {run['id']} printed a secret or a private name; its logs are deleted")
+            return None
+        clean = True
+        if run["conclusion"] not in ("success", "failure"):
+            note(f"remote suite on {GITHUB}: the run ended {run['conclusion']}")
+            return None
+        parts = [json.loads(line) for text in logs for line in PART_LINE.findall(text)]
+        result = github_result(parts, target, only, run["conclusion"])
+        if result is None:
+            note(f"remote suite on {GITHUB}: run {run['id']} gave no whole result for {target[:12]}")
+        else:
+            record_github_suite(root, result.returncode)
+            keep_github_result(root, key, result)
+        return result
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+        note(f"remote suite on {GITHUB}: unavailable ({type(exc).__name__})")
+        return None
+    finally:
+        _REMOTE_LOG = None
+        if run and not clean:
+            remove_logs(root, run, poll_s)
+        if pushed:
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                if not push(f":refs/heads/{branch}"):
+                    note(f"remote suite on {GITHUB}: {branch} is still there; delete it with git push origin :{branch}")
+
+
+def sweep_suite_branches(root, mine, poll_s):
+    """What a killed lander left on the public repository: its suite/ branch, and logs nobody scanned. Each such branch older
+    than GITHUB_STALE_S, this commit's own already after GITHUB_OWN_STALE_S, loses its runs' logs and then goes; one whose
+    logs stay is kept for the next run. A younger one may be a run that another machine is waiting for."""
+    try:
+        for line in git(root, "ls-remote", "origin", "refs/heads/suite/*", check=False).splitlines():
+            sha, ref = line.split()
+            subprocess.run(["git", "-C", root, "fetch", "--quiet", "--no-write-fetch-head", "origin", ref],
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+            made = git(root, "show", "-s", "--format=%ct", sha, check=False)  # the pushed commit is made at the push
+            if not made or time.time() - int(made) < (GITHUB_OWN_STALE_S if ref == f"refs/heads/{mine}" else GITHUB_STALE_S):
+                continue
+            left = json.loads(gh(root, "api", f"{GITHUB_RUNS}?head_sha={sha}"))["workflow_runs"]
+            if all([remove_logs(root, run, poll_s, tries=2) for run in left]):  # a list: every run is tried
+                subprocess.run(["git", "-C", root, "push", "--quiet", "origin", f":{ref}"], stdin=subprocess.DEVNULL,
+                               capture_output=True, timeout=120)
+                note(f"remote suite on {GITHUB}: removed the leftover {ref.removeprefix('refs/heads/')}")
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+        note(f"remote suite on {GITHUB}: leftover suite branches not removed ({type(exc).__name__})")
+
+
+def remove_logs(root, run, poll_s, tries=10):
+    """A run nobody has scanned, or that printed something private, keeps no logs: it is stopped, then they are deleted
+    (GitHub deletes them only once the run has ended). Whether they are gone."""
+    path = f"{GITHUB_RUNS}/{run['id']}"
+    if run["status"] != "completed":
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            gh(root, "api", "-X", "POST", f"{path}/cancel")
+    for _ in range(tries):
+        try:
+            gh(root, "api", "-X", "DELETE", f"{path}/logs")
+            return True
+        except (OSError, subprocess.SubprocessError):
+            time.sleep(poll_s)
+    note(f"remote suite on {GITHUB}: the logs of run {run['id']} are still public; delete them with "
+         f"gh api -X DELETE '{path}/logs'")
+    return False
+
+
+def suite_part(root, share, carrier):
+    """One runner's share of the suite (WORKFLOW calls this in a checkout of the commit under test). `share` is "I/N";
+    `carrier` is the pushed commit whose message names that commit and the criteria (github_suite). The suite's own output
+    stays on the runner: it prints one line, which github_result reads, and returns the suite's exit code."""
+    part, of = (int(n) for n in share.split("/"))
+    target = git(root, "rev-parse", "HEAD")
+    said = dict(line.split(": ", 1) for line in git(root, "show", "-s", "--format=%B", carrier).splitlines() if ": " in line)
+    if said.get("Commit") != target:
+        fail(f"the pushed commit names {said.get('Commit')}, this checkout is {target}")
+    suite = [sys.executable, os.path.join(root, "hooks", "config-contract.test.py")]
+    listed = subprocess.run([*suite, "--selection-json"], cwd=root, capture_output=True, text=True, check=True)
+    catalog = json.loads(listed.stdout)["catalog"]
+    only = said.get("Only", "").split()
+    if set(only) - set(catalog):
+        fail("criteria the catalog does not have: " + ", ".join(sorted(set(only) - set(catalog))))
+    wanted = only or catalog
+    ids = wanted[part::of]
+    ran = (subprocess.run([*suite, *criterion_args(ids, True)], cwd=root, capture_output=True, text=True) if ids
+           else subprocess.CompletedProcess(suite, 0, "", ""))  # nothing named: the suite would run everything
+    seen = CriterionRun(ran, ids)
+    print("SUITE-PART " + json.dumps({"sha": target, "part": part, "of": of, "total": len(wanted), "sound": not seen.difference,
+                                      "verdicts": seen.verdicts}), flush=True)
+    return ran.returncode
+
+
 def suite_host():
     """The machine config suites run on: AGENT_LAND_SUITE_HOST names one ("local" runs here); otherwise the first
     registered remote Linux machine with ssh (bin/machine_allocator.py registry), so suites leave the Mac's CPU and
     memory to Simon's work (2026-12-03: 6-7 parallel suites on the Mac at load 235 made timing tests fail and a
     post-merge run revert a correct landing). None runs locally."""
     chosen = os.environ.get("AGENT_LAND_SUITE_HOST", "")
+    if chosen == GITHUB:
+        return GITHUB
     if chosen == "local":
         return None
     try:
@@ -644,7 +981,10 @@ def suite_host():
 
 
 def remote_suite(root, host, extra, timeout):
-    """Run the pinned head remotely: reuse its existing object, otherwise transfer a checked bundle."""
+    """Run the pinned head remotely: reuse its existing object, otherwise transfer a checked bundle. GITHUB pushes it
+    instead (github_suite)."""
+    if host == GITHUB:
+        return github_suite(root, extra, timeout)
     global _REMOTE_LOG
     try:
         import machine_allocator
@@ -716,7 +1056,7 @@ def run_suite(root, *extra, timeout):
     """One config suite at a time per machine (SUITE_LOCK in the shared Git directory), run on suite_host() when
     there is one; the criteria that host skips or fails run here and decide; local when no host can be used."""
     first = None if _LANDING_FIRST else os.path.join(common_dir(root), SUITE_FIRST)
-    if suite_host() is None:
+    if not github_first(root) and suite_host() is None:
         yield_to_priority()  # admission before the lock: a yielding process holds no lock
     with landing_lock(os.path.join(common_dir(root), SUITE_LOCK), SUITE_LOCK_WAIT_S,
                       {"root": root, "branch": "suite " + " ".join(extra)[:60]}, what="suite lock", defer_to=first):
@@ -845,11 +1185,34 @@ def record_host_gaps(root, here, host_passed, catalog=None):
         os.replace(tmp, path)
 
 
+def run_the_skipped(root, selected, verdicts, diagnostics, timeout):
+    """After a run that asked GitHub first, a criterion that is still SKIP ran nowhere (the runner and this machine both
+    skipped it). A registered machine runs those; while none can, the landing waits (Deferred) and names them. A failure
+    beside them is reported as the failure it is."""
+    unrun = [cid for cid in selected if verdicts.get(cid) == "SKIP"]
+    if not unrun:
+        return
+    try:
+        machine = calm_host(next(iter(remote_machines()), None))
+    except (Exception, SystemExit):  # noqa: BLE001 - no registry here: no machine to ask
+        machine = None
+    there = remote_suite(root, machine, criterion_args(unrun, True), timeout) if machine else None
+    if there is not None:
+        run = CriterionRun(there, unrun)
+        if not run.difference:
+            note(f"{', '.join(unrun)}: skipped on GitHub's runner and here, run on {machine}")
+            diagnostics.append(there)
+            verdicts.update(run.verdicts)
+    unrun = [cid for cid in unrun if verdicts[cid] == "SKIP"]
+    if unrun and set(verdicts.values()) <= {"PASS", "SKIP"}:
+        raise Deferred(f"no machine of ours can run these criteria now, so the landing waits: {', '.join(unrun)}")
+
+
 def _suite_under_lock(root, extra, timeout):
     """The suite run itself, with the suite lock held by run_suite. The criteria the host handed back last time
     start here at the same moment as the host run, so this machine's share overlaps the host's instead of
     following it (2026-12-12: 5 hand-backs ran here after a 532 s host run, under a Mac load near 180)."""
-    host = calm_host(suite_host())
+    host = GITHUB if github_first(root) else calm_host(suite_host())
     if not supports_exact_ids(root):
         return legacy_suite(root, host, extra, timeout)
 
@@ -879,12 +1242,14 @@ def _suite_under_lock(root, extra, timeout):
     # Preserve the native full-suite mode and avoid repeating impact analysis during execution.
     args = ([] if set(selected) == catalog and "--only" not in extra and "--only-id" not in extra
             else criterion_args(selected, True))
-    gaps = set(host_gaps(root)) if host else set()
+    gaps = set(host_gaps(root)) if host and host != GITHUB else set()  # GitHub's run takes no turn: nothing starts here beside it
     early = [cid for cid in selected if cid in gaps]
     if set(early) == catalog:
         early = []  # never start a speculative full suite
 
     def local(ids, options):
+        if asked_github:
+            admit_our_machines()
         try:
             result = local_suite(root, *options, timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -893,12 +1258,13 @@ def _suite_under_lock(root, extra, timeout):
             return CriterionRun(result, ids, expired=True)
         return CriterionRun(result, ids)
 
-    required = list(selected)
+    required, asked_github = list(selected), False
     verdicts, diagnostics, references = {}, [], []
     invalid_remote = False
     with concurrent.futures.ThreadPoolExecutor(1) if early else contextlib.nullcontext() as pool:
         first = pool.submit(local, early, criterion_args(early, True)) if early else None
         if host:
+            asked_github = host == GITHUB
             host, remote = remote_somewhere(root, host, args, timeout)
             if remote is None:
                 note(f"suite path: local fallback; remote {host} unavailable")
@@ -910,8 +1276,11 @@ def _suite_under_lock(root, extra, timeout):
                 elif not evidence.difference:
                     verdicts.update(evidence.verdicts)
                     required = [cid for cid in selected if verdicts[cid] != "PASS"]
+                    if host == GITHUB and required:
+                        note(f"GitHub's runners did not pass {', '.join(required)}: each of these runs on a machine of ours")
                     # Out of time under load says nothing about the machine: on the list it ran on the Mac at every later landing.
-                    record_host_gaps(root, [cid for cid in required if verdicts[cid] != "TIMEOUT"], set(selected) - set(required), catalog)
+                    if host != GITHUB:
+                        record_host_gaps(root, [cid for cid in required if verdicts[cid] != "TIMEOUT"], set(selected) - set(required), catalog)
                 elif remote.returncode not in (0, EXIT_LOAD_TIMEOUT) and not evidence.has_outer_line:
                     note(f"suite path: local fallback; remote {host} exited {remote.returncode} without a criterion verdict")
                 else:
@@ -937,6 +1306,8 @@ def _suite_under_lock(root, extra, timeout):
         else:
             invalid_reference |= bool(run.difference)
             verdicts.update((cid, status) for cid, status in run.verdicts.items() if cid in required_set)
+    if asked_github and not invalid_remote and not invalid_reference:
+        run_the_skipped(root, selected, verdicts, diagnostics, timeout)
     if host and (references or invalid_remote):
         reference_passes = {cid for _, run in references for cid, status in run.verdicts.items() if status == "PASS"}
         unresolved = len((required_set | started_ids) - reference_passes)
@@ -975,11 +1346,15 @@ class Deferred(Exception):
     pass
 
 
+class TurnFirst(Deferred):
+    """A priority is held where this lander holds a lock: run() waits with none held and starts over."""
+
+
 YIELD_MAX_MIN = 240  # a priority hold only: longer than the longest grant (local-capacity.py PRIORITY_MAX_MIN, 180).
 # Any other hold (a held heavy lease, swap paging) ends after local-capacity.py BACKGROUND_SOFT_MAX_SECONDS (15 min).
 
 
-def yield_to_priority():
+def yield_to_priority(probe=False):
     """Never called with a lock held: a process that yields holds no lock, so its wait queues nobody behind it
     (2026-12-11: a land check yielding under the suite lock held it 4 h on 1.7 s of CPU). Under a lock it
     returns at once; the suite runs at low QoS anyway.
@@ -990,20 +1365,27 @@ def yield_to_priority():
     since the suite runs at low QoS (Simon, 2026-12-08: "priority is front of line so also fix config",
     after eight landers ran suites beside his two priority PRs on a Mac at load 500). A remote host's run never
     waits. AGENT_LAND_CAPACITY_ROOT points it at another capacity root (tests); AGENT_LAND_YIELD_MAX_MIN bounds
-    the wait, then Deferred (exit 75)."""
-    if _HELD:
+    the wait, then Deferred (exit 75). `probe` (admit_our_machines) asks under a lock, never sleeps and raises TurnFirst."""
+    if _HELD and not probe:
         return
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "local-capacity.py")
     capacity_root = os.environ.get("AGENT_LAND_CAPACITY_ROOT")
     cmd = ["/usr/bin/python3", script, *(["--root", capacity_root] if capacity_root else []), "background-wait",
-           "--what", "config suite", "--max-min", os.environ.get("AGENT_LAND_YIELD_MAX_MIN", str(YIELD_MAX_MIN))]
+           "--what", "config suite", "--max-min", "0" if probe else os.environ.get("AGENT_LAND_YIELD_MAX_MIN", str(YIELD_MAX_MIN))]
     result = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                             text=True)
     for line in result.stderr.splitlines():
         note(line)
     if result.returncode:
-        raise Deferred(result.stderr.strip().splitlines()[-1] if result.stderr.strip()
+        raise (TurnFirst if probe else Deferred)(result.stderr.strip().splitlines()[-1] if result.stderr.strip()
                        else f"local-capacity.py background-wait exited {result.returncode}")
+
+
+def admit_our_machines():
+    """A landing that goes to GitHub first takes no turn before its locks, since that run needs none. It asks here, before
+    anything heavy starts on this machine. A lock is held by now, so this never sleeps: under a held priority it raises
+    TurnFirst and run() takes the wait; a lesser hold lets the suite run at its low priority."""
+    yield_to_priority(probe=True)
 
 
 def local_suite(root, *extra, timeout):
@@ -2149,7 +2531,7 @@ def post_merge_pending(root, remote, lock_wait, from_marshal=False):
     """One full suite for every pending landing (coalesced, one at a time under the post-merge lock). A run not
     started by the marshal leaves the pending landings to it while it runs with entries queued and no cap reached,
     so landings never wait behind a post-merge run per landing."""
-    if suite_host() is None:
+    if not github_first(root) and suite_host() is None:
         yield_to_priority()  # admission before the lock
     with landing_lock(os.path.join(common_dir(root), POST_LOCK), lock_wait, {"root": root, "branch": "post-merge pending"}):
         batch = read_pending(root)
@@ -2171,7 +2553,7 @@ def post_merge_pending(root, remote, lock_wait, from_marshal=False):
 
 def post_merge(root, remote, sha, before, lock_wait):
     """The full suite on one landed sha (a manual rerun); on a failure, revert that landing on main and report."""
-    if suite_host() is None:
+    if not github_first(root) and suite_host() is None:
         yield_to_priority()  # admission before the lock
     with landing_lock(os.path.join(common_dir(root), POST_LOCK), lock_wait, {"root": root, "branch": f"post-merge {sha[:12]}"}):
         result = verify_landings(root, remote, [{"sha": sha, "before": before}], lock_wait)
@@ -2270,6 +2652,8 @@ def main():
                       help="one full suite for every landing pending one; revert only the landing that broke main")
     mode.add_argument("--lock-status", action="store_true",
                       help="print each lock's holder, last progress and whether its lease is stale (read-only)")
+    mode.add_argument("--suite-part", metavar="I/N", help="on a GitHub runner: run that share of the suite (.github/workflows/suite.yml)")
+    ap.add_argument("--carrier", metavar="SHA", help="with --suite-part: the pushed commit that names what to run")
     ap.add_argument("--on", metavar="BRANCH", help="with --preview: the unlanded unit this one stands on (default: main)")
     ap.add_argument("--before", metavar="SHA", help="with --post-merge: main before that landing")
     ap.add_argument("--from-marshal", action="store_true",
@@ -2282,6 +2666,11 @@ def main():
     if not os.path.isdir(root) or common_dir(root) != common_dir(config):
         fail(f"{root} is not a checkout of the ~/.agents config repository")
     base = f"refs/remotes/{args.remote}/main"
+
+    if args.suite_part:
+        if not args.carrier:
+            fail("--suite-part needs --carrier <sha>")
+        return suite_part(root, args.suite_part, args.carrier)
 
     if args.lock_status:
         stale_s = stale_after_s(common_dir(root))
@@ -2338,7 +2727,7 @@ def main():
     git(root, "rev-parse", "--verify", base)
     head, digest, validated_main = validate(root, args.remote, args.reviewed, base)
     note(f"validated {head[:12]} against {args.remote}/main {validated_main[:12]} without the lock")
-    if suite_host() is None:
+    if not github_first(root) and suite_host() is None:
         yield_to_priority()  # admission before the landing lock: its re-check never yields under it
     try:
         with landing_lock(os.path.join(common_dir(root), LOCK), args.lock_wait, owner), landing_first(root):
@@ -2353,9 +2742,16 @@ def main():
 
 
 def run():
-    """main, with a suite deferred behind Simon's priority ending at exit 75 like a lock timeout."""
+    """main, with a suite deferred behind Simon's priority ending at exit 75 like a lock timeout. A turn found held under a
+    lock (TurnFirst) is waited for here, where every lock is released, and main starts over: an exit would have used one of
+    the queue's few attempts, minutes apart, while a priority can last hours."""
     try:
-        return main()
+        while True:
+            try:
+                return main()
+            except TurnFirst as why:
+                note(f"waiting for the turn with no lock held, then starting over: {why}")
+                yield_to_priority()  # Deferred once its own limit passes
     except Deferred as e:
         print(f"config-land-check: DEFERRED: {e}", file=sys.stderr)
         return EXIT_LOCK_TIMEOUT
