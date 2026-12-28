@@ -943,6 +943,14 @@ it ([Google TAP](https://research.google/pubs/taming-google-scale-continuous-tes
   each criterion whose check names a changed file, plus the cross-file ones. A change to the suite file adds the criteria
   whose statement, check or helper changed; only a change to the code that runs the suite runs them all (28 Dec 2026: four
   changed lines ran all 187 before a landing).
+- **Where the suite runs:** on GitHub's runners first, so a landing waits for no machine of ours (free for a public
+  repository, [standard runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)). The lander
+  scans every commit it would publish (secrets and private names), pushes only `suite/<sha>`, never a `by-hand-*` branch,
+  waits for `.github/workflows/suite.yml`, reads each job's one verdict line from its log and deletes the branch. The logs
+  are public, so it scans them too and deletes them on a hit. No start in 3 minutes, an API error, a lost part or such a hit
+  is no result, and a registered machine takes over, never a pass. A criterion the runner skips or fails runs on a machine
+  of ours and is named in the output; one skipped everywhere makes the landing wait (exit 75), never pass.
+  `AGENT_LAND_SUITE_HOST` names one place (`github`, a machine, `local`); `AGENT_LAND_SUITE_GITHUB=off` leaves GitHub out.
 - **After landing, coalesced:** each landing records its sha in `<git-common-dir>/agent-config-postmerge-pending.json`;
   one full suite (`config-land-check.py --post-merge-pending`, one at a time, at low priority: the suite's own
   utility QoS clamp on macOS, `nice` on Linux) covers every pending landing on the newest sha. The marshal

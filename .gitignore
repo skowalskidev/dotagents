@@ -18,6 +18,11 @@
 !/identity.example.json
 !/hooks/
 !/.githooks/
+!/.github/
+/.github/*
+!/.github/workflows/
+/.github/workflows/*
+!/.github/workflows/suite.yml
 !/dotfiles/
 !/commands/
 !/references/

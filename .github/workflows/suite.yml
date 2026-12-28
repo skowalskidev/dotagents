@@ -1,0 +1,72 @@
+# The config suite on GitHub's runners, in parts, so that a landing waits for no machine of ours (free for a public
+# repository). bin/config-land-check.py pushes suite/<sha>: an empty commit on the commit under test whose message names it
+# and the criteria to run. It waits for this run, reads the one SUITE-PART line of each job log and deletes the branch
+# (github_suite). These logs are public: no secret is used, no artifact uploaded, the suite's own output is not printed, and
+# logs in which the landing's scan finds anything private are deleted.
+name: suite
+on:
+  push:
+    branches: ['suite/**']
+permissions:
+  contents: read
+concurrency:
+  group: suite-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  part:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7]
+    env:
+      PART: ${{ matrix.part }}
+      PARTS: 8
+    steps:
+      - name: The repository where the config lives on every machine
+        run: |
+          git clone -q "https://github.com/$GITHUB_REPOSITORY" "$HOME/.agents"
+          cd "$HOME/.agents"
+          git checkout -q -B main "$GITHUB_SHA^"  # the pushed commit only carries what to run
+          git config --global init.defaultBranch main
+          git config --global user.name suite
+          git config --global user.email suite@example.com
+      - name: Tools the checks call
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$HOME/.agents"
+          git config core.hooksPath .githooks
+          mkdir -p "$HOME/.local/bin"
+          export PATH="$HOME/.local/bin:$PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          image=$(python3 -c "import sys; sys.path.insert(0, 'bin'); import config_schema; print(config_schema.IMAGE)")
+          pull() {  # the first store limits downloads per address, and runners share theirs
+            for store in ghcr.io docker.io public.ecr.aws; do
+              docker pull -q "$store/${image#*/}" && docker tag "$store/${image#*/}" "$image" && return
+            done
+            return 1
+          }
+          pull & pulled=$!
+          # There on every machine in use; the guard on the live folder calls the first writer's new folder a write.
+          mkdir -p state/quota state/prompt-hooks
+          openssl rand -hex 32 > state/decision-ledger.key && chmod 600 state/decision-ledger.key
+          sudo apt-get install -y -qq zsh python3-pil ffmpeg > /dev/null
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          gh release download -R gitleaks/gitleaks -p 'gitleaks_*_linux_x64.tar.gz' -O - | tar xz -C "$HOME/.local/bin" gitleaks
+          npm install -g --silent playwright
+          echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
+          npx playwright install --with-deps chromium > /dev/null
+          spec=$(python3 -c "
+          import importlib.util as u
+          s = u.spec_from_file_location('suite', 'hooks/config-contract.test.py'); m = u.module_from_spec(s); s.loader.exec_module(m)
+          print(m.python_playwright_spec())")
+          uv run --no-project --with "$spec" playwright install chromium > /dev/null
+          wait "$pulled"
+      - name: The checks of this part, in a copy beside the live folder as on our own machines
+        run: |
+          cd "$HOME/.agents"
+          git worktree add -q --detach "$RUNNER_TEMP/tree" "$GITHUB_SHA^"
+          /usr/bin/python3 "$RUNNER_TEMP/tree/bin/config-land-check.py" --root "$RUNNER_TEMP/tree" \
+            --suite-part "$PART/$PARTS" --carrier "$GITHUB_SHA"
