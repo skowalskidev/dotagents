@@ -206,6 +206,10 @@ def wrong_machine(days, now, path):
     return missed, total
 
 
+class NotMeasured(Exception):
+    """No reading at all: neither good nor bad."""
+
+
 def machine_reads(days, now):
     import orchestrator_log
     cutoff = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - days * DAY))
@@ -214,7 +218,10 @@ def machine_reads(days, now):
 
 def calm_beside_work(days, now):
     import orchestrator_log
-    return round(orchestrator_log.lb_metrics(machine_reads(days, now))["idleWhileParkedMin"]), round(days * DAY / 60)
+    got = orchestrator_log.lb_metrics(machine_reads(days, now))
+    if got["capReads"] < 2:
+        raise NotMeasured  # nobody reads the machines while the queue is paused: two nights said "0 of 1440, holds" (27 and 28 Dec 2026)
+    return round(got["idleWhileParkedMin"]), round(days * DAY / 60)
 
 
 def misjudged_runs(days, now):

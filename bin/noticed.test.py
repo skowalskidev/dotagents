@@ -153,6 +153,15 @@ class Noticed(unittest.TestCase):
         self.log.write_text("\n".join([self.cap(3600), self.cap(1800), self.cap(3600, "mac", waiting=0), self.cap(1800, "mac", waiting=0)]) + "\n")
         self.assertEqual(noticed.calm_beside_work(1, NOW), (30, 1440))
 
+    def test_a_day_without_readings_is_not_measured_and_closes_nothing(self):
+        for rows in ([], [self.cap(60)]):
+            self.log.write_text("\n".join(rows) + "\n")
+            row = next(r for r in noticed.measure(1, NOW) if r["result"] == "calm-beside-work")
+            self.assertEqual((row.get("unread"), row["holds"]), ("NotMeasured", False))
+        with mock.patch("obligations.store_add") as said, mock.patch("obligations.store_state", return_value=({"balancer-calm-beside-work": {"state": "open"}}, {})):
+            noticed.balancer_faults([row], self.tmp.name, NOW)
+        said.assert_not_called()
+
     def test_misjudged_runs_come_from_each_machines_last_reading_and_few_say_nothing(self):
         self.log.write_text("\n".join([self.cap(3600, slow=[9, 9]), self.cap(60, slow=[2, 6]), self.cap(60, "mac", slow=[1, 4])]) + "\n")
         self.assertEqual(noticed.misjudged_runs(1, NOW), (3, 10))
