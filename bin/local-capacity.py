@@ -18,7 +18,9 @@ unleased simulator only when its claim owner has no live session. Admission, `st
 automatically release a provably dead heavy lease (reap_dead_leases), a simulator lease once simctl reads
 its device shut down; a waiting run names the inspected release for any orphan it cannot release. A
 `prioritize --replace` leaves the displaced owner a notice it reads on its next run, acquire or status
-until its own grant would have ended. This does not impose an OS CPU or
+until its own grant would have ended. A lease's pids name processes only inside the PID namespace it was taken in
+(a sandboxed worker has its own), so elsewhere its hold file's lock alone says whether the holder lives (liveness).
+This does not impose an OS CPU or
 memory limit: every participating session must acquire before a heavy command, simulator boot
 or stack start.
 """
@@ -208,6 +210,122 @@ def locked(root):
         os.close(fd)
 
 
+def pid_namespace():
+    """The PID namespace this program sees, None when a Linux cannot say."""
+    if not sys.platform.startswith("linux"):
+        return NO_PID_NAMESPACES
+    try:
+        return os.stat("/proc/self/ns/pid").st_ino
+    except OSError:
+        return None
+
+
+def sandboxed():
+    """True on Linux unless this program sees the machine's first PID namespace. That one has a fixed number, and a host
+    whose number reads differently still shows it: pid 2 is a kernel thread (kthreadd), which lives nowhere else and
+    which only the kernel can mark (PF_KTHREAD). /proc/self has to name this pid, or that /proc is another
+    namespace's."""
+    if pid_namespace() in (NO_PID_NAMESPACES, HOST_PID_NAMESPACE):
+        return False
+    try:
+        if os.readlink(str(PROC / "self")) != str(os.getpid()):
+            return True
+        flags = int((PROC / "2/stat").read_text().rsplit(")", 1)[1].split()[6])
+    except (OSError, ValueError, IndexError):
+        return True
+    return not flags & PF_KTHREAD
+
+
+def hold_path(root, token):
+    return Path(root) / (HOLD_PREFIX + hashlib.sha256(token.encode()).hexdigest()[:32])
+
+
+def write_hold(root, token, held):
+    """Record the PID namespace a lease was taken in. `held`: this program keeps the file's lock while it lives and hands
+    the descriptor to its command, so the kernel frees it only after both ended, and any namespace can test that."""
+    fd = secure_open(hold_path(root, token))
+    data = json.dumps({"pid_ns": pid_namespace(), "held": held}).encode()
+    os.write(fd, data)
+    os.ftruncate(fd, len(data))
+    os.fsync(fd)  # as durable as the lease it speaks for, the folder entry too
+    folder = os.open(str(root), os.O_RDONLY)
+    try:
+        os.fsync(folder)
+    finally:
+        os.close(folder)
+    if not held:
+        os.close(fd)
+        return
+    fcntl.flock(fd, fcntl.LOCK_SH)  # shared, so a stage of the run can hold it too
+    HELD[token] = fd
+
+
+def join_hold(root, token):
+    """A further descriptor holding a run's lock, for a stage and its command; None for a lease with no hold file."""
+    try:
+        fd = os.open(str(hold_path(root, token)), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except FileNotFoundError:
+        return None
+    fcntl.flock(fd, fcntl.LOCK_SH)
+    return fd
+
+
+def let_go(token):
+    fd = HELD.pop(token, None)
+    if fd is not None:
+        os.close(fd)
+
+
+def read_hold(root, token):
+    """(record, free) of a lease's hold file. record: {"pid_ns", "held"}, None when none can be read (a lease written
+    before hold files, or a file lost or cut off). free: True when no program holds its lock, None when unknown."""
+    try:
+        fd = os.open(str(hold_path(root, token)), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return None, None
+    free = None
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # before the read: a holder rewrites its record, then lets go
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            free = True
+        except BlockingIOError:
+            free = False
+        record = json.loads(os.read(fd, 257))
+        if isinstance(record, dict) and set(record) == {"pid_ns", "held"}:
+            return record, free
+    except (OSError, ValueError):
+        pass
+    finally:
+        os.close(fd)
+    return None, free
+
+
+def elsewhere(root, lease):
+    """True when the lease was taken in another PID namespace than this program's."""
+    record = read_hold(root, lease["token"])[0]
+    return record is not None and (pid_namespace() is None or record["pid_ns"] != pid_namespace())
+
+
+def liveness(root, lease):
+    """(pids, alive): how this reader may judge a lease's holder. pids True: its pids name the same processes here, so
+    they decide, as they always did. Else only its lock does: alive True (held), False (free, so holder and command
+    ended) or None (nothing proves either, so the lease counts as live)."""
+    if lease["token"] in HELD:
+        return True, None
+    record, free = read_hold(root, lease["token"])
+    here = pid_namespace()
+    if record is None:  # nothing says where it was taken: only a system without PID namespaces knows, else it waits
+        if free is False:
+            return False, True
+        return here == NO_PID_NAMESPACES or time.time() - lease["created"] >= OLD_LEASE_S, None
+    if here is not None and record["pid_ns"] == here:
+        return True, None
+    if free is False:
+        return False, True
+    return False, False if free and record["held"] else None
+
+
 def read_state(root, allow_old=False, slot=LEASE_SLOT):
     fd = secure_open(root / slot)
     try:
@@ -312,6 +430,13 @@ def read_priority(root):
 PRS_SLOT = "priority-prs.json"
 PR_RECHECK_MIN = 30  # a PR-bound grant re-reads its PRs this often; a merge clears it within this window
 PR_STALE_HOURS = 6  # dead-owner backstop: no open PR updated and no owner transcript written for this long
+OLD_LEASE_S = PR_STALE_HOURS * 3600  # a lease with no hold file is kept this long where its pids may not be ours
+NO_PID_NAMESPACES = 0  # macOS has one set of pids, so every reader shares it
+HOST_PID_NAMESPACE = 0xEFFFFFFC  # Linux's first PID namespace (PROC_PID_INIT_INO, include/linux/proc_ns.h)
+PF_KTHREAD = 0x00200000  # the flag of a kernel thread in /proc/<pid>/stat (include/linux/sched.h)
+PROC = Path("/proc")
+HOLD_PREFIX = "hold-"
+HELD = {}  # token -> descriptor: the locks this program itself holds
 
 
 def read_priority_prs(root):
@@ -1385,6 +1510,18 @@ def release_sim(root, udid, owner):
         write_claims(root, claims)
 
 
+def recorded_groups(lease):
+    child = lease["child"]
+    return ([child["pgid"]] if isinstance(child, dict) and "pgid" in child else []) + \
+        [stage["pgid"] for stage in lease["stages"]]
+
+
+def group_running(root, lease, pgid):
+    """Whether a recorded group may still run: killpg where the pids are ours, else anything but a free lock."""
+    pids, alive = liveness(root, lease)
+    return group_alive(pgid) if pids else alive is not False
+
+
 def orphan_release_hint(root, slot, lease):
     """The inspected-release command for a lease whose owner is provably gone and whose groups exited,
     else ''. Simulator leases and acquire-only leases are never auto-released (provably_dead), so this
@@ -1393,19 +1530,23 @@ def orphan_release_hint(root, slot, lease):
     child = lease["child"]
     if isinstance(child, dict) and "state" in child:
         return ""
-    groups = ([child["pgid"]] if isinstance(child, dict) and "pgid" in child else []) + \
-        [stage["pgid"] for stage in lease["stages"]]
     try:
-        if any(group_alive(pgid) for pgid in groups):
+        if any(group_running(root, lease, pgid) for pgid in recorded_groups(lease)):
             return ""
     except OSError:
         return ""
-    if owner_gone(lease) is None:
-        return ""
+    why = "owner gone"
+    if owner_gone(root, lease) is None:
+        pids, alive = liveness(root, lease)
+        # a bare acquire seen from another namespace can never be proved ended: after the wait, name the way out again
+        if (child is not None or pids or alive is not None or time.time() - lease["created"] < OLD_LEASE_S
+                or pid_start(lease["pid"]) == lease["pid_start"]):
+            return ""
+        why = "no program holds it and nothing has shown its owner alive for %d h" % PR_STALE_HOURS
     sim = ("shut down %s if it is booted, then " % lease["simulator"]) if lease["simulator"] else ""
     reader = "import json,sys;print(json.load(open(sys.argv[1]))['token'])"
-    return ("owner gone; after inspecting it, %srelease it: python3 ~/.agents/bin/local-capacity.py release "
-            "--orphan-inspected --token \"$(python3 -c %s %s)\"" % (sim, shlex.quote(reader),
+    return ("%s; after inspecting it, %srelease it: python3 ~/.agents/bin/local-capacity.py release "
+            "--orphan-inspected --token \"$(python3 -c %s %s)\"" % (why, sim, shlex.quote(reader),
                                                                     shlex.quote(str(Path(root) / slot))))
 
 
@@ -1416,7 +1557,7 @@ def simulator_lease_text(root, udid):
         return ""
     hint = orphan_release_hint(root, slot, lease)
     return "; it is held by a heavy-slot lease (%s), so release that lease, not the claim%s" % (
-        holder_text(lease), (": " + hint) if hint else "")
+        holder_text(root, lease), (": " + hint) if hint else "")
 
 
 RECLAIM_COMMAND = "python3 ~/.agents/bin/local-capacity.py reclaim-sim --udid %s"
@@ -1471,7 +1612,7 @@ def reclaim_sim(root, udid):
             lease = read_state(root, slot=slot)
             if lease and lease["simulator"] == udid:
                 raise GateError("simulator %s holds a lease (%s); reclaim only acts on an unleased simulator" %
-                                (udid, holder_text(lease)))
+                                (udid, holder_text(root, lease)))
         if owner_session_live(owner, claim_workspace(root, udid)):
             raise GateError("simulator %s is claimed by %s, which has a live session; only that owner runs "
                             "xcrun simctl shutdown %s then release-sim" % (udid, owner, udid))
@@ -1782,11 +1923,14 @@ def stack_ceiling(running, use):
 
 
 def live_session_cwds():
-    """Working directories of live Claude/Codex sessions, from the shared detector."""
+    """Working directories of live Claude/Codex sessions, from the shared detector. From inside a sandbox the other
+    sessions are invisible, which is never proof that they ended."""
     try:
         fixture = host_fixture("sessions", [])
         if fixture is not None:
             return list(fixture)
+        if sandboxed():
+            raise ValueError("a sandbox sees no session outside it")
         result = subprocess.run(["bash", str(PORT_REGISTRY), "sessions"], capture_output=True, text=True,
                                 timeout=10, check=False)
         if result.returncode:
@@ -2108,7 +2252,7 @@ def reclaim_under_pressure(root, memory=False):
         lines = list(stack_sweep(True, leases=read_stack_leases(root)))
     except (GateError, OSError, ValueError, subprocess.SubprocessError) as exc:
         lines = ["stack sweep skipped: %s" % exc]
-    if memory and PARK.exists():
+    if memory and PARK.exists() and not sandboxed():  # from inside one, a session's background job cannot be seen
         try:
             out = subprocess.run([sys.executable, str(PARK), "auto"], capture_output=True, text=True,
                                  timeout=120, check=False)
@@ -2346,24 +2490,26 @@ def own_live_lease(root, owner):
     with locked(root):
         for name in SLOTS:
             lease = read_state(root, slot=name)
-            if lease and lease["owner"] == owner and pid_start(lease["pid"]) == lease["pid_start"]:
-                return lease
+            if lease and lease["owner"] == owner:
+                pids, alive = liveness(root, lease)
+                if pid_start(lease["pid"]) == lease["pid_start"] if pids else alive is not False:
+                    return lease
     return None
 
 
-def own_lease_text(lease, hint=""):
+def own_lease_text(root, lease, hint=""):
     """The one wording for an owner meeting its own lease (heavy slot or the legacy lock it holds)."""
     return ("heavy slot busy: %s; one owner holds at most one lease. This is your own owner's lease, "
             "not machine load: a long-lived server or watcher must not hold it (a dev stack takes "
             "stack-acquire), and a step of the holding run goes through `stage`%s"
-            % (holder_text(lease), "; " + hint if hint else ""))
+            % (holder_text(root, lease), "; " + hint if hint else ""))
 
 
 def waiting_holder_text(root, slot, lease):
     """holder_text plus, for an orphan nothing can auto-release yet, the exact inspected release, so a
     waiting `run` names its way out instead of queueing behind its own killed runner."""
     hint = orphan_release_hint(root, slot, lease)
-    return holder_text(lease) + ("; " + hint if hint else "")
+    return holder_text(root, lease) + ("; " + hint if hint else "")
 
 
 LSOF_SECONDS = 5  # a busy Mac can take longer: the line then says so instead of blaming a hidden process
@@ -2427,7 +2573,7 @@ def legacy_bridge(root, owner=None):
                     skipped = True
                     continue
                 own = own_live_lease(root, owner) if owner is not None else None
-                raise Busy(own_lease_text(own) if own else legacy_holder_text(name)) from exc
+                raise Busy(own_lease_text(root, own) if own else legacy_holder_text(name)) from exc
             except OSError as exc:
                 raise GateError("legacy native lock cannot be checked: %s" % exc) from exc
         yield tuple(fds), skipped
@@ -2437,9 +2583,15 @@ def legacy_bridge(root, owner=None):
             os.close(fd)
 
 
-def holder_text(lease):
-    current = pid_start(lease["pid"])
-    condition = "live" if current == lease["pid_start"] else "orphan / PID reused; inspect processes and simulator"
+def holder_text(root, lease):
+    pids, alive = liveness(root, lease)
+    if pids:
+        current = pid_start(lease["pid"])
+        condition = "live" if current == lease["pid_start"] else "orphan / PID reused; inspect processes and simulator"
+    else:
+        condition = {True: "live (it holds its lock from another PID namespace)",
+                     False: "ended (another PID namespace; its lock is free)",
+                     None: "kept (its PID namespace may not be this one and nothing proves it ended)"}[alive]
     sim = " simulator=" + lease["simulator"] if lease["simulator"] else ""
     child = lease["child"]
     if child is None:
@@ -2447,7 +2599,8 @@ def holder_text(lease):
     elif "state" in child:
         command = " command=launch unresolved"
     else:
-        command = " command_group=%s (%s)" % (child["pgid"], "running" if group_alive(child["pgid"]) else "exited")
+        running = group_alive(child["pgid"]) if pids else alive is not False
+        command = " command_group=%s (%s)" % (child["pgid"], "running" if running else "exited")
     return "holder=%s pid=%s %s%s%s" % (lease["owner"], lease["pid"], condition, sim, command)
 
 
@@ -2579,7 +2732,7 @@ def _acquire(root, owner, pid, simulator, child_pending=False, allow_bridge=Fals
             holder_desc = None
             if allowance_held is not None:
                 _, holder = find_lease(root, lambda item: secrets.compare_digest(item["token"], allowance_held))
-                holder_desc = holder_text(holder) if holder else "an ended run"
+                holder_desc = holder_text(root, holder) if holder else "an ended run"
             raise Busy(deferral_text(priority_reason or reason, priority, is_priority, child_pending,
                                      holder_desc, requested_owner, ownership_unknown=scope is None))
         if admission is not None:
@@ -2588,12 +2741,12 @@ def _acquire(root, owner, pid, simulator, child_pending=False, allow_bridge=Fals
         mine_slot, mine = next(((name, lease) for name, lease in zip(SLOTS, states)
                                 if lease and lease["owner"] == owner), (None, None))
         if mine:
-            raise Busy(own_lease_text(mine, orphan_release_hint(root, mine_slot, mine)))
+            raise Busy(own_lease_text(root, mine, orphan_release_hint(root, mine_slot, mine)))
         why = simulator_memory_reason(memory) if simulator else None
         if why:
             raise cap_busy("simulator-memory", "simulator deferred: %s; it starts once memory recovers" % why)
         if not is_priority:
-            why = simulator_waits(sample[1], sample[2], [holder_text(lease) for lease in held if not lease["simulator"]]) if simulator else None
+            why = simulator_waits(sample[1], sample[2], [holder_text(root, lease) for lease in held if not lease["simulator"]]) if simulator else None
             if why:
                 raise Busy("simulator deferred: %s. Test pages in the phone-size browser meanwhile; `native_reach.py` says "
                            "whether this change needs a simulator at all" % why)
@@ -2647,10 +2800,44 @@ def _acquire(root, owner, pid, simulator, child_pending=False, allow_bridge=Fals
                  "simulator": simulator.upper() if simulator else None,
                  "token": secrets.token_hex(32), "created": time.time(),
                  "child": {"state": "pending"} if child_pending else None, "stages": []}
+        sweep_holds(root, states)
+        write_hold(root, lease["token"], held=child_pending)  # a supervised run stays; a bare acquire does not
         write_state(root, lease, slot)
         if priority_allowance:
             write_state(root, {"token": lease["token"]}, ALLOWANCE_SLOT)
         return lease["token"]
+
+
+def drop_hold(root, token):
+    try:
+        hold_path(root, token).unlink()
+    except FileNotFoundError:
+        pass
+
+
+def sweep_holds(root, states):
+    """Remove the hold files no lease names (an older engine released them). Call under `locked`."""
+    named = {hold_path(root, lease["token"]).name for lease in states if lease}
+    for path in Path(root).glob(HOLD_PREFIX + "*"):
+        if path.name not in named:
+            path.unlink()
+
+
+def require_ended(root, lease, pgid, what, inspected=False):
+    """Refuse a release while a recorded group may run. Where its pids may not be ours and no lock proves either way,
+    anything seen alive here still refuses, and otherwise only the inspected release passes."""
+    pids, alive = liveness(root, lease)
+    if pids:
+        running = group_alive(pgid)
+    elif alive is None:
+        running = group_alive(pgid) or pid_start(lease["pid"]) == lease["pid_start"]
+    else:
+        running = alive
+    if running:
+        raise Busy("recorded %s group %s is still running; inspect it before releasing" % (what, pgid))
+    if not pids and alive is None and not inspected:
+        raise Busy("recorded %s group %s cannot be seen from this PID namespace and nothing proves it ended; inspect "
+                   "it, then use release --orphan-inspected" % (what, pgid))
 
 
 def release(root, token, orphan_inspected=False):
@@ -2665,13 +2852,13 @@ def release(root, token, orphan_inspected=False):
             if "state" in child:
                 if not orphan_inspected:
                     raise Busy("command launch is unresolved; inspect its owner, then use release --orphan-inspected after the owner exits")
-                if pid_start(lease["pid"]) == lease["pid_start"]:
+                alive = liveness(root, lease)[1]
+                if alive or (alive is None and pid_start(lease["pid"]) == lease["pid_start"]):
                     raise Busy("pending command owner is still live; wait for it to exit before inspected release")
-            elif group_alive(child["pgid"]):
-                raise Busy("recorded command group %s is still running; inspect it before releasing" % child["pgid"])
+            else:
+                require_ended(root, lease, child["pgid"], "command", orphan_inspected)
         for stage in lease["stages"]:
-            if group_alive(stage["pgid"]):
-                raise Busy("recorded stage group %s is still running; inspect it before releasing" % stage["pgid"])
+            require_ended(root, lease, stage["pgid"], "stage", orphan_inspected)
         # Only this lease's own simulator or one its owner claimed can hold its release; another session's
         # booted simulator is that session's to shut down.
         other_sims = {item["simulator"] for item in (read_state(root, slot=name) for name in SLOTS if name != slot)
@@ -2691,6 +2878,7 @@ def release(root, token, orphan_inspected=False):
             del claims[simulator]
             write_claims(root, claims)
         write_state(root, None, slot)
+        drop_hold(root, token)
         allowance_token(root)  # clears only a receipt whose retained lease is now gone
 
 
@@ -2702,10 +2890,10 @@ def require_groups_stopped(root, token):
         child = lease["child"]
         if child is None or "state" in child:
             raise GateError("command launch is unresolved; simulator cleanup needs inspection")
-        if group_alive(child["pgid"]):
+        if group_running(root, lease, child["pgid"]):
             raise Busy("command group %s still runs; simulator cleanup deferred" % child["pgid"])
         for stage in lease["stages"]:
-            if group_alive(stage["pgid"]):
+            if group_running(root, lease, stage["pgid"]):
                 raise Busy("stage group %s still runs; simulator cleanup deferred" % stage["pgid"])
 
 
@@ -2733,8 +2921,12 @@ def group_left_running(pgid):
     return False
 
 
-def owner_gone(lease):
-    """Why the lease owner is provably gone ('not running' or 'PID reused'), else None (live or unknown)."""
+def owner_gone(root, lease):
+    """Why the lease owner is provably gone ('not running', 'PID reused' or, from another PID namespace, a free lock),
+    else None (live or unknown)."""
+    pids, alive = liveness(root, lease)
+    if not pids:
+        return "owner ended, its lock is free (taken in another PID namespace)" if alive is False else None
     try:
         os.kill(lease["pid"], 0)
     except ProcessLookupError:
@@ -2749,11 +2941,11 @@ def owner_gone(lease):
     return "owner pid %d reused" % lease["pid"] if current != lease["pid_start"] else None
 
 
-def provably_dead(lease, booted=None):
+def provably_dead(lease, booted, root):
     """The auto-release reason for a lease nothing can still use, else None.
 
     Every condition must be proven: owner not running or PID reused, a recorded command group plus
-    every stage group with no process left, and no simulator still in use. A simulator lease is dead
+    every stage group with no process left (from another PID namespace one free lock proves all three, liveness), and no simulator still in use. A simulator lease is dead
     only when `booted` (one simctl reading) proves its device and every device its owner claimed are
     not booted: the same proof `release --orphan-inspected` demands, so a runner killed mid-queue no
     longer blocks its owner's next run. A live priority session's dead lease is released too: nothing
@@ -2767,13 +2959,12 @@ def provably_dead(lease, booted=None):
     if lease["simulator"] and (booted is None or lease["simulator"] in booted["devices"]
                                or lease["owner"] in booted["claimed_by"]):
         return None
-    groups = [child["pgid"]] + [stage["pgid"] for stage in lease["stages"]]
     try:
-        if any(group_alive(pgid) for pgid in groups):
+        if any(group_running(root, lease, pgid) for pgid in recorded_groups(lease)):
             return None
     except OSError:
         return None
-    reason = owner_gone(lease)
+    reason = owner_gone(root, lease)
     if reason is None:
         return None
     if lease["simulator"]:
@@ -2803,7 +2994,7 @@ def reap_dead_leases(root):
     except GateError:
         return []  # lock contention or unreadable state: never a release; the caller reports it
     booted = booted_reading(root, snapshot)
-    verdicts = [(name, lease, provably_dead(lease, booted)) for name, lease in snapshot if lease]
+    verdicts = [(name, lease, provably_dead(lease, booted, root)) for name, lease in snapshot if lease]
     lines = []
     for name, lease, reason in verdicts:
         if reason is None:
@@ -2813,6 +3004,7 @@ def reap_dead_leases(root):
                 if read_state(root, slot=name) != lease:
                     continue
                 write_state(root, None, name)
+                drop_hold(root, lease["token"])
                 allowance_token(root)  # clears only a receipt whose retained lease is now gone
         except GateError:
             continue
@@ -2973,15 +3165,18 @@ def launch_granted(command, read_fd, legacy_fds=(), env=None):
                             pass_fds=(read_fd, *legacy_fds), start_new_session=True, env=env)
 
 
-def owns_group(lease):
-    return isinstance(lease["child"], dict) and lease["child"].get("pgid") == os.getpgrp()
+def owns_group(root, lease):
+    """Whether this program runs in the lease's command group. A group number repeats across sandboxes, so the lease
+    must also be from this PID namespace."""
+    return (isinstance(lease["child"], dict) and lease["child"].get("pgid") == os.getpgrp()
+            and not elsewhere(root, lease))
 
 
 def record_stage(root, pid, start, token):
     if not start:
         raise GateError("stage identity could not be recorded")
     with locked(root):
-        slot, lease = find_lease(root, owns_group)
+        slot, lease = find_lease(root, lambda item: owns_group(root, item))
         if not lease or lease["token"] != token:
             raise GateError("stage must run inside the same owned foreground run")
         if pid_start(lease["pid"]) != lease["pid_start"]:
@@ -3030,6 +3225,7 @@ def stage_command(root, seconds, command):
     read_fd, write_fd = os.pipe()
     stage = None
     token = None
+    hold = None
     deadline = time.monotonic() + seconds
 
     def metadata(operation):
@@ -3044,7 +3240,7 @@ def stage_command(root, seconds, command):
 
     def identify():
         with locked(root):
-            slot, lease = find_lease(root, owns_group)
+            slot, lease = find_lease(root, lambda item: owns_group(root, item))
             if not lease or pid_start(lease["pid"]) != lease["pid_start"]:
                 raise GateError("stage must run inside a live owned foreground run")
             return slot, lease["token"]
@@ -3055,7 +3251,8 @@ def stage_command(root, seconds, command):
         slot, token = metadata(identify)
         if bridge_paths(root) and not legacy_fds and slot == LEASE_SLOT:
             raise GateError("stage would lose the legacy lock bridge")
-        child = launch_granted(command, read_fd, legacy_fds)
+        hold = join_hold(root, token)
+        child = launch_granted(command, read_fd, legacy_fds if hold is None else (*legacy_fds, hold))
         os.close(read_fd)
         read_fd = -1
         if interrupted[0] is None:
@@ -3101,6 +3298,8 @@ def stage_command(root, seconds, command):
                 metadata(lambda: finish_stage(root, stage, token))
             except (GateError, OSError):
                 pass  # A retained receipt blocks release until inspected.
+        if hold is not None:
+            os.close(hold)
         for sig, handler in old_handlers.items():
             signal.signal(sig, handler)
 
@@ -3219,7 +3418,7 @@ def _run_command(root, owner, simulator, command, max_seconds, metrics, legacy_f
             child_env["LOCAL_CAPACITY_RESOURCE"] = resource
             if pause_safe:
                 child_env["LOCAL_CAPACITY_PAUSE_SAFE"] = "1"
-            child = launch_granted(command, read_fd, legacy_fds, child_env)
+            child = launch_granted(command, read_fd, (*legacy_fds, HELD[token]), child_env)
         except OSError:
             os.close(write_fd)
             raise
@@ -3323,6 +3522,20 @@ def cleanup_run(root, token, simulator):
     retry_state_lock(lambda: release(root, token), deadline)
 
 
+def keep_leftovers(root, token):
+    """A retained lease whose group still runs outside any sandbox: this run ends now and frees the lock while the job
+    goes on, so the lock stops proving anything and only pids in its own namespace may free the lease."""
+    if sandboxed():  # a sandbox takes its processes with it
+        return
+    try:
+        with locked(root):
+            _, lease = find_lease(root, lambda item: secrets.compare_digest(item["token"], token))
+            if lease and any(group_alive(pgid) for pgid in recorded_groups(lease)):
+                write_hold(root, token, held=False)
+    except (GateError, OSError) as exc:
+        print("capacity hold record could not be updated: %s" % exc, file=sys.stderr)
+
+
 def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=WAIT_SECONDS, pause_safe=False,
                 resource="native", why=None):
     if not math.isfinite(wait_seconds) or wait_seconds < 0 or wait_seconds > MAX_WAIT_MIN * 60:
@@ -3352,6 +3565,9 @@ def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=
                         try:
                             cleanup_run(root, metrics["token"], simulator)
                         except GateError as exc:
+                            # a run that finds its own lease gone was judged ended while it lived
+                            metrics["lost"] = "does not match" in str(exc) or "lease changed" in str(exc)
+                            keep_leftovers(root, metrics["token"])
                             print("lease retained: %s; token=%s" % (exc, metrics["token"]), file=sys.stderr)
                             code = BUSY
                 break
@@ -3373,7 +3589,7 @@ def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=
                     metrics["refused"] = metrics.get("refused", 0) + time.monotonic() - asked
         try:
             telemetry(root, event="result", owner=owner, result=code, **run_estimate(root, command), **(why or {}),
-                      wait_seconds=round(metrics.get("wait", 0), 3), refused_seconds=round(metrics.get("refused", 0), 3),
+                      lease_lost=int(metrics.get("lost", False)), wait_seconds=round(metrics.get("wait", 0), 3), refused_seconds=round(metrics.get("refused", 0), 3),
                       hold_seconds=round(time.monotonic() - metrics["start"], 3) if "start" in metrics else 0)
         except GateError:
             print("capacity telemetry could not be written", file=sys.stderr)
@@ -3388,6 +3604,8 @@ def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=
         except GateError:
             pass
         raise
+    finally:
+        let_go(metrics.get("token"))  # only after the cleanup: a lock freed earlier would let another reader take the lease
 
 
 def run_estimate(root, command):
@@ -3623,7 +3841,7 @@ def main(argv=None):
             free_text = "unavailable (booted simulator without a lease)" if set(booted) - owned else "free"
             for number, lease in enumerate(states, 1):
                 hint = orphan_release_hint(root, SLOTS[number - 1], lease) if lease else ""
-                print("heavy slot %d of %d: %s%s" % (number, HEAVY_SLOTS, holder_text(lease) if lease else free_text,
+                print("heavy slot %d of %d: %s%s" % (number, HEAVY_SLOTS, holder_text(root, lease) if lease else free_text,
                                                     "; " + hint if hint else ""))
             print("heavy steps at once now: %d (%s)" % heavy_cap(os.cpu_count() or 1, memory_now(), [s for s in states if s]))
             if priority:
