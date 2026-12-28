@@ -802,6 +802,8 @@ def set_condition(quote, number):
     order = {"quote": quote, "target": number}
     if only_idioms(order):
         return ""
+    if verb := re.search(r"\bmerg", quote, re.I):
+        order["quote"] = quote[:verb.start()] + _typed().without_acts(quote[verb.start():])
     text = without_idioms(order, order_words(order))[0]
     verb = re.search(r"\bmerg", text, re.I)
     text = text[:verb.start()] + ASKED_IF.sub(r"\1whether", text[verb.start():]) if verb else text
@@ -817,9 +819,11 @@ def set_condition(quote, number):
 
 def stated(prompt, number, sentence, condition="now"):
     """The condition fields of an order row: `condition_text` keeps his own words for it, from the sentence of the order and the ones
-    beside it, and such a row never says `now`."""
+    beside it, and such a row never says `now`. "Once the checks are green" beside it is no condition of his own: that is the PASS."""
     t = _typed()
     beside = t.condition_beside(prompt, number, sentence)
+    if beside and t._bar_only(beside):
+        beside, condition = "", "when_ready" if condition == "now" else condition
     own = set_condition(t.SO_THEN_RE.sub("", sentence) if beside else sentence, number)
     own = (own.replace(t.SAID_BEFORE, beside) if beside and t.SAID_BEFORE in own else "; ".join(filter(None, (beside, own))))[:300]
     return {"condition": "when_ready" if own and condition == "now" else condition, **({"condition_text": own} if own else {})}
@@ -852,12 +856,12 @@ def given(orders):
 
 
 def conditional(order, state=None):
-    """What everybody is told about an order that still waits, "" for one that counts now."""
+    """What everybody is told about an order that still waits, "" for one that counts now or waits for the PASS alone: the plain text asks
+    for that PASS too, and the guard waits for it all the same."""
     state = state or {}
-    waits = order_waits(order, state)
-    if not waits:
+    waits, own = order_waits(order, state), unproven(order)
+    if not waits or not own and waits == THE_PASS:
         return ""
-    own = unproven(order)
     why, left = own or waits, order_waits(order, state, passed=True)
     return (f"conditional, prove first: {why}. It is no leave to merge until bin/pr-landing-gate.py passes on the final commit"
             + (" and that is met" if left == why else f" and {left}" if left else "")
@@ -868,6 +872,9 @@ def waiting(orders, root):
     """{id: what everybody is told} of those that still wait. The ledger is read once, and only when one may wait."""
     state = replay(Path(root)) if root and any(order_waits(d, {}) for d in orders) else {}
     return {d["id"]: said for d in orders if (said := conditional(d, state))}
+
+
+THE_PASS = "its checks pass on this commit"
 
 
 def order_waits(order, state, passed=False, merged=()):
@@ -884,13 +891,13 @@ def order_waits(order, state, passed=False, merged=()):
     if left := sorted(awaited - done, key=int):
         return " and ".join("#" + n for n in left) + (" is merged" if len(left) == 1 else " are merged")
     if unclear and not passed:
-        return "its checks pass on this commit, since the order of the pull requests he names cannot be read"
+        return THE_PASS + ", since the order of the pull requests he names cannot be read"
     own = order.get("condition_text")
     if not own and (condition == "now" or condition == "when_ready" and only_idioms(order)):
         return ""
     if condition not in ("now", "when_ready", "when_done", FINISH_LINE) and (free := free_condition(condition)):
         return free
-    return "" if passed else "its checks pass on this commit" + (f" and show it: {own}" if own else "")
+    return "" if passed else THE_PASS + (f" and show it: {own}" if own else "")
 
 
 def order_doubt(order):
@@ -1504,7 +1511,7 @@ def sync(root: Path, dry: bool = False) -> list:
                         told[pr], workers[pr] = d["id"], owner
                         if not (dry or typed_hold):  # read apart from `waits`: a word that holds an if and went out as a plain order
                             import orchestrator_log
-                            orchestrator_log.signal("merge-word-told", conditional=int(bool(waits)), as_plain=int(not waits and bool(SAYS_IF.search(without_idioms(d, order_words(d))[0]))))
+                            orchestrator_log.signal("merge-word-told", conditional=int(bool(waits)), as_plain=int(not order_waits(d, state) and bool(SAYS_IF.search(without_idioms(d, order_words(d))[0]))))
                         if action == "merge":
                             withdrawn.pop(pr, None)
         if not dry:
