@@ -275,6 +275,9 @@ class WalkBriefing(unittest.TestCase):
         self.assertEqual(self.stop(self.step(4, 'tap "Accept invitation"', 'in red, "Your bank declined this card."')), '', 'another action')
         self.begin('fence')
         self.assertIn('already did this in step 2', self.stop(self.step(5, card.replace('then Wallet', 'and Wallet'), 'Visa 4242 in the list. Close that tab.')), 'also for the next scenario of the walk')
+        for number, same in enumerate((card.replace(', code `123`', ''), card.replace('4242 4242 4242 4242', '4242424242424242'), 'for the 2nd offer: ' + card), 6):
+            self.assertIn('already did this in step 2', self.stop(self.step(number, same, 'Visa 4242 in the list. Close that tab.')), same)
+        self.assertEqual(self.stop(self.step(9, card.replace('4242 4242 4242 4242', '4000 0000 0000 0002'), 'Visa 4242 in the list. Close that tab.')), '', 'another card')
         sp.end_walk(self.cwd, 'chat')
         self.begin()
         self.assertEqual(self.stop(self.step(5, card, 'Visa 4242 in the list.')).count('already'), 0)

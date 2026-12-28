@@ -23,7 +23,7 @@ purpose of me testing that shit again").
    `**New:**`, `**Today → new:**` with the picture, `**You judge:**`.
 2. A step that repeats an action with the same result (the same test card for the second offer) is yours: do it on the test account and send the
    result with the next new step. No repeat: the step sent again after it failed, another account or amount, another result. Must he do one again,
-   as after a fix, draft it with `--again "<why>"`. The memory lasts until `end-walk`, also across scenarios.
+   as after a fix, draft it with `--again "<why>"`. The memory lasts until `end-walk`, three hours at most, also across scenarios.
 TEST: `bin/scenario_preconditions.test.py` WalkBriefing: the draft check refuses both, and a chat that skipped it is held once at the end of its reply.
 
 **DO format every step Do / Expect / Then with the real target**, and carry:

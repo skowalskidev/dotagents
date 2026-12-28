@@ -224,7 +224,7 @@ def steps_path(cwd, session_id):
 def step_of(message):
     """(its number or 0, the words of what he does, the words of what he should see, the values he uses) of one step message."""
     number = re.search(r'(?i)\bstep (\d+) of \d+', message)
-    plain = message.replace('**', '')
+    plain = re.sub(r'(?<=\b\d{4})[ -](?=\d{4}\b)', '', message.replace('**', ''))  # a card number in groups of four is one value
     parts = re.search(r'(?ims)^\s*(?:[-*]\s*)?Do\s*:(.*?)^\s*(?:[-*]\s*)?Expect\s*:(.*?)(?=\n\s*\n|\n\s*Reply\b|\Z)', plain)
     words = lambda text: set(re.findall(r'[a-z0-9]+', text.lower())) - FILLER  # noqa: E731
     return int(number[1]) if number else 0, words(parts[1]) if parts else set(), words(parts[2]) if parts else set(), set(VALUE.findall(parts[1].lower())) if parts else set()
@@ -250,7 +250,8 @@ def walk_reason(cwd, session_id, message, record=False, again=''):
     part = last[0] + (number == 1 != last[1])  # each scenario may count from 1 again
     near = lambda a, b: bool(a and b) and len(a & b) >= 0.7 * len(a | b)  # noqa: E731
     sent_again = lambda row: row[:2] == [part, number] and (number or row is last)  # noqa: E731
-    twin = next((row for row in before if not sent_again(row) and near(does, set(row[2])) and near(sees, set(row[3])) and values == set(row[4])), None)
+    twin = next((row for row in before if not sent_again(row) and near(does, set(row[2])) and near(sees, set(row[3])) and
+                 (values <= set(row[4]) or values >= set(row[4]))), None)  # other values: each side has one that the other lacks
     if record:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps([*before, [part, number, sorted(does), sorted(sees), sorted(values)]][-60:]))
