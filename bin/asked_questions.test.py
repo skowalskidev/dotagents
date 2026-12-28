@@ -15,6 +15,9 @@ sys.path.insert(0, str(HERE))
 import asked_questions as aq  # noqa: E402
 import obligations as ob  # noqa: E402
 
+STATE = tempfile.TemporaryDirectory(prefix="asked-questions-state-")  # the prompt hooks' folder, never this machine's
+os.environ["AGENT_PROMPT_STATE"] = STATE.name
+
 DAY = 86400
 T0 = 1_797_000_000
 

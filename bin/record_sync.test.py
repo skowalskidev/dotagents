@@ -32,6 +32,8 @@ spec = importlib.util.spec_from_file_location("merge_record_guard", HERE.parent 
 guard = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(guard)
 HEAD, HEAD2, HEAD3 = "5" * 40, "2e" * 20, "9d" * 20
+STATE = tempfile.TemporaryDirectory(prefix="record-sync-state-")  # a case that names no machine writes here, never into this one's
+os.environ["CONFIG_DB_STATE"] = STATE.name
 
 
 class Off(unittest.TestCase):

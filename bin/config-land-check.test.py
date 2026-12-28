@@ -27,7 +27,9 @@ from unittest.mock import patch
 import atexit
 import shutil
 _own = tempfile.mkdtemp(prefix='test-state-')  # never this machine's own records
-os.environ.update(HERDR_WAITS_DIR=_own + '/herdr_waits_dir', AGENT_LAND_SUITE_GITHUB='off')  # no case reaches GitHub
+os.environ.update(HERDR_WAITS_DIR=_own + '/herdr_waits_dir', AGENT_LAND_SUITE_GITHUB='off',  # no case reaches GitHub
+                  AGENT_HOME=_own + '/agent_home',  # local-capacity.py, which a yielding case starts, samples the processor there
+                  AGENT_LAND_CAPACITY_ROOT=_own + '/capacity')  # and keeps its leases and the priority there
 atexit.register(shutil.rmtree, _own, True)
 
 HERE = Path(__file__).resolve().parent
@@ -2835,7 +2837,7 @@ def mod_names(line):
     return kpi.kpi_names_missing(line)
 
 
-PARTS = 3  # one after another the cases need about ten minutes on a busy Mac, past the check's own limit (25 Dec 2026)
+PARTS = 6  # one after another the cases need over ten minutes on a busy Mac; in 3 parts they outgrew the check's limit (29 Dec 2026)
 
 
 def end_with_parent(parent):
