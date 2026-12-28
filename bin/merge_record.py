@@ -132,11 +132,11 @@ def shared_by(repo):
 
 def send_later(repo):
     """Starts the sending and waits for nothing: who records a result must not wait for a database. What does not arrive goes out with the next
-    result or in the night, which says how many are missing. A record that a test keeps elsewhere is never sent."""
+    result or in the night, which says how many are missing. A record that a test or a copy of this repository keeps elsewhere is never sent."""
     try:
         import config_db
         usual = str(Path.home() / ".agents/state/orchestrator-log.jsonl")  # hooks/intent-ledger.sh gate names it too
-        if repo and os.environ.get("AGENT_ORCHESTRATOR_LOG", usual) == usual and (config_db.files() / "shared").exists():
+        if repo and path().parent.resolve() == Path(usual).parent.resolve() and (config_db.files() / "shared").exists():
             import subprocess
             subprocess.Popen([sys.executable, str(HERE / "merge_record.py"), "send", "--repo", repo], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL, start_new_session=True)

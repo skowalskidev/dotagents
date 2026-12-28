@@ -329,14 +329,14 @@ def text(row):
 
 
 def last_day(now):
-    """{result: its last recorded row up to now}."""
+    """{result: the row of its last measured day up to now}. A day nobody could measure (the queue was paused) is no day."""
     import orchestrator_log
     last = {}
     with open(orchestrator_log.log_path(), encoding="utf-8", errors="replace") as lines:
         for raw in lines:
             if '"t": "noticed"' in raw:
                 row = json.loads(raw)
-                if row["epoch"] <= now:
+                if row["epoch"] <= now and row.get("unread") != "NotMeasured":
                     last[row["result"]] = row
     return last
 

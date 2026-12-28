@@ -161,6 +161,10 @@ class Noticed(unittest.TestCase):
         with mock.patch("obligations.store_add") as said, mock.patch("obligations.store_state", return_value=({"balancer-calm-beside-work": {"state": "open"}}, {})):
             noticed.balancer_faults([row], self.tmp.name, NOW)
         said.assert_not_called()
+        noticed.record([dict(row, unread=None, holds=True, missed=1, total=9)], NOW - 3600)
+        noticed.record([row], NOW)
+        self.assertEqual([r for r, _, _ in noticed.breaches(NOW) if r == "calm-beside-work"], [], "a paused queue broke no limit")
+        self.assertIn("not measured in the last 2 days", dict((r, what) for r, _, what in noticed.breaches(NOW + 3 * 86400))["calm-beside-work"])
 
     def test_misjudged_runs_come_from_each_machines_last_reading_and_few_say_nothing(self):
         self.log.write_text("\n".join([self.cap(3600, slow=[9, 9]), self.cap(60, slow=[2, 6]), self.cap(60, "mac", slow=[1, 4])]) + "\n")

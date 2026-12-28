@@ -120,6 +120,47 @@ class TheDatabaseOnlyHolds(Case):
         return patch.object(guard, "from_database", return_value=({REPO: [{"at": "2026-12-25T02:00:00Z", "repo": REPO, "pr": 7, "head": H, "source": source, "result": result,
                                                                     "rows": list(rows), "from": "far", **more}]}, {}))
 
+    def hook(self, last, early=lambda *_: [], far=lambda *_: ({}, {})):
+        """(what the whole hook answers, its seconds, whether it leaves at once, the order of the two readings) with an alarm after `last` seconds."""
+        order, out = [], io.StringIO()
+        call = {"tool_name": "Bash", "cwd": str(self.dir), "tool_input": {"command": MERGE + " && gh pr ready 8"}}
+        guard.HUNG.clear()
+        with patch.object(guard, "LAST", last), patch.object(guard, "too_early", side_effect=lambda *a: order.append("early") or early(*a)), \
+                patch.object(guard, "from_database", side_effect=lambda *a: order.append("database") or far(*a)), patch.object(guard, "done", side_effect=lambda late: late), \
+                patch.object(guard.sys, "stdin", io.StringIO(json.dumps(call))), contextlib.redirect_stdout(out):
+            began = time.monotonic()
+            left_at_once = guard.hook()
+            took = time.monotonic() - began
+        self.assertEqual(guard.signal.getitimer(guard.signal.ITIMER_REAL)[0], 0, "no alarm is left behind")
+        return out.getvalue(), took, left_at_once, order
+
+    def test_all_else_is_read_first_and_whatever_hangs_the_answer_comes_in_time(self):
+        """28 Dec 2026: the database step used the alarm up, and a slow reading after it kept the guard past the moment the host ends it."""
+        self.gate()
+        said, _, _, order = self.hook(9)
+        self.assertEqual((order, "deny" in said), (["early", "database"], False))
+        said, took, at_once, _ = self.hook(4, far=lambda *_: time.sleep(20))
+        self.assertTrue(took < 3 and at_once and "not read: the config database (Late" in said and "deny" not in said, (said, took))
+        said, took, at_once, order = self.hook(2, early=lambda *_: time.sleep(20))
+        self.assertTrue(took < 3 and at_once and "could not be judged in 2 s" in said and order == ["early"], (said, took))
+        said, took, _, order = self.hook(4, early=lambda *_: time.sleep(1.5) or ["still said"])
+        self.assertTrue(order == ["early"] and "no time left" in said and "still said" in said and "deny" not in said, (said, took))
+
+    def test_after_the_database_hung_the_rest_still_has_its_alarm(self):
+        self.gate("Money: missing")
+        with patch.object(guard, "verdict", return_value=("", dict(repo=REPO, pr="7", head=H, order="o7", note=[], unread={}, folders=[], alert=""), None)), \
+                patch.object(mr, "leave_note", side_effect=lambda **_: time.sleep(20)):
+            said, took, at_once, _ = self.hook(4, far=lambda *_: time.sleep(20))
+        self.assertTrue(took < 5 and at_once and "could not be judged in 4 s" in said, (said, took))
+
+    def test_a_result_dated_in_the_future_holds_nothing_for_ever(self):
+        self.gate()
+        for ahead, held in ((60, True), (86400, False)):
+            at, notes = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + ahead)), []
+            with self.subTest(ahead=ahead), self.far("Money: missing", at=at):
+                self.assertEqual(bool(guard.held(MERGE, str(self.dir), notes)), held)
+                self.assertEqual("its clock is wrong" in "".join(notes), not held)
+
     def test_what_the_files_hold_goes_out_before_anybody_asks_it(self):
         for prepare in (lambda: None, lambda: self.gate("Money: missing")):
             prepare()
@@ -201,7 +242,12 @@ class TheDatabaseOnlyHolds(Case):
         with patch.object(config_db, "files", return_value=self.dir), patch("subprocess.Popen") as started:
             self.gate()
             started.assert_not_called()  # a record a test keeps elsewhere
-            with patch.dict(os.environ), patch.object(mr, "path", return_value=self.dir / "own.jsonl"):
+            copy = self.dir / "copy/state/landing-gates.jsonl"  # the record of another copy of this repository
+            with patch.dict(os.environ), patch.object(mr, "path", return_value=copy), patch("orchestrator_log._append"):
+                os.environ.pop("AGENT_ORCHESTRATOR_LOG", None)
+                self.gate()
+                started.assert_not_called()
+            with patch.dict(os.environ), patch.object(mr, "path", return_value=Path.home() / ".agents/state/landing-gates.jsonl"):
                 del os.environ["AGENT_ORCHESTRATOR_LOG"]
                 with patch("orchestrator_log._append"):
                     self.gate()
