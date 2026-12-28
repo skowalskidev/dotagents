@@ -825,8 +825,8 @@ def github_suite(root, extra, timeout):
             return result
     poll_s = float(os.environ.get("AGENT_LAND_GITHUB_POLL_S", GITHUB_POLL_S))
 
-    def push(refspec):
-        return subprocess.run(["git", "-C", root, "push", "--quiet", "origin", refspec], stdin=subprocess.DEVNULL,
+    def push(*what):
+        return subprocess.run(["git", "-C", root, "push", "--quiet", *what], stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, timeout=120).returncode == 0
 
     def runs(sha):
@@ -845,8 +845,9 @@ def github_suite(root, extra, timeout):
             return None
         said = [f"suite: {target[:12]}", "", f"Commit: {target}", *([f"Only: {' '.join(only)}"] if only else [])]
         carrier = git(root, "commit-tree", f"{target}^{{tree}}", "-p", target, "-m", "\n".join(said))
-        pushed = push(f"{carrier}:refs/heads/{branch}")  # never forced: a young branch of this commit is another lander's
-        if not pushed:
+        pushed = True  # a push that runs out of time may still have reached GitHub
+        if not push("origin", f"{carrier}:refs/heads/{branch}"):  # never forced: a young branch of this commit is another lander's
+            pushed = False
             note(f"remote suite on {GITHUB}: the push of {branch} was refused")
             return None
         note(f"remote suite on {GITHUB}: {branch}, {len(only) or 'all'} criteria")
@@ -901,11 +902,16 @@ def github_suite(root, extra, timeout):
         return None
     finally:
         _REMOTE_LOG = None
+        if pushed and not run:  # its run may be there though this lander never saw it: its logs are read by nobody
+            with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError, KeyError):
+                run = runs(carrier)
         if run and not clean:
             remove_logs(root, run, poll_s)
         if pushed:
             with contextlib.suppress(OSError, subprocess.SubprocessError):
-                if not push(f":refs/heads/{branch}"):
+                # The lease: only the branch this lander pushed goes, never one another lander has there.
+                if (not push(f"--force-with-lease=refs/heads/{branch}:{carrier}", "origin", f":refs/heads/{branch}")
+                        and carrier in git(root, "ls-remote", "origin", f"refs/heads/{branch}", check=False)):
                     note(f"remote suite on {GITHUB}: {branch} is still there; delete it with git push origin :{branch}")
 
 

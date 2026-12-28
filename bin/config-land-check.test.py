@@ -2949,6 +2949,8 @@ class GitHubFixture:
         carrier = args[1].partition("head_sha=")[2]
         if carrier in self.left:  # a run a killed lander left behind
             return json.dumps({"workflow_runs": [{"id": 9, "head_sha": carrier, "status": self.left[carrier]}]})
+        if subprocess.run(["git", "-C", str(self.origin), "cat-file", "-e", carrier], capture_output=True).returncode:
+            return json.dumps({"workflow_runs": []})  # a push that never arrived started nothing
         if carrier != self.carrier:
             self.carrier = carrier
             self.message = git(self.origin, "show", "-s", "--format=%B", carrier)
@@ -3023,6 +3025,33 @@ def test_a_failed_criterion_says_why_and_no_line_of_it_is_a_command():
         run = result and mod.CriterionRun(result, ["alpha", "beta", "gamma"])
         check(run is not None and not run.difference and run.verdicts["beta"] == "FAIL", "what was said changed the verdicts")
         check(getattr(again, "said", None) == result.said, f"the kept result lost it: {again}")
+
+
+def test_a_push_that_runs_out_of_time_leaves_no_branch_and_no_logs():
+    real = subprocess.run
+
+    def out_of_time(reaches):
+        def run(cmd, *args, **kw):
+            if "push" in cmd and str(cmd[-1]).partition(":")[0] and ":refs/heads/suite/" in str(cmd[-1]):
+                if reaches:
+                    real(cmd, *args, **kw)
+                raise subprocess.TimeoutExpired(cmd, 120)
+            return real(cmd, *args, **kw)
+        return patch.object(mod.subprocess, "run", run)
+
+    with github_fixture() as fx:
+        fx.states = ["in_progress"]
+        with out_of_time(True):
+            check(fx.run() is None, "a push that ran out of time gave a result")
+        check(fx.pushed() == ["refs/heads/main"], f"its branch is left: {fx.pushed()}")
+        check(fx.called("POST", "/7/cancel") and fx.called("DELETE", "/7/logs"), f"its run kept its logs: {fx.calls[-3:]} {fx.said}")
+    with github_fixture() as fx:  # it never arrived, and another lander's branch of this commit is there
+        other = git(fx.root, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "suite: another lander's")
+        git(fx.root, "push", "-q", "origin", f"{other}:refs/heads/suite/{fx.head()[:12]}")
+        with out_of_time(False):
+            check(fx.run() is None, "a push that never arrived gave a result")
+        check(git(fx.origin, "rev-parse", f"suite/{fx.head()[:12]}") == other, "the other lander's branch moved or went")
+        check("still there" not in fx.said, f"said to delete a branch that is not this lander's: {fx.said}")
 
 
 def test_a_github_run_without_a_whole_result_is_never_a_pass_and_leaves_no_branch():
@@ -3398,7 +3427,7 @@ def main():
              test_a_landing_records_its_own_pass, test_an_agent_cannot_land_a_looser_guard_past_the_queue, test_a_branch_checked_before_queuing_is_not_checked_again, test_a_timeout_under_load_retries_once,
              test_load_timeout_criteria_are_retried_alone, test_nested_fail_lines_are_not_criteria_and_empty_retry_cannot_pass, test_a_preland_flake_passes_its_rerun_and_a_real_break_does_not,
              test_a_quick_red_ends_the_check_before_the_long_run, test_a_stacked_unit_is_judged_on_its_own_commits,
-             test_a_failed_criterion_says_why_and_no_line_of_it_is_a_command,
+             test_a_failed_criterion_says_why_and_no_line_of_it_is_a_command, test_a_push_that_runs_out_of_time_leaves_no_branch_and_no_logs,
              test_github_runs_the_exact_commit_and_its_branch_is_deleted, test_github_without_a_selection_runs_the_whole_catalog_and_one_red_part_is_red,
              test_a_github_run_without_a_whole_result_is_never_a_pass_and_leaves_no_branch, test_a_github_run_that_does_not_start_or_end_is_cancelled_and_its_logs_go,
              test_nothing_is_pushed_that_may_not_be_public, test_github_comes_first_then_the_machines_and_it_can_be_left_out,
