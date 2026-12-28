@@ -631,6 +631,7 @@ class GateTests(unittest.TestCase):
         with mock.patch.object(gate, "stack_sweep", return_value=[]), \
              mock.patch.object(gate, "PARK", Path(__file__).resolve()), \
              mock.patch.object(gate, "read_stack_leases", return_value={}), \
+             mock.patch.object(gate, "sandboxed", return_value=False), \
              mock.patch.object(gate.subprocess, "run", return_value=mock.Mock(stdout="parked t9 (x)\n")) as run:
             self.assertEqual(gate.reclaim_under_pressure(self.root, memory=True), ["parked t9 (x)"])
             self.assertEqual(run.call_args.args[0][-1], "auto")
