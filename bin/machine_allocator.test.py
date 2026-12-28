@@ -3176,15 +3176,39 @@ class FullCpuBudget(unittest.TestCase):
         self.assertIn('held', alloc.hold_reason(hold, 'normal', 1010, (0, 0, 0), 4))
         self.assertIsNone(alloc.hold_plan([self.BOX], {'box': self.HEALTHY}, workers, [], [], 1010)[0]['box'])
 
-    def test_the_machines_own_answer_lowers_its_rank_and_stops_no_agent(self):
+    def test_the_machines_own_answer_lowers_its_rank_and_sends_new_work_elsewhere(self):
         idle = dict(self.HEALTHY, cpu_idle_percent=100, cpu_busy_percent=0, active_workers=0)
         full = alloc.expected_throughput(self.BOX, idle)
         low = dict(idle, room={'share': .5, 'no': 'full, try again about 19:10', 'text': '10% saved'})
         self.assertAlmostEqual(alloc.expected_throughput(self.BOX, low)['effective_capacity'], full['effective_capacity'] / 2)
         self.assertLess(alloc.expected_throughput(self.BOX, low)['free_cores'], full['free_cores'])
-        self.assertIsNone(alloc.budget_reason(self.BOX, low), 'agents are still placed there')
-        for unread in (None, {}, {'room': None}, {'room': {'error': 'OSError'}}):
-            self.assertIsNone(alloc.room(unread).get('no'))
+        roomy = dict(IDLE_MAC, cpu_idle_percent=80, swap_io_mib_s=0.0)
+        yes = {'share': 1.0, 'no': None, 'text': '90% saved'}
+        for room, taken in ((yes, True), (dict(yes, share=.5), True), (low['room'], False), ({'error': 'OSError'}, False), ({}, True), (None, True)):
+            for priority in ('normal', 'high', 'low'):
+                with self.subTest(room=room, priority=priority):
+                    alone, got = (alloc.place(all_of, {'box': dict(idle, room=room), 'mac': roomy}, dict(task(), priority=priority)) for all_of in ([self.BOX], [self.BOX, MAC]))
+                    self.assertEqual([p['name'] for p in alone['placements']], ['box'] if taken else [], 'with nowhere else to go it waits')
+                    if not taken:
+                        self.assertEqual([p['name'] for p in got['placements']], ['mac'])
+                        self.assertIn((room or {}).get('no') or 'gave no answer', got['busy']['box'])
+                    self.assertEqual(bool(alloc.worker_full_reason(self.BOX, dict(idle, room=room))), not taken)
+        for unread in (None, {}, {'room': None}):
+            self.assertIsNone(alloc.turns_away(unread), 'a machine without rules of its own is judged as before')
+
+    def test_a_no_strands_nothing_that_is_there_already(self):
+        no = dict(self.HEALTHY, load_per_core=.2, load5_per_core=.2, load15_per_core=.2, cpu_idle_percent=100, cpu_busy_percent=0, active_workers=0, room={'share': .3, 'no': 'full, try again about 19:10'})
+        silent = dict(no, room={'error': 'OSError'})
+        for load in (no, silent):
+            follows = alloc.place([self.BOX], {'box': load}, dict(task(), succeeds_on='box'))
+            self.assertEqual([p['name'] for p in follows['placements']], ['box'], 'a worker that takes over the place of another there')
+        busy = dict(no, load5_per_core=1.2)
+        self.assertFalse(alloc.saturated(self.BOX, busy), 'a no to new work moves nothing that runs')
+        for load, state, resumed in ((silent, 'paused', True), (no, 'paused', False), (silent, 'queued', False)):
+            row = dict(task(), label='one', state=state, priority='normal', agent='claude', boundary='work', machine='box', since=1)
+            with self.subTest(room=load['room'], state=state):
+                window = alloc.fill_decision([self.BOX], {'box': load}, [row], [], {}, 1000)[2]
+                self.assertEqual(bool(alloc.fill_decision([self.BOX], {'box': load}, [row], [], window, 1200)[0]), resumed)
 
     def test_profile_cpu_update_preserves_setup_and_other_entries(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -3665,6 +3689,12 @@ class LiveRouting(unittest.TestCase):
                                {'mac': dict(IDLE_MAC), 'box': dict(OnePriorityModel.BOX_38)})
         self.assertEqual(got['to'], 'orchestrator')
         self.assertIn('overloaded', got['skipped']['box/t9'])
+
+    def test_an_idle_agent_on_a_machine_that_says_no_is_skipped(self):
+        idle = {'address': 'box/t9', 'machine': 'box', 'status': 'idle'}
+        got = alloc.route_live([idle], [MAC, LINUX], {'mac': dict(IDLE_MAC), 'box': dict(IDLE_LINUX, room={'no': 'full, try again about 19:10'})})
+        self.assertEqual(got['to'], 'orchestrator')
+        self.assertIn('try again about 19:10', got['skipped']['box/t9'])
 
     def test_no_ack_in_two_minutes_reroutes(self):
         rows = [{'label': 'fix', 'to': 'box/t62', 'sent_at': 1000}]

@@ -667,8 +667,8 @@ regressions replay a worker at five times its core count beside a cool capable w
   already in the live reading. A worker still at its first prompt keeps its booking. Keep boundary, platform, subscription, memory,
   native, priority and worker-first tiers. Big-task strength still uses physical-core capacity plus RAM.
   `place` and `fill` use this score at every priority; low work uses productive faster workers too.
-  A machine answers itself whether it takes a heavy step (`room` in its reading, `references/remote-machine-setup.md` § CPU budget on a burstable VPS);
-  agents are placed there also after a no, ranked lower. CPU steal discounts both
+  A machine answers itself whether it takes new work (`room` in its reading, `host_platform.py room` on it, `references/remote-machine-setup.md` § CPU budget on a burstable VPS);
+  after a no, or with no answer from a machine that has its own rules, the work goes to the next one. CPU steal discounts both
   placement and local heavy-build admission, with refusal only above 60% sustained for 300 seconds,
   or one-minute load over 1.5 per logical CPU. Swap occupancy alone never defers; low available
   memory, paging and kernel memory pressure (macOS level, Linux PSI) retain their admission guards. No hosting-plan change is involved.

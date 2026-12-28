@@ -8,6 +8,7 @@ is skipped with the reason printed, and an iOS check is handed to a Mac host, ne
   host_platform.py               one summary line (os, package manager, each capability yes/no)
   host_platform.py --json        the full probe as JSON
   host_platform.py has <cap>     exit 0 when present, 1 with the reason on stderr when absent
+  host_platform.py room          whether this machine takes another heavy job now: yes (exit 0), or no and when to ask again (exit 1)
 
 Capabilities: macos, ios-simulator (macOS + xcrun simctl), android-emulator (VM-x/AMD-V or /dev/kvm),
 launchd, lockf (/usr/bin/lockf), homebrew, apt, zsh-login (zsh present), taskpolicy, chrome, playwright,
@@ -585,7 +586,7 @@ def provider_file(name):
 
 
 def room(history=None):
-    """This machine's own answer about room for work, from the module of its provider: {} without one, or without a reading. It never stops a load reading."""
+    """This machine's own answer about room for work, from the module of its provider: {} without one, `error` without an answer. It never stops a load reading."""
     if os.environ.get('AGENT_MACHINE_REGISTRY'):
         return {}  # another registry, as in a test: never this machine's real limits
     try:
@@ -598,7 +599,7 @@ def room(history=None):
         if history is None:
             from machine_status import native_history
             history = native_history(time.time(), None, cpu_only=True)
-        return importlib.import_module(provider_file(me['provider']).stem).room(history, time.time())
+        return importlib.import_module(provider_file(me['provider']).stem).room(history, time.time()) or {'error': 'no reading of the last hour'}
     except (Exception, SystemExit) as error:  # noqa: BLE001 - an unread answer is what we had before
         return {'error': type(error).__name__}
 
@@ -665,6 +666,12 @@ def main(argv):
         import rules_reread  # this machine's agents on an older config travel with its live reading
         print(json.dumps(dict(load(), rules=rules_reread.behind()), sort_keys=True))
         return 0
+    if argv == ['room']:
+        import machine_allocator
+        said = room()
+        no = machine_allocator.turns_away({'room': said})
+        print('no, ' + no if no else ', '.join(filter(None, ('yes', said.get('text')))))
+        return 1 if no else 0
     if argv[:1] == ['has'] and len(argv) == 2:
         try:
             present = has(argv[1])

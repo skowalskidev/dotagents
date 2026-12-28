@@ -1761,6 +1761,18 @@ def room(load):
     return got if isinstance(got, dict) else {}
 
 
+def turns_away(load):
+    """The machine's own no to new work, for everybody who hands work out, or None. One that has its own rules and could not say is a no too: the
+    work goes elsewhere, and nobody guesses a yes. Work that is there already asks the machine itself (bin/local-capacity.py)."""
+    said = room(load)
+    return said.get('no') or ('gave no answer about its room: %s' % said['error'] if said.get('error') else None)
+
+
+def unasked(load):
+    """The reading without the machine's own answer, for work that is there already: it adds nothing new, and no answer may hold it for ever."""
+    return dict(load, room=None) if load else load
+
+
 def cpu_steal_fraction(load):
     value = load.get('cpu_instant_steal_percent', load.get('steal_percent'))
     return max(0.0, min(1.0, value / 100.0)) if isinstance(value, (int, float)) and math.isfinite(value) else 0.0
@@ -1826,7 +1838,7 @@ def cpu_backlog_reason(machine, load):
 def busy_reason(machine, load):
     """Why a machine takes no new work now, or None. CPU idle now decides CPU when measured; the load average is
     only the fallback, because it lags on Linux and counts I/O-blocked threads on macOS."""
-    budget = budget_reason(machine, load) or cpu_contention_reason(machine, load) or cpu_backlog_reason(machine, load)
+    budget = turns_away(load) or budget_reason(machine, load) or cpu_contention_reason(machine, load) or cpu_backlog_reason(machine, load)
     if budget:
         return budget
     if full_cpu_budget(machine):
@@ -1919,7 +1931,7 @@ def worker_full_reason(machine, load):
     """Why a worker takes no more work before the orchestrator does, or None: thrash, steal, or CPU idle under
     worker_full_idle_percent (about 100% busy). A worker over the ordinary busy line but under this still fills."""
     t = thresholds()
-    budget = budget_reason(machine, load) or cpu_contention_reason(machine, load) or cpu_backlog_reason(machine, load)
+    budget = turns_away(load) or budget_reason(machine, load) or cpu_contention_reason(machine, load) or cpu_backlog_reason(machine, load)
     if budget:
         return budget
     if full_cpu_budget(machine):
@@ -1995,7 +2007,7 @@ def saturated(machine, load):
     """Busy now (busy_reason) AND the 5-minute average over the busy line: a sustained squeeze, not a burst."""
     limit = BUSY_LOAD_PER_CORE.get(machine['audit'].get('os', 'linux'), 1.0)
     five = load.get('load5_per_core')
-    return five is not None and five >= limit and busy_reason(machine, load) is not None
+    return five is not None and five >= limit and busy_reason(machine, unasked(load)) is not None  # a no to new work moves none that runs
 
 
 def stretch(machine, load):
@@ -2252,9 +2264,11 @@ def place(machines, loads, task, count=1, held=(), queue_row=None):
     for _ in range(count):
         ranked = []
         for machine, load in eligible:
+            if task.get('succeeds_on') == machine['name']:
+                load = unasked(load)  # it takes the place of a worker there (agent_cap)
             hw = machine['audit']['hardware']
             lead = is_orchestrator(machine, names)
-            if thrash_reason(load, machine) or budget_reason(machine, load) or cpu_contention_reason(machine, load) or cpu_backlog_reason(machine, load):
+            if turns_away(load) or thrash_reason(load, machine) or budget_reason(machine, load) or cpu_contention_reason(machine, load) or cpu_backlog_reason(machine, load):
                 busy[machine['name']] = busy_reason(machine, load) or thrash_reason(load, machine)
                 continue
             spent = account_reason(load, task, machine)
@@ -2518,6 +2532,8 @@ def fill_decision(machines, loads, parked, held, window, now_ts):
     the first machine in its window, through `place`, which keeps every hard filter."""
     t = thresholds()
     window, notes, picks, ready = dict(window), {}, [], []
+    silent = {name: why for name, load in loads.items() if (why := turns_away(load)) and not room(load).get('no')}
+    loads = {name: unasked(load) if name in silent else load for name, load in loads.items()}
     for m in machines:
         name = m['name']
         why = fill_reason(m, loads.get(name), machines)
@@ -2562,6 +2578,8 @@ def fill_decision(machines, loads, parked, held, window, now_ts):
             name = machine['name']
             if name not in ready or name in used:
                 excluded[name] = 'outside the free window'
+            elif name in silent and row.get('state') != 'paused':  # a paused one lives there, and no answer may hold it for ever
+                excluded[name] = silent[name]
             elif row.get('priority') == 'low' and name in high_on:
                 excluded[name] = 'higher priority work is held'
             elif urgent(row.get('priority')) and priority_busy_reason(machine, loads[name]):
@@ -3136,7 +3154,7 @@ def route_live(workers, machines=(), loads=None, holder=None):
             skipped[addr] = 'machine quiet by verified sleep order'
             continue
         if m and load and m.get('audit'):
-            why = thrash_reason(load, m) or overload_reason(m, load)
+            why = turns_away(load) or thrash_reason(load, m) or overload_reason(m, load)
             if why:
                 skipped[addr] = 'machine %s: %s' % (w.get('machine'), why)
                 continue

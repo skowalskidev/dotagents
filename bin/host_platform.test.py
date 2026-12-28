@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """host_platform.py on Darwin and Linux fixtures: capabilities, `has` exit codes and reasons."""
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -216,9 +218,19 @@ class HardwareAndLoadTests(unittest.TestCase):
             asked.side_effect = OSError
             with patch.object(machine_allocator, 'read_registry', return_value=rows('hostinger')):
                 self.assertEqual(platform.room([]), {'error': 'OSError'}, 'a failed answer never costs the reading')
+                asked.side_effect, asked.return_value = None, {}
+                self.assertTrue(platform.room([])['error'], 'an unread hour is no answer, and no yes')
             asked.side_effect = AssertionError
             with patch.dict(os.environ, AGENT_MACHINE_REGISTRY='/x'):
                 self.assertEqual(platform.room([]), {}, "a test never sets the real machine's limits")
+
+    def test_anybody_on_the_machine_can_ask_for_room(self):
+        import host_platform as platform
+        for said, code, line in (({'share': 1.0, 'no': None, 'text': '90% saved'}, 0, 'yes, 90% saved'), ({'share': .5, 'no': 'full, try again about 19:10'}, 1, 'no, full, try again about 19:10'),
+                                 ({'error': 'OSError'}, 1, 'no, gave no answer about its room: OSError')):
+            with self.subTest(said=said), patch.object(platform, 'room', return_value=said), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual((platform.main(['room']), out.getvalue().strip()), (code, line))
 
     def test_audit_json_adds_hardware_and_keeps_probe_keys(self):
         out = subprocess.run([sys.executable, str(SOURCE), '--audit-json'], capture_output=True, text=True)
