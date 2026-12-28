@@ -725,7 +725,7 @@ def printed_is_clean(root, text):
 PART_LINE = re.compile(r"^\ufeff?\S+Z SUITE-PART (\{.*\})\r?$", re.M)  # the one line of verdicts a runner reports (suite_part)
 SAID_LINE = re.compile(r"^\ufeff?\S+Z SUITE-SAID ([a-z0-9-]+) \| (.*?)\r?$", re.M)  # what a failed criterion printed there
 SAID_MAX = 60
-HIDDEN = "what it said looks like a key and stays on the runner"
+HIDDEN = "(this line looks like a key and stays on the runner)"
 
 
 GITHUB_REFUSED = "agent-config-github-refused.log"  # the last logs the scan refused, in the Git folder of this machine only
@@ -1038,7 +1038,8 @@ def suite_part(root, share, carrier):
         if status in ("FAIL", "TIMEOUT"):
             why = said_under(ran.stderr, cid)
             if looks_like_a_key("\n".join(why)):  # a scanner's own test prints made-up ones; one of them costs the whole run its logs
-                why = [HIDDEN]
+                why = [HIDDEN if looks_like_a_key(text) else text for text in why]
+                why = [HIDDEN] if looks_like_a_key("\n".join(why)) else why  # a key over two lines
             for text in why:
                 print(f"SUITE-SAID {cid} | {text}", flush=True)
     try:
