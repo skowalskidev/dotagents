@@ -828,8 +828,8 @@ def record_selection(root, selected, total, running_code):
     try:
         import orchestrator_log
         orchestrator_log._append([row], os.path.join(os.path.dirname(common_dir(root)), "state", "orchestrator-log.jsonl"))
-    except OSError as exc:
-        note(f"could not record the selection: {exc.strerror}")
+    except Exception as exc:  # noqa: BLE001 - a number that cannot be written never stops a landing
+        note(f"could not record the selection: {type(exc).__name__}")
 
 
 def record_host_gaps(root, here, host_passed, catalog=None):
