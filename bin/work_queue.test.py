@@ -88,7 +88,7 @@ class Pause(unittest.TestCase):
             self.assertIn('by t9: two go first; protects the site build; for the first PR; goes on: every other machine', wq.paused())
             self.assertEqual(self.told[-1], ('pause', '--hours', '4', 'two go first', *whole))
             self.assertEqual(self.run_cmd('pause', 'x', *whole[:4], '--except', '2001')[0], 0, 'its exceptions say what goes on')
-            for found, how, code, his in ((True, 'his-words', 0, True), (OSError(), 'unread', 0, False), (False, 'held', 2, False)):
+            for found, how, code, his in (('please stop everything now', 'his-words', 0, True), (OSError(), 'unread', 0, False), ('', 'held', 2, False)):
                 with patch.object(decision_owner, 'typed_by_him', side_effect=[found]):
                     self.assertEqual(self.run_cmd('pause', 'he said so', '--his-words', 'stop everything now')[0], code, how)
                 self.assertEqual((row.call_args.args[0], wq.pause_owner() == wq.HIS_PAUSE), (how, his))
@@ -140,12 +140,16 @@ class Pause(unittest.TestCase):
             self.assertEqual(wq.pause_owner(), wq.HIS_PAUSE)
             self.assertEqual(self.told[-1][-1], '--is-his', 'the others get the mark')
             self.assertNotIn('stop everything on the servers', self.told[-1], 'and not his words')
-        with patch('decision_owner.typed_by_him', return_value=True), patch('decision_owner.machines', return_value=['box', 'mini']):
+        with patch('decision_owner.typed_by_him', side_effect=lambda words: words), patch('decision_owner.machines', return_value=['box', 'mini']):
             for words in ('keep both servers empty tonight', 'no builds tonight on the servers', 'park all work on the servers tonight'):
                 self.assertEqual(self.run_cmd('pause', 'x', '--his-words', words)[0], 0, words)
-            for words, why in (("don't stop the builds", 'order no stop'), ('stop the tests on mini tonight', 'name only mini')):
+            for words, why in (("don't stop the builds", 'order no stop'), ('why did you stop all the builds on the servers?', 'order no stop'), ('stop the tests on mini tonight', 'name only mini')):
                 code, out = self.run_cmd('pause', 'x', '--his-words', words)
                 self.assertEqual((code, why in out), (2, True), out)
+
+        with patch('decision_owner.typed_by_him', return_value="don't stop all the builds on the servers"):
+            code, out = self.run_cmd('pause', 'x', '--his-words', 'stop all the builds on the servers')
+            self.assertEqual((code, 'the whole sentence he typed orders no stop' in out), (2, True), out)
 
     def test_another_machine_can_say_that_a_pause_is_his_and_an_agent_cannot(self):
         with patch.dict(os.environ, HC_TERMINAL_ID='t9'):
