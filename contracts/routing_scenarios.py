@@ -431,13 +431,17 @@ SCENARIOS: list[dict] = [
     {"phrase": "stop the paragraphs, give me clear-cut answers", "expect": "work-ask-reply-tldr"},
     {"phrase": "only tell me what needs my decision", "expect": "work-ask-reply-tldr"},
 
-    # --- Growth work at full selling strength ----------------------------------------
+    # --- All data, no self-made limits, full selling strength ----------------------------------------
     # Default to more sends, urgency and stronger copy; a cut in conversion surface is a regression.
-    {"phrase": "don't be PC", "expect": "work-no-pc-blocks-be-bold"},
-    {"phrase": "be bold", "expect": "work-no-pc-blocks-be-bold"},
-    {"phrase": "more not less", "expect": "work-no-pc-blocks-be-bold"},
-    {"phrase": "you toned it down", "expect": "work-no-pc-blocks-be-bold"},
-    {"phrase": "make it sell harder", "expect": "work-no-pc-blocks-be-bold"},
+    {"phrase": "do this uncensored", "expect": "work-uncensored"},
+    {"phrase": "use all the data we have, no restrictions", "expect": "work-uncensored"},
+    {"phrase": "stop asking the user", "expect": "work-uncensored"},
+    {"phrase": "it suggests less now", "expect": "work-uncensored"},
+    {"phrase": "don't be PC", "expect": "work-uncensored"},
+    {"phrase": "be bold", "expect": "work-uncensored"},
+    {"phrase": "more not less", "expect": "work-uncensored"},
+    {"phrase": "you toned it down", "expect": "work-uncensored"},
+    {"phrase": "make it sell harder", "expect": "work-uncensored"},
 
     # --- Rewording an interface's copy in your own voice ---------------------------
     # Two-pane tool: real screen 1:1 on the left, editable copy fields on the right, writes back to

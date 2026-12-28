@@ -27,6 +27,7 @@
     {"term": "online evaluation", "means": "a model judges a sample of real work after it happened against fixed questions (LLM-as-a-judge); it scores and reports, it blocks nothing", "source": "https://docs.langchain.com/langsmith/evaluation-concepts", "names": ["online_eval", "rule_questions"]},
     {"term": "desired state", "means": "what a machine must have installed; a pass compares and installs only the difference", "source": "https://docs.ansible.com/ansible/latest/getting_started/introduction.html", "names": ["machine_needs"]},
     {"term": "key expiry", "means": "the date on which a login or key stops working unless its owner signs in again", "source": "https://tailscale.com/kb/1028/key-expiry", "names": ["login_ends"]},
-    {"term": "program resume protocol", "means": "a report by which a program tells its terminal the command that brings it back after a restart (OSC 7577)", "source": "https://github.com/anthropics/claude-code/issues/112408", "names": ["tab_resume"]}
+    {"term": "program resume protocol", "means": "a report by which a program tells its terminal the command that brings it back after a restart (OSC 7577)", "source": "https://github.com/anthropics/claude-code/issues/112408", "names": ["tab_resume"]},
+    {"term": "uncensored", "means": "nothing held back by a limit an agent made up: all connected data, full strength; his word of 28 Dec 2026", "source": "https://en.wiktionary.org/wiki/uncensored", "names": ["work-uncensored"]}
   ]
 }
