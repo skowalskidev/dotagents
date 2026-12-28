@@ -2487,6 +2487,20 @@ def paused():
         return 'paused: %s cannot be read (%s); `work_queue.py resume` lifts it' % (pause_path(), type(why).__name__)
 
 
+HIS_PAUSE = 'a pause he ordered'
+PAUSE_WORDS = re.compile(r"\b(?:paus\w*|stop\w*|hold|wait\w*|nothing|only|don'?t|no)\b", re.I)
+
+
+def pause_owner():
+    """What holds a paused queue, for the alarm of a calm server: HIS_PAUSE for one set on his own words, else who set it."""
+    try:
+        kept = json.loads(pause_path().read_text())
+        return HIS_PAUSE if kept.get('his_words') else 'pause by %s until %s' % (
+            kept['by'], time.strftime('%d %b %H:%M %z', time.localtime(kept['until'])))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return 'a pause that cannot be read'
+
+
 def excepted():
     """The pull requests the pause of now lets start (`pause --except`), none without a pause. A row counts by its own number (row_pr), never
     by one its text names."""
@@ -2532,9 +2546,15 @@ def cmd_pause(args):
         print('--except takes pull request numbers; nothing was changed')
         return 2
     named = list(dict.fromkeys(named))
+    if args.his_words:
+        import human_record
+        if not PAUSE_WORDS.search(human_record.typed_message(args.his_words, hours=24)):
+            print('--his-words was not accepted: no message he typed in the last 24 h holds these words and orders a stop; nothing was changed')
+            return 2
     atomic_file.write_text(pause_path(), json.dumps({'reason': ' '.join(args.reason.split())[:200], 'until': now_ts() + args.hours * 3600,
                                                      'by': os.environ.get('HC_TERMINAL_ID') or 'a session', 'at': now_ts(),
-                                                     **({'except': named} if named else {})}))
+                                                     **({'except': named} if named else {}),
+                                                     **({'his_words': args.his_words} if args.his_words else {})}))
     log_line('queue ' + paused())
     print(paused())
     return 0 if args.here else say_missed(on_every_machine('pause', '--hours', str(args.hours), args.reason, *(['--except', *named] if named else [])), 'pause')
@@ -4885,6 +4905,7 @@ def main(argv=None):
     p.add_argument('reason')
     p.add_argument('--hours', type=float, default=4, help=f'at most {PAUSE_MAX_H} (default 4)')
     p.add_argument('--except', dest='let', nargs='+', metavar='PR', help='after the reason: the rows of these pull requests may start; a new pause replaces the list')
+    p.add_argument('--his-words', dest='his_words', help='his typed words that order this pause: without them a server that stands calm beside waiting work raises an alarm')
     p.add_argument('--here', action='store_true', help='this machine alone; without it every machine of the list')
     p.set_defaults(fn=cmd_pause)
     p = sub.add_parser('resume', help='lift a pause')

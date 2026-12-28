@@ -103,6 +103,21 @@ class Pause(unittest.TestCase):
             self.assertEqual(self.run_cmd('resume')[0], 0)
             self.assertIn('check --apply', prompt('hello once more'))
 
+    def test_a_pause_is_his_only_on_his_own_words(self):
+        """28 Dec 2026: an agent's "nothing else runs" left two servers idle; the alarm for that stays quiet for his order alone."""
+        self.run_cmd('pause', 'the walkthrough first')
+        self.assertRegex(wq.pause_owner(), r'^pause by .+ until \d')
+        said = 'please stop everything on the servers tonight'
+        with patch('human_record.typed_message', side_effect=lambda words, hours: said if words in said else ''):
+            for words in ('he said stop everything', 'on the servers tonight please'):
+                code, out = self.run_cmd('pause', 'x', '--his-words', words)
+                self.assertEqual((code, 'not accepted' in out), (2, True))
+                self.assertNotEqual(wq.pause_owner(), wq.HIS_PAUSE)
+            self.assertEqual(self.run_cmd('pause', 'x', '--his-words', 'stop everything on the servers')[0], 0)
+            self.assertEqual(wq.pause_owner(), wq.HIS_PAUSE)
+        with patch('human_record.typed_message', return_value='the servers look fine to me today'):
+            self.assertEqual(self.run_cmd('pause', 'x', '--his-words', 'the servers look fine')[0], 2, 'words that order no stop')
+
     def test_a_dry_run_shows_the_pause_and_what_would_start_without_it(self):
         wq.write([dict(row('ship the export'), boundary='work', where='any')], {})
         seen = lambda: [p.read_bytes() for p in (wq.alloc.parked_path(), wq.workers_path())]  # noqa: E731
@@ -1745,10 +1760,13 @@ class ProactiveReconciliation(unittest.TestCase):
             with redirect_stdout(io.StringIO()) as output:
                 rc = wq.main(argv)
             return rc, json.loads(output.getvalue())
-        started = []
+        started, workers, seen = [], {}, {}   # one start at a time: the next one waits until the last is seen at work
         def start(args, *, placement, before_start):
             before_start()
             started.append(placement['name'])
+            workers.setdefault(placement['name'], []).append(args.name)
+            if len(names) == 1:
+                seen.update({k: list(v) for k, v in workers.items()})
             return 0, {'address': placement['name'] + '/t' + str(len(started))}
         with ExitStack() as stack:
             for target, value in [('worker_launch.repo_boundary', 'work'), ('worker_liveness.hc_json', {'terminals': []}),
@@ -1756,7 +1774,8 @@ class ProactiveReconciliation(unittest.TestCase):
                                   ('worker_launch.checkout_origin', 'git@example.test:team/test.git')]:
                 stack.enter_context(patch(target, return_value=value))
             stack.enter_context(patch.object(wq.alloc, 'live_loads', side_effect=lambda data:
-                                ({m['name']: dict(LOAD, load_per_core=.55, cpu_idle_percent=75, mem_available_gib=11) for m in data['machines']}, [])))
+                                ({m['name']: dict(LOAD, load_per_core=.55, cpu_idle_percent=75, mem_available_gib=11, active_workers=len(seen.get(m['name'], ())),
+                                                  active_worker_names=seen.get(m['name'], [])) for m in data['machines']}, [])))
             stack.enter_context(patch('worker_launch.targets', side_effect=lambda on, run: (on, on)))
             stack.enter_context(patch('worker_launch.destination_cwd', side_effect=lambda cwd, on, run, **kw: cwd))
             stack.enter_context(patch('worker_launch.launch', side_effect=start))
@@ -1770,6 +1789,7 @@ class ProactiveReconciliation(unittest.TestCase):
                 self.assertEqual(len({r['decision_id'] for r in wq.alloc.read_parked()}), 2)
                 if len(names) == 1:
                     return
+                seen.update({k: list(v) for k, v in workers.items()})
                 # A new native event has two more explicitly parked assignments. Memory pressure holds both.
                 argv[argv.index('wake')] = 'next-wake'
                 wq.write(wq.alloc.read_parked() + [dict(row(f'check {i}'), agent='codex', cwd=root) for i in range(2)])

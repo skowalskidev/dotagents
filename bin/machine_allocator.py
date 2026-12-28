@@ -67,8 +67,9 @@ Rules, in order (references/parallelization.md § Place tasks across machines):
    clock is the last fallback. Strength weighs capacity and RAM equally. Unknown speed is explicit.
    High/live work takes the fastest per-core CPU with headroom, aggregate capacity breaking ties;
    the weakest worker fills last (rule 4). Placements still book logical CPU threads and RAM.
-4. Agent cap (agent_cap): a machine holds a fixed number of agents by cores and RAM, launched ones included, for every
-   priority; the next job waits in the queue. A weak machine (strength < STRONG_STRENGTH) fills after the strong
+4. Agent cap (agent_cap): a server takes one more agent, at any priority, while its measured memory holds one more heavy
+   job beside what the starts of the last minutes, and past its size one agent already there, may grow to, one start at a time; the
+   orchestrator machine holds a fixed number. The next job waits in the queue. A weak machine (strength < STRONG_STRENGTH) fills after the strong
    workers and takes small jobs only (job_size); a big one waits unless no strong machine can ever take it.
 5. --count N places one at a time, adding each placement's expected load before the next, so N tasks
    spread in proportion to capacity. Each placement is reserved for RESERVE_MINUTES under a file lock,
@@ -269,12 +270,12 @@ def reservations_path():
 
 
 def _rows(now_ts):
-    """Every live reservation row: its load charge unexpired, or its priority hold (high or low work) still on."""
+    """Every live reservation row: its load charge unexpired, its priority hold (high or low work) or its growth (young) still on."""
     try:
         rows = json.loads(reservations_path().read_text())
     except (OSError, ValueError):
         return []
-    return [r for r in rows if max(r.get('expires', 0), r.get('hold', 0)) > now_ts]
+    return [r for r in rows if max(r.get('expires', 0), r.get('hold', 0), r.get('young', 0)) > now_ts]
 
 
 def _reserved(now_ts):
@@ -292,7 +293,12 @@ def apply_reservations(data, loads, now_ts):
     """Add each unexpired placement's expected load, so two `place` calls never claim one slot. A booking stands in
     for memory the probe cannot see yet: once its worker has started, working or idle at its prompt, the live
     reading holds its real use and charging it again counts it twice (2026-12-22: 12.0 GiB booked for idle watchers
-    refused a server with 13.4 of 15.6 GiB available)."""
+    refused a server with 13.4 of 15.6 GiB available). What that worker may still grow to is no use yet: it counts as a
+    young one until YOUNG_MINUTES after its placement, for the agent cap alone (agent_room_gib)."""
+    for row in _rows(now_ts):
+        load, worker = loads.get(row['name']), (row.get('task') or {}).get('worker_name')
+        if load and row.get('young', 0) > now_ts and worker in load.get('active_worker_names', []):
+            load['young_workers'] = load.get('young_workers', 0) + 1
     for row in _reserved(now_ts):
         load = loads.get(row['name'])
         try:
@@ -397,7 +403,7 @@ def reserve(placements, now_ts, task=None, label=None):
     hold = {}
     if task and task.get('priority') in ('live', 'high', 'low'):
         hold = {'hold': now_ts + PRIORITY_HOLD_MINUTES * 60}
-    rows = _rows(now_ts) + [dict({'name': p['name'], 'expires': now_ts + RESERVE_MINUTES * 60,
+    rows = _rows(now_ts) + [dict({'name': p['name'], 'expires': now_ts + RESERVE_MINUTES * 60, 'young': now_ts + YOUNG_MINUTES * 60,
                                   'task': task, 'label': label}, **hold) for p in placements]
     _write_rows(path, rows)
     record_admits([p['name'] for p in placements], now_ts)
@@ -1436,38 +1442,68 @@ def slots(hw, machine=None):
     return max(1, min(int(hw['cores'] // SLOT_CORES), int((hw['ram_gib'] or SLOT_RAM_GIB) // SLOT_RAM_GIB)))
 
 
-RESUME_ROOM_CAP = 2  # at or under this cap one resumed agent is half the machine again, so idle agents hold places too
-IDLE_PER_PLACE = 2   # two idle agents hold one place: counted one for one, 2 finished agents kept a calm box shut for half a day
+AGENT_IDLE_GIB = 0.3   # what an agent at its prompt really holds: 0.2 to 0.3 GiB each, measured on both servers on 28 Dec 2026
+AGENT_GROWTH_GIB = DEDICATED_HEAVY_JOB_GIB - AGENT_IDLE_GIB   # what one that has started may still grow to: its heavy job
+YOUNG_MINUTES = 15   # a start keeps its growth booked this long: its stack and tests come minutes after it first shows
 
 
-def agent_cap(machine):
-    """Most agents a machine holds at once, for every priority: a worker its heavy jobs by physical cores and RAM
-    (dedicated_slots), the orchestrator its slots(). Placement read only live load, so agents were added while a box
-    looked calm and their stacks and tests grew later: 22 Dec 2026, 7 agents on 2 physical cores and 7.1 GiB, load
-    22, 7 kernel OOM kills. Kubernetes refuses the same way: by capacity, "although actual memory or CPU resource usage
-    on nodes is very low", because use rises later (https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/).
-    2 cores / 7.1 GiB -> 2; 4 cores / 15.6 GiB -> 4; an 8-core 24 GiB orchestrator -> 6."""
-    hw = machine['audit']['hardware']
-    if is_dedicated(machine) or machine.get('role') == 'worker':
-        return dedicated_slots(hw.get('physical_cores') or hw['cores'], hw.get('ram_gib'))
-    return slots(hw, machine)
+def capped_by_memory(machine):
+    """A server's agent cap follows its measured memory. The orchestrator machine, where Simon works, keeps its fixed slots()."""
+    return is_dedicated(machine) or machine.get('role') == 'worker'
 
 
 def agents_held(machine, load):
-    """Agents that use this machine now or are about to: working, launched but not seen working yet (their booking),
-    and on a machine capped at RESUME_ROOM_CAP every second idle one too, because they start again without a placement.
-    So a box capped at 2 never holds more than 4 agents, idle ones included; 7 at once ran it out of memory on 22 Dec."""
-    idle = (load.get('idle_workers') or 0) // IDLE_PER_PLACE if agent_cap(machine) <= RESUME_ROOM_CAP else 0
-    return (load.get('active_workers') or 0) + load.get('reserved_workers', 0) + idle
+    """Agents that work on this machine now or are about to: working, or launched and not seen working yet (their booking).
+    One that waits at its prompt is none: it costs the memory it holds, which the reading of the machine has already."""
+    return (load.get('active_workers') or 0) + load.get('reserved_workers', 0)
+
+
+def agent_room_gib(machine, load):
+    """GiB of a server's RAM that no agent there may still need, or None when its memory was not read: available now, less the
+    reserve, less a heavy job for each booked start and what each young one may still grow to, less that growth once more
+    while as many agents as the server's size are there, at work or at their prompt. This last part answers the ones that start
+    again without a placement: one of them may wake with a heavy job beside a new start. More at once meet the heavy-step
+    gate (local-capacity.py), which reads the same memory before each stack, build or suite."""
+    free = load.get('measured_mem_available_gib', load.get('mem_available_gib'))
+    if type(free) not in (int, float) or not math.isfinite(free):
+        return None
+    ram = load.get('ram_gib') or machine['audit']['hardware'].get('ram_gib')
+    young = load.get('young_workers') or 0
+    full = (load.get('active_workers') or 0) + (load.get('idle_workers') or 0) >= agent_cap(machine)
+    return round(free - dedicated_reserve_gib(ram) - load.get('reserved_workers', 0) * DEDICATED_HEAVY_JOB_GIB
+                 - (young + full) * AGENT_GROWTH_GIB, 2)
+
+
+def agent_cap(machine, load=None):
+    """Most agents a machine holds at once, for every priority. A server with a reading: the ones there plus the heavy jobs that
+    fit in agent_room_gib; under the ones there when their memory is short. Without a reading its size, by physical cores and
+    RAM (2 cores / 7.1 GiB -> 2; 4 / 15.6 -> 4), and the orchestrator its slots() (8 cores, 24 GiB -> 6).
+    That size was the cap until 28 Dec 2026, with idle agents in the count: "4 of 4" and "2 of 2" at 7 and 1 percent CPU beside
+    named work. It was set on 22 Dec, when 7 agents placed on 2 cores and 7.1 GiB while the box looked calm grew to load 22 and
+    7 kernel OOM kills. What stands for it now: a start is booked with a heavy job until YOUNG_MINUTES after it, the next one
+    waits until the last is seen at work, past that size one of those there may grow beside it, and unread memory is no room."""
+    if not capped_by_memory(machine):
+        return slots(machine['audit']['hardware'], machine)
+    if load is None:
+        hw = machine['audit']['hardware']
+        return dedicated_slots(hw.get('physical_cores') or hw['cores'], hw.get('ram_gib'))
+    room = agent_room_gib(machine, load)
+    return max(0, agents_held(machine, load) + int((room or 0) / DEDICATED_HEAVY_JOB_GIB))
 
 
 def crowd_reason(machine, load, task=None):
     """Why a machine at its agent cap takes no more, or None. A worker that replaces one on the same machine
-    (`succeeds_on`) takes over its place."""
-    cap, held = agent_cap(machine), agents_held(machine, load)
-    if (task or {}).get('succeeds_on') == machine['name']:
-        held -= 1
-    return 'agent cap: %d of %d agents here; the job waits for one to finish' % (held, cap) if held >= cap else None
+    (`succeeds_on`) takes over its place, and with it the growth kept for that one."""
+    held, cap, successor = agents_held(machine, load), agent_cap(machine, load), (task or {}).get('succeeds_on') == machine['name']
+    if not capped_by_memory(machine):
+        why = 'the job waits for one to finish' if held - successor >= cap else None
+    else:
+        room = agent_room_gib(machine, load)
+        why = ('its memory was not read' if room is None else
+               'the last start is not seen at work yet, one start at a time' if load.get('reserved_workers') else
+               '%.1f GiB left for one more, a job needs %g' % (max(0, room), DEDICATED_HEAVY_JOB_GIB)
+               if room < (-AGENT_GROWTH_GIB if successor else DEDICATED_HEAVY_JOB_GIB) else None)
+    return why and 'agent cap: %d of %d agents here; %s' % (held, cap, why)
 
 
 def account_reason(load, task, machine=None):
@@ -2474,6 +2510,18 @@ def startable(row):
     return row.get('state', 'queued') in FILLABLE and not row.get('discovery_hold') and not row.get('constraints_pending')
 
 
+def takers(row, machines, loads):
+    """The machines this queue row could start on if they stood empty: place() with every reading calm, so a pin, a platform,
+    a boundary, a login or a big job on the weak box still says no and a pause, the agent cap and a busy moment do not."""
+    calm = {}
+    for m in machines:
+        if loads.get(m['name']):
+            ram = ((m.get('audit') or {}).get('hardware') or {}).get('ram_gib') or SLOT_RAM_GIB
+            calm[m['name']] = dict(load_per_core=0, cpu_idle_percent=100, mem_available_gib=ram, ram_gib=ram, steal_percent=0)
+    result = queued_placement(dict(row, priority='normal'), machines, calm)
+    return set(calm) - set(result['refused']) - set(result['busy'])
+
+
 def mac_waits(rows):
     """True while a row only a Mac can run waits for room: work any machine can run then takes the Mac last."""
     return any(startable(r) and (r.get('platform') == 'macos' or r.get('where') == 'mac') for r in rows)
@@ -3208,7 +3256,8 @@ def capacity_rows(machines, loads, parked, now_iso=None):
         rows.append({'t': 'cap', 'at': at, 'machine': m['name'],
                      'free': fill_reason(m, load, machines) is None, 'quiet': quiet_active(m.get('_quiet_order')),
                      'over': bool(thrash_reason(load, m) or overload_reason(m, load)),
-                     'agents': agents_held(m, load), 'agent_cap': agent_cap(m),
+                     'agents': agents_held(m, load), 'agent_cap': agent_cap(m, load), 'idle_agents': load.get('idle_workers'),
+                     'mem_available_gib': load.get('measured_mem_available_gib', load.get('mem_available_gib')),
                      'parked': len([r for r in parked if r.get('machine') in (None, m['name'])]),
                      'waiting': len([r for r in parked if startable(r) and r.get('machine') in (None, m['name'])]),
                      'slow': (load.get('heavy') or {}).get('slow'), 'first': (load.get('heavy') or {}).get('first'),
@@ -3516,6 +3565,19 @@ def observation_readings(root, publish=None):
         capacity_known = True
     except errors:
         capacity_known = False
+    # What waits for each server and what holds it, for the alarm of a calm one (scheduled_tasks.calm_alarm): counted
+    # before the pause below takes rows out, or a paused queue would read as no work at all.
+    paused_rows, held = {}, False
+    try:
+        for row in filter(startable, pending or ()):
+            if time.monotonic() >= deadline:
+                break
+            for name in takers(row, list(machines.values()), loads):
+                if not is_orchestrator(machines[name], list(machines.values())):
+                    values_by_name[name]['waiting'] = values_by_name[name].get('waiting', 0) + 1
+                    paused_rows[name] = paused_rows.get(name, 0) + (not work_queue.passes_pause(row))
+    except errors:
+        pass  # a row that cannot be judged is no alarm; the ordinary reading below names what it could not read
     try:
         # A pause stops automatic starts only: what an agent asked for by name, and what the pause excepts, stay eligible.
         held = bool(pending) and bool(work_queue.paused())
@@ -3548,7 +3610,12 @@ def observation_readings(root, publish=None):
                 values['eligibility_reason'] = 'hardware audit or reservation inventory unavailable'
             else:
                 stage = 'capacity'
-                values['available'] = fill_reason(machines[name], loads[name], list(machines.values())) is None
+                full = fill_reason(machines[name], loads[name], list(machines.values()))
+                values['available'] = full is None
+                if values.get('waiting'):
+                    values['held_by'] = (work_queue.pause_owner() if held and paused_rows.get(name) else
+                                         'quota: every login is at its stop' if quota else full or
+                                         'nothing: it has room and the queue has not started them')
                 if pending is None:
                     values['eligibility_reason'] = 'queue inventory unavailable'
                 elif not pending or values['available'] is False or quota is True:
@@ -3560,6 +3627,8 @@ def observation_readings(root, publish=None):
                 else:
                     stage = 'queue selection or source/destination verification'
                     values.update(observed_eligible(name, pending, machines, loads, ts, project, root, deadline))
+                    if values['eligible'] == 0 and values.get('waiting') and not (held and paused_rows.get(name)):
+                        values['held_by'] = 'no fit: no waiting job passes the queue\'s own checks there'
         except errors as exc:
             values['eligibility_reason'] = stage + ' unavailable (' + type(exc).__name__ + ')'
         return reading(name, values)
@@ -3815,7 +3884,7 @@ def capacity_line(machines, loads):
         metrics = expected_throughput(machine, load)
         workers = load.get('active_workers')
         parts.append('%s: agents %s of %d, %s vCPU, heavy slots %s, free CPU %.1f, effective capacity %.0f' % (
-            machine['name'], agents_held(machine, load) if workers is not None else '?', agent_cap(machine), hw['cores'],
+            machine['name'], agents_held(machine, load) if workers is not None else '?', agent_cap(machine, load), hw['cores'],
             slots(hw, machine),
             metrics['free_cores'], metrics['effective_capacity'] * CPU_SPEED_UNIT))
     return 'Tasks / capacity: ' + '; '.join(parts)
