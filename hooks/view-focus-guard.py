@@ -10,10 +10,13 @@ finishes out of his sight, and moves only when he clicks it (`sounds` in ~/.conf
 
 Claude Code counts a key press on an open question as the person's own answer (29 Dec 2026: an agent's `hc keys`
 answered one, and the answer read like his). So, with no exception and whatever his last message says: `hc keys`,
-`hc interrupt` (the stop key answers with no), `hc attach` and `hc send --force`, also through bin/herdr.py, while the
-terminal is blocked or its state can't be read. Programs of this config that answer a dialog of their own start call
-`hc` themselves and are not read. Not seen: `hc connect`, a command built in a variable, one piped into a shell, and a
-dialog that opens after this check ran.
+`hc interrupt` (the stop key answers with no), `hc attach` and `hc send --force`, also through bin/herdr.py, and
+`herdr-app do terminal.send_key`, `terminal.paste` and `terminal.paste_image`, while the terminal is blocked or its state
+can't be read (a paste names no terminal, so it is always refused). Monitor commands are judged like Bash ones. Programs
+of this config that answer a dialog of their own start call `hc` themselves and are not read.
+Not covered: `hc connect`, a command built in a variable or piped or `<<<`-fed into a shell, one started through
+`caffeinate`, `script`, `gtimeout` or `make`, `import herdr as`, a `send` imported from it, and a dialog that opens
+after this check ran.
 
 WHAT IT DENIES:
   - `herdr-app do` with a command in VIEW (space.select, tab.select, agent.focus, pane.focus ...);
@@ -55,8 +58,16 @@ SHOWN = {"terminal.open", "pane.split"}  # no `focus` option: they appear where 
 QUICK = re.compile(r"herdr-app|claude_login|osascript|\bopen\b|\bgh\b|\bhc\b|\bherdr\b|\.(?:py|sh|mjs|js)\b")
 KEYS = "keys"  # in place of `login`: this one types into the terminal it names
 KEY_VERBS = {"keys", "interrupt", "attach"}
-TYPES = re.compile(r"\bhc\b[^\n;&|]*\b(?:keys|interrupt|attach)\b|\bhc\b[^\n;&|]*\bsend\b[^\n;&|]*--force")  # for a line nobody could read
-TYPES_IN_CODE = re.compile(r"""['"](?:[^'"\s]*/)?hc['"]\s*,\s*['"](?:keys|interrupt|attach)['"]|\bherdr\.keys\(|"""
+APP_TYPES = r"terminal\.(?:send_key|paste_image|paste)"  # what herdr-app types into a terminal
+TYPES = re.compile(r"\bhc\b[^\n;&|]*\b(?:keys|interrupt|attach)\b|\bhc\b[^\n;&|]*\bsend\b[^\n;&|]*--force|"  # for a line
+                   r"\bherdr-app\b[^\n;&|]*" + APP_TYPES)                                               # nobody could read
+CALL = r"""\b(?:run|call|Popen|check_\w+|system|popen|exec\w*|spawn\w*)\(\s*\[?\s*f?['"]"""  # a program started from code
+ONE_STRING = r"(?:" + CALL + r"""|\bsystem\s+['"])"""  # and perl's `system "..."`
+TYPES_IN_CODE = re.compile(r"""['"](?:[^'"\s]*/)?hc['"]\s*,\s*['"](?:keys|interrupt|attach)['"]|"""
+                           r"""\bherdr\.(?:keys|interrupt|attach)\(|\bfrom herdr import [^\n]*\b(?:keys|interrupt|attach)\b|"""
+                           + ONE_STRING + r"""[^'"]*\bhc\s+(?:keys|interrupt|attach)\b|"""
+                           + ONE_STRING + r"""[^'"\n]*\bhc\s+send\b[^\n]*--force|"""
+                           + CALL + r"""(?:[^'"\n]*/)?herdr-app\b[^\n]*""" + APP_TYPES + "|"
                            r"""\bherdr\.(?:send|call)\([^)\n]*(?:--force|['"](?:keys|interrupt|attach)['"])|"""
                            r"""['"](?:[^'"\s]*/)?hc['"]\s*,\s*['"]send['"][^\]\n]*--force""")
 HC_VALUE = {"--name", "--cwd", "--on", "--label", "--parent", "--timeout", "--env"}  # options of `hc run|exec` that take a word
@@ -66,7 +77,6 @@ SHELLS = ("bash", "sh", "zsh")
 AGENT = re.compile(r"(?:^|/)(?:claude|codex)(?:[-.][\w.-]*)?$|/claude/versions/")
 OPEN_THERE = "a question for him is open there; only he answers it. Write to the agent's parent instead."
 # The same calls written as an argv list or a string in code.
-CALL = r"""\b(?:run|call|Popen|check_\w+|system|popen|exec\w*|spawn\w*)\(\s*\[?\s*f?['"]"""
 IN_CODE = re.compile(CALL + r"""herdr-app['"]?[\s,]+\[?['"]?do['"]?[\s,]+['"]?(""" + "|".join(sorted(map(re.escape, VIEW))) + r")\b")
 OPEN_IN_CODE = re.compile(CALL + r"""(?:/usr/bin/)?open(?:['"]\s*,\s*\[?|\s+)(?!\s*['"]?-[a-zA-Z]*[gj])""")
 BEHIND = re.compile(r"-[A-Za-z]*[gjh][A-Za-z]*|--(?:background|hide|help)")  # open(1): -g and -j stay behind
@@ -176,8 +186,9 @@ def view_changes(command, cwd="", depth=0, parser=None):
             elif words[0] == "find":
                 words = next((words[i + 1:] for i, w in enumerate(words) if w in ("-exec", "-execdir", "-ok")), words)
             base, args = os.path.basename(words[0]), words[1:]
-            through = next((args[i:] for i, a in enumerate([base, *args][:3]) if os.path.basename(a) == "herdr.py"), None)
-            typed = typed_into(args) if base == "hc" else typed_into(through) if through is not None else None
+            at = next((i for i, w in enumerate(words) if os.path.basename(w) == "herdr.py" or w == "-mherdr"
+                       or w == "herdr" and words[i - 1:i] == ["-m"]), None)  # the gateway, wherever it stands
+            typed = typed_into(args) if base == "hc" else typed_into(words[at + 1:]) if at is not None else None
             if typed is not None:
                 out.append((KEYS, [typed], KEYS))
             inner, machine = P.shell_body(words), ""
@@ -208,10 +219,15 @@ def view_changes(command, cwd="", depth=0, parser=None):
                     out += view_changes(found.group(3), cwd, depth + 1, P) if found.group(3) != command else []
             home = next((w.partition("=")[2] for w in raw if w.startswith("HERDR_APP_HOME=")), away)
             if base == "herdr-app" and args[:1] == ["do"]:
+                name, opts = options(args[1:])
+                verb = name.partition(":")[0] or next(iter(re.findall(APP_TYPES, " ".join(args))), "")
+                if re.fullmatch(APP_TYPES, verb):  # also in a throwaway window: its terminals are the real ones
+                    inner_opts = opts.get("args") if isinstance(opts.get("args"), dict) else opts
+                    out.append((KEYS, [str(inner_opts.get("terminal") or "") if verb == "terminal.send_key" else ""], KEYS))
+                    continue
                 if home and os.path.realpath(os.path.expanduser(home)) != os.path.realpath(
                         os.path.expanduser("~/.config/herdr-app")):
                     continue
-                name, opts = options(args[1:])
                 if name.partition(":")[0] in VIEW:
                     out.append((f"`herdr-app do {name}`", [str(v) for v in opts.values()], False))
                 elif name in NEW and str(opts.get("focus")).lower() != "false":
@@ -247,6 +263,8 @@ def _python_calls(text, heredoc=False):
         return text
     calls = []
     for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "herdr":
+            calls.append(ast.unparse(node))
         if isinstance(node, ast.Call):
             name = getattr(node.func, "attr", None) or getattr(node.func, "id", "")
             if re.fullmatch(r"run|call|Popen|check_\w+|system|popen|exec\w*|spawn\w*", name) or ast.unparse(node.func).startswith("herdr."):
@@ -355,7 +373,7 @@ def main():
     try:
         payload = json.load(sys.stdin)
         command = (payload.get("tool_input") or {}).get("command")
-        if payload.get("tool_name") != "Bash" or not isinstance(command, str):
+        if payload.get("tool_name") not in ("Bash", "Monitor") or not isinstance(command, str):  # a Monitor runs shell too
             return 0
         try:
             found = view_changes(command, payload.get("cwd") or "")

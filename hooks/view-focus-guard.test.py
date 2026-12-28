@@ -197,12 +197,12 @@ def test_nothing_is_typed_where_a_question_is_open():
         typing.write_text("import subprocess\nsubprocess.run(['hc', 'keys', 't4', 'enter'])\n")
         Path(d, "answer.sh").write_text("hc keys t1 2\n")
 
-        def said(command, words="show me everything"):
+        def said(command, words="show me everything", tool="Bash", guard=(sys.executable, str(GUARD))):
             log = Path(d, f"{next(NUM)}.jsonl")
             log.write_text(json.dumps(typed(words)) + "\n")
-            p = subprocess.run([sys.executable, str(GUARD)], capture_output=True, text=True,
-                               env={**os.environ, "AGENT_ORCHESTRATOR_LOG": f"{d}/events.jsonl"}, input=json.dumps(
-                                   {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": d, "transcript_path": str(log)}))
+            p = subprocess.run(list(guard), capture_output=True, text=True, cwd=d,
+                               env={**os.environ, "HOME": d, "AGENT_ORCHESTRATOR_LOG": f"{d}/events.jsonl"}, input=json.dumps(
+                                   {"tool_name": tool, "tool_input": {"command": command}, "cwd": d, "transcript_path": str(log)}))
             assert p.returncode == 0, p.stderr
             return p.stdout
 
@@ -221,7 +221,24 @@ def test_nothing_is_typed_where_a_question_is_open():
                 ("a terminal that does not exist", "hc keys t99 enter"), ("a name held in a variable", "hc keys $T enter"),
                 ("no terminal named", "hc interrupt"), ("a loop", "for t in t3 t4; do hc keys \"$t\" enter; done"),
                 ("an agent that says no state", "hc keys t5 enter"), ("its launcher, no state yet", "hc keys t9 enter"),
-                ("its versioned program, no state", "hc keys t10 enter")):
+                ("its versioned program, no state", "hc keys t10 enter"),
+                ("the app's key on an open question", "herdr-app do terminal.send_key --keys 1 --terminal t1"),
+                ("the same as JSON", "herdr-app do terminal.send_key '{\"keys\": \"1\", \"terminal\": \"t1\"}'"),
+                ("the same, all in one object", "herdr-app do '{\"command\": \"terminal.send_key\", \"keys\": \"1\", \"terminal\": \"t2\"}'"),
+                ("JSON nobody can read", "herdr-app do \"{\\\"command\\\": \\\"terminal.send_key\\\", $REST}\""),
+                ("the app's key, no terminal", "herdr-app do terminal.send_key --keys 1"),
+                ("the app's paste", "herdr-app do terminal.paste"), ("its image paste", "herdr-app do terminal.paste_image"),
+                ("from a throwaway window", "HERDR_APP_HOME=/x/y herdr-app do terminal.send_key --keys 1 --terminal t1"),
+                ("the app's key from code", "python3 -c \"import subprocess; subprocess.run(['herdr-app','do','terminal.paste'])\""),
+                ("one string to os.system", "python3 -c \"import os; os.system('hc keys t4 2')\""),
+                ("one string to a shell", "python3 -c \"import subprocess; subprocess.run('sleep 1; hc keys t4 2', shell=True)\""),
+                ("a forced send in one string", "python3 -c \"import os; os.system('hc send t4 yes --force')\""),
+                ("Node", "node -e \"require('child_process').execSync('hc keys t4 2')\""),
+                ("Perl", "perl -e 'system(\"hc keys t4 2\")'"), ("Perl without brackets", "perl -e 'system \"hc keys t4 2\"'"),
+                ("the gateway's stop key", "python3 -c 'import herdr; herdr.interrupt(\"t4\")'"),
+                ("the gateway's key, imported by name", "python3 - <<'E'\nfrom herdr import keys\nkeys('t4', 'enter')\nE"),
+                ("the gateway as a module", "python3 -m herdr keys t1 enter"),
+                ("the gateway behind options", "python3 -u -B /x/bin/herdr.py keys t1 enter")):
             check(g.OPEN_THERE in said(command), "typing refused: " + name)
         for name, command in (
                 ("a working agent", "hc keys t3 ctrl+c"), ("an idle agent", "hc keys t4 enter"), ("a plain shell", "hc keys t6 up enter"),
@@ -229,10 +246,17 @@ def test_nothing_is_typed_where_a_question_is_open():
                 ("another machine, no dialog", "hc keys box/t8 enter"), ("the same inside hc exec", "hc exec --on box -- hc keys t8 enter"),
                 ("text that is --force", "hc send t1 -- --force"), ("the help", "hc keys --help"), ("a read", "hc read t1"),
                 ("watching only", "hc attach --observe t1"), ("a script that is no agent", "hc keys t11 enter"),
+                ("the app's key on an idle agent", "herdr-app do terminal.send_key --keys 1 --terminal t4"),
+                ("the app's copy", "herdr-app do terminal.copy"), ("the module, a read", "python3 -m herdr get t1 --json"),
+                ("a string that only reads", "python3 -c \"import os; os.system('hc read t1')\""),
                 ("a mention", "grep -n 'hc keys' notes.md"), ("a quoted mention", "echo 'press hc keys t1 enter'"),
                 ("a written file", "cat > notes.md <<'E'\nhc keys t1 enter\nE"),
                 ("Python that only edits such text", "python3 - <<'E'\np = open('x').read().replace('a', \"['hc', 'keys']\")\nE")):
             check(not said(command), "passes: " + name)
+        check(g.OPEN_THERE in said("until hc keys t1 2; do sleep 5; done", tool="Monitor"), "typing refused: a Monitor command")
+        check('"deny"' in said("herdr-app do space.select '{}'", words="carry on", tool="Monitor"), "his view: a Monitor command too")
+        check(g.OPEN_THERE in said("hc keys t1 2", tool="Monitor", guard=("/bin/bash", str(HERE / "bash-guards.sh"))),
+              "typing refused: the one Bash hook passes a Monitor command on")
         fake_calls = [c for c in fake.calls if c[:1] in (["keys"], ["send"], ["interrupt"], ["attach"])]
         check(not fake_calls, "the guard itself only reads")
         check(g.closed_to_keys("t4") is False, "open terminal reads as open")
