@@ -762,7 +762,7 @@ def _run(root, profile, started, marks, archives):
     return out
 
 
-def _send(waits, store, profile, name, hook, limit_s=db.ANSWER_S):
+def _send(waits, store, profile, name, hook):
     """(how many were new, the lines the database has now, "" or why some were refused)."""
     here = staying(waits, profile)
     going = [line for line in dict.fromkeys(waits) if row_of(line) and line not in here]
@@ -770,7 +770,7 @@ def _send(waits, store, profile, name, hook, limit_s=db.ANSWER_S):
 
     def add(some):
         rows = json.dumps([dict(id=made(line), line=line) for line in some], ensure_ascii=False)
-        return db.query(profile, hook, f"select to_json(config.record_add({db.literal(name)}, {db.literal(store)}, {db.literal(me())}, {db.literal(rows)}::jsonb));", limit_s)
+        return db.query(profile, hook, f"select to_json(config.record_add({db.literal(name)}, {db.literal(store)}, {db.literal(me())}, {db.literal(rows)}::jsonb));")
     for at in range(0, len(going), BATCH):
         some = going[at:at + BATCH]
         try:

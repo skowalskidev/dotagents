@@ -152,12 +152,12 @@ What was checked on which commit, and what was left open on purpose, is the thir
 2. `merge_record.py send --dry-run <folder>`: exit 0 means every line that may leave is there. The nightly job sends what is missing.
 
 - Every line stays in the file, so a merge judges the files of this machine and of each machine that answers exactly as it does without a database.
-- After that it reads what the database holds of the machines, at the same time and with the same 5 s. A FAIL there holds a merge the files let through. A PASS there carries none: the machine may hold a newer FAIL that never went out.
+- Only when all of that lets the merge through, a program of its own asks the database, for 3 s at most. A FAIL there holds the merge. A PASS there carries none: the machine may hold a newer FAIL that never went out.
 - Of another machine only a PASS or a FAIL counts, never a waiver. That goes for a second machine of the same name too, and a FAIL counts from a machine at rest.
 - A hold that stands on the database alone ends with a newer result recorded on the merging machine: the landing gate for its rows, `intent-ledger.sh gate` for a stage or tier row. The text names the one it needs.
 - A repository whose folder is not shared on the merging machine is judged by the files alone.
-- A result under another name than the folder's git origin (a renamed repository) is not sent, and stderr says so.
-- A check sends its line before it ends. When that fails, stderr says so, and the line goes out with the next check or in the night.
+- A result under another name than the folder's git origin (a renamed repository) is not sent; `record_sync.py on` names it.
+- A check starts the sending in the background and waits for nothing. What does not arrive goes out with the next check or in the night, and the nightly log names how many are missing.
 - Database away, or no login here: the merge names the database that gave no answer and goes by the files.
 - A line that was cut off, looks like a key, names other work or names no repository stays in the file alone and is counted aloud.
 

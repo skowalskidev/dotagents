@@ -292,7 +292,10 @@ def start_agent(prompt, folder, login=None):
 def work(dry=False, start=start_agent):
     """One line that says what this pass did."""
     waiting = []
-    for row in rows(status="open") or []:
+    there = rows(status="open")
+    if there is None:
+        waits("the database gave no answer")
+    for row in there or []:
         if row["attempt"] < TRIES:
             waiting.append(row)
         elif end(row, f"{TRIES} tries did not repair it", "dropped"):

@@ -170,6 +170,14 @@ class Sync(base.Real):
         archive = mock.patch.object(keep, "ARCHIVE", self.tmp / f"{self.id()}-archive")
         archive.start()
         self.addCleanup(archive.stop)
+
+        def at_once(repo):  # what bin/merge_record.py starts in the background
+            if why := mr.send(repo, 60).why:
+                print(why, file=sys.stderr)
+        for part in (mock.patch.object(mr, "send_later", side_effect=at_once),
+                     mock.patch.object(guard, "from_database", side_effect=lambda record, wanted, limit: mr.in_database(wanted, limit))):  # there a program of its own
+            part.start()
+            self.addCleanup(part.stop)
         for machine in ("one", "two"):
             root = self.tmp / f"{self.id()}-{machine}"
             (root / ".context").mkdir(parents=True)
@@ -1038,7 +1046,7 @@ class Sync(base.Real):
     def test_state_1_a_fail_that_never_reached_the_database_holds(self):
         self.passed_here()
         with self.away():
-            self.assertIn("not in the config database", self.result("one", "Money: missing", at="02:00:00"))
+            self.assertIn("no line", self.result("one", "Money: missing", at="02:00:00"))
         self.assertIn("Money: missing", self.merge("two")[0])
 
     def test_state_2_a_fail_from_a_folder_that_cannot_send_holds(self):
@@ -1068,17 +1076,17 @@ class Sync(base.Real):
         self.passed_here()
         self.result("one", "Money: missing", at="02:00:00")
         with self.away():
-            why = self.merge("two")[0]
-        self.assertIn("Money: missing", why)
-        self.assertIn("not read: the config database (Away: no line)", why)
+            self.assertIn("Money: missing", self.merge("two")[0])
 
     def test_state_5_a_name_that_becomes_another_profiles_word_holds_and_is_said(self):
         self.passed_here()
         real = rs.boundaries.names_other
         with mock.patch.object(rs.boundaries, "names_other", side_effect=lambda text, profile: self.repo() in text or real(text, profile)):
-            said = self.result("one", "Money: missing", at="02:00:00")
+            self.result("one", "Money: missing", at="02:00:00")
             self.assertIn("Money: missing", self.merge("two")[0])
-        self.assertIn("it never leaves", said)
+            with self.reading("one"), contextlib.redirect_stdout(io.StringIO()) as said:
+                mr.send_folder(self.sides["one"])
+        self.assertRegex(said.getvalue(), "[1-9][0-9]* stay in the file alone")
 
     def test_state_6_a_slow_database_takes_no_time_from_the_machines(self):
         self.moved("two")

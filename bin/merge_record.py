@@ -98,14 +98,7 @@ def add(row):
         row = {"terminal": os.environ.get("HC_TERMINAL_ID", ""), "session": os.environ.get("CLAUDE_CODE_SESSION_ID", ""), **row}
     orchestrator_log._append([row], str(path()))
     if row.get("source") in ("gate", "stages", "waiver") and "from" not in row:
-        try:
-            sent = send(row.get("repo") or "", 3)
-            why = f"{sent.why}. It is sent again with the next check and every night" if sent.why else \
-                "it looks like a key or names other work, so it never leaves" if row in sent.stay else renamed(row.get("repo") or "")
-        except (Exception, SystemExit) as exc:  # the line is written: whoever called must not hear that it is not
-            why = f"{type(exc).__name__}: {' '.join(str(exc).split())[:200]}"
-        if why:
-            print(f"merge_record: recorded on this machine, but not in the config database: {why}. A merge elsewhere sees it only by asking this machine", file=sys.stderr)
+        send_later(row.get("repo") or "")
     return row
 
 
@@ -137,12 +130,18 @@ def shared_by(repo):
     return out
 
 
-def renamed(repo):
-    """Why a result goes nowhere although the checkout it was made in is shared: it bears another name than the one the git origin gives."""
-    import monitoring_only
-    if shared_by(repo) or not shared_by(here := monitoring_only.origin_slug(os.getcwd()) or ""):
-        return ""
-    return f"it is about {repo}, which no shared folder holds, and this folder is {here}. If that is one repository under a new name, set the git origin to it"
+def send_later(repo):
+    """Starts the sending and waits for nothing: who records a result must not wait for a database. What does not arrive goes out with the next
+    result or in the night, which says how many are missing. A record that a test keeps elsewhere is never sent."""
+    try:
+        import config_db
+        usual = str(Path.home() / ".agents/state/orchestrator-log.jsonl")  # hooks/intent-ledger.sh gate names it too
+        if repo and os.environ.get("AGENT_ORCHESTRATOR_LOG", usual) == usual and (config_db.files() / "shared").exists():
+            import subprocess
+            subprocess.Popen([sys.executable, str(HERE / "merge_record.py"), "send", "--repo", repo], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+    except (Exception, SystemExit):  # the line is written: whoever called must not hear that it is not
+        pass
 
 
 def send(repo, limit_s, dry=False):
@@ -185,7 +184,7 @@ def send(repo, limit_s, dry=False):
         lacks = lacking() if go else []
         said.had, said.lacks = len(go) - len(lacks), len(lacks)
         if lacks and not dry:
-            said.why = rs._send(lacks, STORE, profile, name, login, until.left(limit_s) or 0.1)[2]
+            said.why = rs._send(lacks, STORE, profile, name, login)[2]
             said.lacks = len(lacking())
         said.why = said.why or (f"{said.lacks} lines are missing there" if said.lacks else "")
     except Exception as exc:  # the lines stand in the file, so nothing that breaks here may stop who wrote them
@@ -227,7 +226,7 @@ def in_database(wanted, limit=5):
     def read(repo):
         try:
             heads = [head[:7] for _, head in wanted[repo] if re.fullmatch(r"[0-9a-f]{7,40}", head)]
-            if not heads or not shared_by(repo) or not (where := database(repo)):
+            if not heads or not (where := database(repo)) or shared_by(repo) != {where[0]}:
                 return [], ""
             got = config_db.query(where[0], where[2], f"""select coalesce(json_agg(x), '[]') from (select r.machine, r.line from config.record r
                 where r.project = {config_db.literal(where[1])} and r.store = '{STORE}' and ({' or '.join(f"lower(r.line) like '%{head}%'" for head in heads)}) order by r.n) x;""", limit)
@@ -820,16 +819,20 @@ def main(argv=None):
         if name == "take":
             q.add_argument("--on", required=True)
     q = sub.add_parser("send")
-    q.add_argument("root")
+    q.add_argument("root", nargs="?", default=os.getcwd())
+    q.add_argument("--repo", default="", help="only this repository, without a word")
     q.add_argument("--dry-run", action="store_true")
-    q.set_defaults(does=lambda a: send_folder(a.root, a.dry_run))
+    q.set_defaults(does=lambda a: int(bool(send(a.repo, 60, a.dry_run).why)) if a.repo else send_folder(a.root, a.dry_run))
+    q = sub.add_parser("far")  # for the guard: {repository: [[number, commit]]}
+    q.add_argument("wanted", type=json.loads)
+    q.set_defaults(does=lambda a: print(json.dumps(dict(zip(("far", "away"), in_database(a.wanted))))))
     q = sub.add_parser("stages")
     for name in ("branch", "head", "status", "tier", "reason"):
         q.add_argument("--" + name, default="")
     q.add_argument("--root", default=os.getcwd())
     q.set_defaults(does=stages)
     a = p.parse_args(argv)
-    if a.cmd not in ("stages", "send") and not (re.fullmatch(r"[\w.-]+/[\w.-]+", a.repo) and re.fullmatch(r"[0-9a-f]{40}", a.head)):
+    if a.cmd not in ("stages", "send", "far") and not (re.fullmatch(r"[\w.-]+/[\w.-]+", a.repo) and re.fullmatch(r"[0-9a-f]{40}", a.head)):
         p.error("--repo is owner/name and --head the full commit")
     return a.does(a)
 

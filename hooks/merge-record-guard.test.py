@@ -60,6 +60,10 @@ class Case(unittest.TestCase):
         runs = patch.object(mr, "terminal_session", return_value="s1")  # no test asks a live terminal
         self.runs = runs.start()
         self.addCleanup(runs.stop)
+        self.ask = guard.from_database
+        base = patch.object(guard, "from_database", return_value=({}, {}))  # nor the database
+        self.asked = base.start()
+        self.addCleanup(base.stop)
 
     def tearDown(self):
         self.assertFalse((self.dir / "called").exists(), "a test reached gh or hc")
@@ -99,7 +103,7 @@ class TheDatabaseOnlyHolds(Case):
                     **({"waiver": {"by": "orchestrator"}} if kind == "WAIVED" else {}), **({"from": "far"} if foreign else {})}
         file = self.dir / "landing-gates.jsonl"
         with patch.object(mr, "elsewhere", side_effect=lambda *_: {}), patch.object(mr, "leave_note"), patch.object(mr, "leave_held"), \
-                patch.object(mr, "his_order") as order, patch.object(mr, "changed_files") as files, patch.object(mr, "in_database") as there:
+                patch.object(mr, "his_order") as order, patch.object(mr, "changed_files") as files, patch.object(guard, "from_database") as there:
             for n in range(400):
                 file.write_text("".join(json.dumps(row(n)) + "\n" for _ in range(dice.randint(0, 3))))
                 order.return_value = mr.SimpleNamespace(id=dice.choice(["", "", "o7"]), waits="", doubt="")
@@ -113,44 +117,51 @@ class TheDatabaseOnlyHolds(Case):
         self.assertGreater(min(passed, held_by_it), 20, "each way was tried")
 
     def far(self, *rows, source="gate", result="FAIL", **more):
-        return patch.object(mr, "in_database", return_value=({REPO: [{"at": "2026-12-25T02:00:00Z", "repo": REPO, "pr": 7, "head": H, "source": source, "result": result,
+        return patch.object(guard, "from_database", return_value=({REPO: [{"at": "2026-12-25T02:00:00Z", "repo": REPO, "pr": 7, "head": H, "source": source, "result": result,
                                                                     "rows": list(rows), "from": "far", **more}]}, {}))
 
-    def test_a_thread_that_cannot_start_holds_what_the_files_hold(self):
-        with patch("threading.Thread.start", side_effect=RuntimeError("can't start new thread")):
-            self.assertIn("has no check result", self.held())
-            self.gate("Money: missing")
-            self.assertIn("Money: missing", self.held())
-            self.assertIn("not read: the config database (RuntimeError: can't start new thread)", self.held())
+    def test_what_the_files_hold_goes_out_before_anybody_asks_it(self):
+        for prepare in (lambda: None, lambda: self.gate("Money: missing")):
+            prepare()
+            self.assertTrue(self.held())
+        self.gate(pr=8, head=H2, at="2026-12-25T03:00:00Z")
+        self.assertIn("Money: missing", self.held(f"{MERGE}; gh pr merge 8 -R {REPO} --match-head-commit {H2}"), "one of two is enough")
+        self.asked.assert_not_called()
 
-    def test_threads_for_one_reading_alone_go_to_the_machines(self):
-        self.gate("Money: missing")
-        with patch.object(mr, "in_database", return_value=({}, {})), patch.object(mr, "elsewhere", side_effect=[RuntimeError("can't start new thread"), {}]) as asked:
-            self.assertIn("Money: missing", self.held())
-        self.assertEqual(asked.call_count, 2)
+    def program(self, text):
+        """A bin/merge_record.py that answers so, asked by the real from_database()."""
+        file = self.dir / "answers.py"
+        file.write_text(text)
+        return patch.object(guard, "from_database", side_effect=lambda record, wanted, limit: self.ask(mr.SimpleNamespace(__file__=str(file)), wanted, min(limit, 1.5)))
 
-    def test_no_thread_for_the_other_machines_either_holds_and_names_them(self):
-        self.gate("Money: missing")
-        for database in (({}, {}), RuntimeError("x")):
-            with self.subTest(database=database), patch.object(mr, "in_database", side_effect=[database]), \
-                    patch.object(mr, "elsewhere", side_effect=RuntimeError("can't start new thread")):
-                self.assertIn("Money: missing", self.held())
-        with patch("threading.Thread.start", side_effect=RuntimeError("can't start new thread")), patch.object(mr, "machines", return_value={"far": ""}):
-            self.assertIn("the other machines (RuntimeError: can't start new thread)", self.held())
-
-    def test_beside_a_record_that_knows_no_database_the_files_decide(self):
-        self.gate("Money: missing")
-        with patch.object(mr, "in_database"), patch.object(mr, "with_far"), patch.object(mr, "DATABASE"):
-            del mr.in_database, mr.with_far, mr.DATABASE
-            self.assertIn("Money: missing", self.held())
-            self.gate(at="2026-12-25T03:00:00Z")
-            self.assertEqual(self.held(), "")
-
-    def test_a_row_of_the_database_nobody_can_judge_lets_no_other_merge_through(self):
+    def test_a_program_of_its_own_asks_and_ends_with_all_below_it(self):
         self.gate()
-        self.gate("Money: missing", pr=8, head=H2)
+        row = {"at": "2026-12-25T02:00:00Z", "repo": REPO, "pr": 7, "head": H, "source": "gate", "result": "FAIL", "rows": ["Money: missing"], "from": "far"}
+        with self.program(f"import json, sys\nassert sys.argv[1] == 'far' and json.loads(sys.argv[2]) == {{{REPO!r}: [['7', {H!r}]]}}\nprint({json.dumps(dict(far={REPO: [row]}, away={}))!r})"):
+            self.assertIn("Recorded on far", self.held())
+        mark = self.dir / "lives"
+        below = f"import time; time.sleep(3); open({str(mark)!r}, 'w')"
+        for text, why in ((f"import subprocess, sys\nsubprocess.run([sys.executable, '-c', {below!r}])", "TimeoutError: no answer in 1.5 s"), ("print('no json')", "JSONDecodeError"),
+                          ("raise SystemExit(1)", "KeyError"), ("print('[]')", "TypeError"), ('print(\'{"far": [], "away": {}}\')', "AttributeError")):
+            notes, began = [], time.monotonic()
+            with self.subTest(why), self.program(text):
+                self.assertEqual(guard.held(MERGE, str(self.dir), notes), [], "it goes by the files")
+                self.assertIn(f"not read: the config database ({why}", "".join(notes))
+                self.assertLess(time.monotonic() - began, 3)
+        time.sleep(2.5)
+        self.assertFalse(mark.exists(), "what it started ends too")
+
+    def test_the_last_moment_in_there_leaves_the_answer_of_the_files(self):
+        self.gate()
+        notes = []
+        with patch.object(guard, "from_database", side_effect=guard.Late("12 s")):
+            self.assertEqual(guard.held(MERGE, str(self.dir), notes), [])
+        self.assertIn("not read: the config database (Late: 12 s)", "".join(notes))
+
+    def test_a_row_of_it_nobody_can_judge_changes_nothing(self):
+        self.gate()
         with self.far("Money: far"), patch.object(mr, "with_far", side_effect=RuntimeError("x")):
-            self.assertIn("Money: missing", self.held(f"{MERGE}; gh pr merge 8 -R {REPO} --match-head-commit {H2}"))
+            self.assertEqual(self.held(), "")
 
     def test_the_text_names_the_program_that_ends_the_hold(self):
         self.gate()
@@ -184,25 +195,30 @@ class TheDatabaseOnlyHolds(Case):
             self.assertEqual((alert.count(row), open_.count(row)), (1, 1), row)
             self.assertIn(row, notes[0].split("Still open")[0])
 
-    def test_a_check_whose_copy_breaks_is_recorded_and_says_so(self):
-        with patch.object(mr, "shared_by", side_effect=RuntimeError("no git")), contextlib.redirect_stderr(io.StringIO()) as said:
-            self.gate()
-        self.assertEqual(self.held(), "")
-        self.assertIn("recorded on this machine, but not in the config database: RuntimeError: no git", said.getvalue())
-
-    def test_a_repository_under_a_new_name_is_said(self):
+    def test_a_check_starts_the_sending_and_waits_for_nothing(self):
         import config_db
-        import monitoring_only
-        import record_sync
-        owners = {"o/new": {"home"}}
-        with patch.object(mr, "shared_by", side_effect=lambda repo: owners.get(repo, set())), patch.object(monitoring_only, "origin_slug", return_value="o/new"), \
-                patch.object(mr, "database", return_value=("home", "o/new", "hook")), patch.object(record_sync, "known", return_value=("home", "o/new")), \
-                patch.object(config_db, "query", return_value={"takes": True, "there": []}), contextlib.redirect_stderr(io.StringIO()) as said, \
-                contextlib.redirect_stdout(io.StringIO()) as counted:
+        (self.dir / "shared").write_text("/x\n")
+        with patch.object(config_db, "files", return_value=self.dir), patch("subprocess.Popen") as started:
             self.gate()
-            mr.send_folder(self.dir)
-        self.assertIn("it is about o/shop, which no shared folder holds, and this folder is o/new", said.getvalue())
-        self.assertIn("lines about o/shop stay too", counted.getvalue())
+            started.assert_not_called()  # a record a test keeps elsewhere
+            with patch.dict(os.environ), patch.object(mr, "path", return_value=self.dir / "own.jsonl"):
+                del os.environ["AGENT_ORCHESTRATOR_LOG"]
+                with patch("orchestrator_log._append"):
+                    self.gate()
+                    self.assertEqual(started.call_args.args[0][1:], [str(ROOT / "bin/merge_record.py"), "send", "--repo", REPO])
+                    self.assertTrue(started.call_args.kwargs["start_new_session"])
+                    started.return_value.wait.assert_not_called()
+                    started.reset_mock()
+                    with patch.dict(os.environ, AGENT_ORCHESTRATOR_LOG=str(Path.home() / ".agents/state/orchestrator-log.jsonl")):
+                        self.stages("PASS", "light")  # as hooks/intent-ledger.sh gate calls it
+                    started.assert_called_once()
+                    started.side_effect = OSError("no room")
+                    self.gate()  # and says nothing: the line is written
+                    started.reset_mock()
+                    mr.add({"repo": REPO, "head": H, "source": "gate", "result": "FAIL", "from": "far"})
+                    (self.dir / "shared").unlink()
+                    self.gate()
+                    started.assert_not_called()
 
     def test_a_repository_without_a_shared_folder_asks_no_database(self):
         import config_db
@@ -210,13 +226,6 @@ class TheDatabaseOnlyHolds(Case):
         with patch.object(record_sync, "shared", return_value=[]), patch.object(mr, "database", return_value=("home", REPO, "hook")), patch.object(config_db, "query") as asked:
             self.assertEqual(mr.in_database({REPO: [("7", H)]}), ({}, {}))
         asked.assert_not_called()
-
-    def test_a_fault_in_reading_it_is_named_and_no_crash(self):
-        self.gate()
-        notes = []
-        with patch.object(mr, "in_database", side_effect=RuntimeError("x")):
-            self.assertEqual(guard.held(MERGE, str(self.dir), notes), [])
-        self.assertIn("not read: the config database (RuntimeError: x)", "".join(notes))
 
 
 class TheMergeReadsTheRecord(Case):

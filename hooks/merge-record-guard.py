@@ -7,8 +7,8 @@ of a branch into main, and the GraphQL merge and queue calls pass only when bin/
 a FAIL whose every open row was left open on purpose. Otherwise one short text names the open rows and the one command that
 records the result or the decision. The record is first completed with what the
 other machines hold for the commit (at most 5 s, never one he put to rest), beside a PASS here too; the newest result of all of
-them counts, and one that gave no answer is named. What the config database holds of machines that gave none is judged after that: it can
-hold a merge the files let through, and lets through none they hold. A FAIL there counts from a machine at rest too: nobody contacts it for that.
+them counts, and one that gave no answer is named. Only when all of that lets the merge through, a program of its own asks the config database what
+machines recorded that were not read here: that can hold the merge, and whatever breaks or takes too long there leaves the answer as it was.
 His own signed order for the pull request carries the merge past a missing or open record: one row `merge-note`, one line, and
 an open row for the area that runs the checks. Only changed files of money, access or data still hold it, with a seen failure or an
 open finding; missing evidence and the name of a row never do. An alert says so when there is no result at all, and when a walk or a
@@ -349,25 +349,11 @@ def held(command, cwd, notes=None, said=None):
     for one in asked if not broken else ():
         if not isinstance(one, str) and "/" in one[0] and not one[0].startswith("<"):
             look.setdefault(one[0], []).append((one[1] if one[1].isdecimal() else "", one[2]))  # the last run may have been on another machine
-    unread, far = everywhere(merge_record, look, until.left(5)) if look else ({}, {})
+    unread = merge_record.elsewhere(look, until.left(5)) if look else {}
     found = merge_record.rows() if look else found
-
     def judged(pair):
         merge, one = pair
-        if isinstance(one, str):
-            return one, None, None
-        late = unread.get(one[0], {})
-        first = verdict(merge, found, *one, late, until, broken)
-        if first[0] or not far.get(one[0]):
-            return first
-        try:
-            theirs = merge_record.about(far[one[0]], one[0], one[1] if one[1].isdecimal() else "", one[2])
-            more = merge_record.with_far(found, theirs)
-            new = [r for r in theirs if r in more and r not in found]
-            by = sorted({r["from"] for r in new if r["result"] == "FAIL"} or {r["from"] for r in new})
-            return both(first, verdict(merge, more, *one, late, until, broken, ", ".join(by))) if more else first
-        except (Exception, SystemExit) as exc:  # another merge of this command may be held, and a crash lets all of them through
-            return verdict(merge, found, *one, {**late, DATABASE: reason(exc)}, until, broken)
+        return (one, None, None) if isinstance(one, str) else verdict(merge, found, *one, unread.get(one[0], {}), until, broken)
     if len(todo) == 1:
         answers = [judged((todo[0], asked[0]))]
     else:  # each may read its changed files, so all at the same time
@@ -377,6 +363,8 @@ def held(command, cwd, notes=None, said=None):
             answers = list(pool.map(judged, zip(todo, asked)))
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
+    if look and not any(w for w, _, _ in answers):
+        answers = beside(merge_record, look, todo, asked, answers, unread, until, notes)
     why, carried_on, kept = [w for w, _, _ in answers if w], [c for _, c, _ in answers if c and "order" in c], [k for _, _, k in answers if k]
     notes += [f"#{c['pr']} passes by the record of this machine{merge_record.not_read(c['passed'])}" for _, c, _ in answers if c and "passed" in c]
     notes += [f"#{c['pr']} merges on his order {c['order']}. " + (f"ALERT: {c['alert'][:600]}. " if c["alert"] else "")
@@ -398,37 +386,44 @@ def held(command, cwd, notes=None, said=None):
 DATABASE = "the config database"
 
 
-def reason(exc):
-    return f"{type(exc).__name__}: {' '.join(str(exc).split())[:160]}"
+def beside(merge_record, look, todo, asked, answers, unread, until, notes):
+    """The answers once more with what the config database holds of other machines. Called only when the files let every merge of the command
+    through, so nothing that breaks or hangs in here can lose a hold (28 Dec 2026: read at the same time as the machines it did, three times)."""
+    try:
+        far, away = from_database(merge_record, look, until.left(3))
+        notes += [f"not read: {DATABASE} ({why})" for why in dict.fromkeys(away.values())]
+        found, out = merge_record.rows(), []
+        for merge, (repo, pr, head), first in zip(todo, asked, answers):
+            theirs = merge_record.about(far.get(repo, []), repo, pr if pr.isdecimal() else "", head)
+            more = merge_record.with_far(found, theirs)
+            new = [r for r in theirs if r in more and r not in found]
+            by = sorted({r["from"] for r in new if r["result"] == "FAIL"} or {r["from"] for r in new})
+            out.append(both(first, verdict(merge, more, repo, pr, head, unread.get(repo, {}), until, "", ", ".join(by))) if more else first)
+        return out
+    except (Exception, SystemExit, Late) as exc:
+        notes.append(f"not read: {DATABASE} ({type(exc).__name__}: {' '.join(str(exc).split())[-160:]})")
+        return answers
 
 
-def everywhere(merge_record, look, limit):
-    """(what elsewhere() gives, what the config database holds), side by side, each with the whole time. Whatever breaks on the way to the database
-    is named and goes no further: a crash here would let the merge through."""
-    pool = asked = None
-    try:
-        from concurrent.futures import ThreadPoolExecutor
-        pool = ThreadPoolExecutor(1)
-        asked = pool.submit(merge_record.in_database, look, limit)
-    except (Exception, SystemExit) as exc:
-        far, away = {}, dict.fromkeys(look, reason(exc))
-    try:
-        unread = merge_record.elsewhere(look, limit)
-    except RuntimeError as exc:
-        unread = {repo: {"the other machines": reason(exc)} for repo in look}
-        if asked:
-            pool.shutdown()  # not threads enough for both: the machines alone, as without a database
-            with contextlib.suppress(RuntimeError):
-                unread = merge_record.elsewhere(look, limit)
-    if asked:
+def from_database(merge_record, wanted, limit):
+    """What bin/merge_record.py in_database() gives, from a program of its own: git and psql below it end with it when the time is over."""
+    import subprocess
+    import tempfile
+    with tempfile.TemporaryFile() as out:  # no pipe: a program below that lives on would keep it open
+        child = subprocess.Popen([sys.executable, merge_record.__file__, "far", json.dumps(wanted)],
+                                 stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL, start_new_session=True)
         try:
-            far, away = asked.result(limit + 1)
-        except (Exception, SystemExit) as exc:
-            far, away = {}, dict.fromkeys(look, reason(exc))
-        pool.shutdown(wait=False, cancel_futures=True)
-    for repo, why in away.items():
-        unread.setdefault(repo, {})[DATABASE] = why
-    return unread, far
+            child.wait(limit)
+        except BaseException as exc:
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                os.killpg(child.pid, signal.SIGKILL)
+                child.wait(0.2)
+            if isinstance(exc, subprocess.TimeoutExpired):
+                raise TimeoutError(f"no answer in {limit:.1f} s") from None
+            raise
+        out.seek(0)
+        got = json.loads(out.read() or "{}")
+    return got["far"], got["away"]
 
 
 def left_behind(merge_record, repo, pr, head, names):
