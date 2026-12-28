@@ -3091,6 +3091,28 @@ def test_the_order_of_several_pull_requests(dl):
     check([n for n, *_ in dl.explicit_orders("merge #7 after #6 and #5")] == ["7"], "what a merge waits for became an order")
 
 
+def test_a_stop_holds_the_merge_the_agent_said_it_is_doing(dl):
+    """29 Dec 2026: the agent said "Merging #7 now" with no order in the ledger, he typed "stop", and nothing refused the merge."""
+    for word in ("stop", "hold it", "wait", "don't merge it", "cancel that"):
+        for reply in ("The checks passed. Merging #7 now.", "I'm going to merge #7 (banner).",
+                      "Merging [#7](https://github.com/example/tooling/pull/7) next."):
+            with stop_chat(dl) as (root, say, live, asked, told):
+                say(word, reply)
+                check(dl.his_stop([root], "example/tooling", "7"), f"{word!r} after {reply!r} held nothing")
+                check(not dl.his_stop([root], "example/tooling", "8"), f"{word!r} held a pull request the reply never named")
+                check(told()[:1] and "#7" in told()[0], f"{word!r}: the chat was not told: {told()}")
+                say("go")
+                check(not dl.his_stop([root], "example/tooling", "7"), f"go did not lift {word!r} after {reply!r}")
+    for reply in ("I merged #7 an hour ago.", "#7 waits for review. The animation is next."):
+        with stop_chat(dl) as (root, say, live, asked, told):
+            say("stop", reply)
+            check(not dl.his_stop([root], "example/tooling", "7"), f"stop held a pull request after {reply!r}")
+    with stop_chat(dl) as (root, say, live, asked, told):
+        say("merge #731")
+        say("stop", "Merging #7 now.")
+        check(all(dl.his_stop([root], "example/tooling", n) for n in ("7", "731")), "the announced merge or his order was left free")
+
+
 def main() -> int:
     env = setup()
     sys.path.insert(0, str(ROOT / "bin"))
@@ -3382,6 +3404,7 @@ def main() -> int:
     test_it_with_no_pr_binds_only_to_the_one_merge_just_asked(dl)
     test_a_stop_word_that_names_nothing_holds_without_a_question(dl)
     test_every_standing_hold_of_his_stops_the_merge(dl)
+    test_a_stop_holds_the_merge_the_agent_said_it_is_doing(dl)
     standing_cases(dl)
     standing_relay_cases(dl)
     print(f"decision_ledger: {'FAIL (%d failures)' % len(FAILURES) if FAILURES else 'PASS (0 failures)'}")

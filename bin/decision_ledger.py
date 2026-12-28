@@ -931,6 +931,10 @@ def finite_veto_covers(control, order):
     """Scope of a signed numbered, order-specific or global finite hold/cancellation."""
     covers = set(control.get("supersedes") or [])
     target = control.get("pr")
+    if control.get("elsewhere") and str(order.get("repo") or "").casefold() != control["repo"]:
+        target = ""  # another repository's number: it covers only an order that names that repository
+        if not covers:
+            return False
     return ("all" in covers or order.get("id") in covers or
             (target and (target == order.get("pr") or target in order.get("carried_from", []))) or
             (not target and not covers and not control.get("target_text")))
@@ -2030,10 +2034,37 @@ def stop_notes(root: Path, session: str) -> list:
     return [e for e in rows if e.get("t") == "stop-note" and e.get("session") == session and e.get("id") not in shown]
 
 
+# The agent's own line that a merge is under way: "Merging #7 now". It needs no order of his to be true.
+ANNOUNCES = re.compile(r"\b(?:merging|(?:i'll|i will|i'm going to|i am going to|about to|going to)\s+(?:now\s+)?(?:auto[- ]?)?merge)\b", re.I)
+
+
+def announced_merges(reply) -> dict:
+    """{number: the sentence} for each pull request a sentence of the reply says it is merging."""
+    out = {}
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", str(reply).translate(_typed().APOSTROPHES)):
+        if ANNOUNCES.search(sentence):
+            out.update({n: out.get(n, sentence) for n in _HOLD_PR.findall(sentence)})
+    return out
+
+
+def link_repos(root: Path, number: str, *texts) -> list:
+    """The repository fields of a hold on this number: one row for each repository the first text that links it names, {} with no
+    link. `elsewhere` marks another repository than this project's: its number is not this project's number."""
+    for text in texts:
+        found = sorted({(a or b).casefold() for a, b in re.findall(
+            rf"github\.com/([\w.-]+/[\w.-]+)/pull/{number}\b|(?<![\w/.-])([\w.-]+/[\w.-]+)#{number}\b", text)})
+        if found:
+            import monitoring_only
+            home = monitoring_only.origin_slug(root).casefold()
+            return [{"repo": repo, **({} if repo == home else {"elsewhere": True})} for repo in found]
+    return [{}]
+
+
 def apply_stop(root: Path, session: str, prompt: str, reply: str, every=False, mark=None) -> bool:
     """Hold what his bare stop word means, with no model step. `every`: all his pending and queued orders and every other merge
     of the project. Else his newest order in this chat, every order the last reply names (several from one message count
-    together) and any order that names no PR yet, and False when there is none."""
+    together), any order that names no PR yet and each pull request the reply says it is merging, order or none; False when there
+    is nothing of these."""
     words = " ".join(prompt.split())
     orders = [d for d in replay(root).values() if d.get("action") == "merge" and d.get("kind") != "standing"
               and d["status"] in ("pending", "queued", "executed")]
@@ -2048,7 +2079,9 @@ def apply_stop(root: Path, session: str, prompt: str, reply: str, every=False, m
                     d.get("ts") == newest.get("ts")  # one message's orders; a quote with no number ("yes") joins none
                     or d["quote"] == newest["quote"] and re.search(r"\d", d["quote"])))]
         held += [d for d in open_ if d.get("session") == session and not d["pr"]]
-    if not held and not every:  # nothing left to hold: say so when the one he means is merged
+    done = {d["pr"] for d in orders if d["status"] == "executed"} - {d["pr"] for d in open_}
+    said = {} if every else {n: line for n, line in announced_merges(reply).items() if n not in done}
+    if not held and not said and not every:  # nothing left to hold: say so when the one he means is merged
         if any(d.get("stopped") and d.get("stopped_in") == session for d in replay(root).values()):
             return True  # held already
         last = next((d for d in reversed(mine) if d["pr"]), None)
@@ -2064,6 +2097,14 @@ def apply_stop(root: Path, session: str, prompt: str, reply: str, every=False, m
                       "stop": stop, "target": number, "target_text": "", "exclude": [], "condition": "until the developer says so",
                       "quote": words, "supersedes": [d["id"] for d in same], "open_before": [], "head": "",
                       "repo": repo_of(root, same[-1]), **(mark or {})})
+    for number, sentence in said.items():
+        if number in numbers:
+            continue
+        numbers.append(number)
+        for where in link_repos(root, number, sentence):
+            append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": session, "action": "hold", "kind": "bare-stop",
+                          "stop": stop, "target": number, "target_text": "", "exclude": [], "condition": "until the developer says so",
+                          "quote": words, "supersedes": [], "open_before": [], "head": "", **where, **(mark or {})})
     if every:  # no number: it covers each order, those with no PR yet included, and every merge the guard is asked about
         append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": session, "action": "hold", "kind": "bare-stop",
                       "stop": stop, "every": True, "target": "", "target_text": "", "exclude": [],
