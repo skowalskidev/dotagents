@@ -196,6 +196,12 @@ with unittest.mock.patch.dict(os.environ, PATH=str(slow) + ':' + os.environ['PAT
     for where in (repo, repo / 'src', trees[3]):
         check(b.origin(where) == 'https://example.test/other/shop.git', f'git gives no answer in time: {where.name} lost its origin, and with it its profile')
     check(b.origin(HOME) == '', 'no repository has no origin, also without git')
+    inner, kept = repo / 'inner', Path(HOME) / 'kept-elsewhere'  # as a submodule: its git folder lies elsewhere, and another repository is around it
+    inner.mkdir()
+    kept.mkdir()
+    (inner / '.git').write_text(f'gitdir: {kept}\n')
+    (kept / 'config').write_text('[remote "origin"]\n\turl = https://example.test/inner/part.git\n')
+    check(b.origin(inner) == 'https://example.test/inner/part.git', f'a repository inside another took the origin around it: {b.origin(inner)}')
 
 if FAILS:
     print('boundaries.test: FAIL\n  ' + '\n  '.join(FAILS))

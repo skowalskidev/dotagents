@@ -151,7 +151,10 @@ def _written_origin(folder):
     """The origin as the git config file says it, for when git gives no answer in time: no origin means the owner's profile, so on a busy
     machine a work checkout would count as a personal one, and its rows would go to that database."""
     try:
-        git = next(shared[0] if shared else at for at in (folder, *folder.parents) if (shared := _shared_config(at)) or (at / 'HEAD').is_file())
+        # The first folder with a .git decides, as for git itself: a submodule never takes the origin of the repository around it.
+        at = next(at for at in (folder, *folder.parents) if (at / '.git').exists() or (at / 'HEAD').is_file())
+        shared, link = _shared_config(at), at / '.git'
+        git = shared[0] if shared else at / link.read_text().partition('gitdir:')[2].strip() if link.is_file() else at
         text = (git / 'config').read_text()
     except (StopIteration, OSError, ValueError):
         return ''
