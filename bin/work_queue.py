@@ -458,10 +458,22 @@ def tell_machines():
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def held_first_line(hold, ts):
+    """The first items a machine's hold file names, '' without any: what a machine knows of an order written elsewhere."""
+    items = (hold or {}).get('first') or ()
+    if not items or (hold.get('first_until') or 0) <= ts:
+        return ''
+    return 'no order written here; the hold file%s puts first until %s: %s' % (
+        ' sent from %s' % hold['first_from'] if hold.get('first_from') else '',
+        time.strftime('%d %b %H:%M %z', time.localtime(hold['first_until'])),
+        ', '.join('#%s (%s)' % (x['pr'], x.get('why') or 'the written order') for x in items))
+
+
 def cmd_order(args):
     import monitoring_only
     if not args.prs and not args.clear:
-        print(order_line(lead_order()) or 'no written order; the computed value decides')
+        print(order_line(lead_order()) or held_first_line(alloc.read_hold(), now_ts())
+              or 'no written order; the computed value decides')
         return 0
     if os.environ.get('AGENT_DELEGATED_WORKER') == '1':
         import agent_roles

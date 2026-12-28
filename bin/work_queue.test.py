@@ -3883,6 +3883,22 @@ class ValueAndCap(unittest.TestCase):
             self.assertEqual(wq.main(['order', '--clear']), 0)
         self.assertEqual(wq.lead_order(self.ts), {})
 
+    def test_a_machine_the_order_was_not_written_on_names_what_goes_first_there(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            hold = Path(tmp) / 'heavy-hold.json'
+            items = [dict(pr='501', why='the written order'), dict(pr='502', why='expects +6 buyers a week')]
+
+            def said(until):
+                hold.write_text(json.dumps(dict(first=items, first_until=until, first_from='lead')))
+                with patch.dict(os.environ, AGENT_HEAVY_HOLD_FILE=str(hold)), patch('sys.stdout', io.StringIO()) as out:
+                    self.assertEqual(wq.main(['order']), 0)
+                return out.getvalue()
+
+            line = said(wq.now_ts() + 3600)
+            for words in ('sent from lead', '#501 (the written order)', '#502 (expects +6 buyers a week)'):
+                self.assertIn(words, line)
+            self.assertIn('no written order; the computed value decides', said(wq.now_ts() - 1))
+
     def test_every_reader_uses_the_one_order(self):
         self.pr(501, effect=-40)
         rows = [self.job('tidy', at=1), self.job('finish-501', priority='low', at=self.ts)]

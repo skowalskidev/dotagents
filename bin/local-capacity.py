@@ -3588,7 +3588,7 @@ def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=
                 if HOST_REFUSAL.search(str(exc)):  # waiting behind another run is the queue at work, not the machine saying no
                     metrics["refused"] = metrics.get("refused", 0) + time.monotonic() - asked
         try:
-            telemetry(root, event="result", owner=owner, result=code, **run_estimate(root, command), **(why or {}),
+            telemetry(root, event="result", owner=owner, result=code, **run_estimate(root, command, owner), **(why or {}),
                       lease_lost=int(metrics.get("lost", False)), wait_seconds=round(metrics.get("wait", 0), 3), refused_seconds=round(metrics.get("refused", 0), 3),
                       hold_seconds=round(time.monotonic() - metrics["start"], 3) if "start" in metrics else 0)
         except GateError:
@@ -3608,14 +3608,19 @@ def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=
         let_go(metrics.get("token"))  # only after the cleanup: a lock freed earlier would let another reader take the lease
 
 
-def run_estimate(root, command):
+def step_words(command, owner):
+    """What names a heavy step's item besides the folder it starts in (machine_allocator.item_place)."""
+    return {"command": command or (), "who": (os.environ.get("HC_TERMINAL_ID"), owner)}
+
+
+def run_estimate(root, command, owner=None):
     """The step's kind and what this machine's past runs of it said it would take; the row itself is the next lesson
     (bin/finish_time.py). An unreadable past leaves the row without them."""
     try:
         import finish_time
         expected = finish_time.expected_run(command, root / "telemetry.jsonl")
         import machine_allocator
-        place = machine_allocator.item_place(machine_allocator.read_hold(), os.getcwd())[0]
+        place = machine_allocator.item_place(machine_allocator.read_hold(), os.getcwd(), **step_words(command, owner))[0]
         return dict({"kind": finish_time.kind_of(command)}, **({"expected_seconds": expected} if expected else {}),
                     **({"place": place} if place is not None else {}))
     except Exception:  # noqa: BLE001 - an estimate never costs the run its row
@@ -3659,11 +3664,11 @@ def print_stacks(leases):
         print("dev stacks: %s" % exc)
 
 
-def first_step():
+def first_step(command=(), owner=None):
     """Marks this machine as used by the first item while its step waits or runs (machine_allocator.first_step)."""
     try:
         import machine_allocator
-        return machine_allocator.first_step(os.getcwd())
+        return machine_allocator.first_step(os.getcwd(), **step_words(command, owner))
     except Exception:  # noqa: BLE001 - the mark is a hint, never a gate
         return nullcontext()
 
@@ -3681,8 +3686,8 @@ def misplaced(args):
     try:
         import finish_time
         import machine_allocator
-        if finish_time.only_shows(args.command, os.getcwd()) and (
-                machine_allocator.item_place(machine_allocator.read_hold(), os.getcwd())[1] or {}).get("ordered"):
+        if finish_time.only_shows(args.command, os.getcwd()) and (machine_allocator.item_place(
+                machine_allocator.read_hold(), os.getcwd(), **step_words(args.command, args.owner))[1] or {}).get("ordered"):
             return "shown", ("Simon ordered this merge, so its film and pictures are waived: go on with the next step to live. Is this the "
                              "proof of money, access, the way to pay or a small screen? Pass --here \"<which>\"")
     except Exception:  # noqa: BLE001 - an unreadable order keeps the step
@@ -3696,7 +3701,7 @@ def misplaced(args):
             "diagnose>\". The one build a phone check needs for a head passes with --here \"phone check of <head sha>\"" % route) if route else None
 
 
-def heavy_hold_wait(priority, command, gap=None):
+def heavy_hold_wait(priority, command, owner=None, gap=None):
     """Before admission: wait while the orchestrator's heavy-step hold on this machine applies to this step's
     priority (machine_allocator.py hold-wait: a cooperative wait with a wait beacon, nothing running is stopped).
     0 to go on, BUSY after the hold's max wait. A missing allocator or hold file means go."""
@@ -3708,7 +3713,7 @@ def heavy_hold_wait(priority, command, gap=None):
     if not hold:
         return 0
     level, source = machine_allocator.step_priority(priority, hold, os.getcwd(), os.environ.get("HC_TERMINAL_ID"),
-                                                    os.environ)
+                                                    os.environ, command, owner)
     words = [c for c in command or () if c != "--"]
     what = "heavy step: " + (os.path.basename(words[0]) if words else "command")
     code, reason = machine_allocator.hold_wait(level, what, **({"gap": gap} if gap else {}))
@@ -3926,10 +3931,10 @@ def main(argv=None):
             if refused:
                 telemetry(root, event="refused", owner=args.owner, result=2, reason=refused[0])
                 raise GateError(refused[1])
-            held = heavy_hold_wait(args.priority, args.command, **({"gap": 3600} if args.long else {}))
+            held = heavy_hold_wait(args.priority, args.command, args.owner, **({"gap": 3600} if args.long else {}))
             if held:
                 return held
-            with first_step():
+            with first_step(args.command, args.owner):
                 return run_command(root, args.owner, args.simulator, args.command, args.max_min * 60,
                                    args.wait_min * 60, args.pause_safe, args.resource,
                                    {k: v[:200] for k, v in (("here", args.here), ("long", args.long)) if v})

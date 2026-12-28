@@ -4668,7 +4668,7 @@ class MisplacedTests(unittest.TestCase):
                 self.assertEqual(ran("--", "npm", "test")[0], 0, "an unreadable workflow stopped a step")
             import machine_allocator
             film = ("--", "python3", "x/pr-evidence.py", "compare", "--out", "a.mp4")
-            with mock.patch.object(machine_allocator, "read_hold", lambda: {}), mock.patch.object(machine_allocator, "item_place", lambda hold, cwd: (1, item)):
+            with mock.patch.object(machine_allocator, "read_hold", lambda: {}), mock.patch.object(machine_allocator, "item_place", lambda hold, cwd, **words: (1, item)):
                 item = {"pr": "7", "ordered": True}
                 self.assertIn("are waived", ran(*film)[1])
                 for argv in (("--here", "small screen", *film), ("--", "npx", "playwright", "test", "record.ts"), ("--", "node", "walk.mjs")):
