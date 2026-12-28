@@ -792,6 +792,7 @@ def only_idioms(order):
 
 
 ASKED_IF = re.compile(r"\b((?:check|see|ask|tell (?:me|us|them)|know|look|find out|test|verify)\s+)if\b", re.I)  # behind the merge: another act
+SAYS_IF = re.compile(r"\b(?:if|unless|make sure|as long as|provided)\b", re.I)
 MERGE_TAIL = re.compile(r"[\s,]*\b(?:(?:and|if so|then|so|please)\b[\s,]*)*(?:auto[- ]?)?merge\b.*$", re.I)
 
 
@@ -1490,6 +1491,9 @@ def sync(root: Path, dry: bool = False) -> list:
                     if dry or lost_machine.tell(owner, message):
                         out.append(f"told {owner} {action} #{pr}")
                         told[pr], workers[pr] = d["id"], owner
+                        if not (dry or typed_hold):  # read apart from `waits`: a word that holds an if and went out as a plain order
+                            import orchestrator_log
+                            orchestrator_log.signal("merge-word-told", conditional=int(bool(waits)), as_plain=int(not waits and bool(SAYS_IF.search(str(d.get("quote") or "")))))
                         if action == "merge":
                             withdrawn.pop(pr, None)
         if not dry:

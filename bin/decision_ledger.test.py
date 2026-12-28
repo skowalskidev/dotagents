@@ -52,6 +52,7 @@ def setup() -> dict:
            "DECISION_LEDGER_HOME": str(TMP / "state"), "AGENT_QUIET_CONTEXT_STATE":str(TMP/"digest"), "CLAUDE_PROJECT_DIR": str(PROJECT)}
     env.update(AGENT_SENDS_STORE=str(TMP / "sends.jsonl"), AGENT_MACHINE_REGISTRY=str(TMP / "no-machines.json"))
     env.pop("AGENT_DELEGATED_WORKER", None)
+    os.environ["AGENT_ORCHESTRATOR_LOG"] = env["AGENT_ORCHESTRATOR_LOG"] = str(TMP / "orchestrator-log.jsonl")  # never this machine's own
     for ambient in (env, os.environ):  # a run started by a headless chat must still play his chat
         ambient.pop("CLAUDE_CODE_ENTRYPOINT", None)
     os.environ.update({k: v for k, v in env.items() if k.startswith(("CLAUDE_", "DECISION_", "AGENT_SENDS", "AGENT_MACHINE_REG"))})
@@ -1782,8 +1783,10 @@ def test_a_merge_word_with_a_condition_is_stored_with_it_and_told_as_conditional
                 patch("lost_machine.tell") as tell, patch.object(obligations, "_pr_facts", return_value={}):
             [d] = [d for d in dl.replay(root).values() if d["action"] == "merge"]
             words = d["condition_text"]
-            dl.sync(root)
+            with patch("orchestrator_log.signal") as signal:
+                dl.sync(root)
             told = tell.call_args.args[1]
+            check([(c.args[0], c.kwargs) for c in signal.call_args_list] == [("merge-word-told", {"conditional": 1, "as_plain": 0})], f"counted as {signal.call_args_list}")
             check("conditional, prove first: " + words in told and "no leave to merge" in told and "ordered" not in told, f"the lead was told: {told}")
             token = dl.forward(root, d["id"], "owner/repo")
             check(token["condition_text"] == words and words in dl.order_waits(token, {}), "the condition did not travel with the order")
