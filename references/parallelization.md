@@ -1568,6 +1568,8 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   worker alive past its dispatcher's turn. Name the launcher, never bare `claude`: `claude` is a shell
   function, and `hc run` would exec the binary without the machine settings or the own-repo folder trust
   (`agent_runtime.py trust_own_claude_project`).
+- **DO leave the provider out of every brief and pass `--provider` only with `--his-words`:** the balance picks it and the launch
+  records `provider_why`. TEST: `worker_launch.test.py` starts a brief's bare `Provider: claude` line on the first of the order.
 - **DO keep workers from waiting unseen on a permission prompt.** Agents never answer a prompt or widen a
   permission themselves: that is Simon's own action.
   - **Detect:** a worker started as a child blocks with a parent note (`hc wait --children any`, or the

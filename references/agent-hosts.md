@@ -85,7 +85,8 @@ the cross-provider judges (`references/research.md` § Independent judges) keep 
 TEST: `bin/agent_setup.test.py` and `bin/worker_launch.test.py` (an anthropic-first order starts
 `claude-launch.py` and never Codex when Claude starts); `agent_setup.py`'s `worker_provider_order()` prints
 `anthropic` first on each machine.
-DO honour a brief that names one provider: "Codex only", "Claude only" or a `Provider: openai` line starts
+DO honour a brief that names one provider only inside a quote of words Simon typed, and DON'T write one into a brief
+otherwise: "Codex only", "Claude only" or a `Provider: openai` line there starts
 that provider alone, with no fallback, whatever `workerProviderOrder` or the chat says (`worker_launch.py
 named_provider`). The order itself comes from `bin/subscription_balance.py apply`. TEST:
 `bin/worker_launch.test.py` named-provider cases (the fix for "Codex only" briefs started on Claude, 2026-12-11).

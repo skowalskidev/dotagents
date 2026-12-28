@@ -308,12 +308,30 @@ def test_remote_checkpoint_preserves_existing_checkout_and_owned_retry():
         check(prepare().returncode!=0 and note.exists(),'another owner target was overwritten or deleted')
 
 
+def test_a_moved_worker_keeps_its_provider_through_the_launcher_not_the_brief():
+    ran = []
+    def fake(cmd, **kw):
+        ran.append(cmd)
+        return SimpleNamespace(returncode=0, stdout=json.dumps({'address': 'box/t9', 'provider': 'openai'}), stderr='')
+    with tempfile.TemporaryDirectory() as tmp, patch.object(m, 'terminals', return_value=[]), patch.object(m, 'machine_of', return_value=''), \
+            patch.object(m, 'brief', return_value='Resume the work.'), patch.object(m.subprocess, 'run', side_effect=fake), \
+            patch.dict(os.environ, SUBSCRIPTION_SWITCH_LAUNCH=''):
+        import worker_launch
+        with patch.object(worker_launch, 'receipt_path', return_value=Path(tmp) / 'none.json'):
+            (Path(tmp) / 'none.json').write_text('{}')
+            got = m.launch({'address': 't1', 'name': 'w'}, {}, str(Path(tmp) / '.context' / 'resume.md'), 'openai', False, False, 'box')
+    cmd = ran[-1]
+    check(got == 'box/t9' and cmd[cmd.index('--required-provider') + 1] == 'openai' and cmd[-1] == 'Resume the work.',
+          'a moved worker is bound by its brief text: %s' % cmd)
+
+
 if __name__ == '__main__':
     for fn in (test_sleep_move_excludes_only_its_native_owner, test_workers_move_one_at_a_time,
                test_a_failed_fleet_read_keeps_the_pending_switch, test_orchestrator_moves_with_flag, test_no_pickup_or_no_ack_keeps_old_agent,
                test_memory_rebalance_uses_shared_migration_and_remote_pickup,test_tonight_rebalance_pressure_and_pins,
                test_pressure_rebalance_without_cost_admission_stays,
-               test_remote_checkpoint_preserves_existing_checkout_and_owned_retry):
+               test_remote_checkpoint_preserves_existing_checkout_and_owned_retry,
+               test_a_moved_worker_keeps_its_provider_through_the_launcher_not_the_brief):
         fn()
     print('subscription_switch.test.py: %s' % ('FAIL (%d)' % len(FAILURES) if FAILURES else 'ok'))
     sys.exit(1 if FAILURES else 0)

@@ -8,7 +8,8 @@ Native tools and home-machine config infer macOS; --needs overrides inference. E
 against placement too; a different pick needs a platform or boundary reason and still passes every hard filter.
 
 The order is agent_setup.worker_provider_order() (identity overlay `workerProviderOrder`, e.g. ["openai",
-"anthropic"]); with none, the chat's own provider. Each provider starts through its launcher (codex-launch.py,
+"anthropic"], written by the balance); with none, the chat's own provider. Only a program that continues a session, a
+role one provider does and Simon's own typed words name another (choose()); a line in a brief does not. Each provider starts through its launcher (codex-launch.py,
 claude-launch.py) with `hc run --bg --outlive-parent`, so the worker gets the same Team row, role mark, hc
 send/read/wait and learning-before-cleanup as any other. A start counts once `hc ls` shows the terminal with
 that provider's agent kind within --wait seconds; otherwise the terminal is closed and the next provider is
@@ -353,7 +354,7 @@ def place_worker_once(args, boundary):
         if getattr(args, 'job', None):
             task['size'] = args.job
         unavailable = []
-        for provider in ([args.required_provider] if getattr(args,'required_provider',None) else order(args.brief)):
+        for provider in provider_choice(args):
             task['agent'] = AGENT_KIND[provider]
             result = machine_allocator.place(machines, loads, task, held=machine_allocator._held(now_ts), queue_row=constraints)
             if result['placements']:
@@ -403,8 +404,9 @@ def place_worker_once(args, boundary):
             why or f'no registered {needs} machine')
 
 
-# A brief that names one provider ("Codex only", "Claude only", "Provider: openai") is that provider, with no
-# fallback, whatever the standing order (2026-12-11: briefs saying "Codex only" started Mac helpers on Claude).
+# Which subscription runs a worker is the balance's answer. A brief line that names one ("Codex only", "Provider: claude")
+# counts only inside a quote of his that he really typed: 28 Dec 2026, every launch of a day ran on Claude while Codex,
+# first in the order, stood idle, because each lead had written its own provider into its briefs.
 ONLY_RE = {
     'openai': re.compile(r"\b(?:codex|openai|gpt)[ -]only\b|\bonly (?:on )?(?:codex|openai)\b|^\s*provider:\s*(?:openai|codex)\b",
                          re.I | re.M),
@@ -419,10 +421,17 @@ def named_provider(brief):
     return hits[0] if len(hits) == 1 else None
 
 
-def order(brief=''):
-    named = named_provider(brief)
-    if named:
-        return [named]
+NAMES_RE = {'openai': re.compile(r'\b(?:codex|openai|gpt|chatgpt)\b', re.I),
+            'anthropic': re.compile(r'\b(?:claude|anthropic)\b', re.I)}
+# Why a start has one provider. A queue row keeps a provider only with one of these beside it (row_pin).
+HIS_WORDS = 'his words'
+ROLE_NEEDS = 'the role needs it'
+CONTINUES = 'it continues a session on that provider'
+PROGRAM = 'a program continues work bound to it'
+
+
+def order():
+    """The standing order of the balance, else the chat's own provider."""
     listed = agent_setup.worker_provider_order()
     if listed:
         return listed
@@ -430,6 +439,96 @@ def order(brief=''):
         return [agent_setup.current_provider() or 'anthropic']
     except ValueError:
         return ['anthropic']
+
+
+def typed_by_him(words):
+    """Whether he typed these words in the last day. Words that are not found, or not read in time, are not his."""
+    import decision_owner
+    try:
+        return bool(decision_owner.within(decision_owner.SEARCH_S, lambda: decision_owner.typed_by_him(words)))
+    except (Exception, SystemExit):  # noqa: BLE001 - the balance decides then; a launch never stops for this
+        return False
+
+
+def quoted_provider(text):
+    """The one provider that a quote of his in the text names, or None. A quote he never typed counts for nothing."""
+    import decision_owner
+    found = [next(filter(None, m.groups())) for m in decision_owner.QUOTE.finditer(text)]
+    found += [re.sub(r'(?m)^[ \t]*>[ \t]?|`', '', m[0]) for m in decision_owner.LINES.finditer(text)]
+    said = {provider for words in found if (provider := named_provider(words)) and typed_by_him(words)}
+    return said.pop() if len(said) == 1 else None
+
+
+def role_provider(role):
+    """The one provider a role can run on: the design tier is Claude's alone (agent_setup.resolve_tier)."""
+    setting = agent_setup.model_policy()['roles'].get(role or '')
+    return 'anthropic' if setting and setting['tier'] == 'design' else None
+
+
+def balance_why(provider):
+    """'first in the balance: 3% used', without the figure when no meter says it."""
+    try:
+        import subscription_balance
+        used = subscription_balance.used_percent(provider)
+    except Exception:  # noqa: BLE001 - the figure is a word in a record, never a reason to stop a start
+        used = None
+    return 'first in the balance' + ('' if used is None else ': %d%% used' % used)
+
+
+def choose(brief='', required=None, required_why='', role=None, provider=None, his_words=''):
+    """The one owner of which subscriptions a start tries, in order, and why: (providers, why, unused). In this order:
+    what a program requires, what the role needs, what he typed (--his-words with --provider, or a quote in the brief),
+    else the balance. unused: why a provider that was asked for does not count, or ''."""
+    if required:
+        return [required], required_why or PROGRAM, ''
+    if role_provider(role):
+        return [role_provider(role)], ROLE_NEEDS, ''
+    task = agent_setup.worker_task_text(task_brief(brief or ''))
+    unused, said = '', None
+    if provider:
+        if NAMES_RE[provider].search(his_words or '') and typed_by_him(his_words):
+            said = provider
+        else:
+            unused = '%s, asked for, is not used: it needs --his-words, words he typed that name it' % provider
+    said = said or quoted_provider(task)
+    if said:
+        return [said], HIS_WORDS, ''
+    named = named_provider(task)
+    if named and not unused:
+        unused = 'the brief names %s, which is not used: it is no quote of words he typed' % named
+    providers = order()
+    why = balance_why(providers[0]) if agent_setup.worker_provider_order() else "no standing order: the chat's own provider"
+    return providers, why, unused
+
+
+def provider_choice(args):
+    """choose() once for one start. A queue start also names the providers its pick passed over."""
+    if getattr(args, 'providers', None) is None:
+        providers, why, unused = choose(args.brief, getattr(args, 'required_provider', None), getattr(args, 'provider_why', ''),
+                                        getattr(args, 'role', None), getattr(args, 'provider', None), getattr(args, 'his_words', ''))
+        passed = [p for p in providers if p in getattr(args, 'passed_over', ())]
+        if passed and len(passed) < len(providers):
+            providers = [p for p in providers if p not in passed]
+            why = '%s passed over: no room or quota for it now' % ', '.join(passed)
+        if unused:
+            print('worker_launch: %s; the balance decides' % unused, file=sys.stderr)
+        args.providers, args.provider_why = providers, why
+    return args.providers
+
+
+def row_pin(row):
+    """(agent kind, why) that a queue row keeps, or (None, ''): a session it continues, a role one provider does, or a
+    reason stored beside the agent. A stored agent alone was the parking lead's own provider and decides nothing."""
+    if row.get('state') == 'paused' or row.get('worker'):
+        agent = row.get('agent') or AGENT_KIND.get(named_provider(row.get('brief')))
+        if agent:
+            return agent, CONTINUES
+    role = row.get('role') or agent_setup.named_role(row.get('label') or '', row.get('brief') or '', agent_setup.model_policy())
+    if role_provider(role):
+        return AGENT_KIND[role_provider(role)], ROLE_NEEDS
+    if row.get('agent') and row.get('agent_why'):
+        return row['agent'], row['agent_why']
+    return None, ''
 
 
 def remote_home(on, run):
@@ -771,6 +870,7 @@ def remember_launch(args, provider, run):
                    parent=args.parent or os.environ.get('HC_TERMINAL_ID'), cwd=args.cwd,
                    on=args.on, provider=provider, brief=args.brief, boundary=getattr(args, 'boundary', None),
                    profile=(native.get('labels') or {}).get('profile'),
+                  provider_why=getattr(args, 'provider_why', None),
                    project_cwd=getattr(args, 'project_cwd', args.cwd),
                    queue_constraints=getattr(args, 'queue_constraints', None),
                    needs=platform_need(args), placement_reason=getattr(args, 'reason', None),
@@ -945,6 +1045,8 @@ def recover_dispatch(address, message, run=subprocess.run):
                               on=saved.get('on'), parent=parent, boundary=None, brief=brief, wait=5,
                               recovery_root=recovery_root, placement_needs=needs,
                               role=saved.get('role'), task_tier=saved.get('task_tier'))
+    if saved.get('provider_why') == HIS_WORDS:
+        args.required_provider, args.provider_why = saved.get('provider'), HIS_WORDS
     rc, result = launch(args, run=run)
     return {'relaunched': rc == 0, 'successor': result.get('name'), 'next': 'observe successor progress and update the obligation owner'}
 
@@ -1281,6 +1383,9 @@ def launch_worker(args, run, sleep, placement, before_start):
         print(f'placement: none reason={reason}', file=sys.stderr)
         result = {'name': args.name, 'error': reason}
         if rc == machine_allocator.BUSY:
+            providers = provider_choice(args)
+            if args.provider_why in (HIS_WORDS, ROLE_NEEDS):
+                result['pin'] = {'agent': AGENT_KIND[providers[0]], 'agent_why': args.provider_why}
             try:
                 source = (registered_checkout(expected_origin, None, run) if requested_repo or foreign_home else args.cwd)
             except (OSError, ValueError):
@@ -1350,7 +1455,7 @@ def launch_worker(args, run, sleep, placement, before_start):
             return 2, {'name': args.name, 'error': f'a live terminal already has this name ({twin.get("address")}); '
                                                    'do not launch again, message it with hc send'}
     tried = []
-    for provider in ([args.required_provider] if getattr(args,'required_provider',None) else order(args.brief)):
+    for provider in provider_choice(args):
         launcher = launcher_path(provider, ssh_on, run)
         environment = profile_env(profile, AGENT_KIND[provider], ssh_on, ident, run)
         readiness_reasons = []
@@ -1440,14 +1545,16 @@ def launch_worker(args, run, sleep, placement, before_start):
                     break
             if wrong:
                 return 1, maybe_started(args.name, pick['name'], 'native worker birth unverified: ' + wrong)
+            if tried:
+                args.provider_why = '; '.join('%s skipped: %s' % (t['provider'], t['reason']) for t in tried)
             args.verified_terminal = native
             receipt_needs = None
             try:
                 receipt_needs = remember_launch(args, provider, run)
             except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
                 print('worker_launch: worker started; recovery receipt could not be saved; observe this terminal before any retry', file=sys.stderr)
-            result = {'name': args.name, 'on': args.on or 'here', 'provider': provider, 'boundary': boundary,
-                      'profile': profile, 'role': args.role, 'deep': args.deep,
+            result = {'name': args.name, 'on': args.on or 'here', 'provider': provider, 'provider_why': args.provider_why,
+                      'boundary': boundary, 'profile': profile, 'role': args.role, 'deep': args.deep,
                       'fallback_from': tried}
             result['address'] = native['address']
             if result['address']:
@@ -1462,7 +1569,7 @@ def launch_worker(args, run, sleep, placement, before_start):
                     epoch=time.time(), machine=pick['name'], os=pick.get('os'),
                     expected_throughput=pick.get('expected_throughput'), free_cores=pick.get('free_cores'),
                     finish_s=pick.get('finish_s'), soonest_s=pick.get('soonest_s'),
-                    boundary=boundary, provider=provider, launch_id=args.launch_id,
+                    boundary=boundary, provider=provider, provider_why=args.provider_why, launch_id=args.launch_id,
                     placement_needs=args.placement_needs, receipt_needs=receipt_needs,
                     platform_receipt_matches=receipt_needs == args.placement_needs,
                     **getattr(args, 'placement_evidence', {}))])
@@ -1499,13 +1606,12 @@ def queue_when_full(args, result, brief, claimed=None):
         return None
     import work_queue
     asked = dict(asked_by=os.environ.get('HC_TERMINAL_ID'), not_started=str(result.get('error') or 'capacity busy')[:300],
-                 past_queue=getattr(args, 'past_queue', None))
+                 past_queue=getattr(args, 'past_queue', None), **result.pop('pin', {}))
     if claimed:
         return dict(label=claimed, state=work_queue.mark_asked(claimed, asked), created=False)
     context = result.get('queue_context')
     if not isinstance(context, dict) or not context.get('cwd') or not context.get('boundary'):
         return None
-    provider = getattr(args, 'required_provider', None) or named_provider(brief) or agent_setup.current_provider()
     pin = getattr(args, 'placement_on', None)
     pin = None if pin == 'here' else pin
     try:
@@ -1521,7 +1627,7 @@ def queue_when_full(args, result, brief, claimed=None):
         brief=text, size=getattr(args, 'job', None) or machine_allocator.job_size(agent_setup.worker_task_text(task_brief(brief))),
         platform=platform_need(args), where='mac' if platform_need(args) == 'macos' else 'any',
         priority=args.priority or machine_allocator.classify_priority(args.label or args.name)[0],
-        agent=AGENT_KIND.get(provider, 'codex'), kind='general', role=getattr(args, 'role', None),
+        kind='general', role=getattr(args, 'role', None),
         task_tier=getattr(args, 'task_tier', None),
         **({'machine': pin} if pin else {})))
 
@@ -1564,7 +1670,10 @@ def main(argv=None):
     p.add_argument('--past-queue', choices=('production-break', 'money-fault', 'his-word', 'deadline'),
                    help='why this start may go before work of more value and over the cap on pull requests in work; logged and counted. '
                         'Not needed when it stands first and a place is free')
-    p.add_argument('--his-words', default='', help='with --past-queue his-word: his own typed words, found again in his messages')
+    p.add_argument('--his-words', default='', help='with --past-queue his-word or --provider: his own typed words, found again in his messages')
+    p.add_argument('--provider', choices=('openai', 'anthropic'),
+                   help='only with --his-words that name it: else the balance between the subscriptions decides')
+    p.add_argument('--required-provider', choices=('openai', 'anthropic'), help=argparse.SUPPRESS)  # subscription_switch.py's successor
     p.add_argument('--label', help='the task label (classified when --priority is absent; merge orders count)')
     p.add_argument('--role', choices=sorted(agent_setup.model_policy()['roles']),
                    help='sets model and effort (contracts/model_policy.json); default inferred from name and brief')
@@ -1574,6 +1683,9 @@ def main(argv=None):
     p.add_argument('brief')
     args = p.parse_args(argv)
     args.brief = agent_setup.worker_brief_task(args.brief)
+    if not os.environ.get('WORKER_SUCCEEDS'):
+        args.required_provider = None   # only a start that takes over from a session is bound to one
+    args.provider_why = CONTINUES if args.required_provider else ''
     if bare_macos_preference(args):
         args.needs = 'any'
         print('worker_launch: --needs macos names no Mac-only operation or home-only login; use normal fleet placement', file=sys.stderr)

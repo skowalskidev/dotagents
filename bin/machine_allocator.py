@@ -2654,8 +2654,8 @@ def fill_decision(machines, loads, parked, held, window, now_ts):
         named = worker_launch.AGENT_KIND.get(worker_launch.named_provider(row.get('brief')))
         task['agent'] = row.get('agent') or named
         problem = None
-        if not task['agent'] or (named and named != task['agent']):
-            problem = 'provider missing or conflicting'
+        if not task['agent']:
+            problem = 'provider missing'
         elif not row.get('boundary'):
             problem = 'project boundary missing'
         elif row.get('state') == 'paused' and row.get('worker') and not row.get('machine'):
@@ -4345,15 +4345,24 @@ def cmd_park(args):
             boundary = worker_launch.repo_boundary(cwd, None, worker_launch.identity(), subprocess.run, strict=True)
         except ValueError:
             pass  # Retain the job; queue dispatch holds it until its project boundary is known.
-    named = worker_launch.AGENT_KIND.get(worker_launch.named_provider(args.brief))
-    if args.agent and named and args.agent != named:
-        raise SystemExit('--agent conflicts with provider in brief')
-    agent = args.agent or named or worker_launch.AGENT_KIND.get(agent_setup.current_provider(), 'codex')
+    pin = {}
+    if args.state == 'paused' or args.worker:   # it continues a session: that session's provider
+        named = worker_launch.AGENT_KIND.get(worker_launch.named_provider(args.brief))
+        pin = {'agent': args.agent or named or worker_launch.AGENT_KIND.get(agent_setup.current_provider(), 'codex'),
+               'agent_why': worker_launch.CONTINUES}
+    else:   # a new start gets its provider when it starts, unless his words or its role name one now
+        asked = next((p for p, kind in worker_launch.AGENT_KIND.items() if kind == args.agent), None)
+        role = agent_setup.named_role(args.label, args.brief or '', agent_setup.model_policy())
+        providers, why, unused = worker_launch.choose(args.brief, role=role, provider=asked, his_words=args.his_words)
+        if why in (worker_launch.HIS_WORDS, worker_launch.ROLE_NEEDS):
+            pin = {'agent': worker_launch.AGENT_KIND[providers[0]], 'agent_why': why}
+        if unused:
+            print('park: %s; the balance decides when it starts' % unused, file=sys.stderr)
     with work_queue.queue_lock():
         rows = [r for r in read_parked() if r.get('label') != args.label]
         rows.append({'label': args.label, 'state': args.state, 'priority': args.priority, 'machine': args.machine,
                      'worker': args.worker, 'boundary': boundary, 'kind': args.kind, 'at': time.time(),
-                     'agent': agent, 'cwd': cwd, 'brief': args.brief, 'owner': args.owner, 'where': args.where,
+                     **pin, 'cwd': cwd, 'brief': args.brief, 'owner': args.owner, 'where': args.where,
                      **({'size': args.job} if getattr(args, 'job', None) else {})})
         _write_rows(parked_path(), rows)
     print('parked %s (%s, %s) on %s' % (args.label, args.state, args.priority, args.machine or 'any machine'))
@@ -5393,7 +5402,8 @@ def main(argv=None):
     p.add_argument('--owner', help='who owns the deliverable: the hc address of the worker whose follow-up it is')
     p.add_argument('--where', default='any', choices=WHERE,
                    help='mac: iOS/Xcode, phone walks, prod or Stripe-test logins only the Mac holds; any: server-ok')
-    p.add_argument('--agent', choices=('claude', 'codex'), help='provider runtime for this queued job')
+    p.add_argument('--agent', choices=('claude', 'codex'), help="a paused worker's own provider; a new start takes it only with --his-words")
+    p.add_argument('--his-words', default='', help='his own typed words that name the provider of --agent')
     p.add_argument('--cwd', help='project checkout for boundary lookup and eventual launch')
     p.set_defaults(fn=cmd_park)
     p = sub.add_parser('unpark', help='drop a parked task (finished, cancelled or resumed by hand)')

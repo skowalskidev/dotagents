@@ -443,12 +443,24 @@ class ReadyMachine(unittest.TestCase):
         with patch.object(wq.alloc, 'queued_placement', side_effect=placed), \
                 patch('worker_launch.agent_setup.worker_provider_order', return_value=['anthropic', 'openai']), \
                 patch('worker_launch.agent_setup.current_provider', return_value='anthropic'):
-            free, pinned = row('open'), dict(row('pinned'), agent='claude')
+            free, pinned = row('open'), dict(row('pinned'), agent='claude', agent_why='his words')
             free.pop('agent', None)
             args = ({'box': machine}, {'box': {}}, 1)
             self.assertEqual(wq.select([free], *args, holds=[], provider_check=lambda a: False)[1]['agent'], 'codex')
             self.assertIsNone(wq.select([dict(free)], *args, holds=[], provider_check=lambda a: a == 'codex')[0])
             self.assertIsNone(wq.select([pinned], *args, holds=[], provider_check=lambda a: False)[0])
+
+    def test_a_parked_row_of_a_claude_lead_starts_on_the_first_of_the_balance(self):
+        """28 Dec 2026: rows kept their lead's provider, so every start of a day ran on Claude."""
+        both = lambda task, *_: {'placements': [{'name': 'box'}], 'refused': {}, 'busy': {}}  # noqa: E731
+        with patch.object(wq.alloc, 'queued_placement', side_effect=both), \
+                patch('worker_launch.agent_setup.worker_provider_order', return_value=['openai', 'anthropic']), \
+                patch('worker_launch.agent_setup.current_provider', return_value='anthropic'):
+            lead = dict(row('open'), agent='claude', brief='Provider: claude\nfix it')
+            picked = lambda r, held=(): wq.select([dict(r)], MACHINES, {}, 1, holds=[], provider_check=lambda a: a in held)[1]  # noqa: E731
+            self.assertEqual(picked(lead)['agent'], 'codex')
+            self.assertEqual(picked(lead, held=('codex',))['agent'], 'claude', 'a provider at its stop hands the row on')
+            self.assertEqual(picked(dict(lead, state='paused', machine='box'))['agent'], 'claude', 'a paused session keeps its own')
 
     def test_ready_event_preserves_quota_and_capacity_holds(self):
         machine = dict(BOX, audit={'os': 'linux', 'hardware': {'cores': 8, 'ram_gib': 32}})
@@ -577,7 +589,7 @@ class FleetDispatch(unittest.TestCase):
             self.assertEqual(loads['mac']['reserved_workers'], 1)
 
     def test_explicit_provider_requires_headroom_on_its_subscription(self):
-        tasks = [dict(row('fix using Claude'), agent='claude')]
+        tasks = [dict(row('fix using Claude'), agent='claude', agent_why='his words')]
         with patch('subscription_balance.load_subs', return_value=[{'provider': 'openai'}]), \
                 patch('subscription_balance.decide', return_value={'order': ['openai']}):
             picked, line, _, _ = wq.take_next(tasks, {}, 'box', machines=MACHINES,
@@ -876,12 +888,26 @@ class ClaimedLaunch(unittest.TestCase):
         self.assertIsNone(held,why)
         wq.write([persisted])
         def start(args, *, placement, before_start):
-            self.assertEqual(args.brief,'Provider: codex\n'+expected)
+            self.assertEqual((args.brief, args.required_provider), (expected, 'openai'))
             before_start()
             return 0,{'address':'t1'}
-        with patch('worker_launch.launch',side_effect=start):
+        with patch('worker_launch.launch',side_effect=start), patch('worker_launch.agent_setup.worker_provider_order',return_value=[]):
             self.assertEqual(wq.cmd_launch(self.args),0)
         self.assertEqual(wq.alloc.read_parked()[0]['brief'],expected)
+
+    def test_a_start_by_the_queue_tries_the_balance_and_may_fall_through(self):
+        wq.write([dict(self.row, brief='Provider: claude\nrun pinned suite')])
+        def start(args, *, placement, before_start):
+            self.assertEqual((args.brief, getattr(args, 'required_provider', None), args.passed_over), ('run pinned suite', None, []))
+            self.assertNotIn('agent', args.queue_constraints)
+            before_start()
+            before_start()   # the first provider's start was refused: the next one of the same launch goes on
+            return 0, {'address': 't1', 'provider': 'anthropic'}
+        with patch('worker_launch.launch', side_effect=start), \
+                patch('worker_launch.agent_setup.worker_provider_order', return_value=['openai', 'anthropic']), \
+                patch.object(wq, 'provider_hold', return_value=False):
+            self.assertEqual(wq.cmd_launch(self.args), 0)
+        self.assertEqual(wq.alloc.read_parked()[0]['agent'], 'claude', 'the row names what started')
 
     def test_native_brief_selects_mac_and_supplies_platform_to_launcher(self):
         self.row.update(machine=None, brief='Run xcodebuild for the fix', where='any')

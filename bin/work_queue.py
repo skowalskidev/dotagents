@@ -1329,17 +1329,18 @@ def task_lines(got, most=15):
 
 
 def own_hold(r, ts):
-    """(the task, the provider its brief names, its agent, why the row's own record holds it or None). One owner for the queue's
-    pick and for the count of what waits (waits_for), so nothing is counted that no pick would ever start."""
+    """(the task, the agent the row must keep or None, the agent it is placed as first, why the row's own record holds it or
+    None). One owner for the queue's pick and for the count of what waits (waits_for), so nothing is counted that no pick
+    would ever start. A row that keeps none starts on the first of the balance (worker_launch.row_pin)."""
     import worker_launch
     clean_generated_source(r)
     task = dict(r)
-    named = worker_launch.named_provider(r.get('brief'))
-    reason = None
-    agent = task.get('agent') or worker_launch.AGENT_KIND.get(named)
+    pinned = worker_launch.row_pin(task)[0]
+    reason, agent = None, pinned
     if not agent:
         try:
-            agent = worker_launch.AGENT_KIND.get(worker_launch.agent_setup.current_provider(), 'codex')
+            listed = worker_launch.agent_setup.worker_provider_order() or [worker_launch.agent_setup.current_provider() or 'openai']
+            agent = worker_launch.AGENT_KIND[listed[0]]
         except ValueError as exc:
             reason = str(exc)
     task['agent'] = agent
@@ -1358,15 +1359,13 @@ def own_hold(r, ts):
         reason = task['constraints_pending']
     elif not task.get('boundary'):
         reason = 'missing project boundary; set this row’s boundary'
-    elif named and worker_launch.AGENT_KIND[named] != agent:
-        reason = 'provider in brief conflicts with recorded queue agent'
-    return task, named, agent, reason
+    return task, pinned, agent, reason
 
 
-def other_agents(r, named, agent):
-    """The next providers for a row that names none, in the order of the workers."""
+def other_agents(pinned, agent):
+    """The next providers for a row that keeps none, in the order of the workers."""
     import worker_launch
-    if r.get('agent') or named:
+    if pinned:
         return []
     order = (worker_launch.AGENT_KIND.get(p) for p in worker_launch.agent_setup.worker_provider_order() or [])
     return [other for other in order if other not in (None, agent)]
@@ -1385,14 +1384,14 @@ def waits_for(machines, loads, ts):
         if not alloc.startable(row):
             return set(), ''
         row = dict(row)
-        task, named, agent, reason = own_hold(row, ts)
+        task, pinned, agent, reason = own_hold(row, ts)
         if reason:
             return set(), ''
-        fits = {a: alloc.takers(dict(task, agent=a), fleet, loads) for a in [agent, *other_agents(row, named, agent)]}
+        fits = {a: alloc.takers(dict(task, agent=a), fleet, loads) for a in [agent, *other_agents(pinned, agent)]}
         names = set().union(*fits.values())
         if stopped and not passes_pause(row):
             return (set(), '') if pause_owner() == HIS_PAUSE else (names, pause_owner())
-        if spent(agent):   # as select() decides: it holds the row at its first provider and asks no next one
+        if all(spent(a) for a in fits):   # as select() decides: a provider at its stop hands the row to the next
             return names, 'quota: the login it starts on is at its stop'
         open_to = set().union(*(on for a, on in fits.items() if not spent(a)))
         if work and cap_hold(row, work, known, ts):
@@ -1410,8 +1409,11 @@ def select(rows, machines, loads, ts, record=False, require_headroom=False, *, h
     ordered = by_value([r for r in rows if r.get('state', 'queued') in alloc.FILLABLE], ts, known)
     pending = [r for r, _, _ in ordered]
     for r in pending:
-        task, named, agent, reason = own_hold(r, ts)
-        if not reason and (provider_check or provider_hold)(agent):
+        task, pinned, agent, reason = own_hold(r, ts)
+        usable = [] if reason else [a for a in [agent, *other_agents(pinned, agent)] if not (provider_check or provider_hold)(a)]
+        if usable:
+            task['agent'] = agent = usable[0]
+        elif not reason:
             reason = f'{agent} subscription quota holds this row'
         if not reason and work and (capped := cap_hold(r, work, known, ts)):
             reason = capped
@@ -1443,9 +1445,7 @@ def select(rows, machines, loads, ts, record=False, require_headroom=False, *, h
         result = alloc.queued_placement(task, list(machines.values()), loads, alloc._held(ts) if holds is None else holds)
         if not result['placements']:
             # No room for this provider anywhere: the next one in the worker order may have both room and quota.
-            for other in other_agents(r, named, agent):
-                if (provider_check or provider_hold)(other):
-                    continue
+            for other in usable[1:]:
                 retry = alloc.queued_placement(dict(task, agent=other), list(machines.values()), loads,
                                                alloc._held(ts) if holds is None else holds)
                 if retry['placements']:
@@ -1495,6 +1495,9 @@ def take_next(rows, workers, machine_name, worker=None, ts=None, machines=None, 
                                     work=cap(rows) if cap else None)
     if row is None:
         return None, reason, rows, workers
+    import worker_launch
+    if row.get('state') == 'paused' and worker_launch.row_pin(row)[0]:
+        row['agent_why'] = worker_launch.CONTINUES   # the claim takes the word paused off the row
     row.update(agent=placement['agent'], platform=placement['platform'])
     if reserve:
         decision = alloc.log_queued_placement(row, placement, list(machines.values()), loads)
@@ -2373,7 +2376,7 @@ def hold_watched(rows, terms, items=()):
 
 
 PLACEMENT_FIELDS = ('kind', 'size', 'stage', 'needs', 'platform', 'machine', 'where', 'priority',
-                    'boundary', 'cwd', 'agent', 'brief', 'project_root', 'source_cwd', 'source_machine')
+                    'boundary', 'cwd', 'agent', 'agent_why', 'brief', 'project_root', 'source_cwd', 'source_machine')
 
 
 def project_checkout(root):
@@ -2417,6 +2420,8 @@ def source_constraints(terminal, rows, boundary, cwd):
     base.setdefault('cwd', saved.get('project_cwd') or saved['cwd'])
     base.update(source_cwd=saved['cwd'], source_machine=machine_of(address, machines_by_name()))
     base.setdefault('agent', worker_launch.AGENT_KIND[saved['provider']])
+    if saved.get('provider_why') == worker_launch.HIS_WORDS:
+        base.setdefault('agent_why', worker_launch.HIS_WORDS)
     base.setdefault('boundary', saved.get('boundary') or boundary)
     base.setdefault('brief', saved.get('brief') or '')
     # An explicit override can designate a credential-bound host. A receipt's incidental "on" is no pin.
@@ -2965,12 +2970,6 @@ def hook(payload):
                 result = worker_liveness.hc_json(['ls'], timeout=min(1, max(.1, deadline-time.monotonic())))
                 inventory=result.get('terminals') if isinstance(result,dict) else None
                 checked_inventory=True
-            source = next((t for t in inventory or [] if t.get('address') == sender), {})
-            agent = {'codex': 'codex', 'claude-code': 'claude'}.get(source.get('agent'))
-            if agent:
-                for row in rows:
-                    if row.get('owner') == sender and not row.get('agent'):
-                        row['agent'] = agent
             alive = obligations.owner_alive(sender, inventory) is not False
             consumed = True
             lines, rows, workers = apply_report(rows, workers, sender, status, label_in(text, rows, sender), on,
@@ -3441,13 +3440,24 @@ def prepare_launch(args):
                     predicted_load_after=alloc.predicted_loads(list(machines.values()), loads, p['name']),
                     path=getattr(args, 'path', None), reason=start_reason(row, p['name'], result) + '; ' + value, **evidence))
     write(rows)
+    import worker_launch
     agent = result['agent']
+    pinned, pinned_why = worker_launch.row_pin(row)
+    listed = worker_launch.agent_setup.worker_provider_order()
     launch_args = argparse.Namespace(name=name, on='here' if p['local'] else p['name'],
                                      cwd=launch_cwd, boundary=row['boundary'],
                                      needs=row.get('platform') or ('macos' if row.get('where') == 'mac' else 'any'),
                                      priority=row['priority'], label=row['label'], reason=None, parent=parent, job=row.get('size'), role=row.get('role'), task_tier=row.get('task_tier'),
-                                     wait=getattr(args, 'wait', 60), setup=False, brief=f'Provider: {agent}\n' + (row.get('brief') or row['label']),
-                                     queue_constraints={k: row[k] for k in PLACEMENT_FIELDS if k in row})
+                                     wait=getattr(args, 'wait', 60), setup=False, brief=re.sub(r'^\s*Provider: \w+\s*\n', '', row.get('brief') or row['label']),
+                                     queue_constraints={k: row[k] for k in PLACEMENT_FIELDS
+                                                        if k in row and (pinned or k not in ('agent', 'agent_why'))})
+    picked = next(p for p, kind in worker_launch.AGENT_KIND.items() if kind == agent)
+    if pinned or not listed:   # the row keeps one, or no order stands: the pick is the start
+        launch_args.required_provider = picked
+        launch_args.provider_why = pinned_why or "no standing order: the chat's own provider"
+    else:   # the launch tries the balance like a direct one, without those the pick found no room or quota for
+        launch_args.passed_over = (listed[:listed.index(picked)] if picked in listed else []) + [
+            p for p in listed if p != picked and provider_hold(worker_launch.AGENT_KIND[p])]
     launch_args.placement_evidence = dict(task={k: row.get(k) for k in ('boundary', 'kind', 'size', 'stage', 'priority')},
                                           load_before=alloc.load_snapshot(loads), refused=result.get('refused', {}), busy=result.get('busy', {}), **evidence)
     launch_args.unread = work['why'] if ranked and work['prs'] is None else ''
@@ -3515,12 +3525,14 @@ def cmd_launch(args):
         if isinstance(prepared, int):
             return prepared
         launch_args, placement = prepared
+        attempted = []   # this launch's own: a refused start goes on to the next provider
         def before_start():
             with queue_lock():
                 rows = alloc.read_parked()
                 row = next((r for r in rows if r.get('decision_id') == args.claim), None)
-                if not row or row.get('state') != 'running' or row.get('worker') or row.get('launch_attempted'):
+                if not row or row.get('state') != 'running' or row.get('worker') or row.get('launch_attempted') and not attempted:
                     raise ValueError('claim changed before launch')
+                attempted.append(True)
                 row['launch_attempted'] = True
                 row.pop('gone_since', None)   # the grace period restarts with the launch
                 write(rows)
@@ -3544,6 +3556,9 @@ def cmd_launch(args):
                 print('claim has already changed; preserving the current queue state')
                 return 1
             if rc == 0 and started.get('address'):
+                if started.get('provider') in worker_launch.AGENT_KIND:
+                    row['agent'] = worker_launch.AGENT_KIND[started['provider']]
+                    write(rows)
                 return cmd_started(argparse.Namespace(label=row['label'], worker=started['address'], claim=args.claim))
             if not row.get('launch_attempted'):
                 return release_claim(rows, row, started.get('error') or str(started))
@@ -3973,6 +3988,8 @@ def _mark(row, job):
         row.pop('asked_at', None)
     row.setdefault('asked_at', now_ts())
     row.update(auto_launch=True, asked_by=job.get('asked_by'), not_started=job.get('not_started'))
+    if job.get('agent_why'):
+        row.update(agent=job['agent'], agent_why=job['agent_why'])
     if job.get('past_queue'):
         row.update(past_queue=job['past_queue'], **({'priority': 'live'} if job['past_queue'] in BREAKS else {}))
 
@@ -4708,7 +4725,7 @@ def prepare_reconcile(args):
                 r['discovery_hold'] = unknown
             if (r.get('state') != 'queued' or any(r.get(key) for key in
                     ('owner', 'worker', 'on', 'refilled', 'source_id', 'stalled_followup', 'constraints_pending', 'discovery_hold'))
-                    or r.get('boundary') != boundary or r.get('agent') not in ('claude', 'codex')
+                    or r.get('boundary') != boundary
                     or not (r.get('where') in alloc.WHERE or r.get('platform') in ('any', 'linux', 'macos'))
                     or not r.get('cwd') or project_key(r['cwd']) != project):
                 continue

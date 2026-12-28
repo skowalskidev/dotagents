@@ -1740,7 +1740,7 @@ class MeasuredCpuPlacement(unittest.TestCase):
             stack.enter_context(mock.patch.object(work_queue, 'paused', return_value=''))  # his live pause is not the fixture's
             stack.enter_context(mock.patch.object(alloc, 'reserve', side_effect=AssertionError('observation dispatched')))
             checkout = stack.enter_context(mock.patch.object(work_queue, 'checkout_origins', wraps=work_queue.checkout_origins))
-            queued = dict(label='review', cwd=str(dest), project_root=d, agent='claude', boundary='work', state='queued')
+            queued = dict(label='review', cwd=str(dest), project_root=d, agent='claude', agent_why='his words', boundary='work', state='queued')
             active = dict(queued,label='already assigned')
             # Explicitly held head with diverse labels, eligible work after row 128, duplicate and consumed identities.
             pending = [dict(queued,label=f'held {i}',discovery_hold='awaiting current source') for i in range(130)]
@@ -1796,7 +1796,9 @@ class MeasuredCpuPlacement(unittest.TestCase):
                  mock.patch('agent_setup.current_provider', return_value='openai'):
                 self.assertEqual(waits()[0], 1, 'any provider it may use counts')
                 with mock.patch.object(work_queue, 'provider_hold', side_effect=lambda agent: agent != 'claude'):
-                    self.assertEqual(waits(), (1, 'quota: the login it starts on is at its stop'), 'the queue asks no next login, so this one is the cause')
+                    self.assertEqual(waits()[1], 'nothing: it has room and the queue has not started them', 'a login at its stop hands the row to the next')
+                with mock.patch.object(work_queue, 'provider_hold', return_value=True):
+                    self.assertEqual(waits(), (1, 'quota: the login it starts on is at its stop'))
             broken = dict(ready[0], label='broken')
             parked.write_text(json.dumps([broken] + ready[:2]))
             with mock.patch.object(work_queue, 'own_hold', side_effect=lambda r, ts, real=work_queue.own_hold: {}['x'] if r['label'] == 'broken' else real(r, ts)):
@@ -1816,7 +1818,7 @@ class MeasuredCpuPlacement(unittest.TestCase):
             machine.pop('role'), machine.pop('dedicated')
             parked.write_text(whole)
             # A requeued row whose worker ended can name no project: held, it counts as queued and hides nothing else.
-            unplaced = dict(label='ended worker', agent='claude', boundary='work', state='queued', discovery_hold='no done report')
+            unplaced = dict(label='ended worker', agent='claude', agent_why='his words', boundary='work', state='queued', discovery_hold='no done report')
             parked.write_text(json.dumps(ready + [unplaced]))
             readings = sample()
             self.assertEqual((readings['queue']['values']['queued'], readings['balancer/box']['values']['eligible']), (151,150))
@@ -1948,7 +1950,7 @@ class MeasuredCpuPlacement(unittest.TestCase):
             for i in range(137):
                 cwd = root / f"directory {i} '"
                 cwd.mkdir()
-                rows.append(dict(label=f'task {i}', cwd=str(cwd), project_root=d, agent='claude', boundary='work'))
+                rows.append(dict(label=f'task {i}', cwd=str(cwd), project_root=d, agent='claude', agent_why='his words', boundary='work'))
             rows.extend([dict(rows[0],label='missing',cwd=str(root/'absent')),
                          dict(rows[0],label='root fallback',cwd=str(root/'absent'),stalled_followup=True)])
             loads = {'box':dict(IDLE_LINUX,cores=4,cpu_idle_percent=99,active_workers=0,ram_sampled_at=time.time())}
@@ -2019,7 +2021,7 @@ class MeasuredCpuPlacement(unittest.TestCase):
             log.unlink()
             gate.unlink()
             env['FIXTURE_SLOW'] = '001'
-            rows = [dict(label=Path(path).name, cwd=path, project_root=d, boundary='work', agent='claude')
+            rows = [dict(label=Path(path).name, cwd=path, project_root=d, boundary='work', agent='claude', agent_why='his words')
                     for path in paths]
             loads = {'box':dict(IDLE_LINUX,cores=4,cpu_idle_percent=99,active_workers=0,ram_sampled_at=time.time())}
             run = subprocess.run
@@ -3653,6 +3655,16 @@ class FillFreeCapacity(unittest.TestCase):
                                  '--agent', 'claude').returncode, 0)
             parked = json.loads((Path(tmp) / 'parked.json').read_text())[0]
             self.assertEqual((parked['boundary'], parked['agent'], parked['cwd']), ('work', 'claude', str(Path(tmp).resolve())))
+            self.assertEqual(parked['agent_why'], 'it continues a session on that provider')
+            env['CLAUDECODE'] = '1'   # a Claude lead parks new work: its own provider is not the row's
+            for flags, label in (((), 'new'), (('--agent', 'claude'), 'wished')):
+                said = run('park', '--label', label, '--state', 'queued', '--boundary', 'work', '--cwd', tmp,
+                           '--brief', 'Provider: claude. Fix the copy.', *flags)
+                self.assertEqual(said.returncode, 0, said.stderr)
+                self.assertIn('not used', said.stderr)
+                new = json.loads((Path(tmp) / 'parked.json').read_text())[-1]
+                self.assertEqual((new.get('agent'), new.get('agent_why')), (None, None), label)
+            run('unpark', '--label', 'new'), run('unpark', '--label', 'wished')
             first = run('fill')
             self.assertEqual(first.returncode, 1, first.stdout + first.stderr)
             window = Path(tmp) / 'fill-window.json'
