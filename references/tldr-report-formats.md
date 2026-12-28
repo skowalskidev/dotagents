@@ -1003,8 +1003,10 @@ decision as well"). No real choice for him: decide it, say so, and leave the row
 have things which have PRs, but also things that need me"). `bin/asked_questions.py` writes each ask with reply words down when the top Orchestrator's reply
 is sent; its first time stays and a repeat only adds text. The row stands by effect, then the oldest first, says when he was asked and how many days ago,
 and names what is missing. The print ends by asking each one again, short and numbered.
-- His words close it: a reply word, "all your picks", or his decision behind its number or beside a copy of it. A message that only asks back leaves it open, and an answered
-  one stays away when a reply repeats it.
+- Only his plain word closes it by itself: a reply word that belongs to one open question; "yes" or "no" when your newest reply or status asked just that question; a reply word behind its
+  number in your newest list; "all your picks" for your newest questions or the status. A question kept by mistake costs one line, one closed by mistake is lost.
+- DO read each row that says "You wrote about this, and it was not read as an answer": he decided there, so close it with `--evidence "he typed: <his words>"`, or ask it again alone.
+- DO give each question reply words that name it (`bench yes`, not `yes`). With common words each new wording becomes a row of its own.
 - DO close one that his later order made pointless: `asked_questions.py show` gives the id, then `obligations.py close <id> --evidence "withdrawn: <why>"`.
 - "Don't merge #N yet" in your reply takes back your older ask to merge it. Ask again once it can merge.
 TEST: the Stop check refuses a status that leaves one out and names its reply word (`bin/asked_questions.test.py` Sent, `bin/pr_status.test.py` TableContent).
