@@ -466,12 +466,14 @@ def typed_in(entry: dict) -> bool:
         return False
 
 
-def typed_message(quote: str, hours: float = 24) -> str:
+def typed_message(quote: str, hours: float = 24, whole_words: bool = False) -> str:
     """The message he typed or dictated within `hours`, in any session on this machine, that holds these words, else "". A brief
-    that quotes him is another agent's text. Under 12 characters proves nothing."""
+    that quotes him is another agent's text. Under 12 characters proves nothing, unless the caller asks for `whole_words`: then
+    the words must stand in the message between word boundaries (worker_launch.py's short orders)."""
     words = _flat(quote)
-    if len(words) < 12:
+    if len(words) < 12 and not whole_words:
         return ""
+    whole = re.compile(r"(?<![\w-])%s(?![\w-])" % re.escape(words)) if whole_words else None
     probe = max(re.findall(r"[a-z0-9]+", words) or [""], key=len)
     floor = (_now() - dt.timedelta(hours=hours)).isoformat(timespec="seconds")
     for path in sorted(recent_transcripts(hours), key=lambda p: -Path(p).stat().st_mtime):
@@ -480,7 +482,7 @@ def typed_message(quote: str, hours: float = 24) -> str:
                 if probe and not any(probe.encode() in line.lower() for line in raw):
                     continue
             for text, stamp in _typed_stamped(path):
-                if words in _flat(text) and _iso(stamp) >= floor and not is_brief(text):
+                if (whole.search(_flat(text)) if whole else words in _flat(text)) and _iso(stamp) >= floor and not is_brief(text):
                     return text
         except Exception:  # noqa: BLE001 - an unreadable session proves nothing
             continue

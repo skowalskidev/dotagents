@@ -1466,6 +1466,29 @@ def select(rows, machines, loads, ts, record=False, require_headroom=False, *, h
 QUOTA_HOLDS = 'subscription quota holds queued work'
 
 
+def session_agent(address):
+    """The agent a session runs on, from the record its launch left here; None without one."""
+    import worker_launch
+    try:
+        saved = json.loads(worker_launch.receipt_path(address).read_text())
+    except (OSError, ValueError):
+        return None
+    return worker_launch.AGENT_KIND.get(saved.get('provider')) if saved.get('address') == address else None
+
+
+def keep_sessions(rows, worker=None, agent=None):
+    """A row that a live session continues keeps that session's provider, so its stop is the one checked and no other stands
+    beside its worker: a paused worker's row, and the rows of the owner that reports now (agent: what it runs on)."""
+    import worker_launch
+    for r in rows:
+        if r.get('agent') and r.get('agent_why'):
+            continue
+        who = r.get('worker') if r.get('state') == 'paused' else worker if worker and r.get('owner') == worker else None
+        kind = who and (agent if who == worker and agent else session_agent(who))
+        if kind:
+            r.update(agent=kind, agent_why=worker_launch.CONTINUES)
+
+
 def take_next(rows, workers, machine_name, worker=None, ts=None, machines=None, loads=None, hold=None, reserve=True, candidates=None,
               cap=None):
     """Claim the first row that can start. `cap` is a cap_reader: with it the cap on pull requests in work applies.
@@ -1490,6 +1513,7 @@ def take_next(rows, workers, machine_name, worker=None, ts=None, machines=None, 
                              fleet_loads(machines, rows, ts), False, reserve, candidates, cap)
     if loads is None:
         loads = fleet_loads(machines, rows, ts)
+    keep_sessions(rows if candidates is None else candidates, worker)
     row, placement, reason = select(rows if candidates is None else candidates, machines, loads, ts, record=reserve,
                                     require_headroom=candidates is not None,
                                     work=cap(rows) if cap else None)
@@ -1498,6 +1522,7 @@ def take_next(rows, workers, machine_name, worker=None, ts=None, machines=None, 
     import worker_launch
     if row.get('state') == 'paused' and worker_launch.row_pin(row)[0]:
         row['agent_why'] = worker_launch.CONTINUES   # the claim takes the word paused off the row
+    session = worker_launch.row_pin(row)[0]
     row.update(agent=placement['agent'], platform=placement['platform'])
     if reserve:
         decision = alloc.log_queued_placement(row, placement, list(machines.values()), loads)
@@ -1515,6 +1540,8 @@ def take_next(rows, workers, machine_name, worker=None, ts=None, machines=None, 
         alloc.reserve([placement], ts, dict(row, worker_name=alloc.listed_as(bound)), row['label'])
     alloc.charge(loads[target], machine['audit']['hardware'])
     row.update(state='running', to=target, started_at=ts, worker=bound)
+    if bound and not session:
+        row.pop('agent', None)   # nobody knows what that session runs on: none is stored beside it
     if worker and (target == machine_name or worker_host == machine):
         workers.pop(worker, None)
     return row, line, rows, workers
@@ -2970,6 +2997,8 @@ def hook(payload):
                 result = worker_liveness.hc_json(['ls'], timeout=min(1, max(.1, deadline-time.monotonic())))
                 inventory=result.get('terminals') if isinstance(result,dict) else None
                 checked_inventory=True
+            source = next((t for t in inventory or [] if t.get('address') == sender), {})
+            keep_sessions(rows, sender, {'codex': 'codex', 'claude-code': 'claude'}.get(source.get('agent')))
             alive = obligations.owner_alive(sender, inventory) is not False
             consumed = True
             lines, rows, workers = apply_report(rows, workers, sender, status, label_in(text, rows, sender), on,
@@ -3451,6 +3480,7 @@ def prepare_launch(args):
                                      wait=getattr(args, 'wait', 60), setup=False, brief=re.sub(r'^\s*Provider: \w+\s*\n', '', row.get('brief') or row['label']),
                                      queue_constraints={k: row[k] for k in PLACEMENT_FIELDS
                                                         if k in row and (pinned or k not in ('agent', 'agent_why'))})
+    launch_args.box_stops = worker_launch.box_stops(list(machines.values()), loads, p['name'], pending)
     picked = next(p for p, kind in worker_launch.AGENT_KIND.items() if kind == agent)
     if pinned or not listed:   # the row keeps one, or no order stands: the pick is the start
         launch_args.required_provider = picked

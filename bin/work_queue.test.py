@@ -462,6 +462,17 @@ class ReadyMachine(unittest.TestCase):
             self.assertEqual(picked(lead, held=('codex',))['agent'], 'claude', 'a provider at its stop hands the row on')
             self.assertEqual(picked(dict(lead, state='paused', machine='box'))['agent'], 'claude', 'a paused session keeps its own')
 
+    def test_a_row_that_goes_to_its_live_owner_keeps_that_sessions_provider(self):
+        for runs, first, want in (('codex', 'anthropic', 'codex'), (None, 'openai', None)):
+            with self.subTest(runs=runs), patch.object(wq, 'session_agent', return_value=runs), patch.object(wq, 'provider_hold', return_value=False), \
+                    patch('worker_launch.agent_setup.worker_provider_order', return_value=[first, 'openai' if first == 'anthropic' else 'anthropic']):
+                lines, rows, _ = wq.apply_report([row('mine', owner='box/t3')], {}, 'box/t3', 'done', ts=1000, machines=MACHINES)
+                self.assertEqual((rows[0]['state'], rows[0]['worker'], rows[0].get('agent')), ('running', 'box/t3', want), lines)
+        rows = [row('mine', owner='box/t3'), row('other')]
+        with patch.object(wq, 'session_agent', return_value=None):
+            wq.keep_sessions(rows, 'box/t3', 'claude')
+        self.assertEqual([r.get('agent') for r in rows], ['claude', None], 'what Herdr says the owner runs on is kept')
+
     def test_ready_event_preserves_quota_and_capacity_holds(self):
         machine = dict(BOX, audit={'os': 'linux', 'hardware': {'cores': 8, 'ram_gib': 32}})
         for quota, load, reason in ((True, {}, 'quota'),

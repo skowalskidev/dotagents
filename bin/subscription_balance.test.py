@@ -263,14 +263,48 @@ def test_an_account_not_signed_in_here_never_leads_the_order_of_this_machine():
     for second, address, want, why in (
             ({'account': 'two@example.test'}, 'one@example.test', ['openai', 'anthropic'], 'signed out account left out'),
             ({}, 'one@example.test', ['openai', 'anthropic'], 'an assumed use never beats a read one'),
-            ({'account': 'two@example.test'}, '', ['openai', 'anthropic'], 'sign-in unreadable: nothing is emptied')):
+            ({'account': 'two@example.test'}, '', ['openai', 'anthropic'], 'sign-in unreadable: nothing is emptied'),
+            ({'account': 'two@example.test'}, 'other@example.test', ['openai', 'anthropic'], 'all signed out: kept, but last')):
         tmp = setup(codex_used=3)
         signed_in(tmp, address, second)
         got = decided(tmp)
         check(got['order'] == want, '%s: %s' % (why, got['order']))
         away = [r['plan'] for r in got['rows'] if r['away']]
-        check(away == (['second'] if second and address else []), '%s: left out %s' % (why, away))
+        check(away == ([] if not (second and address) else ['second'] if address.startswith('one') else ['Max', 'second']),
+              '%s: signed out %s' % (why, away))
         check(len(got['rows']) == 3, 'every account stays in the list')
+    tmp = setup(codex_used=99)
+    signed_in(tmp, 'other@example.test', {'account': 'two@example.test'})
+    check(decided(tmp)['order'] == ['anthropic'], 'with nothing else left a signed-out account still holds no work')
+
+
+def test_the_alarm_reads_balance_starts_unread_meters_and_since_when_one_is_first():
+    tmp = setup()
+    rows = (('first in the balance: 3% used', 'openai'), ('openai skipped: not signed in', 'anthropic'),
+            ('openai passed over: no room or quota for it now', 'anthropic'), ('his words', 'anthropic'),
+            ('the role needs it', 'anthropic'), ('it continues a session on that provider', 'anthropic'))
+    (tmp / 'log.jsonl').write_text(''.join(json.dumps({'t': 'placement', 'phase': 'started', 'provider': who, 'epoch': NOW - 60,
+                                                       'provider_why': why}) + '\n' for why, who in rows))
+    (tmp / 'login.json').write_text(json.dumps({'oauthAccount': {'emailAddress': 'one@example.test'}}))
+    (tmp / 'codex').mkdir()
+    quota = tmp / 'agents' / 'state' / 'quota'
+    quota.mkdir(parents=True)
+    (quota / 'reading.json').write_text(json.dumps({'read_at': NOW - 3600}))
+    (quota / 'codex-reading.json').write_text(json.dumps({'read_at': NOW - 2 * 86400}))
+    (quota / 'balance-log.jsonl').write_text(''.join(json.dumps({'at': at, 'from': old, 'to': new}) + '\n' for at, old, new in (
+        (100, ['anthropic'], ['openai', 'anthropic']), (200, ['openai', 'anthropic'], ['openai']))))
+    from unittest import mock
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import subscription_balance as sb
+    with mock.patch.dict(os.environ, QUOTA_NOW=str(NOW), TZ='Asia/Bangkok', AGENT_HOME=str(tmp / 'agents'),
+                         AGENT_SUBSCRIPTIONS_FILE=str(tmp / 'subs.json'), QUOTA_LOGIN_FILE=str(tmp / 'login.json'),
+                         QUOTA_CODEX_SESSIONS=str(tmp / 'codex'), CODEX_HOME=str(tmp / 'codex')):
+        got = sb.started_workers(str(tmp / 'log.jsonl'), by_balance=True)
+        check((got['openai']['3h'], got['anthropic']['3h']) == (1, 2), 'only what the balance decided counts: %s' % got)
+        check(sb.unread_meters() == [], 'a meter is read only where one is signed in: %s' % sb.unread_meters())
+        (tmp / 'codex' / 'auth.json').write_text('{}')
+        check(sb.unread_meters() == ['openai Pro'], 'a meter not read for 24 h: %s' % sb.unread_meters())
+        check((sb.first_since('openai'), sb.first_since('anthropic')) == (100, 0), 'first since the change that made it first')
 
 
 def test_status_counts_the_workers_started_from_this_machine():
@@ -295,7 +329,8 @@ if __name__ == '__main__':
                test_a_short_window_never_moves_the_order_and_a_near_tie_stays,
                test_the_off_switch_stops_the_order_to_move_and_not_the_worker_order,
                test_an_account_not_signed_in_here_never_leads_the_order_of_this_machine,
-               test_status_counts_the_workers_started_from_this_machine):
+               test_status_counts_the_workers_started_from_this_machine,
+               test_the_alarm_reads_balance_starts_unread_meters_and_since_when_one_is_first):
         fn()
     print('subscription_balance.test.py: %s' % ('FAIL (%d)' % len(FAILURES) if FAILURES else 'ok'))
     sys.exit(1 if FAILURES else 0)

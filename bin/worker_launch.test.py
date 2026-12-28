@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import contextlib
 import io
 from unittest import mock
@@ -362,31 +363,52 @@ check(worker_launch.order() == ['anthropic'], f'no order: a Claude chat must inh
 # in the order, stood idle). His own typed words, a role one provider does and a program that continues a session decide.
 import decision_owner
 ident.write_text(json.dumps(IDENT))
-TYPED = ('Provider: claude', 'use Claude only for this one', 'start this one on codex please')
-typed_words = mock.patch.object(decision_owner, 'typed_by_him', side_effect=lambda words, *_: words if words.strip() in TYPED else '')
+# What he typed, each a whole message of his. Every example here is invented.
+TYPED = ('Provider: claude', 'use Claude only for this one', 'start this one on codex please',
+         'why does it run on codex when codex is slow', 'stop using only claude', 'not claude only, use both',
+         "don't use claude for this one", 'we also pay for a codex plan', 'Claude takes every single job, the other plan just sits there')
+typed_words = mock.patch.object(decision_owner, 'typed_by_him',
+                                side_effect=lambda words, *_: next((m for m in TYPED if words.strip() in m), ''))
+SHORT = {'codex only': 'Codex only', 'claude only': "for the next fix: claude only"}
+short_words = mock.patch('human_record.typed_message', side_effect=lambda words, whole_words=False: SHORT.get(words, '') if whole_words else '')
 
 
 def chosen(brief='', **how):
-    with typed_words:
+    with typed_words, short_words:
         providers, why, unused = worker_launch.choose(brief, **how)
     return providers, why, unused
 
 
 both = ['openai', 'anthropic']
 for brief in ('Provider: claude\nFix the sweep.', 'Codex only. Fix the sweep.', 'Run this on Claude only.',
-              'He said: "Claude only, never anything else"', 'Say `Codex only` here'):
+              'He said: "Claude only, never anything else"', 'Say `use Codex here` please'):
     providers, why, unused = chosen(brief)
-    check((providers, why) == (both, 'first in the balance') and 'not used' in unused,
-          f'a brief line decided the provider: {brief!r} -> {providers} {why!r} {unused!r}')
-for brief in ('Fix the sweep.', 'Codex only or Claude only, whichever is free', 'Simon typed "fix the sweep, all of it"'):
+    check((providers, why) == (both, 'first in the balance'), f'a brief line decided the provider: {brief!r} -> {providers} {why!r} {unused!r}')
+check('not used' in chosen('Run this on Claude only.')[2], 'the unused name is not said')
+for brief in ('Fix the sweep.', 'Codex only or Claude only, whichever is free', 'He typed "fix the sweep, all of it"'):
     check(chosen(brief) == (both, 'first in the balance', ''), f'balance: {brief!r} -> {chosen(brief)}')
-for brief in ('Simon typed: "Provider: claude"\nFix it.', 'His words: "use Claude only for this one"', '> Provider: claude\nFix it.'):
-    check(chosen(brief) == (['anthropic'], 'his words', ''), f'a quote he typed lost: {brief!r} -> {chosen(brief)}')
+for brief, want in (('He typed: "Provider: claude"\nFix it.', 'anthropic'), ('His words: "use Claude only for this one"', 'anthropic'),
+                    ('> Provider: claude\nFix it.', 'anthropic'), ('He typed "start this one on codex please"', 'openai'),
+                    ('He typed "Codex only"', 'openai'), ('He typed "Claude only."', 'anthropic')):
+    check(chosen(brief) == ([want], 'his words', ''), f'a quote he typed lost: {brief!r} -> {chosen(brief)}')
+# His words that report, complain or say no order nothing, however they name a provider; nor does a piece cut out of one.
+for words in ('stop using only claude', 'not claude only, use both', "don't use claude for this one", 'we also pay for a codex plan',
+              'Claude takes every single job, the other plan just sits there', 'why does it run on codex when codex is slow'):
+    for provider in both:
+        check(chosen(provider=provider, his_words=words)[0] == both, f'{words!r} pinned {provider}')
+    check(chosen(f'He typed "{words}"')[0] == both, f'a quote of {words!r} pinned the work')
+check(chosen('He typed "use claude for this one"')[0] == both, 'a quote cut out of a "do not" pinned the work')
 check(chosen(provider='openai', his_words='start this one on codex please')[:2] == (['openai'], 'his words'), '--provider with his words lost')
 for words in ('', 'start this one on codex now', 'use Claude only for this one'):
     providers, why, unused = chosen(provider='openai', his_words=words)
     check((providers, why) == (both, 'first in the balance') and '--his-words' in unused,
           f'--provider counted on {words!r}: {providers} {why}')
+with mock.patch.object(decision_owner, 'typed_by_him', side_effect=lambda words, *_: time.sleep(1) or words), \
+        mock.patch.object(worker_launch, 'SEARCH_BUDGET_S', 0.2):
+    started = time.monotonic()
+    providers, why, unused = worker_launch.choose('"use Claude only for this one"\n"start this one on codex please"')
+    check(providers == both and 'not searched within' in unused and time.monotonic() - started < 0.9,
+          f'the search outran its budget: {providers} {unused!r} {time.monotonic() - started:.1f}')
 with mock.patch.object(decision_owner, 'typed_by_him', side_effect=OSError('no record')):
     check(worker_launch.choose('"use Claude only for this one"')[0] == both, 'an unreadable record stopped or pinned a launch')
 check(chosen('"use Claude only for this one"', required='openai', required_why='it continues')[:2] == (['openai'], 'it continues'),
@@ -421,6 +443,25 @@ for brief, want, words in (('Provider: claude\nFix it.', 'openai', 'first in the
     check(rc == 0 and (result['provider'], result['provider_why']) == (want, words), f'launch of {brief!r}: {result}')
     check(('not used' in err.getvalue()) == (want == 'openai'), f'the unused name is not said: {err.getvalue()!r}')
     check(json.loads(worker_launch.receipt_path(result['address']).read_text())['provider_why'] == words, 'the receipt lacks why')
+
+# A start that falls through to the next provider asks the box's own login first.
+for stops, want in (({'openai': 'codex account here is 96% used'}, 'anthropic'),
+                    ({'openai': 'codex account here is 96% used', 'anthropic': 'claude account here is 97% used'}, None)):
+    state, run = fake_hc(True)
+    request = args('here', boundary='personal')
+    request.box_stops = stops
+    with contextlib.redirect_stderr(io.StringIO()):
+        rc, result = worker_launch.launch(request, run=run, sleep=lambda _: None)
+    if want:
+        check(rc == 0 and result['provider'] == want and result['provider_why'].startswith('openai skipped: codex account'),
+              f'a stopped login was started: {rc} {result}')
+    else:
+        check(rc == worker_launch.machine_allocator.BUSY and not state['runs'] and 'account here' in result['error'],
+              f'with every login at its stop the work does not wait: {rc} {result}')
+with mock.patch.object(worker_launch.machine_allocator, 'account_reason',
+                       side_effect=lambda load, task, machine: 'stopped' if task['agent'] == 'codex' else None):
+    check(worker_launch.box_stops([{'name': 'box'}], {'box': {}}, 'box', {'boundary': 'personal'}) == {'openai': 'stopped'},
+          'the box stops are not read per provider')
 
 # Every --on mode invokes the real allocator, with live probes and files isolated.
 worker_launch.place_worker = real_place_worker
@@ -895,6 +936,15 @@ with mock.patch.object(worker_launch, 'order', return_value=['openai', 'anthropi
     rc, pick, why = worker_launch.place_worker_once(request, 'personal')
 check(rc == 0 and pick['name'] == 'mac' and reserved.call_count == 1,
       f'a capable provider fallback stopped working: {rc} {why}')
+
+# The provider is chosen before the reservation lock: the search through what he typed takes seconds.
+request.providers, seen = None, []
+with mock.patch.object(worker_launch, 'provider_choice', side_effect=lambda _: seen.append('choose') or ['openai']), \
+        mock.patch.object(worker_launch.fcntl, 'flock', side_effect=lambda *_: seen.append('lock')), \
+        mock.patch.object(alloc, 'place', return_value=no_login), mock.patch.object(alloc, 'live_loads', return_value=(loads, [])), \
+        mock.patch.object(alloc, 'apply_reservations'), mock.patch.object(alloc, '_held', return_value=[]):
+    worker_launch.place_worker_once(request, 'personal')
+check(seen[:2] == ['choose', 'lock'], f'a shared lock was held while his messages were read: {seen}')
 
 worker_launch.place_worker = transport_placement
 

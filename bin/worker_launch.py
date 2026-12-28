@@ -327,6 +327,7 @@ def place_worker_once(args, boundary):
     needs = platform_need(args)
     priority = getattr(args, 'priority', None) or machine_allocator.classify_priority(
         getattr(args, 'label', None), machine_allocator.merge_order_prs(os.getcwd()))[0]
+    providers = provider_choice(args)   # before the lock: the search through what he typed takes seconds
     with open(str(path) + '.lock', 'w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         loads, _ = machine_allocator.live_loads(data)
@@ -354,7 +355,7 @@ def place_worker_once(args, boundary):
         if getattr(args, 'job', None):
             task['size'] = args.job
         unavailable = []
-        for provider in provider_choice(args):
+        for provider in providers:
             task['agent'] = AGENT_KIND[provider]
             result = machine_allocator.place(machines, loads, task, held=machine_allocator._held(now_ts), queue_row=constraints)
             if result['placements']:
@@ -390,6 +391,7 @@ def place_worker_once(args, boundary):
                                                load_before=machine_allocator.load_snapshot(loads),
                                                refused=result['refused'], busy=result['busy'])
                 machine_allocator.reserve([pick], now_ts, task, getattr(args, 'label', None))
+                args.box_stops = box_stops(machines, loads, pick['name'], task)
                 why = ('macOS required' if needs == 'macos' else 'allocator capacity and live load')
                 why += f'; needs={needs}, boundary={boundary}, tier={pick["tier"]}, score={pick["score"]}'
                 if exception:
@@ -441,21 +443,56 @@ def order():
         return ['anthropic']
 
 
-def typed_by_him(words):
-    """Whether he typed these words in the last day. Words that are not found, or not read in time, are not his."""
+# What counts as an order of his to use one provider, clause by clause: "Provider: X", "X only", "only use X", or an order verb
+# with X. A clause with a negation, a question or a report of how things are orders nothing.
+ORDERS_RE = {provider: re.compile(
+    rf"^\W*provider:\s*{name}\b|\b{name}[ -]only\b|\bonly (?:on|use|with) (?:the )?{name}\b|"
+    rf"(?=.*\b(?:use|run|start|put|keep|move|switch|give)\b).*\b{name}\b", re.I)
+    for provider, name in (('openai', r'(?:codex|openai|chatgpt|gpt)'), ('anthropic', r'(?:claude|anthropic)'))}
+NO_ORDER_RE = re.compile(r"\b(?:not|never|no|stop|without|instead|rather|except|less|off|away|both|neither|nor|avoid|why|if|whether|"
+                         r"should|is|are|was|were|it'?s|that'?s|gets?|getting|got|been|being|used|did|does|dont|isnt|arent|cant|"
+                         "wont)\\b|n['\u2019]t\\b", re.I)
+SEARCH_BUDGET_S = 15                              # one start's whole search through what he typed
+SHORT_ORDERS = ('codex only', 'claude only')      # under the 12 characters that prove words anywhere else
+
+
+def ordered_provider(words):
+    """The one provider these words order, or None (none, both, or not said as an order). A missed order goes to the balance."""
+    said = {provider for clause in re.split(r"[.!?;,\n]+|\b(?:but|because|since)\b", words or '') if not NO_ORDER_RE.search(clause)
+            for provider, rx in ORDERS_RE.items() if rx.search(clause.strip())}
+    return said.pop() if len(said) == 1 else None
+
+
+def typed_message(words, deadline):
+    """The message he typed in the last day that holds these words, '' when none does. TimeoutError past the deadline."""
     import decision_owner
+    import human_record
+    if time.monotonic() >= deadline:
+        raise TimeoutError
+    short = ' '.join(words.lower().split()).strip(' .!')
+    search = ((lambda: human_record.typed_message(short, whole_words=True)) if short in SHORT_ORDERS
+              else (lambda: decision_owner.typed_by_him(words)))
     try:
-        return bool(decision_owner.within(decision_owner.SEARCH_S, lambda: decision_owner.typed_by_him(words)))
+        return decision_owner.within(deadline - time.monotonic(), search)
+    except TimeoutError:
+        raise
     except (Exception, SystemExit):  # noqa: BLE001 - the balance decides then; a launch never stops for this
-        return False
+        return ''
 
 
-def quoted_provider(text):
-    """The one provider that a quote of his in the text names, or None. A quote he never typed counts for nothing."""
+def his_order(words, deadline):
+    """The provider these words order when the whole message of his that holds them orders it too: a quote cut out of
+    "don't use Claude for this one" orders nothing."""
+    provider = ordered_provider(words)
+    return provider if provider and ordered_provider(typed_message(words, deadline)) == provider else None
+
+
+def quoted_provider(text, deadline):
+    """The one provider that a quote of his in the text orders, or None. A quote he never typed counts for nothing."""
     import decision_owner
     found = [next(filter(None, m.groups())) for m in decision_owner.QUOTE.finditer(text)]
     found += [re.sub(r'(?m)^[ \t]*>[ \t]?|`', '', m[0]) for m in decision_owner.LINES.finditer(text)]
-    said = {provider for words in found if (provider := named_provider(words)) and typed_by_him(words)}
+    said = {provider for words in found if (provider := his_order(words, deadline))}
     return said.pop() if len(said) == 1 else None
 
 
@@ -478,27 +515,39 @@ def balance_why(provider):
 def choose(brief='', required=None, required_why='', role=None, provider=None, his_words=''):
     """The one owner of which subscriptions a start tries, in order, and why: (providers, why, unused). In this order:
     what a program requires, what the role needs, what he typed (--his-words with --provider, or a quote in the brief),
-    else the balance. unused: why a provider that was asked for does not count, or ''."""
+    else the balance. unused: why a provider that was asked for does not count, or ''. It reads his messages, so no caller
+    holds a shared lock around it."""
     if required:
         return [required], required_why or PROGRAM, ''
     if role_provider(role):
         return [role_provider(role)], ROLE_NEEDS, ''
     task = agent_setup.worker_task_text(task_brief(brief or ''))
     unused, said = '', None
-    if provider:
-        if NAMES_RE[provider].search(his_words or '') and typed_by_him(his_words):
-            said = provider
-        else:
-            unused = '%s, asked for, is not used: it needs --his-words, words he typed that name it' % provider
-    said = said or quoted_provider(task)
+    deadline = time.monotonic() + SEARCH_BUDGET_S
+    try:
+        if provider:
+            if ordered_provider(his_words) == provider and his_order(his_words, deadline):
+                said = provider
+            else:
+                unused = '%s, asked for, is not used: it needs --his-words, words he typed that order it' % provider
+        said = said or quoted_provider(task, deadline)
+    except TimeoutError:
+        said, unused = None, 'what he typed was not searched within %d s, so no name in the launch is used' % SEARCH_BUDGET_S
     if said:
         return [said], HIS_WORDS, ''
     named = named_provider(task)
     if named and not unused:
-        unused = 'the brief names %s, which is not used: it is no quote of words he typed' % named
+        unused = 'the brief names %s, which is not used: it is no order in words he typed' % named
     providers = order()
     why = balance_why(providers[0]) if agent_setup.worker_provider_order() else "no standing order: the chat's own provider"
     return providers, why, unused
+
+
+def box_stops(machines, loads, name, task):
+    """{provider: why} for each subscription the box's own login takes no more work on (machine_allocator.account_reason)."""
+    machine = next((m for m in machines if m.get('name') == name), None)
+    return {provider: why for provider, kind in AGENT_KIND.items()
+            if (why := machine_allocator.account_reason(loads.get(name) or {}, dict(task, agent=kind), machine))}
 
 
 def provider_choice(args):
@@ -1379,7 +1428,7 @@ def launch_worker(args, run, sleep, placement, before_start):
         # Supplied only by work_queue's locked, freshly scored claim. The CLI cannot inject a pick.
         rc, pick, reason = 0, placement, 'fresh queue placement and reservation'
 
-    if rc:
+    def not_placed(rc, reason):
         print(f'placement: none reason={reason}', file=sys.stderr)
         result = {'name': args.name, 'error': reason}
         if rc == machine_allocator.BUSY:
@@ -1387,13 +1436,17 @@ def launch_worker(args, run, sleep, placement, before_start):
             if args.provider_why in (HIS_WORDS, ROLE_NEEDS):
                 result['pin'] = {'agent': AGENT_KIND[providers[0]], 'agent_why': args.provider_why}
             try:
-                source = (registered_checkout(expected_origin, None, run) if requested_repo or foreign_home else args.cwd)
+                source = (registered_checkout(expected_origin, None, run) if requested_repo or foreign_home else requested_cwd)
             except (OSError, ValueError):
                 result['queue_error'] = 'verified source checkout unavailable; capacity remains busy'
             else:
                 if source:
                     result['queue_context'] = dict(cwd=source, boundary=boundary, project_origin=expected_origin)
         return rc, result
+
+    requested_cwd = args.cwd   # args.cwd moves to the picked machine below; a queued row keeps the source
+    if rc:
+        return not_placed(rc, reason)
     args.on = None if pick['local'] else pick['name']
     print(f'placement: {pick["name"]} reason={reason}', file=sys.stderr)
     try:
@@ -1455,7 +1508,13 @@ def launch_worker(args, run, sleep, placement, before_start):
             return 2, {'name': args.name, 'error': f'a live terminal already has this name ({twin.get("address")}); '
                                                    'do not launch again, message it with hc send'}
     tried = []
+    stops, waiting = getattr(args, 'box_stops', None) or {}, []
     for provider in provider_choice(args):
+        if provider in stops:   # this box's own login is at its stop: a fall-through never starts there
+            waiting.append(stops[provider])
+            tried.append({'provider': provider, 'reason': stops[provider]})
+            print(f'worker_launch: {provider} skipped for {args.name}: {stops[provider]}', file=sys.stderr)
+            continue
         launcher = launcher_path(provider, ssh_on, run)
         environment = profile_env(profile, AGENT_KIND[provider], ssh_on, ident, run)
         readiness_reasons = []
@@ -1580,6 +1639,8 @@ def launch_worker(args, run, sleep, placement, before_start):
         tried.append({'provider': provider, 'reason': reason})
         print(f'worker_launch: {provider} did not start {args.name}: {reason}; trying the next provider',
               file=sys.stderr)
+    if waiting:   # nothing else started either: the work waits for quota, as when no box has any
+        return not_placed(machine_allocator.BUSY, '; '.join('%s: %s' % (t['provider'], t['reason']) for t in tried))
     record({'name': args.name, 'on': args.on or 'here', 'provider': None, 'fallback_from': tried,
             'at': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')})
     return 1, {'name': args.name, 'provider': None, 'fallback_from': tried}

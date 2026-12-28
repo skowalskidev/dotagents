@@ -502,21 +502,31 @@ STARVED_S = 3 * 3600
 
 
 def balance_here():
-    """This machine's standing worker order and the workers it started, for its own result and for the home machine's look."""
+    """This machine's standing worker order, what it read and the workers the balance started, for its own result and for the
+    home machine's look."""
     import agent_setup
-    import subscription_balance
-    return {"order": agent_setup.worker_provider_order(), "started": subscription_balance.started_workers()}
+    import subscription_balance as sb
+    order = agent_setup.worker_provider_order()
+    return {"order": order, "started": sb.started_workers(by_balance=True), "accounts": sb.readable_accounts(),
+            "unread": sb.unread_meters(), "first_since": sb.first_since(order[0]) if order else 0}
 
 
-def waiting_long(first):
-    """Queue rows the first provider may take that have waited STARVED_S; none while the queue is paused."""
+def waiting_long(order):
+    """Queue rows the first of the order may take that have waited STARVED_S while some subscription they may run on has
+    quota; none while the queue is paused."""
     import machine_allocator as ma
     import work_queue
     import worker_launch
     if work_queue.paused():
         return 0
+    kinds = [worker_launch.AGENT_KIND[p] for p in order]
+
+    def takes(row):
+        pinned = worker_launch.row_pin(row)[0]
+        may = [pinned] if pinned else kinds
+        return kinds[0] in may and not all(work_queue.provider_hold(k) for k in may)
     return sum(ma.startable(row) and row.get("state", "queued") == "queued" and now() - (row.get("asked_at") or row.get("at") or now()) >= STARVED_S
-               and worker_launch.row_pin(row)[0] in (None, worker_launch.AGENT_KIND[first]) for row in ma.read_parked())
+               and takes(row) for row in ma.read_parked())
 
 
 def balance():
@@ -528,14 +538,20 @@ def balance():
         raise Skip("no standing worker order here")
     others = {name: last["balance"] for name, (_, last) in sorted(far_reads().items())
               if isinstance(last.get("balance"), dict) and now() - last.get("at", 0) < STARVED_S}
-    found, arrow = [], " > ".join
-    differ = [f"{name} {arrow(got['order'])}" for name, got in others.items() if got.get("order") and got["order"] != order]
+    every, found, arrow = [("here", here), *others.items()], [], " > ".join
+    # Machines that read other accounts rightly hold another order.
+    differ = [f"{name} {arrow(got['order'])}" for name, got in others.items()
+              if got.get("order") and got["order"] != order and got.get("accounts") == here.get("accounts")]
     if differ:
         found.append(("orders", f"the machines' worker orders differ: here {arrow(order)}, {', '.join(differ)}"))
-    counts = {provider: sum(got["started"].get(provider, {}).get("3h", 0) for got in [here, *others.values()]) for provider in here["started"]}
+    unread = [f"{name} {plan}" for name, got in every for plan in got.get("unread") or []]
+    if unread:
+        found.append(("unread", f"a signed-in subscription's meter was not read for 24 h: {', '.join(unread)}"))
+    counts = {provider: sum(got["started"].get(provider, {}).get("3h", 0) for _, got in every) for provider in here["started"]}
     first, rest = order[0], sum(n for provider, n in counts.items() if provider != order[0])
-    if not counts.get(first):
-        waiting = waiting_long(first)
+    since = max(got.get("first_since") or 0 for _, got in every if (got.get("order") or [None])[0] == first)
+    if not counts.get(first) and now() - since >= STARVED_S:   # one that only just became first had no 3 h to get a worker in
+        waiting = waiting_long(order)
         if rest >= 2 or waiting:
             found.append(("idle", f"the order says {first} first, but no worker started on it in the last 3 h: {rest} started on another, {waiting} queued rows wait 3 h or more"))
     return found

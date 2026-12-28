@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """machine_allocator.py: hard filters, busy machines, proportional spread, big-task fallback, learning."""
 import ast
+import hashlib
 import types
 import importlib.util
 import copy
@@ -2140,7 +2141,7 @@ class MeasuredCpuPlacement(unittest.TestCase):
     def test_unpinned_queue_prioritizes_fastest_window_then_slow_background(self):
         fleet=self.fleet();loads=self.loads()
         for load in loads.values(): load.update(cpu_idle_percent=95,load_per_core=.02,mem_available_gib=13)
-        rows=[dict(agent='claude',boundary='work',label='bulk',state='queued',priority='low',at=1,machine=None),dict(agent='claude',boundary='work',label='P1',state='queued',priority='high',at=2,machine=None)]
+        rows=[dict(agent='claude',agent_why='his words',boundary='work',label='bulk',state='queued',priority='low',at=1,machine=None),dict(agent='claude',agent_why='his words',boundary='work',label='P1',state='queued',priority='high',at=2,machine=None)]
         window={m['name']:dict(free_since=1000,last=1100) for m in fleet}
         picks,_,_=alloc.fill_decision(fleet,loads,rows,[],window,1130)
         self.assertEqual([(p['label'],p['to']) for p in picks],[('P1','box'),('bulk','slow-laptop')])
@@ -3525,6 +3526,15 @@ class FillFreeCapacity(unittest.TestCase):
                 _, _, window = self.decide(self.FREE_BOX, parked, {}, 1000)
                 self.assertEqual(self.decide(self.FREE_BOX, parked, window, 1130)[0], [])
 
+    def test_a_new_row_without_a_provider_is_filled_as_the_first_of_the_balance(self):
+        row = self.row('fresh', 'high')
+        del row['agent']
+        row.update(state='queued', worker=None, machine=None)
+        with mock.patch('worker_launch.agent_setup.worker_provider_order', return_value=['anthropic']):
+            _, _, window = self.decide(self.FREE_BOX, [row], {}, 1000)
+            picks, notes, _ = self.decide(self.FREE_BOX, [row], window, 1130)
+        self.assertEqual([p['agent'] for p in picks], ['claude'], notes)
+
     def test_legacy_paused_worker_uses_recorded_provider_or_reports_hold(self):
         row = self.row('legacy', 'high')
         del row['agent']
@@ -3665,6 +3675,18 @@ class FillFreeCapacity(unittest.TestCase):
                 new = json.loads((Path(tmp) / 'parked.json').read_text())[-1]
                 self.assertEqual((new.get('agent'), new.get('agent_why')), (None, None), label)
             run('unpark', '--label', 'new'), run('unpark', '--label', 'wished')
+            # A parked paused worker keeps what its own launch record says, else nothing: never the parking lead's provider.
+            receipts = Path(tmp) / '.agents' / 'state' / 'worker-launches'
+            receipts.mkdir(parents=True)
+            (receipts / (hashlib.sha256(b'box/t63').hexdigest() + '.json')).write_text(json.dumps({'address': 'box/t63', 'provider': 'openai'}))
+            for worker, want in (('box/t63', 'codex'), ('box/t64', None)):
+                said = subprocess.run([sys.executable, str(SOURCE), 'park', '--label', 'mine', '--state', 'paused', '--machine', 'box',
+                                       '--worker', worker, '--boundary', 'work', '--cwd', tmp, '--brief', 'Resume it.'],
+                                      capture_output=True, text=True, env=dict(env, HOME=tmp))
+                self.assertEqual(said.returncode, 0, said.stderr)
+                self.assertEqual(json.loads((Path(tmp) / 'parked.json').read_text())[-1].get('agent'), want, said.stderr)
+                self.assertEqual('give --agent' in said.stderr, want is None, said.stderr)
+            run('unpark', '--label', 'mine')
             first = run('fill')
             self.assertEqual(first.returncode, 1, first.stdout + first.stderr)
             window = Path(tmp) / 'fill-window.json'
@@ -3707,8 +3729,8 @@ class OnePriorityModel(unittest.TestCase):
 
     def test_live_resumes_before_high_in_fill(self):
         free = dict(self.BOX_IDLE, load_per_core=0.36, cpu_idle_percent=67, swap_io_mib_s=0.0)
-        parked = [{'label': 'p0', 'agent':'claude', 'boundary':'work', 'priority': 'high', 'state': 'queued', 'machine': None, 'at': 1},
-                  {'label': 'walk fix', 'agent':'claude', 'boundary':'work', 'priority': 'live', 'state': 'queued', 'machine': None, 'at': 2}]
+        parked = [{'label': 'p0', 'agent':'claude', 'agent_why':'his words', 'boundary':'work', 'priority': 'high', 'state': 'queued', 'machine': None, 'at': 1},
+                  {'label': 'walk fix', 'agent':'claude', 'agent_why':'his words', 'boundary':'work', 'priority': 'live', 'state': 'queued', 'machine': None, 'at': 2}]
         loads = lambda: {'mac': dict(self.MAC_TAPPED), 'box': dict(free)}  # noqa: E731
         _, _, window = alloc.fill_decision([MAC, LINUX], loads(), parked, [], {}, 1000)
         picks, _, _ = alloc.fill_decision([MAC, LINUX], loads(), parked, [], window, 1130)

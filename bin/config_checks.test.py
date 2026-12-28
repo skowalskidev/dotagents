@@ -189,12 +189,23 @@ class FarMachines(Case):
 class Balance(Case):
     """28 Dec 2026: the provider first in the order got no worker all day, and the servers had another order."""
 
-    def read(self, here, others=None, order=("openai", "anthropic"), waiting=0, age=600):
+    def read(self, here, others=None, order=("openai", "anthropic"), waiting=0, age=600, mine=None, theirs=None):
         started = lambda a, c: {"openai": {"3h": a}, "anthropic": {"3h": c}}  # noqa: E731
-        far = {name: (NOW, {"at": NOW - age, "balance": {"order": list(o), "started": started(*n)}}) for name, (o, n) in (others or {}).items()}
-        with mock.patch.object(cc, "balance_here", return_value={"order": list(order), "started": started(*here)}), \
-                mock.patch.object(cc, "far_reads", return_value=far), mock.patch.object(cc, "waiting_long", return_value=waiting):
+        far = {name: (NOW, {"at": NOW - age, "balance": {"order": list(o), "started": started(*n), **(theirs or {})}}) for name, (o, n) in (others or {}).items()}
+        with mock.patch.object(cc, "balance_here", return_value={"order": list(order), "started": started(*here), **(mine or {})}), \
+                mock.patch.object(cc, "far_reads", return_value=far), mock.patch.object(cc, "waiting_long", return_value=waiting), \
+                mock.patch.object(cc, "now", return_value=NOW):
             return dict(cc.balance())
+
+    def test_one_that_only_just_became_first_is_not_judged_and_an_unread_meter_is_named(self):
+        self.assertEqual(self.read((0, 4), mine={"first_since": NOW - 3600}), {})
+        self.assertEqual(list(self.read((0, 4), mine={"first_since": NOW - 4 * 3600})), ["idle"])
+        self.assertEqual(self.read((1, 0), {"box": (("openai", "anthropic"), (0, 0))}, theirs={"unread": ["openai Pro"]}),
+                         {"unread": "a signed-in subscription's meter was not read for 24 h: box openai Pro"})
+
+    def test_machines_that_read_other_accounts_may_hold_another_order(self):
+        far = {"box": (("anthropic", "openai"), (0, 1))}
+        self.assertEqual(self.read((1, 0), far, mine={"accounts": ["openai Pro"]}, theirs={"accounts": ["anthropic Max"]}), {})
 
     def test_it_is_red_when_the_first_of_the_order_gets_no_worker_while_others_start_or_work_waits(self):
         self.assertIn("2 started on another", self.read((0, 2))["idle"])
@@ -231,9 +242,11 @@ class Balance(Case):
                 {"label": "bound", "state": "queued", "at": NOW - 4 * 3600, "agent": "claude", "agent_why": "his words"}]
         with mock.patch.object(ma, "read_parked", return_value=rows), mock.patch.object(cc, "now", return_value=NOW):
             with mock.patch.object(work_queue, "paused", return_value=""):
-                self.assertEqual(cc.waiting_long("openai"), 1)
+                for held, want in (((), 1), (("codex",), 1), (("codex", "claude"), 0)):   # none could take it: not starved
+                    with mock.patch.object(work_queue, "provider_hold", side_effect=lambda kind, held=held: kind in held):
+                        self.assertEqual(cc.waiting_long(["openai", "anthropic"]), want, held)
             with mock.patch.object(work_queue, "paused", return_value="paused"):
-                self.assertEqual(cc.waiting_long("openai"), 0)
+                self.assertEqual(cc.waiting_long(["openai", "anthropic"]), 0)
 
 
 class Acts(Case):
