@@ -3926,6 +3926,72 @@ class PriorityHeavyHolds(unittest.TestCase):
                 alloc.first_step_file().write_text(json.dumps(dict(pr='777', pid=os.getpid(), at=1)))
                 self.assertIsNone(why('normal'), 'the item before it still held the machine')
 
+    def test_a_step_started_from_the_main_checkout_is_still_the_items(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder, hold = self.first(tmp)
+            tree, other = Path(tmp) / 'tree', Path(tmp) / 'other'
+            for argv in (['checkout', '-q', '-b', 'main'], ['worktree', 'add', '-q', str(tree), 'page-test'],
+                         ['worktree', 'add', '-q', '-b', 'second', str(other)]):
+                subprocess.run(['git', '-C', str(folder), *argv], check=True, capture_output=True)
+            for script in (tree / 'walk.py', folder / 'walk.py', Path(tmp) / 'walk.py'):
+                script.write_text('')
+            hold['first'] = [dict(self.ITEMS[0], workers=['box/t7', 'builder-a']),
+                             dict(self.ITEMS[1], branch='second', workers=['box/t9'])]
+            place = lambda command=(), who=(), cwd=folder: alloc.item_place(hold, str(cwd), command=command, who=who)[0]
+            for command in (['python3', str(tree / 'walk.py')], ['bash', '-c', 'cd %s && python3 walk.py' % tree],
+                            ['git', '-C', str(tree), 'status'], ['python3', '../tree/walk.py'], ['npm', '--prefix=%s' % tree, 'test']):
+                self.assertEqual(place(command), 0, command)
+            elsewhere = ['python3', str(Path(tmp) / 'walk.py')]
+            self.assertEqual(place(elsewhere, ('t7', None)), 0, 'its own worker with a script elsewhere')
+            self.assertEqual(place(elsewhere, (None, 'builder-a')), 0)
+            for command in (elsewhere, ['python3', str(folder / 'walk.py')], ['sh', '-c', 'echo "--here the film of #501"'],
+                            ['python3', str(tree / 'no-such.py')]):
+                self.assertIsNone(place(command, ('t8', 'another')), command)
+            self.assertEqual(place(['python3', str(tree / 'walk.py')], ('t7', None), cwd=other), 1, 'the folder it starts in no longer decides')
+            self.assertEqual(alloc.step_priority('low', hold, str(folder), None, {}, ['python3', str(tree / 'walk.py')]),
+                             ('live', 'first item #501'))
+            # A worktree on another branch is other work, even for the item's worker or with a path into the item's checkout.
+            unlisted, loose = Path(tmp) / 'unlisted', Path(tmp) / 'loose'
+            for argv in (['worktree', 'add', '-q', '-b', 'third', str(unlisted)], ['worktree', 'add', '-q', '--detach', str(loose)]):
+                subprocess.run(['git', '-C', str(folder), *argv], check=True, capture_output=True)
+            (unlisted / 'sub').mkdir()
+            for start in (unlisted, unlisted / 'sub'):
+                self.assertIsNone(place(elsewhere, ('t7', 'builder-a'), cwd=start), 'its worker in an unlisted worktree took place 0')
+                self.assertIsNone(place(['python3', str(tree / 'walk.py')], cwd=start), 'a path alone took place 0 from an unlisted worktree')
+            self.assertEqual(place(elsewhere, ('t7', None), cwd=loose), 0, 'a detached checkout no longer falls through')
+            with alloc.first_step(str(folder), hold, who=('t7', None)) as got:
+                self.assertEqual(got, 0)
+                self.assertIn('#501 goes first', alloc.hold_reason(hold, 'normal', time.time(), (0, 0, 0), 4))
+
+    def test_the_hold_names_each_machines_workers_of_an_item(self):
+        box = dict(LINUX, name='box')
+        workers = [dict(worker='builder-a', machine='box', cwd='/w/x', label='merge #501')]
+        rows = [dict(worker='box/t7', machine='box', label='finish #501'), dict(worker='t3', machine='mac', label='other'),
+                dict(label='queued #501'),
+                dict(worker='box/t2', label='finish #501', state='waiting-human'), dict(worker='box/t4', label='#501', state='done')]
+        terms = [dict(state='live', address='box/t8', name='builder-a'),
+                 dict(state='live', address='box/t9', name='x', labels={'queue.pr': '502'}),
+                 dict(state='exited', address='box/t6', name='finish-501'),
+                 dict(state='live', address='box/t5', name='xx-501-login')]
+        plans = alloc.with_first([MAC, box], {'mac': None, 'box': None}, self.ITEMS, 1000, workers, rows, terms)
+        self.assertEqual([x.get('workers') for x in plans['box']['first']], [['box/t7', 'box/t8', 'builder-a'], ['box/t9']])
+        self.assertEqual([x.get('workers') for x in plans['mac']['first']], [None, None], "another machine's terminal number counted here")
+        self.assertEqual(plans['box']['first_from'], 'mac')
+
+    def test_the_first_items_step_is_known_alive_by_its_lock_not_by_its_pid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder, hold = self.first(tmp)
+            why = lambda later=0: alloc.hold_reason(hold, 'normal', time.time() + later, (0, 0, 0), 4)
+            with alloc.first_step(str(folder), hold):
+                mark = json.loads(alloc.first_step_file().read_text())
+                alloc.first_step_file().write_text(json.dumps(dict(mark, pid=999999999)))  # a sandbox's pid, as the host reads it
+                self.assertIn('#501 goes first', why())
+                with alloc.first_step(str(folder), hold):
+                    pass
+                self.assertIn('#501 goes first', why(alloc.FIRST_GAP_S + 1), 'one step ended and the running one was forgotten')
+            alloc.first_step_file().write_text(json.dumps(dict(pr='501', pid=os.getpid(), at=1)))
+            self.assertIsNone(why(), 'a dead step whose number names a stranger here still held the machine')
+
     def test_the_first_item_is_known_by_its_branch_head_or_folder(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder, hold = self.first(tmp)
@@ -3942,7 +4008,9 @@ class PriorityHeavyHolds(unittest.TestCase):
     def test_no_second_heavy_step_where_its_worker_computes(self):
         worker = lambda **k: dict(dict(worker='box/t1', machine='box', cwd='/w/other', label='x', priority='normal'), **k)
         for w, homes in ((worker(cwd='/w/app-501'), {'box'}), (worker(label='finish #501'), {'box'}), (worker(cwd='/w/page-test'), {'box'}),
-                         (worker(cwd='/w/app-5012'), set()), (worker(cwd='/w/501/app'), set()), (worker(), set())):
+                         (worker(cwd='/w/app-5012'), set()), (worker(cwd='/w/501/app'), set()), (worker(), set()),
+                         (worker(label='pr-501-shots'), {'box'}), (worker(label='fix-501'), {'box'}), (worker(label='x', pr=501), {'box'}),
+                         (worker(label='xx-501-login'), set()), (worker(label='wait 501 s'), set())):
             self.assertEqual(alloc.lives_on(self.ITEMS[0], [w]), homes, w)
         now, box = time.time(), dict(LINUX, name='box')
         plans = alloc.with_first([MAC, box], {'mac': None, 'box': None}, self.ITEMS, now, [worker(cwd='/w/app-501')])

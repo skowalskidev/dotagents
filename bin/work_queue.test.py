@@ -106,7 +106,8 @@ class Pause(unittest.TestCase):
                 patch('worker_liveness.hc_json', return_value={}), patch.object(wq, 'open_prs', return_value=[]), \
                 patch.object(wq, 'project_key', return_value='key'), \
                 patch('session_rotate.restart_running', return_value=False), patch('subscription_balance.load_subs', return_value=[]), \
-                patch('quota_resume.soft_stop', return_value=False), patch.object(wq.alloc, 'kick_cleanup') as kick:
+                patch('quota_resume.soft_stop', return_value=False), patch.object(wq.alloc, 'kick_cleanup') as kick, \
+                patch.dict(os.environ, AGENT_DELEGATED_WORKER='0'):  # a worker's shell gets no queue lines
             self.assertIn('check --apply', prompt('hello'))
             self.assertEqual(self.run_cmd('pause', 'the clock repair', '--hours', '1')[0], 0)
             self.assertIn('the clock repair', wq.take_next(copy_rows(rows), {}, 'mac')[1])
@@ -3882,6 +3883,22 @@ class ValueAndCap(unittest.TestCase):
             self.assertEqual(wq.main(['order', '503', '--reason', 'x', '--root', APP]), 0)
             self.assertEqual(wq.main(['order', '--clear']), 0)
         self.assertEqual(wq.lead_order(self.ts), {})
+
+    def test_a_machine_the_order_was_not_written_on_names_what_goes_first_there(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            hold = Path(tmp) / 'heavy-hold.json'
+            items = [dict(pr='501', why='the written order'), dict(pr='502', why='expects +6 buyers a week')]
+
+            def said(until):
+                hold.write_text(json.dumps(dict(first=items, first_until=until, first_from='lead')))
+                with patch.dict(os.environ, AGENT_HEAVY_HOLD_FILE=str(hold)), patch('sys.stdout', io.StringIO()) as out:
+                    self.assertEqual(wq.main(['order']), 0)
+                return out.getvalue()
+
+            line = said(wq.now_ts() + 3600)
+            for words in ('sent from lead', '#501 (the written order)', '#502 (expects +6 buyers a week)'):
+                self.assertIn(words, line)
+            self.assertIn('no written order; the computed value decides', said(wq.now_ts() - 1))
 
     def test_every_reader_uses_the_one_order(self):
         self.pr(501, effect=-40)

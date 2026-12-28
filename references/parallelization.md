@@ -447,7 +447,10 @@ regressions replay a worker at five times its core count beside a cool capable w
   - **DO write what he names first down at once: `work_queue.py order <PR> ... --reason "<his words>"`.** `hold-sync` puts it on
     every awake machine. While the first item's heavy step waits or runs there, and for 10 minutes after, lower heavy steps
     wait and a config check waits between two criteria (at most 30 minutes per run). A machine it doesn't use stays open to
-    the rest. Without an order the open PR with the largest known effect on buyers is first; one without a number never is.
+    the rest. A step is the item's when it starts in the item's checkout, its command names a path in a checkout of the
+    item's branch or head, or its terminal or `--owner` is a worker the hold names for it; a number in free text never
+    counts. While it waits or runs it holds a lock, so a sandboxed step and the host see each other. On any machine
+    `work_queue.py order` names what goes first there. Without an order the open PR with the largest known effect on buyers is first; one without a number never is.
     Source: his order of 25 Dec 2026, "highest priority tasks are done first according to kpis" (`KPIS.md` 3 and 7). This is
     cost of delay over the work left, [WSJF](https://framework.scaledagile.com/wsjf).
   - **DO let a config check stand back for every held step:** it waits between two criteria while any other work's step is held on its
