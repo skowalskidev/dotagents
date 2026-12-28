@@ -317,6 +317,15 @@ def fleet_tick(root, sid, state, due, event=None):
         before = previous.get(part, {})
         incidents, note = fleet_incident(reading, before, observed)
         previous[part] = incidents
+        calm, said = calm_alarm(reading, before.get('calm') or {}, observed)
+        if said:
+            calm['told'] = calm['told'] + tell_calm(root, said, calm['told'])
+            record_fleet(dict(t='calm-server',part=part,watch=state['watch'],epoch=observed,told=calm['told'],message=said,
+                              at=dt.datetime.now(dt.timezone.utc).isoformat()))
+        if calm:
+            incidents['calm'] = calm
+        if note and calm.get('told') and incidents.get('reason') == SPARE:
+            note = None   # the same episode, told already
         if note and (part == 'fleet' or reading.get('reason') != UNREAD or 'fleet' in readings):   # nothing read at all is one alert
             record_fleet(dict(note,t='observation-alert',part=part,watch=state['watch'],epoch=observed,
                               at=dt.datetime.now(dt.timezone.utc).isoformat()))
@@ -436,6 +445,52 @@ def request_queued_placement(root,sid,state,due):
 
 
 UNREAD = 'native reading unavailable'
+SPARE = 'spare capacity beside eligible work for over 15 minutes'
+CALM_CPU_PERCENT, CALM_S = 30, 600
+CALM_TOLD = ('orchestrator', 'lead')   # who hears of a calm server: the Orchestrator and the standing area's lead
+
+
+def calm_alarm(row, previous, now):
+    """(state, message or None) for a server that stands calm beside work it could take, whatever holds that work back. 28 Dec 2026: two
+    servers stood at 7 and 1 percent for half an hour beside named work, behind an agent's own "nothing else runs" and a full agent
+    count, and nothing said so. One message each per episode; a pause Simon ordered and a machine that is not ready raise none."""
+    import work_queue
+    values = row.get('values') or {}
+    cpu, last = values.get('cpu_percent'), previous.get('last', 0)
+    if not row['part'].startswith('balancer/'):
+        return {}, None
+    if cpu is None and values.get('admission') == 'ready' and now-last <= 3*CALM_S:
+        return previous, None   # one missed reading ends no episode; the gap below still breaks the ten minutes
+    waiting, held = values.get('waiting') or 0, values.get('held_by')
+    if cpu is None or cpu >= CALM_CPU_PERCENT or not waiting or not held or held == work_queue.HIS_PAUSE or values.get('admission') != 'ready':
+        return {}, None
+    since = previous['since'] if previous and now-last <= FLEET_PERIOD+FLEET_GRACE else now
+    state = dict(since=since, last=now, told=list(previous.get('told', ())) if now-last <= 3*CALM_S else [])
+    if now-since < CALM_S or set(state['told']) >= set(CALM_TOLD):
+        return state, None
+    return state, ('[from fleet] CALM SERVER: %s is at %.0f%% CPU, under %d%% for %d min, while %d queued job%s it could take wait%s. Held by: %s. '
+                   'Lift what holds them, or let the queue start them: `work_queue.py resume`, `pause --except <PR>`, `machine_allocator.py status`. '
+                   'A pause Simon ordered carries `--his-words` and raises none of these.'
+                   % (row['part'].split('/', 1)[1], cpu, CALM_CPU_PERCENT, (now-since)//60, waiting, 's'*(waiting != 1), 's'*(waiting == 1), held))
+
+
+def tell_calm(root, text, told):
+    """Send it to each of CALM_TOLD not told yet; the ones it reached. Who is not live now is tried again at the next reading."""
+    import agent_roles
+    import lost_machine
+    reached = []
+    try:
+        roles = agent_roles.load()
+        profile, owner = agent_roles.profile_here(root)
+        for who in CALM_TOLD:
+            if who not in told:
+                role, area = (agent_roles.SUB, roles[agent_roles.SUB].get('standing_area', '')) if who == 'lead' else (who, '')
+                target = agent_roles.find(roles, role, profile=profile, owner=owner, cwd=root, area=area)
+                if target and lost_machine.tell(target['address'], text):
+                    reached.append(who)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        pass   # an alarm never ends the clock; the next reading tries again
+    return reached
 
 
 def fleet_incident(row, previous, now):
@@ -459,7 +514,7 @@ def fleet_incident(row, previous, now):
         state['idle_tasks'] = {key:prior.get(key,now) for key in values['eligible_ids']}
         since = min(state['idle_tasks'].values())
         if now-since > 900:
-            reason, failure = 'spare capacity beside eligible work for over 15 minutes', since+900
+            reason, failure = SPARE, since+900
     elif row.get('result') == 'fail':
         reason, failure = row.get('reason') or 'criterion failed', row.get('failed_at')
     if not reason:

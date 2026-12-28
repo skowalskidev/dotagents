@@ -948,6 +948,11 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   found no room starts at the next fleet event with room, quota, quiet machine, boundary and live owner still checked.
   `--except <PR numbers>` after the reason lets the queued rows of those pull requests start too, on every machine: a row whose own
   pull request it is, never one that mentions it. A new pause replaces the list; `resume` clears it.
+  **DO add `--his-words "<his typed words>"` to a pause Simon ordered, and only to that one.** A server under 30% CPU for 10 minutes
+  beside queued work it could take sends one message per episode to the Orchestrator and the standing area's lead: the
+  machine, the reading, how many jobs wait and what holds them (a pause, the agent cap, the quota, no fit). His own pause, a
+  sleeping, ruled-out or unready machine and work that server can never take send none. TEST: `scheduled_tasks.test.py`
+  `test_a_calm_server_beside_waiting_work_is_told_once` (28 Dec 2026: two servers at 7% and 1% for half an hour beside named work).
   `next --machine <m> --dry-run` shows the pause and what would start without it; it exits 1 and claims nothing.
   TEST: 0 automatic starts between a pause and its end; a named launch starts inside it.
   It holds on every machine of the list, as all work from one queue, and names a machine that gave no answer; `--here` is this one alone.

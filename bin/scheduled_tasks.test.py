@@ -303,6 +303,56 @@ def test_an_ended_watch_leaves_and_an_outage_is_told_once():
             check(len(said.call_args[0][3])==want,f'nothing read at all is one line, a missing part is its own: {said.call_args}')
 
 
+def test_a_calm_server_beside_waiting_work_is_told_once():
+    # 28 Dec 2026: two servers stood at 7 and 1 percent for half an hour beside named work and nothing said so.
+    import time
+    from unittest import mock
+    import machine_allocator
+    import work_queue
+    def calm(**values):
+        return dict(part='balancer/box',result='pass',values=dict(dict(cpu_percent=7,load_per_vcpu=0.1,admission='ready',waiting=4,
+                    held_by='agent cap: 2 of 2 agents here'),**values))
+    def told(rows,step=300):
+        state,out={},[]
+        for i,row in enumerate(rows):
+            state,text=wake_engine.calm_alarm(row,state,1000+i*step)
+            if text:
+                state['told']=list(wake_engine.CALM_TOLD)
+                out.append((i,text))
+        return out
+    first=told([calm()]*8)
+    check([i for i,_ in first]==[2],f'one message, at ten minutes: {first}')
+    check(all(x in first[0][1] for x in ('box','7% CPU','4 queued jobs','agent cap: 2 of 2','10 min')),first[0][1])
+    check(not told([calm(),calm()]),'five minutes are no alarm')
+    check(told([calm(held_by='pause by t9 until 28 Dec 20:30 +0700')]*4),"an agent's pause raises it")
+    for name,row in dict(his_pause=calm(held_by=work_queue.HIS_PAUSE),quiet=calm(admission='quiet'),setup=calm(admission='setup'),
+                         busy=calm(cpu_percent=30),no_work=calm(waiting=0),unread=calm(cpu_percent=None)).items():
+        check(not told([row]*6),f'{name} raises none')
+    check([i for i,_ in told([calm()]*3+[calm(cpu_percent=80)]+[calm()]*4)]==[2,6],'a busy reading ends the episode, the next one is told again')
+    check([i for i,_ in told([calm()]*3+[calm(cpu_percent=None)]+[calm()]*4)]==[2],'a missed reading tells nobody twice')
+    check(not told([calm(),calm()],step=700),'two readings far apart are no ten minutes')
+    # Through the clock itself: each of the two hears it once, and the lead who was not live hears it at the next reading.
+    with tempfile.TemporaryDirectory() as d, mock.patch.object(machine_allocator,'registry_path',return_value=Path(d).resolve()/'fleet.json'):
+        root=Path(d).resolve()
+        _,directory=machine_allocator.event_session(root,'sid')
+        directory.mkdir(parents=True)
+        row=calm(eligible=1,eligible_ids=['a'],active_tasks=0,assigned_tasks=0,available=True,held_by='nothing: it has room')
+        proc=mock.Mock(communicate=mock.Mock(return_value=(json.dumps(row).encode()+b'\n',b'')))
+        sent,leads,clock=[],[None,dict(address='t5')],[time.time()]
+        def find(roles,role,area='',**_):
+            return dict(address='t1') if role=='orchestrator' else (check(area=='pr-checks',area) or leads.pop(0))
+        with mock.patch.object(wake_engine.subprocess,'Popen',return_value=proc), mock.patch.object(wake_engine,'record_fleet') as record, \
+             mock.patch.object(wake_engine,'dispatch_subscribed_work'), mock.patch('obligations.queue_context') as notices, \
+             mock.patch.object(wake_engine.time,'time',side_effect=lambda:clock[0]), mock.patch('agent_roles.profile_here',return_value=('work',True)), \
+             mock.patch('agent_roles.find',side_effect=find), mock.patch('lost_machine.tell',side_effect=lambda to,text:sent.append((to,text)) or True):
+            for _ in range(7):
+                wake_engine.fleet_tick(root,'sid',dict(watch='w',parts=['balancer/box'],epoch=0,interval_s=300),300)
+                clock[0]+=300
+        check([to for to,_ in sent]==['t1','t5'] and 'CALM SERVER: box' in sent[0][1],f'one message each: {sent}')
+        check(not notices.called,f'the same episode is not told a second time as spare capacity: {notices.call_args}')
+        check(sum(c.args[0]['t']=='calm-server' for c in record.call_args_list)==2,'and the log keeps it')
+
+
 def test_each_repository_is_read_first_in_turn():
     # The reading's 15 seconds ran out in more than half of a day's passes, always before the last repository by name.
     from unittest import mock
@@ -474,6 +524,7 @@ def test_shared_clock_routes_eligible_work_to_verified_secondary():
 
 test_shared_clock_routes_eligible_work_to_verified_secondary()
 test_an_ended_watch_leaves_and_an_outage_is_told_once()
+test_a_calm_server_beside_waiting_work_is_told_once()
 test_each_repository_is_read_first_in_turn()
 test_another_side_leaves_only_counts_in_the_samples_and_no_model_reads()
 test_reader_health_and_native_lifecycle()

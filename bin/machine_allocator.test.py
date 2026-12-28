@@ -1768,6 +1768,27 @@ class MeasuredCpuPlacement(unittest.TestCase):
                 parked.write_text(json.dumps([excepted, ready[1]]))
                 with mock.patch.object(work_queue, 'excepted', return_value={'2001'}):
                     self.assertEqual(sample()['balancer/box']['values']['eligible_ids'], [alloc.observed_task_key(excepted)])
+            # 28 Dec 2026: what waits for a server and what holds it, for the alarm of a calm one.
+            machine.update(role='worker', dedicated=True)
+            big = dict(ready[2], label='held back', discovery_hold='awaiting source')
+            parked.write_text(json.dumps(ready[:3] + refused + [big]))
+            def waits():
+                v = sample()['balancer/box']['values']
+                return v.get('waiting'), v.get('held_by')
+            self.assertEqual(waits(), (3, 'nothing: it has room and the queue has not started them'))
+            with mock.patch.object(work_queue, 'paused', return_value='paused until later'), \
+                 mock.patch.object(work_queue, 'pause_owner', return_value='pause by t9'):
+                self.assertEqual(waits(), (3, 'pause by t9'), 'a pause hides no waiting work')
+                with mock.patch.object(alloc, 'fill_reason', return_value='agent cap: 2 of 2'), \
+                     mock.patch.object(work_queue, 'passes_pause', return_value=True):
+                    self.assertEqual(waits(), (3, 'agent cap: 2 of 2'), 'a launch by name waits for the cap, not for the pause')
+            with mock.patch.object(work_queue, 'quota_hold', return_value=True):
+                self.assertIn('quota', waits()[1])
+            with mock.patch.object(work_queue, 'provider_hold', return_value=True):
+                self.assertIn('no fit', waits()[1])
+            parked.write_text(json.dumps(refused + [big]))
+            self.assertEqual(waits(), (None, None), 'work this server can never take is no reason to call it idle')
+            machine.pop('role'), machine.pop('dedicated')
             parked.write_text(whole)
             # A requeued row whose worker ended can name no project: held, it counts as queued and hides nothing else.
             unplaced = dict(label='ended worker', agent='claude', boundary='work', state='queued', discovery_hold='no done report')

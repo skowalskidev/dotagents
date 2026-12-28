@@ -2474,6 +2474,18 @@ def startable(row):
     return row.get('state', 'queued') in FILLABLE and not row.get('discovery_hold') and not row.get('constraints_pending')
 
 
+def takers(row, machines, loads):
+    """The machines this queue row could start on if they stood empty: place() with every reading calm, so a pin, a platform,
+    a boundary, a login or a big job on the weak box still says no and a pause, the agent cap and a busy moment do not."""
+    calm = {}
+    for m in machines:
+        if loads.get(m['name']):
+            ram = ((m.get('audit') or {}).get('hardware') or {}).get('ram_gib') or SLOT_RAM_GIB
+            calm[m['name']] = dict(load_per_core=0, cpu_idle_percent=100, mem_available_gib=ram, ram_gib=ram, steal_percent=0)
+    result = queued_placement(dict(row, priority='normal'), machines, calm)
+    return set(calm) - set(result['refused']) - set(result['busy'])
+
+
 def mac_waits(rows):
     """True while a row only a Mac can run waits for room: work any machine can run then takes the Mac last."""
     return any(startable(r) and (r.get('platform') == 'macos' or r.get('where') == 'mac') for r in rows)
@@ -3516,6 +3528,19 @@ def observation_readings(root, publish=None):
         capacity_known = True
     except errors:
         capacity_known = False
+    # What waits for each server and what holds it, for the alarm of a calm one (scheduled_tasks.calm_alarm): counted
+    # before the pause below takes rows out, or a paused queue would read as no work at all.
+    paused_rows, held = {}, False
+    try:
+        for row in filter(startable, pending or ()):
+            if time.monotonic() >= deadline:
+                break
+            for name in takers(row, list(machines.values()), loads):
+                if not is_orchestrator(machines[name], list(machines.values())):
+                    values_by_name[name]['waiting'] = values_by_name[name].get('waiting', 0) + 1
+                    paused_rows[name] = paused_rows.get(name, 0) + (not work_queue.passes_pause(row))
+    except errors:
+        pass  # a row that cannot be judged is no alarm; the ordinary reading below names what it could not read
     try:
         # A pause stops automatic starts only: what an agent asked for by name, and what the pause excepts, stay eligible.
         held = bool(pending) and bool(work_queue.paused())
@@ -3548,7 +3573,12 @@ def observation_readings(root, publish=None):
                 values['eligibility_reason'] = 'hardware audit or reservation inventory unavailable'
             else:
                 stage = 'capacity'
-                values['available'] = fill_reason(machines[name], loads[name], list(machines.values())) is None
+                full = fill_reason(machines[name], loads[name], list(machines.values()))
+                values['available'] = full is None
+                if values.get('waiting'):
+                    values['held_by'] = (work_queue.pause_owner() if held and paused_rows.get(name) else
+                                         'quota: every login is at its stop' if quota else full or
+                                         'nothing: it has room and the queue has not started them')
                 if pending is None:
                     values['eligibility_reason'] = 'queue inventory unavailable'
                 elif not pending or values['available'] is False or quota is True:
@@ -3560,6 +3590,8 @@ def observation_readings(root, publish=None):
                 else:
                     stage = 'queue selection or source/destination verification'
                     values.update(observed_eligible(name, pending, machines, loads, ts, project, root, deadline))
+                    if values['eligible'] == 0 and values.get('waiting') and not (held and paused_rows.get(name)):
+                        values['held_by'] = 'no fit: no waiting job passes the queue\'s own checks there'
         except errors as exc:
             values['eligibility_reason'] = stage + ' unavailable (' + type(exc).__name__ + ')'
         return reading(name, values)

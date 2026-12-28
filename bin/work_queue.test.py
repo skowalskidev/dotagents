@@ -103,6 +103,21 @@ class Pause(unittest.TestCase):
             self.assertEqual(self.run_cmd('resume')[0], 0)
             self.assertIn('check --apply', prompt('hello once more'))
 
+    def test_a_pause_is_his_only_on_his_own_words(self):
+        """28 Dec 2026: an agent's "nothing else runs" left two servers idle; the alarm for that stays quiet for his order alone."""
+        self.run_cmd('pause', 'the walkthrough first')
+        self.assertRegex(wq.pause_owner(), r'^pause by .+ until \d')
+        said = 'please stop everything on the servers tonight'
+        with patch('human_record.typed_message', side_effect=lambda words, hours: said if words in said else ''):
+            for words in ('he said stop everything', 'on the servers tonight please'):
+                code, out = self.run_cmd('pause', 'x', '--his-words', words)
+                self.assertEqual((code, 'not accepted' in out), (2, True))
+                self.assertNotEqual(wq.pause_owner(), wq.HIS_PAUSE)
+            self.assertEqual(self.run_cmd('pause', 'x', '--his-words', 'stop everything on the servers')[0], 0)
+            self.assertEqual(wq.pause_owner(), wq.HIS_PAUSE)
+        with patch('human_record.typed_message', return_value='the servers look fine to me today'):
+            self.assertEqual(self.run_cmd('pause', 'x', '--his-words', 'the servers look fine')[0], 2, 'words that order no stop')
+
     def test_a_dry_run_shows_the_pause_and_what_would_start_without_it(self):
         wq.write([dict(row('ship the export'), boundary='work', where='any')], {})
         seen = lambda: [p.read_bytes() for p in (wq.alloc.parked_path(), wq.workers_path())]  # noqa: E731
