@@ -254,6 +254,9 @@ def named(merge, found, broken):
     if not merge.get("any") and (UNKNOWN.search(repo) or not repo and not here):
         return write_out
     mine = merge_record.about(found, repo, pr, head) if head else []
+    number = pr or next((str(r["pr"]) for r in mine if r.get("pr")), "")
+    if said := merge_record.his_stop(repo, number, merge["cwd"]):
+        return f"#{number or '?'}: {said}"
     if not merge.get("any") and not broken and not mine and not any((r.get("repo") or "").casefold() == repo.casefold() for r in found):
         import obligations
         if not repo or not any(d["repo"].casefold() == repo.casefold() for d in obligations.product_inventories(merge_record.path().parent)):

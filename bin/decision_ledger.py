@@ -965,7 +965,7 @@ def _replay(root: Path, *, source_root=None, lost_notices=None) -> dict:
     key = _key() if lines else None
     corrections = correction_requests(lines,key)
     policies, shown, converted = [], [], []
-    for line in lines:
+    for position, line in enumerate(lines):
         try:
             e = json.loads(line)
             if not isinstance(e, dict) or not hmac.compare_digest(str(e.get("sig", "")), _sig(e,key)):
@@ -994,7 +994,11 @@ def _replay(root: Path, *, source_root=None, lost_notices=None) -> dict:
                         continue
                     if (prev["status"] in ("pending", "queued") and prev["action"] in ("merge", "approve")
                             and finite_veto_covers(d, prev)):
+                        if e.get("kind") == "bare-stop":
+                            prev.update(stopped=e["stop"], stopped_in=e.get("session"), stopped_at=position)
                         prev["status"] = "superseded"
+                    elif prev.get("stopped") and e.get("kind") != "bare-stop" and finite_veto_covers(d, prev):
+                        prev.pop("stopped")  # a hold of its own now covers it: no "go" gives it back
             out[e["id"]] = d
         elif t == "bind" and e.get("id") in out and out[e["id"]]["status"] == "pending":
             out[e["id"]]["pr"] = str(e.get("pr", ""))
@@ -1020,7 +1024,19 @@ def _replay(root: Path, *, source_root=None, lost_notices=None) -> dict:
                         d["queued_at"] = str(e.get("ts") or "")
                     if t == "ejected":
                         d["ejected"], d["surfaced"] = d.get("ejected", 0) + 1, 0
+        elif t == "lift" and e.get("stop"):
+            for ident in [i for i, d in out.items() if d.get("kind") == "bare-stop" and d.get("stop") == e["stop"]]:
+                del out[ident]  # as if the word had not been said
+            for d in out.values():
+                if d.get("stopped") == e["stop"]:
+                    d.pop("stopped")
+                    d.pop("cancel_reason", None)
+                    d["status"], d["lifted"] = "pending", True  # never "queued": the hold may have taken it out of the queue
         elif t == "cancel" and e.get("id") in out and out[e['id']].get('kind')!='standing':
+            if e.get("stop"):
+                out[e["id"]].update(stopped=e["stop"], stopped_in=e.get("session"), stopped_at=position)
+            else:
+                out[e["id"]].pop("stopped", None)
             out[e["id"]]["status"] = "cancelled"
             out[e["id"]]["cancel_reason"] = str(e.get("reason") or "")
         elif t == "carry" and e.get("id") in out and out[e["id"]]["action"] == "merge" and (
@@ -1356,7 +1372,7 @@ def relay_wants(state: dict, stamp=None) -> dict:
         if live:
             wants[pr] = ("merge", live[-1])
         elif parent := [d for d in orders if d["status"] == "pending" and d["action"] == "merge"]:
-            if any(d["action"] in ("hold", "cancel") or d["status"] == "cancelled" for d in all_):
+            if any(d["action"] in ("hold", "cancel") or d["status"] == "cancelled" or d.get("lifted") for d in all_):
                 wants[pr] = ("release", parent[-1])  # Clear an earlier hold without granting worker authority.
         elif not any(d["status"] in ("queued", "executed") for d in orders) or last["action"] in ("hold", "cancel"):
             at = _instant(str(last.get("ts") or ""))
@@ -1959,6 +1975,126 @@ _HOLD_EXCEPT = re.compile(r"\b(?:except|excluding|other than|apart from|besides|
 _NOT_A_HOLD = re.compile(r"\b(?:why|how come|(?:don't|didn't|do not|did not) you)\b", re.I)
 _BARE_HOLD = re.compile(r"(?:(?:but|and|so|ok|okay|also|please)[, ]+)*(?:don't|dont|do not|never) (?:merge|land)"
                         r"(?: (?:it|this|that|them|anything|yet|now))*(?: (?:before|until|till|unless|without) [^#]*)?[.!]*", re.I)
+
+
+# A stop word of his that names no pull request holds at once and asks nothing (29 Dec 2026: after a "yes", "hold it" left
+# the merge order pending and nothing refused the merge). Only the word alone: a line that names another thing ("stop using
+# that word") is the model step's to read.
+BARE_MAX = 80  # characters; a longer message is no bare word
+BARE_STOP = re.compile(r"\W*(?:(?:no|nope|ok(?:ay)?|but|and|so|oh|please|pls|actually|yes|yeah)\W+)*"
+                       r"(?:(?:stop|hold(?:\s+(?:off|on|up))?|wait|pause|cancel|halt|freeze|not\s+(?:now|yet)|don'?t|do\s+not)\b"
+                       r"(?:\W+(?:it|that|this|them|the\s+merg(?:es|ing|e)|merging|merge|for\s+now|now|please|pls))*\W*)+", re.I)
+BARE_LIFT = re.compile(r"\W*(?:(?:ok(?:ay)?|yes|yeah|yep|alright|fine|now|please|pls)\W+)*"
+                       r"(?:go(?:\s+(?:on|ahead))?|merge\s+(?:it|them)|continue)(?:\W+(?:then|now|please|pls))*\W*", re.I)
+
+
+def bare_word(pattern, prompt) -> bool:
+    """Is his whole message that word and nothing else? A question ("wait?") is none."""
+    if len(str(prompt)) > BARE_MAX:
+        return False
+    typed = _typed()
+    text = " ".join(re.sub(typed.ATTACHMENT_TAG, " ", str(prompt).translate(typed.APOSTROPHES)).split())
+    return not text.endswith("?") and bool(pattern.fullmatch(text))
+
+
+def stop_note(root: Path, session: str, line: str) -> None:
+    append(root, {"t": "stop-note", "id": uuid.uuid4().hex[:8], "session": session, "line": line})
+
+
+def stop_notes(root: Path, session: str) -> list:
+    """The lines about a hold or its end that this chat has not been told yet."""
+    rows = signed_rows(root, ("stop-note", "stop-note-shown"))
+    shown = {e.get("id") for e in rows if e.get("t") == "stop-note-shown"}
+    return [e for e in rows if e.get("t") == "stop-note" and e.get("session") == session and e.get("id") not in shown]
+
+
+def apply_stop(root: Path, session: str, prompt: str, reply: str) -> bool:
+    """Hold the merge orders his bare stop word means, with no model step: his newest order in this chat and every order the
+    last reply names (several from one message count together), and any order that names no PR yet. False when there is none."""
+    words = " ".join(prompt.split())
+    orders = [d for d in replay(root).values() if d.get("action") == "merge" and d.get("kind") != "standing"
+              and d["status"] in ("pending", "queued", "executed")]
+    open_ = [d for d in orders if d["status"] != "executed"]
+    mine = [d for d in orders if d.get("session") == session]
+    shown = set(_HOLD_PR.findall(reply))
+    if _GLOBAL_PAUSE.fullmatch(words):  # "hold off merging" speaks of every merge
+        held = open_
+    else:
+        newest = next((d for d in reversed(open_) if d.get("session") == session and d["pr"]), None)
+        held = [d for d in open_ if d["pr"] and (d["pr"] in shown or newest and d.get("session") == session and (
+                    d.get("ts") == newest.get("ts")  # one message's orders; a quote with no number ("yes") joins none
+                    or d["quote"] == newest["quote"] and re.search(r"\d", d["quote"])))]
+        held += [d for d in open_ if d.get("session") == session and not d["pr"]]
+    if not held:  # nothing left to hold: say so when the one he means is merged
+        if any(d.get("stopped") and d.get("stopped_in") == session for d in replay(root).values()):
+            return True  # held already
+        last = next((d for d in reversed(mine) if d["pr"]), None)
+        merged = sorted({d["pr"] for d in orders if d["status"] == "executed" and d["pr"] and (d["pr"] in shown or d is last)}, key=int)
+        if merged:
+            stop_note(root, session, f'#{", #".join(merged)} is already merged, so "{words}" holds nothing there.')
+        return bool(merged)
+    stop = uuid.uuid4().hex[:8]
+    numbers = list(dict.fromkeys(d["pr"] for d in held if d["pr"]))
+    for number in numbers:  # a hold like any typed one: it drafts the PR and withdraws what a worker was told
+        same = [d for d in held if d["pr"] == number]
+        append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": session, "action": "hold", "kind": "bare-stop",
+                      "stop": stop, "target": number, "target_text": "", "exclude": [], "condition": "until the developer says so",
+                      "quote": words, "supersedes": [d["id"] for d in same], "open_before": [], "head": "",
+                      "repo": repo_of(root, same[-1])})
+    for d in held:
+        if not d["pr"]:  # nothing to draft or withdraw: set aside, so it cannot bind later
+            append(root, {"t": "cancel", "id": d["id"], "reason": "stopped by his bare word", "stop": stop, "session": session})
+    what = ", ".join("#" + n for n in numbers) or "the merge order that names no PR yet"
+    stop_note(root, session, f'held {what} on "{words}"; his "go" or "merge it" lifts it.')
+    import orchestrator_log
+    orchestrator_log.signal("bare-stop-hold", orders=len(held))
+    return True
+
+
+def apply_lift(root: Path, session: str, prompt: str, reply: str) -> bool:
+    """His "go" or "merge it" ends the newest hold a bare word of this chat made, and nothing else. False when there is none,
+    or when the last reply asks him about another pull request: his word answers that."""
+    stopped = [d for d in replay(root).values() if d.get("stopped") and d.get("stopped_in") == session]
+    if not stopped:
+        return False
+    newest = max(stopped, key=lambda d: d["stopped_at"])["stopped"]
+    numbers = list(dict.fromkeys(d["pr"] for d in stopped if d["stopped"] == newest and d["pr"]))
+    asked = asked_merge_of(reply, root)
+    if asked and asked not in numbers:
+        return False
+    append(root, {"t": "lift", "stop": newest, "session": session})
+    what = ", ".join("#" + n for n in numbers) or "the order that names no PR yet"
+    stop_note(root, session, f'lifted on "{" ".join(prompt.split())}": his order for {what} stands again.')
+    return True
+
+
+def stop_waiting(folder: Path) -> str:
+    """A bare stop of his that the prompt hook stored and no drain has read yet, else ""."""
+    for path in sorted((folder / ".context" / "decision-intake").glob("*.json")):
+        try:
+            receipt = json.loads(path.read_text())
+            signature = receipt.pop("sig")
+            if (hmac.compare_digest(signature, _sig(receipt)) and not receipt.get("headless")
+                    and path.stem == receipt["id"] and receipt["root"] == str(folder.resolve())  # else no drain removes it
+                    and bare_word(BARE_STOP, str(receipt.get("prompt") or ""))):
+                return " ".join(receipt["prompt"].split())
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            continue
+    return ""
+
+
+def his_stop(root: Path, repo: str, number: str, folder: Path | None = None) -> str:
+    """His bare stop word that holds this pull request, "" for none. A later merge order of his for it ends the hold, and a
+    stop no drain has read yet holds every merge."""
+    held = ""
+    for d in replay(root).values():
+        if number and d.get("pr") == str(number):
+            if d.get("kind") == "bare-stop":
+                if str(d.get("repo") or repo).casefold() == repo.casefold():
+                    held = d["quote"]
+            elif d.get("action") == "merge" and d["status"] in ("pending", "queued", "executed"):
+                held = ""
+    return held or stop_waiting(folder or root)
 
 
 def typed_holds(root: Path, prompt: str) -> list:
@@ -3163,9 +3299,12 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False) -
     program = payload.get("headless")  # a headless chat's words order nothing (capture_intake)
     unproven = program or not_his(prompt, str(payload.get("transcript_path") or ""), str(payload.get("ts") or ""), root,
                                   payload.get("session_id", ""))
+    session, reply = str(payload.get("session_id") or ""), str(payload.get("binding_reply") or "")
     if unproven:
         # Orders nothing, but a hold in it still holds, and a retraction still retracts: both are the safe side.
         retract(root, prompt)
+        if not program and bare_word(BARE_STOP, prompt):
+            apply_stop(root, session, prompt, reply)
         for n, sentence in typed_holds(root, prompt):
             append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": payload.get("session_id", ""),
                           "action": "hold", "kind": "typed-hold", "target": n, "target_text": "" if n else sentence[:300],
@@ -3179,6 +3318,12 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False) -
         return
     if not captured:
         capture_standing(root,payload)
+    if bare_word(BARE_STOP, prompt) and apply_stop(root, session, prompt, reply):
+        _set_prev(root, False)
+        return
+    if bare_word(BARE_LIFT, prompt) and apply_lift(root, session, prompt, reply):
+        _set_prev(root, True)
+        return
     state=replay(root)
     for d in state.values():
         if d.get('kind')!='standing' and d['status']=='pending' and d['action']=='merge' :
@@ -3491,7 +3636,7 @@ OTHER_ACT = re.compile(r"\b(?:close|revert|after|before|instead)\b|\binto\b.*\d"
 NOT_HIS_QUESTION = re.compile(r"(?ms)^[ \t]*(```|~~~).*?(?:^[ \t]*\1[^\n]*$|\Z)|^[ \t]*>[^\n]*$")  # a fence, a quoted line
 ORDER_EXTRA = frozenset("""pr pull request change fix feature one deploy ship land release approve approved let feel free
 with up ie live prod production staging completion yup lgtm sounds fine cool alright already asap build of course i want
-you said to""".split())
+you said to looks""".split())
 
 
 def plain_order(said):
@@ -3914,7 +4059,8 @@ def capture_intake(root, payload):
     directory = root/".context"/"decision-intake"
     # Non-decision follow-ups can clarify an earlier unbound order. A fresh project
     # with no decisions has no reason to persist unrelated conversation.
-    if not DECISION_WORDS.search(prompt) and not re.search(r"\b(?:always|never|all|remember|hold|cancel)\b",prompt,re.I):
+    if (not DECISION_WORDS.search(prompt) and not re.search(r"\b(?:always|never|all|remember|hold|cancel)\b",prompt,re.I)
+            and not bare_word(BARE_STOP, prompt) and not bare_word(BARE_LIFT, prompt)):
         # A pre-existing journal may contain unbound legacy orders before the
         # first worker creates its summary. Only a live or queued referent needs clarification.
         try:
@@ -4146,6 +4292,8 @@ def main(argv: list) -> int:
                         rows.append((f"policy:{entry['id']}:{entry.get('event_id','')}", f"{label}: {entry['quote']}"))
                 ended = lapsed_rows(state, sid)
                 rows.extend((f"lapsed:{d['id']}", line) for d, line in ended)
+                noted = stop_notes(root, sid)
+                rows.extend((f"stop:{e['id']}", e["line"]) for e in noted)
                 refused = unproven_rows(signed_rows(root, ("unproven", "unproven-shown")))
                 rows.extend((f"unproven:{e['id']}", line) for e, line in refused)
                 unclosed = replaced_rows(root)
@@ -4156,6 +4304,9 @@ def main(argv: list) -> int:
                 for d, line in ended:
                     if line in out:
                         append(root, {"t": "lapse-shown", "id": d["id"]})
+                for e in noted:
+                    if e["line"] in out:
+                        append(root, {"t": "stop-note-shown", "id": e["id"]})
                 for e, line in refused:
                     if line in out:
                         append(root, {"t": "unproven-shown", "id": e["id"]})

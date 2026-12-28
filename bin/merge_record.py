@@ -519,6 +519,22 @@ def waive(a):
 
 
 # --- a merge on his own order --------------------------------------------------------------------------------------
+def his_stop(repo, pr, cwd):
+    """Why this merge waits on a bare stop word of his ("hold it"), "" for none. It reads the ledgers of the folder and the
+    followed project and asks no model; a passed check does not merge over it."""
+    import decision_ledger
+    import obligations
+    followed = [d["root"] for d in obligations.product_inventories(path().parent) if d["repo"].casefold() == repo.casefold()]
+    for folder in [f for f in (cwd, *followed) if f and os.path.isdir(f)]:
+        try:
+            said = decision_ledger.his_stop(decision_ledger.root_of(folder), repo, pr, decision_ledger.checkout_of(folder))
+        except (Exception, SystemExit):  # a ledger that cannot be read holds no order either
+            continue
+        if said:
+            return f'he said "{said}". His "go" or "merge it" in that chat lifts it, and so does a new "merge #{pr}" of his'
+    return ""
+
+
 def his_order(repo, pr, head, folders, passed=False):
     """His signed merge order that names this pull request of this repository: its id, what it still waits for ("" when it counts now)
     and the words that may name a condition nobody wrote down. id "" without one. Read in the ledger of the folder and of every

@@ -471,6 +471,32 @@ class Ordered(Case):
                 decision_ledger.record(self.shop, {"session_id": "s1", "prompt": text}, prs=[])
         return [d for d in decision_ledger.replay(self.shop).values() if d["id"] not in known]
 
+    def test_his_bare_stop_refuses_a_merge_whose_checks_pass_until_he_lifts_it(self):
+        """29 Dec 2026: "hold it" left the order pending, and a commit with a PASS merged without any order being read."""
+        self.gate()
+        self.assertEqual(self.merge()[0], "")
+
+        def say(text):
+            with patch.object(decision_ledger, "_extract", return_value=({}, False)), patch.object(decision_ledger, "not_his", return_value=""):
+                decision_ledger.record(self.shop, {"session_id": "s1", "prompt": text}, prs=[], captured=True)
+        say("hold it")
+        why = self.merge()[0]
+        self.assertIn('he said "hold it"', why)
+        self.assertIn('"go" or "merge it"', why)
+        say("go")
+        self.assertEqual(self.merge()[0], "")
+        decision_ledger.capture_intake(self.shop, {"session_id": "s1", "prompt": "stop"})  # typed, not read by a drain yet
+        self.assertIn('he said "stop"', self.merge()[0])
+        stored = next((self.shop / ".context/decision-intake").glob("*.json"))
+        copy = stored.with_name("copy.json")
+        copy.write_text(stored.read_text())
+        with patch.object(decision_ledger, "_extract", return_value=({}, False)), patch.object(decision_ledger, "not_his", return_value=""):
+            decision_ledger.drain_intakes(self.shop, [])
+        self.assertEqual(list(stored.parent.glob("*.json")), [copy])
+        self.assertIn('he said "stop"', self.merge()[0])  # now from the ledger
+        say("go")
+        self.assertEqual(self.merge()[0], "")  # a file no drain will take holds nothing
+
     def merge(self, command=MERGE):
         """(why it waits, what is noted)"""
         notes = []

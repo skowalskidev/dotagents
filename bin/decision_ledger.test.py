@@ -2773,7 +2773,7 @@ def test_it_with_no_pr_binds_only_to_the_one_merge_just_asked(dl):
         got = logged(text, ask, quote=quote)[0]["pr"]
         check(got == "", f"a short quote of {text!r} bound {got!r}")
     check(logged("merge it. then tell me about the bot", ask, quote="merge it")[0]["pr"] == "731", "what he said later took the order back")
-    for text in ("yes merge it when it's green", "merge it when it's ready", "merge it once you're done", "yup lgtm merge it",
+    for text in ("yes merge it when it's green", "merge it when it's ready", "merge it once you're done", "yup lgtm merge it", "looks good, merge it",
                  "sounds fine, cool, merge it asap", "alright merge it already", "of course i want you to merge it", "i said to merge it"):
         got = logged(text, ask)[0]["pr"]
         check(got == "731", f"{text!r} under the question bound {got!r}")
@@ -2790,6 +2790,158 @@ def test_it_with_no_pr_binds_only_to_the_one_merge_just_asked(dl):
         check(got == want, f"{reply!r} asks {got!r}, not {want!r}")
     check(logged("merge it", status, legacy=True)[0]["pr"] == "", "the later bind turned a stored order into a guess")
     check(logged("merge it", ask, legacy=True)[0]["pr"] == "731", "the later bind lost the merge that was asked")
+
+
+def test_a_stop_word_that_names_nothing_holds_without_a_question(dl):
+    """29 Dec 2026: after a "yes" bound an order, "hold it", "stop it", "wait" and "cancel it" left it pending."""
+    import datetime as dt
+    from unittest.mock import patch
+    import monitoring_only
+    stops = ("hold it", "stop it", "stop", "wait", "hold off", "cancel it", "stop the merge", "no don't", "don't merge it",
+             "Wait, please.", "no, don't merge it for now")
+    talk = ("wait, why is the button blue?", "stop using that word", "hold the phone view at 390")
+
+    @contextlib.contextmanager
+    def chat():
+        clock = [dt.datetime.now().replace(microsecond=0) - dt.timedelta(hours=1)]
+        asked = []
+
+        def model(data, timeout=0):
+            asked.append(data["message"])
+            said = data["message"]
+            rows = [dict(action="merge", target="", target_text="", quote=said, condition="now", exclude=[])] if said == "yes" else []
+            return {"data": {"decisions": rows}}, False
+        with tempfile.TemporaryDirectory() as tmp, patch.object(dl, "_extract", side_effect=model), patch.object(dl, "not_his", return_value=""), \
+                patch.object(monitoring_only, "origin_slug", return_value="example/tooling"):
+            root = Path(tmp)
+            (root / ".context").mkdir()
+
+            def say(text, reply="", session="here"):
+                clock[0] += dt.timedelta(minutes=1)
+                with patch.dict(os.environ, DECISION_LEDGER_NOW=clock[0].isoformat()):
+                    dl.record(root, {"session_id": session, "prompt": text, "prior_reply": reply[-1500:], "binding_reply": reply},
+                              prs=[dict(number=n, title="Banner label " + n, branch="feature/banner-" + n, head="a" * 40) for n in ("731", "732")],
+                              captured=True)
+
+            def live():
+                return sorted(d["pr"] for d in dl.replay(root).values() if d["action"] == "merge" and d["status"] == "pending")
+
+            def told(session="here"):
+                return [e["line"] for e in dl.stop_notes(root, session)]
+            yield root, say, live, asked, told
+
+    for word in stops:
+        for given in (("merge #731", ""), ("yes", "Checks are green. Merge #731 now?")):
+            with chat() as (root, say, live, asked, told):
+                say(*given)
+                check(live() == ["731"], f"fixture: {given[0]!r} did not order #731: {live()}")
+                before = len(asked)
+                say(word, "Merging #731 next.")
+                check(live() == [], f"{word!r} after {given[0]!r} left the order pending")
+                check(len(asked) == before, f"{word!r} waited for the model step")
+                check(dl.his_stop(root, "example/tooling", "731"), f"{word!r} after {given[0]!r}: nothing tells the guard to refuse")
+                line = told()
+                check(len(line) == 1 and line[0].startswith("held #731 on ") and '"go" or "merge it" lifts it' in line[0], f"the chat was not told: {line}")
+                check(not told("another"), "another chat was told")
+
+    with chat() as (root, say, live, asked, told):
+        say("merge #731")
+        say("merge #732")
+        say("hold it")
+        check(live() == ["731"], f"the newest order is not the one held: {live()}")
+        say("go")
+        check(live() == ["731", "732"], f"go did not lift it: {live()}")
+        say("hold it", "Ready: #731 and #732, merging both.")
+        check(live() == [], f"the reply named both and one stayed: {live()}")
+    with chat() as (root, say, live, asked, told):
+        say("merge #731 and #732")
+        say("stop")
+        check(live() == [], f"his newest order named both and one stayed: {live()}")
+    with chat() as (root, say, live, asked, told):
+        say("merge #732", session="elsewhere")
+        say("merge #731")
+        say("stop")
+        check(live() == ["732"], f"an order of another chat was held, or this one's was not: {live()}")
+        check(not dl.his_stop(root, "example/tooling", "732"), "the guard refuses another chat's order")
+        say("go", session="elsewhere")
+        check(live() == ["732"], "another chat's go lifted the hold")
+    with chat() as (root, say, live, asked, told):
+        say("merge #731")
+        for text in talk:
+            before = len(asked)
+            say(text)
+            check(live() == ["731"], f"ordinary talk froze the order: {text!r}")
+            check(len(asked) == before + 1, f"{text!r} did not reach the model step")
+            check(not dl.his_stop(root, "example/tooling", "731"), f"{text!r} stops the guard")
+    for lift in ("go", "ok go on", "merge it", "continue", "Ok, go ahead."):
+        with chat() as (root, say, live, asked, told):
+            say("merge #731")
+            say("hold it")
+            say(lift, "Held #731. Merge #731 now?")
+            check(live() == ["731"] and not dl.his_stop(root, "example/tooling", "731"), f"{lift!r} did not lift: {live()}")
+            check(dl.relay_wants(dl.replay(root)).get("731", ("",))[0] == "merge", f"{lift!r}: a worker told to hold hears nothing")
+            check(len([d for d in dl.replay(root).values() if d["action"] in ("merge", "hold")]) == 1, f"{lift!r} added a row beside his order")
+    with chat() as (root, say, live, asked, told):
+        say("merge #731")
+        say("hold it")
+        say("don't merge #731")
+        say("go")
+        check(live() == [], "go lifted a hold that was not made by a bare word")
+    with chat() as (root, say, live, asked, told):
+        say("merge #731")
+        say("hold it")
+        say("merge it", "Separately: merge #732 now?")
+        check("731" not in live(), "his answer to another question lifted the hold")
+    with chat() as (root, say, live, asked, told):
+        say("merge #731")
+        dl.append(root, {"t": "executed", "pr": "731"})
+        say("hold it")
+        check(not dl.his_stop(root, "example/tooling", "731"), "a merged pull request was held")
+        check(any("#731 is already merged" in line for line in told()), f"not said that it is merged: {told()}")
+    with chat() as (root, say, live, asked, told):
+        say("merge #731")
+        say("merge #732")
+        dl.append(root, {"t": "executed", "pr": "732"})
+        say("hold it")
+        check(live() == [], f"a newer merged order kept the pending one free: {live()}")
+    with chat() as (root, say, live, asked, told):
+        say("merge #5")
+        dl.append(root, {"t": "executed", "pr": "5"})
+        say("merge #731")
+        dl.append(root, {"t": "queued", "pr": "731"})
+        say("hold it")
+        say("stop")
+        check(not any("merged" in line for line in told()), f"a second stop reported an older merge: {told()}")
+        say("go")
+        check(live() == ["731"], f"a lifted order stayed marked as queued after the hold took it out: {live()}")
+    with chat() as (root, say, live, asked, told):
+        say("yes", "Merge #731 now?")
+        say("yes", "Merge #732 now?")
+        say("hold it")
+        check(live() == ["731"], f"two answers of one word were taken for one message: {live()}")
+    with chat() as (root, say, live, asked, told):
+        dl.append(root, {"t": "decision", "id": "nameless", "session": "here", "action": "merge", "target": "", "target_text": "the label work",
+                         "quote": "merge the label work", "condition": "now"})
+        say("wait")
+        check(dl.replay(root)["nameless"]["status"] != "pending", "an order that names no PR yet can still bind")
+        say("go")
+        check(dl.replay(root)["nameless"]["status"] == "pending", "go did not give it back")
+    with chat() as (root, say, live, asked, told):  # the real prompt hook: the chat reads the line itself
+        say("merge #731")
+        env = {**os.environ, "CLAUDE_PROJECT_DIR": str(root), "AGENT_QUIET_CONTEXT_STATE": str(root / "digest"),
+               "PATH": f"{TMP / 'bin'}:{os.environ['PATH']}", "CLAUDE_HAIKU_JUDGE_STUB": str(STUB)}
+        env.pop("AGENT_DELEGATED_WORKER", None)  # a worker's hook logs nothing
+        for word, line in (("hold it", "held #731 on"), ("go", "lifted on")):
+            out = hook(env, {"cwd": str(root), "hook_event_name": "UserPromptSubmit", "prompt": word, "session_id": "here"})
+            check(line in out, f"{word!r}: the prompt hook did not tell the chat: {out[-200:]!r}")
+    with chat() as (root, say, live, asked, told):
+        say("merge #731")
+        dl.capture_intake(root, {"session_id": "here", "prompt": "hold it"})
+        check(dl.his_stop(root, "example/tooling", "731"), "a stop the drain has not read yet does not hold")
+        for path in (root / ".context" / "decision-intake").glob("*.json"):
+            path.unlink()
+        dl.capture_intake(root, {"session_id": "here", "prompt": "continue"})
+        check(list((root / ".context" / "decision-intake").glob("*.json")), '"continue" was not stored for the drain')
 
 
 def test_his_verb_is_never_the_name_of_the_work(dl):
@@ -3134,6 +3286,7 @@ def main() -> int:
     test_a_failed_closure_never_reaches_the_merge(dl)
     test_his_verb_is_never_the_name_of_the_work(dl)
     test_it_with_no_pr_binds_only_to_the_one_merge_just_asked(dl)
+    test_a_stop_word_that_names_nothing_holds_without_a_question(dl)
     standing_cases(dl)
     standing_relay_cases(dl)
     print(f"decision_ledger: {'FAIL (%d failures)' % len(FAILURES) if FAILURES else 'PASS (0 failures)'}")
