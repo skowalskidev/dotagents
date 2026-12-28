@@ -2645,13 +2645,15 @@ def set_worker_priority(rows, worker, machine, priority, now_ts, cwd=None, label
 
 def merge_orders(root):
     """PR numbers with a live merge order of Simon's in this repo's decision ledger (bin/decision_ledger.py), as strings.
-    None when the ledger is missing, unreadable or holds no line this machine can verify: that is not "no orders"."""
+    None when the ledger is missing, unreadable or holds no line this machine can verify: that is not "no orders". One that
+    waits for his own condition is not live yet (decision_ledger.given)."""
     try:
         import decision_ledger
         if not decision_ledger.record_sync.lines(root, 'decisions'):
             return None
         state = decision_ledger.replay(Path(root))
-        return {str(d['pr']) for d in decision_ledger.ready(Path(root), state=state) if d.get('pr')} if state else None
+        ready = [d for d in decision_ledger.ready(Path(root), state=state) if d.get('pr')]
+        return {n for n in {str(d['pr']) for d in ready} if decision_ledger.given([d for d in ready if str(d['pr']) == n])} if state else None
     except Exception:  # noqa: BLE001 - any ledger failure means no merge-order signal
         return None
 
@@ -3515,10 +3517,10 @@ def observation_readings(root, publish=None):
     except errors:
         capacity_known = False
     try:
-        # A pause stops automatic starts only: what an agent asked for by name stays eligible.
+        # A pause stops automatic starts only: what an agent asked for by name, and what the pause excepts, stay eligible.
         held = bool(pending) and bool(work_queue.paused())
         if held:
-            pending = [r for r in pending if work_queue.asked_by_name(r)]
+            pending = [r for r in pending if work_queue.passes_pause(r)]
         quota = work_queue.quota_hold(held) if pending else False
     except errors:
         quota = None

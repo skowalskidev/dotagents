@@ -180,13 +180,13 @@ def interval(item):
 
 def merge_brief(item):
     pr = item['pr']
-    return ('Simon\'s merge order for #%s (%s): %s\nDo: fetch the branch (fast-forward first), merge origin/main in '
+    return ('Simon\'s merge order for #%s (%s): %s\n%sDo: fetch the branch (fast-forward first), merge origin/main in '
             '(never rebase/force), resolve conflicts keeping main\'s newer code and the PR\'s intent; run '
             '/sk:ship-full-detailed-workflow at its tier on the head, push, out of draft, CI once, then '
             '`gh pr merge %s --auto --match-head-commit <sha>`; after deploy verify the run and its Deploy TLDR.\n'
             'Rules: prod read-only except the PR\'s own Deploy TLDR; no paid calls; message nobody but your parent.\n'
             'Report to t1 with hc send: merge sha, deploy run, smoke. Never address Simon.'
-            % (pr, item['id'], item.get('item', ''), pr))
+            % (pr, item['id'], item.get('item', ''), 'It is %s. Prove it before the merge.\n' % item['conditional'] if item.get('conditional') else '', pr))
 
 
 def ask_brief(item):

@@ -1647,6 +1647,16 @@ class QuestionsGlance(unittest.TestCase):
             table = self.table(changed, ps.cached_projection(changed, saved, live=True))
             fourth = next(line for line in table.splitlines() if line.startswith('| [PR #4 '))
             self.assertTrue(fourth.endswith(end), fourth)
+        # His merge word with a condition of its own is no plain order: its row says what to prove, his newer word ends it.
+        word = lambda at, **more: dict(dict(id='w', pr='4', action='merge', status='pending', ts=at, quote="if this doesn't regress the page then merge #4"), **more)  # noqa: E731
+        kept = word('2026-12-01T00:00:00+00:00', condition='when_ready', condition_text="if this doesn't regress the page")
+        for rows, shown in (([kept], True), ([kept, word('2026-12-02T00:00:00+00:00', condition='now', quote='merge #4')], False), ([dict(kept, status='executed')], False)):
+            with patch.object(decision_ledger, 'status_decisions', return_value=rows):
+                facts = json.loads(json.dumps(saved['facts'], default=list))
+                facts['history'] = {**(facts.get('history') or {}), '4': {'decisions': ps.decision_history([root], ['4'])['4']}}
+            table = self.table(data, dict(saved['facts'], history=facts['history']))
+            fourth = next(line for line in table.splitlines() if line.startswith('| [PR #4 '))
+            self.assertEqual("| conditional, prove first: if this doesn't regress the page; newest version" in fourth, shown, fourth)
 
     def test_gone_worktree_keeps_policy_closed_and_prints_its_recovery_without_pruning(self):
         import tempfile, decision_ledger, obligations

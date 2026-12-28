@@ -825,3 +825,40 @@ def order_conditions(quote: str) -> list:
     if _bar_only(re.sub(r"https?://\S+|#\d+|\b\d+\b", " ", text)):
         return []
     return [p.strip(" ,.") for p in CONDITION_SPLIT_RE.split(text) if p.strip(" ,.") and not _bar_only(p)]
+
+
+# A condition he says in the sentence beside the order: "Make sure it doesn't regress. Then merge #12", "Merge #12. But only if it ...".
+_LEAD = r"\A\W*(?:(?:and|so|ok(?:ay)?|also|please|pls|just|first|now|but)\W+)*"
+_SURE = r"(?:make sure|ensure)\b(?! (?:that )?(?:to|you) (?:tell|message|ping|let|post|write)\b)"
+OPENS_CONDITION_RE = re.compile(_LEAD + r"(?:only\W+)?(?:" + _SURE + r"|(?:if|when|once|after|as long as|so long as|provided|unless|check|double[- ]check"
+                                r"|verify|confirm|test|see (?:if|whether|that))\b)", re.I)
+SURE_RE = re.compile(_LEAD + _SURE, re.I)
+SO_THEN_RE = re.compile(_LEAD + r"(?:(?:if (?:so|yes)|in that case|only then|then|after that)\b\W*)+", re.I)
+IF_THAT_RE = re.compile(_LEAD + r"if (?:so|yes|not)\b", re.I)  # it speaks of the sentence before, whatever that is
+ADDS_CONDITION_RE = re.compile(r"\A\W*(?:(?:and|just|though|but)\W+)*(?:only (?:if|when|once|after)\b|as long as\b|so long as\b|provided\b|unless\b|" + _SURE +
+                               r")|\A\W*but\W+(?:if|when|once|after)\b", re.I)
+LIVE_AFTER_RE = re.compile(r"\b(?:it is|it's|it goes|it gets) (?:live|deployed|shipped|in production)\W*\Z", re.I)
+
+
+def condition_beside(text: str, number: str, sentence: str) -> str:
+    """The sentences beside an order of #N that set its condition, "" for none. An "if" anywhere else in the message is none: only a
+    neighbour that opens with the condition counts, and one about other pull requests does not."""
+    parts = [" ".join(s.split()) for s in SENTENCE_SPLIT_RE.split(text) if s.strip()]
+    plain = [LEADING_REFS_RE.sub(" ", s.translate(APOSTROPHES)).strip() for s in parts]
+    at = next((i for i, s in enumerate(parts) if s == " ".join(sentence.split())), None)
+    if at is None:
+        return ""
+
+    def mine(i):
+        named = {(a or b).lstrip("0") for a, b in PR_NUMBERS_RE.findall(parts[i])}
+        return not named or number.lstrip("0") in named
+    found, i = [], at - 1
+    if i >= 0 and IF_THAT_RE.match(plain[at]) and mine(i):
+        found, i = [parts[i]], i - 1
+    while i >= 0 and mine(i) and (OPENS_CONDITION_RE if SO_THEN_RE.match(plain[at]) else SURE_RE).match(plain[i]) and not EXPLICIT_VERB_RE.search(plain[i]):
+        found, i = [parts[i], *found], i - 1
+    i = at + 1
+    if (i < len(parts) and mine(i) and ADDS_CONDITION_RE.match(plain[i]) and not LIVE_AFTER_RE.search(plain[i])
+            and not (i + 1 < len(parts) and SO_THEN_RE.match(plain[i + 1]))):
+        found.append(parts[i])
+    return "; ".join(s.rstrip(" .!;,") for s in found)

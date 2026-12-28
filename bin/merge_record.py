@@ -395,6 +395,8 @@ def order_for(root, ident, repo, pr, head):
     import decision_ledger
     order = decision_ledger.waiver_order(root, ident)
     if not order:
+        if waits := decision_ledger.unproven(decision_ledger.replay(Path(root)).get(ident, {})):
+            raise SystemExit(f"merge_record: his order {ident} is conditional, prove first: {waits}. It leaves no row open")
         raise SystemExit(f"merge_record: {ident} is no live merge order of his here (bin/decision_ledger.py list shows them)")
     where = decision_ledger.repo_of(root, order)
     if str(order.get("pr")) != str(pr) or str(where).casefold() != repo.casefold():

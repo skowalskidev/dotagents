@@ -2736,7 +2736,8 @@ def test_main_cannot_pass_an_unjudged_or_flagged_head():
 
 def test_a_member_suggestion_waits_for_his_word():
     asked = []
-    def ordered(repo, pr, root=None, head=None, classes=True):
+    def ordered(repo, pr, root=None, head=None, classes=True, conditional=False):
+        check(conditional, "a condition he set for the merge hid that his word names the suggestion")
         asked.append(classes)
         return word
     for branch, marked, listed, word, want in [

@@ -52,6 +52,7 @@ def setup() -> dict:
            "DECISION_LEDGER_HOME": str(TMP / "state"), "AGENT_QUIET_CONTEXT_STATE":str(TMP/"digest"), "CLAUDE_PROJECT_DIR": str(PROJECT)}
     env.update(AGENT_SENDS_STORE=str(TMP / "sends.jsonl"), AGENT_MACHINE_REGISTRY=str(TMP / "no-machines.json"))
     env.pop("AGENT_DELEGATED_WORKER", None)
+    os.environ["AGENT_ORCHESTRATOR_LOG"] = env["AGENT_ORCHESTRATOR_LOG"] = str(TMP / "orchestrator-log.jsonl")  # never this machine's own
     for ambient in (env, os.environ):  # a run started by a headless chat must still play his chat
         ambient.pop("CLAUDE_CODE_ENTRYPOINT", None)
     os.environ.update({k: v for k, v in env.items() if k.startswith(("CLAUDE_", "DECISION_", "AGENT_SENDS", "AGENT_MACHINE_REG"))})
@@ -1716,6 +1717,108 @@ def test_every_clear_merge_word_gets_a_row(dl):
     check(([m[2] for m in missed], total) == ([["13"], ["14"]], 3), f"the count of lost orders: {missed} of {total}")
 
 
+def test_a_merge_word_with_a_condition_is_stored_with_it_and_told_as_conditional(dl):
+    """28 Dec 2026: two words of his with a condition went to the area leads as "merge it yourself"."""
+    import contextlib
+    import io
+    import runpy
+    from unittest.mock import patch
+    import ask_watch
+    import draft_mode
+    import machine_allocator
+    import merge_record
+    import monitoring_only
+    import obligations
+    link = "https://github.com/owner/repo/pull/12"
+    sure, happy = "make sure this doesn't regress the login page", "if this doesn't regress the happy path"
+
+    @contextlib.contextmanager
+    def ledger(*messages, extract=None):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(monitoring_only, "origin_slug", return_value="owner/repo"), \
+                patch.dict(os.environ), patch.object(dl, "_extract", return_value=(extract or {}, False)), patch.object(dl, "not_his", return_value=""):
+            root = Path(tmp)
+            os.environ["CLAUDE_PROJECT_DIR"] = tmp
+            (root / ".context").mkdir()
+            for text in messages:
+                dl.record(root, {"session_id": "s1", "prompt": text}, prs=[{"number": n, "head": "", "title": "", "branch": ""} for n in ("12", "13")])
+            yield root
+
+    def row(*messages, **more):
+        """(condition, its words) of the newest order for #12, None without one."""
+        with ledger(*messages, **more) as root:
+            return ([(d["condition"], d.get("condition_text", "")) for d in dl.replay(root).values()
+                     if d["action"] == "merge" and d["status"] == "pending" and d["pr"] == "12"] or [None])[-1]
+    for text, want in (
+            (f"{link} {sure} and if so then merge", sure), (f"{happy} then merge {link}", happy), (f"{happy} in #12 then merge", happy + " in #12"),
+            (f"{sure.capitalize()}. Then merge #12", sure.capitalize()), (f"{link} {sure}. If so, merge #12", f"{link} {sure}"),
+            ("Does this break the login page? If not, merge #12", "Does this break the login page?; If not, merge #12"),
+            ("Check the login page. Test it on a phone. Then merge #12", "Check the login page; Test it on a phone"),
+            ("merge #12. But only if it doesn't regress", "But only if it doesn't regress"), ("merge #12 asap. Make sure nothing regresses", "Make sure nothing regresses"),
+            ("merge #12 but make sure nothing regresses", "make sure nothing regresses"),
+            # He leaves it to the agent: his word, but it is no plain order, so the checks come first.
+            ("merge #12 if you want", "if you want")):
+        check(row(text) == ("when_ready", want), f"the condition of {text!r} was stored as {row(text)}")
+    for text in ("merge #12", "merge it. #12", "merge #12. Also check if the other page loads", "The page fails if I click twice.\nmerge #12",
+                 "merge #12. Make sure it's live.", "merge #12. Make sure to tell Sam", "merge #12. If the other build is red, tell me", "I saw it after lunch. Then merge #12",
+                 "Only merge #13 if it is safe. merge #12", "merge #12. Make sure #13 doesn't regress. Then merge #13"):
+        check(row(text) == ("now", ""), f"a plain order became conditional: {text!r} gave {row(text)}")
+    check(row("merge #12 when ready") == ("when_ready", ""), "the checks alone are no condition of his own")
+    check(row("merge #12 and check if the other page loads") == ("when_ready", ""), "an if of another act was stored as his condition")
+    for text in ("can you merge #12 if it's green?", "can you merge #12 if it's green", "don't merge #12 if it regresses", "do not merge #12 unless it's green"):
+        said = {"ok": True, "data": {"decisions": [dict(action="merge", target="12", quote=text, condition="if it's green")]}}
+        check(row(text, extract=said if text.endswith("?") or "not" in text or "n't" in text else None) is None, f"no order, yet logged: {text!r} gave {row(text)}")
+        check(not text.startswith("do") or row("merge #12", text) is None, f"a no with a condition did not hold: {text!r}")
+    # The model step read these: its condition may say now, its quote may leave the condition out.
+    short = lambda quote, condition="now": {"data": {"decisions": [dict(action="merge", target="", quote=quote, condition=condition)]}}  # noqa: E731
+    for text, quote in ((f"{sure} and if so then merge", f"{sure} and if so then merge"), (f"{happy} then merge it", "then merge it"),
+                        (f"{sure}. Then merge it", "Then merge it")):
+        with ledger(text, extract=short(quote)) as root:
+            d = next((d for d in dl.replay(root).values() if d["action"] == "merge"), {})
+            check(d.get("condition") == "when_ready" and "regress" in d.get("condition_text", ""), f"the model step lost the condition of {text!r}: {d}")
+
+    landing = runpy.run_path(str(ROOT / "bin/pr-landing-gate.py"))
+    gate = lambda root, **more: landing["merge_ordered"]("owner/repo", "12", root, head="a" * 40, classes=False, **more)  # noqa: E731
+    for text in (f"{link} {sure} and if so then merge", f"{happy} then merge {link}"):
+        with ledger(text) as root, patch.object(dl, "relay_machines", return_value=[]), patch.object(dl, "_owner", return_value="box/t5"), \
+                patch("lost_machine.tell") as tell, patch.object(obligations, "_pr_facts", return_value={}):
+            [d] = [d for d in dl.replay(root).values() if d["action"] == "merge"]
+            words = d["condition_text"]
+            with patch("orchestrator_log.signal") as signal:
+                dl.sync(root)
+            told = tell.call_args.args[1]
+            check([(c.args[0], c.kwargs) for c in signal.call_args_list] == [("merge-word-told", {"conditional": 1, "as_plain": 0})], f"counted as {signal.call_args_list}")
+            check("conditional, prove first: " + words in told and "no leave to merge" in told and "ordered" not in told, f"the lead was told: {told}")
+            token = dl.forward(root, d["id"], "owner/repo")
+            check(token["condition_text"] == words and words in dl.order_waits(token, {}), "the condition did not travel with the order")
+            check(dl.order_waits(d, {}, passed=True) == "", "the PASS on the commit is its proof")
+            check("conditional, prove first: " + words in dl.surface_text([d]), "the prompt shows it as a plain order")
+            check(dl.order_quote(root, d["id"]) == "", "a conditional word waived a stage")
+            check(not gate(root) and gate(root, conditional=True) == d["id"], "the gate counted it as given")
+            check(machine_allocator.merge_orders(root) == set(), "the queue counted it as given")
+            try:
+                merge_record.order_for(root, d["id"], "owner/repo", "12", "a" * 40)
+                check(False, "it left an open row open")
+            except SystemExit as why:
+                check("conditional, prove first" in str(why), str(why))
+            [owed] = [o for o in obligations.collect(root)[0] if o.get("merge_order")]
+            check(owed["next"].startswith("conditional, prove first: " + words) and words in ask_watch.merge_brief(owed), f"the open row says: {owed['next']}")
+            check(words in draft_mode.line(text) and "no leave to merge" in draft_mode.line(text), "draft mode called it a plain order")
+            dl.append(root, dict(t="executed", pr="12"))
+            check(dl.unproven(dl.replay(root)[d["id"]]) == "", "a merge that is done still waits")
+    with ledger("merge #12") as root:
+        [plain] = dl.replay(root).values()
+        check(dl.conditional(plain) == "" and "conditional" not in dl.surface_text([plain]) and gate(root) == plain["id"]
+              and dl.order_quote(root, plain["id"]) == "merge #12" and machine_allocator.merge_orders(root) == {"12"}, "a plain order waits")
+        dl.record(root, {"session_id": "s1", "prompt": f"{happy} then merge #12"}, prs=[])
+        check(not gate(root) and dl.order_quote(root, plain["id"]) == "" and machine_allocator.merge_orders(root) == set(), "his older plain word outlived his newer condition")
+        dl.append(root, {**plain, "id": "again", "ts": (dt.datetime.now() + dt.timedelta(minutes=1)).isoformat(timespec="seconds")})
+        check(gate(root) and dl.order_quote(root, "again") == "merge #12", "his newer plain word did not end the condition")
+    # A row from before the words were kept reads them from the quote.
+    old = dict(id="old", action="merge", status="pending", pr="12", target="12", quote=f"{happy} then merge #12", condition="when_ready")
+    check(dl.unproven(old) == happy and dl.unproven({**old, "quote": "merge #12 when ready"}) == "", "an older row lost its condition")
+    check(dl.unproven({**old, "quote": "merge #12 after #6"}) == "", "another pull request that goes first is no condition to prove here")
+
+
 def test_an_order_and_its_link_in_two_messages_are_one_order(dl):
     """23 Dec 2026: "merge when ready v", then the #2709 link one second later (queued mid-turn, so no prompt hook saw
     it), logged nothing, and the PR's worker waited for an order he had given."""
@@ -2836,6 +2939,7 @@ def main() -> int:
     test_worker_role_envelopes_never_supply_own_words(dl)
     test_an_unnamed_merge_order_lapses_after_a_day(dl)
     test_every_clear_merge_word_gets_a_row(dl)
+    test_a_merge_word_with_a_condition_is_stored_with_it_and_told_as_conditional(dl)
     test_an_order_and_its_link_in_two_messages_are_one_order(dl)
     test_the_order_numbers_count_what_he_typed(dl)
     test_each_order_and_hold_reaches_the_worker_machines_once(dl)

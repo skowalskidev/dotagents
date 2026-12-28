@@ -753,6 +753,12 @@ _dl.append(hb_root, {"t": "decision", "id": "dm2128", "action": "merge", "target
 h = beat(TOP, tasks="1")
 check(kinds(h) == ["MERGE ORDERED", "DRAFT HOLD"] and "#2128" in h["findings"][0] and "1 change(s)" in h["findings"][1],
       f"a merge-ordered PR leaves the draft hold and is driven to merged: {h['findings']}")
+check("onditional" not in h["findings"][0] and ob._merge_conditions(hb_root, ["2128"]) == "", "a plain order was told as conditional")
+_kept = {"t": "decision", "id": "dm2129", "action": "merge", "target": "2129", "quote": "if it doesn't regress then merge #2129",
+         "condition": "when_ready", "condition_text": "if it doesn't regress", "session": "hb"}
+_dl.append(hb_root, _kept)
+check(ob._merge_conditions(hb_root, ["2128", "2129"]).endswith("no leave to merge before: #2129 (if it doesn't regress)"), "the condition is not named")
+_dl.append(hb_root, {"t": "cancel", "id": "dm2129", "reason": "fixture"})
 # 2c. an exit Simon typed in another session (any host) releases the rest
 _tr = hb_root / "simon-a.jsonl"
 _tr.write_text(json.dumps({"type": "user", "message": {"role": "user", "content": "implement"},

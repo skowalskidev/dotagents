@@ -1788,8 +1788,9 @@ def decision_history(roots, wanted):
         quote = plain_line(row.get('quote') or '', HIS_MAX_CHARS)
         if not quote:
             continue
+        waits = row.get('action') == 'merge' and row.get('status') in ('pending', 'queued') and decision_ledger.unproven(row)
         out[n].append(dict(action=row.get('action') or '', status=row.get('status') or '', quote=quote,
-                           at=obligations_stamp(row.get('ts') or '')))
+                           at=obligations_stamp(row.get('ts') or ''), **({'condition': plain_line(waits, HIS_MAX_CHARS)} if waits else {})))
     return out
 
 
@@ -2785,6 +2786,8 @@ def render_orchestrator(snapshot, facts, details=True):
                 state = 'not verified'
             elif not read:
                 state = 'chats not read yet'
+        newest = max((d for d in history.get('decisions', []) if d.get('action') == 'merge'), key=lambda d: d['at'], default={})
+        waits = f"conditional, prove first: {newest['condition']}" if newest.get('condition') and verdict != 'Yes' else ''  # Yes is the PASS that shows it
         said, reason = glance_cell(history, n, urls), verdict.removeprefix('Yes').removeprefix('No: ').lstrip(', ')
         if replies:
             chosen = listed['pick'] if words and listed['pick'] in words else replies[0]
@@ -2809,13 +2812,14 @@ def render_orchestrator(snapshot, facts, details=True):
             order = ((0, entry.get('position') or 0) if entry else (1, obligations_stamp(auto.get('enabledAt') or '')) if auto else
                      (2, ordered or time.time()))
             left = reason or ('' if verdict == 'Yes' else 'nothing seen')
+            left = '; '.join(filter(None, (waits, left)))
             if not left and (pr.get('mergeable') == 'CONFLICTING' or pr.get('mergeStateStatus') == 'DIRTY'):
                 left = 'conflicts with main'
             glance['merges'].append(((order, pr['number']), f"| {glance_heading(pr)} | {said} | {cell(left or '-')} | {ready_about(pr, facts)} |"))
         else:
             held = any(d.get('action') == 'hold' and d.get('status') in ('pending', 'waiting') for d in history.get('decisions', []))
             parts = [f'closes with {link_pr_mentions("#"+host, urls)}' if host else '', plain_line(gap or (listed or {}).get('left') or '', 2000),
-                     'on hold on your word' if held else '', '' if host else 'an open finding' if unfinished else reason, state]
+                     'on hold on your word' if held else '', waits, '' if host else 'an open finding' if unfinished else reason, state]
             left = '; '.join(dict.fromkeys(cell(p) for p in parts if p)) or ('merging main in, then it comes to you' if refresh else 'its last check, then it comes to you')
             glance['work'].append(((bool(host), effect_rank(pr), pr['number']), f"| {glance_heading(pr)} | {said} | {left} | {ready_about(pr, facts)} |"))
     if incomplete and facts.get('tell_gaps'):  # for the agent that runs this, not for him

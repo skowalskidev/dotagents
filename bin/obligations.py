@@ -3810,6 +3810,9 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
         else:
             d["next"] = (f"queue #{dcs['pr']}: once CI is green on its head, gh pr merge {dcs['pr']} "
                          f"--match-head-commit <head sha>")
+            import decision_ledger
+            if waits := decision_ledger.conditional(dcs, root=root):
+                d.update(conditional=waits, next=f"{waits}. Then {d['next']}")
             push(d, "overdue" if now - since > OVERDUE_MIN * 60 else "waiting")
         # Only this fresh PR snapshot can transfer the wait to the platform. The order stays open.
         if facts and queued_merge(d, facts.get(d['pr'])):
@@ -4485,6 +4488,25 @@ def _draft_held(root):
     return len(_draft_rows(root))
 
 
+def _merge_conditions(root, numbers):
+    """What the same line says about those of these orders that wait for his own condition."""
+    try:
+        import decision_ledger
+        import human_record
+        said = {}
+        for e in human_record._recent(human_record.entries(), human_record.MERGE_WINDOW_H):
+            for n in e.get("prs") or [] if e["mode"] == "merge" else []:
+                sentence = decision_ledger._typed().explicit_order(e["quote"], n)
+                said[n] = decision_ledger.stated(e["quote"], n, sentence).get("condition_text", "")
+        for d in decision_ledger.replay(Path(root)).values():
+            if d["action"] == "merge" and d["status"] in ("pending", "queued") and d.get("pr"):
+                said[d["pr"]] = decision_ledger.unproven(d)
+        waits = "; ".join(f"#{n} ({said[n]})" for n in numbers if said.get(n))
+        return f". Conditional, prove first, no leave to merge before: {waits}" if waits else ""
+    except Exception:
+        return ""
+
+
 def _merge_ordered(root):
     """PR numbers with a live merge order: this project's decision ledger (pending or queued) and every session's
     typed merge orders in the shared record (bin/human_record.py)."""
@@ -4595,7 +4617,7 @@ def heartbeat(root, sid, terminal="", transcript="", now=None, snapshot=None):
         if merged:
             f.append("MERGE ORDERED: " + ", ".join("#" + n for n in merged) + " have Simon's logged merge order, so "
                      "their draft rows are released: drive each to merged now (merge main, fix every gate, CI green "
-                     "on the exact head, gh pr merge --match-head-commit <head>); never ask him again")
+                     "on the exact head, gh pr merge --match-head-commit <head>); never ask him again" + _merge_conditions(root, merged))
         release = _draft_release(sid) if held else None
         if release:
             f.append(f"DRAFT RELEASED: Simon typed \"{release['quote'][:60]}\" in {release.get('host') or 'another'} "

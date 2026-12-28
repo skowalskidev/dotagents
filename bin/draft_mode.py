@@ -30,7 +30,7 @@ import re
 import sys
 from pathlib import Path
 
-from decision_ledger import explicit_orders, typed_only
+from decision_ledger import conditions, explicit_orders, typed_only
 from typed_messages import headless
 
 WORK = re.compile(
@@ -115,7 +115,7 @@ def line(text, worker=False):
             return ""
         commands = INLINE_QUOTE.sub(" ", text)
         prs = [n for n, _, _ in explicit_orders(commands)]
-        merge = MERGE_LINE.format(prs=", ".join("#" + n for n in prs)) if prs else ""
+        merge = MERGE_LINE.format(prs=", ".join("#" + n for n in prs)) + conditions(commands) if prs else ""
         if EXIT.search(commands) or LEAVING.search(commands):
             return EXIT_LINE + (" " + merge if merge else "")
         if merge:
@@ -184,6 +184,7 @@ def released(session):
     prs = sorted({p for e in fresh if e["mode"] == "merge" for p in e.get("prs") or []}, key=int)
     if prs:
         rest += (" " if rest else "") + MERGE_LINE.format(prs=", ".join("#" + p for p in prs)).split("): ", 1)[1]
+        rest += "".join(dict.fromkeys(conditions(INLINE_QUOTE.sub(" ", e["quote"])) for e in fresh if e["mode"] == "merge"))
     return RELEASE_LINE.format(quote=last["quote"][:80], host=last.get("host") or "another",
                                session=last["session"][:8], ts=last["ts"], rest=rest)
 

@@ -946,6 +946,8 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   by hand: a new row starts behind such a hold. While it is paused no automatic start happens, `check --apply` only looks,
   and no hook asks for it; workers that already run go on. A pause never stops a launch an agent asked for by name: one that
   found no room starts at the next fleet event with room, quota, quiet machine, boundary and live owner still checked.
+  `--except <PR numbers>` after the reason lets the queued rows of those pull requests start too, on every machine: a row whose own
+  pull request it is, never one that mentions it. A new pause replaces the list; `resume` clears it.
   `next --machine <m> --dry-run` shows the pause and what would start without it; it exits 1 and claims nothing.
   TEST: 0 automatic starts between a pause and its end; a named launch starts inside it.
   It holds on every machine of the list, as all work from one queue, and names a machine that gave no answer; `--here` is this one alone.
