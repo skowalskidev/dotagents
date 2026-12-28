@@ -562,12 +562,26 @@ def stolen(ssh, run=subprocess.run):
         return None
 
 
+def refuses(ssh):
+    """That machine's own reason for taking no heavy job now, or for being slow (timed checks go red there), or None."""
+    import machine_allocator
+    try:
+        machine = next(m for m in machine_allocator.read_registry().get("machines", []) if m.get("ssh") == ssh)
+        room = machine_allocator.room(machine_allocator.probe_load(machine))
+        return room.get("no") or (f"runs at {room['share']:.0%} of its speed" if room.get("share", 1) < 1 else None)
+    except (Exception, SystemExit):  # noqa: BLE001 - no reading: the measured steal below decides
+        return None
+
+
 def calm_host(first):
     """FIRST, or the next registered machine when FIRST gets too little of its processor: there each check with a time limit
     goes red and runs again on the Mac (24 Dec 2026, a host that got 30%). When every one is like that, FIRST, never the Mac."""
     if not first or os.environ.get("AGENT_LAND_SUITE_HOST"):
         return first
     for ssh in [first, *(m for m in remote_machines() if m != first)]:
+        if tired := refuses(ssh):
+            note(f"remote suite: {ssh}: {tired}")
+            continue
         lost = stolen(ssh)
         if lost is not None and lost <= STEAL_MAX:
             return ssh

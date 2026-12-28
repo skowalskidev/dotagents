@@ -3535,7 +3535,7 @@ def check_allocator_sleep_quiet() -> None:
 
 
 def check_allocator_rebalance_measures_migration_cost() -> None:
-    for test, args in (("machine_allocator.test.py", ["HardFilters", "PriorityPlacement", "LoadAndCapacity", "AgentCap",
+    for test, args in (("machine_allocator.test.py", ["HardFilters", "PriorityPlacement", "LoadAndCapacity", "AgentCap", "FullCpuBudget",
                                                       "RemoteFirstRefusals", "SoonestFinish", "PriorityHeavyHolds"]),
                        ("finish_time.test.py", []), ("work_queue.test.py", []), ("scheduled_tasks.test.py", []),
                        ("subscription_switch.test.py", [])):
@@ -6247,8 +6247,9 @@ def check_walk_preflight_resolves_providers_before_setup() -> None:
 
 
 def check_host_platform_gates_native_only_work() -> None:
-    result = run([sys.executable, str(ROOT / "bin/host_platform.test.py")])
-    check(result.returncode == 0, "bin/host_platform.test.py failed:\n" + result.stdout[-1500:] + result.stderr[-1500:])
+    for name in ("bin/host_platform.test.py", "bin/provider_hostinger.test.py"):
+        result = run([sys.executable, str(ROOT / name)])
+        check(result.returncode == 0, name + " failed:\n" + result.stdout[-1500:] + result.stderr[-1500:])
     probe = host_platform()
     for cid, cap in REQUIRES.items():
         check(cid in CRITERION_IDS, f"REQUIRES names {cid}, which is no criterion")

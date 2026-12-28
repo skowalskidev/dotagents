@@ -146,7 +146,7 @@ class HostPlatformTests(unittest.TestCase):
                 patch.object(hp, 'memory_capacity', return_value={}), \
                 patch.object(hp, '_agent_count', return_value=4), \
                 patch.object(hp, '_psi_some10', return_value=0):
-            row = hp.load(cpu_history=True)
+            row = hp.load()
         self.assertIsNone(row['cpu_idle_percent'])
         self.assertIsNone(row['cpu_busy_percent'])
         self.assertEqual(row['cpu_average_idle_percent'],62)
@@ -202,6 +202,24 @@ class HostPlatformTests(unittest.TestCase):
 
 
 class HardwareAndLoadTests(unittest.TestCase):
+    def test_a_machine_asks_the_module_of_its_own_provider(self):
+        import machine_allocator
+        import host_platform as platform
+        import provider_hostinger
+        clean = {k: v for k, v in os.environ.items() if k != 'AGENT_MACHINE_REGISTRY'}
+        rows = lambda name: {'machines': [{'provider': 'hostinger'}, {'local': True, 'provider': name}]}  # noqa: E731
+        with patch.dict(os.environ, clean, clear=True), patch.object(provider_hostinger, 'room', return_value={'no': 'full'}) as asked:
+            for name, want in (('hostinger', {'no': 'full'}), (None, {}), ('elsewhere', {}), ('../hostinger', {})):
+                with self.subTest(name=name), patch.object(machine_allocator, 'read_registry', return_value=rows(name)):
+                    self.assertEqual(platform.room([]), want)
+            self.assertEqual(asked.call_count, 1)
+            asked.side_effect = OSError
+            with patch.object(machine_allocator, 'read_registry', return_value=rows('hostinger')):
+                self.assertEqual(platform.room([]), {'error': 'OSError'}, 'a failed answer never costs the reading')
+            asked.side_effect = AssertionError
+            with patch.dict(os.environ, AGENT_MACHINE_REGISTRY='/x'):
+                self.assertEqual(platform.room([]), {}, "a test never sets the real machine's limits")
+
     def test_audit_json_adds_hardware_and_keeps_probe_keys(self):
         out = subprocess.run([sys.executable, str(SOURCE), '--audit-json'], capture_output=True, text=True)
         data = json.loads(out.stdout)

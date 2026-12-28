@@ -4994,6 +4994,18 @@ CONTRACTS: dict[str, dict] = {
             "Every consumer (config-contract REQUIRES, the SessionStart capacity note, the simulator references) reads this probe, never its own uname or xcrun check.",
         ],
     },
+    "bin/provider_hostinger.py": {
+        "mission": "The server at this provider runs at full speed as long as it can and is never limited, and no other part of the config has to know how.",
+        "purpose": "The server's own answer to `room for a heavy job?`: share, reason, time to ask again. host_platform.py asks it on the machine whose registry row names the provider.",
+        "criteria": [
+            "Full speed over 30% saved CPU time. Under it `no` names a time to ask again and the user slice goes to 50% until 50% is saved; to 30% while the provider limits "
+            "(steal of 40% or more beside use of 45% or less for 30 min) or while other work of the server uses what the slice leaves. So work that asks nobody is held too, "
+            "and full speed comes back beside 20% of outside work (bin/provider_hostinger.test.py).",
+            "From a full store, the hourly means before three real limits run it empty without the slower share and not with it (test_from_a_full_store_none_of_the_real_limits_comes).",
+            "One owner: no other program, hook, rule or skill names this provider's limits (test_nobody_else_knows_this_provider). An unread hour or another registry gives no answer, "
+            "and an unread hour gives the full slice back, as a restart does; a slice that cannot be set keeps the answer and says `unset`. The share comes from the readings alone, never from what the slice allows now. Each change of the share is one `cpu-pace` row.",
+        ],
+    },
     "bin/machine_allocator.py": {
         "mission": "Every task lands on a machine that can run it, on the right work/personal boundary and billing, with room for it, without Simon picking.",
         "purpose": "Machine registry (local data), capability audit, live load over ssh, filter-then-score placement and the whole-vs-split timing log.",
@@ -5017,7 +5029,9 @@ CONTRACTS: dict[str, dict] = {
             "A machine never gets an agent past agent_cap (cores and RAM), at any priority, launched agents included; a machine capped at 2 counts every second idle agent too and holds 4 agents at most, and a worker replacing one on the same machine keeps its place (AgentCap).",
             "The weakest worker fills after the strong ones and takes small jobs only; job_size reads the size from the brief, and a big job waits or goes to a strong machine.",
             "A placement booking charges memory only until its named worker has started: a working worker, or an idle one with a completed turn, counts through the live reading; a worker unlisted, at its first prompt or with an unknown turn count keeps its booking. A deferred heavy step logs available GiB, committed GiB, paging and the working/idle split (machine_allocator.test.py LoadAndCapacity, local-capacity.test.py).",
-            "Partial budgets retain the 15-minute share limit. Full-budget workers require current CPU and memory samples. Severe steal above 60% for 300 seconds defers work. Advisory credit estimates never block placement.",
+            "Partial budgets retain the 15-minute share limit. Full-budget workers require current CPU and memory samples. Severe steal above 60% for 300 seconds defers work. An agent is placed also on a machine that takes no heavy step; it ranks lower.",
+            "A machine that says no in its reading (`room.no`) starts no heavy step there: the lease waits and the landing suite goes to the next machine. Its `room.share` lowers its "
+            "rank, and `status` prints its line. No answer changes nothing (bin/machine_allocator.test.py FullCpuBudget, bin/local-capacity.test.py FullBudgetAdmission).",
             "Healthy available RAM permits high swap occupancy. Active paging, kernel pressure, Linux memory stalls and insufficient available RAM defer new work. Native tasks also wait above the backlog ceiling.",
             "Each registry machine carries one role label, orchestrator or worker, and validate_roles requires exactly one orchestrator; show prints every machine with its role and exits 1 when that fails; role prints this machine's (its local entry); set-role moves the orchestrator role; the labels are never master or slave (bin/machine_allocator.test.py).",
             "balance_decision steals a queued task off a saturated machine to one with headroom and lets a running task finish unless it has over running_min_remaining_s left, a clean checkpoint and a source saturated over running_min_saturated_s; split_decision splits only slices sharing no files, each at least split_min_slice_s; thresholds come from state/allocator-thresholds.json over the defaults (bin/machine_allocator.test.py).",

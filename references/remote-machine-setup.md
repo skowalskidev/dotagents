@@ -417,7 +417,13 @@ Neither establishes a fixed sustainable budget. CPU steal can reflect a provider
 
 - **DO register the requested CPU share with `--cpu-budget`** (a full-capacity worker uses
   `profile --name <name> --cpu-budget 1`). Keep its existing hosting plan and readiness/memory guards.
-  A private `cpu_credit_policy` is advisory local history, never a vendor entitlement or admission cap.
+- **DO name the provider in the server's own row, on the server** (`machine_allocator.py profile --name <name> --provider hostinger`). Its module
+  `bin/provider_hostinger.py` then answers in every live reading: how much of the machine our work may use, and `full, try again about HH:MM`. A lease waits on
+  that answer, the landing suite goes to the next machine, and the module sets the server's user slice itself, so work that asks nobody is held too.
+  It keeps the balance that [AWS](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-credits-baseline-concepts.html) and
+  [Azure](https://learn.microsoft.com/en-us/azure/virtual-machines/b-series-cpu-credit-model/b-series-cpu-credit-model) publish. Its figures stand in the module only.
+  WHY: the rule of 14 Dec 2026 was taken out of the decision a day later, and 22 to 25 Dec brought three limits, 34 h at 27% use.
+  **DO fit the figures again after a limit** (`cpu-pace` rows beside `sar -u`): lower `BURST_HOURS` when saved time was left at its start.
 - **DO cap the user's whole slice to the same number on the box**, from its own registry entry:
   `~/.agents/bin/machine_allocator.py cpu-slice --apply` runs `sudo systemctl set-property user-<uid>.slice
   CPUQuota=<budget x vCPUs x 100>%` (`200%` on 4 vCPU), covering Herdr and ssh jobs. This is kernel CPU

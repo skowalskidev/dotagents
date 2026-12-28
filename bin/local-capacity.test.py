@@ -4427,14 +4427,22 @@ class HeavyHoldTests(unittest.TestCase):
 
 
 class FullBudgetAdmission(unittest.TestCase):
+    def test_a_heavy_step_waits_while_the_machine_says_no(self):
+        load = {'steal_percent': 2, 'mem_available_gib': 8, 'swap_io_mib_s': 0, 'load_per_core': 1, 'load15_per_core': 1, 'cpu_idle_percent': 0}
+        machine = {'local': True, 'role': 'worker', 'cpu_budget': 1.0, 'audit': {'os': 'linux'}}
+        for room, waits in (({'no': 'full, try again about 19:10'}, True), ({'no': None, 'share': 1.0}, False), ({'error': 'OSError'}, False), (None, False)):
+            with mock.patch.object(gate, 'PRESSURE_FIXTURE', None), mock.patch.object(gate, 'DEDICATED_FIXTURE', None), \
+                 mock.patch.object(gate, 'full_budget_profile', return_value=(machine, dict(load, room=room))):
+                reason = gate.host_reading(sample=(0, 4, 4, 0))[1]
+            self.assertEqual(bool(reason and 'try again about 19:10' in reason), waits, reason)
+
     def test_profile_requests_history_only_for_the_configured_linux_worker(self):
         import machine_allocator
-        machine = {'local': True, 'role': 'worker', 'cpu_budget': 1.0, 'audit': {'os': 'linux'},
-                   'cpu_credit_policy': {'baseline': .6, 'burst_hours': 3, 'reserve': .3}}
+        machine = {'local': True, 'role': 'worker', 'cpu_budget': 1.0, 'audit': {'os': 'linux'}}
         with mock.patch.object(machine_allocator, 'read_registry', return_value={'machines': [machine]}), \
              mock.patch.object(gate.host_platform, 'load', return_value={'steal_percent': 2}) as probe:
             self.assertEqual(gate.full_budget_profile()[0], machine)
-            probe.assert_called_once_with(cpu_history=True)
+            probe.assert_called_once_with()
         with mock.patch.object(machine_allocator, 'read_registry', return_value={'machines': [dict(machine, cpu_budget=.5)]}), \
              mock.patch.object(gate.host_platform, 'load') as probe:
             self.assertEqual(gate.full_budget_profile(), (None, None))

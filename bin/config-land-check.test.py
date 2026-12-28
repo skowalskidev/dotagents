@@ -827,7 +827,7 @@ def test_native_runner_separates_diagnostics_and_platform_skips_from_full_passes
 
 def test_a_server_that_gets_too_little_processor_time_hands_the_suite_to_the_next():
     lost = {}
-    with patch.dict(os.environ), patch.object(mod, "stolen", side_effect=lambda ssh: lost[ssh]), \
+    with patch.dict(os.environ), patch.object(mod, "stolen", side_effect=lambda ssh: lost[ssh]), patch.object(mod, "refuses", return_value=None), \
             patch.object(mod, "remote_machines", return_value=["a", "b"]), patch.object(mod, "note"):
         os.environ.pop("AGENT_LAND_SUITE_HOST", None)
         for a, b, want in ((5, 5, "a"), (70, 5, "b"), (None, 5, "b"), (70, 80, "a"), (70, None, "a")):
@@ -837,6 +837,19 @@ def test_a_server_that_gets_too_little_processor_time_hands_the_suite_to_the_nex
         os.environ["AGENT_LAND_SUITE_HOST"] = "a"
         lost.update(a=90, b=1)
         check(mod.calm_host("a") == "a", "a machine named by hand was changed")
+    with patch.dict(os.environ), patch.object(mod, "stolen", return_value=5), patch.object(mod, "remote_machines", return_value=["a", "b"]), patch.object(mod, "note"):
+        os.environ.pop("AGENT_LAND_SUITE_HOST", None)
+        with patch.object(mod, "refuses", side_effect=lambda ssh: "full, try again about 19:10" if ssh == "a" else None):
+            check(mod.calm_host("a") == "b", "a machine that said no got the suite")
+        with patch.object(mod, "refuses", return_value="full, try again about 19:10"):
+            check(mod.calm_host("a") == "a", "with every machine like that the suite ran nowhere")
+    import machine_allocator
+    with patch.object(machine_allocator, "read_registry", return_value={"machines": [{"ssh": "a"}]}), \
+            patch.object(machine_allocator, "probe_load", side_effect=OSError) as asked:
+        check(not mod.refuses("a") and not mod.refuses("c") and asked.call_count == 1, "an unread or unknown machine refused a suite")
+        for room, want in (({"share": .5, "no": None}, "50% of its speed"), ({"share": .3, "no": "full, try again"}, "full"), ({"share": 1.0, "no": None}, ""), ({}, "")):
+            asked.side_effect, asked.return_value = None, {"room": room}
+            check((mod.refuses("a") or "").count(want) and bool(mod.refuses("a")) == bool(want), f"{room}: {mod.refuses('a')}")
     said = lambda *lines: (lambda argv, **kw: subprocess.CompletedProcess(argv, 0, "\n".join(lines), ""))  # noqa: E731
     check(mod.stolen("x", said("cpu 100 0 0 100 0 0 0 0 0 0", "cpu 130 0 0 130 0 0 0 40 0 0")) == 40, "stolen time is misread")
     check(mod.stolen("x", said("")) is None, "an empty answer counted as a reading")

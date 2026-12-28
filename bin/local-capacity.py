@@ -996,7 +996,7 @@ def full_budget_profile():
     if machine is None:
         return None, None
     try:
-        return machine, host_platform.load(cpu_history=bool(machine.get('cpu_credit_policy')))
+        return machine, host_platform.load()
     except Exception:
         return machine, {}  # a configured full-budget worker never treats a failed health probe as idle
 
@@ -1066,7 +1066,8 @@ def host_reading(priority_allowance=False, sample=None, profile=None):
         if machine is not None:
             import machine_allocator
             reason = (machine_allocator.budget_reason(machine, health or {}) or
-                      machine_allocator.cpu_backlog_reason(machine, health or {}))
+                      machine_allocator.cpu_backlog_reason(machine, health or {}) or
+                      machine_allocator.room(health).get('no'))
             return ("DEFER full CPU budget" if reason else "GO full CPU budget: measured steal and memory/swap healthy"), reason
     dedicated, memory = dedicated_profile() if profile is None else profile
     # A remote placement and a locally started heavy job share one memory guard.

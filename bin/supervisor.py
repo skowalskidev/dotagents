@@ -1093,6 +1093,9 @@ def run_pass(session: str = "", cwd: str = "", event: str = "tick", dry: bool = 
     except OSError:
         pass  # Missing telemetry never blocks the existing pass or makes an unknown period look verified.
     result["watch"] = watch_pass(t, dry)
+    if not dry:
+        import host_platform
+        result["room"] = host_platform.room().get("text")  # a server paces itself also while no other machine reads it
     result["asks"] = asks_pass(t, cwd, dry)
     result["config_asks"] = asks_pass(t, cwd, dry, kind="config")
     result["queue_check"] = asks_pass(t, cwd, dry, kind="queue")

@@ -555,6 +555,15 @@ agent.)
 TEST: the plan holds the naming tally with links before the first artifact name appears in a diff; a
 hand-off whose new artifacts carry a loose term while a standard one exists fails, unless Simon kept it.
 
+### One owner, one door, others see only the answer
+
+Pattern: `bin/provider_hostinger.py`. To copy it for another part (a provider, a service, a store):
+1. **Owner:** one module holds every figure, rule and link of the part, and the reason for each figure. It runs where the part lives.
+2. **Door:** one function gives a small answer in plain fields (`share`, `no`, `until`, `text`), never the figures behind it.
+3. **Choice:** the part's own record names its module (`provider: hostinger`), and one place loads it by that name. No caller has an `if` for it.
+4. **Failure:** no answer, or a failed one, costs the caller nothing it had before; the caller decides what no answer means.
+5. **Test:** one test greps that nobody else names the part's rules; the others ask the door and look at the answer only.
+
 ### Single source of truth — derive, don't duplicate (DRY / SRP)
 
 Simon's words, 2026-12-17: "make sure it's dry and SSOT and SRP and centralize and refactor analogic that needs doing that".

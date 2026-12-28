@@ -578,7 +578,32 @@ def _heavy_steps():
         return {}
 
 
-def load(cpu_history=False):
+def provider_file(name):
+    """bin/provider_<name>.py, what a machine of that provider knows about itself, or None."""
+    path = Path(__file__).resolve().with_name('provider_%s.py' % (name if str(name).isalnum() else ''))
+    return path if path.exists() else None
+
+
+def room(history=None):
+    """This machine's own answer about room for work, from the module of its provider: {} without one, or without a reading. It never stops a load reading."""
+    if os.environ.get('AGENT_MACHINE_REGISTRY'):
+        return {}  # another registry, as in a test: never this machine's real limits
+    try:
+        import importlib
+        import time
+        import machine_allocator
+        me = next((m for m in machine_allocator.read_registry().get('machines', []) if m.get('local')), {})
+        if not provider_file(me.get('provider')):
+            return {}
+        if history is None:
+            from machine_status import native_history
+            history = native_history(time.time(), None, cpu_only=True)
+        return importlib.import_module(provider_file(me['provider']).stem).room(history, time.time())
+    except (Exception, SystemExit) as error:  # noqa: BLE001 - an unread answer is what we had before
+        return {'error': type(error).__name__}
+
+
+def load():
     """Live load, read at assignment time. Null means "not measured on this OS", never zero."""
     fixture = os.environ.get('AGENT_HOST_LOAD_FIXTURE')
     if fixture:
@@ -610,10 +635,8 @@ def load(cpu_history=False):
     result.update(average)
     result['cpu_instant_percent'] = 100 - raw_idle if raw_idle is not None else None
     result['cpu_busy_percent'] = max(0.0, 100 - raw_idle - (raw_steal or 0)) if raw_idle is not None else None
-    if cpu_history:
-        from machine_status import native_history
-        result['sampled_at'] = time.time()
-        result['cpu_history'] = history if history is not None else native_history(result['sampled_at'], memory.get('ram_gib'), cpu_only=True)
+    if linux:
+        result['room'] = room(history)
     return result
 
 
@@ -638,10 +661,9 @@ def main(argv):
                 result['cpu_observation']={'error':'probe unavailable or timed out'}
         print(json.dumps(result,sort_keys=True))
         return 0
-    if argv[:1] in (['--load-json'], ['--load-json-cpu-history']):
+    if argv[:1] == ['--load-json']:
         import rules_reread  # this machine's agents on an older config travel with its live reading
-        print(json.dumps(dict(load(cpu_history=argv[0] == '--load-json-cpu-history'), rules=rules_reread.behind()),
-                         sort_keys=True))
+        print(json.dumps(dict(load(), rules=rules_reread.behind()), sort_keys=True))
         return 0
     if argv[:1] == ['has'] and len(argv) == 2:
         try:
