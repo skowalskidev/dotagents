@@ -132,6 +132,7 @@ wrong entry or missing exact-draft proof prevents serving. A ready worker's old 
    - the goal;
    - before → after, with the screenshot pair;
    - what Simon is judging.
+   Its last three points open the walk as the briefing lines above step 1 (`references/human-pacing.md`); the check refuses step 1 without them.
 3. **Human copilot steps:** one action per message, following `references/human-pacing.md`, which
    also owns walking each path first and naming every screen on it up to the `Expect:` line. Claude
    drives everything except the new inputs and the judgement calls, which stay under

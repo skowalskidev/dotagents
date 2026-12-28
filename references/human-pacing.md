@@ -15,6 +15,16 @@ the whole plan pasted again.
 paste, then relay back". Unfamiliar effortful instructions overload at about FOUR chunks, so one action
 per step is the ceiling.
 
+**DO open every walk with its briefing, three short lines above step 1, and never ask for an action he already did in this walk**
+(Simon, 2026-12-28: "always tell me, give me a briefing, which is TLDR of like, what? It is that I'm actually testing", and "What the fuck is the
+purpose of me testing that shit again").
+1. Write it in the scenario's row of the precondition table: `"briefing": {"new", "today", "then", "look", "judge"}`; `look` is one picture of
+   today beside new. `scenario_preconditions.py begin-walk` refuses a row without it and prints the lines to paste:
+   `**New:**`, `**Today → new:**` with the picture, `**You judge:**`.
+2. A step that repeats an action with the same result (the same test card for the second offer) is yours: do it on the test account and send the
+   result with the next new step. The same step sent again after it failed is no repeat.
+TEST: `bin/scenario_preconditions.test.py` WalkBriefing: the draft check refuses both, and a chat that skipped it is held once at the end of its reply.
+
 **DO format every step Do / Expect / Then with the real target**, and carry:
 - one action per step — three things is three steps;
 - a progress count in the header ("Step 4 of 12", "Part 2 of 3") so they never wonder how much is left;

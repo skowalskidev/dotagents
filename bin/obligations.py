@@ -5954,6 +5954,13 @@ def hook(payload):
         dark = ship_off_offer_reason(said, payload)
         if dark:
             return stop_block(dark, shape, payload)
+        import scenario_preconditions
+        try:
+            step = scenario_preconditions.stop_reason(dict(payload, last_assistant_message=said))
+        except (OSError, ValueError, TypeError, AttributeError):
+            step = ''  # a walk's own files never hold a turn by failing
+        if step and not payload.get('stop_hook_active'):
+            return stop_block(step, shape, payload)
         status = status_reply_reason(said, payload)
         if status:
             return stop_block(status, shape, payload)

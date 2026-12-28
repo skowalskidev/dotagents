@@ -13,7 +13,8 @@ import unittest
 ROOT = Path(__file__).resolve().parent.parent
 HOOK = ROOT / "hooks/scenario-handoff-guard.py"
 ENGINE = ROOT / "bin/scenario_preconditions.py"
-MESSAGE = 'Step 1 of 1 · Free member\nDo: Open the free link.\nExpect: Free offer.\nReply "done".'
+BRIEFING = dict(new='a free offer', today='no offer', then='an offer on the page', look='https://example.com/both.png', judge='whether the price is clear')
+MESSAGE = '**New:** a free offer\n**Today → new:** no offer → an offer ([picture](https://example.com/both.png))\n**You judge:** the price\n\nStep 1 of 1 · Free member\nDo: Open the free link.\nExpect: Free offer.\nReply "done".'
 
 
 class ScenarioHandoffGuard(unittest.TestCase):
@@ -34,7 +35,7 @@ class ScenarioHandoffGuard(unittest.TestCase):
         state = {"profile_ready": True}
         self.expected = {"free-link": dict(tier="free", account_kind="existing", switches={"PAYWALL": True},
                                           stripe_active=False, entry="/free-link", state=state, signed_in=True,
-                                          onboarding_complete=True, steps={'step-1': {'route': '/free-link'}})}
+                                          onboarding_complete=True, briefing=BRIEFING, steps={'step-1': {'route': '/free-link'}})}
         self.actual = dict(account="fixture-a", step="step-1", revision="r2", environment="test",
                            account_kind="existing", mirror="ok", switches={"PAYWALL": True},
                            entry="/free-link", route="/free-link", sources={

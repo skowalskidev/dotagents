@@ -220,6 +220,9 @@ CONTRACTS: dict[str, dict] = {
             "Stop on failed switch mirror, incomplete reads, live-mode providers or mismatches without making network calls or changing data.",
             "Permit a provider absent from the project only with explicit null requirements and fresh code evidence; failed or skipped mirrors always stop.",
             "Replay the four wrong-setup failures with passing paid, free and guest controls in scenario_preconditions.test.py.",
+            "Every walk opens with what is new, today beside new in one picture, and what he judges: no scenario is registered and no first step passes without them (test_a_walk_is_registered_only_with_its_whole_briefing, test_the_first_step_without_its_briefing_is_held_and_later_steps_need_none).",
+            "An action he did in this walk is not asked again for the same result; the same step after a failure is, and a setup outside a walk is left alone (test_the_same_action_with_the_same_result_is_never_asked_twice, test_a_setup_outside_a_walk_and_another_chat_are_left_alone).",
+            "A chat that sent such a step without the check is held once at the end of its reply (test_the_end_of_reply_check_holds_the_step_once).",
         ],
     },
     "bin/node-runtime.zsh": {

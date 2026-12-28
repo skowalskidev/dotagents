@@ -205,7 +205,8 @@ class OpenOnThePhone(unittest.TestCase):
         self.answers = {'lockState': (0, json.dumps({'result': {'passcodeRequired': False}})),
                         'osascript': (0, 'Your plan\nPrice after  the TRIAL\n'), 'resolve-activity': (0, HOME_APP),
                         'dumpsys': (0, FRONT % 'com.android.chrome')}
-        self.row = {'phone': {'server': SERVER}, 'steps': {'s1': {'route': '/plan?arm=new'}}}
+        self.row = {'briefing': dict(new='a free offer', today='no offer', then='an offer on the page', look='https://example.com/both.png', judge='whether the price is clear'),
+                    'phone': {'server': SERVER}, 'steps': {'s1': {'route': '/plan?arm=new'}}}
         old = os.getcwd()
         os.chdir(self.root)
         self.addCleanup(os.chdir, old)
@@ -259,7 +260,7 @@ class OpenOnThePhone(unittest.TestCase):
                        f"'{SERVER}/plan?arm=new&v=2' com.android.chrome"], self.calls)
 
     def test_a_native_app_opens_at_its_link_or_its_start(self):
-        self.row = {'phone': {'server': SERVER, 'app': 'com.example.app'}, 'steps': {'s1': {'route': 'exampleapp://plan'}}}
+        self.row = {**self.row, 'phone': {'server': SERVER, 'app': 'com.example.app'}, 'steps': {'s1': {'route': 'exampleapp://plan'}}}
         self.assertEqual(self.open()[0], 0)
         self.assertEqual(self.calls[1][-3:], ['--payload-url', 'exampleapp://plan', 'com.example.app'])
         self.row['steps']['s1']['route'] = 'Plan'
@@ -281,7 +282,7 @@ class OpenOnThePhone(unittest.TestCase):
         self.row['phone']['server'] = SERVER
         self.assertIn('may be production', self.refused_untouched('--url', SERVER + '/go?next=https%3A%2F%2Fexample.com%2Fpay'))
         self.assertIn('not on the server under test', self.refused_untouched('--url', 'https://other.example.ts.net/plan'))
-        self.row = {'phone': {'server': SERVER, 'app': 'com.example.app'}, 'steps': {'s1': {'route': 'https://example.com/plan'}}}
+        self.row = {**self.row, 'phone': {'server': SERVER, 'app': 'com.example.app'}, 'steps': {'s1': {'route': 'https://example.com/plan'}}}
         self.assertIn('may be production', self.refused_untouched())
         for host in ('100.101.102.103', '192.168.1.4', 'my-machine', 'my-machine.local'):
             self.assertTrue(pp.test_address(host), host)

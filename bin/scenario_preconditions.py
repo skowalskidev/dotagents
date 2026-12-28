@@ -2,7 +2,9 @@
 """Check freshly read scenario state before a walk step. No network calls or resets.
 
 Table: {scenario: {tier, account_kind, switches, stripe_active, state, entry,
-                  signed_in, onboarding_complete, steps: {step: {route, ...overrides}}, revenuecat_active?}}.
+                  signed_in, onboarding_complete, steps: {step: {route, ...overrides}}, revenuecat_active?,
+                  briefing: {new, today, then, look, judge}}}. begin-walk refuses a scenario without its briefing and
+prints it as the three lines that open the walk; `look` is one picture of today beside new (a link or a file).
 Observation: {account, step, revision, environment: "test", account_kind,
   mirror: "ok", switches: {...}, route, sources: {backend: {state: {...}},
   runtime: {signed_in: bool, onboarding_complete: bool}, entitlement: {...}, stripe: {...}}}.
@@ -24,6 +26,7 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -185,6 +188,9 @@ def begin_walk(cwd, session_id, table, scenario):
     rows = json.loads(table.read_text())
     if not isinstance(rows, dict) or not isinstance(rows.get(scenario), dict):
         raise ValueError('scenario is missing from the table')
+    missing = briefing_gaps(rows[scenario].get('briefing'))
+    if missing:
+        raise ValueError('the briefing of this scenario lacks ' + ', '.join(missing))
     context = dict(version=1, session_id=session_id, table=str(table), scenario=scenario)
     destination = walk_context_path(cwd, session_id)
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -192,11 +198,94 @@ def begin_walk(cwd, session_id, table, scenario):
     destination.write_text(json.dumps(context))
 
 
+BRIEFING = dict(new='new: what is new in one sentence', today='today: what people get now', then='then: what they get after it',
+                look='look: a link or an existing picture of both', judge='judge: what he decides')
+BRIEFING_LINES = {'**New:**': r'(?im)^\W*New\b[^:\n]{0,20}:\W*\w', '**Today → new:**': r'(?im)^\W*Today\b[^:\n]{0,20}:.*(?:\]\(|https?://|/\S+\.\w{3,4}\b)',
+                  '**You judge:**': r'(?im)^\W*You judge\b[^:\n]{0,20}:\W*\w'}
+
+
+def briefing_gaps(briefing):
+    """What a scenario's briefing still lacks, in words."""
+    given = briefing if isinstance(briefing, dict) else {}
+    gaps = [text for name, text in BRIEFING.items() if not str(given.get(name) or '').strip()]
+    look = str(given.get('look') or '')
+    return gaps or ([] if re.match(r'https?://', look) or Path(look).expanduser().is_file() else [BRIEFING['look']])
+
+
+def briefing_text(briefing):
+    b = {name: ' '.join(str(briefing[name]).split()) for name in BRIEFING}
+    return f"**New:** {b['new']}\n**Today → new:** {b['today']} → {b['then']} ([picture]({b['look']}))\n**You judge:** {b['judge']}"
+
+
+def steps_path(cwd, session_id):
+    return walk_context_path(cwd, session_id).with_suffix('.steps')
+
+
+def step_of(message):
+    """(its number or 0, the words of what he does, the words of what he should see) of one step message."""
+    number = re.search(r'(?i)\bstep (\d+) of \d+', message)
+    plain = message.replace('**', '')
+    parts = re.search(r'(?ims)^\s*(?:[-*]\s*)?Do\s*:(.*?)^\s*(?:[-*]\s*)?Expect\s*:(.*?)(?=\n\s*\n|\n\s*Reply\b|\Z)', plain)
+    words = lambda text: set(re.findall(r'[a-z0-9]+', text.lower())) - FILLER  # noqa: E731
+    return int(number[1]) if number else 0, words(parts[1]) if parts else set(), words(parts[2]) if parts else set()
+
+
+FILLER = set('a an the that then this it its in on at to of and or once more again same page list check mark opens open close tab press tap'.split())
+
+
+def walk_reason(cwd, session_id, message, record=False):
+    """Why this step must not reach Simon as it is, or ''. 28 Dec 2026: a walk began without a word on what was new, and he typed one test
+    card twice for two offers. A repeat is the same action with the same result; the same step sent again after a failure is none."""
+    if not is_walk_step(message):
+        return ''
+    number, does, sees = step_of(message)
+    path = steps_path(cwd, session_id)
+    try:
+        before = json.loads(path.read_text())
+        before = [] if number == 1 or dt.datetime.now().timestamp() - path.stat().st_mtime > WALK_ENDS_S else before
+    except (OSError, ValueError):
+        before = []
+    near = lambda a, b: bool(a and b) and len(a & b) >= 0.7 * min(len(a), len(b))  # noqa: E731
+    twin = next((n for n, d, e in before if n != number and near(does, set(d)) and near(sees, set(e))), None)
+    if record:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps([*before, [number, sorted(does), sorted(sees)]][-60:]))
+    if number == 1 or not number and not before:
+        lacks = [label for label, line in BRIEFING_LINES.items() if not re.search(line, message.replace('**', ''))]
+        if lacks:
+            return ('The walk begins without its briefing. Give Simon the missing lines now, one short sentence each: ' + ', '.join(lacks) +
+                    ' (Today → new with one picture of both). Then the step again.')
+    if twin is not None:
+        return (f'He already did this in step {twin} of this walk. Take the step back, do it yourself on the test account, and send him the '
+                'result with the next new step.')
+    return ''
+
+
+WALK_ENDS_S = 3 * 3600
+
+
+def stop_reason(payload):
+    """The same check at the end of a reply, for a chat that sent the step without the check above. A setup outside a test walk is none."""
+    message, sid, cwd = payload.get('last_assistant_message'), payload.get('session_id'), Path(payload.get('cwd') or '.')
+    if not isinstance(message, str) or not isinstance(sid, str) or not sid.strip() or not is_walk_step(message):
+        return ''
+    if not (walk_context_path(cwd, sid).exists() or os.environ.get('AGENT_ROLE') == 'reviewer' or reviewer_has_active_item(cwd)):
+        return ''
+    reason = walk_reason(cwd, sid, message, record=True)
+    try:
+        import orchestrator_log
+        orchestrator_log.signal('walk-step', step=step_of(message)[0], fault=int(bool(reason)))
+    except Exception:  # noqa: BLE001 - counting never holds a reply
+        pass
+    return reason
+
+
 def end_walk(cwd, session_id):
     """Retire this session's context and proof without changing another session."""
     if not isinstance(session_id, str) or not session_id.strip():
         raise ValueError('native session identity is required')
     walk_context_path(cwd, session_id).unlink(missing_ok=True)
+    steps_path(cwd, session_id).unlink(missing_ok=True)
     handoff_packet_path(cwd, session_id).unlink(missing_ok=True)
 
 
@@ -289,10 +378,12 @@ def main(argv=None):
                 begin_walk(Path.cwd(), args.session_id, args.table, args.scenario)
             else:
                 end_walk(Path.cwd(), args.session_id)
-        except (OSError, ValueError, TypeError):
-            print('STOP: could not update this native session\'s walk context', file=sys.stderr)
+        except (OSError, ValueError, TypeError) as why:
+            print('STOP: could not update this native session\'s walk context' + (f': {why}' if type(why) is ValueError else ''), file=sys.stderr)
             return 1
         print('PASS: walk context ' + ('active' if command == 'begin-walk' else 'retired'))
+        if command == 'begin-walk':
+            print('Open the walk with these lines, above step 1:\n' + briefing_text(json.loads(Path(args.table).read_text())[args.scenario]['briefing']))
         return 0
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('table', 'scenario', 'observation', 'account', 'step', 'revision', 'started-at'):
@@ -317,6 +408,10 @@ def main(argv=None):
             message = Path(args.handoff_message).read_text()
             if not is_walk_step(message) or not args.session_id:
                 raise ValueError('not a Do/Expect walk message')
+            reason = walk_reason(Path.cwd(), args.session_id, message)
+            if reason:
+                print('STOP: ' + reason, file=sys.stderr)
+                return 1
             packet = {key: getattr(args, key) for key in ('scenario', 'account', 'step', 'revision', 'started_at')}
             packet.update(version=1, session_id=args.session_id, message_sha256=message_digest(message))
             for key in ('table', 'observation'):

@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
 """Replay wrong-tier, reused-account, split-reset and missing-mirror handoffs offline."""
+import contextlib
 import copy
 import datetime as dt
+import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
 
+from unittest.mock import patch
+
+import scenario_preconditions as sp
 from scenario_preconditions import assert_preconditions
 
 NOW = dt.datetime(2026, 12, 3, 12, tzinfo=dt.timezone.utc)
@@ -208,6 +214,93 @@ class ScenarioPreconditions(unittest.TestCase):
         self.assertEqual(run.returncode, 1)
         self.assertIn('STOP:', run.stderr)
         self.assertNotIn('private-fixture', run.stderr)
+
+
+class WalkBriefing(unittest.TestCase):
+    """28 Dec 2026: a walk opened without a word on what was new, and step 8 asked for the test card he had typed in step 5."""
+    LINES = '**New:** the shed can be painted.\n**Today → new:** a grey wall → a colour of his choice ([picture](https://example.com/shed.png))\n**You judge:** whether the colours are clear.\n\n'
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.cwd = Path(self.tmp.name)
+        self.table = self.cwd / 'table.json'
+        self.briefing = dict(new='the shed can be painted', today='a grey wall', then='a colour of his choice', look='https://example.com/shed.png', judge='whether the colours are clear')
+        environment = patch.dict(os.environ, AGENT_ROLE='', AGENT_ORCHESTRATOR_LOG=str(self.cwd / 'log.jsonl'))
+        environment.start()
+        self.addCleanup(environment.stop)
+
+    def begin(self, scenario='shed'):
+        self.table.write_text(json.dumps({'shed': dict(briefing=self.briefing), 'fence': dict(briefing=self.briefing)}))
+        sp.begin_walk(self.cwd, 'chat', self.table, scenario)
+
+    def step(self, number, does, sees, lead=''):
+        return f'{lead}**Step {number} of 9 · the shed**\n- **Do:** {does}\n- **Expect:** {sees}\n\nReply `done`.'
+
+    def stop(self, message, session='chat'):
+        return sp.stop_reason(dict(last_assistant_message=message, session_id=session, cwd=str(self.cwd)))
+
+    def test_a_walk_is_registered_only_with_its_whole_briefing(self):
+        for name in self.briefing:
+            with self.subTest(name), patch.dict(self.briefing, {name: ' '}), self.assertRaisesRegex(ValueError, name):
+                self.begin()
+        with patch.dict(self.briefing, look='/no/such/picture.png'), self.assertRaises(ValueError):
+            self.begin()
+        self.table.write_text(json.dumps({'shed': dict(briefing=self.briefing)}))
+        out = io.StringIO()
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.cwd)
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(sp.main(['begin-walk', '--session-id', 'chat', '--table', str(self.table), '--scenario', 'shed']), 0)
+        lines = out.getvalue().split('step 1:\n')[1]
+        self.assertEqual(self.stop(self.step(1, 'paint the wall', 'a red wall', lines + '\n')), '', 'the printed lines are the briefing')
+
+    def test_the_first_step_without_its_briefing_is_held_and_later_steps_need_none(self):
+        self.begin()
+        first = self.step(1, 'tap "No thanks" under the invitation', 'the invitation closes')
+        for lacking, label in ((first, '**New:**'), (self.LINES.replace('([picture](https://example.com/shed.png))', '') + first, '**Today → new:**'),
+                               (self.LINES.replace('You judge', 'So') + first, '**You judge:**')):
+            self.assertIn(label, self.stop(lacking))
+        self.assertEqual(self.stop(self.LINES + first), '')
+        self.assertEqual(self.stop(self.step(2, 'open the paint drawer', 'six colours')), '')
+        self.assertIn('**New:**', self.stop(first), 'the next walk begins with its own')
+
+    def test_the_same_action_with_the_same_result_is_never_asked_twice(self):
+        self.begin()
+        card = 'tap "Update card", then Wallet, "Add payment method", Card. Type `4242 4242 4242 4242`, date `12/34`, code `123`.'
+        self.stop(self.step(1, 'tap "Upgrade"', 'in red, "Your bank declined this card."', self.LINES))
+        self.assertEqual(self.stop(self.step(2, card, 'a check mark, then Visa 4242 in the list. Close that tab.')), '')
+        self.assertEqual(self.stop(self.step(2, card, 'a check mark, then Visa 4242 in the list. Close that tab.')), '', 'sent again after a failure')
+        self.assertEqual(self.stop(self.step(3, 'tap "Upgrade" once more', '"You have the plan", and the price paid today')), '', 'another result')
+        self.assertEqual(self.stop(self.step(4, 'tap "Accept invitation"', 'in red, "Your bank declined this card."')), '', 'another action')
+        self.begin('fence')
+        self.assertIn('already did this in step 2', self.stop(self.step(5, card.replace('then Wallet', 'and Wallet'), 'Visa 4242 in the list. Close that tab.')), 'also for the next scenario of the walk')
+        sp.end_walk(self.cwd, 'chat')
+        self.begin()
+        self.assertEqual(self.stop(self.step(5, card, 'Visa 4242 in the list.')).count('already'), 0)
+
+    def test_the_check_before_sending_refuses_the_same_two(self):
+        self.begin()
+        self.assertIn('**New:**', sp.walk_reason(self.cwd, 'chat', self.step(1, 'paint the wall', 'a red wall')))
+        self.assertFalse(sp.steps_path(self.cwd, 'chat').exists(), 'a draft is no step he did')
+
+    def test_a_setup_outside_a_walk_and_another_chat_are_left_alone(self):
+        first = self.step(1, 'authorize the connector', 'Connected')
+        self.assertEqual(self.stop(first), '')
+        self.begin()
+        self.assertEqual(self.stop(first, session='other'), '')
+        with patch.dict(os.environ, AGENT_ROLE='reviewer'):
+            self.assertIn('**New:**', self.stop(first, session='other'), 'a Reviewer that forgot to register')
+        self.assertEqual(self.stop('The walk is over.'), '')
+
+    def test_the_end_of_reply_check_holds_the_step_once(self):
+        import obligations
+        self.begin()
+        payload = dict(hook_event_name='Stop', session_id='chat', cwd=str(self.cwd), last_assistant_message=self.step(1, 'paint the wall', 'a red wall'))
+        with patch.object(obligations, '_root', lambda *_a, **_k: self.cwd), patch.object(obligations, 'stop_block', lambda reason, *_: reason):
+            self.assertIn('without its briefing', obligations.hook(payload))
+            self.assertNotIn('without its briefing', obligations.hook(dict(payload, stop_hook_active=True)))
+        self.assertEqual([json.loads(r)['fault'] for r in (self.cwd / 'log.jsonl').read_text().splitlines() if '"walk-step"' in r], [1, 1])
 
 
 if __name__ == '__main__':

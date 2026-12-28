@@ -111,7 +111,7 @@ DO prepare the shared scenario precondition table and assert the account's actua
 provider subscriptions and running switches per `testing-strategy.md` § Human-driven sessions,
 Scenario preconditions. The same gate runs again before every Phase 4 handoff; seed labels are not proof.
 DO register this native session with `scenario_preconditions.py begin-walk` using the shared table
-and scenario before handing any step. End it with `end-walk` in Phase 6; details live in that reference.
+and scenario before handing any step; it refuses a scenario without its briefing. End it with `end-walk` in Phase 6; details live in that reference.
 
 Reset or seed so the run starts somewhere Simon recognises. Cover **empty** (first-run),
 **populated** (normal) and **the edge state that usually breaks**. Prefer an idempotent seed
@@ -285,7 +285,7 @@ evidence names 1 capture file Claude took.
 
 ### 4.2 The pacing contract — the part that must not be got wrong
 
-Pace Simon per `references/human-pacing.md` — overview once, one action per message, a progress count,
+Pace Simon per `references/human-pacing.md` — the briefing above step 1 (what is new, today beside new, what he judges), overview once, one action per message, a progress count,
 say what you're watching, signal the hand-off, end on `Reply "done".` and capture the result yourself,
 never re-print a step, and read-only on the surface he holds (a handed-off web tab is his alone until he
 replies). It owns those rules and is

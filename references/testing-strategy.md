@@ -1026,7 +1026,7 @@ may use `onboarding_complete: null` outside entry authentication, backed by fres
 
 **DO register the native walk before handing steps:** run `scenario_preconditions.py begin-walk
 --session-id <native-session-id> --table <absolute-table.json> --scenario <scenario>` from the native
-session's working directory. End it with `scenario_preconditions.py end-walk --session-id <id>` when
+session's working directory; the row needs its `briefing` (`human-pacing.md`). End it with `scenario_preconditions.py end-walk --session-id <id>` when
 the walk finishes. The Reviewer keeps its live `role: reviewer`, `## Review belt` and `Current:` row
 accurate; an active Reviewer item also triggers the gate if it forgot to register or run the checker.
 **DO bind every handed Do/Expect draft to a fresh check:** save the exact message in a file, then run
