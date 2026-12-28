@@ -121,6 +121,48 @@ def area_contract():
         check(run(call('hc send w1 "x"'), state, **env, AGENT_DELEGATED_WORKER="1") == {}, "a lead is a delegated worker and passes")
 
 
+def live_write_contract():
+    """28 Dec 2026: the host cut this guard 47 times in five days, and a cut hook lets the call go."""
+    root = HOOK.parent.parent
+    mcp = [h for g in json.loads((root / "settings.json").read_text())["hooks"]["PreToolUse"] if "supabase" in (g.get("matcher") or "") for h in g["hooks"]]
+    bash = json.loads((root / "contracts/bash_guards.json").read_text())["handlers"]
+    for where, handlers in (("the MCP entry of settings.json", mcp), ("contracts/bash_guards.json", bash)):
+        limits = [h["timeout"] for h in handlers if h["command"].endswith("orchestrator-walk-guard.py")]
+        check(limits == [15], f"{where} gives the guard 15 s: {limits}")
+    with tempfile.TemporaryDirectory() as state:
+        (Path(state) / "orch").write_text("orchestrator\n")
+        hc = Path(state) / "hc"
+        # Each read stays under its own 2 s, and the six together pass the guard's time.
+        reads = """#!/bin/sh
+sleep 1.65
+case "$*" in
+  "get t4 --json") echo '{"labels": {"role": "sub-orchestrator", "area": "pay"}}';;
+  "get "*) echo '{"labels": {"role": "orchestrator"}}';;
+  *role=sub-orchestrator*) echo '{"terminals": [{"address": "t4"}]}';;
+  *role=orchestrator*) echo '{"terminals": [{"address": "top"}]}';;
+  *role=reviewer*) echo '{"terminals": []}';;
+  *) echo '{"terminals": [{"address": "top"}, {"address": "t4", "parent": "top"}]}';;
+esac
+"""
+        hc.write_text(reads)
+        hc.chmod(0o755)
+
+        def ask(tool, **given):
+            began = time.time()
+            out = run({"hook_event_name": "PreToolUse", "tool_name": tool, "session_id": "orch", "tool_input": given}, state,
+                      HC_TERMINAL_ID="top", PATH=f"{state}:{os.environ['PATH']}", AGENT_ORCHESTRATOR_LOG=state + "/log.jsonl",
+                      AGENT_DOOR_STATE=state + "/door")
+            return out, time.time() - began
+        out, took = ask("mcp__supabase__apply_migration", name="x")
+        check("not through in time" in out.get("permissionDecisionReason", "") and took < 12, f"slow reads refuse in time: {took:.1f} s, {out}")
+        hc.write_text("#!/bin/sh\nexec sleep 20\n")
+        out, took = ask("Bash", command="gcloud run deploy api")
+        check("could not be read" in out.get("permissionDecisionReason", "") and took < 9, f"hanging reads refuse a write: {took:.1f} s, {out}")
+        for command in ("git status", 'psql -h localhost -c "delete from flags"', "gcloud logging read x"):
+            out, took = ask("Bash", command=command)
+            check(out == {}, f"hanging reads refuse no other call: {command}: {out}")
+
+
 def across_contract():
     """26 Dec 2026: between two profiles only the Orchestrators talk, whichever agent sends and with whichever tool."""
     fleet = {"a-top": {"role": "orchestrator", "profile": "a"}, "a-rev": {"role": "reviewer", "profile": "a"},
@@ -209,6 +251,7 @@ def by_reference_contract():
 
 
 area_contract()
+live_write_contract()
 across_contract()
 owner_contract()
 by_reference_contract()

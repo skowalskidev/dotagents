@@ -19,6 +19,8 @@ WHAT:
   - PreToolUse Bash, SendMessage and the MCP tools of a live system: DENY a message to another lead's worker, the start of
     a worker and a read of the live system, and name the lead to ask (bin/agent_door.py area_refusal). WHY: on 23 Dec 2026 the Orchestrator read
     production 171 times and wrote 1,687 messages with workers; counting it for two landings changed nothing.
+    A write on the live system is refused too when the terminals cannot be read, or when the check is not through by
+    LIVE_BY: the host cuts a slow hook and then lets the call go.
 
   - PreToolUse SendMessage of an area lead or worker to an Orchestrator: DENY a message without a report label
     (bin/quiet_reports.py; `hc send` and the report commands meet the same rule in bin/worker_liveness.py).
@@ -40,12 +42,16 @@ import importlib.util
 import json
 import os
 import re
+import signal
 import sys
 import time
 from pathlib import Path
 
 STARTED = time.time()
-OWNER_BY = 3.9  # s after the start: the hook is cut at 5 (contracts/bash_guards.json), and its answer still has to be printed
+OWNER_BY = 3.9  # s after the start: a message's hook is cut at 5 (settings.json), and its answer still has to be printed
+# s after the start: a write on the live system not decided by now is refused. The host cuts this hook at 15 s for such a
+# call (settings.json, contracts/bash_guards.json), and a cut hook lets the call through.
+LIVE_BY = 9
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -177,6 +183,13 @@ def long_message(payload):
     return agent_door.by_reference(texts, str(payload.get("session_id") or ""))
 
 
+def late(*_):
+    emit("PreToolUse", permissionDecision="deny", permissionDecisionReason=(
+        "The check of this write on the live system was not through in time, so it is refused. Try again."))
+    sys.stdout.flush()
+    os._exit(0)
+
+
 def orchestrator_rules(payload, event):
     """What holds for the Orchestrator alone. True when it printed an answer: a refusal, or the note on a prompt."""
     if event == "UserPromptSubmit":
@@ -199,10 +212,17 @@ def orchestrator_rules(payload, event):
     if tool in ("Bash", "SendMessage") or str(tool).startswith("mcp__"):
         sys.path.insert(0, str(ROOT / "bin"))
         import agent_door
+        timed = agent_door.live_write(tool, tool_input)
+        if timed:
+            signal.signal(signal.SIGALRM, late)
+            signal.setitimer(signal.ITIMER_REAL, max(.1, STARTED + LIVE_BY - time.time()))
         why = agent_door.area_refusal(tool, tool_input, str(payload.get("cwd") or ""))
+        if timed:
+            signal.setitimer(signal.ITIMER_REAL, 0)
         if why:
             agent_door.refused("session-message" if tool == "SendMessage"   # no send of `hc`, so the day's count of those keeps it out
                                else "worker-start" if agent_door.starts_worker(tool_input.get("command"))
+                               else "unread-write" if why == agent_door.UNREAD
                                else "production-read" if agent_door.reads_production(tool, tool_input) else "worker-message")
             emit("PreToolUse", permissionDecision="deny", permissionDecisionReason=(
                 f"{agent_door.HANDED_ON} {why} Nothing was sent, started or read. (references/parallelization.md § Agent roles)"))
