@@ -4285,6 +4285,18 @@ class AgentCap(unittest.TestCase):
                         starts.append(minute)
                 self.assertEqual(len(starts), 1 if idle else 2, (idle, starts))
 
+    def test_a_calm_server_full_of_light_workers_stops_at_twice_its_size(self):
+        """28 Dec 2026: from 14.5 GiB free the memory line alone let 16 light workers stand, with 35 GiB to grow against 8."""
+        def why(at_work, **more):
+            return self.one_more(self.strong, active_workers=at_work, mem_available_gib=round(14.5 - .3 * at_work, 1), **more)
+        self.assertIn('8 at work, the ceiling here is 8', why(8))
+        self.assertIsNone(why(7), 'the eighth starts')
+        self.assertIsNone(why(7, idle_workers=6), 'chats at their prompt do not count')
+        self.assertIn('8 at work, the ceiling', why(7, young_workers=1, young_idle=1), 'a young start at its prompt does')
+        self.assertIn('8 at work, the ceiling', why(7, young_workers=1, young_unseen=1), 'and one that never showed')
+        self.assertIsNone(why(8, task_=dict(succeeds_on='vps')), 'a successor takes the place of its own')
+        self.assertEqual((alloc.agent_ceiling(self.weak), alloc.agent_ceiling(self.strong)), (4, 8))
+
     def test_an_idle_agent_that_starts_again_by_itself_has_its_room(self):
         # With nobody at work a chat costs what it holds: one start and one that wakes are the two this server carries.
         self.assertIsNone(self.one_more(idle_workers=2, mem_available_gib=5.6))

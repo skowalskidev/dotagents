@@ -235,7 +235,7 @@ still grow to, holds one more heavy job (2.5 GiB); unread memory or an unread ag
 Starts come one at a time per server: the next waits until the last is seen at work. An idle chat costs the memory it holds.
 Beside one at work, a server with as many agents as its size, idle ones included (2 cores and 7.1 GiB: 2; 4 cores and 15.6
 GiB: 4), keeps room for two of them to grow too, because an idle one may start again on its own: the small one never holds three
-at work. The orchestrator machine keeps its fixed slots.
+at work. No server holds more than twice its size at work (`agent_ceiling`), however much memory reads free. The orchestrator machine keeps its fixed slots.
 The cap holds for every priority; the next job waits in the queue. A big job (a local
 stack, browser run, emulator or whole suite, read from its brief by `job_size`) never goes to the weak
 machine while a strong one is registered. DO declare execution size with `worker_launch.py --job small|big`

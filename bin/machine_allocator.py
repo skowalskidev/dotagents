@@ -68,9 +68,9 @@ Rules, in order (references/parallelization.md § Place tasks across machines):
    High/live work takes the fastest per-core CPU with headroom, aggregate capacity breaking ties;
    the weakest worker fills last (rule 4). Placements still book logical CPU threads and RAM.
 4. Agent cap (agent_cap): a server takes one more agent, at any priority, while its measured memory holds one more heavy
-   job beside what the starts of the last minutes, and at its size two of the agents already there, may grow to, one start at a time; the
-   orchestrator machine holds a fixed number. The next job waits in the queue. A weak machine (strength < STRONG_STRENGTH) fills after the strong
-   workers and takes small jobs only (job_size); a big one waits unless no strong machine can ever take it.
+   job beside what the starts of the last minutes, and at its size two of the agents already there, may grow to, one start at a time and
+   never past twice its size at work (agent_ceiling); the orchestrator machine holds a fixed number. The next job waits in
+   the queue. A weak machine (strength < STRONG_STRENGTH) fills after the strong workers and takes small jobs only (job_size); a big one waits unless no strong machine can ever take it.
 5. --count N places one at a time, adding each placement's expected load before the next. A server takes one of them per
    call (rule 4) and the orchestrator machine what its slots hold; the rest waits in the queue. Each placement is
    reserved for RESERVE_MINUTES under a file lock, so two concurrent `place` calls never claim the same last slot (--dry-run reserves nothing).
@@ -306,6 +306,7 @@ def apply_reservations(data, loads, now_ts):
         if load and row.get('young', 0) > now_ts and (seen(row, load) or row.get('expires', 0) <= now_ts):
             load['young_workers'] = load.get('young_workers', 0) + 1   # at work, at its prompt, or never seen: 15 minutes for each
             load['young_unseen'] = load.get('young_unseen', 0) + (not seen(row, load))
+            load['young_idle'] = load.get('young_idle', 0) + (seen(row, load) == 'idle')
     for row in _reserved(now_ts):
         load = loads.get(row['name'])
         try:
@@ -1463,6 +1464,7 @@ def slots(hw, machine=None):
 AGENT_IDLE_GIB = 0.3   # what an agent at its prompt really holds: 0.2 to 0.3 GiB each, measured on both servers on 28 Dec 2026
 AGENT_GROWTH_GIB = DEDICATED_HEAVY_JOB_GIB - AGENT_IDLE_GIB   # what one that has started may still grow to: its heavy job
 KEPT_AT_SIZE = 2   # how many of those already there may still grow beside a new start, once the server holds its size
+CEILING_PER_SIZE = 2   # agents at work on a server, as a multiple of its size, whatever its memory reads now
 YOUNG_MINUTES = 15   # a start keeps its growth booked this long: its stack and tests come minutes after it first shows
 
 
@@ -1498,9 +1500,17 @@ def agent_room_gib(machine, load, successor=False):
                  - grow * AGENT_GROWTH_GIB, 2)
 
 
+def agent_ceiling(machine):
+    """Most agents at work on a server at once, however much memory reads free: 4 on the one of size 2, where the memory hold comes
+    first, 8 on the one of size 4. Memory measured now says nothing about 13 agents that grow at once, and light ones on a calm
+    server of 15.6 GiB would have reached that number and more. Over six days of readings to 28 Dec 2026, with 7 at work
+    at most on that one, it changes no verdict, so it costs nothing seen. Chats at their prompt do not count, young starts do."""
+    return CEILING_PER_SIZE * agent_cap(machine)
+
+
 def agent_cap(machine, load=None):
     """Most agents a machine holds at once, for every priority. A server with a reading: the ones there plus the heavy jobs that
-    fit in agent_room_gib; under the ones there when their memory is short. Without a reading its size, by physical cores and
+    fit in agent_room_gib, up to agent_ceiling; under the ones there when their memory is short. Without a reading its size, by physical cores and
     RAM (2 cores / 7.1 GiB -> 2; 4 / 15.6 -> 4), and the orchestrator its slots() (8 cores, 24 GiB -> 6).
     That size was the cap until 28 Dec 2026, with idle agents in the count: "4 of 4" and "2 of 2" at 7 and 1 percent CPU beside
     named work. It was set on 22 Dec, when 7 agents placed on 2 cores and 7.1 GiB while the box looked calm grew to load 22 and
@@ -1513,7 +1523,7 @@ def agent_cap(machine, load=None):
         hw = machine['audit']['hardware']
         return dedicated_slots(hw.get('physical_cores') or hw['cores'], hw.get('ram_gib'))
     room = agent_room_gib(machine, load)
-    return max(0, agents_held(machine, load) + int((room or 0) / DEDICATED_HEAVY_JOB_GIB))
+    return max(0, min(agent_ceiling(machine), agents_held(machine, load) + int((room or 0) / DEDICATED_HEAVY_JOB_GIB)))
 
 
 def crowd_reason(machine, load, task=None):
@@ -1526,6 +1536,9 @@ def crowd_reason(machine, load, task=None):
     room = agent_room_gib(machine, load, successor)
     if room is None:
         return 'agent cap: its %s not read' % ('agents were' if load.get('agents_unread') else 'memory was')
+    at_work = held + (load.get('young_unseen') or 0) + (load.get('young_idle') or 0)
+    if at_work - successor >= agent_ceiling(machine):
+        return 'agent cap: %d at work, the ceiling here is %d; the job waits for one to finish' % (at_work, agent_ceiling(machine))
     if load.get('reserved_workers'):
         return 'agent cap: the last start is not seen at work yet, one start at a time'
     if room < (0 if successor else DEDICATED_HEAVY_JOB_GIB):
