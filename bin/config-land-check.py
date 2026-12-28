@@ -1696,7 +1696,11 @@ def post_observation(root, head, before, at):
 
 def start_observation(root, head, before, at):
     try:
-        subprocess.Popen([sys.executable,os.path.abspath(__file__),'--post-observe',root,head,before,str(at)],
+        # From the main checkout: the marshal deletes the landed worktree, and this program's modules with it, seconds later.
+        home = os.path.dirname(common_dir(root))
+        script = os.path.join(home, 'bin', os.path.basename(__file__))
+        root, script = (home, script) if os.path.isfile(script) else (root, os.path.abspath(__file__))
+        subprocess.Popen([sys.executable,script,'--post-observe',root,head,before,str(at)],
                          stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
                          start_new_session=True)
     except Exception:
