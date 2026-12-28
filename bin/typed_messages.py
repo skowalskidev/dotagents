@@ -838,12 +838,22 @@ OPENS_CONDITION_RE = re.compile(_LEAD + r"(?:only\W+)?(?:" + _SURE + "|" + _CHEC
 SURE_RE = re.compile(_LEAD + _SURE, re.I)
 SO_THEN_RE = re.compile(_LEAD + r"(?:(?:if (?:so|yes)|in that case|only then|then|after that)\b\W*)+", re.I)
 IF_THAT_RE = re.compile(_LEAD + r"if (?:so|yes|not)\b", re.I)  # it speaks of the sentence before, whatever that is
-ADDS_CONDITION_RE = re.compile(r"\A\W*(?:(?:and|just|though|but)\W+)*(?:(?:only|nur) (?:(?:do|merge) (?:it|this|that) )?(?:if|when|once|after|wenn|falls)\b"
-                               r"|as long as\b|so long as\b|provided\b|unless\b|don't (?:if|when|unless)\b"
-                               r"|if\b[^.!?\n]*\b(?:(?:don't|do not)(?: (?:do|merge) (?:it|this|that))?|(?:hold|stop|leave|skip)(?: (?:it|off|this|that))?)\W*\Z)", re.I)
-# "Make sure" and "check" ask for a proof when they speak of what may go wrong. An act ("make sure Sam knows") and another thing are none.
-STATE_RE = re.compile(r"\b(?:regress\w*|(?:break|broke)\w*|works?(?! on)|working(?! on)|still|safe|pass(?:es)?|fail\w*|crash\w*|intact)\b", re.I)
-ELSEWHERE_RE = re.compile(r"\b(?:other|another|next)\b", re.I)
+_ELSE = r"\b(?:other|another|next)\b"
+_AFTERWARDS = r"(?![^.!?\n]*\b(?:tell|ping|let me|deploy\w*|live)\b)"  # "wait for the deploy and tell me" speaks of what comes behind the merge
+ADDS_CONDITION_RE = re.compile(r"\A\W*(?:(?:and|just|though|but|please)\W+)*(?:(?:only|nur) (?:(?:do|merge) (?:it|this|that) )?(?:if|when|once|after|wenn|falls)\b"
+                               r"|as long as\b|so long as\b|provided\b|unless\b|(?:don't|(?:hold|stop|skip) it) (?:if|when|unless)\b"
+                               r"|not (?:today|tonight|now|yet|before|until|till|if|when|unless)\b|wait (?:for|until|till)\b" + _AFTERWARDS +
+                               r"|" + _CHECK + r"(?![^.!?\n]*" + _ELSE + r")[^.!?\n]*\bfirst\b"
+                               r"|(?:if|when|once|after)\b[^.!?\n]*\b(?:says?|said|gives?|gave|agree[sd]?|approve[sd]?|confirm(?:s|ed)?)"
+                               r"(?: (?:yes|ok(?:ay)?|go|ahead|so|it|this|that|his|her|their|the|a))*\W*\Z"
+                               r"|if\b(?![^.!?\n]*" + _ELSE + r"[^.!?\n]*\bstop it\W*\Z)"
+                               r"[^.!?\n]*\b(?:(?:don't|do not)(?: (?:do|merge) (?:it|this|that))?|(?:hold|stop|leave|skip)(?: (?:it|off|this|that))?)\W*\Z)", re.I)
+# "Make sure" asks for a proof, unless it names an act ("make sure to send me the link", "make sure Sam knows") or another thing and no word of
+# what may go wrong. "Check" behind no "then" asks for one only with such a word. In doubt it waits: that costs a line, a wrong merge more.
+STATE_RE = re.compile(r"\b(?:regress\w*|(?:break|broke)\w*|works?(?! on)|working(?! on)|still|safe|pass(?:es)?|fail\w*|crash\w*|intact|charg\w*|twice|los(?:e|es|t|ing))\b", re.I)
+ELSEWHERE_RE = re.compile(_ELSE, re.I)
+ACT_RE = re.compile(r"\b(?:make sure|ensure) (?:that )?(?:(?:to|you)\b(?! " + _CHECK + r")|(?!.*(?:\b(?:no|not|nothing|nobody|none|never)\b|n't\b))"
+                    r".*\b(?:knows?|told|deleted|closed|updated|starts?|gets?|live|deployed)\b)", re.I)
 # A check in the sentence of the order: ahead of it ("verify X and then merge") or put before it ("merge, but check X first").
 CHECK_AHEAD_RE = re.compile(r"(?:\A\W*|[,;:]\s*|/pull/\d+\S*\s+|#\d+\s+|\b(?:and|then|so|first|now|also|just|please|pls|ok|okay|you|to)\s+)"
                             r"(" + _CHECK + r"\s+\w[^\n]*?)[\s,;]+(?:and\s+)?(then\s+|after that\W+)?(?:(?:please|just|you can|go ahead and)\s+)*(?:auto[- ]?)?merge\b", re.I)
@@ -881,7 +891,7 @@ def condition_beside(text: str, number: str, sentence: str) -> str:
 
     def proof(i, then):
         s = plain[i]
-        return OPENS_CONDITION_RE.match(s) and (STATE_RE.search(s) or not ELSEWHERE_RE.search(s)) if then else SURE_RE.match(s) and STATE_RE.search(s)
+        return (OPENS_CONDITION_RE if then else SURE_RE).match(s) and (STATE_RE.search(s) or not (ELSEWHERE_RE.search(s) or not then and ACT_RE.search(s)))
     found, i = [], at - 1
     if i >= 0 and IF_THAT_RE.match(plain[at]) and mine(i):
         found, i = [parts[i]], i - 1

@@ -757,7 +757,7 @@ def only_awaited(number, quote):
 # The closed list of phrases that read like a condition and are none. The ones that go on ("when you can confirm it") count only at the
 # end of their clause; a next step ("after that ...", "and make sure it is live") only behind the merge of this pull request, never before it.
 _ENDS = r"(?=\s*(?:$|[,.;:!)]|https?:|#\d|/|please\b|thanks\b))"
-IDIOM = re.compile(r"\b(?:as soon as possible|asap|once and for all|(?:when(?:ever)? you (?:can|get a chance)|if possible|if you (?:have not|haven't) already"
+IDIOM = re.compile(r"\b(?:as soon as possible|asap|once and for all|(?:when(?:ever)? you (?:can|get a chance)|(?:wenn|sobald) du kannst|if possible|if you (?:have not|haven't) already"
                    r"|if (?:it is not|it isn't|it's not|not|you (?:have not|haven't)) (?:merged(?: it)?(?: yet| already)?|already merged(?: it)?)"
                    r"|unless (?:you (?:already (?:did|have|merged it)|have already|did already)|(?:it is |it's )?already merged)"
                    r"|even if (?:(?:the |some |its )?(?:checks?|ci|tests?|gate|it) )?(?:still )?(?:(?:is |are )?failing|fails?|failed|(?:is|are) (?:red|not green))"
@@ -768,7 +768,7 @@ NEXT_STEP = re.compile(r"(?:,|\band\b|\bthen\b)\s*(?:and\s+|then\s+)?(?:(?:after
 # Beside a phrase of that list, each of these is something he waits for.
 BESIDE = re.compile(r"\b(?:until|till|only|first|wait\w*|must|needs?|has to|have to|with|without|reviews?|reviewed|green|red|checks?|tests?|ci|approv\w*|agree\w*)\b", re.I)
 PLAIN_WORDS = frozenset("""merge merging automerge please pr prs pull request requests this that it them these those both all now go ahead just and also the yes yep yeah ok okay
-thanks thank you can could do so then too as well in into to main master hey hi""".split())
+thanks bitte thank you can could do so then too as well in into to main master hey hi""".split())
 
 
 def without_idioms(order, quote):

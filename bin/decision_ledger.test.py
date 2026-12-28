@@ -1766,12 +1766,27 @@ def test_a_merge_word_with_a_condition_is_stored_with_it_and_told_as_conditional
             # He leaves it to the agent: his word, but it is no plain order, so the checks come first.
             ("merge #12 if you want", "if you want")):
         check(row(text) == ("when_ready", want), f"the condition of {text!r} was stored as {row(text)}")
+    # In doubt a sentence beside the order waits: "make sure" is plain only for an act or another thing.
+    for said in ("Make sure it doesn't charge twice", "Make sure it works on the phone", "Make sure prices stay the same", "Make sure users can still log in",
+                 "Make sure nobody loses data", "Make sure the login page looks right", "Ensure nobody is charged twice", "Make sure it looks good on the phone",
+                 "Make sure the numbers are correct", "Make sure you don't break the login", "Make sure to check the login", "Make sure nobody gets charged twice",
+                 "Make sure nothing gets deleted", "Wait for Sam first", "When Sam says yes", "But once Sam agrees", "But not today", "Not before the login works",
+                 "Check it works first", "Hold it if it breaks the login", "If the other page breaks, don't"):
+        check(row(f"merge #12. {said}.") == ("when_ready", said), f"{said!r} behind the order was stored as {row(f'merge #12. {said}.')}")
+    for text in ("Make sure prices stay the same. merge #12", "Make sure it works on the phone. merge #12", "Make sure it works on the phone. Then merge #12"):
+        check(row(text) == ("when_ready", text.split(".")[0]), f"the condition of {text!r} was stored as {row(text)}")
+    for text in ("merge #12 wenn du kannst", "merge #12, sobald du kannst", "merge #12 bitte wenn du kannst"):
+        with ledger(text) as root:
+            check([dl.order_waits(d, {}) for d in dl.replay(root).values()] == [""], f"a word of courtesy holds the merge: {text!r}")
     for text in ("merge #12", "merge it. #12", "merge #12. Also check if the other page loads", "The page fails if I click twice.\nmerge #12",
                  "merge #12. Make sure it's live.", "merge #12. Make sure to tell Sam", "merge #12. If the other build is red, tell me", "I saw it after lunch. Then merge #12",
                  "merge #12. Make sure to send me the link", "merge #12. And make sure Sam knows", "merge #12. But when it is live tell me",
                  "merge #12. But if anything breaks tell me", "merge #12. Only tell me if it breaks", "merge #12. Make sure you keep working on the others",
                  "Check the other page. Then merge #12", "check the other page, then merge #12", "Make sure the branch is deleted. merge #12",
                  "merge #12. Make sure the branch is deleted", "merge #12. Make sure the next one starts", "Make sure you never ask me that again. merge #12",
+                 "Make sure the next session starts early. merge #12", "Make sure to tell Sam about the invoice.\nmerge #12", "merge #12. Make sure to update the ticket",
+                 "merge #12. Make sure to start the next one", "merge #12. Make sure you get back to me", "merge #12. Make sure Sam gets the link",
+                 "merge #12. If the other build is red, stop it", "merge #12. Wait for the deploy and tell me", "merge #12. When Sam says yes, start the next one",
                  "merge the pending PR #12", "merge #12, the count falls under 3", "merge #12 and verify the login works", "my test passed, then merge #12",
                  "Only merge #13 if it is safe. merge #12", "merge #12. Make sure #13 doesn't regress. Then merge #13"):
         check(row(text) == ("now", ""), f"a plain order became conditional: {text!r} gave {row(text)}")
