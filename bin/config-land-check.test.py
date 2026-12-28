@@ -843,11 +843,13 @@ def test_a_server_that_gets_too_little_processor_time_hands_the_suite_to_the_nex
             check(mod.calm_host("a") == "b", "a machine that said no got the suite")
         with patch.object(mod, "refuses", return_value="full, try again about 19:10"):
             check(mod.calm_host("a") == "a", "with every machine like that the suite ran nowhere")
+        with patch.object(mod, "refuses", side_effect=lambda ssh: "full, try again about 19:10" if ssh == "a" else None), patch.object(mod, "stolen", return_value=45):
+            check(mod.calm_host("a") == "b", "a slow machine is still before one that said no")
     import machine_allocator
     with patch.object(machine_allocator, "read_registry", return_value={"machines": [{"ssh": "a"}]}), \
             patch.object(machine_allocator, "probe_load", side_effect=OSError) as asked:
         check(not mod.refuses("a") and not mod.refuses("c") and asked.call_count == 1, "an unread or unknown machine refused a suite")
-        for room, want in (({"share": .5, "no": None}, "50% of its speed"), ({"share": .3, "no": "full, try again"}, "full"), ({"share": 1.0, "no": None}, ""), ({}, "")):
+        for room, want in (({"share": .5, "no": None}, "50% of its speed"), ({"share": .3, "no": "full, try again"}, "full"), ({"share": 1.0, "no": None}, ""), ({}, ""), ({"error": "OSError"}, "gave no answer")):
             asked.side_effect, asked.return_value = None, {"room": room}
             check((mod.refuses("a") or "").count(want) and bool(mod.refuses("a")) == bool(want), f"{room}: {mod.refuses('a')}")
     said = lambda *lines: (lambda argv, **kw: subprocess.CompletedProcess(argv, 0, "\n".join(lines), ""))  # noqa: E731
@@ -857,12 +859,22 @@ def test_a_server_that_gets_too_little_processor_time_hands_the_suite_to_the_nex
 
 def test_a_host_that_gives_no_result_hands_the_suite_to_the_next_one_not_to_this_machine():
     ran, answers = [], {}
-    with patch.dict(os.environ), patch.object(mod, "remote_machines", return_value=["a", "b"]), \
+    with patch.dict(os.environ), patch.object(mod, "remote_machines", return_value=["a", "b"]), patch.object(mod, "refuses", return_value=None), \
             patch.object(mod, "remote_suite", side_effect=lambda _root, ssh, *_: ran.append(ssh) or answers.get(ssh)):
         os.environ.pop("AGENT_LAND_SUITE_HOST", None)
         for answers, want, order in (({"a": "A"}, ("a", "A"), ["a"]), ({"b": "B"}, ("b", "B"), ["a", "b"]), ({}, ("a", None), ["a", "b"])):
             ran.clear()
             check(mod.remote_somewhere("/r", "a", [], 1) == want and ran == order, f"{answers}: asked {ran}")
+        ran.clear()
+        with patch.object(mod, "refuses", return_value="full, try again about 19:10"), patch.object(mod, "note"):
+            answers = {"b": "B"}
+            check(mod.remote_somewhere("/r", "a", [], 1) == ("b", "B") and ran == ["a", "b"], "the suite came to this machine while another one was left")
+        ran.clear()
+        with patch.object(mod, "remote_machines", return_value=["a", "b", "c"]), patch.object(mod, "note"), \
+                patch.object(mod, "refuses", side_effect=lambda ssh: "full, try again about 19:10" if ssh == "b" else None):
+            answers = {"b": "B", "c": "C"}
+            check(mod.remote_somewhere("/r", "a", [], 1) == ("c", "C") and ran == ["a", "c"], "a machine that said no was asked before a willing one")
+        answers = {}
         os.environ["AGENT_LAND_SUITE_HOST"] = "a"
         ran.clear()
         check(mod.remote_somewhere("/r", "a", [], 1) == ("a", None) and ran == ["a"], "a machine named by hand was left for another one")

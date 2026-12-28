@@ -418,8 +418,8 @@ Neither establishes a fixed sustainable budget. CPU steal can reflect a provider
 - **DO register the requested CPU share with `--cpu-budget`** (a full-capacity worker uses
   `profile --name <name> --cpu-budget 1`). Keep its existing hosting plan and readiness/memory guards.
 - **DO name the provider in the server's own row, on the server** (`machine_allocator.py profile --name <name> --provider hostinger`). Its module
-  `bin/provider_hostinger.py` then answers in every live reading: how much of the machine our work may use, and `full, try again about HH:MM`. A lease waits on
-  that answer, the landing suite goes to the next machine, and the module sets the server's user slice itself, so work that asks nobody is held too.
+  `bin/provider_hostinger.py` then answers in every live reading: how much of the machine our work may use, and `full, try again about HH:MM`. New workers, queue
+  rows and the landing suite go to the next machine on that answer, a heavy step that is already there waits, and the module sets the server's user slice itself, so work that asks nobody is held too.
   It keeps the balance that [AWS](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-credits-baseline-concepts.html) and
   [Azure](https://learn.microsoft.com/en-us/azure/virtual-machines/b-series-cpu-credit-model/b-series-cpu-credit-model) publish. Its figures stand in the module only.
   WHY: the rule of 14 Dec 2026 was taken out of the decision a day later, and 22 to 25 Dec brought three limits, 34 h at 27% use.

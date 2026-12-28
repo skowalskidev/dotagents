@@ -567,26 +567,30 @@ def refuses(ssh):
     import machine_allocator
     try:
         machine = next(m for m in machine_allocator.read_registry().get("machines", []) if m.get("ssh") == ssh)
-        room = machine_allocator.room(machine_allocator.probe_load(machine))
-        return room.get("no") or (f"runs at {room['share']:.0%} of its speed" if room.get("share", 1) < 1 else None)
+        reading = machine_allocator.probe_load(machine)
+        room = machine_allocator.room(reading)
+        return machine_allocator.turns_away(reading) or (f"runs at {room['share']:.0%} of its speed" if room.get("share", 1) < 1 else None)
     except (Exception, SystemExit):  # noqa: BLE001 - no reading: the measured steal below decides
         return None
 
 
 def calm_host(first):
     """FIRST, or the next registered machine when FIRST gets too little of its processor: there each check with a time limit
-    goes red and runs again on the Mac (24 Dec 2026, a host that got 30%). When every one is like that, FIRST, never the Mac."""
+    goes red and runs again on the Mac (24 Dec 2026, a host that got 30%). When every one is like that, one that did not say no; when all said
+    no, FIRST and never the Mac: there the suite runs inside the share that machine allows itself."""
     if not first or os.environ.get("AGENT_LAND_SUITE_HOST"):
         return first
+    willing = []
     for ssh in [first, *(m for m in remote_machines() if m != first)]:
         if tired := refuses(ssh):
             note(f"remote suite: {ssh}: {tired}")
             continue
+        willing.append(ssh)
         lost = stolen(ssh)
         if lost is not None and lost <= STEAL_MAX:
             return ssh
         note(f"remote suite: {ssh} " + ("does not say how much processor time it gets" if lost is None else f"loses {lost:.0f}% of its processor time"))
-    return first
+    return willing[0] if willing else first
 
 
 def remote_machines():
@@ -601,7 +605,10 @@ def remote_somewhere(root, host, extra, timeout):
     """(the machine that answered, its suite) from HOST, else from the next registered one; (HOST, None) when none did, and only then does the
     suite run here. A busy host that ran out of time gave the whole suite to the Mac while the other one stood idle (28 Dec 2026, load 234)."""
     others = [] if os.environ.get("AGENT_LAND_SUITE_HOST") else [m for m in remote_machines() if m != host]
-    for ssh in [host, *others]:
+    full = {ssh: tired for ssh in others if (tired := refuses(ssh))}
+    for ssh in [host, *(m for m in others if m not in full), *full]:  # one that said no is still before this machine
+        if ssh in full:
+            note(f"remote suite: {ssh}, the last one left: {full[ssh]}")
         result = remote_suite(root, ssh, extra, timeout)
         if result is not None:
             return ssh, result

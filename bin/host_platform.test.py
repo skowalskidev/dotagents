@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """host_platform.py on Darwin and Linux fixtures: capabilities, `has` exit codes and reasons."""
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -208,17 +210,28 @@ class HardwareAndLoadTests(unittest.TestCase):
         import provider_hostinger
         clean = {k: v for k, v in os.environ.items() if k != 'AGENT_MACHINE_REGISTRY'}
         rows = lambda name: {'machines': [{'provider': 'hostinger'}, {'local': True, 'provider': name}]}  # noqa: E731
-        with patch.dict(os.environ, clean, clear=True), patch.object(provider_hostinger, 'room', return_value={'no': 'full'}) as asked:
-            for name, want in (('hostinger', {'no': 'full'}), (None, {}), ('elsewhere', {}), ('../hostinger', {})):
+        with patch.dict(os.environ, clean, clear=True), patch.object(provider_hostinger, 'room', return_value={'share': .5, 'no': 'full'}) as asked:
+            for name, want in (('hostinger', {'share': .5, 'no': 'full'}), (None, {}), ('elsewhere', {}), ('../hostinger', {})):
                 with self.subTest(name=name), patch.object(machine_allocator, 'read_registry', return_value=rows(name)):
                     self.assertEqual(platform.room([]), want)
             self.assertEqual(asked.call_count, 1)
             asked.side_effect = OSError
             with patch.object(machine_allocator, 'read_registry', return_value=rows('hostinger')):
                 self.assertEqual(platform.room([]), {'error': 'OSError'}, 'a failed answer never costs the reading')
+                asked.side_effect = None
+                for asked.return_value in ({}, {'unset': 'FileNotFoundError'}):
+                    self.assertTrue(machine_allocator.turns_away({'room': platform.room([])}), 'an unread hour is no answer, and no yes')
             asked.side_effect = AssertionError
             with patch.dict(os.environ, AGENT_MACHINE_REGISTRY='/x'):
                 self.assertEqual(platform.room([]), {}, "a test never sets the real machine's limits")
+
+    def test_anybody_on_the_machine_can_ask_for_room(self):
+        import host_platform as platform
+        for said, code, line in (({'share': 1.0, 'no': None, 'text': '90% saved'}, 0, 'yes, 90% saved'), ({'share': .5, 'no': 'full, try again about 19:10'}, 1, 'no, full, try again about 19:10'),
+                                 ({'error': 'OSError'}, 1, 'no, gave no answer about its room: OSError')):
+            with self.subTest(said=said), patch.object(platform, 'room', return_value=said), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual((platform.main(['room']), out.getvalue().strip()), (code, line))
 
     def test_audit_json_adds_hardware_and_keeps_probe_keys(self):
         out = subprocess.run([sys.executable, str(SOURCE), '--audit-json'], capture_output=True, text=True)
