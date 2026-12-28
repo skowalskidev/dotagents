@@ -1780,7 +1780,7 @@ def test_a_merge_word_with_a_condition_is_stored_with_it_and_told_as_conditional
                  "Make sure that Sam approved it", "Make sure the payment goes through", "Make sure the error is gone", "Make sure Sam sees it",
                  "Make sure Sam has the link", "Make sure the deploy runs", "Make sure it's in the changelog", "Make sure the ticket is done",
                  "Make sure nobody else works on it", "Make sure this never happens again", "Stell sicher, dass nichts kaputt geht", "Wait until Sam has seen it",
-                 "After Sam approves", "When Sam and Bob say yes", "Not before tomorrow", "Not until Sam looked", "But test it first", "Test it on the phone first",
+                 "After Sam approves", "When Sam and Bob say yes", "Not before tomorrow", "Not until Sam looked", "I want to see it first", "But test it first", "Test it on the phone first",
                  "If it breaks anything, stop", "If Sam says no, don't", "Wait for me with the other one", "Not now for the other one"):
         check(row(f"merge #12. {said}.") == ("when_ready", said), f"{said!r} behind the order was stored as {row(f'merge #12. {said}.')}")
     # Acts, and what can be true only once it is merged. The last two lines are known gaps, plain as before: he would have to say "make sure" or "if".
@@ -1800,7 +1800,8 @@ def test_a_merge_word_with_a_condition_is_stored_with_it_and_told_as_conditional
     for text in (*(f"merge #12{link} {act}" for link, act in ((" and", "make sure to tell me"), (",", "make sure to tell me"), (",", "make sure the deploy starts"),
                    (" and", "make sure the deploy starts"), (", and", "make sure Sam knows"), (" and", "ensure the branch is deleted"),
                    (" and", "make sure you update the ticket"), (" and", "make sure the ticket is closed"), (" and", "make sure to keep me posted"),
-                   (" and", "make sure to let Sam know"), (" and", "make sure to write it in the ticket"), (" and", "make sure to delete the branch"))),
+                   (" and", "make sure to let Sam know"), (" and", "make sure to write it in the ticket"), (" and", "make sure to delete the branch"), (" and", "make sure to tell me, thanks"),
+                   (" and", "make sure to tell me and delete the branch"), (" and", "make sure to tell me and make sure the deploy starts"))),
                  "merge #12 if the tests pass and make sure to tell me", "merge #12. Once the checks are green", "merge #12. When the tests pass", "merge #12 when ready"):
         with ledger(text) as root:
             [d] = dl.replay(root).values()
@@ -1810,7 +1811,19 @@ def test_a_merge_word_with_a_condition_is_stored_with_it_and_told_as_conditional
                        ("and make sure the prices are updated", ""), ("and make sure nobody gets told twice", ""), ("and make sure to keep the old prices", ""),
                        *((f"and make sure {said}", "") for said in ("to let me test it", "to let Sam approve it", "to delete the api key from the code",
                          "you close the security hole", "to tell me as soon as Sam agrees", "to tell me and that nothing breaks",
-                         "to tell me as long as the login works", "to send it for review", "to update the price")),
+                         "to tell me as long as the login works", "to send it for review", "to update the price",
+                         # 29 Dec 2026, an outside read: the act was taken out together with its "make sure", and what stood behind it went out as plain.
+                         "to tell me and hold it until I reply", "to tell me and wait for my ok", "to send me the preview and wait for my go",
+                         "to tell me the plan and get my sign off", "Sam knows and is happy with it", "to tell Sam and get a thumbs up from them",
+                         "to tell me and run the happy path", "to update the ticket then run the happy path", "to tell me and see that signup still loads",
+                         "to update the branch from main and rerun everything", "to post the results in the channel and only then do it",
+                         "to send me a screenshot so I can sign off", "to let me know so I can say yes", "to keep me in the loop I want to try it on my phone",
+                         "to send me the link to app.example.com and wait for my ok", "to update the notes in NOTES.md then run the happy path",
+                         "to tell me the v2.1 numbers and hold it till I answer",
+                         "I know what changes for users so I can decide", "you tell me what you tried on the phone I wanna be certain",
+                         "to tell me the exact steps you took through signup and checkout on the one phone and the other phone and the web so that I know nothing regressed")),
+                       *((said, said[said.index(at):]) for said, at in (("just double check nothing regressed", "double"), ("just double check the happy path", "double"),
+                         ("but let me see it first", "let"), ("just let me see it first", "let"), ("but wait I want to look", "wait"), ("but I need to see it", "I need"), ("but try the signup on a real phone beforehand", "try"))),
                        ("and make sure the others keep going", ""), ("and make sure to tell me if it breaks", "if it breaks"),
                        ("and make sure to tell me, but only if Sam agrees", "if Sam agrees"), ("and make sure Sam knows, provided nothing breaks", "provided nothing breaks")):
         want = want or text[text.index("make"):]

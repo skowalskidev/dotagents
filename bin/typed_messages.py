@@ -844,6 +844,7 @@ ADDS_CONDITION_RE = re.compile(r"\A\W*(?:(?:and|just|though|but|please)\W+)*(?:(
                                r"|as long as\b|so long as\b|provided\b|unless\b|(?:don't|(?:hold|stop|skip) it) (?:if|when|unless)\b"
                                r"|not (?:today|tonight|now|yet|before|until|till|if|when|unless)\b|wait (?:for|until|till)\b" + _AFTERWARDS +
                                r"|" + _CHECK + r"(?![^.!?\n]*" + _ELSE + r")[^.!?\n]*\bfirst\b"
+                               r"|i (?:want|need|have) to (?:see|look|try|test|check)\b(?![^.!?\n]*" + _ELSE + r")[^.!?\n]*\bfirst\b"
                                r"|(?:if|when|once|after)\b[^.!?\n]*\b(?:says|say(?= (?:yes|ok|go))|said|gives?|gave|agree[sd]?|approve[sd]?|confirm(?:s|ed)?|green|pass(?:es)?)"
                                r"(?: (?:yes|ok(?:ay)?|go|ahead|so|it|this|that|his|her|their|the|a))*\W*\Z"
                                r"|if\b(?![^.!?\n]*" + _ELSE + r"[^.!?\n]*\bstop it\W*\Z)"
@@ -866,7 +867,9 @@ ACT_BEHIND_RE = re.compile(r"\b(?:make sure|ensure) (?:that )?(?:(?:to|you) (?:(
 # A check in the sentence of the order: ahead of it ("verify X and then merge") or put before it ("merge, but check X first").
 CHECK_AHEAD_RE = re.compile(r"(?:\A\W*|[,;:]\s*|/pull/\d+\S*\s+|#\d+\s+|\b(?:and|then|so|first|now|also|just|please|pls|ok|okay|you|to)\s+)"
                             r"(" + _CHECK + r"\s+\w[^\n]*?)[\s,;]+(?:and\s+)?(then\s+|after that\W+)?(?:(?:please|just|you can|go ahead and)\s+)*(?:auto[- ]?)?merge\b", re.I)
-CHECK_BEHIND_RE = re.compile(r"\bmerge\b[^\n]*?(?:\bbut\W+(?:first\W+|please\W+)*(" + _CHECK + r"[^\n]*)|[\s,](" + _CHECK + r"[^\n]*?\bfirst\b))", re.I)
+_LOOK = r"(?:let me|i (?:need|want|have) to|try|wanna) ?(?:see|look|try|test|check|the|it|this|that|out)\b"
+CHECK_BEHIND_RE = re.compile(r"\bmerge\b[^\n]*?(?:\bbut\W+(?:first\W+|please\W+|just\W+)*((?:" + _CHECK + "|" + _LOOK + r"|wait\b(?! for the (?:other|next)))[^\n]*)|[\s,]((?:" + _CHECK + "|" + _LOOK + r")[^\n]*?\bfirst\b"
+                             r"|" + _CHECK + r"[^\n]*?\b(?:regress\w*|nothing|happy path|br(?:eaks?|oken?|oke))\b[^\n]*))", re.I)
 IF_SO_RE = re.compile(r"(.*?)[\s,;]*(?:\b(?:and|but)\s+)?\bif (?:(?:so|yes)\b(?=.*\bmerge\b)|(not)\b(?=\W*(?:(?:then|please|just|you can|go ahead and)\W+)*(?:auto[- ]?)?merge\b))", re.I | re.S)
 SAID_BEFORE = "what he said before"
 
@@ -875,12 +878,26 @@ SAID_BEFORE = "what he said before"
 STILL_WAITS_RE = re.compile(r"\b(?:approv\w*|agree\w*|review\w*|ok(?:ay)?|assuming|pending|as soon as|(?:so|as) long as|wenn|falls|beforehand|clean)\b", re.I)
 
 
+# An act is free only when it is short and the rest of its sentence adds nothing: "and hold it until I reply", "then run the happy path" and "so I
+# can sign off" are what the merge waits for. A condition that opens there ("but only if Sam agrees") is read by itself.
+FOR_HIM_RE = re.compile(r"\b(?:i|so|sign|plan|preview|happy|hold|wait|word|reply)\b", re.I)
+ACT_WORDS = 7
+NOTHING_MORE_RE = re.compile(r"(?:[\s,]|\b(?:and|then|too|also|please|pls|thanks?|thank you|thx|cheers|asap|today|now|afterwards?|#?\d+)\b|#\d+|https?://\S+"
+                             r"|\b(?:delete|remove|close|clean up|tidy up) (?:the |its )?(?:branch|worktree|ticket)\b)*\Z", re.I)
+OPENS_THERE_RE = re.compile(r"[\s,]*(?:(?:but|and|only)\s+)*" + CONDITION_OPEN_RE.pattern, re.I)
+
+
 def without_acts(text: str) -> str:
     """The words behind the merge without the acts he adds there ("and make sure to tell me"): nothing the merge could wait for."""
     def left(m):
-        waits = STATE_RE.search(m[0]) or STILL_WAITS_RE.search(m[0]) or re.search(_NO, m[0], re.I) or re.match(r"\s*and that\b", m.string[m.end():], re.I)
+        rest = re.split(r"[.!?](?=\s|$)|\n", re.sub(r"https?://\S+", " ", m.string[m.end():]), maxsplit=1)[0]
+        waits = (STATE_RE.search(m[0]) or STILL_WAITS_RE.search(m[0]) or re.search(_NO, m[0], re.I) or FOR_HIM_RE.search(m[0])
+                 or len(m[0].split()) > ACT_WORDS + 2 or not (NOTHING_MORE_RE.match(rest) or OPENS_THERE_RE.match(rest)))
         return m[0] if waits else " "
-    return ACT_BEHIND_RE.sub(left, text.translate(APOSTROPHES))
+    text, before = text.translate(APOSTROPHES), None
+    while text != before:   # the last act first: "to tell me and make sure the deploy starts" are two of them
+        text, before = ACT_BEHIND_RE.sub(left, text), text
+    return text
 
 
 def check_beside(quote: str) -> str:
