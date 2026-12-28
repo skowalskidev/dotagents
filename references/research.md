@@ -195,7 +195,8 @@ new one.)
 DO state the blocking bar in every code-verdict brief from round 1: BLOCKING is a regression against
 the base or a defect in code the change adds with a realistic trigger; behaviour the base already has,
 or a case with no realistic trigger, is NON-BLOCKING and goes to a follow-up ticket or the PR's
-residual-risk line. Have the judge label each finding and put only BLOCKING ones on its VERDICT line.
+residual-risk line. For money the trigger is realistic when one normal buyer can reach it
+(`references/code-best-practices.md` § Build for realistic use); the judge writes those steps down, or the case is NON-BLOCKING. Have the judge label each finding and put only BLOCKING ones on its VERDICT line.
 DO stop the fix-and-rejudge loop when the same finding survives two consecutive rounds (§ Judge cadence caps every loop at one full round and two delta passes), and name the
 residual in the PR (the same stop rule `/sk:ship-report-and-ensure-correct-user-system-journey` applies to its fix rounds).
 TEST: every code-judge brief in the run defines BLOCKING before round 1, and no PR runs a third round

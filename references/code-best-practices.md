@@ -781,17 +781,23 @@ minimum interval, cap or edge-case branch only when one of these names it:
 2. a reported bug or support case;
 3. the platform owner's docs saying the call is rate-limited, prompts the user, or costs battery or
    quota at that frequency;
-4. money or data loss, a security hole, or a billed or metered cost the case would cause.
+4. data loss, a security hole, a billed or metered cost the case would cause, or money lost on a path one normal buyer takes.
 **DO write that reason beside the guard** (a code comment or the PR's Why column) and pick its number
 from the same evidence (the documented rate limit, the measured pattern), not from caution.
 **DON'T add a guard for a pattern no evidence shows** (a user reopening the app every few seconds, a
 burst no client sends), and DON'T trade a visible delay against it: a guard that makes every real user
 wait to protect against a rare case fails this rule.
-**This governs product behaviour only.** Security controls stay full (`rules/engineering-standards.md`
-§ Harden fully) and payment paths keep their refusals and retries (§ Payment paths); a guard that prevents
-abuse, a double charge or data loss always has its reason.
+**DO ask of each money case whether one normal buyer can reach it:** a double tap on one button, a reload, back, a slow
+network, a retry by hand or by the app, the provider sending its event twice, a second device later. Those are built and tested, and
+one tap never charges twice. A case that needs steps no buyer takes (two different offers tapped in two tabs within seconds) is not
+built: read how often it happened in production, write one line with that count and the period into the PR's residual risks, and go on.
+It holds no merge (`references/research.md` § Independent judges, the blocking bar). A count above 0 makes it a real case, and an unread one is
+said as unread. Simon's words, 2026-12-28, on a lock for that two-tab case: "highly unrealistic and. It just introduces complexity into our system".
+**This governs product behaviour only.** Security controls stay full, abuse on purpose included (`rules/engineering-standards.md`
+§ Harden fully), and payment paths keep their refusals and retries (§ Payment paths); a guard that prevents
+abuse, data loss or a double charge a normal buyer can meet always has its reason.
 TEST: each new throttle, guard, limit or edge-case path in a diff names its evidence class (1-4) and
-source; a delay a real user sees traces to one of them (the fix for a 15-minute throttle on an app's
+source, and one for money names the buyer's steps that reach it; a delay a real user sees traces to one of them (the fix for a 15-minute throttle on an app's
 automatic data sync, shipped to dodge a rare OS permission prompt, so new data took up to 15 minutes to
 show, then a proposed 1-minute guard against rapid reopening; Simon: no minimum guard, because restarting
 all the time is not a realistic case).

@@ -1681,7 +1681,7 @@ wrote down; the practical bugs live in the combinations nobody scripted.
    - no data, late data (arriving after the screen rendered), the same data from two sources;
    - the app killed or backgrounded mid-flow, relaunched, or reinstalled;
    - offline, a 5xx, a slow backend, a timeout in the middle of a write;
-   - a double tap, back during a write, two tabs or devices racing;
+   - a double tap, a reload, back during a write, the same action from a second tab or device;
    - a second account on the same device, sign-out mid-flow;
    - units and locale, timezone, midnight and DST boundaries;
    - platform availability (an OS version or simulator without the capability);
@@ -1689,7 +1689,8 @@ wrote down; the practical bugs live in the combinations nobody scripted.
 2. **Write each plausible broken case into the walk list with its expected behaviour,** one row each:
    `Entry x state x failure | Expected | How walked`. Expected names what the person sees: the flow
    carries on, uses what it already knows (syncs in the background, prefills), says what is missing
-   and offers the next step. Drop an implausible combination only with its reason.
+   and offers the next step. Drop an implausible combination only with its reason; a money case no normal buyer reaches is
+   `DROPPED` with its production count (`references/code-best-practices.md` § Build for realistic use).
 3. **Walk each row on the real client where it is walkable** (a § Test gates route, the system
    settings toggle, airplane mode, `xcrun simctl privacy` or `terminate`, a stubbed 5xx); prove the
    rest with a unit test on a fake clock or a fake platform adapter. Fix every failure in the batch
