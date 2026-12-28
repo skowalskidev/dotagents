@@ -52,6 +52,17 @@ class Machine(Case):
         self.assertEqual(room["offers"], sorted({"docker", "macos" if sys.platform == "darwin" else "linux"}))
         self.assertEqual(self.registry.read_bytes(), before)
 
+    def test_a_missing_hc_is_no_failed_list(self):
+        """The queue asks over ssh, whose PATH need not hold hc: that must not shut a server for good; a list that failed does."""
+        seen = []
+        with mock.patch.object(alloc, "fill_reason", side_effect=lambda m, load, fleet: seen.append(load.get("agents_unread")) and None), \
+                mock.patch("work_queue.log_line") as log, mock.patch.dict(os.environ):
+            os.environ.pop("AGENT_ALLOCATOR_HERDR_FIXTURE", None), os.environ.pop("AGENT_ALLOCATOR_PROBE_FIXTURE", None)
+            for found in (None, "/x/hc"):
+                with mock.patch.object(rooms.shutil, "which", return_value=found):
+                    rooms.machine_room()
+        self.assertEqual((seen, log.call_count), ([None, True], 1))
+
     def test_it_is_shut_with_the_allocators_reason_or_when_full(self):
         with mock.patch.object(alloc, "fill_reason", return_value="machine quiet by verified sleep order"):
             self.assertEqual((rooms.machine_room()["free"], rooms.machine_room()["why"]), (False, "machine quiet by verified sleep order"))

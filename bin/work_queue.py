@@ -1328,6 +1328,79 @@ def task_lines(got, most=15):
     return lines + ['not logged: ' + text for text in missing]
 
 
+def own_hold(r, ts):
+    """(the task, the provider its brief names, its agent, why the row's own record holds it or None). One owner for the queue's
+    pick and for the count of what waits (waits_for), so nothing is counted that no pick would ever start."""
+    import worker_launch
+    clean_generated_source(r)
+    task = dict(r)
+    named = worker_launch.named_provider(r.get('brief'))
+    reason = None
+    agent = task.get('agent') or worker_launch.AGENT_KIND.get(named)
+    if not agent:
+        try:
+            agent = worker_launch.AGENT_KIND.get(worker_launch.agent_setup.current_provider(), 'codex')
+        except ValueError as exc:
+            reason = str(exc)
+    task['agent'] = agent
+    # The CLI validates a requested pin before parking it. A durable queue constraint remains binding
+    # during selection; do not reinterpret it as a new, unsupported CLI preference.
+    task['platform'] = (task.get('platform') or ('macos' if task.get('where') == 'mac' else None)
+                        or worker_launch.platform_need(argparse.Namespace(
+                            needs=None, brief=task.get('brief') or task['label'])))
+    if obsolete_refresh(task) or cached_repair_hold(task):
+        reason = 'generated assignment awaits current discovery'
+    elif brief_hold(task, ts):
+        reason = brief_hold(task, ts)
+    elif task.get('discovery_hold'):
+        reason = task['discovery_hold']
+    elif task.get('constraints_pending'):
+        reason = task['constraints_pending']
+    elif not task.get('boundary'):
+        reason = 'missing project boundary; set this row’s boundary'
+    elif named and worker_launch.AGENT_KIND[named] != agent:
+        reason = 'provider in brief conflicts with recorded queue agent'
+    return task, named, agent, reason
+
+
+def other_agents(r, named, agent):
+    """The next providers for a row that names none, in the order of the workers."""
+    import worker_launch
+    if r.get('agent') or named:
+        return []
+    order = (worker_launch.AGENT_KIND.get(p) for p in worker_launch.agent_setup.worker_provider_order() or [])
+    return [other for other in order if other not in (None, agent)]
+
+
+def waits_for(machines, loads, ts):
+    """judge(row) -> (the machines it could start on if they stood empty, what holds the row itself or ''). The same holds as
+    select(); an agent's pause, the quota and the cap on pull requests in work are causes, not reasons to leave the row out."""
+    from functools import lru_cache
+    spent, fleet = lru_cache(maxsize=None)(provider_hold), list(machines.values())
+    kept, known, stopped = kept_reading(), known_prs(), bool(paused())
+    # The queue's own last reading: a sample reads no terminal and writes nothing. An older one names no cause.
+    work = dict(prs=kept['prs'], why='', let_through_at=kept['let_through_at']) if ts - kept['at'] <= READING_S else None
+
+    def judge(row):
+        if not alloc.startable(row):
+            return set(), ''
+        row = dict(row)
+        task, named, agent, reason = own_hold(row, ts)
+        if reason:
+            return set(), ''
+        fits = {a: alloc.takers(dict(task, agent=a), fleet, loads) for a in [agent, *other_agents(row, named, agent)]}
+        names = set().union(*fits.values())
+        if stopped and not passes_pause(row):
+            return (set(), '') if pause_owner() == HIS_PAUSE else (names, pause_owner())
+        if spent(agent):   # as select() decides: it holds the row at its first provider and asks no next one
+            return names, 'quota: the login it starts on is at its stop'
+        open_to = set().union(*(on for a, on in fits.items() if not spent(a)))
+        if work and cap_hold(row, work, known, ts):
+            return open_to, 'the cap of %d pull requests in work, all taken' % work_cap()
+        return open_to, ''
+    return judge
+
+
 def select(rows, machines, loads, ts, record=False, require_headroom=False, *, holds=None, provider_check=None, work=None):
     """The first row by value that can start now. `work` is work_now(): with it the cap on pull requests in work holds a row."""
     import worker_launch
@@ -1337,35 +1410,8 @@ def select(rows, machines, loads, ts, record=False, require_headroom=False, *, h
     ordered = by_value([r for r in rows if r.get('state', 'queued') in alloc.FILLABLE], ts, known)
     pending = [r for r, _, _ in ordered]
     for r in pending:
-        clean_generated_source(r)
-        task = dict(r)
-        named = worker_launch.named_provider(r.get('brief'))
-        reason = None
-        agent = task.get('agent') or worker_launch.AGENT_KIND.get(named)
-        if not agent:
-            try:
-                agent = worker_launch.AGENT_KIND.get(worker_launch.agent_setup.current_provider(), 'codex')
-            except ValueError as exc:
-                reason = str(exc)
-        task['agent'] = agent
-        # The CLI validates a requested pin before parking it. A durable queue constraint remains binding
-        # during selection; do not reinterpret it as a new, unsupported CLI preference.
-        task['platform'] = (task.get('platform') or ('macos' if task.get('where') == 'mac' else None)
-                            or worker_launch.platform_need(argparse.Namespace(
-                                needs=None, brief=task.get('brief') or task['label'])))
-        if obsolete_refresh(task) or cached_repair_hold(task):
-            reason = 'generated assignment awaits current discovery'
-        elif brief_hold(task, ts):
-            reason = brief_hold(task, ts)
-        elif task.get('discovery_hold'):
-            reason = task['discovery_hold']
-        elif task.get('constraints_pending'):
-            reason = task['constraints_pending']
-        elif not task.get('boundary'):
-            reason = 'missing project boundary; set this row’s boundary'
-        elif named and worker_launch.AGENT_KIND[named] != agent:
-            reason = 'provider in brief conflicts with recorded queue agent'
-        elif not reason and (provider_check or provider_hold)(agent):
+        task, named, agent, reason = own_hold(r, ts)
+        if not reason and (provider_check or provider_hold)(agent):
             reason = f'{agent} subscription quota holds this row'
         if not reason and work and (capped := cap_hold(r, work, known, ts)):
             reason = capped
@@ -1395,10 +1441,10 @@ def select(rows, machines, loads, ts, record=False, require_headroom=False, *, h
             task['_unavailable_checkouts'] = excluded
         task['mac_waits'] = wants_mac
         result = alloc.queued_placement(task, list(machines.values()), loads, alloc._held(ts) if holds is None else holds)
-        if not result['placements'] and not r.get('agent') and not named:
+        if not result['placements']:
             # No room for this provider anywhere: the next one in the worker order may have both room and quota.
-            for other in (worker_launch.AGENT_KIND.get(p) for p in worker_launch.agent_setup.worker_provider_order() or []):
-                if other in (None, agent) or (provider_check or provider_hold)(other):
+            for other in other_agents(r, named, agent):
+                if (provider_check or provider_hold)(other):
                     continue
                 retry = alloc.queued_placement(dict(task, agent=other), list(machines.values()), loads,
                                                alloc._held(ts) if holds is None else holds)
@@ -1463,7 +1509,7 @@ def take_next(rows, workers, machine_name, worker=None, ts=None, machines=None, 
         bound = worker
     line = action_line(row, machine, bound)
     if reserve and bound:
-        alloc.reserve([placement], ts, row, row['label'])
+        alloc.reserve([placement], ts, dict(row, worker_name=alloc.listed_as(bound)), row['label'])
     alloc.charge(loads[target], machine['audit']['hardware'])
     row.update(state='running', to=target, started_at=ts, worker=bound)
     if worker and (target == machine_name or worker_host == machine):

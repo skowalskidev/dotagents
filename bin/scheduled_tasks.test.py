@@ -310,12 +310,12 @@ def test_a_calm_server_beside_waiting_work_is_told_once():
     import machine_allocator
     import work_queue
     def calm(**values):
-        return dict(part='balancer/box',result='pass',values=dict(dict(cpu_percent=7,load_per_vcpu=0.1,admission='ready',waiting=4,
+        return dict(part='balancer/box',result='pass',values=dict(dict(cpu_percent=7,active_tasks=0,load_per_vcpu=0.1,admission='ready',waiting=4,
                     held_by='agent cap: 2 of 2 agents here'),**values))
-    def told(rows,step=300):
+    def told(rows,step=300,times=None):
         state,out={},[]
         for i,row in enumerate(rows):
-            state,text=wake_engine.calm_alarm(row,state,1000+i*step)
+            state,text=wake_engine.calm_alarm(row,state,times[i] if times else 1000+i*step)
             if text:
                 state['told']=list(wake_engine.CALM_TOLD)
                 out.append((i,text))
@@ -326,11 +326,43 @@ def test_a_calm_server_beside_waiting_work_is_told_once():
     check(not told([calm(),calm()]),'five minutes are no alarm')
     check(told([calm(held_by='pause by t9 until 28 Dec 20:30 +0700')]*4),"an agent's pause raises it")
     for name,row in dict(his_pause=calm(held_by=work_queue.HIS_PAUSE),quiet=calm(admission='quiet'),setup=calm(admission='setup'),
-                         busy=calm(cpu_percent=30),no_work=calm(waiting=0),unread=calm(cpu_percent=None)).items():
+                         busy=calm(cpu_percent=30),no_work=calm(waiting=0),unread=calm(cpu_percent=None),uncounted=calm(waiting=None)).items():
         check(not told([row]*6),f'{name} raises none')
-    check([i for i,_ in told([calm()]*3+[calm(cpu_percent=80)]+[calm()]*4)]==[2,6],'a busy reading ends the episode, the next one is told again')
-    check([i for i,_ in told([calm()]*3+[calm(cpu_percent=None)]+[calm()]*4)]==[2],'a missed reading tells nobody twice')
-    check(not told([calm(),calm()],step=700),'two readings far apart are no ten minutes')
+    check([i for i,_ in told([calm()]*3+[calm(cpu_percent=100)]*4+[calm()]*5)]==[2,9],'a mean that stays busy for ten minutes ends the episode, the next one is told again')
+    check([i for i,_ in told([calm()]*3+[calm(cpu_percent=100)]+[calm()]*5)]==[2],'one that swings over the line and back tells nobody twice')
+    check([i for i,_ in told([calm()]*3+[calm(cpu_percent=45)]+[calm()]*4)]==[2],'one busy reading ends none')
+    check([i for i,_ in told([calm()]*3+[calm(waiting=0)]*3+[calm()]*4)]==[2,8],'work that ran out for ten minutes ends it, and new work has to wait its own ten')
+    check([i for i,_ in told(([calm()]*4+[calm(waiting=0)])*5)]==[2],'a count that falls to 0 for a moment tells nobody twice')
+    check(told([calm(waiting=0) if i%45==44 else calm() for i in range(300)],step=12),'and it hides no calm server either')
+    for missing in ('cpu_percent','active_tasks','waiting'):
+        for many in (1,9):
+            check([i for i,_ in told([calm()]*3+[calm(**{missing:None})]*many+[calm()]*4)]==[2],f'{many} without {missing} tell nobody twice')
+    check(not told([calm(),calm()],step=1500),'two readings far apart are no ten minutes')
+    # The real readings of 28 Dec 2026, 19:15 to 19:51 (+07), a minute or less apart: `seconds:CPU percent`, `-` for a lost one, `e` for one
+    # between the five-minute looks. The mean says calm where single readings, 13 of 59 over 30 percent, never let ten minutes pass.
+    evening=dict(small=(
+        '9:100e 36:100e 81:100e 103:100 113:100e 138:100e 170:100e 196:100e 217:100e 259:97e 300:74e 340:-e 373:82e 409:87 412:100e 440:85e 473:71e 476:68e '
+        '478:65e 482:63e 484:60e 486:59e 493:58e 495:56e 519:96e 521:100e 551:82e 554:98e 559:100e 562:100e 569:99e 571:100e 589:100e 602:100e 622:89e 624:86e '
+        '653:88e 656:98e 658:93e 669:100e 677:93e 680:96e 707:100 710:100e 730:-e 739:-e 748:87e 777:44e 785:63e 787:41e 791:36e 793:39e 806:23e 814:29e '
+        '837:11e 860:9e 863:9e 868:7e 873:6e 877:6e 882:5e 887:10e 895:5e 898:26e 902:20e 925:4e 930:3e 936:8e 941:4e 974:6e 1021:2 1024:21e 1044:11e 1079:4e '
+        '1129:25e 1155:47e 1180:24e 1213:38e 1220:51e 1224:36e 1229:30e 1259:16e 1305:8 1307:5e 1319:18e 1339:19e 1369:30e 1390:16e 1409:11e 1452:70e 1487:12e '
+        '1525:67e 1563:18e 1609:10 1613:38e 1633:16e 1635:15e 1637:14e 1640:13e 1643:12e 1653:8e 1655:7e 1659:6e 1689:2e 1734:3e 1784:1e 1838:3e 1875:99e '
+        '1880:100e 1930:100 1935:100e 1939:100e 1948:83e 1955:98e 1958:85e 1961:82e 1966:81e 1976:-e 1989:100e 1995:100e 2006:100e 2010:99e 2036:100e 2043:98e '
+        '2045:98e 2048:100e 2054:96e 2067:99e 2075:89e 2080:88e 2087:100e 2090:99e 2093:100e 2100:100e 2116:-e 2150:-e 2156:99e 2170:-e 2181:-e '),
+        big=(
+        '9:85e 36:98e 81:96e 103:98 113:86e 138:82e 170:68e 196:49e 217:57e 259:52e 300:62e 340:-e 373:56e 409:50 412:65e 440:54e 473:88e 476:63e 478:100e '
+        '482:88e 484:67e 486:67e 493:92e 495:58e 519:80e 521:78e 551:66e 554:64e 559:63e 562:63e 569:55e 571:53e 589:33e 602:38e 622:34e 624:24e 653:44e '
+        '656:29e 658:27e 669:21e 677:80e 680:39e 707:35 710:16e 730:-e 739:-e 748:31e 777:36e 785:38e 787:37e 791:38e 793:41e 806:48e 814:44e 837:38e 860:85e '
+        '863:60e 868:57e 873:67e 877:57e 882:66e 887:76e 895:55e 898:51e 902:57e 925:38e 930:39e 936:44e 941:38e 974:96e 1021:39 1024:57e 1044:89e 1079:66e '
+        '1129:94e 1155:94e 1180:74e 1213:82e 1220:66e 1224:58e 1229:50e 1259:21e 1305:47 1307:24e 1319:64e 1339:16e 1369:8e 1390:46e 1409:23e 1452:19e 1487:6e '
+        '1525:8e 1563:17e 1609:15 1613:60e 1633:78e 1635:43e 1637:40e 1640:37e 1643:34e 1653:46e 1655:62e 1659:39e 1689:43e 1734:19e 1784:22e 1838:41e 1875:45e '
+        '1880:68e 1930:45 1935:70e 1939:67e 1948:85e 1955:98e 1958:84e 1961:99e 1966:98e 1976:-e 1989:99e 1995:100e 2006:81e 2010:89e 2036:92e 2043:79e '
+        '2045:78e 2048:76e 2054:88e 2067:75e 2075:94e 2080:100e 2087:92e 2090:87e 2093:93e 2100:89e 2116:-e 2150:-e 2156:88e 2170:-e 2181:-e '))
+    for name,minutes in dict(small=[21],big=[30]).items():
+        pairs=[pair.rstrip('e').split(':') for pair in evening[name].split()]
+        rows=[calm(cpu_percent=None if cpu=='-' else int(cpu)) for _,cpu in pairs]
+        got=[int(pairs[i][0])//60 for i,_ in told(rows,times=[1000+int(at) for at,_ in pairs])]
+        check(got==minutes,f'{name}: once, at 19:36 and 19:45: {got}')
     # Through the clock itself: each of the two hears it once, and the lead who was not live hears it at the next reading.
     with tempfile.TemporaryDirectory() as d, mock.patch.object(machine_allocator,'registry_path',return_value=Path(d).resolve()/'fleet.json'):
         root=Path(d).resolve()
@@ -351,6 +383,19 @@ def test_a_calm_server_beside_waiting_work_is_told_once():
         check([to for to,_ in sent]==['t1','t5'] and 'CALM SERVER: box' in sent[0][1],f'one message each: {sent}')
         check(not notices.called,f'the same episode is not told a second time as spare capacity: {notices.call_args}')
         check(sum(c.args[0]['t']=='calm-server' for c in record.call_args_list)==2,'and the log keeps it')
+        # Nobody live: one try and one log row per five-minute look, whatever readings an event brings between them.
+        clock[0]+=10000
+        with mock.patch.object(wake_engine.subprocess,'Popen',return_value=proc), mock.patch.object(wake_engine,'record_fleet') as record, \
+             mock.patch.object(wake_engine,'dispatch_subscribed_work'), mock.patch('obligations.queue_context'), \
+             mock.patch.object(wake_engine.time,'time',side_effect=lambda:clock[0]), mock.patch('agent_roles.profile_here',return_value=('work',True)), \
+             mock.patch('agent_roles.find',return_value=None), mock.patch('lost_machine.tell') as tell:
+            proc.communicate.return_value=(json.dumps(dict(row,part='balancer/other')).encode()+b'\n',b'')
+            for look in range(8*5):
+                wake_engine.fleet_tick(root,'sid',dict(watch='w',parts=['balancer/other'],epoch=0,interval_s=300),300,**(dict(event='end') if look%5 else {}))
+                clock[0]+=60
+        tries=[c.args[0]['epoch'] for c in record.call_args_list if c.args[0]['t']=='calm-server']
+        check(4<=len(tries)<=6 and min(b-a for a,b in zip(tries,tries[1:]))>=300,f'tries every five minutes only: {tries}')
+        check(not tell.called,'and nobody was reached')
 
 
 def test_each_repository_is_read_first_in_turn():

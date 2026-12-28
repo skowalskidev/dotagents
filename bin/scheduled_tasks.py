@@ -318,8 +318,9 @@ def fleet_tick(root, sid, state, due, event=None):
         incidents, note = fleet_incident(reading, before, observed)
         previous[part] = incidents
         calm, said = calm_alarm(reading, before.get('calm') or {}, observed)
-        if said:
-            calm['told'] = calm['told'] + tell_calm(root, said, calm['told'])
+        if said and not (event and calm.get('tried')):   # who is not live is tried again on the five-minute reading, never on an event
+            calm['tried'] = observed
+            calm['told'] = calm.get('told', []) + tell_calm(root, said, calm.get('told', []))
             record_fleet(dict(t='calm-server',part=part,watch=state['watch'],epoch=observed,told=calm['told'],message=said,
                               at=dt.datetime.now(dt.timezone.utc).isoformat()))
         if calm:
@@ -447,31 +448,53 @@ def request_queued_placement(root,sid,state,due):
 UNREAD = 'native reading unavailable'
 SPARE = 'spare capacity beside eligible work for over 15 minutes'
 CALM_CPU_PERCENT, CALM_S = 30, 600
+CALM_KNOWN = 0.9   # how much of those ten minutes has to be read before their mean says anything
 CALM_TOLD = ('orchestrator', 'lead')   # who hears of a calm server: the Orchestrator and the standing area's lead
+
+
+def calm_mean(seen, now):
+    """The CPU mean of the last ten minutes, each reading counted for the time until the next, or None when too little was read.
+    One reading says nothing: on the evening of 28 Dec 2026 13 of 59 readings of an almost idle server were over 30 percent."""
+    known = total = 0
+    for (at, cpu), (until, _) in zip(seen, [*seen[1:], (now, None)]):
+        held = min(until, at+FLEET_PERIOD+FLEET_GRACE)-max(at, now-CALM_S)
+        if held > 0:
+            known, total = known+held, total+held*cpu
+    return total/known if known >= CALM_KNOWN*CALM_S else None
 
 
 def calm_alarm(row, previous, now):
     """(state, message or None) for a server that stands calm beside work it could take, whatever holds that work back. 28 Dec 2026: two
     servers stood at 7 and 1 percent for half an hour beside named work, behind an agent's own "nothing else runs" and a full agent
-    count, and nothing said so. One message each per episode; a pause Simon ordered and a machine that is not ready raise none."""
+    count, and nothing said so. An episode starts when the ten-minute mean is under CALM_CPU_PERCENT and work waited all that time; it
+    ends when for ten minutes on end that mean was not, or nothing waited: the mean swings around the line, and a count falls to 0 for a
+    moment when room comes and goes. Each of CALM_TOLD hears one message in it. A reading that lacks the CPU, the agents or the count
+    ends nothing and forgets nobody. A pause Simon ordered and a machine that is not ready raise none."""
     import work_queue
     values = row.get('values') or {}
-    cpu, last = values.get('cpu_percent'), previous.get('last', 0)
     if not row['part'].startswith('balancer/'):
         return {}, None
-    if cpu is None and values.get('admission') == 'ready' and now-last <= 3*CALM_S:
-        return previous, None   # one missed reading ends no episode; the gap below still breaks the ten minutes
-    waiting, held = values.get('waiting') or 0, values.get('held_by')
-    if cpu is None or cpu >= CALM_CPU_PERCENT or not waiting or not held or held == work_queue.HIS_PAUSE or values.get('admission') != 'ready':
+    cpu, waiting, held = values.get('cpu_percent'), values.get('waiting'), values.get('held_by')
+    if values.get('admission') not in (None, 'ready') or held == work_queue.HIS_PAUSE:
         return {}, None
-    since = previous['since'] if previous and now-last <= FLEET_PERIOD+FLEET_GRACE else now
-    state = dict(since=since, last=now, told=list(previous.get('told', ())) if now-last <= 3*CALM_S else [])
-    if now-since < CALM_S or set(state['told']) >= set(CALM_TOLD):
+    if cpu is None or values.get('active_tasks') is None or waiting is None:
+        return previous, None
+    seen = [pair for pair in [*previous.get('seen', ()), [now, cpu]] if pair[0] > now-CALM_S-FLEET_PERIOD-FLEET_GRACE]
+    mean = calm_mean(seen, now)
+    busy = mean is not None and mean >= CALM_CPU_PERCENT
+    state = dict(previous, seen=seen, empty_since=None if waiting else previous.get('empty_since') or now,
+                 over_since=(previous.get('over_since') or now) if busy or not waiting else None)
+    state['waits_since'] = None if state['empty_since'] and now-state['empty_since'] >= CALM_S else previous.get('waits_since') or (now if waiting else None)
+    if state['over_since']:
+        if now-state['over_since'] >= CALM_S:
+            state.pop('told', None), state.pop('tried', None)
         return state, None
-    return state, ('[from fleet] CALM SERVER: %s is at %.0f%% CPU, under %d%% for %d min, while %d queued job%s it could take wait%s. Held by: %s. '
+    if mean is None or now-state['waits_since'] < CALM_S or not held or set(state.get('told', ())) >= set(CALM_TOLD):
+        return state, None
+    return state, ('[from fleet] CALM SERVER: %s had %.0f%% CPU over the last 10 min, while %d queued job%s it could take wait%s. Held by: %s. '
                    'Lift what holds them, or let the queue start them: `work_queue.py resume`, `pause --except <PR>`, `machine_allocator.py status`. '
                    'A pause Simon ordered carries `--his-words` and raises none of these.'
-                   % (row['part'].split('/', 1)[1], cpu, CALM_CPU_PERCENT, (now-since)//60, waiting, 's'*(waiting != 1), 's'*(waiting == 1), held))
+                   % (row['part'].split('/', 1)[1], mean, waiting, 's'*(waiting != 1), 's'*(waiting == 1), held))
 
 
 def tell_calm(root, text, told):
