@@ -5647,12 +5647,19 @@ def check_suite_reruns_only_named_or_last_failed_criteria() -> None:
                             ('a statement', before.replace('"two")', '"two more")'), {'b-two'}),
                             ('a new criterion', before.replace('("b-two"', '("c-new", "new"), ("b-two"') + 'def check_c_new(): pass\n', {'c-new'}),
                             ('a removed helper', before.replace('def helper(): return LIMIT\n', '').replace('helper()', 'pass').replace('LIMIT = 3\n', ''), {'a-one'}),
+                            ('a removed helper that still has a caller', before.replace('def helper(): return LIMIT\n', '').replace('LIMIT = 3\n', ''), {'a-one'}),
                             ('the code that runs the suite', before.replace('def select(): pass', 'def select(): return 1'), None),
                             ('code no check uses', before + 'def loose(): pass\n', None), ('an import', before.replace('import os', 'import re'), None),
                             ('a broken file', 'def (', None)):
         got = changed_checks({}, before, new)
         check(got == want, f'{what} changed in the suite file must select {want}, not {got}')
     check(changed_checks({}, None, before) is None, 'an unreadable old suite file must select every criterion')
+    lists = before.replace('def check_a_one(): helper()', 'def check_a_one(): return CRITERIA')
+    got = changed_checks({}, lists, lists.replace(', ("b-two", "two")', '').replace('def check_b_two(): pass\n', ''))
+    check(got == {'a-one'}, f'a check that reads the whole list must run when a criterion leaves it: {got}')
+    starts = before + 'def folder(): pass\nif __name__ == "__main__": folder(); main()\n'
+    check(changed_checks({}, starts, starts.replace('def folder(): pass', 'def folder(): return 1')) is None,
+          'code that prepares every run before main must select every criterion')
     with patch.dict(globals(), changed_checks=lambda checks, old: {'unrelated'}, suite_before=lambda: ''), patch.dict(globals(), CRITERIA=fixture):
         chosen = [cid for cid, _ in affected_criteria(['hooks/config-contract.test.py'], {'unrelated': unrelated, 'readme': readme})]
         check(chosen == ['unrelated'], f'a change to one check must select that check: {chosen}')
@@ -6312,6 +6319,7 @@ def _suite_parts(text: str) -> tuple:
             names = [t.id for t in targets if isinstance(t, ast.Name)] or [""]
         if names == ["CRITERIA"]:
             rows = {row.elts[0].value: ast.dump(row.elts[1]) for row in node.value.elts}
+            parts["CRITERIA"], uses["CRITERIA"] = " ".join(sorted(rows)), set()  # a check that reads the whole list cares which ids are in it
             continue
         for name in names:
             parts[name] = parts.get(name, "") + ast.dump(node)
@@ -6327,18 +6335,20 @@ def changed_checks(checks: dict, before: str | None, now: str | None = None) -> 
         new, rows, uses = _suite_parts(Path(__file__).read_text(encoding="utf-8") if now is None else now)
     except (SyntaxError, TypeError, ValueError, AttributeError, IndexError):
         return None
-    changed = {n for n in set(old) | set(new) if old.get(n) != new.get(n)}
+    changed = {n for n in set(old) | set(new) if old.get(n) != new.get(n)} - {"CRITERIA"}
     def reach(name: str) -> set:
         seen, todo = set(), [name]
         while todo:
             n = todo.pop()
             if n not in seen:
                 seen.add(n)
-                todo += [u for u in uses.get(n, ()) if u in uses]
+                todo += [u for u in uses.get(n, ()) if u in uses or u in changed]  # a removed helper still has its callers
         return seen
     by_check = {cid: reach("check_" + cid.replace("-", "_")) for cid in rows}
-    if "" in changed or changed & reach("main") or changed - set().union(*by_check.values()) - (set(old) - set(new)):
+    if "" in changed or changed & (reach("main") | reach("")) or changed - set().union(*by_check.values()) - (set(old) - set(new)):
         return None
+    if old["CRITERIA"] != new["CRITERIA"]:
+        changed.add("CRITERIA")
     return {cid for cid in rows if rows[cid] != old_rows.get(cid) or by_check[cid] & changed}
 
 
