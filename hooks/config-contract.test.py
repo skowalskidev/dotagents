@@ -2428,6 +2428,11 @@ def check_bash_guards_run_from_one_start() -> None:
                     if re.search(g.get("matcher") or "Bash", "Bash") for h in g["hooks"]]
         check(for_bash == ["$HOME/.agents/" + entry],
               f"{event} starts more than {entry} for a Bash call: {for_bash}. Add a guard to {catalog}.")
+    # One group alone names Monitor, so its own input arrives and the hook runs once for it.
+    for_monitor = [h["command"] for g in json.loads(read("settings.json"))["hooks"]["PreToolUse"]
+                   if re.search(g.get("matcher") or "Monitor", "Monitor") for h in g["hooks"]]
+    check(for_monitor == ["$HOME/.agents/hooks/bash-guards.sh"], f"PreToolUse starts {for_monitor} for a Monitor call, "
+          "not hooks/bash-guards.sh once. Its matcher is Bash|Monitor: without the name, a rewrite of a Monitor command is lost.")
     result = run(["python3", str(ROOT / "hooks/bash-guards.test.py")])
     check(result.returncode == 0, f"Bash guard runner regressions failed:\n{result.stdout[-2000:]}\n{result.stderr[-2000:]}")
 
@@ -3306,9 +3311,9 @@ def check_codex_subscription_only_inference() -> None:
 
 def check_secret_echo_guard_denies_printed_credentials_both_ways() -> None:
     settings_cmds = [h.get("command", "") for g in settings().get("hooks", {}).get("PreToolUse", [])
-                     if g.get("matcher") == "Bash" for h in g.get("hooks", [])]
+                     if g.get("matcher") == "Bash|Monitor" for h in g.get("hooks", [])]
     check(any(c.endswith("hooks/secret-echo-guard.py") for c in settings_cmds),
-          "settings.json must wire hooks/secret-echo-guard.py on the Bash PreToolUse matcher.")
+          "settings.json must wire hooks/secret-echo-guard.py on the Bash|Monitor PreToolUse matcher.")
     result = run(["python3", str(ROOT / "hooks/secret-echo-guard.test.py")])
     check(result.returncode == 0,
           f"Secret-echo guard regressions failed:\n{result.stdout}\n{result.stderr}")
@@ -3341,9 +3346,9 @@ def check_haiku_judge_decides_intent_with_keyword_prefilter() -> None:
 
 def check_process_kill_guard_denies_pattern_kills_both_ways() -> None:
     settings_cmds = [h.get("command", "") for g in settings().get("hooks", {}).get("PreToolUse", [])
-                     if g.get("matcher") == "Bash" for h in g.get("hooks", [])]
+                     if g.get("matcher") == "Bash|Monitor" for h in g.get("hooks", [])]
     check(any(c.endswith("hooks/process-kill-guard.py") for c in settings_cmds),
-          "settings.json must wire hooks/process-kill-guard.py on the Bash PreToolUse matcher.")
+          "settings.json must wire hooks/process-kill-guard.py on the Bash|Monitor PreToolUse matcher.")
     result = run(["python3", str(ROOT / "hooks/process-kill-guard.test.py")])
     check(result.returncode == 0,
           f"Process-kill guard regressions failed:\n{result.stdout}\n{result.stderr}")
@@ -3351,9 +3356,9 @@ def check_process_kill_guard_denies_pattern_kills_both_ways() -> None:
 
 def check_capacity_timeout_guard_covers_background_queues_both_ways() -> None:
     settings_cmds = [h.get("command", "") for g in settings().get("hooks", {}).get("PreToolUse", [])
-                     if g.get("matcher") == "Bash" for h in g.get("hooks", [])]
+                     if g.get("matcher") == "Bash|Monitor" for h in g.get("hooks", [])]
     check(any(c.endswith("hooks/capacity-timeout-guard.py") for c in settings_cmds),
-          "settings.json must wire hooks/capacity-timeout-guard.py on the Bash PreToolUse matcher.")
+          "settings.json must wire hooks/capacity-timeout-guard.py on the Bash|Monitor PreToolUse matcher.")
     result = run(["python3", str(ROOT / "hooks/capacity-timeout-guard.test.py")])
     check(result.returncode == 0,
           f"Capacity-timeout guard regressions failed:\n{result.stdout}\n{result.stderr}")
@@ -3377,9 +3382,9 @@ def check_orchestrator_never_waits_in_the_foreground() -> None:
 
 def check_a_merge_reads_the_record_of_its_check() -> None:
     settings_cmds = [h.get("command", "") for g in settings().get("hooks", {}).get("PreToolUse", [])
-                     if g.get("matcher") == "Bash" for h in g.get("hooks", [])]
+                     if g.get("matcher") == "Bash|Monitor" for h in g.get("hooks", [])]
     check(any(c.endswith("hooks/merge-record-guard.py") for c in settings_cmds),
-          "settings.json must wire hooks/merge-record-guard.py on the Bash PreToolUse matcher.")
+          "settings.json must wire hooks/merge-record-guard.py on the Bash|Monitor PreToolUse matcher.")
     result = run(["python3", str(ROOT / "hooks/merge-record-guard.test.py")])
     check(result.returncode == 0,
           f"Merge record regressions failed:\n{result.stdout}\n{result.stderr}")

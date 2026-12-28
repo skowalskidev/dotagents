@@ -470,7 +470,7 @@ class Wiring(unittest.TestCase):
             self.assertEqual([r for r in rows if json.loads(r)["outcome"] == "error"], [], "a guard crashed")
 
     def test_a_monitor_command_is_judged_like_a_bash_call(self):
-        """29 Dec 2026: every guard asked for the tool name Bash, so a Monitor ran `pkill` and printed a token unjudged."""
+        """29 Dec 2026: under a `Bash` matcher the host drops a rewrite of a Monitor command, so `pgrep -fl` ran as written."""
         with tempfile.TemporaryDirectory() as home:
             env = {k: v for k, v in os.environ.items() if k != "AGENT_ALLOW_PATTERN_KILL"}
             env.update(HOME=home, CLAUDE_HAIKU_JUDGE="off")
@@ -501,10 +501,15 @@ class Wiring(unittest.TestCase):
                 self.assertEqual((rewritten.get("permissionDecision"), "updatedInput" in rewritten), ("deny", False), apart)
                 self.assertIn("Bash tool", rewritten["permissionDecisionReason"])
                 self.assertEqual(said("Monitor", dict(ws={"url": "wss://example.com"}, description="d", timeout_ms=60000)), {})
+                # A run of up to 17 minutes outlasts a Monitor that names no time (5 minutes), and one of 40 outlasts any.
+                for minutes, lasts, refused in ((10, None, True), (10, 1800000, False), (33, 3600000, True)):
+                    given = dict(command=f"local-capacity.py run --owner s --max-min {minutes} -- true", description="d")
+                    answer = said("Monitor", dict(given, **({"timeout_ms": lasts} if lasts else {})))
+                    self.assertEqual(answer.get("permissionDecision") == "deny", refused, (apart, minutes, lasts))
 
     def test_a_reader_of_the_wiring_sees_each_guard(self):
         hooks = json.loads((HERE.parent / "settings.json").read_text())["hooks"]
-        seen = [h["command"] for g in config_events.expand(hooks, HERE.parent)["PreToolUse"] if g["matcher"] == "Bash"
+        seen = [h["command"] for g in config_events.expand(hooks, HERE.parent)["PreToolUse"] if g["matcher"] == "Bash|Monitor"
                 for h in g["hooks"]]
         self.assertEqual(seen, [h["command"] for h in bg.catalog()])
         self.assertGreaterEqual(len(seen), 14)

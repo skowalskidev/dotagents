@@ -12,8 +12,9 @@ when="${1:-before}" list=bash_guards apart=bash-guards-apart event=PreToolUse ma
 [ "$when" != after ] || { list=bash_after apart=bash-after-apart event=PostToolUse mark=@PostToolUse; }
 root="$(cd "$(dirname "$0")/.." && pwd)"
 input="$(cat)"
-# A Monitor command runs in the shell too, and the host starts this hook for it: the guards read it as a Bash call. Done
-# here, so the runner and the old way both get it. The host drops a rewrite of such a call, so a rewrite is a refusal.
+# A Monitor command runs in the shell too. The matcher names Monitor, so its own input arrives here and the guards read it as
+# a Bash call: done here, so the runner and the old way both get it. A rewrite made for a Bash call does not fit a Monitor,
+# so it is a refusal. A Monitor lives 5 minutes unless it says more, 30 at most (tools reference, § Monitor tool).
 case "$input" in *'"Monitor"'*)
   as_bash="$(printf '%s' "$input" | python3 -c '
 import json, sys
@@ -21,7 +22,8 @@ call = json.load(sys.stdin)
 given = call.get("tool_input") or {}
 if call.get("tool_name") != "Monitor" or not isinstance(given.get("command"), str):
     sys.exit(1)
-call.update(tool_name="Bash", tool_input=dict(given, run_in_background=True, timeout=given.get("timeout_ms")))
+lasts = min(given.get("timeout_ms") or 300000, 1800000)
+call.update(tool_name="Bash", tool_input=dict(given, run_in_background=True, timeout=lasts))
 print(json.dumps(call))
 ' 2>/dev/null)" && {
     answer="$(printf '%s' "$as_bash" | /bin/bash "$0" "$when")"; rc=$?
@@ -36,8 +38,8 @@ except (ValueError, KeyError, TypeError):
     print(text)
     sys.exit()
 out.pop("additionalContext", None)
-out.update(permissionDecision="deny", permissionDecisionReason="A guard rewrites this command, and a Monitor command cannot be "
-           "rewritten: run it with the Bash tool. " + out.get("permissionDecisionReason", ""))
+out.update(permissionDecision="deny", permissionDecisionReason="A guard rewrites this command, and its rewrite fits only a "
+           "Bash call: run it with the Bash tool. " + out.get("permissionDecisionReason", ""))
 print(json.dumps(said))
 '
     exit $rc
