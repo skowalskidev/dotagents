@@ -28,9 +28,11 @@ WHAT:
     profile's Orchestrator gave config work to another profile's Reviewer while that profile's Orchestrator was live.
   - PreToolUse Bash `hc send` and SendMessage of ANY agent: a message over 1,000 characters that names no file goes out with a
     note, once a day per session: point to the text instead (bin/agent_door.py by_reference). WHY: Simon, 26 Dec 2026.
-  - PreToolUse Bash `hc send` and SendMessage of ANY agent: DENY a clear order that stops, empties, places or reorders work
-    outside its sender's area, and print the command of the owner of that decision (bin/decision_owner.py). WHY: on 28 Dec
-    2026 one hand-written "nothing else runs" left two servers idle while named work waited.
+  - PreToolUse Bash `hc send` and SendMessage of ANY agent: DENY a clear order that stops work, empties a machine or puts work
+    first outside its sender's area, and print the command of the owner of that decision (bin/decision_owner.py). An order that places
+    work or starts or ends a worker goes out, with a line for its reader. WHY: on 28 Dec 2026 one hand-written "nothing else runs" left
+    two servers idle while named work waited. It runs after every other refusal and inside OWNER_BY, so it costs none of them. Not
+    seen: `hc keys`, `hc run --in`, a send inside `hc exec` or ssh, and `hc` by its full path.
 
 Fails OPEN on anything malformed: a guard that breaks the session gets switched off.
 """
@@ -39,8 +41,12 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
+STARTED = time.time()
+ASK_BY = 2  # s after the start: the last moment the check between profiles asks for one more terminal
+OWNER_BY = 3.9  # s after the start: the hook is cut at 5 (contracts/bash_guards.json), and its answer still has to be printed
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -103,8 +109,22 @@ def across_refusal(payload):
             targets = [t["address"] for t in roles_mod._terminals() if named and named in (t["address"], t.get("name"))]
         except (SystemExit, OSError, ValueError, KeyError):  # the list cannot be read: refuse nothing
             return ""
+    known = {}
+
+    def read(address):
+        """Each terminal once, and none after ASK_BY: a list that hangs would use up the time of every check that follows."""
+        if address not in known:
+            if time.time() > STARTED + ASK_BY:
+                raise TimeoutError
+            try:
+                known[address] = agent_door._get(address)
+            except Exception as error:  # noqa: BLE001 - kept, so the next target does not wait for it again
+                known[address] = error
+        if isinstance(known[address], Exception):
+            raise known[address]
+        return known[address]
     for to in dict.fromkeys(targets):
-        why = agent_door.across_profiles(to)
+        why = agent_door.across_profiles(to, get=read)
         if why:
             import orchestrator_log
             orchestrator_log.signal("profile-refusal", way="Send it to" in why)
@@ -113,28 +133,33 @@ def across_refusal(payload):
 
 
 def owner_refusal(payload):
-    """A clear order that goes around the agent or tool that owns the decision (bin/decision_owner.py)."""
+    """A clear order that goes around the agent or tool that owns the decision (bin/decision_owner.py). One time budget for all targets."""
     tool, given = payload.get("tool_name"), payload.get("tool_input") or {}
     command = str(given.get("command") or "")
-    if not os.environ.get("HC_TERMINAL_ID") or not (tool == "SendMessage" or tool == "Bash" and "hc send" in command):
+    if not os.environ.get("HC_TERMINAL_ID") or not (tool == "SendMessage" or tool == "Bash" and re.search(r"\bhc\s+send\b", command)):
         return ""
     sys.path.insert(0, str(ROOT / "bin"))
     import decision_owner
+
+    def left():
+        return max(.05, min(decision_owner.READ_S, STARTED + OWNER_BY - time.time()))
     if tool == "Bash":
         import agent_sends
         sent = agent_sends.sends_in(command, str(payload.get("cwd") or ""))[0]
     else:
         text = str(given.get("message") or "")
-        if not decision_owner.judge(text):  # nothing to ask the terminals for
+        names = decision_owner.machines()
+        if not decision_owner.judge(text, names) and not decision_owner.his_quotes(text, names):  # nothing to ask the terminals for
             return ""
         named = re.sub(r"\s*\[[^\]]*\]$", "", str(given.get("to") or ""))
         try:
-            sent = [(t["address"], text) for t in roles_mod._terminals() if named and named in (t["address"], t.get("name"))]
+            live = decision_owner.within(left(), roles_mod._terminals)
+            sent = [(t["address"], text) for t in live if named and named in (t["address"], t.get("name"))]
         except (SystemExit, OSError, ValueError, KeyError):  # the list cannot be read: refuse nothing
             decision_owner.row("unread", "terminals")
             return ""
     for to, text in sent:
-        why = decision_owner.refusal(to, text, transcript=str(payload.get("transcript_path") or ""))
+        why = decision_owner.refusal(to, text, transcript=str(payload.get("transcript_path") or ""), seconds=left())
         if why:
             return why
     return ""
@@ -156,6 +181,52 @@ def long_message(payload):
     return agent_door.by_reference(texts, str(payload.get("session_id") or ""))
 
 
+def orchestrator_rules(payload, event):
+    """What holds for the Orchestrator alone. True when it printed an answer: a refusal, or the note on a prompt."""
+    if event == "UserPromptSubmit":
+        # Only words Simon typed: a worker's report, a job notice, a wake, a skill's text or a paste asks for no walk
+        # (2026-12-22: most of the notes in one Orchestrator session answered such messages).
+        prompt = typed_messages.own_text(str(payload.get("prompt") or ""))
+        if prompt.startswith(("SESSION WAKE [", "Base directory for this skill:")):
+            return False
+        if roles_mod.route(roles_mod.load(), "orchestrator", prompt) == "down reviewer":
+            emit(event, additionalContext=(
+                "Orchestrator routing (contracts/agent_roles.json): this message is a test, walk, preview or review "
+                f"ask, so it belongs to the Reviewer. Forward his words verbatim with `{SEND}`, reply one line "
+                "(\"Over to the Reviewer: <item>\"), and spawn no setup agent or worker for the walk."))
+            return True
+        return False
+    if event != "PreToolUse":
+        return False
+    tool = payload.get("tool_name")
+    tool_input = payload.get("tool_input") or {}
+    if tool in ("Bash", "SendMessage") or str(tool).startswith("mcp__"):
+        sys.path.insert(0, str(ROOT / "bin"))
+        import agent_door
+        why = agent_door.area_refusal(tool, tool_input, str(payload.get("cwd") or ""))
+        if why:
+            agent_door.refused("session-message" if tool == "SendMessage"   # no send of `hc`, so the day's count of those keeps it out
+                               else "worker-start" if agent_door.starts_worker(tool_input.get("command"))
+                               else "production-read" if agent_door.reads_production(tool, tool_input) else "worker-message")
+            emit("PreToolUse", permissionDecision="deny", permissionDecisionReason=(
+                f"{agent_door.HANDED_ON} {why} Nothing was sent, started or read. (references/parallelization.md § Agent roles)"))
+            return True
+    if tool in ("Agent", "Task"):
+        brief = " ".join(str(tool_input.get(k) or "") for k in ("description", "prompt"))
+    elif tool == "Bash" and SPAWN.search(str(tool_input.get("command") or "")):
+        brief = str(tool_input.get("command") or "")
+    else:
+        return False
+    hit = roles_mod.walk_setup(brief)
+    if hit:
+        emit("PreToolUse", permissionDecision="deny", permissionDecisionReason=(
+            f"Orchestrator session: this spawn sets up a walk for Simon (\"{hit}\"). send it to the Reviewer: "
+            f"agent_roles.py send reviewer (`{SEND}`); it owns setup, the window, pacing and teardown "
+            "(references/parallelization.md § Agent roles). Spawn it only when the Reviewer asked for it, "
+            "and say so in the brief (\"the Reviewer asked ...\")."))
+    return bool(hit)
+
+
 def main():
     try:
         payload = json.loads(sys.stdin.read() or "{}")
@@ -173,6 +244,9 @@ def main():
             emit("PreToolUse", permissionDecision="deny", permissionDecisionReason=(
                 f"{why} Nothing was sent. (references/parallelization.md § Agent roles)"))
             return 0
+    if fwg.is_orchestrator(payload) and orchestrator_rules(payload, event):
+        return 0
+    if event == "PreToolUse":  # after every refusal above: this one asks terminals and his chats, which can be slow
         why = owner_refusal(payload)
         if why:
             emit("PreToolUse", permissionDecision="deny", permissionDecisionReason=(
@@ -181,49 +255,6 @@ def main():
         note = long_message(payload)
         if note:
             emit("PreToolUse", additionalContext=note)
-            return 0
-    if not fwg.is_orchestrator(payload):
-        return 0
-    if event == "UserPromptSubmit":
-        # Only words Simon typed: a worker's report, a job notice, a wake, a skill's text or a paste asks for no walk
-        # (2026-12-22: most of the notes in one Orchestrator session answered such messages).
-        prompt = typed_messages.own_text(str(payload.get("prompt") or ""))
-        if prompt.startswith(("SESSION WAKE [", "Base directory for this skill:")):
-            return 0
-        if roles_mod.route(roles_mod.load(), "orchestrator", prompt) == "down reviewer":
-            emit(event, additionalContext=(
-                "Orchestrator routing (contracts/agent_roles.json): this message is a test, walk, preview or review "
-                f"ask, so it belongs to the Reviewer. Forward his words verbatim with `{SEND}`, reply one line "
-                "(\"Over to the Reviewer: <item>\"), and spawn no setup agent or worker for the walk."))
-        return 0
-    if event != "PreToolUse":
-        return 0
-    tool = payload.get("tool_name")
-    tool_input = payload.get("tool_input") or {}
-    if tool in ("Bash", "SendMessage") or str(tool).startswith("mcp__"):
-        sys.path.insert(0, str(ROOT / "bin"))
-        import agent_door
-        why = agent_door.area_refusal(tool, tool_input, str(payload.get("cwd") or ""))
-        if why:
-            agent_door.refused("session-message" if tool == "SendMessage"   # no send of `hc`, so the day's count of those keeps it out
-                               else "worker-start" if agent_door.starts_worker(tool_input.get("command"))
-                               else "production-read" if agent_door.reads_production(tool, tool_input) else "worker-message")
-            emit("PreToolUse", permissionDecision="deny", permissionDecisionReason=(
-                f"{agent_door.HANDED_ON} {why} Nothing was sent, started or read. (references/parallelization.md § Agent roles)"))
-            return 0
-    if tool in ("Agent", "Task"):
-        brief = " ".join(str(tool_input.get(k) or "") for k in ("description", "prompt"))
-    elif tool == "Bash" and SPAWN.search(str(tool_input.get("command") or "")):
-        brief = str(tool_input.get("command") or "")
-    else:
-        return 0
-    hit = roles_mod.walk_setup(brief)
-    if hit:
-        emit("PreToolUse", permissionDecision="deny", permissionDecisionReason=(
-            f"Orchestrator session: this spawn sets up a walk for Simon (\"{hit}\"). send it to the Reviewer: "
-            f"agent_roles.py send reviewer (`{SEND}`); it owns setup, the window, pacing and teardown "
-            "(references/parallelization.md § Agent roles). Spawn it only when the Reviewer asked for it, "
-            "and say so in the brief (\"the Reviewer asked ...\")."))
     return 0
 
 

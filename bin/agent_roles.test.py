@@ -714,7 +714,8 @@ def test_one_table_says_who_owns_each_decision():
     check(len({r["kind"] for r in owners}) == len(owners) == 8, "each kind of decision has one owner")
     for row in owners:
         check(set(row["roles"]) <= set(roles), f"{row['kind']}: a role that does not exist")
-        for program in [row["held_by"], *_re.findall(r"~/\.agents/(bin/[\w-]+\.py)", row["command"])]:
+        check(row.get("held_by") or row.get("marked_by"), f"{row['kind']}: nothing stops or marks a way around its owner")
+        for program in [*filter(None, (row.get("held_by"), row.get("marked_by"))), *_re.findall(r"~/\.agents/(bin/[\w-]+\.py)", row["command"])]:
             check((ROOT / program).is_file(), f"{row['kind']}: {program} is not in the repo")
     with patch("builtins.print") as said:
         check(ar.main(["owner", "order"]) == 0 and "work_queue.py order" in said.call_args.args[0], "owner prints the command")

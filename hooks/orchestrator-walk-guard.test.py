@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 HOOK = Path(__file__).resolve().parent / "orchestrator-walk-guard.py"
@@ -115,6 +116,8 @@ def area_contract():
         for payload in (call('hc send t4 "go on"'), call("git status"), call('hc send w1 "x"', session="other"),
                         call('hc send w1 "x"', agent_id="a1")):
             check(run(payload, state, **env) == {}, f"passes: {payload}")
+        out = run(call('hc send w1 "Stop all your tests now."'), state, **env)
+        check("t4" in out.get("permissionDecisionReason", ""), f"this refusal speaks before the one about the owner of a decision: {out}")
         check(run(call('hc send w1 "x"'), state, **env, AGENT_DELEGATED_WORKER="1") == {}, "a lead is a delegated worker and passes")
 
 
@@ -167,6 +170,17 @@ def owner_contract():
                 check(ask(me, to, text, tool) == {}, f"{tool}: {me} to {to} passes: {text}")
         rows = [json.loads(line) for line in (Path(state) / "log.jsonl").read_text().splitlines()]
         check([(r["t"], r["how"]) for r in rows if r["t"] == "decision-owner"] == [("decision-owner", "held")] * 2, f"one row for each held one: {rows}")
+        check("Write the address" in ask("top", "$t", stop).get("permissionDecisionReason", ""), "an address the shell fills in")
+        # A terminal that hangs: the call ends inside the hook's 5 s, the message goes out, the log says so, and the older rules still speak.
+        text = hc.read_text()
+        hc.write_text(text.replace("a = sys.argv[1:]\n", "a = sys.argv[1:]\nimport time\na[0] == 'get' and time.sleep(20)\n"))
+        began = time.time()
+        out = run({"hook_event_name": "PreToolUse", "tool_name": "Bash", "session_id": "any", "tool_input": {
+            "command": "; ".join(f'hc send {to} "[from pay] {stop}"' for to in ("cfg", "rev", "top"))}}, state, HC_TERMINAL_ID="pay",
+            PATH=f"{state}:{os.environ['PATH']}", AGENT_ORCHESTRATOR_LOG=state + "/log.jsonl", AGENT_DOOR_STATE=state + "/door", AGENT_MACHINE_REGISTRY=state + "/machines.json")
+        check("permissionDecision" not in out and time.time() - began < 5, f"three hanging targets share one budget: {time.time() - began:.1f} s, {out}")
+        last = json.loads((Path(state) / "log.jsonl").read_text().splitlines()[-1])
+        check(last.get("how") == "unread", f"the log says what was not read: {last}")
 
 
 def by_reference_contract():

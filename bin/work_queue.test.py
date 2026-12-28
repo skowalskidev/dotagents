@@ -138,6 +138,28 @@ class Pause(unittest.TestCase):
                 self.assertNotEqual(wq.pause_owner(), wq.HIS_PAUSE)
             self.assertEqual(self.run_cmd('pause', 'x', '--his-words', 'stop everything on the servers')[0], 0)
             self.assertEqual(wq.pause_owner(), wq.HIS_PAUSE)
+            self.assertEqual(self.told[-1][-1], '--is-his', 'the others get the mark')
+            self.assertNotIn('stop everything on the servers', self.told[-1], 'and not his words')
+        with patch('decision_owner.typed_by_him', return_value=True), patch('decision_owner.machines', return_value=['box', 'mini']):
+            for words in ('keep both servers empty tonight', 'no builds tonight on the servers', 'park all work on the servers tonight'):
+                self.assertEqual(self.run_cmd('pause', 'x', '--his-words', words)[0], 0, words)
+            for words, why in (("don't stop the builds", 'order no stop'), ('stop the tests on mini tonight', 'name only mini')):
+                code, out = self.run_cmd('pause', 'x', '--his-words', words)
+                self.assertEqual((code, why in out), (2, True), out)
+
+    def test_another_machine_can_say_that_a_pause_is_his_and_an_agent_cannot(self):
+        with patch.dict(os.environ, HC_TERMINAL_ID='t9'):
+            self.assertEqual(self.run_cmd('pause', 'x', '--is-his', '--here')[0], 2)
+        with patch.dict(os.environ):
+            os.environ.pop('CLAUDECODE', None)
+            self.assertEqual(self.run_cmd('pause', 'x', '--is-his', '--here')[0], 0)
+        self.assertEqual(wq.pause_owner(), wq.HIS_PAUSE)
+
+    def test_words_not_found_here_name_the_machine_he_types_on(self):
+        fleet = {'machines': [{'name': 'box', 'local': True}, {'name': 'home', 'role': 'orchestrator'}]}
+        with patch('human_record.typed_message', return_value=''), patch.object(wq.alloc, 'read_registry', return_value=fleet):
+            out = self.run_cmd('pause', 'x', '--his-words', 'stop everything now')[1]
+        self.assertIn('only the messages of this machine were read, so run it on home', out)
         with patch('human_record.typed_message', return_value='the servers look fine to me today'):
             self.assertEqual(self.run_cmd('pause', 'x', '--his-words', 'the servers look fine')[0], 2, 'words that order no stop')
 
