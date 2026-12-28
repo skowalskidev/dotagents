@@ -500,7 +500,7 @@ def dispatch(address, text, typed=False, **kwargs):
         if waits:
             return {'delivered': False, 'refused': True, 'address': address, 'next': waits}
         import decision_owner
-        beside = decision_owner.refusal(address, text)
+        beside = decision_owner.refusal(address, text, seconds=decision_owner.SEARCH_S)  # a command may wait for the search of his words; a hook may not
         if beside:
             return {'delivered': False, 'refused': True, 'address': address, 'next': beside + ' Nothing was sent.'}
     import machine_allocator as alloc

@@ -12,14 +12,18 @@ else runs, on any machine", by hand and past the allocator and the queue. Two se
 THE TABLE is `decisions.owners` in contracts/agent_roles.json. Nothing here names an owner or a command of its own.
 
   refusal()   before the send (hooks/orchestrator-walk-guard.py for `hc send` and SendMessage, bin/worker_liveness.py dispatch for
-              agent_roles.py send). A CLEAR order outside the sender's area is held, and the owner's command is printed. An unclear
-              one goes out and is marked: a word check that held those would hold normal talk.
-  arrival()   bin/prompt_hook.py: a clear or unclear one that came in all the same tells its reader whose decision it is.
+              agent_roles.py send). A CLEAR stop or first place outside the sender's area is held, and the owner's command is printed.
+              Clear means no other reading is likely. A doubtful one goes out, and so does every order that places work or starts or
+              ends a worker: a word check that held those would hold normal talk.
+  arrival()   bin/prompt_hook.py: one that came in by `hc send` all the same tells its reader whose decision it is. A SendMessage comes in
+              under another tag and is not seen here.
   day()       bin/noticed.py: what went through, what was held, what passed as an emergency.
+  his_stop()  the one answer to "do these words of his order a stop, and where": here and for `work_queue.py pause --his-words`.
 
 WHAT PASSES: a lead to its own workers, anybody to an agent above it, a text whose order stands at its owner already (the queue's
-written order, a pause of the sender), his own typed words for what they say, a named emergency. A terminal, a sender or a record that
-cannot be read lets the message through and leaves a row that says so.
+written order; for "start nothing new" the sender's own pause), his own typed words for the stop they order and the machine they name,
+a named emergency. A terminal or a sender that cannot be read lets the message through and leaves a row that says so. A clear stop whose
+quote of him could not be looked up in time is held.
 """
 # mainstream: Kubernetes admission control, a check between the request and its effect, https://kubernetes.io/docs/reference/access-authn-authz/admission-controllers/
 import html
@@ -35,55 +39,88 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 ROLES = Path(__file__).resolve().parent.parent / 'contracts/agent_roles.json'
 FRESH_S = 900      # an order or a pause the sender wrote at the owner this short ago covers its message
-READ_S = 3         # one slow read (his words, a machine's memory) inside a hook of 5 s
+# One call of the check inside a hook of 5 s: terminals, a machine's memory and his words together. Measured on 28 Dec 2026 on a Mac at load 30:
+# his words in the sender's own chat (1.3 GB, indexed) 0.05 s; in all 72 chats of the day 17 s for a rare word, over 58 s for usual ones. So the
+# hook finds what he typed to the sender; a command (`agent_roles.py send`, `work_queue.py pause`) waits for the whole search.
+READ_S = 3
+SEARCH_S = 60
 CLIMB = 8
 
 QUOTE = re.compile(r"""(?:(?<=[\s(:,])|^)(?:'(?=\S)(.{3,400}?)(?<=\S)'(?![\w])|"(?=\S)(.{3,400}?)(?<=\S)"|\u201c(.{3,400}?)\u201d)""", re.S)
+MARKS = re.compile(r'(?m)^\s*(?:[-*+\u2022]|\d+[.)])\s+|\*\*|__')  # a list or bold sign changes no order
 CODE = re.compile(r'(?ms)^\s*(```|~~~).*?^\s*\1[^\n]*$|^\s*>.*?$|`[^`\n]*`')
 OPENER = re.compile(r'\s*(?:\[from [^\]]*\]\s*)?')
 EMERGENCY = re.compile(r'\s*(?:\[from [^\]]*\]\s*)?(?:RISK:\s*)?EMERGENCY[:,]?\s+(production break|money fault|memory line)\b(?:\s+on\s+([\w.-]+))?', re.I)
 CLAUSE = re.compile(r'[^.;!?\n]+(?:\.(?=\w)[^.;!?\n]+)*[.;!?\n]?')
 
 # An imperative stands at the start of a clause, after a comma or colon, or after one of these words.
-DO = r'(?:^|[,:)]\s*|\b(?:please|and|then|so|but|now|you|also)\s+)(?:\d+[.)]\s*)?'
+DO = r'(?:^|[,:)]\s*|\b(?:please|and|then|so|but|now|also|you(?: must| have to)?)\s+)(?:\d+[.)]\s*)?'
 WORK = r'(?:runs?|builds?|builders?|tests?|workers?|readers?|checks?|landings?|steps?|jobs?|work|suites?|processes)'
-MACHINE = r'(?:(?:any|every|all|both|each)(?: other)? (?:machines?|servers?)|the (?:mac|servers?)|this mac|(?:the )?@MACHINES@)'
-SCOPE = r'(?:\bon ' + MACHINE + r'|\buntil\b|\bfrom (?:now|this minute)\b)'
+EVERY = r'(?:any|every|all|both|each)(?: other)? (?:machines?|servers?)'
+MACHINE = r'(?:' + EVERY + r'|the (?:mac|servers?)|this mac|(?:the )?@MACHINES@)'
+STOP = r'(?:stop|pause|hold|freeze|halt|park)'
+ENDS = r'(?=\s*(?:[,.;!:]|$|and\b))'
+NOW = r'(?:\s+(?:now|at once|immediately|right away))'
+WHEN = r'(?:\s+(?:until|from now|tonight)\b)'
+# Clear forms; one with True needs BOUND in its clause as well: how long, or all machines. Without it "nothing else runs on box" is a report.
+BOUND = re.compile(r'\buntil\b(?! now\b| today\b)|\bfrom (?:now|this minute)\b|\btonight\b|\b' + EVERY, re.I)
 CLEAR = {
     'pause': (
-        r'\bnothing (?:else|of yours|of the [\w-]+|heavy of yours|may run|may start)\b(?=.*' + SCOPE + r')(?=.*(?:\b(?:runs?|starts?)\b|\bon ' + MACHINE + '))',
-        DO + r'(?:start|run|launch|build) (?:nothing|no)\b(?! second| other one)(?=.*\bon ' + MACHINE + ')',
-        DO + r'(?:start|take|launch) (?:no (?:new|other|more|further) (?:[\w-]+ )?work\b|nothing new\b)',
-        r'\bno (?:new|other|more|further) (?:' + WORK + r')\b.*\b(?:on ' + MACHINE + r'|of (?:another|any other) (?:pr|pull request))\b',
-        r'\bonly (?:these|those|the|two|three|#\d+).{0,60}\b(?:runs?|(?:have|has) (?:the )?right of way)\b.*' + SCOPE,
-        r'\b(?:everything|everyone|all other (?:[\w-]+ ){1,3}?)(?:else )?(?:on ' + MACHINE + r' |there )(?:waits?|rests?|stops?|pauses?|stands still)\b',
-        DO + r'(?:stop|pause|hold|freeze|halt) (?:now )?(?:every|all|any|everything)\b(?! (?:your|its) own).{0,40}\b(?:' + WORK + r'|now)\b',
-        DO + r'(?:stop|pause|hold|freeze|halt) (?:your|their|its) (?!own\b|finished\b)(?:[\w-]+ ){0,3}(?:runs|builds|builders|tests|workers|readers|checks|landings|steps|jobs|work)\b',
+        (r'\bnothing(?: (?:else|new|heavy|of [\w-]+(?: [\w-]+)?))+ (?:may |can )?(?:runs?|starts?)\b(?! out)', True),
+        (r'\b(?:nothing|no (?:other )?' + WORK + r') (?:may |can )?(?:runs?|starts?) (?:here |there )?on ' + MACHINE + r'\b', True),
+        (r'\bnothing else (?:heavy )?on ' + MACHINE + r'\b.*\buntil\b', False),
+        (DO + r'(?:start|take|launch|run|build) (?:nothing|no)\b(?! second| other one| without| unless)', True),
+        (DO + r'(?:start|take|launch) (?:nothing(?: else| new)?|no (?:new|other|more|further) (?:[\w-]+ )?work)' + ENDS + r'(?!:)', False),
+        (DO + r"(?:don['\u2019]?t|do not|never) (?:start|run|launch|build) (?:anything|any)\b", True),
+        (r'(?:^|[,:]\s*)no (?:(?:new|other|more|further) )?' + WORK + r'\b.*\b(?:on ' + MACHINE + r'|of (?:another|any other) (?:pr|pull request))\b', True),
+        (DO + r'(?:keep|leave) ' + MACHINE + r' (?:empty|idle|free|quiet|calm|alone)\b', True),
+        (r'\bonly (?:these|those|the two|the three|two|three|#\d+)\b.{0,60}\b(?:runs?|(?:have|has|gets?) (?:the )?right of way)\b', True),
+        (r'\b(?:everything|everyone|all other (?:[\w-]+ ){1,3}?)(?:else )?(?:on ' + MACHINE + r' |there )(?:waits?|rests?|stops?|pauses?|stands still)\b', True),
+        (DO + STOP + r'(?: now)? (?:every|all|any|everything)\b(?! (?:your|its) own)(?: (?!own\b|finished\b)[\w-]+){0,5}?(?: (?:on ' + MACHINE + r'|here|there))?(?:' + NOW + ENDS + '|' + WHEN + ')', False),
+        (DO + STOP + r' (?:your|their|its) (?!own\b|finished\b)(?:[\w-]+ ){0,3}' + WORK + r'(?: (?:on ' + MACHINE + r'|here|there))?(?:' + NOW + ENDS + '|' + WHEN + ')', False),
     ),
     'order': (
-        r"(?:#\d+|\b(?:these|those)\b).{0,20}\b(?:is|are|has|have|gets?|stays?)\b.{0,20}\b(?:first|top|highest|absolute) priority\b",
-        r'\b(?:have|has|gets?) (?:the )?right of way\b',
-        r'\b(?:goes|go|comes?) (?:first and alone\b|(?:ahead of|before) (?:everything|all (?:the )?(?:other|rest))\b(?! else you)(?! you))',
-        r"(?:\b(?:these|those)(?: two| three)?|\b(?:the|\w+['\u2019]s?) (?:two|three)) (?:asks |ones |prs? |pull requests |are |go |come )*first\b(?=\s*(?:[,.:;!)]|$|and alone\b))",
+        (r"(?:#\d+|\b(?:these|those)\b).{0,20}\b(?:is|are|has|have|gets?|stays?)\b.{0,20}\b(?:first|top|highest|absolute) priority(?: now| from now on)" + ENDS, False),
+        (r'\b(?:have|has|gets?) (?:the )?right of way\b', True),
+        (r'\b(?:goes|go|comes?) (?:first and alone\b|(?:ahead of|before) (?:everything|all (?:the )?(?:other|rest))\b(?! else you)(?! you))', True),
+        (r"(?:^|\border:\s*|\bso )(?:these|those) (?:two|three|\d+)(?: asks| ones| prs?| pull requests)?(?: are| go| come)? first(?: and alone| now)?(?=\s*(?:[,.;!]|$))", False),
     ),
 }
+# Doubtful: goes out, its reader is told who decides.
 UNCLEAR = {
-    'pause': (DO + r'(?:stop|pause|hold|park|freeze|halt|kill|end) (?!at\b|when\b|if\b|only\b|your own\b)(?:[\w#-]+ ){0,6}?' + WORK + r'\b',
-              r'\b(?:everything|everyone) else (?:waits?|rests?|stops?|pauses?)\b', r'\bnothing else (?:runs|starts|goes)\b'),
-    'place': (DO + r'(?:run|start|build|place|move|put) (?:(?!by machine_allocator)[^,]){0,60}\b(?:on|to|onto) ' + MACHINE + r'\b',),
-    'worker': (DO + r'(?:start|launch|spawn) (?:a|an|another|one|two|three|four|\d+|more|new) (?:[\w-]+ ){0,3}(?:workers?|readers?|builders?|agents?)\b',),
+    'pause': (DO + r'(?:' + STOP + r'|kill|end) (?!at\b|when\b|if\b|only\b|your own\b)(?:[\w#-]+ ){0,6}?' + WORK + r'\b',
+              DO + STOP + r'(?: now)? (?:everything|it all)\b', DO + r'take (?:[\w-]+ )?work (?:away|off)\b', DO + r'(?:switch|turn|shut) (?:off |down )?' + MACHINE,
+              r'\b(?:everything|everyone) else (?:on ' + MACHINE + r' |there )?(?:waits?|rests?|stops?|pauses?)\b', r'\ball other (?:[\w-]+ ){1,3}(?:waits?|rests?|stops?|pauses?)\b',
+              r'\bnothing (?:else|of yours|new|heavy)\b.{0,30}\b(?:runs|run|starts|start|goes)\b', r'\bnothing (?:else |new )?(?:heavy )?on ' + MACHINE + r'\b.*\buntil\b',
+              r'\b(?:nothing|no ' + WORK + r') (?:may |can )?(?:runs|starts?)\b.*\b(?:until|on ' + MACHINE + r')\b', DO + r'(?:start|take|launch|run) (?:nothing|no (?:new|other|more|further))\b(?! one\b)', DO + r'(?:start|take|launch|run|build) no\b.*\bon ' + MACHINE,
+              DO + r'(?:keep|leave) ' + MACHINE + r' (?:empty|idle|free|quiet|calm|alone)\b', r'\bonly (?:these|those|#\d+)\b.{0,60}\b(?:runs?|right of way)\b'),
+    'place': (DO + r'(?:run|start|build|place|move|put) (?:(?!by machine_allocator|nothing\b|no\b)[^,]){0,60}\b(?:on|to|onto) ' + MACHINE + r'\b',),
+    'worker': (DO + r'(?:start|launch|spawn) (?:a|an|another|one|two|three|four|\d+|more|new) (?:[\w-]+ ){0,3}(?:workers?|readers?|builders?|agents?)\b',
+               DO + r'(?:kill|end|stop) (?:your|their|its|the) (?!own\b|finished\b)(?:[\w-]+ ){0,3}(?:workers?|readers?|builders?|agents?)\b'),
     'order': (r'#\d+(?:,? (?:and|then|before) #\d+)+ (?:go |goes |come |comes |stay |stays )?first\b(?=\s*(?:[,.:;!)]|$))',
-              r'#\d+,? then #\d+', r'#\d+ (?:goes |comes |stays )?first(?=\s*(?:[,.:;!)]|$))', r'\bboth go first\b'),
+              r'#\d+,? then #\d+', r'#\d+ (?:goes |comes |stays )?first(?=\s*(?:[,.:;!)]|$))', r'\bboth go first\b',
+              r"\b(?:is|are) (?:[\w'\u2019-]+ ){0,2}(?:first|top|highest|absolute) priority\b", r'\b(?:have|has|gets?) (?:the )?right of way\b',
+              r'\b(?:goes|go|comes?) (?:first and alone\b|(?:ahead of|before) (?:everything|all (?:the )?(?:other|rest))\b(?! else you)(?! you))',
+              r"(?:\b(?:these|those)(?: two| three)?|\b(?:the|\w+['\u2019]s?) (?:two|three)) (?:asks |ones |prs? |pull requests |are |go |come )*first\b(?=\s*(?:[,.;!)]|$|and alone\b))"),
 }
+# One of these makes a clear form doubtful: a request ("please", a bounded time, the sender's own
+# need), a wait for the reader's word, a report or an offer, an objection that repeats the order.
+DOUBT = re.compile(r"\bplease\b|\bask\b|\bmy\b|\bmine\b|\buntil your?\b|\bfor (?:about |the next |another )?(?:\d+|an?|a few|a couple of|two|three|four|five|ten|fifteen|twenty|thirty) ?(?:s|sec\w*|m|min\w*|h|hours?)\b"
+                   r"|\babout (?:\d+|ten|twenty) min\w*|\b(?:is|are) (?:yours|free|empty|idle)\b|\btake it\b|\byou (?:can|may)\b(?! not)|\b(?:because|since)\b"
+                   r"|\bthe order was\b|\byour order\b|\byou (?:wrote|said|ordered)\b|\b(?:means?|ran|failed|passed|found|was|were)\b|\b(?:would|could|might) leave\b", re.I)
+OBJECTS = re.compile(r'\b(?:I object|my objection|objection:|not your decision)\b', re.I)
 # The clause speaks of its sender, tells what was, is a condition of the reader's own task, or takes an order back.
 SELF = re.compile(r"\b(?:I|we)\b[^,:]{0,40}$|\b(?:I'll|I'm|I\u2019ll)\b[^,:]{0,40}$")
+NOT = re.compile(r"\b(?:don['\u2019]?t|do not|never|not|no need to|without)\s*$", re.I)
 OURS = re.compile(r'\b(?:of (?:mine|ours|my\b|our\b)|from me)\b', re.I)
 BACK = re.compile(r'\b(?:withdrawn|lifted|was wrong|no longer|take back|taken back)\b', re.I)
 IF = re.compile(r'^\W*(?:\d+[.)]\s*)?(?:if|when|once|should|as soon as|whether|did|does|do you|can|could|would)\b', re.I)
-# What stands in a text that is checked against the machine's own memory reading, and what his own words must hold before they
-# speak for a stop: "priority means first" stops nothing.
+# A form that only keeps new work from starting: the one kind of stop the sender's own pause covers. Running work goes on under a pause.
+STARTS = re.compile(r"\b(?:start|take|launch)\b.{0,12}\b(?:nothing|no|anything|any)\b|\b(?:nothing|no) new\b", re.I)
+RUNNING = re.compile(r'\b(?:' + STOP + r'|kill|end|empty|runs?|running)\b', re.I)
 MEMORY = re.compile(r'\b(?:out of memory|memory line|memory pressure|swap (?:is )?(?:nearly |almost )?full)\b', re.I)
-HIS_STOP = re.compile(r"\b(?:stop|pause|hold|halt|freeze|shut|nothing|turn(?:ed)? off|take \S+ (?:away|off)|don'?t (?:run|start|build)|only)\b", re.I)
+HIS = re.compile(r"\b(?:Simon|he|his)\b[^.!?\n]{0,60}$", re.I)       # what stands before a quote given as his
+ASKS = re.compile(r'^\W*(?:can|could|would|will) you\s+', re.I)      # he orders with a question too: "can you stop the tests?"
 
 
 def owners():
@@ -107,25 +144,56 @@ READ = re.compile(r"\b(?:look at|check|read|see|open|fix|try|names?|named)\s+$",
 def own_words(clause, m):
     """The sender speaks of itself: "I start nothing on box". After a colon, or with "your" after a comma, it speaks to the reader again."""
     again = m[0][:1] in (':', ')') or m[0][:1] == ',' and re.search(r'\byour\b', m[0], re.I)
-    return bool(READ.search(clause[:m.start()]) or not again and SELF.search(clause[:m.start()] + ' '))
+    return bool(NOT.search(clause[:m.start()]) or READ.search(clause[:m.start()]) or not again and SELF.search(clause[:m.start()] + ' '))
 
 
 def judge(text, names=None):
-    """[(kind, clear, the words)] of what a text decides for others. Quotes, code and quoted lines decide nothing."""
+    """[(kind, clear, the words)] of what a text decides for others, the clear ones first. Quotes, code and quoted lines decide nothing."""
     names = machines() if names is None else names
-    plain = CODE.sub(' ', QUOTE.sub(' ', OPENER.sub('', str(text or ''), count=1)))
-    found = []
+    plain = MARKS.sub('', CODE.sub(' ', QUOTE.sub(' ', OPENER.sub('', str(text or ''), count=1))))
+    one_of = '(?:' + '|'.join(map(re.escape, names or ['\0'])) + ')'
+    objects, found = OBJECTS.search(plain), []
+
+    def hit(pattern, clause):
+        m = re.search(pattern.replace('@MACHINES@', one_of), clause, re.I)
+        return m and not own_words(clause, m)
     for clause in CLAUSE.findall(plain):
         clause = ' '.join(clause.split())
-        if clause.endswith('?') or IF.search(clause) or BACK.search(clause):
+        if clause.endswith('?') or IF.search(clause) or BACK.search(clause) or OURS.search(clause):
             continue
-        for clear, forms in ((True, CLEAR), (False, UNCLEAR)):
-            for kind, patterns in forms.items():
-                for pattern in patterns:
-                    m = re.search(pattern.replace('@MACHINES@', '(?:' + '|'.join(map(re.escape, names or ['\0'])) + ')'), clause, re.I)
-                    if m and not own_words(clause, m) and not OURS.search(clause) and not any(k == kind and c == clear for k, c, _ in found):
-                        found.append((kind, clear, clause))
+        bound, doubt = BOUND.search(clause), objects or DOUBT.search(clause)
+        for kind in dict.fromkeys((*CLEAR, *UNCLEAR)):
+            clear = any((bound or not needs) and hit(pattern, clause) for pattern, needs in CLEAR.get(kind, ()))
+            if clear or any(hit(pattern, clause) for pattern in UNCLEAR[kind]):
+                found.append((kind, bool(clear and not doubt), clause))
     return sorted(found, key=lambda f: not f[1])
+
+
+def places(text, names):
+    """The machines a text names: registered names in small letters, 'servers', 'mac', or 'all' for every machine."""
+    found = {n.lower() for n in names if re.search(r'(?<![\w-])' + re.escape(n) + r'(?![\w-])', text, re.I)}
+    for word, pattern in (('all', r'\b(?:any|every|all|each)(?: other)? machines?\b'), ('servers', r'\bservers?\b'), ('mac', r'\b(?:the|this|my) mac\b')):
+        found |= {word} if re.search(pattern, text, re.I) else set()
+    return found
+
+
+def his_stop(words, names=None):
+    """None when these words of his order no stop, else the machines they are about, empty for all. judge() reads them as it reads an agent's
+    text: "don't stop the tests" and "hold the merge" stop no work."""
+    names = machines() if names is None else names
+    said = [clause for kind, _, clause in judge(ASKS.sub('', str(words)).strip().rstrip('?'), names) if kind == 'pause']
+    if not said:
+        return None
+    where = places(' '.join(said), names)
+    return set() if 'all' in where else where
+
+
+def covers(his, clause, names):
+    """The place he named holds the place of this clause. "the servers" holds every named machine that is no Mac."""
+    if not his:
+        return True
+    here = places(clause, names)
+    return bool(here) and all(p in his or 'servers' in his and p not in ('all', 'mac') and 'mac' not in p for p in here)
 
 
 def relation(sender, to, get=None):
@@ -159,17 +227,24 @@ def relation(sender, to, get=None):
 
 
 def stands(kind, clause, sender, now=None):
-    """The owner holds this decision already: every pull request the clause names stands in the queue's written order, or this sender
-    wrote an order or a pause there just now."""
+    """The owner holds this decision already: the pull requests the clause names stand in the queue's written order, in front when the clause
+    puts them before all other work, or this sender wrote an order just now, or a pause while the clause only keeps new work from starting.
+    A terminal is compared without its machine: t1 is box/t1 elsewhere."""
+    import agent_sends
     import work_queue
     now = now or time.time()
+
+    def mine(kept):
+        return (agent_sends._id(kept.get('by')) or kept.get('by')) == (agent_sends._id(sender) or sender) and now - float(kept.get('at', 0)) < FRESH_S
     if kind == 'order':
         kept = work_queue.lead_order(now)
         named = set(re.findall(r'#(\d+)', clause))
-        return bool(kept) and (named <= set(kept['prs']) if named else kept.get('by') == sender and now - float(kept.get('at', 0)) < FRESH_S)
-    if kind == 'pause' and work_queue.paused():
-        kept = json.loads(work_queue.pause_path().read_text())
-        return kept.get('by') == sender and now - float(kept.get('at', 0)) < FRESH_S
+        if not kept or not named:
+            return bool(kept) and mine(kept)
+        ahead = re.search(r'\bpriority\b|\bright of way\b|\bfirst\b|\b(?:ahead of|before) (?:everything|all)\b', clause, re.I)
+        return named <= set(kept['prs'][:len(named)] if ahead else kept['prs'])
+    if kind == 'pause' and STARTS.search(clause) and not RUNNING.search(clause) and work_queue.paused():
+        return mine(json.loads(work_queue.pause_path().read_text()))
     return False
 
 
@@ -187,11 +262,15 @@ def typed_by_him(quote, transcript=''):
     return bool(human_record.typed_message(quote))
 
 
-def his_word(kind, text, transcript='', typed=typed_by_him):
-    """A quote in the text that says this very thing and that he typed. An order of work still goes to the queue, which takes his words as
-    its reason; "priority means first" stops nothing."""
-    said = [next(filter(None, m)) for m in QUOTE.findall(str(text))] if kind == 'pause' else []
-    return any(typed(part.strip(), transcript) for quote in said for part in re.split(r'\u2026|\.\.\.', quote) if HIS_STOP.search(part))
+def his_quotes(text, names):
+    """[(words, the machines they stop, given as his)] of each quote in a text that orders a stop by his_stop()."""
+    out = []
+    for m in QUOTE.finditer(str(text)):
+        for part in re.split(r'\u2026|\.\.\.', next(filter(None, m.groups()))):
+            where = his_stop(part, names)
+            if where is not None:
+                out.append((part.strip(), where, bool(HIS.search(str(text)[:m.start()]))))
+    return out
 
 
 def memory_line(text, read=None):
@@ -242,28 +321,54 @@ def _mark(text):
     return agent_door.state_dir() / 'decided' / agent_sends._digest(html.unescape(OPENER.sub('', text, count=1)))[:16]
 
 
-def verdict(to, text, sender, transcript='', get=None, names=None, typed=typed_by_him, read=None):
-    """(how, kind, the words): held, unclear, his-words, emergency, or ('', '', '') for a text that decides nothing outside its sender's area."""
-    found = judge(text, names)
-    if not found:
+def verdict(to, text, sender, transcript='', get=None, names=None, typed=None, read=None, until=None):
+    """(how, kind, the words): held, late (held, his words could not be looked up), unclear, his-words, emergency, unread, or ('', '', '') for a
+    text that decides nothing outside its sender's area. `until`: when the caller must have its answer."""
+    typed = typed or typed_by_him
+    names = machines() if names is None else names
+    found, quotes = judge(text, names), his_quotes(text, names)
+    given = [(words, where) for words, where, his in quotes if his]
+    if not found and not given:
         return '', '', ''
+    clear = [(kind, words) for kind, sure, words in found if sure]
+    if re.search(r'[$`]', to):  # a loop over names: nobody can see who gets it
+        return ('held', *clear[0]) if clear else ('unread', (found or [('pause',)])[0][0], '')
     where = relation(sender, to, get) if sender else ''
     if not where:
-        return 'unread', found[0][0], ''
+        return 'unread', (found or [('pause',)])[0][0], ''
     if where != 'outside':
         return '', '', ''
     named = EMERGENCY.match(text)
-    clear = [(kind, words) for kind, sure, words in found if sure]
     if named and named[1].lower() != 'memory line':
         return 'emergency', named[1].lower(), ''
     if (named or clear) and MEMORY.search(text) and memory_line(text, read):
         return 'emergency', 'memory line', ''
+    asked = {}
+
+    def his(words):
+        """True, False, or None when the search did not end in time or his chats could not be read."""
+        if words not in asked:
+            try:
+                asked[words] = bool(within(max(.05, (until or time.time() + READ_S) - time.time() - .2), lambda: typed(words, transcript)))
+            except (Exception, SystemExit):  # noqa: BLE001 - not read is not proven
+                asked[words] = None
+        return asked[words]
+    freed = False
     for kind, words in clear:
-        if not stands(kind, words, sender) and not his_word(kind, text, transcript, typed):
-            return 'held', kind, words
-    if clear:
-        return 'his-words' if any(k == 'pause' and not stands(k, w, sender) for k, w in clear) else '', clear[0][0], ''
-    left = [(kind, words) for kind, _, words in found if not stands(kind, words, sender)]
+        if stands(kind, words, sender):
+            continue
+        answers = [his(quote) for quote, place, _ in quotes if covers(place, words, names)] if kind == 'pause' else []
+        if True not in answers:
+            return 'late' if None in answers else 'held', kind, words
+        freed = True
+    answers = [his(quote) for quote, _ in given] if not clear else []
+    if False in answers:
+        return 'held', 'pause', given[answers.index(False)][0]
+    if None in answers:
+        return 'unclear', 'pause', given[answers.index(None)][0]
+    if freed or answers:
+        return 'his-words', 'pause', ''
+    left = [(kind, words) for kind, sure, words in found if not sure and not stands(kind, words, sender)]
     return ('unclear', *left[0]) if left else ('', '', '')
 
 
@@ -272,19 +377,22 @@ def whose(kind):
     return f"{own['what']} belongs to {own['owner']}: {own['command']}"
 
 
-def refusal(to, text, sender=None, transcript='', **more):
-    """Why this message stays here, or ''. It never raises: what cannot be read goes out, with a row that says so."""
+def refusal(to, text, sender=None, transcript='', seconds=READ_S, **more):
+    """Why this message stays here, or ''. It never raises and answers inside `seconds`: a terminal that cannot be read lets it out, with a row."""
     sender = os.environ.get('HC_TERMINAL_ID', '') if sender is None else sender
     try:
-        how, kind, words = within(READ_S, lambda: verdict(to, text, sender, transcript, **more))
+        how, kind, words = within(seconds, lambda: verdict(to, text, sender, transcript, until=time.time() + seconds, **more))
         if not how:
             return ''
-        row(how, kind)
-        if how == 'held':
+        row('held' if how == 'late' else how, kind)
+        if how in ('held', 'late'):
+            if re.search(r'[$`]', to):
+                return f'This message gives an order ("{words[:160]}") to {to}, and nobody can see who that is. Write the address, one send for each.'
             return (f'This message decides for {to} what is not yours to decide: "{words[:160]}". {whose(kind)} '
-                    f'Then tell {to} the goal and Simon\'s own words; it decides how, and answers. Only words he typed, quoted as he typed them, '
-                    'go past an owner, and only for what they say. In an emergency open with "EMERGENCY production break", "EMERGENCY money fault" or '
-                    '"EMERGENCY memory line on <machine>".')
+                    + ('Could not check his words in time; send the goal, or run it where he typed it. ' if how == 'late' else '')
+                    + f'Then tell {to} the goal and Simon\'s own words; it decides how, and answers. Only words he typed, quoted as he typed them, '
+                    'go past an owner, and only for the stop and the machine they name. In an emergency open with "EMERGENCY production break", '
+                    '"EMERGENCY money fault" or "EMERGENCY memory line on <machine>".')
         mark = _mark(text)
         mark.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         for old in mark.parent.iterdir():
@@ -313,21 +421,35 @@ HC = re.compile(r'<hc from="([^"\s]+)[^"]*"[^>]*>(.*?)</hc>', re.S)
 
 def arrival(prompt, me=None, get=None, names=None):
     """One line for the agent such a message reached all the same, '' for every other prompt. A sender it stands under in its own task, one
-    that cannot be read, and a message that passed at the sender's side as his words or an emergency say nothing."""
+    that cannot be read (with a row), and a message that passed at the sender's side as his words or an emergency say nothing. The marks of
+    another machine are not here: a stop that quotes him or names a full memory is then doubtful, and nothing is counted."""
     me = os.environ.get('HC_TERMINAL_ID', '') if me is None else me
-    if not me or '<hc from=' not in str(prompt):
+    if not me or '<hc from=' not in str(prompt) or '</hc>' not in str(prompt):
         return ''
+    names = machines() if names is None else names
     for sender, text in HC.findall(str(prompt)):
-        found = judge(text, names)
+        text = html.unescape(text)
+        found, quotes = judge(text, names), his_quotes(text, names)
+        found = found or [('pause', False, words) for words, _, his in quotes if his]
         if not found or EMERGENCY.match(text):
             continue
-        kind, clear, words = found[0]
         try:
             passed = _mark(text).read_text()
         except OSError:
             passed = ''
-        if passed in ('his-words', 'emergency') or within(1, lambda: relation(sender, me, get)) != 'outside' or stands(kind, words, sender):
+        if passed in ('his-words', 'emergency'):
             continue
+        try:
+            if within(1, lambda: relation(sender, me, get)) != 'outside':
+                continue
+            left = [f for f in found if not stands(f[0], f[2], sender)]
+        except (Exception, SystemExit) as error:  # noqa: BLE001 - what cannot be read is said in the log and tells the reader nothing
+            row('unread', type(error).__name__, side='arrival')
+            continue
+        if not left:
+            continue
+        kind, clear, words = left[0]
+        clear = clear and not (kind == 'pause' and (quotes or MEMORY.search(text)))
         if clear:
             row('through', kind, side='arrival')
         said = f'WHOSE DECISION: {sender} writes "{words[:120]}". '

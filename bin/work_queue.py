@@ -2495,7 +2495,7 @@ def pause_owner():
     """What holds a paused queue, for the alarm of a calm server: HIS_PAUSE for one set on his own words, else who set it."""
     try:
         kept = json.loads(pause_path().read_text())
-        return HIS_PAUSE if kept.get('his_words') else 'pause by %s until %s' % (
+        return HIS_PAUSE if kept.get('his') else 'pause by %s until %s' % (
             kept['by'], time.strftime('%d %b %H:%M %z', time.localtime(kept['until'])))
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return 'a pause that cannot be read'
@@ -2537,23 +2537,51 @@ def say_missed(missed, command):
     return 1 if missed else 0
 
 
-def pause_allowed(his_words, says, named):
-    """(may it stand, is it his own order). An agent's pause stops everybody's starts, so it names what it protects, for which work and what
-    goes on. One on his words stands when he typed them and they order a stop; words nobody finds in his messages are refused, a record that
-    cannot be read lets the pause stand without calling it his. A machine that is told, and a person's own shell, are no agent."""
+def pause_place(where):
+    """'' when his words order a stop everywhere or on the servers, else what is wrong with a pause of every machine."""
+    if not where or where & {'servers', 'all'}:
+        return ''
+    return 'his words name only %s, and a pause stops the queue of every machine; keep that one quiet with `machine_allocator.py sleep-order`' % ', '.join(sorted(where))
+
+
+def home_machine():
+    """The machine he types on when that is another one than this, '' here or when no list says so."""
+    try:
+        return next((m['name'] for m in alloc.read_registry().get('machines', []) if m.get('role') == 'orchestrator' and not m.get('local')), '')
+    except (Exception, SystemExit):  # noqa: BLE001 - only a hint in a refusal
+        return ''
+
+
+def pause_allowed(his_words, says, named, told=False):
+    """(may it stand, is it his own order, why not). An agent's pause stops everybody's starts, so it names what it protects, for which work and what
+    goes on. One on his words stands when he typed them and they order a stop (decision_owner.his_stop, the one judge of that); words nobody finds in his messages are refused, a record that
+    cannot be read lets the pause stand without calling it his. A machine that is told, and a person's own shell, are no agent. `told`: another machine found his
+    words and says the pause is his; an agent's own command can't claim that."""
     import decision_owner
     agent = bool(os.environ.get('HC_TERMINAL_ID') or os.environ.get('CLAUDECODE'))
+    if told:
+        return not agent, not agent, 'only another machine that found his words says that a pause is his; give them with --his-words'
     if his_words:
+        where, why = decision_owner.his_stop(his_words), ''
         try:
-            how = 'his-words' if decision_owner.HIS_STOP.search(his_words) and decision_owner.within(20, lambda: decision_owner.typed_by_him(his_words)) else 'held'
+            if where is None:
+                how, why = 'held', 'these words order no stop'
+            elif pause_place(where):
+                how, why = 'held', pause_place(where)
+            elif decision_owner.within(decision_owner.SEARCH_S, lambda: decision_owner.typed_by_him(his_words)):
+                how = 'his-words'
+            else:
+                home = home_machine()
+                how, why = 'held', 'no message he typed in the last 24 h holds these words; only the messages of this machine were read' + (
+                    f', so run it on {home}, where he types' if home else '')
         except (Exception, SystemExit):  # noqa: BLE001 - a record that cannot be read never refuses his order
             how = 'unread'
         decision_owner.row(how, 'pause', side='queue')
-        return how != 'held', how == 'his-words'
+        return how != 'held', how == 'his-words', why
     whole = not agent or {'protects', 'for'} <= set(says) and bool('lets' in says or named)
     if agent:
         decision_owner.row('owner' if whole else 'held', 'pause', side='queue')
-    return whole, False
+    return whole, False, ''
 
 
 def cmd_pause(args):
@@ -2566,9 +2594,9 @@ def cmd_pause(args):
         return 2
     named = list(dict.fromkeys(named))
     says = {k: ' '.join(v.split())[:200] for k, v in (('protects', args.protects), ('for', args.work), ('lets', args.lets)) if v and v.strip()}
-    allowed, his = pause_allowed(args.his_words, says, named)
-    if not allowed and args.his_words:
-        print('--his-words was not accepted: no message he typed in the last 24 h holds these words, or they order no stop; nothing was changed')
+    allowed, his, why = pause_allowed(args.his_words, says, named, args.is_his)
+    if not allowed and why:
+        print(f'{"--is-his" if args.is_his else "--his-words"} was not accepted: {why}; nothing was changed')
         return 2
     if not allowed:
         print('This pause says not what it protects, for which work, or what goes on, so nothing was changed. To put work first, order it: '
@@ -2578,10 +2606,10 @@ def cmd_pause(args):
     atomic_file.write_text(pause_path(), json.dumps({'reason': ' '.join(args.reason.split())[:200], 'until': now_ts() + args.hours * 3600, **says,
                                                      'by': os.environ.get('HC_TERMINAL_ID') or 'a session', 'at': now_ts(),
                                                      **({'except': named} if named else {}),
-                                                     **({'his_words': args.his_words} if his else {})}))
+                                                     **({'his': True, 'his_words': args.his_words or ''} if his else {})}))
     log_line('queue ' + paused())
     print(paused())
-    more = [w for k, v in says.items() for w in ('--' + k, v)]
+    more = [w for k, v in says.items() for w in ('--' + k, v)] + ['--is-his'] * his  # the mark, never his words
     return 0 if args.here else say_missed(on_every_machine('pause', '--hours', str(args.hours), args.reason, *more, *(['--except', *named] if named else [])), 'pause')
 
 
@@ -4934,6 +4962,7 @@ def main(argv=None):
     p.add_argument('--for', dest='work', help='the work it is for')
     p.add_argument('--lets', help='what goes on all the same')
     p.add_argument('--his-words', help='Simon ordered this pause: his words as he typed them, in place of the three above; only then a calm server beside waiting work raises no alarm')
+    p.add_argument('--is-his', action='store_true', help=argparse.SUPPRESS)  # on_every_machine() alone gives it, after his words were found
     p.add_argument('--here', action='store_true', help='this machine alone; without it every machine of the list')
     p.set_defaults(fn=cmd_pause)
     p = sub.add_parser('resume', help='lift a pause')
