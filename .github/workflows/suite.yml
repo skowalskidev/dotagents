@@ -1,8 +1,8 @@
 # The config suite on GitHub's runners, in parts, so that a landing waits for no machine of ours (free for a public
 # repository). bin/config-land-check.py pushes suite/<sha>: an empty commit on the commit under test whose message names it
-# and the criteria to run. It waits for this run, reads the one SUITE-PART line of each job log and deletes the branch
-# (github_suite). These logs are public: no secret is used, no artifact uploaded, the suite's own output is not printed, and
-# logs in which the landing's scan finds anything private are deleted.
+# and the criteria to run. It waits for this run, reads the SUITE-PART line of each job log and deletes the branch
+# (github_suite). These logs are public: no secret is used, no artifact uploaded, of the suite's output only what a failed
+# criterion said is printed (SUITE-SAID lines), and logs in which the landing's scan finds anything private are deleted.
 name: suite
 on:
   push:

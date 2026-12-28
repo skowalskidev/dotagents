@@ -2869,7 +2869,11 @@ if '--selection-json' in sys.argv:
 ids = [sys.argv[i + 1] for i, a in enumerate(sys.argv) if a == '--only-id']
 red = 'RED' in open('seed').read()
 for cid in ids:
-    print(('FAIL  ' if cid == 'beta' and red else 'PASS  ') + cid)
+    if cid != 'beta' or not red:
+        print('PASS  ' + cid)
+    else:  # as the real suite says why: under its FAIL line, on stderr
+        why = ['bin/made_up.test.py failed:', *('line %d' % n for n in range(80)), '', '::set-output name=x::y', '##[error]boo' + chr(27), 'SUITE-PART {}']
+        sys.stderr.write('FAIL  beta' + chr(10) + '      what beta holds' + chr(10) + '      -> ' + (chr(10) + ' ' * 9).join(why) + chr(10))
 print('a detail under /made/up/path')
 sys.exit(int(red and 'beta' in ids))
 """
@@ -2915,15 +2919,17 @@ class GitHubFixture:
 
     def job_logs(self):
         """What the two runners' job logs would hold, made by the runner's own code from the pushed commit."""
-        parts = []
+        parts, said = [], []
         for share in range(2):
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 mod.suite_part(str(self.root), f"{share}/2", self.carrier)
-            parts.append(json.loads(out.getvalue().partition("SUITE-PART ")[2]))
+            *why, verdicts = out.getvalue().splitlines()
+            parts.append(json.loads(verdicts.partition("SUITE-PART ")[2]))
+            said.append(why)
         stamp = "2026-01-01T00:00:00.0000000Z "
-        return ["\ufeff" + stamp + "setting up\n" + stamp + self.printed + "\n" + stamp + "SUITE-PART " + json.dumps(part) + "\n"
-                for part in self.change(parts)]
+        return ["\ufeff" + stamp + "setting up\n" + stamp + self.printed + "\n" + "".join(stamp + line + "\n" for line in said[part["part"]])
+                + stamp + "SUITE-PART " + json.dumps(part) + "\n" for part in self.change(parts)]
 
     def gh(self, root, *args, timeout=60):
         self.calls.append(args)
@@ -3000,6 +3006,23 @@ def test_github_without_a_selection_runs_the_whole_catalog_and_one_red_part_is_r
             run = mod.CriterionRun(result, ["alpha", "beta", "gamma"])
             check(not run.difference and run.verdicts == {"alpha": "PASS", "beta": "FAIL", "gamma": "PASS"}, f"verdicts: {run.verdicts}")
         check("Only:" not in fx.message and fx.pushed() == ["refs/heads/main"], f"{fx.message} {fx.pushed()}")
+
+
+def test_a_failed_criterion_says_why_and_no_line_of_it_is_a_command():
+    with github_fixture() as fx:
+        fx.commit("seed", "RED\n", "test: red")
+        fx.conclusion = "failure"
+        result, again = fx.run(), fx.run()
+        said = getattr(result, "said", {}).get("beta", [])
+        check(len(said) == 60 and said[0] == "bin/made_up.test.py failed:" and said[1] == "line 24",
+              f"not the first and the last lines: {len(said)} {said[:2]} {fx.said}")
+        check(said[-3:] == ["::set-output name=x::y", "## [error]boo ", "SUITE-PART {}"], f"the end: {said[-3:]}")
+        lines = [line.partition("Z ")[2] for log in fx.logs for line in log.splitlines()]
+        check(all(line.startswith(("SUITE-SAID beta | ", "SUITE-PART {")) or line in ("setting up", "") for line in lines)
+              and not any("##[" in line for line in lines), f"a printed line stands on its own: {lines[-6:]}")
+        run = result and mod.CriterionRun(result, ["alpha", "beta", "gamma"])
+        check(run is not None and not run.difference and run.verdicts["beta"] == "FAIL", "what was said changed the verdicts")
+        check(getattr(again, "said", None) == result.said, f"the kept result lost it: {again}")
 
 
 def test_a_github_run_without_a_whole_result_is_never_a_pass_and_leaves_no_branch():
@@ -3295,7 +3318,9 @@ def test_what_github_skips_runs_on_a_machine_of_ours_or_the_landing_waits():
 
         def remote(root, host, extra, timeout):
             if host == "github":
-                return lines(catalog, *github)
+                got = lines(catalog, *github)
+                got.said = {"beta": [f"why {n}" for n in range(7)]}
+                return got
             asked.append((host, named(extra)))
             return None if there is None else lines(named(extra), *there)
         said, code, waits = io.StringIO(), None, ""
@@ -3318,7 +3343,10 @@ def test_what_github_skips_runs_on_a_machine_of_ours_or_the_landing_waits():
         code, waits, asked, said = run(skipped, here=(["beta"], []), **how)
         check(code is None and "waits: beta" in waits, f"{label}: a skip counted as passed, or the wait names nothing: {code} {waits}")
     code, waits, asked, said = run(([], ["beta"]), here=([], ["beta"]))
-    check(code == 1 and not waits, f"a real failure is a failure: {code} {waits}")
+    check(code == 1 and not waits and "passed here" not in said, f"a real failure is a failure: {code} {waits} {said}")
+    code, waits, asked, said = run(([], ["beta"]))
+    check(code == 0 and "beta passed here, failed on GitHub:" in said and "why 6" in said and "why 2" in said and "why 1" not in said,
+          f"why it failed there is not shown: {code} {said}")
     code, waits, asked, said = run((["alpha"], ["beta"]), here=(["alpha"], ["beta"]), machines=())
     check(code == 1 and not waits, f"a failure beside a skip is reported as the failure: {code} {waits}")
 
@@ -3370,6 +3398,7 @@ def main():
              test_a_landing_records_its_own_pass, test_an_agent_cannot_land_a_looser_guard_past_the_queue, test_a_branch_checked_before_queuing_is_not_checked_again, test_a_timeout_under_load_retries_once,
              test_load_timeout_criteria_are_retried_alone, test_nested_fail_lines_are_not_criteria_and_empty_retry_cannot_pass, test_a_preland_flake_passes_its_rerun_and_a_real_break_does_not,
              test_a_quick_red_ends_the_check_before_the_long_run, test_a_stacked_unit_is_judged_on_its_own_commits,
+             test_a_failed_criterion_says_why_and_no_line_of_it_is_a_command,
              test_github_runs_the_exact_commit_and_its_branch_is_deleted, test_github_without_a_selection_runs_the_whole_catalog_and_one_red_part_is_red,
              test_a_github_run_without_a_whole_result_is_never_a_pass_and_leaves_no_branch, test_a_github_run_that_does_not_start_or_end_is_cancelled_and_its_logs_go,
              test_nothing_is_pushed_that_may_not_be_public, test_github_comes_first_then_the_machines_and_it_can_be_left_out,

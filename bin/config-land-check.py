@@ -722,7 +722,25 @@ def printed_is_clean(root, text):
         return scanned(root, folder, "HEAD~1..HEAD", identity)
 
 
-PART_LINE = re.compile(r"^\ufeff?\S+Z SUITE-PART (\{.*\})\r?$", re.M)  # the one line a runner reports (suite_part)
+PART_LINE = re.compile(r"^\ufeff?\S+Z SUITE-PART (\{.*\})\r?$", re.M)  # the one line of verdicts a runner reports (suite_part)
+SAID_LINE = re.compile(r"^\ufeff?\S+Z SUITE-SAID ([a-z0-9-]+) \| (.*?)\r?$", re.M)  # what a failed criterion printed there
+SAID_MAX = 60
+
+
+def said_under(printed, cid):
+    """What the suite printed under `FAIL  cid`, ready for a public log: at most SAID_MAX lines, the first (it names the test)
+    and the last ones, with no control character and no `##[`, which GitHub reads as a command wherever it stands in a line."""
+    lines = printed.split("\n")
+    if f"FAIL  {cid}" not in lines:
+        return []
+    block = []
+    for line in lines[lines.index(f"FAIL  {cid}") + 1:]:
+        if not line.startswith((" ", "LOAD-TIMEOUT  ")):
+            break
+        block.append(line)
+    first = next((n for n, line in enumerate(block) if line.startswith("      -> ")), len(block))  # past the criterion's statement
+    said = ["".join(c if c.isprintable() else " " for c in line[9:]).replace("##[", "## [")[:300] for line in block[first:] if line.strip()]
+    return said if len(said) <= SAID_MAX else [said[0], *said[1 - SAID_MAX:]]
 
 
 def github_result(parts, target, only, conclusion):
@@ -776,7 +794,7 @@ def keep_github_result(root, key, result):
     try:
         import atomic_file
         entries = [e for e in github_results(root) if e.get("key") != key]
-        entries.append({"key": key, "epoch": time.time(), "code": result.returncode, "out": result.stdout})
+        entries.append({"key": key, "epoch": time.time(), "code": result.returncode, "out": result.stdout, "said": result.said})
         atomic_file.write_text(os.path.join(common_dir(root), GITHUB_RESULTS), json.dumps({"results": entries}, indent=1),
                                encoding="utf-8")
     except Exception as exc:  # noqa: BLE001 - a result that cannot be kept never stops a landing
@@ -802,7 +820,9 @@ def github_suite(root, extra, timeout):
     for kept in github_results(root):
         if kept.get("key") == key:
             note(f"remote suite on {GITHUB}: the whole result it gave for {target[:12]} within a day stands")
-            return subprocess.CompletedProcess([GITHUB], kept["code"], kept["out"], "")
+            result = subprocess.CompletedProcess([GITHUB], kept["code"], kept["out"], "")
+            result.said = kept.get("said", {})
+            return result
     poll_s = float(os.environ.get("AGENT_LAND_GITHUB_POLL_S", GITHUB_POLL_S))
 
     def push(refspec):
@@ -870,6 +890,9 @@ def github_suite(root, extra, timeout):
         if result is None:
             note(f"remote suite on {GITHUB}: run {run['id']} gave no whole result for {target[:12]}")
         else:
+            result.said = {}
+            for cid, text in SAID_LINE.findall("\n".join(logs)):
+                result.said.setdefault(cid, []).append(text)
             record_github_suite(root, result.returncode)
             keep_github_result(root, key, result)
         return result
@@ -927,8 +950,9 @@ def remove_logs(root, run, poll_s, tries=10):
 
 def suite_part(root, share, carrier):
     """One runner's share of the suite (WORKFLOW calls this in a checkout of the commit under test). `share` is "I/N";
-    `carrier` is the pushed commit whose message names that commit and the criteria (github_suite). The suite's own output
-    stays on the runner: it prints one line, which github_result reads, and returns the suite's exit code."""
+    `carrier` is the pushed commit whose message names that commit and the criteria (github_suite). Of the suite's output it
+    prints only what failed criteria said, each line behind SUITE-SAID, and one line of verdicts, which github_result reads.
+    Returns the suite's exit code."""
     part, of = (int(n) for n in share.split("/"))
     target = git(root, "rev-parse", "HEAD")
     said = dict(line.split(": ", 1) for line in git(root, "show", "-s", "--format=%B", carrier).splitlines() if ": " in line)
@@ -945,6 +969,10 @@ def suite_part(root, share, carrier):
     ran = (subprocess.run([*suite, *criterion_args(ids, True)], cwd=root, capture_output=True, text=True) if ids
            else subprocess.CompletedProcess(suite, 0, "", ""))  # nothing named: the suite would run everything
     seen = CriterionRun(ran, ids)
+    for cid, status in seen.verdicts.items():
+        if status in ("FAIL", "TIMEOUT"):
+            for text in said_under(ran.stderr, cid):
+                print(f"SUITE-SAID {cid} | {text}", flush=True)
     print("SUITE-PART " + json.dumps({"sha": target, "part": part, "of": of, "total": len(wanted), "sound": not seen.difference,
                                       "verdicts": seen.verdicts}), flush=True)
     return ran.returncode
@@ -1258,7 +1286,7 @@ def _suite_under_lock(root, extra, timeout):
             return CriterionRun(result, ids, expired=True)
         return CriterionRun(result, ids)
 
-    required, asked_github = list(selected), False
+    required, asked_github, said = list(selected), False, {}
     verdicts, diagnostics, references = {}, [], []
     invalid_remote = False
     with concurrent.futures.ThreadPoolExecutor(1) if early else contextlib.nullcontext() as pool:
@@ -1270,6 +1298,7 @@ def _suite_under_lock(root, extra, timeout):
                 note(f"suite path: local fallback; remote {host} unavailable")
             else:
                 diagnostics.append(remote)
+                said = getattr(remote, "said", {})  # only GitHub's result has it
                 evidence = CriterionRun(remote, selected)
                 if getattr(remote, "preparation_failure", False):
                     invalid_remote = True
@@ -1308,6 +1337,9 @@ def _suite_under_lock(root, extra, timeout):
             verdicts.update((cid, status) for cid, status in run.verdicts.items() if cid in required_set)
     if asked_github and not invalid_remote and not invalid_reference:
         run_the_skipped(root, selected, verdicts, diagnostics, timeout)
+    for cid, lines in said.items():
+        if verdicts.get(cid) == "PASS":
+            note(f"{cid} passed here, failed on GitHub:" + "".join(f"\n      {line}" for line in lines[-5:]))
     if host and (references or invalid_remote):
         reference_passes = {cid for _, run in references for cid, status in run.verdicts.items() if status == "PASS"}
         unresolved = len((required_set | started_ids) - reference_passes)
