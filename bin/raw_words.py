@@ -44,6 +44,10 @@ def folder(root):
     return base() / safe(boundaries.profile_of(boundaries.origin(root), str(root)))
 
 
+# This list knows only the messages typed in its own project's chats, and nothing here looks into another one.
+ELSEWHERE = "If he typed it in another project's chat, keep this row in that project's list (--root <project>), where his message stands."
+
+
 def named(text):
     """What --words says: ids, or (none, the reason)."""
     if re.match(NOT_HIS + r"\b", text.strip(), re.I):
@@ -87,7 +91,7 @@ def behind(row, items, ids=()):
     messages = whole_messages(items)
     unknown = [i for i in ids if i not in messages and i not in (row.get("words") or ())]
     if unknown and messages:
-        raise SystemExit(f"--words: {', '.join(unknown)} is no message he typed; each id is work-ask-... without a part number")
+        raise SystemExit(f"--words: {', '.join(unknown)} is no message he typed; each id is work-ask-... without a part number. {ELSEWHERE}")
     stays = [*(row.get("words") or ()), *ids]
     if his_message(row):
         stays.append(row["id"].rpartition("-")[0] if row.get("part") else row["id"])
@@ -125,7 +129,7 @@ def needed(row, items, ids=(), refuse=True, by_hand=False):
     choices = near(row, items)
     raise SystemExit("\n".join([f"{row.get('id') or 'add'}: not saved. This looks like work for an ask of his, and none of his messages is linked. Run it again with one of these:"]
                                + [f"  --words {c}" for c in choices] + ["  --words <id>,<id> for more than one" if choices else "  --words <id> of each message of his on it"]
-                               + [f'  --words "{NOT_HIS}: <why>" when he asked for no part of it']))
+                               + [f'  --words "{NOT_HIS}: <why>" when he asked for no part of it', ELSEWHERE]))
 
 
 def sections(path):
