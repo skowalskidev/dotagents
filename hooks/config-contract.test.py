@@ -768,6 +768,9 @@ def watched(run_one):
             return run_one(cmd, **kw)
         with tempfile.TemporaryDirectory() as notes:
             env = dict(kw.get("env") or {k: v for k, v in os.environ.items() if k not in ("AGENT_DELEGATED_WORKER", "AGENT_SESSION_RESUMED")})
+            # A test that is held back leaves a mark beside the hold file, and a check waits for such a mark: on 28 Dec 2026 one waited 30 minutes for its own test.
+            for name, own in (("AGENT_HEAVY_HOLD_FILE", "/heavy-hold.json"), ("AGENT_KPI_CACHE", "/kpi-sessions")):
+                env.setdefault(name, notes + own)
             env.update(LIVE_WRITES=notes + "/live", LIVE_ROOTS=os.pathsep.join(str(Path.home() / x) + "/" for x in LIVE_STATE),
                        PYTHONPATH=os.pathsep.join(filter(None, (str(ROOT / "hooks/test-watch"), env.get("PYTHONPATH")))))
             try:

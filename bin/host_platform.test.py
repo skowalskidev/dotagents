@@ -90,7 +90,7 @@ class HostPlatformTests(unittest.TestCase):
             with contextlib.ExitStack() as stack:
                 for obj, name, value in ((hp.Path, 'exists', linux), (hp.os, 'cpu_count', 4),
                         (hp.os, 'getloadavg', (6.01, 1, 1)), (hp, '_meminfo', {}), (hp, '_linux_cpu', (0, 75, 0)),
-                        (hp, '_mac_cpu', (75, 0)), (hp, 'smoothed_idle', 75), (hp, 'memory_capacity', {}),
+                        (hp, '_mac_cpu', (75, 0)), (hp, 'smoothed_idle', 75), (hp, 'memory_capacity', {}), (hp, 'room', {}),
                         (hp, '_agent_count', 0), (hp, '_psi_some10', 0), (hp, 'linux_cpu_average',
                          dict(cpu_average_idle_percent=75, cpu_average_steal_percent=0))):
                     stack.enter_context(patch.object(obj, name, return_value=value))
