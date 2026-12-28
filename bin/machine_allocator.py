@@ -2360,6 +2360,9 @@ def place(machines, loads, task, count=1, held=(), queue_row=None):
                 busy[machine['name']] = load['pace_reason']
                 continue
             yields = high and any(r['name'] == machine['name'] for r in low_rows)
+            if lead and load.get('agents_unread') and not (native or task.get('platform') == 'macos' or task.get('succeeds_on') == machine['name']):
+                busy[machine['name']] = 'its agents were not read; only work that can run nowhere else starts here'
+                continue
             if lead and not native and load['load_per_core'] >= ORCHESTRATOR_MAX_LOAD_PER_CORE and not yields:
                 busy[machine['name']] = ('orchestrator load %.2f per core at or over its core count; work a worker '
                                          'can run waits for one' % load['load_per_core'])
@@ -3426,8 +3429,9 @@ def observed_task_key(row):
     return hashlib.sha256(json.dumps(identity).encode()).hexdigest() if all(identity) else None
 
 
-def observed_eligible(name, pending, machines, loads, ts, project, root, deadline):
-    """Check every unassigned identity with ordinary admission and batch only checkout metadata."""
+def observed_eligible(name, pending, machines, loads, ts, project, root, deadline, counted=()):
+    """Check every unassigned identity with ordinary admission and batch only checkout metadata. `counted`: rows whose checkout is
+    looked up in the same batch, room or not; `placed` then holds the id() of each that has one, or None when none could be read."""
     from functools import lru_cache
     import work_queue
     import worker_launch
@@ -3447,8 +3451,10 @@ def observed_eligible(name, pending, machines, loads, ts, project, root, deadlin
                                          require_headroom=True, holds=holds, provider_check=provider_check)
         if choice is not None:
             candidates.append(row)
+    wanted = {id(r) for r in candidates}
+    candidates += [r for r in counted if id(r) not in wanted]
     if not candidates:
-        return dict(eligible=0, eligible_ids=[], eligible_here=0)
+        return dict(eligible=0, eligible_ids=[], eligible_here=0, **(dict(placed=set()) if counted else {}))
 
     def bounded(argv, **kwargs):
         remaining = deadline - time.monotonic()
@@ -3473,31 +3479,41 @@ def observed_eligible(name, pending, machines, loads, ts, project, root, deadlin
     paths = [work_queue.checkout_paths(r, machine, machines, translate) for r in candidates]
     destinations = work_queue.checkout_origins((cwd for group in paths for cwd, _ in group), ssh_on, bounded, deadline)
     keys, here = set(), set()
-    missing, no_checkout = set(), []
+    missing, no_checkout, placed, unread = set(), [], set(), False
     for row, group in zip(candidates, paths):
+        mine = id(row) in wanted
         expected = sources.get(source_root(row))
         if not expected:
             # A row that names no checkout can start nowhere: named, it hides no other (25 Dec 2026, one hid a whole machine).
             folder = source_root(row) and Path(source_root(row)).expanduser()
             if folder and any((p / '.git').exists() for p in (folder, *folder.parents)):
-                missing.add('source origin')
-            else:
+                unread = True
+                if mine:
+                    missing.add('source origin')
+            elif mine:
                 no_checkout.append(str(row.get('label'))[:80])
             continue
         if work_queue.verified_checkout(group, expected, destinations.get):
+            placed.add(id(row))
+            if not mine:
+                continue
             key = observed_task_key(row)
             keys.add(key)
             if (project and project in (row.get('event_project'), row.get('project_key'))
                     or row.get('cwd') and Path(row['cwd']).resolve() == root):
                 here.add(key)
         elif any(destinations[cwd] is None for cwd, _ in group):
-            missing.add('destination origin')
+            unread = True
+            if mine:
+                missing.add('destination origin')
     # One folder nobody could read hides no other task; with none readable the count stays unknown (26 Dec 2026).
     values = dict(eligible=len(keys) if keys or not missing else None, eligible_ids=sorted(keys), eligible_here=len(here))
     if missing:
         values['eligibility_reason'] = 'unreadable ' + ', '.join(sorted(missing))
     if no_checkout:
         values['no_checkout'] = sorted(no_checkout)
+    if counted:
+        values['placed'] = None if unread and not placed else placed
     return values
 
 
@@ -3608,11 +3624,12 @@ def observation_readings(root, publish=None):
         capacity_known = False
     # What waits for each server and what holds it, for the alarm of a calm one (scheduled_tasks.calm_alarm): counted
     # before the pause below takes rows out, or a paused queue would read as no work at all. work_queue.waits_for applies the
-    # holds of the queue's own pick, so what is counted here could start there. No key `waiting` means not counted, 0 none.
+    # holds of the queue's own pick, and measure() looks for a checkout, room or not, so what is counted here could start there.
+    # No key `waiting` means not counted, 0 none.
     held, causes = False, {}
     if pending is not None:
         fleet = list(machines.values())
-        causes = {name: {} for name in machines if loads[name] and not is_orchestrator(machines[name], fleet)}
+        causes = {name: [] for name in machines if loads[name] and not is_orchestrator(machines[name], fleet)}
         try:
             judge = work_queue.waits_for(machines, loads, ts)
         except errors:
@@ -3626,9 +3643,9 @@ def observation_readings(root, publish=None):
             except errors:
                 continue   # a row that cannot be judged hides itself alone
             for name in names & set(causes):
-                causes[name][why] = causes[name].get(why, 0) + 1
-        for name, why in causes.items():
-            values_by_name[name]['waiting'] = sum(why.values())
+                causes[name].append((row, why))
+        for name, rows_there in causes.items():
+            values_by_name[name]['waiting'] = len(rows_there)
     try:
         # A pause stops automatic starts only: what an agent asked for by name, and what the pause excepts, stay eligible.
         held = bool(pending) and bool(work_queue.paused())
@@ -3663,12 +3680,8 @@ def observation_readings(root, publish=None):
                 stage = 'capacity'
                 full = fill_reason(machines[name], loads[name], list(machines.values()))
                 values['available'] = full is None
-                if values.get('waiting'):
-                    room = full or ('quota or a restart of all sessions' if quota else 'nothing: it has room and the queue has not started them')
-                    top = max(causes[name], key=causes[name].get)
-                    values['held_by'] = top or room
-                    if len(causes[name]) > 1:
-                        values['held_by'] = '; '.join('%d by %s' % (n, why or room) for why, n in sorted(causes[name].items(), key=lambda c: -c[1]))
+                counted = causes.get(name) or []
+                open_here = bool(pending) and values['available'] and quota is False and isinstance(audit.get('capabilities'), dict)
                 if pending is None:
                     values['eligibility_reason'] = 'queue inventory unavailable'
                 elif not pending or values['available'] is False or quota is True:
@@ -3677,12 +3690,31 @@ def observation_readings(root, publish=None):
                     values['eligibility_reason'] = 'quota inventory unavailable'
                 elif not isinstance(audit.get('capabilities'), dict):
                     values['eligibility_reason'] = 'capability inventory unavailable'
-                else:
+                if open_here or counted:
                     stage = 'queue selection or source/destination verification'
-                    values.update(observed_eligible(name, pending, machines, loads, ts, project, root, deadline))
-                    if values['eligible'] == 0 and causes.get(name, {}).pop('', 0):   # no checkout there: nothing this server could take
-                        values['waiting'] = sum(causes[name].values())
-                        values['held_by'] = '; '.join(causes[name]) or None
+                    waiting = values.pop('waiting', None)   # back once the checkouts were read: an unread one is no count
+                    look = lambda queue: observed_eligible(name, queue, machines, loads, ts, project, root, deadline, [r for r, _ in counted])  # noqa: E731
+                    try:
+                        got = look(pending if open_here else ())
+                    except errors as exc:
+                        if not open_here:
+                            return reading(name, values)
+                        values['eligibility_reason'] = stage + ' unavailable (' + type(exc).__name__ + ')'
+                        got, open_here = look(()), False   # what waits is still counted: one row the pick cannot read hides no other
+                    placed = got.pop('placed', None)
+                    if open_here:
+                        values.update(got)
+                    if waiting is not None and (placed is not None or not counted):
+                        why = {}
+                        for r, cause in counted:
+                            if id(r) in placed:
+                                why[cause] = why.get(cause, 0) + 1
+                        values['waiting'] = sum(why.values())
+                        room = full or ('quota or a restart of all sessions' if quota else 'nothing: it has room and the queue has not started them')
+                        if len(why) == 1:
+                            values['held_by'] = next(iter(why)) or room
+                        elif why:
+                            values['held_by'] = '; '.join('%d by %s' % (n, w or room) for w, n in sorted(why.items(), key=lambda c: -c[1]))
         except errors as exc:
             values['eligibility_reason'] = stage + ' unavailable (' + type(exc).__name__ + ')'
         return reading(name, values)

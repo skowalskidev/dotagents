@@ -1392,9 +1392,9 @@ def waits_for(machines, loads, ts):
         names = set().union(*fits.values())
         if stopped and not passes_pause(row):
             return (set(), '') if pause_owner() == HIS_PAUSE else (names, pause_owner())
+        if spent(agent):   # as select() decides: it holds the row at its first provider and asks no next one
+            return names, 'quota: the login it starts on is at its stop'
         open_to = set().union(*(on for a, on in fits.items() if not spent(a)))
-        if names and not open_to:
-            return names, 'quota: every login it may use is at its stop'
         if work and cap_hold(row, work, known, ts):
             return open_to, 'the cap of %d pull requests in work, all taken' % work_cap()
         return open_to, ''

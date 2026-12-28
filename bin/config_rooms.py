@@ -27,6 +27,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sys
 import time
 import uuid
@@ -48,7 +49,12 @@ def machine_room():
     # Never live_loads: it writes the registry back, and with this one machine in hand it would drop every other row.
     load, census = alloc.probe_load(here), alloc.worker_census(data)
     if load is not None:
-        alloc.note_workers(load, here["name"], census)
+        if census is None and not shutil.which("hc"):
+            # A shell without the user's own programs, as over ssh: no list to fail, so the reading goes on without agents.
+            import work_queue
+            work_queue.log_line("config_rooms: hc is not on the PATH here, so this machine's agents are not in its reading")
+        else:
+            alloc.note_workers(load, here["name"], census)
         pace = alloc.read_pacing().get(here["name"]) if alloc.pacing_on() else None
         if pace:
             load["pace_left"], load["pace_reason"] = alloc.admission_pacing.allowance(pace, at, alloc.thresholds())
@@ -171,7 +177,6 @@ def place_for(claim, agent, profile, machine):
 
 def rest():
     """[(what, what is left, the time of the reading or why there is none)]. It counts and spends nothing."""
-    import shutil
     import subprocess
     import quota_resume as quota
     out = []

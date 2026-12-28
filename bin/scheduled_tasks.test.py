@@ -328,9 +328,12 @@ def test_a_calm_server_beside_waiting_work_is_told_once():
     for name,row in dict(his_pause=calm(held_by=work_queue.HIS_PAUSE),quiet=calm(admission='quiet'),setup=calm(admission='setup'),
                          busy=calm(cpu_percent=30),no_work=calm(waiting=0),unread=calm(cpu_percent=None),uncounted=calm(waiting=None)).items():
         check(not told([row]*6),f'{name} raises none')
-    check([i for i,_ in told([calm()]*3+[calm(cpu_percent=100)]*2+[calm()]*5)]==[2,7],'ten busy minutes end the episode, the next one is told again')
+    check([i for i,_ in told([calm()]*3+[calm(cpu_percent=100)]*4+[calm()]*5)]==[2,9],'a mean that stays busy for ten minutes ends the episode, the next one is told again')
+    check([i for i,_ in told([calm()]*3+[calm(cpu_percent=100)]+[calm()]*5)]==[2],'one that swings over the line and back tells nobody twice')
     check([i for i,_ in told([calm()]*3+[calm(cpu_percent=45)]+[calm()]*4)]==[2],'one busy reading ends none')
-    check([i for i,_ in told([calm()]*3+[calm(waiting=0)]+[calm()]*4)]==[2,6],'work that ran out ends it, and new work has to wait its own ten minutes')
+    check([i for i,_ in told([calm()]*3+[calm(waiting=0)]*3+[calm()]*4)]==[2,8],'work that ran out for ten minutes ends it, and new work has to wait its own ten')
+    check([i for i,_ in told(([calm()]*4+[calm(waiting=0)])*5)]==[2],'a count that falls to 0 for a moment tells nobody twice')
+    check(told([calm(waiting=0) if i%45==44 else calm() for i in range(300)],step=12),'and it hides no calm server either')
     for missing in ('cpu_percent','active_tasks','waiting'):
         for many in (1,9):
             check([i for i,_ in told([calm()]*3+[calm(**{missing:None})]*many+[calm()]*4)]==[2],f'{many} without {missing} tell nobody twice')

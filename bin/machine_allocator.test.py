@@ -1785,7 +1785,7 @@ class MeasuredCpuPlacement(unittest.TestCase):
             with mock.patch.object(work_queue, 'quota_hold', return_value=True):
                 self.assertIn('quota', waits()[1])
             with mock.patch.object(work_queue, 'provider_hold', return_value=True):
-                self.assertEqual(waits(), (3, 'quota: every login it may use is at its stop'))
+                self.assertEqual(waits(), (3, 'quota: the login it starts on is at its stop'))
             parked.write_text(json.dumps([dict(ready[0], label='merge-2001')]))
             with mock.patch.object(work_queue, 'kept_reading', return_value=dict(at=time.time(), let_through_at=0, prs={('r', str(n)): 't1' for n in range(99)})):
                 self.assertIn('pull requests in work', waits()[1], 'the cap of the queue is named')
@@ -1795,6 +1795,8 @@ class MeasuredCpuPlacement(unittest.TestCase):
             with mock.patch.object(work_queue, 'other_agents', return_value=['claude']), \
                  mock.patch('agent_setup.current_provider', return_value='openai'):
                 self.assertEqual(waits()[0], 1, 'any provider it may use counts')
+                with mock.patch.object(work_queue, 'provider_hold', side_effect=lambda agent: agent != 'claude'):
+                    self.assertEqual(waits(), (1, 'quota: the login it starts on is at its stop'), 'the queue asks no next login, so this one is the cause')
             broken = dict(ready[0], label='broken')
             parked.write_text(json.dumps([broken] + ready[:2]))
             with mock.patch.object(work_queue, 'own_hold', side_effect=lambda r, ts, real=work_queue.own_hold: {}['x'] if r['label'] == 'broken' else real(r, ts)):
@@ -1802,6 +1804,13 @@ class MeasuredCpuPlacement(unittest.TestCase):
             for refused_too in (dict(ready[0], label='no boundary', boundary=None), dict(ready[0], label='waits for facts', constraints_pending='unread')):
                 parked.write_text(json.dumps([refused_too]))
                 self.assertEqual(waits(), (0, None), 'what no pick would start is not counted')
+            nowhere = dict(ready[0], label='no checkout there', cwd=str(dest / 'gone'), project_root=str(dest / 'gone'))
+            parked.write_text(json.dumps([nowhere, ready[1]]))
+            self.assertEqual(waits()[0], 1)
+            with mock.patch.object(alloc, 'fill_reason', return_value='agent cap: 2 of 2'):
+                self.assertEqual(waits(), (1, 'agent cap: 2 of 2'), 'without room the same rows count as with it')
+                with mock.patch.object(work_queue, 'checkout_origins', side_effect=OSError):
+                    self.assertEqual(waits(), (None, None), 'checkouts that were not read are no count')
             parked.write_text(json.dumps(refused + [big]))
             self.assertEqual(waits(), (0, None), 'work this server can never take is no reason to call it idle; 0 is counted')
             machine.pop('role'), machine.pop('dedicated')
@@ -4296,6 +4305,17 @@ class AgentCap(unittest.TestCase):
         self.assertIn('8 at work, the ceiling', why(7, young_workers=1, young_unseen=1), 'and one that never showed')
         self.assertIsNone(why(8, task_=dict(succeeds_on='vps')), 'a successor takes the place of its own')
         self.assertEqual((alloc.agent_ceiling(self.weak), alloc.agent_ceiling(self.strong)), (4, 8))
+
+    def test_an_unread_agent_list_sends_no_overflow_to_the_orchestrator_machine(self):
+        loads = self.loads()
+        for name in loads:
+            loads[name] = dict(loads[name], agents_unread=True)
+        held = alloc.place(self.fleet, loads, task())
+        self.assertEqual(self.names(held), [])
+        self.assertIn('agents were not read', held['busy']['mac'])
+        for only_there in (dict(stage='native'), dict(platform='macos'), dict(succeeds_on='mac')):
+            self.assertEqual(self.names(alloc.place([self.mac], loads, dict(task(), **only_there))), ['mac'])
+        self.assertEqual(self.names(alloc.place([self.mac], self.loads(), task())), ['mac'], 'control: a list that was read')
 
     def test_an_idle_agent_that_starts_again_by_itself_has_its_room(self):
         # With nobody at work a chat costs what it holds: one start and one that wakes are the two this server carries.

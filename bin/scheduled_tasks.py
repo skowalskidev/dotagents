@@ -467,8 +467,9 @@ def calm_alarm(row, previous, now):
     """(state, message or None) for a server that stands calm beside work it could take, whatever holds that work back. 28 Dec 2026: two
     servers stood at 7 and 1 percent for half an hour beside named work, behind an agent's own "nothing else runs" and a full agent
     count, and nothing said so. An episode starts when the ten-minute mean is under CALM_CPU_PERCENT and work waited all that time; it
-    ends when that mean is not, or a count finds nothing waiting. Each of CALM_TOLD hears one message in it. A reading that lacks the
-    CPU, the agents or the count ends nothing and forgets nobody. A pause Simon ordered and a machine that is not ready raise none."""
+    ends when for ten minutes on end that mean was not, or nothing waited: the mean swings around the line, and a count falls to 0 for a
+    moment when room comes and goes. Each of CALM_TOLD hears one message in it. A reading that lacks the CPU, the agents or the count
+    ends nothing and forgets nobody. A pause Simon ordered and a machine that is not ready raise none."""
     import work_queue
     values = row.get('values') or {}
     if not row['part'].startswith('balancer/'):
@@ -480,11 +481,13 @@ def calm_alarm(row, previous, now):
         return previous, None
     seen = [pair for pair in [*previous.get('seen', ()), [now, cpu]] if pair[0] > now-CALM_S-FLEET_PERIOD-FLEET_GRACE]
     mean = calm_mean(seen, now)
-    state = dict(previous, seen=seen, waits_since=previous.get('waits_since') or now)
-    if not waiting:
-        state['waits_since'] = None
-    if not waiting or mean is not None and mean >= CALM_CPU_PERCENT:
-        state.pop('told', None), state.pop('tried', None)
+    busy = mean is not None and mean >= CALM_CPU_PERCENT
+    state = dict(previous, seen=seen, empty_since=None if waiting else previous.get('empty_since') or now,
+                 over_since=(previous.get('over_since') or now) if busy or not waiting else None)
+    state['waits_since'] = None if state['empty_since'] and now-state['empty_since'] >= CALM_S else previous.get('waits_since') or (now if waiting else None)
+    if state['over_since']:
+        if now-state['over_since'] >= CALM_S:
+            state.pop('told', None), state.pop('tried', None)
         return state, None
     if mean is None or now-state['waits_since'] < CALM_S or not held or set(state.get('told', ())) >= set(CALM_TOLD):
         return state, None
