@@ -2044,11 +2044,24 @@ LOOK_FIRST = re.compile(
 _REASON_ORDERS = re.compile(r"#\d|/pull/|\b\d{3,}\b|\b(?:but|except)\b|\bmerge\s+(?:it|them|this|that)\s+(?:now|anyway)\b|[,;]\s*(?:just\s+)?merge\b", re.I)
 
 
+_UNTIL_PART = re.compile(r"\b(?:until|till|before)\b([^.;!?\n]*)", re.I)
+_CHECK_WORDS = re.compile(r"\b(?:checks?|ci|tests?|green|pass(?:es|ed)?)\b", re.I)
+
+
+def checks_only(text) -> bool:
+    """Does the hold wait only for what the guard proves itself ("until the checks are green")? A passed check then meets it,
+    so it is no hold of his. A part that names him or anything else ("until i tested it") is."""
+    typed = _typed()
+    part = _UNTIL_PART.search(str(text).translate(typed.APOSTROPHES))
+    return bool(part and _CHECK_WORDS.search(part[1]) and not re.search(r"\b(?:i|me|my|we|you)\b", part[1], re.I)
+                and typed._bar_only(part[1].strip()))
+
+
 def hold_word(clause) -> str:
     """"all" or "newest" for a clause that holds merging and names no number, as stop_word reads it, else ""."""
     typed = _typed()
     text = " ".join(re.sub(typed.ATTACHMENT_TAG, " ", str(clause).translate(typed.APOSTROPHES)).split())
-    if len(text) > CLAUSE_MAX or text.endswith("?") or _REASON_ORDERS.search(text, re.match(_STOP_LEAD, text).end()):
+    if len(text) > CLAUSE_MAX or text.endswith("?") or checks_only(text) or _REASON_ORDERS.search(text, re.match(_STOP_LEAD, text).end()):
         return ""
     if said := HOLD_CLAUSE.fullmatch(text):
         return "newest" if said["it"] or said["one"] else "all"
@@ -2057,6 +2070,8 @@ def hold_word(clause) -> str:
 
 def stop_word(prompt) -> str:
     """"all" when his message only stops every merge, "newest" when it is only a stop word, else ""."""
+    if checks_only(prompt):
+        return ""
     return "all" if stops_all(prompt) else hold_word(prompt) or ("newest" if bare_word(BARE_STOP, prompt) else "")
 
 
@@ -2281,7 +2296,12 @@ def typed_holds(root: Path, prompt: str) -> list:
         sentence = next((s for s in re.split(r",\s+(?:and|but|so)\s+|\s+(?:and|but|so)\s+", clause)
                          if typed.HOLD_MERGE_RE.search(s)), clause)
         everywhere = named(prompt)
+        if checks_only(sentence):
+            continue
         numbers = named(sentence) or [n for n in everywhere if n not in ordered] or everywhere
+        parts = re.split(r"\b(?:before|until|till)\b", sentence, maxsplit=1, flags=re.I)
+        if len(parts) == 2 and named(parts[0]):  # "don't merge #8 before #7": #7 goes first and is not held
+            numbers = [n for n in numbers if n in named(parts[0]) or n not in named(parts[1])]
         if numbers:
             found += [(n, sentence) for n in numbers if not ordered_after(prompt, sentence, n)]
         elif hold_word(sentence) or _BARE_HOLD.fullmatch(sentence.strip()):
@@ -3940,8 +3960,8 @@ def _log_extracted(root: Path, session: str, prompt: str, got: dict, prs: list, 
             source = hold_context(root,session,(receipt or {}).get('transcript_path'),prompt,receipt=receipt)
             target, description = hold_scope(root,prompt,quote,source,proposed=target)
             supersedes = []  # replay derives covered orders from the grounded scope
-            if target and ordered_after(prompt, quote, target):
-                continue  # the same line orders it merged
+            if target and ordered_after(prompt, quote, target) or checks_only(quote):
+                continue  # the same line orders it merged, or a passed check meets the condition
             if held and (target in held or not target and description):
                 continue  # typed_holds already logged it, with its PR
         logged_merge = logged_merge or item["action"] in ("merge", "approve")

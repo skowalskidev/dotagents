@@ -444,6 +444,7 @@ names another thing ("stop using that word") holds nothing by this rule. The sam
 behind them hold the same way ("stop merging, I want to check something first"): a clause aimed at
 merging with no object, or "prs", holds every merge ("don't merge before I tell you"). It also holds each
 PR a sentence of the last reply says it is merging, order or none.
+A hold that waits only for passed checks ("until CI is green") is met by them and writes no row.
 DO refuse, in the merge guard and over a passed check, each hold of his that names the PR (a link names its
 own repository, and the hold is read from whichever project he typed it in), and each stop on
 every merge written since that mark exists (older ones are told, not enforced). His newest word per PR

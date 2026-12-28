@@ -3185,6 +3185,28 @@ def test_a_merge_order_behind_a_stop_word_is_not_a_hold(dl):
         check(not dl.his_stop([root], "example/tooling", "7"), "the model's reading held a pull request the same line orders")
 
 
+def test_a_hold_until_the_checks_pass_is_met_by_the_passed_check(dl):
+    """29 Dec 2026: "don't merge before CI is green" still refused the merge after its checks had passed."""
+    for text in ("merge #7, but don't merge before CI is green", "merge #7 but don't merge until the checks are green",
+                 "don't merge #7 before the tests pass", "don't merge until the checks are green", "stop merging until CI is green",
+                 "hold the merge until the checks pass"):
+        with stop_chat(dl) as (root, say, live, asked, told):
+            say("merge #7")
+            say(text)
+            check(not dl.his_stop([root], "example/tooling", "7") and "7" in live(), f"{text!r} held a merge its passed check frees: {live()}")
+    for text in ("don't merge until i tested it", "don't merge #7 until CI is green and i have walked it",
+                 "don't merge #7 before i test it", "don't merge until you have my ok", "do not merge #7 unless it's green"):
+        with stop_chat(dl) as (root, say, live, asked, told):
+            say("merge #7")
+            say(text)
+            check(dl.his_stop([root], "example/tooling", "7") or "7" not in live(), f"{text!r} left the order to go ahead")
+    with stop_chat(dl) as (root, say, live, asked, told):
+        say("merge #7")
+        say("don't merge #8 before #7")
+        check(dl.his_stop([root], "example/tooling", "8") and not dl.his_stop([root], "example/tooling", "7") and "7" in live(),
+              "an order of two merges held the one that goes first")
+
+
 def main() -> int:
     env = setup()
     sys.path.insert(0, str(ROOT / "bin"))
@@ -3476,6 +3498,7 @@ def main() -> int:
     test_it_with_no_pr_binds_only_to_the_one_merge_just_asked(dl)
     test_a_stop_word_that_names_nothing_holds_without_a_question(dl)
     test_every_standing_hold_of_his_stops_the_merge(dl)
+    test_a_hold_until_the_checks_pass_is_met_by_the_passed_check(dl)
     test_a_merge_order_behind_a_stop_word_is_not_a_hold(dl)
     test_a_hold_clause_with_no_number_holds_like_the_word_alone(dl)
     test_a_hold_that_links_another_repository_holds_it_there(dl)
