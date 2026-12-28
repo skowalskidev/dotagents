@@ -279,6 +279,46 @@ class WalkBriefing(unittest.TestCase):
         self.begin()
         self.assertEqual(self.stop(self.step(5, card, 'Visa 4242 in the list.')).count('already'), 0)
 
+    def test_a_second_scenario_that_counts_from_one_again_still_remembers(self):
+        self.begin()
+        self.stop(self.step(1, 'open the shop', 'the shelf', self.LINES))
+        self.stop(self.step(2, 'type the test card 4242', 'Visa 4242 in the list'))
+        self.begin('fence')
+        self.assertEqual(self.stop(self.step(1, 'open the garden', 'the fence', self.LINES)), '')
+        self.assertIn('already did this in step 2', self.stop(self.step(2, 'type the test card 4242', 'Visa 4242 in the list')))
+        bare = '- **Do:** paint the north wall\n- **Expect:** a red wall'
+        self.assertEqual([self.stop(bare), self.stop(bare)], ['', ''], 'no number: the same one again at once is the failed step')
+        self.stop(self.step(3, 'open the drawer', 'six colours'))
+        self.assertIn('an earlier step', self.stop(bare))
+
+    def test_other_values_or_another_result_make_another_step(self):
+        for one, two in ((('sign in as free-a', 'the home page'), ('sign in as free-b', 'the home page')),
+                         (('sign in as a@home.test', 'the home page'), ('sign in as b@home.test', 'the home page')),
+                         (('type 10 in the amount field and tap Pay', 'the receipt'), ('type 0 in the amount field and tap Pay', 'the receipt')),
+                         (('choose 5 seats and tap Pay', 'the receipt'), ('choose 7 seats and tap Pay', 'the receipt')),
+                         (('tap Continue', 'the page with the address'), ('tap Continue', 'the page with the date')),
+                         (('change the name to Bob and tap Save', 'saved'), ('change the mail and tap Save', 'saved'))):
+            with self.subTest(two):
+                sp.end_walk(self.cwd, 'chat')
+                self.begin()
+                self.stop(self.step(1, 'open the shop', 'the shelf', self.LINES))
+                self.stop(self.step(2, *one))
+                self.assertEqual(self.stop(self.step(3, *two)), '')
+                self.assertIn('already did', self.stop(self.step(4, *one)))
+
+    def test_a_step_he_must_do_again_passes_with_its_reason(self):
+        self.begin()
+        self.stop(self.step(1, 'open the shop', 'the shelf', self.LINES))
+        self.stop(self.step(2, 'buy the red paint', 'the receipt'))
+        again = self.step(4, 'buy the red paint', 'the receipt')
+        self.assertIn('--again', sp.walk_reason(self.cwd, 'chat', again))
+        self.assertEqual(sp.walk_reason(self.cwd, 'chat', again, again='the receipt was repaired'), '')
+        packet = sp.handoff_packet_path(self.cwd, 'chat')
+        packet.parent.mkdir(parents=True, exist_ok=True)
+        packet.write_text(json.dumps(dict(again='the receipt was repaired', message_sha256=sp.message_digest(again))))
+        self.assertEqual(self.stop(again), '', 'the end of the reply knows the reason of exactly this message')
+        self.assertIn('already did', self.stop(self.step(6, 'buy the red paint', 'the receipt')))
+
     def test_the_check_before_sending_refuses_the_same_two(self):
         self.begin()
         self.assertIn('**New:**', sp.walk_reason(self.cwd, 'chat', self.step(1, 'paint the wall', 'a red wall')))
@@ -291,6 +331,7 @@ class WalkBriefing(unittest.TestCase):
         self.assertEqual(self.stop(first, session='other'), '')
         with patch.dict(os.environ, AGENT_ROLE='reviewer'):
             self.assertIn('**New:**', self.stop(first, session='other'), 'a Reviewer that forgot to register')
+            self.assertEqual(self.stop('- **Do:** authorize the connector\n- **Expect:** Connected', session='third'), '', 'a setup it hands over')
         self.assertEqual(self.stop('The walk is over.'), '')
 
     def test_the_end_of_reply_check_holds_the_step_once(self):
