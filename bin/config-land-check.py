@@ -30,7 +30,8 @@ parallel", after four landers queued 30+ min each behind one lock on a loaded Ma
 Where a suite runs: on GitHub's runners first when the commit carries .github/workflows/suite.yml (github_suite: the commit goes
 to the branch suite/<sha> of the public repository after the secret scan and the private-name check, never from a by-hand
 branch, its logs scanned too, the branch deleted after), else or when GitHub gives no whole result on a registered machine, else
-here. A criterion GitHub skips or fails runs on a machine of ours; one that no machine can run makes the landing wait.
+here. A criterion GitHub skips or fails runs on a machine of ours; one that no machine can run makes the landing wait, and
+so does a held priority when such work would start (admit_our_machines). GitHub's run takes no turn.
 AGENT_LAND_SUITE_HOST names one place ("github", a machine, "local"); AGENT_LAND_SUITE_GITHUB=off leaves GitHub out.
 
 Checks, all on the exact HEAD that will be pushed:
@@ -616,6 +617,7 @@ def remote_somewhere(root, host, extra, timeout):
         result = remote_suite(root, host, extra, timeout)
         if result is not None:
             return host, result
+        admit_our_machines()
         host = None if os.environ.get("AGENT_LAND_SUITE_HOST") else calm_host(suite_host())
         if not host:
             return GITHUB, None
@@ -633,6 +635,8 @@ def remote_somewhere(root, host, extra, timeout):
 GITHUB = "github"  # a suite host beside the ssh machines: GitHub's runners, free without limit for a public repository
 WORKFLOW = ".github/workflows/suite.yml"
 GITHUB_START_S = 180  # a run that has not started by then: the next host takes over
+GITHUB_BUDGET_S = 20 * 60  # from the push: a run that has not ended by then is cancelled and the next host takes over
+GITHUB_STALE_S = 2 * 3600  # a suite/ branch this old belongs to a lander that was killed
 GITHUB_POLL_S = 15
 GITHUB_ERRORS = 3     # polls in a row that may fail before the run counts as lost
 HELD_BRANCH = "by-hand-"  # waits for the human's typed yes (rules/self-healing-config.md): never pushed
@@ -785,6 +789,7 @@ def github_suite(root, extra, timeout):
         if json.loads(gh(root, "repo", "view", "--json", "visibility"))["visibility"] != "PUBLIC":
             note(f"remote suite on {GITHUB}: not used, its runners are free for a public repository only")
             return None
+        sweep_suite_branches(root, branch, poll_s)
         if why := unpublishable(root, target):
             note(f"remote suite on {GITHUB}: nothing pushed: {why}")
             return None
@@ -797,6 +802,7 @@ def github_suite(root, extra, timeout):
             return None
         note(f"remote suite on {GITHUB}: {branch}, {len(only) or 'all'} criteria")
         start_s = float(os.environ.get("AGENT_LAND_GITHUB_START_S", GITHUB_START_S))
+        budget_s = min(GITHUB_BUDGET_S, timeout)
         began, errors, ticks, started = time.monotonic(), 0, 0, False
         with tempfile.NamedTemporaryFile(prefix="config-github-suite-") as log:
             _REMOTE_LOG = log.name  # the run is this lock holder's work and is invisible here (remote_ticks)
@@ -812,7 +818,7 @@ def github_suite(root, extra, timeout):
                     break
                 started = started or bool(run) and run["status"] == "in_progress"
                 waited = time.monotonic() - began
-                if waited > (timeout if started else min(start_s, timeout)):
+                if waited > (budget_s if started else min(start_s, budget_s)):
                     note(f"remote suite on {GITHUB}: " + ("not through in time" if started else f"no start in {start_s:g} s"))
                     return None
                 if started:
@@ -850,21 +856,44 @@ def github_suite(root, extra, timeout):
                     note(f"remote suite on {GITHUB}: {branch} is still there; delete it with git push origin :{branch}")
 
 
-def remove_logs(root, run, poll_s):
+def sweep_suite_branches(root, mine, poll_s):
+    """What a killed lander left on the public repository: its suite/ branch, and logs nobody scanned. Each such branch older
+    than GITHUB_STALE_S, and this commit's own at any age, loses its runs' logs and then goes; one whose logs stay is kept
+    for the next run. The suite lock is held, so no lander of this machine is waiting for any of them."""
+    try:
+        for line in git(root, "ls-remote", "origin", "refs/heads/suite/*", check=False).splitlines():
+            sha, ref = line.split()
+            if ref != f"refs/heads/{mine}":
+                subprocess.run(["git", "-C", root, "fetch", "--quiet", "--no-write-fetch-head", "origin", ref],
+                               stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+                made = git(root, "show", "-s", "--format=%ct", sha, check=False)  # the pushed commit is made at the push
+                if not made or time.time() - int(made) < GITHUB_STALE_S:
+                    continue
+            left = json.loads(gh(root, "api", f"{GITHUB_RUNS}?head_sha={sha}"))["workflow_runs"]
+            if all([remove_logs(root, run, poll_s, tries=2) for run in left]):  # a list: every run is tried
+                subprocess.run(["git", "-C", root, "push", "--quiet", "origin", f":{ref}"], stdin=subprocess.DEVNULL,
+                               capture_output=True, timeout=120)
+                note(f"remote suite on {GITHUB}: removed the leftover {ref.removeprefix('refs/heads/')}")
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+        note(f"remote suite on {GITHUB}: leftover suite branches not removed ({type(exc).__name__})")
+
+
+def remove_logs(root, run, poll_s, tries=10):
     """A run nobody has scanned, or that printed something private, keeps no logs: it is stopped, then they are deleted
-    (GitHub deletes them only once the run has ended)."""
+    (GitHub deletes them only once the run has ended). Whether they are gone."""
     path = f"{GITHUB_RUNS}/{run['id']}"
     if run["status"] != "completed":
         with contextlib.suppress(OSError, subprocess.SubprocessError):
             gh(root, "api", "-X", "POST", f"{path}/cancel")
-    for _ in range(10):
+    for _ in range(tries):
         try:
             gh(root, "api", "-X", "DELETE", f"{path}/logs")
-            return
+            return True
         except (OSError, subprocess.SubprocessError):
             time.sleep(poll_s)
     note(f"remote suite on {GITHUB}: the logs of run {run['id']} are still public; delete them with "
          f"gh api -X DELETE '{path}/logs'")
+    return False
 
 
 def suite_part(root, share, carrier):
@@ -1184,12 +1213,14 @@ def _suite_under_lock(root, extra, timeout):
     # Preserve the native full-suite mode and avoid repeating impact analysis during execution.
     args = ([] if set(selected) == catalog and "--only" not in extra and "--only-id" not in extra
             else criterion_args(selected, True))
-    gaps = set(host_gaps(root)) if host else set()
+    gaps = set(host_gaps(root)) if host and host != GITHUB else set()  # GitHub's run takes no turn: nothing starts here beside it
     early = [cid for cid in selected if cid in gaps]
     if set(early) == catalog:
         early = []  # never start a speculative full suite
 
     def local(ids, options):
+        if asked_github:
+            admit_our_machines()
         try:
             result = local_suite(root, *options, timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -1219,7 +1250,8 @@ def _suite_under_lock(root, extra, timeout):
                     if host == GITHUB and required:
                         note(f"GitHub's runners did not pass {', '.join(required)}: each of these runs on a machine of ours")
                     # Out of time under load says nothing about the machine: on the list it ran on the Mac at every later landing.
-                    record_host_gaps(root, [cid for cid in required if verdicts[cid] != "TIMEOUT"], set(selected) - set(required), catalog)
+                    if host != GITHUB:
+                        record_host_gaps(root, [cid for cid in required if verdicts[cid] != "TIMEOUT"], set(selected) - set(required), catalog)
                 elif remote.returncode not in (0, EXIT_LOAD_TIMEOUT) and not evidence.has_outer_line:
                     note(f"suite path: local fallback; remote {host} exited {remote.returncode} without a criterion verdict")
                 else:
@@ -1289,7 +1321,7 @@ YIELD_MAX_MIN = 240  # a priority hold only: longer than the longest grant (loca
 # Any other hold (a held heavy lease, swap paging) ends after local-capacity.py BACKGROUND_SOFT_MAX_SECONDS (15 min).
 
 
-def yield_to_priority():
+def yield_to_priority(probe=False):
     """Never called with a lock held: a process that yields holds no lock, so its wait queues nobody behind it
     (2026-12-11: a land check yielding under the suite lock held it 4 h on 1.7 s of CPU). Under a lock it
     returns at once; the suite runs at low QoS anyway.
@@ -1300,13 +1332,13 @@ def yield_to_priority():
     since the suite runs at low QoS (Simon, 2026-12-08: "priority is front of line so also fix config",
     after eight landers ran suites beside his two priority PRs on a Mac at load 500). A remote host's run never
     waits. AGENT_LAND_CAPACITY_ROOT points it at another capacity root (tests); AGENT_LAND_YIELD_MAX_MIN bounds
-    the wait, then Deferred (exit 75)."""
-    if _HELD:
+    the wait, then Deferred (exit 75). `probe` (admit_our_machines) asks under a lock and never sleeps."""
+    if _HELD and not probe:
         return
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "local-capacity.py")
     capacity_root = os.environ.get("AGENT_LAND_CAPACITY_ROOT")
     cmd = ["/usr/bin/python3", script, *(["--root", capacity_root] if capacity_root else []), "background-wait",
-           "--what", "config suite", "--max-min", os.environ.get("AGENT_LAND_YIELD_MAX_MIN", str(YIELD_MAX_MIN))]
+           "--what", "config suite", "--max-min", "0" if probe else os.environ.get("AGENT_LAND_YIELD_MAX_MIN", str(YIELD_MAX_MIN))]
     result = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                             text=True)
     for line in result.stderr.splitlines():
@@ -1314,6 +1346,13 @@ def yield_to_priority():
     if result.returncode:
         raise Deferred(result.stderr.strip().splitlines()[-1] if result.stderr.strip()
                        else f"local-capacity.py background-wait exited {result.returncode}")
+
+
+def admit_our_machines():
+    """A landing that goes to GitHub first takes no turn before its locks, since that run needs none. It asks here, before
+    anything heavy starts on a machine of ours. A lock is held by now, so this never sleeps: under a held priority the
+    landing waits as Deferred (exit 75) and comes again; a lesser hold lets the suite run at its low priority."""
+    yield_to_priority(probe=True)
 
 
 def local_suite(root, *extra, timeout):

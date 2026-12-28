@@ -2894,7 +2894,7 @@ class GitHubFixture:
         self.identity.write_text(json.dumps({"privateNames": ["Zanzibar Widgets"]}))
         self.calls, self.visibility, self.conclusion, self.states = [], "PUBLIC", "success", ["queued", "in_progress", "completed"]
         self.broken, self.change, self.printed, self.carrier, self.message = False, lambda parts: parts, "", "", ""
-        self.logs = []
+        self.logs, self.left, self.kept = [], {}, False
 
     def write(self, name, text):
         (self.root / name).parent.mkdir(parents=True, exist_ok=True)
@@ -2928,6 +2928,8 @@ class GitHubFixture:
         if args[:2] == ("repo", "view"):
             return json.dumps({"visibility": self.visibility})
         if args[:2] == ("api", "-X"):
+            if args[2] == "DELETE" and self.kept and args[3].endswith("/9/logs"):
+                raise subprocess.CalledProcessError(1, "gh")
             return ""
         if self.broken:
             raise subprocess.CalledProcessError(1, "gh")
@@ -2937,6 +2939,8 @@ class GitHubFixture:
         if args[1].endswith("/logs"):
             return self.logs[int(args[1].split("/")[-2])]
         carrier = args[1].partition("head_sha=")[2]
+        if carrier in self.left:  # a run a killed lander left behind
+            return json.dumps({"workflow_runs": [{"id": 9, "head_sha": carrier, "status": self.left[carrier]}]})
         if carrier != self.carrier:
             self.carrier = carrier
             self.message = git(self.origin, "show", "-s", "--format=%B", carrier)
@@ -3042,6 +3046,102 @@ def test_a_github_run_that_does_not_start_or_end_is_cancelled_and_its_logs_go():
         check(fx.run(timeout=1, AGENT_LAND_GITHUB_START_S="0.1") is None and "not through in time" in fx.said, f"never ends: {fx.said}")
         check(fx.called("POST", "/7/cancel") and fx.called("DELETE", "/7/logs") and fx.pushed() == ["refs/heads/main"],
               f"a run nobody read kept its logs: {fx.calls[-3:]}")
+
+
+def test_what_a_killed_lander_left_goes_with_its_logs_at_the_next_run():
+    def leftover(fx, name, age_s, status="completed"):
+        when = str(int(time.time()) - age_s)
+        with patch.dict(os.environ, GIT_COMMITTER_DATE=f"@{when} +0000"):
+            sha = git(fx.root, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", f"suite: {name}")
+        git(fx.root, "push", "-q", "origin", f"{sha}:refs/heads/suite/{name}")
+        fx.left[sha] = status
+        return sha
+
+    with github_fixture() as fx:
+        leftover(fx, "old", 3 * 3600, "in_progress")
+        leftover(fx, "young", 600)
+        check(fx.run() is not None, f"no result beside leftovers: {fx.said}")
+        check(fx.pushed() == ["refs/heads/main", "refs/heads/suite/young"], f"leftovers: {fx.pushed()}")
+        check(fx.called("POST", "/9/cancel") and fx.called("DELETE", "/9/logs"), f"the old run kept its logs: {fx.calls[:6]}")
+    with github_fixture() as fx:  # this commit's own branch goes at any age, its logs first
+        leftover(fx, fx.head()[:12], 60)
+        check(fx.run() is not None and fx.called("DELETE", "/9/logs") and fx.pushed() == ["refs/heads/main"], f"{fx.said} {fx.pushed()}")
+    with github_fixture() as fx:
+        leftover(fx, "old", 3 * 3600)
+        fx.kept = True
+        check(fx.run() is not None, f"no result beside logs that stay: {fx.said}")
+        check("refs/heads/suite/old" in fx.pushed() and "still public" in fx.said, f"a branch whose logs stay was dropped: {fx.said}")
+
+
+def test_a_github_run_has_twenty_minutes_from_its_push():
+    with github_fixture() as fx, patch.object(mod, "GITHUB_BUDGET_S", 0.5):
+        fx.states = ["in_progress"]
+        began = time.monotonic()
+        check(fx.run(timeout=600) is None and time.monotonic() - began < 30, f"the budget did not end the run: {fx.said}")
+        check("not through in time" in fx.said and fx.called("POST", "/7/cancel") and fx.pushed() == ["refs/heads/main"], fx.said)
+    check(mod.GITHUB_BUDGET_S == 20 * 60, f"budget: {mod.GITHUB_BUDGET_S}")
+
+
+def test_the_priority_turn_is_asked_only_when_work_starts_on_our_machines():
+    """A real priority grant: a whole GitHub result needs no turn; without one, or with leftovers, nothing starts here or
+    on a server while the priority is held."""
+    catalog = ["alpha", "beta", "gamma"]
+
+    def run(github, held, server=None):
+        started = []
+
+        def local(root, *options, timeout):
+            if "--selection-json" in options:
+                return subprocess.CompletedProcess([], 0, json.dumps({"catalog": catalog, "selected": catalog}), "")
+            started.append("here")
+            return subprocess.CompletedProcess([], 0, "".join(f"PASS  {c}\n" for c in catalog if c in options or "--only-id" not in options), "")
+
+        def remote(root, host, extra, timeout):
+            if host != "github":
+                started.append(host)
+                return subprocess.CompletedProcess([], 0, "".join(f"PASS  {c}\n" for c in catalog), "")
+            return github and subprocess.CompletedProcess([], 1 if "FAIL" in github else 0, github, "")
+        with github_fixture() as fx:
+            capacity = fx.tmp.resolve() / "capacity"
+            capacity.mkdir(mode=0o700)
+            (capacity / "pressure.json").write_text(json.dumps({"load": 0, "cores": 8, "idle": 100}))
+            env = dict(AGENT_LAND_CAPACITY_ROOT=str(capacity), LOCAL_CAPACITY_PRESSURE_JSON=str(capacity / "pressure.json"),
+                       AGENT_LAND_SUITE_HOST="" if server else "github", AGENT_LAND_SUITE_GITHUB="")
+            with patch.dict(os.environ, env), patch.object(mod, "supports_exact_ids", return_value=True), \
+                    patch.object(mod, "local_suite", local), patch.object(mod, "remote_suite", remote), \
+                    patch.object(mod, "suite_host", return_value=server or "github"), \
+                    patch.object(mod, "calm_host", side_effect=lambda first: first), \
+                    patch.object(mod, "remote_machines", return_value=[server] if server else []), \
+                    patch.object(mod, "refuses", return_value=None), contextlib.redirect_stderr(io.StringIO()):
+                if held:
+                    subprocess.run([sys.executable, str(HERE / "local-capacity.py"), "--root", str(capacity), "prioritize",
+                                    "--owner", "914113e1", "--minutes", "30", "--workspace", "/"], check=True,
+                                   capture_output=True, text=True)
+                try:
+                    with mod.landing_lock(str(fx.tmp / "landing.lock"), 5, {"root": str(fx.root), "branch": "b"}):
+                        return mod.run_suite(str(fx.root), timeout=30).returncode, started
+                except mod.Deferred:
+                    return "waits", started
+    green = "".join(f"PASS  {c}\n" for c in catalog)
+    left = green.replace("PASS  beta", "FAIL  beta")
+    for label, how, want in (("a whole result, priority held", (green, True), (0, [])),
+                             ("no result, priority held", (None, True), ("waits", [])),
+                             ("leftovers, priority held", (left, True), ("waits", [])),
+                             ("no result, a server, priority held", (None, True, "box"), ("waits", [])),
+                             ("no result, no priority", (None, False), (0, ["here"])),
+                             ("leftovers, no priority", (left, False), (0, ["here"])),
+                             ("no result, a server, no priority", (None, False, "box"), (0, ["box"]))):
+        got = run(*how)
+        check(got == want, f"{label}: {got}, not {want}")
+    with github_fixture() as fx:  # what GitHub left last time does not start here beside its next run
+        started = []
+        with patch.dict(os.environ, AGENT_LAND_SUITE_HOST="github"), patch.object(mod, "supports_exact_ids", return_value=True), \
+                patch.object(mod, "host_gaps", return_value=["beta"]), patch.object(mod, "remote_suite",
+                    side_effect=lambda *a: subprocess.CompletedProcess([], 0, green, "")), \
+                patch.object(mod, "local_suite", side_effect=lambda root, *o, timeout: started.append(o) or subprocess.CompletedProcess(
+                    [], 0, json.dumps({"catalog": catalog, "selected": catalog}), "")), contextlib.redirect_stderr(io.StringIO()):
+            code = mod.run_suite(str(fx.root), timeout=30).returncode
+        check(code == 0 and len(started) == 1, f"something started here beside the GitHub run: {code} {started}")
 
 
 def test_nothing_is_pushed_that_may_not_be_public():
@@ -3196,7 +3296,9 @@ def main():
              test_a_github_run_without_a_whole_result_is_never_a_pass_and_leaves_no_branch, test_a_github_run_that_does_not_start_or_end_is_cancelled_and_its_logs_go,
              test_nothing_is_pushed_that_may_not_be_public, test_github_comes_first_then_the_machines_and_it_can_be_left_out,
              test_a_runner_runs_its_share_of_the_commit_it_was_given, test_logs_that_hold_something_private_are_deleted_and_count_as_no_result,
-             test_what_github_skips_runs_on_a_machine_of_ours_or_the_landing_waits]
+             test_what_github_skips_runs_on_a_machine_of_ours_or_the_landing_waits,
+             test_what_a_killed_lander_left_goes_with_its_logs_at_the_next_run, test_a_github_run_has_twenty_minutes_from_its_push,
+             test_the_priority_turn_is_asked_only_when_work_starts_on_our_machines]
     if len(sys.argv) == 1:
         return in_parts(len(tests))
     part = int(sys.argv[1])
