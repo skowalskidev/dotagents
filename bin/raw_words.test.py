@@ -153,6 +153,8 @@ class Words(unittest.TestCase):
         self.run_it("add", "a new export page", "--next", "build it", "--due", self.until())
         self.assertFalse(self.promise().get("words"), "two words are no match, and no words link by themselves")
         self.assertIn(f"  {self.first} | ", self.said.partition("near and not linked")[2])
+        self.run_it("add", "narrower navigation", "--next", "build it", "--due", self.until())
+        self.assertIn("no message of his is linked. Is it an ask of his?", self.said, "in other words than his nothing is near: it says so")
 
     def test_a_long_message_fits_no_row_by_its_length(self):
         long = "the lamp flickers slowly. " + " ".join(a + b + "word" for a in "bcdfghjklm" for b in "aeiou")

@@ -8067,6 +8067,8 @@ def link_words(root, row, items, ids, why=""):
         orchestrator_log.signal('raw-words', id=row['id'], messages=len(ids), written=bool(path) and not missing)
     if not why and not row.get("no_words") and (close := raw_words.near(row, items, ids)):
         print("\n".join([f"{row['id']}: near and not linked; add what belongs to it with obligations.py words {row['id']} --words <id>:"] + ["  " + c for c in close]), file=sys.stderr)
+    elif items and not (ids or why or row.get("no_words")) and row.get("source") in raw_words.BY_HAND and owner_kind(row.get("owner")) != "simon":  # other words, or another language: no shared word finds it
+        print(f"{row['id']}: no message of his is linked. Is it an ask of his? obligations.py words {row['id']} --words <id>, or --words \"none: <why>\"", file=sys.stderr)
 
 
 def main(argv):
