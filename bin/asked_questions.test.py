@@ -140,9 +140,10 @@ class Keeping(unittest.TestCase):
         self.said = [typed("drop the bar", T0 + 9 * DAY + 5)]
         self.assertEqual(aq.keep(self.root, now=T0 + 9 * DAY + 10)[:2], (0, 1))
         self.assertEqual(self.rows(), {name: "closed"})
-        self.replies = [reply(['"keep the bar" or "drop the bar"'], T0 + 10 * DAY)]
-        aq.keep(self.root, now=T0 + 10 * DAY + 5)
-        self.assertEqual(self.rows(), {name: "open"})
+        for days, state in ((10, "closed"), (17, "open")):  # answered: the old text put again within a week asks nothing new
+            self.replies = [reply(['"keep the bar" or "drop the bar"'], T0 + days * DAY)]
+            aq.keep(self.root, now=T0 + days * DAY + 5)
+            self.assertEqual(self.rows(), {name: state})
 
     def test_the_daily_lines_name_what_is_missing_from_the_newest_list(self):
         self.replies = [reply(['**#4100:** "turn it on" or "leave it off".', '"keep the bar" or "drop the bar"', '"big font" or "small font", and "red" or "dark blue"'])]
@@ -231,6 +232,149 @@ class Keeping(unittest.TestCase):
         items, _ = ob.collect(self.root, "", "")
         self.assertEqual([i["source"] for i in items], [aq.SOURCE])
         self.assertEqual(work_queue.open_work(str(self.root), prs=[], obligation_rows=items), [])
+
+
+class Sent(unittest.TestCase):
+    """28 Dec 2026: five questions without a pull request were put to him once and stood on no status he asked for."""
+    REPLY = """The garden plan is done.
+
+**Your part:** two choices.
+1. **Which hedge do we plant?**
+   - `beech` (my pick): green in summer, 40 plants.
+   - `holly`: green all year, twice the price.
+2. **When does the pond get its pump?**
+   - `pump now`: the fish stay.
+   - `pump in spring` (my pick): one trip less.
+
+Should I order the bench? Reply `bench yes`, or `no bench` to keep the lawn free. Say `paint blue`, and `call mason`.
+- `gravel` or `slabs`: the path to the shed.
+- **#4100:** `merge 4100` or `hold 4100`.
+"""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.root = Path(self.dir.name)
+        (self.root / ob.STORE).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / ob.STORE).write_text("")
+
+    def note(self, text, t=T0, listed=("4100",)):
+        return aq.note(self.root, "chat", text, t, listed)
+
+    def rows(self):
+        return {(r.get("replies") or r["reply_words"])[0]: r for r in ob.store_state(self.root)[0].values() if r.get("source") == aq.SOURCE}
+
+    def open(self):
+        return sorted(w for w, r in self.rows().items() if r["state"] == "open")
+
+    def say(self, text, t=T0 + 60, said=()):
+        return aq.settle(self.root, [typed(text, t)], lambda _: list(said))
+
+    def test_every_ask_of_a_sent_reply_is_written_down_whole(self):
+        self.note(self.REPLY)
+        rows = self.rows()
+        self.assertEqual({w: r["replies"] for w, r in rows.items()}, {
+            "beech": ["beech", "holly"], "pump now": ["pump now", "pump in spring"], "bench yes": ["bench yes", "no bench"],
+            "paint blue": ["paint blue"], "call mason": ["call mason"], "gravel": ["gravel", "slabs"]})
+        self.assertEqual((rows["beech"]["question"], rows["beech"]["pick"], rows["beech"]["effects"]),
+                         ("Which hedge do we plant?", "beech", {"beech": "green in summer, 40 plants", "holly": "green all year, twice the price"}))
+        self.assertEqual((rows["bench yes"]["question"], rows["bench yes"]["effects"]), ("Should I order the bench?", {"no bench": "to keep the lawn free"}))
+        self.assertEqual((rows["gravel"]["question"], rows["gravel"]["effects"]), ("the path to the shed", {}))
+        self.assertEqual({(r["owner"], r["ts"], r["source"]) for r in rows.values()}, {("simon", T0, "his-question")}, "a pr-question row would hold queue work")
+
+    def test_put_again_it_is_the_same_row_with_its_first_time_and_the_fuller_text(self):
+        self.note("**Your part:** reply `bench yes` if you want it.")
+        self.note(self.REPLY, T0 + 50)
+        count = len(ob.store_rows(self.root))
+        self.assertEqual((self.rows()["bench yes"]["ts"], self.rows()["bench yes"]["question"]), (T0, "Should I order the bench?"))
+        self.note("**Still open:** `bench yes` or `no bench`.", T0 + 90)
+        self.assertEqual(self.note(self.REPLY, T0 + 99), [])
+        self.assertEqual(len(ob.store_rows(self.root)), count, "a repeat that says nothing new writes nothing")
+
+    def test_a_word_that_holds_several_choices_is_one_ask(self):
+        self.note("1. **Which hedge?**\n   - `beech` (my pick): green in summer.\n   - `holly`: green all year.\n2. **When?**\n   - `in march`: after the frost.\n   - `in may`: later.\n\nReply `plant it, beech, in march` to start.")
+        row, = self.rows().values()
+        self.assertEqual((row["replies"], row["question"], row["effects"]["holly"]), (["plant it, beech, in march"], "Which hedge? When?", "green all year"))
+
+    def test_words_that_only_mention_a_choice_ask_nothing(self):
+        for text in ("I noted `bench yes`.", "Run `git status` or reply later.", "```\nReply `bench yes` or `no bench`.\n```", "The `bench` is green.", "Still open: `wait`.",
+                     "**1. Needs you: 1**\n\n| PR | Your words and the answers | What you reply |\n|---|---|---|\n| No PR, asked 28 Dec 10:00 | - | **Order the bench?**<br>‘bench yes’ |\n\n"
+                     "**Still waiting for your answer:**\n1. Order the bench? Reply `bench yes` or `no bench`"):
+            self.assertEqual(self.note(text), [], text)
+
+    def test_his_words_close_it_and_an_unclear_message_leaves_it_open(self):
+        copy = "Which hedge do we plant?\n- beech (my pick): green in summer, 40 plants.\n- holly: green all year, twice the price."
+        paste = lambda text: f'<pasted_content id="a1">\n{copy} {text}\n</pasted_content id="a1">'  # noqa: E731
+        for text in ("beech, and make it quick", "all your picks", "1 beech\n2 pump now", paste("The cheaper one is fine, plant that.")):
+            with self.subTest(text):
+                self.setUp()
+                self.note(self.REPLY)
+                self.say(text, said=[self.REPLY])
+                self.assertNotIn("beech", self.open())
+        for text in ("should it be beech?", "don't take beech", "the garden is nice", paste("I need more context, what does it cost?"), paste("why?"), copy,
+                     "<hc from=\"t9\">beech</hc>", "READY: beech is planted", "1 what hedge? I don't know what that is\n2 pump now"):
+            with self.subTest(text):
+                self.setUp()
+                self.note(self.REPLY)
+                self.say(text, said=[self.REPLY])
+                self.assertIn("beech", self.open())
+        self.assertEqual(self.say("beech", T0 - 5), [], "typed before it was asked")
+
+    def test_his_free_words_behind_its_number_answer_it(self):
+        self.note("Your part:\n1. **The hedge:** `beech` or `holly`\n2. **The pond:** `pump now` or `pump in spring`")
+        self.say("1 the evergreen one please\n2 what pump? I don't know what you mean", said=["1. **The hedge:** `beech` or `holly`\n2. **The pond:** `pump now` or `pump in spring`"])
+        self.assertEqual(self.open(), ["pump now"])
+        self.assertIn("the evergreen one please", next(r for r in ob.store_rows(self.root) if r.get("t") == "close")["evidence"])
+
+    def test_an_answered_one_never_comes_back_and_one_with_another_choice_does(self):
+        self.note(self.REPLY)
+        self.say("beech")
+        self.note(self.REPLY, T0 + 500)
+        self.assertNotIn("beech", self.open())
+        with patch.object(aq, "read", lambda *_: ([], [reply(['"beech" or "holly"', '"pump now" or "pump in spring"'], T0 + 600)])), patch.object(ob, "pr_states", lambda *_a, **_k: {}):
+            aq.keep(self.root, now=T0 + 700)
+        self.assertNotIn("beech", self.open(), "nor by the daily read")
+        self.note("Which hedge then? Reply `beech` or `yew`.", T0 + 900)
+        self.assertIn(["beech", "yew"], [r["replies"] for r in ob.store_state(self.root)[0].values() if r["state"] == "open"])
+
+    def test_a_question_that_its_pull_requests_own_row_would_miss_is_kept(self):
+        self.note("**#4100: the swing**\n- Now: it hangs too low.\n- Reply: `swing up` or `drop swing`\n\n- Reply `merge 4100` or `hold 4100`.")
+        self.assertEqual([(r["replies"], r["prs"]) for r in self.rows().values()], [(["swing up", "drop swing"], ["4100"])])
+
+    def test_a_withdrawn_one_keeps_its_reason_until_it_is_put_again(self):
+        self.note(self.REPLY)
+        ob.store_add(self.root, dict(t="close", id=self.rows()["bench yes"]["id"], ts=T0 + 70, evidence="withdrawn: he sold the garden"))
+        self.note(self.REPLY, T0 + 60)
+        self.assertNotIn("bench yes", self.open(), "an older reply read later opens nothing")
+        self.note(self.REPLY, T0 + 80)
+        self.assertIn("bench yes", self.open())
+
+    def test_the_status_hides_one_that_he_answered_a_moment_ago_or_whose_pull_request_has_a_row(self):
+        self.note(self.REPLY + "\nReply `review 4300` or `skip 4300`.", listed=())
+        names = lambda *a: {r["replies"][0] for r in aq.open_rows(self.root, *a)}  # noqa: E731
+        self.assertLessEqual({"beech", "merge 4100", "review 4300"}, names())
+        self.assertEqual(names() - names([(T0 + 5, "beech please")], {"4100": ["merge 4100", "hold 4100"]}), {"beech", "merge 4100"})
+        self.assertEqual(names((), {"4100": ["swing up"]}), names(), "its row asks something else")
+        self.assertEqual(names([(T0 - 5, "beech please"), (T0 + 5, "is beech good?")]), names())
+
+    def test_the_orchestrators_chat_is_read_in_order_and_a_second_read_adds_nothing(self):
+        stamp = lambda n: f"2026-12-20T10:00:{n:02d}Z"  # noqa: E731
+        said = lambda n, text: dict(type="assistant", timestamp=stamp(n), message=dict(role="assistant", stop_reason="end_turn", content=[dict(type="text", text=text)]))  # noqa: E731
+        his = lambda n, text, **more: dict(type="user", timestamp=stamp(n), promptSource="typed", message=dict(role="user", content=text), **more)  # noqa: E731
+        chat = self.root / "chat.jsonl"
+        chat.write_text("".join(json.dumps(e) + "\n" for e in (
+            said(1, self.REPLY), his(2, "holly it is, plant holly"), his(3, "pump now", isMeta=True), said(4, "Planted.\n\nStill open: `beech` or `holly`, and `bench yes` or `no bench`."))))
+        for _ in range(2):
+            aq.catch_up(self.root, "chat", str(chat), ["4100"])
+            self.assertEqual(self.open(), ["bench yes", "call mason", "gravel", "paint blue", "pump now"])
+            self.assertEqual(len(ob.store_rows(self.root)), 7)
+
+    def test_only_the_top_orchestrators_reply_writes_a_question_down(self):
+        payload = dict(hook_event_name="Stop", session_id="s", cwd=str(self.root), last_assistant_message="Should I order the bench? Reply `bench yes` or `no bench`.")
+        for role, asked in (("worker", []), ("orchestrator", ["bench yes"])):
+            with patch.dict(os.environ, {"AGENT_ROLE": role, "AGENT_DELEGATED_WORKER": "0"}), patch.object(ob, "_root", lambda *_a, **_k: self.root):
+                ob.hook(payload)
+            self.assertEqual(self.open(), asked, role)
 
 
 if __name__ == "__main__":

@@ -985,7 +985,7 @@ answer he got and the later correction, as `pr_status.py` prints them. DON'T wri
 question in the reply is a `Q:` line of that run.
 **DO print the status as three tables, each open PR of his in exactly one** (Simon, 2026-12-24: "the 1st table is the ones that need
 tending to. The 2nd is the ones which are being worked on. And the 3rd" is the auto-merge list, "Just the merge order"):
-1. **Needs you**, `PR | Your words and the answers | What you reply`: he must answer, test or say merge or close now.
+1. **Needs you**, `PR | Your words and the answers | What you reply`: he must answer, test or say merge or close now, with a PR or without one.
 2. **Being worked on**, `PR | Your words and the answers | What is left | Ready about`: no question to him in it.
 3. **Merges by itself**, `PR | Your words and the answers | Still open | Merges about`: GitHub's queue first, then auto-merge, then his merge words, oldest first.
 
@@ -999,6 +999,15 @@ An answer over 1,500 characters says that it is cut. DON'T cut, summarise or sho
 **DO give every ask to him three things, in the row and in chat alike: a question a stranger understands, a link to what he should look at, and what each
 reply does** (Simon, 2026-12-24, on a row that said only "build it": "is there a decision required from me? ... give me the things to make the
 decision as well"). No real choice for him: decide it, say so, and leave the row out. A look or wording choice waits in table 2 until its picture exists.
+**DO keep every open question to him in table 1 until he answers it, also one that has no PR** (Simon, 2026-12-28: "the needs you section should not only
+have things which have PRs, but also things that need me"). `bin/asked_questions.py` writes each ask with reply words down when the top Orchestrator's reply
+is sent; its first time stays and a repeat only adds text. The row stands by effect, then the oldest first, says when he was asked and how many days ago,
+and names what is missing. The print ends by asking each one again, short and numbered.
+- His words close it: a reply word, "all your picks", or his decision behind its number or beside a copy of it. A message that only asks back leaves it open, and an answered
+  one stays away when a reply repeats it.
+- DO close one that his later order made pointless: `asked_questions.py show` gives the id, then `obligations.py close <id> --evidence "withdrawn: <why>"`.
+- "Don't merge #N yet" in your reply takes back your older ask to merge it. Ask again once it can merge.
+TEST: the Stop check refuses a status that leaves one out and names its reply word (`bin/asked_questions.test.py` Sent, `bin/pr_status.test.py` TableContent).
 **DON'T rebuild or edit the tables by hand:** the Stop check compares them with the last print and names each row left out, moved or rewritten, and in a
 table or list of your own each PR whose `You:` and answer lines are missing. A wrong row: say so in one line under the tables and repair its source. TEST: `bin/pr_status.test.py` TableContent.
 **DO read Ready to merge from live GitHub state plus a worker READY report or gate PASS at the current head**, beside
@@ -1021,7 +1030,7 @@ the open question and its `My pick` column there and in your own replies. Write 
 number and the question, then each reply word in backticks, `(rec)` behind your pick, a colon and what it does, and a link to the picture or preview.
 `pr_status.py` names each ask that lacks one of these, in its row too ("Missing here: ..."); one with nothing but a reply word of its own waits in table 2.
 `merge`, `close`, `hold`, `leave`, `changes` and `keep` explain themselves; a close says why. Put a PR that needs nothing from him under a heading
-that says "nothing needed yet". TEST: `Actionable (N)` equals the number of rows in table 1.
+that says "nothing needed yet". TEST: `Actionable (N)` equals the number of PR rows in table 1.
 A bare merge choice (`merge 12` / `hold 12`) is not shown while its PR has conflicts or your newest answer says not to merge yet: ask again once it can merge. Every other choice keeps its pick.
 
 **DO answer an explicit all-PR inventory request with every open PR authored by Simon in the current repo, plus PRs

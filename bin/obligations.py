@@ -5919,6 +5919,9 @@ def hook(payload):
             said = final_entry[1] if final_entry else ''
         try:
             capture_pr_question(_root(payload.get('cwd')), sid, said)
+            if sid and said and needs_driver(payload):
+                import asked_questions
+                asked_questions.note(_root(payload.get('cwd')), sid, said, _now())
         except (OSError, StoreContention):
             pass  # The native final is durable; the next prompt pass retries without blocking this turn.
         import reply_shape  # rules/communication.md § Answer first: his part first, then a TLDR
@@ -6127,6 +6130,12 @@ def prompt_context(payload):
     if ledger.exists():
         register(ledger.resolve())
     capture_prior_pr_question(root, payload)
+    try:
+        if sid and needs_driver(payload):
+            import asked_questions
+            asked_questions.catch_up(root, sid, str(payload.get("transcript_path") or ""))
+    except (OSError, ValueError, StoreContention):
+        pass  # the next prompt reads the same end of the chat again
     reconcile_replies(root, _ledger_text(root), payload)
     try:
         take_in(root, attempts=1)

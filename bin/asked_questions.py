@@ -16,6 +16,10 @@ An act only he can do is a row of the same list: a sign-in, an id or a key asked
 step of the closing block, or anywhere as `BLOCKED: needs Simon …`. It stays until he types the reply words given with it, or
 it is closed with the proof that he did it or "withdrawn: <why>". 24 Dec 2026: two such acts were asked once, in a chat he
 seldom opens, and fell off every later list.
+
+Since 28 Dec 2026 the top Orchestrator's reply is read when it is sent: note() writes each ask with reply words down at once, wherever
+it stands in the reply, with its question, what each reply does and our pick. catch_up() closes it on his words at his next message,
+and bin/pr_status.py prints every open one. That day five asks without a pull request were on no status he asked for.
 """
 import argparse
 import hashlib
@@ -23,6 +27,7 @@ import re
 import subprocess
 import sys
 import time
+from functools import lru_cache
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -118,6 +123,113 @@ def acts(replies):
     return out
 
 
+LEAD = re.compile(r"\s*(?:[-*•]|\d+[.)])\s+")
+ALL_PICKS = re.compile(r"\ball (?:of )?(?:your|my) picks\b", re.I)  # his answer to every open ask that has one
+JOINED = re.compile(r"(?:\bor\b|/)\W*(?:just\s+|say\s+|reply\s+)?\Z", re.I)
+NEXT_ASK = re.compile(r"(?:,|\band\b)\W*\Z|\b(?:reply|say)\b", re.I)
+SAYS_NOTHING = ("wait", "hold", "keep it", "leave it", "changes", "yes", "no", "ok", "done")  # alone it names no question
+DOES = re.compile(r"\A\**(?:\s*\(my pick[^)]*\))?\s*((?:to|until|if|when)\b[^`]{8,}?)(?:,?\s*(?:\bor\b|\band\b)?\W*)\Z", re.I)
+LABEL = re.compile(r"\A\W*(?:your part|still (?:open|waiting))\b[^:]{0,20}:\W*", re.I)
+SAID_IN = re.compile(r"\*\*(.+?)\*\*")
+
+
+def offers(text):
+    """Every ask with reply words in one reply: [dict(words, question, about, look, effects, pick, prs, effect)]. The words are read as
+    bin/pr_status.py reads them. "or" and "/" join the replies of one ask, and so do list items under one question."""
+    import pr_status as ps
+    asks, group, head, about, title = [], None, "", "", ""
+    for line in FENCE.sub("", text or "").splitlines():
+        tokens = [m for m in ps.REPLY_TOKEN.finditer(line) if not ps.CODE_WORD.search(m[1]) and len(m[1].split()) <= 8 and not ALL_PICKS.search(m[1])]
+        option = bool(tokens and re.match(r"\s*(?:[-*•]|\d+[.)])\s+\**`", line))
+        before = line[:tokens[0].start()] if tokens else line
+        if not tokens or ps.SETTLED.search(before) or not (option or ps.ASKS_HIM.search(line)):
+            if line.strip():
+                head, about, group = line, head, None
+                title = title if LEAD.match(line) else line
+            continue
+        parts, between = [[tokens[0]]], [line[a.end():b.start()] for a, b in zip(tokens, tokens[1:])]
+        item = LEAD.match(line)
+        for i, token in enumerate(tokens[1:]):
+            later = next((b for b in between[i:] if b.strip(" ,")), "")  # "`a`, `b` or `c`" is one ask, "`a`, `b` and `c`" are three
+            (parts[-1].append if JOINED.search(between[i] if between[i].strip(" ,") else later) or item and not NEXT_ASK.search(between[i]) else lambda t: parts.append([t]))(token)
+        lead = ps.plain_line(before if not option else head, 500)
+        for part in parts:
+            words = [m[1].strip() for m in part]
+            if all(ps.MERGE_WORD.match(w) and not re.search(r"\d{3}", w) for w in words):
+                continue  # "merge all five" stands for rows of the pull request table
+            effects = {w: re.sub(r"\s*\((?:my pick|rec\w*)[^)]*\)", "", t) for w, t in ps.ask_details(line, "", words)[1].items() if not re.match(r"I.?(?:d| would)\b", t)}
+            told = effects.get(words[-1], "")
+            if len(words) > 1 and set(effects) == {words[-1]} and JOINED.search(line[part[-2].end():part[-1].start()]):
+                effects = {}  # "- `a` or `b`: what it is about"
+            else:
+                told = ""
+            for m in part:
+                end = next((t.start() for t in tokens if t.start() > m.start()), len(line))
+                does = DOES.match(line[m.end():end])
+                if does:
+                    effects.setdefault(m[1].strip(), re.sub(r"\s*\(my pick[^)]*\)", "", re.sub(r"[.;,]\s*(?:say|reply)\W*\Z", "", ps.plain_line(does[1], 300), flags=re.I)).rstrip(" .,"))
+            pick = next((m[1].strip() for i, m in enumerate(part) if m[2] or "(my pick" in line[m.end():(part[i+1].start() if i+1 < len(part) else
+                         next((t.start() for t in tokens if t.start() > m.start()), len(line)))]), "")
+            if option and group and len(part) == 1:
+                ask = group  # the next choice under the same question
+                ask["words"] += [w for w in words if w not in ask["words"]]
+            else:
+                asked = [x for x in re.split(r"(?<=[.?!])\s+", lead) if x.endswith("?")]
+                own = re.sub(r"^\W*(?:your part|still (?:open|waiting)|reply)\b[^:]{0,30}:?\W*|\W*\b(?:just )?(?:reply|say)\W*\Z", "", ps.plain_line(before, 500), flags=re.I).strip(" :*-")
+                named = SAID_IN.search(before if not option else head)
+                ask_text = LABEL.sub("", ask_text) if (ask_text := option and told or " ".join(asked) or told or (lead if option else own)) else ""
+                refs = [n for w in words for n in re.findall(r"(?<![\w.])#?(\d{3,6})\b", w)] or PR.findall((named or [""])[0])
+                sole = next((some for some in (set(PR.findall(before)), set(PR.findall(title)) if item else ()) if some), ())
+                refs = refs or (sole if len(sole) == 1 else [])
+                if len(words) == 1 and plain(words[0]) in SAYS_NOTHING:
+                    continue
+                ask = dict(words=words, question=ask_text, about=ps.plain_line("" if option and LEAD.match(head) else title if item and not option else about if option or not own else head, 300), look="", effects={},
+                           pick="", prs=sorted(set(refs)), effect=None)
+                asks.append(ask)
+                group = ask if option and "?" in head or option and LEAD.match(head) and len(line) - len(line.lstrip()) > len(head) - len(head.lstrip()) else None
+            ask["effects"].update({w: t for w, t in effects.items() if w not in ask["effects"]})
+            ask["pick"] = ask["pick"] or pick
+            ask["look"] = ask["look"] or ps.ask_details(line, "", words)[0]
+            ask["effect"] = ask["effect"] or ps.effect_of(line)
+    return folded(asks)
+
+
+def folded(asks):
+    """One ask per subject: the same words said twice in a reply, and the choices that a longer reply word takes together
+    ("build it, blue, at night" holds the asks for the colour and for the time)."""
+    out = []
+    for ask in asks:
+        old = next((o for o in out if same(as_question(o), as_question(ask))), None)
+        if old:
+            fill(old, ask)
+        else:
+            out.append(ask)
+    whole = [a for a in out if any("," in w for w in a["words"])]
+    for ask in list(out):
+        into = next((a for a in whole if a is not ask and {p.strip() for w in a["words"] for p in w.split(",")} & set(ask["words"])), None)
+        if into:
+            into["effects"] = {**ask["effects"], **into["effects"]}
+            into["question"] = " ".join(filter(None, [into["question"], ask["question"]]))
+            out.remove(ask)
+    return out
+
+
+def as_question(ask):
+    return dict(words=[plain(w) for w in ask["words"]], prs=ask["prs"], text=ask["question"])
+
+
+def fill(old, new):
+    """The fullest text of an ask that was put more than once; True when something came in."""
+    before = dict(old)
+    for name in ("question", "about"):
+        if (("?" in new[name]), len(new[name])) > (("?" in old[name]), len(old[name])):
+            old[name] = new[name]
+    old["words"] = [*old["words"], *(w for w in new["words"] if plain(w) not in map(plain, old["words"]))]
+    old["effects"] = {**new["effects"], **old["effects"]}
+    old.update({k: old.get(k) or new.get(k) for k in ("look", "pick", "effect")}, prs=old["prs"] or new["prs"])
+    return old != before
+
+
 def same(a, b):
     """One question asked twice: a reply word of its own in common ("wait" is none), and no two different pull requests.
     One act asked twice: half of the shorter wording's words stand in the other."""
@@ -128,7 +240,10 @@ def same(a, b):
     if a.get("act"):
         x, y = ({w for w in plain(q["text"]).split() if len(w) > 2 and w not in SMALL} for q in (a, b))
         return x == y or len(x & y) >= max(3, min(len(x), len(y)) / 2)
-    return any(len(w.split()) > 1 for w in set(a["words"]) & set(b["words"])) or (
+    x, y = set(a["words"]), set(b["words"])
+    if (x <= y or y <= x) and any(len(w) > 3 and w not in SAYS_NOTHING for w in x & y):
+        return True  # "beech" or "holly", asked again
+    return any(len(w.split()) > 1 for w in x & y) or (
         set(a["words"]) == set(b["words"]) and (a["prs"] and b["prs"] or a["text"] == b["text"])) or False
 
 
@@ -212,8 +327,209 @@ def closed_since(question, stored, shut):
     return any(r["state"] in ENDED and same(of_row(r), question) and question["last"] <= shut.get(i, question["last"]) for i, r in stored.items())
 
 
+ASK_PARTS = ("question", "about", "look", "effects", "pick", "effect")
+ANSWER_HOLDS_S = 7 * DAY  # so long an answered question stays away when a reply repeats it
+HE_TYPED = "he typed "
+
+
+def answered_before(row, shut, words, now):
+    """His own words closed this row, and the ask offers nothing new. 28 Dec 2026: three answered ones stood in the status again."""
+    return bool(row["state"] in ENDED and str(shut.get("evidence", "")).startswith(HE_TYPED) and now - shut["ts"] < ANSWER_HOLDS_S
+                and set(map(plain, words)) <= set(row["reply_words"]))
+
+
+def closes(root):
+    import obligations
+    return {r["id"]: r for r in obligations.store_rows(root) if r.get("t") == "close" and r.get("id")}
+
+
+def note(root, sid, text, at, listed_prs=None, have=None):
+    """Write the asks of one sent reply down, each once: put again it keeps its first time and takes the fuller text. A withdrawn one opens
+    again when it is put again; one he answered does not. `listed_prs`: pull requests whose row in the status shows their asks already. `have`: the rows and closings already read."""
+    import obligations
+    import pr_status
+    try:
+        text = pr_status.split_glance_table(text or "")[1]  # the status repeats what is open, and asks nothing new
+    except ValueError:
+        pass
+    found = offers(text)
+    if not found:
+        return []
+    listed = []
+    if any(a["prs"] for a in found):
+        known = own_prs(root) if listed_prs is None else set(listed_prs)
+        seen = pr_status.asked_words(text)  # what its own row will ask; one that this reader does not find is kept here
+        listed = [a for a in found if a["prs"] and not set(a["prs"]) - known and all(n in seen and set(a["words"]) & set(seen[n][0]) for n in a["prs"])]
+    (stored, shut), out = have or (rows(root)[0], closes(root)), []
+    for ask in found:
+        twins = [r for r in stored.values() if same(of_row(r), as_question(ask))]
+        old = next((r for r in twins if r["state"] not in ENDED), None) or max(twins, key=lambda r: r["ts"], default=None)
+        if ask in listed and not (old and old["state"] not in ENDED):
+            continue  # the pull request's own row asks it
+        whole, first = dict(ask), at
+        if old and old["state"] not in ENDED:
+            whole = dict(words=old.get("replies") or old["reply_words"], prs=old["prs"], **{k: old.get(k) or ({} if k == "effects" else None if k == "effect" else "") for k in ASK_PARTS})
+            first = old["ts"]
+            if not fill(whole, ask):
+                continue
+        elif old:
+            if at <= shut.get(old["id"], {}).get("ts", 0) or answered_before(old, shut.get(old["id"], {}), ask["words"], at):
+                continue
+        words = [plain(w) for w in whole["words"]]
+        ident = old["id"] if old and (old["state"] not in ENDED or set(words) <= set(old["reply_words"])) else \
+            "q" + hashlib.sha256((" / ".join(sorted(words)) + " ".join(whole["prs"])).encode()).hexdigest()[:10]
+        row = dict(t="open", ts=first, id=ident, source=SOURCE, owner="simon", session=sid, pr="", prs=whole["prs"], reply_words=words, replies=whole["words"],
+                   item=(" / ".join(words) + ": " + (whole["question"] or whole["about"]))[:900], next=NEXT, **{k: whole[k] for k in ASK_PARTS})
+        obligations.store_add(root, row, blocking=False)
+        stored[ident] = {**row, "state": "open"}
+        out.append(ident)
+    return out
+
+
+def own_prs(root):
+    """The pull requests that have a row in his status, as the last read saw them."""
+    import json
+    import pr_status
+    try:
+        return {str(n) for n in json.loads(pr_status.facts_path(root).read_text())["snapshot"]["authored_open"]}
+    except (OSError, ValueError, KeyError, TypeError):
+        return set()
+
+
+ASKS_BACK = re.compile(r"\bcontext\b|\bexplain\b|\broot cause\b|\bsuggest an?\b|\bwhat do you\b|\bgive me\b|\btell me (?:what|why|how|more)\b|"
+                       r"\bdon.?t (?:know what|understand|get)\b", re.I)
+
+
+@lru_cache(maxsize=512)
+def his_own(text, said=()):  # said: a tuple; one message is held against every open ask
+    """What he wrote in a message, dictated text included, without what he copied from our replies; '' for an agent's message."""
+    import pr_status as ps
+    import typed_messages
+    text = re.sub(r"</?pasted_content\b[^>]*>", "\n", text or "")
+    if ps.AGENT_OPENING.match(text) or not typed_messages.own_text(text) or ps._reports_a_result(text):
+        return ""
+    return typed_messages.strip_echoes(typed_messages.own_text(text), list(said))
+
+
+def decides(own):
+    """He says something about it, and does not only ask back."""
+    import pr_status as ps
+    return bool(not ASKS_BACK.search(own) and re.search(r"[A-Za-z]{2,}", ps._statements(re.sub(r"(?<!\S)/[a-z][\w:-]+", " ", own))))
+
+
+def bound(question, message, said):
+    """His free words when they clearly belong to this ask: written beside a copy of it, or behind its number in our last numbered list."""
+    whole, own = plain(re.sub(r"</?pasted_content\b[^>]*>", " ", message["text"])), his_own(message["text"], said)
+    if not own:
+        return ""
+    if len(question["words"]) > 1 and all(f" {w} " in f" {whole} " for w in question["words"]):
+        if not said:  # our replies are not at hand to tell his words from the copy: only what follows the last reply word is his
+            flat = " ".join(message["text"].split())
+            ends = [m.end() for w in question["words"] for m in re.finditer(re.escape(w), re.sub(r"</?pasted_content\b[^>]*>", lambda t: " " * len(t[0]), flat), re.I)]
+            own = re.sub(r"\A\W*(?:\([^)]*\)\W*)+", "", re.sub(r"</?pasted_content\b[^>]*>", " ", flat[max(ends):])).strip() if ends else ""
+            return own if decides(own) else ""
+        lines = [l for l in own.splitlines() if not re.match(r"\s*[-*•]\s", l)]
+        last = max(question["words"], key=lambda w: plain(own).rfind(w))
+        beside = [re.split(re.escape(last), l, flags=re.I)[-1] if last in plain(l) else l for l in
+                  (lines + [l for l in own.splitlines() if l not in lines and last in plain(l)])]
+        beside = " ".join(re.sub(r"\A\s*(?:\([^)]*\)\s*)+", "", x).strip() for x in beside).strip(" .")
+        return beside if decides(beside) else ""
+    for reply in reversed(list(said)):
+        steps = {m[1]: plain(m[2]) for m in re.finditer(r"(?ms)^\s*(\d{1,2})[.)]\s+(.+?)(?=^\s*(?:\d{1,2}[.)]\s|$)|\Z)", reply)}
+        if steps:
+            mine = [n for n, line in steps.items() if any(f" {w} " in f" {line} " for w in question["words"])]
+            words = re.search(rf"(?m)^\s*{mine[0]}[.):]?\s+(\S.*)$", own) if len(mine) == 1 else None
+            return words[1].strip() if words and re.search(r"(?m)^\s*1[.):]?\s+\S", own) and decides(words[1]) else ""
+    return ""
+
+
+def settled(question, message, others=(), said=()):
+    """His words in this message that answer the question, or ''."""
+    if message["t"] <= question["first"]:
+        return ""
+    said = tuple(said)
+    text = his_own(message["text"], said)
+    if text and answer(question, [dict(message, text=text)], others):
+        return text
+    first = re.sub(r"\A(?:ok|okay|yes) | (?:please|then|it is)\Z", "", plain(re.split(r"[,.!\n]", text.strip(), maxsplit=1)[0]))
+    if "?" not in text and first in question["words"] and not any(first in o["words"] for o in others if o["words"] != question["words"]):
+        return text  # "beech, and make it quick"
+    if text and question.get("pick") and ALL_PICKS.search(text) and "?" not in text:
+        return text
+    return bound(question, message, said)
+
+
+def settle(root, messages, said=None, have=None):
+    """Close each open question that one of his messages answers, with his words as the proof. `said(t)`: our replies before that time."""
+    import obligations
+    import pr_status
+    known, shut = have or (rows(root)[0], {})
+    stored, done = {i: r for i, r in known.items() if r["state"] not in ENDED}, []
+    for m in sorted(messages, key=lambda m: m["t"]):
+        others = [of_row(r) for r in stored.values()]
+        for i, r in list(stored.items()):
+            q = next(o for o, k in zip(others, stored) if k == i)
+            words = settled(q, m, others, said(m["t"]) if said else ())
+            if words:
+                shut[i] = dict(t="close", ts=m["t"], id=i, evidence=f"{HE_TYPED}in chat {m['sid'][:8]} at " + time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(m["t"]))
+                                                 + ': "' + pr_status.his_text(words)[:300] + '"')
+                obligations.store_add(root, shut[i], blocking=False)
+                known[i] = {**r, "state": "closed"}
+                done.append(i)
+        stored = {i: r for i, r in stored.items() if i not in done}
+    return done
+
+
+TAIL_BYTES = 4 * 1024 * 1024
+
+
+def catch_up(root, sid, path, listed_prs=None, limit=TAIL_BYTES):
+    """The end of the Orchestrator's own chat in order: each reply noted, each message of his read as an answer. A second read adds nothing."""
+    import json
+    import obligations
+    import typed_messages
+    entries = []
+    for raw in obligations.native_tail(path, limit) if path and Path(path).is_file() else ():
+        try:
+            e = json.loads(raw)
+        except ValueError:
+            continue
+        at = obligations._local(e.get("timestamp") or "") if isinstance(e, dict) else None
+        if not at or e.get("isSidechain") or e.get("isMeta") or e.get("isCompactSummary"):
+            continue
+        message, kind, extra = e.get("message") or {}, e.get("type"), e.get("attachment") or {}
+        if kind == "assistant" and message.get("stop_reason") == "end_turn":
+            entries.append((at, "reply", typed_messages.part_text(message.get("content"))))
+        elif kind == "user" and typed_messages.typed_origin(e):
+            content = message.get("content")
+            entries.append((at, "his", content if isinstance(content, str) else typed_messages.part_text(content)))
+        elif kind == "attachment" and extra.get("type") == "queued_command" and extra.get("commandMode") != "task-notification" and \
+                (extra.get("origin") or {}).get("kind") not in ("task-notification", "peer"):
+            entries.append((at, "his", typed_messages._content_text(extra.get("prompt") or "")))
+    entries.sort(key=lambda e: e[0])
+    replies = [(at, text) for at, kind, text in entries if kind == "reply"]
+    listed_prs, have = own_prs(root) if listed_prs is None else listed_prs, (rows(root)[0], closes(root))  # read once: the store is large
+    before = lambda t: tuple([text for at, text in replies if at < t][-20:])  # noqa: E731
+    for at, kind, text in entries:
+        if kind == "reply":
+            note(root, sid, text, at, listed_prs, have)
+        elif text.strip():
+            settle(root, [dict(t=at, sid=sid, text=text)], before, have)
+
+
+def open_rows(root, typed=(), asked_there=None):
+    """What still waits for him, for the status: every open question and act of the store, but one that its pull request's own row asks:
+    `asked_there` holds the reply words of each such row by number. `typed` are his newest messages [(time, text)], so that one he answered a moment ago is not asked again."""
+    import obligations
+    there = {n: set(map(plain, words)) for n, words in (asked_there or {}).items()}
+    left = [r for r in obligations.ours(rows(root)[0].values()) if r["state"] in ("open", "blocked")
+            and not (r["prs"] and all(there.get(n, set()) & set(r["reply_words"]) for n in r["prs"]))]
+    all_of_them = [of_row(r) for r in left]
+    return [r for r, q in zip(left, all_of_them) if not any(settled(q, dict(t=at, text=text, sid=""), all_of_them) for at, text in typed)]
+
+
 def of_row(row):
-    return dict(words=row["reply_words"], prs=row["prs"], text=row["item"].partition(": ")[2], first=row["ts"], act=row.get("act", False))
+    return dict(words=row["reply_words"], prs=row["prs"], text=row["item"].partition(": ")[2], first=row["ts"], act=row.get("act", False), pick=row.get("pick", ""))
 
 
 def keep(root, days=3, now=None, since=0):
@@ -227,7 +543,7 @@ def keep(root, days=3, now=None, since=0):
     reports = [dict(t=r["ts"], sid=r.get("session") or "", text=r.get("report") or r.get("item") or "", kind="report")
                for r in obligations.ours(obligations.store_rows(root)) if r.get("t") == "open" and r.get("source") == "handoff"]
     alone = alone + acts(replies + reports)
-    stored, shut = rows(root)
+    (stored, shut), ends = rows(root), closes(root)
     mine = {i: of_row(r) for i, r in stored.items() if r["state"] not in ENDED}
     asked = alone + list(mine.values())
     states = obligations.pr_states(root, sorted({n for q in asked + bundled for n in q["prs"]}))
@@ -236,6 +552,8 @@ def keep(root, days=3, now=None, since=0):
     for q in alone:
         old = next((r for r in stored.values() if same(of_row(r), q)), None)
         if q["last"] < since or old and (old["state"] not in ENDED or q["last"] <= shut.get(old["id"], now)):
+            continue
+        if old and answered_before(old, ends.get(old["id"], {}), q["words"], q["last"]):
             continue
         if over(q if not old else {**q, "first": shut[old["id"]]}):
             continue
@@ -251,7 +569,7 @@ def keep(root, days=3, now=None, since=0):
         if r["state"] in ("open", "blocked"):
             done = over(mine[r["id"]])
             if done:
-                proof = done if isinstance(done, str) else (f"he typed his answer in chat {done['sid'][:8]} at "
+                proof = done if isinstance(done, str) else (f"{HE_TYPED}his answer in chat {done['sid'][:8]} at "
                                                             + time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(done["t"])))
                 obligations.store_add(root, dict(t="close", ts=now, id=r["id"], evidence=proof))
                 closed += 1
