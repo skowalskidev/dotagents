@@ -1463,7 +1463,7 @@ def test_a_typed_hold_always_wins_and_agent_text_orders_nothing(dl):
         check(pending() == [], "a bare hold left this session's order open")
         for text, want in ((f"merge #2661 but don't merge #2706 yet", ["2706"]), ("don't merge David's PRs, #2706 is mine", []),
                            (f"why don't you merge #2706", []), ("don't merge anything except #2706", []),
-                           ("don't merge https://github.com/other/repo/pull/2706", []), ("you didn't message sam after merging #2706", []),
+                           ("don't merge https://github.com/other/repo/pull/2706", ["2706"]), ("you didn't message sam after merging #2706", []),
                            ("don't merge yet, " + "x" * dl.TYPED_HOLD_CHARS + " #2706", [])):
             check([n for n, _ in dl.typed_holds(root, text)] == want, "wrong typed hold: " + text[:60])
     t = dl._typed()
@@ -3113,6 +3113,35 @@ def test_a_stop_holds_the_merge_the_agent_said_it_is_doing(dl):
         check(all(dl.his_stop([root], "example/tooling", n) for n in ("7", "731")), "the announced merge or his order was left free")
 
 
+def test_a_hold_that_links_another_repository_holds_it_there(dl):
+    """29 Dec 2026: "don't merge <link>" typed in one project was dropped when the link was another repository's."""
+    from unittest.mock import patch
+    import obligations
+    import merge_record
+    link = "https://github.com/example/other/pull/731"
+    with stop_chat(dl) as (root, say, live, asked, told):
+        say("merge #731")
+        say("don't merge " + link)
+        check(dl.his_stop([root], "example/other", "731"), "a hold with a link held nothing in the repository it links")
+        check(not dl.his_stop([root], "example/tooling", "731"), "a link to another repository held this project's number")
+        check(live() == ["731"], f"a hold on another repository ended this project's order: {live()}")
+        check("731" not in dl.relay_wants(dl.replay(root)) or dl.relay_wants(dl.replay(root))["731"][0] != "hold",
+              "another repository's hold would draft this project's pull request")
+        vetoes = dl.numbered_vetoes({"event_id": "scope", "message": "hold " + link}, root)
+        check([(v["target"], v.get("repo"), v.get("elsewhere")) for v in vetoes] == [("731", "example/other", True)],
+              f"a standing source lost the hold with a link: {vetoes}")
+        with tempfile.TemporaryDirectory() as away, patch.object(obligations, "product_inventories",
+                return_value=[dict(root=str(root), repo="example/tooling", windows=[])]):
+            (Path(away) / ".context").mkdir()
+            said = merge_record.his_stop("example/other", "731", away)
+            check("pull/731" in said, f"a hold typed in another project did not reach the merge: {said!r}")
+            check(not merge_record.his_stop("example/third", "731", away), "it held a third repository's number")
+    with stop_chat(dl) as (root, say, live, asked, told):
+        say("don't merge " + link + " before i tell you")
+        say("merge " + link)
+        check(not dl.his_stop([root], "example/other", "731"), "a later order for the link did not end the hold")
+
+
 def main() -> int:
     env = setup()
     sys.path.insert(0, str(ROOT / "bin"))
@@ -3404,6 +3433,7 @@ def main() -> int:
     test_it_with_no_pr_binds_only_to_the_one_merge_just_asked(dl)
     test_a_stop_word_that_names_nothing_holds_without_a_question(dl)
     test_every_standing_hold_of_his_stops_the_merge(dl)
+    test_a_hold_that_links_another_repository_holds_it_there(dl)
     test_a_stop_holds_the_merge_the_agent_said_it_is_doing(dl)
     standing_cases(dl)
     standing_relay_cases(dl)

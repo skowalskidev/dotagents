@@ -535,8 +535,11 @@ def his_stop(repo, pr, cwd):
     the folder and the followed project, asks no model and no network; a passed check does not merge over it."""
     import decision_ledger
     try:
+        import obligations
         roots, folders = _ledgers(repo, cwd)
-        hold = decision_ledger.his_stop(roots, repo, pr)
+        beside = list(dict.fromkeys(decision_ledger.checkout_of(d["root"]) for d in obligations.product_inventories(path().parent)
+                                    if os.path.isdir(d["root"])))  # a hold that links this repository may be typed in any project
+        hold = decision_ledger.his_stop(roots, repo, pr, beside)
         waiting = "" if hold else next(filter(None, map(decision_ledger.stop_waiting, folders)), "")
     except (Exception, SystemExit):  # a ledger that cannot be read holds no order either
         return ""

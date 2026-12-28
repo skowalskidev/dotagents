@@ -302,14 +302,14 @@ def numbered_vetoes(event, root):
         if not re.fullmatch(r'(?:\s|,|\band\b)*',remainder,re.I):
             continue
         for hit in re.finditer(token,targets,re.I):
+            where = {}  # a link to another repository holds it there
             if hit[1]:
                 import monitoring_only
-                if monitoring_only.origin_slug(root).lower()!=hit[1].lower():
-                    continue
+                where = {'repo':hit[1].lower(),**({} if monitoring_only.origin_slug(root).lower()==hit[1].lower() else {'elsewhere':True})}
             action='cancel' if match[1].lower()=='cancel' else 'hold'
             ident=f"v-{event['event_id']}-{index}-{hit[2]}"
             rows.append(dict(t='decision',id=ident,action=action,kind='native-veto',
-                             target=hit[2],target_text='',quote=clause,ordinal=index))
+                             target=hit[2],target_text='',quote=clause,ordinal=index,**where))
     return rows
 
 
@@ -1228,7 +1228,7 @@ def policy_states(root, repo):
                     policies.append((path,e))
                 elif kind=='standing-surfaced':
                     shown.append(e)
-                elif kind=='decision' and e.get('action') in ('hold','cancel') and re.fullmatch(r'[1-9]\d*',str(e.get('target',''))):
+                elif kind=='decision' and not e.get('elsewhere') and e.get('action') in ('hold','cancel') and re.fullmatch(r'[1-9]\d*',str(e.get('target',''))):
                     if e['id'] in corrections:
                         e = corrected_hold(path,e,corrections[e['id']]) or e
                         if not e['target']:
@@ -1369,7 +1369,7 @@ def relay_wants(state: dict, stamp=None) -> dict:
     stamp = stamp or dt.datetime.now()
     rows: dict = {}
     for d in state.values():
-        if d.get("pr") and d.get("kind") != "standing" and d["action"] in ACTIONS:
+        if d.get("pr") and d.get("kind") != "standing" and d["action"] in ACTIONS and not d.get("elsewhere"):
             rows.setdefault(str(d["pr"]), []).append(d)
     wants = {}
     for pr, all_ in rows.items():
@@ -2171,11 +2171,14 @@ def hold_over(hold) -> bool:
     return bool(end and _instant(now()).timestamp() > end)
 
 
-def his_stop(roots: list, repo: str, number: str) -> dict | None:
+def his_stop(roots: list, repo: str, number: str, beside=()) -> dict | None:
     """The row of the hold of his that stands on this pull request, None for none. His newest word per pull request decides,
-    across the ledgers of `roots`: a hold or cancel that names it, or one on every merge, against a later merge order for it."""
+    across the ledgers of `roots`: a hold or cancel that names it, or one on every merge, against a later merge order for it.
+    `beside` are other projects' ledgers: only a row that links this repository speaks here."""
     first = dt.datetime.min.replace(tzinfo=dt.timezone.utc)
     ledgers = [[(root, d) for d in replay(root).values()] for root in roots]
+    ledgers += [[(root, d) for d in replay(root).values() if d.get("pr") and str(d.get("repo") or "").casefold() == repo.casefold()]
+                for root in beside if root not in roots]
     rows = list(heapq.merge(*ledgers, key=lambda pair: _instant(str(pair[1].get("ts") or "")) or first))
     names = {number, *(old for _, d in rows if d.get("pr") == number for old in d.get("carried_from", []))} if number else set()
     held, origins = None, {}
@@ -2214,15 +2217,11 @@ def typed_holds(root: Path, prompt: str) -> list:
     """[(PR, sentence)] for every merge hold he typed, with no model step. A hold that names no PR takes the PRs its
     own message names (22 Dec 2026: "... so that i see the video for <#2706 link> and don't merge before i tell you"
     was logged without 2706, so the order stayed open); "" when a plain "don't merge before i tell you" names none."""
-    import monitoring_only
     typed, found = _typed(), []
     if len(prompt) > TYPED_HOLD_CHARS or not typed.HOLD_MERGE_RE.search(prompt.translate(typed.APOSTROPHES)):
         return []
-    slug = monitoring_only.origin_slug(root).lower()
     def named(text):
-        return [n for n in dict.fromkeys(_HOLD_PR.findall(text))
-                if slug in {s.lower() for s in re.findall(r"github\.com/([\w.-]+/[\w.-]+)/pull/" + n + r"\b", text)} or
-                not re.search(r"/pull/" + n + r"\b", text)]
+        return list(dict.fromkeys(_HOLD_PR.findall(text)))
     ordered = {n for n, _, _ in explicit_orders(prompt)}
     for clause in directive_clauses(prompt.translate(typed.APOSTROPHES)):
         if (not typed.HOLD_MERGE_RE.search(clause) or not any(typed.holds(clause, n) for n in named(clause) or ["0"])
@@ -3421,10 +3420,11 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False) -
         if not program and stop_word(prompt):
             apply_stop(root, session, prompt, reply, mark=mark)
         for n, sentence in typed_holds(root, prompt):
-            append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": payload.get("session_id", ""),
-                          "action": "hold", "kind": "typed-hold", "target": n, "target_text": "" if n else sentence[:300], **mark,
-                          "exclude": [], "condition": "until the developer says so", "quote": sentence[:300],
-                          "supersedes": [], "open_before": [], "head": ""})
+            for where in link_repos(root, n, sentence, prompt) if n else [{}]:
+                append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": payload.get("session_id", ""),
+                              "action": "hold", "kind": "typed-hold", "target": n, "target_text": "" if n else sentence[:300], **where, **mark,
+                              "exclude": [], "condition": "until the developer says so", "quote": sentence[:300],
+                              "supersedes": [], "open_before": [], "head": ""})
         if not program:  # no program's probe is put to him as a question
             refuse(root, payload.get("session_id", ""), unproven, prompt)
         else:
@@ -3490,10 +3490,11 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False) -
     for n, sentence in held:
         mine = [d["id"] for d in replay(root).values() if d["status"] in ("pending", "queued") and d["action"] == "merge"
                 and d.get("kind") != "standing" and d.get("session") == payload.get("session_id", "")]
-        append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": payload.get("session_id", ""),
-                      "action": "hold", "kind": "typed-hold", "target": n, **typed_target(n, sentence),
-                      "exclude": [], "condition": "until the developer says so", "quote": sentence[:300],
-                      "supersedes": [] if n else mine, "open_before": [p["number"] for p in prs], "head": ""})
+        for where in link_repos(root, n, sentence, prompt) if n else [{}]:
+            append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": payload.get("session_id", ""),
+                          "action": "hold", "kind": "typed-hold", "target": n, **typed_target(n, sentence), **where,
+                          "exclude": [], "condition": "until the developer says so", "quote": sentence[:300],
+                          "supersedes": [] if n else mine, "open_before": [p["number"] for p in prs], "head": ""})
     state = replay(root)
     unbound = any(d["status"] == "pending" and d["action"] == "merge" and not d["pr"] for d in state.values())
     if not prompt or not (DECISION_WORDS.search(prompt) or unbound):  # a clarification follows an unbound order
@@ -3658,7 +3659,7 @@ def hold_scope(root, prompt, quote, context=None, *, proposed=""):
     if _GLOBAL_PAUSE.fullmatch(clause) or STOP_ALL.fullmatch(clause):
         return '', ''
     explicit = numbered_vetoes({'event_id':'scope','message':clause}, root)
-    numbers = {item['target'] for item in explicit}
+    numbers = {item['target'] for item in explicit if not item.get('elsewhere')}
     if len(numbers)==1 or proposed in numbers:
         return (proposed if proposed in numbers else numbers.pop()), ''
     named = re.fullmatch(r"(?:please )?(?:hold|cancel|do not merge|don't merge|pause) (?:PR #?|#)([1-9]\d*)"
@@ -4646,7 +4647,7 @@ def policy_native_control(payload, root, slug, number, state, pr=None, cache=Non
                 if decision_ledger.standing_clause(clause):
                     continue
                 matched = {**event,'matched_clause':clause}
-                vetoes = decision_ledger.numbered_vetoes({**event,'message':clause},root)
+                vetoes = [v for v in decision_ledger.numbered_vetoes({**event,'message':clause},root) if not v.get('elsewhere')]
                 if vetoes:
                     if (any(row['target']==number for row in vetoes)
                             and human_record.verify_standing_event(event,root,allow_first=True)):
