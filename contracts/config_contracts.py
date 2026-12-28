@@ -494,6 +494,7 @@ CONTRACTS: dict[str, dict] = {
             "`on` shares a folder only when compare finds every open row the same, else it leaves everything as it was; `clear` deletes the old files and archives only after each of their lines was found in the database; `off` writes this machine's lines that still count back into its files.",
             "Off for every folder that is not named in the private file `shared`; a line with a password or key is never sent.",
             "An order of the human keeps its signature and counts only on the machine that heard him.",
+            "`on` and the nightly job also copy the receipts of a merge (bin/merge_record.py send) and say aloud when one is missing in the database.",
         ],
     },
     "bin/config_feed.py": {
@@ -5135,6 +5136,8 @@ CONTRACTS: dict[str, dict] = {
             "of the config lead that is due at once; the merge, once GitHub shows it, closes that open row and is its reason.",
             "With or without a PASS here it reads the other machines' records at once, 5 s at most, none at rest on his order; the newest result "
             "wins, a machine that gave no answer is named, also when the PASS lets the merge through, and proves nothing.",
+            "What the config database holds of other machines is read beside them with the whole 5 s and judged after the files: it can hold a merge the files let "
+            "through and lets through none they hold, over 400 records made by chance. No answer from it is named, and no fault in reading it is a crash.",
             "One deadline of 10 s covers every pull request and machine of the command, and what has no limit of its own is cut off at 12 s: the "
             "answer is always a decision, with a merge-record-late row where a machine gave none in time.",
             "Reads `ssh`, `hc run`, `hc exec`, `bash -c`, `-Ro/n` and a GraphQL query file like the command itself; a `$` in the "
@@ -5149,7 +5152,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "What was checked and what was left open on purpose stand in one place, so nobody has to remember either.",
         "purpose": "The one owner of state/landing-gates.jsonl: rows per pull request and exact commit from bin/pr-landing-gate.py "
                    "(missing rows by name, both readers' verdicts, what his order waived) and hooks/intent-ledger.sh gate (tier, stages); "
-                   "the judgement a merge and the daily count read; `show`, `waive` and `take`.",
+                   "the judgement a merge and the daily count read; `show`, `waive`, `take` and `send`, which copies the lines to the config database.",
         "criteria": [
             "The newest landing-gate run on the commit has to pass, and an open stage result beside it stays open; no stage row replaces "
             "that run or hides its FAIL, and a plain N/A takes nothing away. A waiver covers only the row texts it names, at its own commit.",
@@ -5165,6 +5168,10 @@ CONTRACTS: dict[str, dict] = {
             "decide; roles that cannot be read write no waiver, and neither does a terminal id whose live session is another one or cannot be read.",
             "`take` copies PASS and FAIL rows of that commit from a worker's machine over `hc file read`; a machine at rest on his "
             "order or ruled out is not contacted, and the text says so.",
+            "Every line stands in the file, whatever the database says. For a shared folder a check also sends it to the database of the repository's profile before "
+            "it ends (3 s at most); one that is not there is named on stderr and goes out with the next check or the nightly `send`, each line once.",
+            "A line that was cut off, looks like a key, names other work or names no repository never leaves and is counted aloud; where a folder and the address "
+            "of its repository belong to two profiles nothing leaves (bin/record_sync.test.py test_state_1 to 12).",
             "bin/ask_audit.py counts merges by this record from the push that brought it, by what stood there when they merged, and "
             "names the ones without it; earlier merges keep their count (bin/ask_audit.test.py).",
         ],

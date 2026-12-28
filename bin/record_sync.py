@@ -738,7 +738,7 @@ def _run(root, profile, started, marks, archives):
     return out
 
 
-def _send(waits, store, profile, name, hook):
+def _send(waits, store, profile, name, hook, limit_s=db.ANSWER_S):
     """(how many were new, the lines the database has now, "" or why some were refused)."""
     here = staying(waits, profile)
     going = [line for line in dict.fromkeys(waits) if row_of(line) and line not in here]
@@ -746,7 +746,7 @@ def _send(waits, store, profile, name, hook):
 
     def add(some):
         rows = json.dumps([dict(id=made(line), line=line) for line in some], ensure_ascii=False)
-        return db.query(profile, hook, f"select to_json(config.record_add({db.literal(name)}, {db.literal(store)}, {db.literal(me())}, {db.literal(rows)}::jsonb));")
+        return db.query(profile, hook, f"select to_json(config.record_add({db.literal(name)}, {db.literal(store)}, {db.literal(me())}, {db.literal(rows)}::jsonb));", limit_s)
     for at in range(0, len(going), BATCH):
         some = going[at:at + BATCH]
         try:
@@ -807,10 +807,11 @@ def lay(root):
 
 
 def switch_on(root):
-    """0 when the record stands in the database and the files are emptied, else 1 and everything is as before."""
+    """0 when the record stands in the database and the files are emptied, else 1 and everything is as before. The receipts of a merge are copied there last."""
+    import merge_record
     profile, name = known(str(root))
     if is_shared(root) and not trying(root).exists():  # it is on: its files are empty, so there is nothing to compare them with
-        return main(["run", root]) or main(["check", root])
+        return main(["run", root]) or main(["check", root]) or merge_record.send_folder(root)
     one_folder(notes(profile, name), str(Path(root).resolve()))
     for store in STORES:
         path_of(root, store).parent.mkdir(parents=True, exist_ok=True)
@@ -840,7 +841,7 @@ def switch_on(root):
                 share(root, False)
                 print("off again: this folder works from its own files, as before", file=sys.stderr)
             trying(root).unlink(missing_ok=True)
-    return main(["run", root]) or main(["check", root]) if good else 1
+    return main(["run", root]) or main(["check", root]) or merge_record.send_folder(root) if good else 1
 
 
 def old_file(root, store):
@@ -980,13 +981,16 @@ def same(root):
 
 def nightly():
     """Each shared folder sends what waits and is compared with the database, for the nightly log."""
+    import merge_record
     said = []
     for root in shared():
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             code = main(["run", root]) or main(["check", root])
         waits = "nothing waits here" if not code else "NOT SENT: " + " ".join(out.getvalue().split())[-200:]
-        said.append(f"{Path(root).name} {waits}" + ("" if code else ", " + same(root)))
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as late:
+            merge_record.send_folder(root)
+        said.append(f"{Path(root).name} {waits}" + ("" if code else ", " + same(root)) + (", " + " ".join(late.getvalue().split())[:300] if late.getvalue() else ""))
     return "; ".join(said) or "no folder is shared"
 
 

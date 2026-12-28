@@ -9,6 +9,7 @@ import importlib.util
 import io
 import json
 import os
+import random
 import subprocess
 import sys
 import tempfile
@@ -82,6 +83,41 @@ class Case(unittest.TestCase):
             except SystemExit as stop:
                 rc = stop.code
         return rc, out.getvalue() + err.getvalue()
+
+
+class TheDatabaseOnlyHolds(Case):
+    def test_whatever_it_holds_no_merge_passes_that_the_files_hold(self):
+        """400 records made by chance, each judged with and without what the database says of other machines."""
+        dice, texts, passed, held_by_it = random.Random(28), ["Money: missing", "Screenshots: missing", "Review: open blocking result", "Stages: Failed: x"], 0, 0
+
+        def row(n, foreign=False):
+            kind = dice.choice(["PASS", "FAIL", "FAIL"] if foreign else ["PASS", "PASS", "FAIL", "WAIVED", "N/A"])
+            rows = [] if kind == "PASS" else dice.sample(texts, dice.randint(1, 2))
+            marked = {"red": dice.sample(rows, dice.randint(0, len(rows))), "seen": dice.sample(rows, dice.randint(0, len(rows))), "no_agent": []} if dice.random() < .6 else {}
+            return {"at": f"2026-12-25T0{dice.randint(1, 9)}:00:00Z", "repo": REPO, "pr": 7, "head": H, "source": dice.choice(["gate", "gate", "stages"]), "result": kind, "rows": rows,
+                    **marked, **({"branch": "feat", "tier": dice.choice(["light", "standard"])} if dice.random() < .5 else {}),
+                    **({"waiver": {"by": "orchestrator"}} if kind == "WAIVED" else {}), **({"from": "far"} if foreign else {})}
+        file = self.dir / "landing-gates.jsonl"
+        with patch.object(mr, "elsewhere", side_effect=lambda *_: {}), patch.object(mr, "leave_note"), patch.object(mr, "leave_held"), \
+                patch.object(mr, "his_order") as order, patch.object(mr, "changed_files") as files, patch.object(mr, "in_database") as there:
+            for n in range(400):
+                file.write_text("".join(json.dumps(row(n)) + "\n" for _ in range(dice.randint(0, 3))))
+                order.return_value = mr.SimpleNamespace(id=dice.choice(["", "", "o7"]), waits="", doubt="")
+                files.return_value = dice.choice([["docs/a.md"], ["billing/charge.py"], None])
+                there.return_value = {}, {}
+                alone = self.held()
+                there.return_value = {REPO: [row(n, True) for _ in range(dice.randint(1, 3))]}, {}
+                both = self.held()
+                self.assertTrue(both or not alone, (n, file.read_text(), there.return_value))
+                passed, held_by_it = passed + (not both), held_by_it + bool(both and not alone)
+        self.assertGreater(min(passed, held_by_it), 20, "each way was tried")
+
+    def test_a_fault_in_reading_it_is_named_and_no_crash(self):
+        self.gate()
+        notes = []
+        with patch.object(mr, "in_database", side_effect=RuntimeError("x")):
+            self.assertEqual(guard.held(MERGE, str(self.dir), notes), [])
+        self.assertIn("not read: the config database (RuntimeError)", "".join(notes))
 
 
 class TheMergeReadsTheRecord(Case):

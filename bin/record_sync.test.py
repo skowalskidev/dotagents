@@ -23,9 +23,15 @@ base = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(base)
 import data_broker as broker  # noqa: E402
 import decision_ledger as dl  # noqa: E402
+import merge_record as mr  # noqa: E402
 import obligations as ob  # noqa: E402
 import record_sync as rs  # noqa: E402
 import state_retention as keep  # noqa: E402
+
+spec = importlib.util.spec_from_file_location("merge_record_guard", HERE.parent / "hooks/merge-record-guard.py")
+guard = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(guard)
+HEAD, HEAD2, HEAD3 = "5" * 40, "2e" * 20, "9d" * 20
 
 
 class Off(unittest.TestCase):
@@ -158,7 +164,20 @@ class Sync(base.Real):
             self.sides[machine] = root
 
     def on(self, machine):
-        return mock.patch.dict(os.environ, CONFIG_DB_MACHINE=machine, CONFIG_DB_STATE=str(self.tmp / "state" / f"{self.id()}-{machine}"))
+        return mock.patch.dict(os.environ, CONFIG_DB_MACHINE=machine, CONFIG_DB_STATE=str(self.tmp / "state" / f"{self.id()}-{machine}"),
+                               AGENT_ORCHESTRATOR_LOG=str(self.state_of(machine) / "log.jsonl"), AGENT_MACHINE_REGISTRY=str(self.tmp / "no-machines.json"),
+                               HC_TERMINAL_ID="t1", CLAUDE_CODE_SESSION_ID=f"s-{machine}")
+
+    def state_of(self, machine):
+        """That machine's own state folder, with this project as one whose merges are judged."""
+        folder = self.tmp / f"{self.id()}-{machine}-agents"
+        (folder / "product-merged-inventory").mkdir(parents=True, exist_ok=True)
+        (folder / "product-merged-inventory/a.json").write_text(json.dumps({"source": "github.graphql.paginated-merged-author", "root": str(self.sides[machine]),
+                                                                            "viewer": "me", "repo": self.repo(), "windows": []}))
+        return folder
+
+    def repo(self):
+        return f"me/{self._testMethodName}"
 
     def write(self, machine, store, *lines):
         with rs.path_of(self.sides[machine], store).open("a", encoding="utf-8") as stream:
@@ -958,6 +977,262 @@ class Sync(base.Real):
             self.assertEqual(rs.main(["run", str(self.sides["one"])]), rs.db.AWAY)
         self.assertIn("no line", out.getvalue())
         self.assertEqual(self.run_on("one")["obligations"], 1)
+
+    # ---------------------------------------------------------------- the receipts of a merge (bin/merge_record.py)
+    def result(self, machine, *rows, at="01:00:00", head=HEAD, **more):
+        """A run of the landing gate on that machine: a FAIL with these rows, or a PASS."""
+        with self.reading(machine), contextlib.redirect_stderr(io.StringIO()) as said:
+            mr.add({"at": f"2026-12-25T{at}Z", "repo": self.repo(), "pr": 7, "head": head, "source": "gate", "result": "FAIL" if rows else "PASS",
+                    "missing": len(rows), "rows": list(rows), "seen": [], "no_agent": [], **more})
+        return said.getvalue()
+
+    def moved(self, *machines):
+        for machine in machines or ("one", "two"):
+            with self.reading(machine), contextlib.redirect_stdout(io.StringIO()) as said:
+                self.assertEqual(rs.main(["on", str(self.sides[machine])]), 0)
+        return said.getvalue()
+
+    def away(self):
+        return mock.patch.object(rs.db, "query", side_effect=rs.db.Away("no line"))
+
+    def merge(self, machine, silent=False, folder=True, head=HEAD):
+        """(why the merge waits there, what it says beside). The other machine gives its own file when it is asked, or with `silent` no answer."""
+        other, notes = "two" if machine == "one" else "one", []
+        with self.reading(machine, *([] if folder else [self.tmp / "other"])), mock.patch.object(mr, "machines", return_value={other: ""}), \
+                mock.patch.object(mr, "fetched", return_value=("", "no answer in 5 s") if silent else (self.file(other), "")), \
+                mock.patch.object(mr, "his_order", return_value=mr.SimpleNamespace(id="", waits="", doubt="")):
+            why = guard.held(f"gh pr merge 7 -R {self.repo()} --match-head-commit {head}", str(self.tmp), notes)
+        return "\n".join(why), "\n".join(notes)
+
+    def file(self, machine):
+        path = self.state_of(machine) / "landing-gates.jsonl"
+        return path.read_text() if path.exists() else ""
+
+    def receipts(self):
+        """[(machine, row)] as the database holds them."""
+        rows = rs.after("personal", rs.db.login_for("personal", "hook"), self.repo().lower(), "receipts", rs.FIRST)
+        return [(r["machine"], json.loads(r["line"])) for r in rows if '"event"' not in r["line"]]
+
+    def passed_here(self):
+        self.moved()
+        self.result("two")
+        self.assertEqual(self.merge("two"), ("", ""))
+
+    # Each state an outside reader found on 28 Dec 2026 in which the first form of this let a merge through that the files alone had held.
+    def test_state_1_a_fail_that_never_reached_the_database_holds(self):
+        self.passed_here()
+        with self.away():
+            self.assertIn("not in the config database", self.result("one", "Money: missing", at="02:00:00"))
+        self.assertIn("Money: missing", self.merge("two")[0])
+
+    def test_state_2_a_fail_from_a_folder_that_cannot_send_holds(self):
+        self.passed_here()
+        gone = {"a disk that takes no line in the folder": mock.patch.object(rs, "save", side_effect=OSError("disk full")),
+                "no login": mock.patch.object(rs.db, "login_for", side_effect=rs.db.Away("no login"))}
+        for n, (name, fault) in enumerate(gone.items()):
+            with self.subTest(name), fault:
+                self.result("one", f"Money: {n}", at=f"02:0{n}:00")
+            with self.subTest(name):
+                self.assertIn(f"Money: {n}", self.merge("two")[0])
+        with self.subTest("a checkout that is no longer shared"):
+            with self.reading("one", self.tmp / "other"):
+                mr.add({"at": "2026-12-25T03:00:00Z", "repo": self.repo(), "pr": 7, "head": HEAD, "source": "gate", "result": "FAIL", "rows": ["Money: 9"], "seen": [], "no_agent": []})
+            self.assertIn("Money: 9", self.merge("two")[0])
+
+    def test_state_3_the_own_fail_holds_when_the_checkout_is_no_longer_shared(self):
+        self.result("two")
+        self.moved()
+        self.result("two", "Money: missing", at="02:00:00")
+        self.run_on("two")
+        self.assertIn("Money: missing", self.merge("two", folder=False)[0])
+        with mock.patch.object(rs.db, "login_for", side_effect=rs.db.Away("no login")):
+            self.assertIn("Money: missing", self.merge("two")[0])
+
+    def test_state_4_a_database_that_is_away_at_the_merge_hides_no_fail_of_a_machine_that_answers(self):
+        self.passed_here()
+        self.result("one", "Money: missing", at="02:00:00")
+        with self.away():
+            why = self.merge("two")[0]
+        self.assertIn("Money: missing", why)
+        self.assertIn("not read: the config database (Away: no line)", why)
+
+    def test_state_5_a_name_that_becomes_another_profiles_word_holds_and_is_said(self):
+        self.passed_here()
+        real = rs.boundaries.names_other
+        with mock.patch.object(rs.boundaries, "names_other", side_effect=lambda text, profile: self.repo() in text or real(text, profile)):
+            said = self.result("one", "Money: missing", at="02:00:00")
+            self.assertIn("Money: missing", self.merge("two")[0])
+        self.assertIn("it never leaves", said)
+
+    def test_state_6_a_slow_database_takes_no_time_from_the_machines(self):
+        self.moved("two")
+        self.result("two")
+        self.result("one", "Money: missing", at="02:00:00")
+        text, real = self.file("one"), rs.db.query
+
+        def slow(*args, **more):
+            time.sleep(2.9)
+            return real(*args, **more)
+        with self.reading("two"), mock.patch.object(mr, "machines", return_value={"one": ""}), mock.patch.object(rs.db, "query", side_effect=slow), \
+                mock.patch.object(mr, "fetched", side_effect=lambda name, limit: (text, "") if limit >= 4.5 else ("", f"no answer in {limit:g} s")), \
+                mock.patch.object(mr, "his_order", return_value=mr.SimpleNamespace(id="", waits="", doubt="")):
+            why = guard.held(f"gh pr merge 7 -R {self.repo()} --match-head-commit {HEAD}", str(self.tmp), [])
+        self.assertIn("Money: missing", "".join(why))
+
+    def test_state_7_a_folder_switched_off_while_the_database_is_away_is_still_asked(self):
+        self.passed_here()
+        with self.reading("one"), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), self.away():
+            rs.main(["off", str(self.sides["one"])])
+        with self.reading("one", self.tmp / "other"):
+            mr.add({"at": "2026-12-25T05:00:00Z", "repo": self.repo(), "pr": 7, "head": HEAD, "source": "gate", "result": "FAIL", "rows": ["Money: missing"], "seen": [], "no_agent": []})
+        self.assertIn("Money: missing", self.merge("two")[0])
+
+    def test_state_8_a_merging_machine_without_a_login_still_reads_the_fail(self):
+        self.result("two")
+        self.moved("one")
+        self.result("one", "Money: missing", at="02:00:00")
+        with mock.patch.object(rs.db, "login_for", side_effect=rs.db.Away("no login")):
+            self.assertIn("Money: missing", self.merge("two", folder=False)[0])
+
+    def test_state_9_a_second_machine_of_the_same_name_waives_nothing_here(self):
+        self.moved("two")
+        self.result("two", "Screenshots: missing")
+        self.run_on("two")
+        with self.reading("one"), mock.patch.dict(os.environ, CONFIG_DB_MACHINE="two"), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(rs.main(["on", str(self.sides["one"])]), 0)
+            mr.add({"at": "2026-12-25T01:30:00Z", "repo": self.repo(), "pr": 7, "head": HEAD, "source": "waiver", "result": "WAIVED", "rows": ["Screenshots: missing"],
+                    "waiver": {"by": "orchestrator", "terminal": "t1", "order": "", "root": "", "why": "no surface changed here"}})
+            rs.run(self.sides["one"], "personal")
+            mr.add({"at": "2026-12-25T02:00:00Z", "repo": self.repo(), "pr": 7, "head": HEAD2, "source": "gate", "result": "FAIL", "rows": ["Money: missing"], "seen": [], "no_agent": []})
+        self.assertIn("Screenshots: missing", self.merge("two")[0])
+        self.result("two", head=HEAD2)
+        self.assertIn("Money: missing", self.merge("two", silent=True, head=HEAD2)[0], "and its FAIL is no line of this machine's own")
+
+    def test_state_10_a_fail_that_was_cut_off_holds_as_an_unreadable_line(self):
+        self.passed_here()
+        self.result("one", at="01:30:00")
+        with self.away():
+            self.result("one", "Money: missing", at="02:00:00")
+        for path in (rs.path_of(self.sides["one"], "receipts"), self.state_of("one") / "landing-gates.jsonl"):
+            if path.exists() and "Money: missing" in (text := path.read_text()):
+                path.write_text(text.rstrip("\n")[:-6] + "\n")
+        self.run_on("one")
+        self.assertIn(mr.UNREADABLE, self.merge("two")[0])
+
+    def test_state_11_a_machine_on_older_code_finds_every_result_in_the_file(self):
+        self.moved("one")
+        self.result("one", "Money: missing")
+        self.assertEqual(mr.judge(mr.parsed(self.file("one")), self.repo(), "7", HEAD), (False, ["Money: missing"]))
+
+    def test_state_12_an_address_and_a_folder_of_two_profiles_hide_nothing(self):
+        self.result("two")
+        self.moved("one")
+        self.result("one", "Money: missing", at="02:00:00")
+        before = len(self.receipts())
+        with mock.patch.object(mr, "database", return_value=("acme", self.repo().lower(), "hook")):
+            self.assertIn("Money: missing", self.merge("two", folder=False)[0])
+            self.assertIn("its folder belongs to personal and its address to acme", self.result("one", at="03:00:00"))
+        self.assertEqual(len(self.receipts()), before, "one place picks the profile, and where the two differ nothing goes out")
+
+    def test_a_cut_off_line_without_a_repository_goes_nowhere(self):
+        (self.state_of("one") / "landing-gates.jsonl").write_text('{"at": "2026-12-25T01:00:00Z", "head": "' + HEAD2 + '", "re\n')
+        self.moved("one")
+        self.assertEqual(self.receipts(), [])
+
+    def test_a_check_that_ends_while_the_folder_is_switched_off_is_not_lost(self):
+        self.moved("one")
+        turn, late = rs._turn, []
+
+        def turned(*args, **more):
+            late.append(f"Money: {len(late)}")
+            with mock.patch.object(mr, "moved", create=True, return_value=True):  # the first form asked this before the folder went off, and wrote after
+                self.result("one", late[-1])
+            return turn(*args, **more)
+        with self.reading("one"), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), self.away(), mock.patch.object(rs, "_turn", side_effect=turned):
+            rs.main(["off", str(self.sides["one"])])
+        self.assertEqual([row for row in late if row not in self.file("one")], [])
+        self.assertTrue(late)
+
+    # What the database adds: it can hold a merge the files let through, and lets through none they hold.
+    def test_a_fail_of_a_machine_that_gives_no_answer_holds_until_a_newer_check(self):
+        self.passed_here()
+        with self.reading("one"), mock.patch.dict(os.environ, AGENT_DELEGATED_WORKER="1"):  # a worker's check goes out too
+            mr.add({"at": "2026-12-25T02:00:00Z", "repo": self.repo(), "pr": 7, "head": HEAD, "source": "gate", "result": "FAIL", "rows": ["Money: missing"], "seen": [], "no_agent": []})
+        why = self.merge("two", silent=True)[0]
+        self.assertIn("Money: missing", why)
+        self.assertIn("Recorded on one, whose own record was not read here", why)
+        with self.reading("two"), contextlib.redirect_stdout(io.StringIO()) as said:
+            self.assertEqual(mr.main(["show", "--repo", self.repo(), "--pr", "7", "--head", HEAD]), 1)
+        self.assertIn("Money: missing", said.getvalue())
+        self.result("two", at="03:00:00")
+        self.assertEqual(self.merge("two", silent=True)[0], "", "the newest run of all machines decides")
+
+    def test_a_pass_of_a_machine_that_gives_no_answer_carries_no_merge(self):
+        self.moved()
+        self.result("one")
+        self.assertEqual([(m, r["result"]) for m, r in self.receipts()], [("one", "PASS")])
+        self.assertIn("has no check result", self.merge("two", silent=True)[0], "it may hold a newer FAIL that never went out")
+        self.assertEqual(self.merge("two")[0], "")
+
+    def test_a_waiver_counts_only_on_the_machine_that_wrote_it(self):
+        self.moved()
+        self.result("one", "Screenshots: missing")
+        with self.reading("one"):
+            mr.add({"at": "2026-12-25T01:30:00Z", "repo": self.repo(), "pr": 7, "head": HEAD, "source": "waiver", "result": "WAIVED", "rows": ["Screenshots: missing"],
+                    "waiver": {"by": "orchestrator", "terminal": "t1", "order": "", "root": "", "why": "no surface changed here"}})
+        self.assertEqual(self.merge("one")[0], "")
+        self.assertEqual({r["result"] for _, r in self.receipts()}, {"FAIL", "WAIVED"})
+        self.assertIn("Screenshots: missing", self.merge("two")[0])
+        self.result("two", at="00:30:00", head=HEAD)
+        self.assertIn("Screenshots: missing", self.merge("two", silent=True)[0])
+
+    def test_a_database_that_is_away_is_named_and_is_no_pass(self):
+        self.passed_here()
+        for fault in (rs.db.Away("no line"), RuntimeError("something else")):
+            with mock.patch.object(rs.db, "query", side_effect=fault):
+                self.assertIn("has no check result", self.merge("two", head=HEAD3)[0])
+                why, said = self.merge("two")
+                self.assertEqual(why, "", "a PASS of this machine passes as it does when a machine gives no answer")
+                self.assertIn(f"not read: the config database ({type(fault).__name__}: ", said)
+
+    def test_older_lines_sent_twice_stand_there_once_and_stay_in_the_file(self):
+        token = "ghp_" + "Ab1" * 12
+        row = lambda n, **more: json.dumps({"at": f"2026-12-2{n}T01:00:00Z", "head": HEAD, "repo": self.repo(), "pr": 7, "source": "gate", "result": "PASS", "rows": [], "seen": [], "no_agent": [], **more})  # noqa: E731
+        lines = [row(1), row(2, repo="me/else"), row(3, result="FAIL", rows=[f"token: {token}"], head=HEAD3), row(4, repo=None), row(5, head=HEAD2)[:-6],
+                 row(6, result="WAIVED", source="waiver", rows=["Money: missing"]), row(7, result="FAIL", rows=["Money: missing"])]
+        (self.state_of("one") / "landing-gates.jsonl").write_text("\n".join(lines) + "\n")
+        with self.reading("one"), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(mr.main(["send", "--dry-run", str(self.sides["one"])]), 1)
+        self.assertEqual(self.receipts(), [], "a dry run only counts")
+        self.assertIn("3 lines for the database, 0 were there before, 3 are there now; 2 stay in the file alone: cut off, or they look like a key or name other work; "
+                      "1 name no repository", self.moved("one"))
+        there = self.receipts()
+        self.assertIn("3 lines for the database, 3 were there before, 3 are there now", self.moved("one"))
+        self.assertEqual((self.receipts(), [r["at"][:10] for _, r in there]), (there, ["2026-12-21", "2026-12-26", "2026-12-27"]))
+        self.assertEqual(self.file("one").splitlines(), lines, "nothing leaves the file")
+        for head, said in ((HEAD, "Money: missing"), (HEAD2, mr.UNREADABLE), (HEAD3, "token: ")):
+            self.assertIn(said, self.merge("two", head=head)[0], "what stays in the file holds elsewhere all the same")
+
+    def test_a_result_that_missed_the_database_goes_there_in_the_night(self):
+        self.write("one", "obligations")
+        self.moved("one")
+        with self.away():
+            self.result("one", "Money: missing")
+        with self.reading("one"):
+            with mock.patch.object(rs, "_send", return_value=(0, set(), "refused")):
+                self.assertIn("receipts: not all there: refused", rs.nightly())
+            self.assertEqual(rs.nightly(), f"{self.sides['one'].name} nothing waits here, the same on both sides")
+        self.assertEqual([r["rows"] for _, r in self.receipts()], [["Money: missing"]])
+
+    def test_a_database_that_does_not_take_them_yet_is_said_at_once(self):
+        with self.reading("one"), mock.patch.object(rs.db, "query", return_value={"takes": False, "there": []}) as asked, contextlib.redirect_stderr(io.StringIO()) as said:
+            mr.add({"repo": self.repo(), "pr": 7, "head": HEAD, "source": "gate", "result": "PASS", "rows": []})
+        self.assertEqual(asked.call_count, 1)
+        self.assertIn("does not take them yet: config_db_setup.py update", said.getvalue())
+
+    def test_only_the_hook_adds_a_receipt(self):
+        with self.assertRaises(rs.db.Refused):
+            rs.db.query("personal", rs.db.login_for("personal", "worker"), "select to_json(config.record_add('me/x', 'receipts', 'm', '[]'));")
 
 
 for inherited in [n for n in dir(base.Real) if n.startswith("test_")]:

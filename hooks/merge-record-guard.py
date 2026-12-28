@@ -7,7 +7,8 @@ of a branch into main, and the GraphQL merge and queue calls pass only when bin/
 a FAIL whose every open row was left open on purpose. Otherwise one short text names the open rows and the one command that
 records the result or the decision. The record is first completed with what the
 other machines hold for the commit (at most 5 s, never one he put to rest), beside a PASS here too; the newest result of all of
-them counts, and one that gave no answer is named.
+them counts, and one that gave no answer is named. What the config database holds of machines that gave none is judged after that: it can
+hold a merge the files let through, and lets through none they hold.
 His own signed order for the pull request carries the merge past a missing or open record: one row `merge-note`, one line, and
 an open row for the area that runs the checks. Only changed files of money, access or data still hold it, with a seen failure or an
 open finding; missing evidence and the name of a row never do. An alert says so when there is no result at all, and when a walk or a
@@ -267,8 +268,9 @@ def named(merge, found, broken):
     return repo, pr, head
 
 
-def verdict(merge, found, repo, pr, head, unread, until, broken):
-    """(why this merge waits or "", what his order carries past it or None, what his order did not carry or None), from what was read."""
+def verdict(merge, found, repo, pr, head, unread, until, broken, by=""):
+    """(why this merge waits or "", what his order carries past it or None, what his order did not carry or None), from what was read.
+    `by`: the machines whose results came from the database alone."""
     import merge_record
     import obligations
     number, short = pr if pr.isdecimal() else "", f"#{pr} at {head[:12]}"
@@ -295,7 +297,11 @@ def verdict(merge, found, repo, pr, head, unread, until, broken):
         return f"{short}: {gap}. Prove it on this commit, then run its gate again{waits}", None, kept
     if not open_:
         return f"{short} has no check result. Record one: `python3 ~/.agents/bin/pr-landing-gate.py --repo {repo} --pr {pr}`{late}{waits}", None, kept
-    return (f"{short}, open: {'; '.join(t[:110] for t in open_[:6])}{f' and {len(open_) - 6} more' if len(open_) > 6 else ''}. "
+    rest = f"{short}, open: {'; '.join(t[:110] for t in open_[:6])}{f' and {len(open_) - 6} more' if len(open_) > 6 else ''}. "
+    if by:
+        return (f"{rest}Recorded on {by}, whose own record was not read here. Finish them and run the check on this machine: "
+                f"`python3 ~/.agents/bin/pr-landing-gate.py --repo {repo} --pr {pr}`{late}{waits}"), None, kept
+    return (rest +
             f"Finish them and run the check again, or the Orchestrator records the decision to leave them (never money, access, data or what failed): "
             f"`python3 ~/.agents/bin/merge_record.py waive --repo {repo} --pr {pr} --head {head} --why \"<reason>\"`{late}{waits}"), None, kept
 
@@ -322,11 +328,20 @@ def held(command, cwd, notes=None, said=None):
     for one in asked if not broken else ():
         if not isinstance(one, str) and "/" in one[0] and not one[0].startswith("<"):
             look.setdefault(one[0], []).append((one[1] if one[1].isdecimal() else "", one[2]))  # the last run may have been on another machine
-    unread = merge_record.elsewhere(look, until.left(5)) if look else {}
+    unread, far = everywhere(merge_record, look, until.left(5)) if look else ({}, {})
     found = merge_record.rows() if look else found
+
     def judged(pair):
         merge, one = pair
-        return (one, None, None) if isinstance(one, str) else verdict(merge, found, *one, unread.get(one[0], {}), until, broken)
+        if isinstance(one, str):
+            return one, None, None
+        first = verdict(merge, found, *one, unread.get(one[0], {}), until, broken)
+        theirs = merge_record.about(far.get(one[0], []), one[0], one[1] if one[1].isdecimal() else "", one[2])
+        more = [] if first[0] else merge_record.with_far(found, theirs)
+        if not more:
+            return first
+        also = verdict(merge, more, *one, unread.get(one[0], {}), until, broken, ", ".join(sorted({r["from"] for r in theirs})))
+        return also if also[0] or "order" in (also[1] or {}) else first
     if len(todo) == 1:
         answers = [judged((todo[0], asked[0]))]
     else:  # each may read its changed files, so all at the same time
@@ -352,6 +367,23 @@ def held(command, cwd, notes=None, said=None):
         if any("no answer in" in reason for reason in names.values()):
             left_behind(merge_record, repo, pr, head, names)
     return why
+
+
+def everywhere(merge_record, look, limit):
+    """(what elsewhere() gives, what the config database holds), side by side, each with the whole time. No fault of the database is a pass or a crash."""
+    from concurrent.futures import ThreadPoolExecutor
+    pool = ThreadPoolExecutor(1)
+    try:
+        asked, unread = pool.submit(merge_record.in_database, look, limit), merge_record.elsewhere(look, limit)
+        try:
+            far, away = asked.result(limit + 1)
+        except (Exception, SystemExit) as exc:
+            far, away = {}, {repo: type(exc).__name__ for repo in look}
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    for repo, why in away.items():
+        unread.setdefault(repo, {})[merge_record.DATABASE] = why
+    return unread, far
 
 
 def left_behind(merge_record, repo, pr, head, names):

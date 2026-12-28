@@ -144,6 +144,20 @@ Another project of the profile needs only these steps. A folder that is not in `
 The way back is `record_sync.py off <folder>`: the files of the machine then hold the lines it wrote that still count. What others closed is not in them, and the whole history stays in the database.
 An order of the human keeps its signature, so it counts only on the machine that heard him; others can read it (`decision_ledger.py list`).
 
+## The receipts of a merge
+
+What was checked on which commit, and what was left open on purpose, is the third store of a project, `receipts`. `bin/merge_record.py` alone writes and judges it.
+
+1. On each machine: `record_sync.py on <folder>`, also for a folder that is on. It copies this machine's lines from `state/landing-gates.jsonl` and prints how many were there before and after. A second run copies nothing twice. A database that says it does not take them yet needs `config_db_setup.py update` first.
+2. `merge_record.py send --dry-run <folder>`: exit 0 means every line that may leave is there. The nightly job sends what is missing.
+
+- Every line stays in the file, so a merge judges the files of this machine and of each machine that answers exactly as it does without a database.
+- After that it reads what the database holds of the machines, at the same time and with the same 5 s. A FAIL there holds a merge the files let through. A PASS there carries none: the machine may hold a newer FAIL that never went out.
+- Of another machine only a PASS or a FAIL counts, never a waiver. That goes for a second machine of the same name too.
+- A check sends its line before it ends. When that fails, stderr says so, and the line goes out with the next check or in the night.
+- Database away, or no login here: the merge names the database that gave no answer and goes by the files.
+- A line that was cut off, looks like a key, names other work or names no repository stays in the file alone and is counted aloud.
+
 ## The queue, promised results, ask lists and notes
 
 These change in place, so each item is one row of `config.item` with a revision ([optimistic concurrency](https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/optimistic-concurrency)).
