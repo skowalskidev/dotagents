@@ -832,7 +832,7 @@ def order_conditions(quote: str) -> list:
 
 # A condition he says in the sentence beside the order: "Make sure it doesn't regress. Then merge #12", "Merge #12. But only if it ...".
 _LEAD = r"\A\W*(?:(?:and|so|yes|ok(?:ay)?|also|please|pls|just|first|now|but)\W+)*"
-_SURE = r"(?:make sure|ensure)\b(?! (?:that )?(?:to|you) (?:tell|message|ping|let|post|write)\b)"
+_SURE = r"(?:(?:make sure|ensure)\b(?! (?:that )?(?:to|you) (?:tell|message|ping|let|post|write)\b)|stelle? sicher\b(?=[^.!?\n]*\b(?:nichts|nicht|kein\w*|noch|geht|funktioniert|stimm\w*)\b))"
 _CHECK = r"(?:(?:double[- ])?check|verify|confirm|test|see (?:if|whether|that))\b"
 OPENS_CONDITION_RE = re.compile(_LEAD + r"(?:only\W+)?(?:" + _SURE + "|" + _CHECK + r"|(?:if|when|once|after|as long as|so long as|provided|unless)\b)", re.I)
 SURE_RE = re.compile(_LEAD + _SURE, re.I)
@@ -844,22 +844,35 @@ ADDS_CONDITION_RE = re.compile(r"\A\W*(?:(?:and|just|though|but|please)\W+)*(?:(
                                r"|as long as\b|so long as\b|provided\b|unless\b|(?:don't|(?:hold|stop|skip) it) (?:if|when|unless)\b"
                                r"|not (?:today|tonight|now|yet|before|until|till|if|when|unless)\b|wait (?:for|until|till)\b" + _AFTERWARDS +
                                r"|" + _CHECK + r"(?![^.!?\n]*" + _ELSE + r")[^.!?\n]*\bfirst\b"
-                               r"|(?:if|when|once|after)\b[^.!?\n]*\b(?:says?|said|gives?|gave|agree[sd]?|approve[sd]?|confirm(?:s|ed)?)"
+                               r"|(?:if|when|once|after)\b[^.!?\n]*\b(?:says|say(?= (?:yes|ok|go))|said|gives?|gave|agree[sd]?|approve[sd]?|confirm(?:s|ed)?|green|pass(?:es)?)"
                                r"(?: (?:yes|ok(?:ay)?|go|ahead|so|it|this|that|his|her|their|the|a))*\W*\Z"
                                r"|if\b(?![^.!?\n]*" + _ELSE + r"[^.!?\n]*\bstop it\W*\Z)"
                                r"[^.!?\n]*\b(?:(?:don't|do not)(?: (?:do|merge) (?:it|this|that))?|(?:hold|stop|leave|skip)(?: (?:it|off|this|that))?)\W*\Z)", re.I)
 # "Make sure" asks for a proof, unless it names an act ("make sure to send me the link", "make sure Sam knows") or another thing and no word of
 # what may go wrong. "Check" behind no "then" asks for one only with such a word. In doubt it waits: that costs a line, a wrong merge more.
-STATE_RE = re.compile(r"\b(?:regress\w*|(?:break|broke)\w*|works?(?! on)|working(?! on)|still|safe|pass(?:es)?|fail\w*|crash\w*|intact|charg\w*|twice|los(?:e|es|t|ing))\b", re.I)
+STATE_RE = re.compile(r"\b(?:regress\w*|(?:break|broke)\w*|works?(?! on)|working(?! on)|still|safe|pass(?:es)?|fail\w*|crash\w*|intact|charg\w*|twice|los(?:e|es|t|ing)"
+                      r"|tested|first(?! thing)|before|right(?! (?:away|now|after))|correct\w*|properly|prices?|payments?)\b", re.I)
 ELSEWHERE_RE = re.compile(_ELSE, re.I)
-ACT_RE = re.compile(r"\b(?:make sure|ensure) (?:that )?(?:(?:to|you)\b(?! " + _CHECK + r")|(?!.*(?:\b(?:no|not|nothing|nobody|none|never)\b|n't\b))"
-                    r".*\b(?:knows?|told|deleted|closed|updated|starts?|gets?|live|deployed)\b)", re.I)
+_NO = r"(?:\b(?:no|not|nothing|nobody|none|never)\b|n't\b)"
+# The last ones can be true only once it is merged, so nobody could prove them before.
+ACT_RE = re.compile(r"\b(?:make sure|ensure) (?:that )?(?:(?:to|you)\b(?! " + _CHECK + r")|(?!.*" + _NO + r")"
+                    r".*\b(?:knows?|told|informed|written down|deleted|closed|updated|starts?|gets?|live|deployed|it (?:ships|lands|goes out)|it(?: is|'s) (?:merged|in production)"
+                    r"|release goes out|deploy goes through|(?:branch|worktree) is (?:gone|cleaned up))\b)", re.I)
+# The same wish in the sentence of the order, up to where a condition could begin: fewer acts, since "and make sure to run the tests" waits.
+_PART = r"(?:(?![,;.!?\n]|\b(?:if|but|only|unless|and|then|when|once|after|until|till|provided)\b).){0,120}"
+ACT_BEHIND_RE = re.compile(r"\b(?:make sure|ensure) (?:that )?(?:(?:to|you) (?:tell|let|send|post|write|update|close|delete|keep me)\b|" + _PART + r"\b(?:knows?"
+                           r"|(?:branch|ticket)\b" + _PART + r"\b(?:deleted|closed)|(?:deploy|release)\b" + _PART + r"\bstarts?)\b)" + _PART, re.I)
 # A check in the sentence of the order: ahead of it ("verify X and then merge") or put before it ("merge, but check X first").
 CHECK_AHEAD_RE = re.compile(r"(?:\A\W*|[,;:]\s*|/pull/\d+\S*\s+|#\d+\s+|\b(?:and|then|so|first|now|also|just|please|pls|ok|okay|you|to)\s+)"
                             r"(" + _CHECK + r"\s+\w[^\n]*?)[\s,;]+(?:and\s+)?(then\s+|after that\W+)?(?:(?:please|just|you can|go ahead and)\s+)*(?:auto[- ]?)?merge\b", re.I)
 CHECK_BEHIND_RE = re.compile(r"\bmerge\b[^\n]*?(?:\bbut\W+(?:first\W+|please\W+)*(" + _CHECK + r"[^\n]*)|[\s,](" + _CHECK + r"[^\n]*?\bfirst\b))", re.I)
 IF_SO_RE = re.compile(r"(.*?)[\s,;]*(?:\b(?:and|but)\s+)?\bif (?:(?:so|yes)\b(?=.*\bmerge\b)|(not)\b(?=\W*(?:(?:then|please|just|you can|go ahead and)\W+)*(?:auto[- ]?)?merge\b))", re.I | re.S)
 SAID_BEFORE = "what he said before"
+
+
+def without_acts(text: str) -> str:
+    """The words behind the merge without the acts he adds there ("and make sure to tell me"): nothing the merge could wait for."""
+    return ACT_BEHIND_RE.sub(lambda m: m[0] if STATE_RE.search(m[0]) or re.search(_NO, m[0], re.I) else " ", text.translate(APOSTROPHES))
 
 
 def check_beside(quote: str) -> str:

@@ -1773,11 +1773,49 @@ def test_a_merge_word_with_a_condition_is_stored_with_it_and_told_as_conditional
                  "Make sure nothing gets deleted", "Wait for Sam first", "When Sam says yes", "But once Sam agrees", "But not today", "Not before the login works",
                  "Check it works first", "Hold it if it breaks the login", "If the other page breaks, don't"):
         check(row(f"merge #12. {said}.") == ("when_ready", said), f"{said!r} behind the order was stored as {row(f'merge #12. {said}.')}")
+    for said in ("Make sure the totals add up", "Make sure Apple Pay shows up on the iPhone", "Make sure the price is right", "Make sure customers can cancel",
+                 "Make sure the old price gets shown", "Make sure the right plan gets charged", "Make sure you tested the checkout", "Make sure to test it on a phone",
+                 "Make sure to look at it on a phone first", "Make sure to run the tests before", "Make sure the next payment is right",
+                 "Make sure every user gets the right price", "Make sure the count is updated correctly", "Make sure the db is closed properly",
+                 "Make sure that Sam approved it", "Make sure the payment goes through", "Make sure the error is gone", "Make sure Sam sees it",
+                 "Make sure Sam has the link", "Make sure the deploy runs", "Make sure it's in the changelog", "Make sure the ticket is done",
+                 "Make sure nobody else works on it", "Make sure this never happens again", "Stell sicher, dass nichts kaputt geht", "Wait until Sam has seen it",
+                 "After Sam approves", "When Sam and Bob say yes", "Not before tomorrow", "Not until Sam looked", "But test it first", "Test it on the phone first",
+                 "If it breaks anything, stop", "If Sam says no, don't", "Wait for me with the other one", "Not now for the other one"):
+        check(row(f"merge #12. {said}.") == ("when_ready", said), f"{said!r} behind the order was stored as {row(f'merge #12. {said}.')}")
+    # Acts, and what can be true only once it is merged. The last two lines are known gaps, plain as before: he would have to say "make sure" or "if".
+    for said in ("Make sure it ships", "Make sure it lands today", "Make sure it goes out today", "Make sure it's merged today", "Make sure it actually gets merged",
+                 "Make sure it's in production", "Make sure the release goes out", "Make sure the deploy goes through", "Make sure the branch is gone",
+                 "Make sure the worktree is cleaned up", "Make sure all sessions are informed", "Make sure this is written down", "When it's merged, say so",
+                 "Make sure to keep going with the rest", "Make sure you don't forget the other one", "Make sure you don't ask me again", "Make sure to not ask me again",
+                 "Make sure to post the screenshots", "Make sure #13 follows", "Make sure I get a message", "Wait for my word on #13", "Don't wait for me",
+                 "No need to wait for Sam", "When Sam agrees we can start the next one", "After that wait for my word", "If anything breaks, stop the deploy",
+                 "Not yet sure about #13", "Then check the login first thing tomorrow", "Make sure you get back to me right away", "Wait for the tests, then tell me",
+                 "Wait for Sam and let me know", "Stell sicher, dass Sam den Link kriegt", "Make sure the checkout starts", "Make sure the app starts",
+                 "Make sure the page gets loaded in time", "Make sure the mail gets sent once", "Make sure the other pages look the same", "Make sure you have run the tests",
+                 "Make sure you've looked at it on a phone", "First check the login", "Look at the page first", "Double check the prices",
+                 "Pass auf, dass keiner doppelt zahlt", "Later", "Tomorrow please", "Please wait", "Hold on"):
+        check(row(f"merge #12. {said}") == ("now", ""), f"{said!r} behind the order was stored as {row(f'merge #12. {said}')}")
+    # In the sentence of the order: such an act is told as a plain order, and the guard waits for the PASS as before.
+    for text in (*(f"merge #12{link} {act}" for link, act in ((" and", "make sure to tell me"), (",", "make sure to tell me"), (",", "make sure the deploy starts"),
+                   (" and", "make sure the deploy starts"), (", and", "make sure Sam knows"), (" and", "ensure the branch is deleted"),
+                   (" and", "make sure you update the ticket"), (" and", "make sure the ticket is closed"), (" and", "make sure to keep me posted"))),
+                 "merge #12 if the tests pass and make sure to tell me", "merge #12. Once the checks are green", "merge #12. When the tests pass", "merge #12 when ready"):
+        with ledger(text) as root:
+            [d] = dl.replay(root).values()
+            check((d["condition"], d.get("condition_text", ""), dl.order_waits(d, {}), dl.conditional(d)) == ("when_ready", "", dl.THE_PASS, ""), f"{text!r} is told as {dl.conditional(d)!r}")
+    for text, want in (("and make sure to run the tests", ""), ("and make sure you look at it on the phone", ""), ("and make sure to check the login", ""),
+                       (", make sure the app starts", ""), ("and make sure the checkout gets loaded", ""), (", make sure it doesn't charge twice", ""),
+                       ("and make sure the prices are updated", ""), ("and make sure nobody gets told twice", ""), ("and make sure to keep the old prices", ""),
+                       ("and make sure the others keep going", ""), ("and make sure to tell me if it breaks", "if it breaks"),
+                       ("and make sure to tell me, but only if Sam agrees", "if Sam agrees"), ("and make sure Sam knows, provided nothing breaks", "provided nothing breaks")):
+        want = want or text[text.index("make"):]
+        check(row(f"merge #12 {text}") == ("when_ready", want), f"{text!r} was stored as {row(f'merge #12 {text}')}")
     for text in ("Make sure prices stay the same. merge #12", "Make sure it works on the phone. merge #12", "Make sure it works on the phone. Then merge #12"):
         check(row(text) == ("when_ready", text.split(".")[0]), f"the condition of {text!r} was stored as {row(text)}")
-    for text in ("merge #12 wenn du kannst", "merge #12, sobald du kannst", "merge #12 bitte wenn du kannst"):
+    for text in ("merge #12 wenn du kannst", "merge #12, sobald du kannst", "merge #12 bitte wenn du kannst", "merge #12 bitte, sobald du kannst", "merge #12 and make sure it is deployed"):
         with ledger(text) as root:
-            check([dl.order_waits(d, {}) for d in dl.replay(root).values()] == [""], f"a word of courtesy holds the merge: {text!r}")
+            check([dl.order_waits(d, {}) for d in dl.replay(root).values()] == [""], f"it holds the merge: {text!r}")
     for text in ("merge #12", "merge it. #12", "merge #12. Also check if the other page loads", "The page fails if I click twice.\nmerge #12",
                  "merge #12. Make sure it's live.", "merge #12. Make sure to tell Sam", "merge #12. If the other build is red, tell me", "I saw it after lunch. Then merge #12",
                  "merge #12. Make sure to send me the link", "merge #12. And make sure Sam knows", "merge #12. But when it is live tell me",
@@ -1791,6 +1829,7 @@ def test_a_merge_word_with_a_condition_is_stored_with_it_and_told_as_conditional
                  "Only merge #13 if it is safe. merge #12", "merge #12. Make sure #13 doesn't regress. Then merge #13"):
         check(row(text) == ("now", ""), f"a plain order became conditional: {text!r} gave {row(text)}")
     check(row("make sure #12 doesn't regress the login page", "if so merge #12") == ("when_ready", "what he said before"), "an if so lost the message before it")
+    check(row("merge #12. If the other tests are red, don't merge it") is None, "the hold he adds to his order was lost")
     check(row("merge #12 when ready") == ("when_ready", ""), "the checks alone are no condition of his own")
     check(row("merge #12 and check if the other page loads") == ("when_ready", ""), "an if of another act was stored as his condition")
     for text in ("can you merge #12 if it's green?", "can you merge #12 if it's green", "don't merge #12 if it regresses", "do not merge #12 unless it's green"):
@@ -1835,10 +1874,12 @@ def test_a_merge_word_with_a_condition_is_stored_with_it_and_told_as_conditional
             check(words in draft_mode.line(text) and "no leave to merge" in draft_mode.line(text), "draft mode called it a plain order")
             dl.append(root, dict(t="executed", pr="12"))
             check(dl.unproven(dl.replay(root)[d["id"]]) == "", "a merge that is done still waits")
-    with ledger("merge #12 and make sure it's live") as root, patch.object(dl, "relay_machines", return_value=[]), patch.object(dl, "_owner", return_value="box/t5"), \
-            patch("lost_machine.tell"), patch("orchestrator_log.signal") as signal:
-        dl.sync(root)
-        check([c.kwargs for c in signal.call_args_list] == [{"conditional": 0, "as_plain": 0}], f"a next step was counted as an if told as plain: {signal.call_args_list}")
+    for text in ("merge #12 and make sure it's live", "merge #12 and make sure to tell me"):
+        with ledger(text) as root, patch.object(dl, "relay_machines", return_value=[]), patch.object(dl, "_owner", return_value="box/t5"), \
+                patch("lost_machine.tell") as tell, patch("orchestrator_log.signal") as signal:
+            dl.sync(root)
+            check([c.kwargs for c in signal.call_args_list] == [{"conditional": 0, "as_plain": 0}], f"a next step was counted as an if told as plain: {signal.call_args_list}")
+            check("merge it yourself once bin/pr-landing-gate.py passes" in tell.call_args.args[1] and "conditional" not in tell.call_args.args[1], f"{text!r} was told as {tell.call_args}")
     with ledger("merge #12 and #13 if nothing regresses") as root, patch.object(dl, "_replay", side_effect=dl._replay) as reads:
         both = list(dl.replay(root).values())
         reads.reset_mock()
