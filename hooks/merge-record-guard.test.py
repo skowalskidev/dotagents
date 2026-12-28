@@ -161,6 +161,18 @@ class TheDatabaseOnlyHolds(Case):
                 self.assertEqual(bool(guard.held(MERGE, str(self.dir), notes)), held)
                 self.assertEqual("its clock is wrong" in "".join(notes), not held)
 
+    def test_a_merge_of_a_repository_nobody_follows_hides_no_other_one(self):
+        """28 Dec 2026: beside it in one command, a FAIL that stood only in the database was skipped and the merge passed."""
+        self.gate()
+        other = f"gh pr merge 9 -R x/unfollowed --match-head-commit {H2}"
+        for command in (MERGE, f"{MERGE}; {other}", f"{other}; {MERGE}"):
+            with self.subTest(command=command), self.far("Money: missing"):
+                notes = []
+                self.assertIn("Money: missing", " ".join(guard.held(command, str(self.dir), notes)))
+                self.assertNotIn("not read", "".join(notes))
+        with self.far("Money: missing"):
+            self.assertFalse(self.held(other), "alone it is nobody's business here")
+
     def test_what_the_files_hold_goes_out_before_anybody_asks_it(self):
         for prepare in (lambda: None, lambda: self.gate("Money: missing")):
             prepare()

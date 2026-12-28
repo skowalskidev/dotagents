@@ -219,7 +219,7 @@ def machine_reads(days, now):
 def calm_beside_work(days, now):
     import orchestrator_log
     got = orchestrator_log.lb_metrics(machine_reads(days, now))
-    if got["capReads"] < 2:
+    if not got["capPairs"]:
         raise NotMeasured  # nobody reads the machines while the queue is paused: two nights said "0 of 1440, holds" (27 and 28 Dec 2026)
     return round(got["idleWhileParkedMin"]), round(days * DAY / 60)
 

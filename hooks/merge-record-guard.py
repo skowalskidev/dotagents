@@ -408,7 +408,11 @@ def beside(merge_record, look, todo, asked, answers, unread, until, notes):
         far = {repo: [r for r in rows if (r.get("at") or "") <= soon] for repo, rows in far.items()}
         notes += [f"not read: {DATABASE} ({why})" for why in dict.fromkeys(away.values())]
         found, out = merge_record.rows(), []
-        for merge, (repo, pr, head), first in zip(todo, asked, answers):
+        for merge, one, first in zip(todo, asked, answers):
+            if isinstance(one, str):  # a repository nobody follows: the others of the same command are still asked for
+                out.append(first)
+                continue
+            repo, pr, head = one
             theirs = merge_record.about(far.get(repo, []), repo, pr if pr.isdecimal() else "", head)
             more = merge_record.with_far(found, theirs)
             new = [r for r in theirs if r in more and r not in found]

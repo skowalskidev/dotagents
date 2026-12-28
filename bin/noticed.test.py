@@ -154,7 +154,7 @@ class Noticed(unittest.TestCase):
         self.assertEqual(noticed.calm_beside_work(1, NOW), (30, 1440))
 
     def test_a_day_without_readings_is_not_measured_and_closes_nothing(self):
-        for rows in ([], [self.cap(60)]):
+        for rows in ([], [self.cap(60)], [self.cap(60), self.cap(50, "mac"), self.cap(40, "third")]):  # one reading of each machine, as on 27 Dec 2026
             self.log.write_text("\n".join(rows) + "\n")
             row = next(r for r in noticed.measure(1, NOW) if r["result"] == "calm-beside-work")
             self.assertEqual((row.get("unread"), row["holds"]), ("NotMeasured", False))
