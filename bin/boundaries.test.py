@@ -163,6 +163,31 @@ with _tf.TemporaryDirectory() as td:
         except ValueError:
             pass
 
+# origin(): git is asked once for all worktrees of one repository, and again as soon as its config changed.
+import subprocess  # noqa: E402
+import unittest.mock  # noqa: E402
+
+repo = Path(HOME) / 'shop'
+git = lambda *a, at=repo: subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@t.test', '-C', str(at), *a], check=True, capture_output=True)  # noqa: E731
+repo.mkdir()
+git('init', '-q')
+git('remote', 'add', 'origin', 'https://example.test/acme/shop.git')
+git('commit', '-q', '--allow-empty', '-m', 'x')
+trees = [Path(HOME) / f'tree{i}' for i in range(4)]
+for tree in trees:
+    git('worktree', 'add', '-q', '--detach', str(tree))
+(repo / 'src').mkdir()
+with unittest.mock.patch.object(b, '_ask_origin', side_effect=b._ask_origin) as asked:
+    check({b.origin(p) for p in [repo, *trees]} == {'https://example.test/acme/shop.git'}, 'each worktree has the origin of its repository')
+    check(asked.call_count == 1, f'git is asked once for one repository, not {asked.call_count} times')
+    check(b.origin(repo / 'src') == 'https://example.test/acme/shop.git', 'a folder inside a checkout is asked for itself')
+    git('remote', 'set-url', 'origin', 'https://example.test/other/shop.git')
+    check(b.origin(trees[0]) == 'https://example.test/other/shop.git', 'a changed origin counts at once')
+    git('config', 'extensions.worktreeConfig', 'true')
+    git('config', '--worktree', 'remote.origin.url', 'https://example.test/own/shop.git', at=trees[1])
+    check(b.origin(trees[1]) == b._ask_origin(trees[1]) and b.origin(trees[2]) == b._ask_origin(trees[2]), 'a worktree with a config of its own is asked for itself')
+    check(b.origin(Path(HOME) / 'nowhere') == '' and b.origin(HOME) == '', 'no repository has no origin')
+
 if FAILS:
     print('boundaries.test: FAIL\n  ' + '\n  '.join(FAILS))
     sys.exit(1)

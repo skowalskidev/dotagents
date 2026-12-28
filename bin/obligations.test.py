@@ -4238,6 +4238,15 @@ def put_off_contract():
     ob.store_add(root, dict(t='open', id='product-1', source='product', owner='t11', item='PR #9', next='check it', pr='9', ts=at))
     check('follows its own deploy' in cli(at + hour, 'block', 'product-1', 'later', '--owner', 't11', '--until', iso(at + day)), 'a PR check has its own clock')
 
+    # 3b. the same date once more, as when another agent takes the row over, puts nothing off; a third later date still does
+    root = fresh()
+    for n, days in enumerate((1, 3, 3, 3, 2)):
+        cli(at + (n + 1) * hour, 'block', 'w1', f'note {n}', '--until', iso(at + days * day), '--owner', f't{n + 20}')
+        check(status(at + (n + 1) * hour + 60) == 'blocked' and 'put off three times' not in said.getvalue(), f'two dates, {n + 1} notes: {row()}')
+    check(row()['quiet_until'] == at + 2 * day, 'an earlier date is the one that counts')
+    cli(at + 9 * hour, 'block', 'w1', 'later still', '--until', iso(at + 5 * day))
+    check(status(at + 9 * hour + 60) == 'overdue', 'a third later date holds nothing')
+
     # 4. the third date, or 14 days after the first deadline, holds nothing; a new deadline or a new owner does not start that anew, a close does
     root = fresh()
     for n in (1, 2, 3):
@@ -4327,12 +4336,12 @@ def put_off_contract():
         cli(at + n * hour, 'block', 'w1', 'look again tomorrow', '--until', iso(at + (n + 1) * day))
         ob.store_add(root, dict(t='open', id='w1', source='promise', session='s1', owner='t11', item=f'read the export numbers of {n} machines', next='read them', pr='', ts=at + n * hour + 60))
         check((row()['state'], row()['first_due'], len(row()['held'])) == ('open', first, n) and row()['due'] > first, f'the count and the first deadline stay: {row()}')
-    cli(at + 3 * hour, 'block', 'w1', 'look again tomorrow', '--until', iso(at + 3 * day))
+    cli(at + 3 * hour, 'block', 'w1', 'look again tomorrow', '--until', iso(at + 4 * day))
     check(row()['state'] == 'blocked' and status(at + 3 * hour + 60) == 'overdue', 'the third date holds nothing, whatever its words are now')
     cli(at + 4 * hour, 'close', 'w1', '--evidence', '412 exports, 0 failed')
     ob.store_add(root, dict(t='open', id='w1', source='promise', session='s1', owner='t11', item='read the numbers of the new month', next='read them', pr='', ts=at + 30 * day))
     cli(at + 30 * day + hour, 'block', 'w1', 'look again tomorrow', '--until', iso(at + 32 * day))
-    check(status(at + 31 * day) == 'blocked' and row()['held'] == [dict(at=at + 30 * day + hour, result='parked')], f'closed on a proof and opened again, it may wait: {row()}')
+    check(status(at + 31 * day) == 'blocked' and row()['held'] == [dict(at=at + 30 * day + hour, result='parked', until=at + 32 * day)], f'closed on a proof and opened again, it may wait: {row()}')
 
 
 def quiet_lists_contract():

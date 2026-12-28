@@ -597,6 +597,17 @@ def remote_machines():
             and not m.get("local") and m.get("ssh") and (m.get("audit") or {}).get("os", "linux") == "linux"]
 
 
+def remote_somewhere(root, host, extra, timeout):
+    """(the machine that answered, its suite) from HOST, else from the next registered one; (HOST, None) when none did, and only then does the
+    suite run here. A busy host that ran out of time gave the whole suite to the Mac while the other one stood idle (28 Dec 2026, load 234)."""
+    others = [] if os.environ.get("AGENT_LAND_SUITE_HOST") else [m for m in remote_machines() if m != host]
+    for ssh in [host, *others]:
+        result = remote_suite(root, ssh, extra, timeout)
+        if result is not None:
+            return ssh, result
+    return host, None
+
+
 def suite_host():
     """The machine config suites run on: AGENT_LAND_SUITE_HOST names one ("local" runs here); otherwise the first
     registered remote Linux machine with ssh (bin/machine_allocator.py registry), so suites leave the Mac's CPU and
@@ -867,7 +878,7 @@ def _suite_under_lock(root, extra, timeout):
     with concurrent.futures.ThreadPoolExecutor(1) if early else contextlib.nullcontext() as pool:
         first = pool.submit(local, early, criterion_args(early, True)) if early else None
         if host:
-            remote = remote_suite(root, host, args, timeout)
+            host, remote = remote_somewhere(root, host, args, timeout)
             if remote is None:
                 note(f"suite path: local fallback; remote {host} unavailable")
             else:
@@ -919,7 +930,7 @@ def legacy_suite(root, host, extra, timeout):
     """Historical suites accept substring selectors only and have no collection protocol."""
     if not host:
         return local_suite(root, *extra, timeout=timeout)
-    remote = remote_suite(root, host, extra, timeout)
+    host, remote = remote_somewhere(root, host, extra, timeout)
     if remote is not None and getattr(remote, "preparation_failure", False):
         return remote
     if remote is None or (remote.returncode and not failed_criteria(remote, root)):

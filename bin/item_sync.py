@@ -555,7 +555,12 @@ def main(argv=None):
                     time.sleep(records.GATHER_S * 3)
                     if args.profile not in on_for():  # switched off meanwhile
                         return 0
+                    turn = open(notes(args.profile, "poke").with_suffix(".turn"), "a")  # noqa: SIM115 - held until this program ends
+                    fcntl.flock(turn, fcntl.LOCK_EX)  # still the one that waits: 35 of them stood in a row behind a slow pass (28 Dec 2026)
+            began = time.monotonic()
             print("; ".join(f"{store}: {a} sent, {b} taken over, {c} changed on both sides" for store, (a, b, c) in run(args.profile, as_it_is=args.as_it_is).items()))
+            if args.poked:
+                orchestrator_log.signal("item-pass", seconds=round(time.monotonic() - began))
             return 0
         if args.command == "check":
             off, table = 0, check(args.profile)
