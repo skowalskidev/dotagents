@@ -842,6 +842,19 @@ def test_a_server_that_gets_too_little_processor_time_hands_the_suite_to_the_nex
     check(mod.stolen("x", said("")) is None, "an empty answer counted as a reading")
 
 
+def test_a_host_that_gives_no_result_hands_the_suite_to_the_next_one_not_to_this_machine():
+    ran, answers = [], {}
+    with patch.dict(os.environ), patch.object(mod, "remote_machines", return_value=["a", "b"]), \
+            patch.object(mod, "remote_suite", side_effect=lambda _root, ssh, *_: ran.append(ssh) or answers.get(ssh)):
+        os.environ.pop("AGENT_LAND_SUITE_HOST", None)
+        for answers, want, order in (({"a": "A"}, ("a", "A"), ["a"]), ({"b": "B"}, ("b", "B"), ["a", "b"]), ({}, ("a", None), ["a", "b"])):
+            ran.clear()
+            check(mod.remote_somewhere("/r", "a", [], 1) == want and ran == order, f"{answers}: asked {ran}")
+        os.environ["AGENT_LAND_SUITE_HOST"] = "a"
+        ran.clear()
+        check(mod.remote_somewhere("/r", "a", [], 1) == ("a", None) and ran == ["a"], "a machine named by hand was left for another one")
+
+
 def test_a_moved_line_needs_a_new_review_and_a_merge_elsewhere_does_not():
     with tempfile.TemporaryDirectory() as tmp:
         def git(*a):
@@ -2779,6 +2792,7 @@ def main():
              test_main_change_elsewhere_in_a_touched_file_keeps_the_review,
              test_a_moved_line_needs_a_new_review_and_a_merge_elsewhere_does_not,
              test_a_server_that_gets_too_little_processor_time_hands_the_suite_to_the_next,
+             test_a_host_that_gives_no_result_hands_the_suite_to_the_next_one_not_to_this_machine,
              test_two_branches_editing_one_file_both_survive_and_a_clash_stops,
              test_a_recorded_pass_on_the_same_tree_is_reused, test_a_pass_on_another_tree_or_a_stale_one_runs_the_suite,
              test_a_landing_records_its_own_pass, test_an_agent_cannot_land_a_looser_guard_past_the_queue, test_a_branch_checked_before_queuing_is_not_checked_again, test_a_timeout_under_load_retries_once,

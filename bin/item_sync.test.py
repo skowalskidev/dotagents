@@ -288,6 +288,37 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
                     self.assertFalse(items.poke())
                     self.assertTrue(items.poke(hourly=True), "the hourly check may have been started by a worker's chat")
 
+    def test_behind_a_slow_pass_one_waits_and_no_more(self):
+        """28 Dec 2026: each write started a pass, and 35 of them stood in a row behind one that took 13 minutes."""
+        import threading
+        import time
+        runs, slow = [], threading.Event()
+
+        def run(*_, **__):
+            runs.append(1)
+            slow.wait(10)
+            return {}
+        with tempfile.TemporaryDirectory() as home, mock.patch.object(items, "run", side_effect=run), mock.patch.object(items, "on_for", return_value=["personal"]), \
+                mock.patch.object(items, "notes", side_effect=lambda _, store: Path(home) / f"{store}.json"), mock.patch.object(items.records, "GATHER_S", .02), \
+                mock.patch.object(items.orchestrator_log, "signal") as said, contextlib.redirect_stdout(io.StringIO()):
+            def poked():
+                one = threading.Thread(target=items.main, args=(["run", "personal", "--poked"],))
+                one.start()
+                return one
+            first = poked()
+            while not runs:
+                time.sleep(.01)
+            later = []
+            for _ in range(8):  # each comes after the one before has gathered its burst
+                later.append(poked())
+                time.sleep(.1)
+            self.assertEqual((len(runs), sum(one.is_alive() for one in later)), (1, 1), "one runs, one waits, the others are gone")
+            slow.set()
+            for one in (first, *later):
+                one.join(10)
+            self.assertEqual(len(runs), 2, "what was written during the slow pass goes out with the one that waited")
+            self.assertEqual([call.args for call in said.call_args_list], [("item-pass",)] * 2, "each pass says how long it took")
+
     def test_a_machine_gets_its_own_logins_and_the_shared_ones_stop(self):
         db, st = items.db, base.st
         with self.on("one"), contextlib.redirect_stdout(io.StringIO()):

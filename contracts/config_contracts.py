@@ -513,6 +513,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Writes each change of a machine's work queue, promised results, ask lists and notes through to its profile's database, and takes over what another machine changed there.",
         "criteria": [
             "A worker report, brief or return point goes to the database of the one work profile it names, never to a personal one, and the hourly check of each machine starts the pass (bin/item_sync.test.py, bin/config_checks.test.py).",
+            "Behind a pass that runs, one waits and no more, and git is asked once for all worktrees of one repository (bin/item_sync.test.py, bin/boundaries.test.py).",
             "Two changes of one item are merged field by field; a late write changes nothing by itself, and each version stays 30 days (bin/item_sync.test.py).",
             "An item goes out only when its folder belongs to the profile and it names no other profile's work, person, ticket or pull request; every other one stays in its file and is counted.",
             "A missing, unreadable or suddenly emptied file marks nothing as gone.",

@@ -109,6 +109,33 @@ def owner(ident=None):
 
 
 def origin(cwd):
+    """The git origin of a folder, or ''. All worktrees of one repository share its config, so git is asked once for all of them: a pass over the
+    records asked 151 times, one process each, and held a core of a busy machine for 13 minutes (28 Dec 2026)."""
+    shared = _shared_config(Path(cwd))
+    return _origin_of(str(shared[0]), shared[1]) if shared else _ask_origin(cwd)
+
+
+def _shared_config(folder):
+    """(the main git folder, its config as it is now) of a checkout or a worktree; None where only git can say it."""
+    try:
+        git = folder / '.git'
+        if git.is_file():
+            own = folder / git.read_text().partition('gitdir:')[2].strip()
+            if (own / 'config.worktree').exists():
+                return None
+            git = own / (own / 'commondir').read_text().strip()
+        now = (git / 'config').stat()
+        return git.resolve(), (now.st_mtime_ns, now.st_size)
+    except (OSError, ValueError):
+        return None
+
+
+@functools.lru_cache(maxsize=None)
+def _origin_of(git, _now):
+    return _ask_origin(git)
+
+
+def _ask_origin(cwd):
     try:
         r = subprocess.run(['git', '-C', str(cwd), 'remote', 'get-url', 'origin'], capture_output=True, text=True,
                            timeout=10)
