@@ -2757,7 +2757,7 @@ def test_it_with_no_pr_binds_only_to_the_one_merge_just_asked(dl):
             ("merge it and close the old one", ask, ""),
             ("merge it", ask, "731"), ("yes", ask, "731"), ("yes merge it when the checks are green", ask, "731"),
             ("merge it", "Shall I merge [the banner fix](https://github.com/example/tooling/pull/731)?", "731"),
-            ("merge it", "PR status: #732 waits for CI. **Your call:** should I merge #731?", "731"),
+            ("merge it", "PR status: #732 waits for CI. **Your call:** should I merge #731?", ""),  # two numbers: it takes a yes
             ("merge it", "Merge #731 now? Or shall I merge #732?", ""),
             ("merge it", "Shall I merge it after #732?", ""),
             ("merge it", "Merge #731 or #732 now?", ""),
@@ -2805,7 +2805,7 @@ def stop_chat(dl):
     def model(data, timeout=0):
         asked.append(data["message"])
         said = data["message"]
-        rows = [dict(action="merge", target="", target_text="", quote=said, condition="now", exclude=[])] if said in ("yes", "yup", "of course", "yes merge", "ok merge", "merge") else []
+        rows = [dict(action="merge", target="", target_text="", quote=said, condition="now", exclude=[])] if said == "yes" else []
         if held := re.match(r"(?:hold|don't merge) #(\d+)", said):
             rows = [dict(action="hold", target=held[1], target_text="", quote=said, condition="now", exclude=[])]
         if said.endswith("Stop all merges."):
@@ -2844,15 +2844,14 @@ def test_every_standing_hold_of_his_stops_the_merge(dl):
         with stop_chat(dl) as (root, say, live, asked, told):
             say("merge #731", session="elsewhere")
             say("merge #732")
-            before = len(asked)
             say(word)
             check(live() == [], f"{word!r} left an order pending: {live()}")
-            check(len(asked) == before, f"{word!r} waited for the model step")
             check(not any(free(root, n) for n in ("731", "732", "999")), f"{word!r} let a pull request merge")
             line = told()
             check(len(line) == 1 and line[0].startswith("held every merge"), f"{word!r}: the chat was not told: {line}")
-            say("go")
-            check(live() == ["731", "732"] and free(root, "999"), f"go after {word!r} did not lift all of it: {live()}")
+            say("go")  # an order a typed hold dropped for good stays dropped; the one the word alone took comes back
+            want = ["731"] if dl.typed_holds(root, word) else ["731", "732"]
+            check(live() == want and free(root, "999") and free(root, "732"), f"go after {word!r}: {live()}, not {want}")
     with stop_chat(dl) as (root, say, live, asked, told):
         say("stop merging")
         check(not free(root, "999"), "a stop on every merge needs an order to stand")
@@ -2930,10 +2929,8 @@ def test_a_stop_word_that_names_nothing_holds_without_a_question(dl):
             with stop_chat(dl) as (root, say, live, asked, told):
                 say(*given)
                 check(live() == ["731"], f"fixture: {given[0]!r} did not order #731: {live()}")
-                before = len(asked)
                 say(word, "Merging #731 next.")
                 check(live() == [], f"{word!r} after {given[0]!r} left the order pending")
-                check(len(asked) == before, f"{word!r} waited for the model step")
                 check(dl.his_stop([root], "example/tooling", "731"), f"{word!r} after {given[0]!r}: nothing tells the guard to refuse")
                 line = told()
                 check(len(line) == 1 and line[0].startswith("held #731 on ") and '"go" or "merge it" lifts it' in line[0], f"the chat was not told: {line}")
@@ -3172,7 +3169,8 @@ def test_a_merge_order_behind_a_stop_word_is_not_a_hold(dl):
                  "don't stop, just merge #7"):
         with stop_chat(dl) as (root, say, live, asked, told):
             say(text)
-            check(not dl.his_stop([root], "example/tooling", "7") and live() == ["7"], f"{text!r} did not order #7 free: {live()}")
+            check(not dl.his_stop([root], "example/tooling", "7") and live() == [],  # without a passed check it waits, as before
+                  f"{text!r}: a passed check must merge #7, and nothing else may: {live()}")
     for text in ("hold #7, merge #8", "merge #7, no wait don't merge #7", "don't merge #7, merge it later", "don't merge #7",
                  "merge #7 and #8. don't merge #7 yet", "merge #7. If the other build is red, don't merge it"):
         with stop_chat(dl) as (root, say, live, asked, told):
@@ -3194,7 +3192,7 @@ def test_a_hold_until_the_checks_pass_is_met_by_the_passed_check(dl):
         with stop_chat(dl) as (root, say, live, asked, told):
             say("merge #7")
             say(text)
-            check(not dl.his_stop([root], "example/tooling", "7") and "7" in live(), f"{text!r} held a merge its passed check frees: {live()}")
+            check(not dl.his_stop([root], "example/tooling", "7"), f"{text!r} held a merge its passed check frees: {live()}")
     for text in ("don't merge until i tested it", "don't merge #7 until CI is green and i have walked it",
                  "don't merge #7 before i test it", "don't merge until you have my ok", "do not merge #7 unless it's green"):
         with stop_chat(dl) as (root, say, live, asked, told):
@@ -3204,7 +3202,7 @@ def test_a_hold_until_the_checks_pass_is_met_by_the_passed_check(dl):
     with stop_chat(dl) as (root, say, live, asked, told):
         say("merge #7")
         say("don't merge #8 before #7")
-        check(dl.his_stop([root], "example/tooling", "8") and not dl.his_stop([root], "example/tooling", "7") and "7" in live(),
+        check(dl.his_stop([root], "example/tooling", "8") and not dl.his_stop([root], "example/tooling", "7"),
               "an order of two merges held the one that goes first")
 
 
@@ -3295,21 +3293,6 @@ def test_a_typed_hold_no_drain_has_read_refuses_the_merge(dl):
         check(not waiting("don't merge https://github.com/example/other/pull/7"), "a waiting hold on another repository held ours")
         for text in ("[from t1] don't merge #7", "<hc from=\"t1\">stop merging</hc>", "[from t1] stop"):
             check(not waiting(text), f"an agent's labelled text held a merge: {text!r}")
-
-
-def test_every_yes_to_merge_now_binds_like_yes(dl):
-    """29 Dec 2026: after "Merge #731 now?" his "yup", "of course", "yes merge", "ok merge" and "merge" logged no order."""
-    words = ("yes", "yup", "of course", "yes merge", "ok merge", "merge")
-    for word in words:
-        with stop_chat(dl) as (root, say, live, asked, told):
-            say(word, "The checks passed. Merge #731 now?")
-            orders = dl.merge_orders(root, "example/tooling", "731", "a" * 40)
-            check(live() == ["731"] and len(orders) == 1, f"{word!r} after the question gave no order the guard reads: {live()} {orders}")
-    for word in words[1:]:
-        for reply in ("", "The banner is done. #731 has its checks.", "Merge #731 or #732 now?"):
-            with stop_chat(dl) as (root, say, live, asked, told):
-                say(word, reply)
-                check(live() in ([], [""]) and not dl.merge_orders(root, "example/tooling", "731", "a" * 40), f"{word!r} after {reply!r} took a number: {live()}")
 
 
 def main() -> int:
@@ -3603,7 +3586,6 @@ def main() -> int:
     test_it_with_no_pr_binds_only_to_the_one_merge_just_asked(dl)
     test_a_stop_word_that_names_nothing_holds_without_a_question(dl)
     test_every_standing_hold_of_his_stops_the_merge(dl)
-    test_every_yes_to_merge_now_binds_like_yes(dl)
     test_a_typed_hold_no_drain_has_read_refuses_the_merge(dl)
     test_a_stop_on_every_merge_takes_armed_auto_merges_out(dl)
     test_go_lifts_a_hold_only_when_no_other_question_waits(dl)

@@ -431,8 +431,8 @@ Simon's words, 2026-12-08: "wait i didn't tell you to merge them all".
 
 DO bind an unnamed merge only when code finds one open PR from the describing words in his own quote,
 or, for a line that is only the order ("merge it", "yes"), the saved message he answered asks to merge
-exactly one PR in a question ("Merge #N now?"). A number only mentioned, two asked, a question in a
-quote or code fence, or anything else named ("the bot") between the start of his message and the end of
+exactly one PR in a question ("Merge #N now?") and names no other number. A number only mentioned, two
+named, a question in a quote or code fence, or anything else named ("the bot") between the start of his message and the end of
 that sentence binds nothing. A model paraphrase or its chosen number supplies no scope.
 Plural, conflicting, non-unique or do-not-merge titles stay unbound.
 DO answer an unbound order, in the next reply of the session he typed it in, with your best guess as
@@ -444,12 +444,15 @@ names another thing ("stop using that word") holds nothing by this rule. The sam
 behind them hold the same way ("stop merging, I want to check something first"): a clause aimed at
 merging with no object, or "prs", holds every merge ("don't merge before I tell you"). It also holds each
 PR a sentence of the last reply says it is merging, order or none.
-A hold that waits only for passed checks ("until CI is green") is met by them and writes no row.
+A hold that waits only for passed checks ("until CI is green"), and a number's hold with its merge
+ordered after it ("wait for CI then merge #7"), sets orders aside like any hold, and the guard passes a
+passed check over it.
 DO refuse, in the merge guard and over a passed check, each hold of his that names the PR (a link names its
 own repository, and the hold is read from whichever project he typed it in), and each stop on
 every merge written since that mark exists (older ones are told, not enforced). His newest word per PR
 decides: a later "merge #N", his "go" or "merge it" after a bare word, or the day his words name
-("today") ends it. "go" or "continue" lifts nothing when the last reply asks him about something else;
+("today") ends it. "go" gives back only an order the word alone set aside: one a typed hold dropped for
+good is given again with "merge #N". "go" or "continue" lifts nothing when the last reply asks him about something else;
 "resume merging" or "you can merge again" ends every stop on all merges. A stop on all merges also puts his pull requests with auto-merge
 armed, or in a merge queue, into draft until it ends. A machine that holds only his signed hold refuses on it. The refusal says which words, how old and how it is lifted. Words not proven his
 never stop every merge, and a headless chat's words hold none.

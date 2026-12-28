@@ -6,6 +6,7 @@ standard, #2057 with CI red (no PASS recorded). No test reaches gh, hc or a netw
 import argparse
 import contextlib
 import datetime
+import functools
 import importlib.util
 import io
 import json
@@ -441,6 +442,74 @@ class TheMergeReadsTheRecord(Case):
             self.assertLess((time.perf_counter() - began) / 200, 0.005)
 
 
+ASK, TWO, STATUS = "Merge #7 now?", "#8 is blocked. Merge #7 now?", "PR status: #8 waits. **Your call:** should I merge #7?"
+# (the verdicts of the code at d5f9090d, the verdicts now): what he typed that gave them. A row is his message,
+# (message, the reply it answers), or a list of these in order. The verdicts are those of Ordered.verdicts.
+HIS_WORDS = {
+    ("-mmm", "-m--"): [
+        "stop", "hold it", "wait", "cancel it", "no don't", "Wait, please.", "no, don't merge it for now",
+        "don't merge it yet, I want to see it first", "hold the merge until I tested it", "wait let me check it first",
+        "don't merge that one before I walked it", "hold off, let me test it first", ["stop", "resume merging"], ["stop", "you can merge again"],
+        ["hold it", "resume merging"], ["hold it", "you can merge again"], ["wait", "resume merging"], ["wait", "you can merge again"],
+    ],
+    ("-m-m", "-m--"): [
+        "don't merge it", "The banner is fine now. Don't merge it before i tell you.", ["don't merge it", "resume merging"],
+        ["don't merge it", "you can merge again"],
+    ],
+    ("-mmm", "----"): [
+        "stop merging", "no merging", "stop all merges", "no merges today", "hold all", "hold everything", "please hold off merging",
+        "wait, no more merges", "stop merging prs", "stop merging, I want to check something first", "no merge yet", "never merge without asking me",
+        "don't merge any PRs yet", "hold merging until I say", ("stop", "Merging #7 now."),
+    ],
+    ("-m-m", "----"): [
+        "don't merge anything", "don't merge before I tell you", "hold #7, merge #8", "merge #7, no wait don't merge #7",
+        "don't merge #7, merge it later", "don't merge #7", "merge #7 and #8. don't merge #7 yet",
+        "merge #7. If the other build is red, don't merge it", "don't merge until i tested it", "don't merge #7 before i test it",
+        "don't merge until you have my ok", "do not merge #7 unless it's green", "don't merge before #7", "don't merge #7 before #8",
+        "don't merge https://github.com/o/shop/pull/7", ["don't merge #7", ("go", "")],
+    ],
+    ("-mmm", "-mmm"): [
+        "The banner is fine. Stop all merges.", "stop merging the two lists", "don't merge main into the branch yet",
+        "wait, I meant the other button", "don't merge it?", "stop merging, merge it now", "hold #7", "hold #7 until morning",
+        "stop merging until CI is green", "hold the merge until the checks pass", "don't merge https://github.com/other/repo/pull/7",
+        "hold https://github.com/other/repo/pull/7 and #7", "don't merge https://github.com/other/repo/pull/7 before i tell you", "merge it",
+        "merge it after checks pass", "yes", "yup", "of course", "yes merge", "ok merge", "merge", "yes merge it", "go", "continue", "resume merging",
+        "you can merge again", "feel free to merge it in the boat when it is ready", "don't stop", "don't wait", "stop all the animations",
+        "ok so do that ie automerge", "merge it to main", "yup lgtm merge it", "i said to merge it", ("yes", ASK), ("yup", ASK), ("of course", ASK),
+        ("yes merge", ASK), ("ok merge", ASK), ("merge", ASK), ("merge it", ASK), ("merge it after checks pass", ASK), ("go", ASK), ("yes", TWO),
+        ("yup", TWO), ("of course", TWO), ("yes merge", TWO), ("ok merge", TWO), ("merge", TWO), ("merge it", TWO),
+        ("merge it after checks pass", TWO), ("go", TWO), ("yes", STATUS), ("yup", STATUS), ("of course", STATUS), ("yes merge", STATUS),
+        ("ok merge", STATUS), ("merge", STATUS), ("merge it", STATUS), ("merge it after checks pass", STATUS), ("go", STATUS), ["stop", "go"],
+        ["stop", "continue"], ["stop", ("merge it", ASK)], ["hold it", "go"], ["hold it", "continue"], ["hold it", ("merge it", ASK)],
+        ["hold everything", "go"], ["hold everything", "continue"], ["hold everything", "resume merging"], ["hold everything", "you can merge again"],
+        ["wait", "go"], ["wait", "continue"], ["wait", ("merge it", ASK)], [("stop", "Merging #7 now."), "go"],
+    ],
+    ("-m-m", "-m-m"): [
+        "wait for CI then merge #7", "stop the bot, merge #7", "don't wait, merge #7", "don't hold #7, merge it", "don't stop, just merge #7",
+        "merge #7, but don't merge before CI is green", "merge #7 but don't merge until the checks are green", "don't merge #7 before the tests pass",
+        "don't merge until the checks are green", "don't merge #7 before CI is green", "don't merge #7 until CI is green and i have walked it",
+        "don't merge #8 before #7", ["don't merge it", "go"], ["don't merge it", "continue"], ["don't merge it", ("merge it", ASK)],
+        ["don't merge anything", "go"], ["don't merge anything", "continue"], ["don't merge anything", "resume merging"],
+        ["don't merge anything", "you can merge again"], ["don't merge until the checks are green", "go"],
+    ],
+    ("mmmm", "mmmm"): [
+        "merge #7", "merge #7 and #8", ["hold #7", "merge #7"],
+    ],
+    ("-mmm", "-m-m"): [
+        ["stop merging", "go"], ["stop merging", "continue"], ["stop merging", "resume merging"], ["stop merging", "you can merge again"],
+    ],
+    ("-mmm", "---m"): [
+        ["stop merging", ("merge it", ASK)],
+    ],
+    ("-m-m", "---m"): [
+        ["don't merge anything", ("merge it", ASK)],
+    ],
+    ("-mmm", "--mm"): [
+        ["hold everything", ("merge it", ASK)],
+    ],
+}
+
+
 class Ordered(Case):
     """His signed order for #7 stands in the project's own ledger; the project is followed from there."""
     def setUp(self):
@@ -471,6 +540,46 @@ class Ordered(Case):
             for text in messages:
                 decision_ledger.record(self.shop, {"session_id": "s1", "prompt": text}, prs=[])
         return [d for d in decision_ledger.replay(self.shop).values() if d["id"] not in known]
+
+    def verdicts(self, *steps):
+        """Four merges of #7 after these messages of his ("m" merges, "-" is refused): with no check, then with a passed one;
+        first with nothing ordered before them, then with "merge #7" typed before them. A step is his words, or
+        (his words, the reply they answer)."""
+        import shutil
+        import monitoring_only
+        for known in (patch.object(monitoring_only, "origin_slug", return_value=REPO),  # neither is asked of git each time
+                      patch.object(decision_ledger, "root_of", functools.lru_cache(maxsize=None)(decision_ledger.root_of))):
+            known.start()
+            self.addCleanup(known.stop)
+        out = ""
+        prs = [dict(number=n, title="Banner label " + n, branch="feature/banner-" + n, head=H) for n in ("7", "8")]
+        for earlier in ((), ("merge #7",)):
+            shutil.rmtree(self.shop / ".context", ignore_errors=True)
+            mr.path().unlink(missing_ok=True)
+            start = datetime.datetime.now().replace(microsecond=0) - datetime.timedelta(hours=1)
+            for minute, step in enumerate((*earlier, *steps)):
+                text, reply = (step, "") if isinstance(step, str) else step
+                with patch.object(decision_ledger, "_extract", return_value=({}, False)), patch.object(decision_ledger, "not_his", return_value=""), \
+                        patch.dict(os.environ, DECISION_LEDGER_NOW=(start + datetime.timedelta(minutes=minute)).isoformat()):
+                    decision_ledger.record(self.shop, {"session_id": "s1", "prompt": text, "prior_reply": reply, "binding_reply": reply},
+                                           prs=prs, captured=True)
+                    decision_ledger.bind(self.shop, prs)
+            out += "-" if self.held() else "m"
+            self.gate()
+            out += "-" if self.held() else "m"
+        return out
+
+    def test_nothing_he_types_merges_what_was_refused_before(self):
+        """29 Dec 2026: the hold rules may only refuse more than the code at d5f9090d did. Each row was run through that code
+        and this one; the first string is what that code did."""
+        refused = []
+        for (before, now), rows in HIS_WORDS.items():
+            self.assertFalse([i for i in range(4) if before[i] == "-" and now[i] == "m"], rows)
+            for row in rows:
+                got = self.verdicts(*(row if isinstance(row, list) else [row]))
+                if got != now:
+                    refused.append((row, now, got))
+        self.assertEqual(refused, [])
 
     def test_his_bare_stop_refuses_a_merge_whose_checks_pass_until_he_lifts_it(self):
         """29 Dec 2026: "hold it" left the order pending, and a commit with a PASS merged without any order being read."""

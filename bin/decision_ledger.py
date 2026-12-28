@@ -78,7 +78,7 @@ import record_sync  # noqa: E402
 
 DECISION_WORDS = re.compile(
     r"\b(?:merg\w*|land\w*|ship\w*|push\w*|deploy\w*|hold|wait|stop|cancel\w*|go|ok(?:ay)?|yes|approve\w*"
-    r"|yup|of course|don'?t|do not|auto|(?:keep|leave) (?:it|this|that) (?:off|disabled))\b", re.I)
+    r"|don'?t|do not|auto|(?:keep|leave) (?:it|this|that) (?:off|disabled))\b", re.I)
 ACTIONS = {"merge", "hold", "cancel", "approve"}
 HAIKU_S = 8.0
 
@@ -921,7 +921,7 @@ def merge_orders(root, repo, pr, head, state=None):
     import monitoring_only
     state = replay(root) if state is None else state
     mine = [d for d in state.values() if d["action"] == "merge" and d["pr"] == str(pr) and d["status"] in ("pending", "queued", "executed")
-            and order_at_head(d, head) and not row_orders_nothing(d, root) and repo_of(root, d).casefold() == repo.casefold()]
+            and order_at_head(d, head) and not orders_nothing(d.get("quote", "")) and repo_of(root, d).casefold() == repo.casefold()]
     relay = relayed_for(str(pr), repo, head)
     here = relay and monitoring_only.origin_slug(root).casefold() == repo.casefold()
     return mine + ([relay] if relay and (not here or order_at_head(state.get(relay["id"], relay), head)) else [])
@@ -955,6 +955,17 @@ def status_decisions(roots):
                 continue
         result.append(order)
     return result
+
+
+def lift_rows(out: dict, ended) -> None:
+    """A bare word's own rows go as if it had not been said. A hold read from the same words some other way stays, for
+    what it did stands, and only its hold on a merge ends (`lifted`)."""
+    for ident, d in list(out.items()):
+        if d["action"] in ("hold", "cancel") and ended(d):
+            if d.get("kind") == "bare-stop":
+                del out[ident]
+            else:
+                d["lifted"] = True
 
 
 def _replay(root: Path, *, source_root=None, lost_notices=None) -> dict:
@@ -1032,18 +1043,16 @@ def _replay(root: Path, *, source_root=None, lost_notices=None) -> dict:
                     if t == "ejected":
                         d["ejected"], d["surfaced"] = d.get("ejected", 0) + 1, 0
         elif t == "lift" and e.get("every"):  # his "resume merging": every stop on all merges ends, with the rows of its word
-            over = [i for i, d in out.items() if d["action"] in ("hold", "cancel") and d.get("every")]
-            stops = {out[i]["stop"] for i in over if out[i].get("stop")}
-            for ident in [i for i, d in out.items() if i in over or d.get("kind") == "bare-stop" and d.get("stop") in stops]:
-                del out[ident]
+            over = [d for d in out.values() if d["action"] in ("hold", "cancel") and d.get("every")]
+            stops = {d["stop"] for d in over if d.get("stop")}
+            lift_rows(out, lambda d: d in over or d.get("stop") in stops)
             for d in out.values():
                 if d.get("stopped") in stops:
                     d.pop("stopped")
                     d.pop("cancel_reason", None)
                     d["status"], d["lifted"] = "pending", True
         elif t == "lift" and e.get("stop"):
-            for ident in [i for i, d in out.items() if d.get("kind") == "bare-stop" and d.get("stop") == e["stop"]]:
-                del out[ident]  # as if the word had not been said
+            lift_rows(out, lambda d: d.get("stop") == e["stop"])
             for d in out.values():
                 if d.get("stopped") == e["stop"]:
                     d.pop("stopped")
@@ -1570,13 +1579,12 @@ def sync(root: Path, dry: bool = False) -> list:
                             withdrawn.pop(pr, None)
         # A stop on every merge names no pull request, so what GitHub would merge by itself is read there and held as a numbered
         # hold is, in draft. A draft whose hold has ended and that no order above speaks of is made ready again.
-        if any(d.get("every") and d["action"] in ("hold", "cancel") and d["status"] == "recorded" and not d.get("program")
-               and not hold_over(d) for d in state.values()):
+        if any(not d.get("program") and not hold_over(d) for d in standing_stops(state)):
             for pr in armed_merges(root, repo):
                 if pr not in drafts and his_stop([root], repo, pr) and (dry or _set_draft(root, pr, repo, True)):
-                    drafts[pr] = True
+                    drafts[pr] = "stop"
                     out.append(f"draft #{pr}")
-        for pr in [p for p in drafts if p not in wants and not his_stop([root], repo, p)]:
+        for pr in [p for p, why in drafts.items() if why == "stop" and p not in wants and not his_stop([root], repo, p)]:
             if drafts[pr] and not dry and not _set_draft(root, pr, repo, False):
                 continue  # retried on the next run
             out += [f"ready #{pr}"] if drafts.pop(pr) else []
@@ -2142,6 +2150,24 @@ def announced_merges(reply) -> dict:
     return out
 
 
+def met_or_ordered(prompt: str, number: str, sentence: str) -> bool:
+    """A typed hold the guard does not read, though it sets orders aside like any other: a passed check meets it, or the
+    same words order that pull request's merge first ("wait for CI then merge #7", "don't merge #8 before #7")."""
+    if checks_only(sentence):
+        return True
+    parts = re.split(r"\b(?:before|until|till)\b", sentence, maxsplit=1, flags=re.I)
+    first = len(parts) == 2 and _HOLD_PR.findall(parts[0]) and number not in _HOLD_PR.findall(parts[0]) and number in _HOLD_PR.findall(parts[1])
+    return bool(number and (first or ordered_after(prompt, sentence, number)))
+
+
+def hold_places(root: Path, number: str, sentence: str, prompt: str, here: bool) -> list:
+    """The repositories a typed hold on this number speaks of: each it links, and this one too when `here`."""
+    places = link_repos(root, number, sentence, prompt) if number else [{}]
+    if here and number and all(where.get("elsewhere") for where in places):
+        places = [{}, *places]
+    return places
+
+
 def link_repos(root: Path, number: str, *texts) -> list:
     """The repository fields of a hold on this number: one row for each repository the first text that links it names, {} with no
     link. `elsewhere` marks another repository than this project's: its number is not this project's number."""
@@ -2158,8 +2184,8 @@ def link_repos(root: Path, number: str, *texts) -> list:
 def apply_stop(root: Path, session: str, prompt: str, reply: str, every=False, mark=None) -> bool:
     """Hold what his bare stop word means, with no model step. `every`: all his pending and queued orders and every other merge
     of the project. Else his newest order in this chat, every order the last reply names (several from one message count
-    together), any order that names no PR yet and each pull request the reply says it is merging, order or none; False when there
-    is nothing of these."""
+    together), any order that names no PR yet and each pull request the reply says it is merging, order or none. The id of the
+    stop, "" when it made none."""
     words = " ".join(prompt.split())
     orders = [d for d in replay(root).values() if d.get("action") == "merge" and d.get("kind") != "standing"
               and d["status"] in ("pending", "queued", "executed")]
@@ -2178,12 +2204,12 @@ def apply_stop(root: Path, session: str, prompt: str, reply: str, every=False, m
     said = {} if every else {n: line for n, line in announced_merges(reply).items() if n not in done}
     if not held and not said and not every:  # nothing left to hold: say so when the one he means is merged
         if any(d.get("stopped") and d.get("stopped_in") == session for d in replay(root).values()):
-            return True  # held already
+            return ""  # held already
         last = next((d for d in reversed(mine) if d["pr"]), None)
         merged = sorted({d["pr"] for d in orders if d["status"] == "executed" and d["pr"] and (d["pr"] in shown or d is last)}, key=int)
         if merged:
             stop_note(root, session, f'#{", #".join(merged)} is already merged, so "{words}" holds nothing there.')
-        return bool(merged)
+        return ""
     stop = uuid.uuid4().hex[:8]
     numbers = list(dict.fromkeys(d["pr"] for d in held if d["pr"]))
     for number in numbers:  # a hold like any typed one: it drafts the PR and withdraws what a worker was told
@@ -2211,7 +2237,7 @@ def apply_stop(root: Path, session: str, prompt: str, reply: str, every=False, m
     stop_note(root, session, f'held {what} on "{words}"; his "go" or "merge it" lifts it.')
     import orchestrator_log
     orchestrator_log.signal("bare-stop-hold", orders=len(held))
-    return True
+    return stop
 
 
 def asks_something_else(reply, numbers) -> bool:
@@ -2222,21 +2248,36 @@ def asks_something_else(reply, numbers) -> bool:
     return bool(asks) and not any(re.search(r"\bmerg|\bhold\b|\blift", s, re.I) or set(_HOLD_PR.findall(s)) & set(numbers) for s in asks)
 
 
+def standing_stops(state: dict) -> list:
+    """The stops on every merge that stand: no lift of his ended them."""
+    return [d for d in state.values() if d.get("every") and d["action"] in ("hold", "cancel") and d["status"] == "recorded"
+            and not d.get("lifted") and not d.get("soft")]
+
+
+def restored(root: Path, before: dict) -> list:
+    """The pull requests whose order the lift just appended gave back."""
+    return [d["pr"] for i, d in replay(root).items() if d["action"] == "merge" and d["status"] == "pending" and d["pr"]
+            and before.get(i, {}).get("status") != "pending"]
+
+
 def apply_lift_all(root: Path, session: str, prompt: str) -> bool:
     """His "resume merging" ends every stop on all merges that stands, whichever chat he said it in. False when none does."""
-    if not any(d.get("every") and d["action"] in ("hold", "cancel") and d["status"] == "recorded" for d in replay(root).values()):
+    if not standing_stops(replay(root)):
         return False
     append(root, {"t": "lift", "every": True, "session": session})
     stop_note(root, session, f'lifted on "{" ".join(prompt.split())}": no stop on every merge stands. An order it set aside '
-                             "without his bare word is given again.")
+                             "for good is given again.")
     return True
 
 
 def apply_lift(root: Path, session: str, prompt: str, reply: str) -> bool:
-    """His "go" or "merge it" ends the newest hold a bare word of this chat made, and nothing else. False when there is none,
-    or when the last reply asks him about another pull request: his word answers that."""
+    """His "go" or "merge it" ends the newest hold a bare word of this chat made: the guard reads it no more, and an order
+    comes back only where the word alone had set it aside. True when an order came back and nothing else is to be read; else
+    his words are read on, as an order they may give. Nothing is lifted when the last reply asks him about another pull
+    request: his word answers that."""
     took = []  # (place in the ledger, the stop, the row): the orders a bare word of this chat set aside, and its own rows
-    for d in replay(root).values():
+    state = replay(root)
+    for d in state.values():
         if d.get("stopped") and d.get("stopped_in") == session:
             took.append((d["stopped_at"], d["stopped"], d))
         elif d.get("kind") == "bare-stop" and d.get("session") == session:
@@ -2252,10 +2293,11 @@ def apply_lift(root: Path, session: str, prompt: str, reply: str) -> bool:
     if not re.search(r"\bmerge\b", prompt, re.I) and asks_something_else(reply, numbers):
         return False  # "merge it" speaks of merging by itself; "go" may answer what the reply asks
     append(root, {"t": "lift", "stop": newest, "session": session})
-    what = ", ".join("#" + n for n in numbers) or "the order that names no PR yet"
-    said = "no stop on every merge stands" if every and not numbers else f"his order for {what} stands again"
+    back = restored(root, state)
+    said = (f'his order for {", ".join("#" + n for n in back)} stands again' if back else
+            "no stop on every merge stands" if every else "that hold has ended; an order it set aside for good is given again")
     stop_note(root, session, f'lifted on "{" ".join(prompt.split())}": {said}.')
-    return True
+    return bool(back)
 
 
 def holds_now(folder: Path, prompt: str, number: str, repo: str) -> bool:
@@ -2263,7 +2305,8 @@ def holds_now(folder: Path, prompt: str, number: str, repo: str) -> bool:
     Text that carries an agent's label is none of his and holds nothing."""
     words = typed_only(prompt).strip()
     return bool(words and (stop_word(words) or any(
-        not n or n == number and any(where.get("repo", repo).casefold() == repo.casefold() for where in link_repos(folder, n, sentence, words))
+        not met_or_ordered(words, n, sentence) and (not n or n == number and any(
+            where.get("repo", repo).casefold() == repo.casefold() for where in link_repos(folder, n, sentence, words)))
         for n, sentence in typed_holds(folder, words))))
 
 
@@ -2358,7 +2401,7 @@ def his_stop(roots: list, repo: str, number: str, beside=()) -> dict | None:
     held, origins = None, {}
     for root, d in rows:
         if d.get("action") in ("hold", "cancel") and d.get("status") == "recorded" and d.get("kind") != "standing":
-            if d.get("program") or not (d.get("every") or d.get("pr") in names) or hold_over(d):
+            if d.get("program") or d.get("lifted") or d.get("soft") or not (d.get("every") or d.get("pr") in names) or hold_over(d):
                 continue
             if not d.get("every"):  # a number is the number of one repository
                 if not d.get("repo") and root not in origins:
@@ -2404,12 +2447,34 @@ def ordered_after(prompt: str, part: str, number: str) -> bool:
 def typed_holds(root: Path, prompt: str) -> list:
     """[(PR, sentence)] for every merge hold he typed, with no model step. A hold that names no PR takes the PRs its
     own message names (22 Dec 2026: "... so that i see the video for <#2706 link> and don't merge before i tell you"
-    was logged without 2706, so the order stayed open); "" when a plain "don't merge before i tell you" names none."""
+    was logged without 2706, so the order stayed open); "" when a plain "don't merge before i tell you" names none.
+    Two readings together: the one his orders are set aside by (plain_holds), and one that also takes the numbers of
+    another repository's links. Neither leaves a hold out for what follows it: `met_or_ordered` does that, for the guard."""
+    both = plain_holds(root, prompt) + _holds(prompt, _numbers, lambda s: hold_word(s) or _BARE_HOLD.fullmatch(s))
+    return list(dict.fromkeys(both))
+
+
+def _numbers(text) -> list:
+    return list(dict.fromkeys(_HOLD_PR.findall(text)))
+
+
+def plain_holds(root: Path, prompt: str) -> list:
+    """The holds that name this repository's numbers, or none: what they cover is dropped for good."""
+    import monitoring_only
+    if not _typed().HOLD_MERGE_RE.search(prompt.translate(_typed().APOSTROPHES)):
+        return []
+    slug = monitoring_only.origin_slug(root).lower()
+    def here(text):
+        return [n for n in _numbers(text)
+                if slug in {s.lower() for s in re.findall(r"github\.com/([\w.-]+/[\w.-]+)/pull/" + n + r"\b", text)} or
+                not re.search(r"/pull/" + n + r"\b", text)]
+    return _holds(prompt, here, _BARE_HOLD.fullmatch)
+
+
+def _holds(prompt: str, named, bare) -> list:
     typed, found = _typed(), []
     if len(prompt) > TYPED_HOLD_CHARS or not typed.HOLD_MERGE_RE.search(prompt.translate(typed.APOSTROPHES)):
         return []
-    def named(text):
-        return list(dict.fromkeys(_HOLD_PR.findall(text)))
     ordered = {n for n, _, _ in explicit_orders(prompt)}
     for clause in directive_clauses(prompt.translate(typed.APOSTROPHES)):
         if (not typed.HOLD_MERGE_RE.search(clause) or not any(typed.holds(clause, n) for n in named(clause) or ["0"])
@@ -2418,15 +2483,10 @@ def typed_holds(root: Path, prompt: str) -> list:
         sentence = next((s for s in re.split(r",\s+(?:and|but|so)\s+|\s+(?:and|but|so)\s+", clause)
                          if typed.HOLD_MERGE_RE.search(s)), clause)
         everywhere = named(prompt)
-        if checks_only(sentence):
-            continue
         numbers = named(sentence) or [n for n in everywhere if n not in ordered] or everywhere
-        parts = re.split(r"\b(?:before|until|till)\b", sentence, maxsplit=1, flags=re.I)
-        if len(parts) == 2 and named(parts[0]):  # "don't merge #8 before #7": #7 goes first and is not held
-            numbers = [n for n in numbers if n in named(parts[0]) or n not in named(parts[1])]
         if numbers:
-            found += [(n, sentence) for n in numbers if not ordered_after(prompt, sentence, n)]
-        elif hold_word(sentence) or _BARE_HOLD.fullmatch(sentence.strip()):
+            found += [(n, sentence) for n in numbers]
+        elif bare(sentence.strip()):
             found.append(("", sentence))
     return list(dict.fromkeys(found))
 
@@ -3427,7 +3487,7 @@ def reaffirm(root: Path, prompt: str, session: str) -> list:
     if not reaffirms(prompt):
         return []
     mine = [d for d in replay(root).values() if d["action"] == "merge" and d["pr"] and d.get("session") == session
-            and not row_orders_nothing(d, root)]
+            and not orders_nothing(d.get("quote", ""))]
     carry_sweep(root, force=True, ids={d["id"] for d in mine})
     out = []
     for d in replay(root).values():
@@ -3456,19 +3516,6 @@ def third_party_merge(text: str) -> bool:
 
 # "ensure you deploy all what was asked" (24 Dec 2026) asks for finished work; it was logged as a merge order without a PR.
 ALL_HE_ASKED = re.compile(r"\b(?:merge|land|ship|deploy)\s+(?:all|everything)\b[^.!?;\n]*\b(?:asked|requested|wanted|told)\b", re.I)
-
-
-def answers_asked_merge(quote: str, reply, root=None) -> str:
-    """The one pull request the reply asked him to merge, when his words are nothing but that answer ("yes merge", "ok merge",
-    "merge"): the merge word then names what was asked, as "yes" does. Else ""."""
-    return asked_merge_of(reply, root) if reply and plain_order(quote) and not class_merge_quote(quote) else ""
-
-
-def row_orders_nothing(order, root=None) -> bool:
-    """orders_nothing for a stored row: a bare merge word that answered the question about its own number orders it."""
-    quote = order.get("quote", "")
-    return orders_nothing(quote) and not (binds_nothing(quote) and order.get("pr")
-                                          and answers_asked_merge(quote, order.get("previous_assistant"), root) == order["pr"])
 
 
 def orders_nothing(quote: str) -> bool:
@@ -3623,12 +3670,14 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False) -
         # Words not proven his never stop every merge: an agent's brief says "don't merge anything" too.
         retract(root, prompt)
         mark = {"unproven": True, **({"program": True} if program else {})}
-        if not program and stop_word(prompt):
-            apply_stop(root, session, prompt, reply, mark=mark)
+        stop = apply_stop(root, session, prompt, reply, mark=mark) if not program and stop_word(prompt) else ""
+        plain = plain_holds(root, prompt)
         for n, sentence in typed_holds(root, prompt):
-            for where in link_repos(root, n, sentence, prompt) if n else [{}]:
+            soft = {"soft": True} if met_or_ordered(prompt, n, sentence) else {}
+            for where in hold_places(root, n, sentence, prompt, (n, sentence) in plain):
                 append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": payload.get("session_id", ""),
                               "action": "hold", "kind": "typed-hold", "target": n, "target_text": "" if n else sentence[:300], **where, **mark,
+                              **soft, **({"stop": stop} if stop else {}),
                               "exclude": [], "condition": "until the developer says so", "quote": sentence[:300],
                               "supersedes": [], "open_before": [], "head": ""})
         if not program:  # no program's probe is put to him as a question
@@ -3639,14 +3688,13 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False) -
         return
     if not captured:
         capture_standing(root,payload)
-    if (said := stop_word(prompt)) and apply_stop(root, session, prompt, reply, said == "all"):
-        _set_prev(root, False)
-        return
+    said = stop_word(prompt)
+    stop = apply_stop(root, session, prompt, reply, said == "all") if said else ""  # holds before anything else is read
     if bare_word(LIFT_ALL, prompt) and apply_lift_all(root, session, prompt):
         _set_prev(root, False)
         return
     if bare_word(BARE_LIFT, prompt) and apply_lift(root, session, prompt, reply):
-        _set_prev(root, True)
+        _set_prev(root, False)
         return
     state=replay(root)
     for d in state.values():
@@ -3696,15 +3744,18 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False) -
                       **stated(prompt, n, sentence, ANSWER_FIRST if asked else "now"), "quote": sentence[:300],
                       **linked(n, sentence), "supersedes": [], "open_before": list(heads), "head": heads.get(n, "")})
     explicit = explicit + leans
+    plain = plain_holds(root, prompt)
     for n, sentence in held:
         # "don't merge it yet" behind other words: what the word alone holds, the pull request the reply says it merges too
-        if not n and hold_word(sentence) == "newest" and apply_stop(root, str(payload.get("session_id") or ""), sentence, reply):
-            continue
-        mine = [d["id"] for d in replay(root).values() if d["status"] in ("pending", "queued") and d["action"] == "merge"
-                and d.get("kind") != "standing" and d.get("session") == payload.get("session_id", "")]
-        for where in link_repos(root, n, sentence, prompt) if n else [{}]:
+        if not stop and not n and hold_word(sentence) == "newest":
+            stop = apply_stop(root, session, sentence, reply)
+        mine = [d["id"] for d in replay(root).values() if d["action"] == "merge" and d.get("kind") != "standing"
+                and (d["status"] in ("pending", "queued") or d.get("stopped")) and d.get("session") == session]
+        soft = {"soft": True} if met_or_ordered(prompt, n, sentence) else {}
+        for where in hold_places(root, n, sentence, prompt, (n, sentence) in plain):
             append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": payload.get("session_id", ""),
-                          "action": "hold", "kind": "typed-hold", "target": n, **typed_target(n, sentence), **where,
+                          "action": "hold", "kind": "typed-hold", "target": n, **typed_target(n, sentence), **where, **soft,
+                          **({"stop": stop} if stop else {}),
                           "exclude": [], "condition": "until the developer says so", "quote": sentence[:300],
                           "supersedes": [] if n else mine, "open_before": [p["number"] for p in prs], "head": ""})
     state = replay(root)
@@ -3729,7 +3780,7 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False) -
                       "previous_assistant": binding_reply})
     logged_merge = _log_extracted(root, str(payload.get("session_id") or ""), prompt, got, prs,
                                   {n for n, _, _ in explicit}, _prev_had_merge(root), asked_merge, payload,
-                                  held={n for n, _ in held}, previous_assistant=binding_reply)
+                                  held={n for n, _ in plain}, previous_assistant=binding_reply, stop=stop)
     _set_prev(root, logged_merge or bool(explicit))
 
 
@@ -4025,9 +4076,9 @@ def asked_merge_of(reply, root=None):
 
 def binding_target(quote, candidates, previous_assistant="", root=None):
     """Exactly one code-grounded open PR, or none. Model choices and target_text are not evidence."""
-    previous_assistant = previous_assistant if isinstance(previous_assistant, str) else ""
-    if plural_order(quote) or orders_nothing(quote) and not (binds_nothing(quote) and answers_asked_merge(quote, previous_assistant, root)):
+    if orders_nothing(quote) or plural_order(quote):
         return ""
+    previous_assistant = previous_assistant if isinstance(previous_assistant, str) else ""
     words = binding_words(quote)
     if words:
         named = set(_HOLD_PR.findall(previous_assistant))
@@ -4036,8 +4087,16 @@ def binding_target(quote, candidates, previous_assistant="", root=None):
         if len(named) == 1 and len(matches) == 1 and str(matches[0]["number"]) not in named:
             return ""  # A real description and the one answered PR disagree; do not pick either.
     else:
+        # Both readings have to agree: the reply names this one number and no other, and it asks for its merge.
+        named = set(_HOLD_PR.findall(previous_assistant))
+        links = re.findall(r"https?://[^\s<>()]+/pull/[1-9]\d*", previous_assistant)
+        if links:
+            import monitoring_only
+            repo = monitoring_only.origin_slug(root) if root is not None else ""
+            if not repo or any(_repo(link).lower() != repo.lower() for link in links):
+                return ""
         asked = asked_merge_of(previous_assistant, root) if plain_order(quote) else ""
-        matches = [c for c in candidates if str(c["number"]) == asked]
+        matches = [c for c in candidates if named == {str(c["number"])} and str(c["number"]) == asked]
     if len(matches) == 1 and re.search(r"(?<!\d)" + str(matches[0]["number"]) + r"(?!\d)", quote):
         return ""  # a number in his quote that is no order for it ("no not 12, the other one") is never its target
     if len(matches) != 1 or _typed().holds(str(matches[0].get("title") or ""), str(matches[0]["number"])):
@@ -4052,7 +4111,7 @@ def worker_merge_named(order):
 
 
 def _log_extracted(root: Path, session: str, prompt: str, got: dict, prs: list, logged: set, prev_merge: bool,
-                   asked_merge: bool, receipt=None, held=frozenset(), previous_assistant="") -> bool:
+                   asked_merge: bool, receipt=None, held=frozenset(), previous_assistant="", stop="") -> bool:
     """Append each decision an extract verdict holds whose quote is in the typed prompt and that keep() accepts; True
     when one is a merge or approve."""
     heads, logged_merge = {p["number"]: p.get("head", "") for p in prs}, False
@@ -4067,8 +4126,7 @@ def _log_extracted(root: Path, session: str, prompt: str, got: dict, prs: list, 
         target = re.sub(r"\D", "", str(item.get("target") or ""))
         if item["action"] == "merge" and target in logged:
             continue  # already logged from the explicit order
-        asked = item["action"] == "merge" and binds_nothing(quote) and answers_asked_merge(prompt, previous_assistant, root)
-        if item["action"] in ("merge", "approve") and (orders_nothing(quote) and not asked or void_merge_words(prompt)):
+        if item["action"] in ("merge", "approve") and (orders_nothing(quote) or void_merge_words(prompt)):
             continue  # "merge v", "merge the ones I asked you to", "tell david to merge his own prs": no PR of its own
         description = str(item.get("target_text") or "")[:300]
         answered = previous_assistant
@@ -4099,8 +4157,6 @@ def _log_extracted(root: Path, session: str, prompt: str, got: dict, prs: list, 
             source = hold_context(root,session,(receipt or {}).get('transcript_path'),prompt,receipt=receipt)
             target, description = hold_scope(root,prompt,quote,source,proposed=target)
             supersedes = []  # replay derives covered orders from the grounded scope
-            if target and ordered_after(prompt, quote, target) or checks_only(quote):
-                continue  # the same line orders it merged, or a passed check meets the condition
             if held and (target in held or not target and description):
                 continue  # typed_holds already logged it, with its PR
         logged_merge = logged_merge or item["action"] in ("merge", "approve")
@@ -4110,6 +4166,8 @@ def _log_extracted(root: Path, session: str, prompt: str, got: dict, prs: list, 
                       **condition, "quote": quote[:300],
                       "supersedes": supersedes,
                       **({"every": True} if item["action"] == "hold" and not target and not description else {}),
+                      **({"soft": True} if item["action"] == "hold" and met_or_ordered(prompt, target, quote) else {}),
+                      **({"stop": stop} if stop and item["action"] in ("hold", "cancel") else {}),
                       "open_before": [p["number"] for p in prs], "head": heads.get(target, ""),
                       "previous_assistant": answered})
     return logged_merge
@@ -4118,7 +4176,7 @@ def _log_extracted(root: Path, session: str, prompt: str, got: dict, prs: list, 
 def bind(root: Path, candidates: list) -> None:
     """Only his quoted description, or the one merge the answered message asked for, can select an open PR."""
     for d in replay(root).values():
-        if d["status"] != "pending" or d["action"] != "merge" or d["pr"] or row_orders_nothing(d, root):
+        if d["status"] != "pending" or d["action"] != "merge" or d["pr"] or orders_nothing(d.get("quote", "")):
             continue
         cands = [c for c in candidates if c["number"] not in d.get("exclude", [])
                  # what the bot opened after he spoke is not the work he spoke of
@@ -4157,7 +4215,7 @@ def ready(root: Path, session: str = "", prs=None, policies=None, *, state=None)
     (2026-12-03: an orchestrator's prompt hook showed a worker session's "Logged decision", read as its own)."""
     state = replay(root) if state is None else state
     normal = [d for d in state.values() if d["status"] == "pending" and d["action"] == "merge" and d["pr"]
-              and not row_orders_nothing(d, root) and not (session and d.get("session") and d["session"] != session)]
+              and not orders_nothing(d.get("quote","")) and not (session and d.get("session") and d["session"] != session)]
     heads = {str(p.get("number")): p.get("headRefOid") or p.get("head") for p in prs or [] if p.get("state","OPEN") == "OPEN"}
     normal = [d for d in normal if (order_at_head(d, heads.get(d["pr"])) if prs is not None else current_order(root, d))]
     if policies is not None:
@@ -4320,7 +4378,7 @@ def waiver_order(root, decision_id, state=None):
     """Read the signed local decision or verified relay without consulting a service."""
     d = (replay(root) if state is None else state).get(decision_id)
     if d:
-        if d["action"] == "merge" and d["status"] in ("pending", "queued", "executed") and not row_orders_nothing(d, root):
+        if d["action"] == "merge" and d["status"] in ("pending", "queued", "executed") and not orders_nothing(d.get("quote","")):
             if d.get("kind") == "standing":
                 return d
             same = [o for o in (replay(root) if state is None else state).values() if o["action"] == "merge" and o.get("kind") != "standing"
