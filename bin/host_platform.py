@@ -13,7 +13,7 @@ is skipped with the reason printed, and an iOS check is handed to a Mac host, ne
 Capabilities: macos, ios-simulator (macOS + xcrun simctl), android-emulator (VM-x/AMD-V or /dev/kvm),
 launchd, lockf (/usr/bin/lockf), homebrew, apt, zsh-login (zsh present), taskpolicy, chrome, playwright,
 node-playwright (node plus a globally installed package), uv, chrome-for-testing, headless-browser (any of those three), docker, android-sdk,
-herdr (`hc` is a link to herdr-core).
+herdr (an `hc` on PATH is a link to herdr-core).
 AGENT_HOST_PLATFORM_FIXTURE=<json file> replaces the probe for tests (keys as in --json).
 Cost: file and PATH lookups only, no subprocess, no network.
 
@@ -83,9 +83,10 @@ def _any_child(roots, prefix=''):
 
 
 def herdr_cli():
-    """Whether `hc` here is Herdr's, a link to herdr-core: GitHub's Linux runner has another program of that name."""
-    found = shutil.which('hc')
-    return bool(found) and Path(found).resolve().name == 'herdr-core'
+    """Whether an `hc` on PATH is Herdr's, a link to herdr-core: GitHub's Linux runner has another program of that name.
+    Not only the first one: a test run puts a script in front that hands on to the real one."""
+    return any((Path(folder) / 'hc').resolve().name == 'herdr-core' and os.access(Path(folder) / 'hc', os.X_OK)
+               for folder in os.get_exec_path())
 
 
 def tooling():

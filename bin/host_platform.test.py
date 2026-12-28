@@ -165,9 +165,9 @@ class HostPlatformTests(unittest.TestCase):
                 (folder / name).chmod(0o755)
             (ours / 'hc').symlink_to('herdr-core')
             with patch.object(hp.subprocess, 'run', side_effect=AssertionError('the probe started a program')):
-                for folder, expected in ((ours, True), (other, False), (Path(tmp), False)):
+                for folder, expected in ((ours, True), (other, False), (Path(tmp), False), (f'{other}{os.pathsep}{ours}', True)):
                     with patch.dict(os.environ, PATH=str(folder)):
-                        self.assertIs(hp.tooling()['herdr'], expected, folder.name)
+                        self.assertIs(hp.tooling()['herdr'], expected, str(folder))
 
     def test_version_named_claude_workers_count_from_native_herdr_sessions(self):
         import host_platform as hp
