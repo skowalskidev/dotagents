@@ -821,6 +821,17 @@ def record_reference_scope(root, runs, selected, early, required, invalid_remote
         note(f"could not record reference criterion scope: {exc.strerror}")
 
 
+def record_selection(root, selected, total, running_code):
+    """How many criteria a change needs before it lands: `all_for_a_part` is true when every one runs although no running code changed."""
+    row = {"t": "landing_selection", "at": now_iso(), "selected": selected, "of": total, "running_code_changed": bool(running_code),
+           "all_for_a_part": selected == total and not running_code}
+    try:
+        import orchestrator_log
+        orchestrator_log._append([row], os.path.join(os.path.dirname(common_dir(root)), "state", "orchestrator-log.jsonl"))
+    except OSError as exc:
+        note(f"could not record the selection: {exc.strerror}")
+
+
 def record_host_gaps(root, here, host_passed, catalog=None):
     """Keep the list current: add this run's hand-backs, drop any the host now passes (an installed tool)."""
     passed = set(host_passed)
@@ -861,6 +872,9 @@ def _suite_under_lock(root, extra, timeout):
     except (ValueError, TypeError, KeyError, IndexError) as exc:
         plan.stderr += f"\ninvalid criterion selection: {exc}"
         return suite_result([plan], {}, 2)
+
+    if "--affected" in extra:
+        record_selection(root, len(selected), len(catalog), selection.get("running_code_changed"))
 
     # Preserve the native full-suite mode and avoid repeating impact analysis during execution.
     args = ([] if set(selected) == catalog and "--only" not in extra and "--only-id" not in extra

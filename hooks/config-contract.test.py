@@ -45,6 +45,7 @@ No network, no cost, no API calls. It is safe to run on every session and in a p
 
 from __future__ import annotations
 
+import ast
 import concurrent.futures
 import contextlib
 import difflib
@@ -767,6 +768,9 @@ def watched(run_one):
             return run_one(cmd, **kw)
         with tempfile.TemporaryDirectory() as notes:
             env = dict(kw.get("env") or {k: v for k, v in os.environ.items() if k not in ("AGENT_DELEGATED_WORKER", "AGENT_SESSION_RESUMED")})
+            # A test that is held back leaves a mark beside the hold file, and a check waits for such a mark: on 28 Dec 2026 one waited 30 minutes for its own test.
+            for name, own in (("AGENT_HEAVY_HOLD_FILE", "/heavy-hold.json"), ("AGENT_KPI_CACHE", "/kpi-sessions")):
+                env.setdefault(name, notes + own)
             env.update(LIVE_WRITES=notes + "/live", LIVE_ROOTS=os.pathsep.join(str(Path.home() / x) + "/" for x in LIVE_STATE),
                        PYTHONPATH=os.pathsep.join(filter(None, (str(ROOT / "hooks/test-watch"), env.get("PYTHONPATH")))))
             try:
@@ -5634,6 +5638,27 @@ def check_suite_reruns_only_named_or_last_failed_criteria() -> None:
         started = [cid for cid, _ in affected_criteria(['bin/session-reaper.py'],
                                                        {'runs_obligations': runs_obligations_test, 'runs_setup': runs_setup_test})]
         check(started == ['runs-obligations'], f'a program the tested module starts must select its criterion, and only that: {started}')
+    # 28 Dec 2026: four changed lines in this file ran all 187 before a landing, on a server that then stood still.
+    before = ('import os\nCRITERIA = [("a-one", "one"), ("b-two", "two")]\nLIMIT = 3\ndef helper(): return LIMIT\ndef check_a_one(): helper()\n'
+              'def check_b_two(): pass\ndef select(): pass\ndef main(): select()\n')
+    for what, new, want in (('nothing', before, set()), ('a comment', before.replace('def main', '# note\ndef main'), set()),
+                            ('one check', before.replace('check_b_two(): pass', 'check_b_two(): assert 1'), {'b-two'}),
+                            ('a helper of a helper', before.replace('LIMIT = 3', 'LIMIT = 4'), {'a-one'}),
+                            ('a statement', before.replace('"two")', '"two more")'), {'b-two'}),
+                            ('a new criterion', before.replace('("b-two"', '("c-new", "new"), ("b-two"') + 'def check_c_new(): pass\n', {'c-new'}),
+                            ('a removed helper', before.replace('def helper(): return LIMIT\n', '').replace('helper()', 'pass').replace('LIMIT = 3\n', ''), {'a-one'}),
+                            ('the code that runs the suite', before.replace('def select(): pass', 'def select(): return 1'), None),
+                            ('code no check uses', before + 'def loose(): pass\n', None), ('an import', before.replace('import os', 'import re'), None),
+                            ('a broken file', 'def (', None)):
+        got = changed_checks({}, before, new)
+        check(got == want, f'{what} changed in the suite file must select {want}, not {got}')
+    check(changed_checks({}, None, before) is None, 'an unreadable old suite file must select every criterion')
+    with patch.dict(globals(), changed_checks=lambda checks, old: {'unrelated'}, suite_before=lambda: ''), patch.dict(globals(), CRITERIA=fixture):
+        chosen = [cid for cid, _ in affected_criteria(['hooks/config-contract.test.py'], {'unrelated': unrelated, 'readme': readme})]
+        check(chosen == ['unrelated'], f'a change to one check must select that check: {chosen}')
+    with patch.dict(globals(), changed_checks=lambda checks, old: None, suite_before=lambda: ''), patch.dict(globals(), CRITERIA=fixture):
+        chosen = affected_criteria(['hooks/config-contract.test.py'], {'unrelated': unrelated, 'readme': readme})
+        check(chosen == fixture, f'a change to the running code must select every criterion: {chosen}')
     cheap ="structure-rules-stay-within-budget"
     with tempfile.TemporaryDirectory() as tmp:
         cache = Path(tmp) / "lastfailed.json"
@@ -6265,13 +6290,70 @@ TEST_FILE_RE = re.compile(r"[\w./-]+\.test\.(?:py|sh)")
 SHARED_NAMES = {"SKILL.md", "README.md", "plugin.json"}
 
 
+def suite_before() -> str | None:
+    """This file as it stands on main where this branch left it, or None when Git can't say."""
+    path = Path(__file__).resolve()
+    for main in ("origin/main", "main"):
+        base = subprocess.run(["git", "-C", str(path.parent), "merge-base", "HEAD", main], capture_output=True, text=True)
+        if base.returncode == 0 and base.stdout.strip():
+            old = subprocess.run(["git", "-C", str(path.parent), "show", f"{base.stdout.strip()}:./{path.name}"], capture_output=True, text=True)
+            return old.stdout if old.returncode == 0 else None
+    return None
+
+
+def _suite_parts(text: str) -> tuple:
+    """({name: its source}, {criterion: its statement}, {name: the names it uses}) of a suite file; a line without a name has the key ''."""
+    parts, uses, rows = {}, {}, {}
+    for node in ast.parse(text).body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names = [node.name]
+        else:
+            targets = node.targets if isinstance(node, ast.Assign) else [getattr(node, "target", None)]
+            names = [t.id for t in targets if isinstance(t, ast.Name)] or [""]
+        if names == ["CRITERIA"]:
+            rows = {row.elts[0].value: ast.dump(row.elts[1]) for row in node.value.elts}
+            continue
+        for name in names:
+            parts[name] = parts.get(name, "") + ast.dump(node)
+            uses[name] = uses.get(name, set()) | {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+    return parts, rows, uses
+
+
+def changed_checks(checks: dict, before: str | None, now: str | None = None) -> set | None:
+    """The criteria whose statement, check or helper differs from the suite file `before`; None means every one: the old file is
+    unreadable, or the change is in code that runs the suite itself. 28 Dec 2026: four changed lines ran all 187 before a landing."""
+    try:
+        old, old_rows, _ = _suite_parts(before)
+        new, rows, uses = _suite_parts(Path(__file__).read_text(encoding="utf-8") if now is None else now)
+    except (SyntaxError, TypeError, ValueError, AttributeError, IndexError):
+        return None
+    changed = {n for n in set(old) | set(new) if old.get(n) != new.get(n)}
+    def reach(name: str) -> set:
+        seen, todo = set(), [name]
+        while todo:
+            n = todo.pop()
+            if n not in seen:
+                seen.add(n)
+                todo += [u for u in uses.get(n, ()) if u in uses]
+        return seen
+    by_check = {cid: reach("check_" + cid.replace("-", "_")) for cid in rows}
+    if "" in changed or changed & reach("main") or changed - set().union(*by_check.values()) - (set(old) - set(new)):
+        return None
+    return {cid for cid in rows if rows[cid] != old_rows.get(cid) or by_check[cid] & changed}
+
+
 def affected_criteria(files: list[str], checks: dict) -> list:
     """The criteria a change to `files` can break, for the pre-land run (test impact analysis, as Google TAP and
     `nx affected` select tests by what changed): each criterion whose check names a changed file by path,
-    basename or stem, plus AFFECTED_ALWAYS. A change to this suite runs every criterion. The full suite runs
+    basename or stem, plus AFFECTED_ALWAYS. A change to this suite adds the criteria whose own code changed, and runs
+    every criterion when shared running code changed (changed_checks). The full suite runs
     after the landing (bin/config-land-check.py --post-merge), so a missed indirect dependency is still caught."""
     if any(f.endswith("hooks/config-contract.test.py") for f in files):
-        return list(CRITERIA)
+        own = changed_checks(checks, suite_before())
+        if own is None:
+            return list(CRITERIA)
+    else:
+        own = set()
     tokens, always = set(), set(AFFECTED_ALWAYS)
     for f in files:
         p = Path(f)
@@ -6292,7 +6374,7 @@ def affected_criteria(files: list[str], checks: dict) -> list:
             src = inspect.getsource(fn) if fn else ""
         except (OSError, TypeError):
             src = ""
-        if any(a in cid for a in always) or any(t in src or t in statement for t in tokens):
+        if cid in own or any(a in cid for a in always) or any(t in src or t in statement for t in tokens):
             chosen.append((cid, statement))
         elif any(t in _run_test_text(src) for t in tokens):  # a module a run test copies into its fixture
             chosen.append((cid, statement))
@@ -6392,7 +6474,9 @@ def main() -> int:
         selected = [c for c in selected if c[0] in exact]
         why = (why + "; " if why else "") + f"--only-id {' '.join(args.only_id)}"
     if args.selection_json:
-        print(json.dumps({"catalog": CRITERION_IDS, "selected": [cid for cid, _ in selected]}))
+        ours = any(f.endswith("hooks/config-contract.test.py") for f in args.affected or [])
+        print(json.dumps({"catalog": CRITERION_IDS, "selected": [cid for cid, _ in selected],
+                          "running_code_changed": ours and changed_checks(checks, suite_before()) is None}))
         return 0
     if not selected:
         print(f"no criterion matches ({why})", file=sys.stderr)

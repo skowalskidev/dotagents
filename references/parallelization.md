@@ -464,7 +464,7 @@ regressions replay a worker at five times its core count beside a cool capable w
     Source: his order of 25 Dec 2026, "highest ltv to cac / revenue per user ones".
   - **DON'T run on our machines what GitHub can run.** The heavy-step door refuses whole test, type and build runs that a
     workflow does for the pull request anyway, one run per finished push. DON'T start an extra run: GitHub's machines may be paid. Up to three named test files pass; so does
-    `--here "<what you diagnose>"`, which is counted in his daily line. Where the first item's worker lives, no second heavy step starts.
+    `--here "<what you diagnose>"`, which is counted in his daily line. Where the first item's worker computes, no second heavy step starts until 30 minutes after its last one; a worker that only writes or waits keeps no machine empty.
     Source: 25 Dec 2026, its tests waited 87 of its 252 minutes beside a workflow that runs them in 8.
   - **DO cut a step over 60 minutes into parts.** `--max-min` over 60 needs `--long "<why it cannot be cut>"`. It starts an hour
     after the first item's last step there. A simulator session he sits at is exempt.

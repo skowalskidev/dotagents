@@ -457,7 +457,15 @@ def test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks():
                 check(result.returncode == 0, f"valid selection failed: {result.stderr}")
             check(remote.call_args.args[2] == ["--only-id", cid], "remote retry lost this checkout's failure scope")
             check(failed.read_bytes() == initial, "read-only selection changed the caller's failure cache")
-            check(not (repo.config / "state/orchestrator-log.jsonl").exists(), "a collection-only run claimed real use")
+            rows = [json.loads(line) for line in (repo.config / "state/orchestrator-log.jsonl").read_text().splitlines()]
+            check([r["t"] for r in rows] == ["landing_selection"], f"a collection-only run claimed real use: {rows}")
+            check(0 < rows[0]["selected"] < rows[0]["of"] and rows[0]["all_for_a_part"] is False, f"the selection was not measured: {rows[0]}")
+            with patch("builtins.print"), patch.object(mod, "common_dir", return_value="/dev/null/x"):
+                mod.record_selection(str(repo.config), 187, 187, False)  # a log that cannot be written never stops a landing
+            for selected, running, want in ((187, False, True), (187, True, False), (105, False, False)):
+                mod.record_selection(str(repo.config), selected, 187, running)
+                got = json.loads((repo.config / "state/orchestrator-log.jsonl").read_text().splitlines()[-1])
+                check(got["all_for_a_part"] is want, f"all criteria for a change to one part: {got}")
             # An obsolete substring can match several public --only results and no exact cached ID.
             broad = real_local(str(repo.config), "--selection-json", "--only", "cap", timeout=30)
             narrow = real_local(str(repo.config), "--selection-json", "--only-id", "cap", timeout=30)

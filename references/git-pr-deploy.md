@@ -940,8 +940,9 @@ The gate before the merge runs only the tests the change affects, and the full s
 it ([Google TAP](https://research.google/pubs/taming-google-scale-continuous-testing/),
 [Nx affected](https://nx.dev/ci/features/affected)).
 - **Before landing:** `bin/config-land-check.py` runs `config-contract.test.py --affected <changed files>`:
-  each criterion whose check names a changed file, plus the cross-file ones. A change to the suite runs
-  them all.
+  each criterion whose check names a changed file, plus the cross-file ones. A change to the suite file adds the criteria
+  whose statement, check or helper changed; only a change to the code that runs the suite runs them all (28 Dec 2026: four
+  changed lines ran all 187 before a landing).
 - **After landing, coalesced:** each landing records its sha in `<git-common-dir>/agent-config-postmerge-pending.json`;
   one full suite (`config-land-check.py --post-merge-pending`, one at a time, at low priority: the suite's own
   utility QoS clamp on macOS, `nice` on Linux) covers every pending landing on the newest sha. The marshal

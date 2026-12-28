@@ -11,6 +11,8 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+OWN = tempfile.TemporaryDirectory()  # no chat of this machine is read here, and no count of one is kept
+os.environ.update(HOME=OWN.name, CLAUDE_PROJECTS_DIR=OWN.name + "/projects", AGENT_KPI_CACHE=OWN.name + "/kpi-sessions")
 import noticed
 
 NOW = 1_798_000_000
