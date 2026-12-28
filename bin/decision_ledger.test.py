@@ -1458,7 +1458,7 @@ def test_a_typed_hold_always_wins_and_agent_text_orders_nothing(dl):
         say(f"wait dont merge {link}2706", ({}, True))
         check(pending() == ["2708"], "a hold was lost with the model step down")
         say("but don't merge before i tell you", session="s2")
-        check(pending() == ["2708"], "a bare hold ended another session's order")
+        check(pending() == [], "a hold that names nothing is a stop on every merge: another chat's order stayed open")
         say("ok but don't merge before i tell you")
         check(pending() == [], "a bare hold left this session's order open")
         for text, want in ((f"merge #2661 but don't merge #2706 yet", ["2706"]), ("don't merge David's PRs, #2706 is mine", []),
@@ -3142,6 +3142,29 @@ def test_a_hold_that_links_another_repository_holds_it_there(dl):
         check(not dl.his_stop([root], "example/other", "731"), "a later order for the link did not end the hold")
 
 
+def test_a_hold_clause_with_no_number_holds_like_the_word_alone(dl):
+    """29 Dec 2026: "don't merge before I tell you", "no merge yet" and "wait let me check it first" refused no merge."""
+    every = ("don't merge before I tell you", "stop merging prs", "stop merging, I want to check something first", "no merge yet",
+             "never merge without asking me", "don't merge any PRs yet", "hold merging until I say")
+    newest = ("don't merge it yet, I want to see it first", "hold the merge until I tested it", "wait let me check it first",
+              "don't merge that one before I walked it", "hold off, let me test it first")
+    other = ("stop merging the two lists", "don't merge main into the branch yet", "never merge the helpers into one file",
+             "wait, I meant the other button", "don't merge it?", "stop merging, merge it now")
+    for text in every + newest + other:
+        with stop_chat(dl) as (root, say, live, asked, told):
+            say("merge #731", session="elsewhere")
+            say("merge #732")
+            say(text)
+            got = tuple(bool(dl.his_stop([root], "example/tooling", n)) for n in ("731", "732", "999"))
+            want = (True, True, True) if text in every else (False, True, False) if text in newest else (False, False, False)
+            check(got == want, f"{text!r} holds (#731, #732, #999) = {got}, not {want}")
+    with stop_chat(dl) as (root, say, live, asked, told):
+        say("merge #732")
+        say("The banner is fine now. Don't merge it before i tell you.")
+        check(dl.his_stop([root], "example/tooling", "732") and not dl.his_stop([root], "example/tooling", "999"),
+              "a hold clause in a longer message did not hold the order alone")
+
+
 def main() -> int:
     env = setup()
     sys.path.insert(0, str(ROOT / "bin"))
@@ -3433,6 +3456,7 @@ def main() -> int:
     test_it_with_no_pr_binds_only_to_the_one_merge_just_asked(dl)
     test_a_stop_word_that_names_nothing_holds_without_a_question(dl)
     test_every_standing_hold_of_his_stops_the_merge(dl)
+    test_a_hold_clause_with_no_number_holds_like_the_word_alone(dl)
     test_a_hold_that_links_another_repository_holds_it_there(dl)
     test_a_stop_holds_the_merge_the_agent_said_it_is_doing(dl)
     standing_cases(dl)

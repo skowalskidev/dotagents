@@ -440,8 +440,12 @@ one question, "Merge #N now?" (several PRs: ask for `merge #N` naming each).
 DO hold at once, with no question and no model step, on a stop word that names no PR ("hold it", "stop",
 "wait", "cancel it", "don't merge it"): the newest order of that chat and every order its last reply
 names; with "merging", "merges", "anything" or "all" it holds every merge of the project. A line that
-names another thing ("stop using that word") holds nothing by this rule.
-DO refuse, in the merge guard and over a passed check, each hold of his that names the PR, and each stop on
+names another thing ("stop using that word") holds nothing by this rule. The same words with a reason
+behind them hold the same way ("stop merging, I want to check something first"): a clause aimed at
+merging with no object, or "prs", holds every merge ("don't merge before I tell you"). It also holds each
+PR a sentence of the last reply says it is merging, order or none.
+DO refuse, in the merge guard and over a passed check, each hold of his that names the PR (a link names its
+own repository, and the hold is read from whichever project he typed it in), and each stop on
 every merge written since that mark exists (older ones are told, not enforced). His newest word per PR
 decides: a later "merge #N", his "go" or "merge it" after a bare word, or the day his words name
 ("today") ends it. The refusal says which words, how old and how it is lifted. Words not proven his

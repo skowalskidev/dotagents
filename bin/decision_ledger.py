@@ -2018,9 +2018,46 @@ def stops_all(text) -> bool:
     return bare_word(STOP_ALL, text) or bare_word(_GLOBAL_PAUSE, text)
 
 
+# A hold clause aimed at merging that names no number, with a reason behind it at most: "don't merge before i tell you",
+# "stop merging, i want to check something first". With "it", "this" or "that" it means what the word alone means; with no
+# object, or "prs" or "stuff", every merge. Another named thing ("stop merging the two lists") is the model step's to read.
+CLAUSE_MAX = 160  # characters: a clause and its reason
+_IT = (r"(?:(?:it|this|that|them)(?:\W+(?:one|merge|pr|pull\W+request))?(?!\W+(?:one|merge|pr)\b)"
+       r"|(?:the|this|that)\W+(?:merge|pr|pull\W+request))")
+_ALL_OBJECT = (r"(?:anything|everything|any\W+more|them\W+all|all(?:\W+of\W+them)?"
+               r"|(?:(?:any|the|all|all\W+the|these|those|my)\W+)?(?:prs|pull\W+requests|stuff|things)|any\W+(?:pr|pull\W+request|stuff))")
+_MODS = r"(?:\W+(?:just\W+yet|yet|for\W+now|right\W+now|now|please|pls|today|tonight|tomorrow|for\W+(?:today|tonight|the\W+moment)))*"
+_UNTIL = r"(?:\W+(?:until|till|before|unless|without)\b[^,.;!?\n]{0,60})?"
+_REASON = (r"(?:[\s,.;:!-]+(?:(?:and|as|so)\W+)?(?:i\b|i'(?:m|d|ll|ve)\b|let\s+me\b|lemme\b|because\b|cause\b|cuz\b|since\b|we\b|first\b)"
+           r"[^?]{0,100})?")
+HOLD_CLAUSE = re.compile(
+    _STOP_LEAD + r"(?:(?:(?:don'?t|do\s+not|never)\s+(?:merge|land)|stop\s+(?:merging|landing)"
+    r"|(?:hold(?:\s+(?:off|on|up))?(?:\s+on)?|pause|halt|freeze|cancel|wait(?:\s+(?:on|with))?)\s+(?:the\s+)?(?:merges|merging|landings?)"
+    r"|no(?:\s+more)?\s+(?:merge|merges|merging|landings?))(?:\W+(?P<it>" + _IT + r")|\W+(?P<all>" + _ALL_OBJECT + r"))?"
+    r"|(?P<one>(?:hold(?:\s+(?:off|on|up))?(?:\s+on)?|stop|pause|cancel|halt|wait(?:\s+(?:on|with))?)\s+(?:the|this|that)\s+merge))"
+    + _MODS + _UNTIL + _REASON + r"\W*", re.I)
+# A bare "wait" or "hold on" with its reason to look first: the word alone, explained.
+LOOK_FIRST = re.compile(
+    _STOP_LEAD + r"(?:wait|hold(?:\s+(?:on|off|up))?|stop|pause)[\s,.;:!-]+(?:let\s+me|lemme|i\s+(?:want|need|have|wanna|gotta)(?:\s+to)?|i'll|i\s+will)"
+    r"\s+(?:see|check|look|test|try|review|read|walk|verify|confirm)\b[^?]{0,40}\b(?:it|this|that|first|them)\b\W*", re.I)
+# A reason that orders a merge after all, or names one, is read by the other rules.
+_REASON_ORDERS = re.compile(r"#\d|/pull/|\b\d{3,}\b|\b(?:but|except)\b|\bmerge\s+(?:it|them|this|that)\s+(?:now|anyway)\b|[,;]\s*(?:just\s+)?merge\b", re.I)
+
+
+def hold_word(clause) -> str:
+    """"all" or "newest" for a clause that holds merging and names no number, as stop_word reads it, else ""."""
+    typed = _typed()
+    text = " ".join(re.sub(typed.ATTACHMENT_TAG, " ", str(clause).translate(typed.APOSTROPHES)).split())
+    if len(text) > CLAUSE_MAX or text.endswith("?") or _REASON_ORDERS.search(text, re.match(_STOP_LEAD, text).end()):
+        return ""
+    if said := HOLD_CLAUSE.fullmatch(text):
+        return "newest" if said["it"] or said["one"] else "all"
+    return "newest" if LOOK_FIRST.fullmatch(text) else ""
+
+
 def stop_word(prompt) -> str:
     """"all" when his message only stops every merge, "newest" when it is only a stop word, else ""."""
-    return "all" if stops_all(prompt) else "newest" if bare_word(BARE_STOP, prompt) else ""
+    return "all" if stops_all(prompt) else hold_word(prompt) or ("newest" if bare_word(BARE_STOP, prompt) else "")
 
 
 def stop_note(root: Path, session: str, line: str) -> None:
@@ -2209,7 +2246,7 @@ def old_stops(root: Path) -> str:
 
 def typed_target(number: str, sentence: str) -> dict:
     """The text fields of a typed hold row: a sentence with no number is kept, unless it stops every merge."""
-    every = not number and stops_all(sentence)
+    every = not number and (stops_all(sentence) or hold_word(sentence) == "all")
     return {"target_text": "" if number or every else sentence[:300], **({"every": True} if every else {})}
 
 
@@ -2233,7 +2270,7 @@ def typed_holds(root: Path, prompt: str) -> list:
         numbers = named(sentence) or [n for n in everywhere if n not in ordered] or everywhere
         if numbers:
             found += [(n, sentence) for n in numbers]
-        elif _BARE_HOLD.fullmatch(sentence.strip()):
+        elif hold_word(sentence) or _BARE_HOLD.fullmatch(sentence.strip()):
             found.append(("", sentence))
     return list(dict.fromkeys(found))
 
@@ -3488,6 +3525,9 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False) -
                       **linked(n, sentence), "supersedes": [], "open_before": list(heads), "head": heads.get(n, "")})
     explicit = explicit + leans
     for n, sentence in held:
+        # "don't merge it yet" behind other words: what the word alone holds, the pull request the reply says it merges too
+        if not n and hold_word(sentence) == "newest" and apply_stop(root, str(payload.get("session_id") or ""), sentence, reply):
+            continue
         mine = [d["id"] for d in replay(root).values() if d["status"] in ("pending", "queued") and d["action"] == "merge"
                 and d.get("kind") != "standing" and d.get("session") == payload.get("session_id", "")]
         for where in link_repos(root, n, sentence, prompt) if n else [{}]:
