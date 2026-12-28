@@ -3679,12 +3679,13 @@ class FillFreeCapacity(unittest.TestCase):
             receipts = Path(tmp) / '.agents' / 'state' / 'worker-launches'
             receipts.mkdir(parents=True)
             (receipts / (hashlib.sha256(b'box/t63').hexdigest() + '.json')).write_text(json.dumps({'address': 'box/t63', 'provider': 'openai'}))
-            for worker, want in (('box/t63', 'codex'), ('box/t64', None)):
+            for worker, want in (('box/t63', 'codex'), ('box/t64', None)):   # none on file: refused, nothing waits for nothing
                 said = subprocess.run([sys.executable, str(SOURCE), 'park', '--label', 'mine', '--state', 'paused', '--machine', 'box',
                                        '--worker', worker, '--boundary', 'work', '--cwd', tmp, '--brief', 'Resume it.'],
                                       capture_output=True, text=True, env=dict(env, HOME=tmp))
-                self.assertEqual(said.returncode, 0, said.stderr)
-                self.assertEqual(json.loads((Path(tmp) / 'parked.json').read_text())[-1].get('agent'), want, said.stderr)
+                self.assertEqual(said.returncode == 0, want is not None, said.stderr)
+                self.assertEqual([r.get('agent') for r in json.loads((Path(tmp) / 'parked.json').read_text()) if r.get('worker') == worker],
+                                 [want] if want else [], said.stderr)
                 self.assertEqual('give --agent' in said.stderr, want is None, said.stderr)
             run('unpark', '--label', 'mine')
             first = run('fill')

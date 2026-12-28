@@ -50,6 +50,7 @@ class NativeStandingTest(unittest.TestCase):
                 self.assertEqual(hr.typed_message('codex only'), '')
                 self.assertEqual(hr.typed_message('codex only', whole_words=True), short[0][0])
                 self.assertEqual(hr.typed_message('dex only', whole_words=True), '', 'part of a word')
+                self.assertEqual(hr.typed_message('codex only', whole_words=True, accept=lambda text: False), '', 'passed over')
 
     def test_exact_interactive_origin(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -423,8 +423,7 @@ def named_provider(brief):
     return hits[0] if len(hits) == 1 else None
 
 
-NAMES_RE = {'openai': re.compile(r'\b(?:codex|openai|gpt|chatgpt)\b', re.I),
-            'anthropic': re.compile(r'\b(?:claude|anthropic)\b', re.I)}
+NAMES = {'openai': r'(?:codex|openai|chatgpt|gpt)', 'anthropic': r'(?:claude|anthropic)'}
 # Why a start has one provider. A queue row keeps a provider only with one of these beside it (row_pin).
 HIS_WORDS = 'his words'
 ROLE_NEEDS = 'the role needs it'
@@ -443,57 +442,65 @@ def order():
         return ['anthropic']
 
 
-# What counts as an order of his to use one provider, clause by clause: "Provider: X", "X only", "only use X", or an order verb
-# with X. A clause with a negation, a question or a report of how things are orders nothing.
-ORDERS_RE = {provider: re.compile(
-    rf"^\W*provider:\s*{name}\b|\b{name}[ -]only\b|\bonly (?:on|use|with) (?:the )?{name}\b|"
-    rf"(?=.*\b(?:use|run|start|put|keep|move|switch|give)\b).*\b{name}\b", re.I)
-    for provider, name in (('openai', r'(?:codex|openai|chatgpt|gpt)'), ('anthropic', r'(?:claude|anthropic)'))}
+# A quote orders a provider only when a whole clause of it is one of these, and the same whole clause stands in a message he
+# typed. Anything looser needs --provider with --his-words.
+ORDER_FORMS = (r'provider: ?{x}', r'{x}[ -]only', r'only {x}',
+               r'use {x}(?: only)?(?: (?:for|on) (?:this|it|that)(?: (?:one|task|job))?)?',
+               r'(?:run|start|do|put|build|make) (?:it|this|that|this one|this task|this job) (?:on|with) {x}(?: only)?')
+ORDER_RE = {provider: re.compile('|'.join(form.format(x=name) for form in ORDER_FORMS)) for provider, name in NAMES.items()}
+# A clause of --his-words that negates, asks or reports names no provider.
 NO_ORDER_RE = re.compile(r"\b(?:not|never|no|stop|without|instead|rather|except|less|off|away|both|neither|nor|avoid|why|if|whether|"
-                         r"should|is|are|was|were|it'?s|that'?s|gets?|getting|got|been|being|used|did|does|dont|isnt|arent|cant|"
-                         "wont)\\b|n['\u2019]t\\b", re.I)
+                         r"should|is|are|was|were|it'?s|that'?s|have|has|takes|runs|goes|sits|uses|gets?|getting|got|been|being|used|"
+                         "did|does|dont|isnt|arent|cant|wont)\\b|n['\u2019]t\\b")
 SEARCH_BUDGET_S = 15                              # one start's whole search through what he typed
-SHORT_ORDERS = ('codex only', 'claude only')      # under the 12 characters that prove words anywhere else
 
 
-def ordered_provider(words):
-    """The one provider these words order, or None (none, both, or not said as an order). A missed order goes to the balance."""
-    said = {provider for clause in re.split(r"[.!?;,\n]+|\b(?:but|because|since)\b", words or '') if not NO_ORDER_RE.search(clause)
-            for provider, rx in ORDERS_RE.items() if rx.search(clause.strip())}
-    return said.pop() if len(said) == 1 else None
+def clauses(text):
+    """[(as written, bare)] for each clause, lower case; bare: without please, now and the marks around it."""
+    parts = (' '.join(part.split()).strip(' "\'`()*>-:\u201c\u201d\u2018\u2019') for part in re.split(r'[.!?;,\n]+', (text or '').lower()))
+    return [(part, ' '.join(re.sub(r'\b(?:please|now)\b', ' ', part).split())) for part in parts if part]
 
 
-def typed_message(words, deadline):
-    """The message he typed in the last day that holds these words, '' when none does. TimeoutError past the deadline."""
+def ordered(clause):
+    """The provider a bare clause orders by its form, or None."""
+    return next((provider for provider, rx in ORDER_RE.items() if rx.fullmatch(clause)), None)
+
+
+def typed_message(words, deadline, accept=None):
+    """The message he typed in the last day that holds these words, '' when none does. An order in one of the forms counts
+    although it is short. TimeoutError past the deadline."""
     import decision_owner
     import human_record
     if time.monotonic() >= deadline:
         raise TimeoutError
-    short = ' '.join(words.lower().split()).strip(' .!')
-    search = ((lambda: human_record.typed_message(short, whole_words=True)) if short in SHORT_ORDERS
-              else (lambda: decision_owner.typed_by_him(words)))
+    whole = any(ordered(bare) for _, bare in clauses(words))
     try:
-        return decision_owner.within(deadline - time.monotonic(), search)
+        return decision_owner.within(deadline - time.monotonic(),
+                                     lambda: human_record.typed_message(words, whole_words=whole, accept=accept))
     except TimeoutError:
         raise
     except (Exception, SystemExit):  # noqa: BLE001 - the balance decides then; a launch never stops for this
         return ''
 
 
-def his_order(words, deadline):
-    """The provider these words order when the whole message of his that holds them orders it too: a quote cut out of
-    "don't use Claude for this one" orders nothing."""
-    provider = ordered_provider(words)
-    return provider if provider and ordered_provider(typed_message(words, deadline)) == provider else None
-
-
 def quoted_provider(text, deadline):
-    """The one provider that a quote of his in the text orders, or None. A quote he never typed counts for nothing."""
+    """The one provider that a quote of his in the text orders, or None. A quote he never typed counts for nothing, and
+    neither does a piece of a longer clause of his."""
     import decision_owner
     found = [next(filter(None, m.groups())) for m in decision_owner.QUOTE.finditer(text)]
-    found += [re.sub(r'(?m)^[ \t]*>[ \t]?|`', '', m[0]) for m in decision_owner.LINES.finditer(text)]
-    said = {provider for words in found if (provider := his_order(words, deadline))}
+    found += [m[0] for m in decision_owner.LINES.finditer(text)]
+    said = {provider for quote in found for raw, bare in clauses(quote) if (provider := ordered(bare))
+            and typed_message(raw, deadline, lambda message, bare=bare: bare in (his for _, his in clauses(message)))}
     return said.pop() if len(said) == 1 else None
+
+
+def his_words_name(provider, words, deadline):
+    """Whether words he typed name the provider (--provider with --his-words): each clause of his message that holds them
+    and names it has no negation, question, report or "from X"."""
+    name = re.compile(rf'\b{NAMES[provider]}\b')
+    wanted = [raw for raw, _ in clauses(words) if name.search(raw)]
+    held = [raw for raw, _ in clauses(typed_message(words, deadline)) if any(w in raw for w in wanted)] if wanted else []
+    return bool(held) and not any(NO_ORDER_RE.search(c) or re.search(rf'\bfrom (?:the )?{NAMES[provider]}\b', c) for c in held)
 
 
 def role_provider(role):
@@ -526,10 +533,11 @@ def choose(brief='', required=None, required_why='', role=None, provider=None, h
     deadline = time.monotonic() + SEARCH_BUDGET_S
     try:
         if provider:
-            if ordered_provider(his_words) == provider and his_order(his_words, deadline):
+            if his_words_name(provider, his_words, deadline):
                 said = provider
             else:
-                unused = '%s, asked for, is not used: it needs --his-words, words he typed that order it' % provider
+                unused = ('%s, asked for, is not used: it needs --his-words, words he typed that name it, with no "not", '
+                          '"from" or report' % provider)
         said = said or quoted_provider(task, deadline)
     except TimeoutError:
         said, unused = None, 'what he typed was not searched within %d s, so no name in the launch is used' % SEARCH_BUDGET_S
@@ -567,7 +575,10 @@ def provider_choice(args):
 
 def row_pin(row):
     """(agent kind, why) that a queue row keeps, or (None, ''): a session it continues, a role one provider does, or a
-    reason stored beside the agent. A stored agent alone was the parking lead's own provider and decides nothing."""
+    reason stored beside the agent. A stored agent alone was the parking lead's own provider and decides nothing, and a
+    session's provider lasts only as long as the row has the session."""
+    if row.get('session_agent'):   # what the live session this row would go to runs on (work_queue.take_next)
+        return row['session_agent'], CONTINUES
     if row.get('state') == 'paused' or row.get('worker'):
         agent = row.get('agent') or AGENT_KIND.get(named_provider(row.get('brief')))
         if agent:
@@ -575,7 +586,7 @@ def row_pin(row):
     role = row.get('role') or agent_setup.named_role(row.get('label') or '', row.get('brief') or '', agent_setup.model_policy())
     if role_provider(role):
         return AGENT_KIND[role_provider(role)], ROLE_NEEDS
-    if row.get('agent') and row.get('agent_why'):
+    if row.get('agent') and row.get('agent_why') and row['agent_why'] != CONTINUES:
         return row['agent'], row['agent_why']
     return None, ''
 

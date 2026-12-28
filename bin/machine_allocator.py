@@ -4358,8 +4358,8 @@ def cmd_park(args):
         agent = args.agent or (args.worker and work_queue.session_agent(args.worker))
         if agent:
             pin = {'agent': agent, 'agent_why': worker_launch.CONTINUES}
-        else:
-            print('park: no record here says what this worker runs on; give --agent', file=sys.stderr)
+        elif args.state == 'paused':   # no start picks a provider for it, so it would wait for nothing
+            raise SystemExit('park --state paused: give --agent, no record here says what this session runs on')
     else:   # a new start gets its provider when it starts, unless his words or its role name one now
         asked = next((p for p, kind in worker_launch.AGENT_KIND.items() if kind == args.agent), None)
         role = agent_setup.named_role(args.label, args.brief or '', agent_setup.model_policy())

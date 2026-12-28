@@ -1476,23 +1476,10 @@ def session_agent(address):
     return worker_launch.AGENT_KIND.get(saved.get('provider')) if saved.get('address') == address else None
 
 
-def keep_sessions(rows, worker=None, agent=None):
-    """A row that a live session continues keeps that session's provider, so its stop is the one checked and no other stands
-    beside its worker: a paused worker's row, and the rows of the owner that reports now (agent: what it runs on)."""
-    import worker_launch
-    for r in rows:
-        if r.get('agent') and r.get('agent_why'):
-            continue
-        who = r.get('worker') if r.get('state') == 'paused' else worker if worker and r.get('owner') == worker else None
-        kind = who and (agent if who == worker and agent else session_agent(who))
-        if kind:
-            r.update(agent=kind, agent_why=worker_launch.CONTINUES)
-
-
 def take_next(rows, workers, machine_name, worker=None, ts=None, machines=None, loads=None, hold=None, reserve=True, candidates=None,
-              cap=None):
+              cap=None, agent=None):
     """Claim the first row that can start. `cap` is a cap_reader: with it the cap on pull requests in work applies.
-    `hold`: None asks quota_hold(), a text is the reason itself."""
+    `hold`: None asks quota_hold(), a text is the reason itself. `agent`: what Herdr says `worker` runs on."""
     ts = now_ts() if ts is None else ts
     machines = machines_by_name() if machines is None else machines
     if worker:
@@ -1510,19 +1497,22 @@ def take_next(rows, workers, machine_name, worker=None, ts=None, machines=None, 
         with open(str(path) + '.lock', 'a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             return take_next(rows, workers, machine_name, worker, ts, machines,
-                             fleet_loads(machines, rows, ts), False, reserve, candidates, cap)
+                             fleet_loads(machines, rows, ts), False, reserve, candidates, cap, agent)
     if loads is None:
         loads = fleet_loads(machines, rows, ts)
-    keep_sessions(rows if candidates is None else candidates, worker)
-    row, placement, reason = select(rows if candidates is None else candidates, machines, loads, ts, record=reserve,
-                                    require_headroom=candidates is not None,
+    offered = rows if candidates is None else candidates
+    for r in offered:   # what a live session would go on with is checked as the provider that session runs on
+        who = r.get('worker') if r.get('state') == 'paused' else worker if worker and r.get('owner') == worker else None
+        if kind := who and (who == worker and agent or session_agent(who)):
+            r['session_agent'] = kind
+    row, placement, reason = select(offered, machines, loads, ts, record=reserve, require_headroom=candidates is not None,
                                     work=cap(rows) if cap else None)
+    import worker_launch
+    pinned, why = worker_launch.row_pin(row) if row else (None, '')   # while the session mark is still on it
+    for r in offered:
+        r.pop('session_agent', None)
     if row is None:
         return None, reason, rows, workers
-    import worker_launch
-    if row.get('state') == 'paused' and worker_launch.row_pin(row)[0]:
-        row['agent_why'] = worker_launch.CONTINUES   # the claim takes the word paused off the row
-    session = worker_launch.row_pin(row)[0]
     row.update(agent=placement['agent'], platform=placement['platform'])
     if reserve:
         decision = alloc.log_queued_placement(row, placement, list(machines.values()), loads)
@@ -1540,7 +1530,9 @@ def take_next(rows, workers, machine_name, worker=None, ts=None, machines=None, 
         alloc.reserve([placement], ts, dict(row, worker_name=alloc.listed_as(bound)), row['label'])
     alloc.charge(loads[target], machine['audit']['hardware'])
     row.update(state='running', to=target, started_at=ts, worker=bound)
-    if bound and not session:
+    if bound and why == worker_launch.CONTINUES:
+        row['agent_why'] = why   # only the row handed to that session keeps its provider, for as long as it has it
+    elif bound and not pinned:
         row.pop('agent', None)   # nobody knows what that session runs on: none is stored beside it
     if worker and (target == machine_name or worker_host == machine):
         workers.pop(worker, None)
@@ -1557,7 +1549,7 @@ def ready_machine(name):
 
 
 def apply_report(rows, workers, worker, status, label=None, on=None, machine=None, ts=None, machines=None,
-                 worker_alive=True, defer=False):
+                 worker_alive=True, defer=False, agent=None):
     """Record a done/ready/blocked report, then hand the freed machine its next item. Returns (lines, rows, workers)."""
     ts = now_ts() if ts is None else ts
     machines = machines_by_name() if machines is None else machines
@@ -1607,7 +1599,7 @@ def apply_report(rows, workers, worker, status, label=None, on=None, machine=Non
         if worker_alive:
             command += ' --worker ' + shlex.quote(worker)
         return lines + [command], rows, workers
-    row, line, rows, workers = take_next(rows, workers, machine, worker if worker_alive else None, ts, machines)
+    row, line, rows, workers = take_next(rows, workers, machine, worker if worker_alive else None, ts, machines, agent=agent)
     if row is not None or worker_alive:
         lines.append(line)
     if row is None and line.startswith('idle:') and status == 'done' and worker and worker_alive:
@@ -2998,11 +2990,11 @@ def hook(payload):
                 inventory=result.get('terminals') if isinstance(result,dict) else None
                 checked_inventory=True
             source = next((t for t in inventory or [] if t.get('address') == sender), {})
-            keep_sessions(rows, sender, {'codex': 'codex', 'claude-code': 'claude'}.get(source.get('agent')))
             alive = obligations.owner_alive(sender, inventory) is not False
             consumed = True
             lines, rows, workers = apply_report(rows, workers, sender, status, label_in(text, rows, sender), on,
-                                                worker_alive=alive, defer=True)
+                                                worker_alive=alive, defer=True,
+                                                agent={'codex': 'codex', 'claude-code': 'claude'}.get(source.get('agent')))
             out += ['QUEUE NEXT (%s %s): %s' % (sender, status, ln) for ln in lines]
         prompt = str(payload.get('prompt') or '')
         if '<hc' in prompt and uses_queue(payload):     # Herdr's child-finished note is the event, not a clock

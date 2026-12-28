@@ -364,52 +364,65 @@ check(worker_launch.order() == ['anthropic'], f'no order: a Claude chat must inh
 import decision_owner
 ident.write_text(json.dumps(IDENT))
 # What he typed, each a whole message of his. Every example here is invented.
-TYPED = ('Provider: claude', 'use Claude only for this one', 'start this one on codex please',
+TYPED = ('Provider: claude', 'use Claude only for this one', 'Start this one on codex, please', 'Codex only', 'Claude only.',
          'why does it run on codex when codex is slow', 'stop using only claude', 'not claude only, use both',
-         "don't use claude for this one", 'we also pay for a codex plan', 'Claude takes every single job, the other plan just sits there')
-typed_words = mock.patch.object(decision_owner, 'typed_by_him',
-                                side_effect=lambda words, *_: next((m for m in TYPED if words.strip() in m), ''))
-SHORT = {'codex only': 'Codex only', 'claude only': "for the next fix: claude only"}
-short_words = mock.patch('human_record.typed_message', side_effect=lambda words, whole_words=False: SHORT.get(words, '') if whole_words else '')
+         "don't use claude for this one", 'we also have a codex plan', 'Claude takes every single job, the other plan just sits there',
+         'move the Claude workers to the other subscription', 'switch from Claude to the other plan',
+         'keep Claude for the orchestrator', 'use the Claude Chrome extension to check it', 'start with the Claude login problem',
+         'run a codex review on it too', 'fix the claude only label on the plan page', 'make the review step gpt only')
+def reader(*messages):
+    return lambda words, whole_words=False, accept=None: next((
+        m for m in messages if (whole_words or len(words) >= 12) and ' '.join(words.lower().split()) in m.lower()
+        and (accept is None or accept(m))), '')
+
+
+typed_words = mock.patch('human_record.typed_message', side_effect=reader(*TYPED))
 
 
 def chosen(brief='', **how):
-    with typed_words, short_words:
+    with typed_words:
         providers, why, unused = worker_launch.choose(brief, **how)
     return providers, why, unused
 
 
 both = ['openai', 'anthropic']
 for brief in ('Provider: claude\nFix the sweep.', 'Codex only. Fix the sweep.', 'Run this on Claude only.',
-              'He said: "Claude only, never anything else"', 'Say `use Codex here` please'):
+              'He said: "openai only, never anything else"', 'Say `use Codex here` please'):
     providers, why, unused = chosen(brief)
     check((providers, why) == (both, 'first in the balance'), f'a brief line decided the provider: {brief!r} -> {providers} {why!r} {unused!r}')
 check('not used' in chosen('Run this on Claude only.')[2], 'the unused name is not said')
 for brief in ('Fix the sweep.', 'Codex only or Claude only, whichever is free', 'He typed "fix the sweep, all of it"'):
     check(chosen(brief) == (both, 'first in the balance', ''), f'balance: {brief!r} -> {chosen(brief)}')
 for brief, want in (('He typed: "Provider: claude"\nFix it.', 'anthropic'), ('His words: "use Claude only for this one"', 'anthropic'),
-                    ('> Provider: claude\nFix it.', 'anthropic'), ('He typed "start this one on codex please"', 'openai'),
+                    ('> Provider: claude\nFix it.', 'anthropic'), ('He typed "start this one on codex"', 'openai'),
                     ('He typed "Codex only"', 'openai'), ('He typed "Claude only."', 'anthropic')):
     check(chosen(brief) == ([want], 'his words', ''), f'a quote he typed lost: {brief!r} -> {chosen(brief)}')
-# His words that report, complain or say no order nothing, however they name a provider; nor does a piece cut out of one.
-for words in ('stop using only claude', 'not claude only, use both', "don't use claude for this one", 'we also pay for a codex plan',
+# A quote pins only as a whole clause that is the order, in the quote and in his message. Anything else goes to the balance.
+for words in TYPED[5:]:
+    check(chosen(f'He typed "{words}"')[0] == both, f'a quote of {words!r} pinned the work')
+for piece in ('use claude for this one', 'gpt only', 'claude only'):
+    with mock.patch('human_record.typed_message', side_effect=reader("don't use claude for this one, and make no step gpt only or claude only")):
+        check(worker_launch.choose(f'He typed "{piece}"')[0] == both, f'{piece!r}, cut out of a longer clause, pinned the work')
+# --provider on his words: they name it, with no negation, question, report or "from".
+for words in ('stop using only claude', 'not claude only, use both', "don't use claude for this one", 'we also have a codex plan',
               'Claude takes every single job, the other plan just sits there', 'why does it run on codex when codex is slow'):
     for provider in both:
         check(chosen(provider=provider, his_words=words)[0] == both, f'{words!r} pinned {provider}')
-    check(chosen(f'He typed "{words}"')[0] == both, f'a quote of {words!r} pinned the work')
-check(chosen('He typed "use claude for this one"')[0] == both, 'a quote cut out of a "do not" pinned the work')
-check(chosen(provider='openai', his_words='start this one on codex please')[:2] == (['openai'], 'his words'), '--provider with his words lost')
-for words in ('', 'start this one on codex now', 'use Claude only for this one'):
+check(chosen(provider='anthropic', his_words='switch from Claude to the other plan')[0] == both, '"from Claude" pinned Claude')
+check(chosen(provider='anthropic', his_words='use claude for this one')[0] == both, 'words cut out of a "do not" counted')
+for provider, words in (('openai', 'Start this one on codex, please'), ('anthropic', 'keep Claude for the orchestrator')):
+    check(chosen(provider=provider, his_words=words)[:2] == ([provider], 'his words'), f'--provider with his words lost: {words!r}')
+for words in ('', 'start this one on codex right away', 'use Claude only for this one'):
     providers, why, unused = chosen(provider='openai', his_words=words)
     check((providers, why) == (both, 'first in the balance') and '--his-words' in unused,
           f'--provider counted on {words!r}: {providers} {why}')
-with mock.patch.object(decision_owner, 'typed_by_him', side_effect=lambda words, *_: time.sleep(1) or words), \
+with mock.patch('human_record.typed_message', side_effect=lambda words, **_: time.sleep(1) or words), \
         mock.patch.object(worker_launch, 'SEARCH_BUDGET_S', 0.2):
     started = time.monotonic()
-    providers, why, unused = worker_launch.choose('"use Claude only for this one"\n"start this one on codex please"')
+    providers, why, unused = worker_launch.choose('"use Claude only for this one"\n"start this one on codex"')
     check(providers == both and 'not searched within' in unused and time.monotonic() - started < 0.9,
           f'the search outran its budget: {providers} {unused!r} {time.monotonic() - started:.1f}')
-with mock.patch.object(decision_owner, 'typed_by_him', side_effect=OSError('no record')):
+with mock.patch('human_record.typed_message', side_effect=OSError('no record')):
     check(worker_launch.choose('"use Claude only for this one"')[0] == both, 'an unreadable record stopped or pinned a launch')
 check(chosen('"use Claude only for this one"', required='openai', required_why='it continues')[:2] == (['openai'], 'it continues'),
       'a program lost its requirement')
@@ -431,6 +444,9 @@ check(pin({'label': 'fix-a', 'state': 'paused', 'brief': 'Provider: Claude'})[0]
 check(pin({'label': 'fix-a', 'state': 'queued', 'worker': 't1', 'agent': 'codex'})[0] == 'codex', 'a bound worker lost its provider')
 check(pin({'label': 'mockup-x', 'state': 'queued', 'brief': 'x'}) == ('claude', worker_launch.ROLE_NEEDS), 'a design row left Claude')
 check(pin({'label': 'fix-a', 'state': 'queued', 'agent': 'codex', 'agent_why': 'his words'}) == ('codex', 'his words'), 'his words lost')
+check(pin({'label': 'fix-a', 'state': 'queued', 'worker': None, 'agent': 'claude', 'agent_why': worker_launch.CONTINUES}) == (None, ''),
+      'a row whose session ended kept its provider')
+check(pin({'label': 'fix-a', 'state': 'queued', 'session_agent': 'codex'}) == ('codex', worker_launch.CONTINUES), 'a live session lost its provider')
 
 # Through the launch itself: the record says why.
 for brief, want, words in (('Provider: claude\nFix it.', 'openai', 'first in the balance'),

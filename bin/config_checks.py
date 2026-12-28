@@ -508,25 +508,19 @@ def balance_here():
     import subscription_balance as sb
     order = agent_setup.worker_provider_order()
     return {"order": order, "started": sb.started_workers(by_balance=True), "accounts": sb.readable_accounts(),
-            "unread": sb.unread_meters(), "first_since": sb.first_since(order[0]) if order else 0}
+            "unread": sb.unread_meters(), "first_since": sb.first_since(order[0]) if order else 0, "open": sb.open_providers()}
 
 
-def waiting_long(order):
-    """Queue rows the first of the order may take that have waited STARVED_S while some subscription they may run on has
-    quota; none while the queue is paused."""
+def waiting_long(first):
+    """Queue rows the first of the order may take that have waited STARVED_S; none while the queue is paused."""
     import machine_allocator as ma
     import work_queue
     import worker_launch
     if work_queue.paused():
         return 0
-    kinds = [worker_launch.AGENT_KIND[p] for p in order]
-
-    def takes(row):
-        pinned = worker_launch.row_pin(row)[0]
-        may = [pinned] if pinned else kinds
-        return kinds[0] in may and not all(work_queue.provider_hold(k) for k in may)
+    kind = worker_launch.AGENT_KIND[first]
     return sum(ma.startable(row) and row.get("state", "queued") == "queued" and now() - (row.get("asked_at") or row.get("at") or now()) >= STARVED_S
-               and takes(row) for row in ma.read_parked())
+               and worker_launch.row_pin(row)[0] in (None, kind) for row in ma.read_parked())
 
 
 def balance():
@@ -550,8 +544,11 @@ def balance():
     counts = {provider: sum(got["started"].get(provider, {}).get("3h", 0) for _, got in every) for provider in here["started"]}
     first, rest = order[0], sum(n for provider, n in counts.items() if provider != order[0])
     since = max(got.get("first_since") or 0 for _, got in every if (got.get("order") or [None])[0] == first)
-    if not counts.get(first) and now() - since >= STARVED_S:   # one that only just became first had no 3 h to get a worker in
-        waiting = waiting_long(order)
+    # Never red for a first that no machine could start on (away, only assumed, at its stop), nor for one that only just
+    # became first and had no 3 h to get a worker in.
+    takes = any(first in (got.get("open") or []) for _, got in every)
+    if takes and not counts.get(first) and now() - since >= STARVED_S:
+        waiting = waiting_long(first)
         if rest >= 2 or waiting:
             found.append(("idle", f"the order says {first} first, but no worker started on it in the last 3 h: {rest} started on another, {waiting} queued rows wait 3 h or more"))
     return found

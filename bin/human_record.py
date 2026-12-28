@@ -466,10 +466,11 @@ def typed_in(entry: dict) -> bool:
         return False
 
 
-def typed_message(quote: str, hours: float = 24, whole_words: bool = False) -> str:
+def typed_message(quote: str, hours: float = 24, whole_words: bool = False, accept=None) -> str:
     """The message he typed or dictated within `hours`, in any session on this machine, that holds these words, else "". A brief
     that quotes him is another agent's text. Under 12 characters proves nothing, unless the caller asks for `whole_words`: then
-    the words must stand in the message between word boundaries (worker_launch.py's short orders)."""
+    the words must stand in the message between word boundaries (worker_launch.py's short orders). `accept`: passes over a
+    message for which it answers False."""
     words = _flat(quote)
     if len(words) < 12 and not whole_words:
         return ""
@@ -482,7 +483,8 @@ def typed_message(quote: str, hours: float = 24, whole_words: bool = False) -> s
                 if probe and not any(probe.encode() in line.lower() for line in raw):
                     continue
             for text, stamp in _typed_stamped(path):
-                if (whole.search(_flat(text)) if whole else words in _flat(text)) and _iso(stamp) >= floor and not is_brief(text):
+                if ((whole.search(_flat(text)) if whole else words in _flat(text)) and _iso(stamp) >= floor and not is_brief(text)
+                        and (accept is None or accept(text))):
                     return text
         except Exception:  # noqa: BLE001 - an unreadable session proves nothing
             continue

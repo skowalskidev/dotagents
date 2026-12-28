@@ -267,10 +267,20 @@ def unread_meters(older_than: float = 86400) -> list:
             if not sub_folder(s) and signed_in_here(s) and quota_resume.now() - meter_read_at(s) > older_than]
 
 
+def live_rows() -> list:
+    """The rows of the default logins whose meter this machine reads, away accounts left out."""
+    return [r for r in decide()['rows'] if r['source'].startswith('live') and not r['away'] and not r['own_login']]
+
+
 def readable_accounts() -> list:
     """The accounts whose live meter this machine reads: two machines are compared only when these are the same."""
-    return sorted('%s %s' % (r['provider'], r['plan']) for r in decide()['rows']
-                  if r['source'].startswith('live') and not r['away'] and not r['own_login'])
+    return sorted('%s %s' % (r['provider'], r['plan']) for r in live_rows())
+
+
+def open_providers() -> list:
+    """The providers this machine could start work on: signed in, its meter read and under its stop."""
+    signed = {s['provider'] for s in load_subs() if not sub_folder(s) and signed_in_here(s)}
+    return sorted(signed & {r['provider'] for r in live_rows() if r['headroom'] and not r['needs']})
 
 
 def first_since(provider: str) -> float:

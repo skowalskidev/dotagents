@@ -468,10 +468,19 @@ class ReadyMachine(unittest.TestCase):
                     patch('worker_launch.agent_setup.worker_provider_order', return_value=[first, 'openai' if first == 'anthropic' else 'anthropic']):
                 lines, rows, _ = wq.apply_report([row('mine', owner='box/t3')], {}, 'box/t3', 'done', ts=1000, machines=MACHINES)
                 self.assertEqual((rows[0]['state'], rows[0]['worker'], rows[0].get('agent')), ('running', 'box/t3', want), lines)
-        rows = [row('mine', owner='box/t3'), row('other')]
-        with patch.object(wq, 'session_agent', return_value=None):
-            wq.keep_sessions(rows, 'box/t3', 'claude')
-        self.assertEqual([r.get('agent') for r in rows], ['claude', None], 'what Herdr says the owner runs on is kept')
+
+    def test_one_report_keeps_a_session_provider_only_on_the_row_it_hands_over(self):
+        import worker_launch
+        rows = [row('mine', owner='box/t3'), row('next', owner='box/t3')]
+        kept = lambda rows: sorted((r['state'], r.get('agent'), r.get('agent_why'), r.get('session_agent')) for r in rows)  # noqa: E731
+        with patch.object(wq, 'session_agent', return_value=None), patch.object(wq, 'provider_hold', return_value=False), \
+                patch('worker_launch.agent_setup.worker_provider_order', return_value=['anthropic', 'openai']):
+            _, rows, _ = wq.apply_report(rows, {}, 'box/t3', 'ready', ts=1000, machines=MACHINES, agent='codex')
+            self.assertEqual(kept(rows), [('queued', None, None, None)] * 2, 'a report that hands nothing over pins nothing')
+            _, rows, _ = wq.apply_report(rows, {}, 'box/t3', 'done', ts=1000, machines=MACHINES, agent='codex')
+            self.assertEqual(kept(rows), [('queued', None, None, None), ('running', 'codex', worker_launch.CONTINUES, None)])
+            ended = dict(row('cont'), agent='codex', agent_why=worker_launch.CONTINUES)   # requeued: its worker is gone
+            self.assertEqual(wq.own_hold(ended, 1000)[1:3], (None, 'claude'), 'a row whose worker ended starts by the balance')
 
     def test_ready_event_preserves_quota_and_capacity_holds(self):
         machine = dict(BOX, audit={'os': 'linux', 'hardware': {'cores': 8, 'ram_gib': 32}})

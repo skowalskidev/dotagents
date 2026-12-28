@@ -192,7 +192,7 @@ class Balance(Case):
     def read(self, here, others=None, order=("openai", "anthropic"), waiting=0, age=600, mine=None, theirs=None):
         started = lambda a, c: {"openai": {"3h": a}, "anthropic": {"3h": c}}  # noqa: E731
         far = {name: (NOW, {"at": NOW - age, "balance": {"order": list(o), "started": started(*n), **(theirs or {})}}) for name, (o, n) in (others or {}).items()}
-        with mock.patch.object(cc, "balance_here", return_value={"order": list(order), "started": started(*here), **(mine or {})}), \
+        with mock.patch.object(cc, "balance_here", return_value={"order": list(order), "started": started(*here), "open": list(order), **(mine or {})}), \
                 mock.patch.object(cc, "far_reads", return_value=far), mock.patch.object(cc, "waiting_long", return_value=waiting), \
                 mock.patch.object(cc, "now", return_value=NOW):
             return dict(cc.balance())
@@ -235,6 +235,10 @@ class Balance(Case):
             return told.call_args.kwargs.get("starved")
         self.assertEqual((row("red", {"idle": "x"}), row("ok", {}), row("skip", {}), row("unknown", {})), (1, 0, None, None))
 
+    def test_a_first_that_nothing_could_start_on_is_never_red(self):
+        self.assertEqual(self.read((0, 4), mine={"open": ["anthropic"]}, waiting=3), {})
+        self.assertEqual(list(self.read((0, 4), {"box": (("openai", "anthropic"), (0, 0))}, mine={"open": []}, theirs={"open": ["openai"]})), ["idle"])
+
     def test_waiting_work_is_what_the_first_may_take_and_has_waited_hours(self):
         import machine_allocator as ma
         import work_queue
@@ -242,11 +246,9 @@ class Balance(Case):
                 {"label": "bound", "state": "queued", "at": NOW - 4 * 3600, "agent": "claude", "agent_why": "his words"}]
         with mock.patch.object(ma, "read_parked", return_value=rows), mock.patch.object(cc, "now", return_value=NOW):
             with mock.patch.object(work_queue, "paused", return_value=""):
-                for held, want in (((), 1), (("codex",), 1), (("codex", "claude"), 0)):   # none could take it: not starved
-                    with mock.patch.object(work_queue, "provider_hold", side_effect=lambda kind, held=held: kind in held):
-                        self.assertEqual(cc.waiting_long(["openai", "anthropic"]), want, held)
+                self.assertEqual((cc.waiting_long("openai"), cc.waiting_long("anthropic")), (1, 2))
             with mock.patch.object(work_queue, "paused", return_value="paused"):
-                self.assertEqual(cc.waiting_long(["openai", "anthropic"]), 0)
+                self.assertEqual(cc.waiting_long("openai"), 0)
 
 
 class Acts(Case):

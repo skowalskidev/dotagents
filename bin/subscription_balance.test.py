@@ -273,6 +273,18 @@ def test_an_account_not_signed_in_here_never_leads_the_order_of_this_machine():
         check(away == ([] if not (second and address) else ['second'] if address.startswith('one') else ['Max', 'second']),
               '%s: signed out %s' % (why, away))
         check(len(got['rows']) == 3, 'every account stays in the list')
+    tmp = setup(codex_used=3)
+    signed_in(tmp, 'one@example.test', {'account': 'two@example.test'})
+    (tmp / 'codex' / 'auth.json').write_text('{}')
+    from unittest import mock
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import subscription_balance as sb
+    env = dict(QUOTA_NOW=str(NOW), TZ='Asia/Bangkok', AGENT_HOME=str(tmp / 'agents'), AGENT_SUBSCRIPTIONS_FILE=str(tmp / 'subs.json'),
+               QUOTA_LOGIN_FILE=str(tmp / 'login.json'), QUOTA_CODEX_SESSIONS=str(tmp / 'codex'), CODEX_HOME=str(tmp / 'codex'))
+    for address, want in (('one@example.test', ['anthropic', 'openai']), ('other@example.test', ['openai'])):
+        (tmp / 'login.json').write_text(json.dumps({'oauthAccount': {'emailAddress': address}}))
+        with mock.patch.dict(os.environ, env):
+            check(sb.open_providers() == want, 'open: signed in, read and under its stop: %s %s' % (address, sb.open_providers()))
     tmp = setup(codex_used=99)
     signed_in(tmp, 'other@example.test', {'account': 'two@example.test'})
     check(decided(tmp)['order'] == ['anthropic'], 'with nothing else left a signed-out account still holds no work')
