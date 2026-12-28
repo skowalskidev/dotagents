@@ -273,7 +273,7 @@ def big_case():
         "routing_check missed": lambda: rc.missed(str(path)),
         "skill_match check": lambda: sm.check(str(path)),
     }
-    limit = slowness() if os.environ.get("GITHUB_ACTIONS") else 1.0  # our machines keep the 1 s
+    limit = 2.0 if os.environ.get("GITHUB_ACTIONS") else 1.0  # GitHub's shared runners took 1.7 s for a 1 s reader; a re-read of the whole file takes longer still
     for name, fn in readers.items():
         start = time.monotonic()
         fn()
@@ -281,19 +281,6 @@ def big_case():
         print(f"  {name}: {took:.3f}s")
         check(took < limit, f"big: {name} took {took:.2f}s on 150 MB (target under 1 s, {limit:.2f} s on this machine)")
     path.unlink()
-
-
-def slowness():
-    """How much slower this machine reads JSON than the Mac the 1 s was set on (60 MB in 0.07 s): 1 there, never over 2, so the
-    limit still tells an index read from a re-read of the whole file. GitHub's runner took 1.08 s for a 1 s reader."""
-    line = json.dumps({"content": "z" * 60_000})
-    took = []
-    for _ in range(3):
-        start = time.monotonic()
-        for _ in range(1000):
-            json.loads(line)
-        took.append(time.monotonic() - start)
-    return min(2.0, max(1.0, min(took) / 0.07))
 
 
 def main():
