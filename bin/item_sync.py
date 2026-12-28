@@ -180,9 +180,13 @@ class AskList:
         return str(body.get("root") or isinstance(value, dict) and value.get("root") or (ROOT if key.startswith("clause/") else ""))
 
 
+REPORTS = ("worker-reports", "resume-notes", "briefs")  # under ~/.local/state/agents: what a worker was told, left behind and answered
+
+
 class Note:
-    """Each `.context/*.md` of the shared folders. A folder's profile says whose database a note goes to (`why_not`), so a work note goes to
-    the work database and to no other. A folder without a profile sends nothing."""
+    """Each `.context/*.md` of the shared folders, and each page of REPORTS. A folder's profile says whose database a note goes to
+    (`why_not`), so a work note goes to the work database and to no other; a page without a folder goes by what it names, and one that
+    names nobody's work stays here. A worker's answer on a server could be read only on that server until 28 Dec 2026."""
     def folders(self):
         return [r for r in records.shared() if boundaries.folder_profile(r) in boundaries.profiles()]
 
@@ -193,7 +197,15 @@ class Note:
             for path in sorted((Path(root) / ".context").glob("*.md")):
                 if path.is_file() and not path.is_symlink() and path.stat().st_size <= NOTE_BYTES:
                     out[f"{name}/{path.name}"] = {"root": root, "text": path.read_text(encoding="utf-8", errors="replace")}
+        for part in REPORTS if out or records.shared() else ():
+            for path in sorted(self.pages(part).glob("*.md")):
+                if path.is_file() and not path.is_symlink() and path.stat().st_size <= NOTE_BYTES:
+                    out[f"{part}/{path.name}"] = {"part": part, "text": path.read_text(encoding="utf-8", errors="replace")}
         return out or None
+
+    @staticmethod
+    def pages(part):
+        return Path.home() / ".local/state/agents" / part
 
     @contextlib.contextmanager
     def change(self):
@@ -202,7 +214,7 @@ class Note:
         yield rows
         for key, body in (rows or {}).items():
             if was.get(key) != body["text"]:
-                path = Path(body["root"]) / ".context" / Path(key).name
+                path = (self.pages(body["part"]) if body.get("part") in REPORTS else Path(body["root"]) / ".context") / Path(key).name
                 atomic_file.write_text(path, body["text"], mode=path.stat().st_mode & 0o777 if path.exists() else 0o600)
 
     def folder(self, key, body):
@@ -260,10 +272,11 @@ def switch(profile, wanted):
         atomic_file.write_text(db.files() / "items", "".join(p + "\n" for p in rest), mode=0o600)
 
 
-def poke():
-    """One pass in the background for each profile that is on. Never raises, never waits."""
+def poke(hourly=False):
+    """One pass in the background for each profile that is on. Never raises, never waits. A worker's own writes start none, so the hourly
+    check of each machine does: a server had no other start, and what a worker wrote there never left it (28 Dec 2026)."""
     try:
-        if os.environ.get("AGENT_DELEGATED_WORKER") == "1":
+        if os.environ.get("AGENT_DELEGATED_WORKER") == "1" and not hourly:
             return False
         if db.of_a_test():
             return False

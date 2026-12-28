@@ -443,6 +443,16 @@ class Runs(Case):
         self.assertEqual([c for c in self.changes() if "gone" in c], [])
         self.assertEqual(len([c for c in self.changes() if "unknown" in c]), 1, "said once, not every hour")
 
+    def test_a_real_run_sends_the_notes_and_the_queue_and_a_test_run_does_not(self):
+        """A worker on a server starts no pass of its own, so what it wrote stayed there until 28 Dec 2026."""
+        import item_sync
+        with mock.patch.object(item_sync, "poke") as sent, mock.patch.object(cc, "hand_over"), mock.patch.object(cc, "bring_in"), mock.patch.object(cc.subprocess, "Popen"):
+            self.answers()
+            sent.assert_not_called()
+            os.environ.pop("AGENT_CHECKS_NOW")
+            self.answers()
+            sent.assert_called_once_with(hourly=True)
+
     def test_a_slow_check_ends_as_unknown_and_the_others_still_count(self):
         def look(name):
             time.sleep(1.5 if name == "parts" else 0)

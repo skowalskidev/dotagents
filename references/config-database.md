@@ -147,7 +147,8 @@ An order of the human keeps its signature, so it counts only on the machine that
 ## The queue, promised results, ask lists and notes
 
 These change in place, so each item is one row of `config.item` with a revision ([optimistic concurrency](https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/optimistic-concurrency)).
-`bin/item_sync.py` carries changes both ways: after each write of the queue or a promised result in the background, and for all four each night.
+`bin/item_sync.py` carries changes both ways: all four in the background after each write of the
+queue or a promised result, once an hour on every machine (a worker's writes start none), and each night.
 
 1. `item_sync.py sort`: how many items belong to which profile. It writes and sends nothing.
 2. `item_sync.py on <profile>`: sends, fetches and checks; it switches off again when one item is not the same.
@@ -159,6 +160,11 @@ More than 20 items and over half of a file gone at once stops a pass and marks n
 - Two changes of one item: the later writer gets the newer row back and merges field by field; for one field the machine that works on the item wins.
   The older version stays in `config.item_was` for 30 days, then the nightly clean-up archives it.
 - Another machine's item: `item_sync.py show <profile> <store>`, then `change <profile> <id> field=value`. Its machine takes the change over at its next pass.
+- A note is a `.context/*.md` of a shared folder, or a page under `~/.local/state/agents/` in `worker-reports`, `resume-notes` or `briefs`.
+  Such a page has no folder, so it goes by what it names (a work repository, its organization, its ticket numbers); one that names none stays in its file.
+  What a worker on another machine wrote: `item_sync.py show <profile> note`.
+- What stays on its machine because it means nothing on another: port lanes and heavy-step leases, the timed checks of a chat, the checkpoint of a
+  usage limit, the record that a session was learned from (the nightly run fetches those). Which work runs where is in the database: `task`, `turn`, `room`.
 - The notes of a work repository go to the database of the work profile, never to another one. Its key and secret filter is the same as for every item.
 
 ## What the config writes about itself

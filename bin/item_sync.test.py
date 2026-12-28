@@ -29,7 +29,7 @@ IDENTITY = {"profiles": {
 
 
 def forget():
-    for part in (boundaries.foreign_names, boundaries.folder_profile, boundaries._as_config, items._side, items._why, items._chats, items.chat_folder):
+    for part in (boundaries.foreign_names, boundaries.folder_profile, boundaries._as_config, boundaries._work_signs, items._side, items._why, items._chats, items.chat_folder):
         part.cache_clear()
 
 
@@ -78,7 +78,7 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
     @contextlib.contextmanager
     def on(self, machine):
         home = self.homes[machine]
-        with mock.patch.dict(os.environ, CONFIG_DB_MACHINE=f"{machine}-{self._testMethodName}", CONFIG_DB_STATE=str(home / "state"), AGENT_IDENTITY_FILE=str(home / "identity.json"),
+        with mock.patch.dict(os.environ, HOME=str(home), CONFIG_DB_MACHINE=f"{machine}-{self._testMethodName}", CONFIG_DB_STATE=str(home / "state"), AGENT_IDENTITY_FILE=str(home / "identity.json"),
                              AGENT_MACHINE_REGISTRY=str(home / "machines.json"), AGENT_OUTCOME_STATE=str(home / "outcomes.json")), \
                 mock.patch.object(auditor, "STATE", home / "asks"), mock.patch.object(records, "shared", return_value=[str((home / "mine").resolve())]):
             forget()
@@ -145,6 +145,22 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
             why = {k: (items.why_not("note", k, b, "acme"), items.why_not("note", k, b, "personal")) for k, b in items.FILES["note"].read().items()}
             self.assertEqual([k for k, (work, _) in why.items() if not work], ["acme-inc/shop/plan.md"], "a work note goes to the work database, its secret and a mixed one stay")
             self.assertEqual([k for k, (_, own) in why.items() if not own], ["me/mine/plan.md"], "and no work note to the personal one")
+
+    def test_a_report_without_a_folder_goes_by_what_it_names(self):
+        with self.on("one") as home:
+            for part, name, text in (("worker-reports", "ticket.md", "ACM-12 is done"), ("resume-notes", "back.md", "go on in Acme-Inc/shop"),
+                                     ("briefs", "nobody.md", "count the files"), ("worker-reports", "mixed.md", "ACM-12, for me@example.com"),
+                                     ("worker-reports", "secret.md", "ACM-12 password: hunter2x")):
+                (home / ".local/state/agents" / part).mkdir(parents=True, exist_ok=True)
+                (home / ".local/state/agents" / part / name).write_text(text)
+            pages = {k: b for k, b in items.FILES["note"].read().items() if "part" in b}
+            self.assertEqual({k: items.why_not("note", k, b, "acme") for k, b in pages.items()},
+                             {"worker-reports/ticket.md": "", "resume-notes/back.md": "", "briefs/nobody.md": "unclear", "worker-reports/mixed.md": "unclear",
+                              "worker-reports/secret.md": "key"})
+            self.assertTrue(all(items.why_not("note", k, b, "personal") for k, b in pages.items()), "and none to the personal one")
+            with items.FILES["note"].change() as rows:
+                rows["worker-reports/ticket.md"]["text"] = "ACM-12 is live"
+            self.assertEqual((home / ".local/state/agents/worker-reports/ticket.md").read_text(), "ACM-12 is live")
 
     def test_a_row_that_changes_between_the_two_readings_is_no_difference(self):
         with self.on("one") as home:
@@ -267,7 +283,10 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
             started.assert_not_called()
             with mock.patch.object(items.db, "of_a_test", return_value=False):
                 self.assertTrue(items.poke())
-            started.assert_called_once()
+                started.assert_called_once()
+                with mock.patch.dict(os.environ, AGENT_DELEGATED_WORKER="1"):
+                    self.assertFalse(items.poke())
+                    self.assertTrue(items.poke(hourly=True), "the hourly check may have been started by a worker's chat")
 
     def test_a_machine_gets_its_own_logins_and_the_shared_ones_stop(self):
         db, st = items.db, base.st

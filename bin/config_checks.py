@@ -776,6 +776,10 @@ def run():
         result = {"at": at, "machine": machine(), "seconds": round(time.time() - at, 1) if not os.environ.get("AGENT_CHECKS_NOW") else 0,
                   "database": base, "checks": {n: after[n] for n in CHECKS}}
         atomic_file.write_text(folder / "last.json", json.dumps(result, indent=1, ensure_ascii=False), mode=0o600)
+        if not os.environ.get("AGENT_CHECKS_NOW"):
+            with contextlib.suppress(Exception):
+                import item_sync
+                item_sync.poke(hourly=True)
         return result
 
 
