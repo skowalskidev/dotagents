@@ -377,6 +377,9 @@ def held(command, cwd, notes=None, said=None, early=lambda: None):
               "Noted; the area that runs the checks finishes them after the merge" for c in carried_on]
     if said is not None and (why or not asked_it):  # its seconds are not to turn a hold for want of time into a pass: what runs out of time below holds
         said[:] = [why]
+    if not why:
+        notes += list(dict.fromkeys(filter(None, (merge_record.old_stops(one[0], merge["cwd"])
+                                                  for merge, one in zip(todo, asked) if not isinstance(one, str)))))
     for c in carried_on:
         merge_record.leave_note(**c)
     for k in kept:

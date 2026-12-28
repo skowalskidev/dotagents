@@ -5,6 +5,7 @@ standard, #2057 with CI red (no PASS recorded). No test reaches gh, hc or a netw
 
 import argparse
 import contextlib
+import datetime
 import importlib.util
 import io
 import json
@@ -497,6 +498,36 @@ class Ordered(Case):
         say("go")
         self.assertEqual(self.merge()[0], "")  # a file no drain will take holds nothing
 
+    def test_every_standing_hold_of_his_refuses_a_passed_merge(self):
+        """29 Dec 2026: the guard passed a commit with a PASS over "hold #7", since it read his words only when a check failed."""
+        self.gate()
+        self.assertEqual(self.merge()[0], "")
+        row = {"t": "decision", "session": "s1", "action": "hold", "target": "7", "target_text": "", "exclude": [], "condition": "now",
+               "quote": "hold #7", "supersedes": [], "open_before": [], "head": ""}
+        ago = (datetime.datetime.now() - datetime.timedelta(days=20)).isoformat(timespec="seconds")
+        decision_ledger.append(self.shop, dict(row, id="h1", ts=ago))
+        why = self.merge()[0]
+        self.assertIn('he said "hold #7" 20 days ago', why)
+        self.assertIn('"merge #7"', why)
+        self.assertIn('"hold-refused-merge"', (self.dir / "log.jsonl").read_text())
+        self.order(ident="o9")
+        self.assertEqual(self.merge()[0], "")
+
+        def say(text):
+            with patch.object(decision_ledger, "_extract", return_value=({}, False)), patch.object(decision_ledger, "not_his", return_value=""):
+                decision_ledger.record(self.shop, {"session_id": "s1", "prompt": text}, prs=[], captured=True)
+        say("stop merging")
+        why = self.merge()[0]
+        self.assertIn('he said "stop merging"', why)
+        self.assertIn("every merge", why)
+        self.assertIn('"go" or "merge it"', why)
+        say("go")
+        self.assertEqual(self.merge()[0], "")
+        decision_ledger.append(self.shop, dict(row, id="old-all", target="", supersedes=["all"], quote="hold all merges"))
+        why, note = self.merge()
+        self.assertEqual(why, "")
+        self.assertIn("old-all", note)
+
     def merge(self, command=MERGE):
         """(why it waits, what is noted)"""
         notes = []
@@ -727,7 +758,7 @@ class HisMergeWordIsNotDelayed(Ordered):
         self.gate("Reuse: no table", pr=8)
         self.assertIn("open: Reuse: no table", self.merge(MERGE.replace("merge 7", "merge 8"))[0])
         self.order(ident="o9", action="hold", quote="do not merge #7")
-        self.assertIn("has no check result", self.merge(MERGE.replace(H, H2))[0])
+        self.assertIn('he said "do not merge #7"', self.merge(MERGE.replace(H, H2))[0])  # a hold names itself, whatever the checks say
         self.assertEqual(mr.events("merge-note"), [])
 
     def test_a_pass_with_his_order_asks_nothing_more(self):

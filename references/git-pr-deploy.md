@@ -439,8 +439,13 @@ DO answer an unbound order, in the next reply of the session he typed it in, wit
 one question, "Merge #N now?" (several PRs: ask for `merge #N` naming each).
 DO hold at once, with no question and no model step, on a stop word that names no PR ("hold it", "stop",
 "wait", "cancel it", "don't merge it"): the newest order of that chat and every order its last reply
-names. The merge guard refuses those PRs even over a passed check; his "go" or "merge it" lifts exactly
-that hold. A line that names another thing ("stop using that word") holds nothing by this rule.
+names; with "merging", "merges", "anything" or "all" it holds every merge of the project. A line that
+names another thing ("stop using that word") holds nothing by this rule.
+DO refuse, in the merge guard and over a passed check, each hold of his that names the PR, and each stop on
+every merge written since that mark exists (older ones are told, not enforced). His newest word per PR
+decides: a later "merge #N", his "go" or "merge it" after a bare word, or the day his words name
+("today") ends it. The refusal says which words, how old and how it is lifted. Words not proven his
+never stop every merge, and a headless chat's words hold none.
 DO keep descriptive/reply-bound authority in the parent session. Only his own words naming the PR
 may produce a finite worker merge token or instruction; existing carried-head and standing proofs
 keep their own checks. Existing bound journal rows remain readable, without migration.
