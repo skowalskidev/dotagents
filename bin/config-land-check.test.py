@@ -3029,6 +3029,8 @@ def test_the_next_run_is_split_by_what_each_criterion_took():
     shares = [mod.share_of(ids, took, part, 4) for part in range(4)]
     check(sorted(sum(shares, [])) == sorted(ids) and shares[0] == ["c3"], f"each exactly once, the longest alone: {shares}")
     check([mod.share_of(ids, {}, part, 4) for part in range(4)] == [ids[part::4] for part in range(4)], "without numbers: as before")
+    even = [len(mod.share_of(ids, {"c0": 0, "c1": 0}, part, 4)) for part in range(4)]
+    check(even == [5, 5, 5, 5], f"criteria measured as 0 seconds all went to one part: {even}")
 
 
 def test_a_failed_criterion_says_why_and_no_line_of_it_is_a_command():

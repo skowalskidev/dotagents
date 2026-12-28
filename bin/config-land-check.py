@@ -801,7 +801,7 @@ def share_of(ids, seconds, part, of):
     for cid in sorted(ids, key=lambda c: (-seconds.get(c, usual), c)):
         least = loads.index(min(loads))
         parts[least].append(cid)
-        loads[least] += seconds.get(cid, usual)
+        loads[least] += max(1.0, seconds.get(cid, usual))  # rounded to 0 is not free: all zeros would put every criterion in one part
     return parts[part]
 
 

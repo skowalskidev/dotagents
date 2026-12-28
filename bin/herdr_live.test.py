@@ -12,9 +12,7 @@ class LiveShape(unittest.TestCase):
     """The fake and the module agree with the real hc, read only."""
     def test_real_hc_error_and_list(self):
         r = herdr.get("no-such-terminal-herdr-test")
-        if r.kind in ("missing", "timeout"):
-            self.skipTest(r.message)
-        self.assertEqual((r.code, r.kind), (3, "not_found"))
+        self.assertEqual((r.code, r.kind), (3, "not_found"), r.message)  # no answer is red: a host without hc never comes here
         self.assertIsInstance(herdr.terminals(), list)
 
 
