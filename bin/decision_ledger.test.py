@@ -3165,6 +3165,26 @@ def test_a_hold_clause_with_no_number_holds_like_the_word_alone(dl):
               "a hold clause in a longer message did not hold the order alone")
 
 
+def test_a_merge_order_behind_a_stop_word_is_not_a_hold(dl):
+    """29 Dec 2026: "wait for CI then merge #7", "stop the bot, merge #7" and "don't wait, merge #7" held #7 against its own order."""
+    for text in ("wait for CI then merge #7", "stop the bot, merge #7", "don't wait, merge #7", "don't hold #7, merge it",
+                 "don't stop, just merge #7"):
+        with stop_chat(dl) as (root, say, live, asked, told):
+            say(text)
+            check(not dl.his_stop([root], "example/tooling", "7") and live() == ["7"], f"{text!r} did not order #7 free: {live()}")
+    for text in ("hold #7, merge #8", "merge #7, no wait don't merge #7", "don't merge #7, merge it later", "don't merge #7",
+                 "merge #7 and #8. don't merge #7 yet", "merge #7. If the other build is red, don't merge it"):
+        with stop_chat(dl) as (root, say, live, asked, told):
+            say(text)
+            check(dl.his_stop([root], "example/tooling", "7"), f"{text!r} left #7 free")
+            check("merge #8" not in text or not dl.his_stop([root], "example/tooling", "8"), f"{text!r} held #8")
+    with stop_chat(dl) as (root, say, live, asked, told):
+        line = "wait for CI then merge #7"
+        dl._log_extracted(root, "here", line, {"data": {"decisions": [dict(action="hold", target="7", quote=line, condition="now")]}},
+                          [], set(), False, False)
+        check(not dl.his_stop([root], "example/tooling", "7"), "the model's reading held a pull request the same line orders")
+
+
 def main() -> int:
     env = setup()
     sys.path.insert(0, str(ROOT / "bin"))
@@ -3456,6 +3476,7 @@ def main() -> int:
     test_it_with_no_pr_binds_only_to_the_one_merge_just_asked(dl)
     test_a_stop_word_that_names_nothing_holds_without_a_question(dl)
     test_every_standing_hold_of_his_stops_the_merge(dl)
+    test_a_merge_order_behind_a_stop_word_is_not_a_hold(dl)
     test_a_hold_clause_with_no_number_holds_like_the_word_alone(dl)
     test_a_hold_that_links_another_repository_holds_it_there(dl)
     test_a_stop_holds_the_merge_the_agent_said_it_is_doing(dl)

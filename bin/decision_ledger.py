@@ -2250,6 +2250,20 @@ def typed_target(number: str, sentence: str) -> dict:
     return {"target_text": "" if number or every else sentence[:300], **({"every": True} if every else {})}
 
 
+_LATER = re.compile(r"\b(?:later|tomorrow|not|never|(?:after|once|when|if)\s+i)\b", re.I)
+
+
+def ordered_after(prompt: str, part: str, number: str) -> bool:
+    """Is "merge" for this pull request the last thing the sentence with this hold says ("wait for CI then merge #7", "don't
+    hold #7, merge it")? Then the stop word before it speaks of something else, and #N is ordered, not held."""
+    typed = _typed()
+    flat, want = str(prompt).translate(typed.APOSTROPHES), " ".join(str(part).translate(typed.APOSTROPHES).split()).strip(" .!")
+    sentence = next((s for s in typed.SENTENCE_SPLIT_RE.split(flat) if want in " ".join(s.split())), str(part))
+    last = re.split(r",|\bthen\b|\bbut\b", sentence)[-1].strip().rstrip(".!")
+    return bool(re.match(r"(?:(?:and|so|just|please|ok(?:ay)?)\s+)*merge\b", last, re.I) and not _LATER.search(last)
+                and (number in _HOLD_PR.findall(last) or not re.search(r"\d", last)) and typed.explicit_order(sentence, number))
+
+
 def typed_holds(root: Path, prompt: str) -> list:
     """[(PR, sentence)] for every merge hold he typed, with no model step. A hold that names no PR takes the PRs its
     own message names (22 Dec 2026: "... so that i see the video for <#2706 link> and don't merge before i tell you"
@@ -2269,7 +2283,7 @@ def typed_holds(root: Path, prompt: str) -> list:
         everywhere = named(prompt)
         numbers = named(sentence) or [n for n in everywhere if n not in ordered] or everywhere
         if numbers:
-            found += [(n, sentence) for n in numbers]
+            found += [(n, sentence) for n in numbers if not ordered_after(prompt, sentence, n)]
         elif hold_word(sentence) or _BARE_HOLD.fullmatch(sentence.strip()):
             found.append(("", sentence))
     return list(dict.fromkeys(found))
@@ -3926,6 +3940,8 @@ def _log_extracted(root: Path, session: str, prompt: str, got: dict, prs: list, 
             source = hold_context(root,session,(receipt or {}).get('transcript_path'),prompt,receipt=receipt)
             target, description = hold_scope(root,prompt,quote,source,proposed=target)
             supersedes = []  # replay derives covered orders from the grounded scope
+            if target and ordered_after(prompt, quote, target):
+                continue  # the same line orders it merged
             if held and (target in held or not target and description):
                 continue  # typed_holds already logged it, with its PR
         logged_merge = logged_merge or item["action"] in ("merge", "approve")
