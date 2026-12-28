@@ -2859,12 +2859,10 @@ def checkouts_of(cwd):
     return found
 
 
-def place_named(items, cwd, command):
+def place_named(items, cwd, command, trees):
     """(place, item) of the item whose branch or head is checked out where the command's own words point, else (None, None).
     Only a path that exists counts, in the deepest checkout around it: a number in free text never does."""
-    paths = command_paths(command)
-    trees = checkouts_of(cwd) if paths else []
-    for path in paths if trees else ():
+    for path in command_paths(command) if trees else ():
         full = os.path.realpath(os.path.join(cwd, os.path.expanduser(path)))
         around = [tree for tree in trees if full == tree[0] or full.startswith(tree[0] + os.sep)]
         if not around or not os.path.exists(full):
@@ -2878,8 +2876,8 @@ def place_named(items, cwd, command):
 
 def item_place(hold, cwd, now_ts=None, command=(), who=()):
     """(place, item) of the listed item this step belongs to; (None, None) for any other work. The checkout it starts in
-    decides: its branch, its head or the number in its folder's name. Else a checkout its command names (place_named),
-    else who starts it: a terminal or --owner in `who` that the hold names as a worker of the item. 29 Dec 2026: the first
+    decides: its branch, its head or the number in its folder's name; a worktree on another branch is other work, whoever
+    starts it there. Else (the main or a detached checkout) a checkout its command names (place_named), else who starts it: a terminal or --owner in `who` that the hold names as a worker of the item. 29 Dec 2026: the first
     item's steps started from the main checkout, were never marked first and waited 20 minutes while others passed."""
     items = (hold or {}).get('first') or ()
     if not items or not cwd or (hold.get('first_until') or 0) <= (now_ts or time.time()):
@@ -2894,7 +2892,11 @@ def item_place(hold, cwd, now_ts=None, command=(), who=()):
         if (branch and branch == item.get('branch') or head and head == item.get('head')
                 or re.search(r'(?<!\d)%s(?!\d)' % re.escape(str(item['pr'])), str(cwd))):
             return place, item
-    place, item = place_named(items, str(cwd), command)
+    trees, here = checkouts_of(str(cwd)), os.path.realpath(str(cwd))
+    linked = [tree for tree in trees[1:] if here == tree[0] or here.startswith(tree[0] + os.sep)]
+    if linked and max(linked, key=lambda tree: len(tree[0]))[2]:
+        return None, None
+    place, item = place_named(items, str(cwd), command, trees)
     if item:
         return place, item
     mine = {_terminal_short(str(name)) for name in who if name}
@@ -2970,10 +2972,15 @@ def first_here(hold, now_ts, gap=None):
 
 
 def names_item(item, row):
-    """Whether a worker, queue row or terminal is about this item: its number in the folder or label, or its branch as the folder."""
-    number = re.compile(r'(?<!\d)%s(?!\d)' % re.escape(str(item['pr'])))
+    """Whether a worker, queue row or terminal is about this item: its number in the folder, its own `pr`, a label that
+    names the PR (work_queue.named_prs: #N, pr-N, fix-N and the like; any other number is not one), or its branch as
+    the folder."""
+    import work_queue
+    pr = str(item['pr'])
     cwd = str(row.get('cwd') or '').rstrip('/')
-    return bool(number.search('%s %s' % (os.path.basename(cwd), row.get('label') or ''))
+    return bool(re.search(r'(?<!\d)%s(?!\d)' % re.escape(pr), os.path.basename(cwd))
+                or pr in (str(row.get('pr') or ''), work_queue.row_pr(row))
+                or pr in work_queue.named_prs(row.get('label'))
                 or item.get('branch') and cwd.endswith('/' + item['branch'].rsplit('/', 1)[-1]))
 
 
@@ -2990,7 +2997,8 @@ def item_workers(item, machine, machines, workers, rows=(), terms=()):
         where = address.split('/', 1)[0] if '/' in address else where or 'here'
         return (machine_alias({'machines': machines}, where) or {}).get('name') == machine['name']
 
-    named = {str(r['worker']) for r in (*workers, *rows)
+    open_rows = [r for r in rows if r.get('state', 'queued') in FILLABLE + ('running',)]  # a row that waits or ended names no one
+    named = {str(r['worker']) for r in (*workers, *open_rows)
              if r.get('worker') and names_item(item, r) and here(r.get('machine'), r['worker'])}
     for t in terms:
         if (t.get('state') == 'live' and t.get('address') and here(None, t['address'])

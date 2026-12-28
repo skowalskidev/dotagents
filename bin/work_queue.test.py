@@ -106,7 +106,8 @@ class Pause(unittest.TestCase):
                 patch('worker_liveness.hc_json', return_value={}), patch.object(wq, 'open_prs', return_value=[]), \
                 patch.object(wq, 'project_key', return_value='key'), \
                 patch('session_rotate.restart_running', return_value=False), patch('subscription_balance.load_subs', return_value=[]), \
-                patch('quota_resume.soft_stop', return_value=False), patch.object(wq.alloc, 'kick_cleanup') as kick:
+                patch('quota_resume.soft_stop', return_value=False), patch.object(wq.alloc, 'kick_cleanup') as kick, \
+                patch.dict(os.environ, AGENT_DELEGATED_WORKER='0'):  # a worker's shell gets no queue lines
             self.assertIn('check --apply', prompt('hello'))
             self.assertEqual(self.run_cmd('pause', 'the clock repair', '--hours', '1')[0], 0)
             self.assertIn('the clock repair', wq.take_next(copy_rows(rows), {}, 'mac')[1])

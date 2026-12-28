@@ -3950,6 +3950,15 @@ class PriorityHeavyHolds(unittest.TestCase):
             self.assertEqual(place(['python3', str(tree / 'walk.py')], ('t7', None), cwd=other), 1, 'the folder it starts in no longer decides')
             self.assertEqual(alloc.step_priority('low', hold, str(folder), None, {}, ['python3', str(tree / 'walk.py')]),
                              ('live', 'first item #501'))
+            # A worktree on another branch is other work, even for the item's worker or with a path into the item's checkout.
+            unlisted, loose = Path(tmp) / 'unlisted', Path(tmp) / 'loose'
+            for argv in (['worktree', 'add', '-q', '-b', 'third', str(unlisted)], ['worktree', 'add', '-q', '--detach', str(loose)]):
+                subprocess.run(['git', '-C', str(folder), *argv], check=True, capture_output=True)
+            (unlisted / 'sub').mkdir()
+            for start in (unlisted, unlisted / 'sub'):
+                self.assertIsNone(place(elsewhere, ('t7', 'builder-a'), cwd=start), 'its worker in an unlisted worktree took place 0')
+                self.assertIsNone(place(['python3', str(tree / 'walk.py')], cwd=start), 'a path alone took place 0 from an unlisted worktree')
+            self.assertEqual(place(elsewhere, ('t7', None), cwd=loose), 0, 'a detached checkout no longer falls through')
             with alloc.first_step(str(folder), hold, who=('t7', None)) as got:
                 self.assertEqual(got, 0)
                 self.assertIn('#501 goes first', alloc.hold_reason(hold, 'normal', time.time(), (0, 0, 0), 4))
@@ -3958,10 +3967,12 @@ class PriorityHeavyHolds(unittest.TestCase):
         box = dict(LINUX, name='box')
         workers = [dict(worker='builder-a', machine='box', cwd='/w/x', label='merge #501')]
         rows = [dict(worker='box/t7', machine='box', label='finish #501'), dict(worker='t3', machine='mac', label='other'),
-                dict(label='queued #501')]
+                dict(label='queued #501'),
+                dict(worker='box/t2', label='finish #501', state='waiting-human'), dict(worker='box/t4', label='#501', state='done')]
         terms = [dict(state='live', address='box/t8', name='builder-a'),
                  dict(state='live', address='box/t9', name='x', labels={'queue.pr': '502'}),
-                 dict(state='exited', address='box/t6', name='finish-501')]
+                 dict(state='exited', address='box/t6', name='finish-501'),
+                 dict(state='live', address='box/t5', name='xx-501-login')]
         plans = alloc.with_first([MAC, box], {'mac': None, 'box': None}, self.ITEMS, 1000, workers, rows, terms)
         self.assertEqual([x.get('workers') for x in plans['box']['first']], [['box/t7', 'box/t8', 'builder-a'], ['box/t9']])
         self.assertEqual([x.get('workers') for x in plans['mac']['first']], [None, None], "another machine's terminal number counted here")
@@ -3997,7 +4008,9 @@ class PriorityHeavyHolds(unittest.TestCase):
     def test_no_second_heavy_step_where_its_worker_computes(self):
         worker = lambda **k: dict(dict(worker='box/t1', machine='box', cwd='/w/other', label='x', priority='normal'), **k)
         for w, homes in ((worker(cwd='/w/app-501'), {'box'}), (worker(label='finish #501'), {'box'}), (worker(cwd='/w/page-test'), {'box'}),
-                         (worker(cwd='/w/app-5012'), set()), (worker(cwd='/w/501/app'), set()), (worker(), set())):
+                         (worker(cwd='/w/app-5012'), set()), (worker(cwd='/w/501/app'), set()), (worker(), set()),
+                         (worker(label='pr-501-shots'), {'box'}), (worker(label='fix-501'), {'box'}), (worker(label='x', pr=501), {'box'}),
+                         (worker(label='xx-501-login'), set()), (worker(label='wait 501 s'), set())):
             self.assertEqual(alloc.lives_on(self.ITEMS[0], [w]), homes, w)
         now, box = time.time(), dict(LINUX, name='box')
         plans = alloc.with_first([MAC, box], {'mac': None, 'box': None}, self.ITEMS, now, [worker(cwd='/w/app-501')])
