@@ -556,9 +556,43 @@ Should I order the bench? Reply `bench yes`, or `no bench` to keep the lawn free
         table = self.status(("No PR", "Which gate?", ["old gate", "new gate"]))[1].partition("Questions just read.")[0]
         double = ("r", f"{table}\n{table}\n{self.BENCH}")
         self.assertEqual(self.talk(double, ("h", "yes"), ("r", "Which hedge? Reply `beech` or `holly`."), ("h", "beech")), [("yes / no", "Should I buy the bench?")])
-        note = aq.note
-        with patch.object(aq, "note", side_effect=lambda root, sid, text, *rest: note(root, sid, text, *rest) if "odd" not in text else {}["odd"]):
+        note, log = aq.note, self.root / "log.jsonl"
+        with patch.object(aq, "note", side_effect=lambda root, sid, text, *rest: note(root, sid, text, *rest) if "odd" not in text else {}["odd"]), \
+                patch.dict(os.environ, {"AGENT_ORCHESTRATOR_LOG": str(log)}):
             self.assertEqual(self.talk(("r", "an odd reply"), ("r", self.WALL)), [("yes / no", "Should I paint the wall?")])
+            line, = map(json.loads, log.read_text().splitlines())  # talk() reads the chat twice
+            self.assertEqual((line["t"], line["chat"], line["unread"]), ("asks-unread", "chat", 1))
+            self.assertNotIn("odd", log.read_text())
+            self.talk(("r", "an odd reply"), ("r", "one more odd reply"))
+            self.assertEqual([json.loads(r)["unread"] for r in log.read_text().splitlines()], [1, 2])
+
+    def test_one_act_on_one_pull_request_is_one_question_in_any_words(self):
+        ask = lambda what, words: ("r", f"{what} Reply {words}.")  # noqa: E731
+        twice = (ask("**#4100:** should I close it and plan the short bar?", "`close 4100` or `keep 4100`"), ask("Still open: #4100, the bar with the long text.", "`close 4100` or `keep 4100`"))
+        self.assertEqual(len(self.talk(*twice)), 1)
+        self.assertEqual(self.talk(*twice, ("h", "close 4100")), [])
+        yes = [ask("**#4100:** should I plan the short bar?", "`yes 4100` or `leave 4100`"), ask("**#4100:** may the tests run at night?", "`yes 4100` or `leave 4100`")]
+        self.assertEqual([q for _, q in self.talk(*yes, ("h", "yes 4100"))], ["#4100: should I plan the short bar?"], "right behind the second one it answers that")
+        self.assertEqual(len(self.talk(*yes, ("r", "Which hedge? Reply `beech` or `holly`."), ("h", "yes 4100"))), 3, "yes to which one? That is no guess to make")
+        line, = [r for r in aq.gathered(aq.open_rows(self.root)) if r["prs"]]
+        self.assertIn("plan the short bar", " ".join([line["question"], *line["also"]]))
+        self.assertIn("tests run at night", " ".join([line["question"], *line["also"]]))
+
+    def test_wordings_of_one_question_share_a_line_and_two_numbers_do_not(self):
+        ask = lambda what, words: ("r", f"{what} Reply {words}.")  # noqa: E731
+        for asks, words, lines in ((("Should the bot read the bills of the pub now, or after the trip?", "The bills of the pub for Kim?"), "`bills now` or `bills later`", 1),
+                                   (("Should I refund the customer for order 4411?", "Should I refund the customer for order 4412?"), "`refund it` or `no refund`", 2),
+                                   (("Which text for the title of the page?", "Which text for the button?"), "`short text` or `long text`", 2),
+                                   (("Should I end the 5 old loops and the 9 waiting jobs?", "Should I end the 5 old loops and the 9 waiting record jobs now?",
+                                     "Should I end the 4 waiting record jobs left?"), "`end them` or `leave them`", 1)):
+            self.talk(*(ask(a, words) for a in asks))
+            rows, out = aq.open_rows(self.root), aq.gathered(aq.open_rows(self.root))
+            self.assertEqual((len(rows), len(out)), (len(asks), lines), asks)
+            self.assertEqual(sorted(q for r in out for q in [r["question"], *r.get("also", [])]), sorted(r["question"] for r in rows), "each wording is seen")
+        self.talk(("r", "Do these ten notes read right to you? Reply `notes ok`."), ("r", "**#4100:** are the ten reset notes right? Reply `notes ok`."))
+        self.assertEqual([r["prs"] for r in aq.gathered(aq.open_rows(self.root))], [["4100"]], "asked once with its pull request and once without")
+        self.note("Your part: reply `end them` so I can end the 9 waiting jobs.")
+        self.assertIn("so I can end the 9 waiting jobs", " ".join(str(r.get("about")) for r in aq.open_rows(self.root)))
 
     @staticmethod
     def status(*rows):

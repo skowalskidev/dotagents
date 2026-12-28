@@ -199,6 +199,8 @@ def offers(text):
                     continue  # as the first of a list it waits for the others: "- `yes`: ..." and "- `no`: ..."
                 ask = dict(words=words, question=ask_text, about=ps.plain_line("" if option and LEAD.match(head) else title if item and not option else about if option or not own else head, 300), look="", effects={},
                            pick="", prs=sorted(set(refs)), effect=None)
+                if not (ask["question"] or ask["about"]):
+                    ask["about"] = LABEL.sub("", ps.plain_line(line, 300))  # "Reply `end them` so I can end the old loops": the line says what it is about
                 asks.append(ask)
                 group = ask if option and ("?" in head or common) or option and LEAD.match(head) and len(line) - len(line.lstrip()) > len(head) - len(head.lstrip()) else None
             put = ask
@@ -298,9 +300,14 @@ def subject(question, besides=()):
     return {w for w in plain(question["text"]).split() if len(w) > 2} - COMMON - ASKING - SMALL - {t for w in besides for t in w.split()}
 
 
+def one_act(a, b):
+    """Both offer the same act on the same pull request: "merge 4100" and "close 4100" can mean one thing. "yes 4100" can not."""
+    return bool({w for w in set(a["words"]) & set(b["words"]) for n in set(a["prs"]) & set(b["prs"]) if re.fullmatch(rf"(?:merge|close|review|reopen) {n}", w)})
+
+
 def same(a, b):
     """One question asked twice: a reply word of its own in common and the same subject (one says all that the other is about: order 4411 is
-    not order 4412); the same pull request is not enough. With common reply words alone ("yes", "keep it") the words and the question must be the same. In doubt they are two: a
+    not order 4412); the same pull request is not enough, one act on it by its number is. With common reply words alone ("yes", "keep it") the words and the question must be the same. In doubt they are two: a
     question that stands twice costs a line, two in one row lose one (28 Dec 2026).
     One act asked twice: half of the shorter wording's words stand in the other."""
     if bool(a.get("act")) != bool(b.get("act")):
@@ -310,6 +317,8 @@ def same(a, b):
     if a.get("act"):
         x, y = ({w for w in plain(q["text"]).split() if len(w) > 2 and w not in SMALL} for q in (a, b))
         return x == y or len(x & y) >= max(3, min(len(x), len(y)) / 2)
+    if one_act(a, b):
+        return True
     x, y = set(a["words"]), set(b["words"])
     if shared := own(x & y):
         p, q = subject(a, shared), subject(b, shared)
@@ -326,10 +335,18 @@ def adds_nothing(ask, row):
 
 
 def alike(a, b):
-    """Perhaps one question in other words, with common reply words like `end them`. Good enough to show them together or to mark both, never to make them one."""
+    """Perhaps one question in other words, with the same reply words. Good enough to show them together or to mark both, never to make them one.
+    Two that differ in a number (order 4411, order 4412) are two."""
     x, y, p, q = set(a["words"]), set(b["words"]), subject(a), subject(b)
-    return bool(x and y and not own(x | y) and (x <= y or y <= x) and a["prs"] == b["prs"] and not (a.get("act") or b.get("act"))
-                and 2 * len(p & q) > min(len(p), len(q)) > 0)
+    named = own(x | y)
+    if not (x and y and (a["prs"] == b["prs"] or named and not (a["prs"] and b["prs"]))) or a.get("act") or b.get("act"):
+        return False
+    if named:
+        if x == y and any(n in w.split() for n in a["prs"] for w in named):
+            return True  # `yes 4100` twice: both stand under that pull request
+        if x != y or any(re.search(r"\d", w) and w.strip("#") not in {*a["prs"], *b["prs"]} for w in p ^ q):
+            return False
+    return bool((x <= y or y <= x) and 2 * len(p & q) > min(len(p), len(q)) > 0)
 
 
 def asked_in(step):
@@ -572,7 +589,7 @@ class Store:
     def twin(self, question):
         """Its row: the open one, else the one closed last. A question that names more than the row's own ("... for order 4412?") is a new one."""
         twins = [r for r in self.rows.values() for q in [of_row(r)] if same(q, question) and (
-            "?" not in q["text"] or adds_nothing(question, q))]
+            "?" not in q["text"] or adds_nothing(question, q) or one_act(q, question))]
         return next((r for r in twins if r["state"] not in ENDED), None) or max(twins, key=lambda r: self.shut.get(r["id"], r)["ts"], default=None)
 
     def new_id(self, kind, words, prs, text):
@@ -749,6 +766,7 @@ def catch_up(root, sid, path, listed_prs=None, limit=TAIL_BYTES):
     replies = [(at, text) for at, kind, text in entries if kind == "reply"]
     listed_prs, store = own_prs(root) if listed_prs is None else listed_prs, Store(root)  # read once: the store is large
     before = lambda t: tuple([text for at, text in replies if at < t][-20:])  # noqa: E731
+    unread = 0
     for at, kind, text in entries:
         try:
             if kind == "reply":
@@ -758,7 +776,20 @@ def catch_up(root, sid, path, listed_prs=None, limit=TAIL_BYTES):
         except OSError:
             raise  # a busy store: the next prompt reads the same end again
         except Exception:  # one text that cannot be read keeps none of the others from being read
-            continue
+            unread += 1
+    if unread:
+        log_unread(sid, unread)
+
+
+def log_unread(sid, count):
+    """One line a day for a chat with texts that catch_up() could not read: how many and which chat, never a text. The same end is read at each prompt."""
+    try:
+        import orchestrator_log
+        day = time.strftime("%Y-%m-%d", time.gmtime())
+        if not any(r.get("chat") == sid and r.get("unread") == count for r in orchestrator_log._rows(orchestrator_log.log_path(), day, ("asks-unread",))):
+            orchestrator_log.signal("asks-unread", chat=sid, unread=count)
+    except Exception:  # side work: the prompt goes on
+        pass
 
 
 def open_rows(root, asked_there=None):
@@ -782,12 +813,14 @@ def elsewhere(root):
 def gathered(rows):
     """The rows for the status: one question put again in other words, with common reply words like `end them`, takes one line there. Each
     wording stands in that line and each row stays in the store, so two questions that only look alike are both seen."""
-    out = []
+    out, wordings = [], {}
     for row in sorted(rows, key=lambda r: -(r.get("ts") or 0)):  # the newest wording leads
         q = of_row(row)
-        first = next((r for r in out if alike(of_row(r), q)), None)
+        q["text"] = q["text"] or q["about"]
+        first = next((r for r in out if any(alike(w, q) for w in wordings[r["id"]])), None)
+        wordings.setdefault((first or row)["id"], []).append(q)
         if first:
-            first.update(ts=row.get("ts") or 0, also=[*first.get("also", []), q["text"]], effects={**(row.get("effects") or {}), **(first.get("effects") or {})},
+            first.update(ts=row.get("ts") or 0, prs=first.get("prs") or row.get("prs") or [], also=[*first.get("also", []), q["text"]], effects={**(row.get("effects") or {}), **(first.get("effects") or {})},
                          pick=first.get("pick") or row.get("pick") or "", perhaps=" / ".join(filter(None, (row.get("perhaps"), first.get("perhaps")))))
         else:
             out.append({**row, "reply_words": row.get("reply_words") or []})
