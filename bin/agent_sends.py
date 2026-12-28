@@ -214,7 +214,7 @@ def _quoted_plain(command: str) -> str:
             i += 1
             if command[i] != '\n':  # the shell joins the two lines
                 out.append(command[i].translate(PLAIN) if command[i] in '$`' else c + command[i])
-        elif c == '#' and not quote and (i == 0 or command[i - 1] in ' \t\n;'):  # a comment: its apostrophe opens nothing
+        elif c == '#' and not quote and (i == 0 or command[i - 1] in ' \t\n;&|()'):  # a comment: its apostrophe opens nothing
             i = command.find('\n', i)
             if i < 0:
                 break
@@ -233,6 +233,16 @@ ASSIGNED = re.compile(r'([A-Za-z_]\w*)(\+?)=(.*)\Z', re.S)
 RUNS = re.compile(r'`|\$\(')  # after every readable file is put in: a program the shell still starts
 
 
+def shell_read(command: str, mask=str) -> tuple:
+    """(the command as the shell takes it, its words and separators): comments gone, a line's end a ';'. The one reader of a
+    command's words. `mask` may edit the text before it is split. ValueError when it cannot be split."""
+    import shlex
+    plain = mask(_quoted_plain(command))
+    lex = shlex.shlex(plain, posix=True, punctuation_chars=';&|()<>')
+    lex.whitespace_split, lex.commenters = True, ''  # _quoted_plain took the comments out; a `#` left over is part of a word
+    return plain, list(lex)
+
+
 def _steps(words: list) -> list:
     """The words of each simple command, in order; a bracket is a step of its own: what a subshell does stays in it."""
     steps = [[]]
@@ -249,7 +259,6 @@ def sends_read(command: str, cwd: str = '') -> tuple:
     variable, a heredoc and "$(cat <file>)"; anything a shell would still compute stays as written and makes `computed` true.
     So does a file when anything but `cd`, an assignment or the heredoc read here runs before it: `make report; hc send t1
     "$(cat report.md)"` sends words that nobody can read yet."""
-    import shlex
     from outcome_verification import hc_sends
     files, bodies, inline, source, values = {}, [], [], [], {}
 
@@ -267,13 +276,11 @@ def sends_read(command: str, cwd: str = '') -> tuple:
         if match['path']:
             files[match['path'].strip('"\'')] = bodies[-1]
         return ' '
-    plain = _quoted_plain(HEREDOC.sub(keep, INLINE.sub(inside, command)))
+    taken = HEREDOC.sub(keep, INLINE.sub(inside, command))
     try:
-        lex = shlex.shlex(plain, posix=True, punctuation_chars=';&|()<>')
-        lex.whitespace_split = True
-        words = list(lex)
+        plain, words = shell_read(taken)
     except ValueError:
-        words = []
+        plain, words = _quoted_plain(taken), []
 
     def fill(text, folder, still):
         """The words with every variable and file put in, read from `folder`. Not `still`: a file may change before the send."""

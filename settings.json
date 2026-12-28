@@ -56,7 +56,7 @@
           {
             "type": "command",
             "command": "$HOME/.agents/hooks/orchestrator-walk-guard.py",
-            "timeout": 5
+            "timeout": 15
           }
         ]
       },

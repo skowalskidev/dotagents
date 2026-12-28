@@ -955,6 +955,7 @@ class RegistryTests(unittest.TestCase):
         stack = 'docker exec -i fixture_db psql -U postgres '
         for command in (
             local + '-At -c "select 1"',
+            'psql -h localhost -Atc "select 1"',
             'PGPASSWORD=postgres ' + local + '-v ON_ERROR_STOP=1 -f "$S/q.sql"; node walk.mjs',
             'psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -X -A -F "|" -c "select 1"',
             "psql 'postgres://postgres@localhost/postgres' < seed.sql 2>&1; node walk.mjs",

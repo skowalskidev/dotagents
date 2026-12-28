@@ -25,7 +25,8 @@ CLIMB = 6
 PRODUCTION = ("supabase", "stripe", "revenuecat", "firebase", "postgres", "aws", "gcloud", "google-observability",
                   "googleplay", "meta", "posthog", "sentry", "appstoreconnect", "cloudflare", "vercel")
 REGISTRY_RUN = re.compile(r"connector_registry\.py\s+run(?:\s+--[\w-]+(?:=\S+)?)*\s+([\w-]+)")
-PROD_CLI = re.compile(r"(?:^|[|;&\n(]\s*)(?:npx\s+)?(?:gcloud|firebase|stripe|aws|psql|supabase|bq|gsutil|sentry-cli)\s+"
+CLIS = ('gcloud', 'firebase', 'stripe', 'aws', 'psql', 'supabase', 'bq', 'gsutil', 'sentry-cli')
+PROD_CLI = re.compile(r"(?:^|[|;&\n(]\s*)(?:npx\s+)?(?:" + "|".join(CLIS) + r")\s+"
                           r"(?!(?:config|use|login|auth|help|version)\b|-)")
 
 
@@ -133,16 +134,141 @@ def check(address,text,sender=None,get=_get,now=None):
 QUOTED = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*\"""")
 
 
+LIVE_NAME = re.compile('|'.join(CLIS) + r'|connector_registry\.py')  # no line without one of these runs anything live
+BEFORE_PROGRAM = {'env', 'sudo', 'npx', 'if', 'then', 'else', 'while', 'do', '!', '{'}  # what stands before the program that runs
+
+
+def program(words) -> list:
+    """The words from the program a command runs on: assignments, BEFORE_PROGRAM, `timeout` and `nice` before it left out."""
+    from connector_registry import unwrapped
+    while words:
+        name = Path(words[0]).name
+        if re.match(r'[A-Za-z_]\w*\+?=', words[0]) or name in BEFORE_PROGRAM:
+            words = words[1:]
+            while name in ('env', 'sudo') and words and words[0].startswith('-'):
+                words = words[2 if words[0] in ('-u', '-g') else 1:]
+        else:
+            rest = unwrapped(words)
+            if rest == words:
+                break
+            words = rest
+    return words
+
+
+def commands_of(command) -> list:
+    """[(words from the program on, fed)] of each command of a shell line; fed when a pipe, a file or a heredoc gives it its
+    input. A psql proven to stay on this machine is not called psql here. ValueError when the line cannot be split."""
+    from agent_sends import HEREDOC, shell_read
+    from connector_registry import without_local_psql
+
+    def marked(match):  # the heredoc's text goes; what follows its marker on the same line still runs
+        after = re.sub(r"^.*?<<-?\s*['\"\\]?" + match['end'] + r"['\"]?", '', match[0].split('\n', 1)[0])
+        return f' < heredoc {after} ; '
+    found, words, fed, skip = [], [], False, False
+    for token in shell_read(HEREDOC.sub(marked, command), without_local_psql)[1] + [';']:
+        if token and not token.strip(';&|()<>'):
+            if set(token) & set('<>') and '(' not in token:  # a redirect and its file
+                skip, fed = True, fed or '<' in token
+                continue
+            skip = False  # `< <(psql …)`: what the bracket holds is a command, no file name
+            if words:
+                found.append((program(words), fed))
+                words, fed = [], False
+            fed = fed or token in ('|', '|&')
+        elif skip:
+            skip = False
+        else:
+            words.append(token)
+    return found
+
+
+def live_commands(command) -> list:
+    """[(words, fed)] of each command of a shell line that runs on a live system. A name inside a quoted text runs nothing."""
+    def registry(text):
+        return any(p in PRODUCTION for p in REGISTRY_RUN.findall(text))
+    if not LIVE_NAME.search(command):
+        return []
+    try:
+        found = commands_of(command)
+    except ValueError:  # a line that cannot be split is taken as it stands, and as a write
+        return [([], True)] if PROD_CLI.search(command) or registry(command) else []
+    live = []
+    for words, fed in found:
+        name = Path(words[0]).name if words else ''
+        if name == 'psql':
+            runs = not {'--version', '--help', '-V', '-?'} & set(words)
+        else:
+            runs = name in CLIS and len(words) > 1 and not re.match(r'-|(?:config|use|login|auth|help|version)\b', words[1])
+        if runs or registry(' '.join("''" if re.search(r'\s', w) else w for w in words)):  # a word with a space was quoted text
+            live.append((words, fed))
+    return live
+
+
 def reads_production(tool, tool_input) -> bool:
     """A command or MCP tool that reads a live system. A name inside a quoted message or a written file reads nothing."""
     if tool == 'Bash':
-        from agent_sends import HEREDOC
-        command = QUOTED.sub("''", HEREDOC.sub(' ', str((tool_input or {}).get('command') or '')))
-        return any(p in PRODUCTION for p in REGISTRY_RUN.findall(command)) or bool(PROD_CLI.search(command))
+        return bool(live_commands(str((tool_input or {}).get('command') or '')))
     return str(tool or '').startswith('mcp__') and 'docs' not in tool and any(f'_{p}__' in tool.lower() for p in PRODUCTION)
 
 
+# A live call counts as a write unless it can be seen to be a read. Only asked where a wrong "no" would let a write through.
+READS = re.compile(r'(?<![a-z])(?:select|explain|show|list|ls|describe|get|read|retrieve|search|logs?|tail|status|view)(?![a-z])', re.I)
+WRITES = re.compile(r'(?<![a-z])(?:insert|update|upsert|delete|remove|rm|drop|truncate|alter|create|grant|revoke|deploy|apply|push|publish|put|'
+                    r'set|add|import|load|restore|reset|rotate|destroy|terminate|enable|disable|refund|capture|cancel|send|invoke|attach|'
+                    r'detach|run|start|stop|cp|mv|sync|mb|rb|merge|patch|post|write|edit|migrate|call|exec|execute|trigger|archive|void|'
+                    r'finalize|pay|confirm|expire|submit|pause|resume|scale|copy|replace|rollback)(?![a-z])', re.I)
+READ_TOOL = re.compile(r'(?:list|get|search|describe|read|retrieve|fetch)(?:_|$)')
+
+
+def may_change(said) -> bool:
+    return bool(WRITES.search(said)) or not READS.search(said)
+
+
+def writes(words, fed) -> bool:
+    """One command on a live system that may change it: its own words only, never what its output is piped into."""
+    name = Path(words[0]).name if words else ''
+    if any(w.endswith('connector_registry.py') for w in words[:3]):
+        return writes(program(words[words.index('--') + 1:]), fed) if '--' in words else True
+    if name == 'psql':
+        sql, unseen = [], fed
+        for at, word in enumerate(words[1:], 1):
+            if word.startswith('--command=') or re.match(r'-c.', word):
+                sql.append(word[10:] if word[1] == '-' else word[2:])
+            elif word == '--command' or re.fullmatch(r'-[A-Za-z]*c', word):
+                sql += words[at + 1:at + 2]
+            elif word.startswith('--file') or re.match(r'-[AXtqbaeEHxwW1ln]*f', word):
+                unseen = True  # the statements are in a file
+        return not {'-l', '--list'} & set(words) and (unseen or not sql or may_change(' '.join(sql)))
+    if name not in CLIS:  # a script the registry runs
+        return True
+    verbs = []
+    for word in words[1:]:
+        if word.startswith('-'):
+            break
+        if not re.search(r'[\s/]', word):  # a filter, a path or an address is no verb
+            verbs.append(word)
+    if name == 'gcloud':
+        verbs = [v for v in verbs if v not in ('alpha', 'beta')]
+        verbs = verbs[1:] if verbs[:1] == ['run'] else verbs  # the product of that name
+    return may_change(' '.join(verbs))
+
+
+def live_write(tool, tool_input) -> bool:
+    """A call on a live system that may change it."""
+    given = tool_input or {}
+    if tool == 'Bash':
+        return any(writes(words, fed) for words, fed in live_commands(str(given.get('command') or '')))
+    if not reads_production(tool, tool_input):
+        return False
+    verb = str(tool).lower().rsplit('__', 1)[-1]
+    if verb != 'execute_sql':
+        return not READ_TOOL.match(verb)
+    return may_change(str(given.get('query') or ''))
+
+
 HANDED_ON = "Orchestrator session: this is an area's work."  # opens each refusal; bin/kpi.py leaves such a try out of the day
+UNREAD = ("The terminals could not be read (`hc` failed or took over 2 s), so whether an area's lead should make this change on the "
+          "live system is not known. It is refused until they can be read: try again.")
 
 
 def leads(live) -> str:
@@ -238,9 +364,9 @@ def starts_worker(command) -> bool:
 
 def area_refusal(tool, tool_input, cwd='', live=None) -> str:
     """Why the Orchestrator hands this on instead of doing it, or ''. It talks to Simon, the area leads and the Reviewer:
-    a message to another lead's worker, a worker's start, or a read of the live system, goes to the area. '' when the
-    terminals cannot be read, for an agent under no lead or its own helper, and for a read or a start while no lead of
-    project work in its own profile is live."""
+    a message to another lead's worker, a worker's start, or a read of the live system, goes to the area. '' for an agent
+    under no lead or its own helper, and for a read or a start while no lead of project work in its own profile is live.
+    When the terminals cannot be read, a write on the live system is refused and everything else passes."""
     command = str((tool_input or {}).get('command') or '')
     production = reads_production(tool, tool_input)
     start = tool == 'Bash' and starts_worker(command)
@@ -249,6 +375,8 @@ def area_refusal(tool, tool_input, cwd='', live=None) -> str:
     if live is None:
         import agent_roles
         live = agent_roles.seats()
+    if live is None and live_write(tool, tool_input):
+        return UNREAD
     if not live or not live['subs']:
         return ''
     import agent_roles
