@@ -992,14 +992,15 @@ tending to. The 2nd is the ones which are being worked on. And the 3rd" is the a
 Tables 1 and 2 stand by the effect number in each PR body (skill `ship-pr` § The Effect line), buyers lost now first, then the largest gain;
 without a number, below those, by step: payment and paywall, sign-up, first result, upgrade, keeping members, the rest. A PR to close, or folded into another
 open PR (`closes with #N`), stands last in its table. Other people's open PRs follow, one line per person.
-**DO show every message of his about that PR whole, oldest first, with the reply that decided it under it, else "not answered yet"**
-("I want the verbatim questions and answers"): dictated ones, ones typed while you worked and ones in the Reviewer's chat too. DON'T cut, summarise
-or shorten his words, or print "+N more". Being behind main or in conflict with it is routine, never the reason a PR is not ready.
+**DO show every message of his about that PR, oldest first, with the whole reply that decided it under it, else "not answered yet"**
+("I want the verbatim questions and answers"): dictated ones, ones typed while you worked and ones in the Reviewer's chat too. Of a message about several
+PRs each row holds the part on its own PR (Simon, 2026-12-28: "show the questions and answers for each one ... so i can see the history up till now and decide").
+An answer over 1,500 characters says that it is cut. DON'T cut, summarise or shorten his words, or print "+N more". Being behind main or in conflict with it is routine, never the reason a PR is not ready.
 **DO give every ask to him three things, in the row and in chat alike: a question a stranger understands, a link to what he should look at, and what each
 reply does** (Simon, 2026-12-24, on a row that said only "build it": "is there a decision required from me? ... give me the things to make the
 decision as well"). No real choice for him: decide it, say so, and leave the row out. A look or wording choice waits in table 2 until its picture exists.
-**DON'T rebuild or edit the tables by hand:** the Stop check compares them with the last print and names each row left out, moved or rewritten. A
-wrong row: say so in one line under the tables and repair its source. TEST: `bin/pr_status.test.py` TableContent.
+**DON'T rebuild or edit the tables by hand:** the Stop check compares them with the last print and names each row left out, moved or rewritten, and in a
+table or list of your own each PR whose `You:` and answer lines are missing. A wrong row: say so in one line under the tables and repair its source. TEST: `bin/pr_status.test.py` TableContent.
 **DO read Ready to merge from live GitHub state plus a worker READY report or gate PASS at the current head**, beside
 the native merge handback; a draft, red check or required review keeps it No.
 **DO give each item waiting on Simon's choice a self-contained question in its row and in the end block:** what the
@@ -1018,7 +1019,8 @@ Routine base refresh waits until merge preparation. Use `--pr <number>` only for
 **DO keep every open ask for Simon in the newest `~/.local/state/agents/worker-reports/questions-*.md`:** `pr_status.py` reads
 the open question and its `My pick` column there and in your own replies. Write a table row (Reply, Question, Look at, What each reply does, Pick) or a line with the PR
 number and the question, then each reply word in backticks, `(rec)` behind your pick, a colon and what it does, and a link to the picture or preview.
-`pr_status.py` names each ask that lacks one of these and keeps it in table 2. `merge`, `close`, `hold`, `changes` and `keep` explain themselves; a close says why. Put a PR that needs nothing from him under a heading
+`pr_status.py` names each ask that lacks one of these, in its row too ("Missing here: ..."); one with nothing but a reply word of its own waits in table 2.
+`merge`, `close`, `hold`, `leave`, `changes` and `keep` explain themselves; a close says why. Put a PR that needs nothing from him under a heading
 that says "nothing needed yet". TEST: `Actionable (N)` equals the number of rows in table 1.
 A bare merge choice (`merge 12` / `hold 12`) is not shown while its PR has conflicts or your newest answer says not to merge yet: ask again once it can merge. Every other choice keeps its pick.
 

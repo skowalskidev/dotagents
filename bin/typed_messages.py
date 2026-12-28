@@ -45,7 +45,7 @@ PEER_OPENER_RE = re.compile(r"\A\W*(?:from (?!this\b|that\b|my\b|our\b|the curre
 
 
 WORKER_REPORT_RE = re.compile(r"\A\W*(?:REPORT TO ORCHESTRATOR\b|(?:READY|BLOCKED|DONE|EVIDENCE|STATUS|REPORT)(?=[ :#(\-])"
-                              r"|\[from [\w.:/-]+\])")
+                              r"|\[from [\w.:/ -]{1,60}\])")  # "[from obligation safety net]" too: shown as his words until 28 Dec 2026
 
 
 # An agent's message whose `<hc from=...>` tag is missing opens with the sender's own name ("simcheck-2661: ...",

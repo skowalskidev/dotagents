@@ -2226,11 +2226,12 @@ class TableContent(unittest.TestCase):
     def test_his_words_are_never_cut_and_a_long_answer_ends_at_a_sentence(self):
         """"I want the verbatim questions and answers" (24 Dec 2026)."""
         words_ = 'Does the first screen keep '+'every single visible choice '*80+'?'
-        long = dict(q='x', verbatim_q=words_, a='Yes, it stays. '+'It keeps the visible choice. '*40, at=1, source='session')
-        (_, asked, answer), = ps.glance_pairs(dict(typed_questions=[long]), '7')
-        self.assertEqual(asked, words_)
-        self.assertLessEqual(len(answer), ps.ANSWER_SHOWN+1)
-        self.assertRegex(answer, r'^Yes, it stays\. .*choice\.…?$')
+        reply = 'Yes, it stays.\n\n'+'It keeps the visible choice.\n'*80
+        kept = ps.whole_answer(reply, '7', 'Yes, it stays.', True)
+        self.assertLessEqual(len(kept), ps.ANSWER_KEPT)
+        self.assertRegex(kept, r'^Yes, it stays\. .*choice\. \(cut here, the rest stands in the chat\)$')
+        long = dict(q='x', verbatim_q=words_, a='Yes, it stays.', full=[kept], at=1, source='session')
+        self.assertEqual(ps.glance_pairs(dict(typed_questions=[long]), '7'), [(1, words_, kept)])
 
     def test_rows_stand_by_their_effect_and_then_by_the_step_they_touch(self):
         lines = {'Effect: +12 buyers a week (400 a week x 30% x 10% lift)': 12, '**Effect:** -1,200 buyers a week lost until fixed (link)': -1200,
@@ -2306,17 +2307,20 @@ class TableContent(unittest.TestCase):
                  (full.replace(': stays as today', ''), 'what ‘old bar’ does'), ('`build it` / `old bar`?', 'what ‘build it’ does'),
                  ('`close 2820` (rec) / `keep 2820`', 'why to close it'), ('nobody has used this door since May: `close 2820` (rec) / `keep 2820`', None))
         for text, gap in cases:
+            bare = text.startswith('`build it`')
             ask(text)
             err = io.StringIO()
             with contextlib.redirect_stderr(err):
                 answer, _ = self.view(2820)
-            self.assertEqual(table_of(answer, 2820), 'work' if gap else 'needs', text)
+            self.assertEqual(table_of(answer, 2820), 'work' if bare else 'needs', text)
             if gap:
-                self.assertIn(gap, columns(self.row(answer, 2820))[1])
+                self.assertIn(gap, columns(self.row(answer, 2820))[1].split('needs ' if bare else '<br>Missing here: ')[1])
                 self.assertIn(gap, err.getvalue(), 'the agent that runs it is told what to add')
+            if bare:
                 self.assertNotIn('build it’', columns(self.row(answer, 2820))[1].replace('what ‘build it’ does', ''), 'the bare word is not offered')
-            else:
+            if not gap:
                 self.assertEqual(err.getvalue(), '')
+                self.assertNotIn('Missing here', answer)
         ask(full)
         self.assertEqual(columns(self.row(self.view(2820)[0], 2820))[1],
                          '**Do you like the new look of this bar?**<br>Look: Picture<br>‘build it’ (my pick): goes to the checks<br>‘old bar’: stays as today')
@@ -2331,16 +2335,17 @@ class TableContent(unittest.TestCase):
         there, pr = 'file://' + str(picture).replace(' ', '%20'), f'{self.LINK}2820'
         cases = ((f'Should it compare the two plans again? Look at: [the PR text]({pr}), it changes no page. `yes` (rec): it merges tonight. `no`: it stays unsure.', 'needs'),
                  (f'Which bar should members see? Look at: [three bars]({there}). `bar 2` (rec): one line high. `bar 1`: with the price.', 'needs'),
-                 (f'Which bar should members see? Look at: [three bars]({there}x). `bar 2` (rec): one line high. `bar 1`: with the price.', 'work'),
-                 (f'Which bar should members see? Look at: [the PR]({pr}). `bar 2` (rec): one line high. `bar 1`: with the price.', 'work'),
+                 (f'Which bar should members see? Look at: [three bars]({there}x). `bar 2` (rec): one line high. `bar 1`: with the price.', 'a picture or preview'),
+                 (f'Which bar should members see? Look at: [the PR]({pr}). `bar 2` (rec): one line high. `bar 1`: with the price.', 'a picture or preview'),
                  (f'How should people pay? See {there} `two buttons` (rec): one each. `close 2820`: stays as it is, because the scan is already live.', 'needs'),
                  (f'Should we close it? Look at: [the PR]({pr}). `close 2820` (rec): closes it, because the main page has it already. `keep 2820`: it stays open.', 'needs'),
-                 (f'Should we close it? Look at: [the PR]({pr}). `close 2820` (rec): closes it today. `keep 2820`: it stays open.', 'work'))
-        for text, table in cases:
+                 (f'Should we close it? Look at: [the PR]({pr}). `close 2820` (rec): closes it today. `keep 2820`: it stays open.', 'why to close it'))
+        for text, gap in cases:
             self.reports.joinpath('questions-6.md').write_text(f'- [#2820]({pr}) {text}\n')
             with contextlib.redirect_stderr(io.StringIO()):
                 answer, _ = self.view(2820)
-            self.assertEqual(table_of(answer, 2820), table, text)
+            self.assertEqual(table_of(answer, 2820), 'needs', text)
+            self.assertEqual((columns(self.row(answer, 2820))[1].split('Missing here: ')+['needs'])[1], gap, text)
         look, effects = ps.ask_details(cases[1][0], '2820', ['bar 2', 'bar 1'])
         self.assertEqual((look, effects), (f'[three bars]({there})', {'bar 2': 'one line high', 'bar 1': 'with the price'}))
         self.assertEqual(ps.asked_words('- #2820 was already recorded? `close 2820` (rec): closes it.'), {}, 'settled before the replies stays settled')
@@ -2389,6 +2394,124 @@ class TableContent(unittest.TestCase):
         rows = json.loads(Path(os.environ['PR_STATUS_PRINTS']).read_text())
         Path(os.environ['PR_STATUS_PRINTS']).write_text(json.dumps([dict(row, at=time.time()-1900) for row in rows]))
         self.assertEqual(ps.changed_rows('x\n'+answer.replace('a person', 'nobody')), '', 'an old print judges nothing')
+
+    def test_a_status_in_another_form_without_his_words_and_the_answers_is_refused(self):
+        """28 Dec 2026: "still doesn't show the questions and answers for each one". The reply had made its own table: What, My pick, Reply."""
+        import obligations
+        Path(os.environ['PR_STATUS_PRINTS']).unlink(missing_ok=True)
+        row = lambda n, q, a: dict(q=q, a=a, full=[a+' It costs nothing.'], at=time.time()-60, source='session')
+        asked = {2706: ('is #2706 quick?', 'Yes, it is quick.'), 2816: ('does #2816 | the bar move?', 'No, it stands still.')}
+        answer, _ = self.view(2706, 2816, 2820, history={str(n): dict(questions=[], typed_questions=[row(n, *asked[n])] if n in asked else [], unread=0)
+                                                         for n in (2706, 2816, 2820)})
+        own = '**1. Needs you**\n\n| What | My pick | Reply |\n|---|---|---|\n' + ''.join(
+            f'| [#{n}]({self.LINK}{n}): a change | Merge | `merge {n}` / `leave {n}` |\n' for n in (2706, 2816, 2820))
+        as_list = '# 1. Needs you\n\n' + ''.join(f'**[#{n}]({self.LINK}{n}): a change**\n- **You:** "is … quick"\n' for n in (2706, 2816)) + \
+                  f'\n# 2. Being worked on\n\n- [#2820]({self.LINK}2820): a change\n'
+        told = own + '\n'.join(line.replace('<br>', '\n') for n in (2706, 2816) for line in [self.row(answer, n).split(' | ')[1]])
+        two = '\n'.join(own.splitlines()[:6])
+        for said, left_out in ((own, '#2706, #2816'), (as_list, '#2706, #2816'), (told, ''), (answer, ''), (two, ''),
+                               (told.replace('It costs nothing.', '', 1), '#2706'), (own.replace('org/repo', 'org/other'), ''),
+                               (f'Next up:\n- 18:30: [#2706]({self.LINK}2706)\n- 19:00: [#2816]({self.LINK}2816)\n- 20:00: [#2820]({self.LINK}2820)', '')):
+            self.assertEqual(ps.changed_rows(said), left_out and 'your row leaves out his words and the answers: '+left_out, said)
+        with patch.dict(os.environ, {'AGENT_DELEGATED_WORKER': '0'}), patch.object(obligations, 'ran_pr_status_this_turn', return_value=True):
+            self.assertIn('leaves out his words and the answers: #2706, #2816', obligations.status_reply_reason(own, dict(session_id='fixture', transcript_path='')))
+
+    def test_a_report_of_an_agent_without_its_label_is_never_shown_as_his(self):
+        """28 Dec 2026: a reminder of our own program and a worker's report stood behind "You:"."""
+        reports = ('[from the nightly net] 1 rows new or changed; 0 are asks he typed.\n- h12 | owner t9 | #2747, is the comparison there?',
+                   '#2747 abc12345f: the text is ready, nothing pushed. Only the walk is open. #2706 def45678a: 32 pass, 0 fail.',
+                   '#2747: pushed once, head 0123456789abcdef0123456789abcdef01234567. Does the page still wait?')
+        his = 'is #2747 the one in /tmp/shots/0a1b2c3d4e/bar.png?'
+        rows = self.history(*(self.typed(t) for t in (*reports, his)), wanted=['2747', '2706'])
+        self.assertEqual([r['verbatim_q'] for r in rows['2747']], [his])
+        self.assertEqual(rows['2706'], [])
+        quoted = self.history(self.said('#2816 is ready at abc12345f and waits for your word.'),
+                              self.typed('#2816 is ready at abc12345f and waits for your word.\nwhat does that mean?'), wanted=['2816'])
+        self.assertIn('what does that mean?', quoted['2816'][0]['verbatim_q'], 'a line of ours that he quotes is no report')
+        old = [dict(q=t, verbatim_q=t, a='', at=i, source='session') for i, t in enumerate(reports)]
+        self.assertEqual(ps.glance_pairs(dict(typed_questions=old), '2747'), [], 'a row an older version saved')
+
+    def test_a_message_about_several_prs_shows_each_row_its_own_part(self):
+        """28 Dec 2026: one message about four PRs stood whole in four rows."""
+        link = self.LINK
+        message = (f"I don't get {link}2811 explain it\n{link}2816 Well, isn't this helpful? It says there are 402 new rows. So should we close it?\n"
+                   f'{link}2820 Is it slow? None of them may slow the start.')
+        rows = self.history(self.typed(f'[Image #7]\n<pasted_content id="a">\n{message}\n</pasted_content id="a">'),
+                            self.said('#2811, explained: it saves the choice.'), wanted=['2811', '2816', '2820'])
+        self.assertEqual({n: [r['verbatim_q'] for r in found] for n, found in rows.items()}, {
+            '2811': ["I don't get #2811 explain it None of them may slow the start."],
+            '2816': ["#2816 Well, isn't this helpful? It says there are 402 new rows. So should we close it? None of them may slow the start."],
+            '2820': ['#2820 Is it slow? None of them may slow the start.']})
+        for text, parts in (('This is wrong. Fix it #2811. This is fine. Merge it #2816.', ('This is wrong. Fix it #2811.', 'This is fine. Merge it #2816.')),
+                            ('Look at these:\n#2811 good\n#2816 bad', ('Look at these:\n#2811 good', 'Look at these:\n#2816 bad')),
+                            ('is #2811 needed once #2816 is in? I doubt it.', ('is #2811 needed once #2816 is in? I doubt it.',)*2)):
+            self.assertEqual(tuple(ps.his_part(text, n) for n in ('2811', '2816')), parts)
+        # What he ordered is still read in the whole message: a hold behind the second PR holds the first one too.
+        held = self.history(self.typed('merge #2811.\n#2816 is not done. Wait, do not merge #2811 yet'), wanted=['2811', '2816'])['2811']
+        self.assertEqual(ps.merge_word_at(dict(typed_questions=held), '2811'), 0)
+
+    def test_words_after_a_message_about_something_else_belong_to_no_pr(self):
+        """28 Dec 2026: "and this can also ..." went on about a pasted message without a number, and stood at the PR named before it."""
+        paste = lambda text: self.typed(f'<pasted_content id="a">\n{text}\n</pasted_content id="a">')
+        thread = f'Kim Doe  [6:46 PM]\nHey, I opened a draft {self.LINK}2820\nyou can take it over\nSam Roe  [6:53 PM]\nthanks'
+        rows = self.history(self.typed('merge #2811 when it is done'), paste('And maybe the server should say by itself what it can take'),
+                            self.typed('And this can also go for everything else'), wanted=['2811'])['2811']
+        self.assertEqual([r['q'] for r in rows], ['merge #2811 when it is done'])
+        rows = self.history(self.typed('merge #2816'), paste('<hc from="t9">the walk is done</hc>'), self.typed('and this goes to the team'), wanted=['2816'])['2816']
+        self.assertEqual(len(rows), 2, "an agent's message between ends nothing")
+        self.assertEqual(self.history(paste(thread), wanted=['2820'])['2820'], [], 'a copied chat thread holds the words of others')
+
+    def test_an_answer_stands_with_all_its_lines_and_none_about_another_pr(self):
+        rows = self.history(
+            self.typed('does #2811 keep the choice?'),
+            self.said('#2706 is live.\n\n**#2811 keeps the choice:**\n- It saves the first answer.\n- It asks once\n\nIt costs nothing.\n\nYour part: reply `merge 2811`.\n\n**Separately:** the disk is full.\n\n'
+                      '#2816 waits for its walk.\n- One row is open.'),
+            self.typed('is #2816 slow? and is #2820 slow?'),
+            self.said("**#2816: no.** It loads later.\n\nIt was measured twice.\n\n**#2820: yes, it's slow.**\n- The list loads first.\n  - 2 s on a phone.\n\n**Money:** nothing new."),
+            wanted=['2811', '2816', '2820'])
+        shown = {n: ps.glance_pairs(dict(typed_questions=r), n)[-1][2] for n, r in rows.items()}
+        self.assertEqual(shown, {'2811': 'keeps the choice: It saves the first answer. It asks once · It costs nothing.',
+                                 '2816': 'no. It loads later. It was measured twice.',
+                                 '2820': "yes, it's slow. The list loads first. 2 s on a phone."})
+        self.assertEqual(rows['2811'][0]['a'], '#2811 keeps the choice: It saves the first answer. It asks once', 'the line that decides stays by itself')
+
+    def test_the_parts_of_an_answered_message_are_not_listed_as_open(self):
+        """28 Dec 2026: the ledger had split one message, 14 s later, and each part stood as "not answered yet" beside its answer."""
+        whole = dict(q='is the bar wide?', verbatim_q='is the bar wide? and is it slow?', a='No, it is narrow.', at=1000, source='session')
+        parts = [dict(q='and is it slow?', a='', at=1014), dict(q='is there a picture?', a='', at=1014), dict(q='and is it slow?!', a='', at=9000)]
+        merged = ps.merge_history(dict(questions=parts), [whole], [], [])
+        self.assertEqual([q['q'] for q in merged['typed_questions']], ['is the bar wide?', 'is there a picture?', 'and is it slow?!'])
+
+    def test_an_ask_in_a_table_of_ours_reaches_him_and_names_what_is_missing(self):
+        """28 Dec 2026: 13 rows with an open question stood in "being worked on"."""
+        replies = {}
+        table = (f'**1. Needs you**\n\n| What | My pick | Reply |\n|---|---|---|\n| [#2811]({self.LINK}2811): save the first choice of a member | Merge, it is the most urgent | `merge 2811` / `leave 2811` |\n'
+                 f'| [#2816]({self.LINK}2816): find the door behind a visit | Once checks pass | `yes 2816` / `leave 2816` |\n')
+        self.history(self.said(f'**Your part:**\n1. `merge 2811`: saves the choice for everyone ([#2811]({self.LINK}2811)).\n2. `merge 2820 and note` (my pick), or just `merge 2820` ([#2820]({self.LINK}2820)).'),
+                     self.said(table), wanted=['2811', '2816', '2820'])
+        ps.transcript_history([self.root], {'2811', '2816', '2820'}, budget=30, replies=replies)
+        asked = ps.latest_asks(replies['asks'])
+        self.assertEqual(asked['2811'][3:], ['save the first choice of a member. My pick: Merge, it is the most urgent', '', {'merge 2811': 'saves the choice for everyone (#2811)'}])
+        now = time.time()
+        with contextlib.redirect_stderr(__import__('io').StringIO()):
+            answer, _ = self.view(2811, 2816, 2820, asked={n: [now, *row[1:]] for n, row in asked.items()})
+        cells = {n: columns(self.row(answer, n))[1].replace(', not ready yet: newest version not proven yet', '') for n in (2811, 2816, 2820)}
+        self.assertEqual({table_of(answer, n) for n in cells}, {'needs'})
+        self.assertEqual(cells, {
+            2811: '**Save the first choice of a member. My pick: Merge, it is the most urgent**<br>‘merge 2811’: saves the choice for everyone (#2811)<br>‘leave 2811’: stays open, nothing goes live',
+            2816: '**Find the door behind a visit. My pick: Once checks pass**<br>‘yes 2816’<br>‘leave 2816’: stays open, nothing goes live<br>Missing here: what ‘yes 2816’ does',
+            2820: '**Merge it now?**<br>‘merge 2820 and note’ (my pick)<br>‘merge 2820’: goes live once its checks pass<br>'
+                  'Missing here: the question in plain words, what ‘merge 2820 and note’ does'})
+
+    def test_a_copy_of_the_print_and_a_table_without_replies_never_hide_the_list_of_asks(self):
+        listed = self.reports/'questions-1.md'
+        listed.write_text(f'- [#2811]({self.LINK}2811) Which lower bar should members see? `bar 2` (rec): one line high. `bar 1`: with the price.\n\n'
+                          f'| Question | Money |\n|---|---|\n| #2811 `bar 1` / `bar 2` | about 3 a week |\n')
+        time.sleep(.01)
+        (self.reports/'questions-and-answers.md').write_text(f'## [#2811 A bar]({self.LINK}2811)\n**You:** is it nice?\n\n→ Yes.\n')
+        ask = ps.standing_asks('org/repo')['2811']
+        self.assertEqual((ask['words'], ask['pick'], ask['effects']), (['bar 2', 'bar 1'], 'bar 2', {'bar 2': 'one line high', 'bar 1': 'with the price'}))
+        self.assertIn('Which lower bar', ask['question'])
 
     def test_his_words_reach_their_answer_in_every_form_he_used_on_24_december(self):
         rows = self.history(
