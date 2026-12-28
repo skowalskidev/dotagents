@@ -535,14 +535,21 @@ def test_protocol_attempts_require_complete_current_verdicts():
                 return collect(root, *extra, timeout=timeout)
             assert set(extra[1::2]) == {first, platform}, "a retry dropped the unresolved platform hand-back"
             return next(reference)
-        reference = iter([initial, result(0, f"PASS  {first}\nSKIP  {platform}: unavailable\n")])
-        with patch.object(mod, "suite_host", return_value="box"), patch.object(mod, "local_suite", local), \
+        asked = []
+        def timed(root, *extra, timeout):
+            if "--selection-json" in extra:
+                return collect(root, *extra, timeout=timeout)
+            asked.append(set(extra[1::2]))
+            said = {first: f"PASS  {first}\n", platform: f"SKIP  {platform}: unavailable\n"}
+            return initial if len(asked) == 1 else result(0, "".join(said[cid] for cid in sorted(asked[-1])))
+        with patch.object(mod, "suite_host", return_value="box"), patch.object(mod, "local_suite", timed), \
              patch.object(mod, "remote_suite", return_value=initial), \
              patch.object(mod, "run_suite", side_effect=lambda r, *e, timeout: mod._suite_under_lock(r, e, timeout)):
             run = mod._suite_under_lock(root, args, 10)
             retried = mod.retry_load_timeout(root, run, 10)
             check(run.returncode == 75 and retried.returncode != 0 and not mod.failed_criteria(retried, root),
                   "a recovered timeout concealed an unverified platform obligation or assigned blame")
+            check(set().union(*asked[1:]) == {first, platform}, f"a retry dropped the unresolved platform hand-back: {asked}")
         cache.unlink(missing_ok=True)
         both_fail = result(1, "", f"FAIL  {first}\nFAIL  {platform}\n")
         only_platform_fails = result(1, f"PASS  {first}\n", f"FAIL  {platform}\n")
@@ -570,6 +577,30 @@ def test_a_first_failure_keeps_what_it_said_when_the_rerun_passes():
                   "one-part: subprocess.TimeoutExpired: Command 'git' timed out after 5 seconds"], f"a long output hides its fault: {got}")
     plain = mod.first_failure(subprocess.CompletedProcess([], 1, "", "FAIL  one-part\n      the promise\n" + noise), ["one-part"])
     check(len(plain) == 12 and plain[0].endswith("full 0"), f"a long output without a named fault keeps its first lines: {plain[:2]}")
+
+
+def test_out_of_time_on_the_host_is_no_host_gap():
+    """29 Dec 2026: a test that ran out of time on a loaded host ran on this machine at every later landing."""
+    slow, needs_mac = "skills-frontmatter-is-portable", "repro-readme-counts-are-live"
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Repo(tmp)
+        script = repo.config / "hooks/config-contract.test.py"
+        script.write_bytes((HERE.parent / "hooks/config-contract.test.py").read_bytes())
+        real_local, calls = mod.local_suite, []
+
+        def local(root, *extra, timeout):
+            if "--selection-json" in extra:
+                return real_local(root, *extra, timeout=timeout)
+            calls.append(list(extra[1::2]))
+            return subprocess.CompletedProcess([], 0, "".join(f"PASS  {cid}\n" for cid in extra[1::2]), "")
+        host = subprocess.CompletedProcess([], mod.EXIT_LOAD_TIMEOUT, f"SKIP  {needs_mac}: needs macOS\n",
+                                           f"FAIL  {slow}\nLOAD-TIMEOUT  {slow}\n")
+        with patch.object(mod, "suite_host", return_value="box"), patch.object(mod, "remote_suite", return_value=host), \
+             patch.object(mod, "local_suite", local):
+            run = mod._suite_under_lock(str(repo.config), mod.criterion_args([slow, needs_mac], True), 30)
+        check(run.returncode == 0 and set(sum(calls, [])) == {slow, needs_mac}, f"a test without a verdict was not run here: {calls}")
+        kept = json.loads((repo.config / ".git" / mod.HOST_GAPS).read_text())["criteria"]
+        check(kept == [needs_mac], f"out of time on the host was kept as a gap of the host: {kept}")
 
 
 def test_reference_scope_fallback_and_foreign_outer_verdict():
@@ -2812,7 +2843,7 @@ def in_parts(cases):
 def main():
     tests = [test_a_kpi_line_names_all_ten_only_on_work_written_under_the_rule, test_a_change_to_the_open_asks_check_needs_its_saved_cases, test_the_preview_runs_the_added_package_gate_too, test_quotes_land_as_text_without_private_details, test_config_text_preserves_words_over_the_whole_landing_range, test_instruction_sentences_preserve_whole_obligations, test_reworded_records_ignore_unprotected_files, test_record_suggestions_are_exact_complete_and_unapproved,
              test_diff_preflight_names_missing_receipts, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_mainstream_landing_logging_failure_is_isolated, test_acceptance_requires_named_pass_not_only_suite_exit_zero, test_mainstream_receipt_and_upfront_inventory_are_required, test_landing_requires_bounded_outcome_and_observe_fields, test_a_first_failure_keeps_what_it_said_when_the_rerun_passes, test_a_suite_on_another_machine_keeps_its_lock_while_it_works, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_that_adds_a_part_needs_a_glossary_row, test_every_kind_of_new_name_is_judged_and_only_new_ones, test_the_shipped_glossary_has_a_term_a_meaning_and_a_source_per_row, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_a_code_landing_without_a_reuse_table_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_a_green_landing_starts_the_restarts_and_never_waits_or_fails_for_them, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks, test_a_new_rule_line_needs_his_words_or_a_source, test_rule_words_are_judged_over_the_whole_landing, test_his_words_in_a_commit_body_hold_no_private_name, test_a_quote_of_a_rule_is_no_private_detail, test_a_landing_with_a_wordless_rule_is_refused, test_a_landing_keeps_the_clauses_a_reader_must_see,
-             test_protocol_attempts_require_complete_current_verdicts, test_reference_scope_fallback_and_foreign_outer_verdict,
+             test_protocol_attempts_require_complete_current_verdicts, test_out_of_time_on_the_host_is_no_host_gap, test_reference_scope_fallback_and_foreign_outer_verdict,
              test_required_reference_expiry_retries_exact_scope_and_optional_expiry_is_observed,
              test_mixed_reference_timeout_cannot_revert_a_landing,
              test_timeout_then_one_assertion_has_no_rollback_confirmation, test_post_merge_expiry_retry_uses_original_budget,

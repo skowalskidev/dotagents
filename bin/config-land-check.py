@@ -910,7 +910,8 @@ def _suite_under_lock(root, extra, timeout):
                 elif not evidence.difference:
                     verdicts.update(evidence.verdicts)
                     required = [cid for cid in selected if verdicts[cid] != "PASS"]
-                    record_host_gaps(root, required, set(selected) - set(required), catalog)
+                    # Out of time under load says nothing about the machine: on the list it ran on the Mac at every later landing.
+                    record_host_gaps(root, [cid for cid in required if verdicts[cid] != "TIMEOUT"], set(selected) - set(required), catalog)
                 elif remote.returncode not in (0, EXIT_LOAD_TIMEOUT) and not evidence.has_outer_line:
                     note(f"suite path: local fallback; remote {host} exited {remote.returncode} without a criterion verdict")
                 else:
