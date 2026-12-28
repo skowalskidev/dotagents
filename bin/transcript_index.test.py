@@ -273,7 +273,7 @@ def big_case():
         "routing_check missed": lambda: rc.missed(str(path)),
         "skill_match check": lambda: sm.check(str(path)),
     }
-    limit = slowness()
+    limit = slowness() if os.environ.get("GITHUB_ACTIONS") else 1.0  # our machines keep the 1 s
     for name, fn in readers.items():
         start = time.monotonic()
         fn()

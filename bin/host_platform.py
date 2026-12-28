@@ -15,7 +15,7 @@ launchd, lockf (/usr/bin/lockf), homebrew, apt, zsh-login (zsh present), taskpol
 node-playwright (node plus a globally installed package), uv, chrome-for-testing, headless-browser (any of those three), docker, android-sdk,
 herdr (`hc --version` answers as Herdr).
 AGENT_HOST_PLATFORM_FIXTURE=<json file> replaces the probe for tests (keys as in --json).
-Cost: file and PATH lookups only, no subprocess, no network.
+Cost: file and PATH lookups and one `hc --version`, no network.
 
   host_platform.py --audit-json  probe() plus hardware() (cores, RAM, free disk, GPU) and inventory() (CLI logins,
                                  signed-in Chrome profiles, connector capabilities): the capability audit
@@ -90,7 +90,7 @@ def herdr_cli():
 
 
 def tooling():
-    """Browser, container and Android tooling present on this host (PATH and file lookups only)."""
+    """Browser, container and Android tooling present on this host (PATH and file lookups, and `hc --version`)."""
     chrome = any(Path(app).exists() for app in CHROME_APPS) or any(
         shutil.which(b) for b in ('google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser'))
     playwright = _any_child(PLAYWRIGHT_CACHES, 'chromium')

@@ -66,16 +66,20 @@ def _iso_at(value) -> str:
 def _append(rows: list, path: str) -> None:
     """Under a shared lock: bin/state_retention.py puts a shorter file in this one's place while it holds the lock alone,
     so a writer that opened the old file opens again and no row is lost. A line an ended writer left half written is closed
-    first, and everything goes out in one write, so neither row swallows the other."""
+    first, and everything goes out in one write, so neither row swallows the other. A last line without its end can also be
+    another writer's row on its way (Linux shows a write in progress): only a writer that holds the lock alone closes it."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    data = "".join(json.dumps(row) + "\n" for row in rows).encode()
+    data, lock = "".join(json.dumps(row) + "\n" for row in rows).encode(), fcntl.LOCK_SH
     while True:
         with open(path, "ab+", buffering=0) as fh:
-            fcntl.flock(fh, fcntl.LOCK_SH)
+            fcntl.flock(fh, lock)
             if not os.path.samestat(os.fstat(fh.fileno()), os.stat(path)):
                 continue
             size = os.fstat(fh.fileno()).st_size
             if data and size and os.pread(fh.fileno(), 1, size - 1) != b"\n":
+                if lock == fcntl.LOCK_SH:
+                    lock = fcntl.LOCK_EX  # waits until every writer on its way is done, then looks again
+                    continue
                 data = b"\n" + data
             while data:
                 data = data[fh.write(data):]

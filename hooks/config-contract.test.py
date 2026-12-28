@@ -313,6 +313,8 @@ CRITERIA: list[tuple[str, str]] = [
      "A long-lived shell-hosted agent restarts in place on its own session id after a checkpoint ack, compaction "
      "and clean exit, confirmed by pickup; the allocator fill starts it detached by age or memory; delegated "
      "workers launch below the interactive role agents; the launcher runs the newest installed Claude Code."),
+    ("herdr-gateway-matches-the-real-hc",
+     "The not-found answer and the terminal list the Herdr gateway and its fake assume are the ones the real hc gives, read only."),
     ("ship-live-by-default",
      "A new feature or offer ships live on merge: the rule and its reference section hold, and a brief, Deploy TLDR "
      "or merge offer that ships it switched off without Simon's quoted ask is refused by worker launch, the "
@@ -695,7 +697,7 @@ REQUIRES: dict[str, str] = {
     "visual-check-passes-its-own-test": "node-playwright",
     "mockup-shell-passes-its-own-test": "uv",                          # Python Playwright through uv
     "agent-setups-preserve-provider-choice": "zsh-login",              # dispatch fixtures run under zsh
-    "lean-long-running-sessions": "herdr",                             # bin/herdr.test.py reads the real hc
+    "herdr-gateway-matches-the-real-hc": "herdr",
 }
 
 CRITERION_IDS = [cid for cid, _ in CRITERIA]
@@ -4882,6 +4884,11 @@ def check_lean_long_running_sessions() -> None:
     for required in ("## Lean long-running sessions", "session_rotate.py rotate <address>", "ROTATION DEFERRED",
                      "Nothing is killed", "nice 5", "SAME session id", "<note>.<nonce>.picked-up"):
         check(required in ref, "references/agent-hosts.md § Lean long-running sessions lost: " + required)
+
+
+def check_herdr_gateway_matches_the_real_hc() -> None:
+    live = run([sys.executable, str(ROOT / "bin/herdr_live.test.py")])
+    check(live.returncode == 0, "bin/herdr_live.test.py failed: " + (live.stdout + live.stderr)[-1000:])
 
 
 def check_ship_live_by_default() -> None:
