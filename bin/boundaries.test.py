@@ -185,7 +185,8 @@ with unittest.mock.patch.object(b, '_ask_origin', side_effect=b._ask_origin) as 
     check(b.origin(trees[0]) == 'https://example.test/other/shop.git', 'a changed origin counts at once')
     git('config', 'extensions.worktreeConfig', 'true')
     git('config', '--worktree', 'remote.origin.url', 'https://example.test/own/shop.git', at=trees[1])
-    check(b.origin(trees[1]) == b._ask_origin(trees[1]) and b.origin(trees[2]) == b._ask_origin(trees[2]), 'a worktree with a config of its own is asked for itself')
+    by_git = [b._ask_origin(tree) for tree in trees[1:3]]
+    check([b.origin(tree) for tree in trees[1:3]] == by_git, 'a worktree with a config of its own is asked for itself')
     check(b.origin(Path(HOME) / 'nowhere') == '' and b.origin(HOME) == '', 'no repository has no origin')
 slow = Path(HOME) / 'slow'
 slow.mkdir()
@@ -196,8 +197,8 @@ with unittest.mock.patch.dict(os.environ, PATH=str(slow) + ':' + os.environ['PAT
     for where in (repo, repo / 'src', trees[3]):
         check(b.origin(where) == 'https://example.test/other/shop.git', f'git gives no answer in time: {where.name} lost its origin, and with it its profile')
     check(b.origin(HOME) == '', 'no repository has no origin, also without git')
-    check(b.origin(trees[1]) == 'https://example.test/own/shop.git' and b.origin(trees[2]) == 'https://example.test/other/shop.git',
-          f'a worktree with a config of its own: {b.origin(trees[1])} {b.origin(trees[2])}')
+    read = [b.origin(tree) for tree in trees[1:3]]
+    check(read == by_git, f'a worktree with a config of its own: {read}, git said {by_git}')
     inner, kept = repo / 'inner', Path(HOME) / 'kept-elsewhere'  # as a submodule: its git folder lies elsewhere, and another repository is around it
     inner.mkdir()
     kept.mkdir()
