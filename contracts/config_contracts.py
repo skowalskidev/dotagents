@@ -4056,11 +4056,11 @@ CONTRACTS: dict[str, dict] = {
     },
     "skills/sk/skills/work-uncensored/SKILL.md": {
         "mission": "Simon's products use all the data they hold and sell at least as hard as main, with no limit an agent invented and every customer-facing claim backed by real data.",
-        "purpose": "Sets all connected data, no follow-up question, more suggestions and maximum selling strength as the default, and lets a limit stand only on Simon's words or the page of its owner.",
+        "purpose": "Sets all connected data, no follow-up question, more suggestions and maximum selling strength as the default, and lets a limit stand only on Simon's words, the page of its owner, or access, money, private data and data loss.",
         "criteria": [
             "Every connected source is used in every feature that can use it; a source left out names the owner's page that forbids it.",
             "No follow-up question to a user that the data can answer; an unsure suggestion ships with its condition, and suggestions are the same or more than on main.",
-            "A guard, cap, exclusion or question that rests on caution alone is removed, and the rule goes into that project's agent files.",
+            "A guard, cap, exclusion or question that rests on caution alone is removed, never one that protects access, money, private data or against data loss, and the rule goes into that project's agent files.",
             "A real outside limit (law, platform rule, contract, printed promise) is named in one line with its page read that turn, and the strongest version inside it ships; it is passed over in silence in neither direction.",
             "Opens no safety guard, permission, approval, spending, production or message gate; secrets stay hidden and each person's data stays with that person.",
             "Defaults to more volume, urgency, sends and stronger copy; never tones down, cuts volume or adds hedges Simon did not ask for.",
