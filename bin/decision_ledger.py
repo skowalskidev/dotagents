@@ -1031,6 +1031,16 @@ def _replay(root: Path, *, source_root=None, lost_notices=None) -> dict:
                         d["queued_at"] = str(e.get("ts") or "")
                     if t == "ejected":
                         d["ejected"], d["surfaced"] = d.get("ejected", 0) + 1, 0
+        elif t == "lift" and e.get("every"):  # his "resume merging": every stop on all merges ends, with the rows of its word
+            over = [i for i, d in out.items() if d["action"] in ("hold", "cancel") and d.get("every")]
+            stops = {out[i]["stop"] for i in over if out[i].get("stop")}
+            for ident in [i for i, d in out.items() if i in over or d.get("kind") == "bare-stop" and d.get("stop") in stops]:
+                del out[ident]
+            for d in out.values():
+                if d.get("stopped") in stops:
+                    d.pop("stopped")
+                    d.pop("cancel_reason", None)
+                    d["status"], d["lifted"] = "pending", True
         elif t == "lift" and e.get("stop"):
             for ident in [i for i, d in out.items() if d.get("kind") == "bare-stop" and d.get("stop") == e["stop"]]:
                 del out[ident]  # as if the word had not been said
@@ -2004,6 +2014,14 @@ BARE_LIFT = re.compile(r"\W*(?:(?:ok(?:ay)?|yes|yeah|yep|alright|fine|now|please
                        r"(?:go(?:\s+(?:on|ahead))?|merge\s+(?:it|them)|continue)(?:\W+(?:then|now|please|pls))*\W*", re.I)
 
 
+LIFT_ALL = re.compile(r"\W*(?:(?:ok(?:ay)?|yes|yeah|yep|alright|fine|now|please|pls|and|so)\W+)*"
+                      r"(?:(?:you|u)\s+(?:can|may)\s+(?:start\s+merging|merge|merging)\s+again|start\s+merging\s+again"
+                      r"|(?:resume|restart|unfreeze|unpause)\s+(?:the\s+)?(?:merges|merging|merge)|merges?\s+(?:are\s+)?(?:back\s+on|resumed))"
+                      r"(?:\W+(?:then|now|please|pls))*\W*", re.I)
+# The reply asks for his word without a question mark: "reply go and I'll start".
+ASKS_FOR_WORD = re.compile(r"\b(?:say|reply|type|send|answer)\W{1,4}(?:with\s+)?(?:go|yes|continue|ok(?:ay)?)\b", re.I)
+
+
 def bare_word(pattern, prompt) -> bool:
     """Is his whole message that word and nothing else? A question ("wait?") is none."""
     if len(str(prompt)) > BARE_MAX:
@@ -2171,6 +2189,24 @@ def apply_stop(root: Path, session: str, prompt: str, reply: str, every=False, m
     return True
 
 
+def asks_something_else(reply, numbers) -> bool:
+    """Does the reply ask him something, and nothing it asks is about merging, a hold or one of these numbers? Then a "go" or
+    "continue" answers that."""
+    text = NOT_HIS_QUESTION.sub("", str(reply).translate(_typed().APOSTROPHES))
+    asks = [s for s in re.split(r"(?<=[.?!])[\s*_\"')]+|\n+", text) if s.rstrip(" *_`\"')").endswith("?") or ASKS_FOR_WORD.search(s)]
+    return bool(asks) and not any(re.search(r"\bmerg|\bhold\b|\blift", s, re.I) or set(_HOLD_PR.findall(s)) & set(numbers) for s in asks)
+
+
+def apply_lift_all(root: Path, session: str, prompt: str) -> bool:
+    """His "resume merging" ends every stop on all merges that stands, whichever chat he said it in. False when none does."""
+    if not any(d.get("every") and d["action"] in ("hold", "cancel") and d["status"] == "recorded" for d in replay(root).values()):
+        return False
+    append(root, {"t": "lift", "every": True, "session": session})
+    stop_note(root, session, f'lifted on "{" ".join(prompt.split())}": no stop on every merge stands. An order it set aside '
+                             "without his bare word is given again.")
+    return True
+
+
 def apply_lift(root: Path, session: str, prompt: str, reply: str) -> bool:
     """His "go" or "merge it" ends the newest hold a bare word of this chat made, and nothing else. False when there is none,
     or when the last reply asks him about another pull request: his word answers that."""
@@ -2188,6 +2224,8 @@ def apply_lift(root: Path, session: str, prompt: str, reply: str) -> bool:
     asked = asked_merge_of(reply, root)
     if asked and asked not in numbers:
         return False
+    if not re.search(r"\bmerge\b", prompt, re.I) and asks_something_else(reply, numbers):
+        return False  # "merge it" speaks of merging by itself; "go" may answer what the reply asks
     append(root, {"t": "lift", "stop": newest, "session": session})
     what = ", ".join("#" + n for n in numbers) or "the order that names no PR yet"
     said = "no stop on every merge stands" if every and not numbers else f"his order for {what} stands again"
@@ -3505,6 +3543,9 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False) -
     if not captured:
         capture_standing(root,payload)
     if (said := stop_word(prompt)) and apply_stop(root, session, prompt, reply, said == "all"):
+        _set_prev(root, False)
+        return
+    if bare_word(LIFT_ALL, prompt) and apply_lift_all(root, session, prompt):
         _set_prev(root, False)
         return
     if bare_word(BARE_LIFT, prompt) and apply_lift(root, session, prompt, reply):

@@ -3207,6 +3207,40 @@ def test_a_hold_until_the_checks_pass_is_met_by_the_passed_check(dl):
               "an order of two merges held the one that goes first")
 
 
+def test_go_lifts_a_hold_only_when_no_other_question_waits(dl):
+    """29 Dec 2026: a "go" that answered "shall I refactor?" also lifted his hold."""
+    def held(root, number="732"):
+        return bool(dl.his_stop([root], "example/tooling", number))
+    for word in ("go", "continue"):
+        for reply in ("The banner is fixed. Want me to refactor the card too?", "Reply go and I'll start the refactor."):
+            with stop_chat(dl) as (root, say, live, asked, told):
+                say("merge #732")
+                say("stop")
+                say(word, reply)
+                check(held(root), f"{word!r} answering {reply!r} lifted his hold")
+        for reply in ("", "The banner is fixed.", "Merge #732 now?", "Shall I merge it once it is green?", "Is #732 still waiting?"):
+            with stop_chat(dl) as (root, say, live, asked, told):
+                say("merge #732")
+                say("stop")
+                say(word, reply)
+                check(not held(root), f"{word!r} after {reply!r} did not lift his hold")
+    with stop_chat(dl) as (root, say, live, asked, told):
+        say("merge #732")
+        say("stop")
+        say("merge it", "Want me to refactor the card too?")
+        check(not held(root), "\"merge it\" did not lift his hold")
+    for lift in ("you can merge again", "resume merging", "ok resume merges now"):
+        for stop in ("stop merging", "The banner is fine. Stop all merges."):
+            with stop_chat(dl) as (root, say, live, asked, told):
+                say("merge #732")
+                say("hold #5")
+                say(stop)
+                check(held(root, "999"), f"{stop!r} did not stop every merge")
+                say(lift, "Want me to refactor the card too?")
+                check(not held(root, "999"), f"{lift!r} did not lift {stop!r}")
+                check(held(root, "5"), f"{lift!r} lifted the hold on one pull request")
+
+
 def main() -> int:
     env = setup()
     sys.path.insert(0, str(ROOT / "bin"))
@@ -3498,6 +3532,7 @@ def main() -> int:
     test_it_with_no_pr_binds_only_to_the_one_merge_just_asked(dl)
     test_a_stop_word_that_names_nothing_holds_without_a_question(dl)
     test_every_standing_hold_of_his_stops_the_merge(dl)
+    test_go_lifts_a_hold_only_when_no_other_question_waits(dl)
     test_a_hold_until_the_checks_pass_is_met_by_the_passed_check(dl)
     test_a_merge_order_behind_a_stop_word_is_not_a_hold(dl)
     test_a_hold_clause_with_no_number_holds_like_the_word_alone(dl)
