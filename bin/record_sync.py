@@ -831,10 +831,14 @@ def lay(root):
 
 
 def switch_on(root):
-    """0 when the record stands in the database and the files are emptied, else 1 and everything is as before."""
+    """0 when the record stands in the database and the files are emptied, else 1 and everything is as before. The receipts of a merge are copied there
+    after that; one that is missing is said and switches nothing back, so it is no 1: merge_record.py send --dry-run answers for them."""
+    import merge_record
     profile, name = known(str(root))
     if is_shared(root) and not trying(root).exists():  # it is on: its files are empty, so there is nothing to compare them with
-        return main(["run", root]) or main(["check", root])
+        code = main(["run", root]) or main(["check", root])
+        merge_record.send_folder(root)
+        return code
     one_folder(notes(profile, name), str(Path(root).resolve()))
     for store in STORES:
         path_of(root, store).parent.mkdir(parents=True, exist_ok=True)
@@ -864,7 +868,11 @@ def switch_on(root):
                 share(root, False)
                 print("off again: this folder works from its own files, as before", file=sys.stderr)
             trying(root).unlink(missing_ok=True)
-    return main(["run", root]) or main(["check", root]) if good else 1
+    if not good:
+        return 1
+    code = main(["run", root]) or main(["check", root])
+    merge_record.send_folder(root)
+    return code
 
 
 def old_file(root, store):
@@ -1006,13 +1014,16 @@ def same(root):
 
 def nightly():
     """Each shared folder sends what waits and is compared with the database, for the nightly log."""
+    import merge_record
     said = []
     for root in shared():
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             code = main(["run", root]) or main(["check", root])
         waits = "nothing waits here" if not code else "NOT SENT: " + " ".join(out.getvalue().split())[-200:]
-        said.append(f"{Path(root).name} {waits}" + ("" if code else ", " + same(root)))
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as late:
+            merge_record.send_folder(root)
+        said.append(f"{Path(root).name} {waits}" + ("" if code else ", " + same(root)) + (", " + " ".join(late.getvalue().split())[:300] if late.getvalue() else ""))
     return "; ".join(said) or "no folder is shared"
 
 

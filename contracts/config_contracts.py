@@ -500,6 +500,7 @@ CONTRACTS: dict[str, dict] = {
             "`on` shares a folder only when compare finds every open row the same, else it leaves everything as it was; `clear` deletes the old files and archives only after each of their lines was found in the database; `off` writes this machine's lines that still count back into its files.",
             "Off for every folder that is not named in the private file `shared`; a line with a password or key is never sent.",
             "An order of the human keeps its signature and counts only on the machine that heard him.",
+            "`on` and the nightly job also copy the receipts of a merge (bin/merge_record.py send) and say aloud when one is missing in the database.",
         ],
     },
     "bin/config_feed.py": {
@@ -2793,6 +2794,7 @@ CONTRACTS: dict[str, dict] = {
             "His newest word on a PR closes an older ask about merging or changes there, and an ask for a merge word he already gave is not shown again; any other choice stays open (test_his_later_word_closes_the_older_ask_and_the_older_answer, test_an_ask_repeated_after_his_merge_word_is_not_shown_again).",
             "The answer is the three tables, their read time and each ask that belongs to no PR; the grouped rows come with --details (test_the_short_answer_is_the_table_and_every_ask_and_the_rest_comes_on_request).",
             "Words he dictated, and words without a number right after he named a PR, are shown at that PR; a paste never orders anything and an agent's message is never shown as his (test_words_he_dictated_or_typed_without_a_number_reach_the_right_pr).",
+            "A view that an older version of this program saved prints its tables too, each PR marked as being read again (test_a_view_that_an_older_version_saved_still_prints_its_tables).",
             "Print saved facts before reading policy or actions, with the chats changed since the saved read folded in beside the live list (at most 7 s); a chat that stayed unread is named and keeps the old time (test_a_chat_that_could_not_be_read_is_named_and_keeps_the_old_time). A cold view bounds its live inventory to three seconds. Publish list, actions and newest-chat progress privately with question age and refresh end time; cached heads never authorize a merge reply (bin/pr_status.test.py QuestionsGlance).",
             "A second ask during a status refresh starts no second reader and queues no extra pass; the existing prompt-hook lock and capacity limits remain in force (bin/prompt_hook.test.py).",
             "A PR that merged or closed while GitHub's search index still lists it as open leaves the open inventory; a row of another repository or author, or one with no readable state, refuses the whole read (bin/pr_status.test.py test_native_queue_rollup_uses_complete_current_head_and_checked_author).",
@@ -5159,6 +5161,9 @@ CONTRACTS: dict[str, dict] = {
             "of the config lead that is due at once; the merge, once GitHub shows it, closes that open row and is its reason.",
             "With or without a PASS here it reads the other machines' records at once, 5 s at most, none at rest on his order; the newest result "
             "wins, a machine that gave no answer is named, also when the PASS lets the merge through, and proves nothing.",
+            "Only a command whose merges the files all let through is then judged with what the config database holds of other machines, asked by a program of its own that "
+            "is ended after 3 s with all below it. It can hold such a merge and lets through none the files hold, over 400 records made by chance; whatever breaks or hangs "
+            "there is named and leaves the answer of the files. A FAIL recorded there counts also from a machine at rest; the text says which program ends such a hold here.",
             "One deadline of 10 s covers every pull request and machine of the command, and what has no limit of its own is cut off at 12 s: the "
             "answer is always a decision, with a merge-record-late row where a machine gave none in time.",
             "Reads `ssh`, `hc run`, `hc exec`, `bash -c`, `-Ro/n` and a GraphQL query file like the command itself; a `$` in the "
@@ -5173,7 +5178,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "What was checked and what was left open on purpose stand in one place, so nobody has to remember either.",
         "purpose": "The one owner of state/landing-gates.jsonl: rows per pull request and exact commit from bin/pr-landing-gate.py "
                    "(missing rows by name, both readers' verdicts, what his order waived) and hooks/intent-ledger.sh gate (tier, stages); "
-                   "the judgement a merge and the daily count read; `show`, `waive` and `take`.",
+                   "the judgement a merge and the daily count read; `show`, `waive`, `take` and `send`, which copies the lines to the config database.",
         "criteria": [
             "The newest landing-gate run on the commit has to pass, and an open stage result beside it stays open; no stage row replaces "
             "that run or hides its FAIL, and a plain N/A takes nothing away. A waiver covers only the row texts it names, at its own commit.",
@@ -5189,6 +5194,10 @@ CONTRACTS: dict[str, dict] = {
             "decide; roles that cannot be read write no waiver, and neither does a terminal id whose live session is another one or cannot be read.",
             "`take` copies PASS and FAIL rows of that commit from a worker's machine over `hc file read`; a machine at rest on his "
             "order or ruled out is not contacted, and the text says so.",
+            "Every line stands in the file, whatever the database says. Where a folder is shared a check also starts the sending in the background and waits for nothing; "
+            "what does not arrive goes out with the next check or the nightly `send`, which names how many are missing, each line once.",
+            "A line that was cut off, looks like a key, names other work or names no repository never leaves and is counted aloud; where a folder and the address "
+            "of its repository belong to two profiles nothing leaves (bin/record_sync.test.py test_state_1 to 12).",
             "bin/ask_audit.py counts merges by this record from the push that brought it, by what stood there when they merged, and "
             "names the ones without it; earlier merges keep their count (bin/ask_audit.test.py).",
         ],

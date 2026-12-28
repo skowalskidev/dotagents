@@ -7,7 +7,8 @@ of a branch into main, and the GraphQL merge and queue calls pass only when bin/
 a FAIL whose every open row was left open on purpose. Otherwise one short text names the open rows and the one command that
 records the result or the decision. The record is first completed with what the
 other machines hold for the commit (at most 5 s, never one he put to rest), beside a PASS here too; the newest result of all of
-them counts, and one that gave no answer is named.
+them counts, and one that gave no answer is named. Only when all of that lets the merge through, a program of its own asks the config database what
+machines recorded that were not read here: that can hold the merge, and whatever breaks or takes too long there leaves the answer as it was.
 His own signed order for the pull request carries the merge past a missing or open record: one row `merge-note`, one line, and
 an open row for the area that runs the checks. Only changed files of money, access or data still hold it, with a seen failure or an
 open finding; missing evidence and the name of a row never do. An alert says so when there is no result at all, and when a walk or a
@@ -33,6 +34,7 @@ answer is a decision then too, with a row `merge-record-late`. A record that can
 one he ordered; malformed hook input passes. A crash in here, a part that exits included, lets the merge through and leaves one row `merge-record-crash`, which the daily count (bin/ask_audit.py) names.
 """
 
+import contextlib
 import importlib.util
 import json
 import os
@@ -267,8 +269,9 @@ def named(merge, found, broken):
     return repo, pr, head
 
 
-def verdict(merge, found, repo, pr, head, unread, until, broken):
-    """(why this merge waits or "", what his order carries past it or None, what his order did not carry or None), from what was read."""
+def verdict(merge, found, repo, pr, head, unread, until, broken, by=""):
+    """(why this merge waits or "", what his order carries past it or None, what his order did not carry or None), from what was read.
+    `by`: the machines whose FAIL came from the database alone."""
     import merge_record
     import obligations
     number, short = pr if pr.isdecimal() else "", f"#{pr} at {head[:12]}"
@@ -283,8 +286,9 @@ def verdict(merge, found, repo, pr, head, unread, until, broken):
     folders = list(dict.fromkeys(f for f in [merge["cwd"], *followed] if f and os.path.isdir(f)))
     his = merge_record.with_his_order(found, repo, number, head, open_, folders, passed, until)
     kept = dict(repo=repo, pr=number, head=head, order=his.order, reason=his.why or f"it waits until a record shows: {his.waits}", files=his.files) if his.order else None
+    ends = ending(by, repo, pr, head, open_, found) if by else ""
     if his.why and merge_record.HIS_ORDER_HOLDS:
-        return f"{short}: his order {his.order} stands, but {his.why}{late}", None, kept
+        return f"{short}: his order {his.order} stands, but {his.why}{ends and '. ' + ends}{late}", None, kept
     if his.order and not his.waits:
         return "", dict(repo=repo, pr=number, head=head, order=his.order, note=his.note, unread=unread, folders=folders,
                         alert="; ".join(filter(None, (his.why and "it would have been held, " + his.why, his.alert)))), None
@@ -295,14 +299,37 @@ def verdict(merge, found, repo, pr, head, unread, until, broken):
         return f"{short}: {gap}. Prove it on this commit, then run its gate again{waits}", None, kept
     if not open_:
         return f"{short} has no check result. Record one: `python3 ~/.agents/bin/pr-landing-gate.py --repo {repo} --pr {pr}`{late}{waits}", None, kept
-    return (f"{short}, open: {'; '.join(t[:110] for t in open_[:6])}{f' and {len(open_) - 6} more' if len(open_) > 6 else ''}. "
+    rest = f"{short}, open: {'; '.join(t[:110] for t in open_[:6])}{f' and {len(open_) - 6} more' if len(open_) > 6 else ''}. "
+    if by:
+        return f"{rest}{ends}{late}{waits}", None, kept
+    return (rest +
             f"Finish them and run the check again, or the Orchestrator records the decision to leave them (never money, access, data or what failed): "
             f"`python3 ~/.agents/bin/merge_record.py waive --repo {repo} --pr {pr} --head {head} --why \"<reason>\"`{late}{waits}"), None, kept
 
 
-def held(command, cwd, notes=None, said=None):
+def ending(by, repo, pr, head, open_, found):
+    """What ends a hold that stands on another machine's result alone: the program that records the same kind of row, run here."""
+    stages = [t for t in open_ if t.startswith(("Stages:", "Tier:"))]
+    branch = next((r["branch"] for r in reversed(found) if r.get("branch") and r["head"] == head), "<branch>")
+    run = ([f"`python3 ~/.agents/bin/pr-landing-gate.py --repo {repo} --pr {pr}`"] if len(stages) < len(open_) else []) \
+        + ([f"`~/.agents/hooks/intent-ledger.sh gate {branch} {head} PASS <tier>`"] if stages else [])
+    return (f"Recorded on {by}, whose own record was not read here. A decision taken there to leave a row open does not count on this machine. "
+            f"Finish the rows; a newer result recorded here ends this: {' and '.join(run)}")
+
+
+def both(first, also):
+    """One answer of the judgement by the files, which lets the merge through, and the one with the database: a hold stands, and of two notes on his order nothing is lost."""
+    if also[0] or "order" not in (also[1] or {}):
+        return also if also[0] else first
+    if "order" not in (first[1] or {}):
+        return also
+    alerts = [part for one in (also, first) for part in one[1]["alert"].split("; ") if part]
+    return "", {**also[1], "note": list(dict.fromkeys(also[1]["note"] + first[1]["note"])), "alert": "; ".join(dict.fromkeys(alerts))}, None
+
+
+def held(command, cwd, notes=None, said=None, early=lambda: None):
     """The reasons this command may not merge yet. `notes` takes what his order carries past the merge, and `said` the reasons as
-    soon as they stand, before anything is written down."""
+    soon as they stand, before anything is written down. `early`: what else has to be read before the database is asked."""
     notes = [] if notes is None else notes
     if not MAYBE.search(command) or not re.search(r"\bgh\b|\bcurl\b", command):
         return []
@@ -336,12 +363,16 @@ def held(command, cwd, notes=None, said=None):
             answers = list(pool.map(judged, zip(todo, asked)))
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
+    asked_it = look and not any(w for w, _, _ in answers)
+    if asked_it:
+        early()
+        answers = beside(merge_record, look, todo, asked, answers, unread, until, notes)
     why, carried_on, kept = [w for w, _, _ in answers if w], [c for _, c, _ in answers if c and "order" in c], [k for _, _, k in answers if k]
     notes += [f"#{c['pr']} passes by the record of this machine{merge_record.not_read(c['passed'])}" for _, c, _ in answers if c and "passed" in c]
-    notes += [f"#{c['pr']} merges on his order {c['order']}. " + (f"ALERT: {c['alert'][:300]}. " if c["alert"] else "")
+    notes += [f"#{c['pr']} merges on his order {c['order']}. " + (f"ALERT: {c['alert'][:600]}. " if c["alert"] else "")
               + f"Still open: {'; '.join(t[:110] for t in c['note'][:6])}{merge_record.not_read(c['unread'])}. "
               "Noted; the area that runs the checks finishes them after the merge" for c in carried_on]
-    if said is not None:
+    if said is not None and (why or not asked_it):  # its seconds are not to turn a hold for want of time into a pass: what runs out of time below holds
         said[:] = [why]
     for c in carried_on:
         merge_record.leave_note(**c)
@@ -352,6 +383,70 @@ def held(command, cwd, notes=None, said=None):
         if any("no answer in" in reason for reason in names.values()):
             left_behind(merge_record, repo, pr, head, names)
     return why
+
+
+DATABASE = "the config database"
+SPARE = 2  # seconds between its end and the last moment for an answer
+HUNG = []
+
+
+def beside(merge_record, look, todo, asked, answers, unread, until, notes):
+    """The answers once more with what the config database holds of other machines. Called only when the files let every merge of the command
+    through and everything else is read, so nothing that breaks or hangs in here can lose a hold (28 Dec 2026: it did, four times). It ends SPARE seconds
+    before the alarm of hook() and gives the alarm back, so what comes after is still held to an answer in time."""
+    left = signal.getitimer(signal.ITIMER_REAL)[0]
+    if left and left < SPARE + 1:
+        notes.append(f"not read: {DATABASE} (no time left)")
+        return answers
+    if left:
+        signal.setitimer(signal.ITIMER_REAL, left - SPARE)
+    try:
+        far, away = from_database(merge_record, look, until.left(3))
+        soon = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 300))
+        ahead = sorted({r["from"] for rows in far.values() for r in rows if (r.get("at") or "") > soon})
+        notes += [f"not read: {DATABASE} (a result of {name} is dated in the future, its clock is wrong)" for name in ahead]
+        far = {repo: [r for r in rows if (r.get("at") or "") <= soon] for repo, rows in far.items()}
+        notes += [f"not read: {DATABASE} ({why})" for why in dict.fromkeys(away.values())]
+        found, out = merge_record.rows(), []
+        for merge, one, first in zip(todo, asked, answers):
+            if isinstance(one, str):  # a repository nobody follows: the others of the same command are still asked for
+                out.append(first)
+                continue
+            repo, pr, head = one
+            theirs = merge_record.about(far.get(repo, []), repo, pr if pr.isdecimal() else "", head)
+            more = merge_record.with_far(found, theirs)
+            new = [r for r in theirs if r in more and r not in found]
+            by = sorted({r["from"] for r in new if r["result"] == "FAIL"} or {r["from"] for r in new})
+            out.append(both(first, verdict(merge, more, repo, pr, head, unread.get(repo, {}), until, "", ", ".join(by))) if more else first)
+        return out
+    except (Exception, SystemExit, Late) as exc:
+        HUNG.extend([exc] if isinstance(exc, Late) else [])
+        notes.append(f"not read: {DATABASE} ({type(exc).__name__}: {' '.join(str(exc).split())[-160:]})")
+        return answers
+    finally:
+        if left:
+            signal.setitimer(signal.ITIMER_REAL, signal.getitimer(signal.ITIMER_REAL)[0] + SPARE)
+
+
+def from_database(merge_record, wanted, limit):
+    """What bin/merge_record.py in_database() gives, from a program of its own: git and psql below it end with it when the time is over."""
+    import subprocess
+    import tempfile
+    with tempfile.TemporaryFile() as out:  # no pipe: a program below that lives on would keep it open
+        child = subprocess.Popen([sys.executable, merge_record.__file__, "far", json.dumps(wanted)],
+                                 stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            child.wait(limit)
+        except BaseException as exc:
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                os.killpg(child.pid, signal.SIGKILL)
+                child.wait(0.2)
+            if isinstance(exc, subprocess.TimeoutExpired):
+                raise TimeoutError(f"no answer in {limit:.1f} s") from None
+            raise
+        out.seek(0)
+        got = json.loads(out.read() or "{}")
+    return got["far"], got["away"]
 
 
 def left_behind(merge_record, repo, pr, head, names):
@@ -424,11 +519,19 @@ def hook() -> int:
     if tool in {"Bash", "exec_command"}:
         cwd, said, late = str(payload.get("cwd") or os.getcwd()), [], False
         before = signal.signal(signal.SIGALRM, too_late), signal.setitimer(signal.ITIMER_REAL, LAST)
+        read = []
+        HUNG.clear()
+
+        def early():
+            if not read:
+                notes.extend(too_early(command, cwd))
+                read.append(True)
         try:
-            why = held(command, cwd, notes, said)
-            if not why:
+            why = held(command, cwd, notes, said, early)
+            if not why and not read:
                 said[:] = []
-                notes += too_early(command, cwd)
+                early()
+            late = bool(HUNG)
         except Late as exc:  # something that has no limit of its own hangs: the answer stands, or the merge waits
             late = True
             crashed(command, cwd, exc, "merge-record-late")

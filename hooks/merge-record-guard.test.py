@@ -9,6 +9,7 @@ import importlib.util
 import io
 import json
 import os
+import random
 import subprocess
 import sys
 import tempfile
@@ -59,6 +60,10 @@ class Case(unittest.TestCase):
         runs = patch.object(mr, "terminal_session", return_value="s1")  # no test asks a live terminal
         self.runs = runs.start()
         self.addCleanup(runs.stop)
+        self.ask = guard.from_database
+        base = patch.object(guard, "from_database", return_value=({}, {}))  # nor the database
+        self.asked = base.start()
+        self.addCleanup(base.stop)
 
     def tearDown(self):
         self.assertFalse((self.dir / "called").exists(), "a test reached gh or hc")
@@ -82,6 +87,203 @@ class Case(unittest.TestCase):
             except SystemExit as stop:
                 rc = stop.code
         return rc, out.getvalue() + err.getvalue()
+
+
+class TheDatabaseOnlyHolds(Case):
+    def test_whatever_it_holds_no_merge_passes_that_the_files_hold(self):
+        """400 records made by chance, each judged with and without what the database says of other machines."""
+        dice, texts, passed, held_by_it = random.Random(28), ["Money: missing", "Screenshots: missing", "Review: open blocking result", "Stages: Failed: x"], 0, 0
+
+        def row(n, foreign=False):
+            kind = dice.choice(["PASS", "FAIL", "FAIL"] if foreign else ["PASS", "PASS", "FAIL", "WAIVED", "N/A"])
+            rows = [] if kind == "PASS" else dice.sample(texts, dice.randint(1, 2))
+            marked = {"red": dice.sample(rows, dice.randint(0, len(rows))), "seen": dice.sample(rows, dice.randint(0, len(rows))), "no_agent": []} if dice.random() < .6 else {}
+            return {"at": f"2026-12-25T0{dice.randint(1, 9)}:00:00Z", "repo": REPO, "pr": 7, "head": H, "source": dice.choice(["gate", "gate", "stages"]), "result": kind, "rows": rows,
+                    **marked, **({"branch": "feat", "tier": dice.choice(["light", "standard"])} if dice.random() < .5 else {}),
+                    **({"waiver": {"by": "orchestrator"}} if kind == "WAIVED" else {}), **({"from": "far"} if foreign else {})}
+        file = self.dir / "landing-gates.jsonl"
+        with patch.object(mr, "elsewhere", side_effect=lambda *_: {}), patch.object(mr, "leave_note"), patch.object(mr, "leave_held"), \
+                patch.object(mr, "his_order") as order, patch.object(mr, "changed_files") as files, patch.object(guard, "from_database") as there:
+            for n in range(400):
+                file.write_text("".join(json.dumps(row(n)) + "\n" for _ in range(dice.randint(0, 3))))
+                order.return_value = mr.SimpleNamespace(id=dice.choice(["", "", "o7"]), waits="", doubt="")
+                files.return_value = dice.choice([["docs/a.md"], ["billing/charge.py"], None])
+                there.return_value = {}, {}
+                alone = self.held()
+                there.return_value = {REPO: [row(n, True) for _ in range(dice.randint(1, 3))]}, {}
+                both = self.held()
+                self.assertTrue(both or not alone, (n, file.read_text(), there.return_value))
+                passed, held_by_it = passed + (not both), held_by_it + bool(both and not alone)
+        self.assertGreater(min(passed, held_by_it), 20, "each way was tried")
+
+    def far(self, *rows, source="gate", result="FAIL", **more):
+        return patch.object(guard, "from_database", return_value=({REPO: [{"at": "2026-12-25T02:00:00Z", "repo": REPO, "pr": 7, "head": H, "source": source, "result": result,
+                                                                    "rows": list(rows), "from": "far", **more}]}, {}))
+
+    def hook(self, last, early=lambda *_: [], far=lambda *_: ({}, {})):
+        """(what the whole hook answers, its seconds, whether it leaves at once, the order of the two readings) with an alarm after `last` seconds."""
+        order, out = [], io.StringIO()
+        call = {"tool_name": "Bash", "cwd": str(self.dir), "tool_input": {"command": MERGE + " && gh pr ready 8"}}
+        guard.HUNG.clear()
+        with patch.object(guard, "LAST", last), patch.object(guard, "too_early", side_effect=lambda *a: order.append("early") or early(*a)), \
+                patch.object(guard, "from_database", side_effect=lambda *a: order.append("database") or far(*a)), patch.object(guard, "done", side_effect=lambda late: late), \
+                patch.object(guard.sys, "stdin", io.StringIO(json.dumps(call))), contextlib.redirect_stdout(out):
+            began = time.monotonic()
+            left_at_once = guard.hook()
+            took = time.monotonic() - began
+        self.assertEqual(guard.signal.getitimer(guard.signal.ITIMER_REAL)[0], 0, "no alarm is left behind")
+        return out.getvalue(), took, left_at_once, order
+
+    def test_all_else_is_read_first_and_whatever_hangs_the_answer_comes_in_time(self):
+        """28 Dec 2026: the database step used the alarm up, and a slow reading after it kept the guard past the moment the host ends it."""
+        self.gate()
+        said, _, _, order = self.hook(9)
+        self.assertEqual((order, "deny" in said), (["early", "database"], False))
+        said, took, at_once, _ = self.hook(4, far=lambda *_: time.sleep(20))
+        self.assertTrue(took < 3 and at_once and "not read: the config database (Late" in said and "deny" not in said, (said, took))
+        said, took, at_once, order = self.hook(2, early=lambda *_: time.sleep(20))
+        self.assertTrue(took < 3 and at_once and "could not be judged in 2 s" in said and order == ["early"], (said, took))
+        said, took, _, order = self.hook(4, early=lambda *_: time.sleep(1.5) or ["still said"])
+        self.assertTrue(order == ["early"] and "no time left" in said and "still said" in said and "deny" not in said, (said, took))
+
+    def test_after_the_database_hung_the_rest_still_has_its_alarm(self):
+        self.gate("Money: missing")
+        with patch.object(guard, "verdict", return_value=("", dict(repo=REPO, pr="7", head=H, order="o7", note=[], unread={}, folders=[], alert=""), None)), \
+                patch.object(mr, "leave_note", side_effect=lambda **_: time.sleep(20)):
+            said, took, at_once, _ = self.hook(4, far=lambda *_: time.sleep(20))
+        self.assertTrue(took < 5 and at_once and "could not be judged in 4 s" in said, (said, took))
+
+    def test_a_result_dated_in_the_future_holds_nothing_for_ever(self):
+        self.gate()
+        for ahead, held in ((60, True), (86400, False)):
+            at, notes = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + ahead)), []
+            with self.subTest(ahead=ahead), self.far("Money: missing", at=at):
+                self.assertEqual(bool(guard.held(MERGE, str(self.dir), notes)), held)
+                self.assertEqual("its clock is wrong" in "".join(notes), not held)
+
+    def test_a_merge_of_a_repository_nobody_follows_hides_no_other_one(self):
+        """28 Dec 2026: beside it in one command, a FAIL that stood only in the database was skipped and the merge passed."""
+        self.gate()
+        other = f"gh pr merge 9 -R x/unfollowed --match-head-commit {H2}"
+        for command in (MERGE, f"{MERGE}; {other}", f"{other}; {MERGE}"):
+            with self.subTest(command=command), self.far("Money: missing"):
+                notes = []
+                self.assertIn("Money: missing", " ".join(guard.held(command, str(self.dir), notes)))
+                self.assertNotIn("not read", "".join(notes))
+        with self.far("Money: missing"):
+            self.assertFalse(self.held(other), "alone it is nobody's business here")
+
+    def test_what_the_files_hold_goes_out_before_anybody_asks_it(self):
+        for prepare in (lambda: None, lambda: self.gate("Money: missing")):
+            prepare()
+            self.assertTrue(self.held())
+        self.gate(pr=8, head=H2, at="2026-12-25T03:00:00Z")
+        self.assertIn("Money: missing", self.held(f"{MERGE}; gh pr merge 8 -R {REPO} --match-head-commit {H2}"), "one of two is enough")
+        self.asked.assert_not_called()
+
+    def program(self, text):
+        """A bin/merge_record.py that answers so, asked by the real from_database()."""
+        file = self.dir / "answers.py"
+        file.write_text(text)
+        return patch.object(guard, "from_database", side_effect=lambda record, wanted, limit: self.ask(mr.SimpleNamespace(__file__=str(file)), wanted, min(limit, 1.5)))
+
+    def test_a_program_of_its_own_asks_and_ends_with_all_below_it(self):
+        self.gate()
+        row = {"at": "2026-12-25T02:00:00Z", "repo": REPO, "pr": 7, "head": H, "source": "gate", "result": "FAIL", "rows": ["Money: missing"], "from": "far"}
+        with self.program(f"import json, sys\nassert sys.argv[1] == 'far' and json.loads(sys.argv[2]) == {{{REPO!r}: [['7', {H!r}]]}}\nprint({json.dumps(dict(far={REPO: [row]}, away={}))!r})"):
+            self.assertIn("Recorded on far", self.held())
+        mark = self.dir / "lives"
+        below = f"import time; time.sleep(3); open({str(mark)!r}, 'w')"
+        for text, why in ((f"import subprocess, sys\nsubprocess.run([sys.executable, '-c', {below!r}])", "TimeoutError: no answer in 1.5 s"), ("print('no json')", "JSONDecodeError"),
+                          ("raise SystemExit(1)", "KeyError"), ("print('[]')", "TypeError"), ('print(\'{"far": [], "away": {}}\')', "AttributeError")):
+            notes, began = [], time.monotonic()
+            with self.subTest(why), self.program(text):
+                self.assertEqual(guard.held(MERGE, str(self.dir), notes), [], "it goes by the files")
+                self.assertIn(f"not read: the config database ({why}", "".join(notes))
+                self.assertLess(time.monotonic() - began, 3)
+        time.sleep(2.5)
+        self.assertFalse(mark.exists(), "what it started ends too")
+
+    def test_the_last_moment_in_there_leaves_the_answer_of_the_files(self):
+        self.gate()
+        notes = []
+        with patch.object(guard, "from_database", side_effect=guard.Late("12 s")):
+            self.assertEqual(guard.held(MERGE, str(self.dir), notes), [])
+        self.assertIn("not read: the config database (Late: 12 s)", "".join(notes))
+
+    def test_a_row_of_it_nobody_can_judge_changes_nothing(self):
+        self.gate()
+        with self.far("Money: far"), patch.object(mr, "with_far", side_effect=RuntimeError("x")):
+            self.assertEqual(self.held(), "")
+
+    def test_the_text_names_the_program_that_ends_the_hold(self):
+        self.gate()
+        self.stages("PASS", "light")
+        gate, stages = "pr-landing-gate.py --repo o/shop --pr 7", f"intent-ledger.sh gate feat {H} PASS <tier>"
+        for rows, more, names, not_ in ((["Screenshots: missing"], {}, gate, stages), (["Stages: Not run: ship-review"], {"source": "stages", "branch": "feat"}, stages, gate),
+                                        ([], {"source": "stages", "result": "PASS", "tier": "standard", "branch": "feat", "at": "2026-12-25T00:00:00Z"}, stages, gate)):
+            with self.subTest(names), self.far(*rows, **more):
+                said = self.held()
+                self.assertIn(names, said)
+                self.assertNotIn(not_, said)
+
+    def test_the_text_says_that_a_decision_on_another_machine_does_not_count_here(self):
+        self.gate()
+        with self.far("Screenshots: missing"):
+            said = self.held()
+            self.assertIn("Recorded on far", said)
+            self.assertIn("A decision taken there to leave a row open does not count on this machine", said)
+            self.assertIn("a newer result recorded here ends this", said)
+            self.gate(at="2026-12-25T03:00:00Z")
+            self.assertEqual(self.held(), "")
+
+    def test_on_his_order_no_note_and_no_alert_of_the_files_is_lost(self):
+        self.gate("Review: FAIL here", seen=["Review: FAIL here"], red=["Review: FAIL here"])
+        notes = []
+        with self.far("Walk: FAIL there", seen=["Walk: FAIL there"], red=["Walk: FAIL there"]), patch.object(mr, "changed_files", return_value=["docs/a.md"]), \
+                patch.object(mr, "his_order", return_value=mr.SimpleNamespace(id="o7", waits="", doubt="")), patch.object(mr, "leave_note") as left:
+            self.assertEqual(guard.held(MERGE, str(self.dir), notes), [])
+        alert, open_ = left.call_args.kwargs["alert"], left.call_args.kwargs["note"]
+        for row in ("Review: FAIL here", "Walk: FAIL there"):
+            self.assertEqual((alert.count(row), open_.count(row)), (1, 1), row)
+            self.assertIn(row, notes[0].split("Still open")[0])
+
+    def test_a_check_starts_the_sending_and_waits_for_nothing(self):
+        import config_db
+        (self.dir / "shared").write_text("/x\n")
+        with patch.object(config_db, "files", return_value=self.dir), patch("subprocess.Popen") as started:
+            self.gate()
+            started.assert_not_called()  # a record a test keeps elsewhere
+            copy = self.dir / "copy/state/landing-gates.jsonl"  # the record of another copy of this repository
+            with patch.dict(os.environ), patch.object(mr, "path", return_value=copy), patch("orchestrator_log._append"):
+                os.environ.pop("AGENT_ORCHESTRATOR_LOG", None)
+                self.gate()
+                started.assert_not_called()
+            with patch.dict(os.environ), patch.object(mr, "path", return_value=Path.home() / ".agents/state/landing-gates.jsonl"):
+                del os.environ["AGENT_ORCHESTRATOR_LOG"]
+                with patch("orchestrator_log._append"):
+                    self.gate()
+                    self.assertEqual(started.call_args.args[0][1:], [str(ROOT / "bin/merge_record.py"), "send", "--repo", REPO])
+                    self.assertTrue(started.call_args.kwargs["start_new_session"])
+                    started.return_value.wait.assert_not_called()
+                    started.reset_mock()
+                    with patch.dict(os.environ, AGENT_ORCHESTRATOR_LOG=str(Path.home() / ".agents/state/orchestrator-log.jsonl")):
+                        self.stages("PASS", "light")  # as hooks/intent-ledger.sh gate calls it
+                    started.assert_called_once()
+                    started.side_effect = OSError("no room")
+                    self.gate()  # and says nothing: the line is written
+                    started.reset_mock()
+                    mr.add({"repo": REPO, "head": H, "source": "gate", "result": "FAIL", "from": "far"})
+                    (self.dir / "shared").unlink()
+                    self.gate()
+                    started.assert_not_called()
+
+    def test_a_repository_without_a_shared_folder_asks_no_database(self):
+        import config_db
+        import record_sync
+        with patch.object(record_sync, "shared", return_value=[]), patch.object(mr, "database", return_value=("home", REPO, "hook")), patch.object(config_db, "query") as asked:
+            self.assertEqual(mr.in_database({REPO: [("7", H)]}), ({}, {}))
+        asked.assert_not_called()
 
 
 class TheMergeReadsTheRecord(Case):

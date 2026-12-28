@@ -223,12 +223,13 @@ def lb_metrics(rows: list, start: str = "", end: str = "~") -> dict:
     rows = [r for r in rows if start <= r["at"] <= end]
     live = [float(r.get("queued_s", 0)) for r in rows if r.get("t") == "live"]
     idle = over = 0.0
-    last = {}
+    pairs, last = 0, {}
     for r in sorted((r for r in rows if r.get("t") == "cap"), key=lambda r: r["at"]):
         prev = last.get(r["machine"])
         last[r["machine"]] = r
         if not prev:
             continue
+        pairs += 1
         gap = min(LB_GAP_CAP_S, max(0.0, _secs(prev["at"], r["at"])))
         if prev.get("free") and r.get("free") and prev.get("waiting", prev.get("parked")) and r.get("waiting", r.get("parked")):
             idle += gap
@@ -239,11 +240,11 @@ def lb_metrics(rows: list, start: str = "", end: str = "~") -> dict:
            "liveOverAck": sum(1 for s in live if s > LB_SLOS["liveQueuedSMax"]),
            "idleWhileParkedMin": round(idle / 60, 1), "overloadMin": round(over / 60, 1)}
     caps = sum(1 for r in rows if r.get("t") == "cap")
-    out["capReads"] = caps
+    out["capReads"], out["capPairs"] = caps, pairs  # a pair: two readings of one machine, and only between them there are minutes to count
     # No `cap` rows means nothing was measured, never a met SLO: on 2026-12-10 the log was absent through 80
     # worker launches and the summary still read every load-balancing SLO as met.
     out["slo"] = {k: {"value": out[k], "target": t,
-                      "met": None if k != "liveQueuedSMax" and caps < 2 else out[k] <= t}
+                      "met": None if k != "liveQueuedSMax" and not pairs else out[k] <= t}
                   for k, t in LB_SLOS.items()}
     return out
 

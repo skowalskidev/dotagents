@@ -206,6 +206,10 @@ def wrong_machine(days, now, path):
     return missed, total
 
 
+class NotMeasured(Exception):
+    """No reading at all: neither good nor bad."""
+
+
 def machine_reads(days, now):
     import orchestrator_log
     cutoff = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - days * DAY))
@@ -214,7 +218,10 @@ def machine_reads(days, now):
 
 def calm_beside_work(days, now):
     import orchestrator_log
-    return round(orchestrator_log.lb_metrics(machine_reads(days, now))["idleWhileParkedMin"]), round(days * DAY / 60)
+    got = orchestrator_log.lb_metrics(machine_reads(days, now))
+    if not got["capPairs"]:
+        raise NotMeasured  # nobody reads the machines while the queue is paused: two nights said "0 of 1440, holds" (27 and 28 Dec 2026)
+    return round(got["idleWhileParkedMin"]), round(days * DAY / 60)
 
 
 def misjudged_runs(days, now):
@@ -322,14 +329,14 @@ def text(row):
 
 
 def last_day(now):
-    """{result: its last recorded row up to now}."""
+    """{result: the row of its last measured day up to now}. A day nobody could measure (the queue was paused) is no day."""
     import orchestrator_log
     last = {}
     with open(orchestrator_log.log_path(), encoding="utf-8", errors="replace") as lines:
         for raw in lines:
             if '"t": "noticed"' in raw:
                 row = json.loads(raw)
-                if row["epoch"] <= now:
+                if row["epoch"] <= now and row.get("unread") != "NotMeasured":
                     last[row["result"]] = row
     return last
 

@@ -2824,7 +2824,10 @@ def fast_orchestrator(args):
             refresh_facts_in_background(root, args.history_seconds)
             return 1
     try:
-        changed = local_changes_since_save(root, saved, snapshot)
+        try:
+            changed = local_changes_since_save(root, saved, snapshot)
+        except (ValueError, TypeError, KeyError, AttributeError):  # saved by an older version: everything may have changed, and the tables still print
+            changed = {str(pr['number']) for pr in snapshot['prs']} | {''}
         behind = 0
         try:
             new = reading.result() if reading else None
@@ -2851,8 +2854,8 @@ def fast_orchestrator(args):
         keep_print(answer)
         record_qa(snapshot, facts)
         return 0
-    except (ValueError, TypeError, KeyError):
-        print('PR questions are being refreshed; the saved view could not be rendered.', flush=True)
+    except (ValueError, TypeError, KeyError) as exc:
+        print(f'PR questions are being refreshed; the saved view could not be rendered ({type(exc).__name__}: {str(exc)[:80]}).', flush=True)
         return 1
     finally:
         refresh_facts_in_background(root, args.history_seconds)
