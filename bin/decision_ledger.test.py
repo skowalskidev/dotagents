@@ -2721,8 +2721,8 @@ def test_it_with_no_pr_binds_only_to_the_one_merge_just_asked(dl):
               "The docs site still needs its key.")
     ask = "Checks are green.\n\n**Merge #731 now?**"
 
-    def logged(text, reply, legacy=False):
-        verdict = {"data": {"decisions": [dict(action="merge", target="731", target_text="", quote=text,
+    def logged(text, reply, legacy=False, quote=None):
+        verdict = {"data": {"decisions": [dict(action="merge", target="731", target_text="", quote=quote or text,
                                                 condition="when_ready", exclude=[])]}}
         with tempfile.TemporaryDirectory() as tmp, patch.object(dl, "_extract", return_value=(verdict, False)), \
                 patch.object(dl, "not_his", return_value=""), patch.object(monitoring_only, "origin_slug", return_value="example/tooling"):
@@ -2766,6 +2766,28 @@ def test_it_with_no_pr_binds_only_to_the_one_merge_just_asked(dl):
             ("merge #731", status, "731")):
         got = logged(text, reply)[0]["pr"]
         check(got == want, f"{text!r} under {reply!r} bound {got!r}, not {want!r}")
+    # The model may quote only the order; the thing he named stands earlier in his line, and the later bind must not forget it.
+    for text, quote in (("the bot still needs access for the slack setup so feel free to merge it in the boat when it is ready",
+                         "feel free to merge it"),
+                        ("The support bot needs its slack access first. Merge it when it is ready.", "Merge it when it is ready.")):
+        got = logged(text, ask, quote=quote)[0]["pr"]
+        check(got == "", f"a short quote of {text!r} bound {got!r}")
+    check(logged("merge it. then tell me about the bot", ask, quote="merge it")[0]["pr"] == "731", "what he said later took the order back")
+    for text in ("yes merge it when it's green", "merge it when it's ready", "merge it once you're done", "yup lgtm merge it",
+                 "sounds fine, cool, merge it asap", "alright merge it already", "of course i want you to merge it", "i said to merge it"):
+        got = logged(text, ask)[0]["pr"]
+        check(got == "731", f"{text!r} under the question bound {got!r}")
+    one = [dict(number="731", title="Banner label 731", branch="feature/banner-731")]
+    for text in ("don't merge it", "can't merge it", "won't merge it", "don’t merge it", words):
+        check(dl.binding_target(text, one, ask) == "", f"{text!r} took the asked number")
+    for reply, want in (("Ready to merge #731?", "731"), ("Would you like me to merge #731?", "731"), ("Okay if I merge #731?", "731"),
+                        ("#731 is green. Merge?", "731"), ("**Your call:** #731 is green. Merge?", "731"), ("Merge #731 into main?", "731"),
+                        ("#731 and #732 are green. Merge?", ""), ("#731 is green.\n- #732 waits.\n\nMerge?", ""),
+                        ("Shall we merge main into #731?", ""), ("You asked:\n> Merge #731 now?\nStill waiting.", ""),
+                        ("The bot posts:\n```\nMerge #731 now?\n```\nThat is its text.", ""),
+                        ("```\nMerge #732 now?\n```\nMerge #731 now?", "731")):
+        got = dl.asked_merge_of(reply)
+        check(got == want, f"{reply!r} asks {got!r}, not {want!r}")
     check(logged("merge it", status, legacy=True)[0]["pr"] == "", "the later bind turned a stored order into a guess")
     check(logged("merge it", ask, legacy=True)[0]["pr"] == "731", "the later bind lost the merge that was asked")
 

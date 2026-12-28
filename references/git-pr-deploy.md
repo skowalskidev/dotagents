@@ -431,8 +431,9 @@ Simon's words, 2026-12-08: "wait i didn't tell you to merge them all".
 
 DO bind an unnamed merge only when code finds one open PR from the describing words in his own quote,
 or, for a line that is only the order ("merge it", "yes"), the saved message he answered asks to merge
-exactly one PR in a question ("Merge #N now?"). A number only mentioned, two asked, or a line naming
-something else ("the bot") binds nothing. A model paraphrase or its chosen number supplies no scope.
+exactly one PR in a question ("Merge #N now?"). A number only mentioned, two asked, a question in a
+quote or code fence, or anything else named ("the bot") between the start of his message and the end of
+that sentence binds nothing. A model paraphrase or its chosen number supplies no scope.
 Plural, conflicting, non-unique or do-not-merge titles stay unbound.
 DO answer an unbound order, in the next reply of the session he typed it in, with your best guess as
 one question, "Merge #N now?" (several PRs: ask for `merge #N` naming each).

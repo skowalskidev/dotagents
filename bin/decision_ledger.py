@@ -3484,46 +3484,69 @@ def plural_order(quote):
 # ("the bot"), and the one number the agent's last reply happened to mention became a merge order. Such a line now takes a
 # number from that reply only when the reply asks him for that very merge and the line speaks of nothing else.
 MERGE_ASK = re.compile(r"(?:^|[:,;]\s*|\b(?:and|so|or)\s+)(?:(?:shall|should|can|may) (?:i|we) |(?:do you )?want me to "
-                       r"|ok(?:ay)? (?:for me )?to |good to )?merge\b", re.I)
-OTHER_ACT = re.compile(r"\b(?:close|revert|after|before|instead)\b", re.I)  # the number may belong to that, not to the merge
-ORDER_EXTRA = frozenset("pr pull request change fix feature one deploy ship land release approve approved let's let feel free with up ie live prod production staging completion".split())
+                       r"|would you like me to |ok(?:ay)? (?:(?:for me )?to|if i) |(?:good|ready) to )?merge\b", re.I)
+BARE_ASK = re.compile(r"(?:[^?:]*:\s*)?merge\?", re.I)  # "#12 is green. Merge?": the number is in the sentence before it
+# The number may belong to another act than the merge ("close #12"), or be where something is merged into.
+OTHER_ACT = re.compile(r"\b(?:close|revert|after|before|instead)\b|\binto\b.*\d", re.I)
+NOT_HIS_QUESTION = re.compile(r"(?ms)^[ \t]*(```|~~~).*?(?:^[ \t]*\1[^\n]*$|\Z)|^[ \t]*>[^\n]*$")  # a fence, a quoted line
+ORDER_EXTRA = frozenset("""pr pull request change fix feature one deploy ship land release approve approved let feel free
+with up ie live prod production staging completion yup lgtm sounds fine cool alright already asap build of course i want
+you said to""".split())
 
 
-def plain_order(quote):
-    """Is his line only the order, an ordinary condition and who to tell? A thing it names ("the bot") is no plain word."""
+def plain_order(said):
+    """Is his text only the order, an ordinary condition and who to tell? A thing it names ("the bot") is no plain word."""
     typed = _typed()
-    text = re.sub(typed.ATTACHMENT_TAG, " ", str(quote).translate(typed.APOSTROPHES))
-    text = TELL_ME.sub(" ", text)
-    return set(re.findall(r"[a-z']+|\d+", text.lower())) <= PLAIN_WORDS | typed.ASSENT | typed.BAR_WORDS | ORDER_EXTRA
+    text = re.sub(typed.ATTACHMENT_TAG, " ", str(said).translate(typed.APOSTROPHES))
+    text = TELL_ME.sub(" ", text)  # "it's" reads as "it" and "s"; "don't" leaves a "t", which is no plain word
+    return set(re.findall(r"[a-z]+|\d+", text.lower())) <= PLAIN_WORDS | typed.ASSENT | typed.BAR_WORDS | ORDER_EXTRA
+
+
+def said_through(prompt, quote):
+    """His typed text from the start through the sentence that holds the quote: what a "merge it" there can point at."""
+    flat = " ".join(str(prompt).split())
+    at = flat.lower().find(quote.lower())
+    end = re.compile(r"[.!?](?=\s|$)").search(flat, max(0, at + len(quote) - 1)) if at >= 0 else None
+    return flat[:end.end()] if end else flat
 
 
 def asked_merge_of(reply, root=None):
     """The one pull request the reply asks him to merge in a question ("Merge #12 now?"), else ""."""
+    link = r"https?://[^\s<>()]+/pull/(?P<pr>[1-9]\d*)[^\s<>()]*"
     links = []
 
-    def numbered_link(match):
-        links.append(match)
-        return f" #{match['pr']} "
-    link = r"https?://[^\s<>()]+/pull/(?P<pr>[1-9]\d*)[^\s<>()]*"
-    text = str(reply).translate(_typed().APOSTROPHES)
+    def read(sentence):
+        """The sentence without markdown, each link as #N and kept in `links`."""
+        def numbered_link(match):
+            links.append(match[0])
+            return f" #{match['pr']} "
+        flat = re.sub(rf"\[([^\]\n]*)\]\({link}\)", lambda m: m[1] + " " + numbered_link(re.search(link, m[0])), sentence)
+        return re.sub(r"[*_`]+|^[\s-]+", "", re.sub(link, numbered_link, flat)).strip()  # links first: "_" is in names
+
+    def numbers_in(flat):
+        return {next(filter(None, found.groups())) for found in PR_REF.finditer(flat)}
+
     asks, numbers = [], set()
-    for sentence in re.split(r"(?<=[.?!])[\s*_\"')]+|\n", text):
-        if not sentence.rstrip(" *_`\"')").endswith("?"):
-            continue
-        links.clear()
-        flat = re.sub(rf"\[([^\]\n]*)\]\({link}\)", lambda m: m[1] + numbered_link(m), sentence)
-        flat = re.sub(r"[*_`]+|^[\s>-]+", "", re.sub(link, numbered_link, flat)).strip()  # links first: "_" is in names
-        if not MERGE_ASK.search(flat):
-            continue
-        if links:
-            import monitoring_only
-            repo = monitoring_only.origin_slug(root) if root is not None else ""
-            if not repo or any(_repo(found[0].rstrip(").,?")).lower() != repo.lower() for found in links):
+    for line in NOT_HIS_QUESTION.sub("", str(reply).translate(_typed().APOSTROPHES)).split("\n"):
+        before = ""
+        for sentence in re.split(r"(?<=[.?!])[\s*_\"')]+", line):
+            previous, before = before, sentence
+            if not sentence.rstrip(" *_`\"')").endswith("?"):
+                continue
+            mark = len(links)
+            flat = read(sentence)
+            if not MERGE_ASK.search(flat):
+                del links[mark:]
+                continue
+            if OTHER_ACT.search(flat):
                 return ""
-        if OTHER_ACT.search(flat):
+            asks.append(flat)
+            numbers |= numbers_in(flat) or (numbers_in(read(previous)) if BARE_ASK.fullmatch(flat) else set())
+    if links:
+        import monitoring_only
+        repo = monitoring_only.origin_slug(root) if root is not None else ""
+        if not repo or any(_repo(found.rstrip(").,?")).lower() != repo.lower() for found in links):
             return ""
-        asks.append(flat)
-        numbers |= {next(filter(None, found.groups())) for found in PR_REF.finditer(flat)}
     return numbers.pop() if asks and len(numbers) == 1 else ""
 
 
@@ -3574,18 +3597,23 @@ def _log_extracted(root: Path, session: str, prompt: str, got: dict, prs: list, 
         if item["action"] in ("merge", "approve") and (orders_nothing(quote) or void_merge_words(prompt)):
             continue  # "merge v", "merge the ones I asked you to", "tell david to merge his own prs": no PR of its own
         description = str(item.get("target_text") or "")[:300]
+        answered = previous_assistant
         if item["action"] in ("merge", "approve"):
+            # A bare "merge it" reads against the last reply only when his text up to there is nothing but the order. The
+            # model's quote may leave out what he named, and the stored row must not let the later bind forget it.
+            if not binding_words(quote) and not plain_order(said_through(prompt, quote)):
+                answered = ""
             named = (_typed().explicit_order(prompt, target) if item["action"] == "merge" else
                      _typed().names_pr(quote, target)) if target else False
             if not named:
-                target = binding_target(quote, prs, previous_assistant, root)
+                target = binding_target(quote, prs, answered, root)
             if target in {str(value) for value in (item.get("exclude") or [])}:
                 target = ""
             if item["action"] == "merge" and not named:
                 with contextlib.suppress(Exception):  # read in real use: a line with no name takes only an asked number
                     import orchestrator_log
                     orchestrator_log.signal("unnamed-merge-order", bound=int(bool(target)), guessed=int(
-                        bool(target) and not binding_words(quote) and target != asked_merge_of(previous_assistant, root)))
+                        bool(target) and not binding_words(quote) and target != asked_merge_of(answered, root)))
             # Unbound and undescribed: his own words are the target, kept for the question back to him.
             description = (" ".join(binding_words(quote)) or ("" if target else quote))[:300]
         condition = {"condition": str(item.get("condition") or "now")[:80]}
@@ -3606,7 +3634,7 @@ def _log_extracted(root: Path, session: str, prompt: str, got: dict, prs: list, 
                       **condition, "quote": quote[:300],
                       "supersedes": supersedes,
                       "open_before": [p["number"] for p in prs], "head": heads.get(target, ""),
-                      "previous_assistant": previous_assistant})
+                      "previous_assistant": answered})
     return logged_merge
 
 
