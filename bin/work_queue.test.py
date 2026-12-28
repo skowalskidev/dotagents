@@ -62,6 +62,10 @@ class Pause(unittest.TestCase):
 
     def setUp(self):
         self.addCleanup(wq.pause_path().unlink, missing_ok=True)
+        self.told, self.everywhere = [], wq.on_every_machine
+        others = patch.object(wq, 'on_every_machine', side_effect=lambda *words: self.told.append(words) or [])
+        others.start()
+        self.addCleanup(others.stop)
 
     def run_cmd(self, *argv):
         with io.StringIO() as out, wq.redirect_stdout(out):
@@ -146,6 +150,29 @@ class Pause(unittest.TestCase):
             self.assertIn('check --apply', ' '.join(was))
             self.assertNotIn('check --apply', ' '.join(now))
             self.assertIn('the clock repair', ' '.join(now))
+
+    def test_a_pause_and_its_end_reach_every_machine_and_name_the_one_they_miss(self):
+        """28 Dec 2026: a pause stood on one machine, and a second one had a row of the same queue that it could start."""
+        self.run_cmd('pause', "he looks at the list; it's his", '--hours', '2')
+        self.run_cmd('resume')
+        self.assertEqual(self.told, [('pause', '--hours', '2.0', "he looks at the list; it's his"), ('resume',)])
+        self.run_cmd('pause', 'x', '--here')
+        self.run_cmd('resume', '--here')
+        self.assertEqual(len(self.told), 2, 'a machine that is told tells nobody')
+        rows = [{'name': 'me', 'local': True}, {'name': 'one'}, {'name': 'away'}, {'name': 'out'}]
+        asked = {}
+
+        def run(argv, **_):
+            asked[argv[0]] = argv[1]
+            return subprocess.CompletedProcess(argv, 255 if argv[0] == 'away' else 0)
+        with patch.object(wq.alloc, 'read_registry', return_value={'machines': rows}), patch.object(wq.alloc, 'is_ruled_out', side_effect=lambda m: m['name'] == 'out'), \
+                patch.object(wq.alloc, 'ssh_argv', side_effect=lambda m: [m['name']]), patch.object(wq.subprocess, 'run', side_effect=run):
+            missed = self.everywhere('pause', '--hours', '2', "it's his")
+        self.assertEqual((missed, sorted(asked)), (['away'], ['away', 'one']))
+        self.assertEqual(wq.shlex.split(asked['one'])[2:], ['pause', '--hours', '2', "it's his", '--here'])
+        with patch.object(wq, 'on_every_machine', return_value=['away']):
+            code, said = self.run_cmd('pause', 'x')
+        self.assertEqual((code, 'NOT on away' in said, 'x' in wq.paused()), (1, True, True), 'it holds here, and says where it does not')
 
     def test_a_pause_ends_by_itself_and_a_broken_one_still_holds(self):
         self.assertEqual(self.run_cmd('pause', ' ')[0], 2)
