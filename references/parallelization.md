@@ -304,7 +304,7 @@ regressions replay a worker at five times its core count beside a cool capable w
   `machine_allocator.py fill` at every orchestrator turn boundary and status check; act on each line it
   prints, never on memory** (Simon 2026-12-09: "ensure the remote server is not wasting time if it's got
   free capacity at any moment ... within reason ... don't overoptimise"). `park --label <task> --state
-  paused --machine <m> --worker <hc address> --priority high|normal|low` goes with every "pause heavy"
+  paused --machine <m> --worker <hc address> --agent <claude|codex> --priority high|normal|low` goes with every "pause heavy"
   sent; `park --state queued --priority <p> --label <task> [--boundary b --kind k]` with every exit 75;
   `unpark --label <task>` when one ends another way. `fill` reads live load once and names at most ONE
   parked task per machine, by value (§ Keep every machine fed from one queue): `resume: ... hc send <worker> "resume heavy"` or

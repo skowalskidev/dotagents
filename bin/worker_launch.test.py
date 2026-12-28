@@ -459,6 +459,8 @@ for brief, want, words in (('Provider: claude\nFix it.', 'openai', 'first in the
     check(rc == 0 and (result['provider'], result['provider_why']) == (want, words), f'launch of {brief!r}: {result}')
     check(('not used' in err.getvalue()) == (want == 'openai'), f'the unused name is not said: {err.getvalue()!r}')
     check(json.loads(worker_launch.receipt_path(result['address']).read_text())['provider_why'] == words, 'the receipt lacks why')
+    check(json.loads(worker_launch.receipt_path(result['address']).read_text())['provider_words'] == (
+        'provider: claude' if words == 'his words' else None), 'the receipt lacks the words that pinned it')
 
 # A start that falls through to the next provider asks the box's own login first.
 for stops, want in (({'openai': 'codex account here is 96% used'}, 'anthropic'),

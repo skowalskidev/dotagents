@@ -483,13 +483,18 @@ def typed_message(words, deadline, accept=None):
         return ''
 
 
-def quoted_provider(text, deadline):
-    """The one provider that a quote of his in the text orders, or None. A quote he never typed counts for nothing, and
-    neither does a piece of a longer clause of his."""
+def quoted_orders(text):
+    """[(as written, bare)] for each quoted clause of the text that is an order in one of the forms."""
     import decision_owner
     found = [next(filter(None, m.groups())) for m in decision_owner.QUOTE.finditer(text)]
     found += [m[0] for m in decision_owner.LINES.finditer(text)]
-    said = {provider for quote in found for raw, bare in clauses(quote) if (provider := ordered(bare))
+    return [(raw, bare) for quote in found for raw, bare in clauses(quote) if ordered(bare)]
+
+
+def quoted_provider(text, deadline):
+    """The one provider that a quote of his in the text orders, or None. A quote he never typed counts for nothing, and
+    neither does a piece of a longer clause of his."""
+    said = {provider for raw, bare in quoted_orders(text) if (provider := ordered(bare))
             and typed_message(raw, deadline, lambda message, bare=bare: bare in (his for _, his in clauses(message)))}
     return said.pop() if len(said) == 1 else None
 
@@ -570,6 +575,9 @@ def provider_choice(args):
         if unused:
             print('worker_launch: %s; the balance decides' % unused, file=sys.stderr)
         args.providers, args.provider_why = providers, why
+        # The words that pinned it stand beside it, so that a reader can judge whether they were an order.
+        args.provider_words = (getattr(args, 'his_words', '') or '; '.join(raw for raw, _ in quoted_orders(args.brief or ''))
+                               ) if why == HIS_WORDS else None
     return args.providers
 
 
@@ -930,7 +938,7 @@ def remember_launch(args, provider, run):
                    parent=args.parent or os.environ.get('HC_TERMINAL_ID'), cwd=args.cwd,
                    on=args.on, provider=provider, brief=args.brief, boundary=getattr(args, 'boundary', None),
                    profile=(native.get('labels') or {}).get('profile'),
-                  provider_why=getattr(args, 'provider_why', None),
+                  provider_why=getattr(args, 'provider_why', None), provider_words=getattr(args, 'provider_words', None),
                    project_cwd=getattr(args, 'project_cwd', args.cwd),
                    queue_constraints=getattr(args, 'queue_constraints', None),
                    needs=platform_need(args), placement_reason=getattr(args, 'reason', None),
