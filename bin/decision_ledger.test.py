@@ -284,7 +284,8 @@ def order_survives_timeouts(env: dict, dl) -> None:
     stub({"decision-extract:automerge": decision("merge", said, target="2043", condition="now"),
           "decision-bind": "timeout"})
     hook(env, {"hook_event_name": "SessionStart", "session_id": "s1"})
-    check(any(d.get("pr") == "2043" and d["action"] == "merge" and d["quote"] == said
+    # Since 29 Dec 2026 a number outside the merge question binds nothing: the order is kept in his words and asked back.
+    check(any(not d.get("pr") and d["action"] == "merge" and d["quote"] == said and d["target_text"] == said
               for d in dl.replay(PROJECT).values()), "#2043: the retried extraction did not log the merge order")
     stub({"decision-extract": "timeout", "decision-bind": "timeout"})
     # Repeated extraction failure is bookkeeping. The original session gets one quiet next-prompt notice.
@@ -2546,26 +2547,27 @@ def grounded_binding_and_withdrawal_cases(dl):
 
     for words, previous, choices, expected in (
             ("merge the banner label PR when green", "", candidates, "731"),
-            ("merge it after checks pass", "PR #731 is ready.", candidates, "731"),
-            ("yes merge it and deploy", "PR #731 is ready.",
+            ("merge it after checks pass", "Merge #731 now?", candidates, "731"),
+            ("yes merge it and deploy", "Merge #731 now?",
              [candidates[0], {**candidates[1], "title": "And deploy"}], "731"),
-            ("merge it to main", "PR #731 is ready.", candidates, "731"),
-            ("merge this and deploy", "PR #731 is ready.", candidates, "731"),
-            ("merge that to main", "PR #731 is ready.", candidates, "731"),
+            ("merge it to main", "Merge #731 now?", candidates, "731"),
+            ("merge this and deploy", "Merge #731 now?", candidates, "731"),
+            ("merge that to main", "Merge #731 now?", candidates, "731"),
             ("ok, merge that banner label PR first", "PR #732 is ready.", candidates, ""),
             ("merge this banner label fix", "", candidates, "731"),
-            ("merge this one", "PR #731 is ready.", candidates, "731"),
+            ("merge this one", "Merge #731 now?", candidates, "731"),
             ("merge the banner label PR", "PR #732 is ready.", candidates, ""),
-            ("merge it after checks pass", "https://github.com/example/tooling/pull/731", candidates, "731"),
-            ("merge it after checks pass", "https://github.com/elsewhere/tooling/pull/731", candidates, ""),
+            ("merge it after checks pass", "Merge https://github.com/example/tooling/pull/731 now?", candidates, "731"),
+            ("merge it after checks pass", "Merge https://github.com/elsewhere/tooling/pull/731 now?", candidates, ""),
+            ("merge it after checks pass", "PR #731 is ready.", candidates, ""),  # only mentioned
             ("merge all the housekeeping PRs", "PR #731 is ready.", candidates, ""),
             ("merge the banner label PR", "", [candidates[0], {**candidates[1],"title":"Banner label spacing"}], ""),
             ("merge the banner label PR", "", [{**candidates[0],"title":"DO NOT MERGE: Banner label"}], ""),
             ("merge it after checks pass", "PR #731 and PR #732 are ready.", candidates, ""),
             ("ok when you are done auto merge", "", candidates, ""),  # his words of 28 Nov 2026: no PR, no guess
-            ("ok when you are done auto merge", "PR #731 is ready.", candidates, "731"),
+            ("ok when you are done auto merge", "Merge #731 now?", candidates, "731"),
             ("no not 731, the one you are working on now", "PR #731 is ready.", candidates, ""),
-            ("ok so do that ie automerge", "PR #731 is ready.", candidates, "731"),
+            ("ok so do that ie automerge", "Merge #731 now?", candidates, "731"),
             ("merge it after checks pass", "PR #731. " + "details " * 300 + "PR #732 is ready.", candidates, "")):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -2622,7 +2624,7 @@ def grounded_binding_and_withdrawal_cases(dl):
             check(draft.call_args.args[-1] is True and delivered.call_args.args[1]["action"] == "hold",
                   "the fixture hold did not reach the worker and draft the PR")
             told.reset_mock()
-            row = capture(root, "yes merge it", "PR #731 is ready.")
+            row = capture(root, "yes merge it", "Merge #731 now?")
             dl.sync(root)
             check(draft.call_args.args[-1] is False, "a parent-only reply did not ready its held draft")
             check(delivered.call_args.args[1]["action"] == "release" and not told.called,
@@ -2691,7 +2693,7 @@ def grounded_binding_and_withdrawal_cases(dl):
         with stack:
             dl.sync(root)
             told.reset_mock()
-            capture(root, "yes merge it", "PR #731 is ready.")
+            capture(root, "yes merge it", "Merge #731 now?")
             dl.append(root, dict(t="cancel", id="false-731", reason="bound from a relayed text"))
             dl.sync(root)
             dl.sync(root)
@@ -2708,6 +2710,66 @@ def grounded_binding_and_withdrawal_cases(dl):
             check(not told.called and not delivered.called,"a never-told order produced a withdrawal")
 
 
+def test_it_with_no_pr_binds_only_to_the_one_merge_just_asked(dl):
+    """29 Dec 2026 03:48: a dictated message about another subject held "feel free to merge it in the boat when it is ready"
+    ("the bot"), named no pull request, and was logged as a merge of the one number the agent's last reply mentioned."""
+    from unittest.mock import patch
+    import monitoring_only
+    prs = [dict(number=n, title="Banner label " + n, branch="feature/banner-" + n, head="a" * 40) for n in ("731", "732")]
+    words = "feel free to merge it in the boat when it is ready"
+    status = ("PR status: #731 banner labels is green and waits. Run 9120 and 732 are still in CI. "
+              "The docs site still needs its key.")
+    ask = "Checks are green.\n\n**Merge #731 now?**"
+
+    def logged(text, reply, legacy=False):
+        verdict = {"data": {"decisions": [dict(action="merge", target="731", target_text="", quote=text,
+                                                condition="when_ready", exclude=[])]}}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(dl, "_extract", return_value=(verdict, False)), \
+                patch.object(dl, "not_his", return_value=""), patch.object(monitoring_only, "origin_slug", return_value="example/tooling"):
+            root = Path(tmp)
+            if legacy:  # a row stored before this rule, with the reply it was typed under
+                dl.append(root, dict(t="decision", id="legacy-it", action="merge", target="", target_text="", quote=text,
+                                     condition="now", session="fixture", previous_assistant=reply))
+            else:
+                dl.record(root, {"session_id": "fixture", "prompt": text, "prior_reply": reply[-1500:], "binding_reply": reply},
+                          prs=prs, captured=True)
+            dl.bind(root, prs)
+            state = dl.replay(root)
+            rows = [d for d in state.values() if d["action"] == "merge"]
+            check(len(rows) == 1, f"{text!r} under {reply[:30]!r} gave {len(rows)} merge rows")
+            check(not dl.lapsed_rows(state, "another-session"), "a chat he did not type in was told to ask, using up the one showing")
+            return (rows[0] if rows else {"pr": None, "target_text": ""}), [line for _, line in dl.lapsed_rows(state, "fixture")]
+
+    with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, AGENT_ORCHESTRATOR_LOG=str(Path(tmp) / "log.jsonl")):
+        logged(words, status)
+        logged("yes", ask)
+        seen = [json.loads(line) for line in (Path(tmp) / "log.jsonl").read_text().splitlines()]
+        seen = [(row["bound"], row["guessed"]) for row in seen if row["t"] == "unnamed-merge-order"]
+        check(seen == [(0, 0), (1, 0)], f"real use has no row to read the rule by: {seen}")
+    row, told = logged(words, status)
+    check(row["pr"] == "", f"the dictated words were bound to a number of the reply: {row['pr']}")
+    check("boat" in row["target_text"], f"what he named was not kept in his words: {row['target_text']!r}")
+    check(len(told) == 1 and words in told[0] and '"Merge #N now?"' in told[0], f"nobody was told to ask him which one: {told}")
+    for text, reply, want in (
+            (words, ask, ""),                                   # he names another subject, even under the question
+            ("yes merge it, I mean the search thing", ask, ""), ("when ready merge it in the boat", ask, ""),
+            ("merge it and close the old one", ask, ""),
+            ("merge it", ask, "731"), ("yes", ask, "731"), ("yes merge it when the checks are green", ask, "731"),
+            ("merge it", "Shall I merge [the banner fix](https://github.com/example/tooling/pull/731)?", "731"),
+            ("merge it", "PR status: #732 waits for CI. **Your call:** should I merge #731?", "731"),
+            ("merge it", "Merge #731 now? Or shall I merge #732?", ""),
+            ("merge it", "Shall I merge it after #732?", ""),
+            ("merge it", "Merge #731 or #732 now?", ""),
+            ("merge it", "PR status: #731 is green and waits for you.", ""),
+            ("merge it", "#731 is green. Merge it now?", ""),
+            ("merge it", "Why was #731 not merged yesterday?", ""),
+            ("merge #731", status, "731")):
+        got = logged(text, reply)[0]["pr"]
+        check(got == want, f"{text!r} under {reply!r} bound {got!r}, not {want!r}")
+    check(logged("merge it", status, legacy=True)[0]["pr"] == "", "the later bind turned a stored order into a guess")
+    check(logged("merge it", ask, legacy=True)[0]["pr"] == "731", "the later bind lost the merge that was asked")
+
+
 def test_his_verb_is_never_the_name_of_the_work(dl):
     """25 Dec 2026: "merge and deploy if smaller screens ..." took a bot's later PR, because its title held the word deploy."""
     order, goal = "merge and deploy if smaller screens can access the buttons and monitor it", "prioritise this deploy to completion"
@@ -2716,7 +2778,9 @@ def test_his_verb_is_never_the_name_of_the_work(dl):
     done = dict(number="13", title="Search completion in production", branch="fix/search", head="c")
     for quote in (order, goal, "merge and release to production", "deploy it to live"):
         check(dl.binding_words(quote) == [] and dl.binding_target(quote, [late, done]) == "", f"a verb or its goal named a PR: {quote}")
-        check(dl.binding_target(quote, [late, named, done], "Ready: #11 fits small phones.") == "11", f"the one PR he answered was lost: {quote}")
+        check(dl.binding_target(quote, [late, named, done], "Ready: #11 fits small phones.") == "", f"a PR only mentioned took his order: {quote}")
+        if quote not in (order, goal):  # those say more than the order, so he is asked
+            check(dl.binding_target(quote, [late, named, done], "Merge #11 now?") == "11", f"the one PR he answered was lost: {quote}")
     check(dl.binding_target("merge the welcome screen", [late, named, done]) == "11", "a real description no longer names its PR")
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -2863,7 +2927,7 @@ def main() -> int:
     # 6. executed after the merge runs
     prs((B, "Banner label controls", "feature/banner-label"))
     stub({"decision-extract:merge it": decision("merge", "merge it", target=B, condition="now")})
-    check(f"#{B}" in replied(env, "yes merge it", f"PR #{B} is ready. Merge it?"), "a new bound merge was not delivered quietly")
+    check(f"#{B}" in replied(env, "yes merge it", f"PR #{B} is ready. Merge #{B} now?"), "a new bound merge was not delivered quietly")
     check(not prompt(env,"ok go"), "an unchanged merge reminder repeated on the next prompt")
     other = hook(env, {"hook_event_name": "UserPromptSubmit", "prompt": "ok im stepping away so ensure all gets done "
                        "and ready for me to do the final human review tomorrow", "session_id": "s2"})
@@ -3047,6 +3111,7 @@ def main() -> int:
     test_a_merge_made_in_another_clone_is_closed_from_home(dl)
     test_a_failed_closure_never_reaches_the_merge(dl)
     test_his_verb_is_never_the_name_of_the_work(dl)
+    test_it_with_no_pr_binds_only_to_the_one_merge_just_asked(dl)
     standing_cases(dl)
     standing_relay_cases(dl)
     print(f"decision_ledger: {'FAIL (%d failures)' % len(FAILURES) if FAILURES else 'PASS (0 failures)'}")

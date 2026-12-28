@@ -1098,17 +1098,22 @@ def order_metrics(states: list, since: float) -> dict:
 
 
 def for_work(d: dict) -> bool:
-    return d.get("condition") == "when_done" and bool(d.get("target_text"))
+    # His whole sentence kept as the target (an order that named nothing) describes no work.
+    return d.get("condition") == "when_done" and d.get("target_text") not in (None, "", d.get("quote"))
 
 
-def lapsed_rows(state: dict) -> list:
-    """Once-shown clarification/lapse notices use the existing journal marker and quiet context path."""
+def lapsed_rows(state: dict, session: str = "") -> list:
+    """Once-shown clarification/lapse notices use the existing journal marker and quiet context path. Given a session,
+    the question about an unbound order goes to the one he typed it in: another would use up its one showing."""
     out, clock = [], _instant(now())
     for d in state.values():
         if d.get("status") == "pending" and d.get("action") == "merge" and not d.get("pr") and not d.get("lapse_shown"):
-            question = "Which PRs?" if plural_order(d.get("quote", "")) else "Which PR?"
-            out.append((d, f'Unbound merge order: "{d.get("quote", "")[:200]}". {question} Ask Simon to reply '
-                           '"merge #N" (name each PR for several); merge nothing on a guessed target.'))
+            if session and d.get("session") and d["session"] != session:
+                continue
+            question = ('Which PRs? Ask Simon to reply "merge #N", naming each PR' if plural_order(d.get("quote", "")) else
+                        'Which PR? In your next reply ask Simon that, with your best guess as the question "Merge #N now?" '
+                        'about one PR; his "yes" or "merge #N" then binds it')
+            out.append((d, f'Unbound merge order: "{d.get("quote", "")[:200]}". {question}; merge nothing on a guessed target.'))
             continue
         asked = _instant(str(d.get("asked_at") or d.get("ts") or ""))
         if d.get("cancel_reason") != LAPSED or d.get("lapse_shown") or not asked or (clock - asked).days >= 14:
@@ -3475,26 +3480,68 @@ def plural_order(quote):
                           r"(?:all|both|every|each|these|those|them)\b", quote, re.I))
 
 
+# "Merge it" names nothing. 29 Dec 2026: a message about another subject held "merge it in the boat when it is ready"
+# ("the bot"), and the one number the agent's last reply happened to mention became a merge order. Such a line now takes a
+# number from that reply only when the reply asks him for that very merge and the line speaks of nothing else.
+MERGE_ASK = re.compile(r"(?:^|[:,;]\s*|\b(?:and|so|or)\s+)(?:(?:shall|should|can|may) (?:i|we) |(?:do you )?want me to "
+                       r"|ok(?:ay)? (?:for me )?to |good to )?merge\b", re.I)
+OTHER_ACT = re.compile(r"\b(?:close|revert|after|before|instead)\b", re.I)  # the number may belong to that, not to the merge
+ORDER_EXTRA = frozenset("pr pull request change fix feature one deploy ship land release approve approved let's let feel free with up ie live prod production staging completion".split())
+
+
+def plain_order(quote):
+    """Is his line only the order, an ordinary condition and who to tell? A thing it names ("the bot") is no plain word."""
+    typed = _typed()
+    text = re.sub(typed.ATTACHMENT_TAG, " ", str(quote).translate(typed.APOSTROPHES))
+    text = TELL_ME.sub(" ", text)
+    return set(re.findall(r"[a-z']+|\d+", text.lower())) <= PLAIN_WORDS | typed.ASSENT | typed.BAR_WORDS | ORDER_EXTRA
+
+
+def asked_merge_of(reply, root=None):
+    """The one pull request the reply asks him to merge in a question ("Merge #12 now?"), else ""."""
+    links = []
+
+    def numbered_link(match):
+        links.append(match)
+        return f" #{match['pr']} "
+    link = r"https?://[^\s<>()]+/pull/(?P<pr>[1-9]\d*)[^\s<>()]*"
+    text = str(reply).translate(_typed().APOSTROPHES)
+    asks, numbers = [], set()
+    for sentence in re.split(r"(?<=[.?!])[\s*_\"')]+|\n", text):
+        if not sentence.rstrip(" *_`\"')").endswith("?"):
+            continue
+        links.clear()
+        flat = re.sub(rf"\[([^\]\n]*)\]\({link}\)", lambda m: m[1] + numbered_link(m), sentence)
+        flat = re.sub(r"[*_`]+|^[\s>-]+", "", re.sub(link, numbered_link, flat)).strip()  # links first: "_" is in names
+        if not MERGE_ASK.search(flat):
+            continue
+        if links:
+            import monitoring_only
+            repo = monitoring_only.origin_slug(root) if root is not None else ""
+            if not repo or any(_repo(found[0].rstrip(").,?")).lower() != repo.lower() for found in links):
+                return ""
+        if OTHER_ACT.search(flat):
+            return ""
+        asks.append(flat)
+        numbers |= {next(filter(None, found.groups())) for found in PR_REF.finditer(flat)}
+    return numbers.pop() if asks and len(numbers) == 1 else ""
+
+
 def binding_target(quote, candidates, previous_assistant="", root=None):
     """Exactly one code-grounded open PR, or none. Model choices and target_text are not evidence."""
     if orders_nothing(quote) or plural_order(quote):
         return ""
     previous_assistant = previous_assistant if isinstance(previous_assistant, str) else ""
     words = binding_words(quote)
-    named = set(_HOLD_PR.findall(previous_assistant))
     if words:
+        named = set(_HOLD_PR.findall(previous_assistant))
         matches = [c for c in candidates if set(words) <= set(re.findall(r"[a-z0-9]+",
                    (str(c.get("title") or "") + " " + str(c.get("branch") or "")).casefold()))]
         if len(named) == 1 and len(matches) == 1 and str(matches[0]["number"]) not in named:
             return ""  # A real description and the one answered PR disagree; do not pick either.
     else:
-        links = re.findall(r"https?://[^\s<>()]+/pull/[1-9]\d*", previous_assistant)
-        if links:
-            import monitoring_only
-            repo = monitoring_only.origin_slug(root) if root is not None else ""
-            if not repo or any(_repo(link).lower() != repo.lower() for link in links):
-                return ""
-        matches = [c for c in candidates if str(c["number"]) in named] if len(named) == 1 else []
+        asked = asked_merge_of(previous_assistant, root) if plain_order(quote) else ""
+        matches = [c for c in candidates if str(c["number"]) == asked]
     if len(matches) == 1 and re.search(r"(?<!\d)" + str(matches[0]["number"]) + r"(?!\d)", quote):
         return ""  # a number in his quote that is no order for it ("no not 12, the other one") is never its target
     if len(matches) != 1 or _typed().holds(str(matches[0].get("title") or ""), str(matches[0]["number"])):
@@ -3534,7 +3581,13 @@ def _log_extracted(root: Path, session: str, prompt: str, got: dict, prs: list, 
                 target = binding_target(quote, prs, previous_assistant, root)
             if target in {str(value) for value in (item.get("exclude") or [])}:
                 target = ""
-            description = " ".join(binding_words(quote))[:300]
+            if item["action"] == "merge" and not named:
+                with contextlib.suppress(Exception):  # read in real use: a line with no name takes only an asked number
+                    import orchestrator_log
+                    orchestrator_log.signal("unnamed-merge-order", bound=int(bool(target)), guessed=int(
+                        bool(target) and not binding_words(quote) and target != asked_merge_of(previous_assistant, root)))
+            # Unbound and undescribed: his own words are the target, kept for the question back to him.
+            description = (" ".join(binding_words(quote)) or ("" if target else quote))[:300]
         condition = {"condition": str(item.get("condition") or "now")[:80]}
         if item["action"] in ("merge", "approve"):  # his whole sentence: the model's quote may leave the condition out
             sentence = next((s for s in map(str.strip, _typed().SENTENCE_SPLIT_RE.split(prompt)) if quote.lower() in " ".join(s.split()).lower()), quote)
@@ -3558,7 +3611,7 @@ def _log_extracted(root: Path, session: str, prompt: str, got: dict, prs: list, 
 
 
 def bind(root: Path, candidates: list) -> None:
-    """Only his quoted description or saved single-PR answered message can select one open PR."""
+    """Only his quoted description, or the one merge the answered message asked for, can select an open PR."""
     for d in replay(root).values():
         if d["status"] != "pending" or d["action"] != "merge" or d["pr"] or orders_nothing(d.get("quote", "")):
             continue
@@ -4063,7 +4116,7 @@ def main(argv: list) -> int:
                     if entry.get("kind") != "native-veto":
                         label = "Standing merge orders" if entry.get("action") == "merge" else "Standing orders updated"
                         rows.append((f"policy:{entry['id']}:{entry.get('event_id','')}", f"{label}: {entry['quote']}"))
-                ended = lapsed_rows(state)
+                ended = lapsed_rows(state, sid)
                 rows.extend((f"lapsed:{d['id']}", line) for d, line in ended)
                 refused = unproven_rows(signed_rows(root, ("unproven", "unproven-shown")))
                 rows.extend((f"unproven:{e['id']}", line) for e, line in refused)

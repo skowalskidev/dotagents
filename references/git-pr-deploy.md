@@ -430,9 +430,12 @@ Simon's words, 2026-12-08: "wait i didn't tell you to merge them all".
 ### Relayed merge orders: a verified token, never quoted text
 
 DO bind an unnamed merge only when code finds one open PR from the describing words in his own quote,
-or the saved message he answered names exactly one PR by number or link. A model paraphrase or its
-chosen number supplies no scope. Plural, conflicting, non-unique or do-not-merge titles stay unbound;
-use the existing once-shown question with the reply `merge #N` (name each PR for several).
+or, for a line that is only the order ("merge it", "yes"), the saved message he answered asks to merge
+exactly one PR in a question ("Merge #N now?"). A number only mentioned, two asked, or a line naming
+something else ("the bot") binds nothing. A model paraphrase or its chosen number supplies no scope.
+Plural, conflicting, non-unique or do-not-merge titles stay unbound.
+DO answer an unbound order, in the next reply of the session he typed it in, with your best guess as
+one question, "Merge #N now?" (several PRs: ask for `merge #N` naming each).
 DO keep descriptive/reply-bound authority in the parent session. Only his own words naming the PR
 may produce a finite worker merge token or instruction; existing carried-head and standing proofs
 keep their own checks. Existing bound journal rows remain readable, without migration.
