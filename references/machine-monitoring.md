@@ -128,10 +128,15 @@ Its `timers` check is red when the hourly cleanup timer of that machine is enabl
 Every machine runs it once an hour by itself: the supervisor's pass (`bin/supervisor.py`, `watch_pass`) starts it in the background,
 on a server from the hourly tick that is there already. No timer of its own.
 The tick moves into a systemd scope of its own first, since the timer's unit ends every process it leaves behind. The home
-machine reads the time of the last check on each server (`far`); none, or one older than 3 hours, is red by the server's name.
+machine reads the last check of each server (`far`); none, or one older than 3 hours, is red by the server's name. A server
+whose own config folder has no database can't hand its faults over: the home machine puts them into the queue and the open work
+in that server's name. `file-rows` is red while a profile's queue, promises, lists and notes stand only in files of a machine
+where that profile's record is in its database already.
 
 What still stands goes into one queue for all machines, `bin/config_repair.py` (`task` rows of area `config-repair`, one row per fault):
 1. It only watches until a whole day has passed and it wrote down three different faults, 7 days at most. After that `work` starts one agent on the oldest fault, at home, for at most 5% of the week's limit.
+   The config's own login pays first. With `"configRepairLogins": ["<profile>"]` in `identity.local.json` that profile's login pays while
+   the own one is at its stop or its share: each has its own 5%, and a fault that names another profile's work never goes to it.
 2. The agent finds the cause first, repairs it on a branch `config-update/repair-*` with its test, adds the fault to
    `contracts/past_faults.json` and stops. The nightly run or the next config session lands it under the usual checks.
 3. After 2 tries the fault stands as an open row with its reason. After two harmful changes in 7 days nothing starts until somebody looked.

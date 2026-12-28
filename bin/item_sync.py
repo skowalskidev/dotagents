@@ -181,9 +181,10 @@ class AskList:
 
 
 class Note:
-    """Each `.context/*.md` of the shared folders of a personal profile. The notes of a work repository stay where they are."""
+    """Each `.context/*.md` of the shared folders. A folder's profile says whose database a note goes to (`why_not`), so a work note goes to
+    the work database and to no other. A folder without a profile sends nothing."""
     def folders(self):
-        return [r for r in records.shared() if boundaries.profiles().get(boundaries.folder_profile(r), {}).get("class") == "personal"]
+        return [r for r in records.shared() if boundaries.folder_profile(r) in boundaries.profiles()]
 
     def read(self):
         out = {}
@@ -427,21 +428,39 @@ def put(profile, login, store, items):
 
 # ------------------------------------------------------------------ the commands
 def check(profile):
-    """{store: (the same, differ, only here, only there, stay here)} of this machine's items."""
+    """{store: (the same, differ, only here, only there, stay here)} of this machine's items. What is not the same is read once more: a
+    row that changed between the two readings was counted as a difference (28 Dec 2026)."""
     login, here, out = db.login_for(profile, "hook"), records.me(), {}
     for store in STORES:
-        there = {row["key"]: row["body"] for row in after(profile, login, store, 0) if row["home"] == here and not row["gone"]}
-        mine, stay = {}, 0
-        for key, body in (FILES[store].read() or {}).items():
-            if why_not(store, key, body, profile):
-                stay += 1
-                there.pop(key, None)  # its older version went out before it named somebody else's work
-            else:
-                mine[key] = body
+        mine, there, stay = _sides(profile, login, here, store)
+        odd = {k for k in mine.keys() | there.keys() if mine.get(k) != there.get(k)}
+        if odd:
+            mine, there, stay = _sides(profile, login, here, store)
+            odd &= {k for k in mine.keys() | there.keys() if mine.get(k) != there.get(k)}
         both = mine.keys() & there.keys()
-        same = sum(mine[k] == there[k] for k in both)
-        out[store] = same, len(both) - same, len(mine.keys() - both), len(there.keys() - both), stay
+        out[store] = len(both - odd), len(both & odd), len(odd - there.keys()), len(odd - mine.keys()), stay
     return out
+
+
+def _sides(profile, login, here, store):
+    """(what this machine's file holds for the profile, what the database holds of this machine, how many stay in the file)."""
+    there = {row["key"]: row["body"] for row in after(profile, login, store, 0) if row["home"] == here and not row["gone"]}
+    mine, stay = {}, 0
+    for key, body in (FILES[store].read() or {}).items():
+        if why_not(store, key, body, profile):
+            stay += 1
+            there.pop(key, None)  # its older version went out before it named somebody else's work
+        else:
+            mine[key] = body
+    return mine, there, stay
+
+
+def left_behind():
+    """{profile: how many rows stand only in files of this machine} where a folder's record of that profile is in the database and its queue,
+    promises, lists and notes were never switched on. Two servers stood like that for a day and nothing said so (28 Dec 2026)."""
+    names = {boundaries.folder_profile(folder) for folder in records.shared()} - {None, "", *on_for()}
+    rows = [(store, key, body) for store in STORES for key, body in (FILES[store].read() or {}).items()] if names else []
+    return {name: n for name in sorted(names) if (n := sum(not why_not(store, key, body, name) for store, key, body in rows))}
 
 
 def change(profile, item, fields):

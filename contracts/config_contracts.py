@@ -381,6 +381,7 @@ CONTRACTS: dict[str, dict] = {
             "An empty, broken, late or failed answer of any check is unknown: it is shown with its reason, clears nothing, adds nothing and sends no count (bin/config_checks.test.py Readers, Runs, Counts).",
             "A memory of the config's own login that is only true tonight or for one task is named, and each version of a file is judged one time (test_a_memory_that_is_only_true_tonight_is_named_and_judged_once).",
             "A step of the last nightly database round that failed, or said so itself, is red by its name; so is a round that is missing or older than 36 h; chats that wait for their night are red only past the set limits (test_a_nightly_database_round_that_is_old_or_missing_is_no_good_one).",
+            "The faults of a server whose config folder has no database reach the queue and the open work through the home machine, in that server's name (test_the_home_machine_brings_in_the_faults_of_one_that_has_no_database).",
             "It installs no timer; the one model call it may make is that judgement; what stands goes to `bin/config_repair.py`: the readings and the repairs it can start are pinned in a test, and a run with writes to the home folder and the repo forbidden by macOS still ends with exit 0 (ListedCommands).",
             "A known repair runs when the fault stands in a second reading, at most once in 6 h, and its check is read again; what still stands opens one row of open work, and the first good reading closes it (Acts).",
             "A wish that is live and whose landing nothing starts by itself is named (test_a_live_wish_that_nothing_starts_is_named).",
@@ -425,6 +426,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "One row per fault, however often the check finds it; a fault that is gone closes its row (bin/config_repair.test.py).",
             "A repair stops after 2 tries and stands as an open row with its reason; the queue stops at 5% of the week's limit, and it only watches until a day has passed and three different faults were written down, seven days at most.",
+            "A login pays only when the overlay names it, up to its own 5%, and one that is not the config's own gets no fault that names another profile's work (test_the_second_login_pays_for_itself_and_gets_no_fault_of_another_profile).",
             "The agent leaves a branch `config-update/repair-*`. It never lands, and the nightly run lands it under its own checks.",
             "A trial names its question, measure, days and cases before it starts; worse, or no better at its end, is taken back.",
             "A trial starts only with readings of its measure from before, ends early only when every reading lies on one side of all earlier ones, and a part that nobody used goes.",

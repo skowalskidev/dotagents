@@ -135,6 +135,33 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
             gone = {r["key"]: r["gone"] for r in items.after("personal", login, "queue", 0) if r["home"] == mine}
             self.assertEqual(gone, {"a": False, "b": True})
 
+    def test_a_note_goes_to_the_profile_of_its_folder_only(self):
+        with self.on("one") as home, mock.patch.object(records, "shared", return_value=[str((home / n).resolve()) for n in ("mine", "theirs")]):
+            for name, text in (("mine", "step 1"), ("theirs", "step 2")):
+                (home / name / ".context/plan.md").write_text(text)
+            (home / "theirs/.context/secret.md").write_text("password: hunter2x")
+            (home / "theirs/.context/both.md").write_text("like me/mine, for me@example.com")
+            self.assertEqual(items.sort()["note"], {"personal": 1, "acme": 1, "key": 1, "unclear": 1})
+            why = {k: (items.why_not("note", k, b, "acme"), items.why_not("note", k, b, "personal")) for k, b in items.FILES["note"].read().items()}
+            self.assertEqual([k for k, (work, _) in why.items() if not work], ["acme-inc/shop/plan.md"], "a work note goes to the work database, its secret and a mixed one stay")
+            self.assertEqual([k for k, (_, own) in why.items() if not own], ["me/mine/plan.md"], "and no work note to the personal one")
+
+    def test_a_row_that_changes_between_the_two_readings_is_no_difference(self):
+        with self.on("one") as home:
+            path, real, late = home / "parked.json", items.after, []
+            path.write_text(json.dumps([self.row(home, "a")]))
+            items.run("personal", ("queue",))
+
+            def then_changed(*args):
+                yield from real(*args)
+                if args[2] == "queue" and not late:
+                    late.append(path.write_text(json.dumps([self.row(home, "a", priority="high")])))
+                    items.run("personal", ("queue",))
+            with mock.patch.object(items, "after", then_changed):
+                self.assertEqual(items.check("personal")["queue"], (1, 0, 0, 0, 0))
+            path.write_text(json.dumps([self.row(home, "a", priority="low")]))
+            self.assertEqual(items.check("personal")["queue"], (0, 1, 0, 0, 0), "a real difference is still counted")
+
     def test_a_missing_broken_or_suddenly_empty_file_says_nothing(self):
         with self.on("one") as home:
             path = home / "parked.json"

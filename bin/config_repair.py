@@ -12,7 +12,9 @@ The queue is `task` rows of area `config-repair` in the config database (title =
 has a known safe repair, and only what still stands reaches this queue. A model starts for one fault at a time, on the home machine, when
   1. the watching is over: a whole day, and three different faults written down that it would have started on; seven days at most
      (state/config-repair/begun). Waiting rests on cases seen, not on days alone (sources: the line `mainstream` below),
-  2. no meter of this login is at its stop, and the repairs of the last 7 days used under 5 % of a week together,
+  2. a login may pay: its meter is not at its stop, and the repairs of the last 7 days used under 5 % of its week. The config's own login comes
+     first, then the profiles in `configRepairLogins` of identity.local.json; each is counted for itself, and one that is not the config's
+     own never gets a fault that names another profile's work,
   3. the fault was not tried twice. Two tries that failed give it to the config lead.
 It lands nothing: a repair in files is a finished branch, which the nightly run or the next session lands through its own checks
 (bin/nightly_landing.py). It never touches approvals, money, access, production, its own limits or running work, and posts nowhere.
@@ -204,21 +206,46 @@ Write {result} as JSON and stop: {{"status": "repaired" | "branch ready" | "not 
 """
 
 
-def used_room(days=7):
-    """Percent of a week that the repairs of these days used, at most: another session's use in the same minutes counts too."""
-    return sum(max(0.0, r.get("room", 0.0)) for r in runs(days) if r.get("what") == "try")
-
-
-def meter():
-    """(why it is at its stop or cannot be read, percent of the week used)."""
+def logins():
+    """[(profile, folder of its Claude login)] that may pay for a repair, the config's own first."""
+    import boundaries
     import nightly_learning as night
+    own, known = night.own_login(), boundaries.profiles()
+    also = [name for name in boundaries.identity().get("configRepairLogins") or [] if name in known and name != own[0]]
+    return [own, *((name, boundaries.login_home(name, "claude")) for name in also)]
+
+
+def used_room(days=7, login=""):
+    """Percent of this login's week that the repairs of these days used, at most: another session's use in the same minutes counts too.
+    A try that names no login was paid by the config's own."""
+    own = logins()[0][0]
+    return sum(max(0.0, r.get("room", 0.0)) for r in runs(days) if r.get("what") == "try" and (r.get("login") or own) == (login or own))
+
+
+def meter(folder=None):
+    """(why it is at its stop or cannot be read, percent of the week used)."""
     import quota_resume as quota
-    windows = quota.claude_windows(night.own_login()[1])  # the login the repair agent starts on
+    windows = quota.claude_windows(logins()[0][1] if folder is None else folder)  # the login the repair agent starts on
     stop = quota.soft_stop("claude", windows)
     week = (windows.get("seven_day") or {}).get("pct")
     if stop:
         return f"{stop[0]} is at {stop[1]:.0f} %", week
     return ("" if week is not None else "the meter cannot be read"), week
+
+
+def payer(text=""):
+    """((profile, folder) of the login that pays for this fault, ""), or (None, why none does)."""
+    import boundaries
+    said = []
+    for place, (name, folder) in enumerate(logins()):
+        if place and text and boundaries.names_other(text, name):
+            said.append(f"{name}: the fault names another profile's work")
+            continue
+        why = meter(folder)[0] or (f"the repairs of 7 days used {used_room(login=name):.1f} % of a week" if used_room(login=name) >= WEEK_ROOM else "")
+        if not why:
+            return (name, folder), ""
+        said.append(f"{name}: {why}" if name else why)
+    return None, "; ".join(said)
 
 
 def would_start():
@@ -235,21 +262,18 @@ def may_start():
     if not begun:
         begun = now()
         write("begun", begun)
-    why, _ = meter()
-    if why:
-        return why
-    if used_room() >= WEEK_ROOM:
-        return f"the repairs of 7 days used {used_room():.1f} % of a week"
+    if not payer()[0]:
+        return payer()[1]
     seen = len(would_start())
     if now() < begun + (WATCH_LEAST_D if seen >= WATCH_FAULTS else WATCH_D) * DAY:
         return f"watching: {seen} of {WATCH_FAULTS} different faults seen, a day at least and until {time.strftime('%d %b', time.localtime(begun + WATCH_D * DAY))} at most"
     return ""
 
 
-def start_agent(prompt, folder):
+def start_agent(prompt, folder, login=None):
     import nightly_learning as night
     with (folder / "agent.log").open("w") as out:
-        proc = subprocess.Popen(night.agent_command(prompt), cwd=str(BIN.parent), env=night.agent_env(), stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+        proc = subprocess.Popen(night.agent_command(prompt), cwd=str(BIN.parent), env=night.agent_env(login), stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
         try:
             return proc.wait(timeout=RUN_S)
         except subprocess.TimeoutExpired:
@@ -271,13 +295,18 @@ def work(dry=False, start=start_agent):
     if not waiting:
         return "no fault waits"
     why = may_start()
+    pays = {r["id"]: payer(f"{r['title']} {r['body']}") for r in waiting} if not why else {}
+    if pays and not any(who for who, _ in pays.values()):
+        why = next(iter(pays.values()))[1]
+    waiting = [r for r in waiting if why or pays[r["id"]][0]]
     first = min(waiting, key=lambda r: (why.startswith("watching") and r["title"] in would_start(), r["priority"], r["created_at"]))
     if why or dry:
         if why.startswith("watching") and not dry and first["title"] not in would_start():
             log(what="would start", key=first["title"])
         return f"{len(waiting)} faults wait, first {first['title']}: {why or 'may start'}"
     import config_rooms
-    code, got = config_rooms.take("claude", area=AREA, lease="1 hour", cwd=str(BIN.parent))
+    login, home = pays[first["id"]][0]
+    code, got = config_rooms.take("claude", area=AREA, lease="1 hour", cwd=str(BIN.parent), ident=first["id"], home=home)
     if code:
         return f"{len(waiting)} faults wait: {got.get('why') or got}"
     task = got["task"]
@@ -285,13 +314,15 @@ def work(dry=False, start=start_agent):
     folder.mkdir(parents=True, mode=0o700)
     prompt, result = folder / "prompt.md", folder / "result.json"
     prompt.write_text(PROMPT.format(key=task["title"], hours=age_h(task["created_at"]), attempt=task["attempt"], tries=TRIES, text=task["body"], slug=slug(task["title"])[:40], result=result))
-    before = meter()[1] or 0
-    start(prompt, folder)
+    before = meter(home)[1] or 0
+    start(prompt, folder, home)
     said = {}
     with contextlib.suppress(OSError, ValueError):
         said = json.loads(result.read_text(encoding="utf-8"))
     done = said.get("status") == "repaired"
-    log(what="try", key=task["title"], attempt=task["attempt"], result=said.get("status", "no result"), room=round((meter()[1] or before) - before, 1), cause=str(said.get("cause", ""))[:300])
+    log(what="try", key=task["title"], attempt=task["attempt"], result=said.get("status", "no result"), login=login, room=round((meter(home)[1] or before) - before, 1), cause=str(said.get("cause", ""))[:300])
+    import orchestrator_log
+    orchestrator_log.signal("config-repair-try", unsaid=int(not said))
     if done:
         ask("do", "task_finish", id=task["id"], attempt=str(task["attempt"]), outcome=f"{said.get('cause', '')}; {said.get('shown', '')}"[:600])
     else:
@@ -447,7 +478,8 @@ def numbers():
         import orchestrator_log
         orchestrator_log.signal("server-lesson", kept=len(lessons), left=sum(r["status"] == "open" and age_h(r["created_at"]) > 48 for r in lessons))
     held = brake()
-    return said + f", {used_room():.1f} % of a week used" + (f"; brake: {held}" if held else "")
+    paid = ", ".join(f"{used_room(login=name):.1f} % of a week" + (f" of {name}" if name else "") for name, _ in logins())
+    return said + f", {paid} used" + (f"; brake: {held}" if held else "")
 
 
 def nightly():

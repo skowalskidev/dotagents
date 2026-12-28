@@ -188,6 +188,12 @@ def database(text):
             for line in lines if line.startswith("FAIL  ")]
 
 
+def file_rows():
+    import item_sync
+    return [(name, f"{n} rows of {name} (queue, promises, lists, notes) stand only in files of this machine: item_sync.py on {name}")
+            for name, n in item_sync.left_behind().items()]
+
+
 def logins(text):
     """One message for a whole quarter: it comes 30 days before the first end and names all that end within 90."""
     rows, lost = need(data(text, dict), "logins", "lost")
@@ -359,20 +365,55 @@ FAR_LATE_H = 3  # the check comes once an hour there
 def far_runs(argv=None):
     """{other machine: hours since its last hourly check, None when it has none}. A machine that gives no answer is not in it: the look
     at the machines names that one."""
+    return {name: None if at is None else (now() - at) / 3600 for name, (at, _) in far_reads(argv).items()}
+
+
+FAR = {}  # what this run read, so that two parts of it ask each machine once
+
+
+def far_reads(argv=None):
+    """{other machine: (when its last hourly check ended or None, that check as it stands in its file or {})}."""
     import machine_allocator as ma
+    if FAR and not argv:
+        return FAR
     out = {}
     for m in ma.read_registry()["machines"]:
         if m.get("local") or ma.is_ruled_out(m) or ma.quiet_active(m.get("_quiet_order")):
             continue
         try:
-            got = subprocess.run([*(argv or ma.ssh_argv)(m), "stat -c %Y ~/.agents/state/checks/last.json 2>/dev/null || echo none"],
+            got = subprocess.run([*(argv or ma.ssh_argv)(m), "cd ~/.agents/state/checks 2>/dev/null && stat -c %Y last.json 2>/dev/null && cat last.json || echo none"],
                                  capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
         except (OSError, subprocess.TimeoutExpired):
             continue
-        said = got.stdout.strip()
+        said, _, text = got.stdout.strip().partition("\n")
         if got.returncode == 0 and (said.isdigit() or said == "none"):
-            out[m["name"]] = None if said == "none" else (now() - int(said)) / 3600
+            read = {}
+            with contextlib.suppress(ValueError):
+                read = json.loads(text)
+            out[m["name"]] = (None, {}) if said == "none" else (int(said), read if isinstance(read, dict) else {})
+    if not argv:
+        FAR.update(out)
     return out
+
+
+def bring_in(at):
+    """The faults of a machine that has no config database for its own folder: nobody there can hand them over, and until 28 Dec 2026 they stood
+    in a file no program read. (rows opened, rows closed)."""
+    import boundaries
+    opened = closed = 0
+    mine = boundaries.folder_profile(str(BIN.parent)) or ""
+    for name, (_, last) in sorted(far_reads().items()):
+        if last.get("database") is not False or at - last.get("at", 0) > FAR_LATE_H * 3600:
+            continue
+        rows = last.get("checks") or {}
+        for row in rows.values():
+            for thing in row["found"].values():
+                thing["text"] = boundaries.without_other(thing["text"], mine) if mine else thing["text"]
+            row["found"] = {boundaries.without_other(key, mine) if mine else key: thing for key, thing in row["found"].items()}
+        got = rows_of_work(rows, at, name)
+        opened, closed = opened + got[0], closed + got[1]
+        hand_over(rows, at, name)
+    return opened, closed
 
 
 def far():
@@ -461,6 +502,7 @@ CHECKS = {
     "failed": ("each", None, failed, ()),
     "refused": ("each", None, refused, ()),
     "logins": ("each", ["login_ends.py", "list", "--json"], logins, (0, 1)),
+    "file-rows": ("each", None, file_rows, ()),
     "timers": ("each", ["session-reaper.py", "timer-state"], stopped_timer, (0,)),
     "agents": ("each", None, agents, ()),
     "node": ("home", None, node, ()),
@@ -605,26 +647,31 @@ def repair(after, at):
     return ran
 
 
-def rows_of_work(after, at):
-    """Opens and closes the rows; how many of each."""
+def rows_of_work(after, at, where=""):
+    """Opens and closes the rows; how many of each. `where`: another machine, whose reading this is."""
     import obligations
     root, opened, closed = BIN.parent, 0, 0
     items = obligations.store_state(root)[0]
-    wanted, good = {}, {}
+    wanted, good, far_away, where = {}, {}, bool(where), where or machine()
     for name, row in after.items():
-        ident = f"check-{name}-{machine()}"
+        ident = f"check-{name}-{where}"
         stands = [x["text"] for x in row["found"].values() if x["since"] <= at - STANDS_S]
         if name in ROWLESS or row["state"] not in ("ok", "red"):
             continue
         if row["state"] == "ok":
-            good[ident] = f"config_checks.py read {name} on {machine()} at {time.strftime('%d %b %H:%M', time.localtime(at))}: nothing wrong"
+            good[ident] = f"config_checks.py read {name} on {where} at {time.strftime('%d %b %H:%M', time.localtime(at))}: nothing wrong"
         elif stands:
-            wanted[ident] = (f"{machine()}: the check {name} is red: " + "; ".join(stands[:3]) + (f"; and {len(stands) - 3} more" if len(stands) > 3 else ""),
+            wanted[ident] = (f"{where}: the check {name} is red: " + "; ".join(stands[:3]) + (f"; and {len(stands) - 3} more" if len(stands) > 3 else ""),
                              "repair the cause; the first good reading closes this row")
     if after.get("refused", {}).get("state") in ("ok", "red"):
-        left, met = refusals()
-        for chat, parts in left.items():
-            wanted[f"refused-{chat}"] = (f"{machine()}: {refused_text(chat, parts)}", "for each one end: `done:` the same result by an allowed way, `not needed:` why, `right:` the refusal was right, `repaired:` its cause; `bin/blocked_work.py show <transcript>` lists them")
+        if far_away:
+            texts = {k: x["text"] for k, x in after["refused"]["found"].items()}
+            met = {i[8:] for i, r in items.items() if i.startswith("refused-") and r.get("state") in ("open", "blocked") and str(r.get("item")).startswith(f"{where}: ")} - set(texts)
+        else:
+            left, met = refusals()
+            texts = {chat: refused_text(chat, parts) for chat, parts in left.items()}
+        for chat, text in texts.items():
+            wanted[f"refused-{chat}"] = (f"{where}: {text}", "for each one end: `done:` the same result by an allowed way, `not needed:` why, `right:` the refusal was right, `repaired:` its cause; `bin/blocked_work.py show <transcript>` lists them")
         good.update({f"refused-{chat}": f"{RAN_LATER} in chat {chat}" for chat in met})
     for ident, (item, following) in wanted.items():
         old = items.get(ident) or {}
@@ -639,11 +686,11 @@ def rows_of_work(after, at):
     return opened, closed
 
 
-def hand_over(after, at):
+def hand_over(after, at, where=""):
     """What still stands goes into the one repair queue of all machines, and leaves it with the first good reading (bin/config_repair.py)."""
     import config_repair
-    seen = f"{machine()}: "
-    was = {name: set(keys) for name, keys in config_repair.read("handed", {}).items()}
+    seen, kept = f"{where or machine()}: ", f"handed-{where}" if where else "handed"
+    was = {name: set(keys) for name, keys in config_repair.read(kept, {}).items()}
     for name, row in after.items():
         if name in NO_FAULT or row["state"] not in ("ok", "red"):
             continue
@@ -652,7 +699,7 @@ def hand_over(after, at):
             config_repair.gone(f"{name}-{key}", f"config_checks.py read it good on {time.strftime('%d %b %H:%M', time.localtime(at))}", seen)
         put = {k for k, text in stands.items() if config_repair.fault(f"{name}-{k}", seen + text)}
         was[name] = put | (was.get(name, set()) & set(row["found"]))
-    config_repair.write("handed", {k: sorted(v) for k, v in was.items()})
+    config_repair.write(kept, {k: sorted(v) for k, v in was.items()})
 
 
 def send_counts(before, after, at):
@@ -680,6 +727,7 @@ def run():
         except OSError:
             return None
         at, before = now(), read_last().get("checks", {})
+        FAR.clear()
         skip, fence, base = {}, None, has_database()
         with contextlib.suppress(subprocess.SubprocessError, OSError):
             home = is_home()
@@ -717,6 +765,8 @@ def run():
             with contextlib.suppress(Exception):
                 if not os.environ.get("AGENT_CHECKS_NOW"):  # a test never writes into the real queue
                     hand_over(after, at)
+                if after["far"]["state"] != "skip" and not os.environ.get("AGENT_CHECKS_NOW"):
+                    bring_in(at)
                 if after["night-run"]["state"] != "skip" and not os.environ.get("AGENT_CHECKS_NOW"):  # the home machine only
                     subprocess.Popen(["nice", "-n", "15", sys.executable, str(BIN / "config_repair.py"), "work"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                      stderr=subprocess.DEVNULL, start_new_session=True, cwd=str(BIN.parent))
@@ -724,7 +774,7 @@ def run():
             told = ", ".join(f"{n} {after[n]['state']} {len(after[n]['found'])}" for n in once)
             ask_database("do", "turn_end", name=TURN, fence=str(fence), result=told, next_in="55 minutes")
         result = {"at": at, "machine": machine(), "seconds": round(time.time() - at, 1) if not os.environ.get("AGENT_CHECKS_NOW") else 0,
-                  "checks": {n: after[n] for n in CHECKS}}
+                  "database": base, "checks": {n: after[n] for n in CHECKS}}
         atomic_file.write_text(folder / "last.json", json.dumps(result, indent=1, ensure_ascii=False), mode=0o600)
         return result
 

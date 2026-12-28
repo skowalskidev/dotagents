@@ -2788,6 +2788,11 @@ class BaseMergesOnceAtMergePrep(unittest.TestCase):
         self.assertIsNone(wq.pr_work(pr))
         pr['statusCheckRollup'].append(dict(name='auth',conclusion='FAILURE'))
         self.assertIn('failing check auth',wq.pr_work(pr))
+        import record_sync
+        for name in ('secrets','api key'):
+            said=wq.pr_work({**pr,'statusCheckRollup':[{**c,'name':name} if c.get('name')=='auth' else c for c in pr['statusCheckRollup']]})
+            self.assertIn(name+' check: fix it and push',said)
+            self.assertFalse(record_sync.private(json.dumps({'brief':said})),'the name of a check is no password, and its row reaches every machine')
 
 
 class StalledOwnership(unittest.TestCase):

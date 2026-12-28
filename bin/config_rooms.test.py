@@ -80,6 +80,17 @@ class Login(Case):
         full = self.read(pct=96)
         self.assertEqual((full["free"], full["why"]), (False, "five_hour is at 96 %"))
 
+    def test_an_old_reading_is_read_anew_before_a_task_is_taken_on_it(self):
+        import quota_resume as quota
+        rows = [dict(name="login/abc", free=True, read_at=time.time() - 885 * 60), dict(name="login/abc", free=True, read_at=time.time())]
+        for old, want, agent in ((True, 1, "claude"), (False, 0, "claude"), (True, 1, "codex")):
+            with mock.patch.object(rooms, "login_room", side_effect=rows if old else rows[1:]), mock.patch.object(quota, "read_claude_meter") as claude, \
+                    mock.patch.object(quota, "read_codex_meter") as codex:
+                self.assertEqual(rooms.read_login(agent, "/x")["read_at"], rows[1]["read_at"])
+                self.assertEqual((claude if agent == "claude" else codex).call_count, want)
+        with mock.patch.object(rooms, "login_room", side_effect=rows), mock.patch.object(quota, "read_claude_meter", side_effect=OSError("no claude here")):
+            self.assertEqual(rooms.read_login("claude"), rows[0], "an unread login keeps its old time, and the database gives nothing on it")
+
     def test_without_a_name_or_a_meter_it_is_unknown(self):
         for case in (dict(who=""), dict(windows={}), dict(agent="codex", who="")):
             room = self.read(**case)
@@ -104,7 +115,7 @@ class Take(unittest.TestCase):
         def run(verb, what, values, cwd=None, profile=None):
             return 0, {"ok": True, "rows": json.loads(self.faults.must(self.run_sql, db.sql_for(verb, what, values), "ann"))}
         for patch in (mock.patch.object(db, "run", run), mock.patch.object(rooms, "machine_room", lambda: dict(self.machine)),
-                      mock.patch.object(rooms, "login_room", lambda agent: dict(self.login))):
+                      mock.patch.object(rooms, "login_room", lambda agent, home=None: dict(self.login))):
             patch.start()
             self.addCleanup(patch.stop)
 

@@ -1787,7 +1787,9 @@ def pr_repair(pr):
         names = ', '.join(c.get('name') or c.get('context') or '?' for c in failures)
         return (f'Inspect failing checks ({names}); fix substantive failures. If Select work only reports '
                 'main is not an ancestor, defer it to merge prep. Do not merge main during triage')
-    return 'failing check %s: fix it and push' % ', '.join(c.get('name') or c.get('context') or '?' for c in failures[:3])
+    # "secrets: fix it" reads like a password with its value: seven rows of the queue never left their machine for it (28 Dec 2026)
+    named = [re.sub(r'(?i)\b(secrets?|tokens?|passwords?|keys?)$', r'\1 check', c.get('name') or c.get('context') or '?') for c in failures[:3]]
+    return 'failing check %s: fix it and push' % ', '.join(named)
 
 
 def pr_work(pr):

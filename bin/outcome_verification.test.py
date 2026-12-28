@@ -867,14 +867,20 @@ class PastTheirDate(unittest.TestCase):
             self.assertEqual(self.lists(now+300)[0],1)
 
     def test_a_list_that_is_not_confirmed_is_never_typed_twice_and_an_unread_fleet_waits(self):
-        ident=self.add('a');now,answers,typed=100+90000,['pending',False,'pending',True],[]
+        ident=self.add('a');now,answers,typed=100+90000,['pending','pending',False],[]
         send=lambda root,text,target=None:typed.append(text) or answers.pop(0)
         self.assertEqual(outcome.daily_list(self.home,send,now,None),(0,set(),set()))
         self.assertEqual(typed,[])
         for step in range(4):self.lists(now+300*step,send)
-        self.assertEqual((len(typed),len(set(typed)),answers),(4,1,[]),'the same text again only looks at its receipt')
-        self.assertIn('listed',outcome.read()[ident])
+        self.assertEqual((len(typed),len(set(typed)),answers),(3,1,[]),'the same text again only looks at its receipt; without one it counts as told')
         self.assertEqual(self.lists(now+2000,send),(0,set(),{ident}))
+        keys,looked=[],set()
+        def door(root,text,target=None):  # agent_roles.send ends with SystemExit when it typed and finds no receipt
+            if text not in looked:
+                looked.add(text);keys.append(text);return 'pending'
+            looked.remove(text);raise SystemExit('agent_roles: unconfirmed dispatch')
+        for step in range(8):self.lists(now+90000+300*step,door)
+        self.assertEqual(len(keys),1,'typed once that day, whoever sends it')
 
     def test_the_overdue_pass_sends_the_list_and_no_message_for_each_row(self):
         for n in range(3):

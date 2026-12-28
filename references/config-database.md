@@ -159,7 +159,7 @@ More than 20 items and over half of a file gone at once stops a pass and marks n
 - Two changes of one item: the later writer gets the newer row back and merges field by field; for one field the machine that works on the item wins.
   The older version stays in `config.item_was` for 30 days, then the nightly clean-up archives it.
 - Another machine's item: `item_sync.py show <profile> <store>`, then `change <profile> <id> field=value`. Its machine takes the change over at its next pass.
-- The notes of a work repository are not sent.
+- The notes of a work repository go to the database of the work profile, never to another one. Its key and secret filter is the same as for every item.
 
 ## What the config writes about itself
 

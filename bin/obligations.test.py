@@ -2142,6 +2142,8 @@ def conditional_promise_contract():
           "conditional wording names a deployed trigger on both PRs")
     check(ob.parse_after("", "merge #2425 now") is None, "an unconditional PR mention is no trigger")
     check(ob.parse_after("merged:#2509", "") == {"kind": "merged", "prs": ["2509"]}, "--after merged:#N parses")
+    check(ob.parse_after("", "After #2425 and #2408: remove the stub of #2300") == {"kind": "merged", "prs": ["2425", "2408"]}, "after #N waits for that merge, not for the others it names")
+    check(ob.parse_after("", "the number filled after #2703 was never tested") is None, "a past merge in a sentence is no trigger")
 
     if True:  # events go to the suite's temp AGENT_OBLIGATION_EVENTS log
         # 20:34Z: the next prompt's deferred hook captures it as this session's obligation, with its trigger.
@@ -3664,6 +3666,18 @@ def promise_records_contract():
     ob.store_add(root, dict(t='open', id='m3', source='promise', said=True, item="I'll check that #4100 is as strict.", next='check that it is as strict', pr='4100', ts=at))
     check(ob.outlives_merge(stored(root)['m3']) and not ob.outlives_merge(dict(source='promise', said=True, item="I'll merge #4100", next='merge it')), 'a promised check outlives the merge, a promised merge does not')
     check(ob.outlives_merge(dict(source='promise', said=True, item='x', next='merge #4100, then rebuild the index')), 'nor does the merge end the act after it')
+    # a follow-up that names a merged pull request stays: three of 55 vanished as they were added, and seven of a dead day later (28 Dec 2026)
+    over = lambda at_, state='MERGED': {'4100': {'state': state, 'mergedAt': ob.time.strftime('%Y-%m-%dT%H:%M:%SZ', ob.time.gmtime(at_))}}
+    listed = lambda ended: {r['id'] for r in ob.collect(root, '', '', at + H, facts=over(ended))[0]}
+    ob.store_add(root, dict(t='open', id='f1', source='promise', item='Remove the stub functions of #4100', next='with the next clean-up', pr='4100', ts=at))
+    ob.store_add(root, dict(t='open', id='f2', source='promise', item='#4100 for the reader', next='merge it when ready', pr='4100', ts=at))
+    ob.store_add(root, dict(t='open', id='f3', source='handoff', item='READY #4100', next='hand it on', pr='4100', ts=at))
+    check(listed(at + 60) & {'f1', 'f2', 'f3'} == {'f1'}, f'the merge ends its own row and its report, never the work it leaves: {listed(at + 60)}')
+    check({'f1', 'f2'} <= listed(at - 60) and 'f3' not in listed(at - 60), 'a row opened after the merge is not ended by it, a late report is')
+    ob.store_add(root, dict(t='block', id='f3', reason='one call on production', ts=at + 120))
+    check('f3' in listed(at + 60) and 'f3' not in listed(at + 180), f'a next step noted after the merge is work of its own: {listed(at + 60)} {listed(at + 180)}')
+    for i in ('f1', 'f2', 'f3'):
+        ob.store_add(root, dict(t='close', id=i, evidence='9f3c2ab1', ts=at + 200))
     cli(root, 'close', '#4100', '--evidence', 'merged 9f3c2ab1')
     check((stored(root)['m1']['state'], stored(root)['m2']['state']) == ('closed', 'open'), f'a merge closes only the merge: {stored(root)}')
     cli(root, 'close', '#4100', '--evidence', 'https://chat.example.test/p1')
@@ -3727,6 +3741,37 @@ def promise_records_contract():
     ob.store_add(root, dict(t='open', id='plain', source='handoff', owner='orchestrator', item='read the import report', next='read it', ts=at - H))
     first, second = alerts(root, at, fleet), alerts(root, at + 60, fleet)
     check(len(first) == 1 and 'Daily list' in first[0][1] and len(second) == 1 and 'import report' in second[0][1], f'one message to one reader per pass: {first} {second}')
+    root = fresh()
+    ob.store_add(root, dict(t='open', id='timer', source='request', owner='orchestrator', item='a reminder of a timer', next='do it', ts=at))
+    ob.store_add(root, dict(t='close', id='timer', evidence='withdrawn: a program sent it, not Simon', ts=at + 1))
+    ob.store_add(root, dict(t='block', id='timer', evidence='done already', reason='done already', owner='t1', ts=at + 2))
+    check(stored(root)['timer']['state'] == 'withdrawn', 'a note never makes an ask of his out of the prompt of a program')
+    root, typed = fresh(), []
+    ob.store_add(root, dict(t='open', id='typed', source='request', owner='orchestrator', item='the export page is slow', next=ob.TYPED_NEXT, ts=at - 48 * H))
+    answers = iter(['pending', 'pending', False])
+    for minute in range(5):
+        ob.typed_daily(root, lambda r, text: typed.append(text) or next(answers, True), at + 300 * minute)
+    check(len(typed) == 3 and len(set(typed)) == 1 and ob.store_rows(root)[-1].get('unproven'), f'a list that was typed and shows no receipt is not typed again that day: {len(typed)}')
+    ob.typed_daily(root, lambda r, text: typed.append(text) or True, at + 25 * H)
+    note = dict(t='typed-list', ts=at, count=1)
+    for kind, more in (('typed-list', {}), ('outcome-list', dict(to='work')), ('overdue-alert', dict(to='work'))):
+        done, open_ = dict(note, t=kind, **more), dict(note, t=kind, unconfirmed='the text', **more)
+        for rows in ([open_, done], [done, open_], [open_, done, open_]):
+            check('unconfirmed' not in ob.last_sent(rows, kind)[more.get('to', '')], f'{kind}: a settled note counts, whichever of the two is read last')
+        check(ob.last_sent([done, dict(open_, ts=at + 1)], kind)[more.get('to', '')].get('unconfirmed'), f'{kind}: a later one of its own counts again')
+    keys, looked = [], {}
+
+    def door(_, text):  # agent_roles.send over worker_liveness.dispatch: types a text, looks for its receipt, and ends with SystemExit without one
+        if text not in looked:
+            looked[text] = 1
+            keys.append(text)
+            return 'pending'
+        del looked[text]
+        raise SystemExit('agent_roles: unconfirmed dispatch')
+    for n in range(8):
+        ob.typed_daily(root, door, at + 50 * H + n * 5 * minute)
+    check(len(keys) == 1, f'a list without a receipt is typed once that day, whoever sends it: {len(keys)}')
+    check(len(typed) == 4, 'the next day has its own')
 
     # 5 and 6. the counts, and old rows filled once without a flood
     root = fresh()
