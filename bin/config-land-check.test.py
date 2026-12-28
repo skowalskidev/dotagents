@@ -867,7 +867,14 @@ def test_a_host_that_gives_no_result_hands_the_suite_to_the_next_one_not_to_this
             check(mod.remote_somewhere("/r", "a", [], 1) == want and ran == order, f"{answers}: asked {ran}")
         ran.clear()
         with patch.object(mod, "refuses", return_value="full, try again about 19:10"), patch.object(mod, "note"):
-            check(mod.remote_somewhere("/r", "a", [], 1) == ("a", None) and ran == ["a"], "the suite went on to a machine that said no")
+            answers = {"b": "B"}
+            check(mod.remote_somewhere("/r", "a", [], 1) == ("b", "B") and ran == ["a", "b"], "the suite came to this machine while another one was left")
+        ran.clear()
+        with patch.object(mod, "remote_machines", return_value=["a", "b", "c"]), patch.object(mod, "note"), \
+                patch.object(mod, "refuses", side_effect=lambda ssh: "full, try again about 19:10" if ssh == "b" else None):
+            answers = {"b": "B", "c": "C"}
+            check(mod.remote_somewhere("/r", "a", [], 1) == ("c", "C") and ran == ["a", "c"], "a machine that said no was asked before a willing one")
+        answers = {}
         os.environ["AGENT_LAND_SUITE_HOST"] = "a"
         ran.clear()
         check(mod.remote_somewhere("/r", "a", [], 1) == ("a", None) and ran == ["a"], "a machine named by hand was left for another one")

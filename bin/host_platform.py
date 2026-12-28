@@ -599,7 +599,8 @@ def room(history=None):
         if history is None:
             from machine_status import native_history
             history = native_history(time.time(), None, cpu_only=True)
-        return importlib.import_module(provider_file(me['provider']).stem).room(history, time.time()) or {'error': 'no reading of the last hour'}
+        said = importlib.import_module(provider_file(me['provider']).stem).room(history, time.time())
+        return said if 'share' in said else dict(said, error='no reading of the last hour')
     except (Exception, SystemExit) as error:  # noqa: BLE001 - an unread answer is what we had before
         return {'error': type(error).__name__}
 

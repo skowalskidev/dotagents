@@ -605,10 +605,10 @@ def remote_somewhere(root, host, extra, timeout):
     """(the machine that answered, its suite) from HOST, else from the next registered one; (HOST, None) when none did, and only then does the
     suite run here. A busy host that ran out of time gave the whole suite to the Mac while the other one stood idle (28 Dec 2026, load 234)."""
     others = [] if os.environ.get("AGENT_LAND_SUITE_HOST") else [m for m in remote_machines() if m != host]
-    for ssh in [host, *others]:
-        if ssh != host and (tired := refuses(ssh)):
-            note(f"remote suite: {ssh}: {tired}")
-            continue
+    full = {ssh: tired for ssh in others if (tired := refuses(ssh))}
+    for ssh in [host, *(m for m in others if m not in full), *full]:  # one that said no is still before this machine
+        if ssh in full:
+            note(f"remote suite: {ssh}, the last one left: {full[ssh]}")
         result = remote_suite(root, ssh, extra, timeout)
         if result is not None:
             return ssh, result

@@ -210,16 +210,17 @@ class HardwareAndLoadTests(unittest.TestCase):
         import provider_hostinger
         clean = {k: v for k, v in os.environ.items() if k != 'AGENT_MACHINE_REGISTRY'}
         rows = lambda name: {'machines': [{'provider': 'hostinger'}, {'local': True, 'provider': name}]}  # noqa: E731
-        with patch.dict(os.environ, clean, clear=True), patch.object(provider_hostinger, 'room', return_value={'no': 'full'}) as asked:
-            for name, want in (('hostinger', {'no': 'full'}), (None, {}), ('elsewhere', {}), ('../hostinger', {})):
+        with patch.dict(os.environ, clean, clear=True), patch.object(provider_hostinger, 'room', return_value={'share': .5, 'no': 'full'}) as asked:
+            for name, want in (('hostinger', {'share': .5, 'no': 'full'}), (None, {}), ('elsewhere', {}), ('../hostinger', {})):
                 with self.subTest(name=name), patch.object(machine_allocator, 'read_registry', return_value=rows(name)):
                     self.assertEqual(platform.room([]), want)
             self.assertEqual(asked.call_count, 1)
             asked.side_effect = OSError
             with patch.object(machine_allocator, 'read_registry', return_value=rows('hostinger')):
                 self.assertEqual(platform.room([]), {'error': 'OSError'}, 'a failed answer never costs the reading')
-                asked.side_effect, asked.return_value = None, {}
-                self.assertTrue(platform.room([])['error'], 'an unread hour is no answer, and no yes')
+                asked.side_effect = None
+                for asked.return_value in ({}, {'unset': 'FileNotFoundError'}):
+                    self.assertTrue(machine_allocator.turns_away({'room': platform.room([])}), 'an unread hour is no answer, and no yes')
             asked.side_effect = AssertionError
             with patch.dict(os.environ, AGENT_MACHINE_REGISTRY='/x'):
                 self.assertEqual(platform.room([]), {}, "a test never sets the real machine's limits")
