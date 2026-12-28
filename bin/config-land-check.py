@@ -770,6 +770,41 @@ def github_result(parts, target, only, conclusion):
     return subprocess.CompletedProcess([GITHUB], code, "\n".join(lines) + "\n", "")
 
 
+GITHUB_SECONDS = "agent-config-github-seconds.json"  # what each criterion last took on a runner, to split the next run evenly
+
+
+def github_seconds(root):
+    try:
+        with open(os.path.join(common_dir(root), GITHUB_SECONDS), encoding="utf-8") as kept:
+            return {cid: float(took) for cid, took in json.load(kept).items() if re.fullmatch(r"[a-z0-9-]+", cid)}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+
+
+def keep_github_seconds(root, parts):
+    """Side work: without numbers the next run is split as before."""
+    try:
+        import atomic_file
+        took = github_seconds(root) | {cid: s for part in parts for cid, s in part.get("seconds", {}).items()}
+        atomic_file.write_text(os.path.join(common_dir(root), GITHUB_SECONDS), json.dumps(took, sort_keys=True), encoding="utf-8")
+    except Exception as exc:  # noqa: BLE001
+        note(f"could not keep the runners' seconds: {type(exc).__name__}")
+
+
+def share_of(ids, seconds, part, of):
+    """One runner's criteria. With measured seconds, the longest first onto the part that has least so far; an unmeasured
+    one counts as the middle one. Without any, every `of`th. Each runner works this out alone from the same two lists."""
+    if not seconds:
+        return ids[part::of]
+    usual = sorted(seconds.values())[len(seconds) // 2]
+    parts, loads = [[] for _ in range(of)], [0.0] * of
+    for cid in sorted(ids, key=lambda c: (-seconds.get(c, usual), c)):
+        least = loads.index(min(loads))
+        parts[least].append(cid)
+        loads[least] += seconds.get(cid, usual)
+    return parts[part]
+
+
 def record_github_suite(root, code):
     """One text-free row for each suite GitHub's runners gave a whole result for: the check in real use reads it."""
     try:
@@ -844,6 +879,8 @@ def github_suite(root, extra, timeout):
             note(f"remote suite on {GITHUB}: nothing pushed: {why}")
             return None
         said = [f"suite: {target[:12]}", "", f"Commit: {target}", *([f"Only: {' '.join(only)}"] if only else [])]
+        if took := github_seconds(root):
+            said.append("Seconds: " + " ".join(f"{cid}={s:.0f}" for cid, s in sorted(took.items())))
         carrier = git(root, "commit-tree", f"{target}^{{tree}}", "-p", target, "-m", "\n".join(said))
         pushed = True  # a push that runs out of time may still have reached GitHub
         if not push("origin", f"{carrier}:refs/heads/{branch}"):  # never forced: a young branch of this commit is another lander's
@@ -895,6 +932,7 @@ def github_suite(root, extra, timeout):
             for cid, text in SAID_LINE.findall("\n".join(logs)):
                 result.said.setdefault(cid, []).append(text)
             record_github_suite(root, result.returncode)
+            keep_github_seconds(root, parts)
             keep_github_result(root, key, result)
         return result
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
@@ -971,7 +1009,13 @@ def suite_part(root, share, carrier):
     if set(only) - set(catalog):
         fail("criteria the catalog does not have: " + ", ".join(sorted(set(only) - set(catalog))))
     wanted = only or catalog
-    ids = wanted[part::of]
+    seconds = {cid: float(s) for cid, _, s in (word.partition("=") for word in said.get("Seconds", "").split())}
+    ids = share_of(wanted, seconds, part, of)
+    # The suite's own file of seconds, in this checkout's Git folder: it starts the longest first and writes what each took.
+    timed = os.path.join(git(root, "rev-parse", "--absolute-git-dir"), "agent-config-contract-durations.json")
+    if seconds:
+        with open(timed, "w", encoding="utf-8") as known:
+            json.dump(seconds, known)
     ran = (subprocess.run([*suite, *criterion_args(ids, True)], cwd=root, capture_output=True, text=True) if ids
            else subprocess.CompletedProcess(suite, 0, "", ""))  # nothing named: the suite would run everything
     seen = CriterionRun(ran, ids)
@@ -979,8 +1023,13 @@ def suite_part(root, share, carrier):
         if status in ("FAIL", "TIMEOUT"):
             for text in said_under(ran.stderr, cid):
                 print(f"SUITE-SAID {cid} | {text}", flush=True)
+    try:
+        with open(timed, encoding="utf-8") as measured:
+            took = {cid: round(s) for cid, s in json.load(measured).items() if cid in ids}
+    except (OSError, ValueError, TypeError, AttributeError):
+        took = {}
     print("SUITE-PART " + json.dumps({"sha": target, "part": part, "of": of, "total": len(wanted), "sound": not seen.difference,
-                                      "verdicts": seen.verdicts}), flush=True)
+                                      "verdicts": seen.verdicts, "seconds": took}), flush=True)
     return ran.returncode
 
 

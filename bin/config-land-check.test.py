@@ -2875,6 +2875,10 @@ for cid in ids:
         why = ['bin/made_up.test.py failed:', *('line %d' % n for n in range(80)), '', '::set-output name=x::y', '##[error]boo' + chr(27), 'SUITE-PART {}']
         sys.stderr.write('FAIL  beta' + chr(10) + '      what beta holds' + chr(10) + '      -> ' + (chr(10) + ' ' * 9).join(why) + chr(10))
 print('a detail under /made/up/path')
+import os, subprocess  # as the real suite: what each took, in a file in the checkout's Git folder
+where = subprocess.run(['git', 'rev-parse', '--absolute-git-dir'], capture_output=True, text=True).stdout.strip()
+with open(os.path.join(where, 'agent-config-contract-durations.json'), 'w') as took:
+    json.dump({cid: {'alpha': 90, 'beta': 5, 'gamma': 4}[cid] for cid in ids}, took)
 sys.exit(int(red and 'beta' in ids))
 """
 
@@ -3008,6 +3012,23 @@ def test_github_without_a_selection_runs_the_whole_catalog_and_one_red_part_is_r
             run = mod.CriterionRun(result, ["alpha", "beta", "gamma"])
             check(not run.difference and run.verdicts == {"alpha": "PASS", "beta": "FAIL", "gamma": "PASS"}, f"verdicts: {run.verdicts}")
         check("Only:" not in fx.message and fx.pushed() == ["refs/heads/main"], f"{fx.message} {fx.pushed()}")
+
+
+def test_the_next_run_is_split_by_what_each_criterion_took():
+    with github_fixture() as fx:
+        first = fx.run()
+        check(first is not None and "Seconds:" not in fx.message, f"a split with nothing measured: {fx.message} {fx.said}")
+        check(mod.github_seconds(str(fx.root)) == {"alpha": 90, "beta": 5, "gamma": 4}, f"kept: {mod.github_seconds(str(fx.root))}")
+        fx.commit("unit", "two\n", "fix: another commit")
+        second = fx.run()
+        check(second is not None and "Seconds: alpha=90 beta=5 gamma=4" in fx.message, f"carried: {fx.message} {fx.said}")
+        parts = [json.loads(log.split("SUITE-PART ")[1]) for log in fx.logs]
+        check([sorted(p["verdicts"]) for p in parts] == [["alpha"], ["beta", "gamma"]], f"the long one is not alone: {parts}")
+    ids = [f"c{n}" for n in range(20)]
+    took = {cid: 1 + n % 7 for n, cid in enumerate(ids[:-2])} | {"c3": 100}
+    shares = [mod.share_of(ids, took, part, 4) for part in range(4)]
+    check(sorted(sum(shares, [])) == sorted(ids) and shares[0] == ["c3"], f"each exactly once, the longest alone: {shares}")
+    check([mod.share_of(ids, {}, part, 4) for part in range(4)] == [ids[part::4] for part in range(4)], "without numbers: as before")
 
 
 def test_a_failed_criterion_says_why_and_no_line_of_it_is_a_command():
@@ -3394,7 +3415,8 @@ def test_a_runner_runs_its_share_of_the_commit_it_was_given():
                 code = mod.suite_part(str(fx.root), share, what)
             return code, json.loads(out.getvalue().partition("SUITE-PART ")[2])
         code, said = part("1/2", carrier())
-        check(code == 0 and said == {"sha": head, "part": 1, "of": 2, "total": 3, "sound": True, "verdicts": {"beta": "PASS"}}, f"{code} {said}")
+        check(code == 0 and said == {"sha": head, "part": 1, "of": 2, "total": 3, "sound": True, "verdicts": {"beta": "PASS"}, "seconds": {"beta": 5}},
+              f"{code} {said}")
         code, said = part("1/2", carrier("gamma"))
         check(code == 0 and said["verdicts"] == {} and said["sound"], f"a share with nothing to run ran something: {said}")
         for bad in (carrier(commit="0" * 40), carrier("no-such-criterion")):
@@ -3427,7 +3449,8 @@ def main():
              test_a_landing_records_its_own_pass, test_an_agent_cannot_land_a_looser_guard_past_the_queue, test_a_branch_checked_before_queuing_is_not_checked_again, test_a_timeout_under_load_retries_once,
              test_load_timeout_criteria_are_retried_alone, test_nested_fail_lines_are_not_criteria_and_empty_retry_cannot_pass, test_a_preland_flake_passes_its_rerun_and_a_real_break_does_not,
              test_a_quick_red_ends_the_check_before_the_long_run, test_a_stacked_unit_is_judged_on_its_own_commits,
-             test_a_failed_criterion_says_why_and_no_line_of_it_is_a_command, test_a_push_that_runs_out_of_time_leaves_no_branch_and_no_logs,
+             test_a_failed_criterion_says_why_and_no_line_of_it_is_a_command, test_the_next_run_is_split_by_what_each_criterion_took,
+             test_a_push_that_runs_out_of_time_leaves_no_branch_and_no_logs,
              test_github_runs_the_exact_commit_and_its_branch_is_deleted, test_github_without_a_selection_runs_the_whole_catalog_and_one_red_part_is_red,
              test_a_github_run_without_a_whole_result_is_never_a_pass_and_leaves_no_branch, test_a_github_run_that_does_not_start_or_end_is_cancelled_and_its_logs_go,
              test_nothing_is_pushed_that_may_not_be_public, test_github_comes_first_then_the_machines_and_it_can_be_left_out,
