@@ -945,7 +945,9 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   starts, stops and their reason, minutes over and waited, and work started again; then each role's open work and answer times.
   `starts --counts` ends with the totals. DON'T read `not logged` or `unread` as 0.
   TEST: `bin/work_queue.test.py` `TaskCounts`. Source: his words of 24 Dec 2026 on false starts, stopped work and overloaded roles.
-- **DO stop the queue with `work_queue.py pause "<why>" --hours <n>` (at most 24) and lift it with `resume`;** DON'T hold rows
+- **DO stop the queue with `work_queue.py pause "<why>" --hours <n> --protects "<what>" --for "<which work>" --lets "<what goes on>"`
+  (at most 24) and lift it with `resume`;** an agent's pause without the last three is refused, one Simon ordered takes `--his-words "<as he
+  typed it>"` instead. DON'T hold rows
   by hand: a new row starts behind such a hold. While it is paused no automatic start happens, `check --apply` only looks,
   and no hook asks for it; workers that already run go on. A pause never stops a launch an agent asked for by name: one that
   found no room starts at the next fleet event with room, quota, quiet machine, boundary and live owner still checked.
@@ -1102,6 +1104,29 @@ chezmoi keeps per-machine data in one untracked file
 TEST: `bin/machine_allocator.test.py`: a registry with zero or two orchestrators fails validation and
 `show` prints each role; every session start shows `role orchestrator` or `role worker`.
 
+### Every decision has one owner
+
+The Orchestrator is an agent like the others here. Simon, 28 Dec 2026: "any agent just commandeering by itself".
+
+- **DO read who owns a decision in one table,** `decisions.owners` in `contracts/agent_roles.json` (`agent_roles.py owner [kind]` prints
+  it with the command): place and load, order of work, pauses, workers, merges, reviews, config, production readings.
+- **DO send the goal and his words; the owner decides how.** DON'T write the solution for it: which machine stays empty, who stops,
+  what starts first.
+  EXAMPLE: he says "these two first". Run `work_queue.py order <PR> <PR> --reason "<his words>"`; the rest keeps running where a slot is free.
+  DON'T send three leads "nothing else runs, on any machine" (the fix for two servers that stood idle for 20 minutes).
+- **DO object once when an order isn't its sender's to give,** with the owner's decision and the better way. A conflict goes up once, then
+  the owner's decision stands.
+- **`bin/decision_owner.py` holds a clear order outside the sender's area before it leaves,** by `hc send`, `agent_roles.py send` or
+  SendMessage, and prints the owner's command. An unclear one goes out, and its reader gets one line that names the owner. It never holds
+  a fact, a question, a result, a lead's word to its own workers or a message to an agent above.
+- **DO quote him as he typed it when an order is his.** A quote counts when it stands in his typed messages of the last day, and only for what it
+  says: "priority means first" orders the queue and stops nothing.
+- **DO open a real emergency with its kind:** `EMERGENCY production break`, `EMERGENCY money fault` or `EMERGENCY memory line on <machine>`.
+  The machine's own reading proves the memory line; the other two send the Orchestrator one line.
+  TEST: `noticed.py` shows 0 orders past an owner a day, beside those held, the emergencies and the unclear ones; `bin/decision_owner.test.py`.
+  Source: Kubernetes, where a pod with `nodeName` set is ignored by the scheduler and "might lead to failed Pods"
+  (https://kubernetes.io/docs/concepts/scheduling-eviction/assign-pod-node/).
+
 ### Agent roles: Orchestrator, Sub-orchestrator, Reviewer and Worker
 
 A machine role (above) says where agents run; an agent role says what one long-lived session does.
@@ -1173,7 +1198,7 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
   the commit.
   DO leave it as a counter when neither is reached, and remove the counter after 14 days without such a finding.
   DON'T refuse a message at any count: a fact that is turned away is lost. (A message to another profile is refused with the
-  address it belongs to, so it is not lost.)
+  address it belongs to, and an order about another owner's decision with that owner's command, so neither is lost.)
   EXAMPLE: 100 messages judged, 2 reached the wrong contact, no wrong order followed: it stays a counter.
   TEST: the change that turns counting into sending on names both numbers and the reader.
 - **DO give each profile its own Orchestrator and Reviewer, each a tab where its context is** (`bin/boundaries.py`,

@@ -66,10 +66,33 @@ class Pause(unittest.TestCase):
         others = patch.object(wq, 'on_every_machine', side_effect=lambda *words: self.told.append(words) or [])
         others.start()
         self.addCleanup(others.stop)
+        env = patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop('HC_TERMINAL_ID', None)  # a person's shell; the cases below that speak as an agent set it
 
     def run_cmd(self, *argv):
         with io.StringIO() as out, wq.redirect_stdout(out):
             return wq.main(list(argv)), out.getvalue()
+
+    def test_an_agents_pause_names_what_it_protects_for_which_work_and_what_goes_on(self):
+        """28 Dec 2026: "these two first" became "nothing else runs", and two servers stood idle beside queued work."""
+        import decision_owner
+        whole = ('--protects', 'the site build', '--for', 'the first PR', '--lets', 'every other machine')
+        with patch.dict(os.environ, HC_TERMINAL_ID='t9'), patch.object(decision_owner, 'row') as row:
+            for missing in ((), whole[:4], whole[2:], whole[:2] + whole[4:]):
+                code, said = self.run_cmd('pause', 'two go first', *missing)
+                self.assertEqual((code, 'work_queue.py order' in said, wq.paused(), self.told), (2, True, '', []), missing)
+            self.assertEqual({c.args[0] for c in row.call_args_list}, {'held'})
+            self.assertEqual(self.run_cmd('pause', 'two go first', *whole)[0], 0)
+            self.assertIn('by t9: two go first; protects the site build; for the first PR; goes on: every other machine', wq.paused())
+            self.assertEqual(self.told[-1], ('pause', '--hours', '4', 'two go first', *whole))
+            self.assertEqual(self.run_cmd('pause', 'x', *whole[:4], '--except', '2001')[0], 0, 'its exceptions say what goes on')
+            for found, how, code, his in ((True, 'his-words', 0, True), (OSError(), 'unread', 0, False), (False, 'held', 2, False)):
+                with patch.object(decision_owner, 'typed_by_him', side_effect=[found]):
+                    self.assertEqual(self.run_cmd('pause', 'he said so', '--his-words', 'stop everything now')[0], code, how)
+                self.assertEqual((row.call_args.args[0], wq.pause_owner() == wq.HIS_PAUSE), (how, his))
+        self.assertEqual(self.run_cmd('pause', 'x')[0], 0, 'a person, or a machine that is told')
 
     def test_a_pause_stops_every_path_that_starts_work_and_says_why(self):
         import argparse
@@ -108,7 +131,7 @@ class Pause(unittest.TestCase):
         self.run_cmd('pause', 'the walkthrough first')
         self.assertRegex(wq.pause_owner(), r'^pause by .+ until \d')
         said = 'please stop everything on the servers tonight'
-        with patch('human_record.typed_message', side_effect=lambda words, hours: said if words in said else ''):
+        with patch('human_record.typed_message', side_effect=lambda words, hours=24: said if words in said else ''):
             for words in ('he said stop everything', 'on the servers tonight please'):
                 code, out = self.run_cmd('pause', 'x', '--his-words', words)
                 self.assertEqual((code, 'not accepted' in out), (2, True))

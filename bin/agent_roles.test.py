@@ -708,6 +708,19 @@ def test_one_table_says_who_decides():
         check(item in asks, f"the table and references/planning-and-tracking.md differ on what is Simon's: {item}")
 
 
+def test_one_table_says_who_owns_each_decision():
+    import re as _re
+    owners = json.loads(ar.ROLES_FILE.read_text())["decisions"]["owners"]
+    check(len({r["kind"] for r in owners}) == len(owners) == 8, "each kind of decision has one owner")
+    for row in owners:
+        check(set(row["roles"]) <= set(roles), f"{row['kind']}: a role that does not exist")
+        for program in [row["held_by"], *_re.findall(r"~/\.agents/(bin/[\w-]+\.py)", row["command"])]:
+            check((ROOT / program).is_file(), f"{row['kind']}: {program} is not in the repo")
+    with patch("builtins.print") as said:
+        check(ar.main(["owner", "order"]) == 0 and "work_queue.py order" in said.call_args.args[0], "owner prints the command")
+        check(ar.main(["owner", "nothing"]) == 2, "an unknown kind is refused")
+
+
 def test_a_question_goes_one_level_up_on_its_own_row():
     import obligations
     with _state_tempfile.TemporaryDirectory() as folder, patch.object(ar, "seats", return_value={}):

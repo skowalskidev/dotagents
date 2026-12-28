@@ -88,6 +88,25 @@
        "decides": ["a product merge with no merge word", "a production write outside a merged PR's Deploy TLDR", "a paid call", "a message to a person",
                    "security or access", "an irreversible data change outside a merged Deploy TLDR", "product and price choices"],
        "asks": []}
+    ],
+    "_owners": "Who owns each kind of decision between agents, and the command it is made by (python3 bin/agent_roles.py owner [kind] prints it). An agent that wants something here sends the goal and Simon's words; the owner decides how. `held_by` names what stops a way around it. Read by bin/decision_owner.py; bin/noticed.py counts what went past an owner.",
+    "owners": [
+      {"kind": "place", "what": "Where work runs and how full a machine gets", "owner": "the allocator, with the machine's own answer", "roles": [],
+       "command": "`python3 ~/.agents/bin/machine_allocator.py place` picks the machine, and `python3 ~/.agents/bin/host_platform.py room` on a machine says whether it takes more.", "held_by": "bin/decision_owner.py"},
+      {"kind": "order", "what": "The order of work", "owner": "the queue", "roles": [],
+       "command": "`python3 ~/.agents/bin/work_queue.py order <PR> <PR> --reason \"<his words>\"` puts these first; everything else keeps running where a slot is free.", "held_by": "bin/decision_owner.py"},
+      {"kind": "pause", "what": "A stop of other agents' work", "owner": "the queue", "roles": [],
+       "command": "`python3 ~/.agents/bin/work_queue.py order <PR> --reason \"<his words>\"` puts work first and stops nothing; `python3 ~/.agents/bin/machine_allocator.py priority-job --machine <m> --label \"<job>\"` keeps one machine for one job, `sleep-order` keeps one quiet; `python3 ~/.agents/bin/work_queue.py pause \"<why>\" --protects \"<what>\" --for \"<which work>\" --lets \"<what goes on>\"` starts nothing new. A full machine says no by itself (`host_platform.py room`).", "held_by": "bin/decision_owner.py"},
+      {"kind": "worker", "what": "The start and stop of a worker", "owner": "the lead of its area", "roles": ["sub-orchestrator", "reviewer"],
+       "command": "`python3 ~/.agents/bin/agent_roles.py send sub-orchestrator --area <area> \"<the goal and his words>\"`.", "held_by": "hooks/orchestrator-walk-guard.py"},
+      {"kind": "merge", "what": "Whether a pull request merges", "owner": "the landing gate", "roles": [],
+       "command": "`python3 ~/.agents/bin/pr-landing-gate.py --repo <o/r> --pr <N>`.", "held_by": "hooks/merge-record-guard.py"},
+      {"kind": "review", "what": "Reviews and walks", "owner": "the Reviewer", "roles": ["reviewer"],
+       "command": "`python3 ~/.agents/bin/agent_roles.py send reviewer --cwd <repo root> \"<the item and his words>\"`.", "held_by": "hooks/orchestrator-walk-guard.py"},
+      {"kind": "config", "what": "A change to the config", "owner": "the config lead", "roles": ["sub-orchestrator"],
+       "command": "`python3 ~/.agents/bin/agent_roles.py send sub-orchestrator --scope config \"<the fault or wish>\"`.", "held_by": "hooks/worktree-path-guard.py"},
+      {"kind": "production", "what": "A reading of the live system", "owner": "the after-merge area", "roles": ["sub-orchestrator"],
+       "command": "`python3 ~/.agents/bin/agent_roles.py send sub-orchestrator --area after-merge \"<the question>\"`.", "held_by": "hooks/orchestrator-walk-guard.py"}
     ]
   },
   "forwarding": {

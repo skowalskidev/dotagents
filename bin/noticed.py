@@ -35,6 +35,7 @@ LIMITS = {"long-replies": ("replies over the length he set", 0.05), "long-answer
           "open-records": ("open asks, follow-ups and promises without an owner, without a deadline or past it, or closed without proof", 0),
           "wrong-machine": ("workers started where the work ends clearly later than on another machine with room, or on one that does not fit", 0),
           "calm-beside-work": ("minutes a calm machine stood beside work that only waited for room", 0.007),
+          "owner-bypassed": ("orders between agents that went past the owner of that decision", 0),
           "misjudged-runs": ("heavy steps that took over twice what the load balancer expected", 0.25)}
 # A miss here is a fault of the load balancer: it opens one item for the config lead by itself (Simon, 24 Dec 2026).
 BALANCER = ("wrong-machine", "calm-beside-work", "misjudged-runs")
@@ -249,6 +250,7 @@ def open_records(days, now):
 
 def measure(days=1, now=None, kept=None):
     """[row per result]; a source that cannot be read is said so and never counts as good."""
+    import decision_owner
     import orchestrator_log
     now, out = now or time.time(), []
 
@@ -281,6 +283,7 @@ def measure(days=1, now=None, kept=None):
     add("wrong-machine", lambda: wrong_machine(days, now, orchestrator_log.log_path()))
     add("calm-beside-work", lambda: calm_beside_work(days, now))
     add("misjudged-runs", lambda: misjudged_runs(days, now))
+    add("owner-bypassed", lambda: decision_owner.day(days, now))
     return out
 
 

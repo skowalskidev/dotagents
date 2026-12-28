@@ -436,6 +436,11 @@ def dispatch(payload):
     except Exception:  # an advisory line never costs the other contexts
         pass
     try:
+        import decision_owner  # an order that came past the owner of that decision says so before it is followed
+        contexts.extend(filter(None, [decision_owner.arrival(payload.get('prompt') or '')]))
+    except Exception:  # an advisory line never costs the other contexts
+        pass
+    try:
         from reply_shape import context_for  # last, so it sits closest to the reply it shapes
         contexts.append(context_for(payload.get('prompt')))
     except Exception:  # an advisory line never costs the other contexts

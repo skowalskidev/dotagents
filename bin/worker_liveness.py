@@ -499,6 +499,10 @@ def dispatch(address, text, typed=False, **kwargs):
         waits = quiet_reports.refusal(address, text)
         if waits:
             return {'delivered': False, 'refused': True, 'address': address, 'next': waits}
+        import decision_owner
+        beside = decision_owner.refusal(address, text)
+        if beside:
+            return {'delivered': False, 'refused': True, 'address': address, 'next': beside + ' Nothing was sent.'}
     import machine_allocator as alloc
     held = '' if pending or kwargs.get('already_sent') else alloc.restart_holds([address])
     if held:
