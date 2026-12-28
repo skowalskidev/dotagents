@@ -2258,8 +2258,17 @@ def apply_lift(root: Path, session: str, prompt: str, reply: str) -> bool:
     return True
 
 
-def stop_waiting(folder: Path) -> str:
-    """A bare stop of his that the prompt hook stored and no drain has read yet, else ""."""
+def holds_now(folder: Path, prompt: str, number: str, repo: str) -> bool:
+    """Do these words, not in the ledger yet, hold this pull request: a stop word, or a typed hold on it or on every merge?
+    Text that carries an agent's label is none of his and holds nothing."""
+    words = typed_only(prompt).strip()
+    return bool(words and (stop_word(words) or any(
+        not n or n == number and any(where.get("repo", repo).casefold() == repo.casefold() for where in link_repos(folder, n, sentence, words))
+        for n, sentence in typed_holds(folder, words))))
+
+
+def stop_waiting(folder: Path, number: str = "", repo: str = "") -> str:
+    """A hold of his that the prompt hook stored and no drain has read yet, when it covers this pull request, else ""."""
     try:
         names = sorted(os.listdir(folder / ".context" / "decision-intake"))  # a folder nobody can list is no empty one
     except FileNotFoundError:
@@ -2270,7 +2279,7 @@ def stop_waiting(folder: Path) -> str:
             signature = receipt.pop("sig")
             if (hmac.compare_digest(signature, _sig(receipt)) and not receipt.get("headless")
                     and path.stem == receipt["id"] and receipt["root"] == str(folder.resolve())  # else no drain removes it
-                    and stop_word(str(receipt.get("prompt") or ""))):
+                    and holds_now(folder, str(receipt.get("prompt") or ""), number, repo)):
                 return " ".join(receipt["prompt"].split())
         except (FileNotFoundError, ValueError, TypeError, KeyError, AttributeError):  # drained meanwhile, or no receipt
             continue

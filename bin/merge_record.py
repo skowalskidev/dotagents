@@ -541,7 +541,7 @@ def his_stop(repo, pr, cwd):
         beside = list(dict.fromkeys(decision_ledger.checkout_of(d["root"]) for d in obligations.product_inventories(path().parent)
                                     if os.path.isdir(d["root"])))  # a hold that links this repository may be typed in any project
         hold = decision_ledger.his_stop(roots, repo, pr, beside)
-        waiting = "" if hold else next(filter(None, map(decision_ledger.stop_waiting, folders)), "")
+        waiting = "" if hold else next(filter(None, (decision_ledger.stop_waiting(f, pr, repo) for f in folders)), "")
     except (Exception, SystemExit) as failed:  # "no hold" and "nobody could read his holds" are not the same answer
         return f"his holds could not be read, run it again ({type(failed).__name__})"
     if waiting:

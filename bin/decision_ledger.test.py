@@ -3274,6 +3274,29 @@ def test_a_stop_on_every_merge_takes_armed_auto_merges_out(dl):
         check(calls() == [("7", False)], "the lift did not make it ready again")
 
 
+def test_a_typed_hold_no_drain_has_read_refuses_the_merge(dl):
+    """29 Dec 2026: "don't merge #7" sat in the intake while the merge of #7 passed; only a bare word was looked for there."""
+    from unittest.mock import patch
+    import monitoring_only
+    import merge_record
+    with tempfile.TemporaryDirectory() as tmp, patch.object(monitoring_only, "origin_slug", return_value="example/tooling"):
+        root = Path(tmp).resolve()
+        folder = root / ".context" / "decision-intake"
+        folder.mkdir(parents=True)
+
+        def waiting(prompt, number="7"):
+            receipt = dict(id="one", root=str(root), prompt=prompt, headless=False)
+            (folder / "one.json").write_text(json.dumps(dict(receipt, sig=dl._sig(receipt))))
+            return merge_record.his_stop("example/tooling", number, str(root))
+        for text in ("don't merge #7", "the banner is fine. don't merge #7 until i have walked it", "don't merge #7 before i tell you",
+                     "stop", "don't merge before I tell you"):
+            check(waiting(text), f"a waiting {text!r} let the merge through")
+        check(not waiting("don't merge #7", "8"), "a waiting hold on #7 held #8")
+        check(not waiting("don't merge https://github.com/example/other/pull/7"), "a waiting hold on another repository held ours")
+        for text in ("[from t1] don't merge #7", "<hc from=\"t1\">stop merging</hc>", "[from t1] stop"):
+            check(not waiting(text), f"an agent's labelled text held a merge: {text!r}")
+
+
 def main() -> int:
     env = setup()
     sys.path.insert(0, str(ROOT / "bin"))
@@ -3565,6 +3588,7 @@ def main() -> int:
     test_it_with_no_pr_binds_only_to_the_one_merge_just_asked(dl)
     test_a_stop_word_that_names_nothing_holds_without_a_question(dl)
     test_every_standing_hold_of_his_stops_the_merge(dl)
+    test_a_typed_hold_no_drain_has_read_refuses_the_merge(dl)
     test_a_stop_on_every_merge_takes_armed_auto_merges_out(dl)
     test_go_lifts_a_hold_only_when_no_other_question_waits(dl)
     test_a_hold_until_the_checks_pass_is_met_by_the_passed_check(dl)
