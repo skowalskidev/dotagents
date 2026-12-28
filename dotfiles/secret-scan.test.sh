@@ -72,5 +72,21 @@ range && fail "did not block an identifier in a commit text" || pass "blocks an 
 commit_text "fix: a later clean text"
 range && pass "a text outside the range blocks nothing" || fail "blamed a commit outside the range"
 
+# A conflict resolution is in no commit's own diff. The token is made here, so no scanner finds one in this file.
+merged(){  # <what the resolution of the clash holds>
+  git -C "$REPO" switch -q -C side && printf 'side\n' > "$REPO/m.md" && git -C "$REPO" add m.md && git -C "$REPO" commit -q -m "chore: side"
+  git -C "$REPO" switch -q -C other HEAD~1 && printf 'other\n' > "$REPO/m.md" && git -C "$REPO" add m.md && git -C "$REPO" commit -q -m "chore: other"
+  git -C "$REPO" merge -q side >/dev/null 2>&1
+  printf '%s\n' "$1" > "$REPO/m.md" && git -C "$REPO" add m.md && git -C "$REPO" commit -q -m "chore: merge"
+}
+if gitleaks git --help >/dev/null 2>&1; then
+  merged "both sides" && range && pass "passes a range with a clean merge" || fail "blocked a clean merge"
+  git -C "$REPO" rm -q m.md && git -C "$REPO" commit -q -m "chore: again"
+  merged "key = ghp_$(openssl rand -hex 18)" || fail "the merge fixture did not build"
+  range && fail "did not block a token added while resolving a merge" || pass "blocks a token added while resolving a merge"
+else
+  echo "  skip gitleaks not installed; merge-resolution case skipped"
+fi
+
 [ "$FAIL" = 0 ] && echo PASS || echo FAIL
 exit "$FAIL"

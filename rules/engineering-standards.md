@@ -57,11 +57,10 @@ is needed.
 
 ## Build for realistic use, not theoretical cases
 
-**DO add a product throttle, guard, minimum interval, limit or edge-case path only for a case real usage
-hits** (usage data, a reported bug, platform docs) or to prevent data loss, a security hole or a real cost. **A
-money case counts when one normal buyer can reach it** (double tap, reload, back, slow network, retry); write a
-rarer one down with its count, unbuilt. Security and payments keep their sections. TEST: each new guard names
-the usage or cost it protects. How: `references/code-best-practices.md` § Build for realistic use.
+**DO add a product throttle, guard, limit or edge-case path only for a case real usage hits,** or to prevent
+data loss, a security hole or a real cost; **a money case only when one normal buyer can reach it,** else note
+its count. Security and payments keep their sections. TEST: each new guard names the usage or cost it
+protects. How: `references/code-best-practices.md`, same section.
 
 ## Non-essential work runs in the background
 

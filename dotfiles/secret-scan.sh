@@ -21,7 +21,8 @@ texts() { if [ -n "$RANGE" ]; then git log --format=%B "$RANGE"; fi; }
 
 # --- 1) SECRET scan -----------------------------------------------------------------------------
 if gitleaks git --help >/dev/null 2>&1; then  # an older one has no `git` command and would block every commit
-  if [ -n "$RANGE" ]; then scope=(--log-opts="$RANGE"); else scope=(--staged); fi
+  # `git log -p` shows no diff for a merge commit: what a conflict was resolved into shows only against the first parent.
+  if [ -n "$RANGE" ]; then scope=(--log-opts="--diff-merges=first-parent $RANGE"); else scope=(--staged); fi
   if ! gitleaks git "${scope[@]}" --no-banner --redact >/dev/null 2>&1; then
     echo "secret-scan: BLOCKED by gitleaks — a secret appears in the staged changes. Remove it, or add a gitleaks allowlist for a false positive." >&2
     exit 1
