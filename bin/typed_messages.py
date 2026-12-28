@@ -801,7 +801,10 @@ CONDITIONAL_RE = re.compile(r"\b(?:if|when|whenever|once|after|before|as soon as
                             r"|finish\w*|pass\w*|safe|clean|complete\w*|good|works?)\b", re.I)
 
 CONDITION_OPEN_RE = re.compile(r"\b(?:if|when|whenever|once|after|before|as soon as|as long as|so long as|provided|assuming"
-                               r"|unless|ensure|make sure)\b", re.I)
+                               r"|unless|ensur(?:e|ing)|mak(?:e|ing) sure|wenn|sobald|solange"
+                               # English has "the pending PR" and "it falls apart", which are none.
+                               r"|pending(?= (?:\w+'s|his|her|their|my|your|the|an?|approval|review)\b)"
+                               r"|falls(?=[^.!?\n]*\b(?:der|das|es|nichts|alles|nicht|noch|ist|geht|ja)\b))\b", re.I)
 
 BAR_WORDS = frozenset("""if when whenever once after as soon it its s re ve is are they you we the all ci check checks
 checked test tests tested gate ready green done finish finished pass passes passed passing safe clean complete
@@ -828,16 +831,39 @@ def order_conditions(quote: str) -> list:
 
 
 # A condition he says in the sentence beside the order: "Make sure it doesn't regress. Then merge #12", "Merge #12. But only if it ...".
-_LEAD = r"\A\W*(?:(?:and|so|ok(?:ay)?|also|please|pls|just|first|now|but)\W+)*"
+_LEAD = r"\A\W*(?:(?:and|so|yes|ok(?:ay)?|also|please|pls|just|first|now|but)\W+)*"
 _SURE = r"(?:make sure|ensure)\b(?! (?:that )?(?:to|you) (?:tell|message|ping|let|post|write)\b)"
-OPENS_CONDITION_RE = re.compile(_LEAD + r"(?:only\W+)?(?:" + _SURE + r"|(?:if|when|once|after|as long as|so long as|provided|unless|check|double[- ]check"
-                                r"|verify|confirm|test|see (?:if|whether|that))\b)", re.I)
+_CHECK = r"(?:(?:double[- ])?check|verify|confirm|test|see (?:if|whether|that))\b"
+OPENS_CONDITION_RE = re.compile(_LEAD + r"(?:only\W+)?(?:" + _SURE + "|" + _CHECK + r"|(?:if|when|once|after|as long as|so long as|provided|unless)\b)", re.I)
 SURE_RE = re.compile(_LEAD + _SURE, re.I)
 SO_THEN_RE = re.compile(_LEAD + r"(?:(?:if (?:so|yes)|in that case|only then|then|after that)\b\W*)+", re.I)
 IF_THAT_RE = re.compile(_LEAD + r"if (?:so|yes|not)\b", re.I)  # it speaks of the sentence before, whatever that is
-ADDS_CONDITION_RE = re.compile(r"\A\W*(?:(?:and|just|though|but)\W+)*(?:only (?:if|when|once|after)\b|as long as\b|so long as\b|provided\b|unless\b|" + _SURE +
-                               r")|\A\W*but\W+(?:if|when|once|after)\b", re.I)
-LIVE_AFTER_RE = re.compile(r"\b(?:it is|it's|it goes|it gets) (?:live|deployed|shipped|in production)\W*\Z", re.I)
+ADDS_CONDITION_RE = re.compile(r"\A\W*(?:(?:and|just|though|but)\W+)*(?:(?:only|nur) (?:(?:do|merge) (?:it|this|that) )?(?:if|when|once|after|wenn|falls)\b"
+                               r"|as long as\b|so long as\b|provided\b|unless\b|don't (?:if|when|unless)\b"
+                               r"|if\b[^.!?\n]*\b(?:(?:don't|do not)(?: (?:do|merge) (?:it|this|that))?|(?:hold|stop|leave|skip)(?: (?:it|off|this|that))?)\W*\Z)", re.I)
+# "Make sure" and "check" ask for a proof when they speak of what may go wrong. An act ("make sure Sam knows") and another thing are none.
+STATE_RE = re.compile(r"\b(?:regress\w*|(?:break|broke)\w*|works?(?! on)|working(?! on)|still|safe|pass(?:es)?|fail\w*|crash\w*|intact)\b", re.I)
+ELSEWHERE_RE = re.compile(r"\b(?:other|another|next)\b", re.I)
+# A check in the sentence of the order: ahead of it ("verify X and then merge") or put before it ("merge, but check X first").
+CHECK_AHEAD_RE = re.compile(r"(?:\A\W*|[,;:]\s*|/pull/\d+\S*\s+|#\d+\s+|\b(?:and|then|so|first|now|also|just|please|pls|ok|okay|you|to)\s+)"
+                            r"(" + _CHECK + r"\s+\w[^\n]*?)[\s,;]+(?:and\s+)?(then\s+|after that\W+)?(?:(?:please|just|you can|go ahead and)\s+)*(?:auto[- ]?)?merge\b", re.I)
+CHECK_BEHIND_RE = re.compile(r"\bmerge\b[^\n]*?(?:\bbut\W+(?:first\W+|please\W+)*(" + _CHECK + r"[^\n]*)|[\s,](" + _CHECK + r"[^\n]*?\bfirst\b))", re.I)
+IF_SO_RE = re.compile(r"(.*?)[\s,;]*(?:\b(?:and|but)\s+)?\bif (?:(?:so|yes)\b(?=.*\bmerge\b)|(not)\b(?=\W*(?:(?:then|please|just|you can|go ahead and)\W+)*(?:auto[- ]?)?merge\b))", re.I | re.S)
+SAID_BEFORE = "what he said before"
+
+
+def check_beside(quote: str) -> str:
+    """The proof the sentence of an order asks for without an "if", or with an "if so" that points back: his words, SAID_BEFORE when
+    they stand in an earlier message, "" for none."""
+    flat = str(quote or "").translate(APOSTROPHES)
+    if m := IF_SO_RE.match(flat):
+        own = re.sub(_LEAD, "", m[1] + " ", flags=re.I).strip(" ,.;")
+        return (own if re.search(r"[a-z]", LEADING_REFS_RE.sub(" ", own), re.I) else SAID_BEFORE) + (", if not" if m[2] else "")
+    if m := CHECK_AHEAD_RE.search(flat):
+        return m[1] if STATE_RE.search(m[1]) or m[2] and not ELSEWHERE_RE.search(m[1]) else ""
+    m = CHECK_BEHIND_RE.search(flat)
+    said = m and (m[1] or m[2]) or ""
+    return said.strip(" ,.") if STATE_RE.search(said) or not ELSEWHERE_RE.search(said) else ""
 
 
 def condition_beside(text: str, number: str, sentence: str) -> str:
@@ -852,13 +878,17 @@ def condition_beside(text: str, number: str, sentence: str) -> str:
     def mine(i):
         named = {(a or b).lstrip("0") for a, b in PR_NUMBERS_RE.findall(parts[i])}
         return not named or number.lstrip("0") in named
+
+    def proof(i, then):
+        s = plain[i]
+        return OPENS_CONDITION_RE.match(s) and (STATE_RE.search(s) or not ELSEWHERE_RE.search(s)) if then else SURE_RE.match(s) and STATE_RE.search(s)
     found, i = [], at - 1
     if i >= 0 and IF_THAT_RE.match(plain[at]) and mine(i):
         found, i = [parts[i]], i - 1
-    while i >= 0 and mine(i) and (OPENS_CONDITION_RE if SO_THEN_RE.match(plain[at]) else SURE_RE).match(plain[i]) and not EXPLICIT_VERB_RE.search(plain[i]):
+    while i >= 0 and mine(i) and proof(i, SO_THEN_RE.match(plain[at])) and not EXPLICIT_VERB_RE.search(plain[i]):
         found, i = [parts[i], *found], i - 1
     i = at + 1
-    if (i < len(parts) and mine(i) and ADDS_CONDITION_RE.match(plain[i]) and not LIVE_AFTER_RE.search(plain[i])
+    if (i < len(parts) and mine(i) and (ADDS_CONDITION_RE.match(plain[i]) or proof(i, False))
             and not (i + 1 < len(parts) and SO_THEN_RE.match(plain[i + 1]))):
         found.append(parts[i])
     return "; ".join(s.rstrip(" .!;,") for s in found)

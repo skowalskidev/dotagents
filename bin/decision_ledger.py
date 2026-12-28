@@ -809,6 +809,8 @@ def set_condition(quote, number):
     if any(map(others, AFTER_PR.finditer(numbered(text)))):
         text = AFTER_PR.sub(lambda m: " " if others(m) else m[0], numbered(text))
     said = " ".join(" and ".join(_typed().order_conditions(text)).split())
+    if (not said or said.lower().startswith("if not")) and (proof := _typed().check_beside(text)):
+        return " ".join(proof.split())
     cut = MERGE_TAIL.sub("", said)
     return cut if len(cut.split()) > 2 and not re.search(r"\b(?:the|a|an|this|that|to)$", cut, re.I) else said
 
@@ -818,7 +820,8 @@ def stated(prompt, number, sentence, condition="now"):
     beside it, and such a row never says `now`."""
     t = _typed()
     beside = t.condition_beside(prompt, number, sentence)
-    own = "; ".join(filter(None, (beside, set_condition(t.SO_THEN_RE.sub("", sentence) if beside else sentence, number))))[:300]
+    own = set_condition(t.SO_THEN_RE.sub("", sentence) if beside else sentence, number)
+    own = (own.replace(t.SAID_BEFORE, beside) if beside and t.SAID_BEFORE in own else "; ".join(filter(None, (beside, own))))[:300]
     return {"condition": "when_ready" if own and condition == "now" else condition, **({"condition_text": own} if own else {})}
 
 
@@ -848,15 +851,23 @@ def given(orders):
     return [] if unproven(newest) else [o for o in orders if not unproven(o)]
 
 
-def conditional(order, state=None, root=None):
-    """What everybody is told about an order that still waits, "" for one that counts now. The ledger is read only for one that may wait."""
-    state = replay(Path(root)) if state is None and root and order_waits(order, {}) else state or {}
+def conditional(order, state=None):
+    """What everybody is told about an order that still waits, "" for one that counts now."""
+    state = state or {}
     waits = order_waits(order, state)
     if not waits:
         return ""
-    why, left = unproven(order) or waits, order_waits(order, state, passed=True)
+    own = unproven(order)
+    why, left = own or waits, order_waits(order, state, passed=True)
     return (f"conditional, prove first: {why}. It is no leave to merge until bin/pr-landing-gate.py passes on the final commit"
-            + (" and that is met" if left == why else f" and {left}" if left else ""))
+            + (" and that is met" if left == why else f" and {left}" if left else "")
+            + (". The gate does not read his condition: name what shows it on the pull request before the merge" if own else ""))
+
+
+def waiting(orders, root):
+    """{id: what everybody is told} of those that still wait. The ledger is read once, and only when one may wait."""
+    state = replay(Path(root)) if root and any(order_waits(d, {}) for d in orders) else {}
+    return {d["id"]: said for d in orders if (said := conditional(d, state))}
 
 
 def order_waits(order, state, passed=False, merged=()):
@@ -1493,7 +1504,7 @@ def sync(root: Path, dry: bool = False) -> list:
                         told[pr], workers[pr] = d["id"], owner
                         if not (dry or typed_hold):  # read apart from `waits`: a word that holds an if and went out as a plain order
                             import orchestrator_log
-                            orchestrator_log.signal("merge-word-told", conditional=int(bool(waits)), as_plain=int(not waits and bool(SAYS_IF.search(str(d.get("quote") or "")))))
+                            orchestrator_log.signal("merge-word-told", conditional=int(bool(waits)), as_plain=int(not waits and bool(SAYS_IF.search(without_idioms(d, order_words(d))[0]))))
                         if action == "merge":
                             withdrawn.pop(pr, None)
         if not dry:
@@ -3626,8 +3637,7 @@ ANSWER_FIRST = "once his question is answered in favour"
 
 
 def surface_text(decisions: list, root=None, heads=None) -> str:
-    waits = {d["id"]: said + ". " for d in decisions if not d.get("standard_change") and d.get("condition") != ANSWER_FIRST
-             and (said := conditional(d, root=root))}
+    waits = {i: said + ". " for i, said in waiting([d for d in decisions if not d.get("standard_change") and d.get("condition") != ANSWER_FIRST], root).items()}
     if heads is not None:
         decisions = [d for d in decisions if order_at_head(d, heads.get(d["pr"]))]
     elif any(d.get("carried_from") or d.get("consolidation_head") for d in decisions):

@@ -2537,6 +2537,9 @@ def cmd_pause(args):
                                                      **({'except': named} if named else {})}))
     log_line('queue ' + paused())
     print(paused())
+    if named:
+        mine = [r['label'] for r in alloc.read_parked() if r.get('state', 'queued') in alloc.FILLABLE and row_pr(r) in named]
+        print('Queued rows it lets start now: ' + (', '.join(mine) or 'none. A row counts by its own pull request (merge-N or a row the queue made), not by a number in its name'))
     return 0 if args.here else say_missed(on_every_machine('pause', '--hours', str(args.hours), args.reason, *(['--except', *named] if named else [])), 'pause')
 
 
