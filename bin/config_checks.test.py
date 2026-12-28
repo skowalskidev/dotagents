@@ -186,6 +186,56 @@ class FarMachines(Case):
                 self.assertEqual(ended, [("logins-off-x", "one: ")])
 
 
+class Balance(Case):
+    """28 Dec 2026: the provider first in the order got no worker all day, and the servers had another order."""
+
+    def read(self, here, others=None, order=("openai", "anthropic"), waiting=0, age=600):
+        started = lambda a, c: {"openai": {"3h": a}, "anthropic": {"3h": c}}  # noqa: E731
+        far = {name: (NOW, {"at": NOW - age, "balance": {"order": list(o), "started": started(*n)}}) for name, (o, n) in (others or {}).items()}
+        with mock.patch.object(cc, "balance_here", return_value={"order": list(order), "started": started(*here)}), \
+                mock.patch.object(cc, "far_reads", return_value=far), mock.patch.object(cc, "waiting_long", return_value=waiting):
+            return dict(cc.balance())
+
+    def test_it_is_red_when_the_first_of_the_order_gets_no_worker_while_others_start_or_work_waits(self):
+        self.assertIn("2 started on another", self.read((0, 2))["idle"])
+        self.assertEqual(list(self.read((0, 0), waiting=1)), ["idle"])
+        self.assertEqual(list(self.read((0, 1), {"box": (("openai", "anthropic"), (0, 1))})), ["idle"])
+
+    def test_it_is_green_when_nothing_was_launched_or_the_first_got_one_anywhere(self):
+        for got in (self.read((0, 0)), self.read((0, 1)), self.read((1, 5)), self.read((0, 4), {"box": (("openai", "anthropic"), (1, 0))})):
+            self.assertEqual(got, {})
+
+    def test_machines_with_another_order_are_named(self):
+        got = self.read((1, 0), {"box": (("anthropic", "openai"), (0, 1))})
+        self.assertEqual(got, {"orders": "the machines' worker orders differ: here openai > anthropic, box anthropic > openai"})
+        self.assertEqual(self.read((1, 0), {"box": (("anthropic", "openai"), (0, 1))}, age=9 * 3600), {})
+        with self.assertRaises(cc.Skip):
+            self.read((0, 0), order=())
+
+    def test_the_hourly_row_counts_what_is_wrong_with_the_balance_only_when_it_was_read(self):
+        import contextlib
+        import io
+        import orchestrator_log
+        def row(state, found):
+            checks = {n: {"state": "ok", "found": {}} for n in ("programs", "test-programs")}
+            with mock.patch.object(cc, "run", return_value={"checks": {**checks, "balance": {"state": state, "found": found}}}), \
+                    mock.patch.object(orchestrator_log, "signal") as told, contextlib.redirect_stdout(io.StringIO()):
+                cc.main(["run", "--json"])
+            return told.call_args.kwargs.get("starved")
+        self.assertEqual((row("red", {"idle": "x"}), row("ok", {}), row("skip", {}), row("unknown", {})), (1, 0, None, None))
+
+    def test_waiting_work_is_what_the_first_may_take_and_has_waited_hours(self):
+        import machine_allocator as ma
+        import work_queue
+        rows = [{"label": "old", "state": "queued", "at": NOW - 4 * 3600}, {"label": "new", "state": "queued", "at": NOW - 60},
+                {"label": "bound", "state": "queued", "at": NOW - 4 * 3600, "agent": "claude", "agent_why": "his words"}]
+        with mock.patch.object(ma, "read_parked", return_value=rows), mock.patch.object(cc, "now", return_value=NOW):
+            with mock.patch.object(work_queue, "paused", return_value=""):
+                self.assertEqual(cc.waiting_long("openai"), 1)
+            with mock.patch.object(work_queue, "paused", return_value="paused"):
+                self.assertEqual(cc.waiting_long("openai"), 0)
+
+
 class Acts(Case):
     def setUp(self):
         super().setUp()
@@ -466,7 +516,7 @@ class ListedCommands(Case):
         self.assertEqual({n: (c[1] or [None])[:2] for n, c in cc.CHECKS.items()}, {
             "parts": ["config_health.py", "open"], "stale-tasks": ["supervisor.py", "kpi"], "disk": [None], "programs": [None], "file-watcher": [None], "test-programs": ["session-reaper.py", "orphan-tests"],
             "timers": ["session-reaper.py", "timer-state"],
-            "current": ["settings_split.py", "version"], "leftovers": ["obligations.py", "dropped"], "roles": [None], "starts": [None], "far": [None], "agents": [None], "node": [None], "memories": [None], "night-run": ["nightly_learning.py", "status"],
+            "current": ["settings_split.py", "version"], "leftovers": ["obligations.py", "dropped"], "roles": [None], "starts": [None], "far": [None], "balance": [None], "agents": [None], "node": [None], "memories": [None], "night-run": ["nightly_learning.py", "status"],
             "outcomes": ["outcome_verification.py", "due"], "machines": ["machine_health.py", "status"],
             "landing": ["config_land_queue.py", "waiting"], "logins": ["login_ends.py", "list"], "database": ["config_db_setup.py", "check"], "refused": [None], "failed": [None], "keys": [None], "file-rows": [None]})
         self.assertEqual({tuple(c) for _, _, c, _ in cc.REPAIRS}, {("config_db_setup.py", "update"), ("settings_split.py", "activate"), ("nightly_learning.py", "again"), ("session-reaper.py", "orphan-tests"),

@@ -58,6 +58,7 @@ def subs_path() -> Path:
                 or Path.home() / '.config' / 'agents' / 'subscriptions.local.json')
 
 LEAD_MARGIN = 1.25  # another sub leads the worker order only when it is this many times as urgent
+ASSUMED = 'reset since Simon stated it'   # no meter said it: the stated week is over, so the use is taken as 0
 
 
 def identity_path() -> Path:
@@ -135,7 +136,7 @@ def reading(sub: dict) -> dict:
     resets = sub.get('resets_at') or next_weekly(sub.get('weekly_reset') or {}, stated.get('at'))
     if resets and resets <= quota_resume.now():           # a stated week has ended: its usage reset with it
         return {'used': 0.0, 'resets_at': next_weekly(sub.get('weekly_reset') or {}) or resets + 7 * 86400,
-                'weekly_resets_at': None, 'source': 'reset since Simon stated it'}
+                'weekly_resets_at': None, 'source': ASSUMED}
     return {'used': float(stated['used_pct']) if 'used_pct' in stated else None, 'resets_at': resets,
             'weekly_resets_at': None, 'source': 'stated by Simon' if 'used_pct' in stated else 'no reading'}
 
@@ -181,17 +182,24 @@ def decide() -> dict:
                        for pct, at in r.get('windows') or [(r['used'], r['resets_at'])])) if headroom is not None and hours else None
         drift = (abs(r['weekly_resets_at'] - sub['resets_at']) > 3600 if r.get('weekly_resets_at') and sub.get('resets_at')
                  else False)
+        # Claude names the address a login folder is signed in to. No address on file, or none it names, counts as before.
+        signed = quota_resume.login_address(sub_folder(sub)) if sub_address(sub) else ''
         rows.append({'provider': sub['provider'], 'plan': sub.get('plan'), 'used': r['used'], 'source': r['source'],
                      'floor_pct_left': floor, 'resets_at': r['resets_at'], 'headroom': headroom, 'urgency': urgency,
                      'reserve_role': sub.get('reserve_role'), 'needs': sub.get('needs'), 'reset_drift': drift,
                      'own_login': bool(sub_folder(sub)), 'profile': sub.get('profile') or '', 'account': sub_address(sub),
-                     'signed_in': bool(sub_address(sub)) and sub_address(sub) == quota_resume.login_address(sub_folder(sub))})
+                     'signed_in': bool(signed) and signed == sub_address(sub),
+                     'away': sub['provider'] == 'anthropic' and bool(signed) and signed != sub_address(sub),
+                     'assumed': r['source'] == ASSUMED})
     # The worker order is the fleet's, on default logins: a profile's own login is shown and never decides it.
-    usable = [r for r in rows if r['headroom'] and not r['needs'] and not r['own_login']]
-    order = list(dict.fromkeys(r['provider'] for r in sorted(usable, key=lambda r: -r['urgency'])))
+    # An account this machine is not signed in to cannot be used here, and a use only assumed never beats one that was read
+    # (29 Dec 2026: a second account nobody had signed in to on the servers read 0% there and put Claude first).
+    usable = sorted((r for r in rows if r['headroom'] and not r['needs'] and not r['own_login'] and not r['away']),
+                    key=lambda r: (r['assumed'], -r['urgency']))
+    order = list(dict.fromkeys(r['provider'] for r in usable))
     lead = ((quota_resume.read_json(identity_path(), {}) or {}).get('workerProviderOrder') or [''])[0]
-    best = {r['provider']: r['urgency'] for r in sorted(usable, key=lambda r: r['urgency'])}
-    if lead in order[1:] and best[order[0]] < LEAD_MARGIN * best[lead]:  # nearly the same: a move costs more than it brings
+    best = {r['provider']: (r['assumed'], r['urgency']) for r in reversed(usable)}
+    if lead in order[1:] and best[lead][0] <= best[order[0]][0] and best[order[0]][1] < LEAD_MARGIN * best[lead][1]:  # nearly the same: a move costs more than it brings
         order.remove(lead)
         order.insert(0, lead)
     asks = ['%s: %s' % (r['provider'], r['needs']) for r in rows if r['needs'] and r['headroom']]
@@ -199,6 +207,27 @@ def decide() -> dict:
         soonest = min((r['resets_at'] for r in rows if r['resets_at']), default=None)
         asks.append('every sub is at its floor; soft stop until %s' % (quota_resume.clock(soonest) if soonest else '?'))
     return {'rows': rows, 'order': order, 'asks': asks}
+
+
+def used_percent(provider: str) -> int | None:
+    """How much of the account that leads this provider here is used, None when no figure is known."""
+    rows = [r for r in decide()['rows'] if r['provider'] == provider and r['used'] is not None
+            and not r['own_login'] and not r['away']]
+    return round(min(rows, key=lambda r: (r['assumed'], -(r['urgency'] or 0)))['used']) if rows else None
+
+
+def started_workers(log: str | None = None) -> dict:
+    """{provider: {'3h', '24h', 'today'}}: the workers started from this machine (worker_launch.py's placement rows)."""
+    import orchestrator_log  # noqa: PLC0415
+    now = quota_resume.now()
+    midnight = dt.datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    since = {'3h': now - 3 * 3600, '24h': now - 86400, 'today': midnight}
+    out = {provider: dict.fromkeys(since, 0) for provider in RUNTIME}
+    for row in orchestrator_log._rows(log or orchestrator_log.log_path(), kinds=('placement',)):
+        if row.get('phase') == 'started' and row.get('provider') in out:
+            for name, start in since.items():
+                out[row['provider']][name] += start <= float(row.get('epoch') or 0) <= now
+    return out
 
 
 def cmd_status(args) -> int:
@@ -221,6 +250,8 @@ def cmd_status(args) -> int:
             + ('; %s\'s own login, never room for others' % r['profile'] if r['own_login'] else '')
             + ('; signed in here' if r['signed_in'] else '; not signed in on this machine' if r['account'] else ''))
     print('worker order: %s' % (' > '.join(decision['order']) or 'unchanged (all at floor)'))
+    for provider, got in sorted(started_workers().items()):
+        print('workers started from this machine on %s: %d today, %d in the last 24 h' % (provider, got['today'], got['24h']))
     for ask in decision['asks']:
         print('needs Simon: ' + ask if 'soft stop' not in ask else 'note: ' + ask)
     return 0

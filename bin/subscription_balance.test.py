@@ -233,13 +233,69 @@ def test_a_profiles_own_login_is_read_apart_and_never_moves_the_worker_order():
               'each login stops at its own floor')
 
 
+def signed_in(tmp, address, second):
+    """A server's view: live windows of the signed-in account, a second account on file that only its stated figure describes."""
+    (tmp / 'login.json').write_text(json.dumps({'oauthAccount': {'emailAddress': address}} if address else {}))
+    data = json.loads((tmp / 'subs.json').read_text())
+    data['subscriptions'][0]['account'] = 'one@example.test'
+    data['subscriptions'].append(dict({'provider': 'anthropic', 'plan': 'second', 'floor_pct_left': 5,
+                                       'weekly_reset': {'weekday': 'Sun', 'time': '18:00', 'tz': 'Asia/Bangkok'},
+                                       'stated': {'used_pct': 80, 'at': NOW - 8 * 86400}}, **second))
+    (tmp / 'subs.json').write_text(json.dumps(data))
+    quota = tmp / 'agents' / 'state' / 'quota'
+    quota.mkdir(parents=True, exist_ok=True)
+    (quota / 'reading.json').write_text(json.dumps({'accounts': {str(NOW + 6 * 86400): {
+        'account': 'one@example.test', 'read_at': NOW, 'windows': {'seven_day': {'pct': 47, 'resets_at': NOW + 6 * 86400}}}}}))
+
+
+def decided(tmp):
+    with patched_login(tmp):
+        return json.loads(run(tmp, 'status', '--json'))
+
+
+def patched_login(tmp):
+    from unittest import mock
+    return mock.patch.dict(os.environ, QUOTA_LOGIN_FILE=str(tmp / 'login.json'))
+
+
+def test_an_account_not_signed_in_here_never_leads_the_order_of_this_machine():
+    # 29 Dec 2026: a second account nobody had signed in to on the servers read 0% used there and put Claude first.
+    for second, address, want, why in (
+            ({'account': 'two@example.test'}, 'one@example.test', ['openai', 'anthropic'], 'signed out account left out'),
+            ({}, 'one@example.test', ['openai', 'anthropic'], 'an assumed use never beats a read one'),
+            ({'account': 'two@example.test'}, '', ['openai', 'anthropic'], 'sign-in unreadable: nothing is emptied')):
+        tmp = setup(codex_used=3)
+        signed_in(tmp, address, second)
+        got = decided(tmp)
+        check(got['order'] == want, '%s: %s' % (why, got['order']))
+        away = [r['plan'] for r in got['rows'] if r['away']]
+        check(away == (['second'] if second and address else []), '%s: left out %s' % (why, away))
+        check(len(got['rows']) == 3, 'every account stays in the list')
+
+
+def test_status_counts_the_workers_started_from_this_machine():
+    tmp = setup()
+    (tmp / 'log.jsonl').write_text(''.join(json.dumps({'t': 'placement', 'phase': phase, 'provider': who, 'epoch': NOW - hours * 3600}) + '\n'
+                                           for phase, who, hours in (('started', 'anthropic', 1), ('started', 'anthropic', 30),
+                                                                     ('started', 'openai', 5), ('queued', 'openai', 1))))
+    from unittest import mock
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import subscription_balance as sb
+    with mock.patch.dict(os.environ, QUOTA_NOW=str(NOW), TZ='Asia/Bangkok'):
+        got = sb.started_workers(str(tmp / 'log.jsonl'))
+    check(got['anthropic']['3h'] == 1 and got['anthropic']['24h'] == 1 and got['openai']['3h'] == 0 and got['openai']['24h'] == 1,
+          'launches per provider: %s' % got)
+
+
 if __name__ == '__main__':
     for fn in (test_simons_numbers, test_codex_floor_then_reviews_only, test_all_at_floor_then_reset,
                test_sub_needing_simon, test_two_claude_accounts_read_their_own_meter,
                test_a_machine_is_judged_by_its_own_account, test_each_real_run_records_how_often_the_order_changed_in_a_day,
                test_a_profiles_own_login_is_read_apart_and_never_moves_the_worker_order,
                test_a_short_window_never_moves_the_order_and_a_near_tie_stays,
-               test_the_off_switch_stops_the_order_to_move_and_not_the_worker_order):
+               test_the_off_switch_stops_the_order_to_move_and_not_the_worker_order,
+               test_an_account_not_signed_in_here_never_leads_the_order_of_this_machine,
+               test_status_counts_the_workers_started_from_this_machine):
         fn()
     print('subscription_balance.test.py: %s' % ('FAIL (%d)' % len(FAILURES) if FAILURES else 'ok'))
     sys.exit(1 if FAILURES else 0)
