@@ -80,7 +80,9 @@ class Words(unittest.TestCase):
         self.run_it("add", "the export page Simon asked for", "--next", "build it on Friday", "--due", self.until(), "--words", f"{self.first},{self.later}")
         [ident] = [i for i, r in self.rows().items() if r["source"] == "promise"]
         self.whole(ident, FIRST, LATER)
-        self.assertIn("is no message he typed", self.run_it("block", ident, "next week", "--owner", "t9", "--words", "work-ask-nothing", ok=False))
+        said = self.run_it("block", ident, "next week", "--owner", "t9", "--words", "work-ask-nothing", ok=False)
+        self.assertIn("is no message he typed", said)
+        self.assertIn("--root <project>", said)  # 29 Dec 2026: he had typed it in another project's chat, and nothing said where the row belongs
         self.run_it("block", ident, "next week", "--owner", "t9")
         self.whole(ident, FIRST, LATER)
 
