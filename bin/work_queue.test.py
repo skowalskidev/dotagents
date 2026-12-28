@@ -1760,10 +1760,13 @@ class ProactiveReconciliation(unittest.TestCase):
             with redirect_stdout(io.StringIO()) as output:
                 rc = wq.main(argv)
             return rc, json.loads(output.getvalue())
-        started = []
+        started, workers, seen = [], {}, {}   # one start at a time: the next one waits until the last is seen at work
         def start(args, *, placement, before_start):
             before_start()
             started.append(placement['name'])
+            workers.setdefault(placement['name'], []).append(args.name)
+            if len(names) == 1:
+                seen.update({k: list(v) for k, v in workers.items()})
             return 0, {'address': placement['name'] + '/t' + str(len(started))}
         with ExitStack() as stack:
             for target, value in [('worker_launch.repo_boundary', 'work'), ('worker_liveness.hc_json', {'terminals': []}),
@@ -1771,7 +1774,8 @@ class ProactiveReconciliation(unittest.TestCase):
                                   ('worker_launch.checkout_origin', 'git@example.test:team/test.git')]:
                 stack.enter_context(patch(target, return_value=value))
             stack.enter_context(patch.object(wq.alloc, 'live_loads', side_effect=lambda data:
-                                ({m['name']: dict(LOAD, load_per_core=.55, cpu_idle_percent=75, mem_available_gib=11) for m in data['machines']}, [])))
+                                ({m['name']: dict(LOAD, load_per_core=.55, cpu_idle_percent=75, mem_available_gib=11, active_workers=len(seen.get(m['name'], ())),
+                                                  active_worker_names=seen.get(m['name'], [])) for m in data['machines']}, [])))
             stack.enter_context(patch('worker_launch.targets', side_effect=lambda on, run: (on, on)))
             stack.enter_context(patch('worker_launch.destination_cwd', side_effect=lambda cwd, on, run, **kw: cwd))
             stack.enter_context(patch('worker_launch.launch', side_effect=start))
@@ -1785,6 +1789,7 @@ class ProactiveReconciliation(unittest.TestCase):
                 self.assertEqual(len({r['decision_id'] for r in wq.alloc.read_parked()}), 2)
                 if len(names) == 1:
                     return
+                seen.update({k: list(v) for k, v in workers.items()})
                 # A new native event has two more explicitly parked assignments. Memory pressure holds both.
                 argv[argv.index('wake')] = 'next-wake'
                 wq.write(wq.alloc.read_parked() + [dict(row(f'check {i}'), agent='codex', cwd=root) for i in range(2)])

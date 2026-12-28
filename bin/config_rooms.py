@@ -54,8 +54,6 @@ def machine_room():
         if pace:
             load["pace_left"], load["pace_reason"] = alloc.admission_pacing.allowance(pace, at, alloc.thresholds())
     why = alloc.fill_reason(here, load, data["machines"])
-    if why is None and alloc.agents_held(here, load) >= alloc.agent_cap(here):
-        why = "it holds as many agents as it can"
     can = (here.get("audit") or {}).get("capabilities") or {}
     return dict(name="machine/" + slug(here["name"]), free=why is None, why=why or "", read_at=at,
                 offers=sorted({slug(k) for k, yes in can.items() if yes} | {"macos" if sys.platform == "darwin" else "linux"}))

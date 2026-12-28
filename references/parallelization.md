@@ -229,10 +229,13 @@ automatically anytime it can for any task".
 Improve placement speed only while ask coverage and result quality hold. [KPI priorities](../KPIS.md)
 
 DO read Linux CPU through the shared averaged probe in `references/machine-monitoring.md`.
-DO keep every machine at or under its agent cap (`agent_cap`): a worker holds min(physical cores, (RAM minus
-its reserve) / 2.5 GiB) agents, the orchestrator its slots; 2 cores and 7.1 GiB give 2, 4 cores and 15.6 GiB
-give 4. Launched agents count before they grow, and on a cap of 2 idle ones count too, because they start
-again on their own. The cap holds for every priority; the next job waits in the queue. A big job (a local
+DO keep every machine at or under its agent cap (`agent_cap`): it follows what the server's memory holds now, never a count.
+A server takes one more agent while its available RAM, less its reserve and less what the starts of the last 15 minutes may
+still grow to, holds one more heavy job (2.5 GiB); unread memory is no room, and load, steal and CPU idle say no as before.
+Starts come one at a time per server: the next waits until the last is seen at work. An idle chat costs the memory it holds.
+A server with as many agents as its size, idle ones included (2 cores and 7.1 GiB: 2; 4 cores and 15.6 GiB: 4), keeps
+room for one of them to grow too, because it may start again on its own. The orchestrator machine keeps its fixed slots.
+The cap holds for every priority; the next job waits in the queue. A big job (a local
 stack, browser run, emulator or whole suite, read from its brief by `job_size`) never goes to the weak
 machine while a strong one is registered. DO declare execution size with `worker_launch.py --job small|big`
 and retain it with `machine_allocator.py park --job small|big`; the stated size wins. Without it,
@@ -241,7 +244,7 @@ A headroom wait names elapsed seconds without changing admission. DO name the na
 home-only login behind `--needs macos`; a web walk, browser recording, test or review uses ordinary
 fleet placement, with normal queueing or Mac spill when servers have no room. On Linux a stack counts 4.5 GiB of the host's memory. TEST:
 `machine_allocator.test.py AgentCap` (the fix for 7 agents and 7 kernel OOM kills on the weakest box,
-2026-12-22).
+2026-12-22, and for a fixed count that read "4 of 4" and "2 of 2" at 7% and 1% CPU beside named work, 2026-12-28).
 Sustained load backlog refuses new work even on a full-budget worker; the provider CPU allowance
 and productive 100% use stay intact. TEST: allocator FullCpuBudget replays four vCPUs at load 15.8/8.9/5.3.
 

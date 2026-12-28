@@ -35,8 +35,7 @@ class Case(unittest.TestCase):
         for patch in (mock.patch.object(alloc, "registry_path", return_value=self.registry),
                       mock.patch.object(alloc, "probe_load", return_value={"cores": 4, "ram_gib": 9}),   # differs from the audit
                       mock.patch.object(alloc, "worker_census", return_value=None),
-                      mock.patch.object(alloc, "read_quiet", return_value={}),
-                      mock.patch.object(alloc, "agents_held", return_value=1), mock.patch.object(alloc, "agent_cap", return_value=4)):
+                      mock.patch.object(alloc, "read_quiet", return_value={})):
             patch.start()
             self.addCleanup(patch.stop)
 
@@ -56,8 +55,8 @@ class Machine(Case):
     def test_it_is_shut_with_the_allocators_reason_or_when_full(self):
         with mock.patch.object(alloc, "fill_reason", return_value="machine quiet by verified sleep order"):
             self.assertEqual((rooms.machine_room()["free"], rooms.machine_room()["why"]), (False, "machine quiet by verified sleep order"))
-        with mock.patch.object(alloc, "fill_reason", return_value=None), mock.patch.object(alloc, "agents_held", return_value=4):
-            self.assertFalse(rooms.machine_room()["free"])
+        with mock.patch.object(alloc, "crowd_reason", return_value="agent cap: 4 of 4 agents here"):
+            self.assertEqual((rooms.machine_room()["free"], rooms.machine_room()["why"]), (False, "agent cap: 4 of 4 agents here"))
         self.registry.write_text('{"machines": []}')
         self.assertIsNone(rooms.machine_room()["name"])
 
