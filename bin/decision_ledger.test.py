@@ -2812,7 +2812,8 @@ def stop_chat(dl):
             rows = [dict(action="hold", target="", target_text="", quote="Stop all merges.", condition="now", exclude=[])]
         return {"data": {"decisions": rows}}, False
     with tempfile.TemporaryDirectory() as tmp, patch.object(dl, "_extract", side_effect=model), patch.object(dl, "not_his", return_value=""), \
-            patch.object(monitoring_only, "origin_slug", return_value="example/tooling"):
+            patch.object(monitoring_only, "origin_slug", return_value="example/tooling"), \
+            patch.dict(os.environ, DECISION_LEDGER_HOME=str(Path(tmp) / "keys")):  # no other case's forwarded holds speak here
         root = Path(tmp)
         (root / ".context").mkdir()
 
@@ -3241,6 +3242,38 @@ def test_go_lifts_a_hold_only_when_no_other_question_waits(dl):
                 check(held(root, "5"), f"{lift!r} lifted the hold on one pull request")
 
 
+def test_a_stop_on_every_merge_takes_armed_auto_merges_out(dl):
+    """29 Dec 2026: "stop merging" with no order in the ledger left GitHub's armed auto-merges to run."""
+    from unittest.mock import patch
+    import monitoring_only
+    with tempfile.TemporaryDirectory() as tmp, patch.object(monitoring_only, "origin_slug", return_value="owner/repo"), \
+            patch.object(dl, "relay_machines", return_value=[]), patch.object(dl, "_owner", return_value=""), \
+            patch.object(dl, "armed_merges", return_value=["7", "9"]) as armed, patch.object(dl, "_set_draft", return_value=True) as draft:
+        root = Path(tmp)
+        (root / ".context").mkdir()
+        def add(ident, action, target, **more):
+            dl.append(root, dict(t="decision", id=ident, action=action, target=target, quote=more.pop("quote", f"{action} #{target}"),
+                                 ts=dl.now(), session="s", **more))
+        def calls():
+            made = sorted((c.args[1], c.args[3]) for c in draft.call_args_list)
+            draft.reset_mock()
+            return made
+        dl.sync(root)
+        check(not armed.called and not calls(), "GitHub was asked with no stop standing")
+        add("m1", "merge", "1")
+        dl.sync(root)
+        draft.reset_mock()
+        add("all", "hold", "", quote="stop merging", every=True, kind="bare-stop", stop="s1", target_text="")
+        add("m9", "merge", "9")
+        dl.sync(root)
+        check(("7", True) in calls(), "an armed auto-merge stayed armed under a stop on every merge")
+        dl.sync(root)
+        check(not calls(), "a held pull request was drafted again")
+        dl.append(root, {"t": "lift", "stop": "s1", "session": "s"})
+        dl.sync(root)
+        check(calls() == [("7", False)], "the lift did not make it ready again")
+
+
 def main() -> int:
     env = setup()
     sys.path.insert(0, str(ROOT / "bin"))
@@ -3532,6 +3565,7 @@ def main() -> int:
     test_it_with_no_pr_binds_only_to_the_one_merge_just_asked(dl)
     test_a_stop_word_that_names_nothing_holds_without_a_question(dl)
     test_every_standing_hold_of_his_stops_the_merge(dl)
+    test_a_stop_on_every_merge_takes_armed_auto_merges_out(dl)
     test_go_lifts_a_hold_only_when_no_other_question_waits(dl)
     test_a_hold_until_the_checks_pass_is_met_by_the_passed_check(dl)
     test_a_merge_order_behind_a_stop_word_is_not_a_hold(dl)

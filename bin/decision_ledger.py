@@ -1449,6 +1449,19 @@ def _set_draft(root: Path, pr: str, repo: str, draft: bool) -> bool:
         return False
 
 
+def armed_merges(root: Path, repo: str) -> list:
+    """His open pull requests of this repository that GitHub will merge by itself: auto-merge armed, or in the merge queue."""
+    query = ("query { viewer { pullRequests(states: OPEN, first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes "
+             "{ number repository { nameWithOwner } autoMergeRequest { enabledAt } mergeQueueEntry { id } } } } }")
+    try:
+        got = subprocess.run(["gh", "api", "graphql", "-f", "query=" + query], cwd=root, capture_output=True, text=True, timeout=20)
+        nodes = json.loads(got.stdout)["data"]["viewer"]["pullRequests"]["nodes"]
+        return [str(n["number"]) for n in nodes if n["repository"]["nameWithOwner"].casefold() == repo.casefold()
+                and (n.get("autoMergeRequest") or n.get("mergeQueueEntry"))]
+    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
+        return []  # asked again on the next sync
+
+
 def sync(root: Path, dry: bool = False) -> list:
     """Carry each order and hold to where it acts, once per change: every worker machine gets the signed token (an
     unreachable one is retried on the next run), a held PR becomes a draft and its release makes it ready again, and
@@ -1555,6 +1568,18 @@ def sync(root: Path, dry: bool = False) -> list:
                             orchestrator_log.signal("merge-word-told", conditional=int(bool(waits)), as_plain=int(not order_waits(d, state) and bool(SAYS_IF.search(without_idioms(d, order_words(d))[0]))))
                         if action == "merge":
                             withdrawn.pop(pr, None)
+        # A stop on every merge names no pull request, so what GitHub would merge by itself is read there and held as a numbered
+        # hold is, in draft. A draft whose hold has ended and that no order above speaks of is made ready again.
+        if any(d.get("every") and d["action"] in ("hold", "cancel") and d["status"] == "recorded" and not d.get("program")
+               and not hold_over(d) for d in state.values()):
+            for pr in armed_merges(root, repo):
+                if pr not in drafts and his_stop([root], repo, pr) and (dry or _set_draft(root, pr, repo, True)):
+                    drafts[pr] = True
+                    out.append(f"draft #{pr}")
+        for pr in [p for p in drafts if p not in wants and not his_stop([root], repo, p)]:
+            if drafts[pr] and not dry and not _set_draft(root, pr, repo, False):
+                continue  # retried on the next run
+            out += [f"ready #{pr}"] if drafts.pop(pr) else []
         if not dry:
             atomic_file.write_text(path, json.dumps(saved), mode=0o600)
     return out
@@ -2279,6 +2304,34 @@ def readable_key(roots) -> None:
             raise OSError(f"the key of {root / STORE} is missing")
 
 
+def relay_rows(repo: str, number: str) -> list:
+    """The signed hold forwarded to this machine for #N, as a ledger row, when nothing forwarded after it ends it: on a worker's
+    machine it is all there is of his word. A forwarded order carries the time it was sent, not said, so it ends no hold of a
+    ledger. A file that cannot be read, or whose key is gone, raises."""
+    try:
+        lines = (_home() / "decision-relays.jsonl").read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return []
+    if lines and not (_home() / "decision-relay.key").is_file():
+        raise OSError("the key of the forwarded orders is missing")
+    rows, stamp = [], dt.datetime.now(dt.timezone.utc)
+    for line in lines:
+        try:
+            t = json.loads(line)
+            if (t.get("pr") != str(number) or str(t.get("repo", "")).lower() != repo.lower()
+                    or not hmac.compare_digest(str(t.get("sig", "")), _relay_sig(t))
+                    or dt.datetime.fromisoformat(t["expires"]) < stamp):
+                continue
+            hold = t["action"] == "hold"
+            rows.append({"action": "hold" if hold else "merge", "status": "recorded" if hold else "pending", "kind": "relay",
+                         "pr": str(number), "repo": t["repo"], "ts": t["ts"], "quote": t.get("quote", ""),
+                         "condition": t.get("condition") or "now"})
+        except (ValueError, TypeError, KeyError, AttributeError):
+            continue
+    newest = max(reversed(rows), key=lambda row: _instant(row["ts"]) or stamp, default=None)  # within one second the later line
+    return [newest] if newest and newest["action"] == "hold" else []
+
+
 def his_stop(roots: list, repo: str, number: str, beside=()) -> dict | None:
     """The row of the hold of his that stands on this pull request, None for none. His newest word per pull request decides,
     across the ledgers of `roots`: a hold or cancel that names it, or one on every merge, against a later merge order for it.
@@ -2289,6 +2342,8 @@ def his_stop(roots: list, repo: str, number: str, beside=()) -> dict | None:
     ledgers = [[(root, d) for d in replay(root).values()] for root in roots]
     ledgers += [[(root, d) for d in replay(root).values() if d.get("pr") and str(d.get("repo") or "").casefold() == repo.casefold()]
                 for root in beside if root not in roots]
+    if number:
+        ledgers.append([(None, d) for d in relay_rows(repo, number)])
     rows = list(heapq.merge(*ledgers, key=lambda pair: _instant(str(pair[1].get("ts") or "")) or first))
     names = {number, *(old for _, d in rows if d.get("pr") == number for old in d.get("carried_from", []))} if number else set()
     held, origins = None, {}

@@ -553,6 +553,41 @@ class Ordered(Case):
         key.unlink()
         self.assertEqual(mr.his_stop(REPO, "7", str(self.shop)), "")
 
+    def test_his_hold_refuses_every_way_to_merge(self):
+        """29 Dec 2026: a GraphQL merge by commit, gh's :owner/:repo address and a machine that holds only his signed hold went
+        past a hold."""
+        self.gate()
+        graphql = f"gh api graphql -f query='mutation {{ mergePullRequest(input: {{expectedHeadOid: \"{H}\"}}) {{ clientMutationId }} }}'"
+        rest = f"cd {self.shop} && gh api -X PUT repos/:owner/:repo/pulls/7/merge -f sha={H}"
+        for command in (graphql, rest):
+            self.assertEqual(self.merge(command)[0], "")
+        decision_ledger.append(self.shop, {"t": "decision", "id": "h1", "session": "s1", "action": "hold", "target": "7", "target_text": "",
+                                           "exclude": [], "condition": "now", "quote": "hold #7", "supersedes": [], "open_before": [], "head": ""})
+        for command in (graphql, rest):
+            self.assertIn('he said "hold #7"', self.merge(command)[0], command)
+        self.order(ident="o9")
+        self.assertEqual(self.merge()[0], "")
+        stamp = datetime.datetime.now(datetime.timezone.utc)
+
+        def relay(action, minutes):
+            at = stamp + datetime.timedelta(minutes=minutes)
+            token = {"t": "relay", "id": "h2", "action": action, "pr": "7", "repo": REPO, "quote": "hold #7 from home",
+                     "condition": "now", "ts": at.isoformat(timespec="seconds"), "expires": (at + datetime.timedelta(hours=24)).isoformat(timespec="seconds")}
+            token["sig"] = decision_ledger._relay_sig(token)
+            decision_ledger.receive(token)
+        relay("hold", 1)
+        self.assertIn('he said "hold #7 from home"', self.merge()[0])
+        relay("merge", 2)
+        self.assertEqual(self.merge()[0], "")
+        decision_ledger.append(self.shop, {"t": "decision", "id": "h3", "session": "s1", "action": "hold", "target": "7", "target_text": "",
+                                           "exclude": [], "condition": "now", "quote": "hold #7 again", "supersedes": [], "open_before": [], "head": ""})
+        relay("merge", 3)  # an older order, sent again: its time is that of the sending
+        self.assertIn('he said "hold #7 again"', self.merge()[0])
+        relay("hold", 4)
+        key = self.dir / "keys" / "decision-relay.key"
+        key.unlink()
+        self.assertIn("his holds could not be read", self.merge()[0])
+
     def merge(self, command=MERGE):
         """(why it waits, what is noted)"""
         notes = []
