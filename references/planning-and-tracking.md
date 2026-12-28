@@ -260,6 +260,12 @@ TEST: `bin/obligations.test.py` replays the Reviewer skill landing while "start 
 (the next prompt lists it), and a clause delegated to a session and unchecked for 5 h
 (listed as overdue).
 
+**DO pass his messages on whole with work that you put off or hand over.** `obligations.py block <id> ... --until|--due|--owner` and `add ... --due|--after|--owner`
+link every message of his behind the row (`bin/raw_words.py`): the one it is a part of and those about its pull request, by themselves. A row of yours that carries out an ask of
+his is refused until you name them: `--words <id>[,<id>]`, or `--words none` when he asked for no part of it. They stand whole in one private file, whose path is printed: put that
+path into the brief. `obligations.py words <id>` writes the file on another machine. The words never go into the public repository.
+Simon, 2026-12-28: "it should be saved raw, such that it can be passed on". TEST: `bin/raw_words.test.py`.
+
 A completed native final reply accounts for the input it answers, including queued questions.
 On the next input, accounting uses a receipt linking the typed input and exact reply. Stop checks
 only for a nonempty native final on the current human turn. An empty final, tool
