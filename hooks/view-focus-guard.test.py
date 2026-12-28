@@ -16,6 +16,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 GUARD = HERE / "view-focus-guard.py"
+sys.path.insert(0, str(ROOT / "bin"))
+import herdr_fake  # noqa: E402
 spec = importlib.util.spec_from_file_location("vfg", GUARD)
 g = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(g)
@@ -181,6 +183,65 @@ def test_a_broken_guard_never_stops_a_command():
         check(p.returncode == 0 and not p.stdout, "passes: malformed payload " + raw[:40])
 
 
+def test_nothing_is_typed_where_a_question_is_open():
+    """29 Dec 2026: an agent's `hc keys` answered a question, and the answer read like his. The terminals are a stand-in."""
+    def agent(address, state=None, kind=""):
+        return {"address": address, "foreground": {"argv": ["claude"]}, **({"status": dict(state=state, kind=kind)} if state else {})}
+    terminals = [agent("t1", "blocked", "question"), agent("t2", "blocked", "permission"), agent("t3", "working"), agent("t4", "idle"),
+                 agent("t5"), {"address": "t6", "foreground": {"argv": ["zsh"]}}, agent("box/t7", "blocked", "question"), agent("box/t8", "idle"),
+                 {"address": "t9", "foreground": {"argv": ["/x/Python", "/x/bin/claude-launch.py"]}},
+                 {"address": "t10", "foreground": {"argv": ["/x/claude/versions/9.9.9"]}},
+                 {"address": "t11", "foreground": {"argv": ["/x/Python", "/x/bin/scheduled_tasks.py"]}}]
+    with herdr_fake.Herdr(terminals=terminals) as fake, tempfile.TemporaryDirectory() as d:
+        typing = Path(d, "answer.py")
+        typing.write_text("import subprocess\nsubprocess.run(['hc', 'keys', 't4', 'enter'])\n")
+        Path(d, "answer.sh").write_text("hc keys t1 2\n")
+
+        def said(command, words="show me everything"):
+            log = Path(d, f"{next(NUM)}.jsonl")
+            log.write_text(json.dumps(typed(words)) + "\n")
+            p = subprocess.run([sys.executable, str(GUARD)], capture_output=True, text=True,
+                               env={**os.environ, "AGENT_ORCHESTRATOR_LOG": f"{d}/events.jsonl"}, input=json.dumps(
+                                   {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": d, "transcript_path": str(log)}))
+            assert p.returncode == 0, p.stderr
+            return p.stdout
+
+        for name, command in (
+                ("a number key on an open question", "hc keys t1 2"), ("Enter on a permission or plan dialog", "hc keys t2 enter"),
+                ("Ctrl-C there", "hc keys t2 ctrl+c"), ("Escape there", "hc keys t1 esc"), ("the stop key", "hc interrupt t1"),
+                ("a forced send", "hc send t1 'go on' --force"), ("a forced send, the option first", "hc send --force t2 yes"),
+                ("a raw stream", "hc attach t1"), ("a full path after a wait", "sleep 1 && /opt/x/bin/hc keys t1 enter"),
+                ("in a shell's text", "bash -c 'hc keys t1 enter'"), ("in a shell's heredoc", "bash <<'E'\nhc keys t1 enter\nE"),
+                ("in a substitution", "echo $(hc keys t1 enter)"), ("under timeout", "timeout 5 hc keys t1 enter"),
+                ("through the gateway", "python3 ~/.agents/bin/herdr.py --timeout 5 keys t1 enter"),
+                ("imported in inline code", "python3 -c 'import herdr; herdr.keys(\"t4\", \"enter\")'"),
+                ("in a script it runs", "python3 answer.py"), ("in a shell script it runs", "bash answer.sh"),
+                ("on another machine", "hc keys box/t7 enter"), ("inside hc exec there", "hc exec --on box -- hc keys t7 enter"),
+                ("as one line of hc run there", "hc run --on box 'hc keys t7 enter'"), ("over ssh, unread", "ssh box hc keys t8 enter"),
+                ("a terminal that does not exist", "hc keys t99 enter"), ("a name held in a variable", "hc keys $T enter"),
+                ("no terminal named", "hc interrupt"), ("a loop", "for t in t3 t4; do hc keys \"$t\" enter; done"),
+                ("an agent that says no state", "hc keys t5 enter"), ("its launcher, no state yet", "hc keys t9 enter"),
+                ("its versioned program, no state", "hc keys t10 enter")):
+            check(g.OPEN_THERE in said(command), "typing refused: " + name)
+        for name, command in (
+                ("a working agent", "hc keys t3 ctrl+c"), ("an idle agent", "hc keys t4 enter"), ("a plain shell", "hc keys t6 up enter"),
+                ("a forced send to an idle one", "hc send --force t4 hello"), ("a send that is not forced", "hc send t1 hello"),
+                ("another machine, no dialog", "hc keys box/t8 enter"), ("the same inside hc exec", "hc exec --on box -- hc keys t8 enter"),
+                ("text that is --force", "hc send t1 -- --force"), ("the help", "hc keys --help"), ("a read", "hc read t1"),
+                ("watching only", "hc attach --observe t1"), ("a script that is no agent", "hc keys t11 enter"),
+                ("a mention", "grep -n 'hc keys' notes.md"), ("a quoted mention", "echo 'press hc keys t1 enter'"),
+                ("a written file", "cat > notes.md <<'E'\nhc keys t1 enter\nE"),
+                ("Python that only edits such text", "python3 - <<'E'\np = open('x').read().replace('a', \"['hc', 'keys']\")\nE")):
+            check(not said(command), "passes: " + name)
+        fake_calls = [c for c in fake.calls if c[:1] in (["keys"], ["send"], ["interrupt"], ["attach"])]
+        check(not fake_calls, "the guard itself only reads")
+        check(g.closed_to_keys("t4") is False, "open terminal reads as open")
+        rows = [json.loads(line) for line in Path(d, "events.jsonl").read_text().splitlines()]
+        check({(r["t"], r["refused"]) for r in rows} == {("typed-call", True), ("typed-call", False)}, "each judged call is counted")
+        with herdr_fake.Herdr(terminals=[agent("t4", "idle")], refuse={"t4": ("failed", "no answer")}):
+            check(g.OPEN_THERE in said("hc keys t4 enter"), "typing refused: the state can't be read")
+
+
 def test_w_is_a_filter_only_when_gh_lists_runs():
     # gh's own help: `run list -w` filters by workflow; -w opens the browser on every other command that has it.
     check(not g.view_changes("gh run list -w deploy.yml --limit 5"), "passes: the runs of one workflow, read alone")
@@ -203,6 +264,7 @@ def test_code_that_only_quotes_the_call():
         check(g.view_changes(text), "still found: " + name)
 
 
+test_nothing_is_typed_where_a_question_is_open()
 test_w_is_a_filter_only_when_gh_lists_runs()
 test_code_that_only_quotes_the_call()
 test_no_program_moves_his_view()
