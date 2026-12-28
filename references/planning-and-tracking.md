@@ -316,7 +316,7 @@ after a "resend"; "re-read at 13:00 UTC" kept only in chat).
 - DO close the ask for a removal he made by hand with `obligations.py close <id> --gone <path>` (repeat `--gone` per path): it
   looks on every machine that runs work, and "absent on all N machines" is the proof; a machine nobody can read closes nothing.
 - DO put each question to him alone: one numbered step or table row, one choice, its own reply words. It stays a row of source
-  `his-question` (`bin/asked_questions.py`) until he types one of them, or you close it with `--evidence "withdrawn: <why>"`. A
+  `his-question` (`bin/asked_questions.py`), written when your reply is sent and shown in table 1 of the status, until his words answer it, or you close it with `--evidence "withdrawn: <why>"`. A
   merged or closed PR settles only a question about merging, closing or holding that PR. TEST: the daily list names zero open
   questions that the newest list of questions leaves out (the fix for a choice asked on two days, never answered and lost).
 - DO keep an act only he can do on every list: a sign-in, an id or a key asked of him on a `Your part:` line or in a step

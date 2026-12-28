@@ -2426,6 +2426,136 @@ class TableContent(unittest.TestCase):
         with patch.dict(os.environ, {'AGENT_DELEGATED_WORKER': '0'}), patch.object(obligations, 'ran_pr_status_this_turn', return_value=True):
             self.assertIn('leaves out his words and the answers: #2706, #2816', obligations.status_reply_reason(own, dict(session_id='fixture', transcript_path='')))
 
+    def ask(self, text, days=0):
+        import asked_questions, obligations
+        (self.root/obligations.STORE).parent.mkdir(parents=True, exist_ok=True)
+        (self.root/obligations.STORE).touch()
+        return asked_questions.note(self.root, 'chat', text, time.time()-60-days*86400, ())
+
+    def test_a_question_without_a_pull_request_stands_in_the_first_table_until_he_answers(self):
+        """28 Dec 2026: a question about no PR was asked once and stood in no status after it."""
+        Path(os.environ['PR_STATUS_PRINTS']).unlink(missing_ok=True)
+        self.ask('Which bird house do we hang up? Reply `oak house` (my pick) or `tin house`.', days=2)
+        self.ask('Should the shop take a new paywall for $40 a month? Reply `wall yes` (my pick) or `wall no`.\n- `wall yes`: people pay first.\n- `wall no`: nothing changes.')
+        with contextlib.redirect_stderr(__import__('io').StringIO()):
+            answer, _ = self.view(2706, 2820, asked=self.asked(_2706=['merge 2706', 'hold 2706']))
+        rows = ps.split_glance_tables(answer)[0]['needs'].splitlines()[2:]
+        self.assertEqual(['wall yes' in rows[0], '#2706' in rows[1], 'oak house' in rows[2]], [True]*3, 'by effect: '+answer)
+        self.assertIn(f'**{ps.GLANCE_TITLES["needs"]}: 3**', answer)
+        self.assertIn('| **Should the shop take a new paywall for $40 a month?**<br>‘wall yes’ (my pick): people pay first<br>‘wall no’: nothing changes |', rows[0])
+        self.assertIn(', **2 days ago**', rows[2])
+        self.assertNotIn('ago', rows[0])
+        self.assertIn('Missing here: what ‘oak house’ does, what ‘tin house’ does', rows[2])
+        ending = answer.split(ps.AGAIN)[1].strip().splitlines()
+        self.assertEqual([line[:3] for line in ending], ['1. ', '2. ', '3. '])
+        self.assertEqual(ending[2], '3. Which bird house do we hang up? ‘oak house’ or ‘tin house’')
+        # The Stop check
+        self.assertEqual(ps.changed_rows(answer), '')
+        without = answer.replace(rows[2]+'\n', '')
+        self.assertEqual(ps.changed_rows(without), 'open questions to him left out or shortened: ‘oak house’', 'its short line at the end is no row')
+        self.assertIn('‘wall yes’', ps.changed_rows(answer.replace('people pay first', 'pay')))
+        self.assertEqual(ps.changed_rows('Nothing needed from you. #2706 is live.'), '', 'no status answer')
+        self.assertIn('‘oak house’', ps.changed_rows('**1. Needs you: 1**\n\n- the shop: `wall yes` or `wall no`'))
+        import outbound_message
+        self.assertEqual(outbound_message.decision_question_problems(ps.split_glance_table(answer)[1]), [])
+        # A word in some other chat takes nothing off the list; the close in the store does.
+        self.assertIn('oak house', self.view(2706, 2820, typed=[(time.time(), 'tin house it is')])[0])
+        import asked_questions
+        asked_questions.settle(self.root, [dict(t=time.time(), sid='chat', text='tin house it is')])
+        self.assertNotIn('oak house', self.view(2706, 2820)[0])
+
+    def test_the_stop_check_looks_only_at_a_status_and_asks_for_no_answered_question(self):
+        """The outside reader, 28 Dec 2026: "The swing is live." with one table row was held for a question it had nothing to do with."""
+        import asked_questions, obligations
+        Path(os.environ['PR_STATUS_PRINTS']).unlink(missing_ok=True)
+        self.ask('Which bird house do we hang up? Reply `oak house` (my pick) or `tin house`.')
+        self.ask('Should I buy the bench? Reply `yes` or `no`.')
+        self.ask('Should I paint the wall? Reply `yes` or `no`.')
+        answer, _ = self.view(2706, 2820)
+        for said in ('The swing is live.\n\n| PR | State |\n|---|---|\n| #2706 | live |', 'The section says Needs you: 1 now.', 'This needs you to look at 2 things.',
+                     'You chose the oak house. Done.\n\n| #2706 | live |', '**Needs you**\n\n1. Reply `merge 2706`.', '**Your part:**\n1. Needs you to test the page.'):
+            self.assertEqual(ps.missing_asks(said), '', said)
+        self.assertIn('‘oak house’', ps.missing_asks('**Needs you: 1**\n\n- Should I buy the bench? Should I paint the wall?'), 'a list by hand is a status')
+        row = next(line for line in answer.splitlines() if 'paint the wall' in line and line.startswith('| '))
+        self.assertEqual(ps.missing_asks(answer.replace(row+'\n', '')), 'open questions to him left out or shortened: ‘yes’', 'the other yes/no question does not stand for it')
+        without = '\n'.join(line for line in answer.splitlines() if not (line.startswith('| ') and 'bird house' in line))
+        with patch.object(obligations, '_root', return_value=self.root):
+            payload = dict(session_id='chat', cwd=str(self.root))
+            self.assertIn('‘oak house’', ps.changed_rows(without, lambda: obligations.open_question_ids(payload)))
+            asked_questions.settle(self.root, [dict(t=time.time(), sid='chat', text='oak house')])
+            self.assertEqual(ps.changed_rows(without, lambda: obligations.open_question_ids(payload)), '', 'he answered it since the print')
+
+    def test_the_count_of_missing_questions_can_be_wrong(self):
+        """The outside reader, 28 Dec 2026: the signal wrote "missing 0" as a constant."""
+        import orchestrator_log
+        self.ask('Which bird house do we hang up? Reply `oak house` (my pick) or `tin house`.')
+        self.ask('**#2706: the swing**\n- Reply: `swing up` or `drop swing`')
+        self.ask('Should I buy the bench for #41234? Reply `yes` or `no`.')
+        answer, _ = self.view(2706, asked=self.asked(_2706=['swing up', 'drop swing']))
+        self.assertEqual(ps.count_open(self.root, answer), dict(open=3, missing=0), 'one stands in the row of its pull request, one names a pull request without a link')
+        without = '\n'.join(line for line in answer.splitlines() if 'bird house' not in line)
+        self.assertEqual(ps.count_open(self.root, without), dict(open=3, missing=1))
+        log = Path(self.root)/'log.jsonl'
+        with patch.dict(os.environ, {'AGENT_ORCHESTRATOR_LOG': str(log)}):
+            ps.record_sent(self.root, 'Nothing needed from you.')
+            ps.record_sent(self.root, without)
+        self.assertEqual([(r['t'], r['sent'], r['missing']) for r in map(json.loads, log.read_text().splitlines())], [('pr-status-qa', True, 1)])
+        import asked_questions
+        with patch.object(asked_questions, 'open_rows', side_effect=OSError('locked')):
+            self.assertEqual(ps.count_open(self.root, answer), dict(open=None, missing=None), 'unread is not zero')
+
+    def test_open_questions_of_another_machine_are_said_to_be_missing(self):
+        import asked_questions
+        self.ask('Which bird house do we hang up? Reply `oak house` (my pick) or `tin house`.')
+        with patch.object(asked_questions, 'elsewhere', return_value={'box': 2}):
+            self.assertIn('2 open questions to you on box are not shown here.', self.view(2706)[0])
+        self.assertNotIn('not shown here', self.view(2706)[0])
+
+    def test_what_he_wrote_about_a_question_stands_in_its_row(self):
+        import asked_questions
+        self.ask('Which bird house do we hang up? Reply `oak house` (my pick) or `tin house`.')
+        asked_questions.settle(self.root, [dict(t=time.time(), sid='chat', text='is the oak house heavy?')])
+        self.assertIn('You wrote about this, and it was not read as an answer: “is the oak house heavy?”', self.view(2706)[0])
+
+    def test_a_question_about_a_listed_pr_stands_once(self):
+        self.ask('**#2706: the swing**\n- Reply: `swing up` or `drop swing`')
+        self.assertIn('| About ', self.view(2706)[0], 'its PR row asks nothing')
+        self.assertNotIn('| About ', self.view(2706, asked=self.asked(_2706=['swing up', 'drop swing']))[0])
+
+    def test_questions_that_cannot_be_read_are_said_to_be_missing(self):
+        import asked_questions
+        with patch.object(asked_questions, 'open_rows', side_effect=OSError('locked')):
+            self.assertIn('have no pull request could not be read', self.view(2706)[0])
+
+    def test_an_ask_to_merge_that_we_took_back_is_off_until_it_is_asked_again(self):
+        """28 Dec 2026: "please don't merge it yet" came two minutes after the ask, and the ask stood in the status for hours."""
+        ask, other = self.said('Should I merge #2706 now? Reply `merge 2706` or `leave 2706`.'), self.said('Which text on #2759? Reply `short text` or `long text`.')
+        back = self.said(f"**Please don't merge [#2706]({self.LINK}2706) yet.** We found a fault.\n\nDon't merge #2759 yet either.")
+        again = self.said('Should I merge #2706 now? Reply `merge 2706` or `leave 2706`.')
+        for events, words in (((ask, other, back), []), ((ask, back, again), ['merge 2706', 'leave 2706'])):
+            replies = {}
+            self.history(self.typed('go on'), *events, wanted=['2706', '2759'])
+            newest = max((self.home/'.claude/projects'/ps._encoded(self.root)).glob('*.jsonl'), key=lambda p: p.stat().st_mtime_ns)
+            ps.transcript_turns(newest, replies=replies)
+            asked = ps.latest_asks(replies['asks'])
+            self.assertEqual(asked['2706'][1], words)
+        self.assertEqual(ps.latest_asks([['2026-12-20T10:00:00Z', '2759', ['short text', 'long text'], ''], ['2026-12-20T11:00:00Z', '2759', [], '']])['2759'][1],
+                         ['short text', 'long text'], 'another choice stays')
+        off, _ = self.view(2706, asked={'2706': [time.time(), [], '', '', '', {}]})
+        self.assertIn('you were told not to merge it yet', self.row(off, 2706))
+
+    def test_free_words_beside_a_copy_of_the_ask_leave_it_open_with_his_words_in_the_row(self):
+        """The outside reader, 28 Dec 2026: one remark beside a copy of three questions closed all three. An ask that stays by mistake costs a line."""
+        copy = 'What the bar looks like\n- Reply: short text (my pick) or long text '
+        for words, still in (('The second one, it reads better.', True), ('I need more context. Tell me what it is.', True), ('why?', True), ('', True)):
+            said = dict(q='x', verbatim_q=copy+words, a='', at=time.time()-10, source='said')
+            answer, _ = self.view(2759, asked={'2759': [time.time()-60, ['short text', 'long text'], '', 'Which text do people read there?', '', {}]}, history={'2759': dict(questions=[], typed_questions=[said], unread=0)})
+            self.assertEqual(table_of(answer, 2759) == 'needs', still, words)
+            self.assertIn(words, self.row(answer, 2759))
+        ask = dict(words=['short text', 'long text'], since=5)
+        self.assertEqual([ps._answered('2759', ask, [(9, text)]) for text in ('short text', 'What the bar looks like: short text (my pick) or long text')], [True, False],
+                         'both reply words are a copy of the ask')
+
     def test_a_report_of_an_agent_without_its_label_is_never_shown_as_his(self):
         """28 Dec 2026: a reminder of our own program and a worker's report stood behind "You:"."""
         reports = ('[from the nightly net] 1 rows new or changed; 0 are asks he typed.\n- h12 | owner t9 | #2747, is the comparison there?',

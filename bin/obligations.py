@@ -5799,6 +5799,18 @@ def stated_before(said, payload):
     return False
 
 
+def open_question_ids(payload):
+    """The questions to him that are open once his newest message is read, or None when that can't be told."""
+    try:
+        import asked_questions
+        root, sid = _root(payload.get('cwd')), payload.get('session_id') or ''
+        if sid and payload.get('transcript_path') and needs_driver(payload):
+            asked_questions.catch_up(root, sid, str(payload['transcript_path']))
+        return {r['id'] for r in asked_questions.open_rows(root)}
+    except Exception:
+        return None
+
+
 def status_reply_reason(said, payload):
     """One Stop block for a hand-written PR status table, or a waiting-on-Simon item without its full question."""
     if payload.get('stop_hook_active') or os.environ.get('AGENT_DELEGATED_WORKER') == '1' or not said:
@@ -5813,7 +5825,7 @@ def status_reply_reason(said, payload):
     from pr_status import changed_rows, split_glance_table
     try:
         _, current_reply = split_glance_table(said)
-        differs = changed_rows(said)
+        differs = changed_rows(said, lambda: open_question_ids(payload))
     except ValueError:
         current_reply, differs = said, ''
     if differs:
@@ -5921,6 +5933,12 @@ def hook(payload):
             capture_pr_question(_root(payload.get('cwd')), sid, said)
         except (OSError, StoreContention):
             pass  # The native final is durable; the next prompt pass retries without blocking this turn.
+        try:
+            if sid and said and needs_driver(payload):
+                import asked_questions
+                asked_questions.note(_root(payload.get('cwd')), sid, said, _now())
+        except Exception:  # an odd row of the store must not switch off the checks below; the next prompt reads the reply again
+            pass
         import reply_shape  # rules/communication.md § Answer first: his part first, then a TLDR
         import answer_verification  # references/research.md § Verify before answering
         from prompt_hook import quiet_note, stop_feedback
@@ -5964,6 +5982,8 @@ def hook(payload):
         status = status_reply_reason(said, payload)
         if status:
             return stop_block(status, shape, payload)
+        import pr_status
+        pr_status.record_sent(root, said)
         if unverified:
             return stop_block(unverified, shape, payload)
         if shape:
@@ -6134,6 +6154,12 @@ def prompt_context(payload):
     if ledger.exists():
         register(ledger.resolve())
     capture_prior_pr_question(root, payload)
+    try:
+        if sid and needs_driver(payload):
+            import asked_questions
+            asked_questions.catch_up(root, sid, str(payload.get("transcript_path") or ""))
+    except Exception:  # the rest of the context comes without it, and the next prompt reads the same end of the chat again
+        pass
     reconcile_replies(root, _ledger_text(root), payload)
     try:
         take_in(root, attempts=1)
@@ -7076,7 +7102,11 @@ def perhaps_note(root, sid):
     if not any(r.get('t') == 'perhaps' for r in store_rows(root)):
         return []  # most prompts: no second fold of the store
     rows = [r for r in store_state(root)[0].values() if r.get('perhaps') and r['state'] in ('open', 'blocked') and r['session'] == sid]
-    return [('perhaps:' + r['id'], f"[{r['id']}] perhaps answered, still open: \"{' '.join(r['item'].split())[:100]}\" | {r['perhaps']}. Read that reply. Did it answer? "
+    his = [r for r in rows if r.get('source') == 'his-question']  # his own words about a question put to him, not a reply of ours
+    rows = [r for r in rows if r not in his]
+    return [('perhaps:' + r['id'] + r['perhaps'][:40], f"[{r['id']}] he wrote something about this question, not read as an answer: \"{r['perhaps']}\" | {' '.join(r['item'].split())[:100]}. Did he decide? "
+             f"obligations.py close {r['id']} --evidence \"he typed: <his words>, so <the reply word they mean>\". If not, ask it again by itself") for r in his[:5]] + [
+            ('perhaps:' + r['id'], f"[{r['id']}] perhaps answered, still open: \"{' '.join(r['item'].split())[:100]}\" | {r['perhaps']}. Read that reply. Did it answer? "
              f"obligations.py close {r['id']} --evidence \"{r['perhaps']}\" --shows \"<what it answers>\". If not, answer him now") for r in rows[:5]]
 
 
