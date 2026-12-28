@@ -2235,7 +2235,11 @@ def apply_lift(root: Path, session: str, prompt: str, reply: str) -> bool:
 
 def stop_waiting(folder: Path) -> str:
     """A bare stop of his that the prompt hook stored and no drain has read yet, else ""."""
-    for path in sorted((folder / ".context" / "decision-intake").glob("*.json")):
+    try:
+        names = sorted(os.listdir(folder / ".context" / "decision-intake"))  # a folder nobody can list is no empty one
+    except FileNotFoundError:
+        return ""
+    for path in (folder / ".context" / "decision-intake" / n for n in names if n.endswith(".json")):
         try:
             receipt = json.loads(path.read_text())
             signature = receipt.pop("sig")
@@ -2243,7 +2247,7 @@ def stop_waiting(folder: Path) -> str:
                     and path.stem == receipt["id"] and receipt["root"] == str(folder.resolve())  # else no drain removes it
                     and stop_word(str(receipt.get("prompt") or ""))):
                 return " ".join(receipt["prompt"].split())
-        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        except (FileNotFoundError, ValueError, TypeError, KeyError, AttributeError):  # drained meanwhile, or no receipt
             continue
     return ""
 
@@ -2261,10 +2265,26 @@ def hold_over(hold) -> bool:
     return bool(end and _instant(now()).timestamp() > end)
 
 
+def readable_key(roots) -> None:
+    """Raise when a ledger holds rows and the key that proves them is gone: every row would read as nobody's, and no hold would
+    stand. Asked before anything writes a new key over the lost one."""
+    if (_home() / "decision-ledger.key").is_file():
+        return
+    for root in roots:
+        try:
+            rows = record_sync.lines(root, "decisions")
+        except FileNotFoundError:
+            continue
+        if rows:
+            raise OSError(f"the key of {root / STORE} is missing")
+
+
 def his_stop(roots: list, repo: str, number: str, beside=()) -> dict | None:
     """The row of the hold of his that stands on this pull request, None for none. His newest word per pull request decides,
     across the ledgers of `roots`: a hold or cancel that names it, or one on every merge, against a later merge order for it.
-    `beside` are other projects' ledgers: only a row that links this repository speaks here."""
+    `beside` are other projects' ledgers: only a row that links this repository speaks here. A ledger that cannot be read
+    raises: nobody knows then what he holds."""
+    readable_key([*roots, *beside])
     first = dt.datetime.min.replace(tzinfo=dt.timezone.utc)
     ledgers = [[(root, d) for d in replay(root).values()] for root in roots]
     ledgers += [[(root, d) for d in replay(root).values() if d.get("pr") and str(d.get("repo") or "").casefold() == repo.casefold()]

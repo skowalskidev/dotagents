@@ -532,7 +532,8 @@ def _ledgers(repo, cwd):
 
 def his_stop(repo, pr, cwd):
     """Why this merge waits on a hold of his, "" for none: which words, how old, and how it is lifted. It reads the ledgers of
-    the folder and the followed project, asks no model and no network; a passed check does not merge over it."""
+    the folder and the followed project, asks no model and no network; a passed check does not merge over it. A ledger that
+    is there and cannot be read keeps the merge waiting; a project with no ledger does not."""
     import decision_ledger
     try:
         import obligations
@@ -541,8 +542,8 @@ def his_stop(repo, pr, cwd):
                                     if os.path.isdir(d["root"])))  # a hold that links this repository may be typed in any project
         hold = decision_ledger.his_stop(roots, repo, pr, beside)
         waiting = "" if hold else next(filter(None, map(decision_ledger.stop_waiting, folders)), "")
-    except (Exception, SystemExit):  # a ledger that cannot be read holds no order either
-        return ""
+    except (Exception, SystemExit) as failed:  # "no hold" and "nobody could read his holds" are not the same answer
+        return f"his holds could not be read, run it again ({type(failed).__name__})"
     if waiting:
         return f'he said "{waiting}" just now. His "go" or "merge it" in that chat lifts it'
     if not hold:

@@ -528,6 +528,31 @@ class Ordered(Case):
         self.assertEqual(why, "")
         self.assertIn("old-all", note)
 
+    def test_holds_that_cannot_be_read_refuse_the_merge(self):
+        """29 Dec 2026: a ledger nobody could read passed as "no hold", so a merge he had stopped went through."""
+        self.gate()
+        ledger, key = self.shop / decision_ledger.STORE, self.dir / "keys" / "decision-ledger.key"
+        kept = key.read_bytes()
+        key.unlink()
+        self.assertIn("his holds could not be read, run it again", self.merge()[0])
+        self.assertFalse(key.exists(), "the guard wrote a new key over the lost one")
+        key.write_bytes(kept)
+        self.assertEqual(self.merge()[0], "")
+        ledger.chmod(0)
+        self.addCleanup(lambda: ledger.exists() and ledger.chmod(0o600))
+        self.assertIn("his holds could not be read", self.merge()[0])
+        ledger.chmod(0o600)
+        with patch.object(decision_ledger.record_sync, "lines", side_effect=OSError("the config database was not read yet")):
+            self.assertIn("his holds could not be read", self.merge()[0])
+        receipts = self.shop / ".context" / "decision-intake"
+        receipts.mkdir()
+        (receipts / "a.json").mkdir()
+        self.assertIn("his holds could not be read", self.merge()[0])
+        (receipts / "a.json").rmdir()
+        ledger.unlink()
+        key.unlink()
+        self.assertEqual(mr.his_stop(REPO, "7", str(self.shop)), "")
+
     def merge(self, command=MERGE):
         """(why it waits, what is noted)"""
         notes = []
