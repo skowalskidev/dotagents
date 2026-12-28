@@ -516,6 +516,7 @@ def hook() -> int:
         cwd, said, late = str(payload.get("cwd") or os.getcwd()), [], False
         before = signal.signal(signal.SIGALRM, too_late), signal.setitimer(signal.ITIMER_REAL, LAST)
         read = []
+        HUNG.clear()
 
         def early():
             if not read:
