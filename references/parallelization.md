@@ -953,7 +953,7 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   and no hook asks for it; workers that already run go on. A pause never stops a launch an agent asked for by name: one that
   found no room starts at the next fleet event with room, quota, quiet machine, boundary and live owner still checked.
   `--except <PR numbers>` after the reason lets the queued rows of those pull requests start too, on every machine: a row whose own
-  pull request it is, never one that mentions it. A new pause replaces the list; `resume` clears it.
+  pull request it is, never one that mentions it. The command prints the rows it matches now, or none. A new pause replaces the list; `resume` clears it.
   **DO add `--his-words "<his typed words>"` to a pause Simon ordered, and only to that one.** A server under 30% CPU, as the mean of 10 minutes,
   beside queued work it could take sends one message per episode to the Orchestrator and the standing area's lead: the
   machine, the reading, how many jobs wait and what holds them (a pause, the agent cap, the quota, the cap on pull requests in work). His own pause, a

@@ -581,7 +581,8 @@ mid-turn, or the hook cut off). The nightly count `lost-orders` lists each typed
 TEST: `bin/decision_ledger.test.py test_every_clear_merge_word_gets_a_row`; `bin/noticed.py` reads 0.
 DO prove the condition of a conditional merge word first ("make sure ... and if so then merge", "if this doesn't regress ...
 then merge"): the ledger keeps his words for it, says "conditional, prove first", and it is no leave to merge before the
-landing gate passes on the final commit.
+landing gate passes on the final commit. That gate checks its own rows and never reads his words, so name on the pull request
+what shows his condition (the walk, the test, the yes he waits for) before the merge.
 **A forward or descriptive order is a decision, logged and carried out (28 Nov):** "merge it when you're done", "the one you're working on now" or "the new rule" orders the PR that work becomes. `bin/decision_ledger.py` (UserPromptSubmit, Stop, PostToolUse Bash) logs it from Simon's typed prompt to `.context/decisions.jsonl` with one Haiku step, binds it to the PR that matches (never one he excluded with "not N"), and surfaces it so the agent merges once the ship gate passes and CI is green, without being told twice; a later hold supersedes it. When a hook says "Logged decision", act on it.
 DO use a pinned `gh pr merge <N> -R github.com/<owner>/<name> --match-head-commit <head sha>`
 with the repository's merge method. Keep Simon's authorization and later holds attached to the PR;

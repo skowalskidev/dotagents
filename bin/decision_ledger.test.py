@@ -1751,17 +1751,46 @@ def test_a_merge_word_with_a_condition_is_stored_with_it_and_told_as_conditional
     for text, want in (
             (f"{link} {sure} and if so then merge", sure), (f"{happy} then merge {link}", happy), (f"{happy} in #12 then merge", happy + " in #12"),
             (f"{sure.capitalize()}. Then merge #12", sure.capitalize()), (f"{link} {sure}. If so, merge #12", f"{link} {sure}"),
-            ("Does this break the login page? If not, merge #12", "Does this break the login page?; If not, merge #12"),
+            ("Does this break the login page? If not, merge #12", "Does this break the login page?, if not"),
+            ("check this doesn't regress the happy path, if so merge #12", "check this doesn't regress the happy path"),
+            ("see whether #12 breaks the login, if not, merge", "see whether #12 breaks the login, if not"), ("yes and if so merge #12", "what he said before"),
+            ("merge #12. If it regresses, don't.", "If it regresses, don't"), ("merge #12. Only do it if the login works", "Only do it if the login works"),
+            ("merge #12. Unless it breaks the login", "Unless it breaks the login"), ("merge #12. As long as nothing breaks", "As long as nothing breaks"),
+            ("merge #12 but check that the login works first", "check that the login works first"),
+            ("verify the login works and then merge #12", "verify the login works"), ("check the login page first, then merge #12", "check the login page first"),
+            ("merge #12. Make sure nothing is broken", "Make sure nothing is broken"), ("merge #12 pending Sam's yes", "pending Sam's yes"), ("merge #12 wenn der login noch geht", "wenn der login noch geht"),
+            ("merge #12 falls nichts kaputt geht", "falls nichts kaputt geht"),
             ("Check the login page. Test it on a phone. Then merge #12", "Check the login page; Test it on a phone"),
             ("merge #12. But only if it doesn't regress", "But only if it doesn't regress"), ("merge #12 asap. Make sure nothing regresses", "Make sure nothing regresses"),
             ("merge #12 but make sure nothing regresses", "make sure nothing regresses"),
             # He leaves it to the agent: his word, but it is no plain order, so the checks come first.
             ("merge #12 if you want", "if you want")):
         check(row(text) == ("when_ready", want), f"the condition of {text!r} was stored as {row(text)}")
+    # In doubt a sentence beside the order waits: "make sure" is plain only for an act or another thing.
+    for said in ("Make sure it doesn't charge twice", "Make sure it works on the phone", "Make sure prices stay the same", "Make sure users can still log in",
+                 "Make sure nobody loses data", "Make sure the login page looks right", "Ensure nobody is charged twice", "Make sure it looks good on the phone",
+                 "Make sure the numbers are correct", "Make sure you don't break the login", "Make sure to check the login", "Make sure nobody gets charged twice",
+                 "Make sure nothing gets deleted", "Wait for Sam first", "When Sam says yes", "But once Sam agrees", "But not today", "Not before the login works",
+                 "Check it works first", "Hold it if it breaks the login", "If the other page breaks, don't"):
+        check(row(f"merge #12. {said}.") == ("when_ready", said), f"{said!r} behind the order was stored as {row(f'merge #12. {said}.')}")
+    for text in ("Make sure prices stay the same. merge #12", "Make sure it works on the phone. merge #12", "Make sure it works on the phone. Then merge #12"):
+        check(row(text) == ("when_ready", text.split(".")[0]), f"the condition of {text!r} was stored as {row(text)}")
+    for text in ("merge #12 wenn du kannst", "merge #12, sobald du kannst", "merge #12 bitte wenn du kannst"):
+        with ledger(text) as root:
+            check([dl.order_waits(d, {}) for d in dl.replay(root).values()] == [""], f"a word of courtesy holds the merge: {text!r}")
     for text in ("merge #12", "merge it. #12", "merge #12. Also check if the other page loads", "The page fails if I click twice.\nmerge #12",
                  "merge #12. Make sure it's live.", "merge #12. Make sure to tell Sam", "merge #12. If the other build is red, tell me", "I saw it after lunch. Then merge #12",
+                 "merge #12. Make sure to send me the link", "merge #12. And make sure Sam knows", "merge #12. But when it is live tell me",
+                 "merge #12. But if anything breaks tell me", "merge #12. Only tell me if it breaks", "merge #12. Make sure you keep working on the others",
+                 "Check the other page. Then merge #12", "check the other page, then merge #12", "Make sure the branch is deleted. merge #12",
+                 "merge #12. Make sure the branch is deleted", "merge #12. Make sure the next one starts", "Make sure you never ask me that again. merge #12",
+                 "Make sure the next session starts early. merge #12", "Make sure to tell Sam about the invoice.\nmerge #12", "merge #12. Make sure to update the ticket",
+                 "merge #12. Make sure to start the next one", "merge #12. Make sure you get back to me", "merge #12. Make sure Sam gets the link",
+                 "merge #12. If the other build is red, stop it", "merge #12. Wait for the deploy and tell me", "merge #12. When Sam says yes, start the next one",
+                 "merge the pending PR #12", "merge #12, the count falls under 3", "merge #12 and verify the login works", "my test passed, then merge #12",
                  "Only merge #13 if it is safe. merge #12", "merge #12. Make sure #13 doesn't regress. Then merge #13"):
         check(row(text) == ("now", ""), f"a plain order became conditional: {text!r} gave {row(text)}")
+    check(row("make sure #12 doesn't regress the login page", "if so merge #12") == ("when_ready", "what he said before"), "an if so lost the message before it")
     check(row("merge #12 when ready") == ("when_ready", ""), "the checks alone are no condition of his own")
     check(row("merge #12 and check if the other page loads") == ("when_ready", ""), "an if of another act was stored as his condition")
     for text in ("can you merge #12 if it's green?", "can you merge #12 if it's green", "don't merge #12 if it regresses", "do not merge #12 unless it's green"):
@@ -1789,6 +1818,7 @@ def test_a_merge_word_with_a_condition_is_stored_with_it_and_told_as_conditional
             check([(c.args[0], c.kwargs) for c in signal.call_args_list] == [("merge-word-told", {"conditional": 1, "as_plain": 0})], f"counted as {signal.call_args_list}")
             check("conditional, prove first: " + words in told and "no leave to merge" in told and "ordered" not in told, f"the lead was told: {told}")
             token = dl.forward(root, d["id"], "owner/repo")
+            check("does not read his condition: name what shows it" in told, f"nobody asks for the proof of his words: {told}")
             check(token["condition_text"] == words and words in dl.order_waits(token, {}), "the condition did not travel with the order")
             check(dl.order_waits(d, {}, passed=True) == "", "the PASS on the commit is its proof")
             check("conditional, prove first: " + words in dl.surface_text([d]), "the prompt shows it as a plain order")
@@ -1805,6 +1835,14 @@ def test_a_merge_word_with_a_condition_is_stored_with_it_and_told_as_conditional
             check(words in draft_mode.line(text) and "no leave to merge" in draft_mode.line(text), "draft mode called it a plain order")
             dl.append(root, dict(t="executed", pr="12"))
             check(dl.unproven(dl.replay(root)[d["id"]]) == "", "a merge that is done still waits")
+    with ledger("merge #12 and make sure it's live") as root, patch.object(dl, "relay_machines", return_value=[]), patch.object(dl, "_owner", return_value="box/t5"), \
+            patch("lost_machine.tell"), patch("orchestrator_log.signal") as signal:
+        dl.sync(root)
+        check([c.kwargs for c in signal.call_args_list] == [{"conditional": 0, "as_plain": 0}], f"a next step was counted as an if told as plain: {signal.call_args_list}")
+    with ledger("merge #12 and #13 if nothing regresses") as root, patch.object(dl, "_replay", side_effect=dl._replay) as reads:
+        both = list(dl.replay(root).values())
+        reads.reset_mock()
+        check(dl.surface_text(both, root=root).count("conditional, prove first") == 2 and reads.call_count == 1, f"{reads.call_count} reads of the ledger for two orders that wait")
     with ledger("merge #12") as root:
         [plain] = dl.replay(root).values()
         check(dl.conditional(plain) == "" and "conditional" not in dl.surface_text([plain]) and gate(root) == plain["id"]

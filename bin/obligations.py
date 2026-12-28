@@ -3784,6 +3784,9 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
         else:
             push(d, "blocked")  # push() re-dates it from the block and resurfaces it after DEFAULT_WITHIN_H
 
+    if orders:
+        import decision_ledger
+        waiting = decision_ledger.waiting([d for d in orders if d["action"] == "merge" and d["pr"]], root)
     for dcs in orders:
         if not complete and dcs["pr"] and prs.get(dcs["pr"]) in ("MERGED", "CLOSED"):
             continue
@@ -3810,8 +3813,7 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
         else:
             d["next"] = (f"queue #{dcs['pr']}: once CI is green on its head, gh pr merge {dcs['pr']} "
                          f"--match-head-commit <head sha>")
-            import decision_ledger
-            if waits := decision_ledger.conditional(dcs, root=root):
+            if waits := waiting.get(dcs["id"]):
                 d.update(conditional=waits, next=f"{waits}. Then {d['next']}")
             push(d, "overdue" if now - since > OVERDUE_MIN * 60 else "waiting")
         # Only this fresh PR snapshot can transfer the wait to the platform. The order stays open.
