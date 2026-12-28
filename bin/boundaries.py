@@ -135,13 +135,29 @@ def _origin_of(git, _now):
     return _ask_origin(git)
 
 
+ORIGIN_S = 10
+
+
 def _ask_origin(cwd):
     try:
         r = subprocess.run(['git', '-C', str(cwd), 'remote', 'get-url', 'origin'], capture_output=True, text=True,
-                           timeout=10)
+                           timeout=ORIGIN_S)
     except (OSError, subprocess.TimeoutExpired):
-        return ''
+        return _written_origin(Path(cwd))
     return r.stdout.strip() if r.returncode == 0 else ''
+
+
+def _written_origin(folder):
+    """The origin as the git config file says it, for when git gives no answer in time: no origin means the owner's profile, so on a busy
+    machine a work checkout would count as a personal one, and its rows would go to that database."""
+    try:
+        git = next(shared[0] if shared else at for at in (folder, *folder.parents) if (shared := _shared_config(at)) or (at / 'HEAD').is_file())
+        text = (git / 'config').read_text()
+    except (StopIteration, OSError, ValueError):
+        return ''
+    part = re.search(r'^\s*\[remote "origin"\][^\[]*', text, re.M)
+    url = part and re.search(r'^\s*url\s*=\s*"?([^"\n]+)', part.group(), re.M)
+    return url.group(1).strip() if url else ''
 
 
 def matching(remote='', path='', ident=None, fold=False):
