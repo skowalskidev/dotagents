@@ -111,11 +111,13 @@ class Take(unittest.TestCase):
         self.machine = dict(name="machine/box", free=True, why="", offers=["linux"], read_at=time.time())
         self.login = dict(name="login/abc", free=True, why="", offers=["claude"], read_at=time.time())
         import config_db as db
+        import quota_resume as quota
 
         def run(verb, what, values, cwd=None, profile=None):
             return 0, {"ok": True, "rows": json.loads(self.faults.must(self.run_sql, db.sql_for(verb, what, values), "ann"))}
         for patch in (mock.patch.object(db, "run", run), mock.patch.object(rooms, "machine_room", lambda: dict(self.machine)),
-                      mock.patch.object(rooms, "login_room", lambda agent, home=None: dict(self.login))):
+                      mock.patch.object(rooms, "login_room", lambda agent, home=None: dict(self.login)),
+                      mock.patch.object(quota, "read_claude_meter"), mock.patch.object(quota, "read_codex_meter")):  # an old reading asks the real tool
             patch.start()
             self.addCleanup(patch.stop)
 
