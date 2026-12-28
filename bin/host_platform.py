@@ -13,9 +13,9 @@ is skipped with the reason printed, and an iOS check is handed to a Mac host, ne
 Capabilities: macos, ios-simulator (macOS + xcrun simctl), android-emulator (VM-x/AMD-V or /dev/kvm),
 launchd, lockf (/usr/bin/lockf), homebrew, apt, zsh-login (zsh present), taskpolicy, chrome, playwright,
 node-playwright (node plus a globally installed package), uv, chrome-for-testing, headless-browser (any of those three), docker, android-sdk,
-herdr (`hc --version` answers as Herdr).
+herdr (`hc` is a link to herdr-core).
 AGENT_HOST_PLATFORM_FIXTURE=<json file> replaces the probe for tests (keys as in --json).
-Cost: file and PATH lookups and one `hc --version`, no network.
+Cost: file and PATH lookups only, no subprocess, no network.
 
   host_platform.py --audit-json  probe() plus hardware() (cores, RAM, free disk, GPU) and inventory() (CLI logins,
                                  signed-in Chrome profiles, connector capabilities): the capability audit
@@ -32,7 +32,6 @@ import subprocess
 import os
 from pathlib import Path
 import platform
-import re
 import shutil
 import sys
 
@@ -84,13 +83,13 @@ def _any_child(roots, prefix=''):
 
 
 def herdr_cli():
-    """Whether `hc` here is Herdr's: GitHub's Linux runner has another program of that name."""
-    import herdr
-    return bool(re.match(r'hc \d+\.\d+', herdr.call('--version', timeout=10).text))
+    """Whether `hc` here is Herdr's, a link to herdr-core: GitHub's Linux runner has another program of that name."""
+    found = shutil.which('hc')
+    return bool(found) and Path(found).resolve().name == 'herdr-core'
 
 
 def tooling():
-    """Browser, container and Android tooling present on this host (PATH and file lookups, and `hc --version`)."""
+    """Browser, container and Android tooling present on this host (PATH and file lookups only)."""
     chrome = any(Path(app).exists() for app in CHROME_APPS) or any(
         shutil.which(b) for b in ('google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser'))
     playwright = _any_child(PLAYWRIGHT_CACHES, 'chromium')

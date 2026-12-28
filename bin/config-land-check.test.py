@@ -3119,10 +3119,15 @@ def test_a_failure_that_shows_a_key_hides_it_on_the_runner_and_keeps_the_run():
         fx.commit("seed", "RED KEY\n", "test: red with a key")
         fx.conclusion = "failure"
         result = fx.run()
-        check(result is not None and result.said == {"beta": [mod.HIDDEN]}, f"the run was lost or the key shown: {fx.said}")
+        said = getattr(result, "said", {}).get("beta", [])
+        check(said.count(mod.HIDDEN) == 1 and "line 79" in said, f"the run was lost, the key shown or the reason hidden with it: {said[-6:]} {fx.said}")
         check(not any("QWERTYUIOP" in log for log in fx.logs), "the key is in the public log")
     with patch.dict(os.environ, PATH="/nowhere"):
         check(mod.looks_like_a_key("plain text"), "without the scanner a text counts as clean")
+    with patch.object(mod, "looks_like_a_key", side_effect=lambda text: "\n" in text), github_fixture() as fx:  # only the lines together are one
+        fx.commit("seed", "RED\n", "test: red")
+        fx.conclusion = "failure"
+        check(getattr(fx.run(), "said", None) == {"beta": [mod.HIDDEN]}, "a key over two lines was printed")
 
 
 def test_a_github_run_that_does_not_start_or_end_is_cancelled_and_its_logs_go():
