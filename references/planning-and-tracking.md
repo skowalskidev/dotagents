@@ -261,9 +261,11 @@ TEST: `bin/obligations.test.py` replays the Reviewer skill landing while "start 
 (listed as overdue).
 
 **DO pass his messages on whole with work that you put off or hand over.** `obligations.py block <id> ... --until|--due|--owner` and `add ... --due|--after|--owner`
-link every message of his behind the row (`bin/raw_words.py`): the one it is a part of and those about its pull request, by themselves. A row of yours that carries out an ask of
-his is refused until you name them: `--words <id>[,<id>]`, or `--words none` when he asked for no part of it. They stand whole in one private file, whose path is printed: put that
-path into the brief. `obligations.py words <id>` writes the file on another machine. The words never go into the public repository.
+link his messages behind the row by themselves (`bin/raw_words.py`): the one it is or is a part of, and those with the number of a pull request that the row
+names or waits for. Shared words link nothing. A row written by hand that says it is for him, or shares half of its words with a message of his, is refused once: run it again with `--words <id>[,<id>]`, or `--words "none: <why>"` when he asked
+for no part of it. The proposals go by words, so read the near messages it prints and add what belongs: `obligations.py words <id> --words <id>`; `--words "none: <why>"` takes a wrong link off. They stand whole in one private file
+of the profile, whose path is printed: put that path into a worker's brief (`agent_roles.py up`, and `send` or `start` with the row's id in the text, add it themselves).
+`obligations.py words <id>` writes the file on another machine and names each message that this machine lacks. The words never go into the public repository.
 Simon, 2026-12-28: "it should be saved raw, such that it can be passed on". TEST: `bin/raw_words.test.py`.
 
 A completed native final reply accounts for the input it answers, including queued questions.

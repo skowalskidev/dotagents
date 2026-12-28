@@ -38,7 +38,7 @@ WHAT `compact` DOES for one repo root (each step skips a file another writer hol
   bin/typed_messages.py own_text() is empty) is a note, not an ask: it moves after 3 days once a later reconcile
   exists, even in a session that has no learning record yet (a multi-day orchestrator). His typed asks stay.
 Machine-wide (`compact --machine`, one sweep at a time under a machine flock): expired haiku-judge cache files
-(past their own TTL), logs over LOG_CAP rotated to gzip (4 kept), remote-evidence copies packed after 8 days, they and saved undelivered reports gone after 30,
+(past their own TTL), logs over LOG_CAP rotated to gzip (4 kept), remote-evidence copies packed after 8 days, they, saved undelivered reports and the copies of his messages behind a closed row gone after 30,
 the orphan-sweep hook's left-over temp files after a day, the journal rows of state/orchestrator-log.jsonl older than
 EVENT_LOG_WINDOW_D (cut_event_log: to the archive, once a day, and the byte positions the observation records hold in the
 log move with the rows), and the proof texts state/auditor/shown.jsonl keeps of each verdict on an open ask (cut_shown:
@@ -916,6 +916,12 @@ def prune_reports(dry: bool = False) -> list:
     return [f.name for f in old]
 
 
+def prune_raw_words(dry: bool = False) -> list:
+    """The copies of his messages behind a closed row (bin/raw_words.py), 30 days on, while the record still has the words."""
+    import raw_words
+    return raw_words.prune(_load("_obligations", "obligations.py").store_roots(), now(), dry)
+
+
 def prune_hook_temps(dry: bool = False) -> list:
     """`state/orphan-sweep.json.<pid>`: what a killed hooks/orphan-worker-sweep.sh refresh left, a day on."""
     old = [f for f in (AGENTS / "state").glob("orphan-sweep.json.*")
@@ -979,7 +985,8 @@ def _machine(cwds, dry: bool = False) -> dict:
     out["scratch"] = prune_scratch(cwds, dry)
     out["transcript_indexes"] = compact_transcript_indexes(dry)
     for name, fn in (("node_cache", lambda: cap_node_cache(dry=dry)), ("temp", lambda: prune_temp(cwds, dry)),
-                     ("event_log", lambda: cut_event_log(dry)), ("shown_proof", lambda: cut_shown(dry))):
+                     ("event_log", lambda: cut_event_log(dry)), ("shown_proof", lambda: cut_shown(dry)),
+                     ("raw_words_removed", lambda: prune_raw_words(dry))):
         try:
             out[name] = fn()
         except Exception as e:  # noqa: BLE001 - one step never stops the others
