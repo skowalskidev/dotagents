@@ -860,7 +860,8 @@ ACT_RE = re.compile(r"\b(?:make sure|ensure) (?:that )?(?:(?:to|you)\b(?! " + _C
                     r"|release goes out|deploy goes through|(?:branch|worktree) is (?:gone|cleaned up))\b)", re.I)
 # The same wish in the sentence of the order, up to where a condition could begin: fewer acts, since "and make sure to run the tests" waits.
 _PART = r"(?:(?![,;.!?\n]|\b(?:if|but|only|unless|and|then|when|once|after|until|till|provided)\b).){0,120}"
-ACT_BEHIND_RE = re.compile(r"\b(?:make sure|ensure) (?:that )?(?:(?:to|you) (?:tell|let|send|post|write|update|close|delete|keep me)\b|" + _PART + r"\b(?:knows?"
+ACT_BEHIND_RE = re.compile(r"\b(?:make sure|ensure) (?:that )?(?:(?:to|you) (?:(?:tell|send|post|keep me)\b|let\b(?=" + _PART + r"\bknow\b)"
+                           r"|(?:write|update|close|delete)\b(?=" + _PART + r"\b(?:tickets?|issues?|docs?|notes?|changelog|branch|worktree)\b))|" + _PART + r"\b(?:knows?"
                            r"|(?:branch|ticket)\b" + _PART + r"\b(?:deleted|closed)|(?:deploy|release)\b" + _PART + r"\bstarts?)\b)" + _PART, re.I)
 # A check in the sentence of the order: ahead of it ("verify X and then merge") or put before it ("merge, but check X first").
 CHECK_AHEAD_RE = re.compile(r"(?:\A\W*|[,;:]\s*|/pull/\d+\S*\s+|#\d+\s+|\b(?:and|then|so|first|now|also|just|please|pls|ok|okay|you|to)\s+)"
@@ -870,9 +871,16 @@ IF_SO_RE = re.compile(r"(.*?)[\s,;]*(?:\b(?:and|but)\s+)?\bif (?:(?:so|yes)\b(?=
 SAID_BEFORE = "what he said before"
 
 
+# Words of a condition inside such a part: "to tell me as soon as Sam agrees", "to send it for review".
+STILL_WAITS_RE = re.compile(r"\b(?:approv\w*|agree\w*|review\w*|ok(?:ay)?|assuming|pending|as soon as|(?:so|as) long as|wenn|falls|beforehand|clean)\b", re.I)
+
+
 def without_acts(text: str) -> str:
     """The words behind the merge without the acts he adds there ("and make sure to tell me"): nothing the merge could wait for."""
-    return ACT_BEHIND_RE.sub(lambda m: m[0] if STATE_RE.search(m[0]) or re.search(_NO, m[0], re.I) else " ", text.translate(APOSTROPHES))
+    def left(m):
+        waits = STATE_RE.search(m[0]) or STILL_WAITS_RE.search(m[0]) or re.search(_NO, m[0], re.I) or re.match(r"\s*and that\b", m.string[m.end():], re.I)
+        return m[0] if waits else " "
+    return ACT_BEHIND_RE.sub(left, text.translate(APOSTROPHES))
 
 
 def check_beside(quote: str) -> str:

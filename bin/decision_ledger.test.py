@@ -1799,7 +1799,8 @@ def test_a_merge_word_with_a_condition_is_stored_with_it_and_told_as_conditional
     # In the sentence of the order: such an act is told as a plain order, and the guard waits for the PASS as before.
     for text in (*(f"merge #12{link} {act}" for link, act in ((" and", "make sure to tell me"), (",", "make sure to tell me"), (",", "make sure the deploy starts"),
                    (" and", "make sure the deploy starts"), (", and", "make sure Sam knows"), (" and", "ensure the branch is deleted"),
-                   (" and", "make sure you update the ticket"), (" and", "make sure the ticket is closed"), (" and", "make sure to keep me posted"))),
+                   (" and", "make sure you update the ticket"), (" and", "make sure the ticket is closed"), (" and", "make sure to keep me posted"),
+                   (" and", "make sure to let Sam know"), (" and", "make sure to write it in the ticket"), (" and", "make sure to delete the branch"))),
                  "merge #12 if the tests pass and make sure to tell me", "merge #12. Once the checks are green", "merge #12. When the tests pass", "merge #12 when ready"):
         with ledger(text) as root:
             [d] = dl.replay(root).values()
@@ -1807,6 +1808,9 @@ def test_a_merge_word_with_a_condition_is_stored_with_it_and_told_as_conditional
     for text, want in (("and make sure to run the tests", ""), ("and make sure you look at it on the phone", ""), ("and make sure to check the login", ""),
                        (", make sure the app starts", ""), ("and make sure the checkout gets loaded", ""), (", make sure it doesn't charge twice", ""),
                        ("and make sure the prices are updated", ""), ("and make sure nobody gets told twice", ""), ("and make sure to keep the old prices", ""),
+                       *((f"and make sure {said}", "") for said in ("to let me test it", "to let Sam approve it", "to delete the api key from the code",
+                         "you close the security hole", "to tell me as soon as Sam agrees", "to tell me and that nothing breaks",
+                         "to tell me as long as the login works", "to send it for review", "to update the price")),
                        ("and make sure the others keep going", ""), ("and make sure to tell me if it breaks", "if it breaks"),
                        ("and make sure to tell me, but only if Sam agrees", "if Sam agrees"), ("and make sure Sam knows, provided nothing breaks", "provided nothing breaks")):
         want = want or text[text.index("make"):]
