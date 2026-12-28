@@ -43,6 +43,14 @@ class NativeStandingTest(unittest.TestCase):
                 path.write_text('{"text": "Start the onboarding FIX now"}\n')
                 brief.return_value = True
                 self.assertEqual(hr.typed_message('start the onboarding fix'), '', "an agent's brief that quotes him")
+                # A short order counts for the one caller that asks for whole words, and only between word boundaries.
+                brief.return_value, short = False, [('Codex only please', '2026-12-24T11:00:00Z')]
+                path.write_text('{"text": "Codex only please"}\n')
+                read.return_value = short
+                self.assertEqual(hr.typed_message('codex only'), '')
+                self.assertEqual(hr.typed_message('codex only', whole_words=True), short[0][0])
+                self.assertEqual(hr.typed_message('dex only', whole_words=True), '', 'part of a word')
+                self.assertEqual(hr.typed_message('codex only', whole_words=True, accept=lambda text: False), '', 'passed over')
 
     def test_exact_interactive_origin(self):
         with tempfile.TemporaryDirectory() as tmp:

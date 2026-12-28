@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import contextlib
 import io
 from unittest import mock
@@ -112,6 +113,7 @@ ident.write_text(json.dumps(IDENT))
 os.environ['AGENT_IDENTITY_FILE'] = str(ident)
 os.environ['AGENT_ORCHESTRATOR_LOG'] = str(Path(home)/'orchestrator.jsonl')
 os.environ['AGENT_OUTCOME_STATE'] = str(Path(home)/'outcomes.json')
+os.environ['AGENT_SUBSCRIPTIONS_FILE'] = str(Path(home)/'subscriptions.json')  # no case reads the real meters
 registry = Path(home) / 'machines.json'
 os.environ['AGENT_MACHINE_REGISTRY'] = str(registry)
 os.environ['HOME'] = home
@@ -357,12 +359,127 @@ ident.write_text('{}')
 os.environ['CLAUDECODE'] = '1'
 check(worker_launch.order() == ['anthropic'], f'no order: a Claude chat must inherit claude: {worker_launch.order()}')
 
-# A brief naming one provider forces it, whatever the standing order (2026-12-11: "Codex only" briefs started Claude).
-ident.write_text(json.dumps({'workerProviderOrder': ['anthropic', 'openai']}))
-for brief, want in (('Codex only. Fix the sweep.', ['openai']), ('Mode: draft\nProvider: openai\nfix it', ['openai']),
-                    ('Run this on Claude only.', ['anthropic']), ('Fix the sweep.', ['anthropic', 'openai']),
-                    ('Codex only or Claude only, whichever is free', ['anthropic', 'openai'])):
-    check(worker_launch.order(brief) == want, f'named provider: {brief!r} -> {worker_launch.order(brief)}, want {want}')
+# A provider a lead writes into a brief decides nothing (28 Dec 2026: every launch of a day ran on Claude while Codex, first
+# in the order, stood idle). His own typed words, a role one provider does and a program that continues a session decide.
+import decision_owner
+ident.write_text(json.dumps(IDENT))
+# What he typed, each a whole message of his. Every example here is invented.
+TYPED = ('Provider: claude', 'use Claude only for this one', 'Start this one on codex, please', 'Codex only', 'Claude only.',
+         'why does it run on codex when codex is slow', 'stop using only claude', 'not claude only, use both',
+         "don't use claude for this one", 'we also have a codex plan', 'Claude takes every single job, the other plan just sits there',
+         'move the Claude workers to the other subscription', 'switch from Claude to the other plan',
+         'keep Claude for the orchestrator', 'use the Claude Chrome extension to check it', 'start with the Claude login problem',
+         'run a codex review on it too', 'fix the claude only label on the plan page', 'make the review step gpt only')
+def reader(*messages):
+    return lambda words, whole_words=False, accept=None: next((
+        m for m in messages if (whole_words or len(words) >= 12) and ' '.join(words.lower().split()) in m.lower()
+        and (accept is None or accept(m))), '')
+
+
+typed_words = mock.patch('human_record.typed_message', side_effect=reader(*TYPED))
+
+
+def chosen(brief='', **how):
+    with typed_words:
+        providers, why, unused = worker_launch.choose(brief, **how)
+    return providers, why, unused
+
+
+both = ['openai', 'anthropic']
+for brief in ('Provider: claude\nFix the sweep.', 'Codex only. Fix the sweep.', 'Run this on Claude only.',
+              'He said: "openai only, never anything else"', 'Say `use Codex here` please'):
+    providers, why, unused = chosen(brief)
+    check((providers, why) == (both, 'first in the balance'), f'a brief line decided the provider: {brief!r} -> {providers} {why!r} {unused!r}')
+check('not used' in chosen('Run this on Claude only.')[2], 'the unused name is not said')
+for brief in ('Fix the sweep.', 'Codex only or Claude only, whichever is free', 'He typed "fix the sweep, all of it"'):
+    check(chosen(brief) == (both, 'first in the balance', ''), f'balance: {brief!r} -> {chosen(brief)}')
+for brief, want in (('He typed: "Provider: claude"\nFix it.', 'anthropic'), ('His words: "use Claude only for this one"', 'anthropic'),
+                    ('> Provider: claude\nFix it.', 'anthropic'), ('He typed "start this one on codex"', 'openai'),
+                    ('He typed "Codex only"', 'openai'), ('He typed "Claude only."', 'anthropic')):
+    check(chosen(brief) == ([want], 'his words', ''), f'a quote he typed lost: {brief!r} -> {chosen(brief)}')
+# A quote pins only as a whole clause that is the order, in the quote and in his message. Anything else goes to the balance.
+for words in TYPED[5:]:
+    check(chosen(f'He typed "{words}"')[0] == both, f'a quote of {words!r} pinned the work')
+for piece in ('use claude for this one', 'gpt only', 'claude only'):
+    with mock.patch('human_record.typed_message', side_effect=reader("don't use claude for this one, and make no step gpt only or claude only")):
+        check(worker_launch.choose(f'He typed "{piece}"')[0] == both, f'{piece!r}, cut out of a longer clause, pinned the work')
+# --provider on his words: they name it, with no negation, question, report or "from".
+for words in ('stop using only claude', 'not claude only, use both', "don't use claude for this one", 'we also have a codex plan',
+              'Claude takes every single job, the other plan just sits there', 'why does it run on codex when codex is slow'):
+    for provider in both:
+        check(chosen(provider=provider, his_words=words)[0] == both, f'{words!r} pinned {provider}')
+check(chosen(provider='anthropic', his_words='switch from Claude to the other plan')[0] == both, '"from Claude" pinned Claude')
+check(chosen(provider='anthropic', his_words='use claude for this one')[0] == both, 'words cut out of a "do not" counted')
+for provider, words in (('openai', 'Start this one on codex, please'), ('anthropic', 'keep Claude for the orchestrator')):
+    check(chosen(provider=provider, his_words=words)[:2] == ([provider], 'his words'), f'--provider with his words lost: {words!r}')
+for words in ('', 'start this one on codex right away', 'use Claude only for this one'):
+    providers, why, unused = chosen(provider='openai', his_words=words)
+    check((providers, why) == (both, 'first in the balance') and '--his-words' in unused,
+          f'--provider counted on {words!r}: {providers} {why}')
+with mock.patch('human_record.typed_message', side_effect=lambda words, **_: time.sleep(1) or words), \
+        mock.patch.object(worker_launch, 'SEARCH_BUDGET_S', 0.2):
+    started = time.monotonic()
+    providers, why, unused = worker_launch.choose('"use Claude only for this one"\n"start this one on codex"')
+    check(providers == both and 'not searched within' in unused and time.monotonic() - started < 0.9,
+          f'the search outran its budget: {providers} {unused!r} {time.monotonic() - started:.1f}')
+with mock.patch('human_record.typed_message', side_effect=OSError('no record')):
+    check(worker_launch.choose('"use Claude only for this one"')[0] == both, 'an unreadable record stopped or pinned a launch')
+check(chosen('"use Claude only for this one"', required='openai', required_why='it continues')[:2] == (['openai'], 'it continues'),
+      'a program lost its requirement')
+check(chosen(role='designer')[:2] == (['anthropic'], 'the role needs it'), 'the design tier left Claude')
+for role in ('lead', 'reviewer', 'implementer'):
+    check(chosen(role=role)[0] == both, f'{role} needs no provider')
+with mock.patch('subscription_balance.used_percent', return_value=3):
+    check(chosen()[1] == 'first in the balance: 3% used', 'the record lacks the figure')
+passed = argparse.Namespace(brief='x', passed_over=['openai'])
+check(worker_launch.provider_choice(passed) == ['anthropic'] and 'openai passed over' in passed.provider_why,
+      f'a queue pick was not followed: {passed.__dict__}')
+
+# What a queue row keeps.
+pin = worker_launch.row_pin
+check(pin({'label': 'fix-a', 'state': 'queued', 'agent': 'claude', 'brief': 'Provider: claude'}) == (None, ''),
+      'a parked row of a Claude lead kept the lead\'s provider')
+check(pin({'label': 'fix-a', 'state': 'paused', 'agent': 'claude'}) == ('claude', worker_launch.CONTINUES), 'a paused worker lost its provider')
+check(pin({'label': 'fix-a', 'state': 'paused', 'brief': 'Provider: Claude'})[0] == 'claude', 'a legacy paused row lost its provider')
+check(pin({'label': 'fix-a', 'state': 'queued', 'worker': 't1', 'agent': 'codex'})[0] == 'codex', 'a bound worker lost its provider')
+check(pin({'label': 'mockup-x', 'state': 'queued', 'brief': 'x'}) == ('claude', worker_launch.ROLE_NEEDS), 'a design row left Claude')
+check(pin({'label': 'fix-a', 'state': 'queued', 'agent': 'codex', 'agent_why': 'his words'}) == ('codex', 'his words'), 'his words lost')
+check(pin({'label': 'fix-a', 'state': 'queued', 'worker': None, 'agent': 'claude', 'agent_why': worker_launch.CONTINUES}) == (None, ''),
+      'a row whose session ended kept its provider')
+check(pin({'label': 'fix-a', 'state': 'queued', 'session_agent': 'codex'}) == ('codex', worker_launch.CONTINUES), 'a live session lost its provider')
+
+# Through the launch itself: the record says why.
+for brief, want, words in (('Provider: claude\nFix it.', 'openai', 'first in the balance'),
+                           ('Simon typed: "Provider: claude"\nFix it.', 'anthropic', 'his words')):
+    state, run = fake_hc(True)
+    request = args('here', boundary='personal')
+    request.brief = brief
+    with typed_words, contextlib.redirect_stderr(io.StringIO()) as err:
+        rc, result = worker_launch.launch(request, run=run, sleep=lambda _: None)
+    check(rc == 0 and (result['provider'], result['provider_why']) == (want, words), f'launch of {brief!r}: {result}')
+    check(('not used' in err.getvalue()) == (want == 'openai'), f'the unused name is not said: {err.getvalue()!r}')
+    check(json.loads(worker_launch.receipt_path(result['address']).read_text())['provider_why'] == words, 'the receipt lacks why')
+    check(json.loads(worker_launch.receipt_path(result['address']).read_text())['provider_words'] == (
+        'provider: claude' if words == 'his words' else None), 'the receipt lacks the words that pinned it')
+
+# A start that falls through to the next provider asks the box's own login first.
+for stops, want in (({'openai': 'codex account here is 96% used'}, 'anthropic'),
+                    ({'openai': 'codex account here is 96% used', 'anthropic': 'claude account here is 97% used'}, None)):
+    state, run = fake_hc(True)
+    request = args('here', boundary='personal')
+    request.box_stops = stops
+    with contextlib.redirect_stderr(io.StringIO()):
+        rc, result = worker_launch.launch(request, run=run, sleep=lambda _: None)
+    if want:
+        check(rc == 0 and result['provider'] == want and result['provider_why'].startswith('openai skipped: codex account'),
+              f'a stopped login was started: {rc} {result}')
+    else:
+        check(rc == worker_launch.machine_allocator.BUSY and not state['runs'] and 'account here' in result['error'],
+              f'with every login at its stop the work does not wait: {rc} {result}')
+with mock.patch.object(worker_launch.machine_allocator, 'account_reason',
+                       side_effect=lambda load, task, machine: 'stopped' if task['agent'] == 'codex' else None):
+    check(worker_launch.box_stops([{'name': 'box'}], {'box': {}}, 'box', {'boundary': 'personal'}) == {'openai': 'stopped'},
+          'the box stops are not read per provider')
 
 # Every --on mode invokes the real allocator, with live probes and files isolated.
 worker_launch.place_worker = real_place_worker
@@ -813,11 +930,13 @@ for providers, results in ((['anthropic', 'openai', 'anthropic'], [no_login, no_
             mock.patch.object(alloc, 'live_loads', return_value=(loads, [])), \
             mock.patch.object(alloc, 'apply_reservations'), mock.patch.object(alloc, '_held', return_value=[]), \
             mock.patch.object(alloc, 'reserve') as reserved:
+        request.providers = None   # one request object, a new start each time
         rc, pick, why = worker_launch.place_worker_once(request, 'personal')
     check(rc == alloc.BUSY and pick is None and not reserved.called,
           f'last-provider refusal erased a retryable provider result: {providers} {rc} {why}')
     check('openai/mac: memory pressure' in why and 'anthropic/mac: no personal claude login' in why,
           f'placement diagnostic lost a provider: {providers} {why}')
+request.providers = None
 with mock.patch.object(worker_launch, 'order', return_value=['anthropic']), \
         mock.patch.object(alloc, 'place', return_value=no_login), \
         mock.patch.object(alloc, 'live_loads', return_value=(loads, [])), \
@@ -825,6 +944,7 @@ with mock.patch.object(worker_launch, 'order', return_value=['anthropic']), \
     rc, pick, why = worker_launch.place_worker_once(request, 'personal')
 check(rc == alloc.REFUSED and pick is None and 'no personal claude login' in why,
       f'a genuine no-login refusal became retryable: {rc} {why}')
+request.providers = None
 with mock.patch.object(worker_launch, 'order', return_value=['openai', 'anthropic']), \
         mock.patch.object(alloc, 'place', side_effect=[no_login, {'placements': [{'name': 'mac', 'local': True,
                            'tier': 0, 'score': 1}], 'refused': {}, 'busy': {}}]), \
@@ -834,6 +954,15 @@ with mock.patch.object(worker_launch, 'order', return_value=['openai', 'anthropi
     rc, pick, why = worker_launch.place_worker_once(request, 'personal')
 check(rc == 0 and pick['name'] == 'mac' and reserved.call_count == 1,
       f'a capable provider fallback stopped working: {rc} {why}')
+
+# The provider is chosen before the reservation lock: the search through what he typed takes seconds.
+request.providers, seen = None, []
+with mock.patch.object(worker_launch, 'provider_choice', side_effect=lambda _: seen.append('choose') or ['openai']), \
+        mock.patch.object(worker_launch.fcntl, 'flock', side_effect=lambda *_: seen.append('lock')), \
+        mock.patch.object(alloc, 'place', return_value=no_login), mock.patch.object(alloc, 'live_loads', return_value=(loads, [])), \
+        mock.patch.object(alloc, 'apply_reservations'), mock.patch.object(alloc, '_held', return_value=[]):
+    worker_launch.place_worker_once(request, 'personal')
+check(seen[:2] == ['choose', 'lock'], f'a shared lock was held while his messages were read: {seen}')
 
 worker_launch.place_worker = transport_placement
 
@@ -1095,6 +1224,7 @@ def missing_first(cmd,**kw):
     return base(cmd,**kw)
 with mock.patch.object(worker_launch,'place_worker',return_value=(0,dict(name='here',local=True),'fixture')):
     rc,result=worker_launch.launch(args(None),run=missing_first)
+check(result.get('provider_why','').startswith('openai skipped: '), f'the fallback records no reason: {result}')
 check(rc==0 and len(state['runs'])==1 and result['provider']=='anthropic' and not state['closed'],
       'missing first launcher did not fall back before native start')
 # Both terminal providers carry managed-role provenance independently of their task text.
@@ -1299,6 +1429,12 @@ with tempfile.TemporaryDirectory() as backlog:
         work_queue.write([dict(label='claimed-row', state='queued')])
         worker_launch.queue_when_full(args(), {'error': 'all full'}, 'x', 'claimed-row')
         check(work_queue.asked_by_name(alloc.read_parked()[0]), 'a claimed row was not marked as asked by name')
+        for pinned, want in (({}, (None, None)), ({'agent': 'claude', 'agent_why': 'his words'}, ('claude', 'his words'))):
+            work_queue.write([])
+            worker_launch.queue_when_full(argparse.Namespace(name='pinned', label=None, priority='high', job='small', brief='x'),
+                                          {'error': 'all full', 'queue_context': dict(context), 'pin': pinned}, 'Provider: claude\nx')
+            row = alloc.read_parked()[0]
+            check((row.get('agent'), row.get('agent_why')) == want, f'a queued row stores the provider of its lead: {row}')
         # A plan too large to travel: the busy launch is queued for this computer, not dropped.
         work_queue.write([])
         (Path(backlog) / 'machines.json').write_text(json.dumps({'machines': [{'name': 'home-box', 'local': True}]}))

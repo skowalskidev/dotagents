@@ -394,6 +394,7 @@ CONTRACTS: dict[str, dict] = {
             "It installs no timer; the one model call it may make is that judgement; what stands goes to `bin/config_repair.py`: the readings and the repairs it can start are pinned in a test, and a run with writes to the home folder and the repo forbidden by macOS still ends with exit 0 (ListedCommands).",
             "A known repair runs when the fault stands in a second reading, at most once in 6 h, and its check is read again; what still stands opens one row of open work, and the first good reading closes it (Acts).",
             "A wish that is live and whose landing nothing starts by itself is named (test_a_live_wish_that_nothing_starts_is_named).",
+            "Red when the first provider of the worker order got no worker on any machine for 3 h while 2 or more started on another or queued work it may take waited that long, the first counts only while a signed-in account of it, its meter read, is under its stop, and when machines that read the same accounts hold different orders, or a signed-in meter went unread for 24 h; only starts the balance decided count, and one first for under 3 h is not judged; green when nothing was launched or waits (bin/config_checks.test.py Balance).",
             "Refused actions of a chat open one row, which closes when each refused part ran there later or somebody closes it with proof, never by age (Acts).",
             "Each check has 25 s and all readings 50 s, a repair 120 s; two runs never overlap.",
             "A thing that turned up or went away is noted once; `status` shows since when.",
@@ -788,6 +789,7 @@ CONTRACTS: dict[str, dict] = {
             "A successful launch returns its native Herdr address separately from allocator placement. Report a matching platform only after the dispatcher receipt write succeeds. Capture matching native terminal birth, boot-aware process births and process-bound transcript paths through receipt-store on the target. Failed capture preserves the dispatcher receipt, the verified start and unproven processes (bin/worker_launch.test.py, bin/observed_progress.test.py).",
             "Count a start only when hc ls shows the terminal with that provider's agent kind; otherwise close the terminal, try the next provider and record each fallback with its reason in agent-worker-provider.jsonl.",
             "With no workerProviderOrder, start workers on the chat's own provider.",
+            "A provider is named only by a program that continues a session, a role one provider does (the design tier) or words he typed (a quote in the brief that is a whole clause of an accepted order form and stands as a whole clause in his message, or --his-words with --provider naming it with no negation, no report and no from before the name), searched outside any shared lock within 15 s; a brief line by itself decides nothing, a queued row stores a provider only with that reason, and every launch records provider_why (bin/worker_launch.test.py, bin/work_queue.test.py, bin/machine_allocator.test.py).",
             "Before each provider starts, read the repo's boundary from its git origin on the machine that runs it and skip a provider "
             "whose login there is the other boundary (Claude live from claude auth status against the overlay's work and personal "
             "accounts, Codex from the machine registry); refuse when --boundary disagrees with the repo; compare the email, never print it.",
@@ -2486,6 +2488,7 @@ CONTRACTS: dict[str, dict] = {
             "A sub at its floor leaves the order and keeps its reserve role; with every sub at its floor the order is kept and the next reset is named.",
             "apply writes only workerProviderOrder and only on a change, logged to state/quota/balance-log.jsonl; stop-pct gives quota_resume.py 100 - floor. bin/subscription_balance.test.py replays Simon's 2026-12-11 numbers.",
             "A subscription naming a `profile` with its own Claude folder is read and stopped on that folder's meter, and never moves the worker order.",
+            "An account on file with an address this machine is not signed in to never leads this machine's worker order but stays in it, a use only assumed never beats one that was read, and an unreadable sign-in leaves the account in (test_an_account_not_signed_in_here_never_leads_the_order_of_this_machine).",
         ],
     },
     "bin/session_rotate.py": {

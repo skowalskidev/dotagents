@@ -77,8 +77,8 @@ resume word. Keep explicit human holds and the quota soft stop separate from a p
 
 > QUOTA RESET TRIAGE: Read both subscription meters and the open queue. Focus eligible work on the
 > highest priority first. Checkpoint any lower-priority task that must yield and record it with
-> `machine_allocator.py park --state paused --machine <machine> --worker <address> --priority <priority>
-> --label <task>` plus its existing brief. On each READY/done report and every session wake, run
+> `machine_allocator.py park --state paused --machine <machine> --worker <address> --agent <claude|codex>
+> --priority <priority> --label <task>` plus its existing brief. On each READY/done report and every session wake, run
 > `work_queue.py check --apply`. When no higher-priority agent work remains, dispatch the next eligible
 > paused task immediately, without asking Simon whether to resume. A higher item waiting only for
 > Simon's look or merge word does not keep the lower queue stopped. Retain explicit human holds,

@@ -304,7 +304,7 @@ regressions replay a worker at five times its core count beside a cool capable w
   `machine_allocator.py fill` at every orchestrator turn boundary and status check; act on each line it
   prints, never on memory** (Simon 2026-12-09: "ensure the remote server is not wasting time if it's got
   free capacity at any moment ... within reason ... don't overoptimise"). `park --label <task> --state
-  paused --machine <m> --worker <hc address> --priority high|normal|low` goes with every "pause heavy"
+  paused --machine <m> --worker <hc address> --agent <claude|codex> --priority high|normal|low` goes with every "pause heavy"
   sent; `park --state queued --priority <p> --label <task> [--boundary b --kind k]` with every exit 75;
   `unpark --label <task>` when one ends another way. `fill` reads live load once and names at most ONE
   parked task per machine, by value (§ Keep every machine fed from one queue): `resume: ... hc send <worker> "resume heavy"` or
@@ -1571,6 +1571,8 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   worker alive past its dispatcher's turn. Name the launcher, never bare `claude`: `claude` is a shell
   function, and `hc run` would exec the binary without the machine settings or the own-repo folder trust
   (`agent_runtime.py trust_own_claude_project`).
+- **DO leave the provider out of every brief and pass `--provider` only with `--his-words`:** the balance picks it and the launch
+  records `provider_why`. TEST: `worker_launch.test.py` starts a brief's bare `Provider: claude` line on the first of the order.
 - **DO keep workers from waiting unseen on a permission prompt.** Agents never answer a prompt or widen a
   permission themselves: that is Simon's own action.
   - **Detect:** a worker started as a child blocks with a parent note (`hc wait --children any`, or the

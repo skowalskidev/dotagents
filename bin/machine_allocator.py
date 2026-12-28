@@ -2651,11 +2651,17 @@ def fill_decision(machines, loads, parked, held, window, now_ts):
         if row.get('state', 'queued') not in FILLABLE:
             continue
         task = dict(row)
-        named = worker_launch.AGENT_KIND.get(worker_launch.named_provider(row.get('brief')))
-        task['agent'] = row.get('agent') or named
+        # A new start is checked as the pick would place it (work_queue.own_hold), the next provider included; a paused
+        # worker only as what it runs on.
+        pinned = worker_launch.row_pin(row)[0]
+        if row.get('state') == 'paused':
+            pinned = pinned or (row.get('worker') and work_queue.session_agent(row['worker']))
+            task['agent'] = pinned
+        else:
+            task['agent'] = work_queue.own_hold(dict(row), now_ts)[2]
         problem = None
-        if not task['agent'] or (named and named != task['agent']):
-            problem = 'provider missing or conflicting'
+        if not task['agent']:
+            problem = 'provider missing: park it again with --agent'
         elif not row.get('boundary'):
             problem = 'project boundary missing'
         elif row.get('state') == 'paused' and row.get('worker') and not row.get('machine'):
@@ -2677,12 +2683,14 @@ def fill_decision(machines, loads, parked, held, window, now_ts):
             elif urgent(row.get('priority')) and priority_busy_reason(machine, loads[name]):
                 excluded[name] = 'priority requires CPU headroom'
         task['_unavailable_checkouts'] = excluded
-        result = queued_placement(task, machines, loads, held)
-        if result['placements']:
-            name = result['placements'][0]['name']
-            used.add(name)
-            picks.append(dict(row, agent=task['agent'], to=name))
-            window.pop(name, None)
+        for agent in [task['agent'], *work_queue.other_agents(pinned, task['agent'])]:
+            result = queued_placement(dict(task, agent=agent), machines, loads, held)
+            if result['placements']:
+                name = result['placements'][0]['name']
+                used.add(name)
+                picks.append(dict(row, agent=agent, to=name))
+                window.pop(name, None)
+                break
     for name in ready:
         if name not in used:
             notes.setdefault(name, 'free, nothing parked for it')
@@ -4459,15 +4467,26 @@ def cmd_park(args):
             boundary = worker_launch.repo_boundary(cwd, None, worker_launch.identity(), subprocess.run, strict=True)
         except ValueError:
             pass  # Retain the job; queue dispatch holds it until its project boundary is known.
-    named = worker_launch.AGENT_KIND.get(worker_launch.named_provider(args.brief))
-    if args.agent and named and args.agent != named:
-        raise SystemExit('--agent conflicts with provider in brief')
-    agent = args.agent or named or worker_launch.AGENT_KIND.get(agent_setup.current_provider(), 'codex')
+    pin = {}
+    if args.state == 'paused' or args.worker:   # it continues a session: that session's provider, never the parking lead's
+        agent = args.agent or (args.worker and work_queue.session_agent(args.worker))
+        if agent:
+            pin = {'agent': agent, 'agent_why': worker_launch.CONTINUES}
+        elif args.state == 'paused':   # no start picks a provider for it, so it would wait for nothing
+            raise SystemExit('park --state paused: give --agent, no record here says what this session runs on')
+    else:   # a new start gets its provider when it starts, unless his words or its role name one now
+        asked = next((p for p, kind in worker_launch.AGENT_KIND.items() if kind == args.agent), None)
+        role = agent_setup.named_role(args.label, args.brief or '', agent_setup.model_policy())
+        providers, why, unused = worker_launch.choose(args.brief, role=role, provider=asked, his_words=args.his_words)
+        if why in (worker_launch.HIS_WORDS, worker_launch.ROLE_NEEDS):
+            pin = {'agent': worker_launch.AGENT_KIND[providers[0]], 'agent_why': why}
+        if unused:
+            print('park: %s; the balance decides when it starts' % unused, file=sys.stderr)
     with work_queue.queue_lock():
         rows = [r for r in read_parked() if r.get('label') != args.label]
         rows.append({'label': args.label, 'state': args.state, 'priority': args.priority, 'machine': args.machine,
                      'worker': args.worker, 'boundary': boundary, 'kind': args.kind, 'at': time.time(),
-                     'agent': agent, 'cwd': cwd, 'brief': args.brief, 'owner': args.owner, 'where': args.where,
+                     **pin, 'cwd': cwd, 'brief': args.brief, 'owner': args.owner, 'where': args.where,
                      **({'size': args.job} if getattr(args, 'job', None) else {})})
         _write_rows(parked_path(), rows)
     print('parked %s (%s, %s) on %s' % (args.label, args.state, args.priority, args.machine or 'any machine'))
@@ -5507,7 +5526,8 @@ def main(argv=None):
     p.add_argument('--owner', help='who owns the deliverable: the hc address of the worker whose follow-up it is')
     p.add_argument('--where', default='any', choices=WHERE,
                    help='mac: iOS/Xcode, phone walks, prod or Stripe-test logins only the Mac holds; any: server-ok')
-    p.add_argument('--agent', choices=('claude', 'codex'), help='provider runtime for this queued job')
+    p.add_argument('--agent', choices=('claude', 'codex'), help="a paused worker's own provider; a new start takes it only with --his-words")
+    p.add_argument('--his-words', default='', help='his own typed words that name the provider of --agent')
     p.add_argument('--cwd', help='project checkout for boundary lookup and eventual launch')
     p.set_defaults(fn=cmd_park)
     p = sub.add_parser('unpark', help='drop a parked task (finished, cancelled or resumed by hand)')
