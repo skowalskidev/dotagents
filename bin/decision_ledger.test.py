@@ -2805,7 +2805,7 @@ def stop_chat(dl):
     def model(data, timeout=0):
         asked.append(data["message"])
         said = data["message"]
-        rows = [dict(action="merge", target="", target_text="", quote=said, condition="now", exclude=[])] if said == "yes" else []
+        rows = [dict(action="merge", target="", target_text="", quote=said, condition="now", exclude=[])] if said in ("yes", "yup", "of course", "yes merge", "ok merge", "merge") else []
         if held := re.match(r"(?:hold|don't merge) #(\d+)", said):
             rows = [dict(action="hold", target=held[1], target_text="", quote=said, condition="now", exclude=[])]
         if said.endswith("Stop all merges."):
@@ -3297,6 +3297,21 @@ def test_a_typed_hold_no_drain_has_read_refuses_the_merge(dl):
             check(not waiting(text), f"an agent's labelled text held a merge: {text!r}")
 
 
+def test_every_yes_to_merge_now_binds_like_yes(dl):
+    """29 Dec 2026: after "Merge #731 now?" his "yup", "of course", "yes merge", "ok merge" and "merge" logged no order."""
+    words = ("yes", "yup", "of course", "yes merge", "ok merge", "merge")
+    for word in words:
+        with stop_chat(dl) as (root, say, live, asked, told):
+            say(word, "The checks passed. Merge #731 now?")
+            orders = dl.merge_orders(root, "example/tooling", "731", "a" * 40)
+            check(live() == ["731"] and len(orders) == 1, f"{word!r} after the question gave no order the guard reads: {live()} {orders}")
+    for word in words[1:]:
+        for reply in ("", "The banner is done. #731 has its checks.", "Merge #731 or #732 now?"):
+            with stop_chat(dl) as (root, say, live, asked, told):
+                say(word, reply)
+                check(live() in ([], [""]) and not dl.merge_orders(root, "example/tooling", "731", "a" * 40), f"{word!r} after {reply!r} took a number: {live()}")
+
+
 def main() -> int:
     env = setup()
     sys.path.insert(0, str(ROOT / "bin"))
@@ -3588,6 +3603,7 @@ def main() -> int:
     test_it_with_no_pr_binds_only_to_the_one_merge_just_asked(dl)
     test_a_stop_word_that_names_nothing_holds_without_a_question(dl)
     test_every_standing_hold_of_his_stops_the_merge(dl)
+    test_every_yes_to_merge_now_binds_like_yes(dl)
     test_a_typed_hold_no_drain_has_read_refuses_the_merge(dl)
     test_a_stop_on_every_merge_takes_armed_auto_merges_out(dl)
     test_go_lifts_a_hold_only_when_no_other_question_waits(dl)

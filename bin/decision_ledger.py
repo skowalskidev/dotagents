@@ -78,7 +78,7 @@ import record_sync  # noqa: E402
 
 DECISION_WORDS = re.compile(
     r"\b(?:merg\w*|land\w*|ship\w*|push\w*|deploy\w*|hold|wait|stop|cancel\w*|go|ok(?:ay)?|yes|approve\w*"
-    r"|don'?t|do not|auto|(?:keep|leave) (?:it|this|that) (?:off|disabled))\b", re.I)
+    r"|yup|of course|don'?t|do not|auto|(?:keep|leave) (?:it|this|that) (?:off|disabled))\b", re.I)
 ACTIONS = {"merge", "hold", "cancel", "approve"}
 HAIKU_S = 8.0
 
@@ -921,7 +921,7 @@ def merge_orders(root, repo, pr, head, state=None):
     import monitoring_only
     state = replay(root) if state is None else state
     mine = [d for d in state.values() if d["action"] == "merge" and d["pr"] == str(pr) and d["status"] in ("pending", "queued", "executed")
-            and order_at_head(d, head) and not orders_nothing(d.get("quote", "")) and repo_of(root, d).casefold() == repo.casefold()]
+            and order_at_head(d, head) and not row_orders_nothing(d, root) and repo_of(root, d).casefold() == repo.casefold()]
     relay = relayed_for(str(pr), repo, head)
     here = relay and monitoring_only.origin_slug(root).casefold() == repo.casefold()
     return mine + ([relay] if relay and (not here or order_at_head(state.get(relay["id"], relay), head)) else [])
@@ -3427,7 +3427,7 @@ def reaffirm(root: Path, prompt: str, session: str) -> list:
     if not reaffirms(prompt):
         return []
     mine = [d for d in replay(root).values() if d["action"] == "merge" and d["pr"] and d.get("session") == session
-            and not orders_nothing(d.get("quote", ""))]
+            and not row_orders_nothing(d, root)]
     carry_sweep(root, force=True, ids={d["id"] for d in mine})
     out = []
     for d in replay(root).values():
@@ -3456,6 +3456,19 @@ def third_party_merge(text: str) -> bool:
 
 # "ensure you deploy all what was asked" (24 Dec 2026) asks for finished work; it was logged as a merge order without a PR.
 ALL_HE_ASKED = re.compile(r"\b(?:merge|land|ship|deploy)\s+(?:all|everything)\b[^.!?;\n]*\b(?:asked|requested|wanted|told)\b", re.I)
+
+
+def answers_asked_merge(quote: str, reply, root=None) -> str:
+    """The one pull request the reply asked him to merge, when his words are nothing but that answer ("yes merge", "ok merge",
+    "merge"): the merge word then names what was asked, as "yes" does. Else ""."""
+    return asked_merge_of(reply, root) if reply and plain_order(quote) and not class_merge_quote(quote) else ""
+
+
+def row_orders_nothing(order, root=None) -> bool:
+    """orders_nothing for a stored row: a bare merge word that answered the question about its own number orders it."""
+    quote = order.get("quote", "")
+    return orders_nothing(quote) and not (binds_nothing(quote) and order.get("pr")
+                                          and answers_asked_merge(quote, order.get("previous_assistant"), root) == order["pr"])
 
 
 def orders_nothing(quote: str) -> bool:
@@ -4012,9 +4025,9 @@ def asked_merge_of(reply, root=None):
 
 def binding_target(quote, candidates, previous_assistant="", root=None):
     """Exactly one code-grounded open PR, or none. Model choices and target_text are not evidence."""
-    if orders_nothing(quote) or plural_order(quote):
-        return ""
     previous_assistant = previous_assistant if isinstance(previous_assistant, str) else ""
+    if plural_order(quote) or orders_nothing(quote) and not (binds_nothing(quote) and answers_asked_merge(quote, previous_assistant, root)):
+        return ""
     words = binding_words(quote)
     if words:
         named = set(_HOLD_PR.findall(previous_assistant))
@@ -4054,7 +4067,8 @@ def _log_extracted(root: Path, session: str, prompt: str, got: dict, prs: list, 
         target = re.sub(r"\D", "", str(item.get("target") or ""))
         if item["action"] == "merge" and target in logged:
             continue  # already logged from the explicit order
-        if item["action"] in ("merge", "approve") and (orders_nothing(quote) or void_merge_words(prompt)):
+        asked = item["action"] == "merge" and binds_nothing(quote) and answers_asked_merge(prompt, previous_assistant, root)
+        if item["action"] in ("merge", "approve") and (orders_nothing(quote) and not asked or void_merge_words(prompt)):
             continue  # "merge v", "merge the ones I asked you to", "tell david to merge his own prs": no PR of its own
         description = str(item.get("target_text") or "")[:300]
         answered = previous_assistant
@@ -4104,7 +4118,7 @@ def _log_extracted(root: Path, session: str, prompt: str, got: dict, prs: list, 
 def bind(root: Path, candidates: list) -> None:
     """Only his quoted description, or the one merge the answered message asked for, can select an open PR."""
     for d in replay(root).values():
-        if d["status"] != "pending" or d["action"] != "merge" or d["pr"] or orders_nothing(d.get("quote", "")):
+        if d["status"] != "pending" or d["action"] != "merge" or d["pr"] or row_orders_nothing(d, root):
             continue
         cands = [c for c in candidates if c["number"] not in d.get("exclude", [])
                  # what the bot opened after he spoke is not the work he spoke of
@@ -4143,7 +4157,7 @@ def ready(root: Path, session: str = "", prs=None, policies=None, *, state=None)
     (2026-12-03: an orchestrator's prompt hook showed a worker session's "Logged decision", read as its own)."""
     state = replay(root) if state is None else state
     normal = [d for d in state.values() if d["status"] == "pending" and d["action"] == "merge" and d["pr"]
-              and not orders_nothing(d.get("quote","")) and not (session and d.get("session") and d["session"] != session)]
+              and not row_orders_nothing(d, root) and not (session and d.get("session") and d["session"] != session)]
     heads = {str(p.get("number")): p.get("headRefOid") or p.get("head") for p in prs or [] if p.get("state","OPEN") == "OPEN"}
     normal = [d for d in normal if (order_at_head(d, heads.get(d["pr"])) if prs is not None else current_order(root, d))]
     if policies is not None:
@@ -4306,7 +4320,7 @@ def waiver_order(root, decision_id, state=None):
     """Read the signed local decision or verified relay without consulting a service."""
     d = (replay(root) if state is None else state).get(decision_id)
     if d:
-        if d["action"] == "merge" and d["status"] in ("pending", "queued", "executed") and not orders_nothing(d.get("quote","")):
+        if d["action"] == "merge" and d["status"] in ("pending", "queued", "executed") and not row_orders_nothing(d, root):
             if d.get("kind") == "standing":
                 return d
             same = [o for o in (replay(root) if state is None else state).values() if o["action"] == "merge" and o.get("kind") != "standing"
