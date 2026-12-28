@@ -3216,7 +3216,7 @@ def rehome(root, rows, live, now):
         with contextlib.suppress(Exception, SystemExit):  # nobody is there to name his messages: what can be found goes along
             import raw_words
             everything = everything or store_state(root)[0]
-            link_words(root, row, everything, raw_words.behind(row, everything))
+            link_words(root, row, everything, raw_words.needed(row, everything, refuse=False))
         wrote = True
     return wrote
 
@@ -6215,7 +6215,7 @@ def render(rows, old):
         if got:
             out.append(f"{title}:")
             out += [f"  [{r['id']}] {r['item']} | owner: {r['owner'] or '-'} | next: {r['next']} | {r['age_min']} min"
-                    + (f" | {r['reason']}" if r.get("reason") else "") + (f" | his words: obligations.py words {r['id']}" if r.get("words") else "") for r in got]
+                    + (f" | {r['reason']}" if r.get("reason") else "") + (f" | his words: obligations.py words {r['id']}" if r.get("words") and not r.get("no_words") else "") for r in got]
     if old:
         out.append(f"({old} older ledger thread(s) untouched over {WINDOW_H} h: `obligations.py open --all`)")
     return "\n".join(out) or "no open obligations"
@@ -8041,17 +8041,17 @@ WORDS_HELP = "his messages behind a row that is put off or handed over: ids of w
 
 
 def another_agent(owner):
-    """Whether a row with this new owner leaves the agent that writes it. `box/t7` is t7 itself where only one of the two names says the machine."""
+    """Whether a row with this new owner leaves the agent that writes it. A name with another machine on it is somebody else: t7 runs on each."""
     owner, me = (owner or "").strip().lower(), os.environ.get("HC_TERMINAL_ID", "").lower()
-    same = owner == me or ("/" in owner) != ("/" in me) and owner.rsplit("/", 1)[-1] == me.rsplit("/", 1)[-1]
-    return bool(owner) and not same and owner not in ("me", "self", "this session") and owner_kind(owner) != "simon"
+    here, tab = record_sync.me().lower(), me.rsplit("/", 1)[-1]
+    return bool(owner) and owner not in (me, tab, f"{here}/{tab}", f"{tab}@{here}", "me", "self", "this session") and owner_kind(owner) != "simon"
 
 
 def link_words(root, row, items, ids, why=""):
     """The row names his messages, or why it needs none, and the file with them whole is written. Says where, what is missing and what else is near. It only
-    adds to a link. A file that can't be written costs no row and no crash: the row keeps the link."""
+    adds to a link; a reason why it needs none takes a wrong link off. A file that can't be written costs no row and no crash: the row keeps the link."""
     import raw_words
-    new = {**({"words": ids} if set(ids) - set(row.get("words") or ()) else {}), **({"no_words": why} if why and why != row.get("no_words") else {})}
+    new = (dict(words=[], no_words=why) if row.get("words") or why != row.get("no_words") else {}) if why else dict(words=ids, no_words="") if set(ids) - set(row.get("words") or ()) else {}
     if new:
         store_add(root, dict(t='shape', id=row['id'], parts=new))
     if ids:
@@ -8481,7 +8481,7 @@ def main(argv):
                     items = store_state(root)[0]
                 except Exception as err:  # noqa: BLE001 - a record that can't be read never stops ordinary work
                     print(f"add: his messages can't be read here ({type(err).__name__}), so none is looked up", file=sys.stderr)
-                words = raw_words.needed(row, items, said, refuse=owner_kind(a.owner) != "simon")
+                words = raw_words.needed(row, items, said, refuse=owner_kind(a.owner) != "simon", by_hand=True)
             row.update({k: v for k, v in (("words", words), ("no_words", said[1] if raw_words.NOT_HIS in said else "")) if v})
             print(json.dumps(store_add(root, row)))
             if passed_on:

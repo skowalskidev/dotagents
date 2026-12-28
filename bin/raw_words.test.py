@@ -17,6 +17,9 @@ os.environ.update(AGENT_OUTCOME_STATE=TEMP + "/outcomes.json", AGENT_SENDS_STORE
                   AGENT_OBLIGATION_EVENTS=TEMP + "/state/events.jsonl", DECISION_LEDGER_HOME=TEMP + "/state", OBLIGATIONS_PR_STATES="{}", OBLIGATIONS_LIVE="", HC_TERMINAL_ID="t7")
 import obligations as ob  # noqa: E402
 import raw_words  # noqa: E402
+import record_sync  # noqa: E402
+
+record_sync.me = lambda: "here"
 
 Path(TEMP, "identity.json").write_text(json.dumps(dict(profiles=dict(own=dict(owner=True), acme=dict({"class": "work"}, match=[TEMP + "/acme"])))))
 
@@ -136,18 +139,94 @@ class Words(unittest.TestCase):
             self.run_it("words", self.other)
         self.assertIn(LATER, path.read_text(), "a poorer record takes no words out of a fuller file")
 
-    def test_the_link_does_not_hang_on_the_agents_wording(self):
-        self.run_it("add", "the page with each export, opening fast", "--next", "build it on Friday", "--due", self.until())
-        self.whole(self.promise()["id"], FIRST)
-        said = self.run_it("add", "a new export page", "--next", "build it", "--due", self.until(), ok=False)
+    def test_the_check_does_not_hang_on_the_agents_wording(self):
+        put_off = ("add", "the page with each export, opening fast", "--next", "build it on Friday", "--due", self.until())
+        said = self.run_it(*put_off, ok=False)
         self.assertIn(f"--words {self.first}", said, "the exact words to run it again with")
         self.assertIn('--words "none: <why>"', said)
-        self.assertIn("needs a reason", self.run_it("add", "a new export page", "--next", "build it", "--due", self.until(), "--words", "none", ok=False))
-        self.run_it("add", "a new export page", "--next", "build it", "--due", self.until(), "--words", "none: a fixture, of mine")
+        self.assertIn("needs a reason", self.run_it(*put_off, "--words", "none", ok=False))
+        self.run_it(*put_off, "--words", "none: a fixture, of mine")
         row = self.promise()
         self.assertEqual((row.get("words"), row["no_words"]), (None, "a fixture, of mine"))
         self.run_it("block", row["id"], "next week", "--owner", "t9")
         self.assertFalse(self.promise().get("words"), "refused once, not at every step")
+        self.run_it("add", "a new export page", "--next", "build it", "--due", self.until())
+        self.assertFalse(self.promise().get("words"), "two words are no match, and no words link by themselves")
+        self.assertIn(f"  {self.first} | ", self.said.partition("near and not linked")[2])
+
+    def test_a_long_message_fits_no_row_by_its_length(self):
+        long = "the lamp flickers slowly. " + " ".join(a + b + "word" for a in "bcdfghjklm" for b in "aeiou")
+        ident = ob.write_message(self.root, "s1", AT + 30, long, "t7")
+        self.run_it("add", "measure how slowly the lamp flickers", "--next", "look", "--due", self.until())
+        self.assertFalse(self.promise().get("words"))
+        short = ob.write_message(self.root, "s1", AT + 31, "measure how slowly the lamp flickers", "t7")
+        items = self.rows()
+        self.assertEqual([raw_words.matches(dict(item="how slowly the lamp flickers"), raw_words.whole_messages(items))[n][:1] for n in (0, 1)], [[short]] * 2)
+        self.assertIn(ident, items)
+
+    def test_a_row_that_a_program_wrote_is_never_refused(self):
+        for n, source in enumerate(("real-use", "config-check", "machine-health", "ask-audit")):
+            ob.store_add(self.root, dict(t="open", id=f"w{n}", source=source, owner="t7", item="Simon asked: the page with each export, opening fast", next="look", pr="4100" if n else ""))
+            self.run_it("block", f"w{n}", "look tomorrow", "--owner", "t9")
+            self.assertEqual(self.rows()[f"w{n}"].get("words"), [self.later] if n else None, "only a pull request ties it to him")
+        ob.store_add(self.root, dict(t="open", id="w9", source="plan", owner="t7", item="Simon asked: the page with each export, opening fast", next="look"))
+        self.assertIn("not saved", self.run_it("block", "w9", "look tomorrow", "--owner", "t9", ok=False))
+
+    def test_a_wrong_link_can_be_taken_off(self):
+        import agent_roles
+        self.run_it("add", "finish #4100", "--next", "look", "--owner", "t9")
+        ident = self.promise()["id"]
+        self.assertIn("raw-words", raw_words.along(f"take {ident}", self.root))
+        self.run_it("words", ident, "--words", "none: that was another matter")
+        self.assertFalse(self.promise()["words"])
+        with patch.object(agent_roles, "send", return_value=(0, "t9")) as send, contextlib.redirect_stdout(io.StringIO()):
+            agent_roles.main(["send", "orchestrator", "--cwd", str(self.root), f"take {ident}"])
+        self.assertEqual(send.call_args.args[3], f"take {ident}", "nothing goes along")
+        self.run_it("block", ident, "next week", "--owner", "t8")
+        self.assertFalse(self.promise()["words"], "its number does not bring the link back")
+        self.run_it("words", ident, "--words", self.first)
+        self.assertEqual((self.promise()["words"], self.promise()["no_words"]), ([self.first, self.later], ""), "the agent can link it again")
+
+    def test_the_same_tab_on_another_machine_is_another_agent(self):
+        self.run_it("add", "finish #4100", "--next", "look", "--owner", "here/t7")
+        self.assertFalse(self.promise().get("words"))
+        for owner in ("there/t7", "t7@there"):
+            self.run_it("add", "finish #4100", "--next", "look", "--owner", owner)
+            self.assertEqual(self.promise()["words"], [self.later], owner)
+
+    def test_a_broken_archive_file_stops_nothing(self):
+        import state_retention as sr
+        self.run_it("block", self.later, "later", "--owner", "t9")
+        self.run_it("block", self.other, "later", "--owner", "t9")
+        for ident in (self.later, self.other):
+            ob.store_add(self.root, dict(t="close", id=ident, evidence="done", shows="it is done"))
+        kept, goes = [raw_words.folder(self.root) / f"{i}.md" for i in (self.later, self.other)]
+        store = self.root / ob.STORE
+        lines = store.read_text().splitlines(True)
+        whole = sr.archive_append(self.root, "obligations", "".join(x for x in lines if self.other in x))
+        broken = whole.with_name("obligations-2026-01.gz")
+        broken.write_bytes(b"no archive")
+        store.write_text("".join(x for x in lines if self.later not in x and self.other not in x))
+        for f in (kept, goes):
+            os.utime(f, (time.time() - 31 * 86400,) * 2)
+        with patch.object(ob, "store_roots", return_value=[self.root]), patch.object(sr, "_load", return_value=ob), contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(sr.prune_raw_words(), [goes.name])
+        self.assertTrue(kept.exists(), "its words can't be checked")
+        self.assertIn(broken.name, said.getvalue())
+
+    def test_an_old_message_without_parts_links_itself(self):
+        old = "work-ask-0123456789ab"
+        ob.store_add(self.root, dict(t="open", id=old, source="request", owner="t7", item="Simon wants the lamp on", next="look", ts=AT))
+        self.run_it("block", old, "tomorrow", "--until", self.until())
+        self.assertEqual(self.rows()[old]["words"], [old])
+        text = (raw_words.folder(self.root) / f"{old}.md").read_text()
+        self.assertIn("Simon wants the lamp on", text)
+        self.assertIn("may hold only its start", text)
+
+    def test_a_year_or_a_price_in_a_message_is_no_pull_request(self):
+        for n, text in enumerate(("since 28 Dec 2026 it is slow", "it costs $1500 now", "all 2,500 of them", "from 2026-12-28 on")):
+            ob.write_message(self.root, "s1", AT + 40 + n, text, "t7")
+        self.assertEqual([raw_words.behind(dict(id="p1", item=f"finish #{n}"), self.rows()) for n in (2026, 1500, 2500, 500)], [[]] * 4)
 
     def test_every_message_about_the_pull_request_is_linked(self):
         short = ob.write_message(self.root, "s1", AT + 20, "for #12: make it blue", "t7")
@@ -155,17 +234,17 @@ class Words(unittest.TestCase):
         self.assertEqual(self.promise()["words"], [self.later])
         self.run_it("add", "finish #12", "--next", "look", "--due", self.until())
         self.assertEqual(self.promise()["words"], [short])
-        more = ob.write_message(self.root, "s1", AT + 21, "and the save button should be bigger", "t7")
+        more = ob.write_message(self.root, "s1", AT + 21, "https://github.com/o/r/pull/4100 needs a bigger save button", "t7")
         self.run_it("add", "finish #4100 with the bigger save button", "--next", "look", "--owner", "t9")
-        self.assertEqual(self.promise()["words"], [self.later, more], "one number is not all he said about it")
+        self.assertEqual(self.promise()["words"], [self.later, more], "each message with the number, not the first one only")
         self.run_it("add", "finish #4100 and show an export", "--next", "look", "--owner", "t9")
-        self.assertEqual(self.promise()["words"], [self.later])
+        self.assertEqual(self.promise()["words"], [self.later, more])
         self.assertIn(f"  {self.first} | ", self.said.partition("near and not linked")[2])
 
     def test_ordinary_rows_pass(self):
         self.run_it("add", "Simon picks the colour", "--next", "ask him", "--owner", "simon")
         self.run_it("add", "restart Simon's Mac", "--next", "restart it", "--due", self.until())
-        self.run_it("add", "the export page Simon asked for", "--next", "building it", "--owner", "box/t7")
+        self.run_it("add", "the export page Simon asked for", "--next", "building it", "--owner", "here/t7")
         self.assertFalse([r for r in self.rows().values() if r["source"] == "promise" and r.get("words")])
         with patch.object(ob, "store_state", side_effect=PermissionError):
             self.run_it("add", "the export page Simon asked for", "--next", "build it", "--due", self.until())
