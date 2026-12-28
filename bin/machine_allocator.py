@@ -2727,6 +2727,7 @@ def _terminal_short(address):
 # 24 and 25 Dec 2026: his first pull request waited behind config checks of 45 minutes and other work's tests. The hold below
 # was there and nobody fed it. Now the order the lead agent wrote names the first item on every machine by itself.
 FIRST_GAP_S = 600        # the first item's next step mostly starts this soon after its last one; lower steps stay out so long
+HOME_GAP_S = 1800        # where the first item's worker lives, lower steps stay out this long after its last step there
 FIRST_KEEP_S = 4 * 3600  # an order nobody renewed ends by itself on the machines
 
 
@@ -2781,19 +2782,21 @@ def first_here(hold, now_ts, gap=None):
     items = (hold or {}).get('first') or ()
     if not items or (hold.get('first_until') or 0) <= now_ts:
         return None
-    if hold.get('home'):  # its worker lives here: no second heavy step beside it
-        return '#%s goes first (%s) and its worker lives on this machine' % (items[0]['pr'], items[0].get('why') or 'the written order')
+    home, gap = hold.get('home'), gap or FIRST_GAP_S
+    if home:  # its worker lives here and computes here. A worker that only writes or waits keeps no machine empty: on 28 Dec 2026
+        gap = max(gap, HOME_GAP_S)  # a landing check stood still for 12 minutes on an idle server, for an item with no step to run
     try:
         mark = json.loads(first_step_file().read_text())
         if str(mark['pr']) != str(items[0]['pr']):
             return None
         if mark.get('ended') is None:
             os.kill(int(mark['pid']), 0)
-        elif now_ts - mark['ended'] >= (gap or FIRST_GAP_S):
+        elif now_ts - mark['ended'] >= gap:
             return None
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    return '#%s goes first (%s) and uses this machine' % (items[0]['pr'], items[0].get('why') or 'the written order')
+    return '#%s goes first (%s) and %s this machine' % (items[0]['pr'], items[0].get('why') or 'the written order',
+                                                       'its worker computes on' if home else 'uses')
 
 
 def lives_on(item, workers):

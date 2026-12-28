@@ -3886,7 +3886,7 @@ class PriorityHeavyHolds(unittest.TestCase):
             self.assertEqual(alloc.step_priority('low', hold, '/w/app-501', None, {}), ('live', 'first item #501'))
             self.assertEqual(alloc.step_priority('low', hold, '/w/app-502', None, {})[0], 'low')
 
-    def test_no_second_heavy_step_where_its_worker_lives(self):
+    def test_no_second_heavy_step_where_its_worker_computes(self):
         worker = lambda **k: dict(dict(worker='box/t1', machine='box', cwd='/w/other', label='x', priority='normal'), **k)
         for w, homes in ((worker(cwd='/w/app-501'), {'box'}), (worker(label='finish #501'), {'box'}), (worker(cwd='/w/page-test'), {'box'}),
                          (worker(cwd='/w/app-5012'), set()), (worker(cwd='/w/501/app'), set()), (worker(), set())):
@@ -3895,8 +3895,12 @@ class PriorityHeavyHolds(unittest.TestCase):
         plans = alloc.with_first([MAC, box], {'mac': None, 'box': None}, self.ITEMS, now, [worker(cwd='/w/app-501')])
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, AGENT_HEAVY_HOLD_FILE=str(Path(tmp) / 'heavy-hold.json')):
             why = lambda name, level: alloc.hold_reason(plans[name], level, now, (0, 0, 0), 4)
-            self.assertIn('its worker lives on this machine', why('box', 'normal'))
+            self.assertIsNone(why('box', 'normal'), 'a worker that computes nothing kept the whole machine empty')
+            alloc.first_step_file().write_text(json.dumps(dict(pr='501', pid=1, at=1, ended=now - alloc.HOME_GAP_S + 60)))
+            self.assertIn('its worker computes on this machine', why('box', 'normal'))
             self.assertIsNone(why('box', 'live'))
+            alloc.first_step_file().write_text(json.dumps(dict(pr='501', pid=1, at=1, ended=now - alloc.HOME_GAP_S - 1)))
+            self.assertIsNone(why('box', 'normal'), 'its last step is long over and the machine stayed closed')
             self.assertIsNone(why('mac', 'normal'), 'the other machine was closed too')
             told = []
             push = lambda m, plan: told.append(m['name']) or True
