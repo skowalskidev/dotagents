@@ -1333,6 +1333,22 @@ class QuestionsGlance(unittest.TestCase):
                 self.assertEqual(changed, {'3'})
                 self.assertNotIn('3', ps.cached_projection(data, saved, live=True, changed=changed)['actions'])
 
+    def test_a_view_that_an_older_version_saved_still_prints_its_tables(self):
+        import argparse, decision_ledger, io
+        data, facts = self.data()
+        with native_ledger_fixture() as (root, write_ask):
+            decision_ledger.append(root, dict(t='decision', id='x', action='hold', pr='3', ts='2026-12-01T00:00:00+00:00'))
+            old = [{k: v for k, v in row.items() if k != 'last'} for row in ps.ledger_positions([root])]  # as saved before 27 Dec 2026
+            saved = dict(snapshot=data, facts=dict(facts, ledger_positions=old), phase='complete', refresh_end_at=time.time(), questions_at=time.time())
+            with self.assertRaises(KeyError):
+                ps.local_changes_since_save(root, saved, data)
+            args = argparse.Namespace(root=root, snapshot=None, repo=None, gh='gh', history_seconds=120, details=False)
+            with patch.object(ps, 'saved_facts', return_value=saved), patch.object(ps, 'collect', return_value=data), \
+                    patch.object(ps, 'refresh_facts_in_background'), patch.object(ps, 'record_qa'), contextlib.redirect_stdout(io.StringIO()) as said:
+                self.assertEqual(ps.fast_orchestrator(args), 0)
+            self.assertIn('[PR #3 ', said.getvalue())
+            self.assertNotIn('could not be rendered', said.getvalue())
+
     def test_native_input_appended_during_projection_uses_its_position_not_its_old_stamp(self):
         import obligations, decision_ledger
         data, facts = self.data()
