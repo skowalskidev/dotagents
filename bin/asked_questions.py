@@ -143,7 +143,7 @@ def offers(text):
     """Every ask with reply words in one reply: [dict(words, question, about, look, effects, pick, prs, effect)]. The words are read as
     bin/pr_status.py reads them. "or" and "/" join the replies of one ask, and so do list items under one question."""
     import pr_status as ps
-    asks, group, head, about, title, closing = [], None, "", "", "", False
+    asks, group, head, about, title, closing, put = [], None, "", "", "", False, None
     for line in FENCE.sub("", text or "").splitlines():
         tokens = [m for m in ps.REPLY_TOKEN.finditer(line) if not ps.CODE_WORD.search(m[1]) and len(m[1].split()) <= 8 and not ALL_PICKS.search(m[1])]
         option = bool(tokens and re.match(r"\s*(?:[-*•]|\d+[.)])\s+\**`", line))
@@ -151,7 +151,7 @@ def offers(text):
         closing = closing or bool(CLOSING.match(line))
         if not tokens or ps.SETTLED.search(before) or not (option or ps.ASKS_HIM.search(line)):
             if line.strip():
-                head, about, group = line, head, None
+                head, about, group, put = line, head, None, None
                 title = title if LEAD.match(line) else line
             continue
         parts, between = [[tokens[0]]], [line[a.end():b.start()] for a, b in zip(tokens, tokens[1:])]
@@ -177,7 +177,9 @@ def offers(text):
                     effects.setdefault(m[1].strip(), re.sub(r"\s*\(my pick[^)]*\)", "", re.sub(r"[.;,]\s*(?:say|reply)\W*\Z", "", ps.plain_line(does[1], 300), flags=re.I)).rstrip(" .,"))
             pick = next((m[1].strip() for i, m in enumerate(part) if m[2] or "(my pick" in line[m.end():(part[i+1].start() if i+1 < len(part) else
                          next((t.start() for t in tokens if t.start() > m.start()), len(line)))]), "")
-            if option and group and len(part) == 1:
+            if option and not group and len(part) == 1 and put and words[0] in put["words"]:
+                ask = put  # "Reply `a` or `b`." and then "- `a`: what it does", with no other line between
+            elif option and group and len(part) == 1:
                 ask = group  # the next choice under the same question
                 ask["words"] += [w for w in words if w not in ask["words"]]
             else:
@@ -192,17 +194,19 @@ def offers(text):
                 if not (refs or closing or "?" in line or (option or not own_words(before)) and ("?" in head or ps.ASKS_HIM.search(head))
                         or SAYS.search(before) or SAYS.search(line[:part[0].start()]) or any(m[2] for m in part) or PUTS.search(before)):
                     continue  # "I changed the reply words `Save` / `Cancel`" tells him something and asks nothing
-                if len(words) == 1 and plain(words[0]) in SAYS_NOTHING:
-                    continue
+                common = len(words) == 1 and plain(words[0]) in SAYS_NOTHING
+                if common and not (option and head):
+                    continue  # as the first of a list it waits for the others: "- `yes`: ..." and "- `no`: ..."
                 ask = dict(words=words, question=ask_text, about=ps.plain_line("" if option and LEAD.match(head) else title if item and not option else about if option or not own else head, 300), look="", effects={},
                            pick="", prs=sorted(set(refs)), effect=None)
                 asks.append(ask)
-                group = ask if option and "?" in head or option and LEAD.match(head) and len(line) - len(line.lstrip()) > len(head) - len(head.lstrip()) else None
+                group = ask if option and ("?" in head or common) or option and LEAD.match(head) and len(line) - len(line.lstrip()) > len(head) - len(head.lstrip()) else None
+            put = ask
             ask["effects"].update({w: t for w, t in effects.items() if w not in ask["effects"]})
             ask["pick"] = ask["pick"] or pick
             ask["look"] = ask["look"] or ps.ask_details(line, "", words)[0]
             ask["effect"] = ask["effect"] or ps.effect_of(line)
-    return folded(asks)
+    return folded([a for a in asks if len(a["words"]) > 1 or plain(a["words"][0]) not in SAYS_NOTHING])
 
 
 def own_words(before):
@@ -268,7 +272,7 @@ def fill(old, new):
     told from a new one when the same reply is read again."""
     before = dict(old)
     for name in ("question", "about"):
-        if new[name] and (not old[name] or name == "question" and "?" in new[name] and "?" not in old[name]):
+        if new[name] and (not old[name] or name == "question" and "?" in new[name] and "?" not in old[name] and subject(dict(text=old[name])) <= subject(dict(text=new[name]))):
             old[name] = new[name]
     old["words"] = [*old["words"], *(w for w in new["words"] if plain(w) not in map(plain, old["words"]))]
     old["effects"] = {**new["effects"], **old["effects"]}
@@ -296,7 +300,7 @@ def subject(question, besides=()):
 
 def same(a, b):
     """One question asked twice: a reply word of its own in common and the same subject (one says all that the other is about: order 4411 is
-    not order 4412), or the same words for the same pull request. With common reply words alone ("yes", "keep it") the words and the question must be the same. In doubt they are two: a
+    not order 4412); the same pull request is not enough. With common reply words alone ("yes", "keep it") the words and the question must be the same. In doubt they are two: a
     question that stands twice costs a line, two in one row lose one (28 Dec 2026).
     One act asked twice: half of the shorter wording's words stand in the other."""
     if bool(a.get("act")) != bool(b.get("act")):
@@ -308,8 +312,6 @@ def same(a, b):
         return x == y or len(x & y) >= max(3, min(len(x), len(y)) / 2)
     x, y = set(a["words"]), set(b["words"])
     if shared := own(x & y):
-        if x == y and set(a["prs"]) & set(b["prs"]):
-            return True
         p, q = subject(a, shared), subject(b, shared)
         return p <= q or q <= p if p and q else x <= y or y <= x
     if x != y:
@@ -318,11 +320,24 @@ def same(a, b):
     return p == q or any(short.endswith("?") and f" {short} " in f" {long} " for short, long in ((p, q), (q, p)))
 
 
+def adds_nothing(ask, row):
+    """The ask is about nothing that the row does not name. Its reply words are no subject."""
+    return bool(ask.get("act")) or subject(ask, ask["words"]) <= subject(row)
+
+
 def alike(a, b):
     """Perhaps one question in other words, with common reply words like `end them`. Good enough to show them together or to mark both, never to make them one."""
     x, y, p, q = set(a["words"]), set(b["words"]), subject(a), subject(b)
     return bool(x and y and not own(x | y) and (x <= y or y <= x) and a["prs"] == b["prs"] and not (a.get("act") or b.get("act"))
                 and 2 * len(p & q) > min(len(p), len(q)) > 0)
+
+
+def asked_in(step):
+    """The question of a whole step, as offers() takes it, so that the daily read finds the row that note() wrote."""
+    step = re.sub(r"\*\*|\A\s*\d+[.)]\s+", "", step)
+    first = OFFER.search(step)
+    before = step[:first.start()] if first else ""
+    return " ".join(s.strip() for s in re.findall(r"[^.?!\n]*\?", step)) or (before if own_words(before) else step)
 
 
 def questions(replies):
@@ -333,10 +348,10 @@ def questions(replies):
             continue  # an agent's brief or report never reached him
         for into, found in zip((alone, bundled), offered(r["text"])):
             for words, text, prs in found:
-                new = dict(words=words, text=text, prs=prs, first=r["t"], last=r["t"], times=1, sid=r["sid"])
+                new = dict(words=words, text=asked_in(text), whole=text, prs=prs, first=r["t"], last=r["t"], times=1, sid=r["sid"])
                 old = next((q for q in into if same(q, new)), None)
                 if old:
-                    old.update(words=list(dict.fromkeys(old["words"] + words)), text=text, prs=prs or old["prs"], last=r["t"], times=old["times"] + 1)
+                    old.update(words=list(dict.fromkeys(old["words"] + words)), text=new["text"], whole=text, prs=prs or old["prs"], last=r["t"], times=old["times"] + 1)
                 else:
                     into.append(new)
     return alone, [q for q in bundled if not any(same(q, a) for a in alone)]
@@ -346,7 +361,9 @@ FILLERS = r"(?:(?:ok|okay|yes|yeah|yep|sure|please|then|so|and|let s|i|we|d|ll|w
 AFTER = r"(?=[ ]*(?:\||\Z)|[ ]+(?:please|thanks|thank you|ok|okay|it is|then|for me)\b)"
 HEDGE = re.compile(r"\b(?:not|dont|(?:don|doesn|didn|isn|won|can|wouldn|shouldn) t|cannot|never|no|nor|neither|either|why|if|should|did|does|what|which|how|whether|unless|"
                    r"until|except|but|without|instead|maybe|perhaps|or|think|wait|hold|rest|apart|other than)\b")
-TAKES_BACK = re.compile(r"\W*(?:no|not|but|except|unless|wait|actually|hmm|sorry|only|if|or)\b", re.I)
+TAKES_BACK = re.compile(r"\W*(?:no|not|but|except|unless|wait|actually|hmm|sorry|only|if|or|maybe|perhaps)\b", re.I)
+DOUBT = re.compile(r"\b(?:let me (?:think|check|look|see|ask|talk)|think about (?:it|that|this)|not sure|(?:don t|dont) know|chang\w+ my mind|on second thought|hold on|not yet|"
+                   r"never mind|forget (?:it|that)|scratch that|take (?:it|that) back)\b")
 
 
 def spoken(words, text):
@@ -418,7 +435,10 @@ def asked_alone(reply, word, question):
     asks = [a for a in asks_of(reply) if word in a["words"]]
     if len(asks) != 1 or not same(asks[0], question) or status_asks(reply) and len(asks_of(reply)) != 1:
         return False
-    reply = ps.split_glance_table(reply)[1]
+    try:
+        reply = ps.split_glance_table(reply)[1]
+    except ValueError:  # one table twice
+        return False
     mine = plain(asks[0]["text"])
     return all(plain(s) in mine or mine and mine in plain(s) for s in re.findall(r"[^.?!\n]*\?", re.sub(r"https?://\S+", "", FENCE.sub("", reply))) if plain(s))
 
@@ -442,7 +462,7 @@ def listen(questions, message, said=(), only=None):
         whole.append((number[1], number[2]) if number else ("", re.sub(r"\A\s*[-*•]\s+", "", raw)))
     lines, steady = [], []
     for (n, line), (number, after) in zip(whole, [*whole[1:], ("", "")]):
-        back = not number and not any(opens(after, w, whole=True) for w in every) and (TAKES_BACK.match(after) or HEDGE.search(plain(after)))
+        back = not number and not any(opens(after, w, whole=True) for w in every) and (TAKES_BACK.match(after) or DOUBT.search(plain(after)))
         for part in answers_in(line, every):
             lines.append((n, part))
             steady.append(not back)
@@ -464,7 +484,8 @@ def listen(questions, message, said=(), only=None):
             named |= heard
             for w in heard:
                 put = [a for a in asks_of(asking) if w in a["words"]]  # two open ones have it: it answers the one we put last
-                alone = here or not any(w in questions[o]["words"] for o in then if o != i) or len(put) == 1 and same(put[0], q)
+                alone = here or not any(w in questions[o]["words"] for o in then if o != i) or len(put) == 1 and same(put[0], q) and not any(
+                    (subject(questions[o], [w]) - subject(q)) & set(plain(line).split()) for o in then if o != i and w in questions[o]["words"])  # nor does he name the other
                 clear.add((w, bool(firm and alone and not unsure(line, w) and opens(line, w, whole=True)), line))
             if not n:
                 bare |= {(w, firm, line) for w in words - its if fills(line, w)}
@@ -480,6 +501,8 @@ def listen(questions, message, said=(), only=None):
             found[i] = (bool(good), lines[k][1] if good else free)
         elif about:
             found[i] = (False, " / ".join(about))
+        elif on_it := [line for _, line in whole for n in q["prs"] if re.search(rf"(?<![\w.])#?{n}\b", line)]:
+            found[i] = (False, " / ".join(dict.fromkeys(on_it)))  # he wrote about its pull request
         elif any(opens(line, w, whole=False) for n, line in lines if not n for w in words - its) and any(same(a, q) or alike(a, q) for a in asks_of(asking)):
             found[i] = (False, free)
         elif words and all(f" {w} " in f" {copy} " for w in words) and not all(f" {w} " in f" {plain(mine)} " for w in words) \
@@ -547,8 +570,9 @@ class Store:
         self.heard = {r["id"]: r["ts"] for r in lines if r.get("t") == "perhaps" and r.get("id") in self.rows}
 
     def twin(self, question):
-        """Its row: the open one, else the one closed last."""
-        twins = [r for r in self.rows.values() if same(of_row(r), question)]
+        """Its row: the open one, else the one closed last. A question that names more than the row's own ("... for order 4412?") is a new one."""
+        twins = [r for r in self.rows.values() for q in [of_row(r)] if same(q, question) and (
+            "?" not in q["text"] or adds_nothing(question, q))]
         return next((r for r in twins if r["state"] not in ENDED), None) or max(twins, key=lambda r: self.shut.get(r["id"], r)["ts"], default=None)
 
     def new_id(self, kind, words, prs, text):
@@ -579,14 +603,14 @@ ANSWER_HOLDS_S = 7 * DAY  # so long an answered question stays away when a reply
 HE_TYPED = "he typed"
 
 
-def answered_before(row, shut, words, now):
+def answered_before(row, shut, ask, now):
     """His closing words hold a reply word of this very question, and the ask offers nothing new. 28 Dec 2026: three answered ones stood in
     the status again. Any other close opens again when the question is put again, so that a wrong one can be repaired."""
     evidence = str(shut.get("evidence", ""))
-    said = plain(evidence.partition(": ")[2])
+    said, words = plain(evidence.partition(": ")[2]), ask["words"]
     return bool(row["state"] in ENDED and evidence.startswith(HE_TYPED) and now - shut["ts"] < ANSWER_HOLDS_S
                 and set(map(plain, words)) <= set(row.get("reply_words") or ()) and (own(words) or of_row(row)["text"])
-                and any(f" {w} " in f" {said} " for w in row["reply_words"]))
+                and any(f" {w} " in f" {said} " for w in row["reply_words"]) and adds_nothing(ask, of_row(row)))
 
 
 def proof(message, words, pick=""):
@@ -610,7 +634,7 @@ def row_for(store, ask, sid, at, elsewhere):
             return None
     elif old:
         shut = store.shut.get(old["id"], {})
-        if at <= shut.get("ts", 0) or answered_before(old, shut, ask["words"], at):
+        if at <= shut.get("ts", 0) or answered_before(old, shut, as_question(ask), at):
             return None
     words = [plain(w) for w in whole["words"]]
     ident = old["id"] if old and (still or set(words) <= set(old.get("reply_words") or ())) else \
@@ -689,7 +713,7 @@ def settle(root, messages, said=None, store=None):
                 store.rows[i] = {**left[k], "state": "closed"}
                 done.append(i)
             else:
-                heard = " / ".join(filter(None, (left[k].get("perhaps"), pr_status.his_text(words)[:200])))
+                heard = " / ".join([*filter(None, str(left[k].get("perhaps") or "").split(" / ")), pr_status.his_text(words)[:200]][-3:])  # his newest three
                 obligations.store_add(root, dict(t="perhaps", ts=m["t"], id=i, reply=heard), blocking=False)
                 store.heard[i], store.rows[i] = m["t"], {**left[k], "perhaps": heard}
     return done
@@ -726,10 +750,15 @@ def catch_up(root, sid, path, listed_prs=None, limit=TAIL_BYTES):
     listed_prs, store = own_prs(root) if listed_prs is None else listed_prs, Store(root)  # read once: the store is large
     before = lambda t: tuple([text for at, text in replies if at < t][-20:])  # noqa: E731
     for at, kind, text in entries:
-        if kind == "reply":
-            note(root, sid, text, at, listed_prs, store)
-        elif text.strip():
-            settle(root, [dict(t=at, sid=sid, text=text)], before, store)
+        try:
+            if kind == "reply":
+                note(root, sid, text, at, listed_prs, store)
+            elif text.strip():
+                settle(root, [dict(t=at, sid=sid, text=text)], before, store)
+        except OSError:
+            raise  # a busy store: the next prompt reads the same end again
+        except Exception:  # one text that cannot be read keeps none of the others from being read
+            continue
 
 
 def open_rows(root, asked_there=None):
@@ -800,13 +829,13 @@ def keep(root, days=3, now=None, since=0):
         old = store.twin(q)
         if q["last"] < since or old and (old["state"] not in ENDED or q["last"] <= shut.get(old["id"], now)):
             continue
-        if old and answered_before(old, store.shut.get(old["id"], {}), q["words"], q["last"]):
+        if old and answered_before(old, store.shut.get(old["id"], {}), q, q["last"]):
             continue
         if over(q if not old else {**q, "first": shut[old["id"]]}):
             continue
         ident = old["id"] if old else store.new_id("a" if q.get("act") else "q", [] if q.get("act") else q["words"], q["prs"], q["text"])
         row = dict(t="open", ts=q["last"] if old else q["first"], id=ident, source=SOURCE, owner="simon", session=q["sid"], pr="",
-                   prs=q["prs"], reply_words=q["words"], item=("only he can" if q.get("act") else " / ".join(q["words"])) + ": " + q["text"],
+                   prs=q["prs"], reply_words=q["words"], item=("only he can" if q.get("act") else " / ".join(q["words"])) + ": " + q.get("whole", q["text"]),
                    next=ACT_NEXT if q.get("act") else NEXT, **({"act": True} if q.get("act") else {}))
         obligations.store_add(root, row)
         store.keep(row)

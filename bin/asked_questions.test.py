@@ -478,11 +478,33 @@ Should I order the bench? Reply `bench yes`, or `no bench` to keep the lawn free
         self.assertEqual(self.talk(order(4411), ("h", "no refund"), order(4412)), [("refund it / no refund", "Should I refund the customer for order 4412 from Monday?")])
         text = lambda which: ("r", f"**#4100:** which {which} text? Reply `short text` or `short text, blue`.")  # noqa: E731
         self.assertEqual(len(self.talk(text("header"), ("r", "**#4100:** which footer text? Reply `short text` or `long text`."))), 2, "one pull request, two questions")
+        ask = lambda what, words: ("r", f"{what} Reply {words}.")  # noqa: E731
+        for old, new, words, said in (("Should I send it?", "Should I send the invoice to the customer?", "`send mail` or `no mail`", "send mail"),
+                                      ("Should I refund the customer?", "Should I refund the customer for order 4412?", "`refund it` or `no refund`", "no refund"),
+                                      ("**#4100:** the title: which text?", "**#4100:** the button: which text?", "`short text` or `long text`", "long text")):
+            self.assertEqual(len(self.talk(ask(old, words), ("h", said), ask(new, words))), 1, new)
+            self.assertEqual(len(self.talk(ask(old, words), ask(new, words))), 2, new)
+            self.assertEqual(len(self.talk(ask(new, words), ("h", said), ask(new, words))), 0, new)
+
+    def test_the_daily_read_finds_the_row_of_the_sent_reply(self):
+        step = "Should I buy the bench? Reply `{}` (my pick): it comes on Friday, or `{}`: the lawn stays free."
+        for words in (("yes", "no"), ("bench yes", "no bench")):
+            self.setUp()
+            text = "**Your call:**\n1. " + step.format(*words)
+            self.note(text)
+            replies = [dict(t=T0 + n, sid="chat", text=text) for n in (0, 500)]
+            with patch.object(aq, "read", lambda *_: ([], replies)), patch.object(ob, "pr_states", lambda *_a, **_k: {}):
+                self.assertEqual(aq.keep(self.root, now=T0 + 600)[0], 0, words)
+                ob.store_add(self.root, dict(t="close", id=next(iter(aq.rows(self.root)[0])), ts=T0 + 100, evidence=f"he typed: {words[0]}"))
+                self.assertEqual(aq.keep(self.root, now=T0 + 600)[0], 0, "answered, so a repeat opens nothing")
 
     def test_of_two_open_questions_with_one_reply_word_the_newest_is_answered(self):
         turns = (("r", "Should I buy the bench? Reply `bench yes` or `no bench`."), ("r", "Shall I order it for the garden? Reply `bench yes` or `no bench`."), ("h", "bench yes"))
         self.assertEqual(self.talk(*turns), [("bench yes / no bench", "Should I buy the bench?")])
         self.assertEqual([r["perhaps"] for r in aq.open_rows(self.root)], ["bench yes"])
+        order = lambda n: ("r", f"Should I refund the customer for order {n}? Reply `refund it` or `no refund`.")  # noqa: E731
+        for words, left in (("refund it", ["4411"]), ("refund it, please", ["4411"]), ("refund it, order 4411 only", ["4411", "4412"])):
+            self.assertEqual([q.split()[-1].strip("?") for _, q in self.talk(order(4411), order(4412), ("h", words))], left, words)
 
     def test_a_remark_that_opens_with_a_reply_word_is_no_answer(self):
         ask = ("r", "Should I make the list? Reply `list 24` or `wait for agent`.")
@@ -496,12 +518,47 @@ Should I order the bench? Reply `bench yes`, or `no bench` to keep the lawn free
             self.setUp()
             self.assertEqual(len(self.note(text)), 1, text)
 
+    def test_the_lines_behind_an_ask_say_what_each_reply_does_and_take_no_second_question(self):
+        for a, b in (("wall yes", "wall no"), ("yes", "no")):
+            self.setUp()
+            self.note(f"Should we paint the wall? Reply `{a}` (my pick) or `{b}`.\n\n- `{a}`: it looks new.\n- `{b}`: nothing changes.")
+            row, = self.rows().values()
+            self.assertEqual((row["question"], row["effects"]), ("Should we paint the wall?", {a: "it looks new", b: "nothing changes"}))
+        self.setUp()
+        self.note("Should we paint the wall? Reply `yes` or `no`.\nShould we buy the bench?\n- `yes`: it comes on Friday.\n- `no`: the lawn stays free.")
+        self.assertEqual({r["question"]: r["effects"] for r in ob.store_state(self.root)[0].values()},
+                         {"Should we paint the wall?": {}, "Should we buy the bench?": {"yes": "it comes on Friday", "no": "the lawn stays free"}})
+
+    def test_common_reply_words_in_a_list_are_one_question(self):
+        for head in ("Should we buy the bench?", "**Your call**\n\nThe bench in the garden:"):
+            self.setUp()
+            self.note(f"{head}\n- `yes`: it comes on Friday.\n- `no`: the lawn stays free.")
+            self.assertEqual([r["reply_words"] for r in self.rows().values()], [["yes", "no"]], head)
+        self.assertEqual(self.note("**Your call**\n\nThe bench:\n- `wait`"), [], "one common word alone asks nothing")
+
     def test_a_choice_on_a_pull_request_outlives_its_merge_question(self):
         self.note("**#4100:** which text for the bar? Reply `short text` or `long text`.")
         self.note("**#4100:** reply `merge 4100` or `hold 4100`.", T0 + 60)
         self.assertEqual(self.open(), ["short text"], "a bare merge word stands in the row of its pull request")
         self.assertEqual(aq.open_rows(self.root, {"4100": ["short text", "long text"]}), [])
         self.assertEqual(len(aq.open_rows(self.root, {"4100": ["merge 4100", "hold 4100"]})), 1)
+
+    def test_a_line_that_names_its_pull_request_stands_in_the_row_and_closes_nothing(self):
+        ask = ("r", "**#4100:** which text for the bar? Reply `short text` or `long text`.")
+        for words, stands in (("#4100 the second one, it reads better\nand the lawn is dry", "#4100 the second one, it reads better"),
+                              ("take the longer one and merge 4100", "take the longer one and merge 4100"), ("the pump is loud", "")):
+            self.assertEqual(len(self.talk(ask, ("h", words))), 1, words)
+            self.assertEqual(aq.open_rows(self.root)[0].get("perhaps", ""), stands)
+        self.talk(ask, *(("h", f"4100 is on my mind, part {n}") for n in range(5)))
+        self.assertEqual(aq.open_rows(self.root)[0]["perhaps"], " / ".join(f"4100 is on my mind, part {n}" for n in (2, 3, 4)), "his newest three")
+
+    def test_one_reply_that_cannot_be_read_stops_no_other(self):
+        table = self.status(("No PR", "Which gate?", ["old gate", "new gate"]))[1].partition("Questions just read.")[0]
+        double = ("r", f"{table}\n{table}\n{self.BENCH}")
+        self.assertEqual(self.talk(double, ("h", "yes"), ("r", "Which hedge? Reply `beech` or `holly`."), ("h", "beech")), [("yes / no", "Should I buy the bench?")])
+        note = aq.note
+        with patch.object(aq, "note", side_effect=lambda root, sid, text, *rest: note(root, sid, text, *rest) if "odd" not in text else {}["odd"]):
+            self.assertEqual(self.talk(("r", "an odd reply"), ("r", self.WALL)), [("yes / no", "Should I paint the wall?")])
 
     @staticmethod
     def status(*rows):
@@ -529,7 +586,8 @@ Should I order the bench? Reply `bench yes`, or `no bench` to keep the lawn free
 
     def test_two_answers_on_one_line_answer_both_and_a_doubt_beside_them_answers_none(self):
         for words, left in (("bench yes, wall no", 1), ("bench yes and wall yes", 1), ("bench yes, wall yes, holly", 0), ("holly\nbench no", 1), ("if it is cheap, bench yes, wall yes", 3),
-                            ("I am not sure about bench yes, wall yes", 3), ("bench yes, wall no if it rains", 3), ("holly\nlet me think about it first", 3), ("beech, holly and ash are trees", 3)):
+                            ("I am not sure about bench yes, wall yes", 3), ("bench yes, wall no if it rains", 3), ("holly\nlet me think about it first", 3), ("holly\nnever mind, I ask Kim", 3),
+                            ("bench yes\nand why is the export page still not working?", 2), ("holly\nWhat is the status of the report?", 2), ("beech, holly and ash are trees", 3)):
             self.assertEqual(len(self.talk(("r", self.LIST), ("h", words))), left, words)
 
     def test_an_answer_with_more_behind_it_is_marked_and_the_mark_stays(self):

@@ -7098,7 +7098,7 @@ def perhaps_note(root, sid):
     his = [r for r in rows if r.get('source') == 'his-question']  # his own words about a question put to him, not a reply of ours
     rows = [r for r in rows if r not in his]
     return [('perhaps:' + r['id'] + r['perhaps'][:40], f"[{r['id']}] he wrote something about this question, not read as an answer: \"{r['perhaps']}\" | {' '.join(r['item'].split())[:100]}. Did he decide? "
-             f"obligations.py close {r['id']} --evidence \"he typed: <his words>\". If not, ask it again by itself") for r in his[:5]] + [
+             f"obligations.py close {r['id']} --evidence \"he typed: <his words>, so <the reply word they mean>\". If not, ask it again by itself") for r in his[:5]] + [
             ('perhaps:' + r['id'], f"[{r['id']}] perhaps answered, still open: \"{' '.join(r['item'].split())[:100]}\" | {r['perhaps']}. Read that reply. Did it answer? "
              f"obligations.py close {r['id']} --evidence \"{r['perhaps']}\" --shows \"<what it answers>\". If not, answer him now") for r in rows[:5]]
 
