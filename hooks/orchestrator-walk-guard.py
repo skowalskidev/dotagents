@@ -45,7 +45,6 @@ import time
 from pathlib import Path
 
 STARTED = time.time()
-ASK_BY = 2  # s after the start: the last moment the check between profiles asks for one more terminal
 OWNER_BY = 3.9  # s after the start: the hook is cut at 5 (contracts/bash_guards.json), and its answer still has to be printed
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -91,6 +90,17 @@ def report_refusal(payload):
     return why
 
 
+KNOWN = {}
+
+
+def terminal(address):
+    """One read of a terminal for all checks of this call, so the last one does not ask again for what the first one read."""
+    import agent_door
+    if not KNOWN.get(address):
+        KNOWN[address] = agent_door._get(address)
+    return KNOWN[address]
+
+
 def across_refusal(payload):
     """Any agent's message to an agent of another profile that is not between the two Orchestrators (bin/agent_door.py)."""
     tool, given = payload.get("tool_name"), payload.get("tool_input") or {}
@@ -109,22 +119,8 @@ def across_refusal(payload):
             targets = [t["address"] for t in roles_mod._terminals() if named and named in (t["address"], t.get("name"))]
         except (SystemExit, OSError, ValueError, KeyError):  # the list cannot be read: refuse nothing
             return ""
-    known = {}
-
-    def read(address):
-        """Each terminal once, and none after ASK_BY: a list that hangs would use up the time of every check that follows."""
-        if address not in known:
-            if time.time() > STARTED + ASK_BY:
-                raise TimeoutError
-            try:
-                known[address] = agent_door._get(address)
-            except Exception as error:  # noqa: BLE001 - kept, so the next target does not wait for it again
-                known[address] = error
-        if isinstance(known[address], Exception):
-            raise known[address]
-        return known[address]
     for to in dict.fromkeys(targets):
-        why = agent_door.across_profiles(to, get=read)
+        why = agent_door.across_profiles(to, get=terminal)
         if why:
             import orchestrator_log
             orchestrator_log.signal("profile-refusal", way="Send it to" in why)
@@ -159,7 +155,7 @@ def owner_refusal(payload):
             decision_owner.row("unread", "terminals")
             return ""
     for to, text in sent:
-        why = decision_owner.refusal(to, text, transcript=str(payload.get("transcript_path") or ""), seconds=left())
+        why = decision_owner.refusal(to, text, transcript=str(payload.get("transcript_path") or ""), seconds=left(), get=terminal)
         if why:
             return why
     return ""

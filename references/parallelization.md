@@ -1117,13 +1117,14 @@ The Orchestrator is an agent like the others here. Simon, 28 Dec 2026: "any agen
 - **DO object once when an order isn't its sender's to give,** with the owner's decision and the better way. A conflict goes up once, then
   the owner's decision stands.
 - **`bin/decision_owner.py` holds a clear stop or first place outside the sender's area before it leaves,** by `hc send`, `agent_roles.py send`
-  or SendMessage, and prints the owner's command. Clear means no other reading is likely. A doubtful one goes out, and so does an order that
-  places work or starts or ends a worker; the reader of an `hc send` gets one line that names the owner. It never holds a fact, a question,
-  a result, a lead's word to its own workers or a message to an agent above.
+  or SendMessage, and prints the owner's command. Clear means no other reading is likely. A doubtful one goes out (a clock time, a quotation
+  alone, a text that opens with READY, FYI, STATUS, RESULT, DONE or ANSWER), and so does an order that places work or starts or ends a worker;
+  the reader of an `hc send` gets one line that names the owner. It never holds a fact, a question, a result, a lead's word to its own workers or a message to an agent above.
   Not seen: `hc keys`, `hc run --in`, a send inside `hc exec` or ssh, and `hc` by its full path.
-- **DO quote him as he typed it when an order is his.** A quote frees the stop it orders itself, on the machine it names, when it stands in his
-  typed messages of the last day: "priority means first" orders the queue and stops nothing.
-  When the check says it could not read his words in time, send the goal, or run it on the machine where he typed them.
+- **DO quote him as he typed it when an order is his.** A quote frees a stop when the whole sentence he typed in the last day orders it, for the work
+  and the machine it names: "priority means first" and "why did you stop the builds?" stop nothing.
+  When the check could not read his words in time, send the goal, or use `agent_roles.py send`, which waits for the search, on the machine where
+  he typed them. DO ask the sender for his message when the line on a message says his words were not found or not checked.
 - **DO open a real emergency with its kind:** `EMERGENCY production break`, `EMERGENCY money fault` or `EMERGENCY memory line on <machine>`.
   The machine's own reading proves the memory line; the other two send the Orchestrator one line.
   TEST: `noticed.py` shows 0 orders past an owner a day, beside those held, the emergencies and the unclear ones; `bin/decision_owner.test.py`.

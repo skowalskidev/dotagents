@@ -2554,26 +2554,30 @@ def home_machine():
 
 def pause_allowed(his_words, says, named, told=False):
     """(may it stand, is it his own order, why not). An agent's pause stops everybody's starts, so it names what it protects, for which work and what
-    goes on. One on his words stands when he typed them and they order a stop (decision_owner.his_stop, the one judge of that); words nobody finds in his messages are refused, a record that
-    cannot be read lets the pause stand without calling it his. A machine that is told, and a person's own shell, are no agent. `told`: another machine found his
-    words and says the pause is his; an agent's own command can't claim that."""
+    goes on. One on his words stands when he typed them and they order a stop by the whole sentence (decision_owner.his_order, the one
+    judge of that); words nobody finds in his messages are refused, a record that cannot be read lets the pause stand without calling it his.
+    A machine that is told, and a person's own shell, are no agent. `told`: another machine found his words and says the pause is his; an agent's
+    own command can't claim that, one over ssh without the agent's environment still can."""
     import decision_owner
     agent = bool(os.environ.get('HC_TERMINAL_ID') or os.environ.get('CLAUDECODE'))
     if told:
         return not agent, not agent, 'only another machine that found his words says that a pause is his; give them with --his-words'
     if his_words:
-        where, why = decision_owner.his_stop(his_words), ''
+        how, why = 'held', 'these words order no stop'
         try:
-            if where is None:
-                how, why = 'held', 'these words order no stop'
-            elif pause_place(where):
-                how, why = 'held', pause_place(where)
-            elif decision_owner.within(decision_owner.SEARCH_S, lambda: decision_owner.typed_by_him(his_words)):
-                how = 'his-words'
-            else:
-                home = home_machine()
-                how, why = 'held', 'no message he typed in the last 24 h holds these words; only the messages of this machine were read' + (
-                    f', so run it on {home}, where he types' if home else '')
+            if decision_owner.his_stop(his_words) is not None:
+                said = decision_owner.within(decision_owner.SEARCH_S, lambda: decision_owner.typed_by_him(his_words))
+                order = said and decision_owner.his_order(his_words, said)
+                if not said:
+                    home = home_machine()
+                    why = 'no message he typed in the last 24 h holds these words; only the messages of this machine were read' + (
+                        f', so run it on {home}, where he types' if home else '')
+                elif not order:
+                    why = 'the whole sentence he typed orders no stop'
+                elif pause_place(order[0]):
+                    why = pause_place(order[0])
+                else:
+                    how, why = 'his-words', ''
         except (Exception, SystemExit):  # noqa: BLE001 - a record that cannot be read never refuses his order
             how = 'unread'
         decision_owner.row(how, 'pause', side='queue')

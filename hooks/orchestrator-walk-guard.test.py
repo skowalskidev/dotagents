@@ -133,8 +133,8 @@ def across_contract():
                       "else: print(json.dumps({'terminals': [t for t in T if '--label' not in a or a[a.index('--label') + 1] in [k + '=' + v for k, v in t['labels'].items()]]}))\n" % json.dumps(fleet))
         hc.chmod(0o755)
 
-        def ask(me, to, tool="Bash", session="any"):
-            given = {"command": f'hc send {to} "look at this"'} if tool == "Bash" else {"to": to + "-name", "message": "look at this"}
+        def ask(me, to, tool="Bash", session="any", text="look at this"):
+            given = {"command": f'hc send {to} "{text}"'} if tool == "Bash" else {"to": to + "-name", "message": text}
             return run({"hook_event_name": "PreToolUse", "tool_name": tool, "session_id": session, "tool_input": given}, state,
                        HC_TERMINAL_ID=me, PATH=f"{state}:{os.environ['PATH']}", AGENT_ORCHESTRATOR_LOG=state + "/log.jsonl")
         for me, to, session in (("a-top", "b-rev", "orch"), ("a-rev", "b-rev", "any"), ("a-rev", "b-top", "any")):
@@ -143,8 +143,15 @@ def across_contract():
                 check(out.get("permissionDecision") == "deny" and "another profile" in out["permissionDecisionReason"], f"{me} to {to} by {tool}: {out}")
         for me, to, session in (("a-top", "b-top", "orch"), ("a-rev", "a-top", "any"), ("a-top", "gone", "orch")):
             check(ask(me, to, session=session) == {}, f"{me} to {to} passes")
+        # A list that answers slowly, and a text the last check has to look up: this refusal is never the one that runs out of time.
+        fast = hc.read_text()
+        hc.write_text(fast.replace("a = sys.argv[1:]\n", "a = sys.argv[1:]\nimport time\ntime.sleep(.4)\n"))
+        for n in range(5):
+            out = ask("a-rev", "b-rev", text="Simon typed: 'stop all the tests now'. Stop all your tests now.")
+            check("another profile" in out.get("permissionDecisionReason", ""), f"slow lookup {n + 1} of 5: {out}")
+        hc.write_text(fast)
         rows = [json.loads(line) for line in (Path(state) / "log.jsonl").read_text().splitlines()]
-        check([(r["t"], type(r["way"])) for r in rows] == [("profile-refusal", bool)] * 6, f"each refusal leaves its row, a message that passes none: {rows}")
+        check([(r["t"], type(r["way"])) for r in rows] == [("profile-refusal", bool)] * 11, f"each refusal leaves its row, a message that passes none: {rows}")
 
 
 def owner_contract():
@@ -171,9 +178,9 @@ def owner_contract():
         rows = [json.loads(line) for line in (Path(state) / "log.jsonl").read_text().splitlines()]
         check([(r["t"], r["how"]) for r in rows if r["t"] == "decision-owner"] == [("decision-owner", "held")] * 2, f"one row for each held one: {rows}")
         check("Write the address" in ask("top", "$t", stop).get("permissionDecisionReason", ""), "an address the shell fills in")
-        # A terminal that hangs: the call ends inside the hook's 5 s, the message goes out, the log says so, and the older rules still speak.
+        # Terminals that hang once the older checks (4 reads for these three) are through: the call ends inside the hook's 5 s, the message goes out, the log says so, and the older rules still speak.
         text = hc.read_text()
-        hc.write_text(text.replace("a = sys.argv[1:]\n", "a = sys.argv[1:]\nimport time\na[0] == 'get' and time.sleep(20)\n"))
+        hc.write_text(text.replace("a = sys.argv[1:]\n", "a = sys.argv[1:]\nimport time\nopen(%r, 'a').write(a[0][0])\na[0] == 'get' and open(%r).read().count('g') > 4 and time.sleep(20)\n" % ((state + "/reads",) * 2) + ""))
         began = time.time()
         out = run({"hook_event_name": "PreToolUse", "tool_name": "Bash", "session_id": "any", "tool_input": {
             "command": "; ".join(f'hc send {to} "[from pay] {stop}"' for to in ("cfg", "rev", "top"))}}, state, HC_TERMINAL_ID="pay",
