@@ -3230,6 +3230,18 @@ class FullCpuBudget(unittest.TestCase):
         self.assertIn('held', alloc.hold_reason(hold, 'normal', 1010, (0, 0, 0), 4))
         self.assertIsNone(alloc.hold_plan([self.BOX], {'box': self.HEALTHY}, workers, [], [], 1010)[0]['box'])
 
+    def test_a_hold_for_one_minutes_load_ends_with_that_load(self):
+        """29 Dec 2026: a reading of 3.26 at 11:24 held a machine whose load was 0.6 at 11:33; only another machine could lift it."""
+        workers = [{'worker': 't1', 'machine': 'box', 'priority': 'high'}]
+        plan = lambda **load: alloc.hold_plan([self.BOX], {'box': dict(self.HEALTHY, **load)}, workers, [], [], 1000)[0]['box']  # noqa: E731
+        held = lambda hold, one: bool(alloc.hold_reason(hold, 'normal', 1010, (one, 20.0, 5.7), 4))  # noqa: E731
+        hold = plan(load_per_core=3.26)
+        self.assertEqual([held(hold, one) for one in (13.0, 6.5, 5.0, 2.5)], [True, True, True, False], 'over 1.2 per core it stays')
+        for name, more in (('steal', dict(steal_percent=61, cpu_average_window_s=300)), ('steal unread', dict(steal_percent=None)),
+                           ('memory', dict(mem_available_gib=1)), ('swap unread', dict(swap_io_mib_s=None))):
+            with self.subTest(name):
+                self.assertTrue(held(plan(load_per_core=3.26, **more), 0.0), 'low load says nothing about this one')
+
     def test_the_machines_own_answer_lowers_its_rank_and_sends_new_work_elsewhere(self):
         idle = dict(self.HEALTHY, cpu_idle_percent=100, cpu_busy_percent=0, active_workers=0)
         full = alloc.expected_throughput(self.BOX, idle)

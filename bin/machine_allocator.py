@@ -2774,9 +2774,12 @@ def cap_reason(machine, load):
 
 def release_rule(machine, load):
     """The load line under which a held step on the machine releases ITSELF, read with os.getloadavg there: the
-    15-minute average per core under the budget for a budget cap, else the 1-minute average under the busy line."""
+    15-minute average per core under the budget for a budget cap, else the 1-minute average under the busy line. A full worker held
+    for its 1-minute load alone is released by that load."""
     if full_cpu_budget(machine):
-        return {'metric': 'health'}  # only a fresh healthy probe/hold-sync releases measured-health backoff
+        if budget_reason(machine, load) == (cpu_backlog_reason(machine, load) or ''):  # steal, samples and memory are asked before it
+            return {'metric': 'load1', 'per_core': thresholds()['backlog_release_load_per_core']}  # one minute's load set it, the same load lifts it
+        return {'metric': 'health'}  # steal and memory: only a fresh healthy probe/hold-sync releases them
     if budget_reason(machine, load):
         return {'metric': 'load15', 'per_core': machine['cpu_budget']}
     return {'metric': 'load1', 'per_core': BUSY_LOAD_PER_CORE.get((machine.get('audit') or {}).get('os'), 1.0)}
