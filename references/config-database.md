@@ -174,8 +174,9 @@ More than 20 items and over half of a file gone at once stops a pass and marks n
 
 - Which profile: the folder of an item says it, and a name of another profile (repository, address, cloud project, ticket, pull request, a name in `privateNames`)
   takes that back. Such an item stays in its file and is counted. `record_sync.py` asks the same sorter before it sends a line.
-- A folder that lies on another machine is read as the same folder below this machine's home, and by the git origin the queue row was placed
-  with. Two that differ, a path with `..` or a link leave the item in its file. The homes are the ones each machine's audit reads.
+- A folder that lies on another machine is judged by the git origin its queue row was placed with, and by the same folder below this
+  machine's home where that is a checkout (not a link). No recorded origin, two answers that differ or a path with `..` leave the item
+  in its file. A launch records the origin and `machine_allocator.py park` reads it on the folder's machine (the homes each audit reads).
 - Two changes of one item: the later writer gets the newer row back and merges field by field; for one field the machine that works on the item wins.
   The older version stays in `config.item_was` for 30 days, then the nightly clean-up archives it.
 - Another machine's item: `item_sync.py show <profile> <store>`, then `change <profile> <id> field=value`. Its machine takes the change over at its next pass.

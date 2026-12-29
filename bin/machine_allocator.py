@@ -4453,6 +4453,23 @@ def cmd_priority_job(args):
     return 0
 
 
+def park_origin(folder, machine=None):
+    """The git origin of a parked folder that is not on this machine, read where it is: '' when this machine has it (the sync reads it
+    here) or nothing can say. Asked on the named machine, else on every machine whose home holds it: all must give one answer, as a
+    wrong origin would put the row in another profile's database."""
+    import worker_launch
+    path = Path(re.sub(r'^/System/Volumes/Data(?=/home/)', '', folder))  # the server has no such name
+    if not path.is_absolute() or path.is_dir():
+        return ''
+    data = read_registry()
+    hosts = [machine_alias(data, machine)] if machine else [
+        m for m in data.get('machines', []) if (home := (m.get('audit') or {}).get('home')) and Path(home) in path.parents]
+    found = {worker_launch.checkout_origin(str(path), m.get('ssh') or m['name'], subprocess.run)
+             for m in hosts if m and not m.get('local')}
+    origin = found.pop() if len(found) == 1 else ''
+    return re.sub(r'(?<=://)[^/]*@', '', origin)  # a token in the address stays out of the file
+
+
 def cmd_park(args):
     """Record a paused or queued heavy task so `fill` resumes it when capacity frees, never prose memory."""
     import agent_setup
@@ -4460,7 +4477,11 @@ def cmd_park(args):
     import work_queue
     if args.state == 'paused' and not args.machine:
         raise SystemExit('park --state paused needs --machine: the machine the paused worker runs on')
-    cwd = str(Path(args.cwd or os.getcwd()).expanduser().resolve())
+    given = str(Path(args.cwd or os.getcwd()).expanduser())
+    cwd = str(Path(given).resolve())
+    far = park_origin(given, args.machine)
+    if not far and not Path(cwd).is_dir():
+        print('park: no git origin read for %s; the row stays in this machine\'s file' % given, file=sys.stderr)
     boundary = args.boundary
     if not boundary:
         try:
@@ -4487,7 +4508,7 @@ def cmd_park(args):
         rows.append({'label': args.label, 'state': args.state, 'priority': args.priority, 'machine': args.machine,
                      'worker': args.worker, 'boundary': boundary, 'kind': args.kind, 'at': time.time(),
                      **pin, 'cwd': cwd, 'brief': args.brief, 'owner': args.owner, 'where': args.where,
-                     **({'size': args.job} if getattr(args, 'job', None) else {})})
+                     **({'size': args.job} if getattr(args, 'job', None) else {}), **({'project_origin': far} if far else {})})
         _write_rows(parked_path(), rows)
     print('parked %s (%s, %s) on %s' % (args.label, args.state, args.priority, args.machine or 'any machine'))
     return 0

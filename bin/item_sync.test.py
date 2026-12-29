@@ -109,11 +109,12 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
             (home / "machines.json").write_text(json.dumps({"machines": [{"name": "box", "audit": {"home": "/home/ann"}}]}))
             far = dict(state="running", brief="build it")
             (home / "parked.json").write_text(json.dumps([
-                dict(far, label="server", cwd="/home/ann/mine", boundary="personal"),
+                dict(far, label="server", cwd="/home/ann/mine", boundary="personal", project_origin="git@example.com:me/mine.git"),
+                dict(far, label="server-bare", cwd="/home/ann/mine", boundary="personal"),  # no origin: the folder here does not speak for it
                 dict(far, label="server-work", cwd="/home/ann/worktrees/x", boundary="work", project_origin="git@example.com:Acme-Inc/shop.git"),
                 self.row(home, "planted", project_key="password: hunter2x"), self.row(home, "id", source_id="0" * 64 + "/password: hunter2x"),
                 self.row(home, "digests", project_key="a1" * 32, source_id="b2" * 32 + "/pr/501")]))
-            self.assertEqual(items.sort()["queue"], {"personal": 2, "acme": 1, "key": 2})
+            self.assertEqual(items.sort()["queue"], {"personal": 2, "acme": 1, "unclear": 1, "key": 2})
             self.assertEqual(items.run("personal")["queue"], (2, 0, 0))
             login = items.db.login_for("personal", "hook")
             there = {r["key"]: r["id"] for r in items.after("personal", login, "queue", 0)}

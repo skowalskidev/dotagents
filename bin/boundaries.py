@@ -223,10 +223,12 @@ def _other_repos(profile, ident):
 @functools.lru_cache(maxsize=None)
 def folder_profile(folder, placed_origin='', placed_class=''):
     """The profile a folder belongs to, or None when that is not certain: no folder, no git origin, or two profiles. A worktree that is gone
-    counts as the checkout it stood in. A folder of another machine's home is judged as the same folder below this one; `placed_origin` and
-    `placed_class`, the git origin and the work|personal side a row was placed with, speak for such a folder only."""
-    path = Path(str(folder).split('/.claude/worktrees/')[0]).expanduser() if folder else None
-    if path is None or not path.is_absolute():
+    counts as the checkout it stood in; a path with `..` is never certain. `placed_origin` and `placed_class`, the git origin and the
+    work|personal side a row was placed with, speak only for a folder of another machine's home, and without the origin none does."""
+    if not folder or '..' in Path(str(folder)).parts:  # tested before the worktree part is cut off, which would drop it
+        return None
+    path = Path(str(folder).split('/.claude/worktrees/')[0]).expanduser()
+    if not path.is_absolute():
         return None
     if not path.is_dir():
         return _elsewhere(path, placed_origin, placed_class)
@@ -251,23 +253,21 @@ def _other_homes():
 
 
 def _elsewhere(path, placed_origin, placed_class):
-    """The profile of a folder that lies on another machine. The same folder below this home and the origin the row was placed with are both
-    asked; one that fits two profiles, or two that differ, or a class that is not the row's, leave it unclear."""
-    if '..' in path.parts:  # only its own machine can follow that: a link stands before it or does not
+    """The profile of a folder that lies on another machine. The row must have been placed with its git origin: the same-named folder
+    here may be another repository (29 Dec 2026). That origin and the same folder below this home are both asked; one that fits two
+    profiles, or two that differ, or a class that is not the row's, leave it unclear."""
+    fits = [home for home in _other_homes() if Path(home) in path.parents]
+    if not placed_origin or not fits:
         return None
-    below = next((path.relative_to(home) for home in _other_homes() if Path(home) in path.parents), None)
-    if below is None:
-        return None
+    below = path.relative_to(max(fits, key=len))  # the home nearest the folder
     said, known, same = set(), False, Path.home() / below
     if same.is_dir() and os.path.realpath(same) == os.path.join(os.path.realpath(Path.home()), str(below)):  # a link here need not be one there
         if remote := origin(same):
             said.update(matching(remote, str(same), fold=True) or [owner()])
             known = True
-    if placed_origin:
-        hits = matching(placed_origin, fold=True)
-        said.update(hits or [owner()])
-        known = known or bool(hits)  # an origin that no profile names does not say on its own whose it is
-    if not known or len(said) != 1:
+    hits = matching(placed_origin, str(same), fold=True)  # a `match` that is a path holds there too
+    said.update(hits or [owner()])
+    if not (known or hits) or len(said) != 1:  # an origin that no profile names does not say on its own whose it is
         return None
     found = said.pop()
     return found if not placed_class or profiles()[found]['class'] == placed_class else None

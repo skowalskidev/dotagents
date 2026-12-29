@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """machine_allocator.py: hard filters, busy machines, proportional spread, big-task fallback, learning."""
 import ast
+import argparse
 import hashlib
 import types
 import importlib.util
@@ -4513,6 +4514,47 @@ class AgentCap(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             with mock.patch.dict(os.environ, env):
                 self.assertEqual(alloc.read_parked()[0]['size'], 'small')
+
+    def test_park_stores_the_origin_of_a_folder_another_machine_holds(self):
+        """29 Dec 2026: a parked server folder carried no origin, so only a same-named folder here could say whose it is."""
+        import worker_launch
+        box = dict(name='box', ssh='box-ssh', audit={'home': '/home/ann'})
+        twin = dict(name='twin', ssh='twin-ssh', audit={'home': '/home/ann'})
+        mine = dict(name='here', local=True, audit={'home': str(Path.home())})
+        answers = {'box-ssh': 'https://user:t0ken@example.test/me/mine.git'}
+        asked = []
+        def on_machine(on, command, run):
+            asked.append((on, command))
+            return types.SimpleNamespace(stdout=answers[on] + '\n') if answers.get(on) else None
+        with tempfile.TemporaryDirectory() as temp:
+            registry = Path(temp) / 'machines.json'
+            def park(cwd, machines, machine_name=None):
+                registry.write_text(json.dumps({'machines': machines}))
+                args = argparse.Namespace(label='far', state='queued', priority='normal', machine=machine_name, worker=None,
+                                          boundary='work', kind=None, job=None, brief='build it', owner=None, where='any',
+                                          agent=None, his_words='', cwd=cwd)
+                with mock.patch.dict(os.environ, AGENT_MACHINE_REGISTRY=str(registry)), \
+                        mock.patch.object(worker_launch, 'on_machine', on_machine), \
+                        mock.patch.object(worker_launch, 'choose', return_value=(['anthropic'], '', '')), \
+                        contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as said:
+                    alloc.cmd_park(args)
+                    return alloc.read_parked()[0].get('project_origin'), said.getvalue()
+            read = 'https://example.test/me/mine.git'
+            self.assertEqual(park('/home/ann/dev/mine', [mine, box])[0], read, 'the one machine whose home holds it, no token kept')
+            self.assertEqual(asked[-1], ('box-ssh', 'git -C /home/ann/dev/mine remote get-url origin'))
+            self.assertEqual(park('/System/Volumes/Data/home/ann/dev/mine', [box])[0], read)
+            self.assertEqual(asked[-1][1], 'git -C /home/ann/dev/mine remote get-url origin')
+            got, said = park('/home/ann/dev/mine', [mine, box, twin])
+            self.assertEqual(got, None, 'two machines could hold it and only one answered')
+            self.assertIn('no git origin read', said)
+            answers['twin-ssh'] = 'git@example.test:other/repo.git'
+            self.assertEqual(park('/home/ann/dev/mine', [box, twin])[0], None, 'two machines, two repositories')
+            self.assertEqual(park('/home/ann/dev/mine', [box, twin], 'box')[0], read, 'the named machine decides')
+            before = len(asked)
+            self.assertEqual(park(temp, [box]), (None, ''), 'a folder of this machine is read here by the sync')
+            self.assertEqual(park('/home/ann/dev/mine', [mine], 'here')[0], None)
+            self.assertEqual(park('/home/bob/dev/mine', [box])[0], None)
+            self.assertEqual(len(asked), before)
 
     def test_a_wait_names_elapsed_time_without_relaxing_admission(self):
         result = alloc.place(self.fleet, self.loads(strong=4, mac=6), task(size='big'))
