@@ -570,16 +570,23 @@ def _queue(bm: dict, files: dict, keep=None, skipped: dict = None, unclear: dict
     return out
 
 
-def collect(run_dir: Path, mode: str = "normal", bm: dict = None, files: dict = None, login: Login = None) -> dict:
+def collect(run_dir: Path, mode: str = "normal", bm: dict = None, files: dict = None, login: Login = None, left: float = None) -> dict:
     """Write the batch manifest and chunked digests. Each source's items are taken oldest first, and the
     sources are interleaved (rank within its source, then age), so a capped batch still advances every
     source. Covered or empty items ride along with no agent work. A live (recently written) item is skipped,
-    not a wall: the items after it are taken and the mark waits below it (`heldFrom`)."""
+    not a wall: the items after it are taken and the mark waits below it (`heldFrom`). A further login takes no catch-up
+    caps, and with `left` percent of its share its token cap is that share of the whole: once part of the share is used,
+    nothing that does not fit is taken."""
     bm = bm if bm is not None else load_bookmark()
     login = login or (passes()[0] if files is None else None)
     files = files if files is not None else source_files(login)
     t = now()
-    caps = caps_for(mode, t)
+    further, short = bool(login and login.further), False
+    caps = caps_for("normal" if further else mode, t)
+    if further and left is not None:
+        import config_repair
+        short = left < config_repair.WEEK_ROOM
+        caps["tokens"] = int(caps["tokens"] * min(1.0, left / config_repair.WEEK_ROOM))
     unclear = {}
     per_source = _queue(bm, files, keeper(login), unclear=unclear)
     marks = {name: source_mark(bm, name, files[name]) for name in per_source}  # below its mark an item is on the unclear list
@@ -608,7 +615,7 @@ def collect(run_dir: Path, mode: str = "normal", bm: dict = None, files: dict = 
             items.append(item)
             continue
         cost = len(text) // 4
-        if items and (tokens + cost > caps["tokens"] or sum(1 for i in items if i.get("status") == "agent") >= caps["items"]):
+        if (items or short) and (tokens + cost > caps["tokens"] or sum(1 for i in items if i.get("status") == "agent") >= caps["items"]):
             capped = True
             capped_sources.add(name)
             if m > marks[name]:
@@ -1115,13 +1122,13 @@ def _deadline(trigger: str, start: float) -> float:
     return stop.timestamp()
 
 
-def run_batch(run_dir: Path, mode: str, bm: dict, login: Login = None) -> tuple:
+def run_batch(run_dir: Path, mode: str, bm: dict, login: Login = None, left: float = None) -> tuple:
     """One collect, agent run and advance. Returns (bookmark, result, manifest, processed)."""
-    manifest = collect(run_dir, mode, bm, login=login)
+    manifest = collect(run_dir, mode, bm, login=login, left=left)
     agent_items = [i for i in manifest["items"] if i["status"] == "agent"]
     result = run_agent(run_dir, manifest, login) if agent_items else {
         "status": "ok", "processed": [], "landed": [], "learnings": 0, "waste": [],
-        "summary": "nothing new since the last run"}
+        "summary": "nothing fits in what is left of its share" if manifest["capped"] else "nothing new since the last run"}
     processed = finished(result, agent_items)
     if result.get("status") == "ok":
         parked = RUNS / f"parked-{login.name}.jsonl" if login and login.further else PARKED
@@ -1345,24 +1352,38 @@ def pays(login: Login) -> str:
         if wrong := wrong_login(login):
             return wrong
         import config_repair
-        with _quota() as quota_resume:
-            with contextlib.suppress(Exception):
-                quota_resume.read_claude_meter(login.folder)  # `/usage`: no model turn, and a login nobody uses has no other reading
-            return config_repair.why_not(login.name, login.folder)
+        if not (week := week_now(login)):
+            return NO_WEEK
+        with _quota():
+            return config_repair.why_not(login.name, login.folder, week)
     except Exception as exc:  # noqa: BLE001 - a limit nobody can read is not room
         return f"its limit cannot be read ({type(exc).__name__})"
 
 
-def week_used(login: Login):
-    """Percent of this login's week that is used, or None when its meter gives none."""
+NO_WEEK = "its limit cannot be read now (/usage gave no week)"
+
+
+def week_now(login: Login):
+    """The week window /usage gives this login now, or None: a login nobody uses has no other reading, and an old one is no room."""
     try:
         import config_repair
-        with _quota() as quota_resume:
-            with contextlib.suppress(Exception):
-                quota_resume.read_claude_meter(login.folder)
-            return config_repair.meter(login.folder)[1]
+        with _quota():
+            return config_repair.fresh_week(login.folder)
     except Exception:  # noqa: BLE001
         return None
+
+
+def take_share(login: Login, key: str) -> tuple:
+    """(why not, ticket): all that is left of a further login's share is held before the batch starts (bin/config_repair.py reserve)."""
+    try:
+        import config_repair
+        if not (week := week_now(login)):
+            return NO_WEEK, None
+        with _quota():
+            why, ticket = config_repair.reserve(login.name, login.folder, "learning", key, week)
+        return why, ticket and {**ticket, "before": week}
+    except Exception as exc:  # noqa: BLE001 - a share nobody can hold is not room
+        return f"its share cannot be held ({type(exc).__name__})", None
 
 
 def run(trigger: str = "manual", catch_up: bool = False, dry_run: bool = False, max_batches: int = MAX_BATCHES) -> int:
@@ -1522,10 +1543,14 @@ def learn_login(login: Login, trigger: str, catch_up: bool, dry_run: bool, max_b
             bm["lastSkip"] = {"at": iso(now()), "why": limited}
             _write_json(bookmark_of(login), bm)
         return {"login": login, "status": "skipped", "why": why or limited, "limited": bool(limited)}
-    mode = "catch-up" if catch_up or lagging or bm.get("nextMode") == "catch-up" else "normal"
+    mode = "normal" if login.further else "catch-up" if catch_up or lagging or bm.get("nextMode") == "catch-up" else "normal"
     name = f"{stamp}-{login.name}" if login.further else stamp
     if dry_run:
-        manifest = collect(RUNS / "runs" / f"{name}-dry", mode, bm, login=login)
+        left = None
+        if login.further:
+            import config_repair
+            left = max(0.0, config_repair.WEEK_ROOM - config_repair.used_room(login=login.name))
+        manifest = collect(RUNS / "runs" / f"{name}-dry", mode, bm, login=login, left=left)
         agent_items = [i for i in manifest["items"] if i["status"] == "agent"]
         print(json.dumps({k: manifest[k] for k in ("runDir", "mode", "caps", "tokens", "chunks", "backlogAfter")}
                          | {"agentItems": len(agent_items), "passItems": len(manifest["items"]) - len(agent_items),
@@ -1539,13 +1564,21 @@ def learn_login(login: Login, trigger: str, catch_up: bool, dry_run: bool, max_b
            "mode": mode, "before": before["lagDays"], "unread": before.get("skipped")}
     ok, run_dir = True, RUNS / "runs" / name
     while got["batches"] < max(1, min(max_batches, MAX_BATCHES)):
-        run_dir = RUNS / "runs" / (name if not got["batches"] else f"{name}-b{got['batches'] + 1}")
-        week = week_used(login) if login.further else None
+        next_dir, ticket = RUNS / "runs" / (name if not got["batches"] else f"{name}-b{got['batches'] + 1}"), None
+        if login.further:
+            why, ticket = take_share(login, next_dir.name)
+            if why and not got["batches"]:  # a repair took the last of it since the pass began, or /usage stopped answering
+                bm["lastSkip"] = {"at": iso(now()), "why": why}
+                _write_json(bookmark_of(login), bm)
+                return {"login": login, "status": "skipped", "why": why, "limited": True}
+            if why:
+                break
+        run_dir = next_dir
         try:
-            bm, result, manifest, processed = run_batch(run_dir, mode, bm, login)
+            bm, result, manifest, processed = run_batch(run_dir, mode, bm, login, ticket and ticket["room"])
         finally:
-            if login.further:
-                count_room(login, week, run_dir)
+            if ticket:
+                count_room(login, ticket, run_dir)
         got["batches"] += 1
         agent_n = sum(1 for i in manifest["items"] if i["status"] == "agent")
         got["total"] += agent_n
@@ -1577,17 +1610,15 @@ def learn_login(login: Login, trigger: str, catch_up: bool, dry_run: bool, max_b
     return {**got, "status": "ok" if ok else "failed", "runDir": str(run_dir), "backlog": after["unlearned"], "after": after["lagDays"]}
 
 
-def count_room(login: Login, before, run_dir: Path) -> None:
-    """What a batch took of a further login's week, into the counter the repairs use (bin/config_repair.py used_room). At most:
-    another session's use in the same minutes counts too."""
+def count_room(login: Login, ticket: dict, run_dir: Path) -> None:
+    """What a batch took of a further login's week, in place of what was held for it (bin/config_repair.py taken)."""
+    import config_repair
     manifest = _read_json(run_dir / "manifest.json", {})
     if not any(i.get("status") == "agent" for i in manifest.get("items", [])):
+        config_repair.log(what="released", login=login.name, hold=ticket["hold"])
         return
-    after = week_used(login)
-    read = before is not None and after is not None
-    import config_repair
-    config_repair.log(what="learning", key=run_dir.name, login=login.name, room=round(max(0.0, after - before), 1) if read else 0.0,
-                      **({} if read else {"unread": True}))
+    room, marks = config_repair.taken(ticket["before"], week_now(login), ticket["room"])
+    config_repair.log(what="learning", key=run_dir.name, login=login.name, hold=ticket["hold"], room=room, **marks)
 
 
 # ------------------------------------------------------------------ status, SessionStart, launchd

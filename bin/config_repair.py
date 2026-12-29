@@ -226,16 +226,51 @@ def logins():
 
 def used_room(days=7, login=""):
     """Percent of this login's week that the repairs and the learning of these days used, at most: another session's use in the same minutes counts too.
-    A try that names no login was paid by the config's own."""
-    own = logins()[0][0]
-    return sum(max(0.0, r.get("room", 0.0)) for r in runs(days) if r.get("what") in ("try", "learning") and (r.get("login") or own) == (login or own))
+    A try that names no login was paid by the config's own. A held row (reserve) counts until the row of its run replaces it."""
+    own, rows = logins()[0][0], runs(days)
+    closed = {r["hold"] for r in rows if r.get("hold") and r.get("what") != "hold"}
+    return sum(max(0.0, r.get("room", 0.0)) for r in rows
+               if (r.get("what") in ("try", "learning") or r.get("what") == "hold" and r["hold"] not in closed) and (r.get("login") or own) == (login or own))
 
 
-def meter(folder=None):
-    """(why it is at its stop or cannot be read, percent of the week used)."""
+def fresh_week(folder):
+    """The week window /usage gives now for the login in `folder` ('' the default), or None: no answer is no number."""
+    import quota_resume as quota
+    try:
+        return quota.read_claude_meter(folder).get("seven_day")  # `/usage`: no model turn
+    except Exception:  # noqa: BLE001 - whatever kept it from answering, there is no reading
+        return None
+
+
+def reserve(name, folder, what, key, fresh):
+    """(why not, ticket): before an agent starts on a further login, all that is left of its share is written as held, under one
+    lock: a run that is killed has counted, and a repair and the learning never both start on the last of it. The row the
+    caller writes afterwards with the ticket's `hold` replaces it."""
+    state().mkdir(parents=True, exist_ok=True, mode=0o700)
+    with open(state() / "share.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if why := why_not(name, folder, fresh):
+            return why, None
+        ticket = {"hold": uuid.uuid4().hex, "room": round(WEEK_ROOM - used_room(login=name), 2)}
+        log(what="hold", of=what, key=key, login=name, **ticket)
+    return "", ticket
+
+
+def taken(before, after, held):
+    """(percent of the week a run took, marks) from its two fresh readings: at most, since another session's use counts too. A
+    reading nobody got counts all that was held, never 0; a week that reset in between counts what the new one shows."""
+    if not before or not after:
+        return held, {"unread": True}
+    if abs(after["resets_at"] - before["resets_at"]) > 120:
+        return after["pct"], {"reset": True}
+    return round(max(0.0, after["pct"] - before["pct"]), 1), {}
+
+
+def meter(folder=None, fresh=None):
+    """(why it is at its stop or cannot be read, percent of the week used). `fresh`: a week window read just now, over the one on file."""
     import quota_resume as quota
     folder = logins()[0][1] if folder is None else folder  # the login the repair agent starts on
-    windows = quota.claude_windows(folder)
+    windows = {**quota.claude_windows(folder), **({"seven_day": fresh} if fresh else {})}
     stop = quota.soft_stop("claude", windows, folder=folder)
     week = (windows.get("seven_day") or {}).get("pct")
     if stop:
@@ -243,11 +278,11 @@ def meter(folder=None):
     return ("" if week is not None else "the meter cannot be read"), week
 
 
-def why_not(name, folder):
+def why_not(name, folder, fresh=None):
     """Why this login pays nothing more for the config now, or '': its meter is at its stop or cannot be read, or what is counted
     for it (used_room) reached WEEK_ROOM percent of its week. The config's own learning is not counted."""
     used = used_room(login=name)
-    return meter(folder)[0] or (f"repairs and learning of 7 days used {used:.1f} % of a week" if used >= WEEK_ROOM else "")
+    return (meter(folder, fresh) if fresh else meter(folder))[0] or (f"repairs and learning of 7 days used {used:.1f} % of a week" if used >= WEEK_ROOM else "")
 
 
 def payer(text=""):
@@ -328,8 +363,17 @@ def work(dry=False, start=start_agent):
         return f"{len(waiting)} faults wait, first {first['title']}: {why or 'may start'}"
     import config_rooms
     login, home = pays[first["id"]][0]
+    held, week = None, None
+    if login != logins()[0][0]:  # a further login: its share is held before anything starts
+        week = fresh_week(home)
+        no, held = reserve(login, home, "try", first["title"], week) if week else ("its limit cannot be read now", None)
+        if no:
+            waits(f"{login}: {no}")
+            return f"{len(waiting)} faults wait: {login}: {no}"
     code, got = config_rooms.take("claude", area=AREA, lease="1 hour", cwd=str(BIN.parent), ident=first["id"], home=home)
     if code:
+        if held:
+            log(what="released", login=login, hold=held["hold"])
         waits(str(got.get("why") or got))
         return f"{len(waiting)} faults wait: {got.get('why') or got}"
     task = got["task"]
@@ -343,7 +387,9 @@ def work(dry=False, start=start_agent):
     with contextlib.suppress(OSError, ValueError):
         said = json.loads(result.read_text(encoding="utf-8"))
     done = said.get("status") == "repaired"
-    log(what="try", key=task["title"], attempt=task["attempt"], result=said.get("status", "no result"), login=login, room=round((meter(home)[1] or before) - before, 1), cause=str(said.get("cause", ""))[:300])
+    room, marks = taken(week, fresh_week(home), held["room"]) if held else (round((meter(home)[1] or before) - before, 1), {})
+    log(what="try", key=task["title"], attempt=task["attempt"], result=said.get("status", "no result"), login=login, room=room,
+        cause=str(said.get("cause", ""))[:300], **marks, **({"hold": held["hold"]} if held else {}))
     import orchestrator_log
     orchestrator_log.signal("config-repair-try", unsaid=int(not said))
     if done:

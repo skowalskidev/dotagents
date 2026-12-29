@@ -596,7 +596,7 @@ def test_two_logins_learn_one_after_the_other_each_on_its_own():
         step = {"": 0.0, str(own_dir): 0.0}  # what one batch takes of the week
         calls = lambda: [json.loads(x) for x in (home / "calls.jsonl").read_text().splitlines()] if (home / "calls.jsonl").exists() else []  # noqa: E731
 
-        def meter(folder=None):
+        def meter(folder=None, fresh=None):
             used = sum(1 for c in calls() if c["login"] == (folder or "")) * step[folder or ""]
             why, week = meters[folder or ""]
             return why, week + used
@@ -614,7 +614,7 @@ def test_two_logins_learn_one_after_the_other_each_on_its_own():
 
         bm = lambda name="": json.loads((home / ".agents/state" / f"learning-bookmark{name}.json").read_text())  # noqa: E731
         import types
-        with patch.object(config_repair, "meter", side_effect=meter), patch.object(quota_resume, "read_claude_meter") as read, \
+        with patch.object(config_repair, "meter", side_effect=meter), patch.object(quota_resume, "read_claude_meter", side_effect=lambda folder=None: {"seven_day": {"pct": meter(folder)[1], "resets_at": 4102444800}}) as read, \
                 patch.object(quota_resume, "soft_stop", side_effect=stop_of_own), patch.object(m, "pull_remotes", return_value={}), \
                 patch.object(m, "writeback", return_value={}), \
                 patch.object(m, "agent_command", side_effect=lambda prompt: [sys.executable, str(home / "stand_in.py"), str(prompt)]), \
@@ -659,8 +659,8 @@ def test_two_logins_learn_one_after_the_other_each_on_its_own():
             code, said, ran = night()
             check([(c["profile"], c["login"], c["chats"]) for c in ran] == [("", str(own_dir), ["10000000-own"]), ("shopco", "", ["20000000-work-b"])],
                   f"its own chats only, at 6 % used too: {ran} {said}")
-            used = [(r["what"], r["login"], r["room"]) for r in config_repair.runs(7)]
-            check([r for r in used if r[1] == "me"] == [("try", "me", 6.0)] and sum(r[2] for r in used if r[1] == "shopco") == 5.0,
+            used = (config_repair.used_room(login="me"), config_repair.used_room(login="shopco"))
+            check(used == (6.0, 5.0) and not [r for r in config_repair.runs(7) if r["what"] in ("learning", "hold") and r["login"] == "me"],
                   f"only the second's learning is counted: {used}")
             check("1 chats of other machines not read" in said, f"the server's chat is counted: {said}")
             import machine_allocator
@@ -841,6 +841,54 @@ def test_an_unclear_chat_is_read_once_its_folder_is_known():
 
 
 test_an_unclear_chat_is_read_once_its_folder_is_known()
+
+
+def test_a_further_logins_batch_fits_the_share_left_and_counts_whatever_happens():
+    with two_sides() as t:
+        import quota_resume
+        m, cr = t.m, t.repair
+        second = m.passes()[1]
+        week, silent, held = {"pct": 10.0, "resets_at": 4102444800}, [], []
+
+        def usage(folder=None):
+            if silent:
+                raise RuntimeError("no answer")
+            return {"seven_day": dict(week)}
+        t.chat("40000000-0000-0000-0000-000000000001", t.work, login=t.default_dir)
+        bm = m.start_bookmark(second, write=False)
+        with patch.object(quota_resume, "read_claude_meter", side_effect=usage), patch.object(cr, "now", lambda: NOW), \
+                patch.dict(sys.modules, {"config_home": types.SimpleNamespace(is_home=lambda: (True, ""))}):
+            silent.append(1)
+            with patch.object(cr, "meter", return_value=("", 10.0)):  # an old reading on file says there is room
+                check("cannot be read now" in m.pays(second), f"no answer is no room: {m.pays(second)!r}")
+            silent.clear()
+            full = m.CAPS["normal"]["tokens"]
+            caps = lambda left, mode="catch-up": m.collect(t.home / f"c{left}", mode, dict(bm), login=second, left=left)["caps"]["tokens"]
+            check((caps(5.0), caps(0.5)) == (full, full // 10), f"no catch-up caps, and the cap shrinks: {caps(5.0)} {caps(0.5)}")
+            with patch.dict(m.CAPS, {"normal": {"tokens": 10, "items": 5, "seconds": 60}}):
+                taken = lambda left: [i["status"] for i in m.collect(t.home / f"o{left}", "normal", dict(bm), login=second, left=left)["items"]]
+                check((taken(5.0), taken(2.5)) == (["agent"], []), f"a part-used share takes nothing that does not fit: {taken(2.5)}")
+
+            def agent(run_dir, manifest, login):
+                held.append(cr.used_room(login="shopco"))
+                week["pct"] = 12.0
+                return {"status": "ok", "summary": "s", "processed": [i["id"] for i in manifest["items"]]}
+            night = lambda stamp: m.learn_login(second, "manual", True, False, 1, stamp, NOW)
+            with patch.object(m, "run_agent", side_effect=agent):
+                got = night("one")
+            check((got["mode"], held, cr.used_room(login="shopco")) == ("normal", [5.0], 2.0),
+                  f"all that is left is held before the start, then what was taken: {got['mode']} {held} {cr.used_room(login='shopco')}")
+
+            def mute(run_dir, manifest, login):
+                silent.append(1)
+                return {"status": "ok", "summary": "s", "processed": [i["id"] for i in manifest["items"]]}
+            t.chat("40000000-0000-0000-0000-000000000002", t.work, login=t.default_dir, age_h=4)
+            with patch.object(m, "run_agent", side_effect=mute):
+                night("two")
+            check(cr.used_room(login="shopco") == 5.0, f"a meter that stops answering costs all that was held: {cr.used_room(login='shopco')}")
+
+
+test_a_further_logins_batch_fits_the_share_left_and_counts_whatever_happens()
 
 shutil.rmtree(TMP, ignore_errors=True)
 if FAILS:

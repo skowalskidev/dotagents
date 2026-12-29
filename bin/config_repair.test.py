@@ -63,6 +63,7 @@ class Case(unittest.TestCase):
         for patch in (mock.patch.dict(os.environ, CONFIG_REPAIR_STATE=tmp.name), mock.patch.object(cr, "ask", self.base), mock.patch.object(config_rooms, "take", take),
                       mock.patch.object(config_home, "is_home", return_value=(True, "")), mock.patch.object(cr, "meter", return_value=("", 20.0)),
                       mock.patch.object(cr, "logins", lambda: self.logins),
+                      mock.patch.object(cr, "fresh_week", return_value={"pct": 20.0, "resets_at": 1000}, create=True),
                       mock.patch.object(cr, "reverts", return_value=[]), mock.patch.object(obligations, "store_add", side_effect=lambda root, row: self.rows.append(row))):
             patch.start()
             self.addCleanup(patch.stop)
@@ -144,7 +145,7 @@ class Queue(Case):
         cr.write("begun", T0 - 30 * cr.DAY)
         self.logins = [("mine", ""), ("other", "/other")]
         meters = {"": ("7d is at 95 %", 95), "/other": ("", 20.0)}
-        with mock.patch.object(cr, "meter", side_effect=lambda folder=None: meters[folder or ""]), \
+        with mock.patch.object(cr, "meter", side_effect=lambda folder=None, fresh=None: meters[folder or ""]), \
                 mock.patch.object(boundaries, "names_other", side_effect=lambda text, name: name == "other" and "of mine" in text):
             cr.fault("a", "mac: a thing of mine broke")
             self.assertIn("names another profile's work", cr.work(start=self.agent("repaired")))
@@ -162,6 +163,32 @@ class Queue(Case):
             meters[""] = ("", 10.0)
             self.assertIn("repaired", cr.work(start=self.agent("repaired")))
             self.assertEqual(self.homes[-1], "", "the config's own login comes first as soon as it may")
+
+    def test_a_further_logins_share_is_held_before_the_agent_starts_and_no_reading_counts_as_all_of_it(self):
+        cr.write("begun", T0 - 30 * cr.DAY)
+        self.logins = [("mine", ""), ("other", "/other")]
+        week = lambda pct, reset=1000: {"pct": pct, "resets_at": reset}
+        meters = {"": ("7d is at 95 %", 95), "/other": ("", 20.0)}
+        seen = []
+
+        def dies(prompt, folder, login=None):
+            seen.append(cr.used_room(login="other"))
+            raise RuntimeError("killed")
+        import boundaries
+        with mock.patch.object(cr, "meter", side_effect=lambda folder=None, fresh=None: meters[folder or ""]), \
+                mock.patch.object(boundaries, "names_other", return_value=False):
+            with mock.patch.object(cr, "fresh_week", return_value=None, create=True):
+                cr.fault("a", "mac: b")
+                self.assertIn("cannot be read now", cr.work(start=self.agent("repaired")))
+            self.assertEqual(self.started, [], "no old reading starts it")
+            with self.assertRaises(RuntimeError):
+                cr.work(start=dies)
+        self.assertEqual((seen, cr.used_room(login="other")), ([5.0], 5.0), "held before the start, so a killed run has counted")
+        self.assertIn("5.0 %", cr.reserve("other", "/other", "learning", "run", week(20.0))[0], "the last share starts once")
+        self.assertEqual(cr.used_room(login="mine"), 0, "the own login is counted as before")
+        self.assertEqual(cr.taken(week(10), week(12), 4.0), (2.0, {}))
+        self.assertEqual(cr.taken(week(90), week(3, 999999), 4.0), (3, {"reset": True}))
+        self.assertEqual(cr.taken(week(10), None, 4.0), (4.0, {"unread": True}))
 
     def test_why_nothing_started_is_written_once_per_reason(self):
         import config_rooms

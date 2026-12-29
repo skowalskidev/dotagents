@@ -274,6 +274,9 @@ the config only, and no record of another login. With one login, a chat on anoth
 **DO let each login pay for its own chats only.** The config's own login learns up to its soft stop. **DO keep a further login's
 repairs and learning together under 5 % of its week** (`bin/config_repair.py why_not`): at that, at its soft stop, or signed in to
 another account, its pass is skipped with the reason and the next one runs.
+Before a further login's batch or repair starts, all that is left of its share is held (`bin/config_repair.py reserve`), and what
+two fresh `/usage` readings show replaces it. A reading nobody got counts as all that was held. That login takes no catch-up
+caps, and its token cap shrinks with the share left.
 **DO leave a chat unread and count it** when its folders are another profile's or belong to none for certain (`chat_side`), and for
 a further login every chat pulled from another machine: the pull brings the chat's folder there and no git origin.
 **DO start a further login's bookmark on the day it is switched on;** `nightly_learning.py init --profile <name> --since <time>` pins it.
