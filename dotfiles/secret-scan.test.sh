@@ -72,6 +72,34 @@ range && fail "did not block an identifier in a commit text" || pass "blocks an 
 commit_text "fix: a later clean text"
 range && pass "a text outside the range blocks nothing" || fail "blamed a commit outside the range"
 
+# What a profile holds, and a ticket number (the overlay's `profiles` and `ticketUrls`).
+cat > "$TMP/profiles.json" <<'JSON'
+{"profiles":{"shop":{"match":["ShopCo-Inc/widget-api","~/dev/gizmo-store"],"emails":["w@shopco.test"],"cloudProjects":["shopco-live"],"logins":{"claude":"~/.claude-shopco","codex":"~/.codex"}},"me":{"logins":{"claude":"~/.claude"}}},"ticketUrls":{"SHP":"https://tickets.test/"}}
+JSON
+blocks(){  # <what> <content>
+  run_with_staged "$2" AGENT_IDENTITY_FILE="$TMP/profiles.json" && fail "did not block $1" || pass "blocks $1"
+}
+blocks "a profile's match" "clone ShopCo-Inc/widget-api first"
+blocks "a repo name at the end of a match" "the widgetapi build"
+blocks "a repo name at the end of a path match" "as gizmo-store does"
+blocks "a profile's email" "write to W@ShopCo.test"
+blocks "a profile's cloud project" "deploy to shopco-live"
+blocks "a profile's login folder, however it is spelled" 'export X=$HOME/.claude-shopco'
+blocks "a ticket number" "closes SHP-41."
+run_with_staged "the ~/.claude and ~/.codex folders, SHP- alone, and FLASHP-12" AGENT_IDENTITY_FILE="$TMP/profiles.json" \
+  && pass "a default login folder and a look-alike pass" || fail "blocked a default folder or a look-alike"
+printf 'closes SHP-41\n' > "$REPO/f.md"; git -C "$REPO" add f.md
+out="$(cd "$REPO" && env AGENT_IDENTITY_FILE="$TMP/profiles.json" bash "$SCAN" 2>&1)"; git -C "$REPO" reset -q
+if [[ "$out" == *SHP-41* ]]; then fail "printed the ticket number it blocked"
+elif [[ "$out" == *ticketUrls* ]]; then pass "names the kind, never the ticket number"
+else fail "no reason for the ticket: $out"; fi
+commit_text "chore: before the ticket"
+commit_text "fix: retry, see SHP-41"
+( cd "$REPO" && env AGENT_IDENTITY_FILE="$TMP/profiles.json" bash "$SCAN" --range HEAD~1..HEAD >/dev/null 2>&1 ) \
+  && fail "did not block a ticket number in a commit text" || pass "blocks a ticket number in a commit text"
+blocks "a match at the start of a large diff" "shopco-live
+$(head -c 400000 /dev/zero | tr '\0' a | fold -w 80)"
+
 # A conflict resolution is in no commit's own diff. The token is made here, so no scanner finds one in this file.
 merged(){  # <what the resolution of the clash holds>
   git -C "$REPO" switch -q -C side && printf 'side\n' > "$REPO/m.md" && git -C "$REPO" add m.md && git -C "$REPO" commit -q -m "chore: side"
