@@ -47,8 +47,9 @@ def test_docs_without_smoke_close_only_after_verified_deploy():
                 landed_at=ob.DELIVERY_FROM+1, state='open')
     saved = []
     files = [dict(filename='docs/use.md'), dict(filename='tests/test_use.py')]
+    changed = [2]
     def route(args):
-        return files if '/files?' in args[1] else dict(body='## Deploy TLDR\n\n1. Merge.\n', base=dict(ref='main'))
+        return files if '/files?' in args[1] else dict(body='## Deploy TLDR\n\n1. Merge.\n', base=dict(ref='main'), changed_files=changed[0])
     with patch.object(ob, 'store_lock', side_effect=lambda *a, **k: contextlib.nullcontext()), \
          patch.object(ob, 'append_locked', side_effect=lambda root, row: saved.append(row)), \
          patch.object(ob, 'merge_orders', return_value={}), patch.object(ob, 'merge_deploy') as deploy:
@@ -67,8 +68,11 @@ def test_docs_without_smoke_close_only_after_verified_deploy():
         check(read('failure')[0] == 'open', 'a failed docs deploy closed')
         for names in ([dict(filename='server/run.py')], [], [dict(filename='docs/use.md')]*100,
                       [dict(filename='docs/use.md', previous_filename='server/run.py')]):
-            files[:] = names
+            files[:], changed[0] = names, len(names) if len(names) < 100 else 101
             check(read('success')[0] != 'observed', 'product, unread, truncated or renamed product files bypassed Smoke')
+        for total in (3, None):
+            files[:], changed[0] = [dict(filename='docs/use.md'), dict(filename='docs/more.md')], total
+            check(read('success')[0] != 'observed', 'a list shorter than the pull request says, or of unknown length, bypassed Smoke')
 
 
 test_docs_without_smoke_close_only_after_verified_deploy()

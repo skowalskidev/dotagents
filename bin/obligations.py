@@ -1944,7 +1944,7 @@ def observe_delivery(root,item,route,now,read):
             files=files if isinstance(files,list) and all(isinstance(f,dict) for f in files) else []
             quiet=_sibling('pr_landing_gate','pr-landing-gate.py').CATCH_UP_PATH
             names=[n for f in files for n in (f.get('filename'),f.get('previous_filename')) if n]
-            fresh['no_smoke']=('no Smoke line; docs, tests or CI only' if files and len(files)<100
+            fresh['no_smoke']=('no Smoke line; docs, tests or CI only' if files and len(files)==pull.get('changed_files')
                                and all(f.get('filename') for f in files) and all(quiet.search(n) for n in names) else '')
         if item.get('watch'):
             fresh['watch']=plan_watch(item,pull,found,route,now)
