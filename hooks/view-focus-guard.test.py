@@ -253,10 +253,11 @@ def test_nothing_is_typed_where_a_question_is_open():
                 ("a written file", "cat > notes.md <<'E'\nhc keys t1 enter\nE"),
                 ("Python that only edits such text", "python3 - <<'E'\np = open('x').read().replace('a', \"['hc', 'keys']\")\nE")):
             check(not said(command), "passes: " + name)
-        check(g.OPEN_THERE in said("until hc keys t1 2; do sleep 5; done", tool="Monitor"), "typing refused: a Monitor command")
-        check('"deny"' in said("herdr-app do space.select '{}'", words="carry on", tool="Monitor"), "his view: a Monitor command too")
-        check(g.OPEN_THERE in said("hc keys t1 2", tool="Monitor", guard=("/bin/bash", str(HERE / "bash-guards.sh"))),
-              "typing refused: the one Bash hook passes a Monitor command on")
+        hook = ("/bin/bash", str(HERE / "bash-guards.sh"))
+        check(g.OPEN_THERE in said("until hc keys t1 2; do sleep 5; done", tool="Monitor", guard=hook),
+              "typing refused: a Monitor command")
+        check('"deny"' in said("herdr-app do space.select '{}'", words="carry on", tool="Monitor", guard=hook),
+              "his view: a Monitor command too")
         fake_calls = [c for c in fake.calls if c[:1] in (["keys"], ["send"], ["interrupt"], ["attach"])]
         check(not fake_calls, "the guard itself only reads")
         check(g.closed_to_keys("t4") is False, "open terminal reads as open")
