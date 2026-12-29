@@ -1223,8 +1223,8 @@ def update_prepares():
 
 def simulator_waits(load, cores, others):
     """Why a simulator does not start now, or None. Beside suites or a stack it held this kind of machine over 5 load units per
-    core in 68% of the minutes, alone in 40% (54 h to 24 Dec 2026), so it gets the machine to itself. On macOS load
-    counts disk wait, so host_reading's measured idle decides there, not the load."""
+    core in 68% of the minutes, alone in 40% (54 h to 24 Dec 2026), so it gets the machine to itself. On macOS neither
+    the load, which counts disk wait, nor a busy processor holds it."""
     if others:
         return "other heavy work runs here (%s)" % "; ".join(others)
     if load > LOAD_PER_CORE * cores and not load_counts_io():
@@ -1235,8 +1235,8 @@ def simulator_waits(load, cores, others):
 
 
 def host_reading(priority_allowance=False, sample=None, profile=None, simulator=False):
-    """Apply the CPU and memory guards before local heavy work starts; for a simulator the CPU lines alone, its memory
-    being machine_reason's. Linux: 1-minute load over 1.5 per logical core
+    """Apply the CPU and memory guards before local heavy work starts; a simulator's memory is machine_reason's, and on
+    macOS a busy processor holds none: one runs only with no other heavy step beside it (simulator_waits). Linux: 1-minute load over 1.5 per logical core
     refuses, a priority allowance included. macOS: load counts disk wait, so measured CPU idle decides, and a
     priority allowance (Simon's named PR or route) passes CPU contention and every memory line short of critical."""
     import machine_allocator
@@ -1245,7 +1245,8 @@ def host_reading(priority_allowance=False, sample=None, profile=None, simulator=
     idle, load, cores, *rest = sample_host() if sample is None else sample
     swap = rest[0] if rest else None
     macos = load_counts_io()
-    if load > LOAD_PER_CORE * cores and not (macos and (priority_allowance or idle >= MIN_IDLE_PERCENT)):
+    one_walk = macos and simulator  # alone, a busy processor only makes it slower
+    if load > LOAD_PER_CORE * cores and not (one_walk or macos and (priority_allowance or idle >= MIN_IDLE_PERCENT)):
         reason = "1-minute load %.1f exceeds %s x %s logical cores" % (load, LOAD_PER_CORE, cores)
         if macos:
             reason += " and CPU idle %.0f%% is below %d%%" % (idle, MIN_IDLE_PERCENT)
@@ -1279,7 +1280,7 @@ def host_reading(priority_allowance=False, sample=None, profile=None, simulator=
             idle, load, cores, mem.get("psi_memory_some10"), mem.get("mem_available_gib"))
         return line, None
     reasons = []
-    if not priority_allowance and idle < MIN_IDLE_PERCENT:
+    if not (priority_allowance or one_walk) and idle < MIN_IDLE_PERCENT:
         reasons.append("CPU idle %.0f%% is below %d%%" % (idle, MIN_IDLE_PERCENT))
     line = "%s idle=%.0f%% (min %d) load=%.1f (%s on %d cores)" % (
         "DEFER" if reasons else "GO", idle, MIN_IDLE_PERCENT, load,

@@ -259,7 +259,7 @@ out-of-memory stops on the Mac, 2026-12-24).
 
 DO hold a simulator for memory only on what the machine itself says is wrong now (`machine_reason`): kernel pressure
 critical, under 10 GiB free where swap grows, or a process of ours the kernel killed in the last 10 minutes. DON'T hold it
-on a warn level, swap in use, a RAM line of ours or, on macOS, load alone (measured idle decides): Apple's yellow means
+on a warn level, swap in use, a RAM line of ours or, on macOS, load or a busy processor: Apple's yellow means
 "your Mac might eventually need more RAM"
 ([Activity Monitor](https://support.apple.com/guide/activity-monitor/check-if-your-mac-needs-more-ram-actmntr34865/mac)).
 A Mac level still unread after a second read holds it only while available memory is unread too or under the floor.

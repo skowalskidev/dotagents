@@ -3105,10 +3105,14 @@ class MachineSaysNoTests(unittest.TestCase):
         with self.under(1, 90, self.FREE):  # one more read answers
             self.assertIsNone(gate.machine_reason({"mem_available_gib": 0.4}))
 
-    def test_on_a_mac_load_alone_never_keeps_a_simulator_off(self):
-        with self.under(97, 90, self.FREE):
+    def test_on_a_mac_a_busy_processor_never_keeps_the_one_simulator_off(self):
+        with self.under(97, 5, self.FREE):
             self.walk()
-        with self.under(97, 10, self.FREE), self.assertRaisesRegex(gate.Busy, "CPU idle 10% is below"):
+            with self.assertRaisesRegex(gate.Busy, "CPU idle 5% is below"):
+                gate.acquire(self.root, "suite", os.getpid(), None)  # a suite still waits: not decided yet
+        token = gate.acquire(self.root, "suite", os.getpid(), None)
+        self.addCleanup(gate.release, self.root, token)
+        with self.under(97, 5, self.FREE), self.assertRaisesRegex(gate.Busy, "other heavy work runs here"):
             self.walk()
 
 
