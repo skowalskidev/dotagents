@@ -834,6 +834,7 @@ class AutomaticBacklog(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual((rows[0]['size'], rows[0]['platform'], rows[0]['boundary']), ('small', 'any', 'work'))
         hot = {k: dict(LOAD, load_per_core=4, cpu_idle_percent=1) for k in MACHINES}
+        hot['mac']['memory_pressure_level'] = 4  # load alone keeps nothing off the Mac: only what the kernel says
         with patch.object(wq, 'provider_hold', return_value=False):
             picked, why, rows, workers = wq.take_next(rows, {}, 'box', machines=MACHINES,
                                                       loads=hot, hold=False, reserve=False)
@@ -1634,7 +1635,8 @@ class ProactiveReconciliation(unittest.TestCase):
                     return exc.code, out.getvalue()
         def pick(label='other'):
             rows = [dict(row(label), agent='codex', cwd=root)]
-            chosen, placed, why = wq.select(rows, MACHINES, {'box': dict(LOAD), 'mac': dict(LOAD, load_per_core=2)}, wq.now_ts())
+            mac = dict(LOAD, memory_pressure_level=4)  # the Mac says no itself, so only the box is left
+            chosen, placed, why = wq.select(rows, MACHINES, {'box': dict(LOAD), 'mac': mac}, wq.now_ts())
             return placed and placed['placements'][0]['name'], why
         self.assertEqual(pick()[0], 'box')
         self.assertEqual(command('--hours', '1')[0], 0)
@@ -4294,7 +4296,8 @@ class ValueAndCap(unittest.TestCase):
                     dict(held, past_queue='deadline'), dict(held, lost={'pr': '505'}), dict(held, state='paused', worker='box/t1'),
                     self.job('clean old logs'), dict(held, cwd='/home/me/.agents/.claude/worktrees/x')):
             self.assertEqual(self.capped(job, crew), '', job['label'])
-        for job in (held, dict(held, priority='live', auto_launch=True), self.job('review-505'), self.job('new table', brief='Branch: feat/new-table'),
+        self.assertEqual(self.capped(dict(held, priority='live', auto_launch=True), crew), '', 'asked for by name')
+        for job in (held, self.job('review-505'), self.job('new table', brief='Branch: feat/new-table'),
                     self.job('new page', brief='Work in /x/dev/app/.claude/worktrees/new-page')):
             self.assertTrue(self.capped(job, crew), job['label'])
 
@@ -4337,7 +4340,7 @@ class ValueAndCap(unittest.TestCase):
         crew.pop()
         self.assertEqual(wq.take_next(copy_rows(rows), {}, 'box', ts=self.ts, machines=MACHINES, hold=False, cap=cap)[0]['label'], 'finish-505')
 
-    def launch(self, terms, label='finish-505', more=(), **over):
+    def launch(self, terms, label='finish-505', more=(), path=None, **over):
         """One claimed row through cmd_launch: (exit code, what it printed, the arguments the worker got)."""
         import argparse
         claimed = self.job(label, state='running', decision_id='c1', started_at=self.ts, project_root=APP, **over)
@@ -4348,15 +4351,15 @@ class ValueAndCap(unittest.TestCase):
             asked.append(request)
             return 0, {'address': 'box/t90'}
         with patch('worker_launch.launch', side_effect=start), patch('boundaries.origin', return_value='o'), \
-                patch.object(wq, 'checkout_candidate', return_value=(APP, False)), patch('sys.stdout', io.StringIO()) as out:
-            rc = wq.cmd_launch(argparse.Namespace(claim='c1', terms=terms))
+                patch.object(wq, 'checkout_candidate', return_value=(APP, False)), patch.object(wq, 'pr_waits', return_value={}), \
+                patch('sys.stdout', io.StringIO()) as out:
+            rc = wq.cmd_launch(argparse.Namespace(claim='c1', terms=terms, path=path))
         return rc, out.getvalue(), asked
 
     def test_a_claim_is_checked_again_at_the_start(self):
         crew = self.crew(501, 502, 503, 504)
         self.pr(505, effect=5)
-        rc, out, asked = self.launch(crew)
-        self.assertEqual((rc, asked), (1, []))
+        rc, out, asked = self.launch(crew, path='queue')   # a start the queue makes by itself keeps the cap
         self.assertIn('4 of 4', out)
         self.assertEqual(wq.alloc.read_parked()[0]['state'], 'queued', 'queued again, not lost')
         self.assertNotIn('brief_refused', wq.alloc.read_parked()[0])
@@ -4370,11 +4373,20 @@ class ValueAndCap(unittest.TestCase):
         got = self.launch(crew[:3], more=[self.job('finish-506')])[2][0].placement_evidence
         self.assertIs(got['in_value_order'], False, 'the log says that more value could have started')
 
+    def test_a_claim_somebody_asks_for_by_name_logs_the_cap_and_starts(self):
+        crew = self.crew(501, 502, 503, 504)
+        self.pr(505, effect=5)
+        for path, over in ((None, {}), ('queue', dict(auto_launch=True))):   # typed, or a named launch that found no room
+            rc, out, asked = self.launch(crew, path=path, **over)
+            self.assertEqual((rc, len(asked)), (0, 1), out)
+        self.assertEqual(self.log('start-refused'), [])
+        self.assertIn('4 of 4', self.log('start-over-cap')[0]['reason'])
+
     def test_a_start_without_a_reading_is_noted_when_it_happens(self):
         self.pr(505)
-        self.assertEqual(self.launch(None)[0], 0)
+        self.assertEqual(self.launch(None, path='queue')[0], 0)
         self.assertEqual(len(self.log('start-let-through')), 1)
-        rc, out, _ = self.launch(None)
+        rc, out, _ = self.launch(None, path='queue')
         self.assertEqual(rc, 1)
         self.assertIn('one start went through 0 min ago', out)
 
@@ -4395,13 +4407,13 @@ class ValueAndCap(unittest.TestCase):
         crew = self.crew(501, 502, 503, 504)
         self.pr(505, effect=-40)
         self.pr(506, effect=3)
-        refused = self.gate('finish-506', crew, [self.job('finish-505')])[0]
-        self.assertRegex(refused, '4 of 4 pull requests are in work: .*first in line: "finish-505" .loses 40')
+        self.assertEqual(self.gate('finish-505', crew, [self.job('finish-506')])[0], '', 'over the cap, first in line: it goes')
+        self.assertIn('4 of 4 pull requests are in work', self.log('start-over-cap')[0]['reason'])
         refused = self.gate('finish-506', crew[:3], [self.job('finish-505')])[0]
         self.assertRegex(refused, '"finish-505" .loses 40 buyers a week.*goes first; this one: expects .3 buyers')
         self.assertEqual([(r['kind'], r['label'], r['path']) for r in self.log('start-refused')],
-                         [('cap', 'finish-506', 'worker_launch'), ('order', 'finish-506', 'worker_launch')])
-        self.assertIn('finish-505', self.log('start-refused')[1]['first'])
+                         [('order', 'finish-506', 'worker_launch')])
+        self.assertIn('finish-505', self.log('start-refused')[0]['first'])
 
     def test_more_value_that_cannot_start_now_holds_nobody(self):
         crew = self.crew(501, 502, 503)
@@ -4424,19 +4436,21 @@ class ValueAndCap(unittest.TestCase):
         for reason in ('production-break', 'money-fault', 'deadline'):
             refused, evidence, accepted = self.gate('finish-506', crew, [self.job('finish-505')], reason)
             self.assertEqual((refused, accepted, evidence['past_queue']), ('', reason, reason))
-        self.assertTrue(self.gate('finish-506', crew, priority='live')[0], 'a level alone is no reason')
+        self.assertIsNone(self.gate('finish-506', crew, priority='live')[2], 'a level alone is no reason to go past')
 
     def test_his_word_counts_only_when_he_typed_it(self):
-        crew = self.crew(501, 502, 503, 504)
+        crew = self.crew(501, 502, 503)
+        self.pr(505, effect=-40)   # worth more: a start by name waits behind it unless it goes past the queue
         self.pr(506)
+        ahead = [self.job('finish-505')]
         with patch('human_record.typed_message', side_effect=lambda words, hours: 'start pr 506 right now please' if words == 'start pr 506 right now' else ''):
             self.assertEqual(self.gate('finish-506', crew, (), 'his-word', 'start pr 506 right now')[0], '')
             for words in ('', 'he said it is fine'):
-                refused, _, accepted = self.gate('finish-506', crew, (), 'his-word', words)
+                refused, _, accepted = self.gate('finish-506', crew, ahead, 'his-word', words)
                 self.assertRegex(refused, 'his-word was not accepted')
                 self.assertIsNone(accepted)
         with patch('human_record.typed_message', return_value='start the other one now'):
-            self.assertRegex(self.gate('finish-506', crew, (), 'his-word', 'the other one now')[0], 'names #506')
+            self.assertRegex(self.gate('finish-506', crew, ahead, 'his-word', 'the other one now')[0], 'names #506')
         with patch.object(wq.alloc, 'merge_order_prs', return_value={'506'}):
             self.assertEqual(self.gate('finish-506', crew, (), 'his-word')[2], 'his-word', 'his verified merge order')
 

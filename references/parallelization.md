@@ -234,7 +234,8 @@ still grow to, holds one more heavy job (2.5 GiB); unread memory or an unread ag
 Starts come one at a time per server: the next waits until the last is seen at work. An idle chat costs the memory it holds.
 Beside one at work, a server with as many agents as its size, idle ones included (2 cores and 7.1 GiB: 2; 4 cores and 15.6
 GiB: 4), keeps room for two of them to grow too, because an idle one may start again on its own: the small one never holds three
-at work. No server holds more than twice its size at work (`agent_ceiling`), however much memory reads free. The orchestrator machine keeps its fixed slots.
+at work. No server holds more than twice its size at work (`agent_ceiling`), however much memory reads free. The orchestrator
+Mac goes past its fixed slots, or starts with its agents unread, one start at a time and only when no free server can take the job.
 The cap holds for every priority; the next job waits in the queue. A big job (a local
 stack, browser run, emulator or whole suite, read from its brief by `job_size`) never goes to the weak
 machine while a strong one is registered. DO declare execution size with `worker_launch.py --job small|big`
@@ -938,9 +939,9 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   busy; one that waits for him, for CI or only in GitHub's merge queue is not counted, nor is a read-only helper.
   What a worker works on is read from the folder its last commands ran in (`work_queue.py working-on`), not from its name: a worker
   gets its next task under its old name. Its branch counts before its PR exists, and a stop of under 15 minutes is still work. No second
-  writer starts on a PR or branch a live worker worked on in the last 3 hours. The cap holds queue
-  starts and `worker_launch.py` starts by name; a start by name also waits while a row of more value can start now. It is queued with one
-  line that says what is in work and what goes first: act on that, never launch again. A second worker or reviewer for a PR in work, a
+  writer starts on a PR or branch a live worker worked on in the last 3 hours. The cap paces the queue's own
+  starts. A start by name logs `start-over-cap` and starts (a count of ours refuses nothing somebody ordered); it waits only while
+  a row of more value can start now, queued with one line that says what goes first: act on that, never launch again. A second worker or reviewer for a PR in work, a
   restart, config work and a job without PR or project branch always start.
   DO go past the queue only with `--past-queue production-break|money-fault|his-word|deadline`; `his-word` needs
   `--his-words "<his typed words>"`, looked up in his own messages. DON'T write it for him.

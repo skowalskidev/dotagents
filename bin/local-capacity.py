@@ -59,7 +59,6 @@ TIMEOUT = 124
 HEAVY_SLOTS = 3  # the one ceiling: how many owners may hold a heavy lease at once
 SMALL_CORES = 4  # a machine with up to this many cores runs one heavy step (24 Dec 2026: 126 steps ran, 2 were put off)
 MAC_HEAVY_SLOTS = 2  # the Mac's most, and only while memory is free; else 1
-STEP_SHOWS_S = 60  # a heavy step's memory shows in the reading about this long after its start
 SWAP_VOLUME = "/System/Volumes/VM"  # where macOS keeps its swap files
 DISK_FLOOR_GIB = 10  # less free there is nearly full: swap grows in 1 GiB files (16 of them on 29 Dec 2026)
 KILL_REPORTS = Path("/Library/Logs/DiagnosticReports")  # the kernel writes a JetsamEvent report here when it kills
@@ -1070,20 +1069,16 @@ def memory_now():
 
 
 def heavy_cap(cores, memory, held):
-    """(heavy leases this machine may hold now, why). Read again at every admission, so a step that eats the memory
-    holds the next one; a running step is never stopped by it. `held` are the leases held now."""
+    """(heavy leases this machine may hold now, why). On the Mac a second starts once the first is seen at work (its
+    command runs) and the kernel level is not critical (next_start_reason). `held` are the leases held now."""
     if load_counts_io():
         import machine_allocator
-        level, available = memory.get("memory_pressure_level"), memory.get("mem_available_gib")
-        need = machine_allocator.memory_floor_gib(None, memory) + machine_allocator.DEDICATED_HEAVY_JOB_GIB
-        age = min((time.time() - lease["created"] for lease in held), default=STEP_SHOWS_S)
-        why = ("memory is unread" if level is None or available is None else
-               "memory pressure is raised (level %d)" % level if level >= 2 else
-               "%.1f GiB is available, under %.1f" % (available, need) if available < need else
-               "the last step started %d s ago, so its memory does not show yet" % age if age < STEP_SHOWS_S else None)
+        pending = any(isinstance(lease["child"], dict) and lease["child"].get("state") == "pending" for lease in held)
+        why = ("memory is unread" if memory.get("memory_pressure_level") is None else
+               machine_allocator.next_start_reason(pending, memory))
         if why:
-            return 1, "one at a time on the Mac, a second only while memory is free: %s" % why
-        return MAC_HEAVY_SLOTS, "memory is free: pressure normal, %.1f GiB available" % available
+            return 1, "one at a time on the Mac: %s" % why
+        return MAC_HEAVY_SLOTS, "the step before is seen at work and memory pressure is not critical"
     if cores <= SMALL_CORES:
         return 1, "one at a time on a machine with up to %d cores" % SMALL_CORES
     return dedicated_heavy_cap() or (HEAVY_SLOTS, "the ceiling")
@@ -2424,8 +2419,14 @@ def stack_acquire(root, owner, workspace, keep_hours=None, keep_previous=False):
             others = {ws: text for ws, text in stacks_in_use(leases, running).items() if ws != workspace}
             ceiling = stack_ceiling(running, others)[0]
             if len(others) >= ceiling:
-                raise Busy("stack start deferred: %d of %d local dev stacks in use: %s; stop one you own, or retry when "
-                           "one stops" % (len(others), ceiling, "; ".join("%s (%s)" % item for item in sorted(others.items()))))
+                why = ""
+                if load_counts_io() and not (stack_usage(running) or {}).get("stacks"):
+                    import machine_allocator  # a count nothing measured: the Mac goes past it one start at a time
+                    why = machine_allocator.next_start_reason(any(ws not in running for ws in others), memory_now())
+                if why is not None:
+                    raise Busy("stack start deferred: %d of %d local dev stacks in use: %s; %sstop one you own, or retry "
+                               "when one stops" % (len(others), ceiling, "; ".join(
+                                   "%s (%s)" % item for item in sorted(others.items())), why and why + "; "))
         leases = {ws: lease for ws, lease in leases.items() if ws in stacks_in_use(leases, running)}
         before = leases.get(workspace) or {}
         leases[workspace] = {"owner": owner, "created": time.time()}
@@ -2857,7 +2858,10 @@ def _acquire(root, owner, pid, simulator, child_pending=False, allow_bridge=Fals
             if target in claims and claims[target] not in (owner, requested_owner):
                 raise Busy("simulator %s is claimed by %s" % (target, claims[target]))
         booted = [udid for udid in observed if udid not in other_sims]
-        if booted:
+        if booted and not simulator:
+            print("note: booted simulator %s has no lease; it holds back only another simulator" % ",".join(booted),
+                  file=sys.stderr)
+        elif booted:
             hints = ["%s: %s" % (udid, hint) for udid, hint in ((udid, reclaim_hint(root, held, udid)) for udid in booted) if hint]
             raise Busy("heavy slot unavailable: booted simulators %s; inspect their owner and shut them down before acquiring%s"
                        % (",".join(booted), "".join("; " + hint for hint in hints)))
@@ -4067,7 +4071,7 @@ def main(argv=None):
             states, priority = snapshot["states"], snapshot["priority"]
             booted = observe_booted()
             owned = {lease["simulator"] for lease in states if lease and lease["simulator"]}
-            free_text = "unavailable (booted simulator without a lease)" if set(booted) - owned else "free"
+            free_text = "free (a simulator booted without a lease holds back only another simulator)" if set(booted) - owned else "free"
             for number, lease in enumerate(states, 1):
                 hint = orphan_release_hint(root, SLOTS[number - 1], lease) if lease else ""
                 print("heavy slot %d of %d: %s%s" % (number, HEAVY_SLOTS, holder_text(root, lease) if lease else free_text,

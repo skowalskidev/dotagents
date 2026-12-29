@@ -3036,6 +3036,17 @@ class MacRefusesNoStartOnLoad(unittest.TestCase):
         critical = alloc.place([MAC], {'mac': dict(self.HOT, memory_pressure_level=4)}, task())
         self.assertEqual(critical['placements'], [])
 
+    def test_past_its_agent_count_the_mac_starts_one_at_a_time(self):
+        six = dict(IDLE_MAC, active_workers=6, memory_pressure_level=1, mem_available_gib=9)
+        two = alloc.place([MAC], {'mac': dict(six)}, task(), count=2)
+        self.assertEqual(len(two['placements']), 1, two['busy'])
+        self.assertIn('agent cap: 7 of 6 agents here; the last start is not seen at work', two['busy']['mac'])
+        self.assertEqual(alloc.place([MAC], {'mac': dict(six, memory_pressure_level=4)}, task())['placements'], [])
+
+    def test_unread_agents_hold_the_mac_to_one_start_at_a_time(self):
+        unread = alloc.place([MAC, LINUX], {'mac': dict(IDLE_MAC, agents_unread=True), 'box': None}, task(), count=2)
+        self.assertEqual([p['name'] for p in unread['placements']], ['mac'], unread['busy'])
+
     def test_a_linux_orchestrator_keeps_its_load_line(self):
         lead = dict(LINUX, role='orchestrator')
         result = alloc.place([lead], {'box': dict(IDLE_LINUX, load_per_core=1.2, cpu_idle_percent=50)}, task())
@@ -4404,8 +4415,8 @@ class AgentCap(unittest.TestCase):
         self.assertIn('agents were not read', self.one_more(agents_unread=True), 'no list of agents is no empty server')
         self.assertIsNone(self.one_more(mem_available_gib=5.2), 'control: the same memory with nobody there')
         self.assertIsNotNone(self.one_more(idle_workers=6, mem_available_gib=3.4), 'idle ones cost the memory they hold')
-        self.assertEqual(self.names(alloc.place([self.mac], {'mac': dict(IDLE_MAC, active_workers=6)}, task())), [],
-                         'the orchestrator machine keeps its fixed number')
+        self.assertEqual(self.names(alloc.place([self.mac], {'mac': dict(IDLE_MAC, active_workers=6)}, task(), count=2)), ['mac'],
+                         'past its fixed number the orchestrator machine goes one start at a time')
 
     def test_starts_come_one_at_a_time_and_stay_booked_until_they_are_measured(self):
         self.assertIn('one start at a time', self.one_more(self.strong, reserved_workers=1, mem_available_gib=14))
@@ -4468,9 +4479,9 @@ class AgentCap(unittest.TestCase):
         loads = self.loads()
         for name in loads:
             loads[name] = dict(loads[name], agents_unread=True)
-        held = alloc.place(self.fleet, loads, task())
-        self.assertEqual(self.names(held), [])
-        self.assertIn('agents were not read', held['busy']['mac'])
+        held = alloc.place(self.fleet, loads, task(), count=2)
+        self.assertEqual(self.names(held), ['mac'], 'no server is read, so the Mac takes one start and waits to see it')
+        self.assertIn('not seen at work', held['busy']['mac'])
         for only_there in (dict(stage='native'), dict(platform='macos'), dict(succeeds_on='mac')):
             self.assertEqual(self.names(alloc.place([self.mac], loads, dict(task(), **only_there))), ['mac'])
         self.assertEqual(self.names(alloc.place([self.mac], self.loads(), task())), ['mac'], 'control: a list that was read')
@@ -4514,10 +4525,10 @@ class AgentCap(unittest.TestCase):
         big = alloc.place(self.fleet, self.loads(strong=4), task(size='big'))
         self.assertEqual(self.names(big), ['mac'], 'a big job skips the weak box for the next strong machine with room')
         self.assertIn('small jobs only', big['busy']['asus'])
-        self.assertEqual(self.names(alloc.place(self.fleet, self.loads(strong=4, mac=6), task(size='big'))), [],
-                         'and waits when that one is full too')
+        self.assertEqual(self.names(alloc.place(self.fleet, self.loads(strong=4, mac=6), task(size='big'), count=2)), ['mac'],
+                         'no server can, so the full Mac takes one and waits to see it')
         self.assertEqual(self.names(alloc.place(self.fleet, self.loads(weak=2, strong=4, mac=6),
-                                                dict(task(), priority='high'))), [])
+                                                dict(task(), priority='high'), count=2)), ['mac'])
 
     def test_the_queue_reads_the_size_from_the_brief(self):
         row = {'boundary': 'work', 'agent': 'claude', 'priority': 'normal', 'brief': 'Walk the flow on a local stack.'}
@@ -4555,7 +4566,8 @@ class AgentCap(unittest.TestCase):
         row = dict(boundary='work', agent='claude', priority='normal', brief=brief, size='small')
         self.assertEqual(self.names(alloc.queued_placement(row, self.fleet, self.loads(strong=4, mac=6))), ['asus'])
         row['size'] = 'big'
-        self.assertEqual(self.names(alloc.queued_placement(row, self.fleet, self.loads(strong=4, mac=6))), [])
+        self.assertEqual(self.names(alloc.queued_placement(row, self.fleet, self.loads(strong=4, mac=6))), ['mac'],
+                         'never the weak box: no server can, so the Mac')
         with tempfile.TemporaryDirectory() as temp:
             env = dict(os.environ, AGENT_MACHINE_REGISTRY=str(Path(temp) / 'machines.json'))
             proc = subprocess.run([sys.executable, str(SOURCE), 'park', '--state', 'queued', '--label', 'declared',

@@ -1537,7 +1537,12 @@ def crowd_reason(machine, load, task=None):
     held, successor = agents_held(machine, load), (task or {}).get('succeeds_on') == machine['name']
     if not capped_by_memory(machine):
         cap = agent_cap(machine)
-        return 'agent cap: %d of %d agents here; the job waits for one to finish' % (held, cap) if held - successor >= cap else None
+        if held - successor < cap:
+            return None
+        # a count of ours: the Mac goes on past it one start at a time
+        waits = (next_start_reason(load.get('reserved_workers'), load) if on_mac(machine)
+                 else 'the job waits for one to finish')
+        return waits and 'agent cap: %d of %d agents here; %s' % (held, cap, waits)
     room = agent_room_gib(machine, load, successor)
     if room is None:
         return 'agent cap: its %s not read' % ('agents were' if load.get('agents_unread') else 'memory was')
@@ -2368,7 +2373,7 @@ def place(machines, loads, task, count=1, held=(), queue_row=None):
     high_waiting = sorted({r['name'] for r in high_rows if r['name'] in by_name
                            and busy_reason(*by_name[r['name']])})
     for _ in range(count):
-        ranked, waiting_behind = [], set()  # a loaded Mac goes after every free server
+        ranked, waiting_behind = [], set()  # a Mac past a line or count of ours goes after every free server
         for machine, load in eligible:
             if task.get('succeeds_on') == machine['name']:
                 load = unasked(load)  # it takes the place of a worker there (agent_cap)
@@ -2389,16 +2394,18 @@ def place(machines, loads, task, count=1, held=(), queue_row=None):
                 busy[machine['name']] = load['pace_reason']
                 continue
             yields = high and any(r['name'] == machine['name'] for r in low_rows)
+            unread = lead and load.get('agents_unread') and not (
+                native or task.get('platform') == 'macos' or task.get('succeeds_on') == machine['name'])
+            if unread and not on_mac(machine):
+                busy[machine['name']] = 'its agents were not read; only work that can run nowhere else starts here'
+                continue
             loaded = lead and not native and not yields and load['load_per_core'] >= ORCHESTRATOR_MAX_LOAD_PER_CORE
-            crowded = loaded and on_mac(machine)  # it takes what no free server can
-            if crowded:
+            past_line = on_mac(machine) and (loaded or unread)
+            if past_line:
                 waits = next_start_reason(load.get('reserved_workers'), load)
                 if waits:
                     busy[machine['name']] = waits
                     continue
-            if lead and load.get('agents_unread') and not (native or task.get('platform') == 'macos' or task.get('succeeds_on') == machine['name']):
-                busy[machine['name']] = 'its agents were not read; only work that can run nowhere else starts here'
-                continue
             if loaded and not on_mac(machine):
                 busy[machine['name']] = ('orchestrator load %.2f per core at or over its core count; work a worker '
                                          'can run waits for one' % load['load_per_core'])
@@ -2442,7 +2449,9 @@ def place(machines, loads, task, count=1, held=(), queue_row=None):
                 score *= 0.75 + 0.25 * min(1, max(0, available) / max_ram)
             score /= 1 + max(0, load['load_per_core'])
             ranked.append((tier, score, strength, machine, load))
-            if crowded:
+            full_house = (on_mac(machine) and not capped_by_memory(machine)
+                          and agents_held(machine, load) >= agent_cap(machine))
+            if past_line or full_house:  # it takes what no free server can
                 waiting_behind.add(machine['name'])
         if not ranked:
             break

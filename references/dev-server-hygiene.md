@@ -251,11 +251,10 @@ python3 ~/.agents/bin/local-capacity.py status
 python3 ~/.agents/bin/local-capacity.py run --owner <session-id> -- <foreground-command>
 ```
 
-DO expect one heavy step at a time on a machine with up to 4 cores and on the Mac. The Mac admits a second only while memory is free:
-pressure normal, the RAM floor plus 2.5 GiB available, and the last step at least 60 s old, so its memory shows. Memory is read again at
-every start, so a step that eats it holds the next one. Each refusal is one `start-refused`
-row in the orchestrator log. TEST: `local-capacity.test.py MacHeavyCapTests` (the fix for 126 heavy steps, 2 put off and two
-out-of-memory stops on the Mac, 2026-12-24).
+DO expect one heavy step at a time on a machine with up to 4 cores. The Mac starts a second once the first is seen at work
+and the kernel level is read and not critical (`next_start_reason`), and never a third. A step that turns the level critical
+is ended by its own run. Each refusal is one `start-refused` row in the orchestrator log. TEST: `local-capacity.test.py
+MacHeavyCapTests` (the fix for a second step held back at a normal level by a RAM line of ours, 2026-12-30).
 
 DO hold a simulator for memory only on what the machine itself says is wrong now (`machine_reason`): kernel pressure
 critical, under 10 GiB free where swap grows, or a process of ours the kernel killed in the last 10 minutes. DON'T hold it
@@ -317,8 +316,8 @@ DO put EVERY heavy step under a lease, a priority session's included: wrap the c
 needs to run bare. For one step that spans several tool calls, `acquire --owner <session-id> --pid <pid of
 a process that lives the whole step> [--simulator <udid>]` prints a token; `release --token <token>` drops it
 when the step ends. A claim without a lease does not count as admission. WHY: a booted simulator driven
-outside any lease reads "unavailable (booted simulator without a lease)" on every heavy slot, deferring
-every other session and the session's own sub-agents for hours (the fix for a prioritised session that ran
+outside any lease holds back every other simulator start, and `status` says so on every free slot, so other
+sessions and the session's own sub-agents wait for hours (the fix for a prioritised session that ran
 `xcodebuild test-without-building` bare). TEST: while a heavy command or booted simulator is running,
 `status` shows its owner on a heavy slot; a `watchdog:` line "booted simulator without a lease" never
 names this session's owner.
@@ -713,7 +712,8 @@ measured (`docker stats`, summed per stack's containers), it admits the running 
 as many more as fit in the VM memory every container leaves free, each sized as the largest running stack
 (at least 1 GiB, `STACK_MIN_GIB`), keeping one stack's worth free (`STACK_RESERVE`). NUMBER: 2.9 GiB used
 by two stacks in a 7.8 GiB VM admits 4. With nothing measurable it falls back to floor(Docker VM GiB / 3)
-(`STACK_GIB_EACH`), at most 2 (`STACK_CEILING`); an unknown VM size admits 1. On Linux Docker shares the host's memory, so the cap is
+(`STACK_GIB_EACH`), at most 2 (`STACK_CEILING`); an unknown VM size admits 1. That unmeasured count is ours, so the Mac
+goes past it one start at a time (`next_start_reason`). On Linux Docker shares the host's memory, so the cap is
 also (RAM minus its reserve) / 4.5 GiB (`HOST_STACK_GIB`, a stack in use): 1 at 7.1 GiB, 3 at 15.6. `status` prints the
 measured or budgeted per-stack figure. TEST: `bin/local-capacity.test.py` StackTests admits a third stack
 at 2.9 of 7.75 GiB and refuses a fourth at 6.4 GiB (the fix for a buyer walk held at "2 of 2" while two
