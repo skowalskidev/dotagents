@@ -18,7 +18,7 @@ claim needs a reading of its own, and an old one runs out after 10 minutes.
   login    bin/quota_resume.py: its meter under its stop. No meter, or one without a time: unknown, so nothing is taken
 The queue picks by value and by its own list of machines, as before; the machine it picked has the last word by its own reading of that moment.
 Without a database, or with `off`, a start goes on as it did: a missing database stops no work. No task text goes to the database, only an id.
-A login is named by a hash of its address. bin/local-capacity.py keeps the last word on this machine's heavy steps.
+A login is named by a hash of its address and known organization. bin/local-capacity.py keeps the last word on this machine's heavy steps.
 """
 # mainstream: workers that ask for a task only with a free slot, https://docs.temporal.io/develop/worker-performance
 import argparse
@@ -81,10 +81,18 @@ def login_room(agent, home=None):
         who, windows, at = codex_account(), meter.get("windows") or {}, meter.get("read_at")
     else:
         meter = quota.read_json(quota.reading_file(quota.login_folder() if home is None else home), {}) or {}
-        who, windows = quota.login_address(home), quota.claude_windows(home)
-        own = [v.get("read_at") for v in (meter.get("accounts") or {}).values() if isinstance(v, dict) and v.get("account") == who]
+        identity = quota.login_key(home)
+        if not identity['account']:
+            return dict(name=None, free=False, why="this login has no name or no meter reading",
+                        offers=[agent], read_at=None, organization=identity.get('organization') or '')
+        who, windows = identity['account'], quota.claude_windows(home)
+        if identity.get('organization'):
+            who += ':' + identity['organization']
+        own = [v.get("read_at") for v in quota.matching_rows(meter, identity)]
         at = max([x for x in own if x], default=meter.get("read_at"))
     room = dict(name=None, free=False, why="", offers=[agent], read_at=at)
+    if agent != 'codex':
+        room['organization'] = identity.get('organization') or ''
     if not who or not windows or not at:
         return dict(room, why="this login has no name or no meter reading")
     room["name"] = "login/" + hashlib.sha256(f"{agent}:{who}".encode()).hexdigest()[:12]

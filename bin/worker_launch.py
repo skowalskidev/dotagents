@@ -737,6 +737,10 @@ def login_problem(provider, boundary, on, ident, run, profile=None):
     if not isinstance(status, dict) or not status.get('loggedIn'):
         return f'could not read a signed-in Claude login on {where}'
     emails = boundaries.profiles(ident).get(profile, {}).get('emails') if profile else []
+    if profile:
+        import quota_resume
+        if not quota_resume.profile_login_matches(quota_resume.login_fields(status), profile, ident):
+            return f'the Claude login on {where} is on another or an unknown organization for {profile}'
     if emails:
         if (status.get('email') or '').lower() not in emails:
             return (f'the Claude login on {where} is not {profile}; export `boundaries.py env {profile}` there, '

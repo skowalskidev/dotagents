@@ -144,18 +144,117 @@ def log_login(kind: str, **fields) -> None:
     """One row of a login event for the later check in real use; side work that never stops its caller."""
     try:
         import orchestrator_log  # noqa: PLC0415
+        orchestrator_log.LOCK_WAIT = min(0.3, orchestrator_log.LOCK_WAIT) if orchestrator_log.LOCK_WAIT is not None else 0.3
         orchestrator_log._append([dict(t=kind, at=now(), **fields)], orchestrator_log.log_path())
     except Exception:  # noqa: BLE001
         pass
 
 
-def login_address(folder: str | None = None) -> str:
-    """The address a login folder is signed in to (this session's folder unless named), '' when Claude Code names none."""
+def login_fields(account: dict) -> dict:
+    """The public identity fields of native oauthAccount or `claude auth status`, never credentials."""
+    fields = {key: str(next((account.get(n) for n in names if account.get(n)), '')).strip()
+            for key, names in {
+                'account': ('emailAddress', 'email', 'account'),
+                'organization': ('organizationUuid', 'orgId', 'organization'),
+                'organization_name': ('organizationName', 'orgName', 'organization_name'),
+                'organization_type': ('organizationType', 'subscriptionType', 'organization_type'),
+                'seat_tier': ('seatTier', 'planTier', 'seat_tier')}.items()}
+    return {k: v.casefold() if k in ('account', 'organization') else v for k, v in fields.items()}
+
+
+def login_key(folder: str | None = None) -> dict:
+    """Address plus organization, read in-process from non-secret native account metadata."""
     folder = login_folder() if folder is None else folder
     path = Path(folder) / '.claude.json' if folder else Path(os.environ.get('QUOTA_LOGIN_FILE') or Path.home() / '.claude.json')
     data = read_json(path, {})
     account = data.get('oauthAccount') if isinstance(data, dict) else None
-    return str((account or {}).get('emailAddress') or '').casefold()
+    return login_fields(account or {})
+
+
+def login_address(folder: str | None = None) -> str:
+    """Address alone remains the work/personal boundary; an unknown organization never widens it."""
+    return login_key(folder)['account']
+
+
+def organization_conflict(row: dict, key: dict) -> bool:
+    """Partial subscription metadata never overrides two known, different organization ids."""
+    org, wanted = row.get('organization') or '', key.get('organization') or ''
+    return bool(org and wanted and org.casefold() != wanted.casefold())
+
+
+def login_matches(row: dict, key: dict, rows=None) -> bool:
+    """One owner for identity comparisons. A legacy row is usable only alone for its address."""
+    if not key.get('account') or row.get('account', '').casefold() != key['account'].casefold():
+        return False
+    org, wanted = row.get('organization') or '', key.get('organization') or ''
+    if org and wanted:
+        return not organization_conflict(row, key)
+    if rows is None:
+        return not org and not wanted
+    peers = [r for r in rows if r.get('account', '').casefold() == key['account'].casefold()]
+    return not org and len(peers) <= 1
+
+
+def login_rows(reading: dict) -> list:
+    return [v for k, v in (reading.get('accounts') or {}).items()
+            if isinstance(v, dict) and week_epoch(k) > now()]
+
+
+def matching_rows(reading: dict, key: dict) -> list:
+    rows = login_rows(reading)
+    return [r for r in rows if login_matches(r, key, rows)]
+
+
+def known_logins(address: str, folder: str = '', extra=()) -> list:
+    """Metadata already known here, including optional subscription and identity selectors."""
+    ident = read_json(Path(os.environ.get('AGENT_IDENTITY_FILE') or home() / 'identity.local.json'), {}) or {}
+    configured = [login_fields(r) for r in ident.get('claudeLogins', []) if isinstance(r, dict)]
+    subs = read_json(Path(os.environ.get('AGENT_SUBSCRIPTIONS_FILE') or Path.home() / '.config/agents/subscriptions.local.json'), {}) or {}
+    # The setting holds an organization id; human selectors are resolved against native metadata by callers.
+    declared = [login_fields(dict(r, seat_tier=r.get('plan') or '')) for r in subs.get('subscriptions', [])
+                if r.get('provider') == 'anthropic' and r.get('organization')]
+    rows = [login_key(folder), *login_rows(read_json(reading_file(folder), {}) or {}), *configured, *declared,
+            *(login_fields(r) for r in extra)]
+    return [r for r in rows if r.get('account', '').casefold() == address.casefold()]
+
+
+def profile_login_matches(identity: dict, profile: str, ident: dict) -> bool:
+    """An optional organization narrows the existing address gate; it never grants a boundary."""
+    wanted = ((ident.get('profiles') or {}).get(profile) or {}).get('claudeOrganization')
+    if not wanted:
+        return True
+    try:
+        key = wanted_login(identity.get('account') or '', str(wanted), extra=[*(ident.get('claudeLogins') or []), identity])
+    except ValueError:
+        return False
+    return login_matches(identity, key)
+
+
+def wanted_login(address: str, organization: str = '', folder: str = '', extra=()) -> dict:
+    rows = known_logins(address, folder, extra)
+    organizations = {r.get('organization') for r in rows if r.get('organization')}
+    if organization:
+        matches = [r for r in rows if organization.casefold() in {
+            str(r.get(k) or '').casefold() for k in ('organization', 'organization_name', 'organization_type', 'seat_tier')}]
+        ids = {r['organization'] for r in matches if r.get('organization')}
+        if len(ids) != 1:
+            raise ValueError('Name one known organization by id, name, type or tier.')
+        return dict(next(r for r in matches if r.get('organization') in ids), account=address.casefold())
+    if len(organizations) > 1:
+        raise ValueError('Two organizations are known for this address; name one with --organization.')
+    return dict(next((r for r in rows if r.get('organization')), {}), account=address.casefold())
+
+
+def login_label(key: dict) -> str:
+    return key.get('organization_type') or key.get('seat_tier') or key.get('organization_name') or 'unknown plan'
+
+
+def split_login(address: str, folder: str = '') -> bool:
+    return len({r.get('organization') for r in known_logins(address, folder) if r.get('organization')}) > 1
+
+
+def week_epoch(key: str) -> int:
+    return int(str(key).partition(':')[0])
 
 
 def folder_name(stem: str, folder: str) -> str:
@@ -245,31 +344,37 @@ def write_json(path: Path, data) -> None:
 def claude_windows(folder: str | None = None) -> dict:
     """The meter of one login: this session's unless named ('' the default login)."""
     folder = login_folder() if folder is None else folder
-    return signed_in_windows(read_json(reading_file(folder), {}) or {}, login_address(folder))
+    return signed_in_windows(read_json(reading_file(folder), {}) or {}, login_address(folder), login_key(folder))
 
 
-def signed_in_windows(reading: dict, address: str) -> dict:
+def signed_in_windows(reading: dict, address: str, key: dict | None = None) -> dict:
     """The meter of the login signed in now. After a switch the sessions that made no request yet go on writing the old login's
     numbers: they are never this login's, and with no number of its own yet the answer is none (25 Dec 2026: idle sessions
     stayed on the old login's 95% stop)."""
-    accounts = {k: v for k, v in (reading.get('accounts') or {}).items() if isinstance(v, dict) and int(k) > now()}
-    mine = [v for v in accounts.values() if address and v.get('account') == address]
+    accounts = {k: v for k, v in (reading.get('accounts') or {}).items() if isinstance(v, dict) and week_epoch(k) > now()}
+    mine = matching_rows(reading, key or {'account': address})
     windows = reading.get('windows') or {}
     if mine:
         windows = max(mine, key=lambda v: v.get('read_at') or 0).get('windows') or {}
-    elif address and ((accounts.get(week_key(accounts, windows)) or {}).get('account')
+    elif address and (accounts or (accounts.get(week_key(accounts, windows)) or {}).get('account')
                       or not windows.get('seven_day') and any(v.get('account') for v in accounts.values())):
         windows = {}   # another login's week, or a line that does not say whose it is
     return {k: v for k, v in windows.items() if isinstance(v, dict)}
 
 
-def week_key(accounts: dict, windows: dict) -> str:
+def week_key(accounts: dict, windows: dict, identity: dict | None = None) -> str:
     """The key of these windows' week: its reset epoch, or the one on file that lies within two minutes of it."""
     reset = int((windows.get('seven_day') or {}).get('resets_at') or 0)
-    return next((k for k in accounts if abs(int(k) - reset) <= 120), str(reset)) if reset else ''
+    if not reset:
+        return ''
+    candidates = [k for k in accounts if abs(week_epoch(k) - reset) <= 120]
+    if identity and identity.get('organization'):
+        exact = next((k for k in candidates if login_matches(accounts[k], identity, accounts.values())), None)
+        return exact or (str(reset) + ':' + identity['organization'] if candidates else str(reset))
+    return next(iter(candidates), str(reset))
 
 
-def account_readings(old: dict, windows: dict, address: str = '', sure: bool = False) -> dict:
+def account_readings(old: dict, windows: dict, address: str = '', sure: bool = False, identity: dict | None = None) -> dict:
     """Each Claude account's last windows, keyed by its weekly reset epoch: sessions on two accounts write the same
     status-line file in turn, and without the key the balancer read whichever wrote last as both accounts
     (38% and 69% alternating, the worker order flipping every few minutes, 2026-12-20/21). Ended weeks drop.
@@ -279,8 +384,8 @@ def account_readings(old: dict, windows: dict, address: str = '', sure: bool = F
     Use only rises until its reset, so a lower number for the same reset is a chat's older one: it changes neither the number nor
     its time, unless the read is `sure` (25 Dec 2026: 95% was written over with 79%, and shown as just read)."""
     kept = {k: v for k, v in (old.get('accounts') or {}).items()
-            if isinstance(v, dict) and int(k) > now()}
-    key = week_key(kept, windows)
+            if isinstance(v, dict) and week_epoch(k) > now()}
+    key = week_key(kept, windows, identity)
     if key:
         row = kept.get(key) or {}
         owner = address if sure or not row else row.get('account')
@@ -289,56 +394,102 @@ def account_readings(old: dict, windows: dict, address: str = '', sure: bool = F
             abs(w['resets_at'] - windows[k]['resets_at']) <= 1800 and w['pct'] > windows[k]['pct']))}
         # The status line names the shared limits only: the others stay from the last `/usage` read until they reset.
         windows = {**{k: w for k, w in on_file.items() if k not in SHARED and k not in windows and w['resets_at'] > now()}, **windows}
-        kept[key] = {'windows': {**windows, **older}, 'read_at': row['read_at'] if older and row.get('read_at') else int(now()),
+        metadata = identity if sure or not row else row
+        kept[key] = {**{k: metadata[k] for k in ('organization', 'organization_name', 'organization_type', 'seat_tier')
+                       if metadata and metadata.get(k)},
+                     'windows': {**windows, **older}, 'read_at': row['read_at'] if older and row.get('read_at') else int(now()),
                      **({'account': owner} if owner else {})}
     return kept
 
 
-def record_reading(folder: str, windows: dict, session: str, sure: bool = False, model: str = '') -> bool:
-    """Save one meter under the login it belongs to. True when something changed."""
-    target, address = reading_file(folder), login_address(folder)
+METER_GAP_PCT = 20  # a week moves less than this in an hour; more means the number came from another plan
+
+
+def note_meter_gap(reading: dict, identity: dict, windows: dict) -> None:
+    """One row per sure reading: how far the number every reader was given a moment ago stood from it. No row when that
+    number was over an hour old or none was known, so an unknown never counts as right."""
+    rows = matching_rows(reading, identity)
+    given = max(rows, key=lambda r: r.get('read_at') or 0, default={})
+    before = signed_in_windows(reading, identity['account'], identity).get('seven_day') or {}
+    sure = windows.get('seven_day') or {}
+    at = given.get('read_at') if rows else reading.get('read_at')
+    if (None not in (before.get('pct'), sure.get('pct')) and at and now() - at <= 3600
+            and (before.get('resets_at') or 0) > now() + 120):
+        gap = round(abs(before['pct'] - sure['pct']), 1)
+        log_login('meter-check', runtime='claude', gap=gap, wrong_plan=int(gap > METER_GAP_PCT))
+
+
+def record_reading(folder: str, windows: dict, session: str, sure: bool = False, model: str = '', read_as: dict | None = None) -> bool:
+    """Save one meter under the login it belongs to: `read_as` when the caller knows it. True when something changed."""
+    target, identity = reading_file(folder), read_as or login_key(folder)
+    key = identity
+    address = identity['account']
     old = read_json(target, {}) or {}
-    new = {'windows': windows, 'accounts': account_readings(old, windows, address, sure), 'session': session,
+    previous = (old.get('sessions') or {}).get(session) or {}
+    # An idle chat remains bound to its last week and organization, including a same-address switch.
+    incoming_week = int((windows.get('seven_day') or {}).get('resets_at') or 0)
+    previous_week = previous.get('week')
+    previous_row = (old.get('accounts') or {}).get(previous_week) or {}
+    previous_reset = ((previous_row.get('windows') or {}).get('seven_day') or {}).get('resets_at')
+    if not sure and previous_week and incoming_week and incoming_week == previous_reset:
+        identity = {**previous_row,
+                    **{k: v for k, v in previous.items() if k in login_fields({})}}
+    elif not sure:
+        accounts = old.get('accounts') or {}
+        candidates = [k for k in accounts if incoming_week and abs(week_epoch(k) - incoming_week) <= 120]
+        key = week_key(accounts, windows, identity if len(candidates) > 1 else None)
+        existing = accounts.get(key)
+        if existing:
+            identity = existing   # an already known week cannot acquire the current organization from an idle write
+    address = identity.get('account') or address
+    new = {'windows': windows, 'accounts': account_readings(old, windows, address, sure, identity), 'session': session,
            'read_at': int(now())}
-    row = new['accounts'].get(week_key(new['accounts'], windows)) or {}
+    week = week_key(new['accounts'], windows, identity)
+    row = new['accounts'].get(week) or {}
     new['windows'] = {**windows, **{k: w for k, w in (row.get('windows') or {}).items() if k not in SHARED}}
     seen = {k: v for k, v in (old.get('sessions') or {}).items() if v.get('at', 0) > now() - 2 * 86400}
     if not sure and session:
-        week = week_key(new['accounts'], windows)
         if (seen.get(session) or {}).get('week') != week or (seen.get(session) or {}).get('at', 0) < now() - 3600:
-            seen[session] = {**(seen.get(session) or {}), 'week': week, 'at': int(now()), 'terminal': os.environ.get('HC_TERMINAL_ID') or ''}
+            seen[session] = {**(seen.get(session) or {}), **{k: row[k] for k in login_fields({}) if k in row},
+                             'week': week, 'at': int(now()), 'terminal': os.environ.get('HC_TERMINAL_ID') or ''}
         if model and seen[session].get('model') != model:
             seen[session] = {**seen[session], 'model': model}
     new['sessions'] = seen
-    new['windows'] = signed_in_windows(new, address)
+    new['windows'] = signed_in_windows(new, login_address(folder), login_key(folder))
     if all(old.get(k) == new[k] for k in ('windows', 'accounts', 'sessions')):
         return False
     write_json(target, new)
+    if sure:
+        note_meter_gap(old, key, windows)
     return True
 
 
 def sessions_behind(folder: str) -> list:
     """[(session, terminal)] whose last number came from another login than the one signed in now."""
-    reading, address = read_json(reading_file(folder), {}) or {}, login_address(folder)
+    reading, identity = read_json(reading_file(folder), {}) or {}, login_key(folder)
     accounts = reading.get('accounts') or {}
     return [(k, v.get('terminal') or '') for k, v in (reading.get('sessions') or {}).items()
-            if (accounts.get(v.get('week')) or {}).get('account') not in ('', None, address)]
+            if (accounts.get(v.get('week')) or {}).get('account') and
+            not login_matches(accounts[v['week']], identity, login_rows(reading))]
 
 
-def claude_account_windows(weekly_reset_at: float | None, tolerance: float = 1800, folder: str = '', address: str = '') -> dict:
+def claude_account_windows(weekly_reset_at: float | None, tolerance: float = 1800, folder: str = '', address: str = '', organization: str = '') -> dict:
     """One Claude account's windows, or {} when no session on it has reported yet: found by its address, or by its weekly reset
     where the number on file or the caller has none. 25 Dec 2026: with three hours of tolerance another profile's login that
     reset two hours earlier was read as the work login's room, and nobody was warned before 95%."""
     accounts = {k: v for k, v in ((read_json(reading_file(folder), {}) or {}).get('accounts') or {}).items() if isinstance(v, dict)}
-    mine = [v for v in accounts.values() if address and v.get('account') == address]
+    mine = matching_rows({'accounts': accounts}, {'account': address, 'organization': organization})
     if mine:
         return max(mine, key=lambda v: v.get('read_at') or 0).get('windows') or {}
-    best = min(((abs(int(k) - weekly_reset_at), v) for k, v in accounts.items()
-                if weekly_reset_at and not (address and v.get('account'))),
-               key=lambda kv: kv[0], default=None)
-    if best is None or best[0] > tolerance:
+    # A subscription's stated reset can identify one row when its metadata is incomplete. The signed-in
+    # login has no stated reset and still gets no number when two rows share its address.
+    candidates = [v for k, v in accounts.items()
+                  if weekly_reset_at and abs(week_epoch(k) - weekly_reset_at) <= tolerance
+                  and not organization_conflict(v, {'organization': organization})
+                  and (not address or not v.get('account') or v['account'].casefold() == address.casefold())]
+    if len(candidates) != 1:
         return {}
-    return {k: v for k, v in (best[1].get('windows') or {}).items() if isinstance(v, dict)}
+    return {k: v for k, v in (candidates[0].get('windows') or {}).items() if isinstance(v, dict)}
 
 
 def codex_windows() -> dict:
@@ -440,11 +591,10 @@ def unread_limits(text: str) -> list:
             if re.match(r'\s*[A-Z][^:%·]{2,60}?\s*:\s*(?!0% used\s*$)[\d.]+% used', line) and not read(line)]  # an unused window has no reset yet
 
 
-def own_windows(folder: str) -> dict:
+def own_windows(folder: str, key: dict | None = None) -> dict:
     """What is on file for exactly the address signed in; nothing when no number there names it."""
-    address = login_address(folder)
-    rows = ((read_json(reading_file(folder), {}) or {}).get('accounts') or {}).values()
-    own = max((v for v in rows if address and v.get('account') == address), key=lambda v: v.get('read_at') or 0, default={})
+    rows = matching_rows(read_json(reading_file(folder), {}) or {}, key or login_key(folder))
+    own = max(rows, key=lambda v: v.get('read_at') or 0, default={})
     return own.get('windows') or {}
 
 
@@ -456,16 +606,19 @@ def read_claude_meter(folder: str | None = None, unused: bool = False) -> dict:
     env.pop('CLAUDE_CONFIG_DIR', None)
     if folder:
         env['CLAUDE_CONFIG_DIR'] = folder
+    identity = login_key(folder)
     out = subprocess.run(['claude', '-p', '/usage', '--output-format', 'json'], capture_output=True, text=True,
                          stdin=subprocess.DEVNULL,  # it reads what waits there: the rest of a caller's script was gone on 28 Dec 2026
                          timeout=90, env=env, cwd=str(state()))
+    if login_key(folder) != identity:
+        return {}  # a result from another login cannot name, save or judge this one's meter
     data = json.loads(out.stdout)
     if data.get('num_turns') or data.get('total_cost_usd'):
         raise RuntimeError('/usage ran a model turn; not used as a meter')
     windows = parse_usage_text(data.get('result', ''))
     if windows:
-        shared = {k: w for k, w in own_windows(folder).items() if k in SHARED}   # /usage names every other limit there is
-        record_reading(folder, {**shared, **windows}, 'usage-command', sure=True)
+        shared = {k: w for k, w in own_windows(folder, identity).items() if k in SHARED}   # /usage names every other limit there is
+        record_reading(folder, {**shared, **windows}, 'usage-command', sure=True, read_as=identity)
     for line in unread_limits(data.get('result', '')):
         print('claude: a limit nobody here can read: ' + line[:120])
     if unused and 'seven_day' not in windows and re.search(r'(?m)^\s*Current week \(all models\)\s*:\s*0% used\s*$', data.get('result', '')):
@@ -606,8 +759,11 @@ def cmd_statusline(_args) -> int:
             log_login('login-meter', apart=True)   # the first meter of a profile's own login is counted
         if record_reading(login_folder(), windows, payload.get('session_id') or '', model=str((payload.get('model') or {}).get('id') or '')):
             rebalance()
-        windows = claude_windows() or windows   # a session that made no request since a switch still carries the old number
+        windows = claude_windows()   # an unknown login has no number, never the idle chat's old number
     parts = ['%s %d%%' % (window_label(k), round(v['pct'])) for k, v in sorted(windows.items(), key=lambda kv: kv[0] not in SHARED)]
+    identity = login_key()
+    if split_login(identity['account'], login_folder()):
+        parts.insert(0, login_label(identity))
     if parts and soft_stop('claude', model=str((payload.get('model') or {}).get('id') or '')):
         parts.append('soft stop')
     print(' · '.join(parts))
@@ -666,7 +822,7 @@ def make_checkpoint(*, session, runtime, cwd, resets_at, window, reason, next_st
             'resets_at': int(resets_at), 'created_at': int(now()), 'next': next_step, 'status': 'pending',
             'transcript': transcript_for(session, login_folder()) if runtime == 'claude' else None, **{'git': facts}}
     if runtime == 'claude':
-        row['account'] = login_address()
+        row.update(login_key())
     if runtime == 'claude' and login_folder():
         row['login'] = login_folder()  # its meter, its records and its resume are all on this login
     if os.environ.get('AGENT_DELEGATED_WORKER') == '1':
@@ -682,20 +838,21 @@ WARN_BEFORE = 10   # points before the soft stop: about three hours at the pace 
 def follow_login(folder: str) -> list:
     """[(checkpoint, epoch)]: every pending checkpoint of this login folder that waits for another login's reset, moved to the login
     signed in now. With room it goes on at once; near its stop it waits for the reset of the window that is full."""
-    address, windows = login_address(folder), claude_windows(folder)
+    identity, windows = login_key(folder), claude_windows(folder)
+    address = identity['account']
     weekly = (windows.get('seven_day') or {}).get('resets_at')
     if not address or not weekly:
         return []
     moved = []
     for row in checkpoints():
-        same = row.get('account') == address or not row.get('account') and abs((row.get('resets_at') or 0) - weekly) <= 600
+        same = login_matches(row, identity, login_rows(read_json(reading_file(folder), {}) or {})) or not row.get('account') and abs((row.get('resets_at') or 0) - weekly) <= 600
         if (row.get('status') != 'pending' or row.get('runtime') != 'claude' or row.get('machine') != machine()
                 or (row.get('login') or '') != folder or same):
             continue
         full = [w['resets_at'] for w in counting(windows, session_model(row.get('session') or '')).values()
                 if w.get('resets_at') and w.get('pct', 0) >= threshold('claude', folder) - WARN_BEFORE]
         due = max(full, default=int(now()) - GRACE)
-        row.update(account=address, waited_for=row.get('resets_at'), resets_at=int(due))
+        row.update(**identity, waited_for=row.get('resets_at'), resets_at=int(due))
         save_checkpoint(row)
         moved.append((row, due))
     if moved:
@@ -721,9 +878,11 @@ def login_warning(folder: str | None = None) -> str:
     folder = login_folder() if folder is None else folder
     windows, stop = claude_windows(folder), threshold('claude', folder)
     address = login_address(folder)
+    identity = login_key(folder)
 
     def told(key, w):
-        return notice_marker('login-' + hashlib.sha256((address or folder).encode()).hexdigest()[:8], w['resets_at'], key)
+        owner = (address or folder) + (':' + identity['organization'] if identity.get('organization') else '')
+        return notice_marker('login-' + hashlib.sha256(owner.encode()).hexdigest()[:8], w['resets_at'], key)
     near = [(k, w) for k, w in windows.items() if w.get('resets_at', 0) > now() and w['pct'] >= stop - WARN_BEFORE and not told(k, w).exists()]
     if not near:
         return ''
@@ -737,7 +896,7 @@ def login_warning(folder: str | None = None) -> str:
                 % (window_label(name), address or 'this Claude login', round(full['pct']), stop, clock(full['resets_at'])))
     import boundaries, subscription_balance  # noqa: E401, PLC0415
     profile = next((n for n, p in boundaries.profiles().items() if address and address in p['emails']), '')
-    rows = [r for r in subscription_balance.decide()['rows'] if r['account'] and r['account'] != address and r['used'] is not None
+    rows = [r for r in subscription_balance.decide()['rows'] if r['account'] and not login_matches(r, identity) and r['used'] is not None
             and profile and r['account'] in boundaries.profiles()[profile]['emails'] and r['used'] < full['pct'] - 5]
     best = min(rows, key=lambda r: r['used'], default=None)
     marker.parent.mkdir(parents=True, exist_ok=True)
@@ -747,10 +906,11 @@ def login_warning(folder: str | None = None) -> str:
         address or 'this Claude login', round(full['pct']), window_label(name), stop, clock(full['resets_at']))
     if not best:
         return text + ' No other login of this profile is known to have more room. Tell Simon in one line.'
+    plan_arg = ' --organization ' + shlex.quote(best['organization']) if best.get('organization') else ''
     return text + (' %s has more room: %d%% used, resets %s. Put it to Simon in one line with the reply `switch %s to %s`; on his '
-                   'reply run `python3 ~/.agents/bin/claude_login.py switch %s --account %s` in the background: his browser opens '
+                   'reply run `python3 ~/.agents/bin/claude_login.py switch %s --account %s%s` in the background: his browser opens '
                    'and he signs in there.' % (best['account'], round(best['used']), clock(best['resets_at']) if best['resets_at'] else '?',
-                                               profile, best['account'], profile, best['account']))
+                                               profile, best['account'], profile, best['account'], plan_arg))
 
 
 def cmd_checkpoint(args) -> int:

@@ -43,6 +43,7 @@ class Flow(unittest.TestCase):
                 (login.quota_resume,'state',{'return_value':self.dir}),
                 (login.machine_allocator,'herdr_machines',{'return_value':[{'name':'box','state':'connected'}]}),
                 (login.subscription_balance,'load_subs',{'return_value':[{'provider':'anthropic','account':x} for x in (A,B)]}),
+                (login.quota_resume,'known_logins',{'return_value':[]}),
                 (login.boundaries,'identity',{'return_value':IDENT}),
                 (login,'call',{'side_effect':self.call}),
                 (login.machine_allocator,'left_alone',{'side_effect':lambda:self.quiet}),
@@ -362,6 +363,8 @@ class Flow(unittest.TestCase):
         bindir=home/'.agents'/'bin'
         bindir.mkdir(parents=True)
         shutil.copyfile(login.boundaries.__file__,bindir/'boundaries.py')
+        for name in ('quota_resume.py', 'atomic_file.py'):
+            shutil.copyfile(Path(login.__file__).with_name(name), bindir/name)
         launcher=bindir/'claude-launch.py'
         launcher.touch()
         checkout=home/'work checkout'
@@ -491,7 +494,7 @@ echo '{"loggedIn":true,"email":"new@example.test","authMethod":"claude.ai"}'
                     signed.update(also)
                     return subprocess.CompletedProcess(cmd,0)
                 return subprocess.CompletedProcess(cmd,0,json.dumps(dict(loggedIn=True,email=signed[''])),'')
-            with patch.object(qr,'login_address',lambda folder=None:signed[folder or '']), patch.object(qr,'read_claude_meter',return_value=windows) as meter, \
+            with patch.object(qr,'login_key',lambda folder=None:{'account':signed[folder or '']}), patch.object(qr,'read_claude_meter',return_value=windows) as meter, \
                     patch.object(qr,'soft_stop',return_value=None), patch.object(qr,'follow_login',return_value=[({},0)]) as follow, \
                     patch.object(qr,'sessions_behind',return_value=[('s1','t1'),('s2','t9'),('s3','')]), \
                     patch.object(qr,'log_login',lambda kind,**f:logged.append((kind,f))), \
@@ -528,8 +531,13 @@ echo '{"loggedIn":true,"email":"new@example.test","authMethod":"claude.ai"}'
         self.assertNotIn('box',[c[3] for c in self.calls if '--on' in c])
 
     def test_remote_probe_redacts_and_requires_trust(self):
+        import shutil
         home=self.dir.resolve()
         (home/'.agents').mkdir()
+        bindir = home/'.agents'/'bin'
+        bindir.mkdir()
+        for name in ('quota_resume.py', 'atomic_file.py'):
+            shutil.copyfile(Path(login.__file__).with_name(name), bindir/name)
         (home/'.claude.json').write_text(json.dumps({'projects':{str(home/'.agents'):{'hasTrustDialogAccepted':True}}}))
         fake=home/'claude'
         fake.write_text('#!/bin/sh\n[ "$*" = "auth status" ] || exit 2\nprintf \'%s\\n\' \'{"loggedIn":true,"authMethod":"claude.ai","email":"new@example.test","accessToken":"SECRET_FIXTURE"}\'\n')
@@ -537,13 +545,51 @@ echo '{"loggedIn":true,"email":"new@example.test","authMethod":"claude.ai"}'
         env=dict(os.environ,HOME=str(home),PATH=str(home)+os.pathsep+os.environ['PATH'])
         env.pop('CLAUDE_CONFIG_DIR',None)
         out=subprocess.check_output([sys.executable,'-c',login.PROBE,'verify'],env=env,text=True)
-        self.assertEqual(json.loads(out),{'folder':str(home/'.agents'),'account':B})
+        self.assertEqual(json.loads(out),{'folder':str(home/'.agents'),'account':B,'login':login.quota_resume.login_fields({'email': B})})
         self.assertNotIn('SECRET_FIXTURE',out)
         custom=home/'custom';custom.mkdir();env['CLAUDE_CONFIG_DIR']=str(custom)
         run=lambda: json.loads(subprocess.check_output([sys.executable,'-c',login.PROBE,'open'],env=env,text=True))
         self.assertIsNone(run()['folder'])
         (custom/'.claude.json').write_text((home/'.claude.json').read_text())
         self.assertEqual(run()['folder'],str(home/'.agents'))
+
+    def test_a_same_address_other_organization_is_never_verified_done(self):
+        qr = login.quota_resume
+        account = 'you@acme.example'
+        wanted = dict(account=account, organization='0000-a', organization_name='Acme', organization_type='team')
+        other = dict(wanted, organization='0000-b', organization_type='max')
+        self.accounts = {'': account, 'box': account}
+        with patch.object(login.subscription_balance, 'load_subs', return_value=[dict(provider='anthropic', account=account)]), \
+                patch.object(qr, 'known_logins', return_value=[wanted, other]), \
+                patch.object(login, 'probe', side_effect=lambda machine, mode, target: dict(folder='/local/.agents', account=account,
+                    login=wanted if not machine else other)):
+            rc, out = self.invoke('open', '--account', account)
+            self.assertEqual(rc, 2)
+            self.assertIn('--organization', out)
+            self.assertFalse(self.native, 'ambiguity opens nothing')
+            self.assertEqual(self.invoke('open', '--account', account, '--organization', 'team')[0], 0)
+            rc, out = self.invoke('verify', '--account', account, '--organization', 'team')
+            self.assertEqual(rc, 1)
+            self.assertIn('Acme | max | MISMATCH', out)
+            self.assertIn('Acme | team | MATCH', out)
+            self.assertTrue(any(s['machine'] == 'box' for s in self.native), 'the other plan retains its login space')
+
+    def test_an_organization_picker_is_never_an_account_copy_action(self):
+        text = 'This session belongs to another organization\n1. Exit\n2. Change login\n3. Copy and continue'
+        self.assertIsNone(login.mismatch(text, B, IDENT))
+
+    def test_sign_in_checks_the_organization_after_the_address(self):
+        account = 'you@acme.example'
+        ident = {'profiles': {'acme': {'emails': [account], 'class': 'work'}}}
+        wanted = dict(account=account, organization='0000-a', organization_type='team')
+        commands = []
+        def run(argv, **kwargs):
+            commands.append(argv)
+            return subprocess.CompletedProcess(argv, 0, json.dumps(dict(loggedIn=True, email=account,
+                orgId='0000-b', subscriptionType='max')), '')
+        with patch.object(login.quota_resume, 'known_logins', return_value=[wanted]), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(login.sign_in('acme', ident, run, account, 'team'), 1)
+        self.assertEqual(sum(argv[:3] == ['claude', 'auth', 'login'] for argv in commands), 1)
 
 if __name__=='__main__':
     unittest.main()

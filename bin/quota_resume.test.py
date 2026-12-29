@@ -723,9 +723,352 @@ def test_his_typed_limit_holds_for_its_hours():
         check(ask(*limit, at=T0 + 6 * 3600).stdout == usual, 'his limit ends by itself')
 
 
+def test_a_sure_reading_says_how_far_the_number_in_use_was_off():
+    """The number in use is measured against each sure reading; an old or unknown one gives no row, never a pass."""
+    from unittest.mock import patch
+    import quota_resume as qr
+    with tempfile.TemporaryDirectory() as temp:
+        root, week = Path(temp), T0 + 2 * 86400
+        (root / 'identity.json').write_text('{}')
+        (root / 'login.json').write_text(json.dumps({'oauthAccount': {'emailAddress': 'you@acme.example', 'organizationUuid': '0000-b'}}))
+        env = dict(AGENT_HOME=str(root), QUOTA_LOGIN_FILE=str(root / 'login.json'), AGENT_IDENTITY_FILE=str(root / 'identity.json'),
+                   AGENT_SUBSCRIPTIONS_FILE=str(root / 'none.json'), AGENT_ORCHESTRATOR_LOG=str(root / 'log.jsonl'),
+                   AGENT_QUOTA_NO_SCHEDULER='1', CLAUDE_CONFIG_DIR='')
+
+        def sure(pct, at):
+            with patch.dict(os.environ, dict(env, QUOTA_NOW=str(at))):
+                qr.record_reading('', {'seven_day': dict(pct=pct, resets_at=week)}, 'usage-command', sure=True)
+            log = root / 'log.jsonl'
+            rows = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+            return [(r['gap'], r['wrong_plan']) for r in rows if r['t'] == 'meter-check']
+
+        check(sure(1, T0) == [], 'no number was in use yet: no row')
+        check(sure(3, T0 + 1800) == [(2, 0)], 'two points in half an hour is the same plan')
+        check(sure(87, T0 + 3000) == [(2, 0), (84, 1)], 'a jump of 84 points came from another plan')
+        check(len(sure(88, T0 + 3000 + 3601)) == 2, 'a number over an hour old is not judged')
+
+
+def test_one_address_two_organizations_never_share_a_meter():
+    """One second, two reset rows: idle writes cannot lend the other organization's quota or its age."""
+    import contextlib
+    import io
+    from unittest.mock import patch
+    import quota_resume as qr
+    import subscription_balance as balance
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        account, first, second = 'you@acme.example', '0000-a', '0000-b'
+        login_file, subs = root / 'login.json', root / 'subs.json'
+        first_week, second_week = T0 + 86400, T0 + 2 * 86400
+        ident = root / 'identity.json'
+        ident.write_text('{}')
+        subs.write_text(json.dumps({'subscriptions': [dict(provider='anthropic', plan=plan, account=account,
+              organization=org, floor_pct_left=5) for org, plan in ((first, 'max'), (second, 'team'))]}))
+        env = dict(AGENT_HOME=str(root), QUOTA_LOGIN_FILE=str(login_file), AGENT_IDENTITY_FILE=str(ident),
+                   AGENT_SUBSCRIPTIONS_FILE=str(subs), QUOTA_NOW=str(T0), AGENT_QUOTA_NO_SCHEDULER='1', CLAUDE_CONFIG_DIR='')
+
+        def sign(org, kind='team'):
+            login_file.write_text(json.dumps({'oauthAccount': {'emailAddress': account.upper(), 'organizationUuid': org,
+                'organizationName': 'Acme ' + kind, 'organizationType': kind, 'seatTier': kind}}))
+
+        def windows(pct, reset):
+            return {'seven_day': dict(pct=pct, resets_at=reset)}
+
+        with patch.dict(os.environ, env):
+            sign(first, 'max')
+            qr.record_reading('', windows(96, first_week), 'old')
+            checkpoint = dict(id='waiting', session='old', runtime='claude', status='pending', machine=qr.machine(),
+                              account=account, organization=first, resets_at=first_week)
+            qr.save_checkpoint(checkpoint)
+            sign(second)
+            qr.record_reading('', windows(1, second_week), 'new')
+            for reverse in (False, True):
+                data = qr.read_json(qr.reading_file(''), {})
+                if reverse:
+                    data['accounts'] = dict(reversed(list(data['accounts'].items())))
+                    qr.write_json(qr.reading_file(''), data)
+                for _ in range(3):
+                    qr.record_reading('', windows(97, first_week), 'old')
+                    check(qr.claude_windows('') == windows(1, second_week), 'the signed-in organization wins every tie and idle write')
+                    check(qr.soft_stop('claude', folder='') is None, 'old organization at 97 never stops team at 1')
+                check(qr.own_windows('') == windows(1, second_week), 'the meter merge owns this organization alone')
+            check(qr.sessions_behind('') == [('old', '')], 'the old chat is behind on a same-address organization switch')
+            moved = qr.follow_login('')
+            check(len(moved) == 1 and moved[0][0]['organization'] == second and moved[0][1] == T0 - qr.GRACE,
+                  'a checkpoint follows the new organization and goes on at once')
+            rows = {r['organization']: r for r in balance.decide()['rows']}
+            check(rows[first]['used'] == 97 and rows[second]['used'] == 1 and rows[first]['away'] and rows[second]['signed_in'],
+                  'balance keeps separate readings and signed-in state for both organizations')
+            import login_ends
+            with patch.object(login_ends.boundaries, 'claude_homes', return_value=[]), \
+                    patch.object(login_ends, 'answer', return_value=dict(loggedIn=True, email=account, orgId=second,
+                         orgName='Acme', subscriptionType='team')):
+                expiry = list(login_ends.claude_logins())[0]
+                check('team' in expiry['what'] and expiry['organization'] == second,
+                      'login expiry rows name the plan without exposing its address')
+            check(balance.meter_read_at(dict(provider='anthropic', account=account, organization=second)) == T0,
+                  'the reading age comes from this organization')
+            qr.record_reading('', windows(96, second_week), 'new', sure=True)
+            check(qr.soft_stop('claude', folder='') is not None, 'team at 96 stops even though another plan exists')
+
+            # Two unlabelled rows are nobody's; a single one keeps its former meaning.
+            legacy = {str(first_week): dict(account=account, windows=windows(96, first_week), read_at=T0)}
+            qr.write_json(qr.reading_file(''), dict(windows=windows(96, first_week), accounts=legacy))
+            check(qr.soft_stop('claude', folder='') is not None, 'one legacy row remains usable')
+            legacy[str(second_week)] = dict(account=account, windows=windows(1, second_week), read_at=T0)
+            qr.write_json(qr.reading_file(''), dict(windows=windows(96, first_week), accounts=legacy))
+            check(qr.claude_windows('') == {} and qr.soft_stop('claude', folder='') is None,
+                  'two legacy rows cannot manufacture a stop')
+            qr.record_reading('', windows(1, second_week), 'usage', sure=True)
+            check(qr.claude_windows('') == windows(1, second_week), 'one sure read resolves the ambiguity without assigning the old row')
+            saved = qr.read_json(qr.reading_file(''), {})
+            check(not saved['accounts'][str(first_week)].get('organization'), 'a sure read never labels the other legacy row')
+            check(not qr.login_matches({'account': account}, qr.login_key('')), 'unknown organization never verifies a known plan')
+            pinned = {'profiles': {'acme': {'claudeOrganization': second}}}
+            check(qr.profile_login_matches(qr.login_key(''), 'acme', pinned) and
+                  not qr.profile_login_matches(dict(account=account), 'acme', pinned), 'an organization narrows access and never admits an unknown one')
+            with contextlib.redirect_stdout(io.StringIO()):
+                try:
+                    qr.wanted_login(account)
+                except ValueError:
+                    ambiguous = True
+                else:
+                    ambiguous = False
+            check(ambiguous, 'two known organizations require an explicit plan')
+
+            # Exact same reset is supported without replacing another organization's row.
+            qr.write_json(qr.reading_file(''), {})
+            sign(first, 'max')
+            qr.record_reading('', windows(96, first_week), 'old', sure=True)
+            qr.record_reading('', windows(96, first_week), 'old')
+            sign(second)
+            qr.record_reading('', windows(1, first_week), 'usage', sure=True)
+            qr.record_reading('', windows(98, first_week), 'old')
+            check(qr.claude_windows('') == windows(1, first_week) and len(qr.login_rows(qr.read_json(qr.reading_file(''), {}))) == 2,
+                  'even equal reset times keep two organizations apart')
+
+            # One organization keeps the exact status-line text; only stored metadata grows.
+            qr.write_json(qr.reading_file(''), {})
+            subs.write_text(json.dumps({'subscriptions': []}))
+            payload = json.dumps({'session_id': 'single', 'rate_limits': {'seven_day': dict(used_percentage=1, resets_at=first_week)}})
+            out = io.StringIO()
+            with patch.object(qr.sys, 'stdin', io.StringIO(payload)), patch.object(qr, 'rebalance'), contextlib.redirect_stdout(out):
+                qr.cmd_statusline(None)
+            check(out.getvalue() == '7d 1%\n', 'one organization keeps byte-identical status-line output')
+
+
+def test_a_stated_week_identifies_one_unknown_organization_row():
+    """A subscription's own reset can disambiguate legacy rows without attributing them to the signed-in login."""
+    from unittest.mock import patch
+    import quota_resume as qr
+    address, week = 'you@acme.example', T0 + 86400
+    key = dict(account=address, organization='0000-a')
+    win = lambda pct, at: {'seven_day': dict(pct=pct, resets_at=at)}
+    row = lambda pct, at, **more: dict(account=address, windows=win(pct, at), read_at=T0, **more)
+    accounts = {str(week): row(96, week), str(week + 86400): row(1, week + 86400)}
+    with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, AGENT_HOME=temp, QUOTA_NOW=str(T0)), \
+            patch.object(qr, 'read_json', side_effect=lambda path, default=None: dict(accounts=accounts)):
+        check(qr.claude_account_windows(week, address=address) == win(96, week) and
+              qr.claude_account_windows(week + 86400, address=address) == win(1, week + 86400),
+              'each stated reset selects its one legacy row despite a shared address')
+        check(qr.signed_in_windows(dict(accounts=accounts), address, key) == {},
+              'the signed-in login still has no number when two unknown rows share its address')
+        check(qr.claude_account_windows(None, address=address) == {} and
+              qr.claude_account_windows(week + 43200, address=address) == {},
+              'without a stated reset or with no matching reset the ambiguous rows stay unknown')
+        accounts[str(week + 300)] = row(40, week + 300)
+        check(qr.claude_account_windows(week, address=address) == {},
+              'two legacy rows in tolerance remain ambiguous even when one is nearer')
+        accounts.pop(str(week + 300))
+        accounts[str(week)]['organization'] = '0000-b'
+        check(qr.claude_account_windows(week) == win(96, week),
+              'a subscription with only a billing label can read its unique stated week when the row knows an organization')
+        check(qr.claude_account_windows(week, address=address, organization='0000-a') == {},
+              'a stated reset never borrows a known different organization')
+        accounts[str(week)]['account'] = 'other@acme.example'
+        accounts[str(week)].pop('organization')
+        accounts[str(week + 2 * 86400)] = row(20, week + 2 * 86400)
+        check(qr.claude_account_windows(week, address=address) == {},
+              'a stated reset never borrows another address')
+    check(qr.signed_in_windows(dict(windows=win(99, week)), address, key) == win(99, week),
+          'a legacy file holding only windows keeps its previous reading')
+
+
+def test_nearby_reset_rows_follow_the_active_login_for_an_unbound_chat():
+    from unittest.mock import patch
+    import quota_resume as qr
+    with tempfile.TemporaryDirectory() as temp:
+        root, week, address = Path(temp), T0 + 86400, 'you@acme.example'
+        login_file = root / 'login.json'
+        env = dict(AGENT_HOME=temp, QUOTA_LOGIN_FILE=str(login_file), QUOTA_NOW=str(T0), CLAUDE_CONFIG_DIR='',
+                   AGENT_IDENTITY_FILE=str(root / 'none.json'), AGENT_SUBSCRIPTIONS_FILE=str(root / 'none.json'))
+        def sign(org):
+            login_file.write_text(json.dumps({'oauthAccount': dict(emailAddress=address, organizationUuid=org)}))
+        def win(pct, reset):
+            return {'seven_day': dict(pct=pct, resets_at=reset)}
+        a, b = str(week), str(week + 60)
+        with patch.dict(os.environ, env), patch.object(qr, 'threshold', return_value=95):
+            sign('0000-b')
+            qr.write_json(qr.reading_file(''), dict(accounts={
+                a: dict(account=address, organization='0000-a', windows=win(10, week), read_at=T0),
+                b: dict(account=address, organization='0000-b', windows=win(1, week + 60), read_at=T0)},
+                sessions={'old': dict(week=a, account=address, organization='0000-a', at=T0)}))
+            qr.record_reading('', win(96, week + 60), 'fresh')
+            check(qr.claude_windows('') == win(96, week + 60) and qr.soft_stop('claude') is not None,
+                  'an unbound chat chooses the active organization among nearby reset rows and stops at 96')
+            qr.record_reading('', win(20, week), 'old')
+            check(qr.claude_windows('') == win(96, week + 60), 'a bound old chat cannot change the active nearby row')
+            sign('0000-a')
+            qr.record_reading('', win(97, week), 'fresh')
+            reading = qr.read_json(qr.reading_file(''), {})
+            check(qr.claude_windows('') == win(97, week) and reading['sessions']['fresh']['organization'] == '0000-a',
+                  'a chat switching back binds to the active candidate instead of its nearby former week')
+            check(reading['accounts'][b]['windows'] == win(96, week + 60), 'switching back leaves the other plan intact')
+
+
+def test_a_usage_command_during_an_organization_switch_is_discarded():
+    from unittest.mock import patch
+    import quota_resume as qr
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        folder = root / 'native-login'
+        folder.mkdir()
+        login_file = folder / '.claude.json'
+        env = dict(AGENT_HOME=temp, QUOTA_NOW=str(T0), CLAUDE_CONFIG_DIR='',
+                   AGENT_IDENTITY_FILE=str(root / 'none.json'), AGENT_SUBSCRIPTIONS_FILE=str(root / 'none.json'))
+        windows = {'seven_day': dict(pct=1, resets_at=T0 + 86400)}
+        def sign(org):
+            login_file.write_text(json.dumps({'oauthAccount': dict(emailAddress='you@acme.example', organizationUuid=org)}))
+        with patch.dict(os.environ, env):
+            for source, destination in (('0000-a', '0000-b'), ('0000-b', '0000-a')):
+                sign(source)
+                def command(argv, **kwargs):
+                    sign(destination)
+                    return subprocess.CompletedProcess(argv, 0, json.dumps(dict(result='usage fixture', num_turns=0, total_cost_usd=0)))
+                with patch.object(qr.subprocess, 'run', side_effect=command), patch.object(qr, 'record_reading') as save, \
+                        patch.object(qr, 'parse_usage_text', return_value=windows) as parse:
+                    check(qr.read_claude_meter(str(folder)) == {}, 'a login switch during usage discards the result in either direction')
+                    check(not save.called and not parse.called and not qr.reading_file(str(folder)).exists(),
+                          'a discarded usage result writes no reading and assigns no row')
+            with patch.object(qr.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0,
+                    json.dumps(dict(result='usage fixture', num_turns=0, total_cost_usd=0)))), \
+                    patch.object(qr, 'parse_usage_text', return_value=windows), patch.object(qr, 'unread_limits', return_value=[]), \
+                    patch.object(qr, 'record_reading') as save:
+                check(qr.read_claude_meter(str(folder)) == windows and save.called, 'a stable login still accepts its sure reading')
+
+            # the login changes after the last look at it: the number stays with the plan it was read from
+            other = {**dict(five_hour=dict(pct=96, resets_at=T0 + 3600)), 'seven_day': dict(pct=50, resets_at=T0 + 3 * 86400)}
+            sign('0000-b')
+            qr.record_reading(str(folder), other, 'other', sure=True)
+            sign('0000-a')
+
+            def parse(_text):
+                sign('0000-b')
+                return windows
+            with patch.object(qr.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0,
+                    json.dumps(dict(result='usage fixture', num_turns=0, total_cost_usd=0)))), \
+                    patch.object(qr, 'parse_usage_text', side_effect=parse), patch.object(qr, 'unread_limits', return_value=[]):
+                qr.read_claude_meter(str(folder))
+            rows = {r.get('organization'): r['windows'] for r in qr.read_json(qr.reading_file(str(folder)), {})['accounts'].values()}
+            check(rows == {'0000-a': windows, '0000-b': other} and qr.claude_windows(str(folder)) == other,
+                  'a login that changes while the answer is read never takes that number, nor lends its own five hours')
+
+
+def test_missing_and_empty_organization_fields_give_identical_answers():
+    import copy
+    from unittest.mock import patch
+    import quota_resume as qr
+    with tempfile.TemporaryDirectory() as temp:
+        root, week, address = Path(temp), T0 + 86400, 'you@acme.example'
+        key = dict(account=address, organization='0000-b')
+        env = dict(AGENT_HOME=temp, QUOTA_NOW=str(T0), AGENT_IDENTITY_FILE=str(root / 'none.json'),
+                   AGENT_SUBSCRIPTIONS_FILE=str(root / 'none.json'))
+        with patch.dict(os.environ, env), patch.object(qr, 'login_key', return_value=key), patch.object(qr, 'threshold', return_value=95):
+            for count in (1, 2):
+                rows = {str(week + i * 86400): dict(account=address, read_at=T0,
+                        windows={'seven_day': dict(pct=96 - i, resets_at=week + i * 86400)}) for i in range(count)}
+                results = []
+                for explicit in (False, True):
+                    data = dict(accounts=copy.deepcopy(rows))
+                    if explicit:
+                        for row in data['accounts'].values():
+                            row['organization'] = ''
+                    qr.write_json(qr.reading_file(''), data)
+                    before = qr.reading_file('').read_bytes()
+                    results.append((qr.claude_windows(''), qr.claude_account_windows(week, address=address),
+                                    qr.own_windows(''), qr.soft_stop('claude')))
+                    check(qr.reading_file('').read_bytes() == before, 'legacy fields are read without a rewrite')
+                check(results[0] == results[1], 'missing and empty organizations give the same answers with one or two rows')
+
+
+def test_meter_gap_uses_the_delivered_windows_and_skips_a_new_week():
+    from unittest.mock import patch
+    import quota_resume as qr
+    key, week = dict(account='you@acme.example', organization='0000-b'), T0 + 86400
+    def win(pct, reset=week):
+        return {'seven_day': dict(pct=pct, resets_at=reset)}
+    seen = []
+    with patch.object(qr, 'now', return_value=T0), patch.object(qr, 'login_key', return_value=key), \
+            patch.object(qr, 'log_login', side_effect=lambda kind, **fields: seen.append((kind, fields))):
+        qr.note_meter_gap(dict(windows=win(96), read_at=T0 - 30), qr.login_key(''), win(1))
+        check(seen[-1][1]['gap'] == 95 and seen[-1][1]['wrong_plan'] == 1,
+              'the legacy windows-only number readers received is compared using the file reading time')
+        for reset in (T0 - 1, T0, T0 + 120):
+            before = len(seen)
+            qr.note_meter_gap(dict(windows=win(96, reset), read_at=T0), qr.login_key(''), win(1))
+            check(len(seen) == before, 'an ended week or one ending within 120 seconds creates no wrong-plan observation')
+        own = dict(**key, windows=win(3), read_at=T0 - 30)
+        data = dict(windows=win(96), read_at=T0 - 7200, accounts={str(week): own})
+        qr.note_meter_gap(data, qr.login_key(''), win(1))
+        check(seen[-1][1]['gap'] == 2, 'the selected row supplies both the actual delivered number and its own reading time')
+        own['read_at'] = T0 - 3601
+        data['read_at'] = T0
+        before = len(seen)
+        qr.note_meter_gap(data, qr.login_key(''), win(1))
+        check(len(seen) == before, 'a fresh file cannot make an old selected row recent')
+
+
+def test_a_locked_meter_journal_never_delays_saving_the_reading():
+    import fcntl
+    import time
+    from unittest.mock import patch
+    import orchestrator_log
+    import quota_resume as qr
+    with tempfile.TemporaryDirectory() as temp:
+        root, week = Path(temp), T0 + 86400
+        journal = root / 'journal.jsonl'
+        key = dict(account='you@acme.example', organization='0000-b')
+        env = dict(AGENT_HOME=temp, QUOTA_NOW=str(T0), AGENT_ORCHESTRATOR_LOG=str(journal))
+        windows = {'seven_day': dict(pct=1, resets_at=week)}
+        real_append, attempted = orchestrator_log._append, []
+        def append(rows, path):
+            attempted.append(True)
+            check(qr.read_json(qr.reading_file(''), {})['windows'] == windows, 'the meter is already saved before its journal append')
+            check(orchestrator_log.LOCK_WAIT is not None and orchestrator_log.LOCK_WAIT <= 0.3, 'the journal append always has a bounded lock wait')
+            real_append(rows, path)
+        with patch.dict(os.environ, env), patch.object(qr, 'login_key', return_value=key), \
+                patch.object(orchestrator_log, 'LOCK_WAIT', None), patch.object(orchestrator_log, '_append', side_effect=append):
+            qr.write_json(qr.reading_file(''), dict(windows={'seven_day': dict(pct=96, resets_at=week)}, read_at=T0 - 1))
+            with journal.open('ab') as held:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                began = time.monotonic()
+                changed = qr.record_reading('', windows, 'usage-command', sure=True)
+                elapsed = time.monotonic() - began
+            check(changed and attempted and elapsed < 1, 'a held journal lock leaves the meter saved and returns in under one second')
+            check(qr.read_json(qr.reading_file(''), {})['windows'] == windows and journal.read_bytes() == b'',
+                  'an unavailable observation never loses the sure reading')
+
+
 def main():
     every_limit_of_an_account()
-    for fn in (test_soft_stop_then_resume_once, test_hard_limit_mid_turn_and_native_continue,
+    for fn in (test_nearby_reset_rows_follow_the_active_login_for_an_unbound_chat,
+               test_a_usage_command_during_an_organization_switch_is_discarded,
+               test_missing_and_empty_organization_fields_give_identical_answers,
+               test_meter_gap_uses_the_delivered_windows_and_skips_a_new_week,
+               test_a_locked_meter_journal_never_delays_saving_the_reading,
+               test_a_stated_week_identifies_one_unknown_organization_row,
+               test_a_sure_reading_says_how_far_the_number_in_use_was_off,
+               test_one_address_two_organizations_never_share_a_meter, test_soft_stop_then_resume_once, test_hard_limit_mid_turn_and_native_continue,
                test_a_live_chat_gets_its_prompt_and_a_lost_one_is_tried_again,
                test_weekly_still_limited_reschedules, test_reset_message_codex_and_no_paid_env, test_pretool_meter_eligibility,
                test_a_codex_run_is_judged_on_the_codex_meter, test_post_only_submits_identity, test_warm_post_avoids_worker_and_drains_once,

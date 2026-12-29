@@ -30,7 +30,17 @@ accepted_logins="$(jq -r '([.workEmail // empty] + (.workClaudeLogins // [])) | 
 # A work repo on another Claude login spends the wrong subscription, and nothing else would say so.
 account_warning=""
 account_file="${CLAUDE_ACCOUNT_FILE:-$HOME/.claude.json}"
-claude_email="$(jq -r '.oauthAccount.emailAddress // ""' "$account_file" 2>/dev/null)"
+if [ -z "${CLAUDE_ACCOUNT_FILE:-}" ] && [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
+  account_file="${CLAUDE_CONFIG_DIR}/.claude.json"
+fi
+CONFIG_BIN="$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)/bin"
+claude_identity="$(QUOTA_LOGIN_FILE="$account_file" /usr/bin/python3 -c 'import sys,json; sys.path.insert(0,sys.argv[1]); import quota_resume as q; key=q.login_key(""); print(json.dumps({"account":key["account"],"plan":q.login_label(key) if q.split_login(key["account"],q.login_folder()) else ""}))' "$CONFIG_BIN" 2>/dev/null)"
+claude_email="$(printf '%s' "$claude_identity" | jq -r '.account // ""')"
+claude_plan="$(printf '%s' "$claude_identity" | jq -r '.plan // ""')"
+plan_note=""
+if [ -n "$claude_plan" ]; then
+  plan_note=" Claude plan here: ${claude_plan}."
+fi
 # The repo's profile and class come from bin/boundaries.py, the one owner of that test (with no `profiles`
 # key a work repo is still the one whose origin contains workOrgMatch). No answer means no warning, as before.
 BOUNDARIES_PY="$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)/bin/boundaries.py"
@@ -47,4 +57,4 @@ if [ -n "$profile_line" ] && [ "$(jq -r '(.profiles // {}) | length' "$ID_FILE" 
   profile_note=" Profile here: $(printf '%s' "$profile_line" | cut -f2) ($(printf '%s' "$profile_line" | cut -f1), ${profile_class} class); use only its connector routes, cloud projects and logins."
 fi
 
-emit "Work/personal boundary (your identity overlay): WORK = ${we:-?}, work Claude logins [${accepted_logins:-?}] (connectors on any of them serve work tasks), cloud projects [${wp:-?}], git-origin match '${wo:-?}'. PERSONAL = ${pe:-?}, cloud project ${pp:-?}. Never cross work and personal resources; the guard enforces it, but keep them apart proactively.${profile_note}${account_warning}"
+emit "Work/personal boundary (your identity overlay): WORK = ${we:-?}, work Claude logins [${accepted_logins:-?}] (connectors on any of them serve work tasks), cloud projects [${wp:-?}], git-origin match '${wo:-?}'. PERSONAL = ${pe:-?}, cloud project ${pp:-?}. Never cross work and personal resources; the guard enforces it, but keep them apart proactively.${profile_note}${account_warning}${plan_note}"

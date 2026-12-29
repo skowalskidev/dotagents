@@ -515,6 +515,15 @@ For a requested fleet login, run `python3 ~/.agents/bin/claude_login.py open --s
 
 After Simon finishes, run `python3 ~/.agents/bin/claude_login.py verify`. Report the machine/account table, reopen only mismatches, and verify again after his input. The flow closes its own verified login spaces and checks native worker screens. The exact four-option account-mismatch picker permits “Copy to TARGET and continue” when both accounts are Simon's recorded logins in one work boundary. Report moved and unconfirmed workers. Leave other choices and permission prompts to Simon. Each key requires a fresh reported native auth picker, unchanged worker identity and foreground, and fresh verification in the worker’s own work profile. Herdr reads, key delivery and space closure are separate operations. An intervening change can race delivery. Creation receipts identify the space, tab and terminal. Changed spaces remain visible for review. An uncertain copy stays pending until confirmed or its original worker is verified finished. The private receipt retains an ended, unconfirmed outcome for later review. Native account verification uses the JSON default of `claude auth status`. [Claude CLI reference](https://code.claude.com/docs/en/cli-reference)
 
+DO add `--organization <id, name, type or tier>` beside `--account` for `open`, `verify`, `switch` or `profile`
+when one address has two known plans. The selector resolves to exactly one organization; an ambiguous address
+alone completes nothing. Verification names each machine's address, organization name and type, and keeps
+the other plan's spaces open. An organization choice in a running chat belongs to the person: the account-copy
+matcher never acts on an organization picker. Login state and optional settings: `references/usage-limits.md`
+§ One address, two plans. TEST: `bin/claude_login.test.py`
+`test_a_same_address_other_organization_is_never_verified_done` and
+`test_an_organization_picker_is_never_an_account_copy_action`.
+
 Herdr CLI calls share `bin/herdr.py`; `machine_allocator.run_hc` retains machine policy and delegates execution to that gateway. Quota resume and session rotation are its first direct callers.
 
 ### Worker role context
