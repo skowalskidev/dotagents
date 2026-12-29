@@ -369,6 +369,9 @@ DO ship ONE side-by-side before/after review video on every PR with a visible ch
 Left is the base build, right the final clean head. Use the same viewport, theme, persona, reset seed,
 inputs and equivalent steps. Record local or preview base builds, never production. List and explain
 new steps or absent base behaviour instead of pretending two different states are equivalent.
+DO delete `node_modules` and `.next` from a copy you made for a capture (base or head, evidence folder too)
+right after its last picture; the pictures and the source stay. TEST: no evidence folder of a finished
+capture holds a `node_modules` (29 Dec 2026: eleven copies took 13 GB and filled a server's disk to 89 %).
 DO order scenarios CHANGED (new/fixed behaviour and acceptance questions), AFFECTED (other flows
 through touched parts), UNCHANGED (representative existing happy paths proving no regression).
 Include each question from the ask and the changed happy paths end to end; name unrun scope explicitly.

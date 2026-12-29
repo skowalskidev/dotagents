@@ -22,6 +22,7 @@ WHY: 25 Dec 2026, 27 of 34 merges had no check on the merged commit: checking an
 decision to leave two rows open stood in a chat alone.
 """
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -519,6 +520,59 @@ def waive(a):
 
 
 # --- a merge on his own order --------------------------------------------------------------------------------------
+def _ledgers(repo, cwd):
+    """(roots, folders): the ledgers whose words of his speak for a merge run in `cwd`, and the checkouts they were typed in."""
+    import decision_ledger
+    import obligations
+    followed = [d["root"] for d in obligations.product_inventories(path().parent) if d["repo"].casefold() == repo.casefold()]
+    folders = [f for f in dict.fromkeys([cwd, *followed]) if f and os.path.isdir(f)]
+    checkouts = list(dict.fromkeys(decision_ledger.checkout_of(f) for f in folders))
+    return list(dict.fromkeys([*(decision_ledger.root_of(f) for f in folders), *checkouts])), checkouts
+
+
+def his_stop(repo, pr, cwd):
+    """Why this merge waits on a hold of his, "" for none: which words, how old, and how it is lifted. It reads the ledgers of
+    the folder and the followed project, asks no model and no network; a passed check does not merge over it. A ledger that
+    is there and cannot be read keeps the merge waiting; a project with no ledger does not."""
+    import decision_ledger
+    try:
+        import obligations
+        roots, folders = _ledgers(repo, cwd)
+        beside = list(dict.fromkeys(decision_ledger.checkout_of(d["root"]) for d in obligations.product_inventories(path().parent)
+                                    if os.path.isdir(d["root"])))  # a hold that links this repository may be typed in any project
+        hold = decision_ledger.his_stop(roots, repo, pr, beside)
+        waiting = "" if hold else next(filter(None, (decision_ledger.stop_waiting(f, pr, repo) for f in folders)), "")
+    except (Exception, SystemExit) as failed:  # "no hold" and "nobody could read his holds" are not the same answer
+        return f"his holds could not be read, run it again ({type(failed).__name__})"
+    if waiting:
+        return f'he said "{waiting}" just now. His "go" or "merge it" in that chat lifts it'
+    if not hold:
+        return ""
+    with contextlib.suppress(Exception):  # read in real use: which kind of hold refuses
+        import orchestrator_log
+        orchestrator_log.signal("hold-refused-merge", every=int(bool(hold.get("every"))), unproven=int(bool(hold.get("unproven"))))
+    at, clock = decision_ledger._instant(str(hold.get("ts") or "")), decision_ledger._instant(decision_ledger.now())
+    seconds = (clock - at).total_seconds() if at and clock else 0
+    age = (f"{int(seconds // 86400)} days ago" if seconds >= 172800 else f"{int(seconds // 3600)} h ago" if seconds >= 3600
+           else "under an hour ago")
+    words = " ".join(str(hold.get("quote") or "").split())[:120]
+    over = ", which holds every merge here" if hold.get("every") else ""
+    again = f'a new "merge #{pr or "N"}" of his'
+    lift = (f'His "go" or "merge it" in the chat where he said it lifts it, and so does {again}' if hold.get("stop")
+            else f"It is lifted by {again}")
+    who = "a message not proven his said" if hold.get("unproven") else "he said"
+    return f'{who} "{words}" {age}{over}. {lift}'
+
+
+def old_stops(repo, cwd):
+    """What is told, and not enforced, about older stops of every merge, "" for nothing."""
+    import decision_ledger
+    try:
+        return "; ".join(filter(None, map(decision_ledger.old_stops, _ledgers(repo, cwd)[0])))
+    except (Exception, SystemExit):
+        return ""
+
+
 def his_order(repo, pr, head, folders, passed=False):
     """His signed merge order that names this pull request of this repository: its id, what it still waits for ("" when it counts now)
     and the words that may name a condition nobody wrote down. id "" without one. Read in the ledger of the folder and of every

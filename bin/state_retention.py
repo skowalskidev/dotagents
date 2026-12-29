@@ -334,7 +334,7 @@ def _split_decisions(lines, state):
             gone.append(line)
             continue
         recent = t - _stamp(str(e.get("ts", ""))) < DAY
-        if (recent or e.get("id") in keep_ids or e.get("t") in ("standing", "standing-end")
+        if (recent or e.get("id") in keep_ids or e.get("t") in ("standing", "standing-end", "lift")  # a lift with its hold
                 or (e.get("t") in ("queued", "executed", "ejected") and str(e.get("pr", "")) in kept_prs)):
             out.append(line)
         else:

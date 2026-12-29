@@ -51,6 +51,7 @@ LIMIT, LAST = 10, 12  # seconds: all reads outside this program together, and th
 MAYBE = re.compile(r"\bmerges?\b|(?:enqueue|merge)PullRequest|enablePullRequestAutoMerge|graphql")
 API_MERGE = re.compile(r"(?:^|/)repos/(.+?)/pulls/([^/\s]+)/merge/?$")
 API_BRANCH = re.compile(r"(?:^|/)repos/(.+?)/merges/?$")
+OWN_REPO = re.compile(r"\{owner\}|:owner\b")  # gh writes the folder's own repository there
 UNKNOWN = re.compile(r"[$`\x00]|\{\}")  # what only the shell fills in: a variable, a substitution, xargs' {}
 GRAPHQL_MERGE = re.compile(r"\b(?:enqueuePullRequest|mergePullRequest|enablePullRequestAutoMerge)\b")
 PULL_URL = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
@@ -147,11 +148,11 @@ def api_merge(words, cwd, command):
     for word in words[1:]:
         hit = API_MERGE.search(word)
         if hit and re.search(r"(?:^|\s)(?:-X\s*|--method[ =]|--request[ =])[\"']?PUT\b", text, re.I):
-            return {"pr": hit[2], "repo": "" if "{owner}" in hit[1] else hit[1], "head": head}
+            return {"pr": hit[2], "repo": "" if OWN_REPO.search(hit[1]) else hit[1], "head": head}
         hit = API_BRANCH.search(word)
         base = re.search(r"\bbase[\"']?\s*[=:]\s*[\"']?([\w./-]+)", text)
         if hit and (not base or base[1] in ("main", "master")):  # into another branch it only brings that one up to date
-            return {"pr": "", "repo": "" if "{owner}" in hit[1] else hit[1], "head": head}
+            return {"pr": "", "repo": "" if OWN_REPO.search(hit[1]) else hit[1], "head": head}
     return None
 
 
@@ -254,6 +255,10 @@ def named(merge, found, broken):
     if not merge.get("any") and (UNKNOWN.search(repo) or not repo and not here):
         return write_out
     mine = merge_record.about(found, repo, pr, head) if head else []
+    number = pr or next((str(r["pr"]) for r in mine if r.get("pr")), "")
+    # a GraphQL merge names a commit and no repository: the record of that commit does
+    if said := merge_record.his_stop(repo or next((r["repo"] for r in mine if r.get("repo")), ""), number, merge["cwd"]):
+        return f"#{number or '?'}: {said}"
     if not merge.get("any") and not broken and not mine and not any((r.get("repo") or "").casefold() == repo.casefold() for r in found):
         import obligations
         if not repo or not any(d["repo"].casefold() == repo.casefold() for d in obligations.product_inventories(merge_record.path().parent)):
@@ -374,6 +379,9 @@ def held(command, cwd, notes=None, said=None, early=lambda: None):
               "Noted; the area that runs the checks finishes them after the merge" for c in carried_on]
     if said is not None and (why or not asked_it):  # its seconds are not to turn a hold for want of time into a pass: what runs out of time below holds
         said[:] = [why]
+    if not why:
+        notes += list(dict.fromkeys(filter(None, (merge_record.old_stops(one[0], merge["cwd"])
+                                                  for merge, one in zip(todo, asked) if not isinstance(one, str)))))
     for c in carried_on:
         merge_record.leave_note(**c)
     for k in kept:
