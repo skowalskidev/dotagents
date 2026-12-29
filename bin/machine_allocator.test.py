@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """machine_allocator.py: hard filters, busy machines, proportional spread, big-task fallback, learning."""
 import ast
+import hashlib
 import types
 import importlib.util
 import copy
@@ -1740,7 +1741,7 @@ class MeasuredCpuPlacement(unittest.TestCase):
             stack.enter_context(mock.patch.object(work_queue, 'paused', return_value=''))  # his live pause is not the fixture's
             stack.enter_context(mock.patch.object(alloc, 'reserve', side_effect=AssertionError('observation dispatched')))
             checkout = stack.enter_context(mock.patch.object(work_queue, 'checkout_origins', wraps=work_queue.checkout_origins))
-            queued = dict(label='review', cwd=str(dest), project_root=d, agent='claude', boundary='work', state='queued')
+            queued = dict(label='review', cwd=str(dest), project_root=d, agent='claude', agent_why='his words', boundary='work', state='queued')
             active = dict(queued,label='already assigned')
             # Explicitly held head with diverse labels, eligible work after row 128, duplicate and consumed identities.
             pending = [dict(queued,label=f'held {i}',discovery_hold='awaiting current source') for i in range(130)]
@@ -1796,7 +1797,9 @@ class MeasuredCpuPlacement(unittest.TestCase):
                  mock.patch('agent_setup.current_provider', return_value='openai'):
                 self.assertEqual(waits()[0], 1, 'any provider it may use counts')
                 with mock.patch.object(work_queue, 'provider_hold', side_effect=lambda agent: agent != 'claude'):
-                    self.assertEqual(waits(), (1, 'quota: the login it starts on is at its stop'), 'the queue asks no next login, so this one is the cause')
+                    self.assertEqual(waits()[1], 'nothing: it has room and the queue has not started them', 'a login at its stop hands the row to the next')
+                with mock.patch.object(work_queue, 'provider_hold', return_value=True):
+                    self.assertEqual(waits(), (1, 'quota: the login it starts on is at its stop'))
             broken = dict(ready[0], label='broken')
             parked.write_text(json.dumps([broken] + ready[:2]))
             with mock.patch.object(work_queue, 'own_hold', side_effect=lambda r, ts, real=work_queue.own_hold: {}['x'] if r['label'] == 'broken' else real(r, ts)):
@@ -1816,7 +1819,7 @@ class MeasuredCpuPlacement(unittest.TestCase):
             machine.pop('role'), machine.pop('dedicated')
             parked.write_text(whole)
             # A requeued row whose worker ended can name no project: held, it counts as queued and hides nothing else.
-            unplaced = dict(label='ended worker', agent='claude', boundary='work', state='queued', discovery_hold='no done report')
+            unplaced = dict(label='ended worker', agent='claude', agent_why='his words', boundary='work', state='queued', discovery_hold='no done report')
             parked.write_text(json.dumps(ready + [unplaced]))
             readings = sample()
             self.assertEqual((readings['queue']['values']['queued'], readings['balancer/box']['values']['eligible']), (151,150))
@@ -1948,7 +1951,7 @@ class MeasuredCpuPlacement(unittest.TestCase):
             for i in range(137):
                 cwd = root / f"directory {i} '"
                 cwd.mkdir()
-                rows.append(dict(label=f'task {i}', cwd=str(cwd), project_root=d, agent='claude', boundary='work'))
+                rows.append(dict(label=f'task {i}', cwd=str(cwd), project_root=d, agent='claude', agent_why='his words', boundary='work'))
             rows.extend([dict(rows[0],label='missing',cwd=str(root/'absent')),
                          dict(rows[0],label='root fallback',cwd=str(root/'absent'),stalled_followup=True)])
             loads = {'box':dict(IDLE_LINUX,cores=4,cpu_idle_percent=99,active_workers=0,ram_sampled_at=time.time())}
@@ -2019,7 +2022,7 @@ class MeasuredCpuPlacement(unittest.TestCase):
             log.unlink()
             gate.unlink()
             env['FIXTURE_SLOW'] = '001'
-            rows = [dict(label=Path(path).name, cwd=path, project_root=d, boundary='work', agent='claude')
+            rows = [dict(label=Path(path).name, cwd=path, project_root=d, boundary='work', agent='claude', agent_why='his words')
                     for path in paths]
             loads = {'box':dict(IDLE_LINUX,cores=4,cpu_idle_percent=99,active_workers=0,ram_sampled_at=time.time())}
             run = subprocess.run
@@ -2138,7 +2141,7 @@ class MeasuredCpuPlacement(unittest.TestCase):
     def test_unpinned_queue_prioritizes_fastest_window_then_slow_background(self):
         fleet=self.fleet();loads=self.loads()
         for load in loads.values(): load.update(cpu_idle_percent=95,load_per_core=.02,mem_available_gib=13)
-        rows=[dict(agent='claude',boundary='work',label='bulk',state='queued',priority='low',at=1,machine=None),dict(agent='claude',boundary='work',label='P1',state='queued',priority='high',at=2,machine=None)]
+        rows=[dict(agent='claude',agent_why='his words',boundary='work',label='bulk',state='queued',priority='low',at=1,machine=None),dict(agent='claude',agent_why='his words',boundary='work',label='P1',state='queued',priority='high',at=2,machine=None)]
         window={m['name']:dict(free_since=1000,last=1100) for m in fleet}
         picks,_,_=alloc.fill_decision(fleet,loads,rows,[],window,1130)
         self.assertEqual([(p['label'],p['to']) for p in picks],[('P1','box'),('bulk','slow-laptop')])
@@ -3523,6 +3526,15 @@ class FillFreeCapacity(unittest.TestCase):
                 _, _, window = self.decide(self.FREE_BOX, parked, {}, 1000)
                 self.assertEqual(self.decide(self.FREE_BOX, parked, window, 1130)[0], [])
 
+    def test_a_new_row_without_a_provider_is_filled_as_the_first_of_the_balance(self):
+        row = self.row('fresh', 'high')
+        del row['agent']
+        row.update(state='queued', worker=None, machine=None)
+        with mock.patch('worker_launch.agent_setup.worker_provider_order', return_value=['anthropic']):
+            _, _, window = self.decide(self.FREE_BOX, [row], {}, 1000)
+            picks, notes, _ = self.decide(self.FREE_BOX, [row], window, 1130)
+        self.assertEqual([p['agent'] for p in picks], ['claude'], notes)
+
     def test_legacy_paused_worker_uses_recorded_provider_or_reports_hold(self):
         row = self.row('legacy', 'high')
         del row['agent']
@@ -3653,6 +3665,29 @@ class FillFreeCapacity(unittest.TestCase):
                                  '--agent', 'claude').returncode, 0)
             parked = json.loads((Path(tmp) / 'parked.json').read_text())[0]
             self.assertEqual((parked['boundary'], parked['agent'], parked['cwd']), ('work', 'claude', str(Path(tmp).resolve())))
+            self.assertEqual(parked['agent_why'], 'it continues a session on that provider')
+            env['CLAUDECODE'] = '1'   # a Claude lead parks new work: its own provider is not the row's
+            for flags, label in (((), 'new'), (('--agent', 'claude'), 'wished')):
+                said = run('park', '--label', label, '--state', 'queued', '--boundary', 'work', '--cwd', tmp,
+                           '--brief', 'Provider: claude. Fix the copy.', *flags)
+                self.assertEqual(said.returncode, 0, said.stderr)
+                self.assertIn('not used', said.stderr)
+                new = json.loads((Path(tmp) / 'parked.json').read_text())[-1]
+                self.assertEqual((new.get('agent'), new.get('agent_why')), (None, None), label)
+            run('unpark', '--label', 'new'), run('unpark', '--label', 'wished')
+            # A parked paused worker keeps what its own launch record says, else nothing: never the parking lead's provider.
+            receipts = Path(tmp) / '.agents' / 'state' / 'worker-launches'
+            receipts.mkdir(parents=True)
+            (receipts / (hashlib.sha256(b'box/t63').hexdigest() + '.json')).write_text(json.dumps({'address': 'box/t63', 'provider': 'openai'}))
+            for worker, want in (('box/t63', 'codex'), ('box/t64', None)):   # none on file: refused, nothing waits for nothing
+                said = subprocess.run([sys.executable, str(SOURCE), 'park', '--label', 'mine', '--state', 'paused', '--machine', 'box',
+                                       '--worker', worker, '--boundary', 'work', '--cwd', tmp, '--brief', 'Resume it.'],
+                                      capture_output=True, text=True, env=dict(env, HOME=tmp))
+                self.assertEqual(said.returncode == 0, want is not None, said.stderr)
+                self.assertEqual([r.get('agent') for r in json.loads((Path(tmp) / 'parked.json').read_text()) if r.get('worker') == worker],
+                                 [want] if want else [], said.stderr)
+                self.assertEqual('give --agent' in said.stderr, want is None, said.stderr)
+            run('unpark', '--label', 'mine')
             first = run('fill')
             self.assertEqual(first.returncode, 1, first.stdout + first.stderr)
             window = Path(tmp) / 'fill-window.json'
@@ -3695,8 +3730,8 @@ class OnePriorityModel(unittest.TestCase):
 
     def test_live_resumes_before_high_in_fill(self):
         free = dict(self.BOX_IDLE, load_per_core=0.36, cpu_idle_percent=67, swap_io_mib_s=0.0)
-        parked = [{'label': 'p0', 'agent':'claude', 'boundary':'work', 'priority': 'high', 'state': 'queued', 'machine': None, 'at': 1},
-                  {'label': 'walk fix', 'agent':'claude', 'boundary':'work', 'priority': 'live', 'state': 'queued', 'machine': None, 'at': 2}]
+        parked = [{'label': 'p0', 'agent':'claude', 'agent_why':'his words', 'boundary':'work', 'priority': 'high', 'state': 'queued', 'machine': None, 'at': 1},
+                  {'label': 'walk fix', 'agent':'claude', 'agent_why':'his words', 'boundary':'work', 'priority': 'live', 'state': 'queued', 'machine': None, 'at': 2}]
         loads = lambda: {'mac': dict(self.MAC_TAPPED), 'box': dict(free)}  # noqa: E731
         _, _, window = alloc.fill_decision([MAC, LINUX], loads(), parked, [], {}, 1000)
         picks, _, _ = alloc.fill_decision([MAC, LINUX], loads(), parked, [], window, 1130)
@@ -3926,6 +3961,72 @@ class PriorityHeavyHolds(unittest.TestCase):
                 alloc.first_step_file().write_text(json.dumps(dict(pr='777', pid=os.getpid(), at=1)))
                 self.assertIsNone(why('normal'), 'the item before it still held the machine')
 
+    def test_a_step_started_from_the_main_checkout_is_still_the_items(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder, hold = self.first(tmp)
+            tree, other = Path(tmp) / 'tree', Path(tmp) / 'other'
+            for argv in (['checkout', '-q', '-b', 'main'], ['worktree', 'add', '-q', str(tree), 'page-test'],
+                         ['worktree', 'add', '-q', '-b', 'second', str(other)]):
+                subprocess.run(['git', '-C', str(folder), *argv], check=True, capture_output=True)
+            for script in (tree / 'walk.py', folder / 'walk.py', Path(tmp) / 'walk.py'):
+                script.write_text('')
+            hold['first'] = [dict(self.ITEMS[0], workers=['box/t7', 'builder-a']),
+                             dict(self.ITEMS[1], branch='second', workers=['box/t9'])]
+            place = lambda command=(), who=(), cwd=folder: alloc.item_place(hold, str(cwd), command=command, who=who)[0]
+            for command in (['python3', str(tree / 'walk.py')], ['bash', '-c', 'cd %s && python3 walk.py' % tree],
+                            ['git', '-C', str(tree), 'status'], ['python3', '../tree/walk.py'], ['npm', '--prefix=%s' % tree, 'test']):
+                self.assertEqual(place(command), 0, command)
+            elsewhere = ['python3', str(Path(tmp) / 'walk.py')]
+            self.assertEqual(place(elsewhere, ('t7', None)), 0, 'its own worker with a script elsewhere')
+            self.assertEqual(place(elsewhere, (None, 'builder-a')), 0)
+            for command in (elsewhere, ['python3', str(folder / 'walk.py')], ['sh', '-c', 'echo "--here the film of #501"'],
+                            ['python3', str(tree / 'no-such.py')]):
+                self.assertIsNone(place(command, ('t8', 'another')), command)
+            self.assertEqual(place(['python3', str(tree / 'walk.py')], ('t7', None), cwd=other), 1, 'the folder it starts in no longer decides')
+            self.assertEqual(alloc.step_priority('low', hold, str(folder), None, {}, ['python3', str(tree / 'walk.py')]),
+                             ('live', 'first item #501'))
+            # A worktree on another branch is other work, even for the item's worker or with a path into the item's checkout.
+            unlisted, loose = Path(tmp) / 'unlisted', Path(tmp) / 'loose'
+            for argv in (['worktree', 'add', '-q', '-b', 'third', str(unlisted)], ['worktree', 'add', '-q', '--detach', str(loose)]):
+                subprocess.run(['git', '-C', str(folder), *argv], check=True, capture_output=True)
+            (unlisted / 'sub').mkdir()
+            for start in (unlisted, unlisted / 'sub'):
+                self.assertIsNone(place(elsewhere, ('t7', 'builder-a'), cwd=start), 'its worker in an unlisted worktree took place 0')
+                self.assertIsNone(place(['python3', str(tree / 'walk.py')], cwd=start), 'a path alone took place 0 from an unlisted worktree')
+            self.assertEqual(place(elsewhere, ('t7', None), cwd=loose), 0, 'a detached checkout no longer falls through')
+            with alloc.first_step(str(folder), hold, who=('t7', None)) as got:
+                self.assertEqual(got, 0)
+                self.assertIn('#501 goes first', alloc.hold_reason(hold, 'normal', time.time(), (0, 0, 0), 4))
+
+    def test_the_hold_names_each_machines_workers_of_an_item(self):
+        box = dict(LINUX, name='box')
+        workers = [dict(worker='builder-a', machine='box', cwd='/w/x', label='merge #501')]
+        rows = [dict(worker='box/t7', machine='box', label='finish #501'), dict(worker='t3', machine='mac', label='other'),
+                dict(label='queued #501'),
+                dict(worker='box/t2', label='finish #501', state='waiting-human'), dict(worker='box/t4', label='#501', state='done')]
+        terms = [dict(state='live', address='box/t8', name='builder-a'),
+                 dict(state='live', address='box/t9', name='x', labels={'queue.pr': '502'}),
+                 dict(state='exited', address='box/t6', name='finish-501'),
+                 dict(state='live', address='box/t5', name='xx-501-login')]
+        plans = alloc.with_first([MAC, box], {'mac': None, 'box': None}, self.ITEMS, 1000, workers, rows, terms)
+        self.assertEqual([x.get('workers') for x in plans['box']['first']], [['box/t7', 'box/t8', 'builder-a'], ['box/t9']])
+        self.assertEqual([x.get('workers') for x in plans['mac']['first']], [None, None], "another machine's terminal number counted here")
+        self.assertEqual(plans['box']['first_from'], 'mac')
+
+    def test_the_first_items_step_is_known_alive_by_its_lock_not_by_its_pid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder, hold = self.first(tmp)
+            why = lambda later=0: alloc.hold_reason(hold, 'normal', time.time() + later, (0, 0, 0), 4)
+            with alloc.first_step(str(folder), hold):
+                mark = json.loads(alloc.first_step_file().read_text())
+                alloc.first_step_file().write_text(json.dumps(dict(mark, pid=999999999)))  # a sandbox's pid, as the host reads it
+                self.assertIn('#501 goes first', why())
+                with alloc.first_step(str(folder), hold):
+                    pass
+                self.assertIn('#501 goes first', why(alloc.FIRST_GAP_S + 1), 'one step ended and the running one was forgotten')
+            alloc.first_step_file().write_text(json.dumps(dict(pr='501', pid=os.getpid(), at=1)))
+            self.assertIsNone(why(), 'a dead step whose number names a stranger here still held the machine')
+
     def test_the_first_item_is_known_by_its_branch_head_or_folder(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder, hold = self.first(tmp)
@@ -3942,7 +4043,9 @@ class PriorityHeavyHolds(unittest.TestCase):
     def test_no_second_heavy_step_where_its_worker_computes(self):
         worker = lambda **k: dict(dict(worker='box/t1', machine='box', cwd='/w/other', label='x', priority='normal'), **k)
         for w, homes in ((worker(cwd='/w/app-501'), {'box'}), (worker(label='finish #501'), {'box'}), (worker(cwd='/w/page-test'), {'box'}),
-                         (worker(cwd='/w/app-5012'), set()), (worker(cwd='/w/501/app'), set()), (worker(), set())):
+                         (worker(cwd='/w/app-5012'), set()), (worker(cwd='/w/501/app'), set()), (worker(), set()),
+                         (worker(label='pr-501-shots'), {'box'}), (worker(label='fix-501'), {'box'}), (worker(label='x', pr=501), {'box'}),
+                         (worker(label='xx-501-login'), set()), (worker(label='wait 501 s'), set())):
             self.assertEqual(alloc.lives_on(self.ITEMS[0], [w]), homes, w)
         now, box = time.time(), dict(LINUX, name='box')
         plans = alloc.with_first([MAC, box], {'mac': None, 'box': None}, self.ITEMS, now, [worker(cwd='/w/app-501')])

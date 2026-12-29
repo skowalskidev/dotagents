@@ -498,6 +498,62 @@ def far():
             for name, late in sorted(far_runs().items()) if late is None or late > FAR_LATE_H]
 
 
+STARVED_S = 3 * 3600
+
+
+def balance_here():
+    """This machine's standing worker order, what it read and the workers the balance started, for its own result and for the
+    home machine's look."""
+    import agent_setup
+    import subscription_balance as sb
+    order = agent_setup.worker_provider_order()
+    return {"order": order, "started": sb.started_workers(by_balance=True), "accounts": sb.readable_accounts(),
+            "unread": sb.unread_meters(), "first_since": sb.first_since(order[0]) if order else 0, "open": sb.open_providers()}
+
+
+def waiting_long(first):
+    """Queue rows the first of the order may take that have waited STARVED_S; none while the queue is paused."""
+    import machine_allocator as ma
+    import work_queue
+    import worker_launch
+    if work_queue.paused():
+        return 0
+    kind = worker_launch.AGENT_KIND[first]
+    return sum(ma.startable(row) and row.get("state", "queued") == "queued" and now() - (row.get("asked_at") or row.get("at") or now()) >= STARVED_S
+               and worker_launch.row_pin(row)[0] in (None, kind) for row in ma.read_parked())
+
+
+def balance():
+    """28 Dec 2026: the provider first in the order got no worker all day, and the servers had another order. The launches of every
+    machine stand in its own log, so this reads them where the hourly checks of the other machines already stand."""
+    here = balance_here()
+    order = here["order"]
+    if not order:
+        raise Skip("no standing worker order here")
+    others = {name: last["balance"] for name, (_, last) in sorted(far_reads().items())
+              if isinstance(last.get("balance"), dict) and now() - last.get("at", 0) < STARVED_S}
+    every, found, arrow = [("here", here), *others.items()], [], " > ".join
+    # Machines that read other accounts rightly hold another order.
+    differ = [f"{name} {arrow(got['order'])}" for name, got in others.items()
+              if got.get("order") and got["order"] != order and got.get("accounts") == here.get("accounts")]
+    if differ:
+        found.append(("orders", f"the machines' worker orders differ: here {arrow(order)}, {', '.join(differ)}"))
+    unread = [f"{name} {plan}" for name, got in every for plan in got.get("unread") or []]
+    if unread:
+        found.append(("unread", f"a signed-in subscription's meter was not read for 24 h: {', '.join(unread)}"))
+    counts = {provider: sum(got["started"].get(provider, {}).get("3h", 0) for _, got in every) for provider in here["started"]}
+    first, rest = order[0], sum(n for provider, n in counts.items() if provider != order[0])
+    since = max(got.get("first_since") or 0 for _, got in every if (got.get("order") or [None])[0] == first)
+    # Never red for a first that no machine could start on (away, only assumed, at its stop), nor for one that only just
+    # became first and had no 3 h to get a worker in.
+    takes = any(first in (got.get("open") or []) for _, got in every)
+    if takes and not counts.get(first) and now() - since >= STARVED_S:
+        waiting = waiting_long(first)
+        if rest >= 2 or waiting:
+            found.append(("idle", f"the order says {first} first, but no worker started on it in the last 3 h: {rest} started on another, {waiting} queued rows wait 3 h or more"))
+    return found
+
+
 # What starts a part by itself, nearest first: (when, the files it begins with, the file whose time says when it last ran)
 STARTS = (("in each chat, by a hook", ("settings.json", "contracts/bash_guards.json", "contracts/prompt_hooks.json"), "state/orchestrator-log.jsonl"),
           ("every hour", ("bin/config_checks.py",), "state/checks/last.json"), ("every night", ("bin/nightly_learning.py",), "state/nightly-learning"),
@@ -593,6 +649,7 @@ CHECKS = {
     "roles": ("home", None, roles, ()),
     "starts": ("home", None, unstarted, ()),
     "far": ("home", None, far, ()),
+    "balance": ("home", None, balance, ()),
     "machines": ("home", ["machine_health.py", "status"], fleet, (0,)),
     "landing": ("home", ["config_land_queue.py", "waiting", "--json"], landing, (0,)),
     "database": ("once", ["config_db_setup.py", "check"], database, (0, 1)),
@@ -855,6 +912,8 @@ def run():
             ask_database("do", "turn_end", name=TURN, fence=str(fence), result=told, next_in="55 minutes")
         result = {"at": at, "machine": machine(), "seconds": round(time.time() - at, 1) if not os.environ.get("AGENT_CHECKS_NOW") else 0,
                   "database": base, "checks": {n: after[n] for n in CHECKS}}
+        with contextlib.suppress(Exception):  # the reading is kept without it
+            result["balance"] = balance_here()
         atomic_file.write_text(folder / "last.json", json.dumps(result, indent=1, ensure_ascii=False), mode=0o600)
         if not os.environ.get("AGENT_CHECKS_NOW"):
             with contextlib.suppress(Exception):
@@ -901,7 +960,9 @@ def main(argv=None):
     if a.word == "run":
         import orchestrator_log
         states, piles = [c["state"] for c in result["checks"].values()], ("programs", "test-programs")
+        balanced = result["checks"].get("balance") or {}
         orchestrator_log.signal("config-checks", unknown=states.count("unknown"), read=len(states), late=len((result["checks"].get("far") or {}).get("found") or {}),
+                                **({"starved": len(balanced["found"])} if balanced.get("state") in ("ok", "red") else {}),
                                 **({"piles": sum(len(result["checks"][n]["found"]) for n in piles)} if all(result["checks"][n]["state"] in ("ok", "red") for n in piles) else {}))
     print(json.dumps(result, ensure_ascii=False)) if a.json else show(result)
     return 0

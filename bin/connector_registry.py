@@ -1635,6 +1635,8 @@ def psql_names_loopback(command, rest):
         word = words[i]
         flag, equals, value = word.partition('=')
         i += 1
+        if re.fullmatch(r'-[AXtqbaeEHxwW1ln]+[cfovpUFRP]', word):  # `-Atc`: the last letter takes the next word
+            flag, equals = '-' + word[-1], ''
         text_flag = flag in {'-f', '--file', '-c', '--command', '-o', '--output', '-v', '--set', '--variable',
                              '-p', '--port', '-U', '--username', '-F', '-R', '-P'}
         if text_flag:  # one quoted or plain word that never names the server

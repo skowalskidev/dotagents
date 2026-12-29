@@ -233,13 +233,116 @@ def test_a_profiles_own_login_is_read_apart_and_never_moves_the_worker_order():
               'each login stops at its own floor')
 
 
+def signed_in(tmp, address, second):
+    """A server's view: live windows of the signed-in account, a second account on file that only its stated figure describes."""
+    (tmp / 'login.json').write_text(json.dumps({'oauthAccount': {'emailAddress': address}} if address else {}))
+    data = json.loads((tmp / 'subs.json').read_text())
+    data['subscriptions'][0]['account'] = 'one@example.test'
+    data['subscriptions'].append(dict({'provider': 'anthropic', 'plan': 'second', 'floor_pct_left': 5,
+                                       'weekly_reset': {'weekday': 'Sun', 'time': '18:00', 'tz': 'Asia/Bangkok'},
+                                       'stated': {'used_pct': 80, 'at': NOW - 8 * 86400}}, **second))
+    (tmp / 'subs.json').write_text(json.dumps(data))
+    quota = tmp / 'agents' / 'state' / 'quota'
+    quota.mkdir(parents=True, exist_ok=True)
+    (quota / 'reading.json').write_text(json.dumps({'accounts': {str(NOW + 6 * 86400): {
+        'account': 'one@example.test', 'read_at': NOW, 'windows': {'seven_day': {'pct': 47, 'resets_at': NOW + 6 * 86400}}}}}))
+
+
+def decided(tmp):
+    with patched_login(tmp):
+        return json.loads(run(tmp, 'status', '--json'))
+
+
+def patched_login(tmp):
+    from unittest import mock
+    return mock.patch.dict(os.environ, QUOTA_LOGIN_FILE=str(tmp / 'login.json'))
+
+
+def test_an_account_not_signed_in_here_never_leads_the_order_of_this_machine():
+    # 29 Dec 2026: a second account nobody had signed in to on the servers read 0% used there and put Claude first.
+    for second, address, want, why in (
+            ({'account': 'two@example.test'}, 'one@example.test', ['openai', 'anthropic'], 'signed out account left out'),
+            ({}, 'one@example.test', ['openai', 'anthropic'], 'an assumed use never beats a read one'),
+            ({'account': 'two@example.test'}, '', ['openai', 'anthropic'], 'sign-in unreadable: nothing is emptied'),
+            ({'account': 'two@example.test'}, 'other@example.test', ['openai', 'anthropic'], 'all signed out: kept, but last')):
+        tmp = setup(codex_used=3)
+        signed_in(tmp, address, second)
+        got = decided(tmp)
+        check(got['order'] == want, '%s: %s' % (why, got['order']))
+        away = [r['plan'] for r in got['rows'] if r['away']]
+        check(away == ([] if not (second and address) else ['second'] if address.startswith('one') else ['Max', 'second']),
+              '%s: signed out %s' % (why, away))
+        check(len(got['rows']) == 3, 'every account stays in the list')
+    tmp = setup(codex_used=3)
+    signed_in(tmp, 'one@example.test', {'account': 'two@example.test'})
+    (tmp / 'codex' / 'auth.json').write_text('{}')
+    from unittest import mock
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import subscription_balance as sb
+    env = dict(QUOTA_NOW=str(NOW), TZ='Asia/Bangkok', AGENT_HOME=str(tmp / 'agents'), AGENT_SUBSCRIPTIONS_FILE=str(tmp / 'subs.json'),
+               QUOTA_LOGIN_FILE=str(tmp / 'login.json'), QUOTA_CODEX_SESSIONS=str(tmp / 'codex'), CODEX_HOME=str(tmp / 'codex'))
+    for address, want in (('one@example.test', ['anthropic', 'openai']), ('other@example.test', ['openai'])):
+        (tmp / 'login.json').write_text(json.dumps({'oauthAccount': {'emailAddress': address}}))
+        with mock.patch.dict(os.environ, env):
+            check(sb.open_providers() == want, 'open: signed in, read and under its stop: %s %s' % (address, sb.open_providers()))
+    tmp = setup(codex_used=99)
+    signed_in(tmp, 'other@example.test', {'account': 'two@example.test'})
+    check(decided(tmp)['order'] == ['anthropic'], 'with nothing else left a signed-out account still holds no work')
+
+
+def test_the_alarm_reads_balance_starts_unread_meters_and_since_when_one_is_first():
+    tmp = setup()
+    rows = (('first in the balance: 3% used', 'openai'), ('openai skipped: not signed in', 'anthropic'),
+            ('openai passed over: no room or quota for it now', 'anthropic'), ('his words', 'anthropic'),
+            ('the role needs it', 'anthropic'), ('it continues a session on that provider', 'anthropic'))
+    (tmp / 'log.jsonl').write_text(''.join(json.dumps({'t': 'placement', 'phase': 'started', 'provider': who, 'epoch': NOW - 60,
+                                                       'provider_why': why}) + '\n' for why, who in rows))
+    (tmp / 'login.json').write_text(json.dumps({'oauthAccount': {'emailAddress': 'one@example.test'}}))
+    (tmp / 'codex').mkdir()
+    quota = tmp / 'agents' / 'state' / 'quota'
+    quota.mkdir(parents=True)
+    (quota / 'reading.json').write_text(json.dumps({'read_at': NOW - 3600}))
+    (quota / 'codex-reading.json').write_text(json.dumps({'read_at': NOW - 2 * 86400}))
+    (quota / 'balance-log.jsonl').write_text(''.join(json.dumps({'at': at, 'from': old, 'to': new}) + '\n' for at, old, new in (
+        (100, ['anthropic'], ['openai', 'anthropic']), (200, ['openai', 'anthropic'], ['openai']))))
+    from unittest import mock
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import subscription_balance as sb
+    with mock.patch.dict(os.environ, QUOTA_NOW=str(NOW), TZ='Asia/Bangkok', AGENT_HOME=str(tmp / 'agents'),
+                         AGENT_SUBSCRIPTIONS_FILE=str(tmp / 'subs.json'), QUOTA_LOGIN_FILE=str(tmp / 'login.json'),
+                         QUOTA_CODEX_SESSIONS=str(tmp / 'codex'), CODEX_HOME=str(tmp / 'codex')):
+        got = sb.started_workers(str(tmp / 'log.jsonl'), by_balance=True)
+        check((got['openai']['3h'], got['anthropic']['3h']) == (1, 2), 'only what the balance decided counts: %s' % got)
+        check(sb.unread_meters() == [], 'a meter is read only where one is signed in: %s' % sb.unread_meters())
+        (tmp / 'codex' / 'auth.json').write_text('{}')
+        check(sb.unread_meters() == ['openai Pro'], 'a meter not read for 24 h: %s' % sb.unread_meters())
+        check((sb.first_since('openai'), sb.first_since('anthropic')) == (100, 0), 'first since the change that made it first')
+
+
+def test_status_counts_the_workers_started_from_this_machine():
+    tmp = setup()
+    (tmp / 'log.jsonl').write_text(''.join(json.dumps({'t': 'placement', 'phase': phase, 'provider': who, 'epoch': NOW - hours * 3600}) + '\n'
+                                           for phase, who, hours in (('started', 'anthropic', 1), ('started', 'anthropic', 30),
+                                                                     ('started', 'openai', 5), ('queued', 'openai', 1))))
+    from unittest import mock
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import subscription_balance as sb
+    with mock.patch.dict(os.environ, QUOTA_NOW=str(NOW), TZ='Asia/Bangkok'):
+        got = sb.started_workers(str(tmp / 'log.jsonl'))
+    check(got['anthropic']['3h'] == 1 and got['anthropic']['24h'] == 1 and got['openai']['3h'] == 0 and got['openai']['24h'] == 1,
+          'launches per provider: %s' % got)
+
+
 if __name__ == '__main__':
     for fn in (test_simons_numbers, test_codex_floor_then_reviews_only, test_all_at_floor_then_reset,
                test_sub_needing_simon, test_two_claude_accounts_read_their_own_meter,
                test_a_machine_is_judged_by_its_own_account, test_each_real_run_records_how_often_the_order_changed_in_a_day,
                test_a_profiles_own_login_is_read_apart_and_never_moves_the_worker_order,
                test_a_short_window_never_moves_the_order_and_a_near_tie_stays,
-               test_the_off_switch_stops_the_order_to_move_and_not_the_worker_order):
+               test_the_off_switch_stops_the_order_to_move_and_not_the_worker_order,
+               test_an_account_not_signed_in_here_never_leads_the_order_of_this_machine,
+               test_status_counts_the_workers_started_from_this_machine,
+               test_the_alarm_reads_balance_starts_unread_meters_and_since_when_one_is_first):
         fn()
     print('subscription_balance.test.py: %s' % ('FAIL (%d)' % len(FAILURES) if FAILURES else 'ok'))
     sys.exit(1 if FAILURES else 0)

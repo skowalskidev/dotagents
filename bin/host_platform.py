@@ -12,7 +12,8 @@ is skipped with the reason printed, and an iOS check is handed to a Mac host, ne
 
 Capabilities: macos, ios-simulator (macOS + xcrun simctl), android-emulator (VM-x/AMD-V or /dev/kvm),
 launchd, lockf (/usr/bin/lockf), homebrew, apt, zsh-login (zsh present), taskpolicy, chrome, playwright,
-node-playwright (node plus a globally installed package), uv, chrome-for-testing, headless-browser (any of those three), docker, android-sdk.
+node-playwright (node plus a globally installed package), uv, chrome-for-testing, headless-browser (any of those three), docker, android-sdk,
+herdr (an `hc` on PATH is a link to herdr-core).
 AGENT_HOST_PLATFORM_FIXTURE=<json file> replaces the probe for tests (keys as in --json).
 Cost: file and PATH lookups only, no subprocess, no network.
 
@@ -56,6 +57,7 @@ REASONS = {
     'headless-browser': 'needs a headless browser: Playwright browsers, Chrome for Testing or Chrome',
     'docker': 'needs Docker (local dev stacks)',
     'android-sdk': 'needs the Android SDK (adb on PATH or ANDROID_HOME)',
+    'herdr': 'needs the Herdr CLI (hc)',
 }
 
 HOME = Path.home()
@@ -80,6 +82,13 @@ def _any_child(roots, prefix=''):
     return False
 
 
+def herdr_cli():
+    """Whether an `hc` on PATH is Herdr's, a link to herdr-core: GitHub's Linux runner has another program of that name.
+    Not only the first one: a test run puts a script in front that hands on to the real one."""
+    return any((Path(folder) / 'hc').resolve().name == 'herdr-core' and os.access(Path(folder) / 'hc', os.X_OK)
+               for folder in os.get_exec_path())
+
+
 def tooling():
     """Browser, container and Android tooling present on this host (PATH and file lookups only)."""
     chrome = any(Path(app).exists() for app in CHROME_APPS) or any(
@@ -90,7 +99,7 @@ def tooling():
     node = playwright and node_playwright.installed_globally()
     return {'chrome': chrome, 'playwright': playwright, 'node-playwright': node, 'uv': bool(shutil.which('uv')), 'chrome-for-testing': cft,
             'headless-browser': chrome or playwright or cft, 'docker': bool(shutil.which('docker')),
-            'android-sdk': bool(shutil.which('adb') or os.environ.get('ANDROID_HOME'))}
+            'android-sdk': bool(shutil.which('adb') or os.environ.get('ANDROID_HOME')), 'herdr': herdr_cli()}
 
 
 def _present(path):

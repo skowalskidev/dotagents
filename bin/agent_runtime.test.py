@@ -337,6 +337,9 @@ class RuntimeTests(unittest.TestCase):
         codex = self.fake_cli('codex', f"echo '{codex_line}'\n")
         self.fake_cli('claude', f"echo '{claude_json}'\n")
         env = {'PATH': str(self.base / 'fakebin') + ':/usr/bin:/bin', 'AGENT_CODEX_BIN': str(codex)}
+        own = patch.object(runtime, 'NON_LOGIN_PATH', env['PATH'])  # else this machine's own CLIs decide
+        own.start()
+        self.addCleanup(own.stop)
         return env | (extra or {})
 
     def test_subscription_check_quiet_when_both_signed_in(self):

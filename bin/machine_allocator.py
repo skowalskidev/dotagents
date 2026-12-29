@@ -2651,11 +2651,17 @@ def fill_decision(machines, loads, parked, held, window, now_ts):
         if row.get('state', 'queued') not in FILLABLE:
             continue
         task = dict(row)
-        named = worker_launch.AGENT_KIND.get(worker_launch.named_provider(row.get('brief')))
-        task['agent'] = row.get('agent') or named
+        # A new start is checked as the pick would place it (work_queue.own_hold), the next provider included; a paused
+        # worker only as what it runs on.
+        pinned = worker_launch.row_pin(row)[0]
+        if row.get('state') == 'paused':
+            pinned = pinned or (row.get('worker') and work_queue.session_agent(row['worker']))
+            task['agent'] = pinned
+        else:
+            task['agent'] = work_queue.own_hold(dict(row), now_ts)[2]
         problem = None
-        if not task['agent'] or (named and named != task['agent']):
-            problem = 'provider missing or conflicting'
+        if not task['agent']:
+            problem = 'provider missing: park it again with --agent'
         elif not row.get('boundary'):
             problem = 'project boundary missing'
         elif row.get('state') == 'paused' and row.get('worker') and not row.get('machine'):
@@ -2677,12 +2683,14 @@ def fill_decision(machines, loads, parked, held, window, now_ts):
             elif urgent(row.get('priority')) and priority_busy_reason(machine, loads[name]):
                 excluded[name] = 'priority requires CPU headroom'
         task['_unavailable_checkouts'] = excluded
-        result = queued_placement(task, machines, loads, held)
-        if result['placements']:
-            name = result['placements'][0]['name']
-            used.add(name)
-            picks.append(dict(row, agent=task['agent'], to=name))
-            window.pop(name, None)
+        for agent in [task['agent'], *work_queue.other_agents(pinned, task['agent'])]:
+            result = queued_placement(dict(task, agent=agent), machines, loads, held)
+            if result['placements']:
+                name = result['placements'][0]['name']
+                used.add(name)
+                picks.append(dict(row, agent=agent, to=name))
+                window.pop(name, None)
+                break
     for name in ready:
         if name not in used:
             notes.setdefault(name, 'free, nothing parked for it')
@@ -2829,9 +2837,56 @@ def first_step_file():
     return heavy_hold_file().with_name('first-step.json')
 
 
-def item_place(hold, cwd, now_ts=None):
-    """(place, item) of the listed item this checkout belongs to, by its branch, its head or the number in its folder's name;
-    (None, None) for any other work."""
+SHELL_DIRS = re.compile(r'''(?:^|[;&|(\s])(?:cd|git\s+-C)\s+("[^"]+"|'[^']+'|[^\s;&|)]+)''')
+
+
+def command_paths(command):
+    """The places a step's own words name: every `cd` and `git -C` target, then every argument that is a path."""
+    words = [str(word) for word in command or ()]
+    named = [after for before, after in zip(words, words[1:]) if before in ('cd', '-C')]
+    named += [found.strip('"\'') for word in words for found in SHELL_DIRS.findall(word)]
+    paths = [word.split('=', 1)[-1] if word.startswith('-') else word for word in words]
+    return named + [path for path in paths if '/' in path]
+
+
+def checkouts_of(cwd):
+    """[folder, head, branch] of every checkout of the repository at cwd, from one git call."""
+    try:
+        got = subprocess.run(['git', '-C', cwd, 'worktree', 'list', '--porcelain'], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    found = []
+    for line in got.stdout.splitlines() if got.returncode == 0 else ():
+        key, _, value = line.partition(' ')
+        if key == 'worktree':
+            found.append([os.path.realpath(value), '', ''])
+        elif found and key == 'HEAD':
+            found[-1][1] = value
+        elif found and key == 'branch':
+            found[-1][2] = value.removeprefix('refs/heads/')
+    return found
+
+
+def place_named(items, cwd, command, trees):
+    """(place, item) of the item whose branch or head is checked out where the command's own words point, else (None, None).
+    Only a path that exists counts, in the deepest checkout around it: a number in free text never does."""
+    for path in command_paths(command) if trees else ():
+        full = os.path.realpath(os.path.join(cwd, os.path.expanduser(path)))
+        around = [tree for tree in trees if full == tree[0] or full.startswith(tree[0] + os.sep)]
+        if not around or not os.path.exists(full):
+            continue
+        _, head, branch = max(around, key=lambda tree: len(tree[0]))
+        for place, item in enumerate(items):
+            if branch and branch == item.get('branch') or head and head == item.get('head'):
+                return place, item
+    return None, None
+
+
+def item_place(hold, cwd, now_ts=None, command=(), who=()):
+    """(place, item) of the listed item this step belongs to; (None, None) for any other work. The checkout it starts in
+    decides: its branch, its head or the number in its folder's name; a worktree on another branch is other work, whoever
+    starts it there. Else (the main or a detached checkout) a checkout its command names (place_named), else who starts it: a terminal or --owner in `who` that the hold names as a worker of the item. 29 Dec 2026: the first
+    item's steps started from the main checkout, were never marked first and waited 20 minutes while others passed."""
     items = (hold or {}).get('first') or ()
     if not items or not cwd or (hold.get('first_until') or 0) <= (now_ts or time.time()):
         return None, None
@@ -2845,19 +2900,51 @@ def item_place(hold, cwd, now_ts=None):
         if (branch and branch == item.get('branch') or head and head == item.get('head')
                 or re.search(r'(?<!\d)%s(?!\d)' % re.escape(str(item['pr'])), str(cwd))):
             return place, item
+    trees, here = checkouts_of(str(cwd)), os.path.realpath(str(cwd))
+    linked = [tree for tree in trees[1:] if here == tree[0] or here.startswith(tree[0] + os.sep)]
+    if linked and max(linked, key=lambda tree: len(tree[0]))[2]:
+        return None, None
+    place, item = place_named(items, str(cwd), command, trees)
+    if item:
+        return place, item
+    mine = {_terminal_short(str(name)) for name in who if name}
+    for place, item in enumerate(items):
+        if mine & {_terminal_short(name) for name in item.get('workers') or ()}:
+            return place, item
     return None, None
 
 
+def first_lock_file(pr):
+    return first_step_file().with_name('first-step-%s.lock' % pr)
+
+
+def first_step_lives(pr):
+    """True while a step of this item waits or runs on this machine: it holds a shared lock on the item's lock file, which
+    the kernel frees when the step ends or dies. A pid cannot say that: a sandboxed worker has its own PID namespace
+    (bin/local-capacity.py liveness judges a lease the same way)."""
+    try:
+        with open(first_lock_file(pr)) as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
 @contextmanager
-def first_step(cwd, hold=None):
+def first_step(cwd, hold=None, command=(), who=()):
     """While the first item's heavy step waits or runs here, lower steps on this machine stay out, and for a short while after."""
     hold = read_hold() if hold is None else hold
-    place, item = item_place(hold, cwd)
+    place, item = item_place(hold, cwd, command=command, who=who)
     if place != 0:
         yield place
         return
-    path, mark = first_step_file(), dict(pr=item['pr'], pid=os.getpid(), at=time.time())
+    # pid: only for a waiter that loaded this module before the lock did its work
+    path, mark, lock = first_step_file(), dict(pr=item['pr'], pid=os.getpid(), at=time.time()), None
     try:
+        lock = open(first_lock_file(item['pr']), 'a')
+        fcntl.flock(lock, fcntl.LOCK_SH)  # before the mark: no reader sees a running step unlocked
         _write_rows(path, mark)
     except OSError:
         pass  # a mark is a hint: the step itself goes on
@@ -2868,6 +2955,8 @@ def first_step(cwd, hold=None):
             _write_rows(path, dict(mark, ended=time.time()))
         except OSError:
             pass
+        if lock:
+            lock.close()
 
 
 def first_here(hold, now_ts, gap=None):
@@ -2880,45 +2969,77 @@ def first_here(hold, now_ts, gap=None):
     if home:  # its worker lives here and computes here. A worker that only writes or waits keeps no machine empty: on 28 Dec 2026
         gap = max(gap, HOME_GAP_S)  # a landing check stood still for 12 minutes on an idle server, for an item with no step to run
     try:
-        mark = json.loads(first_step_file().read_text())
-        if str(mark['pr']) != str(items[0]['pr']):
-            return None
-        if mark.get('ended') is None:
-            os.kill(int(mark['pid']), 0)
-        elif now_ts - mark['ended'] >= gap:
-            return None
+        if not first_step_lives(items[0]['pr']):  # else only a step that ended just now holds; a dead one left no end
+            mark = json.loads(first_step_file().read_text())
+            if str(mark['pr']) != str(items[0]['pr']) or mark.get('ended') is None or now_ts - mark['ended'] >= gap:
+                return None
     except (OSError, ValueError, KeyError, TypeError):
         return None
     return '#%s goes first (%s) and %s this machine' % (items[0]['pr'], items[0].get('why') or 'the written order',
                                                        'its worker computes on' if home else 'uses')
 
 
+def names_item(item, row):
+    """Whether a worker, queue row or terminal is about this item: its number in the folder, its own `pr`, a label that
+    names the PR (work_queue.named_prs: #N, pr-N, fix-N and the like; any other number is not one), or its branch as
+    the folder."""
+    import work_queue
+    pr = str(item['pr'])
+    cwd = str(row.get('cwd') or '').rstrip('/')
+    return bool(re.search(r'(?<!\d)%s(?!\d)' % re.escape(pr), os.path.basename(cwd))
+                or pr in (str(row.get('pr') or ''), work_queue.row_pr(row))
+                or pr in work_queue.named_prs(row.get('label'))
+                or item.get('branch') and cwd.endswith('/' + item['branch'].rsplit('/', 1)[-1]))
+
+
 def lives_on(item, workers):
-    """The machines where a worker of this item is at work: its number in the folder or label, or its branch as the folder."""
-    number = re.compile(r'(?<!\d)%s(?!\d)' % re.escape(str(item['pr'])))
-    return {w.get('machine') for w in workers if number.search('%s %s' % (os.path.basename(str(w.get('cwd') or '').rstrip('/')), w.get('label') or ''))
-            or item.get('branch') and str(w.get('cwd') or '').rstrip('/').endswith('/' + item['branch'].rsplit('/', 1)[-1])}
+    """The machines where a worker of this item is at work."""
+    return {w.get('machine') for w in workers if names_item(item, w)}
 
 
-def with_first(machines, plans, items, now_ts, workers=()):
+def item_workers(item, machine, machines, workers, rows=(), terms=()):
+    """The names and addresses of this machine's workers on the item, from the worker list, the queue rows and `hc ls`, so
+    a step that starts outside the item's checkout is still known there as its own (item_place)."""
+    def here(where, address):
+        address = str(address or '')
+        where = address.split('/', 1)[0] if '/' in address else where or 'here'
+        return (machine_alias({'machines': machines}, where) or {}).get('name') == machine['name']
+
+    open_rows = [r for r in rows if r.get('state', 'queued') in FILLABLE + ('running',)]  # a row that waits or ended names no one
+    named = {str(r['worker']) for r in (*workers, *open_rows)
+             if r.get('worker') and names_item(item, r) and here(r.get('machine'), r['worker'])}
+    for t in terms:
+        if (t.get('state') == 'live' and t.get('address') and here(None, t['address'])
+                and (str((t.get('labels') or {}).get('queue.pr') or '') == str(item['pr'])
+                     or t.get('name') in named or names_item(item, {'label': t.get('name')}))):
+            named.add(str(t['address']))
+    return sorted(named)
+
+
+def with_first(machines, plans, items, now_ts, workers=(), rows=(), terms=()):
     """The plans with the first items added on every machine that may be contacted now."""
     if not items:
         return plans
     out, homes = dict(plans), lives_on(items[0], workers)
+    sender = next((m['name'] for m in machines if m.get('local')), None)
     for m in machines:
         if is_ruled_out(m) or quiet_active(m.get('_quiet_order')):
             continue
+        first = []
+        for item in items:
+            named = item_workers(item, m, machines, workers, rows, terms)
+            first.append(dict(item, workers=named) if named else item)
         out[m['name']] = dict(plans.get(m['name']) or {'v': 1, 'machine': m['name'], 'floor': None, 'reason': '', 'since': int(now_ts),
                                                        'until': int(now_ts), 'release': {}, 'workers': []},
-                              first=items, first_until=int(now_ts + FIRST_KEEP_S), home=m['name'] in homes)
+                              first=first, first_until=int(now_ts + FIRST_KEEP_S), home=m['name'] in homes, first_from=sender)
     return out
 
 
-def step_priority(explicit, hold, cwd, terminal, env):
+def step_priority(explicit, hold, cwd, terminal, env, command=(), owner=None):
     """(level, source) of the heavy step about to run: --priority, then AGENT_TASK_PRIORITY, then this worker's
     row in the hold file (by Herdr terminal or checkout path), then AGENT_TASK_LABEL's words, else normal. The first item
     is live whatever its worker says."""
-    place, item = item_place(hold, cwd)
+    place, item = item_place(hold, cwd, command=command, who=(terminal, owner))
     if place == 0:
         return 'live', 'first item #%s' % item['pr']
     if explicit in PRIORITIES:
@@ -3198,11 +3319,12 @@ def offload_line(o):
 
 def run_hold_sync(data, loads, now_ts, dry_run=False, push=push_hold):
     """One hold-sync pass over live loads (already charged with reservations): the lines to print."""
-    workers = read_worker_priorities(now_ts)
-    plans, offloads = hold_plan(data['machines'], loads, workers, _held(now_ts), read_parked(), now_ts)
+    workers, parked = read_worker_priorities(now_ts), read_parked()
+    plans, offloads = hold_plan(data['machines'], loads, workers, _held(now_ts), parked, now_ts)
     try:
         import work_queue
-        plans = with_first(data['machines'], plans, work_queue.first_items(now_ts), now_ts, workers)
+        first = work_queue.first_items(now_ts)
+        plans = with_first(data['machines'], plans, first, now_ts, workers, parked, (list_terminals() or ()) if first else ())
     except Exception as why:  # noqa: BLE001 - an unreadable order never stops the holds by load
         print('first item not read: %s' % type(why).__name__, file=sys.stderr)
     try:
@@ -4345,15 +4467,26 @@ def cmd_park(args):
             boundary = worker_launch.repo_boundary(cwd, None, worker_launch.identity(), subprocess.run, strict=True)
         except ValueError:
             pass  # Retain the job; queue dispatch holds it until its project boundary is known.
-    named = worker_launch.AGENT_KIND.get(worker_launch.named_provider(args.brief))
-    if args.agent and named and args.agent != named:
-        raise SystemExit('--agent conflicts with provider in brief')
-    agent = args.agent or named or worker_launch.AGENT_KIND.get(agent_setup.current_provider(), 'codex')
+    pin = {}
+    if args.state == 'paused' or args.worker:   # it continues a session: that session's provider, never the parking lead's
+        agent = args.agent or (args.worker and work_queue.session_agent(args.worker))
+        if agent:
+            pin = {'agent': agent, 'agent_why': worker_launch.CONTINUES}
+        elif args.state == 'paused':   # no start picks a provider for it, so it would wait for nothing
+            raise SystemExit('park --state paused: give --agent, no record here says what this session runs on')
+    else:   # a new start gets its provider when it starts, unless his words or its role name one now
+        asked = next((p for p, kind in worker_launch.AGENT_KIND.items() if kind == args.agent), None)
+        role = agent_setup.named_role(args.label, args.brief or '', agent_setup.model_policy())
+        providers, why, unused = worker_launch.choose(args.brief, role=role, provider=asked, his_words=args.his_words)
+        if why in (worker_launch.HIS_WORDS, worker_launch.ROLE_NEEDS):
+            pin = {'agent': worker_launch.AGENT_KIND[providers[0]], 'agent_why': why}
+        if unused:
+            print('park: %s; the balance decides when it starts' % unused, file=sys.stderr)
     with work_queue.queue_lock():
         rows = [r for r in read_parked() if r.get('label') != args.label]
         rows.append({'label': args.label, 'state': args.state, 'priority': args.priority, 'machine': args.machine,
                      'worker': args.worker, 'boundary': boundary, 'kind': args.kind, 'at': time.time(),
-                     'agent': agent, 'cwd': cwd, 'brief': args.brief, 'owner': args.owner, 'where': args.where,
+                     **pin, 'cwd': cwd, 'brief': args.brief, 'owner': args.owner, 'where': args.where,
                      **({'size': args.job} if getattr(args, 'job', None) else {})})
         _write_rows(parked_path(), rows)
     print('parked %s (%s, %s) on %s' % (args.label, args.state, args.priority, args.machine or 'any machine'))
@@ -5393,7 +5526,8 @@ def main(argv=None):
     p.add_argument('--owner', help='who owns the deliverable: the hc address of the worker whose follow-up it is')
     p.add_argument('--where', default='any', choices=WHERE,
                    help='mac: iOS/Xcode, phone walks, prod or Stripe-test logins only the Mac holds; any: server-ok')
-    p.add_argument('--agent', choices=('claude', 'codex'), help='provider runtime for this queued job')
+    p.add_argument('--agent', choices=('claude', 'codex'), help="a paused worker's own provider; a new start takes it only with --his-words")
+    p.add_argument('--his-words', default='', help='his own typed words that name the provider of --agent')
     p.add_argument('--cwd', help='project checkout for boundary lookup and eventual launch')
     p.set_defaults(fn=cmd_park)
     p = sub.add_parser('unpark', help='drop a parked task (finished, cancelled or resumed by hand)')

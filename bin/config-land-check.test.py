@@ -2869,8 +2869,16 @@ if '--selection-json' in sys.argv:
 ids = [sys.argv[i + 1] for i, a in enumerate(sys.argv) if a == '--only-id']
 red = 'RED' in open('seed').read()
 for cid in ids:
-    print(('FAIL  ' if cid == 'beta' and red else 'PASS  ') + cid)
+    if cid != 'beta' or not red:
+        print('PASS  ' + cid)
+    else:  # as the real suite says why: under its FAIL line, on stderr
+        why = ['bin/made_up.test.py failed:', *('line %d' % n for n in range(80)), *(['AKIA' + 'QWERTYUIOP' + '234567'] if 'KEY' in open('seed').read() else []), '', '::set-output name=x::y', '##[error]boo' + chr(27), 'SUITE-PART {}']
+        sys.stderr.write('FAIL  beta' + chr(10) + '      what beta holds' + chr(10) + '      -> ' + (chr(10) + ' ' * 9).join(why) + chr(10))
 print('a detail under /made/up/path')
+import os, subprocess  # as the real suite: what each took, in a file in the checkout's Git folder
+where = subprocess.run(['git', 'rev-parse', '--absolute-git-dir'], capture_output=True, text=True).stdout.strip()
+with open(os.path.join(where, 'agent-config-contract-durations.json'), 'w') as took:
+    json.dump({cid: {'alpha': 90, 'beta': 5, 'gamma': 4}[cid] for cid in ids}, took)
 sys.exit(int(red and 'beta' in ids))
 """
 
@@ -2915,15 +2923,17 @@ class GitHubFixture:
 
     def job_logs(self):
         """What the two runners' job logs would hold, made by the runner's own code from the pushed commit."""
-        parts = []
+        parts, said = [], []
         for share in range(2):
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 mod.suite_part(str(self.root), f"{share}/2", self.carrier)
-            parts.append(json.loads(out.getvalue().partition("SUITE-PART ")[2]))
+            *why, verdicts = out.getvalue().splitlines()
+            parts.append(json.loads(verdicts.partition("SUITE-PART ")[2]))
+            said.append(why)
         stamp = "2026-01-01T00:00:00.0000000Z "
-        return ["\ufeff" + stamp + "setting up\n" + stamp + self.printed + "\n" + stamp + "SUITE-PART " + json.dumps(part) + "\n"
-                for part in self.change(parts)]
+        return ["\ufeff" + stamp + "setting up\n" + stamp + self.printed + "\n" + "".join(stamp + line + "\n" for line in said[part["part"]])
+                + stamp + "SUITE-PART " + json.dumps(part) + "\n" for part in self.change(parts)]
 
     def gh(self, root, *args, timeout=60):
         self.calls.append(args)
@@ -2943,6 +2953,8 @@ class GitHubFixture:
         carrier = args[1].partition("head_sha=")[2]
         if carrier in self.left:  # a run a killed lander left behind
             return json.dumps({"workflow_runs": [{"id": 9, "head_sha": carrier, "status": self.left[carrier]}]})
+        if subprocess.run(["git", "-C", str(self.origin), "cat-file", "-e", carrier], capture_output=True).returncode:
+            return json.dumps({"workflow_runs": []})  # a push that never arrived started nothing
         if carrier != self.carrier:
             self.carrier = carrier
             self.message = git(self.origin, "show", "-s", "--format=%B", carrier)
@@ -3002,6 +3014,69 @@ def test_github_without_a_selection_runs_the_whole_catalog_and_one_red_part_is_r
         check("Only:" not in fx.message and fx.pushed() == ["refs/heads/main"], f"{fx.message} {fx.pushed()}")
 
 
+def test_the_next_run_is_split_by_what_each_criterion_took():
+    with github_fixture() as fx:
+        first = fx.run()
+        check(first is not None and "Seconds:" not in fx.message, f"a split with nothing measured: {fx.message} {fx.said}")
+        check(mod.github_seconds(str(fx.root)) == {"alpha": 90, "beta": 5, "gamma": 4}, f"kept: {mod.github_seconds(str(fx.root))}")
+        fx.commit("unit", "two\n", "fix: another commit")
+        second = fx.run()
+        check(second is not None and "Seconds: alpha=90 beta=5 gamma=4" in fx.message, f"carried: {fx.message} {fx.said}")
+        parts = [json.loads(log.split("SUITE-PART ")[1]) for log in fx.logs]
+        check([sorted(p["verdicts"]) for p in parts] == [["alpha"], ["beta", "gamma"]], f"the long one is not alone: {parts}")
+    ids = [f"c{n}" for n in range(20)]
+    took = {cid: 1 + n % 7 for n, cid in enumerate(ids[:-2])} | {"c3": 100}
+    shares = [mod.share_of(ids, took, part, 4) for part in range(4)]
+    check(sorted(sum(shares, [])) == sorted(ids) and shares[0] == ["c3"], f"each exactly once, the longest alone: {shares}")
+    check([mod.share_of(ids, {}, part, 4) for part in range(4)] == [ids[part::4] for part in range(4)], "without numbers: as before")
+    even = [len(mod.share_of(ids, {"c0": 0, "c1": 0}, part, 4)) for part in range(4)]
+    check(even == [5, 5, 5, 5], f"criteria measured as 0 seconds all went to one part: {even}")
+
+
+def test_a_failed_criterion_says_why_and_no_line_of_it_is_a_command():
+    with github_fixture() as fx:
+        fx.commit("seed", "RED\n", "test: red")
+        fx.conclusion = "failure"
+        result, again = fx.run(), fx.run()
+        said = getattr(result, "said", {}).get("beta", [])
+        check(len(said) == 60 and said[0] == "bin/made_up.test.py failed:" and said[1] == "line 24",
+              f"not the first and the last lines: {len(said)} {said[:2]} {fx.said}")
+        check(said[-3:] == ["::set-output name=x::y", "## [error]boo ", "SUITE-PART {}"], f"the end: {said[-3:]}")
+        lines = [line.partition("Z ")[2] for log in fx.logs for line in log.splitlines()]
+        check(all(line.startswith(("SUITE-SAID beta | ", "SUITE-PART {")) or line in ("setting up", "") for line in lines)
+              and not any("##[" in line for line in lines), f"a printed line stands on its own: {lines[-6:]}")
+        run = result and mod.CriterionRun(result, ["alpha", "beta", "gamma"])
+        check(run is not None and not run.difference and run.verdicts["beta"] == "FAIL", "what was said changed the verdicts")
+        check(getattr(again, "said", None) == result.said, f"the kept result lost it: {again}")
+
+
+def test_a_push_that_runs_out_of_time_leaves_no_branch_and_no_logs():
+    real = subprocess.run
+
+    def out_of_time(reaches):
+        def run(cmd, *args, **kw):
+            if "push" in cmd and str(cmd[-1]).partition(":")[0] and ":refs/heads/suite/" in str(cmd[-1]):
+                if reaches:
+                    real(cmd, *args, **kw)
+                raise subprocess.TimeoutExpired(cmd, 120)
+            return real(cmd, *args, **kw)
+        return patch.object(mod.subprocess, "run", run)
+
+    with github_fixture() as fx:
+        fx.states = ["in_progress"]
+        with out_of_time(True):
+            check(fx.run() is None, "a push that ran out of time gave a result")
+        check(fx.pushed() == ["refs/heads/main"], f"its branch is left: {fx.pushed()}")
+        check(fx.called("POST", "/7/cancel") and fx.called("DELETE", "/7/logs"), f"its run kept its logs: {fx.calls[-3:]} {fx.said}")
+    with github_fixture() as fx:  # it never arrived, and another lander's branch of this commit is there
+        other = git(fx.root, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "suite: another lander's")
+        git(fx.root, "push", "-q", "origin", f"{other}:refs/heads/suite/{fx.head()[:12]}")
+        with out_of_time(False):
+            check(fx.run() is None, "a push that never arrived gave a result")
+        check(git(fx.origin, "rev-parse", f"suite/{fx.head()[:12]}") == other, "the other lander's branch moved or went")
+        check("still there" not in fx.said, f"said to delete a branch that is not this lander's: {fx.said}")
+
+
 def test_a_github_run_without_a_whole_result_is_never_a_pass_and_leaves_no_branch():
     def foreign(parts):
         return [dict(parts[0], sha="0" * 40), *parts[1:]]
@@ -3035,6 +3110,24 @@ def test_logs_that_hold_something_private_are_deleted_and_count_as_no_result():
             fx.printed = printed
             check(fx.run() is None, f"{label}: a result came back")
             check(fx.called("DELETE", "/7/logs") and "its logs are deleted" in fx.said, f"{label}: {fx.calls[-3:]} {fx.said}")
+            kept = Path(mod.common_dir(str(fx.root))) / mod.GITHUB_REFUSED
+            check(printed in kept.read_text() and kept.stat().st_mode & 0o777 == 0o600, f"{label}: no private copy to look at")
+
+
+def test_a_failure_that_shows_a_key_hides_it_on_the_runner_and_keeps_the_run():
+    with github_fixture() as fx:
+        fx.commit("seed", "RED KEY\n", "test: red with a key")
+        fx.conclusion = "failure"
+        result = fx.run()
+        said = getattr(result, "said", {}).get("beta", [])
+        check(said.count(mod.HIDDEN) == 1 and "line 79" in said, f"the run was lost, the key shown or the reason hidden with it: {said[-6:]} {fx.said}")
+        check(not any("QWERTYUIOP" in log for log in fx.logs), "the key is in the public log")
+    with patch.dict(os.environ, PATH="/nowhere"):
+        check(mod.looks_like_a_key("plain text"), "without the scanner a text counts as clean")
+    with patch.object(mod, "looks_like_a_key", side_effect=lambda text: "\n" in text), github_fixture() as fx:  # only the lines together are one
+        fx.commit("seed", "RED\n", "test: red")
+        fx.conclusion = "failure"
+        check(getattr(fx.run(), "said", None) == {"beta": [mod.HIDDEN]}, "a key over two lines was printed")
 
 
 def test_a_github_run_that_does_not_start_or_end_is_cancelled_and_its_logs_go():
@@ -3295,7 +3388,9 @@ def test_what_github_skips_runs_on_a_machine_of_ours_or_the_landing_waits():
 
         def remote(root, host, extra, timeout):
             if host == "github":
-                return lines(catalog, *github)
+                got = lines(catalog, *github)
+                got.said = {"beta": [f"why {n}" for n in range(7)]}
+                return got
             asked.append((host, named(extra)))
             return None if there is None else lines(named(extra), *there)
         said, code, waits = io.StringIO(), None, ""
@@ -3318,7 +3413,10 @@ def test_what_github_skips_runs_on_a_machine_of_ours_or_the_landing_waits():
         code, waits, asked, said = run(skipped, here=(["beta"], []), **how)
         check(code is None and "waits: beta" in waits, f"{label}: a skip counted as passed, or the wait names nothing: {code} {waits}")
     code, waits, asked, said = run(([], ["beta"]), here=([], ["beta"]))
-    check(code == 1 and not waits, f"a real failure is a failure: {code} {waits}")
+    check(code == 1 and not waits and "passed here" not in said, f"a real failure is a failure: {code} {waits} {said}")
+    code, waits, asked, said = run(([], ["beta"]))
+    check(code == 0 and "beta passed here, failed on GitHub:" in said and "why 6" in said and "why 2" in said and "why 1" not in said,
+          f"why it failed there is not shown: {code} {said}")
     code, waits, asked, said = run((["alpha"], ["beta"]), here=(["alpha"], ["beta"]), machines=())
     check(code == 1 and not waits, f"a failure beside a skip is reported as the failure: {code} {waits}")
 
@@ -3337,7 +3435,8 @@ def test_a_runner_runs_its_share_of_the_commit_it_was_given():
                 code = mod.suite_part(str(fx.root), share, what)
             return code, json.loads(out.getvalue().partition("SUITE-PART ")[2])
         code, said = part("1/2", carrier())
-        check(code == 0 and said == {"sha": head, "part": 1, "of": 2, "total": 3, "sound": True, "verdicts": {"beta": "PASS"}}, f"{code} {said}")
+        check(code == 0 and said == {"sha": head, "part": 1, "of": 2, "total": 3, "sound": True, "verdicts": {"beta": "PASS"}, "seconds": {"beta": 5}},
+              f"{code} {said}")
         code, said = part("1/2", carrier("gamma"))
         check(code == 0 and said["verdicts"] == {} and said["sound"], f"a share with nothing to run ran something: {said}")
         for bad in (carrier(commit="0" * 40), carrier("no-such-criterion")):
@@ -3370,6 +3469,9 @@ def main():
              test_a_landing_records_its_own_pass, test_an_agent_cannot_land_a_looser_guard_past_the_queue, test_a_branch_checked_before_queuing_is_not_checked_again, test_a_timeout_under_load_retries_once,
              test_load_timeout_criteria_are_retried_alone, test_nested_fail_lines_are_not_criteria_and_empty_retry_cannot_pass, test_a_preland_flake_passes_its_rerun_and_a_real_break_does_not,
              test_a_quick_red_ends_the_check_before_the_long_run, test_a_stacked_unit_is_judged_on_its_own_commits,
+             test_a_failed_criterion_says_why_and_no_line_of_it_is_a_command, test_the_next_run_is_split_by_what_each_criterion_took,
+             test_a_push_that_runs_out_of_time_leaves_no_branch_and_no_logs,
+             test_a_failure_that_shows_a_key_hides_it_on_the_runner_and_keeps_the_run,
              test_github_runs_the_exact_commit_and_its_branch_is_deleted, test_github_without_a_selection_runs_the_whole_catalog_and_one_red_part_is_red,
              test_a_github_run_without_a_whole_result_is_never_a_pass_and_leaves_no_branch, test_a_github_run_that_does_not_start_or_end_is_cancelled_and_its_logs_go,
              test_nothing_is_pushed_that_may_not_be_public, test_github_comes_first_then_the_machines_and_it_can_be_left_out,

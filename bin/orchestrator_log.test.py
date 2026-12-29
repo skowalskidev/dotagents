@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Tests for bin/orchestrator_log.py: agent terminals are read per machine, waits are recorded, and the summary
 shows idle and waiting machines side by side."""
+import fcntl
 import importlib.util
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from unittest import mock
 
 spec = importlib.util.spec_from_file_location(
@@ -206,6 +209,23 @@ def test_an_append_never_runs_into_a_half_written_line():
         check(got == '{"t": "a"}\n{"t": "b"}\n{"t": "to\n{"t": "c"}\n{"t": "d"}\n', f"torn line closed before the next row {got!r}")
 
 
+def test_a_row_another_writer_is_still_writing_gets_no_empty_line_and_is_not_cut_in_two():
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "log.jsonl")
+        olog._append([{"t": "a"}], path)
+        with open(path, "ab", buffering=0) as slow:  # half through its row, as Linux shows a write in progress
+            fcntl.flock(slow, fcntl.LOCK_SH)
+            slow.write(b'{"t": "sl')
+            other = threading.Thread(target=olog._append, args=([{"t": "c"}], path))
+            other.start()
+            time.sleep(0.5)
+            slow.write(b'ow"}\n')
+        other.join(10)
+        with open(path) as fh:
+            got = fh.read()
+        check(got == '{"t": "a"}\n{"t": "slow"}\n{"t": "c"}\n', f"a row written while another is on its way {got!r}")
+
+
 def test_a_signal_that_cannot_be_written_never_reaches_its_caller():
     old = os.environ.get("AGENT_ORCHESTRATOR_LOG")
     with tempfile.TemporaryDirectory() as d:
@@ -227,6 +247,7 @@ def test_a_signal_that_cannot_be_written_never_reaches_its_caller():
 test_a_signal_that_cannot_be_written_never_reaches_its_caller()
 test_a_permission_dialog_leaves_one_row_without_the_command()
 test_an_append_never_runs_into_a_half_written_line()
+test_a_row_another_writer_is_still_writing_gets_no_empty_line_and_is_not_cut_in_two()
 test_float_at_rows_never_crash_readers()
 test_a_row_without_a_machine_never_crashes_the_report()
 

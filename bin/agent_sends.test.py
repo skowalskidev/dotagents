@@ -301,8 +301,9 @@ class TheSendGuard(Case):
         self.assertTrue(wl.NAMED.match(subscription_switch.SENDER + 'x'))
         self.assertTrue(wl.NAMED.match(quota_resume.resume_prompt({'id': 'q', 'window': 'w'})))
         said = []
-        agent_roles.repoint('t1', 't2', terminals=[{'address': 't3', 'parent': 't1', 'state': 'live', 'agent': 'claude-code'}],
-                            send=lambda a, t: said.append(t) or True, label=lambda *a, **k: None)
+        with patch.object(agent_roles, '_terminals', return_value=[]):  # no hc: the labels it would move are not under test
+            agent_roles.repoint('t1', 't2', terminals=[{'address': 't3', 'parent': 't1', 'state': 'live', 'agent': 'claude-code'}],
+                                send=lambda a, t: said.append(t) or True, label=lambda *a, **k: None)
         self.assertTrue(said and all(wl.NAMED.match(t) for t in said), said)
 
 

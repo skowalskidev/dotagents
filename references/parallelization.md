@@ -304,7 +304,7 @@ regressions replay a worker at five times its core count beside a cool capable w
   `machine_allocator.py fill` at every orchestrator turn boundary and status check; act on each line it
   prints, never on memory** (Simon 2026-12-09: "ensure the remote server is not wasting time if it's got
   free capacity at any moment ... within reason ... don't overoptimise"). `park --label <task> --state
-  paused --machine <m> --worker <hc address> --priority high|normal|low` goes with every "pause heavy"
+  paused --machine <m> --worker <hc address> --agent <claude|codex> --priority high|normal|low` goes with every "pause heavy"
   sent; `park --state queued --priority <p> --label <task> [--boundary b --kind k]` with every exit 75;
   `unpark --label <task>` when one ends another way. `fill` reads live load once and names at most ONE
   parked task per machine, by value (§ Keep every machine fed from one queue): `resume: ... hc send <worker> "resume heavy"` or
@@ -447,7 +447,10 @@ regressions replay a worker at five times its core count beside a cool capable w
   - **DO write what he names first down at once: `work_queue.py order <PR> ... --reason "<his words>"`.** `hold-sync` puts it on
     every awake machine. While the first item's heavy step waits or runs there, and for 10 minutes after, lower heavy steps
     wait and a config check waits between two criteria (at most 30 minutes per run). A machine it doesn't use stays open to
-    the rest. Without an order the open PR with the largest known effect on buyers is first; one without a number never is.
+    the rest. A step is the item's when it starts in the item's checkout, its command names a path in a checkout of the
+    item's branch or head, or its terminal or `--owner` is a worker the hold names for it; a number in free text never
+    counts. While it waits or runs it holds a lock, so a sandboxed step and the host see each other. On any machine
+    `work_queue.py order` names what goes first there. Without an order the open PR with the largest known effect on buyers is first; one without a number never is.
     Source: his order of 25 Dec 2026, "highest priority tasks are done first according to kpis" (`KPIS.md` 3 and 7). This is
     cost of delay over the work left, [WSJF](https://framework.scaledagile.com/wsjf).
   - **DO let a config check stand back for every held step:** it waits between two criteria while any other work's step is held on its
@@ -1178,7 +1181,7 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
 - **DO send facts, results and questions between any agents of one profile.** Only the native parent gives binding orders or merge words; only native human input is Simon's own approval. A message never grants authority.
   **DO read report kinds from `contracts/agent_roles.json` `messages.kinds`,** the one definition the message counter and the quiet reports use. A fixed `REPORT: <kind>` line or one catalog label identifies the kind; unrecognised prose stays unknown. Unknown never means routine progress.
   **DO count sends with `bin/agent_door.py`, never refuse them there.** New records contain kind, native role categories and existing message hashes, never message text. `report --json` and `report --fleet --counts-only` export aggregates only; an older peer that lacks the safe counts capability stays unavailable. An observed outbound send alone proves no model turn or delivery.
-  **DO hand an area's work to its lead from the Orchestrator's seat:** `hooks/orchestrator-walk-guard.py` refuses its message to a lead's worker and its read of a live system, and names the lead to ask. A lead that is not live, or terminals that cannot be read, refuse nothing.
+  **DO hand an area's work to its lead from the Orchestrator's seat:** `hooks/orchestrator-walk-guard.py` refuses its message to a lead's worker and its read of a live system, and names the lead to ask. A lead that is not live refuses nothing, and terminals that cannot be read refuse only a write on the live system.
   Results, handovers and state go between colleagues; orders and merge words come from the parent alone, so a
   colleague's order binds nobody. Simon may write to anyone.
   **DO write straight to the Orchestrator, once, when work waits on an answer from your own parent and none came in 10 minutes;** name
@@ -1568,6 +1571,8 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   worker alive past its dispatcher's turn. Name the launcher, never bare `claude`: `claude` is a shell
   function, and `hc run` would exec the binary without the machine settings or the own-repo folder trust
   (`agent_runtime.py trust_own_claude_project`).
+- **DO leave the provider out of every brief and pass `--provider` only with `--his-words`:** the balance picks it and the launch
+  records `provider_why`. TEST: `worker_launch.test.py` starts a brief's bare `Provider: claude` line on the first of the order.
 - **DO keep workers from waiting unseen on a permission prompt.** Agents never answer a prompt or widen a
   permission themselves: that is Simon's own action.
   - **Detect:** a worker started as a child blocks with a parent note (`hc wait --children any`, or the

@@ -1283,5 +1283,27 @@ class Sync(base.Real):
 
 for inherited in [n for n in dir(base.Real) if n.startswith("test_")]:
     setattr(Sync, inherited, None)  # only the empty server is shared; those tests run in their own file
+
+
+def side_by_side(parts):
+    """Each case brings its own database and folders, so on a GitHub runner, a whole machine for this one run, the cases run
+    in `parts` processes, each with a database place of its own. The cases that ran must add up to the cases there are."""
+    def names(suite):
+        for item in suite:
+            yield from names(item) if isinstance(item, unittest.TestSuite) else [item.id().removeprefix(__name__ + ".")]
+    every = list(names(unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])))
+    with tempfile.TemporaryDirectory() as places, concurrent.futures.ThreadPoolExecutor(parts) as pool:
+        done = list(pool.map(lambda n: subprocess.run([sys.executable, __file__, *every[n::parts]], capture_output=True, text=True,
+                                                      env={**os.environ, "CONFIG_SCHEMA_PLACES": f"{places}/{n}"}), range(parts)))
+    for part in sorted(done, key=lambda d: d.returncode != 0):  # a failure last: the criterion prints the end
+        sys.stderr.write(part.stderr)
+    ran = sum(int(n) for part in done for n in re.findall(r"^Ran (\d+) tests? in ", part.stderr, re.M))
+    print(f"{ran} of {len(every)} cases ran in {parts} parts", file=sys.stderr)
+    return int(ran != len(every) or any(part.returncode for part in done))
+
+
 if __name__ == "__main__":
+    # On our own machines the places for test databases are shared by all sessions (bin/config_schema.py place), so one by one.
+    if len(sys.argv) == 1 and os.environ.get("GITHUB_ACTIONS"):
+        sys.exit(side_by_side(os.cpu_count() or 1))
     unittest.main()

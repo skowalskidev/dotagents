@@ -58,6 +58,7 @@ def subs_path() -> Path:
                 or Path.home() / '.config' / 'agents' / 'subscriptions.local.json')
 
 LEAD_MARGIN = 1.25  # another sub leads the worker order only when it is this many times as urgent
+ASSUMED = 'reset since Simon stated it'   # no meter said it: the stated week is over, so the use is taken as 0
 
 
 def identity_path() -> Path:
@@ -135,7 +136,7 @@ def reading(sub: dict) -> dict:
     resets = sub.get('resets_at') or next_weekly(sub.get('weekly_reset') or {}, stated.get('at'))
     if resets and resets <= quota_resume.now():           # a stated week has ended: its usage reset with it
         return {'used': 0.0, 'resets_at': next_weekly(sub.get('weekly_reset') or {}) or resets + 7 * 86400,
-                'weekly_resets_at': None, 'source': 'reset since Simon stated it'}
+                'weekly_resets_at': None, 'source': ASSUMED}
     return {'used': float(stated['used_pct']) if 'used_pct' in stated else None, 'resets_at': resets,
             'weekly_resets_at': None, 'source': 'stated by Simon' if 'used_pct' in stated else 'no reading'}
 
@@ -181,17 +182,26 @@ def decide() -> dict:
                        for pct, at in r.get('windows') or [(r['used'], r['resets_at'])])) if headroom is not None and hours else None
         drift = (abs(r['weekly_resets_at'] - sub['resets_at']) > 3600 if r.get('weekly_resets_at') and sub.get('resets_at')
                  else False)
+        # Claude names the address a login folder is signed in to. No address on file, or none it names, counts as before.
+        signed = quota_resume.login_address(sub_folder(sub)) if sub_address(sub) else ''
         rows.append({'provider': sub['provider'], 'plan': sub.get('plan'), 'used': r['used'], 'source': r['source'],
                      'floor_pct_left': floor, 'resets_at': r['resets_at'], 'headroom': headroom, 'urgency': urgency,
                      'reserve_role': sub.get('reserve_role'), 'needs': sub.get('needs'), 'reset_drift': drift,
                      'own_login': bool(sub_folder(sub)), 'profile': sub.get('profile') or '', 'account': sub_address(sub),
-                     'signed_in': bool(sub_address(sub)) and sub_address(sub) == quota_resume.login_address(sub_folder(sub))})
+                     'signed_in': bool(signed) and signed == sub_address(sub),
+                     'away': sub['provider'] == 'anthropic' and bool(signed) and signed != sub_address(sub),
+                     'assumed': r['source'] == ASSUMED})
     # The worker order is the fleet's, on default logins: a profile's own login is shown and never decides it.
-    usable = [r for r in rows if r['headroom'] and not r['needs'] and not r['own_login']]
-    order = list(dict.fromkeys(r['provider'] for r in sorted(usable, key=lambda r: -r['urgency'])))
+    # An account this machine is not signed in to never leads its order, though it stays in it, so nothing is held for that
+    # reason; and a use only assumed never beats one that was read (29 Dec 2026: a second account nobody had signed in to on
+    # the servers read 0% there and put Claude first).
+    rank = lambda r: (r['away'], r['assumed'])  # noqa: E731
+    usable = sorted((r for r in rows if r['headroom'] and not r['needs'] and not r['own_login']),
+                    key=lambda r: (rank(r), -r['urgency']))
+    order = list(dict.fromkeys(r['provider'] for r in usable))
     lead = ((quota_resume.read_json(identity_path(), {}) or {}).get('workerProviderOrder') or [''])[0]
-    best = {r['provider']: r['urgency'] for r in sorted(usable, key=lambda r: r['urgency'])}
-    if lead in order[1:] and best[order[0]] < LEAD_MARGIN * best[lead]:  # nearly the same: a move costs more than it brings
+    best = {r['provider']: (rank(r), r['urgency']) for r in reversed(usable)}
+    if lead in order[1:] and best[lead][0] <= best[order[0]][0] and best[order[0]][1] < LEAD_MARGIN * best[lead][1]:  # nearly the same: a move costs more than it brings
         order.remove(lead)
         order.insert(0, lead)
     asks = ['%s: %s' % (r['provider'], r['needs']) for r in rows if r['needs'] and r['headroom']]
@@ -199,6 +209,95 @@ def decide() -> dict:
         soonest = min((r['resets_at'] for r in rows if r['resets_at']), default=None)
         asks.append('every sub is at its floor; soft stop until %s' % (quota_resume.clock(soonest) if soonest else '?'))
     return {'rows': rows, 'order': order, 'asks': asks}
+
+
+def used_percent(provider: str) -> int | None:
+    """How much of the account that leads this provider here is used, None when no figure is known."""
+    rows = [r for r in decide()['rows'] if r['provider'] == provider and r['used'] is not None
+            and not r['own_login'] and not r['away']]
+    return round(min(rows, key=lambda r: (r['assumed'], -(r['urgency'] or 0)))['used']) if rows else None
+
+
+def chosen_by_balance(why: str) -> bool:
+    """A launch record's provider_why that the balance decided, a pass-over included; not a role, his words or a session."""
+    return why.startswith('first in the balance') or ' passed over:' in why or ' skipped: ' in why
+
+
+def started_workers(log: str | None = None, by_balance: bool = False) -> dict:
+    """{provider: {'3h', '24h', 'today'}}: the workers started from this machine (worker_launch.py's placement rows);
+    by_balance: only those the balance decided."""
+    import orchestrator_log  # noqa: PLC0415
+    now = quota_resume.now()
+    midnight = dt.datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    since = {'3h': now - 3 * 3600, '24h': now - 86400, 'today': midnight}
+    out = {provider: dict.fromkeys(since, 0) for provider in RUNTIME}
+    for row in orchestrator_log._rows(log or orchestrator_log.log_path(), kinds=('placement',)):
+        if (row.get('phase') == 'started' and row.get('provider') in out
+                and (not by_balance or chosen_by_balance(str(row.get('provider_why') or '')))):
+            for name, start in since.items():
+                out[row['provider']][name] += start <= float(row.get('epoch') or 0) <= now
+    return out
+
+
+def meter_read_at(sub: dict) -> float:
+    """When this machine last read the sub's meter, 0 when never."""
+    if sub['provider'] == 'openai':
+        at = (quota_resume.read_json(quota_resume.state() / 'codex-reading.json', {}) or {}).get('read_at') or 0
+        root = Path(os.environ.get('QUOTA_CODEX_SESSIONS') or Path.home() / '.codex' / 'sessions')
+        logs = [p.stat().st_mtime for p in root.glob('**/*.jsonl')] if quota_resume.codex_log_windows() else []
+        return max([at, *logs])
+    data = quota_resume.read_json(quota_resume.reading_file(sub_folder(sub)), {}) or {}
+    if not sub_address(sub):
+        return data.get('read_at') or 0
+    return max((v.get('read_at') or 0 for v in (data.get('accounts') or {}).values() if v.get('account') == sub_address(sub)),
+               default=0)
+
+
+def signed_in_here(sub: dict) -> bool:
+    """Whether this machine is signed in to the sub's account. Claude names the address; Codex keeps a login file."""
+    if sub['provider'] == 'openai':
+        return (Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex') / 'auth.json').exists()
+    signed = quota_resume.login_address(sub_folder(sub))
+    return bool(signed) and (not sub_address(sub) or signed == sub_address(sub))
+
+
+def unread_meters(older_than: float = 86400) -> list:
+    """The subscriptions of the worker order this machine is signed in to and has not read for this long."""
+    return ['%s %s' % (s['provider'], s.get('plan')) for s in load_subs()
+            if not sub_folder(s) and signed_in_here(s) and quota_resume.now() - meter_read_at(s) > older_than]
+
+
+def live_rows() -> list:
+    """The rows of the default logins whose meter this machine reads, away accounts left out."""
+    return [r for r in decide()['rows'] if r['source'].startswith('live') and not r['away'] and not r['own_login']]
+
+
+def readable_accounts() -> list:
+    """The accounts whose live meter this machine reads: two machines are compared only when these are the same."""
+    return sorted('%s %s' % (r['provider'], r['plan']) for r in live_rows())
+
+
+def open_providers() -> list:
+    """The providers this machine could start work on: signed in, its meter read and under its stop."""
+    signed = {s['provider'] for s in load_subs() if not sub_folder(s) and signed_in_here(s)}
+    return sorted(signed & {r['provider'] for r in live_rows() if r['headroom'] and not r['needs']})
+
+
+def first_since(provider: str) -> float:
+    """Since when the provider has been first in this machine's order, 0 when no change to that is on file."""
+    since = 0.0
+    try:
+        lines = (quota_resume.state() / 'balance-log.jsonl').read_text().splitlines()
+    except OSError:
+        return since
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if row.get('to', [])[:1] == [provider] and row.get('from', [])[:1] != [provider]:
+            since = float(row.get('at') or 0)
+    return since
 
 
 def cmd_status(args) -> int:
@@ -221,6 +320,8 @@ def cmd_status(args) -> int:
             + ('; %s\'s own login, never room for others' % r['profile'] if r['own_login'] else '')
             + ('; signed in here' if r['signed_in'] else '; not signed in on this machine' if r['account'] else ''))
     print('worker order: %s' % (' > '.join(decision['order']) or 'unchanged (all at floor)'))
+    for provider, got in sorted(started_workers().items()):
+        print('workers started from this machine on %s: %d today, %d in the last 24 h' % (provider, got['today'], got['24h']))
     for ask in decision['asks']:
         print('needs Simon: ' + ask if 'soft stop' not in ask else 'note: ' + ask)
     return 0

@@ -164,8 +164,6 @@ def launch(term: dict, info: dict, note: str, provider: str, orchestrator: bool,
     before = {t['address'] for t in terminals()}
     target = destination or machine_of(term['address'])
     prompt = brief(note, orchestrator)
-    if destination:
-        prompt = 'Provider: ' + provider + '\n' + prompt
     fake = os.environ.get('SUBSCRIPTION_SWITCH_LAUNCH')
     if fake:
         cmd = [sys.executable, fake, '--role', 'orchestrator' if orchestrator else 'worker', '--name', name,
@@ -178,7 +176,7 @@ def launch(term: dict, info: dict, note: str, provider: str, orchestrator: bool,
         if target:
             cmd[2:2] = ['--on', target]
         if destination:
-            cmd[2:2] = ['--reason', 'capacity: verified migration destination']
+            cmd[2:2] = ['--reason', 'capacity: verified migration destination', '--required-provider', provider]
             import worker_launch
             receipt = json.loads(worker_launch.receipt_path(term['address']).read_text())
             if receipt.get('needs') == 'linux':

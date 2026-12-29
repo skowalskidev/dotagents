@@ -232,7 +232,7 @@ class GateTests(unittest.TestCase):
         lease = gate.read_state(self.root)
         lease["pid"] = 999999
         gate.write_state(self.root, lease)
-        self.assertIn("orphan", gate.holder_text(lease))
+        self.assertIn("orphan", gate.holder_text(self.root, lease))
         other = gate.acquire(self.root, "another", os.getpid(), None)
         filler = gate.acquire(self.root, "filler", os.getpid(), None)
         with self.assertRaises(gate.Busy) as refused:
@@ -247,7 +247,7 @@ class GateTests(unittest.TestCase):
         lease = gate.read_state(self.root)
         lease["pid_start"] = "old process start"
         gate.write_state(self.root, lease)
-        self.assertIn("PID reused", gate.holder_text(lease))
+        self.assertIn("PID reused", gate.holder_text(self.root, lease))
         gate.acquire(self.root, "other", os.getpid(), None)
         gate.acquire(self.root, "filler", os.getpid(), None)
         with self.assertRaises(gate.Busy) as refused:
@@ -631,6 +631,7 @@ class GateTests(unittest.TestCase):
         with mock.patch.object(gate, "stack_sweep", return_value=[]), \
              mock.patch.object(gate, "PARK", Path(__file__).resolve()), \
              mock.patch.object(gate, "read_stack_leases", return_value={}), \
+             mock.patch.object(gate, "sandboxed", return_value=False), \
              mock.patch.object(gate.subprocess, "run", return_value=mock.Mock(stdout="parked t9 (x)\n")) as run:
             self.assertEqual(gate.reclaim_under_pressure(self.root, memory=True), ["parked t9 (x)"])
             self.assertEqual(run.call_args.args[0][-1], "auto")
@@ -1525,6 +1526,7 @@ class AutoReleaseTests(unittest.TestCase):
                  "token": os.urandom(32).hex(), "created": time.time(),
                  "child": {"pid": pgid, "pgid": pgid, "pid_start": "child start"}, "stages": []}
         gate.write_state(self.root, lease, slot)
+        gate.write_hold(self.root, lease["token"], held=False)  # as acquire does: taken in this PID namespace
         return lease
 
     def fill_other_slots(self):
@@ -1752,6 +1754,291 @@ class AutoReleaseTests(unittest.TestCase):
                 self.assertEqual(gate.main(["--root", str(self.root), action]), 0)
             self.assertIn("auto-released heavy slot 3 of 3: holder=ended-" + action, stderr.getvalue())
             self.assertIsNone(gate.read_state(self.root, slot=gate.THIRD_SLOT))
+
+
+class PidNamespaceTests(unittest.TestCase):
+    """A sandboxed worker has its own PID namespace, so a lease's pids mean nothing across one: its hold lock decides.
+    A machine with no namespaces stands in for them by the recorded inode."""
+
+    BOX = 4026599999  # a namespace other than the host's
+    HOST = 0xEFFFFFFC
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve() / "capacity"
+        for name, value in (("observe_booted", []), ("simulator_pressure", (0, 8)),
+                            ("sample_host", (90, 0, 8, None))):
+            patch = mock.patch.object(gate, name, return_value=value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        gate.secure_root(self.root)
+
+    def namespace(self, inode):
+        return mock.patch.object(gate, "pid_namespace", return_value=inode, create=True)
+
+    def exited(self):
+        child = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
+        child.wait()
+        return child.pid
+
+    def killpg(self, pgid):
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(pgid, signal.SIGKILL)
+
+    def job(self):
+        """A real supervised run holding a lease: (supervisor, its lease once the command runs)."""
+        marker = Path(self.tmp.name) / "started"
+        command = "import pathlib,sys,time; pathlib.Path(sys.argv[1]).touch(); time.sleep(60)"
+        code = ("import importlib.util,sys; from pathlib import Path; from unittest import mock; "
+                "sys.path.insert(0,str(Path(sys.argv[1]).parent)); s=importlib.util.spec_from_file_location('g',sys.argv[1]); "
+                "g=importlib.util.module_from_spec(s); s.loader.exec_module(g); "
+                "p=mock.patch.object(g,'observe_booted',return_value=[]); p.start(); " + CHILD_HOST_SAMPLE +
+                "sys.exit(g.run_command(Path(sys.argv[2]),'runner',None,[sys.executable,'-c',%r,sys.argv[3]]))" % command)
+        runner = subprocess.Popen([sys.executable, "-c", code, str(SCRIPT), str(self.root), str(marker)],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(runner.wait)
+        self.addCleanup(runner.kill)
+        deadline = time.monotonic() + wait_s(20)
+        while not marker.exists():
+            self.assertLess(time.monotonic(), deadline, "the run never started its command")
+            time.sleep(0.05)
+        lease = gate.read_state(self.root)
+        self.addCleanup(self.killpg, lease["child"]["pgid"])
+        return runner, lease
+
+    def unseen(self, lease, pid=None):
+        """The same lease with numbers that name no such process here, which is what another namespace reads."""
+        dead = self.exited()
+        lease = dict(lease, pid=pid or dead, pid_start="another start",
+                     child={"pid": dead, "pgid": dead, "pid_start": "another start"})
+        gate.write_state(self.root, lease)
+        return lease
+
+    def recorded_in(self, lease, inode):
+        if not hasattr(gate, "hold_path"):  # an engine without hold files still fails these tests on what it does
+            return
+        path = gate.hold_path(self.root, lease["token"])
+        record = json.loads(path.read_text())
+        path.write_text(json.dumps(dict(record, pid_ns=inode)))
+
+    def reap(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            return gate.reap_dead_leases(self.root)
+
+    def freed_within(self, seconds):
+        deadline = time.monotonic() + wait_s(seconds)
+        while time.monotonic() < deadline:
+            lines = self.reap()
+            if lines:
+                return lines
+            time.sleep(0.05)
+        return []
+
+    def test_a_reader_in_a_sandbox_keeps_a_running_jobs_lease(self):
+        _, lease = self.job()
+        lease = self.unseen(lease)
+        with self.namespace(self.BOX):
+            self.assertEqual(self.reap(), [])
+            self.assertEqual(gate.read_state(self.root), lease)
+            self.assertEqual(gate.orphan_release_hint(self.root, gate.LEASE_SLOT, lease), "")
+            self.assertIn("live (it holds its lock", gate.holder_text(self.root, lease))
+            with self.assertRaisesRegex(gate.Busy, "still running"):
+                gate.release(self.root, lease["token"], orphan_inspected=True)
+
+    def test_a_host_reader_keeps_a_running_sandboxed_jobs_lease(self):
+        _, lease = self.job()
+        lease = self.unseen(lease, pid=os.getpid())  # the box's pid 3 is some other program out here
+        self.recorded_in(lease, self.BOX)
+        self.assertEqual(self.reap(), [])
+        self.assertEqual(gate.read_state(self.root), lease)
+
+    def test_a_killed_job_is_freed_by_the_next_reader_in_another_namespace(self):
+        runner, lease = self.job()
+        pgid = lease["child"]["pgid"]
+        lease = self.unseen(lease)
+        with self.namespace(self.BOX):
+            self.assertEqual(self.reap(), [])
+            runner.kill()
+            runner.wait()
+            self.assertEqual(self.reap(), [], "the command still runs and holds the lock")
+            self.assertEqual(gate.read_state(self.root), lease)
+            self.killpg(pgid)
+            self.assertIn("its lock is free", "".join(self.freed_within(10)))
+        self.assertIsNone(gate.read_state(self.root))
+        self.assertEqual(list(self.root.glob(gate.HOLD_PREFIX + "*")), [])
+
+    def test_a_run_that_ends_normally_releases_itself_and_its_hold(self):
+        held = dict(gate.HELD)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(gate.run_command(self.root, "quick", None, [sys.executable, "-c", "pass"]), 0)
+        self.assertEqual(gate.HELD, held)
+        self.assertEqual(list(self.root.glob(gate.HOLD_PREFIX + "*")), [])
+
+    def rows(self):
+        return [json.loads(line) for line in (self.root / "telemetry.jsonl").read_text().splitlines()]
+
+    def test_a_run_records_whether_its_lease_was_taken_from_it(self):
+        slot = str(self.root / gate.LEASE_SLOT)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(gate.run_command(self.root, "kept", None, [sys.executable, "-c", "pass"]), 0)
+            self.assertEqual(self.rows()[-1]["lease_lost"], 0)
+            self.assertEqual(gate.run_command(self.root, "robbed", None,
+                                              [sys.executable, "-c", "open(%r, 'w').close()" % slot]), gate.BUSY)
+        self.assertEqual(self.rows()[-1]["lease_lost"], 1)
+
+    def test_a_row_that_cannot_be_written_never_changes_the_run_or_keeps_its_lease(self):
+        with mock.patch.object(gate, "telemetry", side_effect=gate.GateError("full disk")), \
+             contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(gate.run_command(self.root, "quiet", None, [sys.executable, "-c", "pass"]), 0)
+        self.assertIn("telemetry could not be written", said.getvalue())
+        self.assertIsNone(gate.read_state(self.root))
+
+    def test_a_bare_acquire_is_never_judged_ended_from_another_namespace(self):
+        token = gate.acquire(self.root, "bare", os.getpid(), None)
+        lease = dict(gate.read_state(self.root), pid=self.exited(), pid_start="another start")
+        gate.write_state(self.root, lease)
+        with self.namespace(self.BOX):
+            self.assertEqual(self.reap(), [])
+            self.assertEqual(gate.orphan_release_hint(self.root, gate.LEASE_SLOT, lease), "")
+            gate.release(self.root, token)  # its own token still gives it back from any namespace
+        self.assertIsNone(gate.read_state(self.root))
+
+    def test_a_lease_from_before_hold_files_waits_where_its_pids_may_be_foreign(self):
+        dead = self.exited()
+        lease = {"owner": "older", "pid": dead, "pid_start": "old start", "simulator": None,
+                 "token": os.urandom(32).hex(), "created": time.time(),
+                 "child": {"pid": dead, "pgid": dead, "pid_start": "child start"}, "stages": []}
+        gate.write_state(self.root, lease)
+        with self.namespace(self.HOST):
+            self.assertEqual(self.reap(), [])
+            with self.assertRaisesRegex(gate.Busy, "cannot be seen"):
+                gate.release(self.root, lease["token"])
+            gate.write_state(self.root, dict(lease, created=time.time() - gate.OLD_LEASE_S - 1))
+            self.assertEqual(len(self.reap()), 1)
+        gate.write_state(self.root, lease)
+        with self.namespace(self.HOST):
+            gate.release(self.root, lease["token"], orphan_inspected=True)
+        gate.write_state(self.root, lease)
+        with self.namespace(0):  # macOS: one set of pids, so they decide at once
+            self.assertEqual(len(self.reap()), 1)
+
+    def test_a_stage_never_joins_a_lease_whose_group_number_is_another_namespaces(self):
+        mine = os.getpgrp()
+        for slot, owner, start in ((gate.LEASE_SLOT, "other-box", "other start"),
+                                   (gate.SECOND_SLOT, "mine", gate.pid_start(os.getpid()))):
+            lease = {"owner": owner, "pid": os.getpid(), "pid_start": start, "simulator": None,
+                     "token": os.urandom(32).hex(), "created": time.time(),
+                     "child": {"pid": mine, "pgid": mine, "pid_start": "child start"}, "stages": []}
+            gate.write_state(self.root, lease, slot)
+            if hasattr(gate, "write_hold"):
+                gate.write_hold(self.root, lease["token"], held=False)
+            if owner == "other-box":
+                self.recorded_in(lease, self.BOX)
+        stage = gate.record_stage(self.root, 4321, "stage start", lease["token"])
+        self.assertEqual(gate.read_state(self.root, slot=gate.SECOND_SLOT)["stages"], [stage])
+        self.assertEqual(gate.read_state(self.root)["stages"], [])
+
+    def test_a_retained_host_lease_stays_when_its_leftover_dropped_the_lock(self):
+        # The command ends and leaves a process that kept no descriptor: the lock is free, the job is not over.
+        leftover = "import subprocess; subprocess.Popen(['sleep','60'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)"
+        with self.namespace(self.HOST), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(gate.run_command(self.root, "leaky", None, [sys.executable, "-c", leftover]), gate.BUSY)
+        lease = gate.read_state(self.root)
+        self.addCleanup(self.killpg, lease["child"]["pgid"])
+        lease = self.unseen(lease)
+        with self.namespace(self.BOX):
+            self.assertEqual(self.reap(), [])
+        self.assertEqual(gate.read_state(self.root), lease)
+
+    def older(self, pid=None, start="old start", pgid=None, child=True):
+        """A lease as the engine before hold files wrote it."""
+        dead = self.exited()
+        lease = {"owner": "older", "pid": pid or dead, "pid_start": start, "simulator": None,
+                 "token": os.urandom(32).hex(), "created": time.time(),
+                 "child": {"pid": pgid or dead, "pgid": pgid or dead, "pid_start": "child start"} if child else
+                          {"state": "pending"}, "stages": []}
+        gate.write_state(self.root, lease)
+        return lease
+
+    def test_the_hold_file_reaches_the_disk_as_the_lease_does(self):
+        synced, real = set(), os.fsync
+
+        def record(fd):
+            synced.add(os.fstat(fd).st_ino)
+            real(fd)
+
+        with mock.patch.object(gate.os, "fsync", side_effect=record):
+            gate.acquire(self.root, "bare", os.getpid(), None)
+        hold = gate.hold_path(self.root, gate.read_state(self.root)["token"])
+        self.assertLessEqual({hold.stat().st_ino, self.root.stat().st_ino}, synced)
+
+    def test_a_cut_off_hold_file_waits_like_a_missing_one_and_never_for_good(self):
+        for text in ("", "{"):
+            for inode, age, freed in ((0, 0, 1), (self.HOST, 0, 0), (self.HOST, 7 * 3600, 1)):
+                with self.subTest(text=text, inode=inode, age=age):
+                    lease = self.older()
+                    lease["created"] -= age
+                    gate.write_state(self.root, lease)
+                    gate.hold_path(self.root, lease["token"]).write_text(text)
+                    with self.namespace(inode):
+                        self.assertEqual(len(self.reap()), freed)
+                    gate.write_state(self.root, None)
+
+    def test_an_inspected_release_still_refuses_what_is_seen_alive_here(self):
+        alive = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+        self.addCleanup(alive.wait)
+        self.addCleanup(alive.kill)
+        mine = gate.pid_start(os.getpid())
+        for name, held in (("its owner", dict(pid=os.getpid(), start=mine)), ("its group", dict(pgid=alive.pid)),
+                           ("its pending owner", dict(pid=os.getpid(), start=mine, child=False))):
+            with self.subTest(name):
+                lease = self.older(**held)
+                with self.namespace(self.HOST), self.assertRaisesRegex(gate.Busy, "still (running|live)"):
+                    gate.release(self.root, lease["token"], orphan_inspected=True)
+                self.assertEqual(gate.read_state(self.root), lease)
+
+    def test_a_bare_acquire_from_an_ended_sandbox_names_its_release_after_the_wait(self):
+        token = gate.acquire(self.root, "bare", os.getpid(), None)
+        lease = dict(gate.read_state(self.root), pid=self.exited(), pid_start="another start",
+                     created=time.time() - 7 * 3600)
+        gate.write_state(self.root, lease)
+        with self.namespace(self.BOX):
+            self.assertEqual(self.reap(), [], "a hint is never a release")
+            hint = gate.orphan_release_hint(self.root, gate.LEASE_SLOT, lease)
+            self.assertIn("release --orphan-inspected --token", hint)
+            self.assertNotIn(token, hint)
+            gate.release(self.root, token, orphan_inspected=True)
+
+    def test_a_host_with_another_namespace_number_is_no_sandbox(self):
+        proc = Path(self.tmp.name) / "proc"
+        (proc / "2").mkdir(parents=True)
+        (proc / "self").symlink_to(str(os.getpid()))
+        kernel = "2 (kthreadd) S 0 0 0 0 -1 %d 0 0\n" % 0x00208040
+        ordinary = "2 (kthreadd) S 1 2 2 0 -1 %d 0 0\n" % 0x00400100  # a box's own pid 2, whatever it is called
+        with self.namespace(self.BOX), mock.patch.object(gate, "PROC", proc, create=True):
+            (proc / "2/stat").write_text(kernel)
+            self.assertFalse(gate.sandboxed())
+            (proc / "2/stat").write_text(ordinary)
+            self.assertTrue(gate.sandboxed())
+            (proc / "2/stat").write_text(kernel)
+            (proc / "self").unlink()
+            (proc / "self").symlink_to("1")  # another namespace's /proc
+            self.assertTrue(gate.sandboxed())
+            with self.namespace(self.HOST):
+                self.assertFalse(gate.sandboxed(), "the fixed number needs no reading")
+
+    def test_a_sandbox_takes_no_session_it_cannot_see_for_ended(self):
+        empty = mock.Mock(returncode=0, stdout="")
+        with self.namespace(self.BOX), mock.patch.object(gate, "sandboxed", return_value=True), \
+             mock.patch.object(gate.subprocess, "run", return_value=empty) as run:
+            with self.assertRaisesRegex(gate.GateError, "idle stacks are unknown"):
+                gate.live_session_cwds()
+            with mock.patch.object(gate, "PARK", Path(__file__).resolve()), \
+                 mock.patch.object(gate, "stack_sweep", return_value=[]), \
+                 mock.patch.object(gate, "read_stack_leases", return_value={}):
+                self.assertEqual(gate.reclaim_under_pressure(self.root, memory=True), [])
+            run.assert_not_called()
 
 
 class PriorityTests(unittest.TestCase):
@@ -4382,7 +4669,7 @@ class MisplacedTests(unittest.TestCase):
                 self.assertEqual(ran("--", "npm", "test")[0], 0, "an unreadable workflow stopped a step")
             import machine_allocator
             film = ("--", "python3", "x/pr-evidence.py", "compare", "--out", "a.mp4")
-            with mock.patch.object(machine_allocator, "read_hold", lambda: {}), mock.patch.object(machine_allocator, "item_place", lambda hold, cwd: (1, item)):
+            with mock.patch.object(machine_allocator, "read_hold", lambda: {}), mock.patch.object(machine_allocator, "item_place", lambda hold, cwd, **words: (1, item)):
                 item = {"pr": "7", "ordered": True}
                 self.assertIn("are waived", ran(*film)[1])
                 for argv in (("--here", "small screen", *film), ("--", "npx", "playwright", "test", "record.ts"), ("--", "node", "walk.mjs")):

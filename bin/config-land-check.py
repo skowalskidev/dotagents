@@ -722,7 +722,37 @@ def printed_is_clean(root, text):
         return scanned(root, folder, "HEAD~1..HEAD", identity)
 
 
-PART_LINE = re.compile(r"^\ufeff?\S+Z SUITE-PART (\{.*\})\r?$", re.M)  # the one line a runner reports (suite_part)
+PART_LINE = re.compile(r"^\ufeff?\S+Z SUITE-PART (\{.*\})\r?$", re.M)  # the one line of verdicts a runner reports (suite_part)
+SAID_LINE = re.compile(r"^\ufeff?\S+Z SUITE-SAID ([a-z0-9-]+) \| (.*?)\r?$", re.M)  # what a failed criterion printed there
+SAID_MAX = 60
+HIDDEN = "(this line looks like a key and stays on the runner)"
+
+
+GITHUB_REFUSED = "agent-config-github-refused.log"  # the last logs the scan refused, in the Git folder of this machine only
+
+
+def looks_like_a_key(text):
+    """Whether gitleaks finds a credential in `text`; without gitleaks the answer is yes, because a printed key is public."""
+    try:
+        return bool(subprocess.run(["gitleaks", "stdin", "--no-banner", "--redact"], input=text, text=True, capture_output=True, timeout=60).returncode)
+    except (OSError, subprocess.SubprocessError):
+        return True
+
+
+def said_under(printed, cid):
+    """What the suite printed under `FAIL  cid`, ready for a public log: at most SAID_MAX lines, the first (it names the test)
+    and the last ones, with no control character and no `##[`, which GitHub reads as a command wherever it stands in a line."""
+    lines = printed.split("\n")
+    if f"FAIL  {cid}" not in lines:
+        return []
+    block = []
+    for line in lines[lines.index(f"FAIL  {cid}") + 1:]:
+        if not line.startswith((" ", "LOAD-TIMEOUT  ")):
+            break
+        block.append(line)
+    first = next((n for n, line in enumerate(block) if line.startswith("      -> ")), len(block))  # past the criterion's statement
+    said = ["".join(c if c.isprintable() else " " for c in line[9:]).replace("##[", "## [")[:300] for line in block[first:] if line.strip()]
+    return said if len(said) <= SAID_MAX else [said[0], *said[1 - SAID_MAX:]]
 
 
 def github_result(parts, target, only, conclusion):
@@ -752,6 +782,41 @@ def github_result(parts, target, only, conclusion):
     return subprocess.CompletedProcess([GITHUB], code, "\n".join(lines) + "\n", "")
 
 
+GITHUB_SECONDS = "agent-config-github-seconds.json"  # what each criterion last took on a runner, to split the next run evenly
+
+
+def github_seconds(root):
+    try:
+        with open(os.path.join(common_dir(root), GITHUB_SECONDS), encoding="utf-8") as kept:
+            return {cid: float(took) for cid, took in json.load(kept).items() if re.fullmatch(r"[a-z0-9-]+", cid)}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+
+
+def keep_github_seconds(root, parts):
+    """Side work: without numbers the next run is split as before."""
+    try:
+        import atomic_file
+        took = github_seconds(root) | {cid: s for part in parts for cid, s in part.get("seconds", {}).items()}
+        atomic_file.write_text(os.path.join(common_dir(root), GITHUB_SECONDS), json.dumps(took, sort_keys=True), encoding="utf-8")
+    except Exception as exc:  # noqa: BLE001
+        note(f"could not keep the runners' seconds: {type(exc).__name__}")
+
+
+def share_of(ids, seconds, part, of):
+    """One runner's criteria. With measured seconds, the longest first onto the part that has least so far; an unmeasured
+    one counts as the middle one. Without any, every `of`th. Each runner works this out alone from the same two lists."""
+    if not seconds:
+        return ids[part::of]
+    usual = sorted(seconds.values())[len(seconds) // 2]
+    parts, loads = [[] for _ in range(of)], [0.0] * of
+    for cid in sorted(ids, key=lambda c: (-seconds.get(c, usual), c)):
+        least = loads.index(min(loads))
+        parts[least].append(cid)
+        loads[least] += max(1.0, seconds.get(cid, usual))  # rounded to 0 is not free: all zeros would put every criterion in one part
+    return parts[part]
+
+
 def record_github_suite(root, code):
     """One text-free row for each suite GitHub's runners gave a whole result for: the check in real use reads it."""
     try:
@@ -776,7 +841,7 @@ def keep_github_result(root, key, result):
     try:
         import atomic_file
         entries = [e for e in github_results(root) if e.get("key") != key]
-        entries.append({"key": key, "epoch": time.time(), "code": result.returncode, "out": result.stdout})
+        entries.append({"key": key, "epoch": time.time(), "code": result.returncode, "out": result.stdout, "said": result.said})
         atomic_file.write_text(os.path.join(common_dir(root), GITHUB_RESULTS), json.dumps({"results": entries}, indent=1),
                                encoding="utf-8")
     except Exception as exc:  # noqa: BLE001 - a result that cannot be kept never stops a landing
@@ -802,11 +867,13 @@ def github_suite(root, extra, timeout):
     for kept in github_results(root):
         if kept.get("key") == key:
             note(f"remote suite on {GITHUB}: the whole result it gave for {target[:12]} within a day stands")
-            return subprocess.CompletedProcess([GITHUB], kept["code"], kept["out"], "")
+            result = subprocess.CompletedProcess([GITHUB], kept["code"], kept["out"], "")
+            result.said = kept.get("said", {})
+            return result
     poll_s = float(os.environ.get("AGENT_LAND_GITHUB_POLL_S", GITHUB_POLL_S))
 
-    def push(refspec):
-        return subprocess.run(["git", "-C", root, "push", "--quiet", "origin", refspec], stdin=subprocess.DEVNULL,
+    def push(*what):
+        return subprocess.run(["git", "-C", root, "push", "--quiet", *what], stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, timeout=120).returncode == 0
 
     def runs(sha):
@@ -824,9 +891,12 @@ def github_suite(root, extra, timeout):
             note(f"remote suite on {GITHUB}: nothing pushed: {why}")
             return None
         said = [f"suite: {target[:12]}", "", f"Commit: {target}", *([f"Only: {' '.join(only)}"] if only else [])]
+        if took := github_seconds(root):
+            said.append("Seconds: " + " ".join(f"{cid}={s:.0f}" for cid, s in sorted(took.items())))
         carrier = git(root, "commit-tree", f"{target}^{{tree}}", "-p", target, "-m", "\n".join(said))
-        pushed = push(f"{carrier}:refs/heads/{branch}")  # never forced: a young branch of this commit is another lander's
-        if not pushed:
+        pushed = True  # a push that runs out of time may still have reached GitHub
+        if not push("origin", f"{carrier}:refs/heads/{branch}"):  # never forced: a young branch of this commit is another lander's
+            pushed = False
             note(f"remote suite on {GITHUB}: the push of {branch} was refused")
             return None
         note(f"remote suite on {GITHUB}: {branch}, {len(only) or 'all'} criteria")
@@ -859,7 +929,10 @@ def github_suite(root, extra, timeout):
         logs = [gh(root, "api", f"repos/{{owner}}/{{repo}}/actions/jobs/{job['id']}/logs", "--allow-escape-sequences", timeout=120)  # gh withholds them otherwise
                 for job in jobs if job["conclusion"] != "skipped"]
         if not printed_is_clean(root, "\n".join(logs)):
-            note(f"remote suite on {GITHUB}: run {run['id']} printed a secret or a private name; its logs are deleted")
+            kept = os.path.join(common_dir(root), GITHUB_REFUSED)
+            with open(os.open(kept, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as private:
+                private.write("\n".join(logs))
+            note(f"remote suite on {GITHUB}: run {run['id']} printed a secret or a private name; its logs are deleted, a copy to look at: {kept}")
             return None
         clean = True
         if run["conclusion"] not in ("success", "failure"):
@@ -870,7 +943,11 @@ def github_suite(root, extra, timeout):
         if result is None:
             note(f"remote suite on {GITHUB}: run {run['id']} gave no whole result for {target[:12]}")
         else:
+            result.said = {}
+            for cid, text in SAID_LINE.findall("\n".join(logs)):
+                result.said.setdefault(cid, []).append(text)
             record_github_suite(root, result.returncode)
+            keep_github_seconds(root, parts)
             keep_github_result(root, key, result)
         return result
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
@@ -878,11 +955,16 @@ def github_suite(root, extra, timeout):
         return None
     finally:
         _REMOTE_LOG = None
+        if pushed and not run:  # its run may be there though this lander never saw it: its logs are read by nobody
+            with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError, KeyError):
+                run = runs(carrier)
         if run and not clean:
             remove_logs(root, run, poll_s)
         if pushed:
             with contextlib.suppress(OSError, subprocess.SubprocessError):
-                if not push(f":refs/heads/{branch}"):
+                # The lease: only the branch this lander pushed goes, never one another lander has there.
+                if (not push(f"--force-with-lease=refs/heads/{branch}:{carrier}", "origin", f":refs/heads/{branch}")
+                        and carrier in git(root, "ls-remote", "origin", f"refs/heads/{branch}", check=False)):
                     note(f"remote suite on {GITHUB}: {branch} is still there; delete it with git push origin :{branch}")
 
 
@@ -927,8 +1009,9 @@ def remove_logs(root, run, poll_s, tries=10):
 
 def suite_part(root, share, carrier):
     """One runner's share of the suite (WORKFLOW calls this in a checkout of the commit under test). `share` is "I/N";
-    `carrier` is the pushed commit whose message names that commit and the criteria (github_suite). The suite's own output
-    stays on the runner: it prints one line, which github_result reads, and returns the suite's exit code."""
+    `carrier` is the pushed commit whose message names that commit and the criteria (github_suite). Of the suite's output it
+    prints only what failed criteria said, each line behind SUITE-SAID, and one line of verdicts, which github_result reads.
+    Returns the suite's exit code."""
     part, of = (int(n) for n in share.split("/"))
     target = git(root, "rev-parse", "HEAD")
     said = dict(line.split(": ", 1) for line in git(root, "show", "-s", "--format=%B", carrier).splitlines() if ": " in line)
@@ -941,12 +1024,31 @@ def suite_part(root, share, carrier):
     if set(only) - set(catalog):
         fail("criteria the catalog does not have: " + ", ".join(sorted(set(only) - set(catalog))))
     wanted = only or catalog
-    ids = wanted[part::of]
+    seconds = {cid: float(s) for cid, _, s in (word.partition("=") for word in said.get("Seconds", "").split())}
+    ids = share_of(wanted, seconds, part, of)
+    # The suite's own file of seconds, in this checkout's Git folder: it starts the longest first and writes what each took.
+    timed = os.path.join(git(root, "rev-parse", "--absolute-git-dir"), "agent-config-contract-durations.json")
+    if seconds:
+        with open(timed, "w", encoding="utf-8") as known:
+            json.dump(seconds, known)
     ran = (subprocess.run([*suite, *criterion_args(ids, True)], cwd=root, capture_output=True, text=True) if ids
            else subprocess.CompletedProcess(suite, 0, "", ""))  # nothing named: the suite would run everything
     seen = CriterionRun(ran, ids)
+    for cid, status in seen.verdicts.items():
+        if status in ("FAIL", "TIMEOUT"):
+            why = said_under(ran.stderr, cid)
+            if looks_like_a_key("\n".join(why)):  # a scanner's own test prints made-up ones; one of them costs the whole run its logs
+                why = [HIDDEN if looks_like_a_key(text) else text for text in why]
+                why = [HIDDEN] if looks_like_a_key("\n".join(why)) else why  # a key over two lines
+            for text in why:
+                print(f"SUITE-SAID {cid} | {text}", flush=True)
+    try:
+        with open(timed, encoding="utf-8") as measured:
+            took = {cid: round(s) for cid, s in json.load(measured).items() if cid in ids}
+    except (OSError, ValueError, TypeError, AttributeError):
+        took = {}
     print("SUITE-PART " + json.dumps({"sha": target, "part": part, "of": of, "total": len(wanted), "sound": not seen.difference,
-                                      "verdicts": seen.verdicts}), flush=True)
+                                      "verdicts": seen.verdicts, "seconds": took}), flush=True)
     return ran.returncode
 
 
@@ -1258,7 +1360,7 @@ def _suite_under_lock(root, extra, timeout):
             return CriterionRun(result, ids, expired=True)
         return CriterionRun(result, ids)
 
-    required, asked_github = list(selected), False
+    required, asked_github, said = list(selected), False, {}
     verdicts, diagnostics, references = {}, [], []
     invalid_remote = False
     with concurrent.futures.ThreadPoolExecutor(1) if early else contextlib.nullcontext() as pool:
@@ -1270,6 +1372,7 @@ def _suite_under_lock(root, extra, timeout):
                 note(f"suite path: local fallback; remote {host} unavailable")
             else:
                 diagnostics.append(remote)
+                said = getattr(remote, "said", {})  # only GitHub's result has it
                 evidence = CriterionRun(remote, selected)
                 if getattr(remote, "preparation_failure", False):
                     invalid_remote = True
@@ -1308,6 +1411,9 @@ def _suite_under_lock(root, extra, timeout):
             verdicts.update((cid, status) for cid, status in run.verdicts.items() if cid in required_set)
     if asked_github and not invalid_remote and not invalid_reference:
         run_the_skipped(root, selected, verdicts, diagnostics, timeout)
+    for cid, lines in said.items():
+        if verdicts.get(cid) == "PASS":
+            note(f"{cid} passed here, failed on GitHub:" + "".join(f"\n      {line}" for line in lines[-5:]))
     if host and (references or invalid_remote):
         reference_passes = {cid for _, run in references for cid, status in run.verdicts.items() if status == "PASS"}
         unresolved = len((required_set | started_ids) - reference_passes)

@@ -1,8 +1,8 @@
 # The config suite on GitHub's runners, in parts, so that a landing waits for no machine of ours (free for a public
 # repository). bin/config-land-check.py pushes suite/<sha>: an empty commit on the commit under test whose message names it
-# and the criteria to run. It waits for this run, reads the one SUITE-PART line of each job log and deletes the branch
-# (github_suite). These logs are public: no secret is used, no artifact uploaded, the suite's own output is not printed, and
-# logs in which the landing's scan finds anything private are deleted.
+# and the criteria to run. It waits for this run, reads the SUITE-PART line of each job log and deletes the branch
+# (github_suite). These logs are public: no secret is used, no artifact uploaded, of the suite's output only what a failed
+# criterion said is printed (SUITE-SAID lines), and logs in which the landing's scan finds anything private are deleted.
 name: suite
 on:
   push:
@@ -42,9 +42,16 @@ jobs:
           export PATH="$HOME/.local/bin:$PATH"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           image=$(python3 -c "import sys; sys.path.insert(0, 'bin'); import config_schema; print(config_schema.IMAGE)")
+          again() {  # one download hung for 11 minutes and cost a whole run (29 Dec 2026): each try has an end, and there are three
+            for try in 1 2 3; do
+              timeout -k 5 100 "$@" && return
+              echo "try $try of '$1 ${2:-}' gave nothing"
+            done
+            return 1
+          }
           pull() {  # the first store limits downloads per address, and runners share theirs
             for store in ghcr.io docker.io public.ecr.aws; do
-              docker pull -q "$store/${image#*/}" && docker tag "$store/${image#*/}" "$image" && return
+              timeout -k 5 100 docker pull -q "$store/${image#*/}" && docker tag "$store/${image#*/}" "$image" && return
             done
             return 1
           }
@@ -52,20 +59,20 @@ jobs:
           # There on every machine in use; the guard on the live folder calls the first writer's new folder a write.
           mkdir -p state/quota state/prompt-hooks ~/.local/state/agents/config-db/personal
           openssl rand -hex 32 > state/decision-ledger.key && chmod 600 state/decision-ledger.key
-          sudo apt-get install -y -qq zsh python3-pil ffmpeg ripgrep > /dev/null
-          curl -LsSf https://astral.sh/uv/0.14.0/install.sh | sh
+          again sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq zsh python3-pil ffmpeg ripgrep > /dev/null
+          again bash -o pipefail -c 'curl -LsSf https://astral.sh/uv/0.14.0/install.sh | sh'
           leaks=gitleaks_8.30.1_linux_x64.tar.gz
-          gh release download v8.30.1 -R gitleaks/gitleaks -p "$leaks" -D "$RUNNER_TEMP"
+          again gh release download v8.30.1 -R gitleaks/gitleaks -p "$leaks" -D "$RUNNER_TEMP" --clobber
           echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/$leaks" | sha256sum -c -
           tar xzf "$RUNNER_TEMP/$leaks" -C "$HOME/.local/bin" gitleaks
-          npm install -g --silent playwright@1.66.1
+          again npm install -g --silent playwright@1.66.1
           echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
-          npx playwright install --with-deps chromium > /dev/null
+          again npx playwright install --with-deps chromium webkit > /dev/null  # webkit: the phone checks
           spec=$(python3 -c "
           import importlib.util as u
           s = u.spec_from_file_location('suite', 'hooks/config-contract.test.py'); m = u.module_from_spec(s); s.loader.exec_module(m)
           print(m.python_playwright_spec())")
-          uv run --no-project --with "$spec" playwright install chromium > /dev/null
+          again uv run --no-project --with "$spec" playwright install chromium > /dev/null
           wait "$pulled"
       - name: The checks of this part, in a copy beside the live folder as on our own machines
         run: |

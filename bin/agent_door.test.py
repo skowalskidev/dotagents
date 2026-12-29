@@ -110,6 +110,78 @@ class AreaRefusal(unittest.TestCase):
         with patch('agent_roles.seats', side_effect=AssertionError('no read')):
             self.assertEqual(door.area_refusal('Bash', {'command': 'git status'}), '')
 
+    def test_a_live_write_is_refused_when_the_terminals_cannot_be_read(self):
+        # 28 Dec 2026: one `hc` read over 2 s let a write on the live system through with no order.
+        def why(command='', tool='Bash', **given):
+            return door.area_refusal(tool, given or {'command': command}, '')
+        with patch('agent_roles.seats', return_value=None):
+            for command in ('gcloud run deploy api', 'stripe refunds create', 'psql "$DATABASE_URL" -c "delete from flags"',
+                            'python3 ~/.agents/bin/connector_registry.py run supabase main -- python3 q.py', 'psql -X -f change.sql'):
+                self.assertIn('could not be read', why(command), command)
+            self.assertIn('could not be read', why(tool='mcp__supabase__apply_migration', name='x'))
+            self.assertIn('could not be read', why(tool='mcp__supabase__execute_sql', query='delete from flags'))
+            for command in ('git status', 'rm -rf build', 'hc send w1 "delete it"', 'psql -h localhost -c "delete from flags"',
+                            'gcloud logging read x', 'psql "$DATABASE_URL" -c "select 1"', 'stripe customers list'):
+                self.assertEqual(why(command), '', command)
+            self.assertEqual(why(tool='mcp__supabase__list_tables'), '')
+            self.assertEqual(why(tool='mcp__supabase__execute_sql', query='select * from flags where deleted_at is null'), '')
+
+    def test_psql_with_an_option_first_is_a_live_call_too(self):
+        live = lambda command: door.reads_production('Bash', {'command': command})
+        for command in ('psql -X -c "select 1"', 'psql "$DATABASE_URL" -At -c "select 1"', 'psql -At "$DATABASE_URL" -c "select 1"',
+                        'psql -f change.sql', 'psql --file=change.sql', 'psql -h db.example.com -U app -c "select 1"',
+                        'psql --host=db.example.com --command="select 1"', 'PGHOST=db.example.com psql -c "select 1"',
+                        'PGPASSWORD=x psql "$URL" -c "select 1"', 'cd /r && psql -qAtc "select 1"', 'echo "select 1" | psql -X',
+                        'psql -X < change.sql', "psql -X <<'E'\nselect 1;\nE", 'psql -X -c "select 1" 2>&1',
+                        'psql -d postgresql://app@db.example.com/shop -c "select 1"',
+                        # No server named: the environment may name one, as the connector registry reads it.
+                        'psql -d devdb -f seed.sql', 'psql -U postgres devdb -Atc "select 1"', 'PGHOST=localhost psql -c "select 1"'):
+            self.assertTrue(live(command), command)
+        for command in ('psql --version', 'psql -V', 'psql --help', 'psql -h localhost -c "select 1"', 'psql -h localhost -Atc "select 1"',
+                        'psql -h 127.0.0.1 -p 5433 -d devdb -c "select 1"', 'psql -h localhost -f seed.sql # the local one',
+                        'psql -X -d "postgresql://localhost:54322/postgres" -c "select 1"', 'docker exec -i db psql -U postgres -c "select 1"',
+                        'hc send w1 "run psql -X -c drop"', "git commit -m 'psql -f change.sql'", "cat <<'E' > notes.md\npsql prod\nE"):
+            self.assertFalse(live(command), command)
+
+    def test_a_loopback_name_that_leads_elsewhere_is_a_live_call(self):
+        for command in ("psql 'postgresql://localhost/x?host=db.example.com' -c 'delete from flags'", 'psql localhost/x?host=db.example.com -c x',
+                        'PGSERVICE=prod psql -d app -c "delete from flags"', 'PGSERVICE=prod psql -h localhost -c "delete from flags"'):
+            self.assertTrue(door.live_write('Bash', {'command': command}), command)
+
+    def test_a_comment_hides_no_live_call(self):
+        for command in ('while read r; do echo "$r"; done < <(psql "$DATABASE_URL" -Atc "delete from flags")',
+                        'mapfile -t x < <(gcloud run deploy api)', "# don't skip this\ngcloud run deploy 'api'", '# check first\npsql -X -c "delete from flags"',
+                        "true;# it's next\nstripe refunds create --charge 'c'", 'echo a#b; gcloud run deploy api',
+                        "cat <<'E' | psql \"$DATABASE_URL\"\ndelete from flags;\nE"):
+            self.assertTrue(door.live_write('Bash', {'command': command}), command)
+        self.assertFalse(door.reads_production('Bash', {'command': 'ls  # then gcloud run deploy api'}))
+
+    def test_only_the_live_command_is_judged(self):
+        writes = lambda command: door.live_write('Bash', {'command': command})
+        for command in ('gcloud run services list', 'gcloud beta run jobs describe x', 'gcloud logging read x | grep delete',
+                        'psql "$DATABASE_URL" -c "select 1" | grep delete', 'psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "select 1"',
+                        'stripe customers list --limit 3 && rm -f out', 'psql "$DATABASE_URL" -l', 'aws logs tail /aws/lambda/run --follow'):
+            self.assertFalse(writes(command), command)
+        for command in ('psql "$DATABASE_URL" -f read.sql', 'psql "$DATABASE_URL" < select.sql', 'echo "select 1" | psql "$DATABASE_URL"',
+                        'python3 ~/.agents/bin/connector_registry.py run supabase main -- python3 list.py',
+                        'python3 ~/.agents/bin/connector_registry.py run supabase main -- npm run show',
+                        'gcloud scheduler jobs pause list-sync', 'aws appconfig rollback list-env', 'gcloud run deploy list-api',
+                        'gcloud compute instance-groups managed rolling-action replace list-group', 'gcloud storage copy gs://a/list gs://b',
+                        'gcloud builds submit --tag logs', 'gcloud compute instances resume list-1', 'gcloud run services update x --scale 0',
+                        'gcloud compute instance-groups scale list-group'):
+            self.assertTrue(writes(command), command)
+
+    def test_a_program_before_the_call_hides_it_no_more(self):
+        for command in ('env A=1 gcloud run deploy api', 'sudo -u app stripe refunds create', 'timeout 20 gcloud run deploy api',
+                        'nice -n 5 gcloud run deploy api', 'TOKEN=$T gcloud run deploy api', 'if true; then gcloud run deploy api; fi'):
+            self.assertTrue(door.live_write('Bash', {'command': command}), command)
+
+    def test_one_reader_takes_the_words_of_a_command_and_the_guide_says_what_is_refused(self):
+        import agent_sends
+        self.assertEqual(agent_sends.shell_read("a 'b c' # it's\nd#e")[1], ['a', 'b c', ';', 'd#e'])
+        guide = Path(door.__file__).parent.parent / 'references/parallelization.md'
+        self.assertIn('terminals that cannot be read refuse only a write on the live system', guide.read_text())
+
 
 class AcrossProfiles(unittest.TestCase):
     """26 Dec 2026: one profile's Orchestrator gave work to another profile's Reviewer, past the Orchestrator that was live there."""

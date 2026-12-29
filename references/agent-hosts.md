@@ -85,7 +85,8 @@ the cross-provider judges (`references/research.md` § Independent judges) keep 
 TEST: `bin/agent_setup.test.py` and `bin/worker_launch.test.py` (an anthropic-first order starts
 `claude-launch.py` and never Codex when Claude starts); `agent_setup.py`'s `worker_provider_order()` prints
 `anthropic` first on each machine.
-DO honour a brief that names one provider: "Codex only", "Claude only" or a `Provider: openai` line starts
+DO honour a brief that names one provider only inside a quote of an order Simon typed, and DON'T write one into a brief
+otherwise: "Codex only", "Claude only" or a `Provider: openai` line there starts
 that provider alone, with no fallback, whatever `workerProviderOrder` or the chat says (`worker_launch.py
 named_provider`). The order itself comes from `bin/subscription_balance.py apply`. TEST:
 `bin/worker_launch.test.py` named-provider cases (the fix for "Codex only" briefs started on Claude, 2026-12-11).
@@ -202,6 +203,8 @@ prompt the automatic reviewer escalated, then let it continue: type `/permission
 and does not run a slash command), move to `3. Full Access` and press enter. Codex then shows
 "Permission selection requested: Full Access". Record each switch in the session's plan: terminal,
 UTC time, the blocked action. DON'T wait on Simon for this switch.
+Since 2026-12-29 `hooks/view-focus-guard.py` refuses these keys while the prompt is open: no agent types into an
+open question or permission dialog. Report the blocked session to its parent instead.
 Every hook guard still applies under Full Access: secret echo, work/personal boundary, prod-write
 and spend gates. TEST: no config-launched Codex session sits on an escalated approval prompt; each
 switch has a plan row (checked 2026-12-02: the menu lists `2. Approve for me (current)` for a fresh

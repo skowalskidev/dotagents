@@ -248,7 +248,7 @@ is found and repaired without him pasting it.
 
 def queue(rule, path, run=subprocess.run):
     r = run([sys.executable, str(HERE / 'machine_allocator.py'), 'park', '--label', f'fix-stop-rule-{rule}', '--state',
-             'queued', '--priority', 'high', '--boundary', 'personal', '--cwd', str(LIVE), '--agent', 'claude', '--brief',
+             'queued', '--priority', 'high', '--boundary', 'personal', '--cwd', str(LIVE), '--brief',
              f'Read and do the brief in {path}'], capture_output=True, text=True, timeout=30)
     return r.returncode == 0
 
