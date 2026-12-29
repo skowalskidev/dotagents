@@ -2095,7 +2095,7 @@ class ProactiveReconciliation(unittest.TestCase):
         task = dict(row('candidate'), agent='codex')
         loads = {name: dict(LOAD) for name in MACHINES}
         with patch.object(wq, 'provider_hold', return_value=False), \
-                patch.object(wq.alloc, 'busy_reason', return_value='under pressure'):
+                patch.object(wq.alloc, 'start_refusal', return_value='under pressure'):
             chosen, reason, _, _ = wq.take_next([task], {}, 'mac', ts=10, machines=MACHINES, loads=loads,
                                                 hold=False, candidates=[task])
         self.assertIsNone(chosen)

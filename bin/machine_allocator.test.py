@@ -3715,7 +3715,8 @@ class FillFreeCapacity(unittest.TestCase):
                   self.row('pip', 'low', state='queued', machine=None)]
         _, _, window = self.decide(self.FREE_BOX, parked, {}, 1000)
         picks, _, _ = self.decide(self.FREE_BOX, parked, window, 1200)
-        self.assertEqual([p['label'] for p in picks], ['pip'])  # the queue's other states belong to work_queue.py
+        # the queue's other states belong to work_queue.py; the Mac's idle reading no longer keeps its own walk off it
+        self.assertEqual([p['label'] for p in picks], ['#1923 walk', 'pip'])
 
     def test_fill_leaves_fresh_work_for_authoritative_queue_dispatch(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -4368,19 +4369,19 @@ class Cli(unittest.TestCase):
             registry = Path(tmp) / 'machines.json'
             registry.write_text(json.dumps({'machines': [MAC]}))
             fixture = Path(tmp) / 'probe.json'
-            hot = dict(IDLE_MAC, cpu_idle_percent=5, swap_io_mib_s=10.0, cores=8, ram_gib=24)
+            hot = dict(IDLE_MAC, cpu_idle_percent=5, memory_pressure_level=4, cores=8, ram_gib=24)
             fixture.write_text(json.dumps({'mac': {'load': hot}}))
             env = dict(os.environ, AGENT_MACHINE_REGISTRY=str(registry), AGENT_ALLOCATOR_PROBE_FIXTURE=str(fixture))
             cmd = [sys.executable, str(SOURCE), 'place', '--boundary', 'personal', '--dry-run']
             now = subprocess.run(cmd, capture_output=True, text=True, env=env)
             self.assertEqual(now.returncode, 75, now.stdout + now.stderr)  # queues: never starts on the hot Mac
-            self.assertIn('busy mac: CPU idle 5%', now.stdout)
+            self.assertIn('busy mac: macOS memory pressure critical', now.stdout)
             waiter = subprocess.Popen(cmd + ['--wait-min', '1'], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                       text=True, env=dict(env, AGENT_ALLOCATOR_PLACE_RETRY_S='0.2'))
             readable, _, _ = select.select([waiter.stderr], [], [], 30)
             self.assertTrue(readable, 'placement did not enter its headroom wait')
             waiting = waiter.stderr.readline()
-            fixture.write_text(json.dumps({'mac': {'load': dict(hot, cpu_idle_percent=70, swap_io_mib_s=0.0)}}))
+            fixture.write_text(json.dumps({'mac': {'load': dict(hot, memory_pressure_level=1)}}))
             out, err = waiter.communicate(timeout=30)
             self.assertEqual(waiter.returncode, 0, out + err)
             self.assertIn('waiting for headroom', waiting + err)
