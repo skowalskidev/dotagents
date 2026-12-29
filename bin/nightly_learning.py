@@ -574,15 +574,18 @@ def _unclear(bm: dict, name: str) -> dict:
     return ((bm.get("sources") or {}).get(name) or {}).get("unclear") or {}
 
 
-def _queue(bm: dict, files: dict, keep=None, skipped: dict = None, unclear: dict = None) -> dict:
+def _queue(bm: dict, files: dict, keep=None, skipped: dict = None, unclear: dict = None, look: bool = True) -> dict:
     """{source: [(mtime, path)]} oldest first: items above the mark, or listed as unclear below it, not already finished at this
-    mtime. `keep` (keeper()) leaves out what is not this login's, counts it in `skipped` and puts the unclear in `unclear`."""
+    mtime. `keep` (keeper()) leaves out what is not this login's, counts it in `skipped` and puts the unclear in `unclear`, with
+    None for a listed chat that has its answer now. `look` False counts a listed chat without opening it: keep reads it whole."""
     out = {}
     for name, paths in files.items():
         mark, done = source_mark(bm, name, paths), _done(bm, name)
         again = _unclear(bm, name) if keep else {}  # with one login again, nothing is revisited
         rows = sorted((m, p) for p in paths for m in (_mtime(p),)
-                      if (m > mark or str(p) in again) and done.get(str(p)) != m)
+                      if (m > mark or str(p) in again) and done.get(str(p)) != m and (look or str(p) not in again))
+        if again and not look and skipped is not None:
+            skipped["unclear"] = skipped.get("unclear", 0) + len(again)
         if keep:
             judged = [(row, keep(name, row[1])) for row in rows]
             for _, why in judged:
@@ -590,7 +593,8 @@ def _queue(bm: dict, files: dict, keep=None, skipped: dict = None, unclear: dict
                     skipped[why] = skipped.get(why, 0) + 1
             rows = [row for row, why in judged if not why]
             if unclear is not None and name in JUDGED:
-                unclear[name] = {str(p): m for (m, p), why in judged if why == "unclear"}
+                unclear[name] = {str(p): m if why == "unclear" else None
+                                 for (m, p), why in judged if why == "unclear" or why and str(p) in again}
         if rows:
             out[name] = rows
     return out
@@ -719,7 +723,7 @@ def advance(bm: dict, manifest: dict, processed: set, parked_file: Path = None) 
     found = manifest.get("unclear") or {}
     for name in set(found) | {n for n, e in sources.items() if e.get("unclear")}:
         listed = {**_unclear(bm, name), **found.get(name, {})}
-        listed = sorted(((m, p) for p, m in listed.items() if p not in over and os.path.exists(p)))[-UNCLEAR_MAX:]
+        listed = sorted(((m, p) for p, m in listed.items() if m is not None and p not in over and os.path.exists(p)))[-UNCLEAR_MAX:]
         if listed:
             sources.setdefault(name, {})["unclear"] = {p: m for m, p in listed}
         elif name in sources:
@@ -848,7 +852,7 @@ def lag(bm: dict = None, files: dict = None, login: Login = None) -> dict:
     files = files if files is not None else source_files(login)
     t = now()
     per, oldest, count, skipped = {}, None, 0, {}
-    for name, rows in _queue(bm, files, keeper(login), skipped).items():
+    for name, rows in _queue(bm, files, keeper(login), skipped, look=False).items():  # a session start waits for this
         n, first = 0, None
         for m, p in rows:
             if t - m < IDLE_SECONDS:

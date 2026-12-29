@@ -803,6 +803,34 @@ def test_a_chat_that_moved_to_a_gone_or_foreign_folder_is_nobodys():
 test_a_chat_that_moved_to_a_gone_or_foreign_folder_is_nobodys()
 
 
+def test_a_listed_chat_that_is_another_profiles_leaves_and_a_session_start_opens_none():
+    with two_sides() as t:
+        m, login = t.m, t.m.passes()[0]
+        late = t.home / "late"
+        chat = t.chat("unclear", late, age_h=30)
+        t.chat("newer", t.mine, age_h=5)
+
+        def run(bm, name):
+            manifest = m.collect(t.home / name, bm=bm, login=login)
+            return manifest, m.advance(bm, manifest, {i["id"] for i in manifest["items"]}, t.home / "parked.jsonl")
+
+        _, bm = run({"version": 1, "sources": {"claude-local": {"through": NOW - 100 * 3600}}}, "one")
+        opened, real = [], m.chat_side
+        with patch.object(m, "chat_side", lambda source, path: opened.append(path.stem) or real(source, path)):
+            told = m.lag(bm, m.source_files(login), login)
+        check("unclear" not in opened and told.get("skipped") == {"unclear": 1}, f"counted, not opened: {opened} {told}")
+        sp = __import__("subprocess")
+        sp.run(["git", "init", "-q", str(late)], check=True)
+        sp.run(["git", "-C", str(late), "remote", "add", "origin", "git@example.invalid:ShopCo-Inc/late.git"], check=True)
+        t.boundaries.folder_profile.cache_clear()
+        manifest, bm = run(bm, "two")
+        check(not [i for i in manifest["items"] if i["path"] == str(chat)] and "unclear" not in bm["sources"]["claude-local"],
+              f"the other profile's: not read, off the list: {bm['sources']['claude-local']}")
+
+
+test_a_listed_chat_that_is_another_profiles_leaves_and_a_session_start_opens_none()
+
+
 def test_a_later_folder_is_judged_by_what_it_names_and_holds():
     with two_sides() as t:
         sp = __import__("subprocess")
