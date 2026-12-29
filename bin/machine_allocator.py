@@ -2774,9 +2774,12 @@ def cap_reason(machine, load):
 
 def release_rule(machine, load):
     """The load line under which a held step on the machine releases ITSELF, read with os.getloadavg there: the
-    15-minute average per core under the budget for a budget cap, else the 1-minute average under the busy line."""
+    15-minute average per core under the budget for a budget cap, else the 1-minute average under the busy line. A full worker held
+    for its 1-minute load alone is released by that load."""
     if full_cpu_budget(machine):
-        return {'metric': 'health'}  # only a fresh healthy probe/hold-sync releases measured-health backoff
+        if budget_reason(machine, load) == (cpu_backlog_reason(machine, load) or ''):  # steal, samples and memory are asked before it
+            return {'metric': 'load1', 'per_core': thresholds()['backlog_release_load_per_core']}  # one minute's load set it, the same load lifts it
+        return {'metric': 'health'}  # steal and memory: only a fresh healthy probe/hold-sync releases them
     if budget_reason(machine, load):
         return {'metric': 'load15', 'per_core': machine['cpu_budget']}
     return {'metric': 'load1', 'per_core': BUSY_LOAD_PER_CORE.get((machine.get('audit') or {}).get('os'), 1.0)}
@@ -3278,7 +3281,7 @@ def push_hold(machine, plan, run=subprocess.run, *, quiet=False):
 
 def sync_holds(machines, plans, pushed, now_ts, push=push_hold):
     """Push each changed or soon-lapsing hold; returns (lines, pushed). A hold is re-pushed when its floor or
-    worker list changed, when it lifts, or HOLD_REFRESH_S before it would lapse."""
+    worker list or its release line changed, when it lifts, or HOLD_REFRESH_S before it would lapse."""
     lines, pushed = [], dict(pushed)
     by_name = {m['name']: m for m in machines}
     for name, plan in plans.items():
@@ -3286,6 +3289,7 @@ def sync_holds(machines, plans, pushed, now_ts, push=push_hold):
         if plan is None and last is None:
             continue
         same = (plan and last and last.get('floor') == plan['floor'] and last.get('workers') == plan['workers']
+                and last.get('release') == plan.get('release')
                 and (plan['floor'] is None or last.get('until', 0) - now_ts > HOLD_REFRESH_S)
                 and last.get('first') == plan.get('first') and bool(last.get('home')) == bool(plan.get('home'))
                 and (not plan.get('first') or last.get('first_until', 0) - now_ts > FIRST_KEEP_S / 2))
@@ -3299,7 +3303,7 @@ def sync_holds(machines, plans, pushed, now_ts, push=push_hold):
             pushed.pop(name, None)
             lines.append('heavy-release %s: under its line again; held heavy steps go ahead' % name)
         else:
-            pushed[name] = {k: plan[k] for k in ('floor', 'workers', 'until', 'first', 'first_until', 'home') if k in plan}
+            pushed[name] = {k: plan[k] for k in ('floor', 'workers', 'release', 'until', 'first', 'first_until', 'home') if k in plan}
             if plan.get('first') and (last or {}).get('first') != plan['first']:
                 lines.append('first item on %s: #%s (%s); lower heavy steps wait while it uses the machine' % (
                     name, plan['first'][0]['pr'], plan['first'][0].get('why')))
