@@ -430,9 +430,36 @@ Simon's words, 2026-12-08: "wait i didn't tell you to merge them all".
 ### Relayed merge orders: a verified token, never quoted text
 
 DO bind an unnamed merge only when code finds one open PR from the describing words in his own quote,
-or the saved message he answered names exactly one PR by number or link. A model paraphrase or its
-chosen number supplies no scope. Plural, conflicting, non-unique or do-not-merge titles stay unbound;
-use the existing once-shown question with the reply `merge #N` (name each PR for several).
+or, for a line that is only the order ("merge it", "yes"), the saved message he answered asks to merge
+exactly one PR in a question ("Merge #N now?") and names no other number. A number only mentioned, two
+named, a question in a quote or code fence, or anything else named ("the bot") between the start of his message and the end of
+that sentence binds nothing. A model paraphrase or its chosen number supplies no scope.
+Plural, conflicting, non-unique or do-not-merge titles stay unbound.
+DO answer an unbound order, in the next reply of the session he typed it in, with your best guess as
+one question, "Merge #N now?" (several PRs: ask for `merge #N` naming each).
+DO hold at once, with no question and no model step, on a stop word that names no PR ("hold it", "stop",
+"wait", "cancel it", "don't merge it"): the newest order of that chat and every order its last reply
+names; with "merging", "merges", "anything" or "all" it holds every merge of the project. A line that
+names another thing ("stop using that word") holds nothing by this rule. The same words with a reason
+behind them hold the same way ("stop merging, I want to check something first", "hold it, the price looks
+wrong"; a condition like "until" or "if" is no reason). "pause #N", "stop #N" and "wait with #N" hold #N;
+"hold both" holds every order of the chat. A clause aimed at
+merging with no object, or "prs", holds every merge ("don't merge before I tell you"). It also holds each
+PR a sentence of the last reply says it is merging, order or none.
+A hold that waits only for passed checks ("until CI is green"), and a number's hold with its merge
+ordered after it ("wait for CI then merge #7"), sets orders aside like any hold, and the guard passes a
+passed check over it.
+DO refuse, in the merge guard and over a passed check, each hold of his that names the PR (a link names its
+own repository, and the hold is read from whichever project he typed it in), and each stop on
+every merge written since that mark exists (older ones are told, not enforced). His newest word per PR
+decides: a later "merge #N", his "merge it" after a bare word, his "go" or "continue" under a reply that
+names the held number, a hold or the merging of pull requests, or the day his words name
+("today") ends it. "go" gives back only an order the word alone set aside: one a typed hold dropped for
+good is given again with "merge #N". "go" or "continue" lifts nothing when the last reply asks him about something else,
+and no word an agent sent lifts anything;
+"resume merging" or "you can merge again" ends every stop on all merges. A stop on all merges also puts his pull requests with auto-merge
+armed, or in a merge queue, into draft until it ends. A machine that holds only his signed hold refuses on it. The refusal says which words, how old and how it is lifted. Words not proven his
+never stop every merge, and a headless chat's words hold none.
 DO keep descriptive/reply-bound authority in the parent session. Only his own words naming the PR
 may produce a finite worker merge token or instruction; existing carried-head and standing proofs
 keep their own checks. Existing bound journal rows remain readable, without migration.

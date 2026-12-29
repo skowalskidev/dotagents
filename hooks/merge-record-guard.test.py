@@ -5,11 +5,14 @@ standard, #2057 with CI red (no PASS recorded). No test reaches gh, hc or a netw
 
 import argparse
 import contextlib
+import datetime
+import functools
 import importlib.util
 import io
 import json
 import os
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -440,6 +443,66 @@ class TheMergeReadsTheRecord(Case):
             self.assertLess((time.perf_counter() - began) / 200, 0.005)
 
 
+ASK, TWO, STATUS = "Merge #7 now?", "#8 is blocked. Merge #7 now?", "PR status: #8 waits. **Your call:** should I merge #7?"
+# (the verdicts of the code at d5f9090d, the verdicts now): what he typed that gave them. A row is his message,
+# (message, the reply it answers), or a list of these in order. The verdicts are those of Ordered.verdicts.
+HIS_WORDS = {
+    ("-mmm", "-m--"): [
+        "stop", "hold it", "wait", "cancel it", "no don't", "Wait, please.", "no, don't merge it for now",
+        "don't merge it yet, I want to see it first", "hold the merge until I tested it", "wait let me check it first",
+        "don't merge that one before I walked it", "hold off, let me test it first", ["stop", "go"], ["stop", "continue"], ["stop", "resume merging"],
+        ["stop", "you can merge again"], ["hold it", "go"], ["hold it", "continue"], ["hold it", "resume merging"],
+        ["hold it", "you can merge again"], ["wait", "go"], ["wait", "continue"], ["wait", "resume merging"], ["wait", "you can merge again"],
+    ],
+    ("-m-m", "-m--"): [
+        "don't merge it", "The banner is fine now. Don't merge it before i tell you.", ["don't merge it", "go"], ["don't merge it", "continue"],
+        ["don't merge it", "resume merging"], ["don't merge it", "you can merge again"],
+    ],
+    ("-mmm", "----"): [
+        "stop merging", "no merging", "stop all merges", "no merges today", "hold all", "hold everything", "please hold off merging",
+        "wait, no more merges", "stop merging prs", "stop merging, I want to check something first", "no merge yet", "never merge without asking me",
+        "don't merge any PRs yet", "hold merging until I say", ["stop merging", "go"], ["stop merging", "continue"], ["hold everything", "go"],
+        ["hold everything", "continue"], ("stop", "Merging #7 now."), [("stop", "Merging #7 now."), "go"],
+    ],
+    ("-m-m", "----"): [
+        "don't merge anything", "don't merge before I tell you", "hold #7, merge #8", "merge #7, no wait don't merge #7",
+        "don't merge #7, merge it later", "don't merge #7", "merge #7 and #8. don't merge #7 yet",
+        "merge #7. If the other build is red, don't merge it", "don't merge until i tested it", "don't merge #7 before i test it",
+        "don't merge until you have my ok", "do not merge #7 unless it's green", "don't merge before #7", "don't merge #7 before #8",
+        "don't merge https://github.com/o/shop/pull/7", ["don't merge anything", "go"], ["don't merge anything", "continue"],
+        ["don't merge #7", ("go", "")],
+    ],
+    ("-mmm", "-mmm"): [
+        "The banner is fine. Stop all merges.", "stop merging the two lists", "don't merge main into the branch yet",
+        "wait, I meant the other button", "don't merge it?", "stop merging, merge it now", "hold #7", "hold #7 until morning",
+        "stop merging until CI is green", "hold the merge until the checks pass", "don't merge https://github.com/other/repo/pull/7",
+        "hold https://github.com/other/repo/pull/7 and #7", "don't merge https://github.com/other/repo/pull/7 before i tell you", "merge it",
+        "merge it after checks pass", "yes", "yup", "of course", "yes merge", "ok merge", "merge", "yes merge it", "go", "continue", "resume merging",
+        "you can merge again", "feel free to merge it in the boat when it is ready", "don't stop", "don't wait", "stop all the animations",
+        "ok so do that ie automerge", "merge it to main", "yup lgtm merge it", "i said to merge it", ("yup", ASK), ("of course", ASK),
+        ("yes merge", ASK), ("ok merge", ASK), ("merge", ASK), ("yes", TWO), ("yup", TWO), ("of course", TWO), ("yes merge", TWO), ("ok merge", TWO),
+        ("merge", TWO), ("merge it", TWO), ("merge it after checks pass", TWO), ("go", TWO), ("yes", STATUS), ("yup", STATUS), ("of course", STATUS),
+        ("yes merge", STATUS), ("ok merge", STATUS), ("merge", STATUS), ("merge it", STATUS), ("merge it after checks pass", STATUS), ("go", STATUS),
+        ["hold everything", "resume merging"], ["hold everything", "you can merge again"],
+    ],
+    ("-m-m", "-m-m"): [
+        "wait for CI then merge #7", "stop the bot, merge #7", "don't wait, merge #7", "don't hold #7, merge it", "don't stop, just merge #7",
+        "merge #7, but don't merge before CI is green", "merge #7 but don't merge until the checks are green", "don't merge #7 before the tests pass",
+        "don't merge until the checks are green", "don't merge #7 before CI is green", "don't merge #7 until CI is green and i have walked it",
+        "don't merge #8 before #7", ["don't merge anything", "resume merging"], ["don't merge anything", "you can merge again"],
+        ["don't merge until the checks are green", "go"],
+    ],
+    ("mmmm", "mmmm"): [
+        "merge #7", "merge #7 and #8", ("yes", ASK), ("merge it", ASK), ("merge it after checks pass", ASK), ("go", ASK), ["stop", ("merge it", ASK)],
+        ["hold it", ("merge it", ASK)], ["don't merge it", ("merge it", ASK)], ["stop merging", ("merge it", ASK)],
+        ["don't merge anything", ("merge it", ASK)], ["hold everything", ("merge it", ASK)], ["wait", ("merge it", ASK)], ["hold #7", "merge #7"],
+    ],
+    ("-mmm", "-m-m"): [
+        ["stop merging", "resume merging"], ["stop merging", "you can merge again"],
+    ],
+}
+
+
 class Ordered(Case):
     """His signed order for #7 stands in the project's own ledger; the project is followed from there."""
     def setUp(self):
@@ -470,6 +533,172 @@ class Ordered(Case):
             for text in messages:
                 decision_ledger.record(self.shop, {"session_id": "s1", "prompt": text}, prs=[])
         return [d for d in decision_ledger.replay(self.shop).values() if d["id"] not in known]
+
+    def verdicts(self, *steps):
+        """Four merges of #7 after these messages of his ("m" merges, "-" is refused): with no check, then with a passed one;
+        first with nothing ordered before them, then with "merge #7" typed before them. A step is his words, or
+        (his words, the reply they answer). The model step is at its most willing: each yes or merge word of his is an order, no
+        line of his a hold, so whatever the code lets such a word do shows here."""
+        import shutil
+        import monitoring_only
+        for known in (patch.object(monitoring_only, "origin_slug", return_value=REPO),  # neither is asked of git each time
+                      patch.object(mr, "elsewhere", return_value={}),  # no other machine's record is part of a row
+                      patch.object(decision_ledger, "root_of", functools.lru_cache(maxsize=None)(decision_ledger.root_of))):
+            known.start()
+            self.addCleanup(known.stop)
+
+        def model(data, timeout=0):
+            said = data["message"]
+            order = (re.match(r"(?:yes|yup|of course|ok merge|go)\b|.*\bmerge\b", said, re.I)
+                     and not re.search(r"don't|do not|never|\bno\b|stop|hold|wait|cancel", said, re.I))
+            return {"data": {"decisions": [dict(action="merge", target="", target_text="", quote=said, condition="now", exclude=[])] if order else []}}, False
+        out = ""
+        prs = [dict(number=n, title="Banner label " + n, branch="feature/banner-" + n, head=H) for n in ("7", "8")]
+        for earlier in ((), ("merge #7",)):
+            shutil.rmtree(self.shop / ".context", ignore_errors=True)
+            mr.path().unlink(missing_ok=True)
+            start = datetime.datetime.now().replace(microsecond=0) - datetime.timedelta(hours=1)
+            for minute, step in enumerate((*earlier, *steps)):
+                text, reply = (step, "") if isinstance(step, str) else step
+                with patch.object(decision_ledger, "_extract", side_effect=model), patch.object(decision_ledger, "not_his", return_value=""), \
+                        patch.dict(os.environ, DECISION_LEDGER_NOW=(start + datetime.timedelta(minutes=minute)).isoformat()):
+                    decision_ledger.record(self.shop, {"session_id": "s1", "prompt": text, "prior_reply": reply, "binding_reply": reply},
+                                           prs=prs, captured=True)
+                    decision_ledger.bind(self.shop, prs)
+            out += "-" if self.held() else "m"
+            self.gate()
+            out += "-" if self.held() else "m"
+        return out
+
+    def test_nothing_he_types_merges_what_was_refused_before(self):
+        """29 Dec 2026: the hold rules may only refuse more than the code at d5f9090d did. Each row was run through that code
+        and this one; the first string is what that code did."""
+        if type(self) is not Ordered:
+            self.skipTest("the classes built on this one have nothing to add to it")
+        refused = []
+        for (before, now), rows in HIS_WORDS.items():
+            self.assertFalse([i for i in range(4) if before[i] == "-" and now[i] == "m"], rows)
+            for row in rows:
+                got = self.verdicts(*(row if isinstance(row, list) else [row]))
+                if got != now:
+                    refused.append((row, now, got))
+        self.assertEqual(refused, [])
+
+    def test_his_bare_stop_refuses_a_merge_whose_checks_pass_until_he_lifts_it(self):
+        """29 Dec 2026: "hold it" left the order pending, and a commit with a PASS merged without any order being read."""
+        self.gate()
+        self.assertEqual(self.merge()[0], "")
+
+        def say(text):
+            with patch.object(decision_ledger, "_extract", return_value=({}, False)), patch.object(decision_ledger, "not_his", return_value=""):
+                decision_ledger.record(self.shop, {"session_id": "s1", "prompt": text, "binding_reply": "Held #7."}, prs=[], captured=True)
+        say("hold it")
+        why = self.merge()[0]
+        self.assertIn('he said "hold it"', why)
+        self.assertIn('"go" or "merge it"', why)
+        say("go")
+        self.assertEqual(self.merge()[0], "")
+        decision_ledger.capture_intake(self.shop, {"session_id": "s1", "prompt": "stop"})  # typed, not read by a drain yet
+        self.assertIn('he said "stop"', self.merge()[0])
+        stored = next((self.shop / ".context/decision-intake").glob("*.json"))
+        copy = stored.with_name("copy.json")
+        copy.write_text(stored.read_text())
+        with patch.object(decision_ledger, "_extract", return_value=({}, False)), patch.object(decision_ledger, "not_his", return_value=""):
+            decision_ledger.drain_intakes(self.shop, [])
+        self.assertEqual(list(stored.parent.glob("*.json")), [copy])
+        self.assertIn('he said "stop"', self.merge()[0])  # now from the ledger
+        say("go")
+        self.assertEqual(self.merge()[0], "")  # a file no drain will take holds nothing
+
+    def test_every_standing_hold_of_his_refuses_a_passed_merge(self):
+        """29 Dec 2026: the guard passed a commit with a PASS over "hold #7", since it read his words only when a check failed."""
+        self.gate()
+        self.assertEqual(self.merge()[0], "")
+        row = {"t": "decision", "session": "s1", "action": "hold", "target": "7", "target_text": "", "exclude": [], "condition": "now",
+               "quote": "hold #7", "supersedes": [], "open_before": [], "head": ""}
+        ago = (datetime.datetime.now() - datetime.timedelta(days=20)).isoformat(timespec="seconds")
+        decision_ledger.append(self.shop, dict(row, id="h1", ts=ago))
+        why = self.merge()[0]
+        self.assertIn('he said "hold #7" 20 days ago', why)
+        self.assertIn('"merge #7"', why)
+        self.assertIn('"hold-refused-merge"', (self.dir / "log.jsonl").read_text())
+        self.order(ident="o9")
+        self.assertEqual(self.merge()[0], "")
+
+        def say(text):
+            with patch.object(decision_ledger, "_extract", return_value=({}, False)), patch.object(decision_ledger, "not_his", return_value=""):
+                decision_ledger.record(self.shop, {"session_id": "s1", "prompt": text, "binding_reply": "Holding #7."}, prs=[], captured=True)
+        say("stop merging")
+        why = self.merge()[0]
+        self.assertIn('he said "stop merging"', why)
+        self.assertIn("every merge", why)
+        self.assertIn('"go" or "merge it"', why)
+        say("go")
+        self.assertEqual(self.merge()[0], "")
+        decision_ledger.append(self.shop, dict(row, id="old-all", target="", supersedes=["all"], quote="hold all merges"))
+        why, note = self.merge()
+        self.assertEqual(why, "")
+        self.assertIn("old-all", note)
+
+    def test_holds_that_cannot_be_read_refuse_the_merge(self):
+        """29 Dec 2026: a ledger nobody could read passed as "no hold", so a merge he had stopped went through."""
+        self.gate()
+        ledger, key = self.shop / decision_ledger.STORE, self.dir / "keys" / "decision-ledger.key"
+        kept = key.read_bytes()
+        key.unlink()
+        self.assertIn("his holds could not be read, run it again", self.merge()[0])
+        self.assertFalse(key.exists(), "the guard wrote a new key over the lost one")
+        key.write_bytes(kept)
+        self.assertEqual(self.merge()[0], "")
+        ledger.chmod(0)
+        self.addCleanup(lambda: ledger.exists() and ledger.chmod(0o600))
+        self.assertIn("his holds could not be read", self.merge()[0])
+        ledger.chmod(0o600)
+        with patch.object(decision_ledger.record_sync, "lines", side_effect=OSError("the config database was not read yet")):
+            self.assertIn("his holds could not be read", self.merge()[0])
+        receipts = self.shop / ".context" / "decision-intake"
+        receipts.mkdir()
+        (receipts / "a.json").mkdir()
+        self.assertIn("his holds could not be read", self.merge()[0])
+        (receipts / "a.json").rmdir()
+        ledger.unlink()
+        key.unlink()
+        self.assertEqual(mr.his_stop(REPO, "7", str(self.shop)), "")
+
+    def test_his_hold_refuses_every_way_to_merge(self):
+        """29 Dec 2026: a GraphQL merge by commit, gh's :owner/:repo address and a machine that holds only his signed hold went
+        past a hold."""
+        self.gate()
+        graphql = f"gh api graphql -f query='mutation {{ mergePullRequest(input: {{expectedHeadOid: \"{H}\"}}) {{ clientMutationId }} }}'"
+        rest = f"cd {self.shop} && gh api -X PUT repos/:owner/:repo/pulls/7/merge -f sha={H}"
+        for command in (graphql, rest):
+            self.assertEqual(self.merge(command)[0], "")
+        decision_ledger.append(self.shop, {"t": "decision", "id": "h1", "session": "s1", "action": "hold", "target": "7", "target_text": "",
+                                           "exclude": [], "condition": "now", "quote": "hold #7", "supersedes": [], "open_before": [], "head": ""})
+        for command in (graphql, rest):
+            self.assertIn('he said "hold #7"', self.merge(command)[0], command)
+        self.order(ident="o9")
+        self.assertEqual(self.merge()[0], "")
+        stamp = datetime.datetime.now(datetime.timezone.utc)
+
+        def relay(action, minutes):
+            at = stamp + datetime.timedelta(minutes=minutes)
+            token = {"t": "relay", "id": "h2", "action": action, "pr": "7", "repo": REPO, "quote": "hold #7 from home",
+                     "condition": "now", "ts": at.isoformat(timespec="seconds"), "expires": (at + datetime.timedelta(hours=24)).isoformat(timespec="seconds")}
+            token["sig"] = decision_ledger._relay_sig(token)
+            decision_ledger.receive(token)
+        relay("hold", 1)
+        self.assertIn('he said "hold #7 from home"', self.merge()[0])
+        relay("merge", 2)
+        self.assertEqual(self.merge()[0], "")
+        decision_ledger.append(self.shop, {"t": "decision", "id": "h3", "session": "s1", "action": "hold", "target": "7", "target_text": "",
+                                           "exclude": [], "condition": "now", "quote": "hold #7 again", "supersedes": [], "open_before": [], "head": ""})
+        relay("merge", 3)  # an older order, sent again: its time is that of the sending
+        self.assertIn('he said "hold #7 again"', self.merge()[0])
+        relay("hold", 4)
+        key = self.dir / "keys" / "decision-relay.key"
+        key.unlink()
+        self.assertIn("his holds could not be read", self.merge()[0])
 
     def merge(self, command=MERGE):
         """(why it waits, what is noted)"""
@@ -701,7 +930,7 @@ class HisMergeWordIsNotDelayed(Ordered):
         self.gate("Reuse: no table", pr=8)
         self.assertIn("open: Reuse: no table", self.merge(MERGE.replace("merge 7", "merge 8"))[0])
         self.order(ident="o9", action="hold", quote="do not merge #7")
-        self.assertIn("has no check result", self.merge(MERGE.replace(H, H2))[0])
+        self.assertIn('he said "do not merge #7"', self.merge(MERGE.replace(H, H2))[0])  # a hold names itself, whatever the checks say
         self.assertEqual(mr.events("merge-note"), [])
 
     def test_a_pass_with_his_order_asks_nothing_more(self):
@@ -1575,6 +1804,228 @@ class MainStaysOutUntilHisWord(Case):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(self.rm.main(["check", "--repo", str(self.shop), "origin/main"]), 1)
         self.assertIn("REFUSE: Too early", out.getvalue())
+
+
+def locked_for_good(test, file, seconds=60):
+    """A second program that holds the lock of this file, as one that compacts it does, and never lets go within any limit here."""
+    file.parent.mkdir(parents=True, exist_ok=True)
+    holder = subprocess.Popen([sys.executable, "-c", "import fcntl, sys, time\nf = open(sys.argv[1], 'a')\nfcntl.flock(f, fcntl.LOCK_EX)\n"
+                               f"print('held', flush=True)\ntime.sleep({seconds})", str(file)], stdout=subprocess.PIPE, text=True)
+    test.addCleanup(lambda: (holder.kill(), holder.wait(), holder.stdout.close()))
+    test.assertEqual(holder.stdout.readline(), "held\n")
+    return holder
+
+
+HOST_S = next(h["timeout"] for h in json.loads((ROOT / "contracts/bash_guards.json").read_text())["handlers"] if "merge-record-guard" in h["command"])
+
+
+class ALockNobodyLetsGo(Ordered):
+    """29 Dec 2026: a hold wrote its row while another program held the record's lock. The write had no end, the host stopped the guard
+    at its limit, and a guard that is stopped gives no answer: the merge passed (https://code.claude.com/docs/en/hooks)."""
+
+    def program(self):
+        """(what the hook says, its seconds) when it runs as the program it is and is stopped where the host stops it."""
+        (self.dir / "bin/gh").write_text("#!/bin/sh\necho billing/charge.py\n")  # the changed files of the pull request
+        call = json.dumps({"tool_name": "Bash", "tool_input": {"command": MERGE}, "cwd": str(self.shop)})
+        began = time.monotonic()
+        try:
+            p = subprocess.run([sys.executable, str(GUARD)], input=call, capture_output=True, text=True, timeout=HOST_S)
+        except subprocess.TimeoutExpired:
+            self.fail(f"no answer within {HOST_S} s: the host stops the guard here and the merge passes")
+        self.assertEqual((p.returncode, p.stderr), (0, ""))
+        return (json.loads(p.stdout)["hookSpecificOutput"] if p.stdout else {}), time.monotonic() - began
+
+    def test_a_merge_that_must_be_held_is_held_and_says_what_was_not_written(self):
+        self.gate("Money: missing", seen=["Money: missing"])
+        locked_for_good(self, mr.path())
+        said, took = self.program()
+        self.assertEqual(said["permissionDecision"], "deny")
+        for part in ("his order o7 stands", "money, access or data", "Not written: landing-gates.jsonl stayed locked"):
+            self.assertIn(part, said["permissionDecisionReason"])
+        self.assertLess(took, 8)
+        self.assertEqual(len(self.alerted()), 1, "the open row has a lock of its own and is still set down")
+
+    def test_a_merge_that_may_pass_passes_and_says_what_was_not_written(self):
+        self.gate("Screenshots: missing")
+        locked_for_good(self, mr.path())
+        said, took = self.program()
+        self.assertNotIn("permissionDecision", said)
+        for part in ("merges on his order o7", "Not written: landing-gates.jsonl stayed locked"):
+            self.assertIn(part, said["additionalContext"])
+        self.assertLess(took, 8)
+
+    def test_a_merge_with_nothing_to_write_passes_without_a_word(self):
+        self.gate()
+        locked_for_good(self, mr.path())
+        said, took = self.program()
+        self.assertEqual(said, {})
+        self.assertLess(took, 8)
+
+    def test_with_everything_hung_the_answer_comes_within_13_and_a_half_seconds(self):
+        self.gate("Money: missing", seen=["Money: missing"])
+        (self.dir / "machines.json").write_text(json.dumps({"machines": [{"name": "far", "boundary": "shared"}]}))
+        locked_for_good(self, mr.path())
+        for name in ("git", "gh", "hc"):
+            (self.dir / "bin" / name).write_text("#!/bin/sh\nexec sleep 30\n")
+            (self.dir / "bin" / name).chmod(0o755)
+        for command in (MERGE, f"gh pr merge 7 --match-head-commit {H}"):
+            began = time.monotonic()
+            p = subprocess.run([sys.executable, str(GUARD)], input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(self.shop)}),
+                               capture_output=True, text=True, timeout=HOST_S)
+            self.assertLess(time.monotonic() - began, 13.5, command)
+            self.assertEqual(json.loads(p.stdout)["hookSpecificOutput"]["permissionDecision"], "deny", (command, p.stdout, p.stderr))
+
+    def hook(self, **patched):
+        """(what the whole hook answers, its seconds) in this program, the given names of the guard replaced."""
+        out = io.StringIO()
+        call = {"tool_name": "Bash", "cwd": str(self.shop), "tool_input": {"command": MERGE}}
+        with patch.multiple(guard, done=lambda late: 0, **patched), patch.object(guard.sys, "stdin", io.StringIO(json.dumps(call))), \
+                contextlib.redirect_stdout(out):
+            began = time.monotonic()
+            guard.hook()
+            took = time.monotonic() - began
+        return json.loads(out.getvalue())["hookSpecificOutput"] if out.getvalue() else {}, took
+
+    def test_a_failure_from_another_machine_that_cannot_be_written_here_still_holds(self):
+        self.gate(at="2026-12-25T01:00:00Z")
+        (self.dir / "machines.json").write_text(json.dumps({"machines": [{"name": "far", "boundary": "shared"}]}))
+        there = json.dumps({"at": "2026-12-25T02:00:00Z", "head": H, "repo": REPO, "pr": 7, "result": "FAIL", "missing": 1, "rows": ["Money: seen to fail"]})
+        self.files.return_value = ["billing/charge.py"]
+        locked_for_good(self, mr.path())
+        with patch.object(machine_allocator, "run_hc", return_value=types.SimpleNamespace(returncode=0, stdout=there + "\n", stderr="")):
+            said, took = self.hook()
+        self.assertEqual(said.get("permissionDecision"), "deny", said)
+        self.assertIn("Money: seen to fail", said["permissionDecisionReason"])
+        self.assertIn("Not written", said["permissionDecisionReason"])
+        self.assertLess(took, 8)
+
+    def test_when_time_runs_out_the_row_about_it_waits_no_longer_either(self):
+        self.gate()
+        locked_for_good(self, mr.path())
+        said, took = self.hook(LAST=1, verdict=lambda *_: time.sleep(30))
+        self.assertEqual(said["permissionDecision"], "deny")
+        self.assertIn("could not be judged", said["permissionDecisionReason"])
+        self.assertLess(took, 8)
+
+    def test_what_breaks_while_a_hold_is_written_down_does_not_lose_the_hold(self):
+        self.gate("Money: missing", seen=["Money: missing"])
+        self.files.return_value = ["billing/charge.py"]
+        with patch.object(mr, "leave_held", side_effect=TypeError("x")):
+            said, _ = self.hook()
+        self.assertEqual(said.get("permissionDecision"), "deny")
+        self.assertEqual([r["error"] for r in mr.events("merge-record-crash")], ["TypeError"])
+
+    def test_every_other_writer_waits_for_the_lock_as_before(self):
+        self.gate()
+        self.program()
+        self.hook()
+        import orchestrator_log
+        self.assertIsNone(orchestrator_log.LOCK_WAIT)
+        file = mr.path()
+        holder = subprocess.Popen([sys.executable, "-c", "import fcntl, sys, time\nf = open(sys.argv[1], 'a')\nfcntl.flock(f, fcntl.LOCK_EX)\n"
+                                   "print('held', flush=True)\ntime.sleep(3)", str(file)], stdout=subprocess.PIPE, text=True)
+        holder.stdout.readline()
+        began = time.monotonic()
+        self.gate(at="2026-12-25T05:00:00Z")
+        self.assertGreater(time.monotonic() - began, guard.WAIT)
+        holder.communicate()
+        self.assertEqual(len(mr.rows()), 2)
+
+    def test_the_last_moment_and_what_follows_stay_under_the_hosts_limit(self):
+        settings = json.loads((ROOT / "settings.json").read_text())["hooks"]["PreToolUse"]
+        limits = [HOST_S, *(h["timeout"] for one in settings for h in one["hooks"] if "merge-record-guard" in h["command"])]
+        self.assertEqual(len(limits), 2)
+        self.assertLessEqual(guard.LAST + guard.AFTER, min(limits) - 2, "2 s stay for the start of the program")
+        self.assertLess(guard.WAIT, guard.LAST - guard.LIMIT + 1)
+
+
+class AResultTheRecordCouldNotTake(Case):
+    """29 Dec 2026: another machine's FAIL counted for the one merge that could not write it, and was gone for the next."""
+
+    def merge(self, answer):
+        out = io.StringIO()
+        call = {"tool_name": "Bash", "cwd": str(self.dir), "tool_input": {"command": MERGE}}
+        with patch.object(machine_allocator, "run_hc", return_value=answer), patch.object(guard, "done", lambda late: 0), \
+                patch.object(guard.sys, "stdin", io.StringIO(json.dumps(call))), contextlib.redirect_stdout(out):
+            guard.hook()
+        return json.loads(out.getvalue())["hookSpecificOutput"] if out.getvalue() else {}
+
+    def test_a_failure_from_there_still_holds_after_the_lock_is_gone_and_that_machine_is_silent(self):
+        self.gate(at="2026-12-25T01:00:00Z")
+        (self.dir / "machines.json").write_text(json.dumps({"machines": [{"name": "far", "boundary": "shared"}]}))
+        there = json.dumps({"at": "2026-12-25T02:00:00Z", "head": H, "repo": REPO, "pr": 7, "result": "FAIL", "missing": 1, "rows": ["Money: seen to fail"]})
+        holder = locked_for_good(self, mr.path(), seconds=4)
+        said = self.merge(types.SimpleNamespace(returncode=0, stdout=there + "\n", stderr=""))
+        self.assertEqual(said.get("permissionDecision"), "deny", said)
+        holder.wait()
+        silent = types.SimpleNamespace(returncode=1, stdout="", stderr="no route")
+        said = self.merge(silent)
+        self.assertEqual(said.get("permissionDecision"), "deny", said)
+        self.assertIn("Money: seen to fail", said["permissionDecisionReason"])
+        self.gate(head=H2)  # the next row written takes it in
+        self.assertIn(("FAIL", "far"), [(r["result"], r.get("from")) for r in mr.parsed(mr.path().read_text())])
+        self.assertEqual(mr.waiting(), [])
+        self.assertIn("Money: seen to fail", self.merge(silent)["permissionDecisionReason"])
+
+    def test_an_end_between_writing_it_in_and_removing_its_file_leaves_it_twice_and_never_loses_it(self):
+        self.gate()
+        mr.set_down({"at": "2026-12-25T02:00:00Z", "head": H, "repo": REPO, "pr": 7, "result": "FAIL", "rows": ["Money: seen to fail"], "from": "far"})
+        with patch.object(Path, "unlink", side_effect=OSError("ended here")):
+            self.gate(head=H2)
+        self.assertEqual([r["head"] for r in mr.rows()].count(H), 3)
+        self.assertIn("Money: seen to fail", self.held())
+        self.gate(head=H2, at="2026-12-25T03:00:00Z")
+        self.assertEqual(mr.waiting(), [])
+        self.assertIn("Money: seen to fail", self.held())
+
+    def test_one_that_gets_its_final_name_between_the_listing_and_the_reading_is_read(self):
+        self.gate()
+        mr.set_down({"at": "2026-12-25T02:00:00Z", "head": H, "repo": REPO, "pr": 7, "result": "FAIL", "rows": ["Money: seen to fail"], "from": "far"})
+        (file, _, _), = mr.waiting()
+        with patch.object(Path, "glob", return_value=[file.with_name(file.stem + ".x1_y2.half")]):  # the name it had when the folder was listed
+            self.assertEqual([row["rows"] for _, row, _ in mr.waiting()], [["Money: seen to fail"]])
+
+    def test_one_that_is_half_written_unreadable_or_too_large_holds_its_commit_until_a_newer_check(self):
+        for name in (f"landing-gates.waiting-{H}-0.abc.half", f"landing-gates.waiting-{H}-0.json"):
+            file = self.dir / name
+            self.gate()
+            file.write_text('{"at": "2026-12-25T02:00:00Z", "head": "55')
+            self.assertIn(mr.UNREADABLE, self.held(), name)
+            self.gate(head=H2)
+            self.assertTrue(file.exists(), "what nobody could read is never removed")
+            self.gate(at="2999-01-01T00:00:00Z")
+            self.assertEqual(self.held(), "", name)
+            file.unlink()
+            (self.dir / "landing-gates.jsonl").unlink()
+        self.gate()
+        mr.set_down({"at": "2999-01-01T00:00:00Z", "head": H, "repo": REPO, "pr": 7, "result": "PASS", "rows": []})
+        self.assertEqual(self.held(), "")
+        with patch.object(mr, "MOST", 10):
+            self.assertIn(mr.UNREADABLE, self.held())
+
+
+class AnOriginNobodyCanRead(Case):
+    """29 Dec 2026: `gh pr merge 7` with no -R passed when git took over 2 s: no origin read as a repository nobody follows."""
+    BARE = f"gh pr merge 7 --match-head-commit {H} --squash"
+
+    def git_says(self, script):
+        (self.dir / "bin/git").write_text("#!/bin/sh\n" + script + "\n")
+        (self.dir / "bin/git").chmod(0o755)
+
+    def test_a_git_that_hangs_or_fails_holds_with_the_words_to_write_the_repository_out(self):
+        for script in ("exec sleep 30", "echo 'fatal: detected dubious ownership' >&2; exit 128"):
+            self.git_says(script)
+            call = json.dumps({"tool_name": "Bash", "tool_input": {"command": self.BARE}, "cwd": str(self.dir)})
+            p = subprocess.run([sys.executable, str(GUARD)], input=call, capture_output=True, text=True, timeout=HOST_S)
+            said = json.loads(p.stdout)["hookSpecificOutput"] if p.stdout else {}
+            self.assertEqual(said.get("permissionDecision"), "deny", (script, p.stdout, p.stderr))
+            for part in ("git did not say which repository", "-R <owner/name>"):
+                self.assertIn(part, said["permissionDecisionReason"])
+
+    def test_a_folder_that_truly_has_no_origin_is_followed_by_nobody_as_before(self):
+        self.assertEqual(self.held(self.BARE), "")  # no checkout at all
+        subprocess.run(["git", "init", "-q", str(self.dir)], check=True)
+        self.assertEqual(self.held(self.BARE), "")  # a checkout without a remote
 
 
 if __name__ == "__main__":

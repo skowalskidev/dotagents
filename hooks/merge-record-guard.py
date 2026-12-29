@@ -27,11 +27,12 @@ on a wait for another pull request to merge first; it never denies. So does main
 before his logged merge word (bin/refresh_merges.py `early`).
 
 `ssh`, `hc run`, `hc exec`, `bash -c`, `eval` and the like are read like the command itself. A repository or number behind a
-`$` is refused: write it out. NOT seen: a merge inside a script file, an alias, a program (`python3 -c`), a heredoc fed to a
+`$` is refused: write it out, as is one git cannot name the folder's origin for in ORIGIN seconds. NOT seen: a merge inside a script file, an alias, a program (`python3 -c`), a heredoc fed to a
 shell, a push straight to main, an address that is one variable, a GraphQL file that cannot be read here in a command that never says merge, the web page.
 A command that is no merge costs one text search. All reads together end after 10 s, and after 12 s whatever hangs is cut off: the
-answer is a decision then too, with a row `merge-record-late`. A record that cannot be read holds the merge, but never
-one he ordered; malformed hook input passes. A crash in here, a part that exits included, lets the merge through and leaves one row `merge-record-crash`, which the daily count (bin/ask_audit.py) names.
+answer is a decision then too, with a row `merge-record-late`. A write waits WAIT seconds in all for another program's lock,
+then the answer says what was not written: a guard the host stops gives no answer, and the merge passes. A record that cannot be read holds the merge, but never
+one he ordered; malformed hook input passes. A crash in here, a part that exits included, lets the merge through and leaves one row `merge-record-crash`, which the daily count (bin/ask_audit.py) names. A hold that already stands when it crashes stays a hold.
 """
 
 import contextlib
@@ -48,9 +49,12 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 BIN = HERE.parent / "bin"
 LIMIT, LAST = 10, 12  # seconds: all reads outside this program together, and the answer whatever hangs; the guard is stopped at 15
+WAIT, AFTER = 2, 1  # seconds all writes together wait for another program's lock, and what writing a row may take after LAST
+ORIGIN = 2  # seconds git has to say which repository a folder is
 MAYBE = re.compile(r"\bmerges?\b|(?:enqueue|merge)PullRequest|enablePullRequestAutoMerge|graphql")
 API_MERGE = re.compile(r"(?:^|/)repos/(.+?)/pulls/([^/\s]+)/merge/?$")
 API_BRANCH = re.compile(r"(?:^|/)repos/(.+?)/merges/?$")
+OWN_REPO = re.compile(r"\{owner\}|:owner\b")  # gh writes the folder's own repository there
 UNKNOWN = re.compile(r"[$`\x00]|\{\}")  # what only the shell fills in: a variable, a substitution, xargs' {}
 GRAPHQL_MERGE = re.compile(r"\b(?:enqueuePullRequest|mergePullRequest|enablePullRequestAutoMerge)\b")
 PULL_URL = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
@@ -147,11 +151,11 @@ def api_merge(words, cwd, command):
     for word in words[1:]:
         hit = API_MERGE.search(word)
         if hit and re.search(r"(?:^|\s)(?:-X\s*|--method[ =]|--request[ =])[\"']?PUT\b", text, re.I):
-            return {"pr": hit[2], "repo": "" if "{owner}" in hit[1] else hit[1], "head": head}
+            return {"pr": hit[2], "repo": "" if OWN_REPO.search(hit[1]) else hit[1], "head": head}
         hit = API_BRANCH.search(word)
         base = re.search(r"\bbase[\"']?\s*[=:]\s*[\"']?([\w./-]+)", text)
         if hit and (not base or base[1] in ("main", "master")):  # into another branch it only brings that one up to date
-            return {"pr": "", "repo": "" if "{owner}" in hit[1] else hit[1], "head": head}
+            return {"pr": "", "repo": "" if OWN_REPO.search(hit[1]) else hit[1], "head": head}
     return None
 
 
@@ -242,18 +246,39 @@ def feature_gap(found, merge):
     return ""
 
 
+def origin_of(folder):
+    """owner/name of the folder's origin on GitHub, "" for a folder that has none, None when git does not say (too slow, an error):
+    "none" would read as "nobody follows it", and the merge would pass."""
+    import monitoring_only
+    import subprocess
+    try:
+        got = subprocess.run(["git", "-C", str(folder), "remote", "get-url", "origin"], capture_output=True, text=True, timeout=ORIGIN,
+                             env={**os.environ, "LC_ALL": "C"})
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if got.returncode == 0:
+        return monitoring_only.repo_slug(got.stdout)
+    return "" if "No such remote" in got.stderr or "not a git repository" in got.stderr else None
+
+
 def named(merge, found, broken):
     """(repository, number, commit) of a merge this guard judges, or the text that ends it here: "" for one nobody follows."""
     import merge_record
-    import monitoring_only
     repo, pr, head = merge["repo"], merge["pr"], merge["head"]
     here = merge["cwd"] is not None
-    repo = repo or ("" if merge.get("any") or not here else monitoring_only.origin_slug(merge["cwd"]))
-    write_out = ("the command hides which pull request this is, so no check can be read for it. Write the number and repository out: "
-                 "`gh pr merge <number> -R <owner/name> --match-head-commit <full commit>`")
+    how = "Write the number and repository out: `gh pr merge <number> -R <owner/name> --match-head-commit <full commit>`"
+    write_out = "the command hides which pull request this is, so no check can be read for it. " + how
+    if not repo and here and not merge.get("any"):
+        repo = origin_of(merge["cwd"])
+        if repo is None:
+            return "git did not say which repository this folder belongs to, so no check can be read for it. " + how
     if not merge.get("any") and (UNKNOWN.search(repo) or not repo and not here):
         return write_out
     mine = merge_record.about(found, repo, pr, head) if head else []
+    number = pr or next((str(r["pr"]) for r in mine if r.get("pr")), "")
+    # a GraphQL merge names a commit and no repository: the record of that commit does
+    if said := merge_record.his_stop(repo or next((r["repo"] for r in mine if r.get("repo")), ""), number, merge["cwd"]):
+        return f"#{number or '?'}: {said}"
     if not merge.get("any") and not broken and not mine and not any((r.get("repo") or "").casefold() == repo.casefold() for r in found):
         import obligations
         if not repo or not any(d["repo"].casefold() == repo.casefold() for d in obligations.product_inventories(merge_record.path().parent)):
@@ -349,8 +374,11 @@ def held(command, cwd, notes=None, said=None, early=lambda: None):
     for one in asked if not broken else ():
         if not isinstance(one, str) and "/" in one[0] and not one[0].startswith("<"):
             look.setdefault(one[0], []).append((one[1] if one[1].isdecimal() else "", one[2]))  # the last run may have been on another machine
-    unread = merge_record.elsewhere(look, until.left(5)) if look else {}
+    unwritten = []
+    unread = merge_record.elsewhere(look, until.left(5), unwritten) if look else {}
     found = merge_record.rows() if look else found
+    if unwritten:  # results this record could not be written with still count for this merge
+        found = merge_record.with_far(found, unwritten) or found
     def judged(pair):
         merge, one = pair
         return (one, None, None) if isinstance(one, str) else verdict(merge, found, *one, unread.get(one[0], {}), until, broken)
@@ -374,6 +402,9 @@ def held(command, cwd, notes=None, said=None, early=lambda: None):
               "Noted; the area that runs the checks finishes them after the merge" for c in carried_on]
     if said is not None and (why or not asked_it):  # its seconds are not to turn a hold for want of time into a pass: what runs out of time below holds
         said[:] = [why]
+    if not why:
+        notes += list(dict.fromkeys(filter(None, (merge_record.old_stops(one[0], merge["cwd"])
+                                                  for merge, one in zip(todo, asked) if not isinstance(one, str)))))
     for c in carried_on:
         merge_record.leave_note(**c)
     for k in kept:
@@ -473,6 +504,21 @@ def crashed(command, cwd, exc, event="merge-record-crash"):
         pass
 
 
+def impatient(command):
+    """bin/orchestrator_log.py, its writes in this program waiting WAIT seconds in all for another program's lock, else None:
+    a command without these words writes nothing. A write that waits past LAST gets the guard stopped, and then the merge passes."""
+    if not re.search(r"\b(?:gh|git|curl)\b", command):
+        return None
+    try:
+        sys.path.insert(0, str(BIN))
+        import orchestrator_log
+    except (Exception, SystemExit):  # what needs it fails by itself, and says so
+        return None
+    orchestrator_log.LOCK_WAIT = WAIT
+    orchestrator_log.MISSED.clear()
+    return orchestrator_log
+
+
 def dependency_wait_advice(text: str) -> str:
     """Advisory only: local text cannot prove live approval or queue status."""
     pattern = r"\bwait(?:ing)?\s+(?:for|on)\s+#(\d+)\s+to\s+(?:merge|land)\b"
@@ -518,6 +564,7 @@ def hook() -> int:
     texts, notes = [], []
     if tool in {"Bash", "exec_command"}:
         cwd, said, late = str(payload.get("cwd") or os.getcwd()), [], False
+        log = impatient(command)
         before = signal.signal(signal.SIGALRM, too_late), signal.setitimer(signal.ITIMER_REAL, LAST)
         read = []
         HUNG.clear()
@@ -534,17 +581,27 @@ def hook() -> int:
             late = bool(HUNG)
         except Late as exc:  # something that has no limit of its own hangs: the answer stands, or the merge waits
             late = True
-            crashed(command, cwd, exc, "merge-record-late")
             why = said[0] if said else [f"it could not be judged in {LAST} s. Run the same command again"]
-        except SystemExit as exc:  # its code could be read as this guard's own answer
-            crashed(command, cwd, exc)
-            raise RuntimeError(f"a part of the guard stopped: {exc}") from exc
-        except Exception as exc:
-            crashed(command, cwd, exc)
-            raise
+            signal.setitimer(signal.ITIMER_REAL, AFTER)  # the alarm is used up, and this row must not hang either
+            with contextlib.suppress(Late):
+                crashed(command, cwd, exc, "merge-record-late")
+        except (Exception, SystemExit) as exc:
+            why = said[0] if said else []  # a hold that stands already is not lost by what breaks behind it
+            with contextlib.suppress(Late):
+                crashed(command, cwd, exc)
+            if not why:
+                if isinstance(exc, SystemExit):  # its code could be read as this guard's own answer
+                    raise RuntimeError(f"a part of the guard stopped: {exc}") from exc
+                raise
         finally:
             signal.setitimer(signal.ITIMER_REAL, *before[1])
             signal.signal(signal.SIGALRM, before[0] or signal.SIG_DFL)
+            if log:
+                log.LOCK_WAIT = None
+        if log and log.MISSED:
+            missed = (f"Not written: {', '.join(dict.fromkeys(os.path.basename(p) for p in log.MISSED))} stayed locked by another "
+                      "program, so a row of this guard is missing there. The answer itself stands")
+            why, notes = ([*why, missed], notes) if why else (why, [*notes, missed])
         if why:
             answer("PreToolUse", permissionDecision="deny", permissionDecisionReason="Merge held. " + "\n".join(why) + ".")
             return done(late)

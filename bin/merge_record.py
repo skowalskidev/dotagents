@@ -22,10 +22,13 @@ WHY: 25 Dec 2026, 27 of 34 merges had no check on the merged commit: checking an
 decision to leave two rows open stood in a chat alone.
 """
 import argparse
+import contextlib
+import hashlib
 import json
 import os
 import re
 import sys
+import tempfile
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -85,10 +88,55 @@ def parsed(text):
 
 def rows():
     """Every row, oldest first. No file is no result; one that cannot be read raises OSError."""
+    beside = [row for _, row, _ in waiting()]  # first: a row leaves its own file only once it stands in the record
     try:
-        return parsed(path().read_text(encoding="utf-8", errors="replace"))
+        written = parsed(path().read_text(encoding="utf-8", errors="replace"))
     except FileNotFoundError:
-        return []
+        written = []
+    return sorted([*written, *beside], key=lambda r: r.get("at") or "") if beside else written
+
+
+# --- a result the record could not be written with yet ----------------------------------------------------------------
+MOST = 1 << 20  # bytes of one row set down beside the record; more than that is no row
+
+
+def set_down(row):
+    """One row in a small file of its own beside the record, named by its commit and its content: rows() reads it, the next add() takes it in."""
+    text = json.dumps(row) + "\n"
+    head = re.sub(r"[^0-9a-fA-F]", "", row["head"])[:40]
+    file = path().with_name(f"{path().stem}.waiting-{head}-{hashlib.sha256(text.encode()).hexdigest()[:16]}.json")
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=file.parent, prefix=file.stem + ".", suffix=".half", delete=False) as half:
+        half.write(text)
+        half.flush()
+        os.fsync(half.fileno())
+    os.replace(half.name, file)
+
+
+def waiting():
+    """[(file, row, whether it was read)] set down beside the record. One that cannot be read, a half-written one included, is a FAIL of the
+    commit in its name from the time it was written, as a torn line of the record is."""
+    out, files = [], sorted(path().parent.glob(path().stem + ".waiting-*"))
+    for file in files:  # grows below
+        head = file.name.split(".waiting-", 1)[1].split("-", 1)[0]
+        try:
+            with open(file, "rb") as stream:
+                data = stream.read(MOST + 1)
+            row = json.loads(data) if len(data) <= MOST else None
+        except FileNotFoundError:  # taken in meanwhile, or a half one that got its final name since the listing
+            if file.suffix == ".half":
+                files.append(file.with_name(file.name.rsplit(".", 2)[0] + ".json"))
+            continue
+        except (OSError, ValueError):
+            row = None
+        if isinstance(row, dict) and isinstance(row.get("head"), str) and row["head"].startswith(head) and sound(row):
+            out.append((file, row, True))
+            continue
+        try:
+            at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(file.stat().st_mtime))
+        except FileNotFoundError:
+            continue
+        out.append((file, {"at": at, "head": head, "source": "gate", "result": "FAIL", "rows": [UNREADABLE], "seen": [], "no_agent": [UNREADABLE]}, False))
+    return out
 
 
 def add(row):
@@ -96,7 +144,11 @@ def add(row):
     row = {"at": orchestrator_log._now(), **({"head": row["head"]} if "head" in row else {}), **row}  # the commit first: a line cut short still names it
     if row.get("source") in ("gate", "stages") and "from" not in row:  # who ran the check, so it cannot also wave it through
         row = {"terminal": os.environ.get("HC_TERMINAL_ID", ""), "session": os.environ.get("CLAUDE_CODE_SESSION_ID", ""), **row}
-    orchestrator_log._append([row], str(path()))
+    beside = [(file, set_row) for file, set_row, read in waiting() if read]
+    orchestrator_log._append([*(set_row for _, set_row in beside), row], str(path()))
+    for file, _ in beside:  # only now: an end in between leaves a row twice, never none
+        with contextlib.suppress(OSError):
+            file.unlink()
     if row.get("source") in ("gate", "stages", "waiver") and "from" not in row:
         send_later(row.get("repo") or "")
     return row
@@ -519,6 +571,59 @@ def waive(a):
 
 
 # --- a merge on his own order --------------------------------------------------------------------------------------
+def _ledgers(repo, cwd):
+    """(roots, folders): the ledgers whose words of his speak for a merge run in `cwd`, and the checkouts they were typed in."""
+    import decision_ledger
+    import obligations
+    followed = [d["root"] for d in obligations.product_inventories(path().parent) if d["repo"].casefold() == repo.casefold()]
+    folders = [f for f in dict.fromkeys([cwd, *followed]) if f and os.path.isdir(f)]
+    checkouts = list(dict.fromkeys(decision_ledger.checkout_of(f) for f in folders))
+    return list(dict.fromkeys([*(decision_ledger.root_of(f) for f in folders), *checkouts])), checkouts
+
+
+def his_stop(repo, pr, cwd):
+    """Why this merge waits on a hold of his, "" for none: which words, how old, and how it is lifted. It reads the ledgers of
+    the folder and the followed project, asks no model and no network; a passed check does not merge over it. A ledger that
+    is there and cannot be read keeps the merge waiting; a project with no ledger does not."""
+    import decision_ledger
+    try:
+        import obligations
+        roots, folders = _ledgers(repo, cwd)
+        beside = list(dict.fromkeys(decision_ledger.checkout_of(d["root"]) for d in obligations.product_inventories(path().parent)
+                                    if os.path.isdir(d["root"])))  # a hold that links this repository may be typed in any project
+        hold = decision_ledger.his_stop(roots, repo, pr, beside)
+        waiting = "" if hold else next(filter(None, (decision_ledger.stop_waiting(f, pr, repo) for f in folders)), "")
+    except (Exception, SystemExit) as failed:  # "no hold" and "nobody could read his holds" are not the same answer
+        return f"his holds could not be read, run it again ({type(failed).__name__})"
+    if waiting:
+        return f'he said "{waiting}" just now. His "go" or "merge it" in that chat lifts it'
+    if not hold:
+        return ""
+    with contextlib.suppress(Exception):  # read in real use: which kind of hold refuses
+        import orchestrator_log
+        orchestrator_log.signal("hold-refused-merge", every=int(bool(hold.get("every"))), unproven=int(bool(hold.get("unproven"))))
+    at, clock = decision_ledger._instant(str(hold.get("ts") or "")), decision_ledger._instant(decision_ledger.now())
+    seconds = (clock - at).total_seconds() if at and clock else 0
+    age = (f"{int(seconds // 86400)} days ago" if seconds >= 172800 else f"{int(seconds // 3600)} h ago" if seconds >= 3600
+           else "under an hour ago")
+    words = " ".join(str(hold.get("quote") or "").split())[:120]
+    over = ", which holds every merge here" if hold.get("every") else ""
+    again = f'a new "merge #{pr or "N"}" of his'
+    lift = (f'His "go" or "merge it" in the chat where he said it lifts it, and so does {again}' if hold.get("stop")
+            else f"It is lifted by {again}")
+    who = "a message not proven his said" if hold.get("unproven") else "he said"
+    return f'{who} "{words}" {age}{over}. {lift}'
+
+
+def old_stops(repo, cwd):
+    """What is told, and not enforced, about older stops of every merge, "" for nothing."""
+    import decision_ledger
+    try:
+        return "; ".join(filter(None, map(decision_ledger.old_stops, _ledgers(repo, cwd)[0])))
+    except (Exception, SystemExit):
+        return ""
+
+
 def his_order(repo, pr, head, folders, passed=False):
     """His signed merge order that names this pull request of this repository: its id, what it still waits for ("" when it counts now)
     and the words that may name a condition nobody wrote down. id "" without one. Read in the ledger of the folder and of every
@@ -711,12 +816,21 @@ def fetched(name, limit):
     return (got.stdout, "") if got.returncode == 0 else ("", " ".join((got.stderr or "it did not give its record").split())[:120])
 
 
-def keep(text, name, repo, pr, head):
-    """Copy the results in another machine's record that are about this commit, with that machine's name. How many were new."""
+def keep(text, name, repo, pr, head, unwritten=None):
+    """Copy the results in another machine's record that are about this commit, with that machine's name. How many were new.
+    When the caller gave a list, one that cannot be written goes to it, so that it counts now, and is set down beside the record, so that it
+    counts from then on."""
     known = {(r.get("at"), r.get("source") or "gate", r["result"]) for r in about(rows(), repo, pr, head)}
     new = [row for row in about(passed_on(text, name), repo, pr, head) if (row.get("at"), row.get("source") or "gate", row["result"]) not in known]
     for row in new:
-        add(row)
+        try:
+            add(row)
+        except OSError:
+            if unwritten is None:
+                raise
+            unwritten.append(row)
+            with contextlib.suppress(OSError):  # no room beside the record either: it counts for this merge, and the answer names the record
+                set_down(row)
     return len(new)
 
 
@@ -729,9 +843,9 @@ def silent(repo, unread):
     return {name: why for name, why in unread.items() if name not in resting}
 
 
-def elsewhere(wanted, limit=5):
+def elsewhere(wanted, limit=5, unwritten=None):
     """Keep what the other machines recorded for these commits, {repository: [(number, commit)]}; every machine is read once and all at
-    the same time. {repository: {machine: why it was not read}}."""
+    the same time. {repository: {machine: why it was not read}}. `unwritten` takes the results this record cannot be written with."""
     from concurrent.futures import ThreadPoolExecutor
     there = {}
     for repo in wanted:
@@ -749,7 +863,7 @@ def elsewhere(wanted, limit=5):
         for name in [n for n, why in of.items() if not why]:
             text, of[name] = texts[name]
             for pr, head in wanted[repo] if not of[name] else ():
-                keep(text, name, repo, pr, head)
+                keep(text, name, repo, pr, head, unwritten)
     return {repo: {name: why for name, why in of.items() if why} for repo, of in there.items()}
 
 
