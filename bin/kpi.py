@@ -1981,7 +1981,7 @@ def units(days=7, with_gh=False, state=STATE, now=None, gh_pr=_gh_pr):
     for path in sorted(ledgers):
         text=path.read_text(encoding='utf-8')
         asks.extend(obligations.ask_verdicts([a for a in obligations.ledger_asks(text) if a[0]>=now-days*DAY],text,now))
-    records=outcome_verification.read()
+    records=outcome_verification.with_failures(outcome_verification.read())
     for proof in state.glob('remote-evidence/*/agents/state/outcomes.json'):
         try:
             for key,row in json.loads(proof.read_text()).items():

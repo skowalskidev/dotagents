@@ -1213,5 +1213,40 @@ class PastTheirDate(unittest.TestCase):
         with mock.patch.object(outcome,'recover_config_landings'):outcome.scan(80100)
         self.assertEqual(outcome.read()[ident]['state'],'pending')
 
+    def test_a_long_list_of_checks_is_cut_and_every_verdict_stays(self):
+        """29 Dec 2026: one criterion had 3,435 checks, one row 1.8 MB, and each reading copied it whole into the database."""
+        def check(n, result='pass'):
+            return dict(result=result, at=1000.0+n, checked_at=1000.0+n, event_at=1000.0+n, window_id=n, evidence=f'log@{n}', evidence_id=f'log@{n}')
+        fails = {5, 700, *range(1500, 1530), 2000}
+        criterion = dict(id='c', registered_at=1000, cycle_at=1600, due_at=2000,
+                         checks=[check(n, 'fail' if n in fails else 'pass') for n in range(3000)])
+        was = list(criterion['checks'])
+        gone = outcome.shorten(criterion, required=12)
+        self.assertEqual({h['window_id'] for h in gone+criterion['checks'] if h['result'] == 'fail'}, fails, 'no failure is lost')
+        kept = criterion['checks']
+        self.assertLessEqual(len(kept), 60)
+        self.assertEqual(kept, [h for h in was if h in kept], 'the order stays')
+        self.assertEqual(sum(criterion['older'].values())+len(kept), 3000)
+        cycle = [h for h in kept if h['at'] >= 1600]
+        self.assertEqual(cycle[:12], was[600:612], 'the count by the date')
+        self.assertEqual(kept[:12], was[:12], 'the first readings, for the numbers')
+        self.assertEqual(kept[-1], was[-1], 'the newest reading')
+        self.assertEqual([h['window_id'] for h in cycle if h['result'] == 'fail'][::len([h for h in cycle if h['result'] == 'fail'])-1], [700, 2000])
+        again = json.dumps(criterion)
+        outcome.shorten(criterion, required=12)
+        self.assertEqual(json.dumps(criterion), again, 'a second pass takes nothing')
+        short = dict(registered_at=1000, checks=was[:9])
+        outcome.shorten(short)
+        self.assertEqual((len(short['checks']), 'older' in short), (9, False))
+        outcome.keep_failures([dict(row='r', criterion='c', at=h['at'], evidence=h['evidence'], check=h) for h in gone], 4000)
+        with outcome.failures_path().open('a') as torn:
+            torn.write('{"row": "r", "cri')
+        whole = outcome.with_failures({'r': dict(id='r', criteria=[criterion])})['r']['criteria'][0]['checks']
+        self.assertEqual({h['window_id'] for h in whole if h['result'] == 'fail'}, fails)
+        self.assertEqual(len({h['window_id'] for h in whole}), len(whole))
+        with mock.patch.object(outcome, 'FAILURES_BYTES', 10):
+            outcome.keep_failures([dict(row='r', criterion='c', at=9e6, evidence='new', check={})], 9e6)
+        self.assertEqual([g['evidence'] for g in outcome._failures()], ['new'], 'failures over 35 days old leave the file')
+
 
 if __name__=='__main__':unittest.main()

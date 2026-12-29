@@ -1043,6 +1043,68 @@ def judged(row):
     return last if row.get('state') == 'observed' and last.get('judged') else {}
 
 
+KEPT, FAILURES_DAYS, FAILURES_BYTES = 10, 35, 4_000_000
+
+
+def failures_path():
+    return state_path().with_name('outcome-failures.jsonl')
+
+
+def keep_failures(gone, now):
+    """Failures that leave their criterion stay in a file of this machine for 35 days: bin/kpi.py counts each one and when it was seen."""
+    path = failures_path()
+    if gone:
+        with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), 'a', encoding='utf-8') as out:
+            out.write('\n'+''.join(json.dumps(g)+'\n' for g in gone))  # a line cut by a crash takes no other with it
+        if path.stat().st_size > FAILURES_BYTES:
+            rows = [g for g in _failures() if g['at'] >= now-FAILURES_DAYS*86400]
+            atomic_file.write_text(path, ''.join(json.dumps(g)+'\n' for g in rows), mode=0o600)
+
+
+def _failures():
+    with contextlib.suppress(FileNotFoundError):
+        for line in failures_path().read_text(encoding='utf-8').splitlines():
+            with contextlib.suppress(ValueError):  # a line cut by a crash
+                yield json.loads(line)
+
+
+def with_failures(data):
+    """The rows with the failures that left them, for the numbers. For reading only: never write this back."""
+    left = {}
+    for g in _failures():
+        left.setdefault((g['row'], g['criterion']), {})[g['evidence']] = dict(g['check'])
+    for row in data.values():
+        for criterion in row.get('criteria') or []:
+            more = left.get((row.get('id'), criterion.get('id'))) or {}
+            checks = criterion.get('checks') or []
+            here = {h.get('evidence') for h in checks}
+            if more:
+                criterion['checks'] = sorted([*checks, *(h for e, h in more.items() if e not in here)], key=lambda h: h['at'])
+    return data
+
+
+def shorten(criterion, required=0):
+    """Keep of its checks the first of all, of this cycle and of those on time, the newest, and of the failures the first of this cycle and the
+    newest; `older` counts what went, by result. Every verdict asks only for those: enough readings by a date, any
+    failure, the newest failure, the newest reading. Returns the failures that went. Each check still stands in the log its `evidence`
+    names. One criterion had 3,435 checks and one row 1.8 MB, copied whole to the database at every reading (29 Dec 2026)."""
+    checks = criterion.get('checks') or []
+    start = criterion.get('cycle_at', criterion.get('registered_at', 0))
+    cycle = [n for n, h in enumerate(checks) if h['at'] >= start]
+    fails = [n for n, h in enumerate(checks) if h['result'] == 'fail']
+    many, every, now = max(KEPT, required), range(len(checks)), set(cycle)
+    keep = {*every[:many], *cycle[:many], *every[-KEPT:], *fails[-KEPT:], *[n for n in fails if n in now][:1],
+            *[n for n in every if checks[n]['at'] <= checks[n].get('due_at', math.inf)][:required]}
+    if len(keep) == len(checks):
+        return []
+    older = criterion.setdefault('older', {})
+    for n, h in enumerate(checks):
+        if n not in keep:
+            older[h['result']] = older.get(h['result'], 0)+1
+    criterion['checks'] = [h for n, h in enumerate(checks) if n in keep]
+    return [h for n, h in enumerate(checks) if n not in keep and h['result'] == 'fail']
+
+
 def scan_acceptance(now=None, budget_s=1):
     """Run due checks fairly under a time budget. Retry unknown reads at the declared cadence."""
     now = time.time() if now is None else now
@@ -1072,6 +1134,12 @@ def scan_acceptance(now=None, budget_s=1):
                 if h['result']=='fail':
                     failed.append(h['event_at'])
                     incidents.append(dict(id=h['evidence_id'],failed_at=h['event_at'],detected_at=h['at']))
+            kept, was = list(criterion.get('checks') or []), dict(criterion.get('older') or {})
+            try:
+                keep_failures([dict(row=row['id'], criterion=criterion['id'], at=h['at'], evidence=h['evidence'], check=h)
+                               for h in shorten(criterion, criterion.get('required_observations',row['required']))], now)
+            except OSError:  # the long list stays until its failures can be kept
+                criterion.update(checks=kept, older=was)
             period = criterion['cadence_seconds']
             behind = criterion.get('read_state')==BEHIND  # read on at the next pass; a late reader is no miss
             criterion['next_read_at'] = now if behind else scheduled_at + (int((now-scheduled_at)//period)+1)*period
