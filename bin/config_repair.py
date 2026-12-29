@@ -376,7 +376,8 @@ def start_agent(prompt, folder, login=None):
         try:
             return proc.wait(timeout=RUN_S)
         except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGTERM)
+            with contextlib.suppress(OSError):  # it ended at that moment: its run counts, and an error here would give the share back
+                os.killpg(proc.pid, signal.SIGTERM)
             return proc.wait()
 
 

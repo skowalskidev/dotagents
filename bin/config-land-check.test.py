@@ -2904,7 +2904,7 @@ class GitHubFixture:
         self.identity.write_text(json.dumps({"privateNames": ["Zanzibar Widgets"]}))
         self.calls, self.visibility, self.conclusion, self.states = [], "PUBLIC", "success", ["queued", "in_progress", "completed"]
         self.broken, self.change, self.printed, self.carrier, self.message = False, lambda parts: parts, "", "", ""
-        self.logs, self.left, self.kept = [], {}, False
+        self.logs, self.left, self.kept, self.blips = [], {}, False, 0
 
     def write(self, name, text):
         (self.root / name).parent.mkdir(parents=True, exist_ok=True)
@@ -2945,6 +2945,9 @@ class GitHubFixture:
             return ""
         if self.broken:
             raise subprocess.CalledProcessError(1, "gh")
+        if self.blips and "/jobs" in args[1]:
+            self.blips -= 1
+            raise subprocess.CalledProcessError(1, "gh", stderr="gh: HTTP 502")
         if args[1].endswith("/jobs?per_page=100"):
             self.logs = self.job_logs()
             return json.dumps({"jobs": [{"id": i, "conclusion": "success"} for i in range(len(self.logs))]})
@@ -3102,6 +3105,17 @@ def test_a_github_run_without_a_whole_result_is_never_a_pass_and_leaves_no_branc
             check(result is None, f"{label}: {result and result.stdout}")
             check(fx.pushed() == ["refs/heads/main"], f"{label}: a branch is left: {fx.pushed()}")
             check(fx.calls[0][:2] == ("repo", "view") and len(fx.calls) > 1, f"{label}: GitHub was never asked: {fx.calls}")
+
+
+def test_a_finished_run_is_read_again_after_a_failed_read():
+    with github_fixture() as fx:
+        fx.blips = 2
+        result = fx.run()
+        check(result is not None and result.returncode == 0, f"two failed reads threw a green run away: {fx.said}")
+    with github_fixture() as fx:
+        fx.blips = 99
+        check(fx.run() is None and "HTTP 502" in fx.said, f"it never gives up, or does not say why: {fx.said}")
+        check(fx.blips == 96 and fx.pushed() == ["refs/heads/main"], f"three reads and no branch left: {99 - fx.blips} {fx.pushed()}")
 
 
 def test_logs_that_hold_something_private_are_deleted_and_count_as_no_result():
@@ -3550,7 +3564,7 @@ def main():
              test_a_push_that_runs_out_of_time_leaves_no_branch_and_no_logs,
              test_a_failure_that_shows_a_key_hides_it_on_the_runner_and_keeps_the_run,
              test_github_runs_the_exact_commit_and_its_branch_is_deleted, test_github_without_a_selection_runs_the_whole_catalog_and_one_red_part_is_red,
-             test_a_github_run_without_a_whole_result_is_never_a_pass_and_leaves_no_branch, test_a_github_run_that_does_not_start_or_end_is_cancelled_and_its_logs_go,
+             test_a_github_run_without_a_whole_result_is_never_a_pass_and_leaves_no_branch, test_a_finished_run_is_read_again_after_a_failed_read, test_a_github_run_that_does_not_start_or_end_is_cancelled_and_its_logs_go,
              test_nothing_is_pushed_that_may_not_be_public, test_a_landing_reads_each_commit_and_stops_without_the_list_of_names,
              test_a_merge_of_main_is_read_against_main_and_a_clean_commit_is_read_once, test_github_comes_first_then_the_machines_and_it_can_be_left_out,
              test_a_runner_runs_its_share_of_the_commit_it_was_given, test_logs_that_hold_something_private_are_deleted_and_count_as_no_result,

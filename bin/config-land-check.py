@@ -662,6 +662,18 @@ def gh(root, *args, timeout=60):
                           timeout=timeout, check=True).stdout
 
 
+def gh_read(root, poll_s, *args, timeout=60):
+    """gh() for reading a finished run, asked again after a wait, as the polls are: one failed read threw away a green run of nine
+    minutes and with it its logs (29 Dec 2026)."""
+    for wait in (4, 12, None):  # polls: 1 and 3 minutes
+        try:
+            return gh(root, *args, timeout=timeout)
+        except (OSError, subprocess.SubprocessError):
+            if wait is None:
+                raise
+            time.sleep(wait * poll_s)
+
+
 def private_list(root):
     """The identity file whose private names the landing's scan reads, or None: secret-scan.sh passes silently without it."""
     identity = os.environ.get("AGENT_IDENTITY_FILE") or os.path.join(root, "identity.local.json")
@@ -928,8 +940,8 @@ def github_suite(root, extra, timeout):
                     log.write(b"\x1ecpu %d\n" % ticks)
                     log.flush()
                 time.sleep(poll_s)
-        jobs = json.loads(gh(root, "api", f"{GITHUB_RUNS}/{run['id']}/jobs?per_page=100"))["jobs"]
-        logs = [gh(root, "api", f"repos/{{owner}}/{{repo}}/actions/jobs/{job['id']}/logs", "--allow-escape-sequences", timeout=120)  # gh withholds them otherwise
+        jobs = json.loads(gh_read(root, poll_s, "api", f"{GITHUB_RUNS}/{run['id']}/jobs?per_page=100"))["jobs"]
+        logs = [gh_read(root, poll_s, "api", f"repos/{{owner}}/{{repo}}/actions/jobs/{job['id']}/logs", "--allow-escape-sequences", timeout=120)  # gh withholds them otherwise
                 for job in jobs if job["conclusion"] != "skipped"]
         if not printed_is_clean(root, "\n".join(logs)):
             kept = os.path.join(common_dir(root), GITHUB_REFUSED)
@@ -954,7 +966,8 @@ def github_suite(root, extra, timeout):
             keep_github_result(root, key, result)
         return result
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
-        note(f"remote suite on {GITHUB}: unavailable ({type(exc).__name__})")
+        why = str(getattr(exc, "stderr", "") or "").strip()[:200]
+        note(f"remote suite on {GITHUB}: unavailable ({type(exc).__name__}{': ' + why if why else ''})")
         return None
     finally:
         _REMOTE_LOG = None

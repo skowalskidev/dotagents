@@ -131,7 +131,7 @@ def changes(root, base) -> dict:
 def hunks(root, base, *paths) -> list:
     """The body lines of each hunk of `base...HEAD`, signs kept. A header is told by its place, never by how a line begins, a
     file git would call binary is read too, and only a newline ends a line."""
-    r = subprocess.run(["git", "--literal-pathspecs", "-C", str(root), "diff", "--text", "--no-ext-diff", "--no-textconv", "--no-color",
+    r = subprocess.run(["git", "--literal-pathspecs", "-C", str(root), "diff", "--text", "--submodule=short", "--no-ext-diff", "--no-textconv", "--no-color",
                         "-U0", "--no-renames", f"{base}...HEAD", "--", *paths], capture_output=True)
     if r.returncode:
         raise ValueError(f"git diff failed: {r.stderr.decode(errors='replace').strip()[:200]}")

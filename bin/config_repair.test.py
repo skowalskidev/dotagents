@@ -334,6 +334,16 @@ class Queue(Case):
         self.assertIn("repaired", cr.work(start=self.agent("repaired")))
         self.assertIsNone(due())
 
+    def test_an_agent_that_ends_just_as_its_time_runs_out_counts_as_run(self):
+        """On macOS the stop of a process that has just ended raises PermissionError; as an OSError it gave back a share that was used."""
+        import nightly_learning
+        folder = cr.state() / "one"
+        folder.mkdir(parents=True)
+        with mock.patch.object(nightly_learning, "agent_command", return_value=["true"]), mock.patch.object(nightly_learning, "agent_env", return_value={}), \
+             mock.patch.object(cr.subprocess, "Popen") as popen, mock.patch.object(cr.os, "killpg", side_effect=PermissionError):
+            popen.return_value.wait.side_effect = [cr.subprocess.TimeoutExpired("x", 1), 0]
+            self.assertEqual(cr.start_agent("p", folder), 0)
+
     def test_no_room_on_the_hour_is_looked_at_again_until_there_is_room_or_the_next_hour(self):
         """29 Dec 2026: 132 passes and not one try, because on the hour the machine was full."""
         import config_rooms
