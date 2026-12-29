@@ -204,7 +204,7 @@ def cached_repair_hold(row):
     primary = (row.get('brief') or '').split('\nOriginal assignment:', 1)[0]
     if not match or not re.search(r'\bfailing checks?\b', primary, re.I):
         return False
-    root = row.get('cwd') or row.get('project_root')
+    root = folder_here(row)
     if not root:
         return False
     import monitoring_only
@@ -3272,6 +3272,26 @@ def checkout_origins(paths, ssh_on, run, deadline):
     return origins
 
 
+def folder_here(row):
+    """This machine's folder for the repository of a row. A worktree that stands on another machine alone has no pull requests, author or
+    origin to read here: the queue asked for one such row 210 times in a night and never started it (29 Dec 2026). The row's own folder
+    comes back when nothing here has its origin, so what cannot be read still holds."""
+    import boundaries
+    import monitoring_only
+    import obligations
+    own = row.get('cwd') or row.get('project_root')
+    for folder in (row.get('cwd'), row.get('project_root')):
+        if folder and Path(folder).is_dir():
+            return folder
+    wanted = str(row.get('project_origin') or '')
+    slug = monitoring_only.repo_slug(wanted).lower()
+    for root in sorted(obligations.named_roots(), key=lambda p: (len(p.parts), str(p))) if own and wanted else ():
+        origin = boundaries.origin(root) if root.is_dir() else ''
+        if origin and (origin == wanted or slug and slug == monitoring_only.repo_slug(origin).lower()):
+            return str(root)
+    return own
+
+
 def finish_line_launch_hold(row):
     """A previously queued merge cannot outlive its FLAG; an unflagged PR keeps the old path."""
     import finish_line_ledger
@@ -3279,7 +3299,7 @@ def finish_line_launch_hold(row):
     number=row_pr(row)
     if not number or not row.get('cwd'):
         return None
-    root=Path(row['cwd']);repo=monitoring_only.origin_slug(root)
+    root=Path(folder_here(row));repo=monitoring_only.origin_slug(root)
     status=finish_line_ledger.merge_status(root,repo,number,'')
     if status['state']=='clear':
         return None
@@ -3403,8 +3423,11 @@ def prepare_launch(args):
         print('BOUND: "%s" to live worker %s (%s); no second launch' % (row['label'], address, why))
         return 0
     pr = PR_ROW.match(row['label'])
-    held = writer_conflict([pr.group(1)] if pr else named_prs(name), name, row.get('brief'), getattr(args, 'terms', None), row.get('cwd'),
-                           (parent, os.environ.get('HC_TERMINAL_ID')))
+    near = folder_here(row) or os.getcwd()
+    asked = ([pr.group(1)] if pr else named_prs(name), name, row.get('brief'), getattr(args, 'terms', None))
+    ours = (parent, os.environ.get('HC_TERMINAL_ID'))
+    # Its own folder names the worktree, the one here names the repository: a far folder alone took a live holder for another project's.
+    held = writer_conflict(*asked, row.get('cwd'), ours) or near != row.get('cwd') and writer_conflict(*asked, near, ours)
     if held and not row.get('launch_attempted'):
         # Back to the queue until that worker ends; binding a busy worker to a second row would complete both rows.
         return release_claim(rows, row, 'Branch held: ' + held)
@@ -3419,14 +3442,14 @@ def prepare_launch(args):
     by_itself, crowded = bool(getattr(args, 'path', None)), {}
     number = row_about(row)
     if by_itself and number and row.get('cwd'):
-        prs = open_prs(row['cwd'], timeout=4)
-        wait = pr_waits(row['cwd'], [number], [p['number'] for p in prs], strict=True).get(str(number))
+        prs = open_prs(near, timeout=4)
+        wait = pr_waits(near, [number], [p['number'] for p in prs], strict=True).get(str(number))
         if not wait and own_pick(row):
             pr = next((p for p in prs if str(p['number']) == str(number)), {})
-            wait = YOUNG_PULL if young(pr) else branch_in_use(row['cwd'], pr.get('headRefName'), getattr(args, 'terms', None), machines)
+            wait = YOUNG_PULL if young(pr) else branch_in_use(near, pr.get('headRefName'), getattr(args, 'terms', None), machines)
         if wait:
             return release_claim(rows, row, wait)
-    root = row.get('cwd') or row.get('project_root') or os.getcwd()
+    root = near
     known, via = refresh_prs(row, root, ts, 4), getattr(args, 'path', None) or 'launch'
     others = [r for r in rows if r is not row]
     work = work_now(getattr(args, 'terms', None), others, ts, root, known, row)
@@ -3445,7 +3468,7 @@ def prepare_launch(args):
             machines = {name: m for name, m in machines.items() if name not in crowded}
         pending = dict(row, state='queued')
         import boundaries
-        expected = boundaries.origin(row.get('project_root') or row.get('cwd') or os.getcwd())
+        expected = boundaries.origin(row.get('project_root') or near) or boundaries.origin(near)
         result, reason, excluded = None, 'source project origin unavailable', {}
         while expected:
             pending['_unavailable_checkouts'] = excluded
@@ -3468,7 +3491,7 @@ def prepare_launch(args):
     evidence = dict(prs_in_work=None if work['prs'] is None else len(work['prs']), value=value, past_queue=row.get('past_queue'),
                     in_value_order=not better_ready(row, others, machines, ts, known, work, loads) if ranked else None)
     with alloc.migration_log(history=False) as (_, append):
-        append(dict(t='queue-launch-placement', decision_id=args.claim, at=alloc.now(), label=row['label'],
+        append(dict(t='queue-launch-placement', decision_id=args.claim, at=alloc.now(), label=row['label'], far=bool(row.get('cwd')) and near != row['cwd'], waited_s=int(ts - (row.get('at') or ts)),
                     to=p['name'], unavailable_checkouts=excluded, load_before=alloc.load_snapshot(loads),
                     predicted_load_after=alloc.predicted_loads(list(machines.values()), loads, p['name']),
                     path=getattr(args, 'path', None), reason=start_reason(row, p['name'], result) + '; ' + value, **evidence))
@@ -3526,7 +3549,8 @@ def machine_says(launch_args, claim):
         import config_rooms
         row = next((r for r in alloc.read_parked() if r.get('decision_id') == claim), None)
         machine = machines_by_name().get((row or {}).get('to'))
-        profile = boundaries.profile_of(boundaries.origin(row['cwd']), row['cwd']) if row and row.get('cwd') and config_rooms.on_for() else None
+        near = folder_here(row) if row and row.get('cwd') and config_rooms.on_for() else None
+        profile = boundaries.profile_of(boundaries.origin(near), near) if near else None
         if not machine or not profile:
             return '', nothing
         why, done = config_rooms.place_for(claim, 'codex' if row.get('agent') == 'codex' else 'claude', profile, machine)
@@ -4082,12 +4106,12 @@ def enqueue_busy_launch(job):
     An existing queued, human-held or uncertain running row wins; no retry replaces that owner."""
     if not job.get('boundary') or not Path(job.get('cwd') or '').is_absolute():
         raise ValueError('automatic queueing needs the verified project path and boundary')
-    key = project_key(job['cwd']) or str(Path(job['cwd']).resolve())
+    key = project_key(job['cwd']) or origin_key(job.get('project_origin')) or str(Path(job['cwd']).resolve())
     with queue_lock():
         rows = alloc.read_parked()
         old = next((row for row in rows if row.get('state', 'queued') in OPEN_ROW_STATES
                     and row.get('label') == job['label']
-                    and (project_key(row.get('cwd') or '') or str(Path(row.get('cwd') or '').resolve())) == key), None)
+                    and (project_key(row.get('cwd') or '') or row_project(row) or str(Path(row.get('cwd') or '').resolve())) == key), None)
         if old:
             if old.get('state', 'queued') == 'queued':
                 _mark(old, job)
@@ -4325,7 +4349,7 @@ def project_rows(root):
     """A test for the rows of root's repository: another one can hold the same PR number and the same relayed ask."""
     root, project = str(root), project_key(root)
     common = project_checkout(root)
-    return lambda row: row['project_key'] == project if row.get('project_key') else (
+    return lambda row: row_project(row) == project if row_project(row) else (
         row.get('project_root') == common or bool(
             row.get('cwd') and {row['cwd'], str(Path(row['cwd']).resolve())} & {root, common}))
 
@@ -4500,14 +4524,23 @@ def drop_reservation(row):
         clear_claim_reservation(row)
 
 
-def project_key(root):
-    import boundaries
+def origin_key(origin):
     import monitoring_only
-    origin = boundaries.origin(root)
     if not origin:
         return None
-    canonical = monitoring_only.repo_slug(origin).lower() or origin
-    return hashlib.sha256(canonical.encode()).hexdigest()
+    return hashlib.sha256((monitoring_only.repo_slug(origin).lower() or origin).encode()).hexdigest()
+
+
+def project_key(root):
+    import boundaries
+    return origin_key(boundaries.origin(root))
+
+
+def row_project(row):
+    """The project a row belongs to, or None: what it was given, else its origin. A folder that stands on another machine alone has no
+    origin here, so such a row carried its path and belonged to no project of any pass (29 Dec 2026)."""
+    kept = str(row.get('project_key') or '')
+    return kept if kept and not kept.startswith('/') else origin_key(row.get('project_origin')) or kept or None
 
 
 def discover_event_work(rows, root, project, boundary, prs, obligations_rows, terms, ts, completed=(), notes=None, waits=None):
@@ -4521,8 +4554,8 @@ def discover_event_work(rows, root, project, boundary, prs, obligations_rows, te
     notes = [] if notes is None else notes
     notes.extend('PR #%s: %s' % (pr['number'], notice) for pr in prs if (notice := merge_wait_notice(pr)))
     def local_row(row):
-        return row.get('project_key') == project or (
-            not row.get('project_key') and (row.get('project_root') == common or row.get('cwd') in (root, common)
+        return row_project(row) == project or (
+            not row_project(row) and (row.get('project_root') == common or row.get('cwd') in (root, common)
                 or (row.get('cwd') and str(Path(row['cwd']).resolve()) in (root, common))))
     existing = [r for r in rows if local_row(r)]
     eligible = [r for r in existing if r.get('state') == 'queued' and r.get('boundary') in (None, boundary) and not r.get('refilled')
@@ -4738,8 +4771,8 @@ def prepare_reconcile(args):
         return (None not in names and '' not in names and
                 (claim, row['label'], row.get('to')) in picked and row.get('boundary') == boundary)
     pending = [r for r in rows if r.get('state') == 'running' and not r.get('worker') and known_claim(r)
-               and (r.get('event_project', r.get('project_key')) == project
-                    or (not r.get('event_project') and not r.get('project_key') and r.get('cwd')
+               and ((r.get('event_project') or row_project(r)) == project
+                    or (not r.get('event_project') and not row_project(r) and r.get('cwd')
                         and project_key(r['cwd']) == project))]
     if any(r.get('decision_id') in previous and r.get('launch_attempted') for r in pending):
         return {'held': 'prior native launch requires receipt verification'}
@@ -4761,7 +4794,7 @@ def prepare_reconcile(args):
                     ('owner', 'worker', 'on', 'refilled', 'source_id', 'stalled_followup', 'constraints_pending', 'discovery_hold'))
                     or r.get('boundary') != boundary
                     or not (r.get('where') in alloc.WHERE or r.get('platform') in ('any', 'linux', 'macos'))
-                    or not r.get('cwd') or project_key(r['cwd']) != project):
+                    or not r.get('cwd') or (project_key(r['cwd']) or row_project(r)) != project):
                 continue
             assignment = r['label'] + ' ' + (r.get('brief') or '')
             if NAMES_PR.search(assignment):

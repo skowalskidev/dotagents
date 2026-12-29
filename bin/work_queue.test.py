@@ -1291,10 +1291,11 @@ class ProactiveReconciliation(unittest.TestCase):
                 stack.enter_context(patch(target, return_value=value))
             stack.enter_context(patch('worker_launch.targets', side_effect=lambda on, run: (on, on)))
             stack.enter_context(patch('worker_launch.destination_cwd', side_effect=lambda cwd, on, run, **kw: cwd))
-            stack.enter_context(patch.object(wq, 'open_prs', return_value=[dict(p) for p in prs]))
+            # A folder that is not on this machine answers nothing, as git and gh do there.
+            stack.enter_context(patch.object(wq, 'open_prs', side_effect=lambda root, **kw: [dict(p) for p in prs] if Path(root).is_dir() else []))
             stack.enter_context(patch.object(wq, 'known_prs', return_value={'': dict(at=wq.now_ts(), prs={str(p['number']): dict(p) for p in prs})}))
             stack.enter_context(patch('monitoring_only.origin_slug', return_value='o/r'))
-            stack.enter_context(patch('obligations.pr_authors', side_effect=lambda root, asked: {n: authors.get(n, '') for n in asked}, create=True))
+            stack.enter_context(patch('obligations.pr_authors', side_effect=lambda root, asked: {n: authors.get(n, '') for n in asked if Path(root).is_dir()}, create=True))
             stack.enter_context(patch.object(wq, 'terminal_labels', side_effect=lambda *a, **kw: labels))
             stack.enter_context(patch('worker_launch.launch', side_effect=start))
             stack.enter_context(patch.dict(os.environ, AGENT_FLEET_CLOCK_EVENT='1' if clock else '0'))
@@ -1420,6 +1421,41 @@ class ProactiveReconciliation(unittest.TestCase):
         with patch.object(wq, 'agent_terminals', return_value=terms):
             result, started = self.start_by_itself(event, clock=True, terms=terms, labels={}, prs=[dict(dict(number=4100, title='New table', isDraft=True, headRefOid='a', state='OPEN'), **pull)])
         return started, None, result
+
+    def test_a_row_whose_folder_stands_on_another_machine_starts_by_the_folder_here(self):
+        import obligations
+        root, far = self.row['cwd'], '/home/nobody/worktrees/fix-4100'
+        ask = dict(row('#4100 our table'), brief='Finish it', cwd=far, project_root=far, agent='codex', platform='any', kind='general')
+        ledgers = Path(root) / 'ledgers.txt'
+        ledgers.write_text(f'/home/nobody/other/.context/intent-ledger.md\n{root}/.context/intent-ledger.md\n')
+        with patch.object(obligations, 'REGISTRY', ledgers):
+            for n, (origin, says, start) in enumerate((
+                    ('git@example.test:team/test.git', {}, ['box/t90']),            # the same repository stands here
+                    ('git@example.test:team/other.git', {}, []), ('', {}, []),      # another one, or none said: it cannot be read, so it waits
+                    ('git@example.test:team/test.git', {'4300': 'someone-else'}, []))):
+                wq.write([dict(ask, **({'project_origin': origin} if origin else {}), **({'label': '#4300 their table'} if says else {}))])
+                result, started = self.start_by_itself('f%d' % n, clock=True, authors=says)
+                self.assertEqual(started, start, (origin, result))
+            self.assertEqual(wq.alloc.read_parked()[0]['discovery_hold'], 'another person opened it: someone-else')
+            self.assertEqual(wq.folder_here(dict(ask, project_origin='git@example.test:team/test.git')), root)
+            self.assertEqual([wq.folder_here(r) for r in (ask, dict(ask, cwd=root), dict(ask, project_root=root))], [far, root, root])
+            # A live worker of this repository holds the pull request: nobody starts beside it, wherever the row's own folder stands.
+            holder = [dict(name='design', address='box/t1', status='working', state='live', agent='claude-code', cwd=root, labels={'queue.pr': '4100'})]
+            here = dict(ask, label='finish-4100-our-table', project_origin='git@example.test:team/test.git')
+            for n, cwd in enumerate((root, far)):
+                wq.write([dict(here, cwd=cwd, project_root=cwd)])
+                with patch.object(wq, 'agent_terminals', return_value=holder):
+                    result, started = self.start_by_itself('h%d' % n, clock=True, terms=holder)
+                self.assertEqual(started, [], (cwd, result))
+                self.assertIn('Branch held', wq.alloc.read_parked()[0].get('discovery_hold') or str(result), cwd)
+            # The place is asked for in the profile of its repository, not in the owner's.
+            import boundaries, config_rooms
+            wq.write([dict(here, decision_id='c1', state='running', to='box')])
+            with patch.object(wq, 'machines_by_name', return_value={'box': dict(name='box')}), patch.object(config_rooms, 'on_for', return_value=['work']), \
+                 patch.object(boundaries, 'profile_of', side_effect=lambda origin, cwd: 'work' if origin == 'git@example.test:team/test.git' else 'owner'), \
+                 patch.object(config_rooms, 'place_for', return_value=('', lambda: None)) as place:
+                wq.machine_says([], 'c1')
+            self.assertEqual(place.call_args.args[2], 'work')
 
     def test_nobody_starts_on_a_pull_request_of_another_person_on_any_path(self):
         root = self.row['cwd']
