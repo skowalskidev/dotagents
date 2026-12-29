@@ -46,6 +46,7 @@ jobs:
             for try in 1 2 3; do
               timeout -k 5 100 "$@" && return
               echo "try $try of '$1 ${2:-}' gave nothing" >&2
+              sudo timeout -k 5 60 dpkg --configure -a > /dev/null 2>&1 || true  # an install that was cut off makes apt refuse the next one
             done
             return 1
           }
