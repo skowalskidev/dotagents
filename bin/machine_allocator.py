@@ -58,8 +58,10 @@ Rules, in order (references/parallelization.md § Place tasks across machines):
    android-emulator); boundary (a personal task runs only on personal or shared machines, a work task
    on work, shared or personal machines unless `runs` narrows it); subscription (the machine holds a
    login of the task's agent whose boundary equals the task's: billing never crosses).
-2. Busy (a `dedicated` machine skips the CPU lines: memory, steal and its budget only): load per core at or over BUSY_LOAD_PER_CORE[os], CPU steal over BUSY_STEAL_PERCENT, or
-   available RAM under SLOT_RAM_GIB. A busy machine takes no new task. A machine with a provider CPU budget
+2. Busy (a `dedicated` machine skips the CPU lines: memory, steal and its budget only): on Linux, load per core at or over
+   BUSY_LOAD_PER_CORE, CPU steal over BUSY_STEAL_PERCENT, or available RAM under SLOT_RAM_GIB. A Mac is busy only at
+   critical kernel pressure; past a line or count of ours it starts one at a time (next_start_reason). A busy machine
+   takes no new task. A machine with a provider CPU budget
    (`cpu_budget` below 1) takes nothing once its 15-minute load per core reaches the budget. A Linux worker with
    budget 1 uses full CPU capacity and backs off on measured steal over 10% or memory/swap pressure.
 3. Score inside a tier = scarcest live headroom x normalized CPU capacity (LeastAllocated with
@@ -144,7 +146,8 @@ CPU_BUDGET_SLICE = 'user-%d.slice'
 DEDICATED_MIN_AVAILABLE_GIB = 1.0
 DEDICATED_MIN_AVAILABLE_SHARE = 0.10
 DEDICATED_HEAVY_JOB_GIB = 2.5
-# The orchestrator takes Linux-capable work only while its load is under its core count (Simon 2026-12-08: "my
+# A Linux orchestrator takes Linux-capable work only while its load is under its core count, and a Mac past it only
+# what no free server can, one start at a time (30 Dec). The line began on the Mac (Simon 2026-12-08: "my
 # MacBook is getting tapped out ... push as much as you can to the remote server"; evidence: the Mac at load 524 on
 # 8 cores while web stacks and merge-prep runs sat on it). Past it, such work waits for a worker; work only the Mac
 # can run (iOS simulator, the test browser session, a local Docker or Stripe stack, the Mac's logins: no worker
