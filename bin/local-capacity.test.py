@@ -3254,12 +3254,49 @@ class MachineSaysNoTests(unittest.TestCase):
         self.no_survivor(code, said)
 
     def test_an_ended_run_shuts_its_simulator_though_a_group_still_runs(self):
+        token = gate.acquire(self.root, "walk", os.getpid(), SIM)
         with mock.patch.object(gate, "require_groups_stopped", side_effect=gate.Busy("stage group 1 still runs")), \
                 mock.patch.object(gate, "shutdown_owned") as shut, \
                 mock.patch.object(gate, "CLEANUP_WAIT_SECONDS", 0):
             with self.assertRaises(gate.Busy):
-                gate.cleanup_run(self.root, "0" * 64, SIM, ended=True)
+                gate.cleanup_run(self.root, token, SIM, ended=True)
         shut.assert_called_once_with(SIM)
+
+    def test_an_ended_run_leaves_a_simulator_its_lease_no_longer_names(self):
+        token = gate.acquire(self.root, "walk", os.getpid(), SIM)
+        gate.release(self.root, token)
+        gate.acquire(self.root, "next", os.getpid(), SIM)  # another run has the same device now
+        with mock.patch.object(gate, "shutdown_owned") as shut, self.assertRaises(gate.GateError):
+            gate.cleanup_run(self.root, token, SIM, ended=True)
+        shut.assert_not_called()
+
+    def test_no_process_reading_runs_while_a_signal_holds_the_state_lock(self):
+        token = gate.acquire(self.root, "walk", os.getpid(), None, child_pending=True)
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True)
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        start = gate.pid_start(child.pid)
+        gate.record_child(self.root, token, child.pid, start)
+        held, under_lock = [], []
+        real_locked, real_probe = gate.locked, gate.capacity_probe
+
+        @contextlib.contextmanager
+        def locked(root):
+            with real_locked(root):
+                held.append(1)
+                try:
+                    yield
+                finally:
+                    held.pop()
+
+        def probe(args, **kwargs):
+            if held:
+                under_lock.append(args[-1])
+            return real_probe(args, **kwargs)
+
+        with mock.patch.object(gate, "locked", locked), mock.patch.object(gate, "capacity_probe", probe):
+            self.assertTrue(gate.CooperativeRun(self.root, "walk", token, child, start).signal(signal.SIGTERM))
+        self.assertEqual(under_lock, [])
 
     def test_nobody_is_ended_while_a_lost_runners_step_still_runs(self):
         theirs = self.process()

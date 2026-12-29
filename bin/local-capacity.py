@@ -3158,10 +3158,10 @@ class OwnedGroup:
         except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
             raise GateError("cooperative child identity is unknown; retain its lease") from exc
 
-    def signal(self, sig):
+    def signal(self, sig, identity=None):
         if self.child.returncode is not None:
             return False
-        pid, parent, group, start, state = self.child_identity()
+        pid, parent, group, start, state = identity or self.child_identity()
         if (pid != self.child.pid or parent != os.getpid() or group != self.child.pid
                 or start != self.start.split()):
             raise GateError("owned child PID/parent/start/group changed; retain its lease")
@@ -3477,16 +3477,19 @@ class CooperativeRun(OwnedGroup):
     def signal(self, sig):
         if self.child.returncode is not None:
             return False
+        # Both readings come before the lock: a slow `ps` under it made others give up (a priority run after 10 s).
+        # The unreaped child pins its pid and group, so nothing can take them over in between.
+        own = next(filter(None, (pid_start(os.getpid()) for _ in range(PROBE_TRIES))), None)
+        identity = self.child_identity()
 
         def checked():
             with locked(self.root):
                 _, lease = find_lease(self.root, lambda item: secrets.compare_digest(item["token"], self.token))
                 receipt = {"pid": self.child.pid, "pgid": self.child.pid, "pid_start": self.start}
-                own = next(filter(None, (pid_start(os.getpid()) for _ in range(PROBE_TRIES))), None)
                 if (not lease or lease["pid"] != os.getpid() or lease["pid_start"] != own
                         or lease["child"] != receipt or lease["stages"] or lease["simulator"]):
                     raise GateError("cooperative command identity changed; retain its lease for inspection")
-                return OwnedGroup.signal(self, sig)
+                return OwnedGroup.signal(self, sig, identity)
 
         return retry_state_lock(checked, time.monotonic() + CLEANUP_WAIT_SECONDS)
 
@@ -3694,8 +3697,13 @@ def cleanup_run(root, token, simulator, ended=False):
     shuts its own simulator whatever else still runs."""
     deadline = time.monotonic() + CLEANUP_WAIT_SECONDS
 
-    if simulator and ended:
-        shutdown_owned(simulator.upper())
+    def still_ours():
+        with locked(root):
+            _, lease = find_lease(root, lambda item: secrets.compare_digest(item["token"], token))
+            return bool(lease) and lease["simulator"] == simulator.upper()
+
+    if simulator and ended and retry_state_lock(still_ours, deadline):
+        shutdown_owned(simulator.upper())  # only while our own lease still names it: it may be another run's by now
 
     if simulator:
         retry_state_lock(lambda: require_groups_stopped(root, token), deadline)

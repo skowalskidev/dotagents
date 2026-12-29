@@ -327,8 +327,8 @@ DO let foreground `run` retry admission automatically every 10 seconds for up to
 before admission). For a longer wait, rerun the same command at the next task boundary. It launches the command once after admission;
 it never retries a started command. On exit 75, record the holder and next task-boundary retry in the
 living plan, keep independent work moving, and resume without asking Simon to say continue.
-DO, in a script or chain that runs leased steps, stop at a step's exit 75 and print it as deferred,
-never as pass; `&&` and `set -euo pipefail` in a script file both stop there
+DO, in a script or chain that runs leased steps, stop at a step's exit 75 (deferred) or 76 (ended for memory) and
+print it as that, never as pass; `&&` and `set -euo pipefail` in a script file both stop there
 (`references/code-best-practices.md` § Agent-written shell). Pass `--wait-min` sized to the wait you
 accept when the step must run now. Call the lease through a shell function or an array, never a
 command stored in a string variable, which zsh does not word-split, so nothing runs.
