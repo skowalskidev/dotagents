@@ -2754,6 +2754,27 @@ class CooperativeTests(unittest.TestCase):
         with self.assertRaises(gate.Busy):
             gate.acquire(self.root, "three", os.getpid(), None)
 
+    def test_a_step_that_ends_while_its_stop_waits_reports_its_own_end(self):
+        """The identity is read before the lock, so the step can finish while the stop waits for it. macOS then
+        refuses the signal to what is only a zombie: that is the end of the step, not a lease to inspect."""
+        done = subprocess.Popen([sys.executable, "-c", "raise SystemExit(3)"], start_new_session=True)
+        self.addCleanup(done.wait)
+        owned = gate.OwnedGroup(done, gate.pid_start(done.pid))
+        deadline = time.monotonic() + wait_s(10)
+        while not owned.child_identity()[4].startswith("Z") and time.monotonic() < deadline:
+            time.sleep(0.02)
+        read_while_running = owned.child_identity()[:4] + ("S",)
+        with mock.patch.object(gate.os, "killpg", side_effect=PermissionError):
+            self.assertFalse(owned.signal(signal.SIGSTOP, read_while_running))
+        self.assertEqual(done.wait(), 3)
+        live = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True)
+        self.addCleanup(live.wait)
+        self.addCleanup(live.kill)
+        still = gate.OwnedGroup(live, gate.pid_start(live.pid))
+        with mock.patch.object(gate.os, "killpg", side_effect=PermissionError), \
+                self.assertRaisesRegex(gate.GateError, "signal refused; retain its lease"):
+            still.signal(signal.SIGSTOP)
+
     def test_pause_and_stable_resume_retain_lease_and_its_memory(self):
         c = self.controller()
         before = gate.read_state(self.root)

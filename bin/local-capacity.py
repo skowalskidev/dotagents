@@ -3172,8 +3172,8 @@ class OwnedGroup:
         except ProcessLookupError:
             return False
         except PermissionError as exc:
-            if state.startswith("Z") and not self.group_running():
-                return False  # Darwin can report EPERM for a zombie-only group.
+            if not self.group_running():  # Darwin can report EPERM for a zombie-only group, and `state` may be
+                return False  # older than that: the step finished while its stop waited, and reports its own end
             raise GateError("owned process group signal refused; retain its lease") from exc
         return True
 
