@@ -136,6 +136,11 @@ def night_run(text):
     age = (now() - iso(last)) / 3600 if last else None
     if age is None or age > NIGHT_LATE_H:
         out.append(("late", "the night run never finished" if age is None else f"the last good night run is {age:.0f} h old"))
+    for name, of in (got.get("profiles") or {}).items():  # each further login has its own night (bin/nightly_learning.py passes)
+        since = of.get("lastSuccess") or of.get("startedAt")
+        if since and (now() - iso(since)) / 3600 > NIGHT_LATE_H:
+            why = (of.get("lastSkip") or {}).get("why")
+            out.append((f"late {name}", f"the last good night run of the {name} chats is {(now() - iso(since)) / 3600:.0f} h old" + (f": {why}" if why else "")))
     if waiting > slo.get("pending", 0) or slo and lag > slo["lagDays"]:  # the chats of a day wait for its night: that is no fault
         out.append(("waiting", f"{waiting} batches wait for the night run, the oldest chat for {lag} days"))
     return out
@@ -660,7 +665,7 @@ CHECKS = {
 REPAIRS = [
     ("database", r"the database is what the SQL files make", ["config_db_setup.py", "update"], True),
     ("current", r"commits behind", ["settings_split.py", "activate"], False),
-    ("night-run", r"the last good night run is|the night run never finished", ["nightly_learning.py", "again"], False),
+    ("night-run", r"the last good night run (is|of)|the night run never finished", ["nightly_learning.py", "again"], False),
     ("test-programs", r"their test is over", ["session-reaper.py", "orphan-tests"], False),
     ("parts", r"the last scan of the parts is", ["config_health.py", "scan"], False),  # else only a chat's start does it: none on a server
 ]

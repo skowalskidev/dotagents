@@ -158,7 +158,7 @@ class Queue(Case):
             cr.log(what="try", key="x", login="other", room=5.0)
             self.assertEqual((cr.used_room(login="mine"), cr.used_room(login="other")), (0, 5.0))
             cr.fault("c", "mac: the disk is full")
-            self.assertIn("other: the repairs of 7 days used 5.0 %", cr.work(start=self.agent("repaired")))
+            self.assertIn("other: repairs and learning of 7 days used 5.0 %", cr.work(start=self.agent("repaired")))
             meters[""] = ("", 10.0)
             self.assertIn("repaired", cr.work(start=self.agent("repaired")))
             self.assertEqual(self.homes[-1], "", "the config's own login comes first as soon as it may")

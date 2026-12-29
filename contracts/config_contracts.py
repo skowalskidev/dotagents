@@ -3136,6 +3136,11 @@ CONTRACTS: dict[str, dict] = {
             "no repair item without an owner; otherwise it names the unowned items, and a crashed scan counts as one.",
             "A queued remote record whose host left the machine registry moves to remote-writeback-retired.jsonl; an "
             "unreadable registry moves nothing.",
+            "With `configRepairLogins`, one run goes through the config's own login and then each of those: own chats, own "
+            "bookmark from the day it is switched on, own payment under 5 % of its week together with repairs; a chat of "
+            "another or no clear profile is counted and not read; a limit, a wrong account or a crash of one pass leaves "
+            "the next running and the other's mark (bin/nightly_learning.test.py "
+            "test_two_logins_learn_one_after_the_other_each_on_its_own).",
             "The agent runs through bin/claude-launch.py with AGENT_DELEGATED_WORKER=1, auto permission mode "
             "and --permission-prompts none, under caffeinate -i, ended by SIGINT at the time cap.",
             "session-line prints the newest morning summary once, or a STALE line when the job is installed and "

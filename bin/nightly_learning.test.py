@@ -29,6 +29,7 @@ os.environ["NIGHTLY_LEARNING_HOME"] = str(TMP)
 os.environ["AGENT_SESSION_LEARNING_DIR"] = str(TMP / ".agents/state/session-learning")
 os.environ["CLAUDE_PROJECTS_DIR"] = str(TMP / ".claude/projects")
 os.environ["AGENT_MACHINE_REGISTRY"] = str(TMP / "machines.json")
+os.environ["AGENT_IDENTITY_FILE"] = str(TMP / "identity.json")  # never this machine's profiles, so never its chats
 os.environ["NIGHTLY_LEARNING_NOW"] = "2026-12-09T03:30:00"
 spec = importlib.util.spec_from_file_location("nl", HERE / "nightly_learning.py")
 nl = importlib.util.module_from_spec(spec)
@@ -529,6 +530,182 @@ with patch.object(nl, "own_login", return_value=("own", str(mine))), patch.dict(
     check(nl.agent_env()["CLAUDE_CONFIG_DIR"] == str(mine), "the agent starts on the config's login")
     nl.quota_soft_stop()
     check(asked.call_args.kwargs["folder"] == str(mine), "the meter of that login decides")
+
+# ---------------------------------------------------------------- two logins, one job (29 Dec 2026)
+STAND_IN = """import json, os, re, sys
+from pathlib import Path
+prompt = Path(sys.argv[1]).read_text()
+manifest = json.loads(Path(re.search(r"Manifest: `([^`]+)`", prompt)[1]).read_text())
+items = [i for i in manifest["items"] if i["status"] == "agent"]
+with open(os.environ["STAND_IN_CALLS"], "a") as out:
+    out.write(json.dumps({"login": os.environ.get("CLAUDE_CONFIG_DIR", ""), "profile": os.environ.get("AGENT_LEARNING_PROFILE", ""),
+                          "key": os.environ.get("ANTHROPIC_API_KEY", ""), "chats": sorted(Path(i["path"]).stem for i in items),
+                          "prompt": prompt.splitlines()[0], "ledgers": "obligations.py" in prompt}) + "\\n")
+Path(re.search(r"Write `([^`]+)` as JSON", prompt)[1]).write_text(json.dumps(
+    {"status": "ok", "processed": [i["id"] for i in items], "summary": "read the chats of shopco-api" if os.environ.get("AGENT_LEARNING_PROFILE") else "fine"}))
+"""
+
+
+def test_two_logins_learn_one_after_the_other_each_on_its_own():
+    import subprocess as sp
+    home = Path(tempfile.mkdtemp(prefix="nightly-logins-")).resolve()
+    atexit.register(shutil.rmtree, str(home), True)
+    own_dir, default_dir = home / ".claude-own", home / ".claude"
+    env = {"HOME": str(home), "NIGHTLY_LEARNING_HOME": str(home), "AGENT_IDENTITY_FILE": str(home / "identity.json"),
+           "AGENT_SESSION_LEARNING_DIR": str(home / ".agents/state/session-learning"), "AGENT_MACHINE_REGISTRY": str(home / "machines.json"),
+           "CONFIG_REPAIR_STATE": str(home / "repair"), "QUOTA_LOGIN_FILE": str(home / ".claude.json"), "STAND_IN_CALLS": str(home / "calls.jsonl"),
+           "AGENT_ORCHESTRATOR_LOG": str(home / "log.jsonl"), "ANTHROPIC_API_KEY": "not-a-key", "AGENT_HOME": str(home / ".agents"), "GIT_CONFIG_GLOBAL": "/dev/null"}
+    (home / "identity.json").write_text(json.dumps({"configRepairLogins": ["shopco"], "profiles": {
+        "me": {"class": "personal", "owner": True, "emails": ["me@example.invalid"], "logins": {"claude": str(own_dir)}},
+        "shopco": {"class": "work", "match": ["ShopCo-Inc"], "emails": ["w@example.invalid"]}}}))
+    (home / "machines.json").write_text(json.dumps({"machines": [{"name": "here", "local": True, "ssh": None}]}))
+    own_dir.mkdir()
+    (own_dir / ".claude.json").write_text(json.dumps({"oauthAccount": {"emailAddress": "me@example.invalid"}}))
+    (home / ".claude.json").write_text(json.dumps({"oauthAccount": {"emailAddress": "w@example.invalid"}}))
+    for folder, origin in ((".agents", "git@example.invalid:me/config.git"), ("dev/me/notes", "git@example.invalid:me/notes.git"),
+                           ("dev/shop/shopco-api", "git@example.invalid:ShopCo-Inc/shopco-api.git")):
+        (home / folder).mkdir(parents=True)
+        sp.run(["git", "init", "-q", str(home / folder)], check=True)
+        sp.run(["git", "-C", str(home / folder), "remote", "add", "origin", origin], check=True)
+    mine, work = str(home / "dev/me/notes"), str(home / "dev/shop/shopco-api")
+
+    def chat(login_dir, sid, *folders, age_h=5.0):
+        path = login_dir / "projects" / "-p" / f"{sid}.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(json.dumps({"type": "user", "cwd": folder, "origin": {"kind": "human"},
+                                            "message": {"role": "user", "content": "always link the pull request"}}) + "\n" for folder in folders))
+        os.utime(path, (NOW - age_h * 3600,) * 2)
+        return path
+
+    (home / "stand_in.py").write_text(STAND_IN)
+    saved = {k: os.environ.get(k) for k in env}
+    kept = {name: sys.modules.pop(name, None) for name in ("nightly_learning", "config_repair", "config_home")}
+    try:
+        os.environ.update(env)
+        spec = importlib.util.spec_from_file_location("nightly_learning", HERE / "nightly_learning.py")
+        m = sys.modules["nightly_learning"] = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        import boundaries
+        import config_repair
+        import quota_resume
+        boundaries.foreign_names.cache_clear()
+        meters = {str(own_dir): ["", 10.0], "": ["", 10.0]}
+        step = {"": 0.0, str(own_dir): 0.0}  # what one batch takes of the week
+        calls = lambda: [json.loads(x) for x in (home / "calls.jsonl").read_text().splitlines()] if (home / "calls.jsonl").exists() else []  # noqa: E731
+
+        def meter(folder=None):
+            used = sum(1 for c in calls() if c["login"] == (folder or "")) * step[folder or ""]
+            why, week = meters[folder or ""]
+            return why, week + used
+
+        def night():
+            (home / "calls.jsonl").unlink(missing_ok=True)
+            said = []
+            with patch("builtins.print", side_effect=lambda *a, **k: said.append(" ".join(map(str, a)))):
+                code = m.learn("manual")
+            return code, "\n".join(said), calls()
+
+        bm = lambda name="": json.loads((home / ".agents/state" / f"learning-bookmark{name}.json").read_text())  # noqa: E731
+        import types
+        with patch.object(config_repair, "meter", side_effect=meter), patch.object(quota_resume, "read_claude_meter") as read, \
+                patch.object(m, "agent_command", side_effect=lambda prompt: [sys.executable, str(home / "stand_in.py"), str(prompt)]), \
+                patch.object(m, "open_repairs", return_value=([], [])), patch.object(config_repair, "now", lambda: NOW), \
+                patch.dict(sys.modules, {"config_home": types.SimpleNamespace(is_home=lambda: (True, "")),
+                                         "config_health": types.SimpleNamespace(scan=lambda **_: None),
+                                         "outcome_verification": types.SimpleNamespace(scan=lambda: None)}):
+            chat(own_dir, "10000000-own", mine)
+            chat(own_dir, "10000000-own-in-work", work)
+            chat(own_dir, "10000000-own-gone", str(home / "gone"))
+            old = chat(default_dir, "20000000-old", work, age_h=80)
+            chat(default_dir, "20000000-work", work)
+            chat(default_dir, "20000000-personal", mine)
+            chat(default_dir, "20000000-mixed", work, mine)
+
+            # The first at its limit: the second still runs, on its own login and only on its own chats.
+            meters[str(own_dir)] = ["seven_day is at 96 %", 96.0]
+            code, said, ran = night()
+            check(code == 0 and [(c["profile"], c["login"], c["chats"], c["key"]) for c in ran] == [("shopco", "", ["20000000-work"], "")],
+                  f"only the second ran, on its login, on its chat of today: {ran} {said}")
+            check(ran and not ran[0]["ledgers"], "its agent is sent to no record of another login")
+            check("me: skipped (seven_day is at 96 %)" in said and "shopco: " in said, f"each is named: {said}")
+            check("1 chats of another profile not read" in said and "1 chats of no clear profile not read" in said, f"left out and counted: {said}")
+            check("read the chats of [other work]" in said and "shopco-api" not in said, f"its words reach the config's line without its names: {said}")
+            check(bm().get("lastSuccess") is None and bm()["lastSkip"]["why"] == "seven_day is at 96 %", f"the first keeps its mark: {bm()}")
+            check(bm("-shopco")["lastSuccess"] and bm("-shopco")["from"] == NOW - 27.5 * 3600 and old.exists(),
+                  f"the second starts on the day it is switched on: {bm('-shopco')}")
+            check(read.called, "a login nobody uses is read with /usage")
+            rows = [json.loads(x) for x in (home / "log.jsonl").read_text().splitlines()]
+            check([(r["further"], r["ran"]) for r in rows if r["t"] == "learning-login"] == [(False, False), (True, True)], f"one row a login: {rows}")
+            status = m.login_status(m.passes()[1])
+            check(status["lastSuccess"] and status["startedAt"], f"status says the second's own state: {status}")
+
+            # The next run: the first has room again, reads only its own, and a batch counts against its 5 %.
+            meters[str(own_dir)], step[str(own_dir)] = ["", 10.0], 6.0
+            code, said, ran = night()
+            check([(c["profile"], c["login"], c["chats"]) for c in ran] == [("", str(own_dir), ["10000000-own"])], f"its own chats only: {ran} {said}")
+            used = [r for r in config_repair.runs(7) if r.get("what") == "learning" and r.get("login") == "me"]
+            check([r["room"] for r in used] == [6.0], f"counted by the repairs' counter: {used}")
+            chat(own_dir, "10000000-own-2", mine, age_h=4)
+            code, said, ran = night()
+            check(not any(c["login"] == str(own_dir) for c in ran) and "repairs and learning of 7 days used 6.0 %" in said, f"5 % reached: {ran} {said}")
+
+            # A fault in one pass leaves the other's mark right, and its own where it was.
+            (home / "repair/runs.jsonl").unlink()
+            step[str(own_dir)] = 0.0
+            chat(default_dir, "20000000-work-2", work, age_h=4)
+            before, real = bm(), m.collect
+
+            def broken(*a, **k):
+                if not k["login"].further:
+                    raise RuntimeError("boom")
+                return real(*a, **k)
+            with patch.object(m, "collect", side_effect=broken):
+                code, said, ran = night()
+            check(code == 1 and [c["chats"] for c in ran] == [["20000000-work-2"]], f"the second ran after the first crashed: {code} {ran} {said}")
+            check(bm()["sources"] == before["sources"] and "boom" in bm()["lastSkip"]["why"], f"the crashed one's mark stayed: {bm()}")
+            check("20000000-work-2" not in str(bm()) and bm("-shopco")["sources"]["claude-local"]["through"] == NOW - 4 * 3600, "the other's mark moved")
+
+            # A login signed in to another account reads nothing and pays nothing.
+            (home / ".claude.json").write_text(json.dumps({"oauthAccount": {"emailAddress": "me@example.invalid"}}))
+            chat(default_dir, "20000000-work-3", work, age_h=3)
+            code, said, ran = night()
+            check([c["profile"] for c in ran] == [""] and "not signed in to an address of this profile" in said, f"wrong account: {ran} {said}")
+            (home / ".claude.json").write_text(json.dumps({"oauthAccount": {"emailAddress": "w@example.invalid"}}))
+
+            # The hourly retry starts the job for a login that is still due, only when that one has room.
+            def retry():
+                kicked = []
+                with patch.object(m, "PLIST", Path(__file__)), patch.object(quota_resume, "claude_windows", return_value={}), \
+                        patch.object(m.subprocess, "run", side_effect=lambda argv, **k: kicked.append(argv[1]) or sp.CompletedProcess(argv, 0, "", "")):
+                    return m.again(), [w for w in kicked if w == "kickstart"]
+            record = bm("-shopco")
+            record.pop("lastSuccess")
+            m._write_json(m.bookmark_of(m.passes()[1]), record)
+            meters[""] = ["five_hour is at 99 %", 10.0]
+            check(retry() == ("waits: the limit is needed for work now", []), "the due login is at its stop")
+            meters[""] = ["", 10.0]
+            check(retry() == ("started", ["kickstart"]), "the due login has room")
+
+            # The start time can be pinned: nothing older than it is read.
+            with patch("builtins.print"):
+                check(m.main(["init", "--profile", "shopco", "--since", "2026-12-09T01:00:00"]) == 0 and m.main(["init", "--profile", "me"]) == 1,
+                      "only a further login takes a start time")
+            check(bm("-shopco")["from"] == NOW - 2.5 * 3600 and not bm("-shopco").get("lastSuccess"), f"pinned: {bm('-shopco')}")
+
+            # A further login's lesson goes into a file of the config's own without that profile's names.
+            with patch.dict(os.environ, {"AGENT_LEARNING_PROFILE": "shopco"}):
+                m.lesson_add("Read the plan of shopco-api before every build of the thing", "abc1234")
+            check("shopco" not in m.LESSONS.read_text(), m.LESSONS.read_text())
+    finally:
+        for key, value in saved.items():
+            os.environ.pop(key, None) if value is None else os.environ.__setitem__(key, value)
+        for name, module in kept.items():
+            sys.modules.pop(name, None)
+            if module is not None:
+                sys.modules[name] = module
+
+
+test_two_logins_learn_one_after_the_other_each_on_its_own()
 
 shutil.rmtree(TMP, ignore_errors=True)
 if FAILS:

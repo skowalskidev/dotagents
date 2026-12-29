@@ -12,7 +12,7 @@ The queue is `task` rows of area `config-repair` in the config database (title =
 has a known safe repair, and only what still stands reaches this queue. A model starts for one fault at a time, on the home machine, when
   1. the watching is over: a whole day, and three different faults written down that it would have started on; seven days at most
      (state/config-repair/begun). Waiting rests on cases seen, not on days alone (sources: the line `mainstream` below),
-  2. a login may pay: its meter is not at its stop, and the repairs of the last 7 days used under 5 % of its week. The config's own login comes
+  2. a login may pay: its meter is not at its stop, and the repairs and the nightly learning of the last 7 days used under 5 % of its week. The config's own login comes
      first, then the profiles in `configRepairLogins` of identity.local.json; each is counted for itself, and one that is not the config's
      own never gets a fault that names another profile's work,
   3. the fault was not tried twice. Two tries that failed give it to the config lead.
@@ -224,21 +224,29 @@ def logins():
 
 
 def used_room(days=7, login=""):
-    """Percent of this login's week that the repairs of these days used, at most: another session's use in the same minutes counts too.
+    """Percent of this login's week that the repairs and the learning of these days used, at most: another session's use in the same minutes counts too.
     A try that names no login was paid by the config's own."""
     own = logins()[0][0]
-    return sum(max(0.0, r.get("room", 0.0)) for r in runs(days) if r.get("what") == "try" and (r.get("login") or own) == (login or own))
+    return sum(max(0.0, r.get("room", 0.0)) for r in runs(days) if r.get("what") in ("try", "learning") and (r.get("login") or own) == (login or own))
 
 
 def meter(folder=None):
     """(why it is at its stop or cannot be read, percent of the week used)."""
     import quota_resume as quota
-    windows = quota.claude_windows(logins()[0][1] if folder is None else folder)  # the login the repair agent starts on
-    stop = quota.soft_stop("claude", windows)
+    folder = logins()[0][1] if folder is None else folder  # the login the repair agent starts on
+    windows = quota.claude_windows(folder)
+    stop = quota.soft_stop("claude", windows, folder=folder)
     week = (windows.get("seven_day") or {}).get("pct")
     if stop:
         return f"{stop[0]} is at {stop[1]:.0f} %", week
     return ("" if week is not None else "the meter cannot be read"), week
+
+
+def why_not(name, folder):
+    """Why this login pays nothing more for the config now, or '': its meter is at its stop or cannot be read, or the repairs
+    and the nightly learning took WEEK_ROOM percent of its week."""
+    used = used_room(login=name)
+    return meter(folder)[0] or (f"repairs and learning of 7 days used {used:.1f} % of a week" if used >= WEEK_ROOM else "")
 
 
 def payer(text=""):
@@ -249,7 +257,7 @@ def payer(text=""):
         if place and text and boundaries.names_other(text, name):
             said.append(f"{name}: the fault names another profile's work")
             continue
-        why = meter(folder)[0] or (f"the repairs of 7 days used {used_room(login=name):.1f} % of a week" if used_room(login=name) >= WEEK_ROOM else "")
+        why = why_not(name, folder)
         if not why:
             return (name, folder), ""
         said.append(f"{name}: {why}" if name else why)

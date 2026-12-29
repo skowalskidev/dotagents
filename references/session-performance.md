@@ -268,10 +268,19 @@ nights or weeks from a bookmark, does nothing when nothing durable turns up, and
 itself. That ask is the authorization for the ONE persistent job this config installs; every other
 daemon still needs his yes (`rules/process.md` § Clean up after yourself).
 
-**Login:** config work spends the login of the config's own profile and no other: the nightly agent, its quota stop and the rule reading
-start on it and read that login's chats. A chat on another login saves its lessons itself when it closes. TEST: the nightly
-agent's environment names that login's folder (the fix for a nightly run that a work subscription paid for).
+**Logins:** one job goes through the logins one after the other: the config's own profile, then each profile of `configRepairLogins`.
+Each pass reads its own login folder's chats, keeps its own bookmark and pays itself. A further login gets a prompt with its chats and
+the config only, and no record of another login. With one login, a chat on another login saves its lessons itself when it closes.
+**DO let each login pay for its own chats only,** with repairs and learning together under 5 % of its week
+(`bin/config_repair.py why_not`): at that, at its soft stop, or signed in to another account, its pass is skipped with the reason
+and the next one runs.
+**DO leave a chat unread and count it** when its folders are another profile's or belong to none for certain (`chat_side`).
+**DO start a further login's bookmark on the day it is switched on;** `nightly_learning.py init --profile <name> --since <time>` pins it.
+TEST: each pass's agent environment names its own login's folder
+(`bin/nightly_learning.test.py test_two_logins_learn_one_after_the_other_each_on_its_own`).
 Simon's words, 2026-12-27: "remember that this machine's quota is for the config parts".
+Simon's words, 2026-12-29: "yes, [work] chats are learned on the [work] login, inside the config share; personal chats wait for the
+personal login."
 
 **Dependencies:** the same start runs `bin/deps_update.py nightly` (no second job): every tool or repo the
 config adopts is recorded in its existing manifest (`dotfiles/Brewfile`, the PACKS list in
