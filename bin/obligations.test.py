@@ -74,6 +74,37 @@ def test_docs_without_smoke_close_only_after_verified_deploy():
 test_docs_without_smoke_close_only_after_verified_deploy()
 
 
+def test_a_settled_summary_keeps_a_row_for_each_waiting_pr():
+    from unittest.mock import patch
+    events = [dict(t='open', id='summary', source='handoff', ts=100, pr='41', session='s', owner='lead',
+                   item='PR #41 finished; PR #42 waits', report='PR #41 finished; PR #42 waits', next='finish the remaining pull request',
+                   **{'from': 'node/t3'})]
+    def state():
+        return ob.state_of(events)
+    def add(root, row, **kw):
+        events.append({'ts': 400, **row})
+        return events[-1]
+    with patch.object(ob, 'store_state', side_effect=lambda root: state()), patch.object(ob, 'store_add', side_effect=add), \
+         patch.object(ob, 'pr_ends', return_value={'41': ('MERGED', 300)}), patch.object(ob, '_decisions', return_value=[]), \
+         patch.object(ob, 'owner_alive', return_value=False):
+        check(ob.settle_reports('/unused', 400, []) == 1, 'the settled summary never closed')
+        rows = state()[0]
+        waiting = [r for r in rows.values() if r.get('pr') == '42' and r['state'] in ('open', 'blocked')]
+        check(len(waiting) == 1 and rows['summary']['state'] == 'closed', 'closing the summary lost the waiting PR only row')
+        opened = [i for i, r in enumerate(events) if r['t'] == 'open' and r.get('pr') == '42']
+        closed = [i for i, r in enumerate(events) if r['t'] == 'close' and r['id'] == 'summary']
+        check(bool(opened and closed and opened[0] < closed[0]), 'the summary closed before its remaining work was retained')
+        check(ob.settle_reports('/unused', 500, []) == 0, 'a still-open PR was settled by another PR merge')
+        check(len([r for r in events if r['t'] == 'open' and r.get('pr') == '42']) == 1, 'a second pass duplicated the waiting PR')
+        events[:] = events[:1] + [dict(events[0], id='own-42', pr='42', item='PR #42 waits', report='PR #42 waits')]
+        ob.settle_reports('/unused', 400, [])
+        check(len([r for r in state()[0].values() if r.get('pr') == '42' and r['state'] == 'open']) == 1,
+              'an existing independent row was duplicated')
+
+
+test_a_settled_summary_keeps_a_row_for_each_waiting_pr()
+
+
 def product_observation_contract(*, unread_rotation=False):
     import datetime as dt
     import json

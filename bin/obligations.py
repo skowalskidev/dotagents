@@ -3143,6 +3143,16 @@ def settle_reports(root, now=None, terms=None):
             terms = live_terminals(fresh=True) if terms is None else terms
             if not row.get('from') or owner_alive(row['from'], terms) is not False:
                 continue
+            for number in sorted(prs-ended, key=int):
+                if any(r.get('pr') == number and r['id'] != row['id'] and r.get('state') in ('open', 'blocked')
+                       for r in ours(store_state(root)[0].values())):
+                    continue
+                ident = 'report-pr-' + hashlib.sha256((row['id']+'\0'+number).encode()).hexdigest()[:12]
+                text = f'PR #{number} still waiting; retained from a settled summary'
+                store_add(root, dict(t='open', id=ident, ts=row.get('ts') or written, source='handoff', pr=number,
+                                     session=row.get('session') or '', owner=row.get('owner') or '', item=text, report=text,
+                                     next=row.get('next') or 'Finish this pull request', summary=row['id'],
+                                     **{'from': row['from']}), blocking=False)
         proof = ', '.join(f'#{n} {ends[n][0].lower()}' for n in sorted(ended, key=int))
         store_add(root, dict(t='close', ts=now, id=row['id'], evidence='settled by its pull request since it was written: ' + proof
                              + ('' if ended == prs else f"; its sender {row['from']} ended")), blocking=False)
