@@ -3370,7 +3370,7 @@ def check_orchestrator_never_waits_in_the_foreground() -> None:
     def wired(event, matcher):
         return any(h.get("command", "").endswith("hooks/foreground-wait-guard.py")
                    for g in hooks.get(event, []) if g.get("matcher") == matcher for h in g.get("hooks", []))
-    check(wired("PreToolUse", "Bash"), "settings.json must wire hooks/foreground-wait-guard.py on PreToolUse Bash.")
+    check(wired("PreToolUse", "Bash|Monitor"), "settings.json must wire hooks/foreground-wait-guard.py on PreToolUse Bash|Monitor.")
     check(wired("PostToolUse", "Skill"), "settings.json must wire hooks/foreground-wait-guard.py on PostToolUse Skill.")
     check(wired("UserPromptSubmit", None), "settings.json must wire hooks/foreground-wait-guard.py on UserPromptSubmit.")
     check("Never go silent on a long wait" in read("rules/process.md")
@@ -4596,7 +4596,7 @@ def check_quota_soft_stop_and_resume_stay_wired() -> None:
     check("quota_resume.py statusline" in (cfg.get("statusLine") or {}).get("command", ""),
           "settings.json statusLine must run quota_resume.py statusline: it is the soft stop's only reading.")
     hooks_cfg = effective_hooks()
-    for event, matcher in (("PreToolUse", "Agent|Task"), ("PreToolUse", "Bash"), ("PostToolUse", "Bash"),
+    for event, matcher in (("PreToolUse", "Agent|Task"), ("PreToolUse", "Bash|Monitor"), ("PostToolUse", "Bash"),
                            ("PostToolUse", "^(?!Bash$).*$"), ("UserPromptSubmit", None),
                            ("SessionStart", None), ("StopFailure", "rate_limit")):
         wired = [g for g in hooks_cfg.get(event, []) if g.get("matcher") == matcher

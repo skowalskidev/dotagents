@@ -19,6 +19,8 @@ from unittest.mock import patch
 from pathlib import Path
 
 TMP = Path(tempfile.mkdtemp(prefix="state-retention-")).resolve()  # macOS hands out a link; the records name the file itself
+# After a commit git starts a clean-up of its own in the background: its lock touched a folder this test had just made old.
+os.environ.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="maintenance.auto", GIT_CONFIG_VALUE_0="false")
 os.environ.update({"AGENT_STATE_ARCHIVE": str(TMP / "archive"), "DECISION_LEDGER_HOME": str(TMP / "keys"),
                    "AGENT_CLAUDE_PROJECTS": str(TMP / "projects"),
                    "AGENT_SESSION_LEARNING_DIR": str(TMP / "learning"), "AGENT_HOME": str(TMP / "agents")})

@@ -45,7 +45,7 @@ jobs:
           again() {  # one download hung for 11 minutes and cost a whole run (29 Dec 2026): each try has an end, and there are three
             for try in 1 2 3; do
               timeout -k 5 100 "$@" && return
-              echo "try $try of '$1 ${2:-}' gave nothing"
+              echo "try $try of '$1 ${2:-}' gave nothing" >&2
             done
             return 1
           }
@@ -59,6 +59,9 @@ jobs:
           # There on every machine in use; the guard on the live folder calls the first writer's new folder a write.
           mkdir -p state/quota state/prompt-hooks ~/.local/state/agents/config-db/personal
           openssl rand -hex 32 > state/decision-ledger.key && chmod 600 state/decision-ledger.key
+          # Azure's mirror, first in the image's list, hung in two of eight parts on 29 Dec 2026; Ubuntu's own servers are in it too.
+          [ ! -f /etc/apt/apt-mirrors.txt ] || sudo sed -i '/azure/d' /etc/apt/apt-mirrors.txt
+          printf 'Acquire::%s::Timeout "10";\n' http https | sudo tee /etc/apt/apt.conf.d/99suite > /dev/null
           again sudo timeout -k 5 90 apt-get -o DPkg::Lock::Timeout=60 install -y -qq zsh python3-pil ffmpeg ripgrep > /dev/null
           again bash -o pipefail -c 'curl -LsSf https://astral.sh/uv/0.14.0/install.sh | sh'
           leaks=gitleaks_8.30.1_linux_x64.tar.gz
