@@ -39,9 +39,10 @@ def main():
         env.update(AGENT_LINK_STATE=str(Path(tmp) / "newest"), AGENT_LINK_OFFLINE="1", TMPDIR=tmp, AGENT_IDENTITY_FILE=str(Path(tmp) / "identity.json"),
                    AGENT_ORCHESTRATOR_LOG=str(Path(tmp) / "log.jsonl"))
 
-        def show(delta, index=0, final=True, message="m1", cwd=repo, session="", **more):
+        def show(delta, index=0, final=True, message="m1", cwd=repo, session="", transcript="", **more):
             payload = {"hook_event_name": "MessageDisplay", "message_id": message, "index": index, "final": final,
-                       "delta": delta, "cwd": str(cwd), **({"session_id": session} if session else {})}
+                       "delta": delta, "cwd": str(cwd), **({"session_id": session} if session else {}),
+                       **({"transcript_path": transcript} if transcript else {})}
             r = subprocess.run([str(HERE / "link-display.sh")], input=json.dumps(payload), capture_output=True, text=True,
                                env={**env, **more}, timeout=20)
             check(r.returncode == 0, f"exit {r.returncode}: {r.stderr}")
@@ -98,7 +99,12 @@ def main():
         check(show("```\n#1200 is next.\n", 2, True) == f"```\n[#1200]({PR}1200) is next.\n", "text after the fence was not linked")
         check(show("#1200\n", 0, True, message="m2") == f"[#1200]({PR}1200)\n", "another message inherited the fence")
         check(show("#1200\n", cwd=tmp) == "#1200\n", "a folder with no repository invented a link")
-        check(show("#1200\n", AGENT_DELEGATED_WORKER="1") == show("#1200\n") != "#1200\n", "a lead's chat, started as a worker, got no link")
+        check(show("#1200\n", AGENT_DELEGATED_WORKER="1") == "#1200\n", "an agent-directed report is not reformatted")
+        chat = Path(tmp) / 'human.jsonl'
+        chat.write_text(''.join(json.dumps({'type': 'user', 'message': {'role': 'user', 'content': text}}) + '\n'
+                                for text in ('Read and do the brief in /tmp/fixture.md', 'link that PR for me')))
+        check(show("#1200\n", AGENT_DELEGATED_WORKER="1", transcript=str(chat)) == show("#1200\n") != "#1200\n",
+              'a later human input keeps human link formatting in a worker chat')
         r = subprocess.run([str(HERE / "link-display.sh")], input="not json #1200", capture_output=True, text=True, env=env, timeout=20)
         check(r.returncode == 0 and not r.stdout, "broken input changed the reply")
         (Path(tmp) / "newest" / "acme_app.json").unlink()

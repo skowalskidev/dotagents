@@ -1,5 +1,11 @@
 # TLDR report formats — the block shapes a human reads to judge work
 
+Person or unknown readers only, as `bin/agent_door.py reader()` decides. Agent, bot, job and file
+messages have no length, shape or wording limits. Secrets and authority still apply everywhere.
+Human exceptions live once beside the reader function, in `HUMAN_EXCEPTIONS`: typed-skill lists,
+tables, requested full text, plans, prompts to paste and decision options remain whole, outside the
+surrounding prose cap. Doubt passes. Excess length gets only a quiet note to the agent.
+
 On-demand catalog. Sole owner of the SHAPE of the human-readable blocks that describe a piece of
 work: what the user goes through, what the system does, what changed on this branch, and, when the change
 is near money, what it does to a payment path, plus the shape of a message to someone else or one an
@@ -418,13 +424,13 @@ and again before sending it by any route the hook cannot see (a `codex-app` run,
 Use the same measure the hook uses: `python3 ~/.agents/bin/outbound_message.py check <draft-file|->`.
 DO send a test of an outbound message only to Simon's own self-DM (`selfSlackDm` in `identity.local.json`), never
 to anyone else. Simon, 2026-12-03: "if you need to test you can use my simon dm ie self".
-Expect `ok` and exit 0; exit 1 prints each problem and the bullet shape. Cut the draft; DON'T split it
-into several messages. `hooks/outbound-message-guard.py` denies a Slack or Gmail send, reply, forward or
-draft that fails it.
-When Simon's own typed prompt asked for the length ("send the team the full write-up", "add my plan
-and give him a prompt to paste"), send it: the guard reads his last 3 typed prompts from the
-transcript and allows one longer message per such prompt (the same text may be retried or drafted then
-sent). Nothing the agent writes unlocks it; there is no file or flag to write.
+Human length and shape checks are advisory; they never refuse, truncate or split the text.
+The outbound guard refuses only content or provenance problems; shared channels count as human.
+Requested full content uses the common human exceptions without a length quota. Main's separate
+typed content allowance keeps its original state: one text per qualifying typed send request,
+identical retries allowed. An exact shown draft on his typed send word takes precedence over voice
+and table problems; action-block and actual-ask provenance checks stay above it. No agent-written
+file or marker grants that allowance. Agent messages need no allowance at all.
 Simon's own ask to send or reply is the approval: send it after the check and report the exact text
 with its link; show a draft first only when he asks to see it or did not name the recipient
 (`references/connectors-setup.md` § Official account connectors and completion messages).
@@ -819,7 +825,7 @@ tool calls that create tickets, so a ledger scan would miss them.
 
 Also moved from the close-session rule: stop once CI is green, deployed and a smoke on what can be
 reached passed; ask no new question at hand-back unless only Simon can decide it and it blocks the
-outcome. The five writing rules govern content and apply equally to subagent prompts.
+outcome. The five writing rules govern messages whose reader is a person.
 
 ## Loose term (moved from `rules/communication.md`)
 

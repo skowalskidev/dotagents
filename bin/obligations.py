@@ -292,7 +292,7 @@ RISK_WORDS = (r'money|passwords?|secrets?|credentials?|api keys?|leak(?:s|ed|ing
               r'tokens? (?:was |were |is |are |got )?(?:printed|exposed|public)|'
               r"(?:sees?|saw|shows?|shown|reads?|opens?|gets?)\b[^.;\n]{0,40}\b(?:another|other|someone else's) (?:customer|user|account|client)'?s?|"
               r"(?:site|app|server|api|database|checkout|login|production|prod|page|service)\b[^.;\n]{0,20}\b(?:is|are|was|were|went|goes) down")  # with agent_setup.deep_text, for live_risk
-REPORT_MAX = 4000  # characters of a worker's report that are kept; one that fills it was cut
+REPORT_MAX = 4000  # retired truncation marker, used only to recover/protect historical cut rows; new reports stay whole
 ALERT_OLD_S = 86400  # told for the first time after a day: backlog, not news
 ALERT_NAMED = (20, 5)  # of one summary: his asks, then the rest
 WINDOW_H = 48  # ledger threads untouched longer than this are counted, listed with --all
@@ -4098,7 +4098,7 @@ def reconcile_obligations(snapshot, prompt=""):
                        str(r["pr"]) in PR_RE.findall(body))
             if matches and "REPORT TO ORCHESTRATOR:" in body:
                 changes.update(next=next_for(body, sender, {}, request_mode=bool(r.get('worker_request')) or not r.get('pr')),
-                               report=body[:REPORT_MAX], owner=snapshot.terminal or "orchestrator")
+                               report=body, owner=snapshot.terminal or "orchestrator")
                 evidence = f"worker report from {sender}"
         # Replayed reports and unchanged heads produce no extra progress rows.
         if changes and any(r.get(k) != v for k, v in changes.items()):
@@ -4934,7 +4934,7 @@ def record_handoffs(root, prompt, session="", reports=None, _request_mode=None):
                    (named and named[1].strip() == r["id"]) or (pr and r.get("pr") == pr[1]))]
         if "REPORT TO ORCHESTRATOR:" in text and matched and not request:
             for row in matched:
-                changes = {"next": next_for(text, sender, orders or set(), request_mode=request, pr=pr), "report": text[:REPORT_MAX],
+                changes = {"next": next_for(text, sender, orders or set(), request_mode=request, pr=pr), "report": text,
                            "owner": os.environ.get("HC_TERMINAL_ID") or "orchestrator"}
                 if any(row.get(key) != value for key, value in changes.items()):
                     store_add(root, {"t": "update", "id": row["id"], "changes": changes,
@@ -4952,7 +4952,7 @@ def record_handoffs(root, prompt, session="", reports=None, _request_mode=None):
                                "url": url.group(0).rstrip(").,>") if url else "",
                                "source": "handoff", "owner": os.environ.get("HC_TERMINAL_ID") or "t1",
                                "worker_request": request, "from": sender, "pr": pr.group(1) if pr else "",
-                               "report_key": report_key, "report":text[:REPORT_MAX],
+                               "report_key": report_key, "report":text,
                                "item": f"{sender}: {' '.join(text.split())[:140]}",
                                "next": next_for(text, sender, orders or set(), request_mode=request, pr=pr),
                                "session": session}, blocking=False)
@@ -5748,7 +5748,8 @@ def _as_shown(said, payload):
 
 def bare_option_reason(said, payload):
     """One Stop block when a final reply points at an ask's options without spelling them out (once per turn)."""
-    if payload.get("stop_hook_active") or os.environ.get("AGENT_DELEGATED_WORKER") == "1" or not said:
+    from agent_door import reader
+    if payload.get("stop_hook_active") or reader(payload=payload) == 'agent' or not said:
         return ""
     from outbound_message import bare_option_problems
     found = bare_option_problems(_strip_quoted(said))
@@ -5858,7 +5859,8 @@ def open_question_ids(payload):
 
 def status_reply_reason(said, payload):
     """One Stop block for a hand-written PR status table, or a waiting-on-Simon item without its full question."""
-    if payload.get('stop_hook_active') or os.environ.get('AGENT_DELEGATED_WORKER') == '1' or not said:
+    from agent_door import reader
+    if payload.get('stop_hook_active') or reader(payload=payload) == 'agent' or not said:
         return ''
     reasons = []
     if len(set(re.findall(r'^\s*\|\s*\[?(?:PR\s+)?#(\d+)', said, re.M))) >= 3 and not ran_pr_status_this_turn(

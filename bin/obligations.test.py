@@ -684,6 +684,11 @@ check(status(rows, "o-b2043") == ["overdue"], f"an approved order 45 min old is 
 check("every other allowed route" in ob.overdue_text(rows), "the approve order's next action names the other routes")
 
 # A worker's hand-back arrives as an hc message; the reply skips it.
+with tempfile.TemporaryDirectory() as report_root:
+    whole_report = ('#1942 READY at 0fddb7db0\n' + 'complete evidence\n' * 500).rstrip()
+    kept = ob.record_handoffs(Path(report_root), '<hc from="server/t4b">' + whole_report + '</hc>', 'full-report')
+    check(len(kept) == 1 and kept[0]['report'] == whole_report, 'a worker handoff keeps every word and line beyond the retired 4000-character cut')
+
 made = ob.record_handoffs(root, '<hc from="server/t4b">#1940 PASS standard at 0fddb7db0, CI 18/18, ready to queue</hc>', "s1")
 check(len(made) == 1 and made[0]["next"].startswith("hand #1940 at 0fddb7db0"), f"a READY hand-back becomes an item: {made}")
 check(any(e["kind"] == "ready" for e in ob.events()), "it also writes the ready event that fires when: ready: clauses")

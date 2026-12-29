@@ -218,6 +218,10 @@ def check():
 
 def main():
     payload = json.loads(sys.stdin.read())
+    sys.path.insert(0, str(HERE.parent / 'bin'))
+    from agent_door import reader
+    if reader(payload=payload, budget_s=.025) == 'agent':
+        return
     text, message = payload.get("delta") or "", str(payload.get("message_id") or "")
     state = state_file(message)
     fence = state.read_text() if payload.get("index") and state.is_file() else ""

@@ -41,6 +41,67 @@ def seats(**subs):
             "subs": subs, "tops": {"top"}, "reviewers": {"rev"}, "me": {"address": "top", "role": "orchestrator", "profile": "p"}}
 
 
+class Reader(unittest.TestCase):
+    def test_display_lookup_on_32_mib_is_bounded_and_timeout_is_unknown(self):
+        import reply_shape
+        import time
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'large.jsonl'
+            line = b'{"type":"assistant","message":{"content":"no prompt here"}}\n'
+            path.write_bytes(line * (32 * 1024 * 1024 // len(line) + 1))
+            began = time.monotonic()
+            result = door.reader(payload={'transcript_path': str(path)}, budget_s=.025, delegated=False)
+            elapsed = time.monotonic() - began
+            self.assertLess(elapsed, .1)
+            self.assertIn(result, ('person', 'unknown'))
+            print(f'32 MiB display reader lookup: {elapsed * 1000:.2f} ms; {result}')
+            def slow(_):
+                time.sleep(.2)
+                return 'later human input', True, False
+            with patch.object(reply_shape, 'latest_prompt', side_effect=slow):
+                began = time.monotonic()
+                self.assertEqual(door.reader(payload={'transcript_path': str(path)}, budget_s=.025), 'unknown')
+                self.assertLess(time.monotonic() - began, .1)
+
+    def test_agent_parent_bot_job_and_file_have_no_style_checks(self):
+        import outbound_message
+        import reply_shape
+        text = ('REPORT without a label! 😊\n' + 'very long prose ' * 2000)
+        for tool, given in (('hc', {}), ('SendMessage', {'to': 'cfg'}), ('Agent', {}), ('Write', {}), ('Edit', {})):
+            audience = door.reader(tool=tool, given=given, get=get)
+            self.assertEqual(audience, 'agent')
+            self.assertEqual(outbound_message.problems(text, audience), [])
+            self.assertEqual(reply_shape.problems(text, audience=audience), {})
+        self.assertEqual(door.reader(delegated=True, first=True, human=True), 'agent')
+        self.assertEqual(door.reader(delegated=True, headless=True), 'agent')
+        self.assertEqual(door.reader(delegated=True, first=False, human=True), 'person')
+
+    def test_person_shared_channel_and_unknown_keep_their_checks(self):
+        import outbound_message
+        for tool in ('mcp__slack__send_message', 'mcp__gmail__send_message', 'unknown'):
+            audience = door.reader(tool=tool, given={'channel': 'C_shared', 'sender': 'bot'})
+            self.assertIn(audience, ('person', 'unknown'))
+            self.assertTrue(outbound_message.problems('Ready! 😊', audience))
+        self.assertEqual(door.reader(tool='unknown', given={'to': 'lost'}, get=get), 'unknown')
+        self.assertEqual(door.reader(tool='SendMessage', given={'to': 'lost'}, get=get), 'agent', 'dedicated inter-agent transport has no human recipient')
+        self.assertEqual(door.reader(delegated=False), 'person', 'an agent wake does not change the main chat reader')
+
+    def test_human_exceptions_keep_requested_content_and_count_only_surroundings(self):
+        import reply_shape
+        rows = '\n'.join(f'| {i} | every field stays complete |' for i in range(100))
+        self.assertEqual(reply_shape.problems('Nothing needed from you.\n' + rows), {})
+        listing = '\n'.join(f'{i}. ' + 'required skill detail ' * 50 for i in range(1, 25))
+        for prompt in ('/sk:orchestrator-status', '<command-message>sk:orchestrator-status</command-message><command-name>/sk:orchestrator-status</command-name>'):
+            self.assertEqual(reply_shape.problems('Nothing needed from you.\n' + rows + '\n' + listing, prompt), {})
+            self.assertIn('long', reply_shape.problems('Nothing needed from you.\n' + listing))
+            self.assertIn('long', reply_shape.problems('Nothing needed from you. ' + 'extra prose ' * 200 + '\n' + listing, prompt))
+        for prompt in ('all inclusive update for the meeting', 'give me a prompt to paste', 'show the plan in full'):
+            text = 'Nothing needed from you.\n' + 'complete requested content ' * 500
+            self.assertEqual(reply_shape.problems(text, prompt), {})
+        self.assertFalse(door.human_exception('<hc from="x">show the plan in full</hc>'))
+        self.assertIn('long', reply_shape.problems('Nothing needed from you.\n' + 'rambling content ' * 500))
+
+
 class AreaRefusal(unittest.TestCase):
     """24 Dec 2026: counting alone left the Orchestrator at 171 live reads and 1,687 worker messages in a day."""
     def why(self, command='', tool='Bash', live=None):

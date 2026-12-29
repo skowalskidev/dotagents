@@ -1,35 +1,11 @@
 #!/usr/bin/env python3
-"""
-The one owner of the shape check for a message to someone else (a teammate DM, a Slack reply, an
-email, a PR comment, a draft Simon sends as himself).
+"""Measure a human outbound draft; agent_door.reader owns audience and HUMAN_EXCEPTIONS.
 
-rules/communication.md § Answer first: line 1 is the ask or the verdict, then one fact per bullet,
-at most 5 lines; references/tldr-report-formats.md § Message for someone else holds the shape.
-hooks/outbound-message-guard.py imports this for Slack and Gmail sends; every route the hook cannot
-see (a codex-app Slack run, `gh pr comment`, `gh api .../replies`) runs the CLI on the draft first:
-
-  python3 ~/.agents/bin/outbound_message.py check <file|->
-
-prints `ok` and exits 0 when the draft fits; prints each problem and the Fix shape and exits 1.
-
-WHAT IT MEASURES, after dropping a leading greeting line ("Hi there,"), a trailing sign-off ("Thanks,"
-alone or followed by a name line), quoted reply lines ("> ...") and every fenced code block, fences
-and contents: a fenced block is a paste-ready prompt for the reader's AI agent, so the caps measure
-the human-read part only (references/tldr-report-formats.md § Message for someone else). No cap
-applies to the block itself. An unclosed fence is not a block: its lines count. The human part holds
-- at most MAX_LINES non-blank lines and MAX_WORDS words in all;
-- at most MAX_LINE_WORDS words on any one line, its bullet marker excluded; a URL-only line is exempt;
-- a message of BULLETS_FROM_LINES lines or more carries its facts on bullets or numbered steps;
-- no emoji, exclamation mark or stock cheer (voice_problems): his voice is friendly and plain.
-A Slack-style fence counts as a block too: "```Goal: ..." opening with content, "...```" closing at a
-line's end, and a one-line "```text```".
-
-asks_for_length(text) is the one rule for when Simon's OWN typed prompt asked for a message the cap
-cannot hold: a content word (plan, prompt, script, write-up, full, detailed, all, every, paste-ready,
-steps, checklist, spec, template, instructions, everything) plus a message word (send, DM, message,
-tell, ask, reply, email, Slack, draft, post, him, her, them, the team). The hook feeds it only text the
-harness recorded as typed by him (bin/typed_messages.py typed_messages); agent text never reaches
-it. send_approval(text) is his short "send it" to a draft already shown.
+Agent readers have no length, shape, style or wording checks. Person and unknown readers keep
+content checks. Length and shape defaults get a note only; check exits zero for those notes.
+Fences, tables, requested full text, plans, prompts and decision options stay whole.
+The same functions serve the outbound hook and the check/check-action/check-markdown CLIs.
+Authority, secrets, credential boundaries and speaking as Simon remain independent controls.
 """
 
 from __future__ import annotations
@@ -48,13 +24,6 @@ SIGNOFF = re.compile(r"^(thanks|thank you|cheers|best|regards|kind regards|best 
 GREETING = re.compile(r"^(hi|hey|hello|dear|morning|good (morning|afternoon|evening))\b", re.I)
 BULLET = re.compile(r"^([-*•‣◦]|\d{1,2}[.)])\s+")
 FENCE = re.compile(r"^(`{3,}|~{3,})")  # CommonMark fence: 3+ backticks or tildes
-LONG_ASK = re.compile(
-    r"\b(?:plans?|prompts?|scripts?|write-?ups?|full|in full|detailed|details|everything|every"
-    r"|all(?!\s+(?:ok|okay|good|done|set|fine|right|green|clear|passing|merged|clean)\b)"
-    r"|paste(?:-?ready|able)?|steps?|step[- ]by[- ]step|checklist|spec|template|instructions|long(?:er)?)\b", re.I)
-MESSAGE_ASK = re.compile(
-    r"\b(?:send|dm|message|msg|tell|ask|reply|respond|email|e-mail|slack|draft|post|him|her"
-    r"|(?:give|send|tell|ask|show) them|the team|channel)\b|(?<!\S)@\w", re.I)
 # Pasted material in a typed prompt is not his ask, closing tag with or without attributes.
 PASTED = re.compile(r"<(pasted_content|hc)\b[^>]*>[\s\S]*?(?:</\1\b[^>]*>|\Z)"
                     r"|^[ \t]*(`{3,}|~{3,})[\s\S]*?^[ \t]*\2[ \t]*$|^[ \t]*>.*$", re.I | re.M)
@@ -363,17 +332,23 @@ PEP = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u2712\u2719-\u27BF\u2B50\u2B55]
                  r"|\bwhatever['’]?s (?:easier|easiest|best)\b", re.I)
 
 
-def voice_problems(text: str) -> list[str]:
+def voice_problems(text: str, audience='unknown') -> list[str]:
     """Emoji, exclamation marks and stock cheer in the human part (references/tldr-report-formats.md § His voice)."""
+    from agent_door import reader
+    if reader(audience=audience) == 'agent':
+        return []
     body = "\n".join(ln for ln in human_lines(text or "") if not ln.startswith(">"))
     body = re.sub(r"https?://\S+|<![^>]*>", " ", CODE_SPAN.sub(" ", body))
     hits = list(dict.fromkeys(m.group(0) for m in PEP.finditer(body)))
     return ["words he doesn't use when he writes to someone: " + ", ".join(hits[:4]) + "; write it plain and friendly"] if hits else []
 
 
-def problems(text: str) -> list[str]:
-    lines = counted_lines(text)
-    found = action_needed_problems(text) + markdown_table_problems(text) + voice_problems(text)
+def problems(text: str, audience='unknown', prompt='') -> list[str]:
+    from agent_door import reader, limited_text
+    if reader(audience=audience) == 'agent':
+        return []
+    lines = counted_lines(limited_text(text, prompt))
+    found = action_needed_problems(text) + markdown_table_problems(text) + voice_problems(text, audience)
     n_words = sum(len(ln.split()) for ln in lines)
     if len(lines) > MAX_LINES or n_words > MAX_WORDS:
         found.append(f"{len(lines)} lines and {n_words} words, over the cap of {MAX_LINES} lines "
@@ -389,9 +364,8 @@ def problems(text: str) -> list[str]:
 
 def asks_for_length(text: str) -> str:
     """The words of Simon's typed prompt that ask for a message the cap cannot hold, else ""."""
-    text = PASTED.sub("", text or "")
-    content, target = LONG_ASK.search(text), MESSAGE_ASK.search(text)
-    return f"{content.group(0)} / {target.group(0)}" if content and target else ""
+    from agent_door import human_send_allowance
+    return human_send_allowance(text)
 
 
 def send_approval(text: str) -> bool:
@@ -435,8 +409,9 @@ def main(argv: list[str]) -> int:
     if argv[0] != 'check':
         print('format: ' + '; '.join(found))
         return 1
-    print("over: " + "; ".join(found) + f".\n{FIX}\nShape: {RULE}.")
-    return 1
+    hard = action_needed_problems(text) + markdown_table_problems(text) + voice_problems(text)
+    print(("over: " if hard else "note: ") + "; ".join(found) + f".\n{FIX}\nShape: {RULE}.")
+    return 1 if hard else 0
 
 
 if __name__ == "__main__":

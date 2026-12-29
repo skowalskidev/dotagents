@@ -26,6 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from outbound_message import BULLET, human_lines
+from agent_door import reader, human_exception, limited_text
 
 BODY_WORDS = 120  # line 1 plus 5 bullets of 20 words (rules/communication.md § Answer first)
 ASK_WORDS = 100   # 5 steps of 20 words
@@ -40,13 +41,13 @@ PICK = ("Before a new pick or step, read its source this turn; before a sign-in 
         "route. A question names your pick, a visible change its picture. On tests, prices, offers: LTV:CAC and "
         "revenue per user, or why not (KPIS.md 7).")
 # 24 to 27 Dec 2026: 21 of 36 answers to him passed the cap, by 25 words in the middle: words are not counted while writing, lines are.
-CONTEXT = ("REPLY SHAPE (any reply Simon reads): aim for 60 words, 120 words at most (7 lines of 15). Line 1 answers him, naming each "
+CONTEXT = ("REPLY SHAPE (person or unknown reader only): aim for 60 words, 120 words by default. "
+           "Tables, typed-skill lists, requested full text, plans, paste-ready prompts and decision options stay whole, "
+           "outside the cap (bin/agent_door.py HUMAN_EXCEPTIONS). Doubt passes; length gets only a quiet note. Line 1 answers him, naming each "
            "order if several; then his part. Keep each workaround, failure, "
            "risk, cost, decision, one line each. " + PICK)
 # The turn an agent's or a job's message woke. On 24 Dec these were 86 of 183 closing messages, median 80 words.
-AGENT_CONTEXT = ("REPLY SHAPE (any reply Simon reads): an agent or job sent this, not Simon. Nothing of his unanswered and no "
-                 "new result, workaround, failure, risk, cost or decision: end in one short line. Else one line each, then his part, 60 "
-                 "words at most; an ask of his that this finishes gets its answer. " + PICK)
+AGENT_CONTEXT = CONTEXT  # a main chat's audience stays human, regardless of who woke it
 AGENT_OPENER = re.compile(r"\A\s*(?:<(?:hc|task-notification|agent-message|cross-session-message)\b|\[from [^\]\n]{1,40}\]|"
                           r"another claude session sent a message\b|this came from another claude session\b)", re.I)
 PASTE_OPEN = re.compile(r"\A\s*<pasted_content\b[^>]*>\s*", re.I)
@@ -108,14 +109,14 @@ def names_his_part(lines, brief=True):
     return bool(HIS_STEP.match(first) and not IS_STATUS.search(first[:60]))
 
 
-def measure(text):
+def measure(text, prompt=''):
     """Counts over what he reads: fenced blocks, quotes, tables, link URLs and one-line PR inventory left out."""
     from pr_status import split_glance_table
     try:
         _, text = split_glance_table(text or '')
     except ValueError:
         pass  # Invalid/repeated headers do not earn an exemption.
-    lines = [" ".join(LINK.sub("]", ln).split()) for ln in human_lines(text or "") if ln and not ln.startswith((">", "|"))]
+    lines = [" ".join(LINK.sub("]", ln).split()) for ln in human_lines(limited_text(text, prompt)) if ln and not ln.startswith(">")]
     lines = [ln for ln in lines if re.search(r"\w", ln)]
     if lines and PRIORITY.match(lines[0]):
         lines = lines[1:]
@@ -131,9 +132,12 @@ def measure(text):
             "yes_no": any(YES_NO.match(ln) for ln in lines[:2]), "first": len(lines[0].split()) if lines else 0}
 
 
-def problems(text, prompt=""):
+def problems(text, prompt="", audience='unknown'):
     """{'long': why, 'part': why}: over the cap, and his part missing from the first two lines."""
-    m, out = measure(text), {}
+    if reader(audience=audience) == 'agent':
+        return {}
+    m, out = measure(text, prompt), {}
+    part = measure(text) if human_exception(prompt) else m
     over = []
     if m["words"] > BODY_WORDS * SLACK:
         over.append(f"{m['words']} words (cap {BODY_WORDS})")
@@ -143,11 +147,11 @@ def problems(text, prompt=""):
     room = max(ASK_WORDS, DECISION_WORDS * min(m["ask_steps"], ITEMS))
     if m["ask_words"] > room * SLACK or m["ask_steps"] > ITEMS:
         over.append(f"an ask block of {m['ask_words']} words and {m['ask_steps']} steps (cap {room} and {ITEMS})")
-    if over and not FULL_ASK.search(prompt or ""):
+    if over:
         out["long"] = "; ".join(over)
     # His own prompt, answered: "should I buy it?" "Yes, buy it now."; "is it live?" "Live since 10:02."
     answered = (prompt or "").strip() and (m["yes_no"] or m["first"] <= ANSWER_WORDS and QUESTION.search(prompt))
-    if not m["part"] and not answered and m["words"] + m["ask_words"] > SHORT:
+    if not part["part"] and not answered and part["words"] + part["ask_words"] > SHORT:
         out["part"] = "neither of the first two lines says what Simon has to do, or that nothing is needed"
     return out
 
@@ -170,10 +174,11 @@ def from_agent(prompt):
     return not text.startswith("<") or not tm.SYSTEM_BLOCK_RE.sub("", tm.RELAYED_RE.sub("", text)).strip()
 
 
-def context_for(prompt):
+def context_for(prompt, payload=None):
     """The line this turn gets. A delegated worker reports to its supervisor, so nothing shortens that report here."""
-    if os.environ.get("AGENT_DELEGATED_WORKER") != "1" and from_agent(prompt):
-        return AGENT_CONTEXT
+    # Words alone never establish that a supervisor's brief was typed by a person.
+    if reader(payload=payload) == 'agent':
+        return ''
     return CONTEXT
 
 
@@ -230,14 +235,16 @@ def closings(stream):
             if e.get("isSidechain") or message.get("stop_reason") != "end_turn" or not text:
                 continue
             if ids and ids[-1][0] == message.get("id") and not woke:  # one message written as two entries
-                ids[-1] = (ids[-1][0], ids[-1][1] + "\n" + text)
-                out[-1] = out[-1][:2] + (_read_words(ids[-1][1]),)
+                ident, previous, audience, prompt = ids[-1]
+                ids[-1] = (ident, previous + "\n" + text, audience, prompt)
+                out[-1] = out[-1][:2] + (_read_words(ids[-1][1], prompt) if audience != 'agent' else 0,)
                 continue
             his = [prompt for kind, prompt in woke if kind == "his"]
-            kind = (("asked in full" if any(FULL_ASK.search(p) for p in his) else "answer") if his else
+            kind = (("asked in full" if any(human_exception(p) for p in his) else "answer") if his else
                     "agent or job" if woke else "other")
-            ids.append((message.get("id"), text))
-            out.append((str(e.get("timestamp", "")), kind, _read_words(text)))
+            audience = reader(delegated=launched, human=bool(his), first=not out)
+            ids.append((message.get("id"), text, audience, his[-1] if his else ''))
+            out.append((str(e.get("timestamp", "")), kind, _read_words(text, his[-1] if his else '') if audience != 'agent' else 0))
             woke = []
             continue
         got = _woke(e)
@@ -249,8 +256,8 @@ def closings(stream):
     return out
 
 
-def _read_words(text):
-    m = measure(text)
+def _read_words(text, prompt=''):
+    m = measure(text, prompt)
     return m["words"] + m["ask_words"]
 
 
@@ -292,7 +299,7 @@ def _entry_prompt(entry):
             return None
         parts = [str(c.get("text") or "") for c in payload.get("content") or [] if isinstance(c, dict)]
         text = "\n".join(t for t in parts if not CODEX_CONTEXT.match(t)).strip()
-        return (text, bool(tm.own_text(text).strip()) and not is_launch_brief(text)) if text else None
+        return (text, bool(tm.own_text(text).strip() or tm.TYPED_SKILL_RE.match(text)) and not is_launch_brief(text)) if text else None
     if entry.get("type") != "user" or entry.get("isMeta") or entry.get("isSidechain"):
         return None
     content = (entry.get("message") or {}).get("content")
@@ -303,7 +310,7 @@ def _entry_prompt(entry):
         return None
     if str(entry.get("entrypoint") or "").startswith("sdk"):
         return text, False  # a headless run (`claude -p`): a judge or reviewer, its prompt is an agent's
-    return text, tm.typed_origin(entry) and bool(tm.own_text(text).strip()) and not is_launch_brief(text)
+    return text, tm.typed_origin(entry) and bool(tm.own_text(text).strip() or tm.TYPED_SKILL_RE.match(text)) and not is_launch_brief(text)
 
 
 def nobody_typed(meta):
@@ -376,6 +383,13 @@ def verdict(said, payload):
         return "", ""
     if os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk") or said.lstrip().startswith("{"):
         return "", ""  # a headless judge's or reviewer's structured answer
+    path = payload.get("transcript_path") or ""
+    try:
+        text, his, first = latest_prompt(path) if os.access(path, os.R_OK) else ("", False, True)
+        if reader(human=his, first=first, headless=headless_codex(path)) == 'agent':
+            return '', ''
+    except Exception:
+        return '', ''
     try:
         guess = unmeasured_time(said, payload)
         if guess:
@@ -385,10 +399,6 @@ def verdict(said, payload):
     try:
         if not problems(said):
             return "", ""  # the common path reads no transcript
-        path = payload.get("transcript_path") or ""
-        text, his, first = latest_prompt(path) if os.access(path, os.R_OK) else ("", False, True)
-        if os.environ.get("AGENT_DELEGATED_WORKER") == "1" and (first or not his or headless_codex(path)):
-            return "", ""  # a report to its supervisor
         found = problems(said, text if his else "")
     except Exception:  # noqa: BLE001 - a read error never holds a reply
         return "", ""
@@ -466,7 +476,7 @@ def replay(days, since=""):
     out = {}
     for host, found in rows.items():
         judged = [problems(reply, prompt) for _, reply, prompt, _ in found]
-        words = sorted(measure(reply)["words"] for _, reply, *_ in found)
+        words = sorted(measure(reply, prompt)["words"] for _, reply, prompt, _ in found)
         n = len(judged)
         out[host] = {"replies": n, "over_cap": sum("long" in j for j in judged), "no_part": sum("part" in j for j in judged),
                      "median_words": words[n // 2] if n else 0}

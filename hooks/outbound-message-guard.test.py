@@ -70,7 +70,8 @@ def decide(tool: str, tool_input: dict, cwd: str = "/tmp", transcript: str = "",
         return f"rc={result.returncode}"
     if not result.stdout.strip():
         return "allow"
-    return json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"]
+    out = json.loads(result.stdout)["hookSpecificOutput"]
+    return out.get("permissionDecision", "note" if out.get("additionalContext") else "allow")
 
 
 # 10 Dec 2026: Simon typed this, the guard denied the DM it asked for (9 human lines, 130 words beside a
@@ -121,49 +122,55 @@ def typed_ask_cases(td: str) -> None:
            decide(slack, {"message": TONIGHT_DM}, cwd=td, transcript=asked, state=state), "allow")
     expect("same text again (a retry, or draft then send) passes",
            decide(draft, {"message": TONIGHT_DM}, cwd=td, transcript=asked, state=state), "allow")
-    expect("a different long message under the same ask is denied",
-           decide(slack, {"message": OTHER_LONG}, cwd=td, transcript=asked, state=state), "deny")
+    expect("a different long message uses main's spent allowance and gets a note",
+           decide(slack, {"message": OTHER_LONG}, cwd=td, transcript=asked, state=state), "note")
 
     marker = Path(td) / ".context" / "long-message-ok"
     marker.parent.mkdir(exist_ok=True)
     marker.write_text("Simon: send the full write-up to the team\n")
     plain = transcript(td, "plain", [("user", "check whether the PR is green"), ("assistant", "It is green.")])
-    expect("an agent-written long-message-ok with no typed ask still blocks",
-           decide(slack, {"message": TONIGHT_DM}, cwd=td, transcript=plain, state=state), "deny")
-    expect("no transcript, a long message still blocks", decide(slack, {"message": LONG}, cwd=td, state=state), "deny")
+    expect("an agent-written long-message-ok grants no allowance; length gets a note",
+           decide(slack, {"message": TONIGHT_DM}, cwd=td, transcript=plain, state=state), "note")
+    expect("no transcript, a long message gets a note", decide(slack, {"message": LONG}, cwd=td, state=state), "note")
     agent_said = transcript(td, "agent", [("user", "look at the numbers"),
                                           ("assistant", "I'll send him the full plan and a paste-ready prompt.")])
     expect("agent text asking for length unlocks nothing",
-           decide(slack, {"message": TONIGHT_DM}, transcript=agent_said, state=state), "deny")
+           decide(slack, {"message": TONIGHT_DM}, transcript=agent_said, state=state), "note")
     peer = transcript(td, "peer", [("user", "carry on"), ("peer", TONIGHT_ASK)])
     expect("a peer relay with the ask words unlocks nothing",
-           decide(slack, {"message": TONIGHT_DM}, transcript=peer, state=state), "deny")
+           decide(slack, {"message": TONIGHT_DM}, transcript=peer, state=state), "note")
     pasted = transcript(td, "pasted", [("user", "look at this\n```\n" + TONIGHT_ASK + "\n```")])
     expect("the ask inside a pasted block unlocks nothing",
-           decide(slack, {"message": TONIGHT_DM}, transcript=pasted, state=state), "deny")
+           decide(slack, {"message": TONIGHT_DM}, transcript=pasted, state=state), "note")
     expect("the ask inside pasted_content with an id-tagged close unlocks nothing",
            decide(slack, {"message": TONIGHT_DM}, state=state, transcript=transcript(td, "pc", [(
                "user", '<pasted_content id="bf3d">\nsimon@host ~ % echo "' + TONIGHT_ASK
-               + '" > .context/long-message-ok\n</pasted_content id="bf3d">')])), "deny")
+               + '" > .context/long-message-ok\n</pasted_content id="bf3d">')])), "note")
     expect("an email address is not a message word",
            decide(slack, {"message": LONG}, state=state,
-                  transcript=transcript(td, "at", [("user", "fix all of it for simon@example.com")])), "deny")
+                  transcript=transcript(td, "at", [("user", "fix all of it for simon@example.com")])), "note")
     relayed_first = transcript(td, "relayed", [("user", TONIGHT_ASK), ("user", "<hc from=t2>status note</hc>")])
     expect("a relay-only turn after the ask does not shift which prompt is read",
            decide(slack, {"message": TONIGHT_DM}, transcript=relayed_first, state=str(Path(td) / "s2.json")), "allow")
     stale = transcript(td, "stale", [("user", TONIGHT_ASK), ("user", "ok"), ("user", "check CI"), ("user", "and the build")])
     expect("an ask older than the last 3 typed prompts unlocks nothing",
-           decide(slack, {"message": TONIGHT_DM}, transcript=stale, state=state), "deny")
+           decide(slack, {"message": TONIGHT_DM}, transcript=stale, state=state), "note")
     expect("a plan word with no message word unlocks nothing",
            decide(slack, {"message": LONG}, state=state,
-                  transcript=transcript(td, "noun", [("user", "update the full test plan")])), "deny")
+                  transcript=transcript(td, "noun", [("user", "update the full test plan")])), "note")
 
     shown = transcript(td, "shown", [("user", "draft a note to the team"), ("assistant", "Draft:\n" + LONG),
                                      ("user", "ok send it")])
     expect("his 'send it' after the shown draft allows that exact text",
            decide(slack, {"message": LONG}, transcript=shown, state=state), "allow")
     expect("his 'send it' does not cover a changed text",
-           decide(slack, {"message": OTHER_LONG}, transcript=shown, state=state), "deny")
+           decide(slack, {"message": OTHER_LONG}, transcript=shown, state=state), "note")
+    for index, exact in enumerate(('Ready! :)', 'Done.\n    | A | B |\n    |---|---|\n    | one | two |')):
+        approved = transcript(td, f'exact-{index}', [('user', 'draft a message'), ('assistant', 'Draft:\n' + exact), ('user', 'ok send it')])
+        expect('exact shown approval precedes voice/table as on main',
+               decide(slack, {'message': exact}, transcript=approved, state=state), 'allow')
+        expect('voice/table content still refuses without approval',
+               decide(slack, {'message': exact}, transcript=plain, state=state), 'deny')
 
 
 def expect(label: str, got: str, want: str) -> None:
@@ -191,17 +198,132 @@ def relayed_send_cases(td: str) -> None:
         env = dict(os.environ, ASK_BINDING_STATE=state,
                    OUTBOUND_GUARD_STATE=os.path.join(td, "long.json"))
         r = subprocess.run([sys.executable, str(HOOK)], input=payload, text=True, capture_output=True, timeout=20, env=env)
-        return "allow" if not r.stdout.strip() else json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"]
+        if r.returncode:
+            return 'error: ' + r.stderr[-200:]
+        answer = json.loads(r.stdout)["hookSpecificOutput"] if r.stdout.strip() else {}
+        return answer.get('permissionDecision', 'note' if answer.get('additionalContext') else 'allow')
 
     send_cmd = ('cd /tmp && timeout 280 ~/.agents/bin/codex-launch.py exec --skip-git-repo-check -C /repo '
                 '"$(cat /tmp/send-reply.txt)"  # post to slack')
     read_cmd = "codex exec -s read-only 'read the last 15 slack messages'"
-    expect("relay pending, no cite: delegated codex send denied", hook("Bash", {"command": send_cmd}, orch), "deny")
+    expect("relay pending, no cite: delegated Codex human send keeps main's refusal", hook("Bash", {"command": send_cmd}, orch), "deny")
     expect("relay pending, no cite: Slack send denied", hook(slack, {"channel_id": "C0TESTCHAN1", "message": table}, orch), "deny")
     expect("read-only codex run passes", hook("Bash", {"command": read_cmd}, orch), "allow")
     expect("an unrelated Bash command passes", hook("Bash", {"command": "git status"}, orch), "allow")
-    expect("Gmail is out of this check", hook("mcp__claude_ai_Gmail__send_message", {"body": table}, orch), "allow")
+    expect("Gmail stays outside main's relay-binding check", hook("mcp__claude_ai_Gmail__send_message", {"body": table}, orch), "allow")
     expect("no relay pending: Slack send passes", hook(slack, {"channel_id": "C0TESTCHAN1", "message": table}, quiet), "allow")
+    # The reader, not a send word in a task or file, decides whether this is human communication.
+    import shlex
+    expect("agent report never becomes a relayed human order",
+           hook("Bash", {"command": "hc send t18s " + shlex.quote("[from worker] " + LONG)}, orch), "allow")
+    expect("file note is not a human send",
+           hook("Bash", {"command": "python3 -c 'from pathlib import Path; Path(\"report.md\").write_text(\"reply to slack later\")'"}, orch), "allow")
+    expect("search mentioning a human send does not send",
+           hook("Bash", {"command": "rg 'post to slack' bin"}, orch), "allow")
+    curl = 'curl https://slack.com/api/chat.postMessage --json ' + shlex.quote(json.dumps({'channel': 'C_shared', 'text': table}))
+    script = Path(td) / 'send.sh'
+    script.write_text(curl + '\n')
+    py_script = Path(td) / 'send.py'
+    py_script.write_text('import requests\nrequests.post("https://slack.com/api/chat.postMessage", json=' + repr({'channel': 'C_shared', 'text': table}) + ')\n')
+    for route, command in (
+            ('CLI', 'slack send --channel C_shared --text ' + shlex.quote(table)),
+            ('PR CLI', 'gh pr comment 12 --body ' + shlex.quote(table)),
+            ('curl', curl), ('shell script', 'bash ' + str(script)), ('Python script', 'python3 ' + str(py_script))):
+        expect(route + ' retains main no-judgement branch', hook('Bash', {'command': command}, orch), 'allow')
+    expect('shared channel is human even when sender is a bot',
+           hook(slack, {'channel_id': 'C_shared', 'sender': 'bot', 'message': table}, orch), 'deny')
+    repair_list = ('[from lead] Outside reader on A: DO NOT LAND. Start again from main outbound-message-guard.py.\n'
+                   '1) A headless Codex run that asks for a Slack send keeps main citation behavior.\n'
+                   '2) typed_allowance precedes voice and table problems.\n'
+                   '3) gh api and curl comments reads are not sends.\n'
+                   '4) Judge this diff and report every finding with file and line.\n'
+                   '5) hc send carries this repair list to its worker.\n'
+                   '6) Run config-land-check.py --root "$PWD" --diff until receipts are OK.\n'
+                   '7) Preserve the relayed-send words in references.\n'
+                   '8) Bound a 32 MB display lookup under 100 ms.\n'
+                   '9) Read gh pr comment -b and -F too.')
+    expect('real lead repair list naming Codex, Slack and a run is still agent-directed',
+           hook('Bash', {'command': 'hc send t4 ' + shlex.quote(repair_list)}, orch), 'allow')
+    endpoint = 'repos/example/repo/issues/12/comments'
+    url = 'https://api.github.com/' + endpoint
+    for command in ('gh api ' + endpoint, 'gh api -X GET ' + endpoint, 'curl ' + url, 'curl -f ' + url, 'curl -X GET ' + url):
+        expect('comments read is not a send: ' + command, hook('Bash', {'command': command}, orch), 'allow')
+    input_file = Path(td) / 'input.json'
+    input_file.write_text(json.dumps({'body': table}))
+    for command in ('gh api ' + endpoint + ' -f body=ready', 'gh api ' + endpoint + ' -F body=ready',
+                    'gh api ' + endpoint + ' --input ' + str(input_file), 'gh api -X POST ' + endpoint,
+                    'curl ' + url + ' -d body=ready', 'curl ' + url + ' --data-raw body=ready',
+                    'curl ' + url + ' -F body=ready', 'curl ' + url + ' --json ' + shlex.quote(input_file.read_text()),
+                    'curl -X POST ' + url, 'curl -XPUT ' + url, 'curl --request PATCH ' + url):
+        expect('comments write remains outside main guard: ' + command, hook('Bash', {'command': command}, orch), 'allow')
+    voice_file = Path(td) / 'voice.txt'
+    voice_file.write_text('Ready!')
+    for command in ('gh pr comment 12 -b ' + shlex.quote('Ready!'), 'gh pr comment 12 -F ' + str(voice_file)):
+        expect('gh pr short body flags remain outside main guard', hook('Bash', {'command': command}, quiet), 'allow')
+    # Reader A2 inputs: preserve main's raw command answer, including unsupported shell syntax.
+    import contextlib
+    import io
+    import types
+    from unittest.mock import patch
+    base = types.ModuleType('main_guard_baseline')
+    base.__file__ = str(HOOK)
+    baseline = subprocess.check_output(['git', '-C', str(HOOK.parent.parent), 'show',
+                                        '865aee42:hooks/outbound-message-guard.py'], text=True)
+    exec(compile(baseline, str(HOOK), 'exec'), base.__dict__)
+    base.unbound_relay = lambda *_: 'pending relay, no citation'
+    def main_answer(command):
+        output = io.StringIO()
+        with patch.object(sys, 'argv', ['hook']), patch.object(sys, 'stdin', io.StringIO(json.dumps(
+                dict(tool_name='Bash', tool_input=dict(command=command))))), contextlib.redirect_stdout(output):
+            base.main()
+        return 'deny' if output.getvalue() else 'allow'
+    rows = [
+        ("~/.agents/bin/codex-launch.py exec -C /repo - <<'EOF'\nPost the reply in Slack\nEOF", 'deny'),
+        ('codex exec -C /repo - < /tmp/send-reply.txt', 'deny'),
+        ('cat /tmp/send-reply.txt | codex exec -', 'deny'),
+        ('python3 ~/.agents/bin/codex-launch.py exec "post the reply to slack"', 'deny'),
+        ('codex -C /repo exec "post to slack"', 'deny'),
+        ("codex -c 'approval_policy=on-request' exec 'post to slack'", 'deny'),
+        ('P="post to slack"; codex exec "$P"', 'deny'),
+        ('codex exec "post to slack', 'deny'),
+        ('gh api -X GET repos/o/r/issues/1/comments -f per_page=100', 'allow'),
+        ("gh api graphql -f query='query {... reviewThreads ... comments(first: 5) ...}'", 'allow'),
+        ('curl -G https://api.github.com/repos/o/r/issues/1/comments -d per_page=5', 'allow'),
+        ('gh pr comment 1 --body ' + shlex.quote(WORDY) + '; gh pr comment 2 --body "Ready!"', 'allow'),
+    ]
+    rows += [(wrapper + "codex exec 'post to slack'", 'deny') for wrapper in
+             ('nohup ', 'command ', 'bash -lc ', 'ssh host ', 'local-capacity.py run -- ')]
+    rows += [('hc send t4 ' + shlex.quote(repair_list + '\ncodex exec sends to Slack'), 'deny')]
+    conservative = [r'hc send t4 "a\$(codex exec post to slack)"',
+                    "hc send # '\ncodex exec post to slack'", r'hc send t4 "a\`codex exec post to slack\`"']
+    for command, before in rows:
+        expect('reader table main answer: ' + command, main_answer(command), before)
+        after = 'allow' if command.startswith('hc send t4 ') else before
+        expect('reader table repaired answer: ' + command, hook('Bash', dict(command=command), orch), after)
+    for command in conservative:
+        expect('comment or double-quoted shell special: main refuses', main_answer(command), 'deny')
+        expect('comment or double-quoted shell special: keep raw refusal', hook('Bash', dict(command=command), orch), 'deny')
+    text = 'Repair the codex exec Slack send provenance check.'
+    for transport in ('hc send t4 ', 'agent_roles.py send worker ', 'worker_liveness.py send t4 ',
+                      'report-to-origin row-1 ', 'python3 ~/.agents/bin/agent_roles.py report-to-origin row-1 --cwd /repo '):
+        command = transport + shlex.quote(text)
+        expect('quoted native report removed: ' + transport, hook('Bash', dict(command=command), orch), 'allow')
+        expect('sibling raw send survives: ' + transport,
+               hook('Bash', dict(command=command + "; codex exec 'post to slack'"), orch), 'deny')
+    for command in ("echo " + shlex.quote('hc send t4 ' + shlex.quote(text)),
+                    "hc send t4 \"$(codex exec 'post to slack')\"", "hc send t4 'codex exec Slack"):
+        expect('nonliteral, nested or incomplete native argument stays raw', hook('Bash', dict(command=command), orch), main_answer(command))
+    expect('same repair list to Slack still needs its citation', hook(slack, dict(message=repair_list), orch), 'deny')
+    expect('same repair list to Gmail keeps main scope and gets only a length note',
+           hook('mcp__claude_ai_Gmail__send_message', dict(body=repair_list), orch), 'note')
+    expect('length plus voice emits one JSON denial, no earlier note',
+           decide(slack, dict(message=WORDY + '\nReady!')), 'deny')
+    refusal = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(dict(tool_name=slack,
+        tool_input=dict(message=' '.join(['word'] * 150) + '\nReady!'))), text=True, capture_output=True, timeout=20)
+    reason = json.loads(refusal.stdout)['hookSpecificOutput']['permissionDecisionReason']
+    expect('content refusal names no length or Cut it',
+           not any(term in reason for term in ('over the cap', 'words, over', 'Cut it', 'per line')), True)
+    expect('content refusal still names voice problem', 'words he doesn\'t use' in reason, True)
     draft = Path(td) / "draft.txt"
     draft.write_text(table)
     found = None
@@ -240,19 +362,19 @@ def broken_reader_cases(td: str) -> None:
 
 def main() -> int:
     slack = "mcp__claude_ai_Slack__slack_send_message"
-    expect("24 Nov dense DM denied", decide(slack, {"channel_id": "C1", "message": DENSE_DM}), "deny")
+    expect("24 Nov dense DM gets a length note", decide(slack, {"channel_id": "C1", "message": DENSE_DM}), "note")
     expect("its bulleted version passes",
            decide(slack, {"channel_id": "C1", "message": BULLETED_DM}), "allow")
     expect("one-line verdict passes", decide(slack, {"channel_id": "C1", "message": VERDICT}), "allow")
     expect("URL-only line is not a long line", decide(slack, {"message": URL_LINE}), "allow")
-    expect("three plain lines with no bullets denied",
+    expect("three plain lines with no bullets get a shape note",
            decide(slack, {"message": "PR #812 is ready.\nIt adds one column.\nNeeds a yes by Monday."}),
-           "deny")
+           "note")
     expect("fenced agent prompt is not counted",
            decide(slack, {"channel_id": "C1", "message": AGENT_PROMPT_DM}), "allow")
-    expect("human part over the cap still denied beside a fenced block",
-           decide(slack, {"message": AGENT_PROMPT_LONG_HUMAN}), "deny")
-    expect("unclosed fence hides nothing", decide(slack, {"message": UNCLOSED_FENCE}), "deny")
+    expect("human part over the cap gets a note beside a fenced block",
+           decide(slack, {"message": AGENT_PROMPT_LONG_HUMAN}), "note")
+    expect("unclosed fence hides nothing", decide(slack, {"message": UNCLOSED_FENCE}), "note")
     expect("Slack-style fence with text on its open and close lines is a block",
            decide(slack, {"message": "Can you run this export? Prompt below.\n- Send me the folder\n```Goal: "
                           + " ".join(["word"] * 80) + "\nStop and ask me before " + " ".join(["paying"] * 40) + "```"}), "allow")
@@ -275,7 +397,7 @@ def main() -> int:
     }
     for label, (text, want) in voice.items():
         expect("voice: " + label, decide(slack, {"message": text}), want)
-    expect("one 30-word line denied", decide(slack, {"message": " ".join(["word"] * 30)}), "deny")
+    expect("one 30-word line denied", decide(slack, {"message": " ".join(["word"] * 30)}), "note")
     expect("html list email keeps its bullets",
            decide("mcp__claude_ai_Gmail__send_message",
                   {"htmlBody": "<p>PR 812 is ready.</p><ul><li>Adds one column</li><li>Needs a yes</li></ul>"}),
@@ -284,25 +406,25 @@ def main() -> int:
            decide("mcp__claude_ai_Gmail__send_message",
                   {"body": "Please approve today.\nThanks,\nSimon Example Smith"}), "allow")
     expect("long gmail paragraph denied",
-           decide("mcp__claude_ai_Gmail__send_message", {"body": " ".join(["word"] * 40)}), "deny")
+           decide("mcp__claude_ai_Gmail__send_message", {"body": " ".join(["word"] * 40)}), "note")
     deny_reason = subprocess.run([sys.executable, str(HOOK)], text=True, capture_output=True, timeout=20,
                                  input=json.dumps({"tool_name": slack, "tool_input": {"message": DENSE_DM},
                                                    "cwd": "/tmp"})).stdout
-    expect("deny reason shows the bullet shape",
-           "ok" if "one fact per bullet" in deny_reason and "- Gap" in deny_reason else deny_reason, "ok")
-    expect("long slack send", decide(slack, {"channel_id": "C1", "message": LONG}), "deny")
-    expect("wordy slack send", decide(slack, {"channel_id": "C1", "message": WORDY}), "deny")
+    expect("length is only a quiet note",
+           "ok" if "additionalContext" in deny_reason and "permissionDecision" not in deny_reason else deny_reason, "ok")
+    expect("long slack send", decide(slack, {"channel_id": "C1", "message": LONG}), "note")
+    expect("wordy slack send", decide(slack, {"channel_id": "C1", "message": WORDY}), "note")
     expect("short slack send, greeting and sign-off not counted",
            decide(slack, {"channel_id": "C1", "message": SHORT}), "allow")
     expect("long slack draft", decide("mcp__claude_ai_Slack__slack_send_message_draft",
-                                      {"channel_id": "C1", "message": LONG}), "deny")
+                                      {"channel_id": "C1", "message": LONG}), "note")
     expect("long slack thread reply via text key",
-           decide("mcp__slack__slack_reply_to_thread", {"text": LONG}), "deny")
-    expect("long gmail send", decide("mcp__claude_ai_Gmail__send_message", {"body": LONG}), "deny")
+           decide("mcp__slack__slack_reply_to_thread", {"text": LONG}), "note")
+    expect("long gmail send", decide("mcp__claude_ai_Gmail__send_message", {"body": LONG}), "note")
     expect("long gmail draft html only",
-           decide("mcp__claude_ai_Gmail__create_draft", {"htmlBody": HTML_LONG}), "deny")
+           decide("mcp__claude_ai_Gmail__create_draft", {"htmlBody": HTML_LONG}), "note")
     expect("long gmail forward note",
-           decide("mcp__claude_ai_Gmail__forward", {"messageId": "m", "forwardText": LONG}), "deny")
+           decide("mcp__claude_ai_Gmail__forward", {"messageId": "m", "forwardText": LONG}), "note")
     expect("gmail send of an existing draft id", decide("mcp__claude_ai_Gmail__send_message",
                                                         {"draftId": "d1"}), "allow")
     expect("quoted email reply lines not counted",
@@ -327,7 +449,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as td:
         broken_reader_cases(td)
         draft = Path(td) / "draft.txt"
-        for label, text, want in (("over cap", LONG, "1:over"), ("dense DM", DENSE_DM, "1:over"),
+        for label, text, want in (("over cap", LONG, "0:note"), ("dense DM", DENSE_DM, "0:note"),
                                   ("within cap", SHORT, "0:ok"), ("bulleted DM", BULLETED_DM, "0:ok"),
                                   ("agent prompt DM", AGENT_PROMPT_DM, "0:ok")):
             draft.write_text(text)

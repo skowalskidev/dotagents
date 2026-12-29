@@ -535,23 +535,23 @@ HOOK_ROUTING: list[dict] = [
                   "process-kill-guard.py", "capacity-timeout-guard.py"],
        "tool_input": {"command": command}, "decides": {"outbound-message-guard.py": "allow"}}
       for command in ("git status", "codex exec -C /repo 'post the reply to slack'")),
-    # The outbound-message guard: a Slack or Gmail send/draft over the 5-line TLDR cap, with a line
-    # over 25 words or 3+ unbulleted lines, for a message to someone else is denied
+    # Human length and shape defaults are advisory, so these sends pass with a quiet note.
+    # Content and actual-ask checks still refuse their own opposite cases.
     # (references/tldr-report-formats.md § Message for someone else).
     *({"event": "PreToolUse", "tool": tool,
        "expect": ["work-resource-guard.sh", "outbound-message-guard.py"],
        "tool_input": tool_input, "decides": {"outbound-message-guard.py": decision}}
       for tool, tool_input, decision in (
           ("mcp__claude_ai_Slack__slack_send_message",
-           {"channel_id": "C1", "message": "\n".join(f"- fact {i}" for i in range(7))}, "deny"),
+           {"channel_id": "C1", "message": "\n".join(f"- fact {i}" for i in range(7))}, "allow"),
           ("mcp__claude_ai_Slack__slack_send_message",
            {"channel_id": "C1", "message": "PR #812 is ready for your review.\nNeeds a yes by Monday."}, "allow"),
-          ("mcp__slack__slack_reply_to_thread", {"text": "\n".join(f"line {i}" for i in range(7))}, "deny"),
-          ("mcp__claude_ai_Gmail__create_draft", {"body": "\n".join(f"line {i}" for i in range(7))}, "deny"),
+          ("mcp__slack__slack_reply_to_thread", {"text": "\n".join(f"line {i}" for i in range(7))}, "allow"),
+          ("mcp__claude_ai_Gmail__create_draft", {"body": "\n".join(f"line {i}" for i in range(7))}, "allow"),
           ("mcp__claude_ai_Slack__slack_send_message",
-           {"channel_id": "C1", "message": " ".join(["word"] * 30)}, "deny"),
+           {"channel_id": "C1", "message": " ".join(["word"] * 30)}, "allow"),
           ("mcp__claude_ai_Slack__slack_send_message",
-           {"channel_id": "C1", "message": "PR #812 is ready.\nIt adds one column.\nNeeds a yes by Monday."}, "deny"),
+           {"channel_id": "C1", "message": "PR #812 is ready.\nIt adds one column.\nNeeds a yes by Monday."}, "allow"),
           ("mcp__claude_ai_Slack__slack_send_message",
            {"channel_id": "C1", "message": "PR #812 is ready.\n- Adds one column\n- Needs a yes by Monday"}, "allow"),
           ("mcp__claude_ai_Slack__slack_read_thread", {"channel_id": "C1"}, "allow"),

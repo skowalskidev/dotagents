@@ -54,4 +54,4 @@ DO write the report to `~/.local/state/agents/worker-reports/<your name>.md`, or
 
 ## Quiet reports
 
-DO start a report with `REPORT: <kind>`, a kind from `contracts/agent_roles.json` `messages.kinds`: the counter reads it, and your report goes out at once. Only an area lead's messages to its Orchestrator wait for a summary. The policy, its switch and its reversal: `references/parallelization.md` § Quiet reports.
+DO give the parent the complete report. `bin/agent_door.py reader()` exempts agent readers from length, shape and wording rules. Report kinds are optional metadata inferred by the counter; a missing label or unclear urgency goes now. Only known routine reports from an area lead to its Orchestrator keep the existing summary times: `references/parallelization.md` § Quiet reports.

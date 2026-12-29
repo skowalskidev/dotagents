@@ -442,7 +442,7 @@ def dispatch(payload):
         pass
     try:
         from reply_shape import context_for  # last, so it sits closest to the reply it shapes
-        contexts.append(context_for(payload.get('prompt')))
+        contexts.append(context_for(payload.get('prompt'), payload=payload))
     except Exception:  # an advisory line never costs the other contexts
         pass
     try:

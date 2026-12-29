@@ -110,7 +110,7 @@ def ask_up(ident, question, root=None):
         raise ValueError("the level above is Simon: put it on his list with obligations.py needs-you, with the exact question and your pick")
     parent = ((seats() or {}).get("me") or {}).get("parent") if at == 0 else None
     up = parent or ("config" if at == 0 else "orchestrator")
-    obligations.store_add(root, {"t": "block", "id": ident, "owner": up, "reason": f"{up} decides: {question}"[:600], "asked_by": row.get("owner") or ""})
+    obligations.store_add(root, {"t": "block", "id": ident, "owner": up, "reason": f"{up} decides: {question}", "asked_by": row.get("owner") or ""})
     with contextlib.suppress(Exception, SystemExit):  # his words go up with the row; the row went up already
         import raw_words
         items = obligations.store_state(root)[0]

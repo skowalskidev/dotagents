@@ -2,7 +2,7 @@
 
 ## Answer first: action line, issue bullets, one question block at the end
 
-Every message for Simon. Detail: `references/tldr-report-formats.md`.
+Person or unknown reader only (`bin/agent_door.py reader()`): agents, bots, jobs and files have no limits; what he asked for stays whole. Detail: `references/tldr-report-formats.md`.
 **DO make line 1 (line 2 after an answer) his part: `Your part: <the exact step>` when ANYTHING waits on Simon, else
 `Nothing needed from you`. Then only what he needs to act or decide; keep each failure, risk, cost.** Background waits:
 `references/planning-and-tracking.md` § Open obligations. **Above it goes the `Priority:` line while a priority is open (that file's § Priority line).
@@ -17,7 +17,7 @@ per question and point he wrote, mid-run ones too, in his order, before status:*
 the new fact; worker progress is none (orchestrator skill).**
 **DO label an item waiting on Claude or CI `nothing needed from you`.** DON'T leave a pending ask only in a trailing status list.
 DO keep authorized work out of `Action needed`: `references/tldr-report-formats.md` § Human-facing messages.
-**DO write a message for anyone but Simon, or a draft he sends as himself: line 1 is the ask, or the
+**DO write a message for a person other than Simon, or a draft he sends as himself: line 1 is the ask, or the
 verdict on their report, then one fact per bullet; at most 5 lines, no preamble, the thread read first, in tldr § His voice.** A sent ask owns its reply: `references/planning-and-tracking.md` § Reply watches. **DO put agent-doable multi-step work in ONE
 fenced paste-ready agent prompt below, never a ticket;** caps skip it. Tables: `references/tldr-report-formats.md` § Data table.
 NUMBER: at most 5 bullets and 5 steps, each ≤20 words, 120 words in all; pending-item lists use one line per item.

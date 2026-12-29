@@ -22,14 +22,12 @@ WHAT:
     A write on the live system is refused too when the terminals cannot be read, or when the check is not through by
     LIVE_BY: the host cuts a slow hook and then lets the call go.
 
-  - PreToolUse SendMessage of an area lead or worker to an Orchestrator: DENY a message without a report label
-    (bin/quiet_reports.py; `hc send` and the report commands meet the same rule in bin/worker_liveness.py).
+  - PreToolUse SendMessage of an area lead to an Orchestrator: apply the existing summary times
+    (bin/quiet_reports.py). Missing labels pass; uncertain urgency goes now.
 
   - PreToolUse Bash `hc send` and SendMessage of ANY agent: DENY a message to another profile's agent unless both are
     Orchestrators, and name the Orchestrator to give it to (bin/agent_door.py across_profiles). WHY: on 26 Dec 2026 one
     profile's Orchestrator gave config work to another profile's Reviewer while that profile's Orchestrator was live.
-  - PreToolUse Bash `hc send` and SendMessage of ANY agent: a message over 1,000 characters that names no file goes out with a
-    note, once a day per session: point to the text instead (bin/agent_door.py by_reference). WHY: Simon, 26 Dec 2026.
   - PreToolUse Bash `hc send` and SendMessage of ANY agent: DENY a clear order that stops work, empties a machine or puts work
     first outside its sender's area, and print the command of the owner of that decision (bin/decision_owner.py). An order that places
     work or starts or ends a worker goes out, with a line for its reader. WHY: on 28 Dec 2026 one hand-written "nothing else runs" left
@@ -167,22 +165,6 @@ def owner_refusal(payload):
     return ""
 
 
-def long_message(payload):
-    """The note for a long message between agents that points to nothing (bin/agent_door.py by_reference)."""
-    tool, given = payload.get("tool_name"), payload.get("tool_input") or {}
-    command = str(given.get("command") or "")
-    if not os.environ.get("HC_TERMINAL_ID") or not (tool == "SendMessage" or tool == "Bash" and "hc send" in command):
-        return ""
-    sys.path.insert(0, str(ROOT / "bin"))
-    import agent_door
-    if tool == "Bash":
-        import agent_sends
-        texts = [text for _, text in agent_sends.sends_in(command, str(payload.get("cwd") or ""))[0]]
-    else:
-        texts = [str(given.get("message") or "")]
-    return agent_door.by_reference(texts, str(payload.get("session_id") or ""))
-
-
 def late(*_):
     emit("PreToolUse", permissionDecision="deny", permissionDecisionReason=(
         "The check of this write on the live system was not through in time, so it is refused. Try again."))
@@ -268,9 +250,6 @@ def main():
             emit("PreToolUse", permissionDecision="deny", permissionDecisionReason=(
                 f"{why} Nothing was sent. (references/parallelization.md § Every decision has one owner)"))
             return 0
-        note = long_message(payload)
-        if note:
-            emit("PreToolUse", additionalContext=note)
     return 0
 
 

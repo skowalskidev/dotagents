@@ -233,21 +233,18 @@ def owner_contract():
 
 
 def by_reference_contract():
-    """Simon, 26 Dec 2026: pass references around, not whole texts. A long text that names no place is sent, with one note a day."""
-    long, where = "Do the next part like this. " * 50, " The rest: ~/.local/state/agents/after/LIST.md part A"
+    """Agent messages have no length note or length journal, with or without a path."""
+    long = "Do the next part like this. " * 500
     with tempfile.TemporaryDirectory() as state:
-        def send(text, session="s1", tool="SendMessage"):
-            given = {"to": "lead", "message": text} if tool == "SendMessage" else {"command": f"hc send t9 '{text}'"}
-            return run({"hook_event_name": "PreToolUse", "tool_name": tool, "session_id": session, "tool_input": given}, state,
-                       HC_TERMINAL_ID="t1", AGENT_DOOR_STATE=state, AGENT_ORCHESTRATOR_LOG=state + "/log.jsonl", PATH="/usr/bin:/bin")
-        for text in ("short", long + where, long + " See references/parallelization.md", long + " https://example.com/page"):
-            check(send(text) == {}, f"no note for {text[-40:]!r}")
-        for tool, session in (("SendMessage", "s1"), ("Bash", "s2")):
-            out = send(long, session, tool)
-            check("point to where the text already is" in out.get("additionalContext", "") and "permissionDecision" not in out, f"{tool}: one note, sent: {out}")
-            check(send(long, session, tool) == {}, f"{tool}: one note a day")
-        rows = [json.loads(line) for line in (Path(state) / "log.jsonl").read_text().splitlines()]
-        check([r["again"] for r in rows if r["t"] == "long-message"] == [False, True, False, True], f"each long one is counted: {rows}")
+        for tool in ("SendMessage", "Bash"):
+            given = {"to": "lead", "message": long} if tool == "SendMessage" else {"command": "hc send t9 '" + long + "'"}
+            out = run({"hook_event_name": "PreToolUse", "tool_name": tool, "session_id": "s1", "tool_input": given}, state,
+                      HC_TERMINAL_ID="t1", AGENT_DOOR_STATE=state, AGENT_ORCHESTRATOR_LOG=state + "/log.jsonl", PATH="/usr/bin:/bin")
+            check(out == {}, f"{tool}: no length note: {out}")
+        path = Path(state) / "log.jsonl"
+        rows = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+        check(not any(r["t"] == "long-message" for r in rows), "no agent length log")
+
 
 
 area_contract()

@@ -43,6 +43,121 @@ def _get(address):
     return hc_json(["get", address], timeout=2)
 
 
+def reader(*, tool='', given=None, recipient='', get=None, delegated=None, human=False, first=False, headless=False, audience=None, payload=None, budget_s=None):
+    """The one audience decision: person, agent, unknown. Unknown receives the person's checks.
+
+    The destination, never words in the message, decides. A shared service channel is human even
+    when a bot posts there. Native workers address their parent until a later human input addresses
+    them directly; a main chat remains human when an agent wakes it. No network read for that case.
+    """
+    if audience is not None:
+        return audience if audience in ('person', 'agent') else 'unknown'
+    given = given or {}
+    if tool:
+        if tool in ('Write', 'Edit', 'apply_patch') or tool.endswith('__apply_patch'):
+            return 'agent'  # an artifact, not a send
+        if tool in ('Agent', 'Task'):
+            return 'agent'
+        if tool in ('hc', 'SendMessage'):
+            return 'agent'  # a native terminal, including a program/job, is the destination
+        if re.search(r'slack|gmail|mail|github|chat|sms', tool, re.I):
+            return 'person'  # includes shared channels; a bot sender changes no audience
+        return 'unknown'
+    if payload is not None:
+        found = []
+        def provenance():
+            try:
+                import reply_shape
+                path = payload.get('transcript_path') or ''
+                _, typed, opened = reply_shape.latest_prompt(path) if os.access(path, os.R_OK) else ('', False, True)
+                found.append((typed, opened, reply_shape.headless_codex(path)))
+            except Exception:
+                found.append(None)
+        if budget_s is None:
+            provenance()
+        else:
+            import threading
+            worker = threading.Thread(target=provenance, daemon=True)
+            worker.start()
+            worker.join(max(0, min(float(budget_s), .09)))
+            if worker.is_alive():
+                return 'unknown'
+        if not found or found[0] is None:
+            return 'unknown'
+        human, first, headless = found[0]
+    delegated = os.environ.get('AGENT_DELEGATED_WORKER') == '1' if delegated is None else delegated
+    if headless or os.environ.get('CLAUDE_CODE_ENTRYPOINT', '').startswith('sdk') or os.environ.get('AGENT_ROLE') == 'judge':
+        return 'agent'
+    if delegated:
+        return 'person' if human and not first else 'agent'
+    return 'person'
+
+
+# One exception table for human limits. A new exception belongs here, beside reader(), not in a guard.
+HUMAN_EXCEPTIONS = {
+    'typed-skill': r'(?<!\S)/[\w:.-]+(?=\s|$)',
+    'full-text': r'\b(?:in full|in detail|full (?:text|detail|version)|all[- ]inclusive|everything|verbose)\b',
+    'plan-or-prompt': r'\b(?:plan|prompt|script|paste[- ]ready|ready to paste|checklist|specification)\b',
+    'requested-list': r'\b(?:all|every|complete|full|detailed)\b.{0,60}\b(?:update|status|list|table|steps|report|options)\b',
+    'decision-options': r'\b(?:options|choices)\b',
+    # Main's content-allowance vocabulary, distinct from whether a human length default applies.
+    'send-content': r'\b(?:plans?|prompts?|scripts?|write-?ups?|full|in full|detailed|details|everything|every|all(?!\s+(?:ok|okay|good|done|set|fine|right|green|clear|passing|merged|clean)\b)|paste(?:-?ready|able)?|steps?|step[- ]by[- ]step|checklist|spec|template|instructions|long(?:er)?)\b',
+    'send-target': r'\b(?:send|dm|message|msg|tell|ask|reply|respond|email|e-mail|slack|draft|post|him|her|(?:give|send|tell|ask|show) them|the team|channel)\b|(?<!\S)@\w',
+}
+
+
+def human_exception(prompt):
+    """Which human request needs its content whole. Only the caller's verified typed prompt enters here."""
+    import typed_messages
+    raw = str(prompt or '')
+    if typed_messages.TYPED_SKILL_RE.match(raw):
+        return 'typed-skill'
+    own = typed_messages.own_text(raw)
+    if not own:
+        return ''
+    return next((kind for kind, pattern in HUMAN_EXCEPTIONS.items()
+                 if not kind.startswith('send-') and re.search(pattern, own, re.I | re.S)), '')
+
+
+def human_send_allowance(prompt):
+    """Main's existing typed content allowance, kept beside the human exceptions without widening it."""
+    import typed_messages
+    own = typed_messages.own_text(str(prompt or ''))
+    content = re.search(HUMAN_EXCEPTIONS['send-content'], own, re.I)
+    target = re.search(HUMAN_EXCEPTIONS['send-target'], own, re.I)
+    return f'{content[0]} / {target[0]}' if content and target else ''
+
+
+def limited_text(text, prompt=''):
+    """The surrounding human prose to measure. Preserve tables, requested content and decision options whole.
+    This returns a view for checks; it never edits what is delivered. Fenced blocks are handled by human_lines.
+    """
+    exception = human_exception(prompt)
+    if exception and exception != 'typed-skill':
+        return ''
+    lines, out, html, listed = str(text or '').splitlines(), [], False, False
+    for line in lines:
+        if re.search(r'<table\b', line, re.I):
+            html = True
+        if html:
+            html = not bool(re.search(r'</table\s*>', line, re.I))
+            continue
+        if line.lstrip().startswith('|'):
+            continue
+        # Decision options remain complete, whatever their number or length.
+        if re.match(r'^\s*(?:[-*]\s*)?(?:\*\*)?(?:\(?[a-h][).:]|option\s+\w+[:.)])\s', line, re.I):
+            continue
+        if exception == 'typed-skill':
+            if re.match(r'^\s*(?:[-*•]|\d+[.)])\s+', line):
+                listed = True
+                continue
+            if listed and (not line.strip() or line[:1].isspace()):
+                continue
+            listed = False
+        out.append(line)
+    return '\n'.join(out)
+
+
 def who(address, get=_get):
     """{address, role, scope, parent, profile} of a live agent; {} when this machine cannot tell."""
     t = get(address) if address else {}
@@ -274,33 +389,6 @@ UNREAD = ("The terminals could not be read (`hc` failed or took over 2 s), so wh
 def leads(live) -> str:
     """The live area leads, as "t4 (checks), t5 (after-merge)"."""
     return ', '.join(f"{address} ({lead['area'] or lead['scope']})" for address, lead in sorted(live['subs'].items()))
-
-
-LONG_TEXT = 1000   # characters: 799 of 4,742 messages in 3 days were longer and held 41 % of all their text (26 Dec 2026)
-NOTED_S = 86400
-REFERENCE = re.compile(r"(?:~|\.{0,2})/[\w@.+-]+(?:/[\w@.+-]+)*\.\w{1,5}\b|\b[\w@.+-]+/[\w@.+/-]+\.(?:md|jsonl?|txt|py|ts|sql|sh)\b|https://\S+")
-
-
-def by_reference(texts, session) -> str:
-    """What to tell the sender of a long message that names no file, page or link, once a day per session; '' otherwise. It never
-    stops a message. Each one leaves a row that says whether the sender had been told before."""
-    long = [t for t in texts if len(t) > LONG_TEXT and not REFERENCE.search(t)]
-    if not long:
-        return ''
-    mark = state_dir()/'by-reference'/re.sub(r'\W', '_', session or 'none')[:80]
-    try:
-        told = time.time() - mark.stat().st_mtime < NOTED_S
-    except OSError:
-        told = False
-    import orchestrator_log
-    orchestrator_log.signal('long-message', again=told, chars=max(map(len, long)))
-    if told:
-        return ''
-    mark.parent.mkdir(parents=True, exist_ok=True)
-    mark.touch()
-    return (f'This message has {max(map(len, long))} characters and names no file. It was sent. Next time point to where the text already is '
-            '(plan and section, brief, branch, ticket, task id) and write only the ask and what is new. '
-            '(references/parallelization.md § Point to it, never copy it)')
 
 
 ACROSS = "This message goes to another profile."  # opens each refusal below

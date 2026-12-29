@@ -6,17 +6,17 @@ Generated from `CLAUDE.md`, `rules/*.md` and `contracts/rule_map.json` by `pytho
 
 ### Answer first: action line, issue bullets, one question block at the end
 
-**DO write a message for anyone but Simon, or a draft he sends as himself: line 1 is the ask, or the
+**DO write a message for a person other than Simon, or a draft he sends as himself: line 1 is the ask, or the
 verdict on their report, then one fact per bullet; at most 5 lines, no preamble, the thread read first, in tldr § His voice.** A sent ask owns its reply: `references/planning-and-tracking.md` § Reply watches.
 
 ## From `rules/copy-quality.md`
 
 ### Never write copy that reads as AI-generated
 
-Applies to **everything a human will read**: UI strings, landing/marketing copy, emails, error and
+Applies only when `bin/agent_door.py reader()` answers person or unknown: UI strings, landing/marketing copy, emails, error and
 toast messages, user-facing docs, README, changelog, PR/commit bodies, anything you draft for me
 to send, and every message a bot, alert or scheduled job you build posts (Slack, chat, email).
-Exempt, because they're read by engineers and agents rather than users: code comments, and the
+Exempt: agent/bot/job messages and files, code comments, and the
 repo's internal agent/dev docs — specifically `CLAUDE.md`, `AGENTS.md`, and `ABOUT.md`. An em
 dash in any of those is fine, so don't spend effort stripping them there.
 
@@ -59,8 +59,7 @@ the length. Do not "improve" the copy while you're in there.
 
 ### Say enough, and no more — every written section earns its length
 
-Same surfaces as above: anything a human reads. The economy half also applies to agent docs
-(`CLAUDE.md`, `ABOUT.md`, plans, PR bodies) — bloat there costs context on every future run.
+Same human surfaces as above. Agent instructions, briefs, reports, summaries and files keep the depth their reader needs.
 
 **Lead with the answer.** Write the shortest version that still lets the reader act, then stop.
 A message to a person takes the shape in `rules/communication.md` § Answer first.

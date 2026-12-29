@@ -41,7 +41,6 @@ This file is deliberately thin. My instructions are split for SRP/DRY and to kee
 
 ### Answer first: action line, issue bullets, one question block at the end
 
-Every message for Simon. Detail: `references/tldr-report-formats.md`.
 **DO make line 1 (line 2 after an answer) his part: `Your part: <the exact step>` when ANYTHING waits on Simon, else
 `Nothing needed from you`. Then only what he needs to act or decide; keep each failure, risk, cost.** Background waits:
 `references/planning-and-tracking.md` § Open obligations. **Above it goes the `Priority:` line while a priority is open (that file's § Priority line).

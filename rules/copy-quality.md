@@ -2,10 +2,10 @@
 
 ## Never write copy that reads as AI-generated
 
-Applies to **everything a human will read**: UI strings, landing/marketing copy, emails, error and
+Applies to a person or unknown reader (`bin/agent_door.py reader()`): UI strings, landing/marketing copy, emails, error and
 toast messages, user-facing docs, README, changelog, PR/commit bodies, anything you draft for me
 to send, and every message a bot, alert or scheduled job you build posts (Slack, chat, email).
-Exempt, because they're read by engineers and agents rather than users: code comments, and the
+Exempt: agent/bot/job messages and files, code comments, and the
 repo's internal agent/dev docs — specifically `CLAUDE.md`, `AGENTS.md`, and `ABOUT.md`. An em
 dash in any of those is fine, so don't spend effort stripping them there.
 
@@ -48,8 +48,7 @@ the length. Do not "improve" the copy while you're in there.
 
 ## Say enough, and no more — every written section earns its length
 
-Same surfaces as above: anything a human reads. The economy half also applies to agent docs
-(`CLAUDE.md`, `ABOUT.md`, plans, PR bodies) — bloat there costs context on every future run.
+Same human surfaces as above. What agents read keeps the depth it needs.
 
 **Lead with the answer.** Write the shortest version that still lets the reader act, then stop.
 A message to a person takes the shape in `rules/communication.md` § Answer first.

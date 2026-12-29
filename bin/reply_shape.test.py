@@ -175,7 +175,7 @@ def test_a_resumed_judge_in_codex_is_nobody_he_typed_to():
     refusal = "DO NOT SHIP abc123\n\n" + "\n".join(f"- {WORDS}" for _ in range(8))
     check(stop(refusal, [opened("exec"), *asks], WORKER) == "", "a resumed headless judge's verdict was held")
     check(stop(refusal, [opened("cli"), *asks], WORKER) != "", "control: a Codex window he types in keeps the check")
-    check(stop(refusal, [opened("exec"), *asks]) != "", "control: outside a worker the check stays")
+    check(stop(refusal, [opened("exec"), *asks]) == "", "a headless run has an agent reader even without the worker marker")
     env = dict(os.environ, AGENT_ROLE="judge", AGENT_DELEGATED_WORKER="0")
     asked = json.dumps({"hook_event_name": "Stop", "session_id": "judge-1", "cwd": "/", "last_assistant_message": refusal})
     held = "import json,sys; sys.path.insert(0, %r); import obligations as o; print(repr(o.hook(json.loads(sys.stdin.read()))))" % str(HERE)
@@ -337,8 +337,8 @@ name = re.search(r"^name: (.+)$", style, re.M).group(1)
 check(json.loads((HERE.parent / "settings.json").read_text()).get("outputStyle") == name, "settings.json selects the style")
 check(f"{rs.BODY_WORDS} words" in style and f"{rs.BODY_WORDS} words" in rs.CONTEXT, "style and prompt line state the cap")
 check("LTV:CAC and revenue per user" in rs.CONTEXT, "a business pick carries both numbers before he reads it (KPIS.md 7)")
-check(len(rs.CONTEXT) < 470 and len(rs.AGENT_CONTEXT) < 550, "the line names one thing and stays short")
-check("aim for 60 words" in rs.CONTEXT and "7 lines of 15" in rs.CONTEXT and "naming each order" in rs.CONTEXT, "a short answer whose first line names each order")
+check(len(rs.CONTEXT) < 1000 and rs.AGENT_CONTEXT == rs.CONTEXT, "the line names one thing and stays short")
+check("aim for 60 words" in rs.CONTEXT and "by default" in rs.CONTEXT and "naming each order" in rs.CONTEXT, "a short answer whose first line names each order")
 
 
 def test_the_line_fits_what_woke_the_turn():
@@ -357,12 +357,19 @@ def test_the_line_fits_what_woke_the_turn():
         check(rs.context_for(text) == rs.CONTEXT, "his, or in doubt his: " + str(text)[:60].replace("\n", " "))
     os.environ["AGENT_DELEGATED_WORKER"] = "1"
     try:
-        check(rs.context_for(agents[0]) == rs.CONTEXT, "a worker's report to its supervisor is never cut to a line")
+        check(rs.context_for(agents[0]) == "", "a worker's report to its supervisor is never cut to a line")
+        brief = 'Judge this diff and report every finding with file and line.'
+        check(rs.context_for(brief) == '', 'a human-looking first worker brief is still agent-directed')
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'human.jsonl'
+            path.write_text('\n'.join(json.dumps(row) for row in (typed(brief), typed('What do I need to do now?'))))
+            check(rs.context_for('What do I need to do now?', payload={'transcript_path': str(path)}) == rs.CONTEXT,
+                  'verified later typed human input keeps the human cap')
     finally:
         os.environ.pop("AGENT_DELEGATED_WORKER")
     for line in (rs.CONTEXT, rs.AGENT_CONTEXT):
         check("LTV:CAC and revenue per user" in line and "read its source this turn" in line, "both keep the checks before a pick")
-    check("failure, risk, cost or decision" in rs.AGENT_CONTEXT and "ask of his" in rs.AGENT_CONTEXT, "nothing he needs is cut")
+    check("failure" in rs.AGENT_CONTEXT and "HUMAN_EXCEPTIONS" in rs.AGENT_CONTEXT, "nothing he needs is cut")
 
 
 test_the_line_fits_what_woke_the_turn()
@@ -408,7 +415,7 @@ def test_words_per_day_by_what_woke_the_turn():
             got("Another Claude session sent a message:\n<agent-message>done</agent-message>", "peer", isMeta=True), said(11, 15, day=2)]
     found = rs.closings(json.dumps(r) + "\n" for r in rows)
     check([(k, w) for _, k, w in found] == [("answer", 130), ("agent or job", 80), ("answer", 100), ("answer", 20), ("agent or job", 30),
-          ("other", 10), ("asked in full", 400), ("answer", 140), ("agent or job", 15)], "each closing by what woke it: " + repr(found))
+          ("other", 10), ("asked in full", 0), ("answer", 140), ("agent or job", 15)], "each closing excludes requested full content: " + repr(found))
     table = rs.per_day(found)
     check(table[("2026-03-01", "answer")] == (3, 100, 1), "messages, median and how many over 120: " + repr(table))
     check(table[("2026-03-02", "answer")] == (1, 140, 1) and table[("2026-03-02", "agent or job")] == (1, 15, 0), "by day")
@@ -454,6 +461,18 @@ def test_a_time_for_the_first_item_needs_its_sum():
 
 
 test_a_time_for_the_first_item_needs_its_sum()
+
+def test_requested_human_content_stays_whole():
+    listing = '\n'.join(f'{i}. ' + 'required detail ' * 30 for i in range(1, 21))
+    text = 'Nothing needed from you.\n' + listing
+    for prompt in ('/sk:orchestrator-status', 'please run /sk:orchestrator-status', 'all inclusive update for the meeting', 'give me a prompt to paste'):
+        check(rs.problems(text, prompt) == {}, 'requested content remains whole: ' + prompt)
+    check('long' in rs.problems(text), 'unrequested long output still gets a length note')
+    check('long' in rs.problems('Nothing needed from you. ' + 'extra surrounding prose ' * 100 + '\n' + listing,
+                               '/sk:orchestrator-status'), 'typed skill leaves surrounding prose measured')
+
+
+test_requested_human_content_stays_whole()
 
 print(f"\n{len(FAILS)} failures")
 sys.exit(1 if FAILS else 0)

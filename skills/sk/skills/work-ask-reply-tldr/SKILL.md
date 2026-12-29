@@ -5,6 +5,9 @@ description: Reply in bare-metal TLDR from now on — only what needs Simon's de
 
 # Reply in TLDR — decision-only, until told otherwise
 
+Person or unknown readers only, as `bin/agent_door.py reader()` decides. Its `HUMAN_EXCEPTIONS`
+keeps requested full content whole. Agent, bot, job and file messages have no text limits.
+
 Simon invoked this because the replies are too long and bury the one line he needed. From now, every
 reply is bare metal. This is the terse, on-demand form of `~/.agents/rules/communication.md` (which
 owns answer-first + questions-at-the-END + the five Ws); apply that, harder.

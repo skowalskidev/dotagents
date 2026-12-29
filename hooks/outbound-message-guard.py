@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Deny a Slack or Gmail send/draft whose message breaks the TLDR shape for a message to someone else.
+Check Slack/Gmail content and main's raw-text headless send provenance; note excess length or shape.
 
 rules/communication.md § Answer first: a message for anyone but Simon, or a draft he sends as
 himself, is line 1 the ask or verdict, then one fact per bullet, at most 5 lines. That rule existed
@@ -9,10 +9,10 @@ the send path. The measure lives in ONE owner, bin/outbound_message.py, which ev
 cannot see (a codex-app run, `gh pr comment`, `gh api .../replies`) runs as
 `python3 ~/.agents/bin/outbound_message.py check <file|->`.
 
-WHAT IT BLOCKS: a PreToolUse call to a Slack or Gmail MCP tool that sends, replies, posts,
-schedules, forwards or saves a draft, whose message text fails bin/outbound_message.py problems():
-over 5 lines or 100 words, a line over 25 words (a URL-only line exempt), or 3+ lines with no
-bullets. Every line inside a closed fenced code block (a paste-ready prompt for the reader's AI
+WHAT IT CHECKS: a PreToolUse call to a Slack or Gmail MCP tool that sends, replies, posts,
+schedules, forwards or saves a draft. Content failures retain main's refusal; length/shape alone
+produces one quiet note. It adds no CLI, curl, script or comment-send judgement. Every line inside
+a closed fenced code block (a paste-ready prompt for the reader's AI
 agent) is skipped, so the caps count the human-read part only. Reads, searches, canvases, labels
 and deletes pass.
 
@@ -34,7 +34,9 @@ carried the relayer's guess of the subject, and the orchestrator posted the wron
 instruction (an <hc> block forwarding his typed words, with a send verb) arrived after Simon's last typed prompt (bin/ask_binding.py pending), a
 Slack send needs a citation from `bin/ask_binding.py cite` recorded after that relay, for this exact message text;
 a delegated `codex exec` send (a Bash command, not read-only, naming Slack or a send) needs one recorded after the
-relay. The deny names the bind command, which prints the asks to answer. Gmail and sessions with no pending relay
+relay. The raw test stays unchanged except that a native agent transport's single quoted message
+argument is removed before it; unsplittable lines remain raw. The deny names the bind command,
+which prints the asks to answer. Gmail and sessions with no pending relay
 pass this check unchanged.
 
 Fails OPEN on anything malformed: a guard that breaks the session gets switched off.
@@ -46,6 +48,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -72,6 +75,75 @@ HTML_TAG = re.compile(r"<[^>]+>")
 DELEGATED_EXEC = re.compile(r"\bcodex(?:-launch\.py)?\b[^\n|;&]*?\sexec\b")
 READ_ONLY = re.compile(r"(?:\s-s|--sandbox)[\s=]+read-only\b")
 SENDISH = re.compile(r"slack|\bsend|\bpost|\brepl(?:y|ies)\b", re.I)
+
+
+def without_agent_text(command):
+    """Remove only literal quoted reports of native transports at a command part's start.
+
+    Preserve every other byte for main's raw headless test. Unsupported shell constructs or an
+    incomplete split remove nothing. Any dollar or backtick in double quotes, escaped or not,
+    and an unquoted comment opener keep the entire command raw.
+    """
+    token = re.compile(r'''[ \t\r]+|[;&|()\n]+|(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^ \t\r\n;&|()'"\\])+''', re.S)
+    chunks = list(token.finditer(command))
+    if ''.join(m[0] for m in chunks) != command:
+        return command
+    try:
+        shlex.split(command)
+    except ValueError:
+        return command
+    parts, part = [], []
+    for match in chunks:
+        raw = match[0]
+        if raw.isspace() and '\n' not in raw:
+            continue
+        if not raw.strip(';&|()\n'):
+            parts.append(part)
+            part = []
+            continue
+        if raw.startswith('#'):
+            return command
+        if any(c in raw for c in ('<', '>', '`', '$')) and raw[:1] not in ("'", '"'):
+            return command
+        decoded = shlex.split(raw)
+        if len(decoded) != 1:
+            return command
+        part.append((decoded[0], match))
+    parts.append(part)
+    spans = []
+    quoted = re.compile(r'''(?:'[^']*'|"(?:\\.|[^"\\])*")+''', re.S)
+    for part in parts:
+        if not part:
+            continue
+        words = [w for w, _ in part]
+        offset = int(Path(words[0]).name in ('python', 'python3') and len(words) > 1)
+        name = Path(words[offset]).name
+        args = part[offset + 1:]
+        if name in ('hc', 'worker_liveness.py'):
+            candidates = args[2:] if len(args) == 3 and args[0][0] == 'send' else []
+        elif name == 'agent_roles.py' and len(args) >= 3 and args[0][0] in ('send', 'report-to-origin'):
+            candidates, rest = [], iter(args[2:])
+            for word, match in rest:
+                if word in ('--cwd', '--argv', '--scope', '--area'):
+                    next(rest, None)
+                elif word != '--handover':
+                    candidates.append((word, match))
+        elif name == 'report-to-origin' and len(args) >= 2:
+            candidates = args[1:]
+        else:
+            continue
+        if len(candidates) != 1:
+            continue
+        raw = candidates[0][1][0]
+        if not quoted.fullmatch(raw):
+            continue
+        literals = re.findall(r'''"((?:\\.|[^"\\])*)"|'[^']*' ''', raw, re.S | re.X)
+        if any('$' in value or '`' in value for value in literals):
+            continue
+        spans.append(candidates[0][1].span())
+    for start, end in reversed(spans):
+        command = command[:start] + ' ' * (end - start) + command[end:]
+    return command
 
 
 def message_text(tool_input: dict) -> str | None:
@@ -201,7 +273,7 @@ def main() -> int:
     if not isinstance(tool_name, str) or not isinstance(tool_input, dict):
         return 0
     if tool_name == "Bash":
-        command = str(tool_input.get("command") or "")
+        command = without_agent_text(str(tool_input.get("command") or ""))
         if DELEGATED_EXEC.search(command) and SENDISH.search(command) and not READ_ONLY.search(command):
             return deny(unbound_relay(payload, None))
         return 0
@@ -225,20 +297,22 @@ def main() -> int:
         except Exception:
             return 0  # fail open: a broken reader must not block a send Simon asked for
 
-    print(json.dumps({
+    hard = (outbound_message.action_needed_problems(text) + outbound_message.markdown_table_problems(text)
+            + outbound_message.voice_problems(text))
+    answer = {
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
             "permissionDecisionReason": (
-                f"Blocked: a message to someone else with " + "; ".join(found) + ".\n"
-                f"{outbound_message.FIX}\n"
-                f"Simon's own typed prompt allows one longer message when it asks for a plan, prompt, "
-                f"script or the full text to send; none of his last {ASK_WINDOW} prompts did "
-                f"(or that message went out already). Cut it, or show him the draft and send on his \"send\".\n"
+                f"Blocked: a message to someone else with " + "; ".join(hard) + ".\n"
                 f"Rule: rules/communication.md § Answer first; shape: {outbound_message.RULE}."
             ),
         }
-    }))
+    }
+    if not hard:
+        answer = {"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                  "additionalContext": "Human message length/shape note: " + "; ".join(found) + ". It passes whole."}}
+    print(json.dumps(answer))
     return 0
 
 

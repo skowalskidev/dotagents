@@ -240,6 +240,10 @@ def record_observation(payload):
     by the rule of bin/noticed.py; the start of the chat's id finds the reply behind a miss."""
     if not isinstance(payload, dict) or payload.get('hook_event_name') != 'Stop':
         return
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'bin'))
+    from agent_door import reader
+    if reader(payload=payload) == 'agent':
+        return
     text = final_message(payload)
     stripped=strip_quoted_code(text)
     refs=reference_matches(stripped)
@@ -268,11 +272,15 @@ def main() -> int:
         refs = bare_references(text)
         print(advice(refs) if refs else "ok")
         return 0
-    if os.environ.get("BARE_REFERENCE_ADVISORY") != "1" or os.environ.get("AGENT_DELEGATED_WORKER") == "1":
+    if os.environ.get("BARE_REFERENCE_ADVISORY") != "1":
         return 0
     try:
         payload = json.loads(sys.stdin.read() or "{}")
     except ValueError:
+        return 0
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'bin'))
+    from agent_door import reader
+    if reader(payload=payload) == 'agent':
         return 0
     if isinstance(payload, dict) and payload.get("hook_event_name") != "Stop":
         refs = bare_references(final_message(payload))

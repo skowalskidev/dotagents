@@ -67,6 +67,8 @@ only unresolved consequential choices or access need a question.
 does the same on hosts without that hook. Initialization is locked and idempotent, so simultaneous or
 repeated intake leaves one active plan and dashboard. The agent replaces the intake skeleton before work,
 then refreshes the same file as sources, decisions, artifacts, progress and next actions change.
+Text limits apply only to person or unknown readers, decided once in `bin/agent_door.py`. Agents, bots, jobs and files keep their full text. Human tables, typed-skill lists and requested full content are exceptions; excessive length gets a quiet note. Summary times remain unchanged.
+
 The prompt ledger keeps the full message, including trailing requirements in long prompts. Each
 message reminds the agent to update the plan. The finish hook requires a reconciliation newer than
 the latest ask, plan or pivot. These hooks check capture and freshness; the agent checks meaning and

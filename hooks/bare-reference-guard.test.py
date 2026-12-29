@@ -94,7 +94,7 @@ class AdvisoryTests(unittest.TestCase):
     def test_native_observation_records_counts_without_text(self):
         sys.path.insert(0,str(HOOK.parent.parent/'bin'))
         import orchestrator_log
-        with tempfile.TemporaryDirectory() as temp, mock.patch.dict(os.environ,AGENT_ORCHESTRATOR_LOG=str(Path(temp)/'observations.jsonl')), \
+        with tempfile.TemporaryDirectory() as temp, mock.patch.dict(os.environ,AGENT_DELEGATED_WORKER='0',AGENT_ORCHESTRATOR_LOG=str(Path(temp)/'observations.jsonl')), \
                 mock.patch.object(orchestrator_log,'_append') as append:
             guard.record_observation(dict(hook_event_name='Stop',last_assistant_message='A private sentence [#7](https://github.com/example/repo/pull/7).'))
             row=append.call_args.args[0][0]
@@ -106,6 +106,9 @@ class AdvisoryTests(unittest.TestCase):
             append.reset_mock()
             guard.record_observation(dict(hook_event_name='Stop',last_assistant_message='No reference in this reply.'))
             append.assert_not_called()
+            with mock.patch.dict(os.environ, AGENT_DELEGATED_WORKER='1'):
+                guard.record_observation(dict(hook_event_name='Stop', last_assistant_message='See #99.'))
+            append.assert_not_called()
 
     def test_a_link_shown_on_screen_counts_and_the_row_names_the_chat_not_the_words(self):
         """The screen adds links the saved text never holds (hooks/link-display.py): counting the text alone called fine replies wrong."""
@@ -115,7 +118,7 @@ class AdvisoryTests(unittest.TestCase):
             log = Path(temp)/'observations.jsonl'
             def observed(*shown, session=chat):
                 (Path(temp)/'links-shown.jsonl').write_text(''.join(json.dumps(row)+'\n' for row in shown))
-                with mock.patch.dict(os.environ,AGENT_ORCHESTRATOR_LOG=str(log)):
+                with mock.patch.dict(os.environ,AGENT_DELEGATED_WORKER='0',AGENT_ORCHESTRATOR_LOG=str(log)):
                     guard.record_observation(dict(hook_event_name='Stop',session_id=session,last_assistant_message=said))
                 row = json.loads(log.read_text().splitlines()[-1])
                 return row['unlinked'], row['fully_linked'], row['chat']

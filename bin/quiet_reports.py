@@ -4,7 +4,7 @@
 WHY (25 Dec 2026): 142 of 165 replies of the Orchestrator in one morning answered its leads, 66 of them "nothing needed".
 Three length rules changed nothing, and a count alone changed nothing: nobody wrote the labels it counted.
 
-  refusal()   before the send. The message opens with a label of contracts/agent_roles.json `messages.kinds`, or it stays here:
+  refusal()   before the send. Known routine messages wait for their summary; an absent label or unclear urgency goes now:
               its text goes into a private file of its sender, with an id and the time, and the refusal names that file.
               An ANSWER always goes; the log says whether an open question was found.
   settle()    after a proven send. A summary uses up its window and takes in the kept texts whose ids it names.
@@ -45,7 +45,6 @@ LATE_S = 5 * 3600        # one window missed: a kept text this old that was due 
 WATCH_S = 900            # three looks of the five-minute watch: without one, nothing is held
 TRIES = 3                # sends without a receipt per window; each may have arrived
 SEND_S, LOOK_S = 15, 20  # one send may wait for a busy receiver; a look starts no further send after LOOK_S
-SHOWN = 300              # characters of each kept text in the program's message
 URGENT = ('blocked', 'question', 'risk', 'conflict')
 COMPUTED = re.compile(r'\s*(?:\[from [^\]]*\]\s*)?(?:REPORT:\s*)?[$`]')
 OPENER = re.compile(r'\s*(?:\[from [^\]]*\]\s*)?(?:REPORT:\s*)?', re.I)
@@ -154,7 +153,7 @@ def judge(text, at, state, rules, tz, computed=False):
     if urgent(words, rules):
         return ''
     if opening == 'unknown':
-        return 'computed' if computed and COMPUTED.match(text) else 'no-label'
+        return ''  # no format requirement between agents; unclear urgency always goes now
     if kind == 'summary':
         if tz:
             now, _next = windows(at, rules, tz)
@@ -162,7 +161,7 @@ def judge(text, at, state, rules, tz, computed=False):
                 return 'closed'
             if state['summary'] >= now[0].timestamp():
                 return 'used'
-        return 'kept-left-out' if any(k['id'] not in text for k in state['kept']) else ''
+        return ''  # ids help reconciliation but are never a required message shape
     return 'routine' if rules['kinds'][kind].get('routine') else ''
 
 
@@ -186,20 +185,10 @@ def log(**row):
 
 
 def explain(why, state, path, at, rules, tz, computed=False):
-    if why == 'kept-left-out':
-        lines = [f"{k['id']} {' '.join(k['text'].split())[:160]}" for k in state['kept']]
-        return (f"{REFUSED}{len(lines)} kept texts wait for this SUMMARY. Take each in, or leave it out on purpose, and write this line in it: "
-                f"`kept: {', '.join(k['id'] for k in state['kept'])}`. In full: {path}\n" + '\n'.join(lines)
-                + (f'\n{NOT_KEPT}' if computed else ''))
-    if why == 'computed':
-        return f'{REFUSED}{WHY[why]} {NOT_KEPT}'
-    labels = ', '.join('/'.join(data['labels']) for kind, data in rules['kinds'].items() if not data.get('routine') and kind != 'summary')
+    """A timing hold, never advice about an agent's message format."""
     when = f", {said(windows(at, rules, tz)[1])}" if tz else ''
-    return (f"{REFUSED}{WHY[why]} Open with one of {labels}. READY is a result it must act on now: merge, put to Simon, or release something "
-            "or someone that waits. ANSWER carries the fact, verdict or choice it asked for, or a question back; a \"seen\", \"started\" or "
-            "\"still running\" waits. A step you need from it is BLOCKED; a correction of something it or Simon acts on, or a warning inside a "
-            f"good result, is RISK. A mixed text takes its most urgent label. Everything else, DONE included, belongs in your next SUMMARY{when}. "
-            + (NOT_KEPT if computed else f"Your text is kept in {path} and goes out by itself if no SUMMARY takes it in."))
+    return (f"{REFUSED}{WHY[why]} This known routine report waits for the next summary{when}. "
+            + (NOT_KEPT if computed else f"Your text is kept in {path} and goes out by itself if no summary takes it in."))
 
 
 def labels(terminal):
@@ -475,13 +464,13 @@ def program_told(state, out, at, mark):
 
 
 def flushed(sender, due, mark, path, again):
-    def shown(text):
-        words = ' '.join(OPENER.sub('', text, count=1).split())
-        return words[:SHOWN] + ('…' if len(words) > SHOWN else '')
-    lines = [f"{k['id']} {dt.datetime.fromtimestamp(k['at'], zone()):%d %b %H:%M} {shown(k['text'])}" for k in due]
-    return (f"[from quiet-reports] {len(due)} kept reports of {sender}, sent by the program because no SUMMARY took them in ({mark})."
+    from worker_launch import BRIEF_FILE_MAX  # existing safe single-argument transport budget, not a prose cap
+    lines = [f"{k['id']} {dt.datetime.fromtimestamp(k['at'], zone()):%d %b %H:%M}\n{k['text']}" for k in due]
+    header = (f"[from quiet-reports] {len(due)} kept reports of {sender}, sent by the program because no SUMMARY took them in ({mark})."
             + (' It may be here already: an earlier send got no receipt.' if again else '')
-            + f" Up to {SHOWN} characters of each; in full: {path}\n" + '\n'.join(lines))
+            + f" Full texts also kept in {path}")
+    text = header + '\n' + '\n\n'.join(lines)
+    return text if len(text.encode()) <= BRIEF_FILE_MAX else header + '\nRead every kept text in that file in full; this batch exceeds one native argument.'
 
 
 def report(days, now=None):

@@ -56,8 +56,9 @@ so apply it hard.
   oversight to fix, it is a decision with reasons written down.
 - Anything you cannot back with a primary source and a date.
 
-**Cap the output.** At most **7 findings** and **5 ideas**. If you have more, you have not
-prioritised. Ranking is part of the job — a list of 20 is a way of refusing to judge.
+**Rank the output.** For a person or unknown reader, default to **7 findings** and **5 ideas**.
+`bin/agent_door.py reader()` exempts agent readers; its `HUMAN_EXCEPTIONS` keeps requested full
+content whole. Rank every finding by its effect, without dropping an agent's evidence to fit.
 
 ## Scope — the five surfaces
 

@@ -734,6 +734,10 @@ def test_a_question_goes_one_level_up_on_its_own_row():
         check(ar.ask_up("a-1", "which of the two?", root) == "config" and ar.ask_up("a-2", "may I?", root) == "orchestrator", "one level up, never two")
         row = obligations.store_state(root)[0]["a-1"]
         check(row["owner"] == "config" and "which of the two?" in row["next"], f"the row carries the question: {row}")
+        full = 'Evidence and the complete question\n' + 'required context ' * 500
+        obligations.store_add(root, {'t': 'open', 'id': 'a-long', 'item': 'complete question', 'owner': 't7', 'next': 'go on'})
+        ar.ask_up('a-long', full, root)
+        check(full in obligations.store_state(root)[0]['a-long']['next'], 'an agent escalation keeps every word and line')
         for ident in ("a-3", "gone"):  # the level above is Simon, or there is no such row
             try:
                 ar.ask_up(ident, "?", root)
