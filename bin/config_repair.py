@@ -287,6 +287,20 @@ def fresh_week(folder):
         return None
 
 
+WEEKS = {}  # folder: (when, reading), of this process alone
+
+
+def look_week(folder):
+    """fresh_week, asked once in one look. The tool that answers takes half a GiB and the memory needs 30 seconds to come back, so a
+    claim right after it found no room, each time (29 Dec 2026). As old as a meter may be when a task is taken (config_rooms.FRESH_S)."""
+    import config_rooms
+    at, week = WEEKS.get(folder, (0, None))
+    if not week or not 0 <= now() - at < config_rooms.FRESH_S:
+        at, week = now(), fresh_week(folder)
+        WEEKS[folder] = at, week
+    return week
+
+
 def reserve(name, folder, what, key, fresh):
     """(why not, ticket): before an agent starts on a further login, all that is left of its share is written as held, under one
     lock: a run that is killed has counted, and a repair and the learning never both start on the last of it. The row the
@@ -467,7 +481,7 @@ def work(dry=False, start=start_agent, again=False):
     login, home = pays[first["id"]][0]
     held, week = None, None
     if login != logins()[0][0]:  # a further login: its share is held before anything starts
-        week = fresh_week(home)
+        week = look_week(home)
         no, held = reserve(login, home, "try", first["title"], week) if week else ("its limit cannot be read now", None)
         if no:
             waits(f"{login}: {no}")
@@ -492,6 +506,7 @@ def work(dry=False, start=start_agent, again=False):
         prompt, result = folder / "prompt.md", folder / "result.json"
         prompt.write_text(PROMPT.format(key=task["title"], hours=age_h(task["created_at"]), attempt=task["attempt"], tries=TRIES, text=task["body"], slug=slug(task["title"])[:40], result=result))
         before = meter(home)[1] or 0
+        WEEKS.clear()  # what this agent uses is in no earlier reading
         start(prompt, folder, home)
     except Exception as exc:
         if isinstance(exc, OSError):  # the agent never ran; after any other end it may have used the share, which stays held

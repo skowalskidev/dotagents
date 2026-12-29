@@ -65,7 +65,7 @@ class Case(unittest.TestCase):
             return (0, {"task": dict(got[0])}) if got else (3, {"why": "nothing fits"})
         for patch in (mock.patch.dict(os.environ, CONFIG_REPAIR_STATE=tmp.name), mock.patch.object(cr, "ask", self.base), mock.patch.object(config_rooms, "take", take),
                       mock.patch.object(config_home, "is_home", return_value=(True, "")), mock.patch.object(cr, "meter", return_value=("", 20.0)),
-                      mock.patch.object(cr, "logins", lambda: self.logins),
+                      mock.patch.object(cr, "logins", lambda: self.logins), mock.patch.dict(cr.WEEKS, clear=True),
                       mock.patch.object(cr, "fresh_week", return_value={"pct": 20.0, "resets_at": 1000}, create=True),
                       mock.patch.object(cr, "reverts", return_value=[]), mock.patch.object(obligations, "store_add", side_effect=lambda root, row: self.rows.append(row))):
             patch.start()
@@ -187,6 +187,7 @@ class Queue(Case):
             self.assertEqual(self.started, [], "no old reading starts it")
             with self.assertRaises(RuntimeError):
                 cr.work(start=dies)
+            self.assertEqual(cr.WEEKS, {}, "a run that was killed has used some of it too")
         self.assertEqual((seen, cr.used_room(login="other")), ([5.0], 5.0), "held before the start, so a killed run has counted")
         self.assertEqual([t["status"] for t in self.base.tasks.values()], ["open"], "and its task is given back")
         self.assertIn("5.0 %", cr.reserve("other", "/other", "learning", "run", week(20.0))[0], "the last share starts once")
@@ -348,6 +349,36 @@ class Queue(Case):
         self.assertNotIn(True, due, "no second look starts in a pause of the first")
         self.assertEqual((look({"why": "the login is at 95 %", "machine_only": False}), cr.read("again.json", {})["at"]), ([0], T0 + 600), "no other no is asked again at once")
         self.assertEqual((look(full, full), len(self.started), cr.again_due()), ([0, 20, 40], 1, False))
+
+    def test_the_usage_is_asked_once_in_a_look_and_afresh_after_a_repair(self):
+        """29 Dec 2026, 11:25 and 11:36: the question itself took the memory the claim then measured, 5.9 GiB before and 4.9 after it."""
+        asked = []
+        import boundaries, config_rooms  # noqa: E401
+        with mock.patch.object(cr, "fresh_week", side_effect=lambda home: asked.append(home) or answers.pop(0)):
+            answers = [None, {"pct": 1}, {"pct": 2}, {"pct": 3}, {"pct": 4}]
+            self.assertIsNone(cr.look_week("/a"))
+            self.assertEqual([cr.look_week("/a"), cr.look_week("/a")], [{"pct": 1}] * 2, "no answer is asked again, an answer is not")
+            self.assertEqual(cr.look_week("/b"), {"pct": 2}, "each login has its own")
+            self.at(T0 + 479)
+            self.assertEqual(cr.look_week("/a"), {"pct": 1})
+            self.at(T0 + 481)
+            self.assertEqual(cr.look_week("/a"), {"pct": 3}, "over eight minutes old")
+            self.assertEqual(asked, ["/a", "/a", "/b", "/a"])
+            asked.clear()
+            cr.WEEKS.clear()
+            answers = [{"pct": 20.0, "resets_at": 1}, {"pct": 21.0, "resets_at": 1}]
+            cr.write("begun", T0 - 30 * cr.DAY)
+            cr.fault("a", "mac: b")
+            self.logins = [("mine", ""), ("other", "/other")]
+            real, full = config_rooms.take, [{"why": "available RAM 4.9 GiB", "machine_only": True}] * 2
+            with mock.patch.object(cr, "meter", side_effect=lambda folder=None, fresh=None: ("", 20.0) if folder else ("7d is at 95 %", 95)), \
+                    mock.patch.object(boundaries, "names_other", return_value=False), \
+                    mock.patch.object(config_rooms, "take", lambda *a, **k: (config_rooms.NONE, full.pop()) if full else real(*a, **k)):
+                for _ in range(2):
+                    cr.work(start=self.agent("repaired"))
+                    self.assertEqual(asked, ["/other"], "a refused claim asks no second time")
+                self.assertIn("repaired", cr.work(start=self.agent("repaired")))
+            self.assertEqual(asked, ["/other"] * 2, "once before and once after the repair")
 
     def test_a_database_that_is_away_or_a_claim_that_raises_costs_one_look_not_the_hour(self):
         import config_rooms
