@@ -3509,7 +3509,7 @@ def test_a_deploy_reading_that_fails_says_why_and_becomes_a_row():
     """27 Dec 2026: each read timed out, its error went nowhere, and the same slow merges came first for four days."""
     import guarded_rollback
     from unittest.mock import patch
-    now=time.time()//300*300
+    now=dt.datetime.fromisoformat('2026-12-29T15:05:00+07:00').timestamp()
     with tempfile.TemporaryDirectory() as raw, patch.dict(os.environ,AGENT_CONFIG_DB='off'):
         root=Path(raw).resolve(); subprocess.run(['git','-C',str(root),'init','-q'],check=True); (root/'.context').mkdir()
         subprocess.run(['git','-C',str(root),'remote','add','origin','https://github.com/o/r.git'],check=True)
@@ -3527,10 +3527,10 @@ def test_a_deploy_reading_that_fails_says_why_and_becomes_a_row():
             return reading
         firsts=[]
         for n in range(5):
-            asked.clear(); got=tick(n,slow); firsts.append(asked[:2])
+            asked.clear(); got=tick(n,slow); firsts.append(list(asked))
             check((got['tried'],got['read'],len(got['errors']),got['values']['unread'])==(3,0,3,3) and 'TimeoutExpired' in got['errors'][0],f'the error is kept: {got}')
             check(rows()=={},'one slow round, or 40 minutes of them, is no row')
-        check({a[0] for a in firsts}=={'3'} and len({a[1] for a in firsts})>1,f'the newest merge comes first, then the older ones in turn: {firsts}')
+        check(firsts==[['3','1','2']]*5,f'the newest merge comes first and both older merges are attempted: {firsts}')
         tick(5,slow); tick(6,slow)
         check(rows()=={ob.DEPLOY_SOURCE:'open'} and 'TimeoutExpired' in ob.store_state(root)[0][ob.DEPLOY_SOURCE]['item'],f'the silent reading is one row with its error: {rows()}')
         with patch.object(ob,'merge_deploy',return_value=dict(state='success',at=now)), patch.object(ob,'_sibling'):
@@ -3543,6 +3543,18 @@ def test_a_deploy_reading_that_fails_says_why_and_becomes_a_row():
         check(note()['fails']==2,'single merges that are read do not hide that production itself is not')
         ob.deploy_rows(root,dict(red=[],errors=[]),now)
         check(note()=={},'nothing left to read is no silence')
+
+
+def test_the_deploy_failure_fixture_is_clock_independent_for_an_hour():
+    import monitoring_only
+    from unittest.mock import patch
+    hour=dt.datetime.fromisoformat('2026-12-29T15:00:00+07:00').timestamp()
+    # Reuse the fixture's known temporary repository identity; exercise its clock and real journal, not 60 Git probes.
+    with patch.object(ob,'product_root',side_effect=lambda root:Path(root)), \
+         patch.object(monitoring_only,'origin_slug',return_value='o/r'):
+        for minute in range(60):
+            with patch.object(ob.time,'time',return_value=hour+minute*60):
+                test_a_deploy_reading_that_fails_says_why_and_becomes_a_row()
 
 
 def test_a_red_production_deploy_of_anybody_is_one_row():
@@ -3630,6 +3642,7 @@ def test_a_summary_counts_as_undelivered_only_after_a_whole_gap():
 
 test_a_red_production_deploy_of_anybody_is_one_row()
 test_a_deploy_reading_that_fails_says_why_and_becomes_a_row()
+test_the_deploy_failure_fixture_is_clock_independent_for_an_hour()
 test_a_summary_counts_as_undelivered_only_after_a_whole_gap()
 
 
