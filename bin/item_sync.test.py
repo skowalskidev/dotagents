@@ -324,16 +324,16 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
     def test_a_reader_at_work_does_not_make_each_pass_read_the_list_again(self):
         """29 Dec 2026: while the reader of asks was at work, a pass kept its old place and read every row behind it, for hours."""
         import fcntl
-        with self.on("one") as home:
+        with self.on("one") as home, mock.patch.object(items, "_side", return_value="personal"):  # these entries carry no folder of their own
             (home / "asks").mkdir()
             (home / "asks/asks.json").write_text(json.dumps({"seen": {f"k{n}": {"said": "y" * 2_000} for n in range(30)}}))
-            items.run("personal", ("asklist",))  # its own 30 rows are not read back yet
+            self.assertEqual(items.run("personal", ("asklist",))["asklist"][0], 30)  # its own 30 rows are not read back yet
             with open(items.FILES["asklist"].paths()[2].with_suffix(".lock"), "a") as busy:
                 fcntl.flock(busy, fcntl.LOCK_EX)
                 items.run("personal", ("asklist",))
                 before = self.mark()
                 items.run("personal", ("asklist",))
-                self.assertEqual(len(self.read_since(before)), 1, "the place moved past its own rows")
+                self.assertLess(sum(self.read_since(before)), 5_000, "the place moved past its own rows: 60 kB of them are not read again")
 
     def test_a_file_that_is_in_use_waits_for_its_changes(self):
         import fcntl
